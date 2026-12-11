@@ -436,6 +436,51 @@ def generate_mcp_upstreams(db: Session) -> str:
     return "\n\n".join(out)
 
 
+def _mcp_gateway_enabled(db: Session) -> bool:
+    """mcp_gateway_enabled setting — gates the upstream + /mcp routing emit."""
+    return str(
+        _get_setting(db, "mcp_gateway_enabled", str(settings.MCP_GATEWAY_ENABLED))
+    ).lower() in ("true", "1", "yes")
+
+
+def generate_mcp_gateway_upstream(db: Session) -> str:
+    """`backend mcp_gateway` parity — the built-in mcp-gateway-rs target.
+
+    Emitted whenever the feature flag is on (the old emit did the same —
+    an unreferenced upstream is harmless) so protocol=mcp listeners and
+    mcp_route_enabled opt-ins always have a valid proxy_pass target.
+    """
+    if not _mcp_gateway_enabled(db):
+        return ""
+    return _block(
+        "upstream mcp_gateway",
+        f"server  {settings.MCP_GATEWAY_RS_INTERNAL_HOST}:{settings.MCP_GATEWAY_RS_INTERNAL_PORT};\n"
+        "zone  mcp_gateway 1m;\n"
+        "keepalive  32;",
+    )
+
+
+def _mcp_gateway_proxy_body(ctx: "_GenCtx") -> str:
+    """Location body for /mcp + OAuth discovery → mcp-gateway-rs.
+
+    Streamable-HTTP + SSE need HTTP/1.1, no response buffering, and a
+    long read timeout. Host/X-Forwarded-Proto feed the gateway's OAuth
+    protected-resource metadata (it builds the resource URL from them).
+    """
+    return "\n".join([
+        "proxy_pass  http://mcp_gateway;",
+        "proxy_http_version  1.1;",
+        'proxy_set_header  Connection  "";',
+        "proxy_set_header  Host  $host;",
+        "proxy_set_header  X-Real-IP  $remote_addr;",
+        "proxy_set_header  X-Forwarded-For  $proxy_add_x_forwarded_for;",
+        "proxy_set_header  X-Forwarded-Proto  $scheme;",
+        "proxy_buffering  off;",
+        "proxy_read_timeout  300s;",
+        "proxy_send_timeout  300s;",
+    ] + ctx.cur_listener_vars)
+
+
 # ------------------------------------------------------------------
 # Backend rules → location blocks / map-selected proxy targets
 # ------------------------------------------------------------------
@@ -1696,6 +1741,12 @@ def generate_server_block(listener: Listener, db: Session, ctx: "_GenCtx") -> st
         'xngin_var     listener_name "' + name + '";',
         'xngin_var     waf_profile  "' + waf_profile_for_listener(listener.id, db) + '";',
     ]
+    # API Armor per-listener opt-in — the agent's scope=listener gate
+    # reads vars.api_armor from the NOTIFY (is_api_armor ACL parity).
+    # cur_listener_vars is re-emitted by every proxy location, which
+    # replaces the server-level xngin_var list (merge semantics).
+    if (listener.options or {}).get("api_armor"):
+        ctx.cur_listener_vars.append('xngin_var     api_armor    "1";')
     lines += [
         "xngin_enable  on;",
         "xngin_group   policy;",
@@ -1766,13 +1817,27 @@ def generate_server_block(listener: Listener, db: Session, ctx: "_GenCtx") -> st
                 webp_fallbacks[backend.id] = backend
         # TODO(phase-4): non-path conditions (host/hdr/cookie/src) →
         # `if` blocks inside `location /` or a `map` to $upstream.
-    if listener.default_backend_id and listener.default_backend_id in backends_by_id:
+    mcp_on = _mcp_gateway_enabled(db)
+    if mcp_on and (listener.protocol or "http") == "mcp":
+        # protocol=mcp listener → `default_backend mcp_gateway` parity:
+        # the whole server proxies to mcp-gateway-rs.
+        locations.append(_block("location /", _mcp_gateway_proxy_body(ctx)))
+    elif listener.default_backend_id and listener.default_backend_id in backends_by_id:
         default_be = backends_by_id[listener.default_backend_id]
         locations.append(_block("location /", _location_proxy_body(default_be, ctx, db)))
         if (default_be.options or {}).get("img_2_webp_enabled"):
             webp_fallbacks[default_be.id] = default_be
     if not locations:
         locations.append(_block("location /", 'return  503 "no backend configured";'))
+    # Shared-listener opt-in — `use_backend mcp_gateway if
+    # { path_beg /mcp }` parity. `^~` makes the prefix win over regex
+    # locations (webp fallback, sub/reg rules) like HAProxy's
+    # use_backend ordering did.
+    if mcp_on and (listener.protocol or "http") != "mcp" \
+            and (listener.options or {}).get("mcp_route_enabled"):
+        body = _mcp_gateway_proxy_body(ctx)
+        locations.insert(0, _block("location ^~ /mcp", body))
+        locations.insert(1, _block("location ^~ /.well-known/oauth-protected-resource", body))
 
     # Page Protect endpoints — exact-match locations win over the
     # backend prefixes regardless of order, but emit them first for
@@ -2011,6 +2076,7 @@ def generate_http_section(db: Session) -> str:
         generate_upstreams(db),
         "",
         generate_mcp_upstreams(db),
+        generate_mcp_gateway_upstream(db),
         "",
         *generate_cache_http(db, ctx),
         "",
