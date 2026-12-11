@@ -1118,6 +1118,14 @@ def _map_quote(s: str) -> str:
     return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+def _map_pattern(pat: str) -> str:
+    """Regex emitted inside a map block. Angie's lexer reads ~-prefixed
+    tokens literally — unlike nginx, ~"..." keeps the quotes as regex
+    chars — so the token can't contain whitespace or quotes ({}/;/# are
+    already stripped by _safe_regex). Escape those as \\xNN."""
+    return re.sub(r'[\s"]', lambda m: f"\\x{ord(m.group()):02x}", pat)
+
+
 def _resp_header_value(value: str) -> str:
     """HAProxy-era header values may embed ``lua.ja4_fp`` — the JA4
     fingerprint module isn't in this build, so the reference degrades
@@ -1164,7 +1172,7 @@ def _emit_response_headers(listener: Listener, db: Session, ctx: "_GenCtx") -> l
                 default = f"$sent_http_{name.lower().replace('-', '_')}"
             ctx.http_maps.append(
                 _block(f'map { _map_quote(src) } {var}',
-                       f'~"{pat}" {_map_quote(result)};\ndefault {_map_quote(default)};'))
+                       f'~{_map_pattern(pat)} {_map_quote(result)};\ndefault {_map_quote(default)};'))
             if h.action != "add":
                 out.append(f"proxy_hide_header  {name};")
             out.append(f"add_header  {name} {var} always;")
@@ -1225,7 +1233,7 @@ def _emit_request_headers(backend: Backend, db: Session, ctx: "_GenCtx") -> list
                 result, default = value, http_var
             ctx.http_maps.append(
                 _block(f'map {_map_quote(src)} {var}',
-                       f'~"{pat}" {_map_quote(result)};\ndefault {_map_quote(default)};'))
+                       f'~{_map_pattern(pat)} {_map_quote(result)};\ndefault {_map_quote(default)};'))
             out.append(f"proxy_set_header  {name}  {var};")
             continue
         if h.action == "del":
@@ -1250,22 +1258,24 @@ def _emit_server_timing(listener: Listener, db: Session, ctx: "_GenCtx") -> list
     if ctx.server_timing_metrics:
         for src, tag in (("$request_time", "tt"), ("$upstream_connect_time", "tc"),
                          ("$upstream_response_time", "tr")):
+            # \d\d\d not \d{3} — the config lexer rejects "{" inside map
+            # patterns (angie -t: unexpected "{").
             ctx.http_maps.append(_block(
                 f"map {src} $cx_st_{tag}",
-                '~"^(?<s>\\d+)\\.(?<ms>\\d{3})" "${s}${ms}";\ndefault "-";'))
+                '~^(?<s>\\d+)\\.(?<ms>\\d\\d\\d) "${s}${ms}";\ndefault "-";'))
         timing = 'total;dur=$cx_st_tt, connect;dur=$cx_st_tc, response;dur=$cx_st_tr'
     out: list[str] = []
     if ctx.beacon_trust and ctx.server_timing_metrics:
         cxid = 'cxid;desc="$xngin_cxid", '
         ctx.http_maps.append(_block(
             'map $sent_http_content_type $cx_st',
-            f'~"^text/html" {_map_quote(cxid + timing)};\n'
+            f'~^text/html {_map_quote(cxid + timing)};\n'
             f'default {_map_quote(timing)};'))
         out.append("add_header  Server-Timing  $cx_st  always;")
     elif ctx.beacon_trust:
         ctx.http_maps.append(_block(
             'map $sent_http_content_type $cx_st',
-            f'~"^text/html" {_map_quote("cxid;desc=\"" + "$xngin_cxid" + "\"")};\ndefault "";'))
+            f'~^text/html {_map_quote("cxid;desc=\"" + "$xngin_cxid" + "\"")};\ndefault "";'))
         out.append("add_header  Server-Timing  $cx_st  always;")
     else:
         out.append(f'add_header  Server-Timing  {_map_quote(timing)}  always;')
@@ -1381,7 +1391,7 @@ def _emit_rewrites(listener: Listener, db: Session, ctx: "_GenCtx") -> list[str]
             host = _safe_token(rw.host_match)
             ctx.http_maps.append(_block(
                 f'map "$host|$uri" ${rid}',
-                f'~"^{re.escape(host)}[|](?:{src.lstrip("^")})" 1;\ndefault 0;'))
+                f'~{_map_pattern("^{re.escape(host)}[|](?:" + src.lstrip("^") + ")")} 1;\ndefault 0;'))
             guard = f"if (${rid})"
             if rw.type in ("path", "both") and re.search(r"\$\d", target):
                 out.append(f"# rewrite '{rw.name}': $N captures unavailable with host_match")
@@ -1394,7 +1404,7 @@ def _emit_rewrites(listener: Listener, db: Session, ctx: "_GenCtx") -> list[str]
             qtarget = re.sub(r"\\(\d+)", r"$\1", target)
             ctx.http_maps.append(_block(
                 f'map $args ${qvar}',
-                f'~"{src}" {_map_quote(qtarget)};\ndefault $args;'))
+                f'~{_map_pattern(src)} {_map_quote(qtarget)};\ndefault $args;'))
             out.append(f'{guard} {{ set $args ${qvar}; }}')
     return out
 
