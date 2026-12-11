@@ -36,13 +36,13 @@ def _crs_dir(version: str) -> str:
     return os.path.join(os.path.abspath(settings.CRS_DIR), version)
 
 
-def _coraza_crs_path(version: str) -> str:
-    """Path as seen from inside the coraza-spoa container."""
+def _agent_crs_path(version: str) -> str:
+    """Path as seen from inside the policy-agent container."""
     return f"/app/data/crs/{version}"
 
 
 def get_active_crs_version(db: Session) -> str | None:
-    """Return the currently active CRS version, or None if using embedded."""
+    """Return the currently active CRS version, or None if none is installed."""
     val = get_setting(db, "crs_active_version")
     return val if val else None
 
@@ -127,7 +127,7 @@ def download_crs(db: Session, created_by: str | None = None) -> dict[str, Any]:
     4. Extract to data/crs/{version}/
     5. Save a CRS snapshot to the settings table
     6. Set the active version to the new version
-    7. Regenerate the Coraza config
+    7. Regenerate the agent bundle
 
     Returns: {ok, version, file_hash, error?}
     """
@@ -316,11 +316,11 @@ def get_crs_status(db: Session) -> dict[str, Any]:
             "active_version": active,
             "pinned_version": pinned,
             "files_present": files_exist,
-            "path": _coraza_crs_path(active) if files_exist else None,
+            "path": _agent_crs_path(active) if files_exist else None,
         }
     else:
         return {
-            "mode": "embedded",
+            "mode": "none",
             "active_version": None,
             "pinned_version": pinned,
             "files_present": False,

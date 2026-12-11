@@ -44,7 +44,7 @@ interface HaConfig {
   ha_topology: string
   haproxy_ha_replicas: number
   valkey_ha_replicas: number
-  coraza_ha_replicas: number
+  agent_ha_replicas: number
   haproxy_instances: HaproxyInstance[]
   haproxy_peer_port: number
   keepalived: KeepalivedConfig
@@ -71,7 +71,7 @@ interface ValkeyNodeHealth {
   error?: string | null
 }
 
-interface CorazaInstanceHealth {
+interface AgentInstanceHealth {
   name: string
   state: string
   check_status?: string | null
@@ -83,7 +83,7 @@ interface HaHealthSummary {
   swarm_mode?: boolean
   haproxy_instances: HaproxyInstanceHealth[]
   valkey_nodes: ValkeyNodeHealth[]
-  coraza_instances: CorazaInstanceHealth[]
+  agent_instances: AgentInstanceHealth[]
   error?: string | null
 }
 
@@ -151,7 +151,7 @@ export default function SystemHa() {
       const res = await ha.getHealth()
       setHealth(res.data)
     } catch (err) {
-      setHealth({ ha_enabled: false, haproxy_instances: [], valkey_nodes: [], coraza_instances: [], error: getErrorDetail(err) })
+      setHealth({ ha_enabled: false, haproxy_instances: [], valkey_nodes: [], agent_instances: [], error: getErrorDetail(err) })
     } finally {
       setLoading(false)
     }
@@ -342,14 +342,14 @@ export default function SystemHa() {
             </div>
           </div>
 
-          {/* Coraza instances */}
+          {/* Policy-agent instances */}
           <div className="rounded-lg border border-border p-4">
             <div className="flex items-center gap-2 mb-3">
               <Shield className="h-4 w-4 text-primary" />
-              <h3 className="font-semibold">{t('pages:systemHa.corazaInstances')}</h3>
+              <h3 className="font-semibold">{t('pages:systemHa.agentInstances')}</h3>
             </div>
             <div className="space-y-2">
-              {health.coraza_instances.map((inst, i) => (
+              {health.agent_instances.map((inst, i) => (
                 <div key={i} className="flex items-center justify-between rounded border border-border p-3">
                   <div className="flex items-center gap-2">
                     <span className="font-medium">{inst.name}</span>
@@ -358,8 +358,8 @@ export default function SystemHa() {
                   {inst.error && <div className="text-xs text-danger">{inst.error}</div>}
                 </div>
               ))}
-              {health.coraza_instances.length === 0 && (
-                <div className="text-sm text-muted-foreground">{t('pages:systemHa.noCorazaInstances')}</div>
+              {health.agent_instances.length === 0 && (
+                <div className="text-sm text-muted-foreground">{t('pages:systemHa.noAgentInstances')}</div>
               )}
             </div>
           </div>
@@ -419,12 +419,12 @@ export default function SystemHa() {
               />
             </label>
             <label className="space-y-1">
-              <span className="text-sm font-medium">{t('pages:systemHa.corazaReplicas')}</span>
+              <span className="text-sm font-medium">{t('pages:systemHa.agentReplicas')}</span>
               <input
                 type="number"
                 className="w-full rounded border border-border bg-background px-2 py-1 text-sm"
-                value={editConfig.coraza_ha_replicas}
-                onChange={(e) => setEditConfig({ ...editConfig, coraza_ha_replicas: parseInt(e.target.value) || 1 })}
+                value={editConfig.agent_ha_replicas}
+                onChange={(e) => setEditConfig({ ...editConfig, agent_ha_replicas: parseInt(e.target.value) || 1 })}
               />
             </label>
           </div>

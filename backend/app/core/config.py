@@ -83,17 +83,6 @@ class Settings(BaseSettings):
     ACME_CHALLENGE_BACKEND_HOST: str = "api"
     ACME_CHALLENGE_BACKEND_PORT: int = 80
 
-    # Coraza SPOA WAF
-    CORAZA_SPOA_ENABLED: bool = True
-    CORAZA_SPOA_HOST: str = "coraza-spoa"
-    CORAZA_SPOA_PORT: int = 9000
-    CORAZA_SPOA_TARGETS: str | None = None  # comma-separated host:port pairs for HA
-    CORAZA_SPOA_APP: str = "haproxy-waf"
-    CORAZA_SPOE_CONFIG_PATH: str = "data/coraza.cfg"
-    # Coraza SPOA's maximum SPOE frame size. The emitted max-frame-size is
-    # min(this, tune.bufsize - 4) since HAProxy rejects larger values.
-    CORAZA_SPOE_MAX_FRAME_SIZE: int = 65535
-
     # Metrics
     # 100k is a sane default for a high-throughput LB (e.g. 80k RPS with
     # sub-second backend latency and headroom). Tune down on small hosts.
@@ -102,8 +91,6 @@ class Settings(BaseSettings):
     METRICS_RETENTION_DAYS: int = 7
 
     # WAF metrics
-    CORAZA_SPOA_LOG_PATH: str = "data/coraza-spoa.log"
-    CORAZA_SPOA_CONFIG_PATH: str = "data/coraza-spoa.yaml"
     POLICY_AGENT_AUTO_RESTART: bool = True
 
     # Cap CAPTCHA service
@@ -140,7 +127,7 @@ class Settings(BaseSettings):
     CAPTCHA_CHALLENGE_RETENTION_DAYS: int = 7
     WAF_METRICS_SAMPLE_INTERVAL_SECONDS: int = 10
     WAF_METRICS_RETENTION_DAYS: int = 7
-    # Raw coraza-spoa.log retention (max lines kept; 0 = unlimited).
+    # Raw policy-agent.log retention (max lines kept; 0 = unlimited).
     # The log file is pruned by the WAF metrics sampler on every cycle.
     WAF_LOG_RETENTION_LINES: int = 500
 
@@ -375,7 +362,7 @@ class Settings(BaseSettings):
     # API Armor data directory (schemas, api-keys, JWKS, profiles, profiling log).
     API_ARMOR_DIR: str = "data/api-armor"
     # Separate profiling log — written by the Rust body_parser module, tailed by
-    # the ApiArmorProfiler sampler. Mirrors the Coraza SPOA log pattern.
+    # the ApiArmorProfiler sampler. Mirrors the policy-agent log pattern.
     # Only written when schema learning or profiling learning is enabled.
     API_ARMOR_PROFILE_LOG_PATH: str = "data/api-armor/profiling.log"
     API_ARMOR_PROFILE_LOG_MAX_BODY_BYTES: int = 4096  # truncate bodies in profiling log
@@ -405,8 +392,8 @@ class Settings(BaseSettings):
     )
 
     # Runtime backend selection — controls how the backend interacts with
-    # sibling containers (HAProxy, Coraza, Varnish) for config validation,
-    # log retrieval, VCL management, and coraza restart.
+    # sibling containers (Angie, policy-agent, Varnish) for config validation,
+    # log retrieval, VCL management, and agent restart.
     #   auto       → detect at startup (K8s SA token → kubernetes, docker.sock → docker, else none)
     #   docker     → use the Docker SDK (docker.from_env) — the traditional compose path
     #   kubernetes → use the Kubernetes API (in-cluster config) — the Helm chart path
@@ -500,7 +487,7 @@ class Settings(BaseSettings):
     # is controlled by docker-compose.ha.yml / Helm values).
     HAPROXY_HA_REPLICAS: int = 1
     VALKEY_HA_REPLICAS: int = 1
-    CORAZA_HA_REPLICAS: int = 1
+    AGENT_HA_REPLICAS: int = 1
 
     # Dataplane instance inventory — comma-separated "name=url[,user[,password]]"
     # pairs. Each entry is one Angie container's receiver API endpoint.

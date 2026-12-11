@@ -7,9 +7,9 @@ condition variables — from every source available on this deployment:
 - ``waf_metrics``: rules that have actually fired (with hit counts).
 - Rule-set files on disk: downloaded CRS versions (``CRS_DIR/<ver>/rules``),
   downloaded remote rule sets (``CUSTOM_RULES_DIR``) and each ``WafRule``'s
-  ``sec_rules`` text. The bundled ``@owasp_crs`` set is compiled into the
-  coraza-spoa binary, so it contributes nothing when no files exist.
-- The raw coraza-spoa log tail: ``[tag "..."]`` / ``[id "..."]`` /
+  ``sec_rules`` text. Nothing is bundled inside the policy-agent image, so
+  a fresh install contributes nothing until a CRS version is downloaded.
+- The raw policy-agent log tail: ``[tag "..."]`` / ``[id "..."]`` /
   ``[msg "..."]`` / ``[data "..."]`` bracket fields and JSON match objects.
 - Existing ``waf_exceptions`` rows (values already in use).
 - Curated static lists (zones, common condition variables, well-known CRS
@@ -35,7 +35,7 @@ logger = logging.getLogger(__name__)
 
 settings = get_settings()
 
-# How many lines of the raw coraza-spoa log to scan for tags/data/ids.
+# How many lines of the raw policy-agent log to scan for tags/data/ids.
 LOG_SCAN_LINES = 2000
 # Max bytes read per rule file (CRS rule files are ~100KB each).
 RULE_FILE_MAX_BYTES = 2 * 1024 * 1024
@@ -216,7 +216,7 @@ def _scan_log_tail() -> tuple[set, set, set, dict[tuple[str, str], None]]:
     msgs: set = set()
     variables: dict[tuple[str, str], None] = {}
 
-    path = settings.CORAZA_SPOA_LOG_PATH
+    path = settings.POLICY_AGENT_LOG_PATH
     if not os.path.exists(path):
         return ids, tags, msgs, variables
     try:
@@ -311,7 +311,7 @@ def get_exception_options(db: Session) -> dict[str, Any]:
             if parsed["msg"]:
                 add_msg(parsed["msg"], rule_id=parsed["id"])
 
-    # --- Raw coraza-spoa log tail ---
+    # --- Raw policy-agent log tail ---
     log_ids, log_tags, log_msgs, log_vars = _scan_log_tail()
     for rid in log_ids:
         add_rule(rid)

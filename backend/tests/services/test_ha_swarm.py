@@ -130,7 +130,7 @@ class TestSwarmConfig:
         "ha_topology": "single",
         "haproxy_ha_replicas": "1",
         "valkey_ha_replicas": "1",
-        "coraza_ha_replicas": "1",
+        "agent_ha_replicas": "1",
         "valkey_sentinel_enabled": "false",
         "valkey_sentinel_hosts": "",
         "valkey_sentinel_service": "mymaster",

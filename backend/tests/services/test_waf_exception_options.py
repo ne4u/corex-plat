@@ -69,7 +69,7 @@ def test_custom_rules_dir_parsed(db, tmp_path, monkeypatch):
 
 
 def test_log_tail_parsed(db, tmp_path, monkeypatch):
-    log = tmp_path / "coraza-spoa.log"
+    log = tmp_path / "policy-agent.log"
     lines = [
         '[client "1.2.3.4"] Coraza: Warning. x [id "920350"] [msg "Host header is a numeric IP address"] '
         '[data "Matched Data: 1.2.3.4 found within REMOTE_ADDR: 1.2.3.4"] [tag "application-multi"] [tag "OWASP_CRS"]',
@@ -78,7 +78,7 @@ def test_log_tail_parsed(db, tmp_path, monkeypatch):
         ),
     ]
     log.write_text("\n".join(lines) + "\n")
-    monkeypatch.setattr(opts.settings, "CORAZA_SPOA_LOG_PATH", str(log))
+    monkeypatch.setattr(opts.settings, "POLICY_AGENT_LOG_PATH", str(log))
 
     out = _options(db)
     ids = {r["id"] for r in out["rules"]}

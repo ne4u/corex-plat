@@ -18,7 +18,7 @@ class WafRuleBase(BaseModel):
     backend_id: int | None = None
     name: str
     enabled: bool = True
-    rule_set: str = "coraza"
+    rule_set: str = "crs"
     rule_set_version: str | None = None
     rule_set_url: str | None = None
     rule_set_sha256: str | None = None
@@ -49,6 +49,17 @@ class WafRuleBase(BaseModel):
     rate_duration_seconds: int = 0
     fail_open: bool = False
 
+    @field_validator("rule_set")
+    @classmethod
+    def _normalize_rule_set(cls, v: str) -> str:
+        if v is None:
+            return v
+        v = v.lower()
+        # Backwards compat: the coraza-spoa-era names both meant OWASP CRS.
+        if v in ("coraza", "owasp-crs"):
+            v = "crs"
+        return v
+
     @field_validator("action")
     @classmethod
     def _normalize_action(cls, v: str) -> str:
@@ -77,7 +88,7 @@ class WafRuleBase(BaseModel):
     @model_validator(mode="after")
     def _check_rate_enabled_action(self):
         # Rate-based WAF counting only runs in the generator's non-allow branch
-        # (it increments counters on Coraza deny/drop verdicts). The "allow"
+        # (it increments counters on WAF deny/drop verdicts). The "allow"
         # action short-circuits before counters, so rate limiting is a no-op.
         action = getattr(self, "action", None)
         rate_enabled = getattr(self, "rate_enabled", False)

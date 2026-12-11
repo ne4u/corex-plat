@@ -40,7 +40,7 @@
   },
   "backup": {
     "title": "System-Backup & Wiederherstellung",
-    "description": "Exportieren Sie die gesamte laufende Konfiguration — alle Datenbanktabellen, Zertifikate, coreX/Coraza-Konfigurationen, Sicherheitslisten, WAF-Regelsätze, GeoIP-Datenbanken und die Snapshot-Historie — in ein herunterladbares Archiv. Die Wiederherstellung ersetzt den aktuellen Systemzustand und lädt coreX neu.",
+    "description": "Exportieren Sie die gesamte laufende Konfiguration — alle Datenbanktabellen, Zertifikate, coreX/policy-agent-Konfigurationen, Sicherheitslisten, WAF-Regelsätze, GeoIP-Datenbanken und die Snapshot-Historie — in ein herunterladbares Archiv. Die Wiederherstellung ersetzt den aktuellen Systemzustand und lädt coreX neu.",
     "export": {
       "title": "Export",
       "exportSecrets": "Secrets exportieren (Zertifikate, DNS-Zugangsdaten, MaxMind-Schlüssel, Benutzerkonten)",

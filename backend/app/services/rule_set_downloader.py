@@ -2,7 +2,7 @@
 
 A background thread polls enabled WafRules with rule_set == "remote" and
 downloads the .conf file from the configured URL. The file is verified against
-an optional SHA256 hash and written to the shared volume for the coraza-spoa
+an optional SHA256 hash and written to the shared volume for the policy-agent
 container to include.
 """
 
@@ -34,8 +34,8 @@ def _rule_file_path(rule_name: str) -> str:
     return os.path.join(os.path.abspath(settings.CUSTOM_RULES_DIR), f"{safe_name}.conf")
 
 
-def _coraza_include_path(rule_name: str) -> str:
-    """Return the path as seen from inside the coraza-spoa container."""
+def _agent_include_path(rule_name: str) -> str:
+    """Return the path as seen from inside the policy-agent container."""
     safe_name = "".join(c for c in rule_name if c.isalnum() or c in "-_") or "rule"
     return f"/app/data/custom-rules/{safe_name}.conf"
 
@@ -155,7 +155,7 @@ class RuleSetUpdater(PeriodicTask):
                     changed = True
 
         if changed:
-            # Regenerate Coraza config to pick up the new Include
+            # Regenerate the agent bundle to pick up the new Include
             from . import policy_agent
 
             policy_agent.write_bundle(db)

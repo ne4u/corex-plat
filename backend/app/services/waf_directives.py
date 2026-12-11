@@ -14,14 +14,14 @@ settings = get_settings()
 
 
 def _safe_token(value: str | None) -> str:
-    """Sanitize a value used as a Coraza config token."""
+    """Sanitize a value used as a SecLang config token."""
     if not isinstance(value, str):
         value = str(value) if value is not None else ""
     return value.replace("\r", "").replace("\n", " ").replace('"', "'").strip()
 
 
 def _escape_pattern(value: str) -> str:
-    """Escape double quotes and backslashes for a Coraza regex pattern token."""
+    """Escape double quotes and backslashes for a SecLang regex pattern token."""
     return value.replace("\\", "\\\\").replace('"', '\\"')
 
 
@@ -69,8 +69,8 @@ _OP_MAP = {
 }
 
 
-def _coraza_op(op: str | None) -> str:
-    """Map a matcher/condition operator name to a Coraza @operator."""
+def _seclang_op(op: str | None) -> str:
+    """Map a matcher/condition operator name to a SecLang @operator."""
     return _OP_MAP.get(_safe_token(op), "@streq")
 
 
@@ -203,13 +203,13 @@ def _exception_lines(exceptions: list[WafException]) -> tuple[list[str], list[st
         # Use ctl:ruleRemoveById / ctl:ruleRemoveTargetById as SecRule actions
         # so the exception only applies when the condition matches.
         if has_condition:
-            cond_operator = _coraza_op(cond_op)
+            cond_operator = _seclang_op(cond_op)
             cond_pattern = _escape_pattern(cond_val)
             if has_matcher:
                 # Chain condition + matcher: only exclude when both match.
                 # Emit one chained pair per target so each selected zone is
                 # checked against the matcher independently.
-                matcher_op = _coraza_op(matcher)
+                matcher_op = _seclang_op(matcher)
                 matcher_pattern = _escape_pattern(value)
                 for target in targets:
                     for ctl in _exception_ctl_actions("allow", rule_ids, rule_tags, rule_msgs, [target]):
@@ -233,7 +233,7 @@ def _exception_lines(exceptions: list[WafException]) -> tuple[list[str], list[st
         # --- Matcher-only exceptions (matcher + value, no condition) ---
         # Exclude a variable from a rule only when the variable content matches.
         if has_matcher:
-            matcher_op = _coraza_op(matcher)
+            matcher_op = _seclang_op(matcher)
             matcher_pattern = _escape_pattern(value)
             for target in targets:
                 for ctl in _exception_ctl_actions("allow", rule_ids, rule_tags, rule_msgs, [target]):
@@ -282,10 +282,10 @@ def _exception_lines(exceptions: list[WafException]) -> tuple[list[str], list[st
 
 
 def _rate_limit_lines(primary: WafRule) -> list[str]:
-    """Generate Coraza rate-limiting directives using the IP collection.
+    """Generate rate-limiting directives using the IP collection.
 
-    NOTE: Coraza's setvar action only supports the TX collection, so
-    persistent IP-based counting inside Coraza is not currently supported.
+    NOTE: the SecLang engine's setvar action only supports the TX collection, so
+    persistent IP-based counting inside the WAF is not currently supported.
     Rate limiting is enforced in HAProxy (stick-tables / sc-inc-gpc0).
     """
     # Returning an empty list avoids the invalid "setvar:ip.*" directives that
@@ -298,7 +298,7 @@ def _app_directives(
     rules: list[WafRule],
     exceptions: list[WafException],
 ) -> str:
-    """Build Coraza directives for one application as a multi-line string."""
+    """Build SecLang directives for one application as a multi-line string."""
     if not rules:
         return "SecRuleEngine Off\n"
 
@@ -307,7 +307,7 @@ def _app_directives(
     # exceptions are merged, but the tuning parameters come from the first.
     primary = rules[0]
     # The WAF engine mode is independent of the HAProxy response action.
-    # Even "log" rules need Coraza to interrupt with a deny verdict so that
+    # Even "log" rules need the engine to interrupt with a deny verdict so that
     # HAProxy can count the event for rate limiting; the response action just
     # decides what HAProxy does with that verdict.
     engine = _safe_token(primary.engine) or "On"
@@ -363,37 +363,33 @@ def _app_directives(
         lines.append("# Conditional exceptions (must precede rule set includes)")
         lines.extend(conditional_exceptions)
 
-    # Base includes for bundled rule sets in the official main image.
-    # If a CRS version has been downloaded from GitHub, use filesystem includes
-    # from the shared volume. Otherwise, fall back to the embedded @owasp_crs.
+    # CRS lives on the shared volume once downloaded (WAF > Signatures).
+    # zentinel-modsec has no @-prefixed embedded aliases like coraza-spoa's
+    # image did, so the coraza.conf-recommended body-access directives are
+    # emitted inline and a missing download degrades to a comment rather
+    # than an Include that fails the whole profile load.
     rule_sets = {r.rule_set for r in rules}
     if rule_sets & {"coraza", "owasp-crs", "crs"}:
-        from .crs_downloader import _coraza_crs_path, _crs_dir, get_active_crs_version
+        from .crs_downloader import _agent_crs_path, _crs_dir, get_active_crs_version
 
+        lines.extend(["SecRequestBodyAccess On", "SecResponseBodyAccess On"])
         active_crs = get_active_crs_version(db)
         if active_crs and os.path.exists(_crs_dir(active_crs)):
-            crs_path = _coraza_crs_path(active_crs)
-            lines.append("Include @coraza.conf-recommended")
+            crs_path = _agent_crs_path(active_crs)
             lines.append(f"Include {crs_path}/crs-setup.conf.example")
             lines.append(f"Include {crs_path}/rules/*.conf")
         else:
-            lines.extend(
-                [
-                    "Include @coraza.conf-recommended",
-                    "Include @crs-setup.conf.example",
-                    "Include @owasp_crs/*.conf",
-                ]
-            )
+            lines.append("# OWASP CRS rule set selected but not installed — download a version under WAF > Signatures")
 
     # Remote rule sets: Include downloaded .conf files from the shared volume.
-    from .rule_set_downloader import _coraza_include_path, _rule_file_path
+    from .rule_set_downloader import _agent_include_path, _rule_file_path
 
     for r in rules:
         if r.rule_set == "remote" and r.rule_set_url:
             abs_path = _rule_file_path(r.name)
             if os.path.exists(abs_path):
-                coraza_path = _coraza_include_path(r.name)
-                lines.append(f"Include {coraza_path}")
+                agent_path = _agent_include_path(r.name)
+                lines.append(f"Include {agent_path}")
             else:
                 lines.append(f"# Remote rule set '{r.name}' not yet downloaded from {r.rule_set_url}")
 
@@ -413,7 +409,7 @@ def _app_directives(
                     lines.append(line)
 
     # Set the rule engine last so it overrides the DetectionOnly default in
-    # the bundled coraza.conf. CRS ships with crs-setup.conf which uses pass
+    # the engine defaults. CRS ships with crs-setup.conf which uses pass
     # by default; the scoring meta-rules (e.g. 949110) use explicit deny so
     # they will block once the engine is On.
     lines.append(f"SecRuleEngine {engine}")
@@ -485,7 +481,7 @@ def per_listener_directives(db: Session) -> list[tuple[int | None, str]]:
 
     One entry per enabled listener that has matching enabled WAF rules, plus a
     ``(None, directives)`` global fallback for backend-agnostic rules. The
-    directive text is the same SecLang the Coraza SPOA apps consumed — the
+    directive text is the same SecLang the coraza-spoa apps consumed — the
     agent compiles each profile into its own engine instance.
 
     Replaces ``generate_coraza_spoa_config``: the SPOA YAML packaging

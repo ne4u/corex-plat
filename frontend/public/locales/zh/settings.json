@@ -40,7 +40,7 @@
   },
   "backup": {
     "title": "系统备份与恢复",
-    "description": "导出完整的运行配置 — 包括所有数据库表、证书、coreX/Coraza 配置、安全列表、WAF 规则集、GeoIP 数据库和配置快照历史 — 为可下载的归档文件。恢复会替换当前系统状态并重新加载 coreX。",
+    "description": "导出完整的运行配置 — 包括所有数据库表、证书、coreX/policy-agent 配置、安全列表、WAF 规则集、GeoIP 数据库和配置快照历史 — 为可下载的归档文件。恢复会替换当前系统状态并重新加载 coreX。",
     "export": {
       "title": "导出",
       "exportSecrets": "导出密钥（证书、DNS 凭据、MaxMind 密钥、用户账户）",

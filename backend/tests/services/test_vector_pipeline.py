@@ -132,9 +132,9 @@ def test_waf_and_mcp_sources(db):
     _make_sink(db, name="s3mcp", source="mcp", options={"bucket": "logs", "region": "us-east-1"})
     toml_text, _ = vp.generate_vector_toml(db)
     assert "[sources.waf_file]" in toml_text
-    assert "coraza-spoa.log" in toml_text
+    assert "policy-agent.log" in toml_text
     # The rotated .1 file is tailed too (rename rotation keeps the tail live)
-    assert '"/app/data/coraza-spoa.log.1"' in toml_text
+    assert '"/app/data/policy-agent.log.1"' in toml_text
     assert "[sources.mcp_file]" in toml_text
     assert "events.ndjson" in toml_text
     assert "[transforms.waf_parse_json]" in toml_text

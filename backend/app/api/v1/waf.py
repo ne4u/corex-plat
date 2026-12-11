@@ -11,7 +11,7 @@ from ...core.config import get_settings
 from ...models.models import *
 from ...schemas.settings import SettingCreate, SettingResponse
 from ...schemas.waf import *
-from ...services.coraza_config import *
+from ...services.waf_directives import *
 from ...services.settings import get_setting, set_setting
 from ..deps import get_current_user, get_db, rate_limit, rate_limit_by_ip, require_admin, require_write
 
@@ -143,8 +143,8 @@ def get_waf_exception_options(db: Session = Depends(get_db), user=Depends(get_cu
 
 @router.post("/waf/exceptions/preview", response_model=WafExceptionPreviewResponse)
 def preview_waf_exception(e: WafExceptionPreviewRequest, user=Depends(get_current_user), _=Depends(rate_limit)):
-    """Render the Coraza directives an exception would generate, without saving."""
-    from ...services.coraza_config import _exception_lines
+    """Render the SecLang directives an exception would generate, without saving."""
+    from ...services.waf_directives import _exception_lines
 
     obj = WafException(**e.model_dump())
     conditional, unconditional = _exception_lines([obj])

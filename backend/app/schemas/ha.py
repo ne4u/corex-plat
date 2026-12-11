@@ -58,7 +58,7 @@ class ValkeyNodeHealth(BaseModel):
     error: str | None = None
 
 
-class CorazaInstanceHealth(BaseModel):
+class AgentInstanceHealth(BaseModel):
     name: str
     state: str = ""  # UP / DOWN / MAINT
     check_status: str | None = None
@@ -70,7 +70,7 @@ class HaHealthSummary(BaseModel):
     swarm_mode: bool = False
     haproxy_instances: list[HaproxyInstanceHealth] = []
     valkey_nodes: list[ValkeyNodeHealth] = []
-    coraza_instances: list[CorazaInstanceHealth] = []
+    agent_instances: list[AgentInstanceHealth] = []
     error: str | None = None
 
 
@@ -85,7 +85,7 @@ class HaConfigResponse(BaseModel):
     ha_topology: str = "single"
     haproxy_ha_replicas: int = 1
     valkey_ha_replicas: int = 1
-    coraza_ha_replicas: int = 1
+    agent_ha_replicas: int = 1
     haproxy_instances: list[HaproxyInstance] = []
     haproxy_peer_port: int = 10000
     keepalived: KeepalivedConfig = KeepalivedConfig()
@@ -115,6 +115,8 @@ class HaConfigUpdate(BaseModel):
     ha_topology: str | None = None
     haproxy_ha_replicas: int | None = None
     valkey_ha_replicas: int | None = None
+    agent_ha_replicas: int | None = None
+    # Deprecated alias kept for API back-compat; writes go to agent_ha_replicas.
     coraza_ha_replicas: int | None = None
     haproxy_instances: list[HaproxyInstance] | None = None
     haproxy_peer_port: int | None = None
@@ -135,7 +137,7 @@ __all__ = [
     "KeepalivedConfig",
     "HaproxyInstanceHealth",
     "ValkeyNodeHealth",
-    "CorazaInstanceHealth",
+    "AgentInstanceHealth",
     "HaHealthSummary",
     "HaConfigResponse",
     "KeepalivedConfigUpdate",

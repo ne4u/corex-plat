@@ -13,7 +13,7 @@ class WafRule(Base):
     name = Column(String, unique=True, index=True, nullable=False)
     enabled = Column(Boolean, default=True)
     priority = Column(Integer, default=0, index=True, nullable=False)
-    rule_set = Column(String, default="coraza")  # coraza, owasp-crs, custom, commercial
+    rule_set = Column(String, default="crs")  # crs, custom, remote, commercial (legacy: coraza, owasp-crs)
     rule_set_version = Column(String, nullable=True)
     rule_set_url = Column(String, nullable=True)
     rule_set_sha256 = Column(String, nullable=True)

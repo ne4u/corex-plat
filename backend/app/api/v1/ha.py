@@ -1,7 +1,7 @@
 """High Availability (HA) API routes.
 
 Provides endpoints for viewing/updating HA configuration and monitoring
-the health of all HA instances (HAProxy, Valkey, Coraza).
+the health of all HA instances (Angie, Valkey, policy-agent).
 """
 
 from fastapi import APIRouter, Depends

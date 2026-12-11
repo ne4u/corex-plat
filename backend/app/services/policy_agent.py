@@ -7,7 +7,7 @@ so the proxy and the decision plane never disagree about the config
 generation.
 
 Sections map to today's artifacts:
-    waf_profiles     ← coraza_config.py app directives (one profile per
+    waf_profiles     ← waf_directives.py app directives (one profile per
                        listener + a default), same SecLang content
     security_rules   ← SecurityRule rows (expression_ast + action params)
     lists            ← security list entries (flattened, notes stripped)
@@ -82,24 +82,24 @@ def set_bundle_version(db: Session, version: int) -> None:
 
 # ------------------------------------------------------------------
 # WAF profiles — one per enabled WafRule listener scope. The directive
-# content is the same SecLang coraza_config.py emits today; the agent
+# content is the same SecLang waf_directives.py emits; the agent
 # compiles each into an independent zentinel-modsec engine.
 # ------------------------------------------------------------------
 
 def _waf_profiles(db: Session) -> dict[str, Any]:
-    from app.services import coraza_config
+    from app.services import waf_directives
 
     profiles: dict[str, Any] = {}
-    # coraza_config groups rules into per-listener profiles; the SecLang is
+    # waf_directives groups rules into per-listener profiles; the SecLang is
     # byte-identical to what coraza-spoa consumed — the agent compiles each
     # into an independent zentinel-modsec engine.
-    for listener_id, directives in coraza_config.per_listener_directives(db):
+    for listener_id, directives in waf_directives.per_listener_directives(db):
         name = f"listener_{listener_id}" if listener_id is not None else "default"
         profile: dict[str, Any] = {"directives": directives}
         # Per-profile WAF rate limiting: the first rate-enabled WafRule in
         # scope owns the counter — same "primary = rules[0]" pick the old
         # HAProxy emit made.
-        rules = coraza_config.rules_for_listener(db, listener_id)
+        rules = waf_directives.rules_for_listener(db, listener_id)
         rate_rule = next((r for r in rules if getattr(r, "rate_enabled", False)), None)
         if rate_rule is not None:
             profile["rate_limit"] = {
@@ -696,7 +696,7 @@ def _error_pages(db: Session) -> dict[str, dict[str, dict[str, str]]]:
 def write_bundle(db: Session, restart: bool = True) -> str:
     """Write ``policy-agent.json`` and optionally signal the agent to reload.
 
-    Replaces ``coraza_config.write_coraza_spoa_config`` — same call contract
+    Replaces ``waf_directives.write_bundle`` — same call contract
     (returns the rendered text), different artifact and reload mechanism.
     """
     from pathlib import Path

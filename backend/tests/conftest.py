@@ -9,7 +9,6 @@ import tempfile
 # open; the engine's connection pool keeps them alive for the test session.
 os.environ["DATABASE_URL"] = "sqlite:///file::memory:?cache=shared&uri=true"
 os.environ["SECRET_KEY"] = "test-secret-key-do-not-use-in-production"
-os.environ.setdefault("CORAZA_SPOA_ENABLED", "true")
 os.environ.setdefault("CAPTCHA_SITE_KEY", "test-site-key")
 os.environ.setdefault("CAPTCHA_SECRET", "test-secret")
 

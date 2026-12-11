@@ -1223,7 +1223,7 @@ class TestSecretPlaceholderFormat:
                 "ha_topology",
                 "haproxy_ha_replicas",
                 "valkey_ha_replicas",
-                "coraza_ha_replicas",
+                "agent_ha_replicas",
                 "haproxy_instances",
                 "haproxy_peer_port",
                 "keepalived_vip",

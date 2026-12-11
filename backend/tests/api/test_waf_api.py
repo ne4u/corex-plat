@@ -3,7 +3,7 @@ from datetime import UTC, datetime
 
 import pytest
 from app.models.models import WafMetric, WafRule
-from app.services import coraza_config, policy_agent
+from app.services import policy_agent
 from tests.factories import (
     make_backend,
     make_listener,
@@ -35,6 +35,8 @@ def test_create_waf_rule(client, db):
     assert res.status_code == 200
     data = res.json()
     assert data["name"] == "new-waf"
+    # Legacy coraza-spoa-era values normalize to 'crs'.
+    assert data["rule_set"] == "crs"
     assert db.query(WafRule).count() == 1
 
 
@@ -759,12 +761,12 @@ def _mock_zip_response(zip_bytes: bytes):
     return resp
 
 
-def test_crs_status_embedded(client, db):
-    """GET /waf/crs/status returns embedded mode when no active version."""
+def test_crs_status_none(client, db):
+    """GET /waf/crs/status returns none mode when no active version."""
     res = client.get("/api/v1/waf/crs/status")
     assert res.status_code == 200
     data = res.json()
-    assert data["mode"] == "embedded"
+    assert data["mode"] == "none"
     assert data["active_version"] is None
 
 
@@ -1041,9 +1043,9 @@ def test_waf_exception_preview_does_not_persist(client, db):
 
 
 def test_reorder_waf_rules(client, db):
-    r1 = client.post("/api/v1/waf-rules", json={"name": "w1", "rule_set": "coraza", "engine": "On"}).json()
-    r2 = client.post("/api/v1/waf-rules", json={"name": "w2", "rule_set": "coraza", "engine": "On"}).json()
-    r3 = client.post("/api/v1/waf-rules", json={"name": "w3", "rule_set": "coraza", "engine": "On"}).json()
+    r1 = client.post("/api/v1/waf-rules", json={"name": "w1", "rule_set": "crs", "engine": "On"}).json()
+    r2 = client.post("/api/v1/waf-rules", json={"name": "w2", "rule_set": "crs", "engine": "On"}).json()
+    r3 = client.post("/api/v1/waf-rules", json={"name": "w3", "rule_set": "crs", "engine": "On"}).json()
     assert [r1["priority"], r2["priority"], r3["priority"]] == [0, 1, 2]
 
     resp = client.put("/api/v1/waf-rules/reorder", json={"ordered_ids": [r3["id"], r1["id"], r2["id"]]})
@@ -1054,10 +1056,10 @@ def test_reorder_waf_rules(client, db):
 
 
 def test_create_waf_rule_after_reorder_appends_at_end(client, db):
-    r1 = client.post("/api/v1/waf-rules", json={"name": "w1", "rule_set": "coraza", "engine": "On"}).json()
-    r2 = client.post("/api/v1/waf-rules", json={"name": "w2", "rule_set": "coraza", "engine": "On"}).json()
+    r1 = client.post("/api/v1/waf-rules", json={"name": "w1", "rule_set": "crs", "engine": "On"}).json()
+    r2 = client.post("/api/v1/waf-rules", json={"name": "w2", "rule_set": "crs", "engine": "On"}).json()
     client.put("/api/v1/waf-rules/reorder", json={"ordered_ids": [r2["id"], r1["id"]]})
-    r3 = client.post("/api/v1/waf-rules", json={"name": "w3", "rule_set": "coraza", "engine": "On"}).json()
+    r3 = client.post("/api/v1/waf-rules", json={"name": "w3", "rule_set": "crs", "engine": "On"}).json()
     rules = client.get("/api/v1/waf-rules").json()
     assert [r["name"] for r in rules] == ["w2", "w1", "w3"]
     assert r3["priority"] == 2

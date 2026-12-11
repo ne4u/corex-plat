@@ -9,7 +9,7 @@ import Waf from '../Waf'
 vi.mock('../../services/api', () => ({
   wafRules: {
     list: vi.fn(() => Promise.resolve({ data: [
-      { id: 1, name: 'block-xss', listener_id: 1, backend_id: null, rule_set: 'coraza', rule_set_version: null, engine: 'On', paranoia_level: 1, action: 'block', enabled: true },
+      { id: 1, name: 'block-xss', listener_id: 1, backend_id: null, rule_set: 'crs', rule_set_version: null, engine: 'On', paranoia_level: 1, action: 'block', enabled: true },
     ] })),
     create: vi.fn(() => Promise.resolve({ data: { id: 2 } })),
     update: vi.fn(() => Promise.resolve({ data: {} })),
@@ -43,7 +43,7 @@ vi.mock('../../services/api', () => ({
     list: vi.fn(() => Promise.resolve({ data: [] })),
   },
   waf: {
-    health: vi.fn(() => Promise.resolve({ data: { status: 'ok', coraza_spoa_reachable: true, config_present: true } })),
+    health: vi.fn(() => Promise.resolve({ data: { status: 'ok', agent_reachable: true, config_present: true } })),
     logs: vi.fn(() => Promise.resolve({ data: [] })),
     ruleVersions: {
       list: vi.fn(() => Promise.resolve({ data: [] })),

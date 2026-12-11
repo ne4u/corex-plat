@@ -114,7 +114,7 @@ _SPECIAL_CASES = [
 ]
 
 # Mutating paths that do NOT affect any generated config file
-# (HAProxy/Coraza/Varnish/MCP bundle/security-list files/risk-rules data).
+# (Angie/policy-agent/Varnish/MCP bundle/security-list files/risk-rules data).
 # Each entry is (method, regex) matched against the path with /api/v1 stripped.
 # Events matching these are marked config_change=False so they don't appear in
 # the audit log "Pending Changes" section (they don't require a config apply).
@@ -208,7 +208,7 @@ _NON_CONFIG_PATHS: list[tuple[str, str]] = [
     ("POST", r"^/mcp/teams/\d+/members$"),
     ("DELETE", r"^/mcp/teams/\d+/members/\d+$"),
     ("POST", r"^/mcp/skills/\d+/versions$"),
-    # --- SSL Labs scans (external API, no HAProxy/Coraza config impact) ---
+    # --- SSL Labs scans (external API, no Angie/WAF config impact) ---
     ("POST", r"^/certificates/\d+/ssllabs/scans$"),
     ("POST", r"^/certificates/\d+/ssllabs/scans/\d+/poll$"),
     ("DELETE", r"^/certificates/\d+/ssllabs/scans/\d+$"),

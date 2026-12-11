@@ -232,10 +232,10 @@ def _write_offsets(state: dict) -> None:
     tail_state.write_offsets(_offset_path(), state)
 
 
-def _signal_coraza_reopen() -> bool:
+def _signal_agent_reopen() -> bool:
     """Ask policy-agent to reopen its log file (SIGHUP → config reload).
 
-    On failure coraza keeps appending to the renamed file — not fatal, since
+    On failure the agent keeps appending to the renamed file — not fatal, since
     Vector and this sampler both read policy-agent.log.1 — but a fresh live
     file is needed for the next rotation.
     """
@@ -372,11 +372,11 @@ def prune_waf_log_file(max_lines: int | None = None) -> int:
     rotated = _rotated_path()
 
     if not os.path.exists(path):
-        # Live file missing but the rotated file is over the limit — coraza
+        # Live file missing but the rotated file is over the limit — the agent
         # is still appending to .1 (a previous reopen signal never landed).
         # Retry the signal so a fresh live file gets created.
         if os.path.exists(rotated) and _count_lines(rotated) > max_lines:
-            _signal_coraza_reopen()
+            _signal_agent_reopen()
         return 0
 
     try:
@@ -398,7 +398,7 @@ def prune_waf_log_file(max_lines: int | None = None) -> int:
             }
         )
 
-        if not _signal_coraza_reopen():
+        if not _signal_agent_reopen():
             logger.warning(
                 "Could not signal policy-agent to reopen %s; it will keep "
                 "appending to %s (Vector + the sampler still read it)",

@@ -20,7 +20,7 @@ class AuditEvent(Base):
     ip_address = Column(String, nullable=True)
     payload = Column(JSON, nullable=True)  # request body (truncated, JSON only)
     snapshot_id = Column(Integer, ForeignKey("config_snapshots.id"), nullable=True, index=True)
-    # True when the action affects generated config (HAProxy/Coraza/Varnish/MCP/
+    # True when the action affects generated config (Angie/policy-agent/Varnish/MCP/
     # security-list/risk-rules). False for non-config actions (theme, user CRUD,
     # captcha key management, logins, cache flush, validation-only, etc.) so the
     # audit log "Pending Changes" section doesn't show them as needing an apply.

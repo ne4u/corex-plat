@@ -442,7 +442,7 @@ SKIP_SETTING_KEYS: set[str] = {
     "ha_topology",
     "haproxy_ha_replicas",
     "valkey_ha_replicas",
-    "coraza_ha_replicas",
+    "agent_ha_replicas",
     "haproxy_instances",
     "haproxy_peer_port",
     "keepalived_vip",
@@ -498,7 +498,7 @@ SINGLETON_INT_KEYS: set[str] = {
     "captcha_valid_seconds",
     "haproxy_ha_replicas",
     "valkey_ha_replicas",
-    "coraza_ha_replicas",
+    "agent_ha_replicas",
     "haproxy_peer_port",
     "keepalived_virtual_router_id",
     "keepalived_priority",
@@ -2809,7 +2809,7 @@ class TerraformExporter:
             "ha_topology",
             "haproxy_ha_replicas",
             "valkey_ha_replicas",
-            "coraza_ha_replicas",
+            "agent_ha_replicas",
             "haproxy_instances",
             "haproxy_peer_port",
             "valkey_sentinel_enabled",
@@ -2831,6 +2831,9 @@ class TerraformExporter:
         keepalived_data = {}
         for k in ha_config_keys:
             v = get_setting(db, k)
+            if v is None and k == "agent_ha_replicas":
+                # Pre-migration DBs may still store it under the old key.
+                v = get_setting(db, "coraza_ha_replicas")
             if v is not None:
                 is_sensitive = k in SENSITIVE_SETTING_KEYS
                 if not is_sensitive or self.include_secrets or self.include_system_secrets:
@@ -2969,7 +2972,7 @@ class TerraformExporter:
             "ha_topology",
             "haproxy_ha_replicas",
             "valkey_ha_replicas",
-            "coraza_ha_replicas",
+            "agent_ha_replicas",
             "haproxy_instances",
             "haproxy_peer_port",
             "valkey_sentinel_enabled",
@@ -2991,6 +2994,9 @@ class TerraformExporter:
         keepalived_data = {}
         for k in ha_config_keys:
             v = get_setting(db, k)
+            if v is None and k == "agent_ha_replicas":
+                # Pre-migration DBs may still store it under the old key.
+                v = get_setting(db, "coraza_ha_replicas")
             if v is not None:
                 is_sensitive = k in SENSITIVE_SETTING_KEYS
                 if not is_sensitive or self.include_secrets or self.include_system_secrets:

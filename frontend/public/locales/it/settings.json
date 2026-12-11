@@ -40,7 +40,7 @@
   },
   "backup": {
     "title": "Backup e ripristino di sistema",
-    "description": "Esporta l'intera configurazione in esecuzione — tutte le tabelle del database, i certificati, le configurazioni coreX/Coraza, le liste di sicurezza, i set di regole WAF, i database GeoIP e la cronologia degli snapshot di configurazione — in un archivio scaricabile. Il ripristino sostituisce lo stato attuale del sistema e ricarica coreX.",
+    "description": "Esporta l'intera configurazione in esecuzione — tutte le tabelle del database, i certificati, le configurazioni coreX/policy-agent, le liste di sicurezza, i set di regole WAF, i database GeoIP e la cronologia degli snapshot di configurazione — in un archivio scaricabile. Il ripristino sostituisce lo stato attuale del sistema e ricarica coreX.",
     "export": {
       "title": "Esporta",
       "exportSecrets": "Esporta segreti (certificati, credenziali DNS, chiave MaxMind, account utente)",

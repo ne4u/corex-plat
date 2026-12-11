@@ -15,7 +15,7 @@ vi.mock('../../services/api', () => ({
     valkey: { available: true },
     docker: { available: true, error: null },
     geoip: { country_db_exists: true, city_db_exists: false, asn_db_exists: true },
-    coraza_spoa: { enabled: true },
+    policy_agent: { enabled: true, available: true, bundle_version: null },
   } })),
   cache: {
     metrics: vi.fn(() => Promise.resolve({ data: { summary: { total_bandwidth_saved: 0 } } })),

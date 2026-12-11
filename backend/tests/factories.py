@@ -110,7 +110,7 @@ def make_waf_rule(
     status_code: int | None = 403,
     engine: str = "On",
     paranoia_level: int = 1,
-    rule_set: str = "coraza",
+    rule_set: str = "crs",
     rule_set_url: str | None = None,
     rule_set_sha256: str | None = None,
     rule_set_auto_update: bool = False,

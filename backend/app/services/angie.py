@@ -53,7 +53,7 @@ from app.models.cache import CacheConfig
 from app.models.proxy import Backend, BackendRule, Listener, Server
 from app.services.emit_helpers import _safe_token, _matches_listener
 from app.services.haproxy_expr import haproxy_acl_to_ast
-from app.services.coraza_config import waf_profile_for_listener
+from app.services.waf_directives import waf_profile_for_listener
 
 logger = logging.getLogger(__name__)
 
@@ -1534,9 +1534,10 @@ def _emit_cipher_directives(listener: Listener, db: Session) -> list[str]:
     """CipherSuite (listener.options.cipher_suite) → ssl_* directives.
 
     HAProxy: `ciphers` / `ciphersuites` / `curves` / `ssl-min-ver` /
-    `no-tls-tickets`. AWS-LC gaps on this build: `ssl_conf_command`
-    unsupported → TLS 1.3 suites aren't configurable (comment);
-    curve names need OpenSSL→AWS-LC translation."""
+    `no-tls-tickets`; hsts_* → more_set_headers. AWS-LC gaps on this
+    build: `ssl_conf_command` unsupported → TLS 1.3 suites aren't
+    configurable (comment); curve names need OpenSSL→AWS-LC
+    translation."""
     from app.models.proxy import CipherSuite
 
     opts = listener.options or {}
@@ -1563,6 +1564,28 @@ def _emit_cipher_directives(listener: Listener, db: Session) -> list[str]:
     protos = _TLS_MIN_TO_PROTOCOLS.get(cipher.min_tls_version or "")
     if protos:
         out.append(f"ssl_protocols  {protos};")
+    if cipher.hsts_enabled:
+        # headers_more, not add_header: a location that sets its own
+        # add_header (cache X-Cache-Status, webp Vary) drops every
+        # inherited one — more_set_headers applies to all responses
+        # incl. errors (HAProxy http-response parity). An explicit
+        # ResponseHeader row on this listener wins; the suite fills
+        # the gap only.
+        from app.models.routing import ResponseHeader
+
+        if any(_matches_listener(h, listener)
+               and (h.header or "").lower() == "strict-transport-security"
+               for h in db.query(ResponseHeader).all()):
+            out.append("# hsts_enabled: Strict-Transport-Security supplied by a response-header rule")
+        else:
+            max_age = 31536000 if cipher.hsts_max_age is None else cipher.hsts_max_age
+            sts = f"max-age={max_age}"
+            if cipher.hsts_include_subdomains:
+                sts += "; includeSubDomains"
+            if cipher.hsts_preload:
+                sts += "; preload"
+            out.append(
+                f'more_set_headers  {_nginx_string("Strict-Transport-Security: " + sts)};')
     return out
 
 

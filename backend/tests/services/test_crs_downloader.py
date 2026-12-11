@@ -358,10 +358,10 @@ def test_prune_crs_snapshots_respects_max(db, monkeypatch):
     assert ids == {3, 4}
 
 
-def test_get_crs_status_embedded_mode(db):
-    """Status returns embedded mode when no active version is set."""
+def test_get_crs_status_none_mode(db):
+    """Status returns none mode when no active version is set."""
     status = get_crs_status(db)
-    assert status["mode"] == "embedded"
+    assert status["mode"] == "none"
     assert status["active_version"] is None
     assert status["files_present"] is False
 

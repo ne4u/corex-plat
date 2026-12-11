@@ -72,7 +72,7 @@ Always call `tools/list` first to discover the exact tool names and their input 
 5. Verify: read `corex://config/status` (should show "applied"), check `corex://system/stats`.
 
 ### WAF / Security
-- `list_waf_rules` / `create_waf_rule` — manage Coraza WAF rules.
+- `list_waf_rules` / `create_waf_rule` — manage WAF rules.
 - Security Lists: `list_network_lists` / `create_network_list` / add entries —
   IP/CIDR, ASN, GeoIP, JA4 fingerprint lists.
 - Security Rules: `list_security_rules` / `create_security_rule` — reference

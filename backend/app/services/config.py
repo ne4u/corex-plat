@@ -298,8 +298,8 @@ def preview_all_configs(db: Session) -> dict[str, str]:
 # ---------------------------------------------------------------------------
 # In-process cache for the /config/status "unapplied" boolean.
 #
-# _config_status_data() regenerates every config artifact (haproxy.cfg,
-# coraza configs, VCL, MCP bundle, vector.toml, all security-list and
+# _config_status_data() regenerates every config artifact (angie.conf,
+# policy-agent bundle, VCL, MCP bundle, vector.toml, all security-list and
 # resp-transform files) and reads every .applied file from disk — far too
 # expensive for the per-tab 10s polling loop. The bool is cached for a few
 # seconds and invalidated eagerly on config-changing requests (audit

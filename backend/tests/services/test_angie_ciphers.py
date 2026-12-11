@@ -1,0 +1,102 @@
+"""CipherSuite → Angie ssl_* / Strict-Transport-Security emission."""
+
+from app.models.proxy import CipherSuite
+from app.models.routing import ResponseHeader
+from app.services import angie
+from tests.factories import make_backend, make_listener, make_server
+
+
+def _suite(db, name="modern", **kw):
+    s = CipherSuite(
+        name=name,
+        baseline="custom",
+        ciphers="ECDHE-RSA-AES128-GCM-SHA256",
+        **kw,
+    )
+    db.add(s)
+    db.flush()
+    return s
+
+
+def _tls_listener(db, cipher_name):
+    backend = make_backend(db)
+    make_server(db, backend.id)
+    return make_listener(
+        db, backend=backend, ssl_enabled=True,
+        options={"cipher_suite": cipher_name})
+
+
+def test_hsts_emitted_for_attached_suite(db):
+    _suite(db)
+    _tls_listener(db, "modern")
+    cfg = angie.generate_config(db)
+    assert ('more_set_headers  "Strict-Transport-Security: '
+            'max-age=31536000; includeSubDomains";') in cfg
+
+
+def test_hsts_preload_flag(db):
+    _suite(db, hsts_preload=True)
+    _tls_listener(db, "modern")
+    cfg = angie.generate_config(db)
+    assert "Strict-Transport-Security: max-age=31536000; includeSubDomains; preload" in cfg
+
+
+def test_hsts_max_age_override(db):
+    _suite(db, hsts_max_age=3600, hsts_include_subdomains=False)
+    _tls_listener(db, "modern")
+    cfg = angie.generate_config(db)
+    assert '"Strict-Transport-Security: max-age=3600"' in cfg
+
+
+def test_hsts_disabled_emits_nothing(db):
+    _suite(db, hsts_enabled=False)
+    _tls_listener(db, "modern")
+    cfg = angie.generate_config(db)
+    assert "Strict-Transport-Security" not in cfg
+
+
+def test_explicit_response_header_wins(db):
+    _suite(db)
+    listener = _tls_listener(db, "modern")
+    db.add(ResponseHeader(
+        name="sts", listener_id=listener.id,
+        header="Strict-Transport-Security", value="max-age=999"))
+    db.flush()
+    cfg = angie.generate_config(db)
+    assert "more_set_headers" not in cfg
+    # the explicit rule still emits its own add_header
+    assert 'add_header  Strict-Transport-Security "max-age=999" always;' in cfg
+
+
+def test_no_suite_no_hsts(db):
+    backend = make_backend(db)
+    make_server(db, backend.id)
+    make_listener(db, backend=backend, ssl_enabled=True)
+    cfg = angie.generate_config(db)
+    assert "Strict-Transport-Security" not in cfg
+
+
+def test_no_hsts_without_tls(db):
+    _suite(db)
+    backend = make_backend(db)
+    make_server(db, backend.id)
+    make_listener(db, backend=backend, ssl_enabled=False,
+                  options={"cipher_suite": "modern"})
+    cfg = angie.generate_config(db)
+    assert "Strict-Transport-Security" not in cfg
+
+
+def test_ciphers_and_min_tls_still_emit(db):
+    _suite(db, min_tls_version="TLSv1.3")
+    _tls_listener(db, "modern")
+    cfg = angie.generate_config(db)
+    assert 'ssl_ciphers  "ECDHE-RSA-AES128-GCM-SHA256";' in cfg
+    assert "ssl_protocols  TLSv1.3;" in cfg
+
+
+def test_quantum_safe_curves(db):
+    _suite(db, quantum_safe=True)
+    _tls_listener(db, "modern")
+    cfg = angie.generate_config(db)
+    assert "ssl_ecdh_curve" in cfg
+    assert "X25519MLKEM768" in cfg

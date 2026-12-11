@@ -1507,9 +1507,9 @@
      "version": 0,
      "block": {
       "attributes": {
-       "coraza_ha_replicas": {
+       "agent_ha_replicas": {
         "type": "number",
-        "description": "Number of Coraza HA replicas.",
+        "description": "Number of policy-agent HA replicas.",
         "description_kind": "plain",
         "optional": true
        },
@@ -4124,7 +4124,7 @@
        },
        "waf": {
         "type": "bool",
-        "description": "Enable the WAF (Coraza) log source.",
+        "description": "Enable the WAF (policy agent) log source.",
         "description_kind": "plain",
         "optional": true
        }
@@ -4238,7 +4238,7 @@
        },
        "engine": {
         "type": "string",
-        "description": "WAF engine (modsecurity/coraza).",
+        "description": "WAF engine mode (On/Off/DetectionOnly).",
         "description_kind": "plain",
         "optional": true
        },

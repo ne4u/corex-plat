@@ -538,7 +538,7 @@ export default function Waf() {
             <h4 className="font-semibold">{t('waf.crs.currentStatus')}</h4>
             {crsStatus ? (
               <div className="grid grid-cols-2 gap-2 text-sm">
-                <div><span className="text-muted-foreground">{t('waf.crs.mode')}</span> <span className={crsStatus.mode === 'filesystem' ? 'text-green-400' : 'text-amber-400'}>{crsStatus.mode === 'filesystem' ? t('waf.crs.modeFilesystem') : t('waf.crs.modeEmbedded')}</span></div>
+                <div><span className="text-muted-foreground">{t('waf.crs.mode')}</span> <span className={crsStatus.mode === 'filesystem' ? 'text-green-400' : 'text-amber-400'}>{crsStatus.mode === 'filesystem' ? t('waf.crs.modeFilesystem') : t('waf.crs.modeNone')}</span></div>
                 <div><span className="text-muted-foreground">{t('waf.crs.activeVersion')}</span> {crsStatus.active_version || <span className="text-muted-foreground">—</span>}</div>
                 <div><span className="text-muted-foreground">{t('waf.crs.pinnedVersion')}</span> {crsStatus.pinned_version || <span className="text-muted-foreground">{t('waf.crs.pinnedLatest')}</span>}</div>
                 <div><span className="text-muted-foreground">{t('waf.crs.filesPresent')}</span> {crsStatus.files_present ? '✓' : '✗'}</div>

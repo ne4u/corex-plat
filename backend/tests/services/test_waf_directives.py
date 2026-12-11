@@ -1,6 +1,6 @@
 import os
 
-from app.services import coraza_config
+from app.services import waf_directives
 from tests.factories import (
     make_backend,
     make_listener,
@@ -17,26 +17,42 @@ def _gen(db):
     agent bundle now carries ``per_listener_directives`` — the same SecLang
     bodies keyed by listener. Joining them reproduces the old haystack.
     """
-    return "\n".join(d for _, d in coraza_config.per_listener_directives(db))
+    return "\n".join(d for _, d in waf_directives.per_listener_directives(db))
 
 
 def _listener_cfg(db, listener_id):
-    for lid, directives in coraza_config.per_listener_directives(db):
+    for lid, directives in waf_directives.per_listener_directives(db):
         if lid == listener_id:
             return directives
     return ""
 
 
+def _use_downloaded_crs(db, tmp_path, monkeypatch, version="4.0.0"):
+    """Point CRS_DIR at tmp_path with a fake extracted CRS tree marked active."""
+    from app.services import crs_downloader
+    from app.services.settings import set_setting
+
+    monkeypatch.setattr(crs_downloader.settings, "CRS_DIR", str(tmp_path))
+    crs_dir = os.path.join(str(tmp_path), version)
+    os.makedirs(os.path.join(crs_dir, "rules"))
+    with open(os.path.join(crs_dir, "crs-setup.conf.example"), "w") as f:
+        f.write("# CRS setup\n")
+    with open(os.path.join(crs_dir, "rules", "REQUEST-901.conf"), "w") as f:
+        f.write("# rule\n")
+    set_setting(db, "crs_active_version", version)
+    return version
+
+
 def test_rules_for_listener_empty(db):
     listener = make_listener(db)
-    assert coraza_config.rules_for_listener(db, listener.id) == []
+    assert waf_directives.rules_for_listener(db, listener.id) == []
 
 
 def test_rules_for_listener_global_no_backend(db):
     backend = make_backend(db)
     listener = make_listener(db, backend=backend)
     make_waf_rule(db, name="global", listener_id=None, backend_id=None)
-    rules = coraza_config.rules_for_listener(db, listener.id)
+    rules = waf_directives.rules_for_listener(db, listener.id)
     assert len(rules) == 1
     assert rules[0].name == "global"
 
@@ -47,7 +63,7 @@ def test_rules_for_listener_global_with_matching_backend(db):
     other_backend = make_backend(db, name="other")
     make_waf_rule(db, name="global-match", listener_id=None, backend_id=backend.id)
     make_waf_rule(db, name="global-no-match", listener_id=None, backend_id=other_backend.id)
-    rules = coraza_config.rules_for_listener(db, listener.id)
+    rules = waf_directives.rules_for_listener(db, listener.id)
     assert len(rules) == 1
     assert rules[0].name == "global-match"
 
@@ -58,7 +74,7 @@ def test_rules_for_listener_specific(db):
     other_listener = make_listener(db, backend=backend, name="other_listener")
     rule = make_waf_rule(db, name="specific", listener_id=listener.id)
     make_waf_rule(db, name="other", listener_id=other_listener.id)
-    rules = coraza_config.rules_for_listener(db, listener.id)
+    rules = waf_directives.rules_for_listener(db, listener.id)
     assert len(rules) == 1
     assert rules[0].id == rule.id
 
@@ -68,7 +84,7 @@ def test_rules_for_listener_merges_specific_and_global(db):
     listener = make_listener(db, backend=backend)
     specific = make_waf_rule(db, name="specific", listener_id=listener.id)
     global_rule = make_waf_rule(db, name="global", listener_id=None)
-    rules = coraza_config.rules_for_listener(db, listener.id)
+    rules = waf_directives.rules_for_listener(db, listener.id)
     assert [r.name for r in rules] == ["specific", "global"]
     assert rules[0].id == specific.id
 
@@ -77,31 +93,31 @@ def test_rules_for_listener_disabled_excluded(db):
     backend = make_backend(db)
     listener = make_listener(db, backend=backend)
     make_waf_rule(db, name="disabled", listener_id=None, enabled=False)
-    assert coraza_config.rules_for_listener(db, listener.id) == []
+    assert waf_directives.rules_for_listener(db, listener.id) == []
 
 
 def test_waf_profile_for_listener_specific(db):
     backend = make_backend(db)
     listener = make_listener(db, backend=backend)
     make_waf_rule(db, name="specific", listener_id=listener.id)
-    assert coraza_config.waf_profile_for_listener(listener.id, db) == f"listener_{listener.id}"
+    assert waf_directives.waf_profile_for_listener(listener.id, db) == f"listener_{listener.id}"
 
 
 def test_waf_profile_for_listener_global(db):
     backend = make_backend(db)
     listener = make_listener(db, backend=backend)
     make_waf_rule(db, name="global", listener_id=None)
-    assert coraza_config.waf_profile_for_listener(listener.id, db) == f"listener_{listener.id}"
+    assert waf_directives.waf_profile_for_listener(listener.id, db) == f"listener_{listener.id}"
 
 
 def test_waf_profile_for_listener_no_rules(db):
     backend = make_backend(db)
     listener = make_listener(db, backend=backend)
-    assert coraza_config.waf_profile_for_listener(listener.id, db) == "default"
+    assert waf_directives.waf_profile_for_listener(listener.id, db) == "default"
 
 
 def test_per_listener_directives_no_rules(db):
-    assert coraza_config.per_listener_directives(db) == []
+    assert waf_directives.per_listener_directives(db) == []
 
 
 def test_per_listener_directives_per_listener_block(db):
@@ -110,8 +126,8 @@ def test_per_listener_directives_per_listener_block(db):
     make_server(db, backend.id)
     make_waf_rule(db, name="waf", listener_id=listener.id)
     cfg = _listener_cfg(db, listener.id)
-    assert "Include @owasp_crs/*.conf" in cfg
-    assert "Include @coraza.conf-recommended" in cfg
+    assert "SecRequestBodyAccess On" in cfg
+    assert "not installed" in cfg
 
 
 def test_per_listener_directives_rate_limit(db):
@@ -326,7 +342,7 @@ def test_exception_global_appears_in_config(db):
     assert r'REQUEST_URI "@rx ^\\/upload\\?n\\=.+$"' in cfg
 
 
-def test_exception_conditional_remove_all_rules(db):
+def test_exception_conditional_remove_all_rules(db, tmp_path, monkeypatch):
     """Conditional "remove" with no rule_id/tag/msg disables the whole engine.
 
     This is the "bypass all security rules when <condition>" case. The correct
@@ -335,6 +351,7 @@ def test_exception_conditional_remove_all_rules(db):
     dropped because _exception_ctl_action returned None when no specific rule
     target was supplied.
     """
+    _use_downloaded_crs(db, tmp_path, monkeypatch)
     backend = make_backend(db)
     listener = make_listener(db, backend=backend)
     rule = make_waf_rule(db, name="waf", listener_id=listener.id)
@@ -351,9 +368,9 @@ def test_exception_conditional_remove_all_rules(db):
     assert 'REQUEST_URI "@contains /upload?n="' in cfg
     # Must precede CRS includes so it takes effect before any CRS rule fires.
     ctl_pos = cfg.find("ctl:ruleEngine=Off")
-    include_pos = cfg.find("Include @owasp_crs")
+    include_pos = cfg.find("Include /app/data/crs/4.0.0/rules/*.conf")
     assert ctl_pos != -1
-    assert include_pos == -1 or ctl_pos < include_pos
+    assert include_pos != -1 and ctl_pos < include_pos
 
 
 def test_exception_global_appears_in_every_app_block(db):
@@ -377,7 +394,7 @@ def test_exception_global_appears_in_every_app_block(db):
     assert cfg.count("ctl:ruleRemoveById=942100") == 2
 
 
-def test_conditional_exception_precedes_crs_includes(db):
+def test_conditional_exception_precedes_crs_includes(db, tmp_path, monkeypatch):
     """Conditional exceptions (ctl:) must appear before CRS Include directives.
 
     ctl:ruleRemoveByTag is a runtime action that only affects rules evaluated
@@ -387,6 +404,7 @@ def test_conditional_exception_precedes_crs_includes(db):
     takes effect, so the exception silently does nothing and the request is
     still blocked (403).
     """
+    _use_downloaded_crs(db, tmp_path, monkeypatch)
     backend = make_backend(db)
     listener = make_listener(db, backend=backend)
     make_waf_rule(db, name="waf", listener_id=listener.id, rule_set="owasp-crs")
@@ -401,7 +419,7 @@ def test_conditional_exception_precedes_crs_includes(db):
     )
     cfg = _gen(db)
     ctl_pos = cfg.find("ctl:ruleRemoveByTag=OWASP_CRS")
-    include_pos = cfg.find("Include @owasp_crs")
+    include_pos = cfg.find("Include /app/data/crs/4.0.0/rules/*.conf")
     assert ctl_pos != -1, "conditional ctl: directive not found in config"
     assert include_pos != -1, "CRS Include directive not found in config"
     assert ctl_pos < include_pos, (
@@ -409,20 +427,21 @@ def test_conditional_exception_precedes_crs_includes(db):
     )
 
 
-def test_unconditional_exception_after_crs_includes(db):
+def test_unconditional_exception_after_crs_includes(db, tmp_path, monkeypatch):
     """Unconditional exceptions (SecRuleRemoveById etc.) appear after includes.
 
     These are config-time directives that work regardless of position, but
     keeping them after the includes matches the CRS convention and avoids
     polluting the pre-include section reserved for runtime ctl: actions.
     """
+    _use_downloaded_crs(db, tmp_path, monkeypatch)
     backend = make_backend(db)
     listener = make_listener(db, backend=backend)
     make_waf_rule(db, name="waf", listener_id=listener.id, rule_set="owasp-crs")
     make_waf_exception(db, waf_rule_id=None, rule_id="942100", action="remove")
     cfg = _gen(db)
     remove_pos = cfg.find("SecRuleRemoveById 942100")
-    include_pos = cfg.find("Include @owasp_crs")
+    include_pos = cfg.find("Include /app/data/crs/4.0.0/rules/*.conf")
     assert remove_pos != -1
     assert include_pos != -1
     assert remove_pos > include_pos
@@ -468,23 +487,23 @@ def test_per_listener_directives_rule_sets(db):
     make_waf_rule(db, name="coraza-rule", listener_id=listener.id, rule_set="coraza")
     make_waf_rule(db, name="owasp-rule", listener_id=listener.id, rule_set="owasp-crs")
     cfg = _gen(db)
-    assert "Include @coraza.conf-recommended" in cfg
-    assert "Include @owasp_crs/*.conf" in cfg
+    assert "SecRequestBodyAccess On" in cfg
+    assert "not installed" in cfg
 
     listener2 = make_listener(db, backend=backend, name="l2")
     make_waf_rule(db, name="custom", listener_id=listener2.id, rule_set="custom")
     # custom-only listener block should not include CRS
-    assert "@owasp_crs" not in _listener_cfg(db, listener2.id)
+    assert "SecRequestBodyAccess" not in _listener_cfg(db, listener2.id)
 
 
 def test_per_listener_directives_crs_rule_set(db):
-    """The 'crs' rule set value triggers CRS includes (same as coraza/owasp-crs)."""
+    """The 'crs' rule set value triggers CRS emit (same as coraza/owasp-crs)."""
     backend = make_backend(db)
     listener = make_listener(db, backend=backend)
     make_waf_rule(db, name="crs-waf", listener_id=listener.id, rule_set="crs")
     cfg = _gen(db)
-    assert "Include @coraza.conf-recommended" in cfg
-    assert "Include @owasp_crs/*.conf" in cfg
+    assert "SecRequestBodyAccess On" in cfg
+    assert "not installed" in cfg
 
 
 def test_per_listener_directives_crs_filesystem_includes(db, tmp_path, monkeypatch):
@@ -506,16 +525,18 @@ def test_per_listener_directives_crs_filesystem_includes(db, tmp_path, monkeypat
     listener = make_listener(db, backend=backend)
     make_waf_rule(db, name="crs-waf", listener_id=listener.id, rule_set="crs")
     cfg = _gen(db)
-    assert "Include @coraza.conf-recommended" in cfg
+    assert "SecRequestBodyAccess On" in cfg
+    assert "SecResponseBodyAccess On" in cfg
     assert "Include /app/data/crs/4.0.0/crs-setup.conf.example" in cfg
     assert "Include /app/data/crs/4.0.0/rules/*.conf" in cfg
-    # Should NOT use embedded includes
-    assert "Include @owasp_crs" not in cfg
-    assert "Include @crs-setup.conf.example" not in cfg
+    # No @-prefixed aliases — zentinel-modsec has no embedded rule set
+    assert "@coraza.conf-recommended" not in cfg
+    assert "@owasp_crs" not in cfg
+    assert "@crs-setup.conf.example" not in cfg
 
 
-def test_per_listener_directives_crs_falls_back_to_embedded(db, tmp_path, monkeypatch):
-    """When active version dir is missing, fall back to embedded includes."""
+def test_per_listener_directives_crs_missing_dir_no_includes(db, tmp_path, monkeypatch):
+    """When the active version dir is missing, no CRS includes are emitted."""
     from app.services import crs_downloader
     from app.services.settings import set_setting
 
@@ -527,19 +548,23 @@ def test_per_listener_directives_crs_falls_back_to_embedded(db, tmp_path, monkey
     listener = make_listener(db, backend=backend)
     make_waf_rule(db, name="crs-waf", listener_id=listener.id, rule_set="crs")
     cfg = _gen(db)
-    assert "Include @coraza.conf-recommended" in cfg
-    assert "Include @crs-setup.conf.example" in cfg
-    assert "Include @owasp_crs/*.conf" in cfg
+    assert "SecRequestBodyAccess On" in cfg
+    assert "not installed" in cfg
+    assert "crs-setup.conf.example" not in cfg
+    assert "rules/*.conf" not in cfg
 
 
-def test_per_listener_directives_crs_no_active_version_uses_embedded(db):
-    """When no active CRS version is set, use embedded includes."""
+def test_per_listener_directives_crs_no_active_version_no_includes(db):
+    """When no active CRS version is set, no CRS includes are emitted."""
     backend = make_backend(db)
     listener = make_listener(db, backend=backend)
     make_waf_rule(db, name="crs-waf", listener_id=listener.id, rule_set="crs")
     cfg = _gen(db)
-    assert "Include @coraza.conf-recommended" in cfg
-    assert "Include @owasp_crs/*.conf" in cfg
+    assert "SecRequestBodyAccess On" in cfg
+    assert "SecResponseBodyAccess On" in cfg
+    assert "not installed" in cfg
+    assert "@coraza.conf-recommended" not in cfg
+    assert "@owasp_crs" not in cfg
 
 
 def test_per_listener_directives_remote_rule_set_not_downloaded(db, tmp_path, monkeypatch):

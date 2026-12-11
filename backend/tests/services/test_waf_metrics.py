@@ -241,7 +241,7 @@ def test_prune_waf_log_file_rotates_by_rename(db, temp_agent_paths, monkeypatch)
     log_path = temp_agent_paths["log"]
 
     signals = []
-    monkeypatch.setattr(waf_metrics, "_signal_coraza_reopen", lambda: signals.append(True) or True)
+    monkeypatch.setattr(waf_metrics, "_signal_agent_reopen", lambda: signals.append(True) or True)
 
     with open(log_path, "w") as f:
         for i in range(5):
@@ -251,7 +251,7 @@ def test_prune_waf_log_file_rotates_by_rename(db, temp_agent_paths, monkeypatch)
 
     moved = waf_metrics.prune_waf_log_file()
     assert moved == 5
-    assert signals == [True]  # coraza was told to reopen the log
+    assert signals == [True]  # agent was told to reopen the log
 
     # The live file was renamed away; .1 holds every rotated line.
     assert not Path(log_path).exists()
@@ -265,10 +265,10 @@ def test_prune_waf_log_file_rotates_by_rename(db, temp_agent_paths, monkeypatch)
 
 
 def test_prune_waf_log_file_warns_when_reopen_fails(db, temp_agent_paths, monkeypatch):
-    """A failed SIGHUP still rotates — coraza keeps appending to .1."""
+    """A failed SIGHUP still rotates — agent keeps appending to .1."""
     monkeypatch.setattr(waf_metrics.settings, "WAF_LOG_RETENTION_LINES", 1)
     log_path = temp_agent_paths["log"]
-    monkeypatch.setattr(waf_metrics, "_signal_coraza_reopen", lambda: False)
+    monkeypatch.setattr(waf_metrics, "_signal_agent_reopen", lambda: False)
 
     with open(log_path, "w") as f:
         f.write("a\nb\n")
@@ -283,7 +283,7 @@ def test_prune_waf_log_file_retries_reopen_when_live_missing(db, temp_agent_path
     log_path = temp_agent_paths["log"]
 
     calls = []
-    monkeypatch.setattr(waf_metrics, "_signal_coraza_reopen", lambda: calls.append(True) or True)
+    monkeypatch.setattr(waf_metrics, "_signal_agent_reopen", lambda: calls.append(True) or True)
 
     with open(log_path + ".1", "w") as f:
         f.write("a\nb\nc\n")

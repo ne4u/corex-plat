@@ -73,8 +73,11 @@ export default function CustomResponsePages() {
         <p className="text-sm text-muted-foreground font-semibold">{t('pages:customResponsePages.templateVars.common')}</p>
         <ul className="text-sm text-muted-foreground list-disc ps-5 space-y-1">
           <li><code className="text-secondary-foreground">{'{{ request_id }}'}</code> — {t('pages:customResponsePages.templateVars.vars.requestId')}</li>
+          <li><code className="text-secondary-foreground">{'{{ waf_unique_id }}'}</code> — {t('pages:customResponsePages.templateVars.vars.wafUniqueId')}</li>
           <li><code className="text-secondary-foreground">{'{{ client_ip }}'}</code> — {t('pages:customResponsePages.templateVars.vars.clientIp')}</li>
           <li><code className="text-secondary-foreground">{'{{ client_port }}'}</code> — {t('pages:customResponsePages.templateVars.vars.clientPort')}</li>
+          <li><code className="text-secondary-foreground">{'{{ frontend_ip }}'}</code> — {t('pages:customResponsePages.templateVars.vars.frontendIp')}</li>
+          <li><code className="text-secondary-foreground">{'{{ frontend_port }}'}</code> — {t('pages:customResponsePages.templateVars.vars.frontendPort')}</li>
           <li><code className="text-secondary-foreground">{'{{ method }}'}</code> — {t('pages:customResponsePages.templateVars.vars.method')}</li>
           <li><code className="text-secondary-foreground">{'{{ uri }}'}</code> — {t('pages:customResponsePages.templateVars.vars.uri')}</li>
           <li><code className="text-secondary-foreground">{'{{ path }}'}</code> — {t('pages:customResponsePages.templateVars.vars.path')}</li>

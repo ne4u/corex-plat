@@ -9,10 +9,14 @@ import { IconButton } from '../components/ui'
 const CIPHER_BASELINES: Record<string, string> = {
   modern: 'ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:DHE-RSA-AES128-GCM-SHA256:DHE-RSA-AES256-GCM-SHA384:DHE-RSA-CHACHA20-POLY1305',
   fips: 'ECDHE-RSA-AES256-GCM-SHA384:ECDHE-RSA-AES128-GCM-SHA256:DHE-RSA-AES256-GCM-SHA384:DHE-RSA-AES128-GCM-SHA256',
-  fedramp: 'ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256',
+  fedramp: 'ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES128-GCM-SHA256',
   pci: 'ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:AES128-GCM-SHA256:AES256-GCM-SHA384',
   custom: '',
 }
+
+// Mirrors _TLS_MIN_TO_PROTOCOLS in backend/app/services/angie.py —
+// these are the only values that produce an ssl_protocols line.
+const TLS_VERSIONS = ['TLSv1.0', 'TLSv1.1', 'TLSv1.2', 'TLSv1.3']
 
 const defaultCiphers = (baseline: string) => CIPHER_BASELINES[baseline] || ''
 
@@ -21,7 +25,7 @@ export default function Ciphers() {
   const { items, reload, loading } = useApiList(ciphers.list)
   const [open, setOpen] = useState(false)
   const [editing, setEditing] = useState<number | null>(null)
-  const initialForm = { name: '', baseline: 'modern', ciphers: defaultCiphers('modern'), tls_options: 'no-sslv3 no-tlsv10 no-tlsv11', min_tls_version: 'TLSv1.2', quantum_safe: false, hsts_enabled: true, hsts_max_age: 31536000, hsts_include_subdomains: true, hsts_preload: false }
+  const initialForm = { name: '', baseline: 'modern', ciphers: defaultCiphers('modern'), min_tls_version: 'TLSv1.2', quantum_safe: false, hsts_enabled: true, hsts_max_age: 31536000, hsts_include_subdomains: true, hsts_preload: false }
   const [form, setForm] = useState<any>(initialForm)
 
   const openAdd = () => { setEditing(null); setForm(initialForm); setOpen(true) }
@@ -60,22 +64,29 @@ export default function Ciphers() {
       )}
       <Modal open={open} onClose={() => setOpen(false)} title={editing ? t('pages:ciphers.modal.editTitle') : t('pages:ciphers.modal.addTitle')}>
         <form onSubmit={submit} className="space-y-3">
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-3 gap-3">
             <div><label className="label">{t('pages:ciphers.modal.name')}</label><input className="input" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} /></div>
             <div><label className="label">{t('pages:ciphers.modal.baseline')}</label><select className="input" value={form.baseline} onChange={e => {
               const baseline = e.target.value
               setForm({ ...form, baseline, ciphers: baseline === 'custom' ? form.ciphers : defaultCiphers(baseline) })
             }}><option value="modern">{t('pages:ciphers.modal.baselineModern')}</option><option value="fips">{t('pages:ciphers.modal.baselineFips')}</option><option value="fedramp">{t('pages:ciphers.modal.baselineFedramp')}</option><option value="pci">{t('pages:ciphers.modal.baselinePci')}</option><option value="custom">{t('pages:ciphers.modal.baselineCustom')}</option></select></div>
-            <div><label className="label">{t('pages:ciphers.modal.minTls')}</label><input className="input" value={form.min_tls_version} onChange={e => setForm({ ...form, min_tls_version: e.target.value })} /></div>
+            <div><label className="label">{t('pages:ciphers.modal.minTls')}</label><select className="input" value={form.min_tls_version} onChange={e => setForm({ ...form, min_tls_version: e.target.value })}>
+              {TLS_VERSIONS.map(v => <option key={v} value={v}>{v}</option>)}
+            </select></div>
             <div><label className="label">{t('pages:ciphers.modal.hstsMaxAge')}</label><input type="number" className="input" value={form.hsts_max_age} onChange={e => setForm({ ...form, hsts_max_age: Number(e.target.value) })} /></div>
           </div>
-          <div><label className="label">{t('pages:ciphers.modal.ciphers')}</label><textarea className="input" rows={2} value={form.ciphers} onChange={e => setForm({ ...form, ciphers: e.target.value })} /></div>
+          <div>
+            <label className="label">{t('pages:ciphers.modal.ciphers')}</label>
+            <textarea className="input" rows={2} value={form.ciphers} onChange={e => setForm({ ...form, ciphers: e.target.value })} />
+            <p className="text-xs text-muted-foreground mt-1">{t('pages:ciphers.modal.ciphersHint')}</p>
+          </div>
           <div className="flex gap-4">
             <label className="flex items-center gap-2"><input type="checkbox" checked={form.quantum_safe} onChange={e => setForm({ ...form, quantum_safe: e.target.checked })} /> {t('pages:ciphers.modal.quantumSafe')}</label>
             <label className="flex items-center gap-2"><input type="checkbox" checked={form.hsts_enabled} onChange={e => setForm({ ...form, hsts_enabled: e.target.checked })} /> {t('pages:ciphers.modal.hsts')}</label>
             <label className="flex items-center gap-2"><input type="checkbox" checked={form.hsts_include_subdomains} onChange={e => setForm({ ...form, hsts_include_subdomains: e.target.checked })} /> {t('pages:ciphers.modal.includeSubdomains')}</label>
             <label className="flex items-center gap-2"><input type="checkbox" checked={form.hsts_preload} onChange={e => setForm({ ...form, hsts_preload: e.target.checked })} /> {t('pages:ciphers.modal.preload')}</label>
           </div>
+          <p className="text-xs text-muted-foreground">{t('pages:ciphers.modal.notes')}</p>
           <button className="btn-primary w-full">{t('pages:ciphers.modal.save')}</button>
         </form>
       </Modal>

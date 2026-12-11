@@ -15,7 +15,7 @@ class RuntimeBackend(ABC):
     """Abstract interface for container/pod management operations.
 
     All methods cover the Docker-SDK call sites previously scattered across
-    ``services/haproxy.py``, ``services/coraza_watcher.py``, and
+    ``services/haproxy.py``, and
     ``api/v1/system.py``. Each implementation (DockerRuntime,
     KubernetesRuntime) provides the same semantics behind this interface.
     """

@@ -40,7 +40,7 @@
   },
   "backup": {
     "title": "Copia de seguridad y restauración del sistema",
-    "description": "Exporta la configuración en ejecución completa — todas las tablas de la base de datos, certificados, configuraciones de coreX/Coraza, listas de seguridad, conjuntos de reglas WAF, bases de datos GeoIP y el historial de snapshots de configuración — en un archivo descargable. La restauración reemplaza el estado actual del sistema y recarga coreX.",
+    "description": "Exporta la configuración en ejecución completa — todas las tablas de la base de datos, certificados, configuraciones de coreX/policy-agent, listas de seguridad, conjuntos de reglas WAF, bases de datos GeoIP y el historial de snapshots de configuración — en un archivo descargable. La restauración reemplaza el estado actual del sistema y recarga coreX.",
     "export": {
       "title": "Exportar",
       "exportSecrets": "Exportar secretos (certificados, credenciales DNS, clave MaxMind, cuentas de usuario)",

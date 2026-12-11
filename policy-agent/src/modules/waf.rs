@@ -1,7 +1,7 @@
 //! WAF — zentinel-modsec profiles keyed by name, selected per request via
 //! the `waf_profile` var in the NOTIFY `vars` KVL (backend emits one
 //! `xngin_var waf_profile` per server block; profile names match
-//! `coraza_config.waf_profile_for_listener` — "listener_<id>" / "default").
+//! `waf_directives.waf_profile_for_listener` — "listener_<id>" / "default").
 //!
 //! Transaction flow is the crs_waf example's: phases 1+2 on
 //! `http-request` streams, 3+4 on `http-response`, response bodies

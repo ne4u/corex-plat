@@ -467,14 +467,14 @@ def get_ha_health(db: Session | None = None) -> dict[str, Any]:
             }
         )
 
-    # Coraza instance health (from HAProxy stats — the coraza backend servers)
-    coraza_health: list[dict[str, Any]] = []
+    # Policy-agent instance health (from HAProxy stats — the agent backend servers)
+    agent_health: list[dict[str, Any]] = []
     try:
         stats = dataplane.get_stats()
         for row in stats:
             backend = row.get("backend_name", "") or row.get("backend", "")
             if backend == "policy-agent":
-                coraza_health.append(
+                agent_health.append(
                     {
                         "name": row.get("server_name", "") or row.get("svname", ""),
                         "state": row.get("status", "") or row.get("state", ""),
@@ -490,7 +490,7 @@ def get_ha_health(db: Session | None = None) -> dict[str, Any]:
         "swarm_mode": getattr(settings, "SWARM_MODE", False),
         "haproxy_instances": haproxy_health,
         "valkey_nodes": valkey_nodes,
-        "coraza_instances": coraza_health,
+        "agent_instances": agent_health,
         "error": None,
     }
 
@@ -545,7 +545,13 @@ def get_ha_config(db: Session) -> dict[str, Any]:
             _get_keepalived_setting(db, "haproxy_ha_replicas", str(settings.HAPROXY_HA_REPLICAS))
         ),
         "valkey_ha_replicas": int(_get_keepalived_setting(db, "valkey_ha_replicas", str(settings.VALKEY_HA_REPLICAS))),
-        "coraza_ha_replicas": int(_get_keepalived_setting(db, "coraza_ha_replicas", str(settings.CORAZA_HA_REPLICAS))),
+        "agent_ha_replicas": int(
+            _get_keepalived_setting(
+                db,
+                "agent_ha_replicas",
+                _get_keepalived_setting(db, "coraza_ha_replicas", str(settings.AGENT_HA_REPLICAS)),
+            )
+        ),
         "haproxy_instances": [inst.to_dict() for inst in instances],
         "haproxy_peer_port": settings.HAPROXY_PEER_PORT,
         "keepalived": keepalived,
@@ -575,8 +581,9 @@ def update_ha_config(db: Session, update: dict[str, Any]) -> None:
     if "valkey_ha_replicas" in update and update["valkey_ha_replicas"] is not None:
         set_setting(db, "valkey_ha_replicas", str(update["valkey_ha_replicas"]))
 
-    if "coraza_ha_replicas" in update and update["coraza_ha_replicas"] is not None:
-        set_setting(db, "coraza_ha_replicas", str(update["coraza_ha_replicas"]))
+    agent_replicas = update.get("agent_ha_replicas", update.get("coraza_ha_replicas"))
+    if agent_replicas is not None:
+        set_setting(db, "agent_ha_replicas", str(agent_replicas))
 
     if "haproxy_instances" in update and update["haproxy_instances"] is not None:
         instances = [HaproxyInstance.from_dict(d) if isinstance(d, dict) else d for d in update["haproxy_instances"]]

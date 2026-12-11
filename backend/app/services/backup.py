@@ -1,6 +1,6 @@
 """Full-system export/restore for coreX Manager.
 
-Bundles the running configuration (all DB tables, cert files, generated HAProxy/Coraza
+Bundles the running configuration (all DB tables, cert files, generated Angie/WAF
 configs, security list files, CRS/custom WAF rule sets, GeoIP databases, and config
 snapshot history) into a downloadable ZIP archive with optional AES (Fernet) password
 protection. Restore accepts an uploaded archive and replaces the running configuration.
@@ -317,7 +317,7 @@ def _collect_files(
     files: list[tuple[str, str]] = []
     dirs: list[tuple[str, str]] = []
 
-    # HAProxy + Coraza config files.
+    # Angie + WAF config files.
     files.append((settings.ANGIE_CONFIG_PATH, "config/angie.conf"))
     files.append((f"{settings.ANGIE_CONFIG_PATH}.applied", "config/angie.conf.applied"))
     files.append((settings.POLICY_AGENT_CONFIG_PATH, "config/policy-agent.json"))
