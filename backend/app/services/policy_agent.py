@@ -42,6 +42,44 @@ def _get_setting(db: Session | None, key: str, default: Any = None) -> Any:
         return default
 
 
+_BUNDLE_VERSION_KEY = "policy_agent_bundle_version"
+
+
+def current_bundle_version(db: Session | None) -> int:
+    """Version stamp of the last applied bundle.
+
+    Persisted in the settings table so it is stable across regenerations —
+    the config-status check regenerates the bundle and diffs it against the
+    ``.applied`` snapshot, so a wall-clock version would report permanent
+    drift. ``angie.write_config`` bumps it via ``set_bundle_version`` after
+    the artifacts are durably written.
+    """
+    raw = _get_setting(db, _BUNDLE_VERSION_KEY, None)
+    if raw is not None:
+        try:
+            return int(str(raw))
+        except (TypeError, ValueError):
+            return 0
+    # Pre-version-persistence installs: adopt the version stamped into the
+    # existing .applied snapshot (a wall-clock value) so the next regen
+    # doesn't report a spurious version-only diff.
+    try:
+        from pathlib import Path
+
+        applied = Path(f"{settings.POLICY_AGENT_CONFIG_PATH}.applied")
+        if applied.exists():
+            return int(json.loads(applied.read_text()).get("version") or 0)
+    except Exception:
+        pass
+    return 0
+
+
+def set_bundle_version(db: Session, version: int) -> None:
+    """Record ``version`` as the applied bundle version (apply path only)."""
+    from app.services.settings import set_setting
+    set_setting(db, _BUNDLE_VERSION_KEY, str(version))
+
+
 # ------------------------------------------------------------------
 # WAF profiles — one per enabled WafRule listener scope. The directive
 # content is the same SecLang coraza_config.py emits today; the agent
@@ -477,13 +515,15 @@ def _resp_transform(db: Session) -> dict[str, Any]:
     }
 
 
-def generate_bundle(db: Session) -> str:
-    """Render the full bundle JSON (pretty-printed for config diffing)."""
-    import time
+def generate_bundle(db: Session, version: int | None = None) -> str:
+    """Render the full bundle JSON (pretty-printed for config diffing).
 
+    ``version`` defaults to the persisted applied version — regenerated
+    output only differs from ``.applied`` when real config changed.
+    """
     waf = _waf_profiles(db)
     bundle: dict[str, Any] = {
-        "version": int(time.time()),
+        "version": current_bundle_version(db) if version is None else version,
         "waf_profiles": waf.get("profiles", {}),
         "waf_default_profile": waf.get("default_profile"),
         "security_rules": _security_rules(db),

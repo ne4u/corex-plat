@@ -35,8 +35,8 @@
       "disabled": "अक्षम",
       "available": "उपलब्ध",
       "notAvailable": "अनुपलब्ध",
-      "angieApi": "coreX सॉकेट",
-      "policyAgent": "Coraza SPOA"
+      "angieApi": "Angie स्थिति API",
+      "policyAgent": "xngin Agent"
     },
     "serverTableHeaders": {
       "backend": "बैकएंड",

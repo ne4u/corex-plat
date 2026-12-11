@@ -35,8 +35,8 @@
       "disabled": "已禁用",
       "available": "可用",
       "notAvailable": "不可用",
-      "angieApi": "coreX套接字",
-      "policyAgent": "Coraza SPOA"
+      "angieApi": "Angie 状态 API",
+      "policyAgent": "xngin Agent"
     },
     "serverTableHeaders": {
       "backend": "后端",

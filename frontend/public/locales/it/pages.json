@@ -35,8 +35,8 @@
       "disabled": "Disabilitato",
       "available": "Disponibile",
       "notAvailable": "Non disponibile",
-      "angieApi": "Socket coreX",
-      "policyAgent": "Coraza SPOA"
+      "angieApi": "API di stato Angie",
+      "policyAgent": "xngin Agent"
     },
     "serverTableHeaders": {
       "backend": "Backend",

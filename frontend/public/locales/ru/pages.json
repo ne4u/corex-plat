@@ -35,8 +35,8 @@
       "disabled": "Выключено",
       "available": "Доступно",
       "notAvailable": "Недоступно",
-      "angieApi": "Сокет coreX",
-      "policyAgent": "Coraza SPOA"
+      "angieApi": "API статуса Angie",
+      "policyAgent": "xngin Agent"
     },
     "serverTableHeaders": {
       "backend": "Бэкенд",

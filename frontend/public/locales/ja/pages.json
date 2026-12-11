@@ -35,8 +35,8 @@
       "disabled": "無効",
       "available": "利用可能",
       "notAvailable": "利用不可",
-      "angieApi": "coreXソケット",
-      "policyAgent": "Coraza SPOA"
+      "angieApi": "Angie ステータス API",
+      "policyAgent": "xngin Agent"
     },
     "serverTableHeaders": {
       "backend": "バックエンド",

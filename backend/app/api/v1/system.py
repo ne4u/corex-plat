@@ -54,6 +54,12 @@ def _angie_reachable() -> tuple[bool, str | None]:
         return False, "ANGIE_API_URL not set"
     try:
         req = urllib.request.Request(url + "/", headers={"Accept": "application/json"})
+        user = getattr(settings, "ANGIE_STATS_USER", "")
+        if user:
+            import base64
+
+            cred = base64.b64encode(f"{user}:{getattr(settings, 'ANGIE_STATS_PASS', '')}".encode()).decode()
+            req.add_header("Authorization", f"Basic {cred}")
         with urllib.request.urlopen(req, timeout=3) as resp:
             return resp.status < 500, None
     except Exception as exc:
@@ -93,15 +99,27 @@ def system_health(
         "asn_db_exists": os.path.exists(settings.ASN_DB_PATH) if hasattr(settings, "ASN_DB_PATH") else False,
     }
 
-    # Policy agent enabled (WAF profile runs inside it)
+    # xngin policy agent — real health probe via the debug API (the WAF
+    # profile runs inside it; /debug/stats also reports the loaded bundle).
     agent_enabled = bool(getattr(settings, "WAF_ENABLED", True))
+    agent_stats: Any = None
+    try:
+        from ...services.stick_tables import _agent_get
+
+        agent_stats = _agent_get("/debug/stats")
+    except Exception:
+        agent_stats = None
 
     return {
         "angie_api": {"available": angie_ok, "url": settings.ANGIE_API_URL},
         "valkey": {"available": valkey},
         "docker": {"available": rt_desc.get("available", False), "error": rt_desc.get("error")},
         "geoip": geoip,
-        "policy_agent": {"enabled": agent_enabled},
+        "policy_agent": {
+            "enabled": agent_enabled,
+            "available": isinstance(agent_stats, dict),
+            "bundle_version": (agent_stats or {}).get("bundle_version") if isinstance(agent_stats, dict) else None,
+        },
     }
 
 

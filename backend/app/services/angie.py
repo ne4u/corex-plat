@@ -1844,11 +1844,19 @@ def generate_status_server(ctx: "_GenCtx", db: Session) -> str:
     """Status/api endpoint on :8404 — parity with the HAProxy stats
     listener + prometheus exporter. The /_purge/<zone> locations serve
     the cache_purge module (PURGE method only, loopback/nets ACL)."""
+    # Bootstrap parity: when stats credentials are configured the
+    # entrypoint writes /etc/angie/.htpasswd — gate the status tree on it.
+    status_body = ["api /status/;"]
+    if getattr(settings, "ANGIE_STATS_USER", "") and getattr(settings, "ANGIE_STATS_PASS", ""):
+        status_body += [
+            'auth_basic  "status";',
+            "auth_basic_user_file  /etc/angie/.htpasswd;",
+        ]
     return _block("server", "\n".join([
         "listen  8404;",
         "server_name  _;",
         "status_zone  corex_status;",
-        _block("location /status/", "api /status/;"),
+        _block("location /status/", "\n".join(status_body)),
         _block("location /prometheus", "prometheus all;"),
         _block("location /healthz", 'return 200 "angie OK\\n";'),
         *generate_purge_locations(db, ctx),
@@ -2058,8 +2066,19 @@ def write_config(
     from app.services import policy_agent
 
     with _config_write_locked():
+        # .lst files feed generation (the real_ip emit reads them) AND the
+        # config-status comparison — refresh from the DB before generating
+        # so both sides agree (the haproxy flow wrote them at this point).
+        try:
+            from .security_lists import write_security_list_files
+
+            write_security_list_files(db)
+        except Exception as e:
+            logger.warning("Failed to write security list files: %s", e)
+
         config_text = generate_config(db)
-        bundle_text = policy_agent.generate_bundle(db)
+        bundle_version = policy_agent.current_bundle_version(db) + 1
+        bundle_text = policy_agent.generate_bundle(db, version=bundle_version)
 
         cfg_path = Path(settings.ANGIE_CONFIG_PATH)
         bundle_path = Path(settings.POLICY_AGENT_CONFIG_PATH)
@@ -2071,6 +2090,13 @@ def write_config(
 
         # Side-artifacts that config_status compares — written alongside the
         # two main artifacts just like the haproxy flow did.
+        try:
+            from .resp_transform import write_resp_transform_files
+
+            write_resp_transform_files(db)
+        except Exception as e:
+            logger.warning("Failed to write resp-transform files: %s", e)
+
         try:
             from .mcp_config import write_applied_mcp_bundle, write_config_bundle
             from .settings import get_setting as _get_setting
@@ -2116,6 +2142,10 @@ def write_config(
                 fh.write(text)
             os.replace(tmp, path)
             Path(f"{path}.applied").write_text(text)
+
+        # Persist the bumped bundle version only after the artifacts are on
+        # disk — a failed apply leaves the stored version matching .applied.
+        policy_agent.set_bundle_version(db, bundle_version)
 
         # Swarm/HA: the local write only lands on this node's volume —
         # push both artifacts to every instance's receiver so each

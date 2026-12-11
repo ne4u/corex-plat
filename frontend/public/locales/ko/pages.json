@@ -35,8 +35,8 @@
       "disabled": "비활성화",
       "available": "사용 가능",
       "notAvailable": "사용 불가",
-      "angieApi": "coreX 소켓",
-      "policyAgent": "Coraza SPOA"
+      "angieApi": "Angie 상태 API",
+      "policyAgent": "xngin Agent"
     },
     "serverTableHeaders": {
       "backend": "백엔드",

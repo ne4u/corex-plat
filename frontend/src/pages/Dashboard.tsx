@@ -207,9 +207,9 @@ export default function Dashboard() {
               />
               <HealthRow
                 label={t('pages:dashboard.healthChecks.policyAgent')}
-                ok={health.policy_agent?.enabled}
-                okText={t('pages:dashboard.healthChecks.enabled')}
-                failText={t('pages:dashboard.healthChecks.disabled')}
+                ok={health.policy_agent?.available}
+                okText={t('pages:dashboard.healthChecks.available')}
+                failText={t('pages:dashboard.healthChecks.notAvailable')}
               />
               <div className="pt-2 border-t border-border">
                 <p className="text-xs text-muted-foreground mb-2">{t('pages:dashboard.healthChecks.geoipDatabases')}</p>

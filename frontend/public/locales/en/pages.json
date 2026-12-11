@@ -36,7 +36,7 @@
       "available": "Available",
       "notAvailable": "Not Available",
       "angieApi": "Angie Status API",
-      "policyAgent": "Policy Agent"
+      "policyAgent": "xngin Agent"
     },
     "serverTableHeaders": {
       "backend": "Backend",

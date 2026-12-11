@@ -38,6 +38,10 @@ class Settings(BaseSettings):
     ANGIE_API_URL: str = "http://angie:8404/status/"
     ANGIE_CONTAINER_NAME: str = "angie"
     ANGIE_BINARY_PATH: str = "/usr/sbin/angie"
+    # Optional basic-auth on the /status/ API tree (entrypoint writes
+    # /etc/angie/.htpasswd when both are set).
+    ANGIE_STATS_USER: str = ""
+    ANGIE_STATS_PASS: str = ""
 
     # Unified policy agent (replaces coraza-spoa)
     POLICY_AGENT_CONFIG_PATH: str = "data/policy-agent.json"
