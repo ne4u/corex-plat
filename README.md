@@ -4,13 +4,13 @@
 
 **Website: [www.corex.app](https://www.corex.app)**
 
-A full-featured control plane, data plane, and modern web GUI for HAProxy —
+A full-featured control plane, data plane, and modern web GUI for Angie —
 load balancing, TLS, WAF, caching, bot protection, and API security, managed
 from one place.
 
-The coreX Platform generates and hot-reloads HAProxy configuration from a friendly
-UI/REST API, and orchestrates the surrounding data-plane services (Coraza WAF,
-Varnish disk cache, Valkey, CAPTCHA) via Docker Compose.
+The coreX Platform generates and hot-reloads Angie configuration from a friendly
+UI/REST API, and orchestrates the surrounding data-plane services (Rust policy
+agent for WAF/rate limiting/bans, Valkey, CAPTCHA) via Docker Compose.
 
 ## Features
 
@@ -21,7 +21,7 @@ Varnish disk cache, Valkey, CAPTCHA) via Docker Compose.
 - **Cipher suite baselines** (FIPS, FedRAMP, PCI, Modern, Custom) with HSTS options
 
 ### Security
-- **WAF** — Coraza SPOA with OWASP Core Rule Set: rule management, exceptions, per-path/method/content-type rules, snapshots and restore
+- **WAF** — OWASP CRS-compatible rule engine in the policy agent: rule management, exceptions, per-path/method/content-type rules, snapshots and restore
 - **Security Lists** — named IP/CIDR, ASN, GeoIP country, and JA4 TLS-fingerprint lists with dynamic feed ingestion and auto-apply
 - **Security Rules** — ordered, first-match-wins rules with a full expression language (allow/block/skip actions, custom error pages)
 - **Pattern Lists** for regex matching
@@ -32,13 +32,13 @@ Varnish disk cache, Valkey, CAPTCHA) via Docker Compose.
 - **Fingerprinting** — JA4 TLS fingerprints and HTTP request fingerprints (native Rust/Lua modules)
 
 ### Performance
-- **Two-tier caching** — HAProxy in-memory cache plus Varnish-backed disk cache, driven by ordered cacheability rules
+- **Caching** — Angie `proxy_cache` zones per backend (shared-memory keys, optional disk storage) driven by ordered cacheability rules, with on-demand purge
 - **Response compression** — Brotli, Zstandard, and Gzip via a native Rust module
 - **Image-to-WebP conversion** on the fly, negotiated from the `Accept` header
 - **Response transforms** — body rewriting, masking, and tokenization
 
 ### Operations
-- **Dashboards** — HAProxy metrics, WAF events, cache performance, with time-range selection
+- **Dashboards** — Angie metrics, WAF events, cache performance, with time-range selection
 - **Live log viewer** with GeoIP enrichment and expandable request details
 - **Audit log** of configuration changes with pending/applied tracking
 - **Config lifecycle** — diff viewer, validate, apply, revert, and rollback to snapshots
@@ -57,7 +57,7 @@ multi-arch container images published by CI for the exact commit (building
 locally only when no prebuilt image exists), and starts the stack:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/ne4u/corex_manager/main/install.sh -o corex-install.sh
+curl -fsSL https://raw.githubusercontent.com/ne4u/corex-plat/main/install.sh -o corex-install.sh
 chmod +x corex-install.sh
 sudo ./corex-install.sh install --target compose
 ```
@@ -92,7 +92,7 @@ for Swarm installation, uninstall details, installer options, backups, and updat
 - Web UI: [https://localhost:3443](https://localhost:3443)
 - API: [https://localhost:8000](https://localhost:8000)
 - CAPTCHA: [http://localhost:3001](http://localhost:3001)
-- Managed HAProxy: ports 80/443
+- Managed Angie: ports 80/443
 
 Log in with username `admin`. If you did not provide `ADMIN_PASSWORD` before
 the first install, the installer writes a generated password to the root-only
@@ -133,7 +133,7 @@ cd frontend && npm test        # frontend
 | `api` | FastAPI control plane: config generation, cert manager, metrics samplers, task queue |
 | `angie` | Angie data plane (nginx fork): TLS, HTTP/2+3, GeoIP, compression, WebP, caching |
 | `frontend` | React + Vite + TailwindCSS management GUI |
-| `policy-agent` | XNAP policy agent (Rust): security rules, Coraza WAF, rate limits, Page Protect |
+| `policy-agent` | XNAP policy agent (Rust): security rules, WAF (OWASP CRS), rate limits, Page Protect |
 | `valkey` | Cache, rate limiting, sessions, task queue |
 | `postgres` | Primary database (SQLite also supported for development) |
 | `cap` | Built-in CAPTCHA service (optional) |

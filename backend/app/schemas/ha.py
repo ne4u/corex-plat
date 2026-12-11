@@ -86,6 +86,9 @@ class HaConfigResponse(BaseModel):
     haproxy_ha_replicas: int = 1
     valkey_ha_replicas: int = 1
     agent_ha_replicas: int = 1
+    # Deprecated echo of agent_ha_replicas so older terraform-provider-corex
+    # releases (which only decode coraza_ha_replicas) don't read 0 and drift.
+    coraza_ha_replicas: int = 1
     haproxy_instances: list[HaproxyInstance] = []
     haproxy_peer_port: int = 10000
     keepalived: KeepalivedConfig = KeepalivedConfig()

@@ -5,7 +5,7 @@
 Please report suspected security vulnerabilities privately — do **not** open a
 public GitHub issue.
 
-- Use GitHub's [private vulnerability reporting](https://github.com/ne4u/corex_manager/security/advisories/new), or
+- Use GitHub's [private vulnerability reporting](https://github.com/ne4u/corex-plat/security/advisories/new), or
 - Email **akauffman@ne4u.com**
 
 Include a description of the issue, steps to reproduce, and the affected

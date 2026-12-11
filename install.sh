@@ -2,7 +2,7 @@
 # coreX Manager on-host installer/updater.
 #
 # This script is intentionally distributed as a file to inspect and run:
-#   curl -fsSL https://raw.githubusercontent.com/ne4u/corex_manager/main/install.sh -o corex-install.sh
+#   curl -fsSL https://raw.githubusercontent.com/ne4u/corex-plat/main/install.sh -o corex-install.sh
 #   chmod +x corex-install.sh
 #   sudo ./corex-install.sh install --target compose
 #
@@ -11,7 +11,7 @@
 set -euo pipefail
 IFS=$'\n\t'
 
-REPO="ne4u/corex_manager"
+REPO="ne4u/corex-plat"
 DEFAULT_INSTALL_DIR="/opt/corex_manager"
 STATE_FILENAME=".corex-install-state"
 
@@ -384,6 +384,27 @@ append_missing_env_keys() {
     rm -f "$tmp_missing"
 }
 
+# Carry values forward across .env.example key renames so upgraded
+# installations keep customized settings. Runs before append_missing_env_keys
+# so a migrated key is not re-added with the example default.
+migrate_renamed_env_keys() {
+    local env_file="$1" pair old new value
+    for pair in \
+        CORAZA_HA_REPLICAS:AGENT_HA_REPLICAS \
+        SWARM_HAPROXY_IMAGE:SWARM_ANGIE_IMAGE \
+        SWARM_HAPROXY_REPLICAS:SWARM_ANGIE_REPLICAS \
+        SWARM_CORAZA_REPLICAS:SWARM_AGENT_REPLICAS
+    do
+        old="${pair%%:*}"
+        new="${pair##*:}"
+        value=$(env_get "$old" "$env_file")
+        if [ -n "$value" ] && ! env_has_key "$new" "$env_file"; then
+            set_env "$new" "$value" "$env_file"
+            log "Migrated $old -> $new in $env_file"
+        fi
+    done
+}
+
 state_get() {
     env_get "$1" "$2"
 }
@@ -545,6 +566,7 @@ create_or_update_env() {
         fi
     else
         log "Using existing .env file; existing secrets and values will be preserved."
+        migrate_renamed_env_keys "$env_file"
         append_missing_env_keys "$example" "$env_file"
     fi
 

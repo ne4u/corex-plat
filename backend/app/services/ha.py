@@ -537,6 +537,14 @@ def get_ha_config(db: Session) -> dict[str, Any]:
     sentinel_hosts_raw = _get_keepalived_setting(db, "valkey_sentinel_hosts", settings.VALKEY_SENTINEL_HOSTS or "")
     sentinel_hosts = [h.strip() for h in sentinel_hosts_raw.split(",") if h.strip()]
 
+    agent_replicas = int(
+        _get_keepalived_setting(
+            db,
+            "agent_ha_replicas",
+            _get_keepalived_setting(db, "coraza_ha_replicas", str(settings.AGENT_HA_REPLICAS)),
+        )
+    )
+
     return {
         "ha_enabled": ha_enabled,
         "swarm_mode": getattr(settings, "SWARM_MODE", False),
@@ -545,13 +553,8 @@ def get_ha_config(db: Session) -> dict[str, Any]:
             _get_keepalived_setting(db, "haproxy_ha_replicas", str(settings.HAPROXY_HA_REPLICAS))
         ),
         "valkey_ha_replicas": int(_get_keepalived_setting(db, "valkey_ha_replicas", str(settings.VALKEY_HA_REPLICAS))),
-        "agent_ha_replicas": int(
-            _get_keepalived_setting(
-                db,
-                "agent_ha_replicas",
-                _get_keepalived_setting(db, "coraza_ha_replicas", str(settings.AGENT_HA_REPLICAS)),
-            )
-        ),
+        "agent_ha_replicas": agent_replicas,
+        "coraza_ha_replicas": agent_replicas,
         "haproxy_instances": [inst.to_dict() for inst in instances],
         "haproxy_peer_port": settings.HAPROXY_PEER_PORT,
         "keepalived": keepalived,

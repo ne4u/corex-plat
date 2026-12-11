@@ -19,7 +19,7 @@ The curl command only downloads the script. Inspect it before running it; do
 not pipe it directly into a shell:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/ne4u/corex_manager/main/install.sh -o corex-install.sh
+curl -fsSL https://raw.githubusercontent.com/ne4u/corex-plat/main/install.sh -o corex-install.sh
 chmod +x corex-install.sh
 sudo ./corex-install.sh install --target compose
 ```

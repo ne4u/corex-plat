@@ -1513,6 +1513,14 @@
         "description_kind": "plain",
         "optional": true
        },
+       "coraza_ha_replicas": {
+        "type": "number",
+        "description": "Deprecated alias for agent_ha_replicas (legacy coraza-spoa naming). Prefer agent_ha_replicas.",
+        "description_kind": "plain",
+        "optional": true,
+        "deprecated": true,
+        "deprecation_message": "Use agent_ha_replicas instead."
+       },
        "ha_enabled": {
         "type": "bool",
         "description": "Master toggle for HA.",
