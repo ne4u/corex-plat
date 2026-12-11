@@ -31,7 +31,7 @@ maxminddb = "0.26"
 dashmap = "6"
 arc-swap = "1"
 
-# API Armor vendored crates (from haproxy/api-armor — the Lua binding
+# API Armor vendored crates (ported from corex_manager's haproxy/api-armor — the Lua binding
 # was stripped; pure Rust logic only).
 sha2 = "0.10"
 hmac = "0.12"

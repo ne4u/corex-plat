@@ -5,9 +5,8 @@ write it to the shared data volume during ``write_config`` without needing
 the ``haproxy/`` source directory (which is only present in the HAProxy
 build context, not the backend container).
 
-The source of truth is ``haproxy/page-protect-beacon.js`` in the repo root.
-The minified version is ``haproxy/page-protect-beacon.min.js``.
-If you edit either file, copy the content here too.
+``BEACON_JS`` here is the sole source of truth — the ``haproxy/``
+source directory it was originally generated from is no longer in the repo.
 """
 
 BEACON_JS = """\

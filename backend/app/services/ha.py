@@ -110,7 +110,7 @@ def get_haproxy_instances(db: Session | None = None) -> list[HaproxyInstance]:
 
     Priority: DB setting ``haproxy_instances`` → env ``HAPROXY_INSTANCES``.
     When HA is disabled or no instances are configured, falls back to a
-    single instance derived from ``DATAPLANE_API_URL`` with name "corex".
+    single instance derived from ``REMOTE_NODE_API_*`` with name "angie".
     """
     raw: str | None = None
     if db is not None:

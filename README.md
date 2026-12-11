@@ -131,10 +131,9 @@ cd frontend && npm test        # frontend
 | Service | Role |
 |---------|------|
 | `api` | FastAPI control plane: config generation, cert manager, metrics samplers, task queue |
-| `corex` | HAProxy data plane with native Rust/Lua modules (GeoIP, compression, fingerprinting, WebP) |
+| `angie` | Angie data plane (nginx fork): TLS, HTTP/2+3, GeoIP, compression, WebP, caching |
 | `frontend` | React + Vite + TailwindCSS management GUI |
-| `coraza-spoa` | Coraza WAF engine (HAProxy SPOE filter) |
-| `varnish` | Disk cache tier |
+| `policy-agent` | XNAP policy agent (Rust): security rules, Coraza WAF, rate limits, Page Protect |
 | `valkey` | Cache, rate limiting, sessions, task queue |
 | `postgres` | Primary database (SQLite also supported for development) |
 | `cap` | Built-in CAPTCHA service (optional) |
@@ -149,10 +148,10 @@ cd frontend && npm test        # frontend
 │   ├── core/           # config, database, valkey client
 │   ├── db/             # Alembic migrations
 │   ├── models/         # SQLAlchemy models
-│   └── services/       # HAProxy config generation, certs, metrics, WAF, tasks
+│   └── services/       # Angie config generation, policy bundle, certs, metrics, WAF, tasks
 ├── frontend/           # React management GUI
-├── haproxy/            # HAProxy image, Rust/Lua native modules
-├── coraza-spoa/        # Coraza WAF configuration
+├── angie/              # Angie dataplane image (Dockerfile, entrypoint, receiver, keepalived)
+├── policy-agent/       # XNAP policy agent (Rust — rules, WAF, rate limits, Page Protect)
 ├── mcp-server/         # MCP server for AI-driven management
 ├── mcp-gateway/        # multi-tenant MCP gateway
 ├── shared/             # code shared between backend and gateway

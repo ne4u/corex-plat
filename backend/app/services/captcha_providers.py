@@ -37,8 +37,9 @@ def compute_cv_binding_hash(ip: str, user_agent: str, ja4: str) -> str:
       - JA4 TLS fingerprint (forwarded via X-JA4-Fingerprint, empty for
         plaintext listeners or when JA4 is disabled)
 
-    The same algorithm is implemented in haproxy/lua/captcha_ctx.lua
-    (captcha_validate_cookie) and MUST stay in sync. The format is:
+    The same algorithm is implemented in the policy-agent's captcha
+    module (policy-agent/src/modules/captcha.rs) and MUST stay in sync.
+    The format is:
 
         sha256(f"{ip}\\n{user_agent}\\n{ja4}")  → first 32 hex chars (128 bits)
 

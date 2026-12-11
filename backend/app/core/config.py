@@ -188,10 +188,9 @@ class Settings(BaseSettings):
     # When disabled, falls back to native geoip2 converter, then map_ip files.
     GEOIP_LUA_MODULE_ENABLED: bool = True
     GEOIP_LUA_RELOAD_INTERVAL_SECONDS: int = 3600  # 1h hot-reload cycle
-    # HAProxy map_ip fallback files (legacy last-resort when the Rust Lua module
-    # is disabled AND HAProxy lacks the geoip2 converter).
-    # Populated by write_haproxy_maps() in services/geoip.py and seeded empty by
-    # haproxy/entrypoint.sh. Relative paths resolve to /app/data/... in-container.
+    # Legacy HAProxy map_ip fallback paths — only referenced by the dead
+    # map_ip branch of security_rules._resolve_field (kept for validation).
+    # The Angie stack reads MMDBs directly via ngx_http_geoip2_module.
     GEOIP_COUNTRY_MAP_PATH: str = "data/geo_country.map"
     GEOIP_ASN_MAP_PATH: str = "data/geo_asn.map"
     LOG_LEVEL: str = "INFO"
@@ -520,15 +519,15 @@ class Settings(BaseSettings):
     VALKEY_HA_REPLICAS: int = 1
     CORAZA_HA_REPLICAS: int = 1
 
-    # HAProxy instance inventory — comma-separated "name=url[,user[,password]]"
-    # pairs. Each entry is one HAProxy container with its own Data Plane API.
-    # Drives both config push (per-instance Data Plane API) and stick-table
-    # peer discovery. When unset or HA disabled, falls back to the single
-    # DATAPLANE_API_URL with name "corex".
-    #   Example: corex1=https://corex1:5555/v3,corex2=https://corex2:5555/v3
+    # Dataplane instance inventory — comma-separated "name=url[,user[,password]]"
+    # pairs. Each entry is one Angie container's receiver API endpoint.
+    # Drives config push (per-instance POST /config + /bundle). When unset or
+    # HA disabled, falls back to the single REMOTE_NODE_API_URL with name
+    # "angie". Env/DB key names kept for settings compat.
+    #   Example: angie1=https://angie1:9100,angie2=https://angie2:9100
     HAPROXY_INSTANCES: str | None = None
-    # Stick-table peer sync port (HAProxy peers section). Each HAProxy
-    # instance binds this port for stick-table replication.
+    # Legacy HAProxy stick-table peer sync port — unused in the Angie
+    # stack (kept so old .env files don't break Settings parsing).
     HAPROXY_PEER_PORT: int = 10000
     # This instance's peer name (defaults to hostname at runtime if empty).
     HAPROXY_PEER_NAME: str = ""

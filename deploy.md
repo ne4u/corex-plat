@@ -123,12 +123,12 @@ For `--target compose` the installer:
    amd64+arm64),
 2. validates the compose configuration,
 3. when prebuilt images exist: pulls all images (prebuilt coreX images plus
-   external `postgres`, `valkey`, `coraza-spoa`, `vector`, `varnish`, `cap`,
+   external `postgres`, `valkey`, `vector`, `cap`,
    and `busybox`) and skips the local build entirely,
 4. when no prebuilt image exists for the commit (for example a pull request
    or feature-branch `--ref`): falls back to pulling external images and
-   building the API, HAProxy/corex, frontend, MCP gateway, and MCP server
-   images locally with `--pull`,
+   building the API, angie, policy-agent, frontend, MCP gateway, and MCP
+   server images locally with `--pull`,
 5. runs `docker compose up -d --remove-orphans`, and
 6. waits for `https://127.0.0.1:8000/api/v1/health` and checks for unexpectedly
    exited services.
@@ -293,7 +293,7 @@ The repository uses self-hosted Renovate (`.github/workflows/renovate.yml` and
 `renovate.json`) to open dependency update pull requests. Coverage includes
 Python requirements, npm, Cargo, Dockerfiles, Docker Compose/Swarm image
 references, Helm image references, GitHub Actions, and repository-specific
-pins such as acme.sh, HAProxy Data Plane API, and Cap widget CDN versions.
+pins such as acme.sh and Cap widget CDN versions.
 Updates are grouped by ecosystem, delayed by a minimum release age, and never
 auto-merged.
 
@@ -309,22 +309,18 @@ Renovate PRs, main pushes, and manual runs it additionally runs a **Compose
 runtime smoke test** (`compose-smoke` job, orchestrated by
 `scripts/ci_compose_smoke.py`): the full stack is built as single-arch
 `linux/amd64` images, started in isolation with throwaway CI-only secrets, and
-verified end to end — service startup and healthchecks, API/frontend/HAProxy
-stats/Data Plane/MCP endpoints, authenticated system and WAF health, a real
-generated-config apply (migrations, `haproxy -c` validation, Data Plane
-reload, Coraza/Vector config generation, ja4/acme/risk-score Lua loading),
-and live traffic proxied through HAProxy. All of these are aggregated into
+verified end to end — service startup and healthchecks, API/frontend/Angie
+`/status/` stats/policy-agent debug/MCP endpoints, authenticated system and WAF
+health, a real generated-config apply (migrations, `angie -t` validation,
+SIGHUP reload, policy-agent bundle + Vector config generation), and live
+traffic proxied through Angie. All of these are aggregated into
 the single `CI complete` check, which is the only status branch protection
 needs to
 require before dependency PRs are merged.
 
 Known smoke-test coverage limits: GeoIP database loading requires a MaxMind
 license key and is not exercised; CAPTCHA widget CDN URLs are not fetched;
-`mcp-gateway-rs` starts unconfigured (`configured=false` is expected); and
-the optional Rust Lua modules (req_fp, compression, resp_transform,
-img_2_webp, api_armor) are not enabled because
-enabling them currently breaks generated-config validation on main — a
-pre-existing issue independent of any dependency update.
+`mcp-gateway-rs` starts unconfigured (`configured=false` is expected).
 
 For CI to start automatically on Renovate-created PRs, create a PAT or GitHub
 App token with contents and pull-request write access and store it as the
@@ -366,17 +362,15 @@ The script only rebuilds/restarts services whose files changed. The mapping is:
 | Service | Rebuild (image) when these change | Restart only when these change |
 |---------|----------------------------------|-------------------------------|
 | `api` | `backend/Dockerfile`, `requirements.txt`, `backend/entrypoint.sh` | `backend/app/` (bind-mounted at runtime) |
-| `corex` | `haproxy/` (Dockerfile, Rust modules, lua scripts, entrypoint) | — |
+| `angie` | `angie/` (Dockerfile, entrypoint, receiver, keepalived) | — |
+| `policy-agent` | `policy-agent/` (Dockerfile, Rust src, vendored xngin-rs) | — |
 | `frontend` | `frontend/` (Dockerfile, src, nginx.conf, entrypoint) | — |
-| `coraza-spoa-init` | — (no build) | `coraza-spoa/` (bind-mounted init.sh + config) |
-| `coraza-spoa` | — (prebuilt image) | Restarted when coraza-spoa-init is recreated |
-| `valkey`, `cap`, `varnish`, `vector` | — (prebuilt images, no project files) | — |
+| `valkey`, `vector` | — (prebuilt images, no project files) | — |
 
 ### Special cases
 
 - **`docker-compose.yml` or `.env` changes** → full redeploy (all services, `docker compose up -d`).
 - **`backend/app/` changes** → `docker compose restart api` only (~5s). No image rebuild needed because `backend/app/` is bind-mounted into the container.
-- **`coraza-spoa/` changes** → `docker compose up -d --force-recreate coraza-spoa-init` then `docker compose restart coraza-spoa`.
 - **No changes** → `docker compose up -d` (ensures all containers are running, no rebuilds).
 - **No manifest** (first deploy or manifest deleted) → full deploy (rebuild all buildable services).
 
@@ -483,10 +477,11 @@ python3 deploy.py --target swarm \
 ### Swarm HA behavior
 
 When `HA_ENABLED=true` + `SWARM_MODE=true`:
-- **HAProxy**: 2 replicas, Swarm ingress mesh provides the VIP (no keepalived)
-- **Coraza SPOA**: 2 replicas, load-balanced by HAProxy
+- **Angie**: 2 replicas, Swarm ingress mesh provides the VIP (no keepalived)
+- **Policy-agent**: 2 replicas (dnsrr), reached over TCP XNAP `policy-agent:9000`
 - **Valkey**: primary + replica + 3 Sentinels for quorum failover
-- **Stick-table sync**: HAProxy peers connect via `tasks.corex` DNS (dnsrr endpoint mode)
+- **Config sync**: the API pushes `angie.conf` + the policy bundle to every
+  instance via each replica's receiver API (`tasks.angie` dnsrr)
 - **No keepalived**: Swarm's routing mesh handles failover
 
 ### Swarm-specific options
@@ -548,8 +543,8 @@ After a successful deployment the services are available at:
 
 - **Frontend:** `http://<host>:3000`
 - **API:** `http://<host>:8000`
-- **HAProxy:** `http://<host>:80` / `https://<host>:443`
-- **HAProxy Stats:** `http://<host>:8404`
+- **Angie:** `http://<host>:80` / `https://<host>:443`
+- **Angie status API:** `http://<host>:8404`
 - **Captcha:** `http://<host>:3001`
 
 ## MCP Gateway + coreX Manager MCP Server
@@ -578,19 +573,25 @@ The stack includes an optional MCP gateway (policy/DLP/guardrails proxy) and the
 
 See `docs/mcp-skill.md` for install snippets for Devin CLI, Claude Code, Cursor, Windsurf, and Continue.
 
-## Migration from HAProxy Manager
+## Migration from the HAProxy-based stack
 
-If you have an existing deployment from before the `coreX Manager` rename, perform these steps after pulling the renamed code:
+If you have an existing deployment from the HAProxy + coraza-spoa + Varnish
+version of this project:
 
-1. **Update `.env`**: add or change `HAPROXY_CONTAINER_NAME=corex` (was `haproxy` or unset). Without this, log retrieval and config validation via Docker SDK will fail (it looks for a container named `haproxy` that no longer exists).
-2. **Stop the stack**: `docker compose down` (volumes `haproxy-data` and `haproxy-run` are preserved by name — all data survives).
-3. **Rebuild and start**: `docker compose up -d --build` (containers are recreated on the new `corex-net` network; the `corex` container gets a `haproxy` network alias so internal DNS references like `DATAPLANE_API_URL=https://haproxy:5555/v3` still resolve).
-4. **Optional cleanup**: remove the orphaned old network and container:
-   ```bash
-   docker network rm <project>_haproxy-net   # e.g. haproxy_manager_haproxy-net
-   docker rm haproxy                         # old container (if not auto-removed)
-   ```
-   Only do this after confirming the new stack works.
-5. **Update external scripts**: any scripts referencing `docker logs haproxy`, `docker restart haproxy`, or `deploy.py --force-rebuild haproxy` should use `corex` instead.
+1. **Stop the stack**: `docker compose down` (named volumes are preserved —
+   the Postgres/Valkey data, certs, lists, and settings DB all survive).
+2. **Pull the new `.env` keys**: compare against `.env.example` — dataplane
+   settings are `ANGIE_*`/`REMOTE_NODE_API_*`/`POLICY_AGENT_*`; the old
+   `HAPROXY_*`/`DATAPLANE_API_URL`/`CORAZA_SPOA_*`/`VARNISH_*` keys are dead.
+   Settings that are still read keep their legacy names (`haproxy_options`,
+   `haproxy_instances`, the `/haproxy/*` API routes) for compat.
+3. **Rebuild and start**: `docker compose up -d --build`. The `angie`
+   container keeps the `haproxy` network alias so any external scripts
+   resolving `haproxy` still connect; prefer `angie` for new config.
+4. **Generated config moves** from `data/haproxy/` to `data/angie/` —
+   first apply regenerates `angie.conf` + `policy-agent.json`; the old
+   `haproxy.cfg` can be removed once the new stack is verified.
+5. **Update external scripts**: `docker logs angie`,
+   `deploy.py --force-rebuild angie` (or `policy-agent`).
 
-> **Fresh deployments** need no migration — the defaults are already set to `corex`.
+> **Fresh deployments** need no migration.

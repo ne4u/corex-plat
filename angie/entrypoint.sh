@@ -3,7 +3,7 @@ set -e
 
 # Create a minimal starting Angie configuration if it does not exist.
 # The control plane will later generate and replace /app/data/angie.conf
-# (same pattern as haproxy/entrypoint.sh did for haproxy.cfg).
+# (same pattern as the old HAProxy image used for haproxy.cfg).
 create_minimal_config() {
     mkdir -p /app/data /run/xngin /var/log/angie
 

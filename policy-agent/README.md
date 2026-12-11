@@ -3,8 +3,8 @@
 coreX plat's unified XNAP decision agent. One process replaces:
 
 - `coraza-spoa` (WAF — now `zentinel-modsec`, a pure-Rust SecLang engine running the stock OWASP CRS)
-- `haproxy/req_fp` + `lua/ja4.lua` + `lua/risk_score.lua` (fingerprints arrive free in the NOTIFY)
-- `haproxy/api-armor` crates (moved to `crates/` — retargeted from Lua-FFI to XNAP)
+- corex_manager's `haproxy/req_fp` + `lua/ja4.lua` + `lua/risk_score.lua` (fingerprints arrive free in the NOTIFY)
+- corex_manager's `haproxy/api-armor` crates (moved to `crates/` — retargeted from Lua-FFI to XNAP)
 - `captcha_ctx.lua` (challenge verdicts + `_cv`/`cid` Valkey lookups)
 - stick-table bans/rate windows (agent tables + `ban-ip`/`ban-ja4` CONTROL pushes)
 - active upstream health checks (agent prober → managed config regen)
