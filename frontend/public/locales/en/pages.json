@@ -506,15 +506,6 @@
         "failedToSave": "Failed to save enforcement setting."
       }
     },
-    "compression": {
-      "title": "Response Compression",
-      "description": "Enables brotli and zstd response compression via Angie's native modules. When enabled, the algorithm becomes selectable per-backend in the backend editor. gzip and deflate are always available and do not require these toggles.",
-      "enable": "Enable brotli + zstd compression module",
-      "save": "Save Compression Setting",
-      "enabled": "Compression module enabled.",
-      "disabled": "Compression module disabled.",
-      "failedToSave": "Failed to save compression setting."
-    },
     "diskCache": {
       "title": "Disk Cache",
       "description": "Enables file-backed disk caching for large objects. When enabled, the disk cache option becomes available per-backend in the Caching page. Memory cache (coreX native) is always available and does not require this toggle.",
@@ -522,7 +513,8 @@
       "save": "Save Disk Cache Setting",
       "enabled": "Disk cache enabled.",
       "disabled": "Disk cache disabled.",
-      "failedToSave": "Failed to save disk cache setting."
+      "failedToSave": "Failed to save disk cache setting.",
+      "hint": "The toggle alone doesn't change anything — also enable Disk Cache for each backend on the Caching page."
     },
     "respTransform": {
       "title": "Response Transforms",
@@ -532,15 +524,6 @@
       "enabled": "Response Transforms module enabled.",
       "disabled": "Response Transforms module disabled.",
       "failedToSave": "Failed to save response transforms setting."
-    },
-    "img2Webp": {
-      "title": "Image Conversion (WebP)",
-      "description": "Enables on-the-fly JPEG/PNG/GIF to WebP conversion module. When enabled, per-backend image conversion settings become available on the Backends page. The filter performs content negotiation based on the Accept header — no rewrite rules or src-link replacement needed. Converted responses include Vary: Accept for correct caching.",
-      "enable": "Enable image conversion module",
-      "save": "Save Image Conversion Setting",
-      "enabled": "Image conversion module enabled.",
-      "disabled": "Image conversion module disabled.",
-      "failedToSave": "Failed to save image conversion setting."
     },
     "apiArmor": {
       "title": "API Armor",
@@ -762,8 +745,7 @@
       "contentTypes": "Content Types (comma-separated prefixes, empty = all)",
       "contentTypesPlaceholder": "text/,application/json",
       "window": "Window (10-24)",
-      "offload": "Offload (strip Accept-Encoding from backend request)",
-      "notEnabledWarning": "{{algorithm}} is not enabled in Global Options. Enable it there for compression to take effect."
+      "offload": "Offload (strip Accept-Encoding from backend request)"
     },
     "warnings": {
       "sourceRedundant": "Algorithm 'source' already provides source-IP affinity; an 'ip' stick table is redundant.",

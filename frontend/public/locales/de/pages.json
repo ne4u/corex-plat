@@ -506,15 +506,6 @@
       },
       "requiredByApiArmor": "Für API Armor erforderlich. Deaktivierung verhindert auch API Armor."
     },
-    "compression": {
-      "title": "Antwort-Komprimierung",
-      "description": "Aktiviert brotli- und zstd-Antwort-Komprimierung über Angies native Module. Wenn aktiviert, wird der Algorithmus pro Backend im Backend-Editor auswählbar. gzip und deflate sind immer verfügbar und benötigen diese Schalter nicht.",
-      "enable": "brotli + zstd Komprimierungsmodul aktivieren",
-      "save": "Komprimierungseinstellung speichern",
-      "enabled": "Komprimierungsmodul aktiviert.",
-      "disabled": "Komprimierungsmodul deaktiviert.",
-      "failedToSave": "Speichern der Komprimierungseinstellung fehlgeschlagen."
-    },
     "diskCache": {
       "title": "Festplatten-Cache",
       "description": "Aktiviert dateigestützten Festplatten-Caching für große Objekte. Wenn aktiviert, wird die Festplatten-Cache-Option pro Backend auf der Caching-Seite verfügbar. Der Speicher-Cache (coreX nativ) ist immer verfügbar und benötigt diesen Schalter nicht.",
@@ -522,7 +513,8 @@
       "save": "Festplatten-Cache-Einstellung speichern",
       "enabled": "Festplatten-Cache aktiviert.",
       "disabled": "Festplatten-Cache deaktiviert.",
-      "failedToSave": "Speichern der Festplatten-Cache-Einstellung fehlgeschlagen."
+      "failedToSave": "Speichern der Festplatten-Cache-Einstellung fehlgeschlagen.",
+      "hint": "Dieser Schalter allein ändert nichts — aktivieren Sie den Disk-Cache zusätzlich pro Backend auf der Seite Caching."
     },
     "respTransform": {
       "title": "Antwort-Transformationen",
@@ -541,15 +533,6 @@
       "enabled": "API Armor aktiviert.",
       "disabled": "API Armor deaktiviert.",
       "failedToSave": "Speichern der API Armor-Einstellung fehlgeschlagen."
-    },
-    "img2Webp": {
-      "title": "Bildkonvertierung (WebP)",
-      "description": "Aktiviert das Modul für spontane JPEG/PNG/GIF-zu-WebP-Konvertierung. Wenn aktiviert, werden die Bildkonvertierungseinstellungen pro Backend auf der Backends-Seite verfügbar. Der Filter führt die Inhaltsverhandlung anhand des Accept-Headers durch — keine Rewrite-Regeln oder src-Link-Ersetzung nötig. Konvertierte Antworten enthalten Vary: Accept für korrektes Caching.",
-      "enable": "Bildkonvertierungsmodul aktivieren",
-      "save": "Bildkonvertierungseinstellung speichern",
-      "enabled": "Bildkonvertierungsmodul aktiviert.",
-      "disabled": "Bildkonvertierungsmodul deaktiviert.",
-      "failedToSave": "Speichern der Bildkonvertierungseinstellung fehlgeschlagen."
     },
     "serverTimingMetrics": {
       "title": "Server-Timing-Metriken",
@@ -762,8 +745,7 @@
       "contentTypes": "Content-Types (kommagetrennte Präfixe, leer = alle)",
       "contentTypesPlaceholder": "text/,application/json",
       "window": "Fenster (10-24)",
-      "offload": "Offload (Accept-Encoding aus Backend-Anfrage entfernen)",
-      "notEnabledWarning": "{{algorithm}} ist in den globalen Optionen nicht aktiviert. Aktivieren Sie es dort, damit die Komprimierung wirksam wird."
+      "offload": "Offload (Accept-Encoding aus Backend-Anfrage entfernen)"
     },
     "warnings": {
       "sourceRedundant": "Der Algorithmus 'source' bietet bereits Source-IP-Affinität; eine 'ip' Stick-Table ist redundant.",

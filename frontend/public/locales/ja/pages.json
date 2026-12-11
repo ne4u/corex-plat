@@ -506,15 +506,6 @@
       },
       "requiredByApiArmor": "Required by API Armor. Disabling will also prevent API Armor from being enabled."
     },
-    "compression": {
-      "title": "レスポンス圧縮",
-      "description": "Angieのネイティブモジュールによるbrotliおよびzstdレスポンス圧縮を有効にします。有効にすると、バックエンドエディターでバックエンドごとにアルゴリズムを選択できます。gzipとdeflateは常に利用可能で、これらのトグルは不要です。",
-      "enable": "brotli + zstd圧縮モジュールを有効化",
-      "save": "圧縮設定を保存",
-      "enabled": "圧縮モジュールが有効になりました。",
-      "disabled": "圧縮モジュールが無効になりました。",
-      "failedToSave": "圧縮設定の保存に失敗しました。"
-    },
     "diskCache": {
       "title": "ディスクキャッシュ",
       "description": "大きなオブジェクトのファイルベースのディスクキャッシュを有効にします。有効な場合、Cachingページでバックエンドごとにディスクキャッシュオプションが利用可能になります。メモリキャッシュ（coreXネイティブ）は常に利用可能であり、このトグルを必要としません。",
@@ -522,7 +513,8 @@
       "save": "ディスクキャッシュ設定を保存",
       "enabled": "ディスクキャッシュが有効になりました。",
       "disabled": "ディスクキャッシュが無効になりました。",
-      "failedToSave": "ディスクキャッシュ設定の保存に失敗しました。"
+      "failedToSave": "ディスクキャッシュ設定の保存に失敗しました。",
+      "hint": "このトグルだけでは何も変わりません。Cachingページでバックエンドごとにディスクキャッシュも有効にしてください。"
     },
     "respTransform": {
       "title": "レスポンス変換",
@@ -541,15 +533,6 @@
       "enabled": "API Armorが有効になりました。",
       "disabled": "API Armorが無効になりました。",
       "failedToSave": "API Armor設定の保存に失敗しました。"
-    },
-    "img2Webp": {
-      "title": "画像変換 (WebP)",
-      "description": "JPEG/PNG/GIFからWebPへのオンザフライ変換モジュールを有効にします。有効な場合、バックエンドページでバックエンドごとの画像変換設定が利用可能になります。フィルターはAcceptヘッダーに基づいてコンテンツネゴシエーションを実行します — リライトルールやsrcリンクの置換は不要です。変換されたレスポンスには正しいキャッシュのためにVary: Acceptが含まれます。",
-      "enable": "画像変換モジュールを有効化",
-      "save": "画像変換設定を保存",
-      "enabled": "画像変換モジュールが有効になりました。",
-      "disabled": "画像変換モジュールが無効になりました。",
-      "failedToSave": "画像変換設定の保存に失敗しました。"
     },
     "serverTimingMetrics": {
       "title": "Server-Timing メトリクス",
@@ -762,8 +745,7 @@
       "contentTypes": "Content Types（カンマ区切りプレフィックス、空 = すべて）",
       "contentTypesPlaceholder": "text/,application/json",
       "window": "ウィンドウ (10-24)",
-      "offload": "オフロード（バックエンドリクエストからAccept-Encodingを削除）",
-      "notEnabledWarning": "{{algorithm}}はグローバルオプションで有効化されていません。圧縮を有効にするには、グローバルオプションで有効化してください。"
+      "offload": "オフロード（バックエンドリクエストからAccept-Encodingを削除）"
     },
     "warnings": {
       "sourceRedundant": "アルゴリズム'source'は既にソースIPアフィニティを提供しています。'ip'スティックテーブルは冗長です。",

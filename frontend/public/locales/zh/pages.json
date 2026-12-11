@@ -506,15 +506,6 @@
       },
       "requiredByApiArmor": "API Armor 所需。"
     },
-    "compression": {
-      "title": "响应压缩",
-      "description": "通过 Angie 原生模块启用 brotli 和 zstd 响应压缩。启用后，可在后端编辑器中按后端选择算法。gzip 和 deflate 始终可用，不需要这些开关。",
-      "enable": "启用 brotli + zstd 压缩模块",
-      "save": "保存压缩设置",
-      "enabled": "压缩模块已启用。",
-      "disabled": "压缩模块已禁用。",
-      "failedToSave": "保存压缩设置失败。"
-    },
     "diskCache": {
       "title": "磁盘缓存",
       "description": "为大型对象启用基于文件的磁盘缓存。启用后，可在 Caching 页面中按后端使用磁盘缓存选项。内存缓存（coreX 原生）始终可用，不需要此开关。",
@@ -522,7 +513,8 @@
       "save": "保存磁盘缓存设置",
       "enabled": "磁盘缓存已启用。",
       "disabled": "磁盘缓存已禁用。",
-      "failedToSave": "保存磁盘缓存设置失败。"
+      "failedToSave": "保存磁盘缓存设置失败。",
+      "hint": "仅打开此开关不会改变任何内容 — 还需在 Caching 页面为每个后端单独启用磁盘缓存。"
     },
     "respTransform": {
       "title": "响应转换",
@@ -541,15 +533,6 @@
       "enabled": "API Armor 已启用。",
       "disabled": "API Armor 已禁用。",
       "failedToSave": "保存 API Armor 设置失败。"
-    },
-    "img2Webp": {
-      "title": "图片转换 (WebP)",
-      "description": "启用 JPEG/PNG/GIF 到 WebP 的实时转换模块。启用后，可在后端页面上按后端配置图片转换设置。过滤器基于 Accept 头进行内容协商 — 无需重写规则或 src 链接替换。转换后的响应包含 Vary: Accept 以确保正确缓存。",
-      "enable": "启用图片转换模块",
-      "save": "保存图片转换设置",
-      "enabled": "图片转换模块已启用。",
-      "disabled": "图片转换模块已禁用。",
-      "failedToSave": "保存图片转换设置失败。"
     },
     "serverTimingMetrics": {
       "title": "Server-Timing 指标",
@@ -762,8 +745,7 @@
       "contentTypes": "内容类型（逗号分隔的前缀，留空 = 全部）",
       "contentTypesPlaceholder": "text/,application/json",
       "window": "窗口（10-24）",
-      "offload": "卸载（从后端请求中移除 Accept-Encoding）",
-      "notEnabledWarning": "{{algorithm}} 未在全局选项中启用。请在那里启用以使压缩生效。"
+      "offload": "卸载（从后端请求中移除 Accept-Encoding）"
     },
     "warnings": {
       "sourceRedundant": "算法 'source' 已提供源 IP 亲和性；'ip' 粘性表是冗余的。",

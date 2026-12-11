@@ -1,12 +1,12 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Fingerprint, FileText, Gauge, HardDrive, Wand2, ShieldCheck, Image, Network } from 'lucide-react'
+import { Fingerprint, FileText, HardDrive, Wand2, ShieldCheck, Network } from 'lucide-react'
 import { settings, apiArmor, securityLists, getConfigStatus } from '../services/api'
 
 // Fetch config status immediately and pass the result to Layout via event
 // detail so the apply banner appears without waiting for the 10s poll.
 async function notifyConfigChanged() {
-  let unapplied = true
+  let unapplied: boolean
   try {
     const sr = await getConfigStatus()
     unapplied = sr.data.unapplied
@@ -40,9 +40,6 @@ export default function FeatureFlags() {
   const [reqFpEnforceMaxBodySaving, setReqFpEnforceMaxBodySaving] = useState(false)
   const [reqFpEnforceMaxBodyMessage, setReqFpEnforceMaxBodyMessage] = useState('')
 
-  const [compressionEnabled, setCompressionEnabled] = useState(false)
-  const [compressionSaving, setCompressionSaving] = useState(false)
-  const [compressionMessage, setCompressionMessage] = useState('')
 
   const [diskCacheEnabled, setDiskCacheEnabled] = useState(false)
   const [diskCacheSaving, setDiskCacheSaving] = useState(false)
@@ -52,9 +49,6 @@ export default function FeatureFlags() {
   const [respTransformSaving, setRespTransformSaving] = useState(false)
   const [respTransformMessage, setRespTransformMessage] = useState('')
 
-  const [img2WebpEnabled, setImg2WebpEnabled] = useState(false)
-  const [img2WebpSaving, setImg2WebpSaving] = useState(false)
-  const [img2WebpMessage, setImg2WebpMessage] = useState('')
 
   const [apiArmorEnabled, setApiArmorEnabled] = useState(false)
   const [apiArmorSaving, setApiArmorSaving] = useState(false)
@@ -85,18 +79,12 @@ export default function FeatureFlags() {
     settings.get('req_fp_enforce_max_body')
       .then((r) => setReqFpEnforceMaxBody((r.data.value || 'false').toLowerCase() === 'true'))
       .catch(() => setReqFpEnforceMaxBody(false))
-    settings.get('compression_enabled')
-      .then((r) => setCompressionEnabled((r.data.value || 'false').toLowerCase() === 'true'))
-      .catch(() => setCompressionEnabled(false))
     settings.get('disk_cache_enabled')
       .then((r) => setDiskCacheEnabled((r.data.value || 'false').toLowerCase() === 'true'))
       .catch(() => setDiskCacheEnabled(false))
     settings.get('resp_transform_enabled')
       .then((r) => setRespTransformEnabled((r.data.value || 'false').toLowerCase() === 'true'))
       .catch(() => setRespTransformEnabled(false))
-    settings.get('img_2_webp_enabled')
-      .then((r) => setImg2WebpEnabled((r.data.value || 'false').toLowerCase() === 'true'))
-      .catch(() => setImg2WebpEnabled(false))
     apiArmor.settings.get()
       .then((r) => setApiArmorEnabled(r.data.api_armor_enabled || false))
       .catch(() => setApiArmorEnabled(false))
@@ -186,20 +174,6 @@ export default function FeatureFlags() {
     }
   }
 
-  const saveCompression = async () => {
-    setCompressionSaving(true)
-    setCompressionMessage('')
-    try {
-      await settings.update('compression_enabled', { value: String(compressionEnabled) })
-      setCompressionMessage(compressionEnabled ? t('pages:globalOptions.compression.enabled') : t('pages:globalOptions.compression.disabled'))
-      void notifyConfigChanged()
-    } catch (err: any) {
-      setCompressionMessage(err?.response?.data?.detail || t('pages:globalOptions.compression.failedToSave'))
-    } finally {
-      setCompressionSaving(false)
-    }
-  }
-
   const saveDiskCache = async () => {
     setDiskCacheSaving(true)
     setDiskCacheMessage('')
@@ -227,20 +201,6 @@ export default function FeatureFlags() {
       setRespTransformMessage(err?.response?.data?.detail || t('pages:globalOptions.respTransform.failedToSave'))
     } finally {
       setRespTransformSaving(false)
-    }
-  }
-
-  const saveImg2Webp = async () => {
-    setImg2WebpSaving(true)
-    setImg2WebpMessage('')
-    try {
-      await settings.update('img_2_webp_enabled', { value: String(img2WebpEnabled) })
-      setImg2WebpMessage(img2WebpEnabled ? t('pages:globalOptions.img2Webp.enabled') : t('pages:globalOptions.img2Webp.disabled'))
-      void notifyConfigChanged()
-    } catch (err: any) {
-      setImg2WebpMessage(err?.response?.data?.detail || t('pages:globalOptions.img2Webp.failedToSave'))
-    } finally {
-      setImg2WebpSaving(false)
     }
   }
 
@@ -424,37 +384,14 @@ export default function FeatureFlags() {
         </div>
       </div>
 
-      <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4 max-w-3xl">
-        <h2 className="text-lg font-semibold flex items-center gap-2"><Gauge className="h-5 w-5 text-primary" /> {t('pages:globalOptions.compression.title')}</h2>
-        <p className="text-sm text-muted-foreground">
-          {t('pages:globalOptions.compression.description')}
-        </p>
-        <label className="flex items-center gap-2">
-          <input
-            type="checkbox"
-            checked={compressionEnabled}
-            onChange={(e) => setCompressionEnabled(e.target.checked)}
-          />
-          <span className="text-sm">{t('pages:globalOptions.compression.enable')}</span>
-        </label>
-        <button
-          className="btn-primary"
-          onClick={saveCompression}
-          disabled={compressionSaving}
-        >
-          {compressionSaving ? t('common:actions.saving') : t('pages:globalOptions.compression.save')}
-        </button>
-        {compressionMessage && (
-          <p className={`text-sm ${compressionMessage === t('pages:globalOptions.compression.enabled') || compressionMessage === t('pages:globalOptions.compression.disabled') ? 'text-green-400' : 'text-red-400'}`}>
-            {compressionMessage}
-          </p>
-        )}
-      </div>
 
       <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4 max-w-3xl">
         <h2 className="text-lg font-semibold flex items-center gap-2"><HardDrive className="h-5 w-5 text-primary" /> {t('pages:globalOptions.diskCache.title')}</h2>
         <p className="text-sm text-muted-foreground">
           {t('pages:globalOptions.diskCache.description')}
+        </p>
+        <p className="text-xs text-muted-foreground">
+          {t('pages:globalOptions.diskCache.hint')}
         </p>
         <label className="flex items-center gap-2">
           <input
@@ -505,32 +442,6 @@ export default function FeatureFlags() {
         )}
       </div>
 
-      <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4 max-w-3xl">
-        <h2 className="text-lg font-semibold flex items-center gap-2"><Image className="h-5 w-5 text-primary" /> {t('pages:globalOptions.img2Webp.title')}</h2>
-        <p className="text-sm text-muted-foreground">
-          {t('pages:globalOptions.img2Webp.description')}
-        </p>
-        <label className="flex items-center gap-2">
-          <input
-            type="checkbox"
-            checked={img2WebpEnabled}
-            onChange={(e) => setImg2WebpEnabled(e.target.checked)}
-          />
-          <span className="text-sm">{t('pages:globalOptions.img2Webp.enable')}</span>
-        </label>
-        <button
-          className="btn-primary"
-          onClick={saveImg2Webp}
-          disabled={img2WebpSaving}
-        >
-          {img2WebpSaving ? t('common:actions.saving') : t('pages:globalOptions.img2Webp.save')}
-        </button>
-        {img2WebpMessage && (
-          <p className={`text-sm ${img2WebpMessage === t('pages:globalOptions.img2Webp.enabled') || img2WebpMessage === t('pages:globalOptions.img2Webp.disabled') ? 'text-green-400' : 'text-red-400'}`}>
-            {img2WebpMessage}
-          </p>
-        )}
-      </div>
 
       <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4 max-w-3xl">
         <h2 className="text-lg font-semibold flex items-center gap-2"><Network className="h-5 w-5 text-primary" /> {t('pages:featureFlags.mcpGateway.title')}</h2>

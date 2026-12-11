@@ -506,15 +506,6 @@
       },
       "requiredByApiArmor": "Required by API Armor. Disabling will also prevent API Armor from being enabled."
     },
-    "compression": {
-      "title": "응답 압축",
-      "description": "Angie의 네이티브 모듈을 통해 brotli 및 zstd 응답 압축을 활성화합니다. 활성화되면 백엔드 편집기에서 백엔드별로 알고리즘을 선택할 수 있습니다. gzip과 deflate는 항상 사용 가능하며 이 토글이 필요하지 않습니다.",
-      "enable": "brotli + zstd 압축 모듈 활성화",
-      "save": "압축 설정 저장",
-      "enabled": "압축 모듈이 활성화되었습니다.",
-      "disabled": "압축 모듈이 비활성화되었습니다.",
-      "failedToSave": "압축 설정 저장에 실패했습니다."
-    },
     "diskCache": {
       "title": "디스크 캐시",
       "description": "대용량 객체를 위한 파일 기반 디스크 캐싱을 활성화합니다. 활성화된 경우, Caching 페이지에서 백엔드별로 디스크 캐시 옵션을 사용할 수 있습니다. 메모리 캐시(coreX 네이티브)는 항상 사용 가능하며 이 토글이 필요하지 않습니다.",
@@ -522,7 +513,8 @@
       "save": "디스크 캐시 설정 저장",
       "enabled": "디스크 캐시가 활성화되었습니다.",
       "disabled": "디스크 캐시가 비활성화되었습니다.",
-      "failedToSave": "디스크 캐시 설정 저장에 실패했습니다."
+      "failedToSave": "디스크 캐시 설정 저장에 실패했습니다.",
+      "hint": "이 토글만으로는 아무것도 변경되지 않습니다. 캐싱 페이지에서 백엔드별로 디스크 캐시도 활성화하세요."
     },
     "respTransform": {
       "title": "응답 변환",
@@ -541,15 +533,6 @@
       "enabled": "API Armor가 활성화되었습니다.",
       "disabled": "API Armor가 비활성화되었습니다.",
       "failedToSave": "API Armor 설정 저장에 실패했습니다."
-    },
-    "img2Webp": {
-      "title": "이미지 변환 (WebP)",
-      "description": "JPEG/PNG/GIF를 WebP로 즉시 변환하는 모듈을 활성화합니다. 활성화된 경우, 백엔드 페이지에서 백엔드별 이미지 변환 설정을 사용할 수 있습니다. 필터는 Accept 헤더를 기반으로 콘텐츠 협상을 수행합니다 — 재작성 규칙이나 src 링크 대체가 필요하지 않습니다. 변환된 응답에는 올바른 캐싱을 위해 Vary: Accept가 포함됩니다.",
-      "enable": "이미지 변환 모듈 활성화",
-      "save": "이미지 변환 설정 저장",
-      "enabled": "이미지 변환 모듈이 활성화되었습니다.",
-      "disabled": "이미지 변환 모듈이 비활성화되었습니다.",
-      "failedToSave": "이미지 변환 설정 저장에 실패했습니다."
     },
     "serverTimingMetrics": {
       "title": "Server-Timing 메트릭스",
@@ -762,8 +745,7 @@
       "contentTypes": "콘텐츠 유형 (쉼표로 구분된 접두사, 비어 있음 = 모두)",
       "contentTypesPlaceholder": "text/,application/json",
       "window": "윈도우 (10-24)",
-      "offload": "오프로드 (백엔드 요청에서 Accept-Encoding 제거)",
-      "notEnabledWarning": "{{algorithm}}이(가) 전역 옵션에서 활성화되지 않았습니다. 압축이 적용되려면 해당 옵션에서 활성화하세요."
+      "offload": "오프로드 (백엔드 요청에서 Accept-Encoding 제거)"
     },
     "warnings": {
       "sourceRedundant": "알고리즘 'source'가 이미 소스 IP 선호도를 제공하므로 'ip' 스틱 테이블은 중복됩니다.",

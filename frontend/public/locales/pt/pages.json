@@ -506,15 +506,6 @@
       },
       "requiredByApiArmor": "Requerido por API Armor."
     },
-    "compression": {
-      "title": "Compressão de Resposta",
-      "description": "Ativa a compressão de resposta brotli e zstd via módulos nativos do Angie. Quando ativado, o algoritmo torna-se selecionável por backend no editor de backends. gzip e deflate estão sempre disponíveis e não requerem estes toggles.",
-      "enable": "Ativar módulo de compressão brotli + zstd",
-      "save": "Salvar Configuração de Compressão",
-      "enabled": "Módulo de compressão ativado.",
-      "disabled": "Módulo de compressão desativado.",
-      "failedToSave": "Falha ao salvar configuração de compressão."
-    },
     "diskCache": {
       "title": "Cache em Disco",
       "description": "Ativa cache em disco baseado em arquivo para objetos grandes. Quando ativado, a opção de cache em disco torna-se disponível por backend na página Caching. O cache em memória (nativo coreX) está sempre disponível e não requer este interruptor.",
@@ -522,7 +513,8 @@
       "save": "Salvar Configuração de Cache em Disco",
       "enabled": "Cache em disco ativado.",
       "disabled": "Cache em disco desativado.",
-      "failedToSave": "Falha ao salvar configuração de cache em disco."
+      "failedToSave": "Falha ao salvar configuração de cache em disco.",
+      "hint": "Este toggle sozinho não muda nada — ative também o cache em disco por backend na página Caching."
     },
     "respTransform": {
       "title": "Transformações de Resposta",
@@ -541,15 +533,6 @@
       "enabled": "API Armor ativado.",
       "disabled": "API Armor desativado.",
       "failedToSave": "Falha ao salvar configuração API Armor."
-    },
-    "img2Webp": {
-      "title": "Conversão de Imagens (WebP)",
-      "description": "Ativa o módulo de conversão dinâmica de JPEG/PNG/GIF para WebP. Quando ativado, as configurações de conversão de imagens por backend tornam-se disponíveis na página de Backends. O filtro realiza a negociação de conteúdo com base no cabeçalho Accept — não são necessárias regras de reescrita ou substituição de links src. As respostas convertidas incluem Vary: Accept para cache correto.",
-      "enable": "Ativar módulo de conversão de imagens",
-      "save": "Salvar Configuração de Conversão de Imagens",
-      "enabled": "Módulo de conversão de imagens ativado.",
-      "disabled": "Módulo de conversão de imagens desativado.",
-      "failedToSave": "Falha ao salvar configuração de conversão de imagens."
     },
     "serverTimingMetrics": {
       "title": "Métricas de Server-Timing",
@@ -762,8 +745,7 @@
       "contentTypes": "Content Types (prefixos separados por vírgula, vazio = todos)",
       "contentTypesPlaceholder": "text/,application/json",
       "window": "Janela (10-24)",
-      "offload": "Offload (remover Accept-Encoding da requisição ao backend)",
-      "notEnabledWarning": "{{algorithm}} não está ativado nas Opções Globais. Ative-o ali para que a compressão tenha efeito."
+      "offload": "Offload (remover Accept-Encoding da requisição ao backend)"
     },
     "warnings": {
       "sourceRedundant": "O algoritmo 'source' já fornece afinidade por IP de origem; uma stick table 'ip' é redundante.",

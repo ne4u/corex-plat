@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Pencil, Trash2, PcCase } from 'lucide-react'
 import InfoTooltip from '../components/InfoTooltip'
-import { backends, certificates, fcgiApps, getErrorDetail, settings, cache } from '../services/api'
+import { backends, certificates, fcgiApps, getErrorDetail, cache } from '../services/api'
 import useApiList from '../hooks/useApiList'
 import Modal from '../components/Modal'
 import { IconButton } from '../components/ui'
@@ -32,21 +32,6 @@ export default function Backends() {
   const isTcp = form.protocol === 'tcp'
   const cookieNameRequired = form.sticky_sessions || (form.stick_table && form.stick_table_type === 'cookie')
 
-  // Compression module toggle (fetched from settings to gate the algorithm dropdown)
-  const [compressionEnabled, setCompressionEnabled] = useState(false)
-  useEffect(() => {
-    settings.get('compression_enabled')
-      .then((r) => setCompressionEnabled((r.data.value || 'false').toLowerCase() === 'true'))
-      .catch(() => setCompressionEnabled(false))
-  }, [])
-
-  // Image conversion module toggle (fetched from settings to gate per-backend options)
-  const [img2WebpEnabled, setImg2WebpEnabled] = useState(false)
-  useEffect(() => {
-    settings.get('img_2_webp_enabled')
-      .then((r) => setImg2WebpEnabled((r.data.value || 'false').toLowerCase() === 'true'))
-      .catch(() => setImg2WebpEnabled(false))
-  }, [])
 
   // Cache configs (for the read-only cache badge column)
   const [cacheConfigs, setCacheConfigs] = useState<Record<number, any>>({})
@@ -265,11 +250,11 @@ export default function Backends() {
                     onChange={e => setForm({ ...form, options: { ...form.options, compression_algorithm: e.target.value } })}
                   >
                     <option value="none">{t('pages:backends.compression.algorithmNone')}</option>
-                    {compressionEnabled && <option value="zstd">{t('pages:backends.compression.algorithmZstd')}</option>}
+                    <option value="zstd">{t('pages:backends.compression.algorithmZstd')}</option>
                     <option value="gzip">{t('pages:backends.compression.algorithmGzip')}</option>
                     <option value="deflate">{t('pages:backends.compression.algorithmDeflate')}</option>
                     <option value="raw-deflate">{t('pages:backends.compression.algorithmRawDeflate')}</option>
-                    {compressionEnabled && <option value="brotli">{t('pages:backends.compression.algorithmBrotli')}</option>}
+                    <option value="brotli">{t('pages:backends.compression.algorithmBrotli')}</option>
                   </select>
                 </div>
                 <div>
@@ -323,14 +308,9 @@ export default function Backends() {
                   <InfoTooltip content={t('pages:backends.tooltips.compressionOffload')} />
                 </label>
               </div>
-              {form.options?.compression_algorithm && !['none', 'gzip', 'deflate', 'raw-deflate'].includes(form.options?.compression_algorithm) && !compressionEnabled && (
-                <p className="text-xs text-amber-400">
-                  {t('pages:backends.compression.notEnabledWarning', { algorithm: form.options?.compression_algorithm === 'brotli' ? t('pages:backends.compression.algorithmBrotli') : t('pages:backends.compression.algorithmZstd') })}
-                </p>
-              )}
             </div>
           )}
-          {form.protocol === 'http' && img2WebpEnabled && (
+          {form.protocol === 'http' && (
             <div className="border-t border-border pt-3 space-y-3">
               <h3 className="text-sm font-semibold text-secondary-foreground">{t('pages:backends.imageConversion.title')}</h3>
               <label className="flex items-center gap-2">

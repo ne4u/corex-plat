@@ -510,6 +510,9 @@ def _location_proxy_body(backend: Backend, ctx: "_GenCtx", db: Session) -> str:
     else:
         lines.append('proxy_set_header  Host  $host;')
     lines += [
+        # upstream keepalive only engages on HTTP/1.1 with no forwarded
+        # Connection header (nginx keepalive-doc requirement)
+        'proxy_set_header  Connection  "";',
         'proxy_set_header  X-Real-IP  $remote_addr;',
         'proxy_set_header  X-Forwarded-For  $proxy_add_x_forwarded_for;',
         'proxy_set_header  X-Forwarded-Proto  $scheme;',
@@ -519,8 +522,8 @@ def _location_proxy_body(backend: Backend, ctx: "_GenCtx", db: Session) -> str:
     ] + ctx.cur_listener_vars
     lines += _emit_real_ip(backend, db)
     lines += _emit_cache_location(backend, ctx)
-    lines += _emit_compression_location(backend, ctx)
-    lines += _emit_webp_location(backend, ctx)
+    lines += _emit_compression_location(backend)
+    lines += _emit_webp_location(backend)
     lines += _emit_request_headers(backend, db, ctx)
     return "\n".join(lines)
 
@@ -610,10 +613,6 @@ class _GenCtx:
     """Feature toggles + precomputed lookup tables for one generation."""
 
     def __init__(self, db: Session):
-        self.compression_enabled = _truthy(
-            _get_setting(db, "compression_enabled", settings.COMPRESSION_ENABLED))
-        self.img_2_webp_enabled = _truthy(
-            _get_setting(db, "img_2_webp_enabled", settings.IMG_2_WEBP_ENABLED))
         self.disk_cache_enabled = _truthy(
             _get_setting(db, "disk_cache_enabled", settings.DISK_CACHE_ENABLED))
         self.backends = {b.id: b for b in db.query(Backend).all()}
@@ -772,7 +771,7 @@ def generate_cache_http(db: Session, ctx: "_GenCtx") -> list[str]:
             any_rfc7234 = True
 
         opts = backend.options or {}
-        if opts.get("img_2_webp_enabled") and ctx.img_2_webp_enabled:
+        if opts.get("img_2_webp_enabled"):
             any_webp = True
 
     if any_rfc7234:
@@ -844,7 +843,7 @@ def generate_purge_locations(db: Session, ctx: "_GenCtx") -> list[str]:
 # Compression — filter compression + lua.compress parity
 # ------------------------------------------------------------------
 
-def _emit_compression_location(backend: Backend, ctx: "_GenCtx") -> list[str]:
+def _emit_compression_location(backend: Backend) -> list[str]:
     opts = backend.options or {}
     algorithm = _safe_token(str(opts.get("compression_algorithm", ""))).lower()
     if algorithm in ("", "none"):
@@ -870,7 +869,7 @@ def _emit_compression_location(backend: Backend, ctx: "_GenCtx") -> list[str]:
             types = " ".join(t.strip() for t in content_types.split(",") if t.strip())
             if types:
                 lines.append(f"gzip_types  {types};")
-    elif algorithm == "brotli" and ctx.compression_enabled:
+    elif algorithm == "brotli":
         # HAProxy window was lgwin bits (10-24); nginx wants a size.
         w = max(10, min(24, window))
         lines += [
@@ -882,7 +881,7 @@ def _emit_compression_location(backend: Backend, ctx: "_GenCtx") -> list[str]:
             types = " ".join(t.strip() for t in content_types.split(",") if t.strip())
             if types:
                 lines.append(f"brotli_types  {types};")
-    elif algorithm == "zstd" and ctx.compression_enabled:
+    elif algorithm == "zstd":
         lines += [
             "zstd  on;",
             f"zstd_comp_level  {max(1, min(19, level))};",
@@ -891,9 +890,6 @@ def _emit_compression_location(backend: Backend, ctx: "_GenCtx") -> list[str]:
             types = " ".join(t.strip() for t in content_types.split(",") if t.strip())
             if types:
                 lines.append(f"zstd_types  {types};")
-    elif algorithm in ("brotli", "zstd"):
-        lines.append(f"# compression: {algorithm} requested but compression_enabled is off")
-
     if offload:
         # `compression offload` parity — upstream never sees the client's
         # Accept-Encoding so it can't pre-compress the response.
@@ -905,12 +901,10 @@ def _emit_compression_location(backend: Backend, ctx: "_GenCtx") -> list[str]:
 # Image→WebP — lua.img_2_webp parity via ngx_http_image_filter_module
 # ------------------------------------------------------------------
 
-def _emit_webp_location(backend: Backend, ctx: "_GenCtx") -> list[str]:
+def _emit_webp_location(backend: Backend) -> list[str]:
     opts = backend.options or {}
     if not opts.get("img_2_webp_enabled"):
         return []
-    if not ctx.img_2_webp_enabled:
-        return ["# img_2_webp: enabled for this backend but img_2_webp_enabled is off"]
 
     quality = int(opts.get("img_2_webp_quality", settings.IMG_2_WEBP_DEFAULT_QUALITY)
                   or settings.IMG_2_WEBP_DEFAULT_QUALITY)
@@ -933,7 +927,7 @@ def _emit_webp_location(backend: Backend, ctx: "_GenCtx") -> list[str]:
     return lines
 
 
-def _webp_fallback_location(backend: Backend, ctx: "_GenCtx") -> str:
+def _webp_fallback_location(backend: Backend) -> str:
     """Named location serving the unconverted body when image_filter
     415s on a non-image response."""
     name = _safe_name(backend.name)
@@ -1768,7 +1762,7 @@ def generate_server_block(listener: Listener, db: Session, ctx: "_GenCtx") -> st
         lines += _emit_acme_locations()
     lines += locations
     for be in webp_fallbacks.values():
-        lines.append(_webp_fallback_location(be, ctx))
+        lines.append(_webp_fallback_location(be))
     lines += listener_section_opts
 
     # force_https: companion :80 redirect server is emitted once per

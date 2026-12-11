@@ -224,12 +224,6 @@ class Settings(BaseSettings):
     SERVER_TIMING_METRICS_ENABLED: bool = False
 
     # Response compression (toggled via Global Options GUI; stored in DB settings).
-    # When enabled, the haproxy-compression Rust Lua module is loaded
-    # (lua-load-per-thread compress.lua) and both brotli and zstd become
-    # selectable per-backend. gzip/deflate use HAProxy's native
-    # `filter compression` (no Rust module) and are always available.
-    COMPRESSION_ENABLED: bool = False
-
     # Disk cache (toggled via Global Options GUI; stored in DB settings).
     # When enabled, the disk cache (file-backed) option becomes available
     # per-backend in the Caching page. Memory cache (HAProxy native) is always
@@ -250,15 +244,9 @@ class Settings(BaseSettings):
     # The env var itself must be set on the haproxy service (not the backend).
     RESP_TRANSFORM_FALLBACK_KEY_ENV: str = "RESP_TRANSFORM_KEY"
 
-    # Image conversion (toggled via Global Options GUI; stored in DB settings).
-    # When enabled, the haproxy-img-2-webp Rust Lua module is loaded
-    # (via the combined modules.lua loader) and on-the-fly JPEG/PNG/GIF to
-    # WebP conversion becomes selectable per-backend. The filter performs
-    # content negotiation based on the Accept header — no rewrite rules or
-    # src-link replacement needed. Converted responses are cached by HAProxy's
-    # native memory cache / Varnish disk cache (Vary: Accept ensures separate
-    # cache entries for WebP vs original).
-    IMG_2_WEBP_ENABLED: bool = False
+    # Image conversion — per-backend opt-in via ngx_http_image_filter_module.
+    # Performs content negotiation on the Accept header (Vary: Accept keeps
+    # WebP vs original as separate cache entries).
     IMG_2_WEBP_DEFAULT_QUALITY: int = 80
     # Minimum response body size to attempt converting. Below ~1KB the WebP
     # container/bitstream overhead means conversion rarely wins, and the

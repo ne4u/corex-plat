@@ -506,15 +506,6 @@
       },
       "requiredByApiArmor": "Requis par API Armor."
     },
-    "compression": {
-      "title": "Compression des réponses",
-      "description": "Active la compression de réponse brotli et zstd via les modules natifs d'Angie. Lorsqu'activé, l'algorithme devient sélectionnable par backend dans l'éditeur de backends. gzip et deflate sont toujours disponibles et ne nécessitent pas ces commutateurs.",
-      "enable": "Activer le module de compression brotli + zstd",
-      "save": "Enregistrer le paramètre de compression",
-      "enabled": "Module de compression activé.",
-      "disabled": "Module de compression désactivé.",
-      "failedToSave": "Échec de l'enregistrement du paramètre de compression."
-    },
     "diskCache": {
       "title": "Cache disque",
       "description": "Active la mise en cache disque basée sur des fichiers pour les objets volumineux. Lorsqu'activé, l'option de cache disque devient disponible par backend sur la page Caching. Le cache mémoire (coreX natif) est toujours disponible et ne nécessite pas ce commutateur.",
@@ -522,7 +513,8 @@
       "save": "Enregistrer le paramètre de cache disque",
       "enabled": "Cache disque activé.",
       "disabled": "Cache disque désactivé.",
-      "failedToSave": "Échec de l'enregistrement du paramètre de cache disque."
+      "failedToSave": "Échec de l'enregistrement du paramètre de cache disque.",
+      "hint": "Cette bascule seule ne change rien — activez aussi le cache disque par backend dans la page Caching."
     },
     "respTransform": {
       "title": "Transformations de réponse",
@@ -541,15 +533,6 @@
       "enabled": "API Armor activé.",
       "disabled": "API Armor désactivé.",
       "failedToSave": "Échec de l'enregistrement du paramètre API Armor."
-    },
-    "img2Webp": {
-      "title": "Conversion d'images (WebP)",
-      "description": "Active le module de conversion à la volée de JPEG/PNG/GIF vers WebP. Lorsqu'activé, les paramètres de conversion d'images par backend deviennent disponibles sur la page Backends. Le filtre effectue la négociation de contenu basée sur l'en-tête Accept — aucune règle de réécriture ou remplacement de lien src nécessaire. Les réponses converties incluent Vary: Accept pour une mise en cache correcte.",
-      "enable": "Activer le module de conversion d'images",
-      "save": "Enregistrer le paramètre de conversion d'images",
-      "enabled": "Module de conversion d'images activé.",
-      "disabled": "Module de conversion d'images désactivé.",
-      "failedToSave": "Échec de l'enregistrement du paramètre de conversion d'images."
     },
     "serverTimingMetrics": {
       "title": "Métriques Server-Timing",
@@ -762,8 +745,7 @@
       "contentTypes": "Content Types (préfixes séparés par virgules, vide = tous)",
       "contentTypesPlaceholder": "text/,application/json",
       "window": "Fenêtre (10-24)",
-      "offload": "Offload (supprimer Accept-Encoding de la requête backend)",
-      "notEnabledWarning": "{{algorithm}} n'est pas activé dans les Options Globales. Activez-le là-bas pour que la compression prenne effet."
+      "offload": "Offload (supprimer Accept-Encoding de la requête backend)"
     },
     "warnings": {
       "sourceRedundant": "L'algorithme 'source' fournit déjà une affinité par IP source ; une stick table 'ip' est redondante.",

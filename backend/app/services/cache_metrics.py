@@ -110,9 +110,7 @@ def sample_cache_metrics() -> None:
                 logger.debug("Failed to fetch disk cache stats: %s", exc)
 
         # Get Lua module stats once (global counters from Rust modules).
-        # These are only available when the respective modules are loaded
-        # (compression or img_2_webp enabled in Global Options). The function
-        # returns 0 for unavailable counters.
+        # The function returns 0 for unavailable counters.
         lua_module_stats: dict[str, Any] = {}
         try:
             lua_module_stats = stats.get_lua_module_stats()
