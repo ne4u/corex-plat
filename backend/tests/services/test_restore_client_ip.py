@@ -15,7 +15,6 @@ import pytest
 pytestmark = pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 
 from app.models.models import BackendRule, NetworkList, NetworkListEntry
-from app.services import haproxy
 from app.services.settings import set_setting
 from tests.factories import make_backend, make_listener, make_server
 

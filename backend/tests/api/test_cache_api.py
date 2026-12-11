@@ -157,8 +157,8 @@ def test_cache_status_enabled(client, db):
 
 def test_clear_backend_cache(client, db, monkeypatch):
     """Clearing a backend cache returns a response (even if no HAProxy running)."""
-    # Mock reload_haproxy so the test doesn't try to reach a real HAProxy
-    monkeypatch.setattr("app.services.haproxy.reload_haproxy", lambda: {"status": "ok", "message": "HAProxy reloaded"})
+    # Mock the zone purge so the test doesn't try to reach a real dataplane
+    monkeypatch.setattr("app.services.cache._purge_zone", lambda zone: True)
     backend = make_backend(db)
     make_server(db, backend.id)
     make_cache_config(db, backend.id, haproxy_enabled=True)

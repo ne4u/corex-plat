@@ -15,6 +15,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from ..core.config import get_settings
+from .emit_helpers import _safe_path_name
 from ..models.proxy import Backend
 from ..models.routing import ResponseTransform
 from ..schemas.resp_transform import (
@@ -383,9 +384,3 @@ def write_resp_transform_files(db: Session) -> dict[str, Any]:
 
     return {"written": written, "removed": removed}
 
-
-def _safe_path_name(name: str) -> str:
-    """Sanitize a value used in a filesystem path (mirrors haproxy.py helper)."""
-    if not isinstance(name, str):
-        name = str(name)
-    return re.sub(r"[^A-Za-z0-9._-]", "_", name).strip("_.-").strip() or "unnamed"

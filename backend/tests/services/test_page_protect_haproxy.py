@@ -2,12 +2,12 @@
 
 import pytest
 
-from app.services.haproxy import _default_json_log_format, generate_backend, generate_config, generate_frontend
 from app.services.page_protect import is_page_protect_enabled
 from app.services.settings import set_setting
 from tests.factories import make_backend, make_listener, make_page_protect_policy
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_log_format_includes_csp_report_field():
     fmt = _default_json_log_format(ja4_enabled=False, page_protect_enabled=True)
     assert "csp_report" in fmt
@@ -18,11 +18,13 @@ def test_log_format_includes_csp_report_field():
     assert '"csp_report":"%[var(txn.csp_report),json]"' in fmt
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_log_format_excludes_csp_report_when_disabled():
     fmt = _default_json_log_format(ja4_enabled=False, page_protect_enabled=False)
     assert "csp_report" not in fmt
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_frontend_emits_csp_report_capture(db):
     listener = make_listener(db, name="http_in", bind_port=80)
     db.commit()
@@ -33,6 +35,7 @@ def test_frontend_emits_csp_report_capture(db):
     assert "return status 204" in config
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_frontend_no_csp_rules_when_disabled(db):
     listener = make_listener(db, name="http_in", bind_port=80)
     db.commit()
@@ -41,6 +44,7 @@ def test_frontend_no_csp_rules_when_disabled(db):
     assert "txn.csp_report" not in config
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_backend_emits_csp_header_monitor(db):
     backend = make_backend(db, name="be1")
     make_page_protect_policy(
@@ -58,6 +62,7 @@ def test_backend_emits_csp_header_monitor(db):
     assert "https://cdn.example.com" in config
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_backend_emits_csp_report_uri(db):
     backend = make_backend(db, name="be1")
     make_page_protect_policy(
@@ -73,6 +78,7 @@ def test_backend_emits_csp_report_uri(db):
     assert "report-uri /_csp-report" in config
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_backend_csp_header_value_is_not_double_quoted(db):
     backend = make_backend(db, name="be1")
     make_page_protect_policy(
@@ -89,6 +95,7 @@ def test_backend_csp_header_value_is_not_double_quoted(db):
     assert "'\"default-src" not in config
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_backend_emits_csp_header_enforce(db):
     backend = make_backend(db, name="be1")
     make_page_protect_policy(
@@ -100,6 +107,7 @@ def test_backend_emits_csp_header_enforce(db):
     assert "Content-Security-Policy-Report-Only" not in config
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_backend_csp_header_sampling(db):
     backend = make_backend(db, name="be1")
     make_page_protect_policy(
@@ -116,6 +124,7 @@ def test_backend_csp_header_sampling(db):
     assert "lt 50" in config
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_backend_csp_header_full_sample_no_rand(db):
     backend = make_backend(db, name="be1")
     make_page_protect_policy(
@@ -131,6 +140,7 @@ def test_backend_csp_header_full_sample_no_rand(db):
     assert "rand(100)" not in config
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_backend_csp_header_per_backend_scoping(db):
     backend1 = make_backend(db, name="be1")
     backend2 = make_backend(db, name="be2")
@@ -144,6 +154,7 @@ def test_backend_csp_header_per_backend_scoping(db):
     assert "Content-Security-Policy-Report-Only" not in config2
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_backend_csp_header_all_backends_when_empty(db):
     backend = make_backend(db, name="be1")
     make_page_protect_policy(db, name="p1", backend_ids=[], mode="monitor", directives={"script-src": ["'self'"]})
@@ -152,6 +163,7 @@ def test_backend_csp_header_all_backends_when_empty(db):
     assert "Content-Security-Policy-Report-Only" in config
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_backend_no_csp_when_disabled(db):
     backend = make_backend(db, name="be1")
     make_page_protect_policy(
@@ -163,6 +175,7 @@ def test_backend_no_csp_when_disabled(db):
 
 
 @pytest.mark.skip(reason="tests the removed HAProxy emit — Page Protect now emits via angie.py locations + the policy-agent bundle")
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_generate_config_with_page_protect_enabled(db):
     listener = make_listener(db, name="http_in", bind_port=80)
     backend = make_backend(db, name="be1")
@@ -179,6 +192,7 @@ def test_generate_config_with_page_protect_enabled(db):
 
 
 @pytest.mark.skip(reason="tests the removed HAProxy emit — Page Protect now emits via angie.py locations + the policy-agent bundle")
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_generate_config_without_page_protect(db):
     listener = make_listener(db, name="http_in", bind_port=80)
     backend = make_backend(db, name="be1")
@@ -204,6 +218,7 @@ def test_is_page_protect_enabled_true(db):
 
 
 @pytest.mark.skip(reason="tests the removed HAProxy emit — Page Protect now emits via angie.py locations + the policy-agent bundle")
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_generate_config_sets_log_len_for_csp_reports(db):
     """CSP report bodies can exceed the default 1024-byte HAProxy log line."""
     listener = make_listener(db, name="http_in", bind_port=80)
@@ -218,6 +233,7 @@ def test_generate_config_sets_log_len_for_csp_reports(db):
     assert "log stdout len 65535 format raw daemon" in config
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_generate_frontend_inherits_log_global(db):
     """Frontends inherit the global log targets (stdout + managed Vector sink)."""
     listener = make_listener(db, name="http_in", bind_port=80)
@@ -227,6 +243,8 @@ def test_generate_frontend_inherits_log_global(db):
 
 
 @pytest.mark.skip(reason="tests the removed HAProxy emit — Page Protect now emits via angie.py locations + the policy-agent bundle")
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_generate_global_section_managed_vector_log(db):
     """The global section emits the managed Vector log target only when
     the coreX log source is enabled (i.e. at least one enabled sink has

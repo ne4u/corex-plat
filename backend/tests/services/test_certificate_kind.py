@@ -1,9 +1,10 @@
+
+import pytest
 import os
 import subprocess
 import tempfile
 
 from app.models.models import Certificate
-from app.services import haproxy
 from app.services.certificates import upload_custom_certificate
 from tests.factories import make_backend, make_listener, make_server
 
@@ -72,6 +73,8 @@ def test_upload_custom_certificate_rejects_key_for_ca(db):
     assert "must not include a private key" in res["message"]
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_generate_backend_uses_certificate_fks(db):
     backend = make_backend(db)
     make_listener(db, backend=backend)
@@ -102,6 +105,8 @@ def test_generate_backend_uses_certificate_fks(db):
     assert "crt /certs/test-client/haproxy.pem" in cfg
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_generate_backend_skips_cert_lines_without_certificate(db):
     backend = make_backend(db)
     make_listener(db, backend=backend)

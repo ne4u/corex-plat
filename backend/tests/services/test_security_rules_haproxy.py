@@ -1,8 +1,7 @@
 import pytest
 """Tests for security rules HAProxy emission."""
 
-from app.services import haproxy
-from app.services.security_rules import emit_security_rules, parse_expression, translate
+from app.services.security_rules import parse_expression, translate
 from tests.factories import (
     make_backend,
     make_listener,
@@ -13,6 +12,7 @@ from tests.factories import (
 )
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_emit_security_rules_block(db):
     listener = make_listener(db)
     make_security_rule(db, name="block-wp", expression='http.request.uri.path = "/wp-login.php"', action="block")
@@ -24,6 +24,7 @@ def test_emit_security_rules_block(db):
     assert "txn.sec.done" in joined
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_emit_security_rules_allow(db):
     listener = make_listener(db)
     make_security_rule(db, name="allow-api", expression='http.host = "api.example.com"', action="allow")
@@ -34,6 +35,7 @@ def test_emit_security_rules_allow(db):
     assert "deny" not in joined
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_emit_security_rules_skip_waf(db):
     listener = make_listener(db)
     make_security_rule(db, name="skip-waf", expression='http.host = "safe.com"', action="skip_rules_waf")
@@ -44,6 +46,7 @@ def test_emit_security_rules_skip_waf(db):
     assert "txn.sec.done" in joined
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_emit_security_rules_skip_ratelimit(db):
     listener = make_listener(db)
     make_security_rule(db, name="skip-rl", expression='http.host = "safe.com"', action="skip_rules_ratelimit")
@@ -54,6 +57,7 @@ def test_emit_security_rules_skip_ratelimit(db):
     assert "txn.sec.done" in joined
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_emit_security_rules_skip_all(db):
     listener = make_listener(db)
     make_security_rule(db, name="skip-all", expression='http.host = "safe.com"', action="skip_all")
@@ -65,6 +69,7 @@ def test_emit_security_rules_skip_all(db):
     assert "txn.sec.done" in joined
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_emit_security_rules_log(db):
     listener = make_listener(db)
     make_security_rule(db, name="log-rule", expression='http.host = "x"', action="block", log=True)
@@ -79,6 +84,7 @@ def test_emit_security_rules_log(db):
     assert "X-Security-Log" not in joined
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_emit_security_rules_no_log(db):
     listener = make_listener(db)
     make_security_rule(db, name="silent-rule", expression='http.host = "x"', action="block", no_log=True)
@@ -88,6 +94,7 @@ def test_emit_security_rules_no_log(db):
     assert "set-log-level silent" in joined
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_emit_security_rules_log_false(db):
     listener = make_listener(db)
     make_security_rule(db, name="quiet-rule", expression='http.host = "x"', action="block", log=False)
@@ -99,6 +106,7 @@ def test_emit_security_rules_log_false(db):
     assert "txn.sec.rule" not in joined
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_emit_security_rules_name_with_spaces(db):
     listener = make_listener(db)
     make_security_rule(db, name="block hosting providers", expression='http.host = "x"', action="block")
@@ -109,6 +117,7 @@ def test_emit_security_rules_name_with_spaces(db):
     assert "set-var(txn.sec.action) str(block)" in joined
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_emit_security_rules_custom_status(db):
     listener = make_listener(db)
     make_security_rule(db, name="custom-status", expression='http.host = "x"', action="block", status_code=451)
@@ -118,6 +127,7 @@ def test_emit_security_rules_custom_status(db):
     assert "deny_status 451" in joined
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_emit_security_rules_first_match_guard(db):
     listener = make_listener(db)
     make_security_rule(db, name="r1", expression='http.host = "a"', action="block", priority=0)
@@ -128,6 +138,7 @@ def test_emit_security_rules_first_match_guard(db):
     assert all("!{ var(txn.sec.done) -m found }" in l for l in lines if "http-request" in l)
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_emit_security_rules_done_guard_per_or_group(db):
     """A multi-OR-group expression must carry the done-guard on EVERY group —
     HAProxy conditions are a flat OR-list of AND'ed terms, so a single
@@ -148,6 +159,7 @@ def test_emit_security_rules_done_guard_per_or_group(db):
         assert all(g.endswith(guard) for g in groups)
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_emit_security_rules_or_inside_quoted_value_not_split(db):
     """An ' or ' inside a quoted string value must not be treated as a
     group separator."""
@@ -165,6 +177,7 @@ def test_emit_security_rules_or_inside_quoted_value_not_split(db):
         assert cond.count("!{ var(txn.sec.done) -m found }") == 1
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_emit_security_rules_listener_scoping(db):
     listener1 = make_listener(db, name="l1")
     listener2 = make_listener(db, name="l2")
@@ -177,6 +190,7 @@ def test_emit_security_rules_listener_scoping(db):
     assert len(lines2) == 0
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_emit_security_rules_disabled_skipped(db):
     listener = make_listener(db)
     make_security_rule(db, name="disabled", expression='http.host = "x"', action="block", enabled=False)
@@ -185,6 +199,7 @@ def test_emit_security_rules_disabled_skipped(db):
     assert len(lines) == 0
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 @pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_generate_global_section_lua_load():
     """Global section should include JA4 Lua prerequisites before lua-load."""
@@ -201,12 +216,14 @@ def test_generate_global_section_lua_load():
 
 
 @pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_generate_global_section_stick_counters():
     """Global section should set tune.stick-counters 6 for sc4/sc5 (beacon trust) support."""
     cfg = haproxy.generate_global_section()
     assert "tune.stick-counters 6" in cfg
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 @pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_generate_global_section_stick_counters_user_override():
     """User-supplied tune.stick-counters should override the default when >= 6."""
@@ -220,6 +237,7 @@ def test_generate_global_section_stick_counters_user_override():
 
 
 @pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_generate_global_section_stick_counters_minimum_floor():
     """Values below 6 are clamped so sc4/sc5 (beacon trust) support is never broken."""
     cfg = haproxy.generate_global_section(
@@ -229,6 +247,7 @@ def test_generate_global_section_stick_counters_minimum_floor():
     assert "tune.stick-counters 2" not in cfg
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 @pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_generate_global_section_ja4_disabled():
     """With ja4_enabled=False, ja4 lua-load and tune directives should be absent."""
@@ -242,6 +261,7 @@ def test_generate_global_section_ja4_disabled():
 
 
 @pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_generate_global_section_nbthread_default(monkeypatch):
     """With no explicit nbthread, the default is based on CPU count."""
     monkeypatch.setattr(haproxy, "_default_nbthread", lambda: 4)
@@ -249,6 +269,7 @@ def test_generate_global_section_nbthread_default(monkeypatch):
     assert "nbthread 4" in cfg
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 @pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_generate_global_section_nbthread_user_tunable(monkeypatch):
     """A user-supplied nbthread option should override the CPU default."""
@@ -259,6 +280,7 @@ def test_generate_global_section_nbthread_user_tunable(monkeypatch):
 
 
 @pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_generate_global_section_nbthread_disabled_override(monkeypatch):
     """A disabled user nbthread option is ignored and CPU default is still applied."""
     monkeypatch.setattr(haproxy, "_default_nbthread", lambda: 4)
@@ -267,6 +289,7 @@ def test_generate_global_section_nbthread_disabled_override(monkeypatch):
     assert "nbthread 8" not in cfg
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 @pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_generate_global_section_multi_filter_bufsize():
     """When 3+ Lua response filters are active, tune.bufsize is automatically emitted."""
@@ -279,6 +302,7 @@ def test_generate_global_section_multi_filter_bufsize():
 
 
 @pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_generate_global_section_multi_filter_bufsize_two_filters():
     """With only 2 Lua response filters, tune.bufsize is not auto-emitted."""
     cfg = haproxy.generate_global_section(
@@ -289,6 +313,7 @@ def test_generate_global_section_multi_filter_bufsize_two_filters():
     assert "tune.bufsize" not in cfg
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 @pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_generate_global_section_multi_filter_bufsize_user_override():
     """User-supplied tune.bufsize takes precedence over the multi-filter default."""
@@ -303,6 +328,7 @@ def test_generate_global_section_multi_filter_bufsize_user_override():
     assert cfg.count("tune.bufsize") == 1
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 @pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_generate_global_section_multi_filter_bufsize_img2webp_wins():
     """IMG_2_WEBP_BUFSIZE takes precedence over the multi-filter default."""
@@ -324,12 +350,14 @@ def test_generate_global_section_multi_filter_bufsize_img2webp_wins():
 
 
 @pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_generate_global_section_req_fp_no_auto_bufsize():
     """req_fp alone must not auto-emit a large tune.bufsize (memory multiplier)."""
     cfg = haproxy.generate_global_section(req_fp_enabled=True)
     assert "tune.bufsize" not in cfg
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 @pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_generate_global_section_req_fp_bufsize_opt_in():
     """HAPROXY_LUA_REQFP_BUFSIZE > 0 opts back in to the bufsize floor."""
@@ -346,6 +374,7 @@ def test_generate_global_section_req_fp_bufsize_opt_in():
 
 
 @pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_generate_global_section_txn_vars_cap_from_default_bufsize():
     """tune.vars.txn-max-size = default bufsize + headroom when nothing else sets bufsize."""
     from app.core.config import get_settings
@@ -356,6 +385,7 @@ def test_generate_global_section_txn_vars_cap_from_default_bufsize():
     assert f"tune.vars.txn-max-size {expected}" in cfg
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 @pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_generate_global_section_txn_vars_cap_tracks_user_bufsize():
     """A user tune.bufsize raises the txn-vars cap so req.body vars still fit."""
@@ -369,6 +399,7 @@ def test_generate_global_section_txn_vars_cap_tracks_user_bufsize():
 
 
 @pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_generate_global_section_txn_vars_cap_user_override():
     """A user-supplied tune.vars.txn-max-size is not duplicated."""
     cfg = haproxy.generate_global_section(
@@ -378,6 +409,7 @@ def test_generate_global_section_txn_vars_cap_user_override():
     assert cfg.count("tune.vars.txn-max-size") == 1
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 @pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_generate_global_section_h2_max_frame_size_capped_to_bufsize():
     """A user tune.h2.max-frame-size > tune.bufsize is capped to prevent PH terminations."""
@@ -397,6 +429,7 @@ def test_generate_global_section_h2_max_frame_size_capped_to_bufsize():
 
 
 @pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_generate_global_section_h2_max_frame_size_within_bufsize_respected():
     """A user tune.h2.max-frame-size <= tune.bufsize is emitted as-is."""
     cfg = haproxy.generate_global_section(
@@ -410,12 +443,14 @@ def test_generate_global_section_h2_max_frame_size_within_bufsize_respected():
 
 
 @pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_generate_global_section_h2_max_frame_size_not_emitted_when_unset():
     """When the user hasn't set tune.h2.max-frame-size, it's not emitted (HAProxy default)."""
     cfg = haproxy.generate_global_section()
     assert "tune.h2.max-frame-size" not in cfg
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 @pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_generate_global_section_quic_auto_bufsize():
     """QUIC enabled auto-raises tune.bufsize to HAPROXY_QUIC_MIN_BUFSIZE when user hasn't set it."""
@@ -427,6 +462,7 @@ def test_generate_global_section_quic_auto_bufsize():
 
 
 @pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_generate_global_section_disk_cache_auto_bufsize():
     """Disk cache (Varnish) enabled auto-raises tune.bufsize (H2 mux has same one-buffer limit)."""
     from app.core.config import get_settings
@@ -436,6 +472,7 @@ def test_generate_global_section_disk_cache_auto_bufsize():
     assert f"tune.bufsize {s.HAPROXY_QUIC_MIN_BUFSIZE}" in cfg
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 @pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_generate_global_section_quic_warns_small_user_bufsize():
     """QUIC enabled with a user tune.bufsize below the minimum emits a warning comment."""
@@ -453,6 +490,7 @@ def test_generate_global_section_quic_warns_small_user_bufsize():
 
 
 @pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_generate_global_section_quic_no_warning_for_large_user_bufsize():
     """QUIC enabled with a user tune.bufsize >= minimum does not emit a warning."""
     from app.core.config import get_settings
@@ -467,6 +505,7 @@ def test_generate_global_section_quic_no_warning_for_large_user_bufsize():
 
 
 @pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_generate_global_section_no_auto_bufsize_when_disabled():
     """Neither QUIC nor disk cache enabled does not auto-raise tune.bufsize."""
     cfg = haproxy.generate_global_section(quic_enabled=False, disk_cache_enabled=False)
@@ -474,6 +513,7 @@ def test_generate_global_section_no_auto_bufsize_when_disabled():
     assert "tune.bufsize" not in cfg
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 @pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_generate_global_section_stateless_lua_scripts_shared_state():
     """Stateless Lua scripts use plain lua-load.
@@ -495,6 +535,7 @@ def test_generate_global_section_stateless_lua_scripts_shared_state():
 
 
 @pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_generate_config_with_security_rule(db):
     """Full config generation with a security rule should include the rule lines."""
     backend = make_backend(db)
@@ -508,6 +549,7 @@ def test_generate_config_with_security_rule(db):
 
 
 @pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_generate_config_rate_limit_gated_by_skip(db):
     """Rate limit deny lines should be gated by !skip_ratelimit."""
     backend = make_backend(db)
@@ -519,6 +561,7 @@ def test_generate_config_rate_limit_gated_by_skip(db):
 
 
 @pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_generate_config_waf_gated_by_skip(db):
     """WAF send-spoe-group should be gated by !skip_waf."""
     backend = make_backend(db)
@@ -529,6 +572,7 @@ def test_generate_config_waf_gated_by_skip(db):
     assert "send-spoe-group coraza coraza-req if !{ var(txn.sec.skip_waf) -m found }" in cfg
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 @pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_generate_config_emission_order(db):
     """Security rules should appear before rate-limit deny lines, which appear before WAF send-spoe-group."""
@@ -553,6 +597,7 @@ def test_generate_config_emission_order(db):
 
 
 @pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_generate_config_lua_load_in_global(db):
     """Generated config should have lua-load in the global section."""
     backend = make_backend(db)
@@ -565,6 +610,7 @@ def test_generate_config_lua_load_in_global(db):
     assert "lua-load /etc/haproxy/req_fp.lua" not in cfg
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_generate_frontend_req_fp_disabled(db):
     """With req_fp_enabled=False (default), neither req_fp directive should be present."""
     backend = make_backend(db)
@@ -575,6 +621,7 @@ def test_generate_frontend_req_fp_disabled(db):
     assert "http-response lua.req_fp_response" not in cfg
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_generate_frontend_req_fp_enabled(db):
     """With req_fp_enabled=True, req_fp_capture and req_fp_response should be emitted."""
     backend = make_backend(db)
@@ -585,6 +632,7 @@ def test_generate_frontend_req_fp_enabled(db):
     assert "http-response lua.req_fp_response" in cfg
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_generate_frontend_req_fp_before_response_headers(db):
     """lua.req_fp_response must run before any http-response set-header so txn.req_fp is populated."""
     from app.models.models import ResponseHeader
@@ -603,6 +651,7 @@ def test_generate_frontend_req_fp_before_response_headers(db):
     assert fmt_idx < hdr_idx, "lua.req_fp_response must come before set-header that references txn.req_fp"
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_response_headers_guarded_against_varnish_fetch(db):
     """Response header rules must carry !{ var(txn.is_varnish_fetch) -m found }
     so they don't fire twice when Varnish fetches through HAProxy (once on the
@@ -643,6 +692,7 @@ def test_response_headers_guarded_against_varnish_fetch(db):
     assert "http-response del-header X-Custom-Del if !{ var(txn.is_varnish_fetch) -m found }" in cfg
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_response_header_req_phase_condition_uses_txn_var(db):
     """A response-header condition using request-phase fetches (req.hdr) cannot
     be evaluated inside an http-response rule — HAProxy warns 'anonymous acl
@@ -678,6 +728,7 @@ def test_response_header_req_phase_condition_uses_txn_var(db):
     )
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_response_header_resp_phase_condition_stays_inline(db):
     """Conditions using response-phase fetches (status, res.hdr) can ONLY be
     evaluated in the response phase — they must remain inline in the
@@ -714,6 +765,7 @@ def test_response_header_resp_phase_condition_stays_inline(db):
     assert "if { res.hdr(content-type) -m beg text/html }" in cfg
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_alt_svc_guarded_against_varnish_fetch(db):
     """Alt-Svc response header must carry !is_varnish_fetch so it's not baked
     into Varnish cache objects and duplicated on cache-hit delivery."""
@@ -727,6 +779,7 @@ def test_alt_svc_guarded_against_varnish_fetch(db):
     assert "!{ var(txn.is_varnish_fetch) -m found }" in cfg
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_quic_no_0rtt_by_default(db):
     """0-RTT (allow-0rtt) must NOT be emitted by default when QUIC is enabled,
     because 0-RTT enables replay attacks (RFC 9001 §9.2). It is opt-in via
@@ -743,6 +796,7 @@ def test_quic_no_0rtt_by_default(db):
     assert "status 425" not in cfg
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_quic_0rtt_opt_in_emits_bind_and_mitigation(db):
     """When listener.options.allow_0rtt is True, allow-0rtt is emitted on the
     bind line AND the replay mitigation rule (HTTP 425 for non-idempotent
@@ -761,6 +815,7 @@ def test_quic_0rtt_opt_in_emits_bind_and_mitigation(db):
     assert "http-request deny status 425 if is_early_data !{ method GET HEAD }" in cfg
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_quic_0rtt_mitigation_before_other_request_rules(db):
     """The 0-RTT replay mitigation rule must appear before other http-request
     rules (e.g. X-Forwarded-For) so replayed state-changing requests are
@@ -779,6 +834,7 @@ def test_quic_0rtt_mitigation_before_other_request_rules(db):
     assert deny_pos < xff_pos, "0-RTT deny rule must appear before X-Forwarded-For"
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_csp_guarded_against_varnish_fetch(db):
     """CSP response header (Page Protect) must carry a
     !{ var(txn.is_varnish_fetch) -m found } guard so it's not baked into Varnish
@@ -797,6 +853,7 @@ def test_csp_guarded_against_varnish_fetch(db):
 
 
 @pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_generate_config_req_fp_via_setting(db):
     """generate_config should emit both req_fp directives when the req_fp_enabled setting is true."""
     from app.services.settings import set_setting
@@ -810,6 +867,7 @@ def test_generate_config_req_fp_via_setting(db):
     assert "http-response lua.req_fp_response" in cfg
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 @pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_generate_config_ja4_disabled_via_setting(db):
     """generate_config should omit ja4 lua-load when the ja4_enabled setting is false."""
@@ -825,6 +883,7 @@ def test_generate_config_ja4_disabled_via_setting(db):
     assert "lua-load /etc/haproxy/req_fp.lua" not in cfg
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_emit_security_rules_redirect(db):
     listener = make_listener(db)
     make_security_rule(
@@ -842,6 +901,7 @@ def test_emit_security_rules_redirect(db):
     assert "txn.sec.done" in joined
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_emit_security_rules_redirect_default_code(db):
     listener = make_listener(db)
     make_security_rule(
@@ -857,6 +917,7 @@ def test_emit_security_rules_redirect_default_code(db):
     assert "code 302" in joined
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_emit_security_rules_custom_response(db):
     from app.models.models import CustomErrorPage
 
@@ -880,6 +941,7 @@ def test_emit_security_rules_custom_response(db):
     assert "txn.sec.done" in joined
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_emit_security_rules_custom_response_no_page_falls_back(db):
     listener = make_listener(db)
     make_security_rule(
@@ -897,6 +959,7 @@ def test_emit_security_rules_custom_response_no_page_falls_back(db):
 
 
 @pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_generate_config_with_redirect_rule(db):
     backend = make_backend(db)
     listener = make_listener(db, backend=backend)
@@ -913,6 +976,7 @@ def test_generate_config_with_redirect_rule(db):
     assert "http-request redirect location https://example.com/safe code 301" in cfg
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 @pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_generate_config_with_custom_response_rule(db):
     from app.models.models import CustomErrorPage
@@ -947,6 +1011,7 @@ def test_generate_config_with_custom_response_rule(db):
 # New tests at the end cover tier 1 (Lua module enabled).
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def _patch_geoip2(monkeypatch, supported: bool):
     """Patch _haproxy_supports_geoip2 to a fixed boolean and clear its cache.
     Also disables the Rust Lua module so the geoip2/map_ip paths are tested."""
@@ -959,6 +1024,7 @@ def _patch_geoip2(monkeypatch, supported: bool):
     monkeypatch.setattr(get_settings(), "GEOIP_LUA_MODULE_ENABLED", False)
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_translate_geoip_country_uses_geoip2_when_supported(db, tmp_path, monkeypatch):
     _patch_geoip2(monkeypatch, True)
     from app.core.config import get_settings
@@ -974,6 +1040,7 @@ def test_translate_geoip_country_uses_geoip2_when_supported(db, tmp_path, monkey
     assert phase == "request"
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_translate_geoip_country_falls_back_to_map_ip(db, tmp_path, monkeypatch):
     _patch_geoip2(monkeypatch, False)
     from app.core.config import get_settings
@@ -989,6 +1056,7 @@ def test_translate_geoip_country_falls_back_to_map_ip(db, tmp_path, monkeypatch)
     assert "-m str US" in cond
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_translate_geoip_asn_falls_back_to_map_ip(db, tmp_path, monkeypatch):
     _patch_geoip2(monkeypatch, False)
     from app.core.config import get_settings
@@ -1004,6 +1072,7 @@ def test_translate_geoip_asn_falls_back_to_map_ip(db, tmp_path, monkeypatch):
     assert "-m str AS12345" in cond
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_translate_geoip_city_raises_without_geoip2(db, monkeypatch):
     _patch_geoip2(monkeypatch, False)
     from app.services.security_rules import validate_expression
@@ -1014,6 +1083,7 @@ def test_translate_geoip_city_raises_without_geoip2(db, monkeypatch):
     assert "geoip2" in err
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_translate_geoip_country_in_list_falls_back(db, tmp_path, monkeypatch):
     """A geo-list reference against ip.geoip.country should use map_ip + -f."""
     _patch_geoip2(monkeypatch, False)
@@ -1043,6 +1113,7 @@ def test_translate_geoip_country_in_list_falls_back(db, tmp_path, monkeypatch):
     assert "geoip2" not in cond
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_default_json_log_format_map_ip_fallback(tmp_path, monkeypatch):
     """Log enrichment should use map_ip when geoip2 is unavailable + maps exist."""
     _patch_geoip2(monkeypatch, False)
@@ -1062,6 +1133,7 @@ def test_default_json_log_format_map_ip_fallback(tmp_path, monkeypatch):
     assert "geoip2" not in fmt
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_default_json_log_format_geoip2_when_supported(tmp_path, monkeypatch):
     """Log enrichment should use geoip2 when supported + .mmdb files exist."""
     _patch_geoip2(monkeypatch, True)
@@ -1082,6 +1154,7 @@ def test_default_json_log_format_geoip2_when_supported(tmp_path, monkeypatch):
     assert "map_ip" not in fmt
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_default_json_log_format_omits_country_when_no_geoip2_and_no_map(tmp_path, monkeypatch):
     """Without geoip2 and without map files, country/asn fields are omitted."""
     _patch_geoip2(monkeypatch, False)
@@ -1098,6 +1171,7 @@ def test_default_json_log_format_omits_country_when_no_geoip2_and_no_map(tmp_pat
     assert "map_ip" not in fmt
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_default_json_log_format_includes_user_agent():
     """The default JSON log-format should capture the request User-Agent header.
 
@@ -1110,6 +1184,7 @@ def test_default_json_log_format_includes_user_agent():
     assert '"user_agent":"%[capture.req.hdr(1),json]"' in fmt
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_default_json_log_format_combined_action_field():
     """The default JSON log-format should use a single combined 'action' field
     instead of separate sec_action/rl_action/waf_action fields.
@@ -1121,6 +1196,7 @@ def test_default_json_log_format_combined_action_field():
     assert "waf_action" not in fmt
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_default_json_log_format_user_controlled_fields_use_json_converter():
     """User-controlled fields (path, query, host) must use the ,json converter.
 
@@ -1146,6 +1222,7 @@ def test_default_json_log_format_user_controlled_fields_use_json_converter():
     assert '"host":"%[var(txn.host)]"' not in fmt
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_default_json_log_format_all_string_vars_use_json_converter():
     """All string-type var() fields must use the ,json converter for JSON safety.
 
@@ -1172,6 +1249,7 @@ def test_default_json_log_format_all_string_vars_use_json_converter():
     assert '"waf_anomaly_score":"%[var(txn.coraza.anomaly_score)]"' in fmt
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 @pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_global_options_change_detected_by_config_status(db, monkeypatch, tmp_path):
     """Saving advanced HAProxy global options should make get_config_status detect unapplied changes.
@@ -1269,6 +1347,7 @@ def test_global_options_change_detected_by_config_status(db, monkeypatch, tmp_pa
 # --- GeoIP Rust Lua module tests (tier 1 — primary) ------------------------
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def _patch_geoip_lua(monkeypatch, enabled: bool = True):
     """Enable the Rust Lua module and create placeholder MMDB files."""
     from app.core.config import get_settings
@@ -1291,6 +1370,7 @@ def _create_mmdb_files(tmp_path, monkeypatch):
     return s
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_translate_geoip_country_uses_lua_module(db, tmp_path, monkeypatch):
     """With the Lua module enabled, country reads the txn.geo_country var."""
     _patch_geoip_lua(monkeypatch, True)
@@ -1304,6 +1384,7 @@ def test_translate_geoip_country_uses_lua_module(db, tmp_path, monkeypatch):
     assert phase == "request"
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_translate_geoip_asn_uses_lua_module(db, tmp_path, monkeypatch):
     """With the Lua module enabled, ASN reads the txn.geo_asn var."""
     _patch_geoip_lua(monkeypatch, True)
@@ -1315,6 +1396,7 @@ def test_translate_geoip_asn_uses_lua_module(db, tmp_path, monkeypatch):
     assert "-m str AS12345" in cond
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_translate_geoip_city_uses_lua_module(db, tmp_path, monkeypatch):
     """With the Lua module enabled, city reads the txn.geo_city var."""
     _patch_geoip_lua(monkeypatch, True)
@@ -1324,6 +1406,7 @@ def test_translate_geoip_city_uses_lua_module(db, tmp_path, monkeypatch):
     assert "geoip2(" not in cond
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_translate_geoip_all_fields_lua(db, tmp_path, monkeypatch):
     """All 9 geoip fields should read the captured txn.geo_* vars."""
     _patch_geoip_lua(monkeypatch, True)
@@ -1344,6 +1427,7 @@ def test_translate_geoip_all_fields_lua(db, tmp_path, monkeypatch):
         assert expected_var in cond, f"Expression {expr!r} did not produce {expected_var}: {cond}"
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_translate_geoip_country_in_list_uses_lua(db, tmp_path, monkeypatch):
     """A geo-list reference with the Lua module should use the Lua converter + -f."""
     _patch_geoip_lua(monkeypatch, True)
@@ -1393,6 +1477,7 @@ def test_translate_ja4_in_list_uses_var_fetch(db, tmp_path, monkeypatch):
     assert "bot-ja4s.lst" in cond
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_translate_geoip_falls_back_to_geoip2_when_lua_disabled(db, tmp_path, monkeypatch):
     """With the Lua module disabled, country uses native geoip2 when supported."""
     _patch_geoip2(monkeypatch, True)
@@ -1407,6 +1492,7 @@ def test_translate_geoip_falls_back_to_geoip2_when_lua_disabled(db, tmp_path, mo
     assert "lua.geoip2-lookup" not in cond
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_default_json_log_format_lua_module(tmp_path, monkeypatch):
     """Log enrichment should read the captured txn.geo_* vars when the module is enabled."""
     _patch_geoip_lua(monkeypatch, True)
@@ -1423,6 +1509,7 @@ def test_default_json_log_format_lua_module(tmp_path, monkeypatch):
     assert "map_ip" not in fmt
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_generate_geoip2_loader_content(tmp_path, monkeypatch):
     """The generated geoip2.lua loader should contain current DB paths + interval."""
     from app.core.config import get_settings
@@ -1444,6 +1531,7 @@ def test_generate_geoip2_loader_content(tmp_path, monkeypatch):
     assert "reload_interval = 7200" in loader
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 @pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_generate_global_section_lua_module(tmp_path, monkeypatch):
     """Global section should emit lua-load-per-thread when the Lua module is enabled."""
@@ -1469,6 +1557,7 @@ def test_generate_global_section_lua_module(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_ja4_set_var_emitted_once_on_ssl_frontend(db):
     """The JA4 fingerprint is computed once per connection into sess.ja4.
 
@@ -1495,6 +1584,7 @@ def test_ja4_set_var_emitted_once_on_ssl_frontend(db):
     )
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_ja4_set_var_skipped_on_non_ssl_frontend(db):
     """No TLS → no fingerprint: skip the shared-lock call entirely."""
     backend = make_backend(db)
@@ -1510,6 +1600,7 @@ def test_ja4_set_var_skipped_on_non_ssl_frontend(db):
     assert 'set-header X-JA4-Fingerprint "%[var(txn.ja4)]"' in cfg
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_ja4_set_var_skipped_when_ja4_disabled(db):
     backend = make_backend(db)
     make_server(db, backend.id)
@@ -1523,6 +1614,7 @@ def test_ja4_set_var_skipped_when_ja4_disabled(db):
     assert "X-JA4-Fingerprint" not in cfg
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_geoip2_capture_action_emitted_once(db, tmp_path, monkeypatch):
     """One City + one ASN MMDB walk per request fills all txn.geo_* vars."""
     _patch_geoip_lua(monkeypatch, True)
@@ -1538,6 +1630,7 @@ def test_geoip2_capture_action_emitted_once(db, tmp_path, monkeypatch):
     assert "lua.geoip2-lookup" not in cfg
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_geoip2_capture_not_emitted_when_module_unavailable(db, monkeypatch):
     monkeypatch.setattr(haproxy, "_geoip_lua_module_available", lambda: False)
     backend = make_backend(db)
@@ -1549,6 +1642,7 @@ def test_geoip2_capture_not_emitted_when_module_unavailable(db, monkeypatch):
     assert "lua.geoip2_capture" not in cfg
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 @pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_geoip2_capture_before_asn_track_sc(db, tmp_path, monkeypatch):
     """The capture action runs before track-sc* so asn rate keys see the var."""
@@ -1573,6 +1667,7 @@ def test_geoip2_capture_before_asn_track_sc(db, tmp_path, monkeypatch):
     assert cfg.index("http-request lua.geoip2_capture") < cfg.index("track-sc1 var(txn.geo_asn)")
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_backend_request_header_ja4_fp_rewritten_to_var(db):
     """User-configured %[lua.ja4_fp] header values are rewritten to var(txn.ja4)."""
     from tests.factories import make_request_header

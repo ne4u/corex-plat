@@ -90,6 +90,7 @@ class TestExpressionValidation:
         assert "request-phase" in (error or "")
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 class TestEmission:
     def test_emit_no_rules(self, db):
         listener = type("Listener", (), {"id": 1})()
@@ -138,6 +139,7 @@ class TestEmission:
         assert not line.rstrip().endswith("} }")
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 class TestDataFile:
     def test_write_data_file(self, db, tmp_path, monkeypatch):
         monkeypatch.setattr(risk_scoring.settings, "SECURITY_LISTS_DIR", str(tmp_path / "lists"))

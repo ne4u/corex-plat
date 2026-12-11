@@ -902,7 +902,7 @@ def test_skill_derive_name_from_url():
 
 
 def test_snapshot_excludes_mcp_events():
-    from app.services.haproxy import _SNAPSHOT_EXCLUDED
+    from app.services.snapshots import _SNAPSHOT_EXCLUDED
 
     assert "mcp_events" in _SNAPSHOT_EXCLUDED
 

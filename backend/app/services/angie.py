@@ -51,7 +51,7 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.models.cache import CacheConfig
 from app.models.proxy import Backend, BackendRule, Listener, Server
-from app.services.haproxy import _safe_token, _matches_listener
+from app.services.emit_helpers import _safe_token, _matches_listener
 from app.services.haproxy_expr import haproxy_acl_to_ast
 from app.services.coraza_config import waf_profile_for_listener
 

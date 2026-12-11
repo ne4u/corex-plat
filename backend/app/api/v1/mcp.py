@@ -2607,23 +2607,17 @@ def get_server_catalog(
 
 
 def _gateway_status_url(db: Session) -> str:
-    """Return the /status URL for the active MCP gateway backend.
+    """Return the /status URL for the MCP gateway.
 
-    Reads the ``mcp_gateway_backend`` DB setting (same source HAProxy uses)
-    with fallback to the ``MCP_GATEWAY_BACKEND`` env var.
+    The Rust gateway (mcp-gateway-rs) is the only shipped backend — the
+    ``mcp_gateway_backend`` DB setting / ``MCP_GATEWAY_BACKEND`` env var are
+    legacy (``"python"`` pointed at the removed Python gateway) and are
+    ignored.
     """
     from ...core.config import get_settings
-    from .settings import get_setting
 
     settings = get_settings()
-    backend = get_setting(db, "mcp_gateway_backend", settings.MCP_GATEWAY_BACKEND).lower()
-    if backend in ("rust", "rs", "mcp-gateway-rs"):
-        host = settings.MCP_GATEWAY_RS_INTERNAL_HOST
-        port = settings.MCP_GATEWAY_RS_INTERNAL_PORT
-    else:
-        host = settings.MCP_GATEWAY_INTERNAL_HOST
-        port = settings.MCP_GATEWAY_INTERNAL_PORT
-    return f"http://{host}:{port}/status", backend
+    return f"http://{settings.MCP_GATEWAY_RS_INTERNAL_HOST}:{settings.MCP_GATEWAY_RS_INTERNAL_PORT}/status", "rust"
 
 
 @router.get("/gateway/status", response_model=GatewayStatusResponse)

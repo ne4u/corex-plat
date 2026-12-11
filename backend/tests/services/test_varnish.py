@@ -1,4 +1,3 @@
-import pytest
 """Tests for Varnish VCL generation.
 
 The VCL is auto-generated from the Backend/Server/CacheConfig models.
@@ -8,7 +7,10 @@ implementation detail is not exposed in the GUI — all user-facing text refers
 to "Disk Cache".
 """
 
-from app.services import varnish
+import pytest
+
+pytestmark = pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
+
 from tests.factories import make_backend, make_cache_config, make_listener, make_server
 
 

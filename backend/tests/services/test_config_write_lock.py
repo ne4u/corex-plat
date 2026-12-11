@@ -8,7 +8,8 @@ import os
 import tempfile
 from unittest.mock import patch
 
-from app.services import haproxy
+from app.services import angie as haproxy
+from app.services import policy_agent
 
 
 def test_write_config_is_decorated_with_file_lock():
@@ -25,7 +26,7 @@ def test_config_write_lock_creates_and_releases_lock_file(tmp_path, monkeypatch)
     """The lock context manager creates a .config_write.lock file in the
     config directory and releases the flock on exit."""
     config_path = str(tmp_path / "haproxy.cfg")
-    monkeypatch.setattr(haproxy.settings, "HAPROXY_CONFIG_PATH", config_path)
+    monkeypatch.setattr(haproxy.settings, "ANGIE_CONFIG_PATH", config_path)
 
     lock_path = str(tmp_path / ".config_write.lock")
     assert not os.path.exists(lock_path)
@@ -41,7 +42,7 @@ def test_config_write_lock_is_reentrant_safe(tmp_path, monkeypatch):
     """Entering and exiting the lock multiple times in sequence works
     (no stale lock state)."""
     config_path = str(tmp_path / "haproxy.cfg")
-    monkeypatch.setattr(haproxy.settings, "HAPROXY_CONFIG_PATH", config_path)
+    monkeypatch.setattr(haproxy.settings, "ANGIE_CONFIG_PATH", config_path)
 
     for _ in range(3):
         with haproxy._config_write_lock():
@@ -52,26 +53,24 @@ def test_write_config_acquires_lock(tmp_path, monkeypatch):
     """write_config must acquire the file lock before writing. Verify by
     mocking the lock and checking it was entered."""
     config_path = str(tmp_path / "haproxy.cfg")
-    monkeypatch.setattr(haproxy.settings, "HAPROXY_CONFIG_PATH", config_path)
+    monkeypatch.setattr(haproxy.settings, "ANGIE_CONFIG_PATH", config_path)
 
     # Mock generate_config and the heavy internals so write_config doesn't
     # need a real DB. We just want to verify the lock is acquired.
     lock_entered = []
-    original_lock = haproxy._config_write_lock
 
-    class _tracking_lock:
-        def __enter__(self):
-            lock_entered.append(True)
-            return self
+    from contextlib import contextmanager
 
-        def __exit__(self, *args):
-            return False
+    @contextmanager
+    def _tracking_locked():
+        lock_entered.append(True)
+        yield None
 
-    monkeypatch.setattr(haproxy, "_config_write_lock", _tracking_lock)
+    monkeypatch.setattr(haproxy, "_config_write_locked", _tracking_locked)
 
     # Patch the internals that write_config calls
     monkeypatch.setattr(haproxy, "generate_config", lambda *a, **kw: "# test config")
-    monkeypatch.setattr(haproxy, "_get_section_names", lambda db: ("fe", "be", "stats", "coraza"))
+    monkeypatch.setattr(policy_agent, "generate_bundle", lambda db: "{}")
     monkeypatch.setattr(haproxy, "validate_config_text", lambda config: (True, "ok"))
 
     # write_config does a lot; just call it and check the lock was acquired

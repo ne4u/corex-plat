@@ -19,7 +19,6 @@ This module provides:
 - Expression validation (reuses ``security_rules.parse_expression`` / ``translate``).
 - Category derivation from expression AST fields.
 - Score budget enforcement (sum of enabled positive points ≤ 99).
-- HAProxy emission (``emit_risk_scoring``).
 - Baseline ruleset seeding (32 rules + 4 seed security lists).
 - Data file writer (``write_risk_rules_data_file``).
 """
@@ -371,85 +370,8 @@ def reorder_rules(db: Session, ordered_ids: list[int]) -> None:
 _LOG_VALUE_RE = re.compile(r"[\r\n;\\\"']")
 
 
-def _safe_log_value(value: str) -> str:
-    """Sanitize a value for use inside a HAProxy set-var str(...) expression."""
-    if not value:
-        return '""'
-    # '$' is escaped so HAProxy doesn't treat it as an environment variable
-    # reference when parsing the quoted word.
-    return '"' + _LOG_VALUE_RE.sub("", str(value)).replace("$", "\\$") + '"'
 
 
-def emit_risk_scoring(listener: Any, db: Session, lines: list[str], guard: str = "") -> None:
-    """Emit http-request lines for risk scoring on a listener.
-
-    Three phases:
-    1. lua.risk_capture — derives metadata fields into txn.risk_fp.*
-    2. Per-rule match flags — set-var(txn.risk.match_<id>) bool(1) if {cond}
-    3. lua.risk_compute — sums points, clamps, sets txn.risk.score + txn.risk.rules_hit
-
-    Called from generate_frontend after lua.req_fp_capture + geo set-vars,
-    before security_rules.emit_security_rules.
-
-    ``guard`` is an optional HAProxy condition (e.g. ``"!is_pp_hasher"``)
-    appended to every emitted line so risk scoring can be skipped for
-    specific requests (e.g. internal Page Protect hasher requests that
-    bypass all security processing). When empty (default), behavior is
-    unchanged.
-    """
-    rules = rules_for_listener(db, listener.id)
-
-    # Phase 1: always emit risk_capture (even with 0 rules, so txn.risk_fp.*
-    # vars are available to Security Rules that reference them).
-    lines.append("    # Risk Scoring Phase 1: derive metadata fields (Lua)")
-    if guard:
-        lines.append(f"    http-request lua.risk_capture if {guard}")
-    else:
-        lines.append("    http-request lua.risk_capture")
-
-    if not rules:
-        # Still emit risk_compute with an empty rules table so txn.risk.score
-        # is set to "0" and txn.risk.rules_hit is set to "" (safe defaults).
-        lines.append("    # Risk Scoring Phase 3: compute score (no rules configured)")
-        if guard:
-            lines.append(f"    http-request lua.risk_compute if {guard}")
-        else:
-            lines.append("    http-request lua.risk_compute")
-        return
-
-    # Phase 2: per-rule match flags
-    lines.append("    # Risk Scoring Phase 2: per-rule match flags")
-    for rule in rules:
-        try:
-            ast = parse_expression(rule.expression)
-            condition, phase = security_rules.translate(ast, db)
-        except ValueError, KeyError:
-            # Skip rules that fail to parse/translate at emit time.
-            logger.warning("Risk rule %s (%s) failed to translate, skipping", rule.id, rule.name)
-            continue
-        if phase == "response":
-            # Should have been rejected at validation; skip defensively.
-            continue
-        # `condition` from security_rules.translate() is already wrapped in
-        # { ... } blocks (each leaf is braced by _translate_leaf, AND terms are
-        # juxtaposed, OR groups joined by "or"). Do NOT add extra braces —
-        # `{ { ... } }` is rejected by HAProxy ("missing fetch method in ACL
-        # expression '{'"). Match the convention used by _emit_request_rule.
-        # The guard must be appended to every top-level OR group — HAProxy
-        # conditions are a flat OR-list of AND'ed terms, so a trailing guard
-        # would only apply to the last group.
-        if guard:
-            guarded = " or ".join(f"{g} {guard}" for g in security_rules._split_or_groups(condition))
-        else:
-            guarded = condition
-        lines.append(f"    http-request set-var(txn.risk.match_{rule.id}) bool(1) if {guarded}")
-
-    # Phase 3: compute score
-    lines.append("    # Risk Scoring Phase 3: compute score from match flags (Lua)")
-    if guard:
-        lines.append(f"    http-request lua.risk_compute if {guard}")
-    else:
-        lines.append("    http-request lua.risk_compute")
 
 
 # ---------------------------------------------------------------------------
@@ -457,84 +379,12 @@ def emit_risk_scoring(listener: Any, db: Session, lines: list[str], guard: str =
 # ---------------------------------------------------------------------------
 
 
-def _risk_rules_data_path() -> str:
-    """Return the filesystem path for the generated risk_rules_data.lua file."""
-    base = settings.SECURITY_LISTS_DIR
-    # SECURITY_LISTS_DIR is typically "data/lists" — go up one level to "data/"
-    parent = os.path.dirname(base.rstrip(os.sep))
-    if not parent:
-        parent = "data"
-    return os.path.join(parent, RISK_RULES_DATA_FILENAME)
 
 
-def generate_risk_rules_data(db: Session) -> str:
-    """Generate the content of the risk_rules_data.lua data file as a string.
-
-    This is the pure generation logic shared by write_risk_rules_data_file
-    (which writes to disk) and the config status comparison (which compares
-    the generated content against the on-disk file).
-    """
-    from ..models.models import RiskRule, RiskRuleset
-
-    # Get all enabled rulesets (for the rulesets list)
-    rulesets = db.query(RiskRuleset).filter(RiskRuleset.enabled == True).order_by(RiskRuleset.priority).all()
-    slug_to_id = {rs.slug: rs.id for rs in rulesets}
-    id_to_slug = {rs.id: rs.slug for rs in rulesets}
-
-    # Get all rules from enabled rulesets (include disabled rules so Lua
-    # can count total_enabled per ruleset for hit_density)
-    enabled_ruleset_ids = list(id_to_slug.keys())
-    rules = (
-        db.query(RiskRule)
-        .filter(
-            RiskRule.ruleset_id.in_(enabled_ruleset_ids),
-        )
-        .order_by(RiskRule.priority)
-        .all()
-    )
-
-    lines = ["-- Auto-generated by haproxy.py. Do not edit; regenerated on each config write."]
-    lines.append("return {")
-    # Rulesets list
-    slug_list = ", ".join(_safe_lua_string(s) for s in slug_to_id.keys())
-    lines.append(f"    rulesets = {{ {slug_list} }},")
-    # Rules list (include enabled flag so Lua can count total enabled per ruleset)
-    lines.append("    rules = {")
-    for rule in rules:
-        name = _safe_lua_string(rule.name or "")
-        log_val = "true" if rule.log else "false"
-        enabled_val = "true" if rule.enabled else "false"
-        slug = id_to_slug.get(rule.ruleset_id, "default")
-        lines.append(
-            f"        {{ id = {rule.id}, ruleset = {_safe_lua_string(slug)}, "
-            f"points = {rule.points}, name = {name}, log = {log_val}, "
-            f"enabled = {enabled_val} }},"
-        )
-    lines.append("    },")
-    lines.append("}")
-
-    return "\n".join(lines) + "\n"
 
 
-def write_risk_rules_data_file(db: Session) -> str:
-    """Write the risk_rules_data.lua data file for the Lua risk_compute action.
-
-    Delegates content generation to generate_risk_rules_data and writes the
-    result to disk. Returns the file path.
-    """
-    path = _risk_rules_data_path()
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    content = generate_risk_rules_data(db)
-    with open(path, "w") as f:
-        f.write(content)
-    return path
 
 
-def _safe_lua_string(value: str) -> str:
-    """Escape a string for safe embedding in a Lua double-quoted string."""
-    # Escape backslash and double-quote, strip newlines
-    escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ").replace("\r", "")
-    return f'"{escaped}"'
 
 
 # ---------------------------------------------------------------------------

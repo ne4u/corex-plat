@@ -1,4 +1,7 @@
+
 import pytest
+
+pytestmark = pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 """Tests for Server-Timing metrics in HAProxy config generation.
 
 When server_timing_metrics_enabled is True, HAProxy adds connect/response/total
@@ -9,7 +12,6 @@ combined in a single Server-Timing header on HTML responses, and timing-only
 on non-HTML responses.
 """
 
-from app.services.haproxy import generate_frontend
 from tests.factories import make_backend, make_listener, make_server
 
 

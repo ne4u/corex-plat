@@ -1,4 +1,7 @@
+
 import pytest
+
+pytestmark = pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 """Tests for features skipped on force_https (non-SSL) listeners.
 
 A force_https listener exists solely to redirect HTTP traffic to HTTPS.
@@ -14,8 +17,6 @@ listener) or insecure (would serve captcha over plaintext HTTP) are skipped:
 These features fire on the HTTPS listener after the redirect.
 """
 
-from app.services import haproxy
-from app.services.haproxy import generate_frontend
 from tests.factories import (
     make_backend,
     make_listener,

@@ -176,7 +176,7 @@ def test_mcp_gateway_backend_python_when_setting_is_python(db):
 
 
 def test_mcp_upstreams_empty_when_no_replicas(db):
-    from app.services.haproxy import generate_mcp_upstreams
+    from app.services.angie import generate_mcp_upstreams
 
     config = generate_mcp_upstreams(db)
     assert config == ""
@@ -209,7 +209,7 @@ def test_mcp_upstreams_emitted_with_replicas(client, db):
         },
     )
 
-    from app.services.haproxy import generate_mcp_upstreams
+    from app.services.angie import generate_mcp_upstreams
 
     config = generate_mcp_upstreams(db)
     assert "frontend mcp_upstreams" in config
@@ -240,7 +240,7 @@ def test_mcp_upstreams_not_emitted_for_single_replica(client, db):
         },
     )
 
-    from app.services.haproxy import generate_mcp_upstreams
+    from app.services.angie import generate_mcp_upstreams
 
     config = generate_mcp_upstreams(db)
     assert config == ""

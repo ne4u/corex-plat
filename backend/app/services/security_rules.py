@@ -1,13 +1,13 @@
-"""Security Rules: Cloudflare-style expression engine and HAProxy emission.
+"""Security Rules: Cloudflare-style expression engine and validation.
 
 A Security Rule is an ordered, first-match-wins rule with a Cloudflare-parity
 expression language, an action (block / allow / skip_*), and optional listener
-scoping. Rules run before rate-limiting and WAF in the HAProxy request pipeline
-and use ``txn.sec.*`` flags to skip downstream phases.
+scoping. Rules run before rate-limiting and WAF in the dataplane request
+pipeline; skip_* actions map to flags the policy-agent checks.
 
 This module provides:
-- HAProxy field maps and translator (AST → HAProxy ACL condition string).
-- ``emit_security_rules`` — emits ``http-request``/``http-response`` lines.
+- Field maps and translator (AST → fetch-style condition string, kept as the
+  canonical condition form consumed by the policy-agent bundle + validation).
 - ``rules_for_listener`` / ``reorder_rules`` helpers.
 
 The tokenizer, parser, AST, and DNF normalizer live in ``shared.expression_core``
@@ -163,31 +163,7 @@ _BOOL_FIELDS: dict[str, str] = {
 # sess.ja4 cache (see comment above).
 _JA4_FETCH = "var(txn.ja4)"
 
-# GeoIP field → txn var mapping for the haproxy-geoip2 Rust Lua module tier.
-# Used when GEOIP_LUA_MODULE_ENABLED is True (the primary GeoIP engine).
-# The vars are populated once per request by the frontend's
-# lua.geoip2_capture action (one City + one ASN MMDB walk total), so rule
-# conditions cost zero lookups instead of one MMDB walk per leaf.
-# Covers all 9 geoip fields — no geoip2 build dependency required.
-_GEOIP_LUA_FIELDS: dict[str, tuple[str, str, str]] = {
-    "ip.geoip.country": ("var(txn.geo_country)", "request", "string"),
-    "ip.geoip.asnum": ("var(txn.geo_asn)", "request", "string"),
-    "ip.geoip.continent": ("var(txn.geo_continent)", "request", "string"),
-    "ip.geoip.city": ("var(txn.geo_city)", "request", "string"),
-    "ip.geoip.region": ("var(txn.geo_region)", "request", "string"),
-    "ip.geoip.postal_code": ("var(txn.geo_postal)", "request", "string"),
-    "ip.geoip.timezone": ("var(txn.geoip_tz)", "request", "string"),
-    "ip.geoip.latitude": ("var(txn.geo_latitude)", "request", "string"),
-    "ip.geoip.longitude": ("var(txn.geo_longitude)", "request", "string"),
-}
 
-# Actions that set skip flags
-_SKIP_ACTIONS = {
-    "skip_rules": [],
-    "skip_rules_ratelimit": ["skip_ratelimit"],
-    "skip_rules_waf": ["skip_waf"],
-    "skip_all": ["skip_ratelimit", "skip_waf"],
-}
 
 # Actions valid for response-phase rules
 _RESPONSE_ACTIONS = {"block", "allow", "redirect"}
@@ -291,43 +267,19 @@ def _resolve_field(field: str) -> tuple[str, str, str, str | None]:
 
     if field in _FIELD_MAP:
         fetch_tpl, phase, vtype = _FIELD_MAP[field]
-        # GeoIP fields — three tiers:
-        #   1. Rust Lua module (primary) — covers all 9 fields, no geoip2 dep
-        #   2. Native geoip2 converter — requires HAProxy built with geoip2
-        #   3. map_ip fallback — country/ASN only (legacy last resort)
+        # GeoIP fields — the geoip2 module + agent read the MMDBs directly;
+        # the field is valid iff the required database file exists.
         if "{geo_db}" in fetch_tpl or "{asn_db}" in fetch_tpl:
-            # Lazy import to avoid a circular import (haproxy.py imports
-            # security_rules lazily at call sites).
-            from .haproxy import _geoip_lua_module_available
-
-            if _geoip_lua_module_available() and field in _GEOIP_LUA_FIELDS:
-                # Rust Lua module — the primary GeoIP engine.
-                lua_fetch, lua_phase, lua_vtype = _GEOIP_LUA_FIELDS[field]
-                return (lua_fetch, lua_phase, lua_vtype, None)
-            from .haproxy import _haproxy_supports_geoip2
-
-            if _haproxy_supports_geoip2():
-                if "{geo_db}" in fetch_tpl:
-                    geo_db = os.path.abspath(settings.GEOIP_DB_PATH)
-                    if not os.path.exists(geo_db):
-                        raise ValueError(f"GeoIP database not found at {geo_db} (required for {field})")
-                    fetch = fetch_tpl.replace("{geo_db}", geo_db)
-                else:
-                    asn_db = os.path.abspath(settings.ASN_DB_PATH)
-                    if not os.path.exists(asn_db):
-                        raise ValueError(f"ASN database not found at {asn_db} (required for {field})")
-                    fetch = fetch_tpl.replace("{asn_db}", asn_db)
-            elif field == "ip.geoip.country":
-                # map_ip fallback — dead in the Angie stack (geoip2 module
-                # reads MMDBs directly); kept for translate() validation.
-                fetch = f"src,map_ip({os.path.abspath(settings.GEOIP_COUNTRY_MAP_PATH)})"
-            elif field == "ip.geoip.asnum":
-                fetch = f"src,map_ip({os.path.abspath(settings.GEOIP_ASN_MAP_PATH)})"
+            if "{geo_db}" in fetch_tpl:
+                geo_db = os.path.abspath(settings.GEOIP_DB_PATH)
+                if not os.path.exists(geo_db):
+                    raise ValueError(f"GeoIP database not found at {geo_db} (required for {field})")
+                fetch = fetch_tpl.replace("{geo_db}", geo_db)
             else:
-                raise ValueError(
-                    f"{field} requires HAProxy built with geoip2 support; "
-                    f"no map_ip fallback is available for this field"
-                )
+                asn_db = os.path.abspath(settings.ASN_DB_PATH)
+                if not os.path.exists(asn_db):
+                    raise ValueError(f"ASN database not found at {asn_db} (required for {field})")
+                fetch = fetch_tpl.replace("{asn_db}", asn_db)
         else:
             fetch = fetch_tpl
         return (fetch, phase, vtype, None)
@@ -783,34 +735,10 @@ def _split_or_groups(condition: str) -> list[str]:
     return groups
 
 
-def _done_guarded_condition(condition: str) -> str:
-    """Append _DONE_GUARD to every OR group.
-
-    HAProxy conditions are a flat OR-list of AND'ed terms, so the guard must
-    be repeated in each group or earlier groups would fire even after a
-    previous rule set txn.sec.done (breaking first-match-wins).
-    """
-    return " or ".join(f"{g} {_DONE_GUARD}" for g in _split_or_groups(condition))
 
 
-def _api_armor_guarded_condition(condition: str) -> str:
-    """Prepend is_api_armor and append _DONE_GUARD to each OR group."""
-    groups = _split_or_groups(condition)
-    return " or ".join(f"is_api_armor {g} {_DONE_GUARD}" for g in groups)
 
 
-def _safe_log_value(value: str) -> str:
-    """Sanitize a value for use inside a HAProxy set-var str(...) expression.
-
-    Strips characters that could terminate the statement or break the log-format
-    JSON string, then wraps the result in double quotes so spaces are preserved
-    as a single HAProxy string argument.
-    """
-    if not value:
-        return '""'
-    # '$' is escaped so HAProxy doesn't treat it as an environment variable
-    # reference when parsing the quoted word.
-    return '"' + _LOG_VALUE_RE.sub("", str(value)).replace("$", "\\$") + '"'
 
 
 def rules_for_listener(db: Session, listener_id: int) -> list[Any]:
@@ -827,164 +755,14 @@ def rules_for_listener(db: Session, listener_id: int) -> list[Any]:
     return matched
 
 
-def emit_security_rules(listener: Any, db: Session, lines: list[str]) -> None:
-    """Emit http-request/http-response lines for security rules on a listener.
-
-    Lines are appended to the ``lines`` list. Called from ``generate_frontend``
-    before rate-limit and WAF emission.
-
-    Challenge-action rules are skipped on force_https (non-SSL) listeners:
-    those listeners redirect all traffic to HTTPS, and serving the captcha
-    challenge over plaintext HTTP would set the _cv cookie without the Secure
-    flag. The challenge fires on the HTTPS listener after the redirect.
-    """
-    rules = rules_for_listener(db, listener.id)
-    if not rules:
-        return
-
-    block_status = settings.SECURITY_RULES_BLOCK_STATUS if hasattr(settings, "SECURITY_RULES_BLOCK_STATUS") else 403
-    force_https_redirect = getattr(listener, "force_https", False) and not getattr(listener, "ssl_enabled", False)
-
-    for rule in rules:
-        try:
-            ast = parse_expression(rule.expression)
-            condition, phase = translate(ast, db)
-        except ValueError:
-            # Skip rules that fail to parse at emit time (shouldn't happen if
-            # validation was done on save, but be defensive).
-            continue
-
-        # Skip actions are only valid for request-phase rules
-        if phase == "response" and rule.action in _SKIP_ACTIONS:
-            continue
-
-        # Challenge actions are skipped on force_https listeners — the request
-        # is redirected to HTTPS where the challenge fires with a Secure cookie.
-        if force_https_redirect and rule.action == "challenge":
-            continue
-
-        if phase == "response":
-            _emit_response_rule(rule, condition, lines, block_status)
-        else:
-            _emit_request_rule(rule, condition, lines, block_status, db, listener)
 
 
-def _emit_request_rule(
-    rule: Any, condition: str, lines: list[str], block_status: int, db: Session = None, listener: Any = None
-) -> None:
-    """Emit http-request lines for a request-phase security rule."""
-    if _API_ARMOR_VAR_RE.search(condition):
-        guarded_cond = _api_armor_guarded_condition(condition)
-    else:
-        guarded_cond = _done_guarded_condition(condition)
-
-    # no_log: suppress the entire request log line for matching requests
-    if getattr(rule, "no_log", False):
-        lines.append(f"    http-request set-log-level silent if {guarded_cond}")
-
-    # log: record the rule's action + name in txn vars for the log-format
-    if getattr(rule, "log", True):
-        rule_name = _safe_log_value(rule.name)
-        lines.append(f"    http-request set-var(txn.sec.action) str({rule.action}) if {guarded_cond}")
-        lines.append(f"    http-request set-var(txn.action) str({rule.action}) if {guarded_cond}")
-        lines.append(f"    http-request set-var(txn.sec.rule) str({rule_name}) if {guarded_cond}")
-
-    if rule.action == "block":
-        status = rule.status_code or block_status
-        lines.append(f"    http-request deny deny_status {status} default-errorfiles if {guarded_cond}")
-        return
-
-    if rule.action == "allow":
-        lines.append(f"    http-request set-var(txn.sec.done) bool(1) if {guarded_cond}")
-        return
-
-    if rule.action == "redirect":
-        url = _escape_regex(rule.redirect_url or "/")
-        code = rule.redirect_code or 302
-        lines.append(f"    http-request redirect location {url} code {code} if {guarded_cond}")
-        return
-
-    if rule.action == "challenge":
-        from .haproxy import _emit_challenge_redirect, _safe_token
-
-        challenge_url = _safe_token(rule.redirect_url or settings.CAPTCHA_CHALLENGE_URL)
-        _emit_challenge_redirect(lines, guarded_cond, challenge_url, rule.id, "security", rule.name)
-        # Mark as done so no further security rules run after the challenge redirect
-        lines.append(f"    http-request set-var(txn.sec.done) bool(1) if {guarded_cond}")
-        return
-
-    if rule.action == "custom_response":
-        status = rule.status_code or block_status
-        if rule.error_page_id and db is not None and listener is not None:
-            ep_path, content_type = _resolve_error_page(rule, db, listener)
-            if ep_path:
-                lines.append(
-                    f'    http-request return status {status} content-type "{content_type}" '
-                    f"lf-file {ep_path} if {guarded_cond}"
-                )
-                return
-        # Fallback: plain deny with status code
-        lines.append(f"    http-request deny deny_status {status} default-errorfiles if {guarded_cond}")
-        return
-
-    # Skip actions
-    skip_flags = _SKIP_ACTIONS.get(rule.action, [])
-    for flag in skip_flags:
-        lines.append(f"    http-request set-var(txn.sec.{flag}) bool(1) if {guarded_cond}")
-    lines.append(f"    http-request set-var(txn.sec.done) bool(1) if {guarded_cond}")
 
 
-def _resolve_error_page(rule: Any, db: Session, listener: Any) -> tuple[str | None, str]:
-    """Resolve a security rule's error_page_id to a file path + content type.
-
-    Writes the error file to a per-listener directory and returns (path, content_type).
-    Returns (None, "text/html") if the error page cannot be resolved.
-    """
-    from ..models.models import CustomErrorPage
-    from .haproxy import _safe_path_name, _safe_token, _write_error_file
-
-    ep = db.get(CustomErrorPage, rule.error_page_id)
-    if not ep:
-        return None, "text/html"
-
-    base_dir = os.path.dirname(settings.HAPROXY_CONFIG_PATH)
-    ep_dir = os.path.join(base_dir, "errorfiles", "security-rules", _safe_path_name(listener.name))
-    os.makedirs(ep_dir, exist_ok=True)
-    ep_path = os.path.join(ep_dir, f"sr{rule.id}_{ep.code}.http")
-    content_type = _safe_token(ep.content_type) or "text/html"
-    _write_error_file(ep_path, ep.content, content_type)
-    return ep_path, content_type
 
 
-def _emit_response_rule(rule: Any, condition: str, lines: list[str], block_status: int) -> None:
-    """Emit http-response lines for a response-phase security rule."""
-    # no_log: suppress the entire request log line for matching requests
-    if getattr(rule, "no_log", False):
-        lines.append(f"    http-response set-log-level silent if {condition}")
-
-    # log: record the rule's action + name in txn vars for the log-format
-    if getattr(rule, "log", True):
-        rule_name = _safe_log_value(rule.name)
-        lines.append(f"    http-response set-var(txn.sec.action) str({rule.action}) if {condition}")
-        lines.append(f"    http-response set-var(txn.action) str({rule.action}) if {condition}")
-        lines.append(f"    http-response set-var(txn.sec.rule) str({rule_name}) if {condition}")
-
-    if rule.action == "block":
-        status = rule.status_code or block_status
-        lines.append(f"    http-response set-var(txn.status_source) str(haproxy) if {condition}")
-        lines.append(f"    http-response deny deny_status {status} default-errorfiles if {condition}")
-    elif rule.action == "allow":
-        # Response allow doesn't set txn.sec.done (request phase already ran)
-        pass
-    elif rule.action == "redirect":
-        url = _escape_regex(rule.redirect_url or "/")
-        code = rule.redirect_code or 302
-        lines.append(f"    http-response set-var(txn.status_source) str(haproxy) if {condition}")
-        lines.append(f"    http-response redirect location {url} code {code} if {condition}")
 
 
-def _is_block_action(action: str) -> bool:
-    return action == "block"
 
 
 # ---------------------------------------------------------------------------

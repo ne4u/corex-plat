@@ -13,7 +13,6 @@ pytestmark = pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emit
 import json
 import os
 
-from app.services import haproxy
 from app.services import resp_transform as rt_svc
 from tests.factories import make_backend, make_fcgi_app, make_response_transform, make_server
 

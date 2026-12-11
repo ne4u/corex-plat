@@ -5,7 +5,10 @@ matches and the shared frontend returns 503. Inside quotes, ``\\$`` is an
 end anchor.
 """
 
-from app.services.haproxy import _backend_condition_expression, _safe_regex
+import pytest
+
+pytestmark = pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
+
 
 
 def test_host_regex_quotes_the_dollar_anchor():

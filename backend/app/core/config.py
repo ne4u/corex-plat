@@ -459,9 +459,6 @@ class Settings(BaseSettings):
 
     # MCP Gateway
     MCP_GATEWAY_ENABLED: bool = False
-    MCP_GATEWAY_LISTEN: str = "0.0.0.0:8081"
-    MCP_GATEWAY_INTERNAL_HOST: str = "mcp-gateway"
-    MCP_GATEWAY_INTERNAL_PORT: int = 8081
     # Which gateway backend Angie routes to: "rust" (the only remaining
     # implementation — mcp-gateway-rs:8089). "python" is a dead value kept
     # so old .env/DB settings still parse; it routes to a nonexistent host.

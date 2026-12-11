@@ -13,7 +13,6 @@ Three layers of enforcement:
 3. Frontend UX hints (tested via UI, not here).
 """
 
-from app.services import haproxy
 from app.services.settings import set_setting
 from tests.factories import make_backend, make_listener, make_server
 
@@ -86,6 +85,8 @@ def test_disable_req_fp_succeeds_when_api_armor_off(db, client):
 
 
 @pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_config_gen_forces_req_fp_when_api_armor_on(db):
     """If api_armor_enabled=true and req_fp_enabled=false in DB (bypassing API),
     generate_config forces req_fp on and emits lua.req_fp_capture."""
@@ -104,6 +105,8 @@ def test_config_gen_forces_req_fp_when_api_armor_on(db):
     assert "http-response lua.req_fp_response" in cfg
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 @pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_config_gen_no_force_when_api_armor_off(db):
     """If api_armor_enabled=false and req_fp_enabled=false, req_fp stays off."""
