@@ -83,7 +83,6 @@ make_archive() {
         --exclude='./.pytest_cache' \
         --exclude='./.ruff_cache' \
         --exclude='./*/target' \
-        --exclude='./haproxy/*/target' \
         --exclude='./mcp-gateway-rs/target' \
         -C "$REPO_ROOT" .
     [ -s "$ARCHIVE" ] || fail "fixture archive was not created"
@@ -283,7 +282,7 @@ case "${1:-}" in
     volume)
         if [ "${2:-}" = "ls" ]; then
             case " $* " in
-                *" label=com.docker.stack.namespace=corex "*) printf '%s\n' corex_haproxy-run corex_vector-data ;;
+                *" label=com.docker.stack.namespace=corex "*) printf '%s\n' corex_stale-data corex_vector-data ;;
             esac
         fi
         exit 0
@@ -613,8 +612,8 @@ test_swarm_uninstall_removes_stack_and_volumes() {
     [ ! -e "$install_dir" ] || fail "swarm uninstall did not remove the installation root"
     grep -q -E '^docker stack rm corex( |$)' "$shim_log" \
         || fail "swarm uninstall did not remove the corex stack"
-    grep -q -E '^docker volume rm corex_haproxy-run( |$)' "$shim_log" \
-        || fail "swarm uninstall did not remove the haproxy-run volume"
+    grep -q -E '^docker volume rm corex_stale-data( |$)' "$shim_log" \
+        || fail "swarm uninstall did not remove the stale-data volume"
     grep -q -E '^docker volume rm corex_vector-data( |$)' "$shim_log" \
         || fail "swarm uninstall did not remove the vector-data volume"
 }

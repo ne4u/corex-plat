@@ -1,5 +1,5 @@
 # =============================================================================
-# docker-swarm.yml — Docker Swarm stack file for coreX Manager
+# docker-swarm.yml — Docker Swarm stack file for coreX Manager (Angie + XNAP)
 #
 # Usage:
 #   docker stack deploy -c docker-swarm.yml corex
@@ -8,40 +8,39 @@
 # no build:, no sysctls. Images must be pre-built and available on all Swarm
 # nodes (via a registry or docker save/load).
 #
-# HA mode (HA_ENABLED=true):
-#   - HAProxy: 2 replicas, Swarm ingress mesh provides VIP + failover
-#   - Coraza SPOA: 2 replicas, load-balanced by HAProxy
+# HA mode (HA_ENABLED=true + SWARM_MODE=true):
+#   - angie: N replicas (SWARM_ANGIE_REPLICAS), Swarm ingress mesh provides
+#     VIP + failover — no keepalived
+#   - policy-agent: N replicas (SWARM_AGENT_REPLICAS) — XNAP over TCP
+#     (POLICY_AGENT_SOCKET=tcp:policy-agent:9000); note rate-limit/ban state
+#     is per-agent replica (no cross-replica sync yet)
 #   - Valkey: primary + replica + 3 Sentinels for quorum failover
-#   - No keepalived (Swarm ingress mesh handles VIP/failover)
-#   - HAProxy stick-table peer sync via tasks.corex DNS (dnsrr endpoint mode)
+#   - Config pushes go through the per-node receiver API (:9100) —
+#     HAPROXY_INSTANCES lists each replica's receiver URL; the runtime's
+#     docker.sock path is bypassed under SWARM_MODE
 #
-# Single-instance mode (HA_ENABLED=false): 
-#   - HAProxy: 1 replica, single instance
-#   - Coraza SPOA: 1 replica
-#   - Valkey: 1 replica (no Sentinel)
+# Single-instance mode (HA_ENABLED=false):
+#   - angie / policy-agent / valkey: 1 replica each, no Sentinel
 #
 # Required environment variables (set in .env):
 #   SECRET_KEY=<32+ byte key>
-#   DATAPLANE_API_ENABLED=true
-#   DATAPLANE_API_PASSWORD=<password>
+#   REMOTE_NODE_API_ENABLED=true
+#   REMOTE_NODE_API_PASSWORD=<password>
 #   POSTGRES_PASSWORD=<password>
 #
 # HA-specific (set when HA_ENABLED=true):
 #   HA_ENABLED=true
 #   SWARM_MODE=true
-#   HAPROXY_INSTANCES=corex=https://corex:5555/v3
-#   HAPROXY_PEER_PORT=10000
+#   HAPROXY_INSTANCES=angie=http://tasks.corex_angie:9100,...
 #   VALKEY_SENTINEL_ENABLED=true
 #   VALKEY_SENTINEL_HOSTS=valkey-sentinel:26379
 #   VALKEY_SENTINEL_SERVICE=mymaster
 #
-# Image names — the installer injects these at deploy time. By default they
-# point at the prebuilt multi-arch GHCR images published by CI for the
-# installer's target commit (ghcr.io/ne4u/<name>:<short-sha>); the values
-# below are only fallbacks for manual stack deploys. Override when mirroring
-# images into your own registry:
+# Image names — the installer injects these at deploy time. The values below
+# are only fallbacks for manual stack deploys:
 #   SWARM_API_IMAGE=corex-api:latest
-#   SWARM_HAPROXY_IMAGE=corex-haproxy:latest
+#   SWARM_ANGIE_IMAGE=corex-plat-angie:latest
+#   SWARM_POLICY_AGENT_IMAGE=corex-plat-policy-agent:latest
 #   SWARM_FRONTEND_IMAGE=corex-frontend:latest
 #   SWARM_MCP_GATEWAY_RS_IMAGE=corex-mcp-gateway-rs:latest
 #   SWARM_MCP_SERVER_IMAGE=corex-mcp-server:latest
@@ -58,22 +57,24 @@ services:
     env_file:
       - .env
     volumes:
-      - ${DATA_DIR:-./data}/haproxy:/app/data
+      - ${DATA_DIR:-./data}/angie:/app/data
       - ${DATA_DIR:-./data}/certs:/app/certs
-      - haproxy-run:/var/run
-      - /var/run/docker.sock:/var/run/docker.sock
     environment:
       - DATABASE_URL=postgresql+psycopg2://${POSTGRES_USER:-haproxy}:${POSTGRES_PASSWORD:-haproxy}@postgres:5432/${POSTGRES_DB:-haproxy_manager}
-      - HAPROXY_CONFIG_PATH=/app/data/haproxy.cfg
-      - HAPROXY_SOCKET_PATH=/var/run/haproxy.sock
-      - HAPROXY_MASTER_SOCKET_PATH=/var/run/haproxy-master.sock
-      - CORAZA_SPOE_CONFIG_PATH=/app/data/coraza.cfg
-      - CORAZA_SPOA_CONFIG_PATH=/app/data/coraza-spoa.yaml
-      - CORAZA_SPOA_LOG_PATH=/app/data/coraza-spoa.log
-      - CORAZA_SPOA_TARGETS=${CORAZA_SPOA_TARGETS:-coraza-spoa:9000}
+      - ANGIE_CONFIG_PATH=/app/data/angie.conf
+      - POLICY_AGENT_CONFIG_PATH=/app/data/policy-agent.json
+      - POLICY_AGENT_LOG_PATH=/app/data/policy-agent.log
+      - POLICY_AGENT_EVENTS_PATH=/app/data/policy-agent-events.jsonl
+      # XNAP over TCP — swarm tasks don't share a filesystem for the unix
+      # socket. The service name resolves to the agent VIP; the keepalive
+      # pool spreads connections across agent replicas.
+      - POLICY_AGENT_SOCKET=${POLICY_AGENT_SOCKET:-tcp:policy-agent:9000}
+      - POLICY_AGENT_DEBUG_URL=${POLICY_AGENT_DEBUG_URL:-http://policy-agent:9200}
       - CERT_DIR=/app/certs
-      - DATAPLANE_API_URL=https://corex:5555/v3
-      - DATAPLANE_API_ENABLED=${DATAPLANE_API_ENABLED:-false}
+      - REMOTE_NODE_API_URL=${REMOTE_NODE_API_URL:-http://angie:9100}
+      - REMOTE_NODE_API_ENABLED=${REMOTE_NODE_API_ENABLED:-true}
+      - REMOTE_NODE_API_USER=${REMOTE_NODE_API_USER:-admin}
+      - REMOTE_NODE_API_PASSWORD=${REMOTE_NODE_API_PASSWORD:-}
       - ACME_SH_ENABLED=true
       - ACME_SH_HOME=/app/certs/.acme.sh
       - ACME_SH_BIN=/opt/acme.sh/acme.sh
@@ -85,11 +86,9 @@ services:
       - VARNISH_VCL_PATH=/app/data/varnish/default.vcl
       - VARNISH_STORAGE_SIZE=${VARNISH_STORAGE_SIZE:-1G}
       - DISK_CACHE_ENABLED=${DISK_CACHE_ENABLED:-false}
-      - HAPROXY_CONTAINER_NAME=corex
       - HA_ENABLED=${HA_ENABLED:-false}
       - SWARM_MODE=true
-      - HAPROXY_INSTANCES=${HAPROXY_INSTANCES:-corex=https://corex:5555/v3}
-      - HAPROXY_PEER_PORT=${HAPROXY_PEER_PORT:-10000}
+      - HAPROXY_INSTANCES=${HAPROXY_INSTANCES:-angie=http://angie:9100}
       - VALKEY_SENTINEL_ENABLED=${VALKEY_SENTINEL_ENABLED:-false}
       - VALKEY_SENTINEL_HOSTS=${VALKEY_SENTINEL_HOSTS:-valkey-sentinel:26379}
       - VALKEY_SENTINEL_SERVICE=${VALKEY_SENTINEL_SERVICE:-mymaster}
@@ -116,35 +115,34 @@ services:
       - corex-net
 
   # -------------------------------------------------------------------------
-  # corex — HAProxy (2 replicas in HA mode, 1 in single mode)
+  # angie — dataplane (2 replicas in HA mode, 1 in single mode)
   #
-  # In HA mode, Swarm's ingress mesh provides the VIP and load balancing.
-  # The peer port (10000) is published with dnsrr endpoint mode so HAProxy
-  # instances can discover each other for stick-table replication.
+  # Swarm's ingress mesh provides the VIP and load balancing. dnsrr
+  # endpoint mode gives each task its own DNS entry so the api can
+  # enumerate replicas (tasks.<stack>-angie) for per-node config pushes.
   # -------------------------------------------------------------------------
-  corex:
-    image: ${SWARM_HAPROXY_IMAGE:-corex-haproxy:latest}
+  angie:
+    image: ${SWARM_ANGIE_IMAGE:-corex-plat-angie:latest}
     ports:
       - "80:80"
       - "443:443"
       - "443:443/udp"
       - "8404:8404"
-      - "5555:5555"
-      - "10000:10000"
+      - "9100:9100"
     volumes:
-      - ${DATA_DIR:-./data}/haproxy:/app/data
+      - ${DATA_DIR:-./data}/angie:/app/data
       - ${DATA_DIR:-./data}/certs:/app/certs
-      - haproxy-run:/var/run
     environment:
-      - DATAPLANE_API_ENABLED=${DATAPLANE_API_ENABLED:-false}
-      - DATAPLANEAPI_USER=${DATAPLANE_API_USER:-admin}
-      - DATAPLANEAPI_PASS=${DATAPLANE_API_PASSWORD:-}
-      - HAPROXY_STATS_USER=${HAPROXY_STATS_USER:-}
-      - HAPROXY_STATS_PASS=${HAPROXY_STATS_PASS:-}
+      - ANGIE_STATS_USER=${ANGIE_STATS_USER:-}
+      - ANGIE_STATS_PASS=${ANGIE_STATS_PASS:-}
+      - REMOTE_NODE_API_ENABLED=${REMOTE_NODE_API_ENABLED:-true}
+      - REMOTE_NODE_API_USER=${REMOTE_NODE_API_USER:-admin}
+      - REMOTE_NODE_API_PASSWORD=${REMOTE_NODE_API_PASSWORD:-}
+      - REMOTE_NODE_API_LISTEN=0.0.0.0:9100
+      - ANGIE_CONFIG_PATH=/app/data/angie.conf
+      - POLICY_AGENT_CONFIG_PATH=/app/data/policy-agent.json
       - HA_ENABLED=${HA_ENABLED:-false}
       - SWARM_MODE=true
-      - HAPROXY_PEER_NAME=${HAPROXY_PEER_NAME:-corex}
-      - HAPROXY_PEER_PORT=${HAPROXY_PEER_PORT:-10000}
     user: "0:0"
     cap_add:
       - NET_ADMIN
@@ -153,15 +151,13 @@ services:
       nofile:
         soft: 262144
         hard: 262144
-    # Cap the docker-json-file copy of HAProxy's stdout logs (same rotation
-    # as docker-compose.yml) so the stdout copy can't fill the disk.
     logging:
       driver: json-file
       options:
         max-size: "100m"
         max-file: "3"
     deploy:
-      replicas: ${SWARM_HAPROXY_REPLICAS:-1}
+      replicas: ${SWARM_ANGIE_REPLICAS:-1}
       endpoint_mode: dnsrr
       update_config:
         parallelism: 1
@@ -174,36 +170,25 @@ services:
       - corex-net
 
   # -------------------------------------------------------------------------
-  # coraza-spoa-init — one-shot init container (runs once per node)
+  # policy-agent — XNAP security-policy engine
   #
-  # In Swarm, this runs as a global service with a one-shot command. It
-  # writes the coraza-spoa.yaml config to the shared data volume.
+  # Replicas are independent: each keeps its own ban list, rate-limit
+  # counters and Page-Protect trust table (no cross-replica sync yet —
+  # keep at 1 unless request-distribution tolerance is acceptable).
   # -------------------------------------------------------------------------
-  coraza-spoa-init:
-    image: busybox:1.37
-    command: ["sh", "/init/init.sh"]
+  policy-agent:
+    image: ${SWARM_POLICY_AGENT_IMAGE:-corex-plat-policy-agent:latest}
     volumes:
-      - ${DATA_DIR:-./data}/haproxy:/app/data
-      - ./coraza-spoa/init.sh:/init/init.sh:ro
-      - ./coraza-spoa/coraza-spoa.yaml:/init/coraza-spoa.yaml:ro
+      - ${DATA_DIR:-./data}/angie:/app/data
+    environment:
+      - POLICY_AGENT_SOCKET=tcp:0.0.0.0:9000
+      - POLICY_AGENT_CONFIG_PATH=/app/data/policy-agent.json
+      - POLICY_AGENT_LOG_PATH=/app/data/policy-agent.log
+      - POLICY_AGENT_EVENTS_PATH=/app/data/policy-agent-events.jsonl
+      - POLICY_AGENT_DEBUG_LISTEN=tcp:0.0.0.0:9200
+      - RUST_LOG=${RUST_LOG:-info}
     deploy:
-      replicas: 1
-      restart_policy:
-        condition: none
-    networks:
-      - corex-net
-
-  # -------------------------------------------------------------------------
-  # coraza-spoa — WAF SPOA (2 replicas in HA mode, 1 in single mode)
-  # -------------------------------------------------------------------------
-  coraza-spoa:
-    image: ghcr.io/corazawaf/coraza-spoa:0.9.1
-    command: ["/coraza-spoa", "--config", "/app/data/coraza-spoa.yaml"]
-    user: "0:0"
-    volumes:
-      - ${DATA_DIR:-./data}/haproxy:/app/data
-    deploy:
-      replicas: ${SWARM_CORAZA_REPLICAS:-1}
+      replicas: ${SWARM_AGENT_REPLICAS:-1}
       endpoint_mode: dnsrr
       update_config:
         parallelism: 1
@@ -226,7 +211,7 @@ services:
     # here to run our wait-loop shell script as the main process.
     entrypoint: []
     volumes:
-      - ${DATA_DIR:-./data}/haproxy:/app/data:ro
+      - ${DATA_DIR:-./data}/angie:/app/data:ro
       - vector-data:/vector-data
     # Wait for the API to generate vector.toml on first boot, then run with
     # --watch-config so config Applies reload the pipeline without a restart.
@@ -381,7 +366,7 @@ services:
     image: varnish:9.1
     user: "0:0"
     volumes:
-      - ${DATA_DIR:-./data}/haproxy:/app/data
+      - ${DATA_DIR:-./data}/angie:/app/data
       - ${DATA_DIR:-./data}/varnish:/var/lib/varnish
     command: sh -c 'mkdir -p /app/data/varnish && if [ ! -f /app/data/varnish/default.vcl ]; then printf "vcl 4.1;\n\nbackend default none;\n\nsub vcl_recv {\n    return(synth(200, \"OK\"));\n}\n" > /app/data/varnish/default.vcl; fi && exec varnishd -F -a :6081 -f /app/data/varnish/default.vcl -s file,/var/lib/varnish/varnish_storage.bin,${VARNISH_STORAGE_SIZE:-1G} -p default_ttl=120 -p default_grace=600'
     ulimits:
@@ -431,7 +416,7 @@ services:
     env_file:
       - .env
     volumes:
-      - ${DATA_DIR:-./data}/haproxy:/app/data
+      - ${DATA_DIR:-./data}/angie:/app/data
     environment:
       - MCP_GATEWAY_BIND=0.0.0.0:8089
       - MCP_CONFIG_PATH=/app/data/mcp/config.bundle.json
@@ -488,7 +473,5 @@ networks:
     attachable: true
 
 volumes:
-  haproxy-run:
-    driver: local
   vector-data:
     driver: local

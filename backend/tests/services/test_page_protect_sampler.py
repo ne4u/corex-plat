@@ -10,9 +10,9 @@ from app.services.page_protect_sampler import _parse_log_line, sample_csp_report
 
 @pytest.fixture
 def mock_docker(monkeypatch):
-    """Mock the runtime backend so haproxy_logs returns test data.
+    """Mock the runtime backend so dataplane_logs returns test data.
 
-    Returns (mock_runtime, mock_client) where mock_runtime.haproxy_logs
+    Returns (mock_runtime, mock_client) where mock_runtime.dataplane_logs
     can be configured with the desired log output.
     """
     from app.services.runtime import get_runtime
@@ -22,7 +22,7 @@ def mock_docker(monkeypatch):
 
     mock_runtime = MagicMock()
     mock_runtime.is_available.return_value = True
-    mock_runtime.haproxy_logs.return_value = ""
+    mock_runtime.dataplane_logs.return_value = ""
 
     # Patch get_runtime in both the sampler module and the runtime package
     import app.services.runtime as runtime_mod
@@ -34,8 +34,8 @@ def mock_docker(monkeypatch):
     # that sets mock_container.logs.return_value
     mock_container = MagicMock()
     mock_client = MagicMock()
-    # Wire mock_container.logs to mock_runtime.haproxy_logs
-    mock_runtime.haproxy_logs.side_effect = lambda **kwargs: mock_container.logs.return_value
+    # Wire mock_container.logs to mock_runtime.dataplane_logs
+    mock_runtime.dataplane_logs.side_effect = lambda **kwargs: mock_container.logs.return_value
     return mock_container, mock_client
 
 

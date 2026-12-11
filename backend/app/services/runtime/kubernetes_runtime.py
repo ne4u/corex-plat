@@ -2,22 +2,21 @@
 
 This implementation uses the official ``kubernetes`` Python client with
 in-cluster config. It targets the api's own Pod (sidecar topology) for exec
-and log operations against the HAProxy, Coraza, and Varnish containers.
+and log operations against the Angie and policy-agent containers.
 
 Required env vars (set via the downward API in the Helm chart):
   - ``COREX_POD_NAME``: the name of this Pod.
   - ``COREX_POD_NAMESPACE``: the namespace this Pod runs in.
 
 Container names within the Pod are configured via:
-  - ``K8S_HAPROXY_CONTAINER`` (default ``corex``)
-  - ``K8S_CORAZA_CONTAINER`` (default ``coraza-spoa``)
-  - ``K8S_VARNISH_CONTAINER`` (default ``varnish``)
+  - ``K8S_ANGIE_CONTAINER`` (default ``angie``)
+  - ``K8S_AGENT_CONTAINER`` (default ``policy-agent``)
+  - ``K8S_VECTOR_CONTAINER`` (default ``vector``)
 """
 
 from __future__ import annotations
 
 import logging
-import time
 
 from ..config import get_settings
 from .base import RuntimeBackend
@@ -64,16 +63,12 @@ class KubernetesRuntime(RuntimeBackend):
         return getattr(settings, "COREX_POD_NAMESPACE", "") or "default"
 
     @property
-    def _haproxy_container(self) -> str:
-        return getattr(settings, "K8S_HAPROXY_CONTAINER", "corex")
+    def _angie_container(self) -> str:
+        return getattr(settings, "K8S_ANGIE_CONTAINER", "angie")
 
     @property
-    def _coraza_container(self) -> str:
-        return getattr(settings, "K8S_CORAZA_CONTAINER", "coraza-spoa")
-
-    @property
-    def _varnish_container(self) -> str:
-        return getattr(settings, "K8S_VARNISH_CONTAINER", "varnish")
+    def _agent_container(self) -> str:
+        return getattr(settings, "K8S_AGENT_CONTAINER", "policy-agent")
 
     @property
     def _vector_container(self) -> str:
@@ -131,7 +126,7 @@ class KubernetesRuntime(RuntimeBackend):
             # directly via the stream. We use the channel status to determine
             # success. If we can't determine it, treat non-empty stderr as
             # a potential error but still return 0 (the command ran).
-            # For haproxy -c, a non-zero exit produces error text in stdout.
+            # For angie -t, a non-zero exit produces error text in stdout.
             return 0, combined.strip()
         except Exception as exc:
             return -1, f"Kubernetes exec failed: {exc}"
@@ -167,42 +162,57 @@ class KubernetesRuntime(RuntimeBackend):
         return real_ec, output
 
     # ------------------------------------------------------------------
-    # HAProxy operations
+    # Data plane (Angie) operations
     # ------------------------------------------------------------------
 
-    def validate_haproxy_config(self, config_path: str) -> tuple[bool, str]:
-        """Run haproxy -c -f <config_path> in the HAProxy container."""
+    def validate_dataplane_config(self, config_path: str) -> tuple[bool, str]:
+        """Run ``angie -t -c <config_path>`` in the Angie container."""
         if not self._ready():
-            return False, f"haproxy container check failed: {self._init_error or 'Kubernetes runtime not ready'}"
+            return False, f"angie container check failed: {self._init_error or 'Kubernetes runtime not ready'}"
         ec, output = self._exec_with_exit_code(
-            self._haproxy_container,
-            ["haproxy", "-c", "-f", config_path],
+            self._angie_container,
+            ["angie", "-t", "-c", config_path],
             timeout=30,
         )
         if ec == -1:
-            return False, f"haproxy container check failed: {output}"
+            return False, f"angie container check failed: {output}"
         return ec == 0, output
 
-    def haproxy_version_verbose(self) -> str | None:
-        """Run haproxy -vv in the HAProxy container."""
+    def reload_dataplane(self) -> bool:
+        """SIGHUP PID 1 in the angie container — graceful master reload."""
+        if not self._ready():
+            return False
+        ec, output = self._exec_with_exit_code(
+            self._angie_container,
+            ["kill", "-HUP", "1"],
+            timeout=15,
+        )
+        if ec == 0:
+            logger.info("angie container signaled to reload (SIGHUP to PID 1)")
+            return True
+        logger.warning("kill -HUP 1 in angie container failed (ec=%s): %s", ec, output)
+        return False
+
+    def dataplane_version(self) -> str | None:
+        """Run ``angie -V`` in the Angie container."""
         if not self._ready():
             return None
         ec, output = self._exec_in_container(
-            self._haproxy_container,
-            ["haproxy", "-vv"],
+            self._angie_container,
+            ["angie", "-V"],
             timeout=15,
         )
         if ec != 0 or not output:
             return None
         return output
 
-    def haproxy_logs(
+    def dataplane_logs(
         self,
         tail: int | None = None,
         since: int | None = None,
         timestamps: bool = False,
     ) -> str:
-        """Fetch HAProxy container logs via the Kubernetes API."""
+        """Fetch Angie container logs via the Kubernetes API."""
         if not self._ready():
             return ""
         try:
@@ -218,52 +228,52 @@ class KubernetesRuntime(RuntimeBackend):
             log_text = self._api.read_namespaced_pod_log(
                 name=self._pod_name,
                 namespace=self._namespace,
-                container=self._haproxy_container,
+                container=self._angie_container,
                 **kwargs,
             )
             return log_text or ""
         except Exception as exc:
-            logger.debug("Kubernetes haproxy_logs failed: %s", exc)
+            logger.debug("Kubernetes dataplane_logs failed: %s", exc)
             return ""
 
     # ------------------------------------------------------------------
-    # Coraza operations
+    # Policy agent operations
     # ------------------------------------------------------------------
 
-    def restart_coraza(self) -> bool:
-        """Restart the coraza-spoa container within the Pod.
+    def restart_agent(self) -> bool:
+        """Restart the policy-agent container within the Pod.
 
         Kubernetes cannot restart a single container in a pod without rolling
         the whole pod. With ``shareProcessNamespace: true``, we send SIGTERM
-        to PID 1 in the coraza container, which causes the container to exit
+        to PID 1 in the agent container, which causes the container to exit
         and restart (the pod stays up). If that fails, we fall back to
         deleting the pod (which causes a brief restart of all containers).
         """
         if not self._ready():
             return False
 
-        # Strategy 1: kill PID 1 in the coraza container (requires
+        # Strategy 1: kill PID 1 in the agent container (requires
         # shareProcessNamespace: true). The K8s exec API runs in the
         # container's namespace, so we use `kill -TERM 1` which targets
         # the container's init process.
         try:
             ec, output = self._exec_with_exit_code(
-                self._coraza_container,
+                self._agent_container,
                 ["kill", "-TERM", "1"],
                 timeout=10,
             )
             if ec == 0:
-                logger.info("coraza-spoa container signaled to restart (SIGTERM to PID 1)")
+                logger.info("policy-agent container signaled to restart (SIGTERM to PID 1)")
                 return True
-            logger.warning("kill -TERM 1 in coraza container failed (ec=%s): %s", ec, output)
+            logger.warning("kill -TERM 1 in agent container failed (ec=%s): %s", ec, output)
         except Exception as exc:
-            logger.warning("kill -TERM 1 in coraza container failed: %s", exc)
+            logger.warning("kill -TERM 1 in agent container failed: %s", exc)
 
         # Strategy 2: delete the pod so it gets recreated by the Deployment.
-        # This restarts all containers in the pod (including HAProxy) — a
+        # This restarts all containers in the pod (including Angie) — a
         # brief interruption. Used only as a fallback.
         try:
-            logger.info("Falling back to pod deletion for coraza restart")
+            logger.info("Falling back to pod deletion for agent restart")
             self._api.delete_namespaced_pod(
                 name=self._pod_name,
                 namespace=self._namespace,
@@ -272,31 +282,37 @@ class KubernetesRuntime(RuntimeBackend):
             logger.info("Pod deleted for restart; Deployment will recreate it")
             return True
         except Exception as exc:
-            logger.error("Failed to delete pod for coraza restart: %s", exc)
+            logger.error("Failed to delete pod for agent restart: %s", exc)
             return False
 
-    def reopen_coraza_log(self) -> bool:
-        """Send SIGHUP to PID 1 in the coraza-spoa container so it reopens its log file.
+    def _hup_agent(self) -> bool:
+        """SIGHUP PID 1 in the agent container (bundle reload + log reopen).
 
-        Unlike restart_coraza there is no pod-deletion fallback — a failed
-        reopen just means coraza keeps appending to the rotated file, which
-        Vector and the WAF sampler both still read.
+        Unlike restart_agent there is no pod-deletion fallback — a failed
+        reopen just means the agent keeps appending to the rotated file,
+        which Vector and the WAF sampler both still read.
         """
         if not self._ready():
             return False
         try:
             ec, output = self._exec_with_exit_code(
-                self._coraza_container,
+                self._agent_container,
                 ["kill", "-HUP", "1"],
                 timeout=10,
             )
             if ec == 0:
-                logger.info("coraza-spoa container signaled to reopen log (SIGHUP to PID 1)")
+                logger.info("policy-agent container signaled (SIGHUP to PID 1)")
                 return True
-            logger.warning("kill -HUP 1 in coraza container failed (ec=%s): %s", ec, output)
+            logger.warning("kill -HUP 1 in agent container failed (ec=%s): %s", ec, output)
         except Exception as exc:
-            logger.warning("kill -HUP 1 in coraza container failed: %s", exc)
+            logger.warning("kill -HUP 1 in agent container failed: %s", exc)
         return False
+
+    def reload_agent(self) -> bool:
+        return self._hup_agent()
+
+    def reopen_agent_log(self) -> bool:
+        return self._hup_agent()
 
     # ------------------------------------------------------------------
     # Vector operations
@@ -305,7 +321,7 @@ class KubernetesRuntime(RuntimeBackend):
     def restart_vector(self) -> bool:
         """Restart the vector sidecar within the Pod.
 
-        Mirrors restart_coraza: SIGTERM to PID 1 in the vector container
+        Mirrors restart_agent: SIGTERM to PID 1 in the vector container
         (requires shareProcessNamespace), with pod deletion as fallback.
         """
         if not self._ready():
@@ -347,152 +363,6 @@ class KubernetesRuntime(RuntimeBackend):
         if ec == -1:
             return False, f"vector exec failed: {output}"
         return ec == 0, output
-
-    # ------------------------------------------------------------------
-    # Varnish operations
-    # ------------------------------------------------------------------
-
-    def validate_vcl(self, vcl_container_path: str) -> tuple[bool, str]:
-        """Run varnishd -C -f <path> in the Varnish container."""
-        if not self._ready():
-            return False, "Varnish container not available (Kubernetes runtime not ready)"
-        ec, output = self._exec_with_exit_code(
-            self._varnish_container,
-            ["varnishd", "-C", "-f", vcl_container_path],
-            timeout=30,
-        )
-        if ec == -1:
-            return False, f"VCL validation via container failed: {output}"
-        return ec == 0, output
-
-    def reload_vcl(self, vcl_container_path: str) -> bool:
-        """Reload the VCL in the running Varnish container."""
-        if not self._ready():
-            logger.warning("Varnish container not available, VCL written but not reloaded")
-            return False
-
-        # Try varnishreload first (simpler, available in official images)
-        try:
-            ec, output = self._exec_with_exit_code(
-                self._varnish_container,
-                ["varnishreload"],
-                timeout=15,
-            )
-            if ec == 0:
-                return True
-            logger.warning("varnishreload failed: %s", output)
-        except Exception as e:
-            logger.warning("varnishreload failed: %s", e)
-
-        # Fallback: varnishadm vcl.load + vcl.use
-        try:
-            label = f"reload_{int(time.time() * 1000)}"
-            ec, output = self._exec_with_exit_code(
-                self._varnish_container,
-                ["varnishadm", "vcl.load", label, vcl_container_path],
-                timeout=15,
-            )
-            if ec != 0:
-                logger.error("varnishadm vcl.load failed: %s", output)
-                return False
-            ec, output = self._exec_with_exit_code(
-                self._varnish_container,
-                ["varnishadm", "vcl.use", label],
-                timeout=15,
-            )
-            if ec != 0:
-                logger.error("varnishadm vcl.use failed: %s", output)
-                return False
-            return True
-        except Exception as e:
-            logger.error("varnishadm reload failed: %s", e)
-            return False
-
-    def purge_vcl(self, ban_expr: str) -> bool:
-        """Run varnishadm ban in the Varnish container."""
-        if not self._ready():
-            logger.warning("Varnish container not available, cannot purge backend")
-            return False
-        try:
-            ec, output = self._exec_with_exit_code(
-                self._varnish_container,
-                ["varnishadm", "ban", ban_expr],
-                timeout=15,
-            )
-            if ec == 0:
-                return True
-            logger.warning("varnishadm ban failed: %s", output)
-        except Exception as e:
-            logger.warning("varnishadm ban failed: %s", e)
-        return False
-
-    def purge_all(self) -> bool:
-        """Purge (ban) all cached objects in the disk cache."""
-        if not self._ready():
-            logger.warning("Varnish container not available, cannot purge all")
-            return False
-        try:
-            ec, output = self._exec_with_exit_code(
-                self._varnish_container,
-                ["varnishadm", "ban", "obj.http.X-Cache-Backend ~ .*"],
-                timeout=15,
-            )
-            if ec == 0:
-                return True
-            logger.warning("varnishadm ban all failed: %s", output)
-        except Exception as e:
-            logger.warning("varnishadm ban all failed: %s", e)
-        return False
-
-    def varnish_stats(self) -> dict:
-        """Fetch disk cache statistics via varnishstat -j."""
-        import json as _json
-
-        if not self._ready():
-            return {}
-        try:
-            ec, output = self._exec_with_exit_code(
-                self._varnish_container,
-                ["varnishstat", "-j"],
-                timeout=15,
-            )
-            if ec != 0:
-                logger.warning("varnishstat failed: %s", output)
-                return {}
-            data = _json.loads(output)
-            counters = data.get("counters", {})
-            result: dict = {}
-            for key in (
-                "MAIN.cache_hit",
-                "MAIN.cache_miss",
-                "MAIN.cache_hit_grace",
-                "MAIN.cache_hitpass",
-                "MAIN.cache_hitmiss",
-                "MAIN.n_object",
-                "MAIN.n_lru_nuked",
-                "MAIN.n_expired",
-                "MAIN.threads",
-                "MAIN.sess_conn",
-                "MAIN.client_req",
-                "MAIN.backend_req",
-                "MAIN.fetch_head",
-                "MAIN.fetch_length",
-                "MAIN.fetch_chunked",
-                "MAIN.bans",
-                "MAIN.bans_completed",
-                "MAIN.s_resp_bodybytes",
-                "MAIN.b_resp_bodybytes",
-            ):
-                if key in counters:
-                    val = counters[key].get("value", 0)
-                    result[key] = val
-            for key in list(counters.keys()):
-                if key.startswith("MAIN.s0.") or key.startswith("SMF."):
-                    result[key] = counters[key].get("value", 0)
-            return result
-        except Exception as e:
-            logger.warning("varnishstat failed: %s", e)
-            return {}
 
     # ------------------------------------------------------------------
     # Health / introspection

@@ -120,7 +120,7 @@ export const ssllabs = {
   deleteScan: (certId: number, scanId: number) => api.delete(`/certificates/${certId}/ssllabs/scans/${scanId}`),
 }
 
-export const haproxy = {
+export const edge = {
   globalOptions: () => api.get('/haproxy/global-options'),
   updateGlobalOptions: (data: Record<string, unknown>[]) => api.put('/haproxy/global-options', data),
 }

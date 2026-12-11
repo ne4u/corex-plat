@@ -482,7 +482,7 @@ export default function SystemHa() {
                 <input
                   type="text"
                   className="flex-1 rounded border border-border bg-background px-2 py-1 text-sm"
-                  placeholder="https://haproxy:5555/v3"
+                  placeholder="http://angie:9100"
                   value={inst.url}
                   onChange={(e) => updateInstance(idx, 'url', e.target.value)}
                 />
@@ -606,7 +606,7 @@ export default function SystemHa() {
                 <input
                   type="text"
                   className="w-full rounded border border-border bg-background px-2 py-1 text-sm"
-                  placeholder="/usr/local/bin/check_haproxy.sh"
+                  placeholder="/usr/local/bin/check_angie.sh"
                   value={editConfig.keepalived.track_script || ''}
                   onChange={(e) => setEditConfig({
                     ...editConfig,

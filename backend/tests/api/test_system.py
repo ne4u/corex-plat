@@ -23,6 +23,7 @@ def _mock_runtime(monkeypatch, logs_return_value):
 
     fake_runtime = MagicMock()
     fake_runtime.is_available.return_value = True
+    fake_runtime.dataplane_logs.return_value = logs_return_value
     fake_runtime.haproxy_logs.return_value = logs_return_value
     fake_runtime.describe.return_value = {"available": True, "error": None, "type": "docker"}
 

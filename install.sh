@@ -26,7 +26,7 @@ IMAGE_TAG=""
 IMAGE_REGISTRY="${COREX_IMAGE_REGISTRY:-ghcr.io/ne4u}"
 # Normalize: a trailing slash would produce double slashes in image refs.
 IMAGE_REGISTRY="${IMAGE_REGISTRY%/}"
-PREBUILT_IMAGE_NAMES=(corex-api corex-haproxy corex-frontend corex-mcp-gateway-rs corex-mcp-server)
+PREBUILT_IMAGE_NAMES=(corex-api corex-plat-angie corex-plat-policy-agent corex-frontend corex-mcp-gateway-rs corex-mcp-server)
 KEEP_RELEASES=5
 SKIP_BUILD=0
 BUILD_LOCAL=0
@@ -579,13 +579,13 @@ normalize_data_dir() {
     if [ "$current" != "$target" ]; then
         set_env DATA_DIR "$target" "$env_file"
     fi
-    mkdir -p "$target" "$target/haproxy" "$target/certs" "$target/postgres" "$target/valkey" \
+    mkdir -p "$target" "$target/angie" "$target/certs" "$target/postgres" "$target/valkey" \
         || die "unable to create persistent data directories under $target"
 }
 
 warn_insecure_defaults() {
     local env_file="$INSTALL_DIR/.env" value key
-    for key in SECRET_KEY VALKEY_PASSWORD DATAPLANE_API_PASSWORD CAP_ADMIN_KEY; do
+    for key in SECRET_KEY VALKEY_PASSWORD REMOTE_NODE_API_PASSWORD CAP_ADMIN_KEY; do
         value=$(env_get "$key" "$env_file")
         if [ -z "$value" ]; then
             warn "$key is empty in $env_file; review SECURITY.md before exposing this deployment"
@@ -725,8 +725,6 @@ compose_check_exited() {
     local exited service bad=0
     exited=$(compose_env "$RELEASE_DIR" ps --status exited --format '{{.Service}}' 2>/dev/null || true)
     [ -n "$exited" ] && while IFS= read -r service; do
-        # coraza-spoa-init is an intentional one-shot completed service.
-        [ "$service" = "coraza-spoa-init" ] && continue
         [ -z "$service" ] && continue
         warn "compose service is exited: $service"
         bad=1
@@ -799,7 +797,8 @@ swarm_build_images() {
     fi
 
     build_one_swarm_image corex-api backend/Dockerfile .
-    build_one_swarm_image corex-haproxy haproxy/Dockerfile .
+    build_one_swarm_image corex-plat-angie angie/Dockerfile .
+    build_one_swarm_image corex-plat-policy-agent policy-agent/Dockerfile policy-agent
     build_one_swarm_image corex-frontend frontend/Dockerfile frontend
     build_one_swarm_image corex-mcp-gateway-rs mcp-gateway-rs/Dockerfile mcp-gateway-rs
     build_one_swarm_image corex-mcp-server mcp-server/Dockerfile .
@@ -813,8 +812,8 @@ swarm_deploy() {
         stack_env=(
             "HA_ENABLED=true"
             "SWARM_MODE=true"
-            "SWARM_HAPROXY_REPLICAS=${SWARM_HAPROXY_REPLICAS:-2}"
-            "SWARM_CORAZA_REPLICAS=${SWARM_CORAZA_REPLICAS:-2}"
+            "SWARM_ANGIE_REPLICAS=${SWARM_ANGIE_REPLICAS:-2}"
+            "SWARM_AGENT_REPLICAS=${SWARM_AGENT_REPLICAS:-1}"
             "SWARM_VALKEY_REPLICA_REPLICAS=${SWARM_VALKEY_REPLICA_REPLICAS:-1}"
             "SWARM_SENTINEL_REPLICAS=${SWARM_SENTINEL_REPLICAS:-3}"
         )
@@ -822,8 +821,8 @@ swarm_deploy() {
         stack_env=(
             "HA_ENABLED=false"
             "SWARM_MODE=true"
-            "SWARM_HAPROXY_REPLICAS=${SWARM_HAPROXY_REPLICAS:-1}"
-            "SWARM_CORAZA_REPLICAS=${SWARM_CORAZA_REPLICAS:-1}"
+            "SWARM_ANGIE_REPLICAS=${SWARM_ANGIE_REPLICAS:-1}"
+            "SWARM_AGENT_REPLICAS=${SWARM_AGENT_REPLICAS:-1}"
             "SWARM_VALKEY_REPLICA_REPLICAS=${SWARM_VALKEY_REPLICA_REPLICAS:-0}"
             "SWARM_SENTINEL_REPLICAS=${SWARM_SENTINEL_REPLICAS:-0}"
         )
@@ -831,7 +830,8 @@ swarm_deploy() {
 
     stack_env+=(
         "SWARM_API_IMAGE=$(swarm_image_ref corex-api)"
-        "SWARM_HAPROXY_IMAGE=$(swarm_image_ref corex-haproxy)"
+        "SWARM_ANGIE_IMAGE=$(swarm_image_ref corex-plat-angie)"
+        "SWARM_POLICY_AGENT_IMAGE=$(swarm_image_ref corex-plat-policy-agent)"
         "SWARM_FRONTEND_IMAGE=$(swarm_image_ref corex-frontend)"
         "SWARM_MCP_GATEWAY_RS_IMAGE=$(swarm_image_ref corex-mcp-gateway-rs)"
         "SWARM_MCP_SERVER_IMAGE=$(swarm_image_ref corex-mcp-server)"
@@ -869,10 +869,6 @@ swarm_wait_converged() {
                     */*)
                         current=${replicas%/*}
                         desired=${replicas#*/}
-                        # coraza-spoa-init is intentionally one-shot and may be 0/1 after completion.
-                        case "$service" in
-                            *coraza-spoa-init) continue ;;
-                        esac
                         [ "$current" = "$desired" ] || all_ready=0
                         ;;
                 esac

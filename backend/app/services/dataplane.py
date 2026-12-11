@@ -1,3 +1,19 @@
+"""Remote dataplane-node client — Angie HA config push + health.
+
+In HAProxy Manager this talked to the HAProxy Data Plane API. OSS Angie has
+no runtime write API, so each remote node runs a config receiver (the
+policy-agent's admin endpoint, Phase 4) exposing a deliberately tiny HTTP
+contract:
+
+  POST /config   body: raw angie.conf -> validate (`angie -t`), write, reload
+  POST /reload   -> SIGHUP the dataplane
+  GET  /info     -> {"version", "status", "current_connections", ...}
+  GET  /stats    -> pseudo-CSV rows (services/stats.py translation shape)
+
+Keepalived (VIP failover) is unchanged; zone/stick-table replication moved to
+the policy-agent's shared Valkey state, so there is no `peers` section to emit.
+"""
+
 from typing import Any
 
 import httpx
@@ -12,18 +28,17 @@ def _client(
     user: str | None = None,
     password: str | None = None,
 ) -> httpx.Client:
-    """Build an httpx client for the Data Plane API.
+    """Build an httpx client for a remote dataplane node.
 
     When ``base_url`` is provided (HA multi-instance mode), the caller's
-    overrides take precedence; otherwise the global settings are used (the
-    original single-instance behavior).
+    overrides take precedence; otherwise the global settings are used.
     """
-    verify = getattr(settings, "DATAPLANE_API_CA_BUNDLE", None)
+    verify = getattr(settings, "REMOTE_NODE_API_CA_BUNDLE", None)
     return httpx.Client(
-        base_url=base_url or settings.DATAPLANE_API_URL,
+        base_url=base_url or settings.REMOTE_NODE_API_URL,
         auth=(
-            user or settings.DATAPLANE_API_USER,
-            password if password is not None else settings.DATAPLANE_API_PASSWORD,
+            user or settings.REMOTE_NODE_API_USER or None,
+            password if password is not None else settings.REMOTE_NODE_API_PASSWORD,
         ),
         timeout=30.0,
         verify=verify if verify else False,
@@ -31,15 +46,7 @@ def _client(
 
 
 def _enabled() -> bool:
-    return settings.DATAPLANE_API_ENABLED
-
-
-def _convert_to_array(value: Any) -> Any:
-    """Dataplane API requires lists for repeatable keywords.
-
-    Simple helper to wrap scalar values that should be arrays.
-    """
-    return value
+    return getattr(settings, "REMOTE_NODE_API_ENABLED", True)
 
 
 def get_info(
@@ -47,16 +54,12 @@ def get_info(
     user: str | None = None,
     password: str | None = None,
 ) -> dict[str, Any]:
-    """Get HAProxy process info from the Data Plane API.
-
-    When ``base_url`` is provided, queries that specific instance (HA mode);
-    otherwise queries the default instance (single-instance mode).
-    """
+    """Get dataplane process info from a remote node's receiver."""
     if not _enabled():
         return {"enabled": False}
     try:
         with _client(base_url, user, password) as c:
-            r = c.get("/services/haproxy/runtime/info")
+            r = c.get("/info")
             r.raise_for_status()
             return r.json()
     except Exception as e:
@@ -68,17 +71,15 @@ def get_stats(
     user: str | None = None,
     password: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Get HAProxy stats from the Data Plane API.
-
-    When ``base_url`` is provided, queries that specific instance (HA mode).
-    """
+    """Get pseudo-CSV stats rows from a remote node (HA mode)."""
     if not _enabled():
         return []
     try:
         with _client(base_url, user, password) as c:
-            r = c.get("/services/haproxy/stats")
+            r = c.get("/stats")
             r.raise_for_status()
-            return r.json().get("data", [])
+            data = r.json()
+            return data.get("data", data) if isinstance(data, dict) else data
     except Exception:
         return []
 
@@ -89,30 +90,21 @@ def push_config(
     user: str | None = None,
     password: str | None = None,
 ) -> dict[str, Any]:
-    """Push a raw HAProxy configuration to the Data Plane API.
+    """Push a raw Angie configuration to a remote node.
 
-    Uses the raw configuration endpoint, which replaces the active config.
-
-    When ``base_url`` is provided (HA multi-instance mode), pushes to that
-    specific instance; otherwise pushes to the default instance (the original
-    single-instance behavior).
+    The receiver runs `angie -t`, writes the config and reloads — the same
+    apply lifecycle the local runtime performs, just over HTTP.
     """
     if not _enabled():
-        return {"status": "ok", "message": "Data Plane API is disabled; config not pushed"}
+        return {"status": "ok", "message": "Remote node API is disabled; config not pushed"}
     try:
         with _client(base_url, user, password) as c:
-            # Fetch current config version first
-            version_r = c.get("/services/haproxy/configuration/version")
-            version = 1
-            if version_r.status_code == 200:
-                version = version_r.json().get("data", 1)
             r = c.post(
-                f"/services/haproxy/configuration/raw?version={version}",
-                data=config_text,
+                "/config",
+                content=config_text,
                 headers={"Content-Type": "text/plain"},
             )
             r.raise_for_status()
-            reload_id = r.headers.get("Reload-Id") or r.headers.get("Reload-ID")
             body = None
             if r.content:
                 try:
@@ -121,8 +113,7 @@ def push_config(
                     body = r.text
             return {
                 "status": "ok",
-                "message": "Config pushed via Data Plane API",
-                "reload_id": reload_id,
+                "message": "Config pushed to remote node",
                 "response": body,
             }
     except httpx.HTTPStatusError as e:
@@ -131,37 +122,32 @@ def push_config(
             detail = e.response.text
         except Exception:
             pass
-        return {"status": "error", "message": f"Data Plane API error: {detail or str(e)}"}
+        return {"status": "error", "message": f"Remote node error: {detail or str(e)}"}
     except Exception as e:
-        return {"status": "error", "message": f"Data Plane API error: {str(e)}"}
+        return {"status": "error", "message": f"Remote node error: {str(e)}"}
 
 
-def reload_haproxy(
+def push_bundle(
+    bundle_text: str,
     base_url: str | None = None,
     user: str | None = None,
     password: str | None = None,
 ) -> dict[str, Any]:
-    """Trigger HAProxy reload through the Data Plane API.
+    """Push a policy-agent bundle to a remote node.
 
-    The Data Plane API has no endpoint that only reloads (``/services/haproxy/reloads``
-    is read-only), so this re-posts the current raw configuration with
-    ``force_reload=true``, which reloads immediately instead of after reload-delay.
-
-    When ``base_url`` is provided, reloads that specific instance (HA mode).
+    The receiver writes it atomically; the agent's mtime watcher picks
+    it up without needing a signal.
     """
     if not _enabled():
-        return {"status": "ok", "message": "Data Plane API is disabled"}
+        return {"status": "ok", "message": "Remote node API is disabled; bundle not pushed"}
     try:
         with _client(base_url, user, password) as c:
-            current = c.get("/services/haproxy/configuration/raw")
-            current.raise_for_status()
             r = c.post(
-                "/services/haproxy/configuration/raw?skip_version=true&force_reload=true",
-                content=current.content,
-                headers={"Content-Type": "text/plain"},
+                "/bundle",
+                content=bundle_text,
+                headers={"Content-Type": "application/json"},
             )
             r.raise_for_status()
-            reload_id = r.headers.get("Reload-Id") or r.headers.get("Reload-ID")
             body = None
             if r.content:
                 try:
@@ -170,9 +156,38 @@ def reload_haproxy(
                     body = r.text
             return {
                 "status": "ok",
-                "message": "HAProxy reloaded via Data Plane API",
-                "reload_id": reload_id,
+                "message": "Bundle pushed to remote node",
                 "response": body,
             }
+    except httpx.HTTPStatusError as e:
+        detail = ""
+        try:
+            detail = e.response.text
+        except Exception:
+            pass
+        return {"status": "error", "message": f"Remote node error: {detail or str(e)}"}
     except Exception as e:
-        return {"status": "error", "message": f"Data Plane API reload failed: {str(e)}"}
+        return {"status": "error", "message": f"Remote node error: {str(e)}"}
+
+
+def reload_remote(
+    base_url: str | None = None,
+    user: str | None = None,
+    password: str | None = None,
+) -> dict[str, Any]:
+    """Trigger a dataplane reload on a remote node."""
+    if not _enabled():
+        return {"status": "ok", "message": "Remote node API is disabled"}
+    try:
+        with _client(base_url, user, password) as c:
+            r = c.post("/reload")
+            r.raise_for_status()
+            body = None
+            if r.content:
+                try:
+                    body = r.json()
+                except Exception:
+                    body = r.text
+            return {"status": "ok", "message": "Remote node reloaded", "response": body}
+    except Exception as e:
+        return {"status": "error", "message": f"Remote node reload failed: {str(e)}"}

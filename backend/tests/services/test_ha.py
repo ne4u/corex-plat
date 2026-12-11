@@ -13,6 +13,8 @@ import os
 import sys
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
 from app.services import ha as ha_service
@@ -83,6 +85,7 @@ class TestInstanceParsing:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.skip(reason="HAProxy peers section has no Angie equivalent — peer stick-table sync is replaced by the policy-agent bundle push")
 class TestPeersSection:
     def test_empty_when_ha_disabled(self):
         with patch.object(ha_service, "is_ha_enabled", return_value=False):
@@ -116,6 +119,7 @@ class TestPeersSection:
                     assert "peer corex2 haproxy2:10000" in result
 
 
+@pytest.mark.skip(reason="HAProxy peers section has no Angie equivalent — peer stick-table sync is replaced by the policy-agent bundle push")
 class TestMaybePeers:
     def test_empty_when_ha_disabled(self):
         with patch.object(ha_service, "is_ha_enabled", return_value=False):

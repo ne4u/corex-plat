@@ -1,0 +1,293 @@
+//! Unit tests for the crs_waf example handler: profile selection via
+//! the NOTIFY `vars` KVL, request/response phase wiring, and verdict
+//! shape — all against inline SecRule confs (no CRS download needed).
+
+#[path = "../examples/crs_waf/waf.rs"]
+mod waf;
+
+use std::collections::HashMap;
+
+use xngin_rs::{AgentHandler, Request, Value};
+use zentinel_modsec::ModSecurity;
+
+use waf::CrsWaf;
+
+const STRICT: &str = r#"
+SecRuleEngine On
+SecRule ARGS "@contains evil" "id:1,phase:2,deny,status:403,msg:'evil arg'"
+SecRule REQUEST_HEADERS:User-Agent "@contains sqlmap" \
+    "id:2,phase:1,deny,status:403"
+"#;
+
+const LENIENT: &str = r#"
+SecRuleEngine On
+SecRule ARGS "@contains apiattack" "id:9,phase:2,deny,status:403"
+"#;
+
+const DETECT: &str = r#"
+SecRuleEngine DetectionOnly
+SecRule ARGS "@contains evil" "id:1,phase:2,deny,status:403"
+"#;
+
+const RESP_RULES: &str = r#"
+SecRuleEngine On
+SecResponseBodyAccess On
+SecRule RESPONSE_BODY "@contains secret" "id:5,phase:4,deny,status:403"
+"#;
+
+fn waf(profiles: &[(&str, &str)], default: Option<&str>) -> CrsWaf {
+    let mut rulesets = HashMap::new();
+    for (name, conf) in profiles {
+        rulesets.insert(
+            name.to_string(),
+            ModSecurity::from_string(conf).unwrap(),
+        );
+    }
+    CrsWaf {
+        rulesets,
+        policy_var: "waf_profile".into(),
+        default_profile: default.map(str::to_string),
+        max_decoded: MIB,
+    }
+}
+
+fn req(uri: &str, profile: Option<&str>) -> Request {
+    let mut r = Request {
+        msg: "http-request".into(),
+        ..Default::default()
+    };
+    r.fields.insert("uri".into(), Value::Str(uri.into()));
+    r.fields.insert("method".into(), Value::Str("GET".into()));
+    if let Some(p) = profile {
+        r.fields.insert(
+            "vars".into(),
+            Value::Kvl(vec![("waf_profile".into(), Value::Str(p.into()))]),
+        );
+    }
+    r
+}
+
+#[tokio::test]
+async fn profile_selects_ruleset() {
+    let w = waf(&[("strict", STRICT), ("lenient", LENIENT)], None);
+    // "evil" arg trips STRICT but not LENIENT.
+    let d = w.handle(&req("/x?q=evil", Some("strict"))).await;
+    assert_eq!(d.action, "deny");
+    assert_eq!(d.status, Some(403));
+    let a = w.handle(&req("/x?q=evil", Some("lenient"))).await;
+    assert_eq!(a.action, "allow");
+}
+
+#[tokio::test]
+async fn args_rules_see_query_string() {
+    let w = waf(&[("strict", STRICT)], None);
+    let d = w.handle(&req("/search?q=evil-thing", Some("strict"))).await;
+    assert_eq!(d.action, "deny");
+    assert!(d.vars.iter().any(|(k, v)| k == "waf_rules" && v.contains("1")));
+}
+
+#[tokio::test]
+async fn missing_profile_uses_default() {
+    let w = waf(&[("strict", STRICT), ("lenient", LENIENT)],
+                Some("lenient"));
+    let a = w.handle(&req("/x?q=evil", None)).await;
+    assert_eq!(a.action, "allow");
+}
+
+#[tokio::test]
+async fn unknown_profile_fails_closed() {
+    let w = waf(&[("strict", STRICT)], Some("strict"));
+    let d = w.handle(&req("/x", Some("nope"))).await;
+    assert_eq!(d.action, "deny");
+    assert_eq!(d.status, Some(500));
+}
+
+#[tokio::test]
+async fn no_var_no_default_fails_closed() {
+    let w = waf(&[("strict", STRICT)], None);
+    let d = w.handle(&req("/x", None)).await;
+    assert_eq!(d.action, "deny");
+    assert_eq!(d.status, Some(500));
+}
+
+#[tokio::test]
+async fn phase1_denies_early() {
+    let w = waf(&[("strict", STRICT)], None);
+    let mut r = req("/x", Some("strict"));
+    r.headers.insert("user-agent".into(), vec!["sqlmap/1.0".into()]);
+    let v = w.early_verdict(&r).await;
+    assert_eq!(v.map(|v| v.action), Some("deny".into()));
+    // same request minus the bad UA does not verdict early
+    let r2 = req("/x", Some("strict"));
+    assert!(w.early_verdict(&r2).await.is_none());
+}
+
+#[tokio::test]
+async fn detection_only_allows_and_reports() {
+    let w = waf(&[("audit", DETECT)], None);
+    let v = w.handle(&req("/x?q=evil", Some("audit"))).await;
+    assert_eq!(v.action, "allow");
+    assert!(v.vars.iter().any(|(k, v)| k == "waf_rules" && v.contains("1")));
+}
+
+#[tokio::test]
+async fn response_body_rules_deny() {
+    let w = waf(&[("resp", RESP_RULES)], None);
+    let resp = |body: &[u8]| {
+        let mut r = Request {
+            msg: "http-response".into(),
+            body: body.to_vec(),
+            ..Default::default()
+        };
+        r.fields.insert("uri".into(), Value::Str("/x".into()));
+        r.fields.insert("method".into(), Value::Str("GET".into()));
+        r.fields.insert(
+            "vars".into(),
+            Value::Kvl(vec![("waf_profile".into(), Value::Str("resp".into()))]),
+        );
+        r
+    };
+    let d = w.handle(&resp(b"the secret payload")).await;
+    assert_eq!(d.action, "deny");
+    assert_eq!(d.status, Some(403));
+    assert_eq!(w.handle(&resp(b"benign")).await.action, "allow");
+}
+
+// ---- coded response bodies past the decode cap ----
+
+/// 1 MiB: the decode cap of `waf()`.
+const MIB: usize = 1 << 20;
+
+fn gz(d: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    let mut e = flate2::write::GzEncoder::new(Vec::new(),
+                                              flate2::Compression::default());
+    e.write_all(d).unwrap();
+    e.finish().unwrap()
+}
+
+/// `len` bytes of page rows, `secret` at byte offset `secret_at`.
+fn page(len: usize, secret_at: Option<usize>) -> Vec<u8> {
+    let mut v = Vec::new();
+    let mut i = 0;
+    while v.len() < len {
+        v.extend_from_slice(
+            format!("<li>row {i} at host-{i}.example.com</li>\n").as_bytes());
+        i += 1;
+    }
+    v.truncate(len);
+    if let Some(at) = secret_at {
+        v[at..at + 6].copy_from_slice(b"secret");
+    }
+    v
+}
+
+/// An `http-response` on the `resp` profile; no `content-encoding`
+/// header when `ce` is empty.
+fn coded(body: &[u8], ce: &str) -> Request {
+    let mut r = req("/x", Some("resp"));
+    r.msg = "http-response".into();
+    r.body = body.to_vec();
+    if !ce.is_empty() {
+        r.headers.insert("content-encoding".into(), vec![ce.into()]);
+    }
+    r
+}
+
+fn var<'a>(v: &'a xngin_rs::Verdict, name: &str) -> Option<&'a str> {
+    v.vars
+        .iter()
+        .find(|(k, _)| k == name)
+        .map(|(_, v)| v.as_str())
+}
+
+#[tokio::test]
+async fn large_coded_page_is_inspected_up_to_the_cap() {
+    // a 2 MiB page decodes past the cap: phase 4 sees the first MiB,
+    // like SecResponseBodyLimitAction ProcessPartial
+    let w = waf(&[("resp", RESP_RULES)], None);
+    let a = w.handle(&coded(&gz(&page(2 * MIB, None)), "gzip")).await;
+    assert_eq!(a.action, "allow", "{:?}", a.reason);
+    assert_eq!(var(&a, "waf_decode"), Some("capped"));
+
+    let d = w
+        .handle(&coded(&gz(&page(2 * MIB, Some(1000))), "gzip"))
+        .await;
+    assert_eq!(d.action, "deny");
+    assert_eq!(d.status, Some(403));
+    assert_eq!(var(&d, "waf_rules"), Some("5"), "{:?}", d.reason);
+    assert_eq!(var(&d, "waf_decode"), Some("capped"));
+}
+
+#[tokio::test]
+async fn hit_past_the_decode_cap_is_not_seen() {
+    // the limit of prefix inspection: what decodes past the cap is not
+    // scanned
+    let w = waf(&[("resp", RESP_RULES)], None);
+    let at = MIB + MIB / 2;
+    let a = w.handle(&coded(&gz(&page(2 * MIB, Some(at))), "gzip")).await;
+    assert_eq!(a.action, "allow", "{:?}", a.reason);
+    assert_eq!(var(&a, "waf_decode"), Some("capped"));
+}
+
+#[tokio::test]
+async fn plain_body_is_scanned_past_the_decode_cap() {
+    // the cap bounds decoding only: a body that is not coded is scanned
+    // whole
+    let w = waf(&[("resp", RESP_RULES)], None);
+    let p = page(2 * MIB, Some(MIB + MIB / 2));
+    for ce in ["", "identity"] {
+        let d = w.handle(&coded(&p, ce)).await;
+        assert_eq!(d.action, "deny", "{ce:?}");
+        assert_eq!(var(&d, "waf_rules"), Some("5"), "{ce:?}");
+        assert_eq!(var(&d, "waf_decode"), None, "{ce:?}");
+    }
+}
+
+#[tokio::test]
+async fn undecodable_response_bodies_deny() {
+    // fail close: a coded body that does not decode exactly within the
+    // cap is not passed
+    let w = waf(&[("resp", RESP_RULES)], None);
+    let p = page(50_000, None);
+    let z = gz(&p);
+    let mut trailing = z.clone();
+    trailing.extend_from_slice(b"TRAILING");
+    for (what, wire, ce) in [
+        ("corrupt", b"not gzip at all".to_vec(), "gzip"),
+        ("cut", z[..z.len() / 2].to_vec(), "gzip"),
+        ("trailing bytes", trailing, "gzip"),
+        ("unsupported", z.clone(), "compress"),
+        ("stacked", z.clone(), "gzip, br"),
+    ] {
+        let d = w.handle(&coded(&wire, ce)).await;
+        assert_eq!(d.action, "deny", "{what}");
+        assert_eq!(d.status, Some(403), "{what}");
+        assert!(d.reason.as_deref().unwrap_or("")
+                    .starts_with("crs-waf: undecodable"),
+                "{what}: {:?}", d.reason);
+        assert_eq!(var(&d, "waf_decode"), None, "{what}");
+    }
+}
+
+#[tokio::test]
+async fn max_decoded_sets_the_cap() {
+    // a 4 KiB cap: a hit past 4 KiB is not seen, one ending at the cap is
+    let mut w = waf(&[("resp", RESP_RULES)], None);
+    w.max_decoded = 4096;
+    let a = w.handle(&coded(&gz(&page(16384, Some(8000))), "gzip")).await;
+    assert_eq!(a.action, "allow", "{:?}", a.reason);
+    assert_eq!(var(&a, "waf_decode"), Some("capped"));
+
+    let d = w
+        .handle(&coded(&gz(&page(16384, Some(4096 - 6))), "gzip"))
+        .await;
+    assert_eq!(d.action, "deny", "{:?}", d.reason);
+    assert_eq!(var(&d, "waf_rules"), Some("5"));
+    assert_eq!(var(&d, "waf_decode"), Some("capped"));
+
+    // a body of exactly the cap is not cut
+    let a = w.handle(&coded(&gz(&page(4096, None)), "gzip")).await;
+    assert_eq!(a.action, "allow", "{:?}", a.reason);
+    assert_eq!(var(&a, "waf_decode"), None);
+}

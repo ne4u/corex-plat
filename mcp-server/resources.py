@@ -41,9 +41,9 @@ _RESOURCES = [
         "mimeType": "application/json",
     },
     {
-        "uri": "corex://system/haproxy-stats",
-        "name": "haproxy-stats",
-        "description": "HAProxy stats (frontend/backend/server metrics).",
+        "uri": "corex://system/proxy-stats",
+        "name": "proxy-stats",
+        "description": "Dataplane stats (listener/backend/server metrics).",
         "path": "/api/v1/haproxy-stats",
         "mimeType": "application/json",
     },

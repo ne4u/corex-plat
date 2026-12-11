@@ -355,10 +355,10 @@ export default function Logs() {
                           <span>{p.status || '-'}</span>
                           {p.status_source && p.status_source !== '-' && (
                             <span
-                              className={`ms-1.5 text-[10px] px-1 py-0.5 rounded font-mono ${p.status_source === 'haproxy' ? 'bg-amber-500/20 text-amber-400' : 'bg-blue-500/20 text-blue-400'}`}
-                              title={p.status_source === 'haproxy' ? t('pages:logs.statusSource.haproxyTooltip') : t('pages:logs.statusSource.backendTooltip')}
+                              className={`ms-1.5 text-[10px] px-1 py-0.5 rounded font-mono ${p.status_source === 'edge' ? 'bg-amber-500/20 text-amber-400' : 'bg-blue-500/20 text-blue-400'}`}
+                              title={p.status_source === 'edge' ? t('pages:logs.statusSource.edgeTooltip') : t('pages:logs.statusSource.backendTooltip')}
                             >
-                              {p.status_source === 'haproxy' ? 'FE' : 'BE'}
+                              {p.status_source === 'edge' ? 'FE' : 'BE'}
                             </span>
                           )}
                         </td>
@@ -432,7 +432,7 @@ export default function Logs() {
                               </div>
                               <div>
                                 <span className="text-muted-foreground text-xs">{t('pages:logs.expandedFields.statusSource')}</span>
-                                <code className={`block text-xs mt-1 font-mono break-all ${p.status_source === 'haproxy' ? 'text-amber-400' : p.status_source === 'backend' ? 'text-blue-400' : ''}`}>
+                                <code className={`block text-xs mt-1 font-mono break-all ${p.status_source === 'edge' ? 'text-amber-400' : p.status_source === 'backend' ? 'text-blue-400' : ''}`}>
                                   {p.status_source && p.status_source !== '-' ? t(`pages:logs.statusSource.${p.status_source}`) : '-'}
                                 </code>
                               </div>

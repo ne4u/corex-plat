@@ -36,7 +36,7 @@ _last_prune_at = 0.0  # throttle DB prune to once per hour
 
 
 def _offset_path() -> str:
-    base = os.path.dirname(settings.HAPROXY_CONFIG_PATH) or "."
+    base = os.path.dirname(settings.ANGIE_CONFIG_PATH) or "."
     return os.path.join(base, ".page_protect_sampler_offset")
 
 
@@ -129,7 +129,7 @@ def sample_csp_reports(force_recent: bool = False) -> int:
         if force_recent:
             # Manual trigger: grab last 10 minutes regardless of offset
             cutoff = int(time.time()) - 600
-            raw = runtime.haproxy_logs(since=cutoff, timestamps=True)
+            raw = runtime.dataplane_logs(since=cutoff, timestamps=True)
         else:
             last_ts = _read_offset()
             # Fetch logs since the last timestamp (or last 5 minutes if first run).
@@ -139,11 +139,11 @@ def sample_csp_reports(force_recent: bool = False) -> int:
             # same second as the last processed one are rare with a 10s poll
             # interval and are recovered by the manual "Sample Reports" trigger.
             if last_ts is not None:
-                raw = runtime.haproxy_logs(since=int(last_ts) + 1, timestamps=True)
+                raw = runtime.dataplane_logs(since=int(last_ts) + 1, timestamps=True)
             else:
                 # First run: grab last 5 minutes
                 cutoff = int(time.time()) - 300
-                raw = runtime.haproxy_logs(since=cutoff, timestamps=True)
+                raw = runtime.dataplane_logs(since=cutoff, timestamps=True)
 
         if isinstance(raw, bytes):
             raw = raw.decode("utf-8", errors="replace")

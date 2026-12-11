@@ -172,9 +172,9 @@ def download_crs(db: Session, created_by: str | None = None) -> dict[str, Any]:
 
     _prune_crs_snapshots(db)
 
-    from . import coraza_config
+    from . import policy_agent
 
-    coraza_config.write_coraza_spoa_config(db)
+    policy_agent.write_bundle(db)
 
     return {"ok": True, "version": version, "file_hash": file_hash, "error": None}
 
@@ -217,9 +217,9 @@ def rollback_crs(db: Session, snapshot_id: int, created_by: str | None = None) -
 
     set_setting(db, "crs_active_version", dir_version)
 
-    from . import coraza_config
+    from . import policy_agent
 
-    coraza_config.write_coraza_spoa_config(db)
+    policy_agent.write_bundle(db)
 
     return {"ok": True, "version": dir_version, "error": None}
 

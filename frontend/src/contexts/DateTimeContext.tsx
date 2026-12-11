@@ -58,7 +58,7 @@ interface DateTimeContextType {
   formatTimeCompact: (iso: string | number | Date) => string
   /** Compact date+time for chart tooltips/labels (always 'MMM d HH:mm'). */
   formatDateTimeCompact: (iso: string | number | Date) => string
-  /** Format a raw log timestamp (HAProxy %t, ISO, etc.) in the user's tz. */
+  /** Format a raw log timestamp (ISO, engine time_iso8601, etc.) in the user's tz. */
   formatLogTimestamp: (raw: string | undefined | null) => string
 }
 

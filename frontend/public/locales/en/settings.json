@@ -40,7 +40,7 @@
   },
   "backup": {
     "title": "System Backup & Restore",
-    "description": "Export the full running configuration — all database tables, certificates, coreX/Coraza configs, security lists, WAF rule sets, GeoIP databases, and config snapshot history — into a downloadable archive. Restore replaces the current system state and reloads coreX.",
+    "description": "Export the full running configuration — all database tables, certificates, coreX/policy-agent configs, security lists, WAF rule sets, GeoIP databases, and config snapshot history — into a downloadable archive. Restore replaces the current system state and reloads coreX.",
     "export": {
       "title": "Export",
       "exportSecrets": "Export secrets (certificates, DNS credentials, MaxMind key, user accounts)",

@@ -5,7 +5,7 @@ import { GripVertical, Pencil, Trash2 } from 'lucide-react'
 import { listeners, backends, certificates, ciphers, wafRules, backendRules, settings, apiArmor } from '../services/api'
 import useApiList from '../hooks/useApiList'
 import Modal from '../components/Modal'
-import HaproxyOptionsEditor, { HaproxyOption } from '../components/HaproxyOptionsEditor'
+import OptionsEditor, { CorexOption } from '../components/OptionsEditor'
 import LabelWithTooltip from '../components/LabelWithTooltip'
 import InfoTooltip from '../components/InfoTooltip'
 import { IconButton } from '../components/ui'
@@ -22,7 +22,7 @@ export default function Listeners() {
   const [editing, setEditing] = useState<number | null>(null)
   const [mcpGatewayEnabled, setMcpGatewayEnabled] = useState(false)
   const [apiArmorEnabled, setApiArmorEnabled] = useState(false)
-  const initialForm = { name: '', bind_address: '0.0.0.0', bind_port: 80, mode: 'http', protocol: 'http', ssl_enabled: false, http2: false, quic: false, proxy_protocol: false, force_https: false, default_backend_id: null as number | null, certificate_id: null as number | null, certificate_ids: [] as number[], alpn: '', options: { cipher_suite: '', mcp_route_enabled: false, allow_0rtt: false, api_armor: false } as any, haproxy_options: [] as HaproxyOption[] }
+  const initialForm = { name: '', bind_address: '0.0.0.0', bind_port: 80, mode: 'http', protocol: 'http', ssl_enabled: false, http2: false, quic: false, proxy_protocol: false, force_https: false, default_backend_id: null as number | null, certificate_id: null as number | null, certificate_ids: [] as number[], alpn: '', options: { cipher_suite: '', mcp_route_enabled: false, allow_0rtt: false, api_armor: false } as any, haproxy_options: [] as CorexOption[] }
   const [form, setForm] = useState<any>(initialForm)
 
   useEffect(() => {
@@ -317,7 +317,7 @@ export default function Listeners() {
               <label className="flex items-center gap-2"><input type="checkbox" checked={form.options?.allow_0rtt || false} onChange={e => setForm({ ...form, options: { ...form.options, allow_0rtt: e.target.checked } })} /><span>{t('pages:listeners.modal.allow0rtt')}</span><InfoTooltip content={t('pages:listeners.tooltips.allow0rtt')} /></label>
             </>
           )}
-          <HaproxyOptionsEditor
+          <OptionsEditor
             scope="listener"
             value={form.haproxy_options || []}
             onChange={(opts) => setForm({ ...form, haproxy_options: opts })}

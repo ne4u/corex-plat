@@ -186,7 +186,7 @@ def _derive_proxy_metrics(
         for code in ("1xx", "2xx", "3xx", "4xx", "5xx", "other"):
             result[f"pct_{code}"] = (result.get(code, 0) / total_resp) * 100
 
-    result["sessions_pct"] = (result["sessions"] / max(1, settings.HAPROXY_MAXCONN)) * 100
+    result["sessions_pct"] = (result["sessions"] / max(1, settings.ANGIE_MAXCONN)) * 100
     return result
 
 

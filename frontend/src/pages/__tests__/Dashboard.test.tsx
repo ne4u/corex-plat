@@ -7,11 +7,11 @@ import { NotificationProvider } from '../../contexts/NotificationContext'
 
 vi.mock('../../services/api', () => ({
   getStats: vi.fn(() => Promise.resolve({ data: {} })),
-  previewAllConfigs: vi.fn(() => Promise.resolve({ data: { 'haproxy.cfg': '# test config' } })),
+  previewAllConfigs: vi.fn(() => Promise.resolve({ data: { 'angie.conf': '# test config' } })),
   applyConfig: vi.fn(() => Promise.resolve({ data: { message: 'ok', task_id: 1 } })),
   getTask: vi.fn(() => Promise.resolve({ data: { status: 'success', result: {} } })),
   getSystemHealth: vi.fn(() => Promise.resolve({ data: {
-    haproxy_socket: { available: true, path: '/tmp/haproxy.sock' },
+    angie_api: { available: true, path: '/status/' },
     valkey: { available: true },
     docker: { available: true, error: null },
     geoip: { country_db_exists: true, city_db_exists: false, asn_db_exists: true },

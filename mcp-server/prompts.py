@@ -76,7 +76,7 @@ Always call `tools/list` first to discover the exact tool names and their input 
 - `corex://config/status` — applied vs pending state.
 - `corex://config/snapshots` — config history.
 - `corex://system/stats` — HAProxy process stats.
-- `corex://system/haproxy-stats` — frontend/backend/server metrics.
+- `corex://system/proxy-stats` — listener/backend/server metrics.
 - `corex://audit-events` — recent audit log.
 - `corex://health` — backend health.
 
@@ -120,7 +120,7 @@ _PROMPTS = [
             "1. Call `list_listeners` to see all frontend bind points.\n"
             "2. Call `list_backends` to see backend pools and server status.\n"
             "3. Call `list_backend_rules` to check listener→backend routing.\n"
-            "4. Read `corex://system/haproxy-stats` for frontend/backend metrics.\n"
+            "4. Read `corex://system/proxy-stats` for frontend/backend metrics.\n"
             "5. Read `corex://system/stats` for HAProxy process health.\n"
             "6. Check for any down servers (status != UP) or zero-active-backend listeners.\n"
             "7. If WAF is involved, call `list_waf_rules` and check recent WAF metrics.\n"
@@ -191,7 +191,7 @@ _PROMPTS = [
             f"Concern: {args.get('concern', 'general review')}\n\n"
             "Steps:\n"
             "1. Call `list_waf_rules` — see all WAF rules and their actions.\n"
-            "2. Read `corex://system/haproxy-stats` — check WAF-related metrics.\n"
+            "2. Read `corex://system/proxy-stats` — check WAF-related metrics.\n"
             "3. If investigating false positives, look for rules with action 'deny' "
             "that may be too broad.\n"
             "4. To tune a rule, call `update_waf_rule` with adjusted conditions "

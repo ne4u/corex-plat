@@ -11,7 +11,6 @@ from __future__ import annotations
 import logging
 import os
 from typing import Any
-from urllib.parse import urlparse
 
 from sqlalchemy.orm import Session
 
@@ -121,13 +120,13 @@ def get_haproxy_instances(db: Session | None = None) -> list[HaproxyInstance]:
 
     instances = _parse_instances(raw or "")
     if not instances:
-        # Fallback: single instance from the default Data Plane API URL
+        # Fallback: single instance from the default remote-node URL
         instances = [
             HaproxyInstance(
                 name="corex",
-                url=settings.DATAPLANE_API_URL,
-                user=settings.DATAPLANE_API_USER,
-                password=settings.DATAPLANE_API_PASSWORD,
+                url=settings.REMOTE_NODE_API_URL,
+                user=settings.REMOTE_NODE_API_USER,
+                password=settings.REMOTE_NODE_API_PASSWORD,
             )
         ]
     return instances
@@ -139,57 +138,6 @@ def is_ha_enabled(db: Session | None = None) -> bool:
         val = get_setting(db, "ha_enabled", str(settings.HA_ENABLED))
         return val.lower() in ("true", "1", "yes")
     return settings.HA_ENABLED
-
-
-# ---------------------------------------------------------------------------
-# Peers section (stick-table sync)
-# ---------------------------------------------------------------------------
-
-
-def _extract_host(url: str) -> str:
-    """Extract the hostname from a Data Plane API URL."""
-    try:
-        parsed = urlparse(url)
-        return parsed.hostname or url
-    except Exception:
-        return url
-
-
-def generate_peers_section(db: Session | None = None) -> str:
-    """Emit the ``peers`` section for stick-table replication.
-
-    Returns an empty string when HA is disabled or fewer than 2 instances
-    are configured (no point in a single-peer peers section).
-    """
-    if not is_ha_enabled(db):
-        return ""
-
-    instances = get_haproxy_instances(db)
-    if len(instances) < 2:
-        return ""
-
-    peer_port = settings.HAPROXY_PEER_PORT
-    lines = [f"peers corex-peers"]
-    for inst in instances:
-        host = _extract_host(inst.url)
-        # Use the instance name as the peer name (HAProxy requires unique
-        # peer names; the local peer's name must match HAPROXY_PEER_NAME).
-        lines.append(f"    peer {inst.name} {host}:{peer_port}")
-    return "\n".join(lines) + "\n\n"
-
-
-def maybe_peers(db: Session | None = None) -> str:
-    """Return `` peers corex-peers`` (with leading space) or empty string.
-
-    Appended to every ``stick-table`` directive when HA is on and the peers
-    section is present. Returns empty string otherwise (zero behavior change).
-    """
-    if not is_ha_enabled(db):
-        return ""
-    instances = get_haproxy_instances(db)
-    if len(instances) < 2:
-        return ""
-    return " peers corex-peers"
 
 
 # ---------------------------------------------------------------------------
@@ -317,7 +265,7 @@ def write_keepalived_configs(db: Session | None = None) -> None:
     if not config:
         return
 
-    path = os.path.join(os.path.dirname(settings.HAPROXY_CONFIG_PATH) or ".", "keepalived.conf")
+    path = os.path.join(os.path.dirname(settings.ANGIE_CONFIG_PATH) or ".", "keepalived.conf")
     try:
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         with open(path, "w") as f:
@@ -360,6 +308,43 @@ def push_config_to_all_instances(
     return results
 
 
+def push_bundle_to_all_instances(
+    db: Session | None,
+    bundle_text: str,
+) -> dict[str, dict[str, Any]]:
+    """Push the policy-agent bundle to every instance's receiver."""
+    instances = get_haproxy_instances(db)
+    results: dict[str, dict[str, Any]] = {}
+    for inst in instances:
+        try:
+            results[inst.name] = dataplane.push_bundle(
+                bundle_text,
+                base_url=inst.url,
+                user=inst.user,
+                password=inst.password,
+            )
+        except Exception as e:
+            results[inst.name] = {"status": "error", "message": str(e)}
+    return results
+
+
+def reload_all_instances(db: Session | None) -> dict[str, dict[str, Any]]:
+    """POST /reload to every instance's receiver (swarm path — the
+    runtime can't SIGHUP containers on other nodes)."""
+    instances = get_haproxy_instances(db)
+    results: dict[str, dict[str, Any]] = {}
+    for inst in instances:
+        try:
+            results[inst.name] = dataplane.reload_remote(
+                base_url=inst.url,
+                user=inst.user,
+                password=inst.password,
+            )
+        except Exception as e:
+            results[inst.name] = {"status": "error", "message": str(e)}
+    return results
+
+
 # ---------------------------------------------------------------------------
 # Health aggregation
 # ---------------------------------------------------------------------------
@@ -372,7 +357,7 @@ def _read_keepalived_state() -> str | None:
     exist (keepalived not running or HA disabled).
     """
     state_path = os.path.join(
-        os.path.dirname(settings.HAPROXY_CONFIG_PATH) or ".",
+        os.path.dirname(settings.ANGIE_CONFIG_PATH) or ".",
         "keepalived.state",
     )
     try:
@@ -488,7 +473,7 @@ def get_ha_health(db: Session | None = None) -> dict[str, Any]:
         stats = dataplane.get_stats()
         for row in stats:
             backend = row.get("backend_name", "") or row.get("backend", "")
-            if backend == "coraza-spoa":
+            if backend == "policy-agent":
                 coraza_health.append(
                     {
                         "name": row.get("server_name", "") or row.get("svname", ""),

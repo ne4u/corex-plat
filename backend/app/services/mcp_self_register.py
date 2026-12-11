@@ -101,7 +101,7 @@ Always call `tools/list` first to discover the exact tool names and their input 
 - `corex://config/status` — applied vs pending state.
 - `corex://config/snapshots` — config history.
 - `corex://system/stats` — HAProxy process stats.
-- `corex://system/haproxy-stats` — frontend/backend/server metrics.
+- `corex://system/proxy-stats` — listener/backend/server metrics.
 - `corex://audit-events` — recent audit log.
 - `corex://health` — backend health.
 
@@ -206,7 +206,7 @@ def ensure_self_registration(db: Session) -> None:
             name=SKILL_NAME,
             description="Operating guide for coreX Manager via MCP tools.",
             enabled=True,
-            tags=["haproxy", "waf", "load-balancer", "corex"],
+            tags=["angie", "waf", "load-balancer", "corex"],
         )
         db.add(skill)
         db.commit()

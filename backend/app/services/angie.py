@@ -1,0 +1,2264 @@
+"""Angie configuration generation and lifecycle.
+
+coreX plat port of services/haproxy.py. The public surface mirrors the
+HAProxy module (generate_config/write_config/validate/reload/snapshots)
+so routers and services can be swapped with minimal churn — but the
+emitted artifacts are angie.conf + the policy-agent bundle, not
+haproxy.cfg + coraza.cfg.
+
+Layout of the generated config:
+
+    load_module …                    # dynamic modules (xngin first)
+    user/worker_processes/events     # from global options
+    http {
+        log_format corex_json …      # JSON access log → Vector/syslog
+        resolver …                   # from settings (upstreams + ACME)
+        geoip2 …                     # MaxMind dbs → $geoip2_* vars
+        map …                        # host→backend routing vars
+        acme_client …                # native ACME (DNS-01 via acme_hook)
+        upstream <be> { server … }   # backends + servers + LB params
+        xngin_agent_group policy { server unix:… }
+        server { listen … }          # listeners (ssl/h2/quic/pp/force-https)
+        server { listen 8404 }       # status api + prometheus + healthz
+    }
+
+Phase map (docs/parity.md owns the full checklist):
+    done: module loads, core, upstreams, server blocks, xngin wiring,
+          status api, JSON log format, write/apply lifecycle
+    next: maps for full BackendRule matrix, error pages, redirects,
+          headers, rate-limit zones, proxy_cache, fastcgi, stream{},
+          acme clients, ciphers, transforms
+"""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import logging
+import os
+import re
+import shutil
+import socket
+import subprocess
+import tempfile
+import time
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy.orm import Session
+
+from app.core.config import get_settings
+from app.models.cache import CacheConfig
+from app.models.proxy import Backend, BackendRule, Listener, Server
+from app.services.haproxy import _safe_token, _matches_listener
+from app.services.haproxy_expr import haproxy_acl_to_ast
+from app.services.coraza_config import waf_profile_for_listener
+
+logger = logging.getLogger(__name__)
+
+settings = get_settings()
+
+# ------------------------------------------------------------------
+# Module load list — order matters (xngin first: other modules' filters
+# may wrap its body capture).
+# ------------------------------------------------------------------
+
+_DYNAMIC_MODULES = [
+    "ngx_http_xngin_module.so",
+    "ngx_http_brotli_filter_module.so",
+    "ngx_http_brotli_static_module.so",
+    "ngx_http_zstd_filter_module.so",
+    "ngx_http_geoip2_module.so",
+    "ngx_http_headers_more_filter_module.so",
+    "ngx_http_dynamic_limit_req_module.so",
+    "ngx_http_cache_purge_module.so",
+    "ngx_http_image_filter_module.so",
+]
+
+_MODULES_DIR = "/usr/lib/angie/modules"
+
+_CONFIG_LOCK_PATH = ".config_write.lock"
+
+
+# ------------------------------------------------------------------
+# Small helpers (ported from haproxy.py where the need is identical)
+# ------------------------------------------------------------------
+
+def _safe_name(name: str) -> str:
+    """HAProxy allowed most printable chars in names; Angie upstream/map
+    names must be identifier-safe."""
+    out = re.sub(r"[^A-Za-z0-9_.-]", "_", name or "")
+    if not out or out[0].isdigit():
+        out = f"_{out}"
+    return out
+
+
+def _read_file(path: str) -> str:
+    try:
+        return Path(path).read_text()
+    except OSError:
+        return ""
+
+
+def _indent(lines: str, width: int = 4) -> str:
+    pad = " " * width
+    return "\n".join((pad + ln if ln.strip() else "") for ln in lines.splitlines())
+
+
+def _block(title: str, body: str) -> str:
+    return f"{title} {{\n{_indent(body)}\n}}"
+
+
+def _nginx_string(value: str) -> str:
+    """Quote a value for use inside an nginx directive argument."""
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _nginx_regex(value: str) -> str:
+    """Safely embed a user regex — nginx needs no escaping beyond quoting."""
+    return _nginx_string(value)
+
+
+# ------------------------------------------------------------------
+# Global options → main/events/http core
+# ------------------------------------------------------------------
+
+def _worker_processes(db: Session | None) -> str:
+    # parity: today derives nbthread from CPU; Angie wants processes.
+    try:
+        n = os.cpu_count() or 1
+        return str(n)
+    except Exception:
+        return "auto"
+
+
+def _truthy(v: Any) -> bool:
+    return str(v).lower() in ("true", "1", "yes")
+
+
+def _get_setting(db: Session | None, key: str, default: Any = None) -> Any:
+    if db is None:
+        return default
+    try:
+        from app.services.settings import get_setting
+        return get_setting(db, key, default)
+    except Exception:
+        return default
+
+
+def generate_main_section(db: Session | None = None) -> str:
+    lines = [
+        f"user  angie;",
+        f"worker_processes  {_worker_processes(db)};",
+        "pid  /run/angie.pid;",
+        "error_log  /dev/stderr warn;",
+        "",
+        "# dynamic modules",
+    ]
+    lines += [f"load_module  {_MODULES_DIR}/{m};" for m in _DYNAMIC_MODULES]
+    lines.append("")
+    lines.append(_block("events", "\n".join([
+        f"worker_connections  {settings.ANGIE_MAXCONN};",
+        "use  epoll;",
+        "multi_accept  on;",
+    ])))
+    return "\n".join(lines)
+
+
+# ------------------------------------------------------------------
+# JSON access log — same field set the Vector pipeline parses today.
+# HAProxy capture names map onto nginx vars; xngin vars carry the rest.
+# ------------------------------------------------------------------
+
+def _json_log_fields(db: Session | None = None) -> dict:
+    ja4 = bool(_get_setting(db, "ja4_enabled", True))
+    fields = {
+        "ts": "$time_iso8601",
+        "request_id": "$request_id",
+        "client_ip": "$remote_addr",
+        "client_port": "$remote_port",
+        "method": "$request_method",
+        "host": "$host",
+        "uri": "$request_uri",
+        "status": "$status",
+        "bytes": "$body_bytes_sent",
+        "request_time": "$request_time",
+        "upstream": "$upstream_addr",
+        "upstream_status": "$upstream_status",
+        "upstream_time": "$upstream_response_time",
+        "referer": "$http_referer",
+        "user_agent": "$http_user_agent",
+        "tls_version": "$ssl_protocol",
+        "tls_cipher": "$ssl_cipher",
+        "sni": "$ssl_server_name",
+        "listener": "$xngin_listener_name",
+        "status_source": "$xngin_status_source",
+    }
+    if ja4:
+        fields.update({
+            "ja4": "$xngin_ja4",
+            "ja4h": "$xngin_ja4h",
+            "ja4t": "$xngin_ja4t",
+            "ja4l": "$xngin_ja4l",
+            "h2fp": "$xngin_h2fp",
+        })
+    fields.update({
+        "waf_action": "$xngin_waf_action",
+        "waf_anomaly_score": "$xngin_waf_anomaly_score",
+        "waf_rule_id": "$xngin_waf_rule_id",
+        "waf_rules": "$xngin_waf_rules",
+        "risk_score": "$xngin_risk_score",
+        "risk_rules_hit": "$xngin_risk_rules_hit",
+        "risk_rules_hit_count": "$xngin_risk_rules_hit_count",
+        "risk_hit_density": "$xngin_risk_hit_density",
+        "req_fp": "$xngin_req_fp",
+        "csp_report": "$xngin_csp_report",
+        "asset_beacon": "$xngin_asset_beacon",
+        "cxid": "$xngin_cxid",
+        "beacon_trusted": "$xngin_beacon_trusted",
+    })
+    return fields
+
+
+def generate_log_formats(db: Session | None = None) -> str:
+    fields = _json_log_fields(db)
+    body = " ".join(
+        f'"{k}":"{v}"' if not v.startswith("$") or True else f'"{k}":{v}'
+        for k, v in fields.items()
+    )
+    # escape=none would emit raw bytes (faster, matches HAProxy's opaque
+    # log strings) — use escape=json so binary/greased values stay valid.
+    return (
+        "log_format  corex_json  escape=json\n"
+        f'    \'{{ {body} }}\';\n'
+        # Vector keeps ingesting via syslog on :601 — same transport today.
+        # `if=` gates on the $xngin_* suppression vars — the hasher's
+        # `set-log-level silent` parity plus `no_log` rule suppression.
+        "access_log  syslog:server=vector:601,severity=info corex_json if=$cx_log_write;\n"
+        "access_log  /dev/stdout corex_json if=$cx_log_write;"
+    )
+
+
+# ------------------------------------------------------------------
+# Backends → upstream{}
+# ------------------------------------------------------------------
+
+_LB_MAP = {
+    "roundrobin": None,            # default
+    "leastconn": "least_conn",
+    "source": "ip_hash",
+    "uri": 'hash $request_uri consistent',
+    "static-rr": None,             # weighted RR is the nginx default
+    "rdp-cookie": None,
+    "hdr": None,
+    "random": 'random two least_conn',
+    "least_time": "least_time",
+}
+
+
+def _render_angie_options(options: list[dict] | None) -> tuple[list[str], list[str]]:
+    """`haproxy_options` escape hatch → (extra listen opts, section lines).
+
+    `target: "bind"` items append to the listener's `listen` line; the
+    rest drop into the enclosing block as raw directives. `$vars` pass
+    through — they're the point — but newlines/`;`/braces are stripped
+    so one option can't inject a second directive.
+    """
+    bind_opts: list[str] = []
+    section_lines: list[str] = []
+    for opt in options or []:
+        if not isinstance(opt, dict) or not opt.get("enabled", True):
+            continue
+        directive = re.sub(r"[\r\n;{}]", "", str(opt.get("directive", ""))).strip()
+        value = re.sub(r"[\r\n;{}]", "", str(opt.get("value", ""))).strip()
+        if not directive:
+            continue
+        line = f"{directive} {value}".rstrip()
+        if opt.get("target") == "bind":
+            bind_opts.append(line)
+        else:
+            section_lines.append(line + ";")
+    return bind_opts, section_lines
+
+
+_HEALTH_CACHE = {"ts": 0.0, "down": set()}
+
+
+def _agent_down_servers() -> set[str]:
+    """`backend/server` keys the agent prober currently reports DOWN.
+
+    OSS Angie has no runtime mark-up/down for upstreams — the agent's
+    active-check state is applied at regen+reload (the HAProxy managed
+    `set server state` parity). Memoized 2s so a whole config write
+    shares one /debug/health fetch.
+    """
+    now = time.time()
+    if now - _HEALTH_CACHE["ts"] < 2:
+        return _HEALTH_CACHE["down"]
+    try:
+        from app.services.stick_tables import _agent_get
+
+        snap = _agent_get("/debug/health") or {}
+        down = {k for k, v in snap.items()
+                if isinstance(v, dict) and v.get("up") is False}
+    except Exception:
+        down = set()
+    _HEALTH_CACHE.update(ts=now, down=down)
+    return down
+
+
+def _server_params(srv: Server, backend_name: str = "") -> str:
+    parts = [f"{srv.address}:{srv.port}"]
+    if srv.weight and srv.weight != 100:
+        # HAProxy weight is 0-256-ish scale; nginx weight is relative —
+        # normalize to a 1..100 range so proportions carry over.
+        parts.append(f"weight={max(1, min(100, srv.weight // 2 or 1))}")
+    if srv.maxconn:
+        parts.append(f"max_conns={srv.maxconn}")
+    # passive health check parity: HAProxy check/rise/fall/inter →
+    # max_fails/fail_timeout. Active checks → policy-agent prober.
+    if srv.check:
+        fall = srv.fall or 3
+        parts.append(f"max_fails={fall}")
+        parts.append("fail_timeout=30s")
+    if srv.backup:
+        parts.append("backup")
+    if srv.slowstart:
+        parts.append(f"slow_start={max(1, srv.slowstart // 1000)}s")
+    # `resolve`, `maxqueue`, `agent_check`, `track`, `init_addr` have no
+    # OSS-Angie equivalent (`resolve` is Pro-only) — the address still
+    # resolves at config load, matching HAProxy's init-addr behavior.
+    if backend_name and f"{backend_name}/{srv.name}" in _agent_down_servers():
+        parts.append("down")
+    return " ".join(parts)
+
+
+def generate_upstream(backend: Backend) -> str:
+    name = _safe_name(backend.name)
+    lines: list[str] = []
+    lb = _LB_MAP.get(backend.algorithm or "roundrobin")
+    if lb:
+        lines.append(f"{lb};")
+    if backend.sticky_sessions:
+        # HAProxy cookie persistence → consistent-hash on the cookie (OSS
+        # has no sticky-cookie insert; semantic diff noted in parity.md).
+        cookie = backend.cookie_name or "SERVERID"
+        lines.append(f"hash $cookie_{cookie} consistent;")
+    # Shared zone — required for the upstream to appear under
+    # /status/http/upstreams (peer state, responses, health timers).
+    lines.append(f"zone {name} 1m;")
+    keepalive = 32
+    if backend.http_reuse == "never":
+        keepalive = 0
+    elif backend.http_reuse == "aggressive":
+        keepalive = 128
+    if keepalive:
+        lines.append(f"keepalive {keepalive};")
+    if not backend.servers:
+        lines.append("# no servers configured")
+    for srv in backend.servers:
+        lines.append(f"server {_server_params(srv, backend.name)};")
+    lines += _render_angie_options(backend.haproxy_options)[1]
+    return _block(f"upstream {name}", "\n".join(lines))
+
+
+def generate_upstreams(db: Session) -> str:
+    # http{} upstreams — TCP-protocol backends live in stream{} instead
+    # (their upstream + server are emitted by generate_stream_section).
+    backends = [b for b in db.query(Backend).all() if (b.protocol or "http") != "tcp"]
+    return "\n\n".join(generate_upstream(b) for b in backends)
+
+
+def generate_mcp_upstreams(db: Session) -> str:
+    """Multi-replica MCP servers → one upstream{} per namespace + an
+    internal listener on MCP_UPSTREAM_PORT (the mcp_upstreams frontend).
+
+    `stick on req.hdr(Mcp-Session-Id)` → `hash $http_mcp_session_id
+    consistent` (session affinity while the pool is stable — the old
+    stick-table also tracked expiry, a documented difference).
+    """
+    from urllib.parse import urlparse
+
+    from app.models.mcp import McpServerReplica
+    from app.services.mcp_config import get_multi_replica_servers
+
+    multi = get_multi_replica_servers(db)
+    if not multi:
+        return ""
+
+    def _hostport(url: str) -> tuple[str, bool]:
+        p = urlparse(url)
+        https = p.scheme == "https"
+        host = p.hostname or "localhost"
+        port = p.port or (443 if https else 80)
+        return f"{host}:{port}", https
+
+    out: list[str] = []
+    locations: list[str] = []
+    for server in multi:
+        ns = _safe_name(server.namespace)
+        replicas = (
+            db.query(McpServerReplica)
+            .filter(McpServerReplica.server_id == server.id,
+                    McpServerReplica.enabled.is_(True))
+            .all()
+        )
+        endpoints = [(server.url, server.verify_tls)]
+        endpoints += [(r.url, r.verify_tls) for r in replicas]
+        any_https = any(https for _, https in (_hostport(u) for u, _ in endpoints))
+        up_lines = ["hash  $http_mcp_session_id  consistent;"]
+        up_lines.append(f"server {_hostport(server.url)[0]};")
+        for r in replicas:
+            up_lines.append(f"server {_hostport(r.url)[0]};")
+        out.append(_block(f"upstream mcp_up_{ns}", "\n".join(up_lines)))
+        scheme = "https" if any_https else "http"
+        verify = ("proxy_ssl_verify  on;" if any(v for _, v in endpoints)
+                  else "")
+        locations += [
+            _block(f"location = /mcp-up/{server.namespace}",
+                   "rewrite  ^  /  break;\n"
+                   f"proxy_pass  {scheme}://mcp_up_{ns};\n" + verify),
+            _block(f"location /mcp-up/{server.namespace}/",
+                   f"rewrite  ^/mcp-up/{re.escape(server.namespace)}(/.*)$  $1  break;\n"
+                   f"proxy_pass  {scheme}://mcp_up_{ns};\n"
+                   "proxy_read_timeout  300s;\n" + verify),
+        ]
+
+    listener = _block(
+        "server",
+        "\n".join([
+            f"listen  {settings.MCP_UPSTREAM_PORT};",
+            "# internal MCP-replica upstreams — container-network only",
+            "location  /  { return 404; }",
+        ] + locations))
+    out.append(listener)
+    return "\n\n".join(out)
+
+
+# ------------------------------------------------------------------
+# Backend rules → location blocks / map-selected proxy targets
+# ------------------------------------------------------------------
+
+_OP_TO_LOCATION = {
+    "beg": None,        # location <value>  (prefix)
+    "dir": None,        # prefix too (path prefix semantics)
+    "eq": "= ",         # location = <value>
+    "end": "~*",        # regex suffix match
+    "sub": "~*",        # regex substring
+    "reg": "~*",
+}
+
+
+def _rule_to_location(rule: BackendRule, backend: Backend, ctx: "_GenCtx", db: Session) -> str | None:
+    """Emit a location block for path-class conditions; other condition
+    types are handled by the map/location-`if` path in generate_server."""
+    if rule.condition_type != "path" or not rule.value:
+        return None
+    op = _OP_TO_LOCATION.get(rule.operator or "beg")
+    if op is None:
+        loc = f"location {rule.value}"
+    else:
+        val = rule.value if rule.operator == "eq" else _nginx_regex(
+            (re.escape(rule.value) + "$") if rule.operator == "end" else re.escape(rule.value)
+        )
+        loc = f"location {op} {val}"
+    return _block(loc, _location_proxy_body(backend, ctx, db))
+
+
+def _location_proxy_body(backend: Backend, ctx: "_GenCtx", db: Session) -> str:
+    # FastCGI app — use-fcgi-app parity: fastcgi_pass + the app's
+    # docroot/index/params. A backend is FastCGI when fcgi_app_id is
+    # set (haproxy emitted use-fcgi-app on the same flag).
+    fcgi = None
+    if backend.fcgi_app_id:
+        from app.models.proxy import FcgiApp
+
+        fcgi = db.get(FcgiApp, backend.fcgi_app_id)
+    if fcgi:
+        return _fcgi_location_body(backend, fcgi) + "\n" + "\n".join(
+            ctx.cur_listener_vars + _emit_real_ip(backend, db))
+
+    # Upstream TLS — `proxy_ssl` doesn't exist in the http module;
+    # https:// on proxy_pass selects it, proxy_ssl_* tune it. nginx
+    # can't mix ssl/plain servers in one pool the way HAProxy could.
+    ssl_servers = [s for s in backend.servers if s.ssl]
+    scheme = "https" if ssl_servers else "http"
+    lines = [
+        f"proxy_pass  {scheme}://{_safe_name(backend.name)};",
+        "proxy_http_version  1.1;",
+    ]
+    if ssl_servers:
+        lines.append("proxy_ssl_server_name  on;")
+        sni = next((s.sni for s in ssl_servers if s.sni), None)
+        if sni:
+            lines.append(f'proxy_ssl_name  {_safe_token(sni)};')
+        if any(s.verify == "required" for s in ssl_servers):
+            lines.append("proxy_ssl_verify  on;")
+            ca = next((s.ca_certificate_id for s in ssl_servers
+                       if s.verify == "required" and s.ca_certificate_id), None)
+            if ca:
+                from app.models.proxy import Certificate
+
+                cert = db.get(Certificate, ca)
+                if cert and cert.cert_path and os.path.exists(cert.cert_path):
+                    lines.append(f"proxy_ssl_trusted_certificate  {cert.cert_path};")
+        if any(s.ssl is False for s in backend.servers):
+            lines.append("# mixed ssl/plain servers — proxy_ssl applies to the whole pool")
+    if backend.host_header:
+        lines.append(f'proxy_set_header  Host  {_map_quote(backend.host_header)};')
+    else:
+        lines.append('proxy_set_header  Host  $host;')
+    lines += [
+        'proxy_set_header  X-Real-IP  $remote_addr;',
+        'proxy_set_header  X-Forwarded-For  $proxy_add_x_forwarded_for;',
+        'proxy_set_header  X-Forwarded-Proto  $scheme;',
+        # backend attribution for the agent (resp transforms, profile
+        # rates) — surfaces in every NOTIFY's vars KVL.
+        f'xngin_var  backend_id  "{backend.id}";',
+    ] + ctx.cur_listener_vars
+    lines += _emit_real_ip(backend, db)
+    lines += _emit_cache_location(backend, ctx)
+    lines += _emit_compression_location(backend, ctx)
+    lines += _emit_webp_location(backend, ctx)
+    lines += _emit_request_headers(backend, db, ctx)
+    return "\n".join(lines)
+
+
+def _fcgi_location_body(backend: Backend, app) -> str:
+    """fcgi-app → fastcgi_pass + fastcgi_param block.
+
+    HAProxy's fcgi-app carries docroot/index/path-info/set-param —
+    nginx maps: DOCUMENT_ROOT + SCRIPT_FILENAME, fastcgi_index,
+    fastcgi_split_path_info for PATH_INFO, then user params.
+    keep_conn → fastcgi_keep_conn; mpxs/max_reqs have no nginx
+    equivalent (documented gap)."""
+    lines = [
+        f"fastcgi_pass  {_safe_name(backend.name)};",
+        "include       /etc/angie/fastcgi_params;",
+        'fastcgi_param  SCRIPT_FILENAME  $document_root$fastcgi_script_name;',
+        'fastcgi_param  SCRIPT_NAME  $fastcgi_script_name;',
+        'fastcgi_param  REQUEST_URI  $request_uri;',
+    ]
+    if app.docroot:
+        lines.append(f'fastcgi_param  DOCUMENT_ROOT  {_map_quote(app.docroot)};')
+    if app.index:
+        lines.append(f"fastcgi_index  {_safe_token(app.index)};")
+    if app.path_info:
+        # PATH_INFO needs the URI split — regsub parity via
+        # fastcgi_split_path_info on the same regex.
+        lines.append(f'fastcgi_split_path_info  ({_safe_regex(app.path_info)});')
+        lines.append('fastcgi_param  PATH_INFO  $fastcgi_path_info;')
+        lines.append('fastcgi_param  PATH_TRANSLATED  $document_root$fastcgi_path_info;')
+    if app.keep_conn:
+        lines.append("fastcgi_keep_conn  on;")
+    if app.mpxs_conns:
+        lines.append("# mpxs-conns/max-reqs: no nginx fastcgi equivalent")
+    for p in app.params or []:
+        if not p.get("enabled", True):
+            continue
+        name = _safe_token(p.get("name") or "").upper()
+        value = _safe_regex(p.get("value") or "")
+        if name:
+            lines.append(f"fastcgi_param  {name}  {_map_quote(value)};")
+    lines.append(f'xngin_var  backend_id  "{backend.id}";')
+    return "\n".join(lines)
+
+
+def _emit_real_ip(backend: Backend, db: Session) -> list[str]:
+    """CDN restore_client_ip → real_ip module.
+
+    HAProxy read the FIRST XFF entry (req.hdr_ip(hdr,1)); nginx's
+    `real_ip_recursive on` takes the last UNTRUSTED entry — equivalent
+    once the trusted lists cover the CDN edges (the only sane config
+    for either). Trusted networks come from the same
+    ``restore_client_ip_trusted_network_list`` Security Lists the
+    HAProxy ACL read; ungated (no lists) → real_ip_header alone, which
+    trusts any sender — same exposure as the ungated set-src."""
+    if not getattr(backend, "restore_client_ip", False):
+        return []
+    hdr = _safe_token(getattr(backend, "client_ip_header", None) or "X-Forwarded-For")
+    out = [f"real_ip_header  {hdr};", "real_ip_recursive  on;"]
+    try:
+        from app.models.security import NetworkList
+        from app.services.security_lists import safe_filename
+
+        raw = _get_setting(db, "restore_client_ip_trusted_network_list")
+        for name in [n.strip() for n in str(raw or "").split(",") if n.strip()]:
+            if not db.query(NetworkList).filter(NetworkList.name == name).first():
+                continue
+            path = os.path.abspath(
+                os.path.join(settings.SECURITY_LISTS_DIR, "network",
+                             safe_filename(name) + ".lst"))
+            try:
+                for cidr in Path(path).read_text().splitlines():
+                    cidr = cidr.split("#", 1)[0].strip()
+                    if cidr:
+                        out.append(f"set_real_ip_from  {cidr};")
+            except OSError:
+                out.append(f"# trusted list file missing: {path}")
+    except Exception:
+        out.append("# trusted lists unreadable — real_ip_header ungated")
+    return out
+
+
+# ------------------------------------------------------------------
+# Per-generation flags — DB settings resolved once in generate_config
+# ------------------------------------------------------------------
+
+class _GenCtx:
+    """Feature toggles + precomputed lookup tables for one generation."""
+
+    def __init__(self, db: Session):
+        self.compression_enabled = _truthy(
+            _get_setting(db, "compression_enabled", settings.COMPRESSION_ENABLED))
+        self.img_2_webp_enabled = _truthy(
+            _get_setting(db, "img_2_webp_enabled", settings.IMG_2_WEBP_ENABLED))
+        self.disk_cache_enabled = _truthy(
+            _get_setting(db, "disk_cache_enabled", settings.DISK_CACHE_ENABLED))
+        self.backends = {b.id: b for b in db.query(Backend).all()}
+        self.cache_configs = {
+            cc.backend_id: cc
+            for cc in db.query(CacheConfig).all()
+        }
+        self.cache_zones: set[str] = set()
+        for cc in self.cache_configs.values():
+            be = self.backends.get(cc.backend_id)
+            if be and (cc.haproxy_enabled or (cc.disk_cache_enabled and self.disk_cache_enabled)):
+                self.cache_zones.add(_cache_zone(be.name))
+        # http-context `map` blocks collected while server blocks
+        # generate (rewrite guards, conditional header values) —
+        # emitted in generate_http_section before the servers.
+        self.http_maps: list[str] = []
+        self.err_codes: set[tuple[int, int]] = set()
+        # Server-Timing: metrics flag + beacon-trust (cxid) — same
+        # sources haproxy.py resolved.
+        self.server_timing_metrics = _truthy(
+            _get_setting(db, "server_timing_metrics_enabled",
+                         settings.SERVER_TIMING_METRICS_ENABLED))
+        # `xngin_var` follows nginx merge semantics — a location that
+        # sets ANY xngin_var replaces the server-level list wholesale.
+        # Every proxy location therefore re-emits this list (filled
+        # per listener by generate_server_block) alongside backend_id.
+        self.cur_listener_vars: list[str] = []
+        self.beacon_trust = False
+        try:
+            from app.services.page_protect import get_beacon_settings, is_page_protect_enabled
+            self.beacon_trust = bool(
+                is_page_protect_enabled(db)
+                and get_beacon_settings(db).get("trust_enabled"))
+        except Exception:
+            pass
+
+
+def _cache_zone(backend_name: str) -> str:
+    return "cache_" + _safe_name(backend_name)
+
+
+# ------------------------------------------------------------------
+# Caching — proxy_cache zones + rule maps + purge locations
+#
+# HAProxy's two tiers (native memory cache + Varnish disk) collapse into
+# one proxy_cache zone per backend: keys live in the shared keys_zone
+# (the "memory" tier) and bodies in files (the "disk" tier). Rule
+# first-match-wins semantics map onto ordered `map` regex entries.
+# ------------------------------------------------------------------
+
+_REQUEST_MATCH_TYPES = ("path", "filename", "extension", "method", "query_string")
+_RESPONSE_MATCH_TYPES = ("content_type", "status_code")
+
+
+def _cache_req_regex(rule) -> str | None:
+    """CacheRule → regex evaluated against "$request_method $uri$is_args$args".
+
+    Returns (pattern, case_insensitive) via a leading "~*" marker style —
+    extension rules were `path_end -i` (case-insensitive), the rest exact.
+    """
+    p = rule.pattern
+    esc = re.escape(p)
+    t = rule.match_type
+    if t == "path":
+        return f"^[A-Z]+ {esc}"
+    if t == "filename":
+        # last path segment == pattern ("/x.iso" must not match "not-x.iso")
+        return rf" [^ ?]*/{esc}(\?|$)"
+    if t == "extension":
+        return rf"\.{esc}(\?|$)"
+    if t == "method":
+        return f"^{esc} "
+    if t == "query_string":
+        if p == "*":
+            return r"\?[^ ]*$"
+        if "=" in p:
+            k, v = p.split("=", 1)
+            return rf"[?&]{re.escape(k)}={re.escape(v)}(&|$)"
+        return rf"[?&]{esc}(=|&|$)"
+    return None
+
+
+def _cache_resp_regex(rule) -> str | None:
+    """Response-phase rule → regex on "$upstream_http_content_type|$upstream_status"."""
+    p = rule.pattern
+    if rule.match_type == "content_type":
+        if p.endswith("/*"):
+            return f"^{re.escape(p[:-2])}/"
+        return f"^{re.escape(p)}"
+    if rule.match_type == "status_code":
+        alts = []
+        for c in p.split(","):
+            c = c.strip()
+            alts.append(f"{c[0]}.." if c.endswith("xx") else re.escape(c))
+        return rf"\|({'|'.join(alts)})$"
+    return None
+
+
+def generate_cache_http(db: Session, ctx: "_GenCtx") -> list[str]:
+    """http{}-level cache emit: proxy_cache_path zones, ordered rule maps,
+    RFC7234 bypass maps, and the global $webp_ok Accept map."""
+    lines: list[str] = []
+    backends = ctx.backends
+    any_rfc7234 = False
+    any_webp = False
+
+    for cc in ctx.cache_configs.values():
+        backend = backends.get(cc.backend_id)
+        if not backend or backend.protocol == "tcp":
+            continue
+        mem_on = bool(cc.haproxy_enabled)
+        disk_on = bool(cc.disk_cache_enabled) and ctx.disk_cache_enabled
+        if not (mem_on or disk_on):
+            continue
+
+        zone = _cache_zone(backend.name)
+        keys_mb = max(1, min(4095, int(cc.haproxy_total_max_size or 100)))
+        # no disk-size field on the model — the file tier gets a 1g floor.
+        max_mb = keys_mb if not disk_on else max(keys_mb, 1024)
+        inactive_s = int(cc.disk_cache_grace or 600) if disk_on else max(
+            60, int(cc.haproxy_max_age or 300))
+        lines.append(
+            f"proxy_cache_path /var/cache/angie/{zone} levels=1:2 "
+            f"keys_zone={zone}:{keys_mb}m max_size={max_mb}m "
+            f"inactive={inactive_s}s use_temp_path=off;")
+
+        rules = [r for r in (cc.rules or []) if r.enabled]
+        req_rules = [r for r in rules if r.match_type in _REQUEST_MATCH_TYPES]
+        resp_rules = [r for r in rules if r.match_type in _RESPONSE_MATCH_TYPES]
+
+        # First-match-wins: ordered regex entries, value 1 = bypass/no-store.
+        body = ["default  1;"]
+        for r in sorted(req_rules, key=lambda r: r.priority):
+            pat = _cache_req_regex(r)
+            if not pat:
+                continue
+            op = "~*" if r.match_type == "extension" else "~"
+            body.append(f"{op}{pat}  {1 if r.action == 'bypass' else 0};")
+        lines.append(_block(
+            f'map "$request_method $uri$is_args$args" $cache_{zone}_bypass',
+            "\n".join(body)))
+
+        if resp_rules:
+            rbody = ["default  0;"]
+            for r in sorted(resp_rules, key=lambda r: r.priority):
+                pat = _cache_resp_regex(r)
+                if not pat:
+                    continue
+                rbody.append(f"~{pat}  {1 if r.action == 'bypass' else 0};")
+            # store-gate: response-phase bypass rules → 1 (don't store)
+            lines.append(_block(
+                f'map "$upstream_http_content_type|$upstream_status" $cache_{zone}_nostore',
+                "\n".join(rbody)))
+
+        if cc.haproxy_rfc7234_compliance:
+            any_rfc7234 = True
+
+        opts = backend.options or {}
+        if opts.get("img_2_webp_enabled") and ctx.img_2_webp_enabled:
+            any_webp = True
+
+    if any_rfc7234:
+        # RFC 7234 request directives: no-cache + pragma bypass the shared
+        # cache (off by default → CDN-style, matching the HAProxy emit).
+        lines.append(_block('map $http_pragma $pragma_bypass',
+                            'default 0;\n~*no-cache 1;'))
+        lines.append(_block('map $http_cache_control $cc_bypass',
+                            'default 0;\n~*no-cache 1;\n~*max-age=0 1;'))
+    if any_webp:
+        lines.append(_block('map $http_accept $webp_ok',
+                            'default 0;\n~*image/webp 1;'))
+    return lines
+
+
+def _emit_cache_location(backend: Backend, ctx: "_GenCtx") -> list[str]:
+    cc = ctx.cache_configs.get(backend.id)
+    if not cc:
+        return []
+    mem_on = bool(cc.haproxy_enabled)
+    disk_on = bool(cc.disk_cache_enabled) and ctx.disk_cache_enabled
+    if not (mem_on or disk_on):
+        return []
+    zone = _cache_zone(backend.name)
+    ttl = int(cc.disk_cache_ttl or 120) if disk_on else int(cc.haproxy_max_age or 300)
+    bypass = f"$cache_{zone}_bypass"
+    if cc.haproxy_rfc7234_compliance:
+        bypass += " $pragma_bypass $cc_bypass"
+    nostore = f" $cache_{zone}_nostore" if any(
+        r.enabled and r.match_type in _RESPONSE_MATCH_TYPES for r in (cc.rules or [])
+    ) else ""
+    return [
+        f"proxy_cache  {zone};",
+        # process-vary parity: the primary Vary driver (Accept — img_2_webp)
+        # joins the key so variants don't collide.
+        f'proxy_cache_key  "$host$uri$is_args$args{" $http_accept" if (cc.haproxy_process_vary or (backend.options or {}).get("img_2_webp_enabled")) else ""}";',
+        f"proxy_cache_valid  any {ttl}s;",
+        f"proxy_cache_bypass  {bypass};",
+        f"proxy_no_cache  {bypass}{nostore};",
+        # stale-while-revalidate parity with disk_cache_grace.
+        "proxy_cache_use_stale  error timeout updating http_500 http_502 http_503 http_504;",
+        "proxy_cache_background_update  on;",
+        "proxy_cache_lock  on;",
+        'add_header  X-Cache-Status  $upstream_cache_status  always;',
+    ]
+
+
+def generate_purge_locations(db: Session, ctx: "_GenCtx") -> list[str]:
+    """`PURGE /_purge/<zone>` locations in the status server — the
+    cache_purge zone/key form needs no proxy_pass."""
+    locs: list[str] = []
+    for cc in ctx.cache_configs.values():
+        backend = db.get(Backend, cc.backend_id)
+        if not backend:
+            continue
+        if _cache_zone(backend.name) not in ctx.cache_zones:
+            continue
+        zone = _cache_zone(backend.name)
+        body = "\n".join([
+            # partial-key "*" purges every entry in the zone
+            "limit_except  PURGE  { deny all; }",
+            f'proxy_cache_purge  {zone}  "*";',
+        ])
+        locs.append(_block(f"location = /_purge/{zone}", body))
+    return locs
+
+
+# ------------------------------------------------------------------
+# Compression — filter compression + lua.compress parity
+# ------------------------------------------------------------------
+
+def _emit_compression_location(backend: Backend, ctx: "_GenCtx") -> list[str]:
+    opts = backend.options or {}
+    algorithm = _safe_token(str(opts.get("compression_algorithm", ""))).lower()
+    if algorithm in ("", "none"):
+        return []
+
+    content_types = str(opts.get("compression_content_types", "")).strip()
+    offload = bool(opts.get("compression_offload", False))
+    quality = int(opts.get("compression_quality", 5) or 5)
+    level = int(opts.get("compression_level", 3) or 3)
+    window = int(opts.get("compression_window", 22) or 22)
+
+    lines: list[str] = []
+    if algorithm in ("gzip", "deflate", "raw-deflate"):
+        # gzip on does gzip format; deflate/raw-deflate fold into it
+        # (nginx has no raw-deflate output filter — semantic note).
+        lines += [
+            "gzip  on;",
+            f"gzip_comp_level  {max(1, min(9, level))};",
+            "gzip_min_length  256;",
+            'gzip_proxied  any;',
+        ]
+        if content_types:
+            types = " ".join(t.strip() for t in content_types.split(",") if t.strip())
+            if types:
+                lines.append(f"gzip_types  {types};")
+    elif algorithm == "brotli" and ctx.compression_enabled:
+        # HAProxy window was lgwin bits (10-24); nginx wants a size.
+        w = max(10, min(24, window))
+        lines += [
+            "brotli  on;",
+            f"brotli_comp_level  {max(0, min(11, quality))};",
+            f"brotli_window  {1 << (w - 10)}k;",
+        ]
+        if content_types:
+            types = " ".join(t.strip() for t in content_types.split(",") if t.strip())
+            if types:
+                lines.append(f"brotli_types  {types};")
+    elif algorithm == "zstd" and ctx.compression_enabled:
+        lines += [
+            "zstd  on;",
+            f"zstd_comp_level  {max(1, min(19, level))};",
+        ]
+        if content_types:
+            types = " ".join(t.strip() for t in content_types.split(",") if t.strip())
+            if types:
+                lines.append(f"zstd_types  {types};")
+    elif algorithm in ("brotli", "zstd"):
+        lines.append(f"# compression: {algorithm} requested but compression_enabled is off")
+
+    if offload:
+        # `compression offload` parity — upstream never sees the client's
+        # Accept-Encoding so it can't pre-compress the response.
+        lines.append('proxy_set_header  Accept-Encoding  "";')
+    return lines
+
+
+# ------------------------------------------------------------------
+# Image→WebP — lua.img_2_webp parity via ngx_http_image_filter_module
+# ------------------------------------------------------------------
+
+def _emit_webp_location(backend: Backend, ctx: "_GenCtx") -> list[str]:
+    opts = backend.options or {}
+    if not opts.get("img_2_webp_enabled"):
+        return []
+    if not ctx.img_2_webp_enabled:
+        return ["# img_2_webp: enabled for this backend but img_2_webp_enabled is off"]
+
+    quality = int(opts.get("img_2_webp_quality", settings.IMG_2_WEBP_DEFAULT_QUALITY)
+                  or settings.IMG_2_WEBP_DEFAULT_QUALITY)
+    max_size = int(opts.get("img_2_webp_max_size", settings.IMG_2_WEBP_MAX_FILE_SIZE)
+                   or settings.IMG_2_WEBP_MAX_FILE_SIZE)
+    # Accept-negotiation parity: only webp-capable clients get converted
+    # bodies (the $webp_ok map is emitted once in http{}). The 415 the
+    # module raises on non-image content falls through to the raw
+    # upstream location — a second fetch, same wire result.
+    lines = [
+        "proxy_intercept_errors  on;",
+        f"error_page  415  = @webp_raw_{_safe_name(backend.name)};",
+        'add_header  Vary  Accept  always;',
+        _block("if ($webp_ok)", "\n".join([
+            "image_filter  webp;",
+            f"image_filter_webp_quality  {max(0, min(100, quality))};",
+            f"image_filter_buffer  {max_size}b;",
+        ])),
+    ]
+    return lines
+
+
+def _webp_fallback_location(backend: Backend, ctx: "_GenCtx") -> str:
+    """Named location serving the unconverted body when image_filter
+    415s on a non-image response."""
+    name = _safe_name(backend.name)
+    return _block(f"location @webp_raw_{name}", "\n".join([
+        f"proxy_pass  http://{name}$request_uri;",
+        "proxy_http_version  1.1;",
+        'proxy_set_header  Host  $host;',
+        'proxy_set_header  X-Real-IP  $remote_addr;',
+        'proxy_set_header  X-Forwarded-For  $proxy_add_x_forwarded_for;',
+        'proxy_set_header  X-Forwarded-Proto  $scheme;',
+        f'xngin_var  backend_id  "{backend.id}";',
+    ] + ctx.cur_listener_vars))
+
+
+# ------------------------------------------------------------------
+# Edge features — redirects / rewrites / headers / error pages
+# (parity with haproxy.py's per-frontend emit)
+# ------------------------------------------------------------------
+#
+# Condition translation: HAProxy conditions are free-text ACL
+# expressions. They compile through haproxy_acl_to_ast into the shared
+# AST, which this section lowers to `map` sources + one composite
+# regex per rule. Composite trick: source "$a|$b", pattern
+# "^(PA)[|](PB)$" — the [|] character class avoids backslash escaping
+# inside map regexes. Untranslatable conditions (int ranges, in_net,
+# unknown fetches) degrade to a comment — emitting the header
+# unconditionally would be wrong (e.g. an `if { status 503 }` header
+# stamped on every 200).
+
+def _safe_regex(value: str) -> str:
+    """Sanitize a user regex/redirect-target for config emission —
+    unlike ``_safe_token`` this keeps ``\\`` and ``$`` (both are load-
+    bearing: ``\\d``, ``$1`` backrefs, ``$is_args$args``). Only shell/
+    config-breaking chars go."""
+    return re.sub(r"[\r\n;#'{}`]", "", str(value or ""))
+
+
+# error_page codes emitted so far this generation, keyed
+# (listener_id, code) — duplicate `error_page N` would be a last-wins
+# conflict between a listener page and a redirect page.
+
+
+_COND_FIELD_VARS = {
+    "http.request.uri.path": "$uri",
+    "http.request.uri": "$request_uri",
+    "http.request.uri.query": "$args",
+    "http.request.method": "$request_method",
+    "ip.src": "$remote_addr",
+    "dst.ip": "$server_addr",
+    "http.response.status": "$status",
+    "http.request.tls.enabled": "$https",
+}
+
+_HDR_FIELD_RE = re.compile(
+    r'^(http\.request|http\.response)\.headers\["([^"]+)"\]$')
+_ARG_FIELD_RE = re.compile(r'^http\.request\.uri\.query\["([^"]+)"\]$')
+
+
+def _field_var(field: str) -> str | None:
+    """Shared-AST field → nginx variable, or None when unmappable."""
+    if field in _COND_FIELD_VARS:
+        return _COND_FIELD_VARS[field]
+    m = _HDR_FIELD_RE.match(field)
+    if m:
+        phase = "$sent_http_" if m.group(1) == "http.response" else "$http_"
+        return phase + m.group(2).lower().replace("-", "_")
+    m = _ARG_FIELD_RE.match(field)
+    if m:
+        return "$arg_" + m.group(1).lower().replace("-", "_")
+    return None
+
+
+def _node_regex(node: dict) -> str | None:
+    """AST leaf → regex fragment matching the WHOLE var value for a
+    positive condition (composite slots get [^|]* wildcards added by
+    the caller — these fragments anchor their own edges)."""
+    t = node.get("type")
+    if t == "exists":
+        pat = "[^|]+"
+        return f"(?!{pat})[^|]*" if node.get("negated") else pat
+    if t == "not":
+        sub = _node_regex(node.get("child") or {})
+        return f"(?!{sub})[^|]*" if sub is not None else None
+    if t == "or":
+        parts = [_node_regex(c) for c in node.get("children") or []]
+        if not parts or any(p is None for p in parts):
+            return None
+        return "(?:" + "|".join(parts) + ")"
+    if t == "and":
+        parts = [_node_regex(c) for c in node.get("children") or []]
+        if not parts or any(p is None for p in parts):
+            return None
+        # same-field ANDs share one slot — the caller concatenates
+        # field vars, so an `and` here must be same-field; the composite
+        # joiner handles the cross-field case.
+        return "(?=" + ")(?=".join(parts) + ")[^|]*"
+    if t != "compare":
+        return None
+    op = node.get("op")
+    v = node.get("value")
+    if op in ("=", "=="):
+        return re.escape(str(v))
+    if op == "!=":
+        return f"(?!{re.escape(str(v))}$)[^|]*"
+    if op == "~":
+        return f"(?:{v})"
+    if op == "!~":
+        return f"(?!{v})[^|]*"
+    if op == "starts_with":
+        return re.escape(str(v)) + "[^|]*"
+    if op == "ends_with":
+        return "[^|]*" + re.escape(str(v))
+    if op == "contains":
+        return "[^|]*" + re.escape(str(v)) + "[^|]*"
+    return None  # int ranges / in_net — no regex form
+
+
+def _cond_to_map(cond_ast: dict) -> tuple[str, str] | None:
+    """Compile a condition AST to (map_source, map_pattern).
+
+    Flat ANDs across different fields become a composite
+    "$a|$b" source with per-slot patterns; same-field groups share a
+    slot. Returns None when any leaf can't become a regex."""
+    children = cond_ast.get("children") or [cond_ast] if cond_ast.get("type") == "and" else [cond_ast]
+    fields: list[str] = []
+    pats: list[str] = []
+
+    def add(field: str, pat: str) -> None:
+        fields.append(field)
+        pats.append(pat)
+
+    for child in children:
+        if child.get("type") == "and":
+            # same-field group → one slot
+            subs = child.get("children") or []
+            flds = {s.get("field") for s in subs if s.get("field")}
+            inner = _node_regex(child)
+            if len(flds) != 1 or inner is None:
+                return None
+            add(flds.pop(), inner)
+            continue
+        field = child.get("field") if child.get("type") in ("compare", "exists") else None
+        if field is None and child.get("type") in ("not", "or"):
+            # inspect grandchildren for a single field
+            def _fields(n):
+                if "field" in n:
+                    yield n["field"]
+                for k in ("child", "children"):
+                    v = n.get(k)
+                    if isinstance(v, list):
+                        for s in v:
+                            yield from _fields(s)
+                    elif isinstance(v, dict):
+                        yield from _fields(v)
+            flds = set(_fields(child))
+            if len(flds) != 1:
+                return None
+            field = flds.pop()
+        if field is None:
+            return None
+        pat = _node_regex(child)
+        if pat is None:
+            return None
+        add(field, pat)
+
+    vars_ = [_field_var(f) for f in fields]
+    if any(v is None for v in vars_):
+        return None
+    source = "|".join(vars_)
+    if len(pats) == 1:
+        return source, f"^(?:{pats[0]})$"
+    # Multi-slot composite: a `^`/`$` inside a user regex anchors to the
+    # WHOLE "$a|$b" string, not the slot — strip edge anchors (slot
+    # boundaries already anchor via position).
+    pats = [re.sub(r"^\^+", "", p) for p in pats]
+    pats = [re.sub(r"\$+$", "(?=[|]|$)", p) for p in pats]
+    return source, "^" + "[|]".join(f"(?:{p})" for p in pats) + "$"
+
+
+def _map_quote(s: str) -> str:
+    """Map result values may contain spaces → quote + escape."""
+    return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _resp_header_value(value: str) -> str:
+    """HAProxy-era header values may embed ``lua.ja4_fp`` — the JA4
+    fingerprint module isn't in this build, so the reference degrades
+    to empty (documented gap; the agent computes JA4 server-side)."""
+    return value.replace("lua.ja4_fp", "")
+
+
+def _emit_response_headers(listener: Listener, db: Session, ctx: "_GenCtx") -> list[str]:
+    """ResponseHeader → proxy_hide_header + add_header over map vars.
+
+    Semantics per action (HAProxy http-response rules apply to every
+    response incl. errors → `always`):
+      set/override → hide upstream's value, add ours (cond-fail passes
+        upstream through via map default).
+      add  → append alongside upstream's (cond-fail → no header).
+      del  → hide upstream's (cond → hide only when matched)."""
+    from app.models.routing import ResponseHeader
+
+    out: list[str] = []
+    for h in db.query(ResponseHeader).all():
+        if not _matches_listener(h, listener):
+            continue
+        name = _safe_token(h.header)
+        if not name:
+            continue
+        value = _resp_header_value(_safe_token(h.value or ""))
+        cond_src = _format_condition_source(h.condition)
+        if cond_src:
+            ast = haproxy_acl_to_ast(cond_src)
+            mapped = _cond_to_map(ast) if ast else None
+            if mapped is None:
+                out.append(
+                    f"# response-header '{h.name}': condition not translated "
+                    f"({h.condition!r}) — header skipped")
+                continue
+            src, pat = mapped
+            var = f"$cx_rh_{h.id}"
+            if h.action == "del":
+                result, default = "", f"$sent_http_{name.lower().replace('-', '_')}"
+            elif h.action == "add":
+                result, default = value, ""
+            else:  # set / override
+                result = value
+                default = f"$sent_http_{name.lower().replace('-', '_')}"
+            ctx.http_maps.append(
+                _block(f'map { _map_quote(src) } {var}',
+                       f'~"{pat}" {_map_quote(result)};\ndefault {_map_quote(default)};'))
+            if h.action != "add":
+                out.append(f"proxy_hide_header  {name};")
+            out.append(f"add_header  {name} {var} always;")
+            continue
+        # unconditional
+        if h.action == "del":
+            out.append(f"proxy_hide_header  {name};")
+        elif h.action == "add":
+            out.append(f'add_header  {name} {_map_quote(value)} always;')
+        else:
+            out.append(f"proxy_hide_header  {name};")
+            out.append(f'add_header  {name} {_map_quote(value)} always;')
+    return out
+
+
+def _emit_request_headers(backend: Backend, db: Session, ctx: "_GenCtx") -> list[str]:
+    """RequestHeader (backend-scoped) → proxy_set_header over map vars.
+
+    ``proxy_set_header X ""`` drops the header — the idiomatic nginx
+    del. ``add`` appends via the HTTP comma-fold idiom
+    (``$http_x, <v>``) since neither core nor headers-more can emit a
+    true duplicate field. Conditions only translate for request-phase
+    fetches — a res.*/status fetch can't be evaluated before proxying,
+    so those rules degrade to a comment (same as HAProxy, where a
+    response-phase condition in the request path never matched)."""
+    from app.models.routing import RequestHeader
+
+    out: list[str] = []
+    for h in db.query(RequestHeader).all():
+        if not _matches_backend(h, backend):
+            continue
+        name = _safe_token(h.header)
+        if not name:
+            continue
+        value = _resp_header_value(_safe_token(h.value or ""))
+        http_var = f"$http_{name.lower().replace('-', '_')}"
+        cond_src = _format_condition_source(h.condition)
+        if cond_src:
+            if _RESP_ONLY_COND_RE.search(cond_src):
+                out.append(
+                    f"# request-header '{h.name}': response-phase condition "
+                    f"({h.condition!r}) — skipped")
+                continue
+            ast = haproxy_acl_to_ast(cond_src)
+            mapped = _cond_to_map(ast) if ast else None
+            if mapped is None:
+                out.append(
+                    f"# request-header '{h.name}': condition not translated "
+                    f"({h.condition!r}) — header skipped")
+                continue
+            src, pat = mapped
+            var = f"$cx_rqh_{h.id}"
+            if h.action == "del":
+                result, default = "", http_var
+            elif h.action == "add":
+                result, default = f"{http_var}, {value}", http_var
+            else:
+                result, default = value, http_var
+            ctx.http_maps.append(
+                _block(f'map {_map_quote(src)} {var}',
+                       f'~"{pat}" {_map_quote(result)};\ndefault {_map_quote(default)};'))
+            out.append(f"proxy_set_header  {name}  {var};")
+            continue
+        if h.action == "del":
+            out.append(f'proxy_set_header  {name}  "";')
+        elif h.action == "add":
+            out.append(f'proxy_set_header  {name}  "{http_var}, {value}";')
+        else:
+            out.append(f'proxy_set_header  {name}  {_map_quote(value)};')
+    return out
+
+
+def _emit_server_timing(listener: Listener, db: Session, ctx: "_GenCtx") -> list[str]:
+    """Server-Timing response header — cxid (beacon trust, HTML only)
+    and/or total/connect/response timings on every response.
+
+    nginx upstream timers are seconds with ms precision ("0.123") —
+    the spec wants integer ms, so named-capture maps splice
+    "0.123" → "0123". cxid comes from the agent's verdict vars
+    (`$xngin_cxid`); empty until Page Protect's trust stage lands."""
+    if not (ctx.beacon_trust or ctx.server_timing_metrics):
+        return []
+    if ctx.server_timing_metrics:
+        for src, tag in (("$request_time", "tt"), ("$upstream_connect_time", "tc"),
+                         ("$upstream_response_time", "tr")):
+            ctx.http_maps.append(_block(
+                f"map {src} $cx_st_{tag}",
+                '~"^(?<s>\\d+)\\.(?<ms>\\d{3})" "${s}${ms}";\ndefault "-";'))
+        timing = 'total;dur=$cx_st_tt, connect;dur=$cx_st_tc, response;dur=$cx_st_tr'
+    out: list[str] = []
+    if ctx.beacon_trust and ctx.server_timing_metrics:
+        cxid = 'cxid;desc="$xngin_cxid", '
+        ctx.http_maps.append(_block(
+            'map $sent_http_content_type $cx_st',
+            f'~"^text/html" {_map_quote(cxid + timing)};\n'
+            f'default {_map_quote(timing)};'))
+        out.append("add_header  Server-Timing  $cx_st  always;")
+    elif ctx.beacon_trust:
+        ctx.http_maps.append(_block(
+            'map $sent_http_content_type $cx_st',
+            f'~"^text/html" {_map_quote("cxid;desc=\"" + "$xngin_cxid" + "\"")};\ndefault "";'))
+        out.append("add_header  Server-Timing  $cx_st  always;")
+    else:
+        out.append(f'add_header  Server-Timing  {_map_quote(timing)}  always;')
+    return out
+
+
+_RESP_ONLY_COND_RE = re.compile(r"\bres\.|\bres_|\bstatus\b")
+
+
+def _format_condition_source(raw: str | None) -> str | None:
+    """Strip a leading 'if ' a user may have typed; None when empty."""
+    if not raw or not raw.strip():
+        return None
+    cond = raw.strip()
+    if cond.lower().startswith("if "):
+        cond = cond[3:].strip()
+    elif cond.lower() == "if":
+        return None
+    return cond or None
+
+
+# -- Redirects -----------------------------------------------------
+# HAProxy ran redirects in the request phase before use_backend —
+# server-level `if ($uri ~ ...) { return N ... }` reproduces that
+# ordering exactly (nginx `if` in server context allows return/set,
+# and `return` triggers error_page for error-page redirects).
+
+def _emit_redirects(listener: Listener, db: Session, ctx: "_GenCtx") -> list[str]:
+    from app.models.routing import Redirect
+
+    out: list[str] = []
+    for r in db.query(Redirect).order_by(Redirect.priority).all():
+        if not _matches_listener(r, listener):
+            continue
+        src = _safe_regex(r.source)
+        if not src:
+            continue
+        # non-regex types matched path_beg — a ^-anchored regex is the
+        # same test (regex locations aren't needed at all this way).
+        pat = src if r.type == "regex" else f"^{re.escape(src)}"
+        pat = pat.replace('"', "")  # never inject quote-break
+        if r.error_page_id:
+            from app.models.logging import CustomErrorPage
+
+            ep = db.get(CustomErrorPage, r.error_page_id)
+            if not ep:
+                continue
+            path = _write_error_page(listener, ep, ctx, prefix=f"r{r.id}_")
+            setargs = ""
+            if r.error_page_query:
+                q = _safe_token(str(r.error_page_query))
+                if q:
+                    setargs = f"set $args {_map_quote(q)}; "
+            uri = _ep_uri(listener, ep, prefix=f"r{r.id}_")
+            # `error_page` can't live inside `if` — emit it at server
+            # level; `return <code>` triggers it (same per-status
+            # semantics as HAProxy's http-error).
+            out.append(f'if ($uri ~ {_map_quote(pat)}) {{ {setargs}return {ep.code}; }}')
+            if (listener.id, ep.code) in ctx.err_codes:
+                out.append(
+                    f"# error_page {ep.code} already emitted — redirect '{r.name}' page not mapped")
+                continue
+            ctx.err_codes.add((listener.id, ep.code))
+            out.append(f"error_page  {ep.code}  {uri};")
+            out.append(_block(
+                f"location = {uri}",
+                "\n".join([
+                    "internal;",
+                    "ssi  on;",
+                    f"alias  {path};",
+                    # empty types{} + default_type forces the stored
+                    # content_type over the .html mime lookup
+                    "types  { }",
+                    f'default_type  {_safe_token(ep.content_type) or "text/html"};',
+                ])))
+            continue
+        target = _safe_regex(r.target)
+        if not target:
+            continue
+        loc = target + ("$is_args$args" if r.preserve_query else "")
+        code = r.code if r.code in (301, 302, 303, 307, 308) else 302
+        out.append(f'if ($uri ~ {_map_quote(pat)}) {{ return {code} {_map_quote(loc)}; }}')
+    return out
+
+
+# -- Rewrites ------------------------------------------------------
+# path/both: HAProxy set-path replaced the WHOLE path when path_reg
+# matched — `rewrite ^ <target>` is the whole-replace form (a bare
+# `rewrite <src> <target>` would keep the unmatched suffix). Both the
+# host guard and the path test fold into one map var since `if` can't
+# nest.
+# query: set-query did regsub(src,target) on the query string → a
+# `$args` map with capture substitution, applied under the same path
+# guard.
+
+def _emit_rewrites(listener: Listener, db: Session, ctx: "_GenCtx") -> list[str]:
+    from app.models.routing import Rewrite
+
+    out: list[str] = []
+    for rw in db.query(Rewrite).order_by(Rewrite.priority).all():
+        if not _matches_listener(rw, listener):
+            continue
+        src = _safe_regex(rw.source_regex)
+        target = _safe_regex(rw.target)
+        if not src or not target:
+            continue
+        rid = f"cx_rw_{rw.id}"
+        # Host-less guard: `if ($uri ~ <src>)` both tests AND captures —
+        # `$1` refs in the target work. Host-matched rules need the
+        # composite map (no captures — an `if` can't test two vars).
+        guard = ""
+        if rw.host_match:
+            host = _safe_token(rw.host_match)
+            ctx.http_maps.append(_block(
+                f'map "$host|$uri" ${rid}',
+                f'~"^{re.escape(host)}[|](?:{src.lstrip("^")})" 1;\ndefault 0;'))
+            guard = f"if (${rid})"
+            if rw.type in ("path", "both") and re.search(r"\$\d", target):
+                out.append(f"# rewrite '{rw.name}': $N captures unavailable with host_match")
+        else:
+            guard = f'if ($uri ~ {_map_quote(src)})'
+        if rw.type in ("path", "both"):
+            out.append(f'{guard} {{ rewrite ^ {_map_quote(target)} break; }}')
+        if rw.type in ("query", "both"):
+            qvar = f"cx_rwq_{rw.id}"
+            qtarget = re.sub(r"\\(\d+)", r"$\1", target)
+            ctx.http_maps.append(_block(
+                f'map $args ${qvar}',
+                f'~"{src}" {_map_quote(qtarget)};\ndefault $args;'))
+            out.append(f'{guard} {{ set $args ${qvar}; }}')
+    return out
+
+
+# -- Custom error pages --------------------------------------------
+# Two delivery paths, matching haproxy.py's errorfiles semantics:
+#   1. Native nginx/upstream errors → `error_page <code> <uri>` +
+#      internal location serving the rendered .html via SSI
+#      (`{{var}}` → `<!--# echo -->`).
+#   2. Agent verdict denies → the bundle carries the same pages and the
+#      policy-agent renders them into the verdict body (covers WAF /
+#      rule / rate-limit denies that never reach nginx's error_page).
+
+_EP_SSI_VARS = {
+    "request_id": "request_id",
+    "waf_unique_id": "request_id",
+    "client_ip": "remote_addr",
+    "client_port": "remote_port",
+    "frontend_ip": "server_addr",
+    "frontend_port": "server_port",
+    "method": "request_method",
+    "uri": "request_uri",
+    "path": "uri",
+    "query": "args",
+    "host": "http_host",
+    "user_agent": "http_user_agent",
+    "referer": "http_referer",
+    "timestamp": "time_iso8601",
+    "haproxy_server": "upstream_addr",
+    "backend_name": "upstream_addr",
+    # timeout / rate_limit_* have no native var — they only appear on
+    # agent-rendered deny pages (bundle path), where they're filled
+    # from the verdict vars.
+}
+
+_EP_TEMPLATE_RE = re.compile(r"\{\{\s*(\w+)\s*\}\}")
+
+
+def _errorfiles_dir(listener: Listener) -> Path:
+    return (_config_dir() / "errorfiles" / _safe_name(listener.name)).resolve()
+
+
+def _ep_uri(listener: Listener, ep, prefix: str = "") -> str:
+    return f"/_cx_ep/{_safe_name(listener.name)}/{prefix}{ep.code}-{ep.id}.html"
+
+
+def _write_error_page(listener: Listener, ep, ctx: "_GenCtx", prefix: str = "") -> str:
+    """Render `{{var}}` → SSI echo and write the page file."""
+    content = (ep.content or "").replace("\r", "")
+    lname = _safe_name(listener.name)
+
+    def sub(m: re.Match) -> str:
+        name = m.group(1)
+        if name == "frontend_name":
+            return lname
+        var = _EP_SSI_VARS.get(name)
+        return f'<!--# echo var="{var}" -->' if var else ""
+
+    content = _EP_TEMPLATE_RE.sub(sub, content)
+    d = _errorfiles_dir(listener) / "_cx_ep"
+    d.mkdir(parents=True, exist_ok=True)
+    fname = f"{prefix}{ep.code}-{ep.id}.html"
+    (d / fname).write_text(content)
+    return str(d / fname)
+
+
+def _emit_error_pages(listener: Listener, db: Session, ctx: "_GenCtx") -> list[str]:
+    from app.models.logging import CustomErrorPage
+
+    out: list[str] = []
+    for ep in db.query(CustomErrorPage).order_by(CustomErrorPage.id).all():
+        if not _matches_listener(ep, listener):
+            continue
+        if (listener.id, ep.code) in ctx.err_codes:
+            continue
+        ctx.err_codes.add((listener.id, ep.code))
+        path = _write_error_page(listener, ep, ctx)
+        uri = _ep_uri(listener, ep)
+        out.append(f"error_page  {ep.code}  {uri};")
+        out.append(_block(
+            f"location = {uri}",
+            "\n".join([
+                "internal;",
+                "ssi  on;",
+                f'alias  {path};',
+                "types  { }",
+                f'default_type  {_safe_token(ep.content_type) or "text/html"};',
+            ])))
+    return out
+
+
+def _matches_backend(entity, backend: Backend) -> bool:
+    """Mirror of haproxy._matches_backend — backend_ids list binding or
+    legacy single backend_id; unbound entities match all backends."""
+    ids = getattr(entity, "backend_ids", None)
+    if ids:
+        return backend.id in ids
+    bid = getattr(entity, "backend_id", None)
+    return bid is None or bid == backend.id
+
+
+# ------------------------------------------------------------------
+# Listeners → server{}
+# ------------------------------------------------------------------
+
+CIPHER_BASELINES = {
+    "fips": "ECDHE-RSA-AES256-GCM-SHA384:ECDHE-RSA-AES128-GCM-SHA256:DHE-RSA-AES256-GCM-SHA384:DHE-RSA-AES128-GCM-SHA256",
+    "fedramp": "ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256",
+    "pci": "ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:AES128-GCM-SHA256:AES256-GCM-SHA384",
+    "modern": "ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:DHE-RSA-AES128-GCM-SHA256:DHE-RSA-AES256-GCM-SHA384:DHE-RSA-CHACHA20-POLY1305",
+}
+
+QUANTUM_SAFE_CURVES = "X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024:X25519:P-256:P-384"
+
+# OpenSSL curve names → AWS-LC names (ssl_ecdh_curve rejects the
+# OpenSSL spellings on this build — verified against angie -t).
+_CURVE_ALIASES = {
+    "secp256r1": "P-256", "prime256v1": "P-256",
+    "secp384r1": "P-384", "secp521r1": "P-521",
+    "secp256k1": "P-224",  # AWS-LC has no secp256k1 for TLS — nearest
+}
+
+_TLS_MIN_TO_PROTOCOLS = {
+    "TLSv1.0": "TLSv1 TLSv1.1 TLSv1.2 TLSv1.3",
+    "TLSv1": "TLSv1 TLSv1.1 TLSv1.2 TLSv1.3",
+    "TLSv1.1": "TLSv1.1 TLSv1.2 TLSv1.3",
+    "TLSv1.2": "TLSv1.2 TLSv1.3",
+    "TLSv1.3": "TLSv1.3",
+}
+
+
+def _emit_cipher_directives(listener: Listener, db: Session) -> list[str]:
+    """CipherSuite (listener.options.cipher_suite) → ssl_* directives.
+
+    HAProxy: `ciphers` / `ciphersuites` / `curves` / `ssl-min-ver` /
+    `no-tls-tickets`. AWS-LC gaps on this build: `ssl_conf_command`
+    unsupported → TLS 1.3 suites aren't configurable (comment);
+    curve names need OpenSSL→AWS-LC translation."""
+    from app.models.proxy import CipherSuite
+
+    opts = listener.options or {}
+    cname = _safe_token(opts.get("cipher_suite", ""))
+    if not cname:
+        return []
+    cipher = db.query(CipherSuite).filter(CipherSuite.name == cname).first()
+    if not cipher:
+        return [f"# cipher_suite '{cname}' not found"]
+    out: list[str] = []
+    raw = cipher.ciphers or CIPHER_BASELINES.get(cipher.baseline, "")
+    suites = [c for c in (raw or "").split(":") if c.strip()]
+    v12 = [s for s in suites if not s.startswith("TLS_")]
+    v13 = [s for s in suites if s.startswith("TLS_")]
+    if v12:
+        out.append(f'ssl_ciphers  "{":".join(v12)}";')
+    if v13:
+        out.append(
+            "# TLS1.3 ciphersuites not configurable on AWS-LC "
+            f"(ssl_conf_command unsupported): {':'.join(v13)}")
+    if cipher.quantum_safe:
+        curves = ":".join(_CURVE_ALIASES.get(c, c) for c in QUANTUM_SAFE_CURVES.split(":"))
+        out.append(f'ssl_ecdh_curve  "{curves}";')
+    protos = _TLS_MIN_TO_PROTOCOLS.get(cipher.min_tls_version or "")
+    if protos:
+        out.append(f"ssl_protocols  {protos};")
+    return out
+
+
+def _cert_paths(listener: Listener, db: Session) -> list[tuple[str, str]]:
+    """(cert, key) pairs for ssl_certificate lines."""
+    cert_ids = list(listener.certificate_ids or [])
+    if listener.certificate_id and listener.certificate_id not in cert_ids:
+        cert_ids.insert(0, listener.certificate_id)
+    if not cert_ids:
+        return []
+    from app.models.proxy import Certificate
+
+    paths: list[tuple[str, str]] = []
+    for cid in cert_ids:
+        cert = db.get(Certificate, cid)
+        # HAProxy wanted a combined haproxy.pem; nginx takes the split
+        # fullchain/key pair directly — both already on disk under CERT_DIR.
+        if cert and cert.cert_path and os.path.exists(cert.cert_path):
+            key = cert.key_path if cert.key_path and os.path.exists(cert.key_path) else cert.cert_path
+            paths.append((cert.cert_path, key))
+    return paths
+
+
+def _emit_page_protect_locations(listener: Listener, db: Session) -> list[str]:
+    """Page Protect endpoints — paths HAProxy answered inline.
+    CSP-report + beacon-POST get `return 204` (the agent already
+    captured their bodies into $xngin_csp_report / $xngin_asset_beacon
+    for the JSON log); the beacon script aliases the JS on the shared
+    data volume (lf-file parity)."""
+    from app.models.page_protect import PageProtectPolicy
+    from app.services.page_protect import (
+        get_beacon_settings,
+        get_report_path,
+        is_page_protect_enabled,
+    )
+
+    if not is_page_protect_enabled(db):
+        return []
+    # each policy may carry its own report_path — cover all + default.
+    paths = {get_report_path(db)}
+    paths.update(
+        p for (p,) in db.query(PageProtectPolicy.report_path).distinct()
+        if p
+    )
+    out = [_block(f"location = {_safe_token(p)}", "return  204;")
+           for p in sorted(paths)]
+    beacon = get_beacon_settings(db)
+    if beacon.get("enabled") or beacon.get("trust_enabled"):
+        out.append(_block(
+            f"location = {_safe_token(beacon['beacon_path'])}",
+            "return  204;"))
+        out.append(_block(
+            f"location = {_safe_token(beacon['beacon_script_path'])}",
+            f"alias  {settings.PAGE_PROTECT_BEACON_JS_PATH};\n"
+            "types { }\n"
+            "default_type  application/javascript;\n"
+            'add_header  Cache-Control "public,max-age=300,must-revalidate" always;'))
+    return out
+
+
+def generate_server_block(listener: Listener, db: Session, ctx: "_GenCtx") -> str:
+    if not listener.enabled:
+        return ""
+    name = _safe_name(listener.name)
+    addr = listener.bind_address or "0.0.0.0"
+    port = listener.bind_port
+
+    certs = _cert_paths(listener, db) if listener.ssl_enabled else []
+    has_tls = listener.ssl_enabled and bool(certs)
+
+    listen_opts: list[str] = []
+    if listener.ssl_enabled:
+        listen_opts.append("ssl")
+    if listener.proxy_protocol:
+        listen_opts.append("proxy_protocol")
+    listen_bind_opts, listener_section_opts = _render_angie_options(
+        listener.haproxy_options)
+    listen_opts += listen_bind_opts
+    listen_line = (
+        f"listen  {addr}:{port}"
+        + (" " + " ".join(listen_opts) if listen_opts else "")
+        + ";"
+    )
+    # QUIC/HTTP3 rides UDP on the same port; it hard-requires a
+    # certificate in the server block, so gate on TLS actually being
+    # configured (ssl_enabled alone isn't enough with no cert files).
+    quic_listen = f"listen  {addr}:{port} quic reuseport;" if listener.quic and has_tls else None
+
+    lines: list[str] = [listen_line]
+    if quic_listen:
+        lines.append(quic_listen)
+    lines.append(f"server_name  {name};")
+    # `listen ... http2` is deprecated in Angie ≥1.11 — `http2` is its
+    # own directive now.
+    if listener.http2:
+        lines.append("http2  on;")
+    if listener.quic and has_tls:
+        lines.append("quic_retry  on;")
+    # status_zone makes this vhost show up under /status/http/server_zones
+    # (per-listener request/response/traffic counters — replaces the HAProxy
+    # stats socket per-frontend rows).
+    lines.append(f"status_zone  {name};")
+
+    # xngin: one agent group serves all vhosts; the listener ships its id
+    # so the agent scopes rules exactly like today's per-frontend emit.
+    ctx.cur_listener_vars = [
+        'xngin_var     listener_id  "' + str(listener.id) + '";',
+        'xngin_var     listener_name "' + name + '";',
+        'xngin_var     waf_profile  "' + waf_profile_for_listener(listener.id, db) + '";',
+    ]
+    lines += [
+        "xngin_enable  on;",
+        "xngin_group   policy;",
+    ] + ctx.cur_listener_vars + [
+        "xngin_body_inspect  on;",
+        "xngin_response  on;",
+    ]
+
+    # TLS
+    if listener.ssl_enabled:
+        for pem, key in certs:
+            lines.append(f"ssl_certificate      {pem};")
+            lines.append(f"ssl_certificate_key  {key};")
+        # One ssl_protocols line — the directive is a bitmask (repeated
+        # lines union, never override), so precedence is resolved here:
+        # CipherSuite.min_tls_version > listener option > default.
+        cipher_lines = _emit_cipher_directives(listener, db)
+        cipher_protos = next(
+            (l for l in cipher_lines if l.startswith("ssl_protocols")), None)
+        if cipher_protos:
+            lines.append(cipher_protos)
+            cipher_lines = [l for l in cipher_lines if l is not cipher_protos]
+        else:
+            proto = listener.options.get("ssl_protocols") if listener.options else None
+            lines.append(f"ssl_protocols  {proto or 'TLSv1.2 TLSv1.3'};")
+        lines += cipher_lines
+        # global no-tls-tickets parity (haproxy ssl-default-bind-options)
+        lines.append("ssl_session_tickets  off;")
+        # NOTIFY carries no cipher field — ship the nginx var so rules
+        # evaluating http.request.tls.cipher resolve it.
+        lines.append('xngin_var     ssl_cipher   "$ssl_cipher";')
+        ctx.cur_listener_vars.append('xngin_var     ssl_cipher   "$ssl_cipher";')
+
+    # Error pages: `error_page` at server level catches nginx/upstream
+    # errors; agent verdict denies get the same pages from the bundle.
+    lines += _emit_error_pages(listener, db, ctx)
+
+    # Response headers (server level — apply to every response on the
+    # listener, incl. upstream and local errors via `always`).
+    lines += _emit_response_headers(listener, db, ctx)
+    lines += _emit_server_timing(listener, db, ctx)
+
+    # Redirects + rewrites run in server context before location
+    # selection — the same ordering HAProxy's request-phase emit had
+    # (redirect → rewrite → route).
+    lines += _emit_redirects(listener, db, ctx)
+    lines += _emit_rewrites(listener, db, ctx)
+
+    # Routing: path rules → locations; other conditions → later phases'
+    # map/if machinery. Default backend → `location /`.
+    rules = (
+        db.query(BackendRule)
+        .filter(BackendRule.listener_id == listener.id, BackendRule.enabled.is_(True))
+        .order_by(BackendRule.priority)
+        .all()
+    )
+    backends_by_id = ctx.backends
+    locations: list[str] = []
+    webp_fallbacks: dict[int, Backend] = {}
+    for rule in rules:
+        backend = backends_by_id.get(rule.backend_id)
+        if not backend:
+            continue
+        block = _rule_to_location(rule, backend, ctx, db)
+        if block:
+            locations.append(block)
+            if (backend.options or {}).get("img_2_webp_enabled"):
+                webp_fallbacks[backend.id] = backend
+        # TODO(phase-4): non-path conditions (host/hdr/cookie/src) →
+        # `if` blocks inside `location /` or a `map` to $upstream.
+    if listener.default_backend_id and listener.default_backend_id in backends_by_id:
+        default_be = backends_by_id[listener.default_backend_id]
+        locations.append(_block("location /", _location_proxy_body(default_be, ctx, db)))
+        if (default_be.options or {}).get("img_2_webp_enabled"):
+            webp_fallbacks[default_be.id] = default_be
+    if not locations:
+        locations.append(_block("location /", 'return  503 "no backend configured";'))
+
+    # Page Protect endpoints — exact-match locations win over the
+    # backend prefixes regardless of order, but emit them first for
+    # readability (they're the proxy's own paths).
+    lines += _emit_page_protect_locations(listener, db)
+    # ACME HTTP-01 — plain-HTTP listeners only (parity: SSL listeners
+    # never served the challenge; the :80 companion server covers
+    # force-https listeners).
+    if not listener.ssl_enabled:
+        lines += _emit_acme_locations()
+    lines += locations
+    for be in webp_fallbacks.values():
+        lines.append(_webp_fallback_location(be, ctx))
+    lines += listener_section_opts
+
+    # force_https: companion :80 redirect server is emitted once per
+    # ssl listener by generate_config (server-name matched).
+    return _block("server", "\n".join(lines))
+
+
+def _emit_acme_locations() -> list[str]:
+    """ACME HTTP-01 — the shared webroot + API fallback, nginx-native.
+
+    HAProxy parity: `is_acme_challenge` exact-token ACL → Lua file read
+    → `use_backend acme_challenge` on miss. nginx serves files natively:
+    `try_files` hits the shared volume first, then proxies to the api
+    container's challenge endpoint (old --standalone renewals). The
+    exact-token regex guard replaces HAProxy's deny-unless ACL — no
+    prefix access to the webroot or the fallback."""
+    webroot = settings.ACME_WEBROOT_PATH
+    host = _safe_token(settings.ACME_CHALLENGE_BACKEND_HOST)
+    port = int(settings.ACME_CHALLENGE_BACKEND_PORT)
+    return [
+        # Regex locations evaluate in order — the exact-token match wins;
+        # anything else under the prefix falls to the 403 sibling
+        # (deny-unless parity — no prefix access to webroot or fallback).
+        _block(
+            "location ~ ^/\\.well-known/acme-challenge/[A-Za-z0-9_-]+$",
+            f"root  {webroot};\n"
+            "default_type  application/octet-stream;\n"
+            "try_files  $uri @acme_fallback;",
+        ),
+        _block(
+            "location ~ ^/\\.well-known/acme-challenge/",
+            "return  403;",
+        ),
+        _block(
+            "location @acme_fallback",
+            f"proxy_pass  http://{host}:{port};",
+        ),
+    ]
+
+
+def generate_force_https_servers(db: Session) -> str:
+    """Companion :80 servers emitting 301 → https for force_https
+    listeners (HAProxy's `redirect scheme https` parity)."""
+    listeners = (
+        db.query(Listener)
+        .filter(Listener.enabled.is_(True), Listener.force_https.is_(True))
+        .all()
+    )
+    out: list[str] = []
+    for lsn in listeners:
+        addr = lsn.bind_address or "0.0.0.0"
+        # ACME challenges stay HTTP — the redirect skipped
+        # is_acme_challenge so validators reach the webroot/fallback.
+        locations = "\n\n".join(_emit_acme_locations())
+        body = (
+            f"listen  {addr}:80;\n"
+            "server_name  _;\n"
+            f"{locations}\n"
+            "location / {\n"
+            "    return  301 https://$host$request_uri;\n"
+            "}"
+        )
+        out.append(_block("server", body))
+    return "\n\n".join(out)
+
+
+# ------------------------------------------------------------------
+# xngin agent group + status api server
+# ------------------------------------------------------------------
+
+def generate_xngin_group() -> str:
+    sock = getattr(settings, "POLICY_AGENT_SOCKET", "unix:/run/xngin/policy.sock")
+    # `server` takes `unix:/path` or bare `host:port` — a `tcp:` prefix
+    # (the agent's own --listen syntax) must be stripped.
+    target = sock.removeprefix("tcp:")
+    return _block("xngin_agent_group policy", "\n".join([
+        f"server  {target};",
+        "keepalive  32;",
+    ]))
+
+
+def generate_status_server(ctx: "_GenCtx", db: Session) -> str:
+    """Status/api endpoint on :8404 — parity with the HAProxy stats
+    listener + prometheus exporter. The /_purge/<zone> locations serve
+    the cache_purge module (PURGE method only, loopback/nets ACL)."""
+    return _block("server", "\n".join([
+        "listen  8404;",
+        "server_name  _;",
+        "status_zone  corex_status;",
+        _block("location /status/", "api /status/;"),
+        _block("location /prometheus", "prometheus all;"),
+        _block("location /healthz", 'return 200 "angie OK\\n";'),
+        *generate_purge_locations(db, ctx),
+    ]))
+
+
+# ------------------------------------------------------------------
+# TCP listeners → stream{}
+# ------------------------------------------------------------------
+
+_STREAM_LB_MAP = {
+    "roundrobin": None,
+    "leastconn": "least_conn",
+    "source": "hash $remote_addr consistent",
+    "static-rr": None,
+    "random": "random two least_conn",
+    "least_time": "least_time",
+}
+
+
+def _is_tcp_listener(listener: Listener) -> bool:
+    return listener.mode == "tcp" or getattr(listener, "protocol", "http") == "tcp"
+
+
+def _stream_upstream(backend: Backend) -> str:
+    name = _safe_name(backend.name)
+    lines: list[str] = []
+    lb = _STREAM_LB_MAP.get(backend.algorithm or "roundrobin")
+    if lb:
+        lines.append(f"{lb};")
+    if backend.sticky_sessions:
+        # TCP stickiness is by client IP (no cookies at L4).
+        lines.append("hash $remote_addr consistent;")
+    lines.append(f"zone {name} 1m;")
+    for srv in backend.servers:
+        lines.append(f"server {_server_params(srv, backend.name)};")
+    if not backend.servers:
+        lines.append("# no servers configured")
+    lines += _render_angie_options(backend.haproxy_options)[1]
+    return _block(f"upstream {name}", "\n".join(lines))
+
+
+def _stream_server_block(listener: Listener, db: Session, ctx: "_GenCtx") -> str:
+    name = _safe_name(listener.name)
+    addr = listener.bind_address or "0.0.0.0"
+    opts: list[str] = []
+    certs = _cert_paths(listener, db) if listener.ssl_enabled else []
+    if certs:
+        opts.append("ssl")
+    if listener.proxy_protocol:
+        opts.append("proxy_protocol")
+    lines = [f"listen  {addr}:{listener.bind_port}" + (" " + " ".join(opts) if opts else "") + ";",
+             f"status_zone  {name};"]
+    if certs:
+        for pem, key in certs:
+            lines.append(f"ssl_certificate      {pem};")
+            lines.append(f"ssl_certificate_key  {key};")
+        proto = (listener.options or {}).get("ssl_protocols")
+        lines.append(f"ssl_protocols  {proto or 'TLSv1.2 TLSv1.3'};")
+    elif listener.ssl_enabled:
+        lines.append("# ssl_enabled but no cert files — plain TCP")
+    be = ctx.backends.get(listener.default_backend_id or -1)
+    if not be:
+        lines.append('return  "no backend configured\\n";')
+        return _block("server", "\n".join(lines))
+    lines.append(f"proxy_pass  {_safe_name(be.name)};")
+    # send-proxy → stream proxy_protocol (v1; OSS stream has no v2 —
+    # send-proxy-v2 degrades to v1 with a note).
+    if any(s.send_proxy or s.send_proxy_v2 for s in be.servers):
+        lines.append("proxy_protocol  on;")
+        if any(s.send_proxy_v2 for s in be.servers):
+            lines.append("# send-proxy-v2 → proxy_protocol on (v1; OSS stream lacks v2)")
+    if any(s.ssl for s in be.servers):
+        lines.append("proxy_ssl  on;")
+        lines.append("proxy_ssl_server_name  on;")
+    lines.append("access_log  syslog:server=vector:601,severity=info corex_tcp;")
+    return _block("server", "\n".join(lines))
+
+
+def generate_stream_section(db: Session) -> str:
+    """HAProxy `mode tcp` frontends+backends → a top-level stream{}."""
+    listeners = [l for l in db.query(Listener).filter(Listener.enabled.is_(True)).all()
+                 if _is_tcp_listener(l)]
+    if not listeners:
+        return ""
+    ctx = _GenCtx(db)
+    # upstreams only for tcp backends actually referenced
+    wanted = {l.default_backend_id for l in listeners if l.default_backend_id}
+    upstreams = [_stream_upstream(b) for bid in wanted
+                 if (b := ctx.backends.get(bid)) is not None]
+    log_fmt = (
+        'log_format corex_tcp '
+        'escape=json \'{ "ts":"$time_iso8601" "client_ip":"$remote_addr" '
+        '"listener_addr":"$server_addr" "listener_port":"$server_port" '
+        '"upstream":"$upstream_addr" "status":"$status" '
+        '"bytes_in":"$bytes_received" "bytes_out":"$bytes_sent" '
+        '"session_time":"$session_time" }\';')
+    parts = [log_fmt, "", *upstreams, "",
+             *(_stream_server_block(l, db, ctx) for l in listeners)]
+    return _block("stream", "\n".join(p for p in parts if p))
+
+
+# ------------------------------------------------------------------
+# http{} assembly + full generate_config
+# ------------------------------------------------------------------
+
+def generate_http_section(db: Session) -> str:
+    ctx = _GenCtx(db)
+    parts: list[str] = [
+        "include       /etc/angie/mime.types;",
+        "include       /etc/angie/prometheus_all.conf;",
+        "default_type  application/octet-stream;",
+        "sendfile        on;",
+        "tcp_nopush      on;",
+        "server_tokens   off;",
+        "keepalive_timeout  65;",
+        "client_max_body_size  100m;",
+        "",
+        generate_log_formats(db),
+        "",
+        "resolver  127.0.0.11 valid=30s ipv6=off;  # docker embedded dns",
+        "",
+        generate_xngin_group(),
+        "",
+        generate_upstreams(db),
+        "",
+        generate_mcp_upstreams(db),
+        "",
+        *generate_cache_http(db, ctx),
+        "",
+    ]
+    # Global raw-directive escape hatch (`haproxy_global_options` setting,
+    # section-target items only — there is no bind target at http scope).
+    try:
+        raw = _get_setting(db, "haproxy_global_options", "[]")
+        gopts = json.loads(raw) if isinstance(raw, str) else (raw or [])
+    except Exception:
+        gopts = []
+    parts += _render_angie_options(gopts)[1]
+    listeners = (
+        db.query(Listener)
+        .filter(Listener.enabled.is_(True), Listener.mode == "http")
+        .all()
+    )
+    # `access_log if=$cx_log_write` — hasher `set-log-level silent` +
+    # `no_log` rule/rate-limit parity: any "1" in the composite kills
+    # the log line. Emitted unconditionally; unset vars → default 1.
+    ctx.http_maps.append(_block(
+        'map "${xngin_log_silent}|${xngin_no_log}" $cx_log_write',
+        "default  1;\n~1  0;"))
+    listener_blocks = [generate_server_block(l, db, ctx) for l in listeners]
+    # Maps collected during server generation must precede the servers.
+    if ctx.http_maps:
+        parts.append("\n\n".join(ctx.http_maps))
+    parts += listener_blocks
+    fh = generate_force_https_servers(db)
+    if fh:
+        parts.append(fh)
+    parts.append(generate_status_server(ctx, db))
+    return _block("http", "\n".join(p for p in parts if p))
+
+
+def generate_config(db: Session) -> str:
+    return "\n\n".join([
+        generate_main_section(db),
+        generate_http_section(db),
+        generate_stream_section(db),
+        "",
+    ])
+
+
+# ------------------------------------------------------------------
+# write/apply lifecycle — same artifact + lock model as haproxy.py
+# ------------------------------------------------------------------
+
+def _config_dir() -> Path:
+    return Path(settings.ANGIE_CONFIG_PATH).parent
+
+
+def _config_write_lock():
+    lock_path = _config_dir() / _CONFIG_LOCK_PATH
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fh = open(lock_path, "a+")
+    fcntl.flock(fh, fcntl.LOCK_EX)
+    return fh
+
+
+@contextmanager
+def _config_write_locked():
+    fh = _config_write_lock()
+    try:
+        yield fh
+    finally:
+        fcntl.flock(fh, fcntl.LOCK_UN)
+        fh.close()
+
+
+def write_config(
+    db: Session,
+    created_by: str | None = None,
+    previous_config: str | None = None,
+    comment: str | None = None,
+) -> str:
+    """Generate angie.conf + the policy-agent bundle, validate, install
+    atomically under a cross-process flock, snapshot, and return the config
+    text — same contract as the old haproxy.write_config."""
+    from app.services import policy_agent
+
+    with _config_write_locked():
+        config_text = generate_config(db)
+        bundle_text = policy_agent.generate_bundle(db)
+
+        cfg_path = Path(settings.ANGIE_CONFIG_PATH)
+        bundle_path = Path(settings.POLICY_AGENT_CONFIG_PATH)
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
+
+        ok, out = validate_config_text(config_text)
+        if not ok:
+            raise ValueError(f"Generated Angie configuration failed validation:\n{out}")
+
+        # Side-artifacts that config_status compares — written alongside the
+        # two main artifacts just like the haproxy flow did.
+        try:
+            from .mcp_config import write_applied_mcp_bundle, write_config_bundle
+            from .settings import get_setting as _get_setting
+
+            mcp_on = _get_setting(db, "mcp_gateway_enabled", str(settings.MCP_GATEWAY_ENABLED)).lower() in (
+                "true", "1", "yes",
+            )
+            if mcp_on:
+                write_config_bundle(db)
+                write_applied_mcp_bundle(db)
+        except Exception as e:
+            logger.warning("Failed to write MCP config bundle: %s", e)
+
+        try:
+            from .vector_pipeline import write_vector_config
+
+            write_vector_config(db)
+        except Exception as e:
+            logger.warning("Failed to write vector.toml: %s", e)
+
+        # API Armor data files — same files the haproxy flow wrote; the
+        # agent's api-armor module consumes them (or the bundle embeds
+        # them once Phase 2 lands the schema-index section).
+        try:
+            from .api_armor_writer import write_api_armor_files
+
+            write_api_armor_files(db)
+        except Exception as e:
+            logger.warning("Failed to write API Armor data files: %s", e)
+
+        # Capture previous applied texts for the snapshot diff.
+        previous: dict[str, str] = {}
+        for label, path in (("angie.conf", cfg_path), ("policy-agent.json", bundle_path)):
+            applied = Path(f"{path}.applied")
+            previous[label] = previous_config if previous_config is not None else (
+                applied.read_text() if applied.exists() else ""
+            )
+
+        # atomic-ish writes: tmp + rename inside the flock
+        for path, text in ((cfg_path, config_text), (bundle_path, bundle_text)):
+            fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".")
+            with os.fdopen(fd, "w") as fh:
+                fh.write(text)
+            os.replace(tmp, path)
+            Path(f"{path}.applied").write_text(text)
+
+        # Swarm/HA: the local write only lands on this node's volume —
+        # push both artifacts to every instance's receiver so each
+        # dataplane writes them to its own /app/data (the receiver's
+        # /config also validates + reloads; /bundle is picked up by the
+        # agent's mtime watcher).
+        if getattr(settings, "SWARM_MODE", False):
+            from . import ha as ha_service
+
+            for name, res in ha_service.push_config_to_all_instances(db, config_text).items():
+                if res.get("status") == "error":
+                    logger.warning("config push to %s failed: %s", name, res.get("message"))
+            for name, res in ha_service.push_bundle_to_all_instances(db, bundle_text).items():
+                if res.get("status") == "error":
+                    logger.warning("bundle push to %s failed: %s", name, res.get("message"))
+
+        save_config_snapshot(
+            db,
+            {"angie.conf": config_text, "policy-agent.json": bundle_text},
+            previous_artifacts=previous,
+            created_by=created_by,
+            comment=comment,
+        )
+
+        # Invalidate the cached /config/status flag — applied files were just
+        # rewritten, so a stale cached "unapplied" would linger until the TTL.
+        try:
+            from .config import invalidate_config_status
+
+            invalidate_config_status()
+        except Exception:
+            pass
+        return config_text
+
+
+def save_config_snapshot(
+    db: Session,
+    artifacts: dict[str, str],
+    previous_artifacts: dict[str, str] | None = None,
+    created_by: str | None = None,
+    comment: str | None = None,
+) -> Any:
+    """Persist a JSON snapshot of all configuration tables (delegates to
+    services.snapshots — artifact set is now angie.conf + policy-agent.json)."""
+    from . import snapshots
+
+    return snapshots.save_config_snapshot(
+        db, artifacts, previous_artifacts=previous_artifacts,
+        created_by=created_by, comment=comment,
+    )
+
+
+def revert_to_applied_config(db: Session, created_by: str | None = None) -> dict[str, Any]:
+    """Restore the database to the last applied configuration and reload Angie."""
+    from . import snapshots
+
+    snapshots.load_config_snapshot(db)
+    write_config(db, created_by=created_by)
+    return reload_angie()
+
+
+def rollback_to_snapshot(db: Session, snapshot_id: int, created_by: str | None = None) -> dict[str, Any]:
+    """Restore the database to a named ConfigSnapshot and reload Angie."""
+    from ..models.models import ConfigSnapshot
+    from . import snapshots
+
+    snap = db.get(ConfigSnapshot, snapshot_id)
+    if not snap:
+        raise ValueError(f"Snapshot {snapshot_id} not found")
+    snapshots.load_config_snapshot(db, snap.snapshot_path)
+    write_config(db, created_by=created_by, comment=f"Rollback to snapshot {snapshot_id}")
+    return reload_angie()
+
+
+# ------------------------------------------------------------------
+# validation + reload
+# ------------------------------------------------------------------
+
+def _angie_check_docker(config_path: str) -> tuple[bool, str]:
+    """Run ``angie -t`` in the dataplane container via the runtime backend."""
+    from .runtime import get_runtime
+
+    return get_runtime().validate_dataplane_config(config_path)
+
+
+def _angie_check_local(config_path: str) -> tuple[bool, str]:
+    binary = getattr(settings, "ANGIE_BINARY_PATH", "angie")
+    try:
+        res = subprocess.run(
+            [binary, "-t", "-c", config_path],
+            capture_output=True, text=True, timeout=60,
+        )
+        return res.returncode == 0, (res.stdout + res.stderr).strip()
+    except (subprocess.TimeoutExpired, FileNotFoundError) as e:
+        return False, str(e)
+
+
+def _stage_and_check(config_text: str, check) -> tuple[bool, str]:
+    cfg_path = Path(settings.ANGIE_CONFIG_PATH)
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=cfg_path.parent, prefix=".angie-check-", suffix=".conf")
+    try:
+        with os.fdopen(fd, "w") as fh:
+            fh.write(config_text)
+        ok, out = check(tmp)
+        return ok, out
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+
+
+def validate_config_text(config_text: str) -> tuple[bool, str]:
+    return _stage_and_check(config_text, _angie_check_docker)
+
+
+def validate_config_text_local(config_text: str) -> tuple[bool, str]:
+    return _stage_and_check(config_text, _angie_check_local)
+
+
+def reload_angie() -> dict[str, Any]:
+    """Graceful reload via SIGHUP through the runtime backend — replaces the
+    dataplane-API reload + master-CLI socket path. Also signals the
+    policy-agent to reload its freshly written bundle."""
+    if getattr(settings, "SWARM_MODE", False):
+        # No shared pid namespace — each node's receiver reloads its own
+        # dataplane (config/bundle pushes in write_config already did
+        # this, but an explicit /reload keeps parity for revert flows).
+        from . import ha as ha_service
+
+        results = ha_service.reload_all_instances(None)
+        errors = {n: r.get("message") for n, r in results.items() if r.get("status") == "error"}
+        if errors and len(errors) == len(results):
+            return {"status": "error", "message": f"all remote reloads failed: {errors}"}
+        return {"status": "ok", "message": f"remote reloads: {results}", "errors": errors or None}
+
+    logger.info("reload_angie: runtime.reload_dataplane")
+    from .runtime import get_runtime
+
+    runtime = get_runtime()
+    if not runtime.reload_dataplane():
+        return {"status": "error", "message": "angie reload failed (SIGHUP not delivered)"}
+    # best-effort: agent picks up its fresh bundle
+    try:
+        runtime.reload_agent()
+    except Exception as e:
+        logger.warning("policy-agent reload signal failed: %s", e)
+    return {"status": "ok", "message": "Angie reloaded"}

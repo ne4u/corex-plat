@@ -44,10 +44,12 @@ class TestSwarmConstants:
 
     def test_swarm_image_names(self):
         assert "api" in deploy.SWARM_IMAGE_NAMES
-        assert "corex" in deploy.SWARM_IMAGE_NAMES
+        assert "angie" in deploy.SWARM_IMAGE_NAMES
+        assert "policy-agent" in deploy.SWARM_IMAGE_NAMES
         assert "frontend" in deploy.SWARM_IMAGE_NAMES
         assert deploy.SWARM_IMAGE_NAMES["api"] == "corex-api"
-        assert deploy.SWARM_IMAGE_NAMES["corex"] == "corex-haproxy"
+        assert deploy.SWARM_IMAGE_NAMES["angie"] == "corex-plat-angie"
+        assert deploy.SWARM_IMAGE_NAMES["policy-agent"] == "corex-plat-policy-agent"
         assert deploy.SWARM_IMAGE_NAMES["frontend"] == "corex-frontend"
 
     def test_swarm_full_redeploy_paths(self):

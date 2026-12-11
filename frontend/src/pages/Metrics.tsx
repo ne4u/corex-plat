@@ -143,8 +143,8 @@ const BACKEND_METRICS: ChartDef[] = [
 ]
 
 const PROCESS_METRICS: ChartDef[] = [
-  { title: 'pages:metrics.processCharts.haproxyCpuLoad', type: 'line', unit: '%', defs: [{ key: 'CPU load', path: 'process.cpu_load', color: '#f59e0b' }], yDomain: [0, 100] },
-  { title: 'pages:metrics.processCharts.haproxyMemoryUsage', type: 'line', unit: 'MB', defs: [{ key: 'Memory', path: 'process.memory_usage', color: '#3b82f6' }] },
+  { title: 'pages:metrics.processCharts.dataplaneCpuLoad', type: 'line', unit: '%', defs: [{ key: 'CPU load', path: 'process.cpu_load', color: '#f59e0b' }], yDomain: [0, 100] },
+  { title: 'pages:metrics.processCharts.dataplaneMemoryUsage', type: 'line', unit: 'MB', defs: [{ key: 'Memory', path: 'process.memory_usage', color: '#3b82f6' }] },
 ]
 
 const PROXY_PALETTE = ['#22c55e', '#3b82f6', '#f59e0b', '#ef4444', '#a855f7', '#06b6d4', '#ec4899', '#8b5cf6', '#f43f5e', '#84cc16', '#14b8a6', '#eab308']
@@ -195,7 +195,7 @@ export default function Metrics() {
   const { t } = useTranslation(['pages', 'common'])
   const { formatTimeCompact } = useDateTime()
   const [range, setRange] = useState(300)
-  const [tab, setTab] = useState<'haproxy' | 'waf' | 'bandwidth'>('haproxy')
+  const [tab, setTab] = useState<'dataplane' | 'waf' | 'bandwidth'>('dataplane')
   const [data, setData] = useState<MetricPoint[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -209,7 +209,7 @@ export default function Metrics() {
   const [bandwidthLoading, setBandwidthLoading] = useState(false)
 
   useEffect(() => {
-    if (tab !== 'haproxy') return
+    if (tab !== 'dataplane') return
     const load = async () => {
       setLoading(true)
       setError(null)
@@ -312,7 +312,7 @@ export default function Metrics() {
   }, [data])
 
   useLayoutEffect(() => {
-    if (tab !== 'haproxy') return
+    if (tab !== 'dataplane') return
     const measure = () => {
       const els = document.querySelectorAll<HTMLElement>('[data-chart-title]')
       const widths: Record<string, number> = {}
@@ -634,7 +634,7 @@ export default function Metrics() {
               {opt.label}
             </button>
           ))}
-          {loading && tab === 'haproxy' && <span className="text-xs text-muted-foreground">Loading…</span>}
+          {loading && tab === 'dataplane' && <span className="text-xs text-muted-foreground">Loading…</span>}
           {wafLoading && tab === 'waf' && <span className="text-xs text-muted-foreground">Loading…</span>}
           {bandwidthLoading && tab === 'bandwidth' && <span className="text-xs text-muted-foreground">Loading…</span>}
         </div>
@@ -642,15 +642,15 @@ export default function Metrics() {
 
       <Tabs
         tabs={[
-          { id: 'haproxy', label: t('pages:metrics.tabs.haproxy'), icon: Activity },
+          { id: 'dataplane', label: t('pages:metrics.tabs.dataplane'), icon: Activity },
           { id: 'waf', label: t('pages:metrics.tabs.waf'), icon: Shield },
           { id: 'bandwidth', label: t('pages:metrics.tabs.bandwidth'), icon: Gauge },
         ]}
         active={tab}
-        onChange={(id) => setTab(id as 'haproxy' | 'waf' | 'bandwidth')}
+        onChange={(id) => setTab(id as 'dataplane' | 'waf' | 'bandwidth')}
       />
 
-      {tab === 'haproxy' && (
+      {tab === 'dataplane' && (
         <>
           {error && (
             <div className="rounded-lg border shadow-sm p-4 border-red-500/30 bg-red-500/10 text-red-400 text-sm">

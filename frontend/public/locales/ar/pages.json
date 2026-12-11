@@ -25,18 +25,18 @@
     "systemHealth": "صحة النظام",
     "configPreview": "معاينة التهيئة",
     "healthChecks": {
-      "haproxySocket": "مقبس coreX",
       "valkeyRedis": "Valkey/Redis",
       "docker": "Docker",
       "geoipDatabases": "قواعد بيانات GeoIP",
-      "corazaSpoa": "Coraza SPOA",
       "countryDb": "قاعدة بيانات الدولة",
       "cityDb": "قاعدة بيانات المدينة",
       "asnDb": "قاعدة بيانات ASN",
       "enabled": "مُفعّل",
       "disabled": "معطّل",
       "available": "متاح",
-      "notAvailable": "غير متاح"
+      "notAvailable": "غير متاح",
+      "angieApi": "مقبس coreX",
+      "policyAgent": "Coraza SPOA"
     },
     "serverTableHeaders": {
       "backend": "الخادم الخلفي",
@@ -92,10 +92,10 @@
       "bytesOut": "البايتات الصادرة"
     },
     "statusSource": {
-      "haproxy": "الواجهة الأمامية",
       "backend": "الخادم الخلفي",
-      "haproxyTooltip": "الحالة التي أنشأها HAProxy (قاعدة أمان، حد المعدل، WAF، لا يوجد خادم خلفي، إلخ)",
-      "backendTooltip": "الحالة التي أرجعها الخادم الخلفي"
+      "backendTooltip": "الحالة التي أرجعها الخادم الخلفي",
+      "edge": "الواجهة الأمامية",
+      "edgeTooltip": "الحالة التي أنشأها HAProxy (قاعدة أمان، حد المعدل، WAF، لا يوجد خادم خلفي، إلخ)"
     },
     "expandedFields": {
       "fullPath": "المسار الكامل:",
@@ -198,9 +198,9 @@
   },
   "metrics": {
     "tabs": {
-      "haproxy": "coreX",
       "waf": "WAF",
-      "bandwidth": "النطاق الترددي المُوفّر"
+      "bandwidth": "النطاق الترددي المُوفّر",
+      "dataplane": "coreX"
     },
     "failedToLoadMetrics": "فشل تحميل المقاييس",
     "bandwidthSaved": "النطاق الترددي المُوفّر",
@@ -239,8 +239,8 @@
       "backDenials": "الرفوض الخلفية"
     },
     "processCharts": {
-      "haproxyCpuLoad": "تحميل معالج coreX",
-      "haproxyMemoryUsage": "استخدام ذاكرة coreX"
+      "dataplaneCpuLoad": "تحميل معالج coreX",
+      "dataplaneMemoryUsage": "استخدام ذاكرة coreX"
     },
     "serverStatusTable": {
       "title": "حالة الخادم",
@@ -1526,15 +1526,15 @@
     "health": {
       "title": "صحة WAF",
       "status": "الحالة:",
-      "spoaReachable": "SPOA قابل للوصول:",
-      "spoaLatency": "زمن استجابة SPOA:",
       "configPresent": "التهيئة موجودة:",
       "logPresent": "السجل موجود:",
       "configGenerated": "تم إنشاء التهيئة:",
-      "spoaTargets": "أهداف SPOA:",
       "lastError": "آخر خطأ:",
       "lastLogLine": "آخر سطر سجل:",
-      "unableToLoad": "تعذّر تحميل صحة WAF."
+      "unableToLoad": "تعذّر تحميل صحة WAF.",
+      "agentReachable": "SPOA قابل للوصول:",
+      "agentLatency": "زمن استجابة SPOA:",
+      "agentSocket": "أهداف SPOA:"
     },
     "tooltips": {
       "name": "اسم العرض لمجموعة قواعد WAF هذه.",
@@ -1601,11 +1601,11 @@
     "loadingEllipsis": "جارٍ التحميل…",
     "health": {
       "status": "الحالة",
-      "spoaReachable": "SPOA قابل للوصول",
       "configPresent": "التهيئة موجودة",
       "logPresent": "السجل موجود",
       "lastError": "آخر خطأ",
-      "latestLogLine": "أحدث سطر سجل"
+      "latestLogLine": "أحدث سطر سجل",
+      "agentReachable": "SPOA قابل للوصول"
     },
     "error": "خطأ",
     "filterWafEvents": "تصفية أحداث WAF...",
@@ -3110,28 +3110,6 @@
       "saveFailed": "Failed to save trusted source lists."
     }
   },
-  "haproxyOptionsEditor": {
-    "title": "خيارات coreX المتقدمة",
-    "closeCatalog": "إغلاق الكتالوج",
-    "addFromCatalog": "إضافة من الكتالوج",
-    "searchPlaceholder": "البحث في الخيارات...",
-    "noMatching": "لا توجد خيارات مطابقة.",
-    "noOptions": "No advanced options. Click \"Add from Catalog\" or add a custom option.",
-    "target": "الهدف",
-    "targetSection": "قسم",
-    "targetBindLine": "سطر bind",
-    "directive": "توجيه",
-    "directivePlaceholder": "tune.bufsize",
-    "valuePlaceholder": "16384",
-    "removeOption": "إزالة الخيار",
-    "addCustomOption": "+ إضافة خيار مخصص",
-    "tooltips": {
-      "target": "Where to emit this HAProxy option: the main section or the bind line of a listener.",
-      "directive": "The HAProxy keyword, e.g. tune.bufsize, option redispatch, or timeout connect.",
-      "value": "الوسيطة أو القيمة للتوجيه؛ اتركها فارغة للخيارات المنطقية أو الافتراضية فقط.",
-      "enabled": "Turn this advanced option on or off in the generated HAProxy configuration."
-    }
-  },
   "riskScoring": {
     "title": "Risk Scoring",
     "addRule": "Add Rule",
@@ -3305,5 +3283,27 @@
     "loading": "جارٍ التحميل…",
     "addValue": "إضافة \"{{value}}\"",
     "noOptions": "لا توجد اقتراحات"
+  },
+  "optionsEditor": {
+    "title": "خيارات coreX المتقدمة",
+    "closeCatalog": "إغلاق الكتالوج",
+    "addFromCatalog": "إضافة من الكتالوج",
+    "searchPlaceholder": "البحث في الخيارات...",
+    "noMatching": "لا توجد خيارات مطابقة.",
+    "noOptions": "No advanced options. Click \"Add from Catalog\" or add a custom option.",
+    "target": "الهدف",
+    "targetSection": "قسم",
+    "targetBindLine": "سطر bind",
+    "directive": "توجيه",
+    "directivePlaceholder": "tune.bufsize",
+    "valuePlaceholder": "16384",
+    "removeOption": "إزالة الخيار",
+    "addCustomOption": "+ إضافة خيار مخصص",
+    "tooltips": {
+      "target": "Where to emit this HAProxy option: the main section or the bind line of a listener.",
+      "directive": "The HAProxy keyword, e.g. tune.bufsize, option redispatch, or timeout connect.",
+      "value": "الوسيطة أو القيمة للتوجيه؛ اتركها فارغة للخيارات المنطقية أو الافتراضية فقط.",
+      "enabled": "Turn this advanced option on or off in the generated HAProxy configuration."
+    }
   }
 }

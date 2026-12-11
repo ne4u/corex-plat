@@ -1,0 +1,679 @@
+"""Policy-agent bundle generation.
+
+Renders the JSON document the Rust policy-agent loads at startup and on
+SIGHUP (schema: policy-agent/src/config.rs `PolicyBundle`). Written by
+services/angie.py's write_config() in the same apply pass as angie.conf,
+so the proxy and the decision plane never disagree about the config
+generation.
+
+Sections map to today's artifacts:
+    waf_profiles     ← coraza_config.py app directives (one profile per
+                       listener + a default), same SecLang content
+    security_rules   ← SecurityRule rows (expression_ast + action params)
+    lists            ← security list entries (flattened, notes stripped)
+    rate_limits      ← rate limit rows → sliding-window configs
+    risk             ← risk scoring rules (port of risk_rules_data.lua)
+    captcha          ← provider/settings
+    transforms       ← resp_transform rules → agent response ops
+    health_checks    ← backends with health_check_enabled
+    geoip_dbs        ← MMDB paths from settings
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from typing import Any
+
+from sqlalchemy.orm import Session
+
+from app.core.config import get_settings
+
+settings = get_settings()
+
+
+def _get_setting(db: Session | None, key: str, default: Any = None) -> Any:
+    if db is None:
+        return default
+    try:
+        from app.services.settings import get_setting
+        return get_setting(db, key, default)
+    except Exception:
+        return default
+
+
+# ------------------------------------------------------------------
+# WAF profiles — one per enabled WafRule listener scope. The directive
+# content is the same SecLang coraza_config.py emits today; the agent
+# compiles each into an independent zentinel-modsec engine.
+# ------------------------------------------------------------------
+
+def _waf_profiles(db: Session) -> dict[str, Any]:
+    from app.services import coraza_config
+
+    profiles: dict[str, Any] = {}
+    # coraza_config groups rules into per-listener profiles; the SecLang is
+    # byte-identical to what coraza-spoa consumed — the agent compiles each
+    # into an independent zentinel-modsec engine.
+    for listener_id, directives in coraza_config.per_listener_directives(db):
+        name = f"listener_{listener_id}" if listener_id is not None else "default"
+        profile: dict[str, Any] = {"directives": directives}
+        # Per-profile WAF rate limiting: the first rate-enabled WafRule in
+        # scope owns the counter — same "primary = rules[0]" pick the old
+        # HAProxy emit made.
+        rules = coraza_config.rules_for_listener(db, listener_id)
+        rate_rule = next((r for r in rules if getattr(r, "rate_enabled", False)), None)
+        if rate_rule is not None:
+            profile["rate_limit"] = {
+                "events": rate_rule.rate_events or 100,
+                "window_secs": rate_rule.rate_window_seconds or 60,
+                "key": rate_rule.rate_key or "src",
+                "header": rate_rule.rate_header,
+                "action": rate_rule.rate_action or "block",
+                "duration_secs": rate_rule.rate_duration_seconds or 0,
+            }
+        profiles[name] = profile
+    return {
+        "profiles": profiles,
+        "default_profile": "default" if "default" in profiles else next(iter(profiles), None),
+    }
+
+
+# ------------------------------------------------------------------
+# Security rules — flatten model rows to the bundle shape.
+# ------------------------------------------------------------------
+
+def _security_rules(db: Session) -> list[dict[str, Any]]:
+    from app.models.security import SecurityRule
+
+    out: list[dict[str, Any]] = []
+    rows = (
+        db.query(SecurityRule)
+        .order_by(SecurityRule.priority)
+        .all()
+    )
+    # custom_response bodies live in CustomErrorPage rows — resolve to
+    # body+content-type here; the agent has no DB access.
+    from app.models.logging import CustomErrorPage
+
+    pages = {p.id: p for p in db.query(CustomErrorPage).all()}
+    for r in rows:
+        params: dict[str, Any] = {}
+        if getattr(r, "redirect_url", None):
+            params["url"] = r.redirect_url
+        if getattr(r, "redirect_code", None):
+            params["code"] = r.redirect_code
+        if getattr(r, "error_page_id", None):
+            page = pages.get(r.error_page_id)
+            if page:
+                params["body"] = page.content or ""
+                params["content_type"] = page.content_type or "text/html"
+        out.append({
+            "id": r.id,
+            "name": r.name,
+            "enabled": bool(r.enabled),
+            "priority": r.priority,
+            "listener_ids": list(r.listener_ids or []),
+            "expression_ast": r.expression_ast,
+            "action": r.action,
+            "action_params": params,
+            "log": bool(getattr(r, "log", True)),
+            "no_log": bool(getattr(r, "no_log", False)),
+            "status": getattr(r, "status_code", None) or 403,
+        })
+    return out
+
+
+# ------------------------------------------------------------------
+# Security lists — flattened entries by kind.
+# ------------------------------------------------------------------
+
+def _lists(db: Session) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    try:
+        from app.models.security import (
+            AsnList, GeoList, Ja4List, NetworkList,
+        )
+        kinds = (
+            (NetworkList, "network", "entries"),
+            (AsnList, "asn", "entries"),
+            (GeoList, "geo", "entries"),
+            (Ja4List, "ja4", "entries"),
+        )
+        for model, kind, rel in kinds:
+            for lst in db.query(model).all():
+                entries = []
+                for e in getattr(lst, rel, []) or []:
+                    val = getattr(e, "value", None) or getattr(e, "entry", None) \
+                        or getattr(e, "cidr", None) or getattr(e, "code", None) \
+                        or getattr(e, "asn", None) or getattr(e, "ja4", None)
+                    if val:
+                        entries.append(str(val))
+                out[lst.name] = {"kind": kind, "entries": entries}
+    except ImportError:
+        pass
+    return out
+
+
+# ------------------------------------------------------------------
+# Rate limits — stick-table windows → agent sliding-window configs.
+# ------------------------------------------------------------------
+
+def _rate_limits(db: Session) -> list[dict[str, Any]]:
+    """Flatten ``RateLimit`` rows into bundle configs.
+
+    ``limit_type`` semantics the agent reproduces (stick-table parity):
+      basic         — sliding req-rate window per rate_key
+      advanced      — same, gated on a HAProxy-ACL ``expression`` (plus the
+                      legacy url_path/user_agent scope fields)
+      waf           — counter of WAF deny events per rate_key
+                      (waf_event_threshold/waf_window_seconds)
+      response_code — counter of matching-status responses per rate_key
+                      (match_status_code, default 404)
+    ``duration_seconds`` > 0 bans the key post-trip (block duration /
+    tarpit parity); ``action`` allow|block|log|tarpit|challenge.
+    """
+    import logging
+
+    from app.models.routing import RateLimit
+    from app.services.haproxy_expr import haproxy_acl_to_ast
+
+    log = logging.getLogger(__name__)
+    out: list[dict[str, Any]] = []
+    rows = (
+        db.query(RateLimit)
+        .order_by(RateLimit.priority, RateLimit.id)
+        .all()
+    )
+    for r in rows:
+        if not r.enabled:
+            continue
+        # advanced gate: translate the HAProxy ACL expression to the
+        # shared AST; legacy url_path/user_agent scope fields fold in
+        # as extra AND'd conditions (same conditions the emit appended).
+        gate: dict[str, Any] | None = None
+        children: list[dict[str, Any]] = []
+        if r.limit_type == "advanced" and r.expression:
+            ast = haproxy_acl_to_ast(r.expression)
+            if ast is None:
+                log.warning(
+                    "rate limit %r: expression %r not translatable — emitting a "
+                    "never-true gate (rule will not fire)", r.name, r.expression,
+                )
+                ast = {"type": "literal", "value": False}
+            children.append(ast)
+        if r.url_path:
+            children.append({
+                "type": "compare", "field": "http.request.uri.path",
+                "op": "starts_with", "value": r.url_path,
+            })
+        if r.user_agent:
+            children.append({
+                "type": "compare", "field": "http.request.user_agent",
+                "op": "contains", "value": r.user_agent,
+            })
+        if len(children) == 1:
+            gate = children[0]
+        elif children:
+            gate = {"type": "and", "children": children}
+
+        out.append({
+            "id": r.id,
+            "name": r.name,
+            "priority": r.priority,
+            "limit_type": r.limit_type or "basic",
+            "events": r.events or 0,
+            "window_secs": r.window_seconds or 60,
+            "burst": r.burst or 0,
+            "action": r.action or "block",
+            "duration_secs": r.duration_seconds or 0,
+            "expression_ast": gate,
+            "response_code": r.response_code,
+            "match_status_code": r.match_status_code,
+            "waf_event_threshold": r.waf_event_threshold or 1,
+            "waf_window_secs": r.waf_window_seconds or 60,
+            "waf_block_secs": r.waf_block_duration or 0,
+            "rate_key": r.rate_key or "src",
+            "rate_header": r.rate_header,
+            "log": bool(r.log if r.log is not None else True),
+            "no_log": bool(r.no_log),
+            "path_pattern": r.path_pattern,
+            "method": r.method,
+            "api_armor_scoped": bool(r.api_armor_scoped),
+            "listener_id": r.listener_id,
+            "listener_ids": [r.listener_id] if r.listener_id else [],
+        })
+    return out
+
+
+def _health_checks(db: Session) -> list[dict[str, Any]]:
+    """Active-check targets — `option httpchk`/`http-check expect` +
+    per-server `check inter/rise/fall` parity. Prober state drives the
+    managed regen+reload (`server X down`) via the receiver API."""
+    from app.models.proxy import Backend
+    out: list[dict[str, Any]] = []
+    for b in db.query(Backend).filter(Backend.health_check_enabled.is_(True)).all():
+        for srv in b.servers:
+            if not srv.check:
+                continue
+            out.append({
+                "backend": b.name,
+                "server_name": srv.name,
+                "address": srv.address,
+                "port": srv.check_port or srv.port or 80,
+                "method": b.health_check_method or "GET",
+                "url": b.health_check_uri or "/",
+                "expect_status": str(b.health_check_expect_status or "200"),
+                "expect_body": b.health_check_expect_body or None,
+                # per-server inter falls back to the backend interval
+                # (default-server inter …ms parity).
+                "interval_secs": max(1, (srv.inter or b.health_check_interval or 2000) // 1000),
+                "timeout_secs": max(1, (b.timeout_check or 2000) // 1000),
+                "fall": srv.fall or 3,
+                "rise": srv.rise or 2,
+                "ssl": bool(srv.check_ssl),
+                "sni": srv.check_sni or None,
+            })
+    return out
+
+
+def _truthy(v: Any) -> bool:
+    return str(v).lower() in ("true", "1", "yes")
+
+
+def _valkey_url() -> str:
+    """valkey://[password@]host:port/db — captcha_ctx.lua VK_* params."""
+    pw = getattr(settings, "VALKEY_PASSWORD", None)
+    auth = f"{pw}@" if pw else ""
+    return (
+        f"valkey://{auth}{settings.VALKEY_HOST}:{settings.VALKEY_PORT}"
+        f"/{settings.VALKEY_DB}"
+    )
+
+
+def _risk(db: Session) -> dict[str, Any]:
+    """Risk scoring section — risk_rules_data.lua + emit_risk_scoring parity.
+
+    `enabled` mirrors req_fp_enabled (the old emit only ran risk when the
+    fingerprint module populated its inputs). Disabled rules are emitted
+    too — the agent excludes them from both evaluation and total_enabled,
+    exactly like the Lua compute loop.
+    """
+    from app.models.security import RiskRule, RiskRuleset
+
+    enabled = _truthy(_get_setting(db, "req_fp_enabled", str(settings.REQ_FP_ENABLED)))
+    rulesets = (
+        db.query(RiskRuleset)
+        .filter(RiskRuleset.enabled.is_(True))
+        .order_by(RiskRuleset.priority)
+        .all()
+    )
+    slug_by_id = {rs.id: rs.slug for rs in rulesets}
+    rules = [
+        {
+            "id": r.id,
+            "name": r.name or "",
+            "ruleset": slug_by_id.get(r.ruleset_id, "default"),
+            "points": r.points or 0,
+            "log": bool(r.log),
+            "enabled": bool(r.enabled),
+            "listener_ids": r.listener_ids or [],
+            "expression_ast": r.expression_ast,
+        }
+        for r in (
+            db.query(RiskRule)
+            .filter(RiskRule.ruleset_id.in_(slug_by_id.keys() or [0]))
+            .order_by(RiskRule.priority)
+            .all()
+        )
+    ]
+    return {"enabled": enabled, "rulesets": [rs.slug for rs in rulesets], "rules": rules}
+
+
+def _api_armor(db: Session) -> dict[str, Any]:
+    """API Armor bundle section — schemas/policies/profiles/key-lists plus
+    the feature's global toggles (the haproxy `setenv` block parity).
+
+    JWT secrets are resolved from the BACKEND's env into `jwt_secret`
+    values — same as `setenv <jwt_secret_env> <value>` shipped the secret
+    inside haproxy.cfg. The agent also honours `jwt_secret_env` (env
+    lookup) as a fallback for ops who prefer agent-side env config.
+    """
+    from app.models.api_armor import ApiKeyList, ApiProfile, ApiSchema, AuthPolicy
+
+    enabled = _truthy(_get_setting(db, "api_armor_enabled", str(settings.API_ARMOR_ENABLED)))
+    req_fp_enabled = _truthy(_get_setting(db, "req_fp_enabled", str(settings.REQ_FP_ENABLED)))
+    if enabled and not req_fp_enabled:
+        # req_fp subfields feed the body parser — force on (parity).
+        req_fp_enabled = True
+    scope = str(_get_setting(db, "api_armor_scope", settings.API_ARMOR_SCOPE)).lower()
+    if scope not in ("listener", "backend", "path"):
+        scope = "listener"
+    try:
+        backend_ids = [
+            int(x)
+            for x in json.loads(_get_setting(db, "api_armor_backend_ids", settings.API_ARMOR_BACKEND_IDS) or "[]")
+            if isinstance(x, (int, str)) and str(x).isdigit()
+        ]
+    except (json.JSONDecodeError, TypeError):
+        backend_ids = []
+    try:
+        path_patterns = [
+            str(x)
+            for x in json.loads(_get_setting(db, "api_armor_path_patterns", settings.API_ARMOR_PATH_PATTERNS) or "[]")
+            if x
+        ]
+    except (json.JSONDecodeError, TypeError):
+        path_patterns = []
+
+    schemas = [
+        {"method": s.method.upper(), "path": s.path, "schema": s.schema, "source": s.source or "openapi"}
+        for s in db.query(ApiSchema).filter(ApiSchema.enabled.is_(True)).all()
+    ]
+    policies: list[dict[str, Any]] = []
+    for p in db.query(AuthPolicy).filter(AuthPolicy.enabled.is_(True)).all():
+        secret = os.environ.get(p.jwt_secret_env, "") if p.jwt_secret_env else ""
+        policies.append(
+            {
+                "id": p.id,
+                "name": p.name,
+                "enabled": True,
+                "listener_ids": p.listener_ids or [],
+                "backend_ids": p.backend_ids or [],
+                "auth_type": p.auth_type or "jwt",
+                "jwt_secret_env": p.jwt_secret_env,
+                "jwt_secret": secret or None,
+                "jwt_issuer": p.jwt_issuer,
+                "jwt_audience": p.jwt_audience,
+                "jwt_claim_headers": p.jwt_claim_headers or [],
+                "api_key_header": p.api_key_header,
+                "api_key_list_id": p.api_key_list_id,
+                "on_failure": p.on_failure or "block",
+            }
+        )
+    key_lists = {
+        str(lst.id): [e.value for e in lst.entries]
+        for lst in db.query(ApiKeyList).all()
+    }
+    profiles = [
+        {"method": p.method, "path": p.path, "dimensions": p.dimensions, "learned": True}
+        for p in db.query(ApiProfile).filter(ApiProfile.learned.is_(True)).all()
+    ]
+    return {
+        "enabled": enabled,
+        "max_body_bytes": int(_get_setting(db, "api_armor_max_body_bytes", settings.API_ARMOR_MAX_BODY_BYTES)),
+        "scope": scope,
+        "backend_ids": backend_ids,
+        "path_patterns": path_patterns,
+        "schemas": schemas,
+        "auth_policies": policies,
+        "api_key_lists": key_lists,
+        "profiles": profiles,
+        "req_fp_enabled": req_fp_enabled,
+        "profiling_learning_enabled": _truthy(
+            _get_setting(db, "api_armor_profiling_learning_enabled", "false")
+        ),
+        "schema_learning_enabled": _truthy(
+            _get_setting(db, "api_armor_schema_learning_enabled", "false")
+        ),
+        "profiling_log_path": settings.API_ARMOR_PROFILE_LOG_PATH,
+        "profile_log_max_body_bytes": settings.API_ARMOR_PROFILE_LOG_MAX_BODY_BYTES,
+    }
+
+
+def _geoip_dbs() -> dict[str, Any]:
+    return {
+        "country": getattr(settings, "GEOIP_DB_PATH", None),
+        "city": getattr(settings, "GEOIP_CITY_DB_PATH", None),
+        "asn": getattr(settings, "ASN_DB_PATH", None),
+    }
+
+
+def _resp_transform(db: Session) -> dict[str, Any]:
+    """Response transforms section — resp_transform/*.json parity.
+
+    User rules keep their per-backend scoping as ``backend_ids`` ([] =
+    all backends, matching ``_matches_backend``'s "no backend = all").
+    The Page Protect beacon rule is merged at priority 0 exactly like
+    ``_build_resp_transform_configs`` — beacon injection runs through
+    the same transform pipeline.
+
+    ``detokenize_query`` rules are emitted but query rewriting has no
+    XNAP verdict primitive — body detokenize works, query tokens stay
+    (docs/parity.md gap).
+    """
+    from app.models.routing import ResponseTransform
+    from app.services.page_protect import build_beacon_rule, get_beacon_settings
+    from app.services.resp_transform import _rule_to_dict
+
+    enabled = _truthy(
+        _get_setting(db, "resp_transform_enabled", str(settings.RESP_TRANSFORM_ENABLED))
+    )
+    rules: list[dict[str, Any]] = []
+
+    beacon = get_beacon_settings(db)
+    if beacon["enabled"] or beacon["trust_enabled"]:
+        brule = build_beacon_rule(beacon, beacon["beacon_script_path"])
+        brule["backend_ids"] = beacon.get("backend_ids") or []
+        rules.append(brule)
+
+    for t in db.query(ResponseTransform).order_by(ResponseTransform.priority).all():
+        d = _rule_to_dict(t)
+        if t.backend_ids:
+            d["backend_ids"] = t.backend_ids
+        elif t.backend_id:
+            d["backend_ids"] = [t.backend_id]
+        else:
+            d["backend_ids"] = []
+        rules.append(d)
+
+    return {
+        "enabled": enabled,
+        "valkey_url": _valkey_url(),
+        "fallback_key_env": getattr(
+            settings, "RESP_TRANSFORM_FALLBACK_KEY_ENV", "RESP_TRANSFORM_KEY"
+        ),
+        "rules": rules,
+    }
+
+
+def generate_bundle(db: Session) -> str:
+    """Render the full bundle JSON (pretty-printed for config diffing)."""
+    import time
+
+    waf = _waf_profiles(db)
+    bundle: dict[str, Any] = {
+        "version": int(time.time()),
+        "waf_profiles": waf.get("profiles", {}),
+        "waf_default_profile": waf.get("default_profile"),
+        "security_rules": _security_rules(db),
+        "lists": _lists(db),
+        "rate_limits": _rate_limits(db),
+        "risk": _risk(db),
+        "api_armor": _api_armor(db),
+        "captcha": {
+            "provider": _get_setting(db, "captcha_provider", "cap"),
+            "challenge_path": getattr(settings, "CAPTCHA_CHALLENGE_URL", "/_cap/challenge"),
+            # valkey://[password@]host:port/db — captcha_ctx.lua params.
+            "valkey_url": _valkey_url(),
+            "valid_seconds": int(_get_setting(db, "captcha_valid_seconds", 3600)),
+            "ja4_enabled": _truthy(_get_setting(db, "ja4_enabled", True)),
+        },
+        "resp_transform": _resp_transform(db),
+        "page_protect": _page_protect(db),
+        "health_checks": _health_checks(db),
+        "geoip_dbs": _geoip_dbs(),
+        "error_pages": _error_pages(db),
+    }
+    return json.dumps(bundle, indent=2, sort_keys=True)
+
+
+def _page_protect(db: Session) -> dict[str, Any]:
+    """Page Protect section — CSP policies + beacon trust for the agent.
+
+    The agent owns what HAProxy did in request/response phases:
+      - csp_report / asset_beacon body capture → `vars` → `$xngin_*` JSON
+        log fields (the sampler reads the same fields from the log).
+      - cxid generation + validation → beacon_trust_table parity via an
+        in-memory trusted-IP set (TTL'd, refreshed per request).
+      - CSP headers via `res-hdr-set` on the response verdict — the
+        bundle ships the header string pre-rendered (build_csp_header
+        + beacon script-src/connect-src injection, same as haproxy's
+        backend emit).
+    """
+    from app.models.page_protect import PageProtectPolicy
+    from app.services.page_protect import (
+        build_csp_header,
+        get_beacon_settings,
+        get_report_path,
+        is_page_protect_enabled,
+        resolve_pp_hasher_token,
+    )
+
+    enabled = is_page_protect_enabled(db)
+    beacon = get_beacon_settings(db)
+    hasher_token = resolve_pp_hasher_token(db) if enabled else ""
+    beacon_active = enabled and bool(
+        beacon.get("enabled") or beacon.get("trust_enabled"))
+    beacon_ids = beacon.get("backend_ids") or []
+    script_path = beacon.get("beacon_script_path") or "/_cx-assets.js"
+
+    def _inject_self(directives: dict) -> dict:
+        """'self' injection so CSP never blocks the beacon JS or POST —
+        same logic haproxy's backend emit applied."""
+        d = dict(directives)
+        script_src = d.get("script-src")
+        if script_src is None:
+            default_src = d.get("default-src")
+            if default_src and "'self'" not in default_src:
+                d["default-src"] = list(default_src) + ["'self'"]
+        elif "'self'" not in script_src:
+            d["script-src"] = list(script_src) + ["'self'"]
+        connect_src = d.get("connect-src")
+        if connect_src is not None and "'self'" not in connect_src:
+            d["connect-src"] = list(connect_src) + ["'self'"]
+        elif connect_src is None:
+            default_src = d.get("default-src")
+            if default_src and "'self'" not in default_src:
+                d["default-src"] = list(default_src) + ["'self'"]
+        return d
+
+    policies: list[dict[str, Any]] = []
+    if enabled:
+        for p in db.query(PageProtectPolicy).filter(PageProtectPolicy.enabled.is_(True)).all():
+            report_uri = p.report_path or "/_csp-report"
+            value = build_csp_header(dict(p.directives or {}), report_uri=report_uri)
+            if not value:
+                continue
+            # Beacon-fronted backends need 'self'-injected directives —
+            # ship both renderings; the agent picks by backend_id.
+            entry = {
+                "name": p.name,
+                "header": ("Content-Security-Policy-Report-Only"
+                           if p.mode == "monitor" else "Content-Security-Policy"),
+                "value": value,
+                "backend_ids": p.backend_ids or [],
+                "sample_rate": max(1, min(100, int(p.sample_rate_percent or 100))),
+            }
+            if beacon_active:
+                bvalue = build_csp_header(
+                    _inject_self(dict(p.directives or {})), report_uri=report_uri)
+                if bvalue and bvalue != value:
+                    entry["value_beacon"] = bvalue
+            policies.append(entry)
+
+    return {
+        "enabled": enabled,
+        "report_path": get_report_path(db),
+        "beacon": {
+            "enabled": beacon_active,
+            "trust_enabled": enabled and bool(beacon.get("trust_enabled")),
+            "beacon_path": beacon.get("beacon_path") or "/_cx-assets",
+            "beacon_script_path": script_path,
+            "backend_ids": beacon_ids,
+            "trust_ttl_secs": int(
+                _get_setting(db, "beacon_trust_ttl_seconds",
+                             settings.BEACON_TRUST_TTL_SECONDS)),
+        },
+        "hasher": {
+            "user_agent": settings.PAGE_PROTECT_HASH_USER_AGENT,
+            "token": hasher_token,
+            "header": settings.PAGE_PROTECT_HASHER_BYPASS_HEADER,
+        },
+        "policies": policies,
+    }
+
+
+def _error_pages(db: Session) -> dict[str, dict[str, dict[str, str]]]:
+    """CustomErrorPage → per-listener map for agent deny bodies.
+
+    HAProxy's `errorfile`-selected pages also covered security denies —
+    the nginx `error_page` emit only handles native/upstream errors, so
+    the agent renders the page into the verdict body for deny N.
+    ``"*": {code: ...}`` holds unbound (global) pages; listener-scoped
+    pages key off the listener_id xngin_var. Raw `{{var}}` templates
+    ship unrendered — the agent fills them per request (request_id,
+    client_ip, rate_limit_window, ...)."""
+    from app.models.logging import CustomErrorPage
+    from app.models.proxy import Listener
+
+    out: dict[str, dict[str, dict[str, str]]] = {}
+    listeners = {l.id for l in db.query(Listener).all()}
+    for ep in db.query(CustomErrorPage).order_by(CustomErrorPage.id).all():
+        entry = {
+            "content_type": ep.content_type or "text/html",
+            "content": ep.content or "",
+        }
+        bound = [l for l in (ep.listener_ids or ([ep.listener_id] if ep.listener_id else []))
+                 if l in listeners]
+        if not bound:
+            bound = ["*"]
+        for lid in bound:
+            out.setdefault(str(lid), {})[str(ep.code)] = entry
+    return out
+
+
+def write_bundle(db: Session, restart: bool = True) -> str:
+    """Write ``policy-agent.json`` and optionally signal the agent to reload.
+
+    Replaces ``coraza_config.write_coraza_spoa_config`` — same call contract
+    (returns the rendered text), different artifact and reload mechanism.
+    """
+    from pathlib import Path
+
+    bundle = generate_bundle(db)
+    path = Path(settings.POLICY_AGENT_CONFIG_PATH)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(bundle)
+    # Page Protect beacon JS → the shared data volume; angie serves it
+    # via `location = <script_path> { alias … }` (lf-file parity).
+    try:
+        from .page_protect_beacon_js import BEACON_JS
+
+        beacon_dest = Path(settings.PAGE_PROTECT_BEACON_JS_PATH)
+        beacon_dest.parent.mkdir(parents=True, exist_ok=True)
+        beacon_dest.write_text(BEACON_JS)
+    except OSError as e:
+        logger.warning("Failed to write beacon JS file: %s", e)
+    try:
+        # bundle can carry resolved JWT secrets — match the 0600 the old
+        # auth-policies.json got (and what haproxy.cfg setenv needed).
+        path.chmod(0o600)
+    except OSError:
+        pass
+    if restart:
+        trigger_reload()
+    return bundle
+
+
+def trigger_reload() -> dict[str, Any]:
+    """SIGHUP the agent so it reloads its bundle — the agent's
+    equivalent of the coraza-spoa restart the backend never needed
+    (HAProxy SPOE had no such hook; we gain hot config for free)."""
+    try:
+        from .runtime import get_runtime
+
+        ok = get_runtime().reopen_agent_log()
+        return {"ok": bool(ok)}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}

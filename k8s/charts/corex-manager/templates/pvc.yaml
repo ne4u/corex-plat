@@ -1,20 +1,20 @@
-{{- if .Values.haproxyData.persistence.enabled }}
+{{- if .Values.angieData.persistence.enabled }}
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
-  name: haproxy-data
+  name: angie-data
   namespace: {{ include "corex-manager.namespace" . }}
   labels:
     {{- include "corex-manager.labels" . | nindent 4 }}
 spec:
   accessModes:
-    - {{ .Values.haproxyData.persistence.accessMode }}
-  {{- if .Values.haproxyData.persistence.storageClass }}
-  storageClassName: {{ .Values.haproxyData.persistence.storageClass }}
+    - {{ .Values.angieData.persistence.accessMode }}
+  {{- if .Values.angieData.persistence.storageClass }}
+  storageClassName: {{ .Values.angieData.persistence.storageClass }}
   {{- end }}
   resources:
     requests:
-      storage: {{ .Values.haproxyData.persistence.size }}
+      storage: {{ .Values.angieData.persistence.size }}
 {{- end }}
 ---
 {{- if .Values.certs.persistence.enabled }}

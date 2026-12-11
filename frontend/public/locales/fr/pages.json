@@ -25,18 +25,18 @@
     "systemHealth": "Santé du système",
     "configPreview": "Aperçu de la configuration",
     "healthChecks": {
-      "haproxySocket": "Socket coreX",
       "valkeyRedis": "Valkey/Redis",
       "docker": "Docker",
       "geoipDatabases": "Bases de données GeoIP",
-      "corazaSpoa": "Coraza SPOA",
       "countryDb": "BD Pays",
       "cityDb": "BD Ville",
       "asnDb": "BD ASN",
       "enabled": "Activé",
       "disabled": "Désactivé",
       "available": "Disponible",
-      "notAvailable": "Non disponible"
+      "notAvailable": "Non disponible",
+      "angieApi": "Socket coreX",
+      "policyAgent": "Coraza SPOA"
     },
     "serverTableHeaders": {
       "backend": "Backend",
@@ -92,10 +92,10 @@
       "bytesOut": "Octets sortants"
     },
     "statusSource": {
-      "haproxy": "Frontend",
       "backend": "Backend",
-      "haproxyTooltip": "Statut généré par HAProxy (règle de sécurité, limite de débit, WAF, aucun backend, etc.)",
-      "backendTooltip": "Statut renvoyé par le serveur backend"
+      "backendTooltip": "Statut renvoyé par le serveur backend",
+      "edge": "Frontend",
+      "edgeTooltip": "Statut généré par HAProxy (règle de sécurité, limite de débit, WAF, aucun backend, etc.)"
     },
     "expandedFields": {
       "fullPath": "Chemin complet :",
@@ -198,9 +198,9 @@
   },
   "metrics": {
     "tabs": {
-      "haproxy": "coreX",
       "waf": "WAF",
-      "bandwidth": "Bande passante économisée"
+      "bandwidth": "Bande passante économisée",
+      "dataplane": "coreX"
     },
     "failedToLoadMetrics": "Échec du chargement des métriques",
     "bandwidthSaved": "Bande passante économisée",
@@ -239,8 +239,8 @@
       "backDenials": "Refus backend"
     },
     "processCharts": {
-      "haproxyCpuLoad": "Charge CPU coreX",
-      "haproxyMemoryUsage": "Utilisation mémoire coreX"
+      "dataplaneCpuLoad": "Charge CPU coreX",
+      "dataplaneMemoryUsage": "Utilisation mémoire coreX"
     },
     "serverStatusTable": {
       "title": "Statut des serveurs",
@@ -1526,15 +1526,15 @@
     "health": {
       "title": "Santé WAF",
       "status": "Statut :",
-      "spoaReachable": "SPOA accessible :",
-      "spoaLatency": "Latence SPOA :",
       "configPresent": "Configuration présente :",
       "logPresent": "Journal présent :",
       "configGenerated": "Configuration générée :",
-      "spoaTargets": "Cibles SPOA :",
       "lastError": "Dernière erreur :",
       "lastLogLine": "Dernière ligne de journal :",
-      "unableToLoad": "Impossible de charger la santé WAF."
+      "unableToLoad": "Impossible de charger la santé WAF.",
+      "agentReachable": "SPOA accessible :",
+      "agentLatency": "Latence SPOA :",
+      "agentSocket": "Cibles SPOA :"
     },
     "tooltips": {
       "name": "Nom d'affichage pour ce jeu de règles WAF.",
@@ -1601,11 +1601,11 @@
     "loadingEllipsis": "Chargement…",
     "health": {
       "status": "Statut",
-      "spoaReachable": "SPOA accessible",
       "configPresent": "Configuration présente",
       "logPresent": "Journal présent",
       "lastError": "Dernière erreur",
-      "latestLogLine": "Dernière ligne de journal"
+      "latestLogLine": "Dernière ligne de journal",
+      "agentReachable": "SPOA accessible"
     },
     "error": "Erreur",
     "filterWafEvents": "Filtrer les événements WAF...",
@@ -3110,28 +3110,6 @@
       "saveFailed": "Échec de sauvegarde des listes de confiance."
     }
   },
-  "haproxyOptionsEditor": {
-    "title": "Options coreX avancées",
-    "closeCatalog": "Fermer le catalogue",
-    "addFromCatalog": "Ajouter depuis le catalogue",
-    "searchPlaceholder": "Rechercher des options...",
-    "noMatching": "Aucune option correspondante.",
-    "noOptions": "Aucune option avancée.",
-    "target": "Cible",
-    "targetSection": "Section",
-    "targetBindLine": "Ligne bind",
-    "directive": "Directive",
-    "directivePlaceholder": "tune.bufsize",
-    "valuePlaceholder": "16384",
-    "removeOption": "Retirer l'option",
-    "addCustomOption": "+ Ajouter option personnalisée",
-    "tooltips": {
-      "target": "Où émettre cette option : section principale ou bind.",
-      "directive": "Mot-clé HAProxy, ex. tune.bufsize.",
-      "value": "L'argument ou la valeur pour la directive ; laisser vide pour les options booléennes ou par défaut uniquement.",
-      "enabled": "Activer/désactiver cette option dans la config."
-    }
-  },
   "riskScoring": {
     "title": "Risk Scoring",
     "addRule": "Add Rule",
@@ -3305,5 +3283,27 @@
     "loading": "Chargement…",
     "addValue": "Ajouter « {{value}} »",
     "noOptions": "Aucune suggestion"
+  },
+  "optionsEditor": {
+    "title": "Options coreX avancées",
+    "closeCatalog": "Fermer le catalogue",
+    "addFromCatalog": "Ajouter depuis le catalogue",
+    "searchPlaceholder": "Rechercher des options...",
+    "noMatching": "Aucune option correspondante.",
+    "noOptions": "Aucune option avancée.",
+    "target": "Cible",
+    "targetSection": "Section",
+    "targetBindLine": "Ligne bind",
+    "directive": "Directive",
+    "directivePlaceholder": "tune.bufsize",
+    "valuePlaceholder": "16384",
+    "removeOption": "Retirer l'option",
+    "addCustomOption": "+ Ajouter option personnalisée",
+    "tooltips": {
+      "target": "Où émettre cette option : section principale ou bind.",
+      "directive": "Mot-clé HAProxy, ex. tune.bufsize.",
+      "value": "L'argument ou la valeur pour la directive ; laisser vide pour les options booléennes ou par défaut uniquement.",
+      "enabled": "Activer/désactiver cette option dans la config."
+    }
   }
 }

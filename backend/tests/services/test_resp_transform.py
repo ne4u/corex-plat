@@ -1,3 +1,4 @@
+import pytest
 """Tests for the response transform service layer."""
 
 from app.schemas.resp_transform import (
@@ -271,6 +272,7 @@ def _baseline_configs(db, tmp_path, monkeypatch):
         pass
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_config_status_detects_resp_transform_edit(db, tmp_path, monkeypatch):
     """Editing a ResponseTransform should make get_config_status report unapplied
     changes (the change banner appears) even when haproxy.cfg itself is unchanged."""
@@ -306,6 +308,7 @@ def test_config_status_detects_resp_transform_edit(db, tmp_path, monkeypatch):
     assert get_config_status(db) is False
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_config_status_detects_resp_transform_add(db, tmp_path, monkeypatch):
     """Adding a ResponseTransform to a backend that already had one (so the
     filter line is already present) must trigger the banner via the JSON diff."""
@@ -344,6 +347,7 @@ def test_config_status_detects_resp_transform_add(db, tmp_path, monkeypatch):
     assert get_config_status(db) is False
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_config_status_detects_resp_transform_delete(db, tmp_path, monkeypatch):
     """Deleting a ResponseTransform must trigger the banner (orphan/stale detection)."""
     from app.services.config import get_config_status

@@ -25,18 +25,18 @@
     "systemHealth": "시스템 상태",
     "configPreview": "설정 미리보기",
     "healthChecks": {
-      "haproxySocket": "coreX 소켓",
       "valkeyRedis": "Valkey/Redis",
       "docker": "Docker",
       "geoipDatabases": "GeoIP 데이터베이스",
-      "corazaSpoa": "Coraza SPOA",
       "countryDb": "국가 DB",
       "cityDb": "도시 DB",
       "asnDb": "ASN DB",
       "enabled": "활성화",
       "disabled": "비활성화",
       "available": "사용 가능",
-      "notAvailable": "사용 불가"
+      "notAvailable": "사용 불가",
+      "angieApi": "coreX 소켓",
+      "policyAgent": "Coraza SPOA"
     },
     "serverTableHeaders": {
       "backend": "백엔드",
@@ -92,10 +92,10 @@
       "bytesOut": "출력 바이트"
     },
     "statusSource": {
-      "haproxy": "프론트엔드",
       "backend": "백엔드",
-      "haproxyTooltip": "HAProxy가 생성한 상태 (보안 규칙, 속도 제한, WAF, 백엔드 없음 등)",
-      "backendTooltip": "백엔드 서버에서 반환된 상태"
+      "backendTooltip": "백엔드 서버에서 반환된 상태",
+      "edge": "프론트엔드",
+      "edgeTooltip": "HAProxy가 생성한 상태 (보안 규칙, 속도 제한, WAF, 백엔드 없음 등)"
     },
     "expandedFields": {
       "fullPath": "전체 경로:",
@@ -198,9 +198,9 @@
   },
   "metrics": {
     "tabs": {
-      "haproxy": "coreX",
       "waf": "WAF",
-      "bandwidth": "절약된 대역폭"
+      "bandwidth": "절약된 대역폭",
+      "dataplane": "coreX"
     },
     "failedToLoadMetrics": "메트릭 로드 실패",
     "bandwidthSaved": "절약된 대역폭",
@@ -239,8 +239,8 @@
       "backDenials": "백 거부"
     },
     "processCharts": {
-      "haproxyCpuLoad": "coreX CPU 부하",
-      "haproxyMemoryUsage": "coreX 메모리 사용량"
+      "dataplaneCpuLoad": "coreX CPU 부하",
+      "dataplaneMemoryUsage": "coreX 메모리 사용량"
     },
     "serverStatusTable": {
       "title": "서버 상태",
@@ -1526,15 +1526,15 @@
     "health": {
       "title": "WAF 헬스",
       "status": "상태:",
-      "spoaReachable": "SPOA 접근 가능:",
-      "spoaLatency": "SPOA 지연:",
       "configPresent": "구성 존재:",
       "logPresent": "로그 존재:",
       "configGenerated": "구성 생성됨:",
-      "spoaTargets": "SPOA 대상:",
       "lastError": "최종 오류:",
       "lastLogLine": "최종 로그 라인:",
-      "unableToLoad": "WAF 헬스를 로드할 수 없습니다."
+      "unableToLoad": "WAF 헬스를 로드할 수 없습니다.",
+      "agentReachable": "SPOA 접근 가능:",
+      "agentLatency": "SPOA 지연:",
+      "agentSocket": "SPOA 대상:"
     },
     "tooltips": {
       "name": "이 WAF 규칙 세트의 표시 이름입니다.",
@@ -1601,11 +1601,11 @@
     "loadingEllipsis": "로딩 중…",
     "health": {
       "status": "상태",
-      "spoaReachable": "SPOA 접근 가능",
       "configPresent": "구성 존재",
       "logPresent": "로그 존재",
       "lastError": "최종 오류",
-      "latestLogLine": "최신 로그 라인"
+      "latestLogLine": "최신 로그 라인",
+      "agentReachable": "SPOA 접근 가능"
     },
     "error": "오류",
     "filterWafEvents": "WAF 이벤트 필터...",
@@ -3110,28 +3110,6 @@
       "saveFailed": "Failed to save trusted source lists."
     }
   },
-  "haproxyOptionsEditor": {
-    "title": "고급 coreX 옵션",
-    "closeCatalog": "카탈로그 닫기",
-    "addFromCatalog": "카탈로그에서 추가",
-    "searchPlaceholder": "옵션 검색...",
-    "noMatching": "일치하는 옵션이 없습니다.",
-    "noOptions": "No advanced options. Click \"Add from Catalog\" or add a custom option.",
-    "target": "대상",
-    "targetSection": "섹션",
-    "targetBindLine": "Bind 라인",
-    "directive": "지시어",
-    "directivePlaceholder": "tune.bufsize",
-    "valuePlaceholder": "16384",
-    "removeOption": "옵션 제거",
-    "addCustomOption": "+ 사용자 정의 옵션 추가",
-    "tooltips": {
-      "target": "Where to emit this HAProxy option: the main section or the bind line of a listener.",
-      "directive": "The HAProxy keyword, e.g. tune.bufsize, option redispatch, or timeout connect.",
-      "value": "디렉티브의 인수 또는 값; 불린 또는 기본 전용 옵션은 비워두세요.",
-      "enabled": "Turn this advanced option on or off in the generated HAProxy configuration."
-    }
-  },
   "riskScoring": {
     "title": "Risk Scoring",
     "addRule": "Add Rule",
@@ -3305,5 +3283,27 @@
     "loading": "로딩 중…",
     "addValue": "\"{{value}}\" 추가",
     "noOptions": "제안 없음"
+  },
+  "optionsEditor": {
+    "title": "고급 coreX 옵션",
+    "closeCatalog": "카탈로그 닫기",
+    "addFromCatalog": "카탈로그에서 추가",
+    "searchPlaceholder": "옵션 검색...",
+    "noMatching": "일치하는 옵션이 없습니다.",
+    "noOptions": "No advanced options. Click \"Add from Catalog\" or add a custom option.",
+    "target": "대상",
+    "targetSection": "섹션",
+    "targetBindLine": "Bind 라인",
+    "directive": "지시어",
+    "directivePlaceholder": "tune.bufsize",
+    "valuePlaceholder": "16384",
+    "removeOption": "옵션 제거",
+    "addCustomOption": "+ 사용자 정의 옵션 추가",
+    "tooltips": {
+      "target": "Where to emit this HAProxy option: the main section or the bind line of a listener.",
+      "directive": "The HAProxy keyword, e.g. tune.bufsize, option redispatch, or timeout connect.",
+      "value": "디렉티브의 인수 또는 값; 불린 또는 기본 전용 옵션은 비워두세요.",
+      "enabled": "Turn this advanced option on or off in the generated HAProxy configuration."
+    }
   }
 }

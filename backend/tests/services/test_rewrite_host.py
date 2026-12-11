@@ -1,5 +1,9 @@
+import pytest
+
+pytestmark = pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 from app.services import haproxy
 from tests.factories import make_backend, make_listener, make_rewrite, make_server
+
 
 
 def test_rewrite_without_host_emits_no_host_acl(db):

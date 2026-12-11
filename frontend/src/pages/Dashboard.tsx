@@ -28,7 +28,7 @@ export default function Dashboard() {
   const { t } = useTranslation(['pages', 'common'])
   const [stats, setStats] = useState<any>({})
   const [previewConfigs, setPreviewConfigs] = useState<Record<string, string>>({})
-  const [activeConfigTab, setActiveConfigTab] = useState('haproxy.cfg')
+  const [activeConfigTab, setActiveConfigTab] = useState('angie.conf')
   const [loading, setLoading] = useState(false)
   const [bandwidthSaved, setBandwidthSaved] = useState<number | null>(null)
   const [health, setHealth] = useState<any>(null)
@@ -188,8 +188,8 @@ export default function Dashboard() {
           ) : (
             <div className="space-y-3">
               <HealthRow
-                label={t('pages:dashboard.healthChecks.haproxySocket')}
-                ok={health.haproxy_socket?.available}
+                label={t('pages:dashboard.healthChecks.angieApi')}
+                ok={health.angie_api?.available}
                 okText={t('pages:dashboard.healthChecks.available')}
                 failText={t('pages:dashboard.healthChecks.notAvailable')}
               />
@@ -206,8 +206,8 @@ export default function Dashboard() {
                 failText={health.docker?.error || t('pages:dashboard.healthChecks.notAvailable')}
               />
               <HealthRow
-                label={t('pages:dashboard.healthChecks.corazaSpoa')}
-                ok={health.coraza_spoa?.enabled}
+                label={t('pages:dashboard.healthChecks.policyAgent')}
+                ok={health.policy_agent?.enabled}
                 okText={t('pages:dashboard.healthChecks.enabled')}
                 failText={t('pages:dashboard.healthChecks.disabled')}
               />
@@ -242,7 +242,7 @@ export default function Dashboard() {
         </div>
       </div>
 
-      {/* HAProxy servers by status */}
+      {/* Upstream servers by status */}
       <div className="rounded-lg border border-border bg-card shadow-sm p-4 space-y-2">
         <div className="flex items-center gap-2">
           <Server className="h-4 w-4 text-muted-foreground" />

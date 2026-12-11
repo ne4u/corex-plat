@@ -23,7 +23,7 @@ from .api.routers import router as api_router
 from .api.v1 import build_v1_router
 from .core.middleware import AuditEventMiddleware, ProxyHeadersMiddleware
 from .core.password_expiry_middleware import PasswordExpiryMiddleware
-from .services import coraza_config
+from .services import policy_agent
 from .services.audit import start_audit_worker
 from .services.beacon_trust_persist import seed_beacon_trust_table, start_beacon_trust_persist
 from .services.cache_metrics import start_sampler as start_cache_metrics_sampler
@@ -94,7 +94,7 @@ async def lifespan(app: FastAPI):
         from .services.page_protect import resolve_pp_hasher_token
 
         resolve_pp_hasher_token(db)
-        coraza_config.write_coraza_spoa_config(db)
+        policy_agent.write_bundle(db, restart=False)
         # Seed vector.toml on first boot so the vector container has a valid
         # config; don't overwrite an existing file — pending DB changes stay
         # unapplied until the user applies them (config diff banner).
@@ -105,42 +105,9 @@ async def lifespan(app: FastAPI):
         except Exception as _v_exc:
             logging.getLogger(__name__).warning("vector.toml startup write failed: %s", _v_exc)
         migrate_cert_bundles(db)
-        # Regenerate the Varnish VCL on every startup. The VCL lives on the
-        # shared haproxy-data volume, which survives container rebuilds, so a
-        # stale VCL would otherwise persist until the next config apply.
-        # Rewriting here makes an API restart sufficient to recover, and also
-        # seeds the file on first boot so varnishd has something to load.
-        import os as _os
-
-        from .services import varnish as _varnish
-        from .services.settings import get_setting as _get_setting
-
-        _disk_cache_on = _get_setting(db, "disk_cache_enabled", str(_settings.DISK_CACHE_ENABLED)).lower() in (
-            "true",
-            "1",
-            "yes",
-        )
-        if _disk_cache_on:
-            try:
-                _vcl_text = _varnish.generate_vcl(db)
-                _os.makedirs(_os.path.dirname(_settings.VARNISH_VCL_PATH), exist_ok=True)
-                _existing = None
-                if _os.path.exists(_settings.VARNISH_VCL_PATH):
-                    with open(_settings.VARNISH_VCL_PATH) as _f:
-                        _existing = _f.read()
-                if _existing != _vcl_text:
-                    with open(_settings.VARNISH_VCL_PATH, "w") as _f:
-                        _f.write(_vcl_text)
-                    logging.getLogger(__name__).info("Varnish VCL regenerated at startup; reloading")
-                    _reloaded = _varnish.reload_vcl()
-                    if not _reloaded:
-                        logging.getLogger(__name__).warning(
-                            "Varnish VCL was written to disk but reload failed — "
-                            "Varnish is still running with the old VCL. "
-                            "Restart the Varnish container to load the new VCL."
-                        )
-            except Exception as _exc:
-                logging.getLogger(__name__).warning("Varnish VCL startup refresh failed: %s", _exc)
+        # proxy_cache zones live inside angie.conf — no separate disk-cache
+        # artifact to seed (the Varnish VCL path this replaces required a
+        # startup regen; angie.conf regenerates via the normal apply flow).
     finally:
         db.close()
     # Prune old CAPTCHA challenge events beyond the retention window
@@ -192,14 +159,14 @@ async def lifespan(app: FastAPI):
         start_cache_metrics_sampler()
         start_mcp_sampler()
         start_mcp_catalog_sync()
-        if _settings.CORAZA_SPOA_ENABLED:
+        if getattr(_settings, "WAF_ENABLED", True):
             start_waf_sampler()
         start_task_worker()
         start_audit_worker()
         _auto_renew_scheduler.start()
         _geoip_downloader.start()
         _security_list_feed_updater.start()
-        if _settings.CORAZA_SPOA_ENABLED:
+        if getattr(_settings, "WAF_ENABLED", True):
             _rule_set_updater.start()
         # Page Protect — start sampler + hasher if enabled in settings
         from .services.page_protect import is_page_protect_enabled, is_page_protect_hashing_enabled

@@ -31,13 +31,16 @@ logger = logging.getLogger(__name__)
 class _NullRuntime(RuntimeBackend):
     """No-op runtime backend — all operations return unavailable."""
 
-    def validate_haproxy_config(self, config_path: str) -> tuple[bool, str]:
-        return False, "haproxy container check failed: no runtime backend"
+    def validate_dataplane_config(self, config_path: str) -> tuple[bool, str]:
+        return False, "angie container check failed: no runtime backend"
 
-    def haproxy_version_verbose(self) -> str | None:
+    def reload_dataplane(self) -> bool:
+        return False
+
+    def dataplane_version(self) -> str | None:
         return None
 
-    def haproxy_logs(
+    def dataplane_logs(
         self,
         tail: int | None = None,
         since: int | None = None,
@@ -45,10 +48,13 @@ class _NullRuntime(RuntimeBackend):
     ) -> str:
         return ""
 
-    def restart_coraza(self) -> bool:
+    def restart_agent(self) -> bool:
         return False
 
-    def reopen_coraza_log(self) -> bool:
+    def reload_agent(self) -> bool:
+        return False
+
+    def reopen_agent_log(self) -> bool:
         return False
 
     def restart_vector(self) -> bool:
@@ -56,21 +62,6 @@ class _NullRuntime(RuntimeBackend):
 
     def vector_exec(self, command: list, timeout: int = 60) -> tuple[bool, str]:
         return False, "vector container not available (no runtime backend)"
-
-    def validate_vcl(self, vcl_container_path: str) -> tuple[bool, str]:
-        return False, "Varnish container not available (no runtime backend)"
-
-    def reload_vcl(self, vcl_container_path: str) -> bool:
-        return False
-
-    def purge_vcl(self, ban_expr: str) -> bool:
-        return False
-
-    def purge_all(self) -> bool:
-        return False
-
-    def varnish_stats(self) -> dict:
-        return {}
 
     def is_available(self) -> bool:
         return False

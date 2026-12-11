@@ -1,7 +1,7 @@
 {{- if .Values.ha.enabled }}
-# Headless service for HAProxy StatefulSet stable DNS names.
+# Headless service for the Angie StatefulSet stable DNS names.
 # Each pod gets a stable DNS name: <pod-name>.<release>-corex-headless.<ns>.svc.cluster.local
-# This enables HAProxy peers section to reference each pod by name.
+# HA pushes the generated config to each pod's remote-node receiver.
 apiVersion: v1
 kind: Service
 metadata:
@@ -15,12 +15,8 @@ spec:
   selector:
     {{- include "corex-manager.podSelectorLabels" . | nindent 4 }}
   ports:
-    - name: haproxy-peer
-      port: {{ .Values.ha.haproxyPeerPort }}
-      targetPort: haproxy-peer
-      protocol: TCP
-    - name: dataplane
-      port: 5555
-      targetPort: dataplane
+    - name: remote-node
+      port: {{ .Values.ha.peerPort }}
+      targetPort: remote-node
       protocol: TCP
 {{- end }}

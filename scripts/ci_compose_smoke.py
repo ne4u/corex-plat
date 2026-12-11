@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Isolated Docker Compose runtime smoke test for CI.
 
-Builds nothing itself: expects the five coreX service images to already be
+Builds nothing itself: expects the coreX service images to already be
 loaded in the local Docker daemon with the ``ci-smoke`` tag (the CI workflow
 builds them first). Boots the full Compose stack with an isolated temporary
 DATA_DIR and project name, verifies service startup, endpoint reachability,
 authenticated control-plane health, a real generated-config apply through
-HAProxy, and end-to-end proxied traffic.
+Angie + the XNAP policy agent, and end-to-end proxied traffic.
 
 Standard library only so it can run in a bare workflow job. Secrets are read
 from the throwaway CI ``.env`` file; they are never printed.
@@ -30,32 +30,26 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PROJECT = "corex-ci-smoke"
 API = "https://localhost:8000"
-HAPROXY = "http://localhost"
+ANGIE = "http://localhost"
 
 LONG_RUNNING = [
     "api",
-    "corex",
-    "coraza-spoa",
+    "angie",
+    "policy-agent",
     "vector",
     "postgres",
     "valkey",
     "cap",
-    "varnish",
     "frontend",
     "mcp-gateway-rs",
     "mcp-server",
 ]
-ALL_CONTAINERS = sorted(LONG_RUNNING + ["coraza-spoa-init"])
+ALL_CONTAINERS = sorted(LONG_RUNNING)
 
-# Terminal failure markers emitted by the Rust Lua module loaders in HAProxy
-# logs. These indicate a built module that fails to load/register at runtime
-# even though the image compiled successfully.
-LUA_FAILURE_MARKERS = (
-    "module load failed",
-    "register failed",
-    "init failed",
-    "not referenced in all thread",
-)
+# Terminal failure markers — a config Angie can't run dies with emerg/alert;
+# a panicking or unbindable agent kills the XNAP path.
+ANGIE_FAILURE_MARKERS = ("[emerg]", "[alert]")
+AGENT_FAILURE_MARKERS = ("panic", "failed to listen", "cannot parse")
 
 COMPOSE = [
     "docker",
@@ -183,11 +177,6 @@ def wait_containers(timeout: int = 240) -> None:
     while time.time() < deadline:
         problems = []
         ready = True
-        init = inspect_container("coraza-spoa-init")
-        if not init or init["State"].get("Status") != "exited" or init["State"].get("ExitCode") != 0:
-            ready = False
-            if init and init["State"].get("Status") == "exited" and init["State"].get("ExitCode") not in (None, 0):
-                problems.append(f"coraza-spoa-init exited with code {init['State'].get('ExitCode')}")
         for name in LONG_RUNNING:
             info = inspect_container(name)
             if not info:
@@ -213,7 +202,7 @@ def wait_containers(timeout: int = 240) -> None:
         if problems:
             raise SmokeFailure("container failure: " + "; ".join(problems))
         if ready:
-            log("All containers up (coraza-spoa-init exited 0; healthchecks healthy).")
+            log("All containers up (healthchecks healthy).")
             return
         time.sleep(2)
     raise SmokeFailure(f"timed out after {timeout}s waiting for containers")
@@ -261,30 +250,34 @@ def api_json(path: str, method: str = "GET", token: str | None = None, json_body
         raise SmokeFailure(f"{method} {path} -> non-JSON response: {body[:300]}")
 
 
-def scan_haproxy_logs() -> None:
-    result = subprocess.run(
-        ["docker", "logs", "corex", "--tail", "2000"],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        check=False,
-    )
-    found = [marker for marker in LUA_FAILURE_MARKERS if marker in result.stdout]
-    if found:
-        lines = [l for l in result.stdout.splitlines() if any(m in l for m in found)][:10]
-        raise SmokeFailure(
-            "HAProxy log contains Rust Lua module failure markers "
-            f"{found}:\n" + "\n".join(lines)
+def scan_dataplane_logs() -> None:
+    for container, markers in (
+        ("angie", ANGIE_FAILURE_MARKERS),
+        ("policy-agent", AGENT_FAILURE_MARKERS),
+    ):
+        result = subprocess.run(
+            ["docker", "logs", container, "--tail", "2000"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            check=False,
         )
-    log("No Rust Lua module failure markers in HAProxy logs.")
+        found = [marker for marker in markers if marker in result.stdout]
+        if found:
+            lines = [l for l in result.stdout.splitlines() if any(m in l for m in found)][:10]
+            raise SmokeFailure(
+                f"{container} log contains failure markers "
+                f"{found}:\n" + "\n".join(lines)
+            )
+    log("No failure markers in angie/policy-agent logs.")
 
 
 def dump_diagnostics(env: dict) -> None:
     print("\n[smoke] ===== docker compose ps =====", flush=True)
     compose(env, "ps", "--all", check=False)
     print("\n[smoke] ===== service logs (tail) =====", flush=True)
-    for service in ["api", "corex", "coraza-spoa", "vector", "postgres", "valkey",
-                    "frontend", "mcp-gateway-rs", "mcp-server", "varnish", "cap"]:
+    for service in ["api", "angie", "policy-agent", "vector", "postgres", "valkey",
+                    "frontend", "mcp-gateway-rs", "mcp-server", "cap"]:
         print(f"\n[smoke] ----- logs: {service} -----", flush=True)
         compose(env, "logs", "--no-color", "--tail", "150", service, check=False)
 
@@ -294,12 +287,21 @@ def smoke(env: dict, env_values: dict[str, str]) -> None:
     wait_http("API direct health", f"{API}/api/v1/health", validate=is_api_health)
     wait_http("frontend HTML", "http://localhost:3000/")
     wait_http("frontend-to-API proxy", "http://localhost:3000/api/v1/health", validate=is_api_health)
-    wait_http("HAProxy stats", "http://localhost:8404/")
-    wait_http(
-        "Data Plane API",
-        "https://localhost:5555/v3/services/haproxy/runtime/info",
-        basic=(env_values.get("DATAPLANE_API_USER", "admin"), env_values.get("DATAPLANE_API_PASSWORD", "")),
-    )
+    wait_http("Angie status API", "http://localhost:8404/status/")
+    wait_http("Angie dataplane health", "http://localhost:8404/healthz")
+    # The remote-node receiver is container-internal; probe it via exec.
+    probe = run([
+        "docker", "exec", "angie", "python3", "-c",
+        "import urllib.request,os;"
+        "u=os.environ.get('REMOTE_NODE_API_USER','admin');"
+        "p=os.environ.get('REMOTE_NODE_API_PASSWORD','');"
+        "import base64;"
+        "r=urllib.request.Request('http://127.0.0.1:9100/healthz');"
+        "r.add_header('Authorization','Basic '+base64.b64encode(f'{u}:{p}'.encode()).decode());"
+        "print(urllib.request.urlopen(r,timeout=5).status)",
+    ], env, check=False, capture=True)
+    if probe.returncode != 0:
+        raise SmokeFailure(f"remote-node receiver probe failed:\n{probe.stdout}")
     wait_http("mcp-server health", "http://localhost:8082/healthz")
     wait_http("mcp-gateway-rs health", "http://localhost:8089/healthz")
     wait_http("cap health", "http://localhost:3001/health", validate=is_api_health)
@@ -317,29 +319,18 @@ def smoke(env: dict, env_values: dict[str, str]) -> None:
     log("Authenticated.")
 
     health = api_json("system/health", token=token)
-    for component in ("haproxy_socket", "valkey", "docker"):
+    for component in ("angie_api", "valkey", "docker"):
         available = (health.get(component) or {}).get("available")
         if not available:
             raise SmokeFailure(f"system/health reports {component} unavailable: {json.dumps(health)[:500]}")
-    log("system/health: haproxy socket, valkey, runtime all available.")
+    log("system/health: Angie status API, valkey, runtime all available.")
 
     waf = api_json("waf/health", token=token)
     if waf.get("status") != "ok":
         raise SmokeFailure(f"waf/health not ok: {json.dumps(waf)[:500]}")
-    log("waf/health: ok (Coraza SPOA reachable, config generated).")
+    log("waf/health: ok (policy-agent XNAP socket reachable, bundle generated).")
 
-    # ---- enable runtime modules and apply a real generated config ----
-    # NOTE: the optional Rust Lua modules (req_fp, compression, resp_transform,
-    # img_2_webp, api_armor) are intentionally NOT enabled here. Enabling them
-    # plus the default ja4.lua currently makes generated-config validation fail
-    # with "unknown fetch method 'lua.ja4_fp'" even though the same global
-    # section validates standalone — a pre-existing interaction issue in the
-    # module-loading subsystem that affects main independent of any dependency
-    # update (reproduced 2026-12-09 against ghcr.io/ne4u/corex-haproxy:main).
-    # Until that is fixed, the smoke test exercises the production-default
-    # configuration path, which is what dependency updates must not break.
-    log("Using production-default module settings (Rust modules disabled).")
-
+    # ---- apply a real generated config (write -> angie -t -> SIGHUP) ----
     log("Creating test backend and port-80 listener...")
     backend = api_json("backends", method="POST", token=token, json_body={
         "name": "ci-smoke-backend",
@@ -392,11 +383,8 @@ def smoke(env: dict, env_values: dict[str, str]) -> None:
                     _, preview_body = api("config/preview", token=token)
                     preview = json.loads(preview_body).get("config", "")
                     preview_lines = preview.splitlines()
-                    lua_lines = [l for l in preview_lines if "lua" in l.lower()][:30]
                     excerpt = (
-                        "\n--- generated config lua/global excerpt ---\n"
-                        + "\n".join(lua_lines)
-                        + "\n--- first 90 lines ---\n"
+                        "\n--- generated config first 90 lines ---\n"
                         + "\n".join(preview_lines[:90])
                     )
                 except Exception:
@@ -408,24 +396,18 @@ def smoke(env: dict, env_values: dict[str, str]) -> None:
         else:
             raise SmokeFailure(f"config apply task {task_id} did not finish within 120s")
 
-    # reload_haproxy() falls back to the master socket when the Data Plane API
-    # reload fails and still reports success, so a task "success" alone does
-    # not prove the Data Plane reload path works.
-    if env_values.get("DATAPLANE_API_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on"):
-        reload_message = str((task.get("result") or {}).get("message", ""))
-        if "via Data Plane API" not in reload_message:
-            raise SmokeFailure(
-                "config apply reloaded HAProxy without the Data Plane API "
-                f"(socket fallback?): {json.dumps(task.get('result'))[:800]}"
-            )
-        log("HAProxy reloaded via the Data Plane API.")
-    log("Config applied successfully (validation + reload completed).")
+    reload_result = task.get("result") or {}
+    if reload_result.get("status") == "error":
+        raise SmokeFailure(
+            f"config apply reload reported error: {json.dumps(reload_result)[:800]}"
+        )
+    log("Config applied successfully (angie -t validation + SIGHUP reload).")
 
-    # ---- end-to-end traffic through HAProxy ----
-    wait_http("proxied API health through HAProxy", f"{HAPROXY}/api/v1/health", timeout=90,
+    # ---- end-to-end traffic through Angie + XNAP verdict ----
+    wait_http("proxied API health through Angie", f"{ANGIE}/api/v1/health", timeout=90,
               validate=is_api_health)
 
-    scan_haproxy_logs()
+    scan_dataplane_logs()
 
     # ---- catch delayed crash loops ----
     log("Re-checking container states after traffic...")

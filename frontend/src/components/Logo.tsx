@@ -1,4 +1,4 @@
-import logoRaw from '../../public/haproxy-manager-logo.svg?raw'
+import logoRaw from '../../public/corex-logo.svg?raw'
 
 // Replace the hardcoded fill color with currentColor so the logo dynamically
 // follows the active theme's accent color via the --color-accent-primary CSS

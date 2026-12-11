@@ -5,8 +5,8 @@
 #   docker compose -f docker-compose.yml -f docker-compose.ha.yml up -d
 #
 # This override adds:
-#   - corex2: a second HAProxy instance with keepalived for VRRP failover
-#   - coraza-spoa2: a second Coraza SPOA instance (load-balanced by HAProxy)
+#   - angie2: a second Angie instance with keepalived for VRRP failover
+#   - policy-agent2: the second instance's XNAP policy agent
 #   - valkey-replica: a Valkey replica of the primary valkey service
 #   - valkey-sentinel: Valkey Sentinel for primary/replica failover
 #
@@ -17,14 +17,13 @@
 #   HA_ENABLED=true
 #   KEEPALIVED_VIP=<virtual IP, e.g. 10.0.0.100>
 #   KEEPALIVED_VIRTUAL_ROUTER_ID=51
-#   KEEPALIVED_PRIORITY=100         (corex) / 90 (corex2)
+#   KEEPALIVED_PRIORITY=100         (angie) / 90 (angie2)
 #   KEEPALIVED_INTERFACE=eth0
 #   KEEPALIVED_AUTH_PASSWORD=<shared secret>
 #   KEEPALIVED_PEER_ADDRESSES=<comma-separated peer IPs>
-#   HAPROXY_INSTANCES=corex=https://haproxy:5555/v3,corex2=https://haproxy2:5555/v3
-#   DATAPLANE_API_ENABLED=true
-#   DATAPLANE_API_USER=admin
-#   DATAPLANE_API_PASSWORD=<password>
+#   REMOTE_NODE_API_USER=<receiver basic-auth user>
+#   REMOTE_NODE_API_PASSWORD=<receiver basic-auth password>
+#   HAPROXY_INSTANCES=angie=http://angie:9100,angie2=http://angie2:9100
 #   VALKEY_SENTINEL_ENABLED=true
 #   VALKEY_SENTINEL_HOSTS=valkey-sentinel:26379
 #   VALKEY_SENTINEL_SERVICE=mymaster
@@ -32,9 +31,9 @@
 
 services:
   # -------------------------------------------------------------------------
-  # corex (primary HAProxy) — add HA env vars + peer port
+  # angie (primary) — add HA env vars
   # -------------------------------------------------------------------------
-  corex:
+  angie:
     environment:
       - HA_ENABLED=true
       - KEEPALIVED_VIP=${KEEPALIVED_VIP:-}
@@ -46,40 +45,36 @@ services:
       - KEEPALIVED_PREEMPT=${KEEPALIVED_PREEMPT:-true}
       - KEEPALIVED_TRACK_SCRIPT=${KEEPALIVED_TRACK_SCRIPT:-}
       - KEEPALIVED_PEER_ADDRESSES=${KEEPALIVED_PEER_ADDRESSES:-}
-      - HAPROXY_PEER_NAME=corex
-      - HAPROXY_PEER_PORT=${HAPROXY_PEER_PORT:-10000}
-    ports:
-      - "10000:10000"
 
   # -------------------------------------------------------------------------
-  # corex2 — second HAProxy instance
+  # angie2 — second Angie instance (shares the primary's image)
   # -------------------------------------------------------------------------
-  corex2:
-    container_name: corex2
-    # Same image as the primary corex service in docker-compose.yml — both
-    # HAProxy instances share one image instead of building twice.
-    image: ${COREX_IMAGE_REGISTRY:-ghcr.io/ne4u}/corex-haproxy:${COREX_IMAGE_TAG:-main}
+  angie2:
+    container_name: angie2
+    image: ${COREX_IMAGE_REGISTRY:-ghcr.io/ne4u}/corex-plat-angie:${COREX_IMAGE_TAG:-main}
     build:
       context: .
-      dockerfile: haproxy/Dockerfile
+      dockerfile: angie/Dockerfile
+      args:
+        ANGIE_VERSION: ${ANGIE_VERSION:-1.12.6}
+        AWSLC_TAG: ${AWSLC_TAG:-v1.58.0}
+        XNGIN_REF: ${XNGIN_REF:-main}
     ports:
       - "8081:80"
       - "8444:443"
       - "8444:443/udp"
       - "8405:8404"
-      - "5556:5555"
-      - "10001:10000"
     volumes:
-      - ${DATA_DIR:-./data}/haproxy2:/app/data
+      - ${DATA_DIR:-./data}/angie2:/app/data
       - ${DATA_DIR:-./data}/certs:/app/certs
-      - haproxy2-run:/var/run
+      - xngin2-run:/run/xngin
     environment:
       - HA_ENABLED=true
-      - DATAPLANE_API_ENABLED=${DATAPLANE_API_ENABLED:-false}
-      - DATAPLANEAPI_USER=${DATAPLANE_API_USER:-admin}
-      - DATAPLANEAPI_PASS=${DATAPLANE_API_PASSWORD:-}
-      - HAPROXY_STATS_USER=${HAPROXY_STATS_USER:-}
-      - HAPROXY_STATS_PASS=${HAPROXY_STATS_PASS:-}
+      - ANGIE_STATS_USER=${ANGIE_STATS_USER:-}
+      - ANGIE_STATS_PASS=${ANGIE_STATS_PASS:-}
+      - REMOTE_NODE_API_USER=${REMOTE_NODE_API_USER:-}
+      - REMOTE_NODE_API_PASSWORD=${REMOTE_NODE_API_PASSWORD:-}
+      - REMOTE_NODE_API_DISABLED=${REMOTE_NODE_API_DISABLED:-}
       - KEEPALIVED_VIP=${KEEPALIVED_VIP:-}
       - KEEPALIVED_VIRTUAL_ROUTER_ID=${KEEPALIVED_VIRTUAL_ROUTER_ID:-51}
       - KEEPALIVED_PRIORITY=${KEEPALIVED_PRIORITY_2:-90}
@@ -89,17 +84,18 @@ services:
       - KEEPALIVED_PREEMPT=${KEEPALIVED_PREEMPT:-true}
       - KEEPALIVED_TRACK_SCRIPT=${KEEPALIVED_TRACK_SCRIPT:-}
       - KEEPALIVED_PEER_ADDRESSES=${KEEPALIVED_PEER_ADDRESSES:-}
-      - HAPROXY_PEER_NAME=corex2
-      - HAPROXY_PEER_PORT=${HAPROXY_PEER_PORT:-10000}
     restart: unless-stopped
     networks:
       corex-net:
         aliases:
-          - haproxy2
+          - angie2
     user: "0:0"
     cap_add:
       - NET_ADMIN
       - NET_RAW
+    depends_on:
+      policy-agent2:
+        condition: service_started
     ulimits:
       nofile:
         soft: 262144
@@ -107,8 +103,6 @@ services:
     sysctls:
       - net.core.somaxconn=65535
       - net.ipv4.tcp_max_syn_backlog=65535
-    # Cap the docker-json-file copy of HAProxy's stdout logs (same rotation
-    # as the primary corex service in docker-compose.yml).
     logging:
       driver: json-file
       options:
@@ -116,22 +110,27 @@ services:
         max-file: "3"
 
   # -------------------------------------------------------------------------
-  # coraza-spoa2 — second Coraza SPOA instance
+  # policy-agent2 — angie2's XNAP agent (own socket volume, own data)
   # -------------------------------------------------------------------------
-  coraza-spoa2:
-    image: ghcr.io/corazawaf/coraza-spoa:0.9.1
-    command: ["/coraza-spoa", "--config", "/app/data/coraza-spoa.yaml"]
+  policy-agent2:
+    container_name: policy-agent2
+    image: ${COREX_IMAGE_REGISTRY:-ghcr.io/ne4u}/corex-plat-policy-agent:${COREX_IMAGE_TAG:-main}
+    build:
+      context: ./policy-agent
+      dockerfile: Dockerfile
+      args:
+        XNGIN_REF: ${XNGIN_REF:-main}
     user: "0:0"
-    depends_on:
-      coraza-spoa-init:
-        condition: service_completed_successfully
     volumes:
-      - ${DATA_DIR:-./data}/haproxy:/app/data
+      - ${DATA_DIR:-./data}/angie2:/app/data
+      - xngin2-run:/run/xngin
+    environment:
+      - POLICY_AGENT_DEBUG_LISTEN=tcp:0.0.0.0:9200
     restart: unless-stopped
     networks:
       corex-net:
         aliases:
-          - coraza-spoa2
+          - policy-agent2
 
   # -------------------------------------------------------------------------
   # valkey-replica — replica of the primary valkey
@@ -176,17 +175,18 @@ services:
       - corex-net
 
   # -------------------------------------------------------------------------
-  # api — add HA env vars so the backend knows HA is on
+  # api — HA inventory + sentinel envs. HAPROXY_INSTANCES keeps its name
+  # (the value now points at receiver URLs, not the dataplane API).
   # -------------------------------------------------------------------------
   api:
     environment:
       - HA_ENABLED=true
-      - HAPROXY_INSTANCES=${HAPROXY_INSTANCES:-corex=https://haproxy:5555/v3,corex2=https://haproxy2:5555/v3}
-      - HAPROXY_PEER_PORT=${HAPROXY_PEER_PORT:-10000}
+      - HAPROXY_INSTANCES=${HAPROXY_INSTANCES:-angie=http://angie:9100;angie2=http://angie2:9100}
+      - REMOTE_NODE_API_USER=${REMOTE_NODE_API_USER:-}
+      - REMOTE_NODE_API_PASSWORD=${REMOTE_NODE_API_PASSWORD:-}
       - VALKEY_SENTINEL_ENABLED=true
       - VALKEY_SENTINEL_HOSTS=${VALKEY_SENTINEL_HOSTS:-valkey-sentinel:26379}
       - VALKEY_SENTINEL_SERVICE=${VALKEY_SENTINEL_SERVICE:-mymaster}
-      - CORAZA_SPOA_TARGETS=${CORAZA_SPOA_TARGETS_HA:-coraza-spoa:9000,coraza-spoa2:9000}
 
 volumes:
-  haproxy2-run:
+  xngin2-run:

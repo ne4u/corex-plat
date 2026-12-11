@@ -246,7 +246,7 @@ export default function SystemSettings() {
       const a = document.createElement('a')
       a.href = url
       const ts = new Date().toISOString().replace(/[:.]/g, '').slice(0, 14)
-      a.download = `haproxy-manager-export-${ts}.zip`
+      a.download = `corex-manager-export-${ts}.zip`
       document.body.appendChild(a)
       a.click()
       document.body.removeChild(a)

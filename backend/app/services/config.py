@@ -16,8 +16,8 @@ from ..schemas.config import (
     ConfigRevertResponse,
     ConfigSnapshotRollbackResponse,
 )
-from ..services.coraza_config import generate_coraza_spoa_config
-from ..services.haproxy import generate_config, generate_coraza_spoe_config
+from ..services.angie import generate_config
+from ..services.policy_agent import generate_bundle
 from ..services.settings import get_setting, set_setting
 from ..services.tasks import get_task, queue_task
 
@@ -48,33 +48,14 @@ def _read_current_config(path: str) -> str:
 
 def _config_status_data(db: Session) -> tuple[bool, dict[str, str], dict[str, str]]:
     cfg = get_settings()
+    # Two generated artifacts replace the old haproxy.cfg/coraza.cfg/
+    # coraza-spoa.yaml/risk_rules_data.lua/varnish.vcl set: the policy-agent
+    # bundle carries WAF profiles, security rules, lists, rate limits, and
+    # risk config as JSON; angie.conf carries caching (proxy_cache zones).
     files: list[tuple[str, str, Any]] = [
-        ("haproxy.cfg", cfg.HAPROXY_CONFIG_PATH, generate_config),
+        ("angie.conf", cfg.ANGIE_CONFIG_PATH, generate_config),
+        ("policy-agent.json", cfg.POLICY_AGENT_CONFIG_PATH, generate_bundle),
     ]
-    if cfg.CORAZA_SPOA_ENABLED:
-        files.append(("coraza.cfg", cfg.CORAZA_SPOE_CONFIG_PATH, generate_coraza_spoe_config))
-        files.append(("coraza-spoa.yaml", cfg.CORAZA_SPOA_CONFIG_PATH, generate_coraza_spoa_config))
-
-    # Risk rules data file (Lua) — compared so that risk ruleset changes
-    # (e.g. density amplification) show as unapplied and trigger the banner.
-    try:
-        from ..services.risk_scoring import _risk_rules_data_path, generate_risk_rules_data
-
-        files.append(("risk_rules_data.lua", _risk_rules_data_path(), generate_risk_rules_data))
-    except Exception:
-        pass  # risk scoring not configured — skip
-
-    # Disk cache VCL is generated and applied alongside HAProxy config, so it
-    # must also be compared for the "unapplied changes" banner and diff.
-    disk_cache_on = get_setting(db, "disk_cache_enabled", str(cfg.DISK_CACHE_ENABLED)).lower() in ("true", "1", "yes")
-    if disk_cache_on:
-        from ..models.models import CacheConfig
-
-        any_disk = db.query(CacheConfig).filter(CacheConfig.disk_cache_enabled == True).first()  # noqa: E712
-        if any_disk:
-            from ..services.varnish import generate_vcl as generate_varnish_vcl
-
-            files.append(("varnish.vcl", cfg.VARNISH_VCL_PATH, generate_varnish_vcl))
 
     # MCP Gateway config bundle — compared as decrypted plaintext because
     # Fernet uses a random IV (ciphertext comparison would always show a diff).
@@ -295,19 +276,8 @@ def preview_all_configs(db: Session) -> dict[str, str]:
     """
     cfg = get_settings()
     configs: dict[str, str] = {}
-    configs["haproxy.cfg"] = generate_config(db)
-    if cfg.CORAZA_SPOA_ENABLED:
-        configs["coraza.cfg"] = generate_coraza_spoe_config(db)
-        configs["coraza-spoa.yaml"] = generate_coraza_spoa_config(db)
-    disk_cache_on = get_setting(db, "disk_cache_enabled", str(cfg.DISK_CACHE_ENABLED)).lower() in ("true", "1", "yes")
-    if disk_cache_on:
-        from ..models.models import CacheConfig
-
-        any_disk = db.query(CacheConfig).filter(CacheConfig.disk_cache_enabled == True).first()  # noqa: E712
-        if any_disk:
-            from ..services.varnish import generate_vcl as generate_varnish_vcl
-
-            configs["varnish.vcl"] = generate_varnish_vcl(db)
+    configs["angie.conf"] = generate_config(db)
+    configs["policy-agent.json"] = generate_bundle(db)
     mcp_on = get_setting(db, "mcp_gateway_enabled", str(cfg.MCP_GATEWAY_ENABLED)).lower() in ("true", "1", "yes")
     if mcp_on:
         try:
@@ -414,6 +384,6 @@ def get_config_diff(db: Session) -> dict:
     return {
         "unapplied": unapplied,
         "diff": "\n\n".join(parts),
-        "current": current.get("haproxy.cfg", ""),
-        "generated": generated.get("haproxy.cfg", ""),
+        "current": current.get("angie.conf", ""),
+        "generated": generated.get("angie.conf", ""),
     }

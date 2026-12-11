@@ -7,9 +7,9 @@ import useApiList from '../hooks/useApiList'
 import Modal from '../components/Modal'
 import { IconButton } from '../components/ui'
 import LabelWithTooltip from '../components/LabelWithTooltip'
-import HaproxyOptionsEditor, { HaproxyOption } from '../components/HaproxyOptionsEditor'
+import OptionsEditor, { CorexOption } from '../components/OptionsEditor'
 
-const initialBackend = { name: '', mode: 'http', protocol: 'http', algorithm: 'roundrobin', sticky_sessions: false, cookie_name: '', balance_args: '', health_check_enabled: true, health_check_interval: 2000, health_check_uri: '/', health_check_method: 'GET', health_check_expect_status: '', health_check_expect_body: '', retries: 3, redispatch: false, timeout_queue: null, timeout_check: null, timeout_tunnel: null, http_reuse: null as any, fullconn: null, stick_table: false, stick_table_size: '1m', stick_table_expire: '30m', stick_table_type: 'ip', resolvers: '', host_header: '', restore_client_ip: false, client_ip_header: 'X-Forwarded-For', fcgi_app_id: null as number | null, options: { compression_algorithm: 'none' } as any, haproxy_options: [] as HaproxyOption[] }
+const initialBackend = { name: '', mode: 'http', protocol: 'http', algorithm: 'roundrobin', sticky_sessions: false, cookie_name: '', balance_args: '', health_check_enabled: true, health_check_interval: 2000, health_check_uri: '/', health_check_method: 'GET', health_check_expect_status: '', health_check_expect_body: '', retries: 3, redispatch: false, timeout_queue: null, timeout_check: null, timeout_tunnel: null, http_reuse: null as any, fullconn: null, stick_table: false, stick_table_size: '1m', stick_table_expire: '30m', stick_table_type: 'ip', resolvers: '', host_header: '', restore_client_ip: false, client_ip_header: 'X-Forwarded-For', fcgi_app_id: null as number | null, options: { compression_algorithm: 'none' } as any, haproxy_options: [] as CorexOption[] }
 const initialServer = { name: '', address: '127.0.0.1', port: 80, weight: 100, maxconn: 1000, check: true, backup: false, inter: null, rise: null, fall: null, slowstart: null, maxqueue: null, ssl: false, verify: 'none', verifyhost: '', ca_certificate_id: null as number | null, client_certificate_id: null as number | null, ciphers: '', alpn: '', sni: '', check_ssl: false, check_sni: '', check_port: null, send_proxy: false, send_proxy_v2: false, resolve: false, init_addr: '', agent_check: false, agent_port: null, track: '', protocol: 'http' }
 
 export default function Backends() {
@@ -397,7 +397,7 @@ export default function Backends() {
               )}
             </div>
           )}
-          <HaproxyOptionsEditor
+          <OptionsEditor
             scope="backend"
             value={form.haproxy_options || []}
             onChange={(opts) => setForm({ ...form, haproxy_options: opts })}

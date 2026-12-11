@@ -33,14 +33,29 @@ class Settings(BaseSettings):
     HAPROXY_MASTER_SOCKET_PATH: str = "/var/run/haproxy-master.sock"
     CERT_DIR: str = "certs"
 
-    # HAProxy Data Plane API
-    DATAPLANE_API_URL: str = "https://haproxy:5555/v3"
-    DATAPLANE_API_USER: str = "admin"
-    DATAPLANE_API_PASSWORD: str | None = None
-    DATAPLANE_API_ENABLED: bool = True
-    # Optional CA bundle path for verifying the Data Plane API TLS cert.
+    # Angie data plane (corex_plat replaces HAProxy)
+    ANGIE_CONFIG_PATH: str = "data/angie.conf"
+    ANGIE_API_URL: str = "http://angie:8404/status/"
+    ANGIE_CONTAINER_NAME: str = "angie"
+    ANGIE_BINARY_PATH: str = "/usr/sbin/angie"
+
+    # Unified policy agent (replaces coraza-spoa)
+    POLICY_AGENT_CONFIG_PATH: str = "data/policy-agent.json"
+    POLICY_AGENT_LOG_PATH: str = "data/policy-agent.log"
+    POLICY_AGENT_SOCKET: str = "unix:/run/xngin/policy.sock"
+    POLICY_AGENT_CONTAINER_NAME: str = "policy-agent"
+    # Agent debug/state API — System → Zones viewer reads agent tables.
+    POLICY_AGENT_DEBUG_URL: str = "http://policy-agent:9200"
+
+    # Remote dataplane-node API (HA config push / health — implemented by the
+    # policy-agent's admin endpoint on each remote node; see services/dataplane.py)
+    REMOTE_NODE_API_URL: str = "http://angie:9100"
+    REMOTE_NODE_API_USER: str | None = None
+    REMOTE_NODE_API_PASSWORD: str | None = None
+    REMOTE_NODE_API_ENABLED: bool = True
+    # Optional CA bundle path for verifying the remote node API TLS cert.
     # If unset, TLS verification is skipped (self-signed internal cert).
-    DATAPLANE_API_CA_BUNDLE: str | None = None
+    REMOTE_NODE_API_CA_BUNDLE: str | None = None
 
     # acme.sh
     ACME_SH_ENABLED: bool = True
@@ -78,14 +93,14 @@ class Settings(BaseSettings):
     # Metrics
     # 100k is a sane default for a high-throughput LB (e.g. 80k RPS with
     # sub-second backend latency and headroom). Tune down on small hosts.
-    HAPROXY_MAXCONN: int = 100000
+    ANGIE_MAXCONN: int = 65535  # events.worker_connections
     METRICS_SAMPLE_INTERVAL_SECONDS: int = 30
     METRICS_RETENTION_DAYS: int = 7
 
     # WAF metrics
     CORAZA_SPOA_LOG_PATH: str = "data/coraza-spoa.log"
     CORAZA_SPOA_CONFIG_PATH: str = "data/coraza-spoa.yaml"
-    CORAZA_SPOA_AUTO_RESTART: bool = True
+    POLICY_AGENT_AUTO_RESTART: bool = True
 
     # Cap CAPTCHA service
     CAPTCHA_SERVICE_URL: str = "http://cap:3000"
@@ -416,9 +431,8 @@ class Settings(BaseSettings):
     COREX_POD_NAME: str = ""
     COREX_POD_NAMESPACE: str = ""
     # Container names within the sidecar Pod (used for exec/log targeting).
-    K8S_HAPROXY_CONTAINER: str = "corex"
-    K8S_CORAZA_CONTAINER: str = "coraza-spoa"
-    K8S_VARNISH_CONTAINER: str = "varnish"
+    K8S_ANGIE_CONTAINER: str = "angie"
+    K8S_AGENT_CONTAINER: str = "policy-agent"
     K8S_VECTOR_CONTAINER: str = "vector"
 
     # HAProxy DNS resolver — emitted in generated haproxy.cfg as

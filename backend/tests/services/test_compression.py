@@ -8,8 +8,13 @@ Rust Lua module, which is loaded globally when the single `compression_enabled`
 toggle is on.
 """
 
+import pytest
+
+pytestmark = pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
+
 from app.services import haproxy
 from tests.factories import make_backend, make_server
+
 
 
 def test_no_compression_by_default(db):

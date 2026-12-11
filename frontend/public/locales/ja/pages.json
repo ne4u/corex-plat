@@ -25,18 +25,18 @@
     "systemHealth": "システムヘルス",
     "configPreview": "設定プレビュー",
     "healthChecks": {
-      "haproxySocket": "coreXソケット",
       "valkeyRedis": "Valkey/Redis",
       "docker": "Docker",
       "geoipDatabases": "GeoIPデータベース",
-      "corazaSpoa": "Coraza SPOA",
       "countryDb": "国DB",
       "cityDb": "都市DB",
       "asnDb": "ASN DB",
       "enabled": "有効",
       "disabled": "無効",
       "available": "利用可能",
-      "notAvailable": "利用不可"
+      "notAvailable": "利用不可",
+      "angieApi": "coreXソケット",
+      "policyAgent": "Coraza SPOA"
     },
     "serverTableHeaders": {
       "backend": "バックエンド",
@@ -92,10 +92,10 @@
       "bytesOut": "送信バイト数"
     },
     "statusSource": {
-      "haproxy": "フロントエンド",
       "backend": "バックエンド",
-      "haproxyTooltip": "HAProxy が生成したステータス（セキュリティルール、レート制限、WAF、バックエンドなしなど）",
-      "backendTooltip": "バックエンドサーバーから返されたステータス"
+      "backendTooltip": "バックエンドサーバーから返されたステータス",
+      "edge": "フロントエンド",
+      "edgeTooltip": "HAProxy が生成したステータス（セキュリティルール、レート制限、WAF、バックエンドなしなど）"
     },
     "expandedFields": {
       "fullPath": "フルパス:",
@@ -198,9 +198,9 @@
   },
   "metrics": {
     "tabs": {
-      "haproxy": "coreX",
       "waf": "WAF",
-      "bandwidth": "節約帯域幅"
+      "bandwidth": "節約帯域幅",
+      "dataplane": "coreX"
     },
     "failedToLoadMetrics": "メトリクスの読み込みに失敗しました",
     "bandwidthSaved": "節約帯域幅",
@@ -239,8 +239,8 @@
       "backDenials": "バック拒否数"
     },
     "processCharts": {
-      "haproxyCpuLoad": "coreX CPU負荷",
-      "haproxyMemoryUsage": "coreXメモリ使用量"
+      "dataplaneCpuLoad": "coreX CPU負荷",
+      "dataplaneMemoryUsage": "coreXメモリ使用量"
     },
     "serverStatusTable": {
       "title": "サーバーステータス",
@@ -1526,15 +1526,15 @@
     "health": {
       "title": "WAFヘルス",
       "status": "ステータス:",
-      "spoaReachable": "SPOA到達可能:",
-      "spoaLatency": "SPOAレイテンシ:",
       "configPresent": "設定存在:",
       "logPresent": "ログ存在:",
       "configGenerated": "設定生成済み:",
-      "spoaTargets": "SPOAターゲット:",
       "lastError": "最終エラー:",
       "lastLogLine": "最終ログ行:",
-      "unableToLoad": "WAFヘルスを読み込めません。"
+      "unableToLoad": "WAFヘルスを読み込めません。",
+      "agentReachable": "SPOA到達可能:",
+      "agentLatency": "SPOAレイテンシ:",
+      "agentSocket": "SPOAターゲット:"
     },
     "tooltips": {
       "name": "このWAFルールセットの表示名。",
@@ -1601,11 +1601,11 @@
     "loadingEllipsis": "読み込み中…",
     "health": {
       "status": "ステータス",
-      "spoaReachable": "SPOA到達可能",
       "configPresent": "設定存在",
       "logPresent": "ログ存在",
       "lastError": "最終エラー",
-      "latestLogLine": "最新ログ行"
+      "latestLogLine": "最新ログ行",
+      "agentReachable": "SPOA到達可能"
     },
     "error": "エラー",
     "filterWafEvents": "WAFイベントをフィルタ...",
@@ -3110,28 +3110,6 @@
       "saveFailed": "Failed to save trusted source lists."
     }
   },
-  "haproxyOptionsEditor": {
-    "title": "高度なcoreXオプション",
-    "closeCatalog": "カタログを閉じる",
-    "addFromCatalog": "カタログから追加",
-    "searchPlaceholder": "オプションを検索...",
-    "noMatching": "一致するオプションがありません.",
-    "noOptions": "No advanced options. Click \"Add from Catalog\" or add a custom option.",
-    "target": "ターゲット",
-    "targetSection": "セクション",
-    "targetBindLine": "Bind行",
-    "directive": "ディレクティブ",
-    "directivePlaceholder": "tune.bufsize",
-    "valuePlaceholder": "16384",
-    "removeOption": "オプション削除",
-    "addCustomOption": "+ カスタムオプション追加",
-    "tooltips": {
-      "target": "Where to emit this HAProxy option: the main section or the bind line of a listener.",
-      "directive": "The HAProxy keyword, e.g. tune.bufsize, option redispatch, or timeout connect.",
-      "value": "ディレクティブの引数または値; ブールまたはデフォルトのみのオプションの場合は空のままにします。",
-      "enabled": "Turn this advanced option on or off in the generated HAProxy configuration."
-    }
-  },
   "riskScoring": {
     "title": "Risk Scoring",
     "addRule": "Add Rule",
@@ -3305,5 +3283,27 @@
     "loading": "読み込み中…",
     "addValue": "「{{value}}」を追加",
     "noOptions": "候補なし"
+  },
+  "optionsEditor": {
+    "title": "高度なcoreXオプション",
+    "closeCatalog": "カタログを閉じる",
+    "addFromCatalog": "カタログから追加",
+    "searchPlaceholder": "オプションを検索...",
+    "noMatching": "一致するオプションがありません.",
+    "noOptions": "No advanced options. Click \"Add from Catalog\" or add a custom option.",
+    "target": "ターゲット",
+    "targetSection": "セクション",
+    "targetBindLine": "Bind行",
+    "directive": "ディレクティブ",
+    "directivePlaceholder": "tune.bufsize",
+    "valuePlaceholder": "16384",
+    "removeOption": "オプション削除",
+    "addCustomOption": "+ カスタムオプション追加",
+    "tooltips": {
+      "target": "Where to emit this HAProxy option: the main section or the bind line of a listener.",
+      "directive": "The HAProxy keyword, e.g. tune.bufsize, option redispatch, or timeout connect.",
+      "value": "ディレクティブの引数または値; ブールまたはデフォルトのみのオプションの場合は空のままにします。",
+      "enabled": "Turn this advanced option on or off in the generated HAProxy configuration."
+    }
   }
 }

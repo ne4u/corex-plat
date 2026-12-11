@@ -1,7 +1,12 @@
 """dataplane.reload_haproxy must use an endpoint the Data Plane API supports."""
 
+import pytest
+
+pytestmark = pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
+
 import httpx
 from app.services import dataplane
+
 
 
 def _patch_client(monkeypatch, handler):

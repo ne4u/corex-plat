@@ -54,7 +54,8 @@ class TestDeployDockerTargetUnchanged:
         assert deploy_module.DEFAULT_REMOTE_PATH == "/opt/corex_manager"
         assert deploy_module.MANIFEST_FILENAME == ".deploy-manifest.json"
         assert "api" in deploy_module.BUILDABLE_SERVICES
-        assert "corex" in deploy_module.BUILDABLE_SERVICES
+        assert "angie" in deploy_module.BUILDABLE_SERVICES
+        assert "policy-agent" in deploy_module.BUILDABLE_SERVICES
         assert "frontend" in deploy_module.BUILDABLE_SERVICES
         assert "docker-compose.yml" in deploy_module.FULL_REDEPLOY_PATHS
 
@@ -65,7 +66,8 @@ class TestDeployDockerTargetUnchanged:
         assert "backend/Dockerfile" in paths["api"]["rebuild"]
         assert "requirements.txt" in paths["api"]["rebuild"]
         assert "backend/app/" in paths["api"]["restart"]
-        assert "haproxy/" in paths["corex"]["rebuild"]
+        assert "angie/" in paths["angie"]["rebuild"]
+        assert "policy-agent/" in paths["policy-agent"]["rebuild"]
         assert "frontend/" in paths["frontend"]["rebuild"]
 
     def test_rsync_excludes_unchanged(self, deploy_module):
@@ -136,7 +138,8 @@ class TestDeployDockerTargetUnchanged:
         assert hasattr(deploy_module, "K8S_SERVICE_TO_IMAGE_KEY")
         assert hasattr(deploy_module, "K8S_IMAGE_NAMES")
         assert "api" in deploy_module.K8S_SERVICE_TO_IMAGE_KEY
-        assert "corex" in deploy_module.K8S_SERVICE_TO_IMAGE_KEY
+        assert "angie" in deploy_module.K8S_SERVICE_TO_IMAGE_KEY
+        assert "policy-agent" in deploy_module.K8S_SERVICE_TO_IMAGE_KEY
         assert "frontend" in deploy_module.K8S_SERVICE_TO_IMAGE_KEY
 
 

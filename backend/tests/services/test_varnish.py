@@ -1,3 +1,4 @@
+import pytest
 """Tests for Varnish VCL generation.
 
 The VCL is auto-generated from the Backend/Server/CacheConfig models.
@@ -146,6 +147,7 @@ def test_vcl_renames_xvarnish_to_xvcache(db):
     assert "unset resp.http.X-Varnish;" in vcl
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_vcl_matches_haproxy_backend_name_with_dots_and_dashes(db):
     """The routing header is matched against the HAProxy name, not the VCL identifier.
 

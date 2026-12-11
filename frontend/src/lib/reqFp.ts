@@ -69,7 +69,7 @@ const TYPE_CODES: Record<string, string> = {
   o: 'object', l: 'list',
 }
 
-// Base62 charset used by the HAProxy req_fp Lua module.
+// Base62 charset used by the policy agent's req_fp fingerprint.
 // Path bytes are treated as a big-endian integer and encoded in base62.
 const B62_CHARS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'
 

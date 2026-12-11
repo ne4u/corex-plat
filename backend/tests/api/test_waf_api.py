@@ -3,7 +3,7 @@ from datetime import UTC, datetime
 
 import pytest
 from app.models.models import WafMetric, WafRule
-from app.services import coraza_config
+from app.services import coraza_config, policy_agent
 from tests.factories import (
     make_backend,
     make_listener,
@@ -249,7 +249,7 @@ def test_waf_rule_refresh_rule_set_success(client, db, tmp_path, monkeypatch):
     mock_resp.raise_for_status = MagicMock()
 
     with patch("app.services.rule_set_downloader.requests.get", return_value=mock_resp):
-        with patch("app.services.coraza_config.write_coraza_spoa_config"):
+        with patch("app.services.policy_agent.write_bundle"):
             res = client.post(f"/api/v1/waf/rules/{rule.id}/refresh-rule-set")
 
     assert res.status_code == 200
@@ -270,19 +270,20 @@ def test_waf_rule_refresh_rule_set_no_url(client, db):
     assert res.status_code == 400
 
 
-def test_waf_health(client, db, temp_coraza_paths, monkeypatch):
-    monkeypatch.setattr(coraza_config, "write_coraza_spoa_config", lambda db, restart=False: "")
+def test_waf_health(client, db, temp_agent_paths, monkeypatch):
+    from app.services import policy_agent
+    monkeypatch.setattr(policy_agent, "write_bundle", lambda db, restart=False: "")
     res = client.get("/api/v1/waf/health")
     assert res.status_code == 200
     data = res.json()
     assert data["status"] in ("ok", "degraded")
-    assert "coraza_spoa_reachable" in data
+    assert "agent_reachable" in data
     assert "config_present" in data
     assert "log_present" in data
 
 
-def test_waf_logs(client, temp_coraza_paths):
-    log_path = temp_coraza_paths["log"]
+def test_waf_logs(client, temp_agent_paths):
+    log_path = temp_agent_paths["log"]
     with open(log_path, "w") as f:
         f.write('{"action":"deny"}\n')
     res = client.get("/api/v1/waf/logs")
@@ -292,11 +293,11 @@ def test_waf_logs(client, temp_coraza_paths):
     assert data["events"][0]["raw"] == '{"action":"deny"}'
 
 
-def test_waf_logs_coraza_spoa_match_format(client, temp_coraza_paths):
+def test_waf_logs_coraza_spoa_match_format(client, temp_agent_paths):
     """Coraza SPOA main emits zerolog JSON with a nested "match" object."""
     import json
 
-    log_path = temp_coraza_paths["log"]
+    log_path = temp_agent_paths["log"]
     line = json.dumps(
         {
             "level": "error",
@@ -780,7 +781,7 @@ def test_crs_download_success(client, db, tmp_path, monkeypatch):
         "app.services.crs_downloader.requests.get",
         side_effect=[_mock_github_api("v4.0.0"), _mock_zip_response(zip_bytes)],
     ):
-        with patch("app.services.coraza_config.write_coraza_spoa_config"):
+        with patch("app.services.policy_agent.write_bundle"):
             res = client.post("/api/v1/waf/crs/download")
 
     assert res.status_code == 200
@@ -876,7 +877,7 @@ def test_crs_rollback_success(client, db, tmp_path, monkeypatch):
     )
     set_setting(db, "crs_active_version", "4.0.0")
 
-    with patch("app.services.coraza_config.write_coraza_spoa_config"):
+    with patch("app.services.policy_agent.write_bundle"):
         res = client.post("/api/v1/waf/crs/rollback/1")
 
     assert res.status_code == 200
@@ -1076,16 +1077,16 @@ def test_reorder_waf_exceptions(client, db):
 
 
 def test_exception_order_changes_generated_config(client, db):
-    """Reordering exceptions must change the emitted Coraza directives."""
+    """Reordering exceptions must change the emitted agent bundle directives."""
     listener = make_listener(db)
     make_waf_rule(db, name="waf-ordered", listener_id=listener.id)
     make_waf_exception(db, name="ex-first", rule_id="942100")
     make_waf_exception(db, name="ex-second", rule_id="942110")
     from app.models.models import WafException
 
-    before = coraza_config.generate_coraza_spoa_config(db)
+    before = policy_agent.generate_bundle(db)
     exceptions = client.get("/api/v1/waf-exceptions").json()
     client.put("/api/v1/waf-exceptions/reorder", json={"ordered_ids": [e["id"] for e in reversed(exceptions)]})
-    after = coraza_config.generate_coraza_spoa_config(db)
+    after = policy_agent.generate_bundle(db)
     assert before != after
     assert db.query(WafException).count() == 2

@@ -10,6 +10,23 @@ from tests.factories import (
 )
 
 
+def _gen(db):
+    """Flatten per-listener directive blocks into one string (assertion helper).
+
+    ``generate_coraza_spoa_config`` produced a single YAML document; the
+    agent bundle now carries ``per_listener_directives`` — the same SecLang
+    bodies keyed by listener. Joining them reproduces the old haystack.
+    """
+    return "\n".join(d for _, d in coraza_config.per_listener_directives(db))
+
+
+def _listener_cfg(db, listener_id):
+    for lid, directives in coraza_config.per_listener_directives(db):
+        if lid == listener_id:
+            return directives
+    return ""
+
+
 def test_rules_for_listener_empty(db):
     listener = make_listener(db)
     assert coraza_config.rules_for_listener(db, listener.id) == []
@@ -63,45 +80,41 @@ def test_rules_for_listener_disabled_excluded(db):
     assert coraza_config.rules_for_listener(db, listener.id) == []
 
 
-def test_coraza_app_for_listener_specific(db):
+def test_waf_profile_for_listener_specific(db):
     backend = make_backend(db)
     listener = make_listener(db, backend=backend)
     make_waf_rule(db, name="specific", listener_id=listener.id)
-    assert coraza_config.coraza_app_for_listener(listener.id, db) == f"haproxy-waf-listener-{listener.id}"
+    assert coraza_config.waf_profile_for_listener(listener.id, db) == f"listener_{listener.id}"
 
 
-def test_coraza_app_for_listener_global(db):
+def test_waf_profile_for_listener_global(db):
     backend = make_backend(db)
     listener = make_listener(db, backend=backend)
     make_waf_rule(db, name="global", listener_id=None)
-    assert coraza_config.coraza_app_for_listener(listener.id, db) == f"haproxy-waf-listener-{listener.id}"
+    assert coraza_config.waf_profile_for_listener(listener.id, db) == f"listener_{listener.id}"
 
 
-def test_coraza_app_for_listener_no_rules(db):
+def test_waf_profile_for_listener_no_rules(db):
     backend = make_backend(db)
     listener = make_listener(db, backend=backend)
-    assert coraza_config.coraza_app_for_listener(listener.id, db) == "haproxy-waf"
+    assert coraza_config.waf_profile_for_listener(listener.id, db) == "default"
 
 
-def test_generate_coraza_spoa_config_no_rules(db):
-    cfg = coraza_config.generate_coraza_spoa_config(db)
-    assert "default_application: haproxy-waf" in cfg
-    assert "- name: haproxy-waf" in cfg
-    assert "SecRuleEngine Off" in cfg
+def test_per_listener_directives_no_rules(db):
+    assert coraza_config.per_listener_directives(db) == []
 
 
-def test_generate_coraza_spoa_config_per_listener_app(db):
+def test_per_listener_directives_per_listener_block(db):
     backend = make_backend(db)
     listener = make_listener(db, backend=backend)
     make_server(db, backend.id)
     make_waf_rule(db, name="waf", listener_id=listener.id)
-    cfg = coraza_config.generate_coraza_spoa_config(db)
-    assert f"- name: haproxy-waf-listener-{listener.id}" in cfg
+    cfg = _listener_cfg(db, listener.id)
     assert "Include @owasp_crs/*.conf" in cfg
     assert "Include @coraza.conf-recommended" in cfg
 
 
-def test_generate_coraza_spoa_config_rate_limit(db):
+def test_per_listener_directives_rate_limit(db):
     backend = make_backend(db)
     listener = make_listener(db, backend=backend)
     make_waf_rule(
@@ -113,7 +126,7 @@ def test_generate_coraza_spoa_config_rate_limit(db):
         rate_window_seconds=60,
         rate_action="block",
     )
-    cfg = coraza_config.generate_coraza_spoa_config(db)
+    cfg = _gen(db)
     # Coraza's setvar only supports the TX collection, so IP-based rate rules
     # are intentionally not emitted from the Coraza config.
     assert "initcol:ip" not in cfg
@@ -121,7 +134,7 @@ def test_generate_coraza_spoa_config_rate_limit(db):
     assert "setvar:ip" not in cfg
 
 
-def test_generate_coraza_spoa_config_scope_checks(db):
+def test_per_listener_directives_scope_checks(db):
     backend = make_backend(db)
     listener = make_listener(db, backend=backend)
     make_waf_rule(
@@ -132,7 +145,7 @@ def test_generate_coraza_spoa_config_scope_checks(db):
         http_methods="GET,PUT,POST,DELETE",
         content_types="application/json",
     )
-    cfg = coraza_config.generate_coraza_spoa_config(db)
+    cfg = _gen(db)
     assert "!@beginsWith /api" in cfg
     # http_methods feeds tx.allowed_methods (CRS rule 911100) instead of a
     # scope skip — listed methods are allowed, others are denied by CRS.
@@ -146,7 +159,7 @@ def test_allowed_methods_not_set_without_http_methods(db):
     backend = make_backend(db)
     listener = make_listener(db, backend=backend)
     make_waf_rule(db, name="waf", listener_id=listener.id)
-    cfg = coraza_config.generate_coraza_spoa_config(db)
+    cfg = _gen(db)
     assert "tx.allowed_methods" not in cfg
 
 
@@ -155,11 +168,11 @@ def test_allowed_methods_subsets_of_defaults_emit_nothing(db):
     backend = make_backend(db)
     listener = make_listener(db, backend=backend)
     make_waf_rule(db, name="waf", listener_id=listener.id, http_methods="GET,POST")
-    cfg = coraza_config.generate_coraza_spoa_config(db)
+    cfg = _gen(db)
     assert "tx.allowed_methods" not in cfg
 
 
-def test_generate_coraza_spoa_config_exceptions(db):
+def test_per_listener_directives_exceptions(db):
     backend = make_backend(db)
     listener = make_listener(db, backend=backend)
     rule = make_waf_rule(db, name="waf", listener_id=listener.id)
@@ -174,7 +187,7 @@ def test_generate_coraza_spoa_config_exceptions(db):
         zone="ARGS",
         variable="foo",
     )
-    cfg = coraza_config.generate_coraza_spoa_config(db)
+    cfg = _gen(db)
     assert "SecRuleRemoveById 123" in cfg
     assert "SecRuleRemoveByTag sqli" in cfg
     assert "SecRuleRemoveByMsg xss" in cfg
@@ -195,7 +208,7 @@ def test_exception_conditional_remove_by_id(db):
         condition_operator="equals",
         condition_value="10.0.0.1",
     )
-    cfg = coraza_config.generate_coraza_spoa_config(db)
+    cfg = _gen(db)
     assert "ctl:ruleRemoveById=942100" in cfg
     assert 'REMOTE_ADDR "@streq 10.0.0.1"' in cfg
     # Should NOT emit the unconditional SecRuleRemoveById
@@ -218,7 +231,7 @@ def test_exception_conditional_allow_by_id(db):
         condition_operator="regex",
         condition_value="^192.168.",
     )
-    cfg = coraza_config.generate_coraza_spoa_config(db)
+    cfg = _gen(db)
     assert "ctl:ruleRemoveTargetById=942100;ARGS:foo" in cfg
     assert 'REMOTE_ADDR "@rx ^192.168."' in cfg
 
@@ -237,7 +250,7 @@ def test_exception_conditional_remove_by_tag(db):
         condition_operator="equals",
         condition_value="GET",
     )
-    cfg = coraza_config.generate_coraza_spoa_config(db)
+    cfg = _gen(db)
     assert "ctl:ruleRemoveByTag=sqli" in cfg
     assert 'REQUEST_METHOD "@streq GET"' in cfg
 
@@ -257,7 +270,7 @@ def test_exception_matcher_only(db):
         matcher="contains",
         value="bar",
     )
-    cfg = coraza_config.generate_coraza_spoa_config(db)
+    cfg = _gen(db)
     assert "ctl:ruleRemoveTargetById=942100;ARGS:foo" in cfg
     assert 'ARGS:foo "@contains bar"' in cfg
 
@@ -280,7 +293,7 @@ def test_exception_conditional_with_matcher(db):
         condition_operator="equals",
         condition_value="10.0.0.1",
     )
-    cfg = coraza_config.generate_coraza_spoa_config(db)
+    cfg = _gen(db)
     assert "chain" in cfg
     assert 'REMOTE_ADDR "@streq 10.0.0.1"' in cfg
     assert 'ARGS:foo "@contains bar"' in cfg
@@ -307,7 +320,7 @@ def test_exception_global_appears_in_config(db):
         condition_operator="regex",
         condition_value=r"^\/upload\?n\=.+$",
     )
-    cfg = coraza_config.generate_coraza_spoa_config(db)
+    cfg = _gen(db)
     assert "ctl:ruleRemoveByTag=OWASP_CRS" in cfg
     # _escape_pattern doubles backslashes, so the emitted regex has literal \\.
     assert r'REQUEST_URI "@rx ^\\/upload\\?n\\=.+$"' in cfg
@@ -333,7 +346,7 @@ def test_exception_conditional_remove_all_rules(db):
         condition_operator="contains",
         condition_value="/upload?n=",
     )
-    cfg = coraza_config.generate_coraza_spoa_config(db)
+    cfg = _gen(db)
     assert "ctl:ruleEngine=Off" in cfg
     assert 'REQUEST_URI "@contains /upload?n="' in cfg
     # Must precede CRS includes so it takes effect before any CRS rule fires.
@@ -359,7 +372,7 @@ def test_exception_global_appears_in_every_app_block(db):
         condition_operator="equals",
         condition_value="10.0.0.1",
     )
-    cfg = coraza_config.generate_coraza_spoa_config(db)
+    cfg = _gen(db)
     # The conditional ctl: directive should appear once per listener app block.
     assert cfg.count("ctl:ruleRemoveById=942100") == 2
 
@@ -386,7 +399,7 @@ def test_conditional_exception_precedes_crs_includes(db):
         condition_operator="regex",
         condition_value=r"^\/upload\?n\=.+$",
     )
-    cfg = coraza_config.generate_coraza_spoa_config(db)
+    cfg = _gen(db)
     ctl_pos = cfg.find("ctl:ruleRemoveByTag=OWASP_CRS")
     include_pos = cfg.find("Include @owasp_crs")
     assert ctl_pos != -1, "conditional ctl: directive not found in config"
@@ -407,7 +420,7 @@ def test_unconditional_exception_after_crs_includes(db):
     listener = make_listener(db, backend=backend)
     make_waf_rule(db, name="waf", listener_id=listener.id, rule_set="owasp-crs")
     make_waf_exception(db, waf_rule_id=None, rule_id="942100", action="remove")
-    cfg = coraza_config.generate_coraza_spoa_config(db)
+    cfg = _gen(db)
     remove_pos = cfg.find("SecRuleRemoveById 942100")
     include_pos = cfg.find("Include @owasp_crs")
     assert remove_pos != -1
@@ -429,14 +442,14 @@ def test_exception_unconditional_unchanged(db):
         zone="ARGS",
         variable="foo",
     )
-    cfg = coraza_config.generate_coraza_spoa_config(db)
+    cfg = _gen(db)
     assert "SecRuleRemoveById 123" in cfg
     assert "SecRuleUpdateTargetById 456 !ARGS:foo" in cfg
     # No ctl: directives for unconditional exceptions
     assert "ctl:ruleRemoveById" not in cfg
 
 
-def test_generate_coraza_spoa_config_custom_rules(db):
+def test_per_listener_directives_custom_rules(db):
     backend = make_backend(db)
     listener = make_listener(db, backend=backend)
     make_waf_rule(
@@ -445,51 +458,36 @@ def test_generate_coraza_spoa_config_custom_rules(db):
         listener_id=listener.id,
         sec_rules='SecRule REQUEST_URI "@rx ." "id:1,phase:1,deny"',
     )
-    cfg = coraza_config.generate_coraza_spoa_config(db)
+    cfg = _gen(db)
     assert "id:1,phase:1,deny" in cfg
 
 
-def _in_application_block(cfg: str, app_name: str, needle: str) -> bool:
-    in_app = False
-    saw = False
-    for line in cfg.splitlines():
-        if line.startswith(f"{app_name}:"):
-            in_app = True
-        elif line.strip().endswith(":") and not line.startswith(" "):
-            in_app = False
-        if in_app and needle in line:
-            saw = True
-    return saw
-
-
-def test_generate_coraza_spoa_config_rule_sets(db):
+def test_per_listener_directives_rule_sets(db):
     backend = make_backend(db)
     listener = make_listener(db, backend=backend)
     make_waf_rule(db, name="coraza-rule", listener_id=listener.id, rule_set="coraza")
     make_waf_rule(db, name="owasp-rule", listener_id=listener.id, rule_set="owasp-crs")
-    cfg = coraza_config.generate_coraza_spoa_config(db)
+    cfg = _gen(db)
     assert "Include @coraza.conf-recommended" in cfg
     assert "Include @owasp_crs/*.conf" in cfg
 
     listener2 = make_listener(db, backend=backend, name="l2")
     make_waf_rule(db, name="custom", listener_id=listener2.id, rule_set="custom")
-    cfg2 = coraza_config.generate_coraza_spoa_config(db)
-    # custom-only app should not include CRS
-    app_name = f"haproxy-waf-listener-{listener2.id}"
-    assert not _in_application_block(cfg2, app_name, "@owasp_crs")
+    # custom-only listener block should not include CRS
+    assert "@owasp_crs" not in _listener_cfg(db, listener2.id)
 
 
-def test_generate_coraza_spoa_config_crs_rule_set(db):
+def test_per_listener_directives_crs_rule_set(db):
     """The 'crs' rule set value triggers CRS includes (same as coraza/owasp-crs)."""
     backend = make_backend(db)
     listener = make_listener(db, backend=backend)
     make_waf_rule(db, name="crs-waf", listener_id=listener.id, rule_set="crs")
-    cfg = coraza_config.generate_coraza_spoa_config(db)
+    cfg = _gen(db)
     assert "Include @coraza.conf-recommended" in cfg
     assert "Include @owasp_crs/*.conf" in cfg
 
 
-def test_generate_coraza_spoa_config_crs_filesystem_includes(db, tmp_path, monkeypatch):
+def test_per_listener_directives_crs_filesystem_includes(db, tmp_path, monkeypatch):
     """When a CRS version is downloaded, use filesystem includes instead of embedded."""
     from app.services import crs_downloader
     from app.services.settings import set_setting
@@ -507,7 +505,7 @@ def test_generate_coraza_spoa_config_crs_filesystem_includes(db, tmp_path, monke
     backend = make_backend(db)
     listener = make_listener(db, backend=backend)
     make_waf_rule(db, name="crs-waf", listener_id=listener.id, rule_set="crs")
-    cfg = coraza_config.generate_coraza_spoa_config(db)
+    cfg = _gen(db)
     assert "Include @coraza.conf-recommended" in cfg
     assert "Include /app/data/crs/4.0.0/crs-setup.conf.example" in cfg
     assert "Include /app/data/crs/4.0.0/rules/*.conf" in cfg
@@ -516,7 +514,7 @@ def test_generate_coraza_spoa_config_crs_filesystem_includes(db, tmp_path, monke
     assert "Include @crs-setup.conf.example" not in cfg
 
 
-def test_generate_coraza_spoa_config_crs_falls_back_to_embedded(db, tmp_path, monkeypatch):
+def test_per_listener_directives_crs_falls_back_to_embedded(db, tmp_path, monkeypatch):
     """When active version dir is missing, fall back to embedded includes."""
     from app.services import crs_downloader
     from app.services.settings import set_setting
@@ -528,23 +526,23 @@ def test_generate_coraza_spoa_config_crs_falls_back_to_embedded(db, tmp_path, mo
     backend = make_backend(db)
     listener = make_listener(db, backend=backend)
     make_waf_rule(db, name="crs-waf", listener_id=listener.id, rule_set="crs")
-    cfg = coraza_config.generate_coraza_spoa_config(db)
+    cfg = _gen(db)
     assert "Include @coraza.conf-recommended" in cfg
     assert "Include @crs-setup.conf.example" in cfg
     assert "Include @owasp_crs/*.conf" in cfg
 
 
-def test_generate_coraza_spoa_config_crs_no_active_version_uses_embedded(db):
+def test_per_listener_directives_crs_no_active_version_uses_embedded(db):
     """When no active CRS version is set, use embedded includes."""
     backend = make_backend(db)
     listener = make_listener(db, backend=backend)
     make_waf_rule(db, name="crs-waf", listener_id=listener.id, rule_set="crs")
-    cfg = coraza_config.generate_coraza_spoa_config(db)
+    cfg = _gen(db)
     assert "Include @coraza.conf-recommended" in cfg
     assert "Include @owasp_crs/*.conf" in cfg
 
 
-def test_generate_coraza_spoa_config_remote_rule_set_not_downloaded(db, tmp_path, monkeypatch):
+def test_per_listener_directives_remote_rule_set_not_downloaded(db, tmp_path, monkeypatch):
     """Remote rule set that hasn't been downloaded emits a comment."""
     from app.services import rule_set_downloader
 
@@ -558,12 +556,12 @@ def test_generate_coraza_spoa_config_remote_rule_set_not_downloaded(db, tmp_path
         rule_set="remote",
         rule_set_url="https://example.com/rules.conf",
     )
-    cfg = coraza_config.generate_coraza_spoa_config(db)
+    cfg = _gen(db)
     assert "not yet downloaded" in cfg
     assert "Include /app/data/custom-rules/remote-waf.conf" not in cfg
 
 
-def test_generate_coraza_spoa_config_remote_rule_set_downloaded(db, tmp_path, monkeypatch):
+def test_per_listener_directives_remote_rule_set_downloaded(db, tmp_path, monkeypatch):
     """Remote rule set that has been downloaded emits an Include."""
     from app.services import rule_set_downloader
 
@@ -583,7 +581,7 @@ def test_generate_coraza_spoa_config_remote_rule_set_downloaded(db, tmp_path, mo
     with open(path, "w") as f:
         f.write('SecRule REQUEST_URI "@rx ." "id:1,phase:1,deny"')
 
-    cfg = coraza_config.generate_coraza_spoa_config(db)
+    cfg = _gen(db)
     assert "Include /app/data/custom-rules/remote-waf.conf" in cfg
 
 
@@ -593,7 +591,7 @@ def test_exception_multi_rule_ids_unconditional(db):
     listener = make_listener(db, backend=backend)
     rule = make_waf_rule(db, name="waf", listener_id=listener.id)
     make_waf_exception(db, waf_rule_id=rule.id, rule_id="942100,942200 942300", action="remove")
-    cfg = coraza_config.generate_coraza_spoa_config(db)
+    cfg = _gen(db)
     assert "SecRuleRemoveById 942100" in cfg
     assert "SecRuleRemoveById 942200" in cfg
     assert "SecRuleRemoveById 942300" in cfg
@@ -613,7 +611,7 @@ def test_exception_multi_rule_ids_conditional(db):
         condition_operator="contains",
         condition_value="/api/",
     )
-    cfg = coraza_config.generate_coraza_spoa_config(db)
+    cfg = _gen(db)
     assert "ctl:ruleRemoveById=942100" in cfg
     assert "ctl:ruleRemoveById=942200" in cfg
     # Two distinct conditional SecRules, both gated on the URI condition.
@@ -632,7 +630,7 @@ def test_exception_multi_tags_and_msgs(db):
         rule_msg="Path Traversal Attack,SQL Injection Attack",
         action="remove",
     )
-    cfg = coraza_config.generate_coraza_spoa_config(db)
+    cfg = _gen(db)
     assert "SecRuleRemoveByTag attack-sqli" in cfg
     assert "SecRuleRemoveByTag attack-xss" in cfg
     # Messages keep internal spaces — only commas split them.
@@ -653,7 +651,7 @@ def test_exception_multi_zones_unconditional_allow(db):
         zone="ARGS,REQUEST_HEADERS",
         variable="foo",
     )
-    cfg = coraza_config.generate_coraza_spoa_config(db)
+    cfg = _gen(db)
     assert "SecRuleUpdateTargetById 942100 !ARGS:foo" in cfg
     assert "SecRuleUpdateTargetById 942100 !REQUEST_HEADERS:foo" in cfg
 
@@ -676,7 +674,7 @@ def test_exception_multi_zones_conditional_allow(db):
         condition_operator="equals",
         condition_value="10.0.0.1",
     )
-    cfg = coraza_config.generate_coraza_spoa_config(db)
+    cfg = _gen(db)
     assert "ctl:ruleRemoveTargetById=942100;ARGS:foo" in cfg
     assert "ctl:ruleRemoveTargetById=942100;REQUEST_COOKIES:foo" in cfg
     assert 'ARGS:foo "@contains bar"' in cfg
@@ -698,7 +696,7 @@ def test_exception_conditional_rule_id_and_tag(db):
         condition_operator="equals",
         condition_value="POST",
     )
-    cfg = coraza_config.generate_coraza_spoa_config(db)
+    cfg = _gen(db)
     assert "ctl:ruleRemoveById=942100" in cfg
     assert "ctl:ruleRemoveByTag=attack-sqli" in cfg
 
@@ -717,7 +715,7 @@ def test_exception_ids_are_unique_per_expanded_rule(db):
         condition_operator="contains",
         condition_value="/x/",
     )
-    cfg = coraza_config.generate_coraza_spoa_config(db)
+    cfg = _gen(db)
     import re
 
     ids = re.findall(r'"id:(\d+),phase:1', cfg)

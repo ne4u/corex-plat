@@ -1,10 +1,10 @@
-"""Parity tests: verify that DockerRuntime produces the same behavior as the
-original inline Docker SDK calls.
+"""Parity tests: verify that DockerRuntime exercises the Docker SDK the same
+way the inline calls did — ported to the Angie + policy-agent surface.
 
-These tests ensure that the extraction of Docker SDK logic into the
-DockerRuntime class did not change any behavior. They mock the Docker SDK
-at the same level the original code did and verify the same return values
-and call patterns.
+  haproxy -c -f <cfg>   → angie -t -c <cfg>
+  haproxy -vv           → angie -V
+  restart_coraza        → restart_agent (policy-agent container)
+  varnish ops           → removed (cache purge is HTTP to angie now)
 
 Prime Directive: Docker Compose Must Not Break.
 """
@@ -44,8 +44,8 @@ def mock_docker_sdk(monkeypatch):
     return mock_docker_mod, mock_client, mock_container
 
 
-class TestDockerRuntimeHaproxyValidation:
-    """Verify DockerRuntime.validate_haproxy_config matches original behavior."""
+class TestDockerRuntimeAngieValidation:
+    """Verify DockerRuntime.validate_dataplane_config matches original behavior."""
 
     def test_returns_true_on_exit_code_zero(self, mock_docker_sdk):
         """When exec_run returns ec=0, validation succeeds."""
@@ -55,11 +55,11 @@ class TestDockerRuntimeHaproxyValidation:
         from app.services.runtime.docker_runtime import DockerRuntime
 
         rt = DockerRuntime()
-        ok, output = rt.validate_haproxy_config("/tmp/test.cfg")
+        ok, output = rt.validate_dataplane_config("/tmp/test.conf")
 
         assert ok is True
         assert output == "Configuration valid"
-        mock_container.exec_run.assert_called_once_with("haproxy -c -f /tmp/test.cfg")
+        mock_container.exec_run.assert_called_once_with("angie -t -c /tmp/test.conf")
 
     def test_returns_false_on_nonzero_exit_code(self, mock_docker_sdk):
         """When exec_run returns ec=1, validation fails with the error output."""
@@ -69,14 +69,14 @@ class TestDockerRuntimeHaproxyValidation:
         from app.services.runtime.docker_runtime import DockerRuntime
 
         rt = DockerRuntime()
-        ok, output = rt.validate_haproxy_config("/tmp/test.cfg")
+        ok, output = rt.validate_dataplane_config("/tmp/test.conf")
 
         assert ok is False
         assert "Syntax error" in output
 
     def test_returns_failure_message_when_docker_not_installed(self, monkeypatch):
         """When docker SDK is not installed, returns the same failure prefix
-        as the original code so the caller can fall back to local haproxy."""
+        as the original code so the caller can fall back."""
         # Patch the module-level docker variable to None
         import app.services.runtime.docker_runtime as dr_module
 
@@ -85,27 +85,27 @@ class TestDockerRuntimeHaproxyValidation:
         from app.services.runtime.docker_runtime import DockerRuntime
 
         rt = DockerRuntime()
-        ok, output = rt.validate_haproxy_config("/tmp/test.cfg")
+        ok, output = rt.validate_dataplane_config("/tmp/test.conf")
 
         assert ok is False
-        assert output.startswith("haproxy container check failed")
+        assert output.startswith("angie container check failed")
 
 
-class TestDockerRuntimeHaproxyVersion:
-    """Verify DockerRuntime.haproxy_version_verbose matches original behavior."""
+class TestDockerRuntimeAngieVersion:
+    """Verify DockerRuntime.dataplane_version matches original behavior."""
 
     def test_returns_output_on_success(self, mock_docker_sdk):
         mock_docker, mock_client, mock_container = mock_docker_sdk
-        mock_container.exec_run.return_value = (0, b"HAProxy version 2.8.0\nFeature: geoip2")
+        mock_container.exec_run.return_value = (0, b"Angie version 1.8\nFeature: geoip2")
 
         from app.services.runtime.docker_runtime import DockerRuntime
 
         rt = DockerRuntime()
-        result = rt.haproxy_version_verbose()
+        result = rt.dataplane_version()
 
         assert result is not None
         assert "geoip2" in result
-        mock_container.exec_run.assert_called_once_with("haproxy -vv")
+        mock_container.exec_run.assert_called_once_with("angie -V")
 
     def test_returns_none_on_exception(self, mock_docker_sdk):
         mock_docker, mock_client, mock_container = mock_docker_sdk
@@ -114,21 +114,21 @@ class TestDockerRuntimeHaproxyVersion:
         from app.services.runtime.docker_runtime import DockerRuntime
 
         rt = DockerRuntime()
-        result = rt.haproxy_version_verbose()
+        result = rt.dataplane_version()
 
         assert result is None
 
 
-class TestDockerRuntimeCorazaRestart:
-    """Verify DockerRuntime.restart_coraza matches original behavior."""
+class TestDockerRuntimeAgentRestart:
+    """Verify DockerRuntime.restart_agent matches original restart_coraza behavior."""
 
     def test_finds_and_restarts_container_by_label(self, mock_docker_sdk):
         mock_docker, mock_client, mock_container = mock_docker_sdk
 
         # Create a container with the compose service label
         labeled_container = MagicMock()
-        labeled_container.name = "corex_coraza-spoa_1"
-        labeled_container.labels = {"com.docker.compose.service": "coraza-spoa"}
+        labeled_container.name = "corex_policy-agent_1"
+        labeled_container.labels = {"com.docker.compose.service": "policy-agent"}
 
         other_container = MagicMock()
         other_container.name = "corex_api_1"
@@ -139,7 +139,7 @@ class TestDockerRuntimeCorazaRestart:
         from app.services.runtime.docker_runtime import DockerRuntime
 
         rt = DockerRuntime()
-        result = rt.restart_coraza()
+        result = rt.restart_agent()
 
         assert result is True
         labeled_container.restart.assert_called_once_with(timeout=10)
@@ -148,7 +148,7 @@ class TestDockerRuntimeCorazaRestart:
         mock_docker, mock_client, mock_container = mock_docker_sdk
 
         named_container = MagicMock()
-        named_container.name = "my-coraza-spoa-instance"
+        named_container.name = "my-policy-agent-instance"
         named_container.labels = {}
 
         mock_client.containers.list.return_value = [named_container]
@@ -156,7 +156,7 @@ class TestDockerRuntimeCorazaRestart:
         from app.services.runtime.docker_runtime import DockerRuntime
 
         rt = DockerRuntime()
-        result = rt.restart_coraza()
+        result = rt.restart_agent()
 
         assert result is True
         named_container.restart.assert_called_once_with(timeout=10)
@@ -168,64 +168,9 @@ class TestDockerRuntimeCorazaRestart:
         from app.services.runtime.docker_runtime import DockerRuntime
 
         rt = DockerRuntime()
-        result = rt.restart_coraza()
+        result = rt.restart_agent()
 
         assert result is False
-
-
-class TestDockerRuntimeVarnish:
-    """Verify DockerRuntime Varnish operations match original behavior."""
-
-    def test_validate_vcl_success(self, mock_docker_sdk):
-        mock_docker, mock_client, mock_container = mock_docker_sdk
-        mock_container.exec_run.return_value = (0, b"")
-
-        from app.services.runtime.docker_runtime import DockerRuntime
-
-        rt = DockerRuntime()
-        ok, output = rt.validate_vcl("/app/data/_validate.vcl")
-
-        assert ok is True
-        mock_container.exec_run.assert_called_once_with("varnishd -C -f /app/data/_validate.vcl")
-
-    def test_validate_vcl_failure(self, mock_docker_sdk):
-        mock_docker, mock_client, mock_container = mock_docker_sdk
-        mock_container.exec_run.return_value = (1, b"VCL syntax error")
-
-        from app.services.runtime.docker_runtime import DockerRuntime
-
-        rt = DockerRuntime()
-        ok, output = rt.validate_vcl("/app/data/_validate.vcl")
-
-        assert ok is False
-        assert "VCL syntax error" in output
-
-    def test_purge_all_calls_varnishadm_ban(self, mock_docker_sdk):
-        mock_docker, mock_client, mock_container = mock_docker_sdk
-        mock_container.exec_run.return_value = (0, b"")
-
-        from app.services.runtime.docker_runtime import DockerRuntime
-
-        rt = DockerRuntime()
-        result = rt.purge_all()
-
-        assert result is True
-        mock_container.exec_run.assert_called_once_with('varnishadm ban "obj.http.X-Cache-Backend ~ .*"')
-
-    def test_purge_vcl_with_ban_expr(self, mock_docker_sdk):
-        mock_docker, mock_client, mock_container = mock_docker_sdk
-        mock_container.exec_run.return_value = (0, b"")
-
-        from app.services.runtime.docker_runtime import DockerRuntime
-
-        rt = DockerRuntime()
-        ban_expr = 'obj.http.X-Cache-Backend == "my_backend"'
-        result = rt.purge_vcl(ban_expr)
-
-        assert result is True
-        # The DockerRuntime wraps the ban_expr in double quotes, matching
-        # the original code's f'varnishadm ban "{ban_expr}"' pattern.
-        mock_container.exec_run.assert_called_once_with(f'varnishadm ban "{ban_expr}"')
 
 
 class TestDockerRuntimeHealth:
@@ -301,13 +246,13 @@ class TestNullRuntime:
 
         rt = _NullRuntime()
         assert rt.is_available() is False
-        assert rt.restart_coraza() is False
-        assert rt.purge_all() is False
-        assert rt.varnish_stats() == {}
-        assert rt.haproxy_logs() == ""
-        assert rt.haproxy_version_verbose() is None
+        assert rt.restart_agent() is False
+        assert rt.reload_agent() is False
+        assert rt.restart_vector() is False
+        assert rt.dataplane_logs() == ""
+        assert rt.dataplane_version() is None
 
-        ok, msg = rt.validate_haproxy_config("/tmp/test.cfg")
+        ok, msg = rt.validate_dataplane_config("/tmp/test.conf")
         assert ok is False
         assert "failed" in msg
 

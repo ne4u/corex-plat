@@ -37,12 +37,27 @@ from ...services.geoip import download_maxmind_dbs
 from ...services.metrics import get_metrics
 from ...services.runtime import get_runtime
 from ...services.settings import get_maxmind_license_key, get_setting, set_setting
-from ...services.stats import _send_command, get_stats
+from ...services.stats import get_stats
 from ...services.waf_metrics import get_waf_metrics
 from ..deps import get_current_user, get_db, rate_limit, require_admin
 
 router = APIRouter()
 settings = get_settings()
+
+
+def _angie_reachable() -> tuple[bool, str | None]:
+    """GET the Angie status API — replaces the old haproxy.sock existence check."""
+    import urllib.request
+
+    url = getattr(settings, "ANGIE_API_URL", "").rstrip("/")
+    if not url:
+        return False, "ANGIE_API_URL not set"
+    try:
+        req = urllib.request.Request(url + "/", headers={"Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=3) as resp:
+            return resp.status < 500, None
+    except Exception as exc:
+        return False, str(exc)
 
 
 @router.get("/health")
@@ -59,9 +74,8 @@ def system_health(
     """Return health status for key system components."""
     from ...core.valkey_client import is_available as valkey_available
 
-    # HAProxy socket
-    socket_path = settings.HAPROXY_SOCKET_PATH
-    haproxy_socket = os.path.exists(socket_path)
+    # Angie status API reachability
+    angie_ok, _angie_err = _angie_reachable()
 
     # Valkey/Redis
     valkey = valkey_available()
@@ -79,15 +93,15 @@ def system_health(
         "asn_db_exists": os.path.exists(settings.ASN_DB_PATH) if hasattr(settings, "ASN_DB_PATH") else False,
     }
 
-    # Coraza SPOA enabled
-    coraza_enabled = bool(getattr(settings, "CORAZA_SPOA_ENABLED", False))
+    # Policy agent enabled (WAF profile runs inside it)
+    agent_enabled = bool(getattr(settings, "WAF_ENABLED", True))
 
     return {
-        "haproxy_socket": {"available": haproxy_socket, "path": socket_path},
+        "angie_api": {"available": angie_ok, "url": settings.ANGIE_API_URL},
         "valkey": {"available": valkey},
         "docker": {"available": rt_desc.get("available", False), "error": rt_desc.get("error")},
         "geoip": geoip,
-        "coraza_spoa": {"enabled": coraza_enabled},
+        "policy_agent": {"enabled": agent_enabled},
     }
 
 
@@ -105,12 +119,7 @@ def metrics_debug(
     db: Session = Depends(get_db),
     user=Depends(get_current_user),
 ):
-    socket_path = settings.HAPROXY_SOCKET_PATH
-    socket_exists = os.path.exists(socket_path)
-    socket_test = ""
-    if socket_exists:
-        raw = _send_command("show info")
-        socket_test = raw[:200] if raw else "(empty response)"
+    api_ok, api_err = _angie_reachable()
 
     total = db.query(func.count(MetricSnapshot.id)).scalar() or 0
     latest = db.query(func.max(MetricSnapshot.captured_at)).scalar()
@@ -118,9 +127,9 @@ def metrics_debug(
     server_now = datetime.now(UTC).replace(tzinfo=None)
 
     return {
-        "socket_path": socket_path,
-        "socket_exists": socket_exists,
-        "socket_test": socket_test,
+        "angie_api_url": settings.ANGIE_API_URL,
+        "angie_api_available": api_ok,
+        "angie_api_error": api_err,
         "snapshot_count": total,
         "latest_snapshot": str(latest) if latest else None,
         "oldest_snapshot": str(oldest) if oldest else None,
@@ -178,7 +187,7 @@ def get_recent_logs(limit: int = Query(100, le=1000), user=Depends(get_current_u
     try:
         # Fetch more lines than requested so we still have `limit` after filtering
         # out non-JSON system messages.
-        raw = runtime.haproxy_logs(tail=limit * 5, timestamps=True)
+        raw = runtime.dataplane_logs(tail=limit * 5, timestamps=True)
     except Exception as exc:
         return {"lines": [], "error": f"could not fetch logs: {exc}"}
 

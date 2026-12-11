@@ -10,10 +10,15 @@ Verifies that:
 - TCP-mode listeners skip set-src entirely.
 """
 
+import pytest
+
+pytestmark = pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
+
 from app.models.models import BackendRule, NetworkList, NetworkListEntry
 from app.services import haproxy
 from app.services.settings import set_setting
 from tests.factories import make_backend, make_listener, make_server
+
 
 
 def _make_backend_rule(db, listener_id, backend_id, condition_type="path", operator="beg", value="/cdn", priority=100):

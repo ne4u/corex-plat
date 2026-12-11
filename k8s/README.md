@@ -8,20 +8,22 @@ Manager to Kubernetes. The Helm chart supports both self-contained
 
 ### Sidecar Pod (StatefulSet)
 
-The tightly-coupled services — `api` (backend), `corex` (HAProxy),
-`coraza-spoa` (WAF), and optionally `varnish` (disk cache) — run as containers
-in a **single Pod**. This is required because:
+The tightly-coupled services — `api` (backend), `angie` (edge dataplane),
+`policy-agent` (XNAP policy: WAF, rules, rate limits, captcha), and
+optionally `vector` (log pipeline) — run as containers in a **single Pod**.
+This is required because:
 
-1. **Shared volume**: All containers share the `haproxy-data` volume
-   (config files, certificates, Coraza logs, VCL).
-2. **Unix socket**: The API communicates with HAProxy via `/var/run/haproxy.sock`,
-   which requires co-location.
-3. **localhost networking**: HAProxy proxies to Coraza SPOA and Varnish via
-   `127.0.0.1`, avoiding network hops.
+1. **Shared volume**: All containers share the `angie-data` volume
+   (config files, certificates, agent bundle, logs).
+2. **XNAP socket**: Angie and the API communicate with the policy agent via
+   `/run/xngin/policy.sock`, which requires co-location.
+3. **localhost networking**: Angie reaches the agent debug API, the Vector
+   syslog input, and its remote-node receiver over `127.0.0.1`, avoiding
+   network hops.
 
-`shareProcessNamespace: true` is set so the API container can signal Coraza's
-PID 1 for restarts (the Kubernetes API cannot restart a single container in a
-pod without rolling the whole pod).
+`shareProcessNamespace: true` is set so the API container can signal the
+policy-agent PID for restarts (the Kubernetes API cannot restart a single
+container in a pod without rolling the whole pod).
 
 ### Runtime Backend Selection
 
@@ -38,9 +40,9 @@ auto-detects the deployment environment:
 Set `COREX_RUNTIME=kubernetes` explicitly, or leave it as `auto` and the
 backend will detect the K8s service account token automatically.
 
-### HAProxy DNS Resolver
+### Angie DNS Resolver
 
-The HAProxy config's `resolvers` section is parameterized via:
+The Angie config's `resolver` directive is parameterized via:
 
 - `HAPROXY_RESOLVER_NAME` (default: `docker`)
 - `HAPROXY_RESOLVER_NAMESERVER` (default: `127.0.0.11:53`)
@@ -92,14 +94,15 @@ The same pattern applies to `valkey`.
 ```bash
 # Build all images
 docker build -t corex-api:latest -f backend/Dockerfile .
-docker build -t corex-corex:latest -f haproxy/Dockerfile .
+docker build -t corex-plat-angie:latest -f angie/Dockerfile .
+docker build -t corex-plat-policy-agent:latest -f policy-agent/Dockerfile ./policy-agent
 docker build -t corex-frontend:latest -f frontend/Dockerfile .
 
 # Load into kind
-kind load docker-image corex-api:latest corex-corex:latest corex-frontend:latest
+kind load docker-image corex-api:latest corex-plat-angie:latest corex-plat-policy-agent:latest corex-frontend:latest
 
 # Or load into minikube
-minikube image load corex-api:latest corex-corex:latest corex-frontend:latest
+minikube image load corex-api:latest corex-plat-angie:latest corex-plat-policy-agent:latest corex-frontend:latest
 ```
 
 ### 2. Create a Values File
@@ -109,7 +112,7 @@ cp k8s/charts/corex-manager/values.yaml my-values.yaml
 # Edit my-values.yaml — at minimum set:
 #   secrets.secretKey (generate: python -c "import secrets; print(secrets.token_urlsafe(32))")
 #   secrets.adminPassword
-#   secrets.dataplaneApiPassword
+#   secrets.remoteNodeApiPassword
 #   postgres.password
 ```
 
@@ -189,7 +192,7 @@ sections:
 | `image.*` | Container image repos/tags/pull policies |
 | `corexPod.*` | Sidecar pod config (resources, capabilities, sysctls) |
 | `diskCache.enabled` | Toggle Varnish disk cache sidecar |
-| `haproxyData.persistence` | PVC for shared haproxy-data volume |
+| `angieData.persistence` | PVC for shared angie-data volume |
 | `certs.persistence` | PVC for certificates |
 | `postgres.enabled` | In-cluster PostgreSQL (StatefulSet) vs external |
 | `valkey.enabled` | In-cluster Valkey (StatefulSet) vs external |

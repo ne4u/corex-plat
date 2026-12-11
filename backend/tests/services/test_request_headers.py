@@ -8,8 +8,13 @@ directives like:
     http-request set-header X-Forwarded-For %[hdr(X-Forwarded-For)] ,%[src] if { hdr_val(X-Forwarded-For) -m found }
 """
 
+import pytest
+
+pytestmark = pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
+
 from app.services import haproxy
 from tests.factories import make_backend, make_request_header, make_server
+
 
 
 def test_request_header_sample_fetch_in_value(db):

@@ -1,5 +1,5 @@
-"""Tests for the beacon_trust_persist service (table export parsing, Valkey
-round-trip, re-seed command generation).
+"""Tests for the beacon_trust_persist service (agent debug API export,
+Valkey round-trip, re-seed via the seed endpoint).
 """
 
 from unittest.mock import MagicMock, patch
@@ -7,109 +7,128 @@ from unittest.mock import MagicMock, patch
 from app.services import beacon_trust_persist
 
 
-class TestParseShowTable:
-    def test_parse_single_entry(self):
-        output = (
-            "# table: beacon_trust_table, type: ip, size:102400, used:1\n"
-            "0x7f1234: key=192.168.1.5 use=0 exp=45000 shard=0 gpt0=0\n"
-        )
-        ips = beacon_trust_persist._parse_show_table(output)
-        assert ips == ["192.168.1.5"]
+class _Resp:
+    def __init__(self, body):
+        self._body = body
 
-    def test_parse_multiple_entries(self):
-        output = (
-            "# table: beacon_trust_table, type: ip, size:102400, used:2\n"
-            "0x7f1234: key=192.168.1.5 use=0 exp=45000 shard=0 gpt0=0\n"
-            "0x7f5678: key=10.0.0.1 use=0 exp=30000 shard=0 gpt0=0\n"
-        )
-        ips = beacon_trust_persist._parse_show_table(output)
-        assert set(ips) == {"192.168.1.5", "10.0.0.1"}
+    def raise_for_status(self):
+        pass
 
-    def test_parse_any_key_present(self):
-        """Any key in the table is trusted — we don't check gpt0 anymore."""
-        output = (
-            "# table: beacon_trust_table, type: ip, size:102400, used:1\n"
-            "0x7f1234: key=192.168.1.5 use=0 exp=45000 shard=0 gpt0=0\n"
-        )
-        ips = beacon_trust_persist._parse_show_table(output)
-        assert ips == ["192.168.1.5"]
+    def json(self):
+        return self._body
 
-    def test_parse_empty_output(self):
-        ips = beacon_trust_persist._parse_show_table("")
-        assert ips == []
 
-    def test_parse_error_output(self):
-        ips = beacon_trust_persist._parse_show_table("error: table not found")
-        assert ips == []
+class _Client:
+    def __init__(self, get_body=None, post_body=None, calls=None, get_error=None, post_error=None):
+        self._get_body = get_body
+        self._post_body = post_body or {"status": "ok"}
+        self._calls = calls if calls is not None else []
+        self._get_error = get_error
+        self._post_error = post_error
 
-    def test_parse_ipv6(self):
-        output = (
-            "# table: beacon_trust_table, type: ip, size:102400, used:1\n"
-            "0x7f1234: key=::ffff:192.168.1.5 use=0 exp=45000 shard=0 gpt0=0\n"
-        )
-        ips = beacon_trust_persist._parse_show_table(output)
-        assert ips == ["::ffff:192.168.1.5"]
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def get(self, path):
+        self._calls.append(("GET", path))
+        if self._get_error:
+            raise self._get_error
+        return _Resp(self._get_body)
+
+    def post(self, path, json=None):
+        self._calls.append(("POST", path, json))
+        if self._post_error:
+            raise self._post_error
+        return _Resp(self._post_body)
+
+
+def _patch_client(monkeypatch, **kw):
+    calls = []
+    monkeypatch.setattr(
+        beacon_trust_persist.httpx, "Client",
+        lambda *a, **k: _Client(calls=calls, **kw),
+    )
+    return calls
 
 
 class TestExportTrustTable:
-    @patch("app.services.stats._send_command")
-    @patch("app.services.beacon_trust_persist.valkey_client")
-    def test_export_stores_ips(self, mock_valkey, mock_send):
-        mock_send.return_value = (
-            "# table: beacon_trust_table, type: ip, size:102400, used:2\n"
-            "0x7f1: key=1.2.3.4 use=0 exp=45000 shard=0 gpt0=0\n"
-            "0x7f2: key=5.6.7.8 use=0 exp=30000 shard=0 gpt0=0\n"
-        )
-        mock_valkey.cache_set = MagicMock(return_value=True)
-        ips = beacon_trust_persist.export_trust_table()
-        assert set(ips) == {"1.2.3.4", "5.6.7.8"}
-        mock_valkey.cache_set.assert_called_once()
-        args = mock_valkey.cache_set.call_args
-        assert args[0][0] == "beacon_trust:ips"
+    def test_export_stores_ips(self, monkeypatch):
+        calls = _patch_client(monkeypatch, get_body={
+            "enabled": True,
+            "trusted_ips": [["192.168.1.5", 800], ["10.0.0.1", 300]],
+            "live_cxids": 0,
+        })
+        mock_set = MagicMock()
+        monkeypatch.setattr(beacon_trust_persist.valkey_client, "cache_set", mock_set)
 
-    @patch("app.services.stats._send_command")
-    @patch("app.services.beacon_trust_persist.valkey_client")
-    def test_export_empty_table(self, mock_valkey, mock_send):
-        mock_send.return_value = "# table: beacon_trust_table, type: ip, size:102400, used:0\n"
-        mock_valkey.cache_set = MagicMock(return_value=True)
         ips = beacon_trust_persist.export_trust_table()
-        assert ips == []
-        mock_valkey.cache_set.assert_not_called()
 
-    @patch("app.services.stats._send_command")
-    @patch("app.services.beacon_trust_persist.valkey_client")
-    def test_export_socket_error(self, mock_valkey, mock_send):
-        mock_send.return_value = "error: socket not found"
-        mock_valkey.cache_set = MagicMock(return_value=True)
-        ips = beacon_trust_persist.export_trust_table()
-        assert ips == []
-        mock_valkey.cache_set.assert_not_called()
+        assert ips == ["192.168.1.5", "10.0.0.1"]
+        assert ("GET", "/debug/page_protect") in calls
+        key, val, ttl = mock_set.call_args[0][0], mock_set.call_args[0][1], mock_set.call_args[1]["ttl"]
+        assert key == "beacon_trust:ips"
+        assert val == ips
+        assert ttl > 900
+
+    def test_export_empty_table(self, monkeypatch):
+        _patch_client(monkeypatch, get_body={"trusted_ips": [], "live_cxids": 0})
+        mock_set = MagicMock()
+        monkeypatch.setattr(beacon_trust_persist.valkey_client, "cache_set", mock_set)
+
+        assert beacon_trust_persist.export_trust_table() == []
+        mock_set.assert_not_called()
+
+    def test_export_agent_unreachable(self, monkeypatch):
+        _patch_client(monkeypatch, get_error=RuntimeError("down"))
+        mock_set = MagicMock()
+        monkeypatch.setattr(beacon_trust_persist.valkey_client, "cache_set", mock_set)
+
+        assert beacon_trust_persist.export_trust_table() == []
+        mock_set.assert_not_called()
 
 
 class TestSeedBeaconTrustTable:
-    @patch("app.services.stats._send_command_batch")
-    @patch("app.services.beacon_trust_persist.valkey_client")
-    def test_seed_sends_commands(self, mock_valkey, mock_batch):
-        mock_valkey.cache_get = MagicMock(return_value=["1.2.3.4", "5.6.7.8"])
-        mock_batch.return_value = ""
-        count = beacon_trust_persist.seed_beacon_trust_table()
-        assert count == 2
-        mock_batch.assert_called_once()
-        commands = mock_batch.call_args[0][0]
-        assert len(commands) == 2
-        assert "set table beacon_trust_table key 1.2.3.4 data.http_req_cnt 1" in commands
-        assert "set table beacon_trust_table key 5.6.7.8 data.http_req_cnt 1" in commands
+    def test_seed_posts_ips(self, monkeypatch):
+        monkeypatch.setattr(
+            beacon_trust_persist.valkey_client, "cache_get",
+            lambda k: ["192.168.1.5", "10.0.0.1"],
+        )
+        calls = _patch_client(monkeypatch, post_body={"status": "ok", "seeded": 2})
 
-    @patch("app.services.beacon_trust_persist.valkey_client")
-    def test_seed_no_ips_in_valkey(self, mock_valkey):
-        mock_valkey.cache_get = MagicMock(return_value=None)
-        count = beacon_trust_persist.seed_beacon_trust_table()
-        assert count == 0
+        assert beacon_trust_persist.seed_beacon_trust_table() == 2
+        assert ("POST", "/debug/page_protect/seed",
+                {"ips": ["192.168.1.5", "10.0.0.1"]}) in calls
 
-    @patch("app.services.stats._send_command_batch")
-    @patch("app.services.beacon_trust_persist.valkey_client")
-    def test_seed_socket_error(self, mock_valkey, mock_batch):
-        mock_valkey.cache_get = MagicMock(return_value=["1.2.3.4"])
-        mock_batch.return_value = "error: socket not found"
-        count = beacon_trust_persist.seed_beacon_trust_table()
-        assert count == 0
+    def test_seed_no_snapshot(self, monkeypatch):
+        monkeypatch.setattr(beacon_trust_persist.valkey_client, "cache_get", lambda k: None)
+        calls = _patch_client(monkeypatch)
+
+        assert beacon_trust_persist.seed_beacon_trust_table() == 0
+        assert calls == []
+
+    def test_seed_agent_unreachable(self, monkeypatch):
+        monkeypatch.setattr(beacon_trust_persist.valkey_client, "cache_get", lambda k: ["1.2.3.4"])
+        _patch_client(monkeypatch, post_error=RuntimeError("down"))
+
+        assert beacon_trust_persist.seed_beacon_trust_table() == 0
+
+
+class TestRoundTrip:
+    def test_export_seed_round_trip(self, monkeypatch):
+        """IPs exported to Valkey come back through the seed endpoint."""
+        store = {}
+        monkeypatch.setattr(beacon_trust_persist.valkey_client, "cache_set",
+                            lambda k, v, ttl=None: store.__setitem__(k, v))
+        monkeypatch.setattr(beacon_trust_persist.valkey_client, "cache_get",
+                            lambda k: store.get(k))
+
+        _patch_client(monkeypatch, get_body={"trusted_ips": [["1.1.1.1", 500]], "live_cxids": 0})
+        beacon_trust_persist.export_trust_table()
+        assert store["beacon_trust:ips"] == ["1.1.1.1"]
+
+        calls = _patch_client(monkeypatch, post_body={"status": "ok", "seeded": 1})
+        assert beacon_trust_persist.seed_beacon_trust_table() == 1
+        assert ("POST", "/debug/page_protect/seed", {"ips": ["1.1.1.1"]}) in calls

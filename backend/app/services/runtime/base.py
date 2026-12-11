@@ -1,9 +1,9 @@
 """Runtime backend abstraction.
 
-Provides a unified interface for interacting with sibling containers (HAProxy,
-Coraza SPOA, Varnish) regardless of whether the deployment uses Docker Compose
-or Kubernetes. The backend is selected at startup via ``COREX_RUNTIME`` (see
-``__init__.py``).
+Provides a unified interface for interacting with sibling containers (Angie
+data plane, policy-agent, Vector) regardless of whether the deployment uses
+Docker Compose or Kubernetes. The backend is selected at startup via
+``COREX_RUNTIME`` (see ``__init__.py``).
 """
 
 from __future__ import annotations
@@ -14,41 +14,50 @@ from abc import ABC, abstractmethod
 class RuntimeBackend(ABC):
     """Abstract interface for container/pod management operations.
 
-    All methods cover the five Docker-SDK call sites that were previously
-    scattered across ``services/haproxy.py``, ``services/varnish.py``,
-    ``services/coraza_watcher.py``, ``services/page_protect_sampler.py``, and
-    ``api/v1/system.py``. Each implementation (DockerRuntime, KubernetesRuntime)
-    provides the same semantics behind this interface.
+    All methods cover the Docker-SDK call sites previously scattered across
+    ``services/haproxy.py``, ``services/coraza_watcher.py``, and
+    ``api/v1/system.py``. Each implementation (DockerRuntime,
+    KubernetesRuntime) provides the same semantics behind this interface.
     """
 
     # ------------------------------------------------------------------
-    # HAProxy operations
+    # Data plane (Angie) operations
     # ------------------------------------------------------------------
 
     @abstractmethod
-    def validate_haproxy_config(self, config_path: str) -> tuple[bool, str]:
-        """Run ``haproxy -c -f <config_path>`` in the HAProxy container/pod.
+    def validate_dataplane_config(self, config_path: str) -> tuple[bool, str]:
+        """Run ``angie -t -c <config_path>`` in the angie container/pod.
 
         Returns (is_valid, output). On failure where the runtime itself is
-        unavailable, returns (False, "haproxy container check failed: ...")
-        so the caller can fall back to a local haproxy binary.
+        unavailable, returns (False, "angie container check failed: ...")
+        so the caller can fall back to a local angie binary.
         """
 
     @abstractmethod
-    def haproxy_version_verbose(self) -> str | None:
-        """Run ``haproxy -vv`` in the HAProxy container/pod.
+    def reload_dataplane(self) -> bool:
+        """Graceful reload of the running data plane (SIGHUP to the master).
+
+        Replaces the HAProxy dataplane-API + master-socket reload path. Angie
+        reloads gracefully: the master re-reads config, spawns new workers,
+        and old workers drain — equivalent to HAProxy's ``-sf`` seamless
+        reload. Returns True if the signal was delivered.
+        """
+
+    @abstractmethod
+    def dataplane_version(self) -> str | None:
+        """Run ``angie -V`` in the angie container/pod.
 
         Returns the stdout output, or None if unavailable.
         """
 
     @abstractmethod
-    def haproxy_logs(
+    def dataplane_logs(
         self,
         tail: int | None = None,
         since: int | None = None,
         timestamps: bool = False,
     ) -> str:
-        """Fetch HAProxy stdout logs.
+        """Fetch data-plane stdout logs.
 
         Args:
             tail: Number of most recent lines to fetch (None = all).
@@ -60,22 +69,28 @@ class RuntimeBackend(ABC):
         """
 
     # ------------------------------------------------------------------
-    # Coraza operations
+    # Policy agent operations (replaces Coraza SPOA)
     # ------------------------------------------------------------------
 
     @abstractmethod
-    def restart_coraza(self) -> bool:
-        """Restart the Coraza SPOA workload. Returns True on success."""
+    def restart_agent(self) -> bool:
+        """Restart the policy-agent workload. Returns True on success."""
 
     @abstractmethod
-    def reopen_coraza_log(self) -> bool:
-        """Signal Coraza SPOA to reopen its log file (SIGHUP to PID 1).
+    def reload_agent(self) -> bool:
+        """Signal the policy-agent to reload its policy bundle (SIGHUP).
 
-        Used by the WAF log rotator after renaming ``coraza-spoa.log`` —
-        coraza-spoa handles SIGHUP by reloading its config, which re-creates
-        the application loggers and re-opens ``log_file`` by name, so new
-        events land in a fresh file while in-flight writes finish in the
-        renamed file. Returns True on success.
+        Called after ``policy_agent.py`` writes a fresh bundle so the agent
+        picks it up without a restart. Returns True on success.
+        """
+
+    @abstractmethod
+    def reopen_agent_log(self) -> bool:
+        """Signal policy-agent to reopen its event log file (SIGHUP to PID 1).
+
+        Used by the WAF-metrics log rotator after renaming the event log —
+        same contract as the old coraza-spoa reopen path. Returns True on
+        success.
         """
 
     # ------------------------------------------------------------------
@@ -92,46 +107,6 @@ class RuntimeBackend(ABC):
 
         Returns (ok, combined output). Used for ``vector validate`` and the
         staged sink check (``vector --config <staging>``).
-        """
-
-    # ------------------------------------------------------------------
-    # Varnish operations
-    # ------------------------------------------------------------------
-
-    @abstractmethod
-    def validate_vcl(self, vcl_container_path: str) -> tuple[bool, str]:
-        """Run ``varnishd -C -f <vcl_container_path>`` in the Varnish container/pod.
-
-        Returns (is_valid, output).
-        """
-
-    @abstractmethod
-    def reload_vcl(self, vcl_container_path: str) -> bool:
-        """Reload the VCL in the running Varnish container/pod.
-
-        Args:
-            vcl_container_path: Path to the VCL file as seen inside the
-                Varnish container/pod.
-
-        Returns True on success.
-        """
-
-    @abstractmethod
-    def purge_vcl(self, ban_expr: str) -> bool:
-        """Run ``varnishadm ban "<ban_expr>"`` in the Varnish container/pod.
-
-        Returns True on success.
-        """
-
-    @abstractmethod
-    def purge_all(self) -> bool:
-        """Ban all cached objects in Varnish. Returns True on success."""
-
-    @abstractmethod
-    def varnish_stats(self) -> dict:
-        """Run ``varnishstat -j`` in the Varnish container/pod.
-
-        Returns a dict of parsed counters, or empty dict if unavailable.
         """
 
     # ------------------------------------------------------------------

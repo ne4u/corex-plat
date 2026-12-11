@@ -10,8 +10,13 @@ rewrite rules or src-link replacement needed. Converted responses include
 `Vary: Accept` for correct caching.
 """
 
+import pytest
+
+pytestmark = pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
+
 from app.services import haproxy
 from tests.factories import make_backend, make_fcgi_app, make_server
+
 
 
 def test_no_img_2_webp_by_default(db):

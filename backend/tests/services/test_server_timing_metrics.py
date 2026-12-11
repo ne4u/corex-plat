@@ -1,3 +1,4 @@
+import pytest
 """Tests for Server-Timing metrics in HAProxy config generation.
 
 When server_timing_metrics_enabled is True, HAProxy adds connect/response/total
@@ -85,6 +86,7 @@ def test_server_timing_beacon_trust_only_no_timing(db):
     assert "total;dur=%Tt" not in cfg, "Timing metrics emitted when only beacon_trust is on"
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_server_timing_metrics_via_generate_config(db):
     """generate_config reads the DB setting and passes it to generate_frontend."""
     from app.services import haproxy
@@ -100,6 +102,7 @@ def test_server_timing_metrics_via_generate_config(db):
     assert "total;dur=%Tt" in cfg, "Server-Timing metrics not emitted via generate_config"
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_server_timing_metrics_disabled_by_default(db):
     """Server-Timing metrics are off by default (no DB setting)."""
     from app.services import haproxy

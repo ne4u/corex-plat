@@ -86,7 +86,7 @@ def apply_ha_config(
     writes files to disk, and pushes to every instance's Data Plane API.
     Returns per-instance push results.
     """
-    from ...services.haproxy import write_config
+    from ...services.angie import write_config
 
     try:
         config = write_config(db, created_by=getattr(user, "username", None))

@@ -64,7 +64,7 @@ def test_download_crs_success(db, tmp_path, monkeypatch):
     zip_resp.raise_for_status = MagicMock()
 
     with patch("app.services.crs_downloader.requests.get", side_effect=[api_resp, zip_resp]):
-        with patch("app.services.coraza_config.write_coraza_spoa_config") as mock_write:
+        with patch("app.services.policy_agent.write_bundle") as mock_write:
             result = download_crs(db, created_by="tester")
 
     assert result["ok"] is True
@@ -107,7 +107,7 @@ def test_download_crs_pinned_version(db, tmp_path, monkeypatch):
     zip_resp.raise_for_status = MagicMock()
 
     with patch("app.services.crs_downloader.requests.get", side_effect=[api_resp, zip_resp]):
-        with patch("app.services.coraza_config.write_coraza_spoa_config"):
+        with patch("app.services.policy_agent.write_bundle"):
             result = download_crs(db)
 
     assert result["ok"] is True
@@ -233,7 +233,7 @@ def test_rollback_crs_switches_active_version(db, tmp_path, monkeypatch):
     )
     set_setting(db, "crs_active_version", "4.0.0")
 
-    with patch("app.services.coraza_config.write_coraza_spoa_config"):
+    with patch("app.services.policy_agent.write_bundle"):
         result = rollback_crs(db, 1)
 
     assert result["ok"] is True
@@ -417,7 +417,7 @@ def test_download_crs_replaces_existing_directory(db, tmp_path, monkeypatch):
     zip_resp.raise_for_status = MagicMock()
 
     with patch("app.services.crs_downloader.requests.get", side_effect=[api_resp, zip_resp]):
-        with patch("app.services.coraza_config.write_coraza_spoa_config"):
+        with patch("app.services.policy_agent.write_bundle"):
             result = download_crs(db)
 
     assert result["ok"] is True

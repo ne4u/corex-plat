@@ -1,0 +1,38 @@
+[package]
+name = "xngin-rs"
+version = "0.1.0"
+edition = "2021"
+description = "XNAP agent SDK: build traffic-decision agents for nginx"
+license = "MIT"
+
+[dependencies]
+bytes = "1"
+tokio = { version = "1", features = ["full"] }
+regex = "1"
+async-trait = "0.1"
+tokio-rustls = "0.26"
+rustls-pemfile = "2"
+# zlib-rs: rejects back-references before the output start, like C
+# zlib (miniz_oxide, the default backend, zero-fills them). flate2
+# prefers it over miniz_oxide when both are enabled.
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs", "runtime_detection"] }
+brotli = "9"
+# no default features: "legacy" decodes pre-1.0 frames, which the zstd
+# content coding (RFC 8878) is not. Features unify: a crate enabling
+# zstd's "legacy", or a build linking the system libzstd (zstd-sys
+# "pkg-config" feature, ZSTD_SYS_USE_PKG_CONFIG=1), brings them back.
+zstd = { version = "0.13", default-features = false }
+
+[dev-dependencies]
+aho-corasick = "1"
+# tests/accept_emfile.rs: setrlimit
+libc = "0.2"
+# leak_watch: the longest match of a --re-file line
+regex-syntax = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# leak_watch --metrics-listen: the text exposition format and the
+# process collector (Linux only; no protobuf)
+prometheus = { version = "0.14", default-features = false, features = ["process"] }
+rcgen = "0.13"
+zentinel-modsec = "0.5"

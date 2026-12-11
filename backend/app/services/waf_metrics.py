@@ -157,7 +157,7 @@ def _parse_line(line: str) -> dict[str, Any] | None:
         time = data.get("time") if "time" in data else data.get("timestamp")
         level = data.get("level")
 
-        # New coraza-spoa main emits a zerolog JSON line with a "match" object.
+        # New policy-agent main emits a zerolog JSON line with a "match" object.
         match = data.get("match")
         if isinstance(match, dict):
             parsed = _extract_from_match(match, time=time, level=level)
@@ -189,7 +189,7 @@ def _parse_line(line: str) -> dict[str, Any] | None:
             parsed["level"] = _stringify(level)
             # If _parse_message found no WAF fields (action is "unknown" and
             # no rule_id/severity/msg/client/uri), this is a plain log line
-            # (e.g. "Starting coraza-spoa"). Use the raw message and level.
+            # (e.g. "Starting policy-agent"). Use the raw message and level.
             if parsed.get("action") == "unknown" and not any(
                 parsed.get(k) for k in ("rule_id", "severity", "msg", "client", "uri")
             ):
@@ -215,13 +215,13 @@ def _geo_country(ip: str | None, reader: geoip2.database.Reader | None) -> str |
 
 
 def _offset_path() -> str:
-    path = settings.CORAZA_SPOA_LOG_PATH
+    path = settings.POLICY_AGENT_LOG_PATH
     base = os.path.dirname(path) or "."
     return os.path.join(base, ".waf_metrics_offset")
 
 
 def _rotated_path() -> str:
-    return settings.CORAZA_SPOA_LOG_PATH + ".1"
+    return settings.POLICY_AGENT_LOG_PATH + ".1"
 
 
 def _read_offsets() -> dict:
@@ -233,18 +233,18 @@ def _write_offsets(state: dict) -> None:
 
 
 def _signal_coraza_reopen() -> bool:
-    """Ask coraza-spoa to reopen its log file (SIGHUP → config reload).
+    """Ask policy-agent to reopen its log file (SIGHUP → config reload).
 
     On failure coraza keeps appending to the renamed file — not fatal, since
-    Vector and this sampler both read coraza-spoa.log.1 — but a fresh live
+    Vector and this sampler both read policy-agent.log.1 — but a fresh live
     file is needed for the next rotation.
     """
     try:
         from .runtime import get_runtime
 
-        return bool(get_runtime().reopen_coraza_log())
+        return bool(get_runtime().reopen_agent_log())
     except Exception as exc:
-        logger.warning("coraza-spoa log reopen signal failed: %s", exc)
+        logger.warning("policy-agent log reopen signal failed: %s", exc)
         return False
 
 
@@ -288,10 +288,10 @@ def _ingest_file(path: str, offset: int, db: Session, reader: geoip2.database.Re
 
 
 def sample_waf_metrics() -> None:
-    if not settings.CORAZA_SPOA_ENABLED:
+    if not getattr(settings, "WAF_ENABLED", True):
         return
 
-    live = settings.CORAZA_SPOA_LOG_PATH
+    live = settings.POLICY_AGENT_LOG_PATH
     rotated = _rotated_path()
     if not os.path.exists(live) and not os.path.exists(rotated):
         return
@@ -352,11 +352,11 @@ def _count_lines(path: str) -> int:
 
 
 def prune_waf_log_file(max_lines: int | None = None) -> int:
-    """Rotate the raw coraza-spoa.log to coraza-spoa.log.1 by rename.
+    """Rotate the raw policy-agent.log to policy-agent.log.1 by rename.
 
     Never rewrites a file Vector is tailing: renaming preserves inode +
     content, so Vector's checksum fingerprint follows the file to its new
-    name and the tail survives across rotations. coraza-spoa is then sent
+    name and the tail survives across rotations. policy-agent is then sent
     SIGHUP — its config reload re-creates the application loggers and
     re-opens ``log_file`` by name, producing a fresh live file.
 
@@ -368,7 +368,7 @@ def prune_waf_log_file(max_lines: int | None = None) -> int:
     if max_lines <= 0:
         return 0
 
-    path = settings.CORAZA_SPOA_LOG_PATH
+    path = settings.POLICY_AGENT_LOG_PATH
     rotated = _rotated_path()
 
     if not os.path.exists(path):
@@ -400,7 +400,7 @@ def prune_waf_log_file(max_lines: int | None = None) -> int:
 
         if not _signal_coraza_reopen():
             logger.warning(
-                "Could not signal coraza-spoa to reopen %s; it will keep "
+                "Could not signal policy-agent to reopen %s; it will keep "
                 "appending to %s (Vector + the sampler still read it)",
                 path,
                 rotated,

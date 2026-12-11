@@ -1,19 +1,19 @@
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Trash2 } from 'lucide-react'
-import { HAPROXY_OPTION_CATALOG, HaproxyOptionCatalogItem } from '../lib/haproxyOptionsCatalog'
+import { ANGIE_OPTION_CATALOG, OptionCatalogItem } from '../lib/optionsCatalog'
 import LabelWithTooltip from './LabelWithTooltip'
 import InfoTooltip from './InfoTooltip'
 import { IconButton } from './ui'
 
-const haproxyOptionTooltipsKeys = {
-  target: 'pages:haproxyOptionsEditor.tooltips.target',
-  directive: 'pages:haproxyOptionsEditor.tooltips.directive',
-  value: 'pages:haproxyOptionsEditor.tooltips.value',
-  enabled: 'pages:haproxyOptionsEditor.tooltips.enabled',
+const optionTooltipsKeys = {
+  target: 'pages:optionsEditor.tooltips.target',
+  directive: 'pages:optionsEditor.tooltips.directive',
+  value: 'pages:optionsEditor.tooltips.value',
+  enabled: 'pages:optionsEditor.tooltips.enabled',
 }
 
-export interface HaproxyOption {
+export interface CorexOption {
   target: 'section' | 'bind'
   directive: string
   value: string
@@ -22,26 +22,26 @@ export interface HaproxyOption {
 
 interface Props {
   scope: 'global' | 'listener' | 'backend'
-  value: HaproxyOption[]
-  onChange: (opts: HaproxyOption[]) => void
+  value: CorexOption[]
+  onChange: (opts: CorexOption[]) => void
 }
 
-export default function HaproxyOptionsEditor({ scope, value, onChange }: Props) {
+export default function OptionsEditor({ scope, value, onChange }: Props) {
   const { t } = useTranslation(['pages', 'common'])
   const [showCatalog, setShowCatalog] = useState(false)
   const [filter, setFilter] = useState('')
 
   const availableCatalog = useMemo(
-    () => HAPROXY_OPTION_CATALOG.filter((i) => i.scope.includes(scope) && (i.target ? true : true)),
+    () => ANGIE_OPTION_CATALOG.filter((i) => i.scope.includes(scope) && (i.target ? true : true)),
     [scope]
   )
 
-  const update = (index: number, patch: Partial<HaproxyOption>) => {
+  const update = (index: number, patch: Partial<CorexOption>) => {
     const next = value.map((o, i) => (i === index ? { ...o, ...patch } : o))
     onChange(next)
   }
 
-  const add = (opt?: Partial<HaproxyOption>) => {
+  const add = (opt?: Partial<CorexOption>) => {
     onChange([...value, { target: 'section', directive: '', value: '', enabled: true, ...opt }])
   }
 
@@ -49,7 +49,7 @@ export default function HaproxyOptionsEditor({ scope, value, onChange }: Props) 
     onChange(value.filter((_, i) => i !== index))
   }
 
-  const applyCatalog = (item: HaproxyOptionCatalogItem) => {
+  const applyCatalog = (item: OptionCatalogItem) => {
     add({
       target: item.target || 'section',
       directive: item.directive,
@@ -68,13 +68,13 @@ export default function HaproxyOptionsEditor({ scope, value, onChange }: Props) 
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between">
-        <h3 className="font-semibold">{t('pages:haproxyOptionsEditor.title')}</h3>
+        <h3 className="font-semibold">{t('pages:optionsEditor.title')}</h3>
         <button
           type="button"
           className="btn-secondary text-xs"
           onClick={() => setShowCatalog(!showCatalog)}
         >
-          {showCatalog ? t('pages:haproxyOptionsEditor.closeCatalog') : t('pages:haproxyOptionsEditor.addFromCatalog')}
+          {showCatalog ? t('pages:optionsEditor.closeCatalog') : t('pages:optionsEditor.addFromCatalog')}
         </button>
       </div>
 
@@ -83,7 +83,7 @@ export default function HaproxyOptionsEditor({ scope, value, onChange }: Props) 
           <input
             type="text"
             className="input w-full"
-            placeholder={t('pages:haproxyOptionsEditor.searchPlaceholder')}
+            placeholder={t('pages:optionsEditor.searchPlaceholder')}
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
           />
@@ -103,47 +103,47 @@ export default function HaproxyOptionsEditor({ scope, value, onChange }: Props) 
               </button>
             ))}
             {filteredCatalog.length === 0 && (
-              <p className="text-sm text-muted-foreground">{t('pages:haproxyOptionsEditor.noMatching')}</p>
+              <p className="text-sm text-muted-foreground">{t('pages:optionsEditor.noMatching')}</p>
             )}
           </div>
         </div>
       )}
 
       {value.length === 0 && (
-        <p className="text-sm text-muted-foreground">{t('pages:haproxyOptionsEditor.noOptions')}</p>
+        <p className="text-sm text-muted-foreground">{t('pages:optionsEditor.noOptions')}</p>
       )}
 
       {value.map((opt, index) => (
         <div key={index} className="rounded-lg border border-border bg-card shadow-sm p-3 grid grid-cols-12 gap-2 items-end">
           {scope === 'listener' && (
             <div className="col-span-3">
-              <LabelWithTooltip tooltip={t(haproxyOptionTooltipsKeys.target)} className="label flex items-center gap-1.5">
-                {t('pages:haproxyOptionsEditor.target')}
+              <LabelWithTooltip tooltip={t(optionTooltipsKeys.target)} className="label flex items-center gap-1.5">
+                {t('pages:optionsEditor.target')}
               </LabelWithTooltip>
               <select
                 className="input w-full"
                 value={opt.target}
                 onChange={(e) => update(index, { target: e.target.value as 'section' | 'bind' })}
               >
-                <option value="section">{t('pages:haproxyOptionsEditor.targetSection')}</option>
-                <option value="bind">{t('pages:haproxyOptionsEditor.targetBindLine')}</option>
+                <option value="section">{t('pages:optionsEditor.targetSection')}</option>
+                <option value="bind">{t('pages:optionsEditor.targetBindLine')}</option>
               </select>
             </div>
           )}
           <div className={`${scope === 'listener' ? 'col-span-3' : 'col-span-4'}`}>
-            <LabelWithTooltip tooltip={t(haproxyOptionTooltipsKeys.directive)} className="label flex items-center gap-1.5">
-              {t('pages:haproxyOptionsEditor.directive')}
+            <LabelWithTooltip tooltip={t(optionTooltipsKeys.directive)} className="label flex items-center gap-1.5">
+              {t('pages:optionsEditor.directive')}
             </LabelWithTooltip>
             <input
               type="text"
               className="input w-full"
               value={opt.directive}
               onChange={(e) => update(index, { directive: e.target.value })}
-              placeholder={t('pages:haproxyOptionsEditor.directivePlaceholder')}
+              placeholder={t('pages:optionsEditor.directivePlaceholder')}
             />
           </div>
           <div className="col-span-4">
-            <LabelWithTooltip tooltip={t(haproxyOptionTooltipsKeys.value)} className="label flex items-center gap-1.5">
+            <LabelWithTooltip tooltip={t(optionTooltipsKeys.value)} className="label flex items-center gap-1.5">
               {t('common:table.value')}
             </LabelWithTooltip>
             <input
@@ -151,7 +151,7 @@ export default function HaproxyOptionsEditor({ scope, value, onChange }: Props) 
               className="input w-full"
               value={opt.value}
               onChange={(e) => update(index, { value: e.target.value })}
-              placeholder={t('pages:haproxyOptionsEditor.valuePlaceholder')}
+              placeholder={t('pages:optionsEditor.valuePlaceholder')}
             />
           </div>
           <label className="col-span-2 flex items-center gap-2 pb-2 text-muted-foreground">
@@ -161,18 +161,18 @@ export default function HaproxyOptionsEditor({ scope, value, onChange }: Props) 
               checked={opt.enabled}
               onChange={(e) => update(index, { enabled: e.target.checked })}
             />
-            <LabelWithTooltip className="inline-flex items-center gap-1.5" tooltip={t(haproxyOptionTooltipsKeys.enabled)}>
+            <LabelWithTooltip className="inline-flex items-center gap-1.5" tooltip={t(optionTooltipsKeys.enabled)}>
               {t('common:actions.enable')}
             </LabelWithTooltip>
           </label>
           <div className="col-span-1 flex justify-end">
-            <IconButton icon={Trash2} variant="danger" aria-label={t('pages:haproxyOptionsEditor.removeOption')} onClick={() => remove(index)} />
+            <IconButton icon={Trash2} variant="danger" aria-label={t('pages:optionsEditor.removeOption')} onClick={() => remove(index)} />
           </div>
         </div>
       ))}
 
       <button type="button" className="btn-secondary text-xs" onClick={() => add()}>
-        {t('pages:haproxyOptionsEditor.addCustomOption')}
+        {t('pages:optionsEditor.addCustomOption')}
       </button>
     </div>
   )

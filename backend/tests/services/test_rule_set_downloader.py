@@ -155,7 +155,7 @@ def test_rule_set_updater_tick_downloads_missing_file(db, tmp_path, monkeypatch)
 
     updater = RuleSetUpdater()
     with patch("app.services.rule_set_downloader.requests.get", return_value=mock_resp):
-        with patch("app.services.coraza_config.write_coraza_spoa_config"):
+        with patch("app.services.policy_agent.write_bundle"):
             with patch("app.services.rule_set_downloader.SessionLocal") as mock_session:
                 mock_session.return_value.__enter__.return_value = db
                 updater._tick()

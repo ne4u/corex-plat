@@ -1,7 +1,7 @@
 /**
  * Supported UI languages and helpers.
  *
- * English is the default. Proper nouns (HAProxy, Coraza, WAF, TOTP, etc.)
+ * English is the default. Proper nouns (Angie, XNAP, WAF, TOTP, etc.)
  * stay in English in every language. The flag + native + English name are
  * shown in the selector so a user who accidentally picks an unreadable
  * language can navigate back by recognizing a known flag/name.

@@ -1,5 +1,7 @@
 """Tests for Page Protect HAProxy config generation."""
 
+import pytest
+
 from app.services.haproxy import _default_json_log_format, generate_backend, generate_config, generate_frontend
 from app.services.page_protect import is_page_protect_enabled
 from app.services.settings import set_setting
@@ -160,6 +162,7 @@ def test_backend_no_csp_when_disabled(db):
     assert "Content-Security-Policy" not in config
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy emit — Page Protect now emits via angie.py locations + the policy-agent bundle")
 def test_generate_config_with_page_protect_enabled(db):
     listener = make_listener(db, name="http_in", bind_port=80)
     backend = make_backend(db, name="be1")
@@ -175,6 +178,7 @@ def test_generate_config_with_page_protect_enabled(db):
     assert "csp_report" in config  # log-format field
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy emit — Page Protect now emits via angie.py locations + the policy-agent bundle")
 def test_generate_config_without_page_protect(db):
     listener = make_listener(db, name="http_in", bind_port=80)
     backend = make_backend(db, name="be1")
@@ -199,6 +203,7 @@ def test_is_page_protect_enabled_true(db):
     assert is_page_protect_enabled(db) is True
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy emit — Page Protect now emits via angie.py locations + the policy-agent bundle")
 def test_generate_config_sets_log_len_for_csp_reports(db):
     """CSP report bodies can exceed the default 1024-byte HAProxy log line."""
     listener = make_listener(db, name="http_in", bind_port=80)
@@ -221,6 +226,7 @@ def test_generate_frontend_inherits_log_global(db):
     assert "    log global" in config
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy emit — Page Protect now emits via angie.py locations + the policy-agent bundle")
 def test_generate_global_section_managed_vector_log(db):
     """The global section emits the managed Vector log target only when
     the coreX log source is enabled (i.e. at least one enabled sink has

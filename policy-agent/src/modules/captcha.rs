@@ -1,0 +1,201 @@
+//! CAPTCHA — captcha_ctx.lua port.
+//!
+//! Two Valkey-backed primitives:
+//!   cap:_cv:<token>  — GET; value is the client-binding hash
+//!     sha256("{ip}\n{ua}\n{ja4}")[:32] hex. Match → solved user,
+//!     challenge rules bypass (`http-request allow` parity — the whole
+//!     remaining pipeline is skipped, WAF included).
+//!   cap:cid:<token>  — `SET <ctx> EX 120 NX`; ctx JSON
+//!     {"i","t","n","r","u"}; the redirect URL carries only ?cid=<token>
+//!     (open-redirect hardening: the destination never leaves the server).
+//!
+//! A failed store yields an empty cid; the challenge page then renders
+//! its "Challenge Expired" state — preserving the old failure semantics.
+
+use sha2::{Digest, Sha256};
+use tracing::warn;
+use xngin_rs::{Request, Verdict};
+
+use crate::config::CaptchaCfg;
+use crate::modules::valkey::Valkey;
+
+const CID_TTL_SECS: u64 = 120;
+
+pub struct Captcha {
+    challenge_url: String,
+    valkey: Valkey,
+    /// binding excludes JA4 when the engine-side fingerprint is off.
+    ja4_enabled: bool,
+}
+
+impl Captcha {
+    pub fn load(cfg: &CaptchaCfg, ja4_enabled: bool) -> Self {
+        Self {
+            challenge_url: cfg.challenge_path.clone(),
+            valkey: Valkey::parse(cfg.valkey_url.as_deref().unwrap_or("")),
+            ja4_enabled,
+        }
+    }
+
+    /// False when no Valkey is configured — challenge actions then still
+    /// redirect (cid empty → "Challenge Expired"), matching the Lua
+    /// failure path.
+    pub fn configured(&self) -> bool {
+        self.valkey.configured()
+    }
+
+    /// `captcha_validate_cookie` parity: `_cv` cookie → GET cap:_cv:<t>
+    /// → compare stored binding hash vs live sha256(ip\nua\nja4)[:32].
+    pub async fn cv_valid(&self, req: &Request) -> bool {
+        let Some(token) = cookie(req, "_cv") else {
+            return false;
+        };
+        if token.is_empty() || !self.configured() {
+            return false;
+        }
+        let Some(stored) = self.get(&format!("cap:_cv:{token}")).await else {
+            return false;
+        };
+        stored == self.binding_hash(req)
+    }
+
+    /// captcha_validate_cookie's hash — sha256("{ip}\n{ua}\n{ja4}")[:32]
+    /// lowercase hex. JA4 empty when the fingerprint module is off
+    /// (both sides used "" in that case — Python parity).
+    fn binding_hash(&self, req: &Request) -> String {
+        let ip = crate::modules::rules::src_ip(req).map(|a| a.to_string()).unwrap_or_default();
+        let ip = ip.as_str();
+        let ua = header_last(req, "user-agent");
+        let ja4 = if self.ja4_enabled {
+            req.get("ja4").unwrap_or("")
+        } else {
+            ""
+        };
+        let input = format!("{ip}\n{ua}\n{ja4}");
+        let digest = Sha256::digest(input.as_bytes());
+        digest.iter().map(|b| format!("{b:02x}")).collect::<String>()[..32].to_string()
+    }
+
+    /// `captcha_store_ctx` parity — returns the opaque token ("" on
+    /// Valkey failure, like the Lua's txn.captcha_cid_token fallback).
+    pub async fn store_ctx(
+        &self,
+        rule_id: i64,
+        rule_type: &str,
+        rule_name: &str,
+        request_id: &str,
+        redirect_url: &str,
+    ) -> String {
+        let ctx = serde_json::json!({
+            "i": rule_id, "t": rule_type, "n": rule_name,
+            "r": request_id, "u": redirect_url,
+        })
+        .to_string();
+        let token = random_token();
+        let key = format!("cap:cid:{token}");
+        match self
+            .valkey
+            .command(&["SET", &key, &ctx, "EX", &CID_TTL_SECS.to_string(), "NX"])
+            .await
+        {
+            Some(_) => token,
+            None => {
+                warn!("captcha: context store failed — issuing empty cid");
+                String::new()
+            }
+        }
+    }
+
+    /// Full challenge flow for a matched rule: solved users get an
+    /// allow (pipeline bypass); everyone else gets the cid redirect.
+    /// `redirect_to` is the stored `u` — scheme://host/pathq of the
+    /// original request.
+    pub async fn challenge_verdict(
+        &self,
+        req: &Request,
+        rule_id: i64,
+        rule_type: &str,
+        rule_name: &str,
+        url_override: Option<&str>,
+    ) -> Challenge {
+        if self.cv_valid(req).await {
+            // captcha_cookie_valid → http-request allow parity.
+            return Challenge::Solved;
+        }
+        let scheme = if req.get("scheme").unwrap_or("") == "https" {
+            "https"
+        } else {
+            "http"
+        };
+        let host = req.get("host").unwrap_or("");
+        let pathq = req.get("uri").unwrap_or("/");
+        let redirect_to = format!("{scheme}://{host}{pathq}");
+        let request_id = req.get("request-id").unwrap_or("");
+        let cid = self
+            .store_ctx(rule_id, rule_type, rule_name, request_id, &redirect_to)
+            .await;
+        // redirect_url override — `rule.redirect_url or CHALLENGE_URL` parity.
+        let base = url_override.filter(|u| !u.is_empty()).unwrap_or(&self.challenge_url);
+        let mut v = Verdict {
+            action: "redirect".into(),
+            status: Some(302),
+            location: Some(format!("{base}?cid={cid}")),
+            ..Default::default()
+        };
+        v.vars.push(("challenge".into(), "1".into()));
+        v.vars.push(("challenge_source".into(), rule_type.into()));
+        if !rule_name.is_empty() {
+            v.vars.push(("challenge_source_id".into(), rule_name.into()));
+        }
+        Challenge::Verdict(v)
+    }
+
+    async fn get(&self, key: &str) -> Option<String> {
+        self.valkey.get(key).await
+    }
+}
+
+pub enum Challenge {
+    /// `_cv` cookie validated — bypass the rest of the pipeline.
+    Solved,
+    /// 302 redirect to the challenge page (carries ?cid=<token>).
+    Verdict(Verdict),
+}
+
+
+/// 16 random bytes → 32 lowercase hex chars (/dev/urandom via getrandom
+/// semantics — std has no CSPRNG; read the file like the Lua did).
+fn random_token() -> String {
+    use std::io::Read;
+    let mut bytes = [0u8; 16];
+    if std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut bytes))
+        .is_err()
+    {
+        // same non-crypto fallback shape as the Lua math.random path.
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        for (i, b) in bytes.iter_mut().enumerate() {
+            *b = ((seed >> (i % 8 * 8)) as u8) ^ (i as u8).wrapping_mul(31);
+        }
+    }
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn cookie(req: &Request, name: &str) -> Option<String> {
+    let raw = header_last(req, "cookie");
+    raw.split(';').map(str::trim).find_map(|c| {
+        c.split_once('=')
+            .and_then(|(k, v)| (k == name).then(|| v.to_string()))
+    })
+}
+
+fn header_last(req: &Request, name: &str) -> String {
+    req.headers
+        .get(name)
+        .and_then(|v| v.last())
+        .cloned()
+        .unwrap_or_default()
+}

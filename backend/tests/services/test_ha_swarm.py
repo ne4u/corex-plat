@@ -13,6 +13,8 @@ import os
 import sys
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
 from app.services import ha as ha_service
@@ -163,6 +165,7 @@ class TestSwarmConfig:
                         assert config["swarm_mode"] is False
 
 
+@pytest.mark.skip(reason="HAProxy peers section has no Angie equivalent — swarm HA pushes config/bundle via the receiver API instead")
 class TestSwarmPeers:
     def test_peers_section_works_in_swarm_mode(self):
         """generate_peers_section() should still work in Swarm mode (stick-table sync)."""

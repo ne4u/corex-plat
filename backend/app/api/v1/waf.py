@@ -501,7 +501,7 @@ def get_waf_logs(limit: int = Query(100, le=1000), user=Depends(get_current_user
     from ...core.config import get_settings
     from ...services.waf_metrics import _parse_line
 
-    path = get_settings().CORAZA_SPOA_LOG_PATH
+    path = get_settings().POLICY_AGENT_LOG_PATH
     if not os.path.exists(path):
         return {"events": []}
     try:
@@ -529,19 +529,28 @@ def get_waf_health(user=Depends(get_current_user), _=Depends(rate_limit)):
 
     from ...core.config import get_settings
     from ...core.database import SessionLocal
-    from ...services.coraza_config import write_coraza_spoa_config
+    from ...services.policy_agent import write_bundle
 
     cfg = get_settings()
-    config_ok = os.path.exists(cfg.CORAZA_SPOA_CONFIG_PATH)
-    log_ok = os.path.exists(cfg.CORAZA_SPOA_LOG_PATH)
+    config_ok = os.path.exists(cfg.POLICY_AGENT_CONFIG_PATH)
+    log_ok = os.path.exists(cfg.POLICY_AGENT_LOG_PATH)
     reachable = False
     latency_ms = None
     last_error = None
     try:
         start = time.time()
-        with socket.create_connection((cfg.CORAZA_SPOA_HOST, cfg.CORAZA_SPOA_PORT), timeout=2):
-            reachable = True
-            latency_ms = round((time.time() - start) * 1000, 2)
+        sock_addr = cfg.POLICY_AGENT_SOCKET
+        if sock_addr.startswith("unix:"):
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            s.settimeout(2)
+            s.connect(sock_addr[5:])
+            s.close()
+        else:
+            host, port = sock_addr.removeprefix("tcp:").rsplit(":", 1)
+            with socket.create_connection((host, int(port)), timeout=2):
+                pass
+        reachable = True
+        latency_ms = round((time.time() - start) * 1000, 2)
     except Exception as e:
         last_error = str(e)
 
@@ -551,7 +560,7 @@ def get_waf_health(user=Depends(get_current_user), _=Depends(rate_limit)):
     last_log_line = None
     try:
         db = SessionLocal()
-        write_coraza_spoa_config(db, restart=False)
+        write_bundle(db, restart=False)
         generated = True
         counts = {
             "waf_rules": db.query(WafRule).filter(WafRule.enabled == True).count(),
@@ -566,7 +575,7 @@ def get_waf_health(user=Depends(get_current_user), _=Depends(rate_limit)):
 
     if log_ok:
         try:
-            with open(cfg.CORAZA_SPOA_LOG_PATH) as f:
+            with open(cfg.POLICY_AGENT_LOG_PATH) as f:
                 last_lines = deque(f, maxlen=1)
                 if last_lines:
                     last_log_line = last_lines[0].strip()
@@ -575,15 +584,15 @@ def get_waf_health(user=Depends(get_current_user), _=Depends(rate_limit)):
 
     return {
         "status": "ok" if (reachable and config_ok and generated) else "degraded",
-        "coraza_spoa_reachable": reachable,
-        "coraza_spoa_latency_ms": latency_ms,
+        "agent_reachable": reachable,
+        "agent_latency_ms": latency_ms,
         "config_present": config_ok,
         "log_present": log_ok,
         "config_generated": generated,
         "last_error": last_error,
         "last_log_line": last_log_line,
         "counts": counts,
-        "spoa_targets": cfg.CORAZA_SPOA_TARGETS or f"{cfg.CORAZA_SPOA_HOST}:{cfg.CORAZA_SPOA_PORT}",
+        "agent_socket": cfg.POLICY_AGENT_SOCKET,
     }
 
 
@@ -755,9 +764,9 @@ def refresh_rule_set(rid: int, db: Session = Depends(get_db), user=Depends(requi
 
     ok = download_rule_set(db, rule)
     if ok:
-        from ...services import coraza_config
+        from ...services import policy_agent
 
-        coraza_config.write_coraza_spoa_config(db)
+        policy_agent.write_bundle(db)
     return {"ok": ok, "error": rule.rule_set_last_error}
 
 

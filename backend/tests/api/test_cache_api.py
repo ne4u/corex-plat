@@ -170,115 +170,86 @@ def test_clear_backend_cache(client, db, monkeypatch):
     assert "disk_cleared" in data
 
 
-def test_clear_backend_cache_uses_haproxy_section_name(db, monkeypatch):
-    """clear_backend_cache must pass the HAProxy section name (the value stored
-    in X-Cache-Backend) to purge_backend, not the raw backend name. This matters
-    when the backend name contains characters that _safe_name and _safe_vcl_name
-    handle differently, or when uniqueness suffixes were appended."""
+def test_clear_backend_cache_uses_zone_name(db, monkeypatch):
+    """clear_backend_cache must purge the backend's proxy_cache zone —
+    ``cache_<sanitized name>`` (the same convention the angie.py cache
+    emitter uses), not the raw backend name."""
     from app.services import cache as cache_service
 
-    # Create a backend with a name that contains a dot (valid in _safe_name,
-    # but stripped by _safe_vcl_name — the old bug)
     backend = make_backend(db, name="api.example.com")
     make_server(db, backend.id)
     make_cache_config(db, backend.id, disk_cache_enabled=True)
-    # Need a listener so _get_section_names has a frontend
-    from tests.factories import make_listener
-
-    make_listener(db, backend=backend)
     db.commit()
 
     captured = []
 
-    def fake_purge_backend(x_cache_backend_value):
-        captured.append(x_cache_backend_value)
+    def fake_purge_zone(zone):
+        captured.append(zone)
         return True
 
-    monkeypatch.setattr(cache_service.varnish, "purge_backend", fake_purge_backend)
+    monkeypatch.setattr(cache_service, "_purge_zone", fake_purge_zone)
     result = cache_service.clear_backend_cache(db, backend.id)
     assert result["disk_cleared"] is True
-    # The captured value should be the HAProxy section name, which preserves
-    # dots (via _safe_name). The old bug would have passed "api_example_com"
-    # (via _safe_vcl_name) which wouldn't match the stored X-Cache-Backend.
     assert len(captured) == 1
-    assert captured[0] == "api.example.com"
+    assert captured[0] == "cache_api_example_com"
 
 
-def test_clear_backend_cache_memory_reloads_haproxy(db, monkeypatch):
-    """clear_backend_cache must reload HAProxy to clear the memory cache —
-    HAProxy has no `clear cache` admin socket command, and the cache lives in
-    process RAM so a reload spawns a new worker with an empty cache."""
+def test_clear_backend_cache_memory_purges_zone(db, monkeypatch):
+    """The shared-memory and disk tiers live in the same proxy_cache zone, so
+    clearing the memory cache is the same zone PURGE — no reload needed."""
     from app.services import cache as cache_service
 
     backend = make_backend(db, name="web")
     make_server(db, backend.id)
     make_cache_config(db, backend.id, haproxy_enabled=True)
-    # Need a listener so _get_section_names has a frontend
-    from tests.factories import make_listener
-
-    make_listener(db, backend=backend)
     db.commit()
 
-    reload_called = []
-
-    def fake_reload_haproxy():
-        reload_called.append(True)
-        return {"status": "ok", "message": "HAProxy reloaded"}
-
-    # Patch reload_haproxy in the haproxy module since cache.py imports it lazily
-    monkeypatch.setattr("app.services.haproxy.reload_haproxy", fake_reload_haproxy)
+    captured = []
+    monkeypatch.setattr(cache_service, "_purge_zone", lambda z: captured.append(z) or True)
     result = cache_service.clear_backend_cache(db, backend.id)
     assert result["memory_cleared"] is True
-    assert len(reload_called) == 1
-    assert "reloaded" in result["message"].lower()
+    assert captured == ["cache_web"]
+    assert "cleared" in result["message"].lower()
 
 
-def test_clear_backend_cache_memory_reload_failure(db, monkeypatch):
-    """When the HAProxy reload fails, memory_cleared must be False and the
-    error message must be surfaced."""
+def test_clear_backend_cache_memory_purge_failure(db, monkeypatch):
+    """When the zone PURGE fails, memory_cleared must be False and the
+    failure must be surfaced in the message."""
     from app.services import cache as cache_service
 
     backend = make_backend(db, name="web")
     make_server(db, backend.id)
     make_cache_config(db, backend.id, haproxy_enabled=True)
-    from tests.factories import make_listener
-
-    make_listener(db, backend=backend)
     db.commit()
 
-    monkeypatch.setattr("app.services.haproxy.reload_haproxy", lambda: {"status": "error", "message": "config invalid"})
+    monkeypatch.setattr(cache_service, "_purge_zone", lambda z: False)
     result = cache_service.clear_backend_cache(db, backend.id)
     assert result["memory_cleared"] is False
-    assert "config invalid" in result["message"]
+    assert "failed" in result["message"].lower()
 
 
-def test_clear_backend_cache_only_disk_no_reload(db, monkeypatch):
-    """When only disk cache is enabled (no memory cache), clear_backend_cache
-    must NOT reload HAProxy — the Varnish BAN is sufficient."""
+def test_clear_backend_cache_only_disk(db, monkeypatch):
+    """When only disk cache is enabled (no memory tier), the zone PURGE
+    reports disk_cleared only."""
     from app.services import cache as cache_service
 
     backend = make_backend(db, name="disk_only")
     make_server(db, backend.id)
     make_cache_config(db, backend.id, haproxy_enabled=False, disk_cache_enabled=True)
-    from tests.factories import make_listener
-
-    make_listener(db, backend=backend)
     db.commit()
 
-    reload_called = []
-    monkeypatch.setattr(
-        "app.services.haproxy.reload_haproxy", lambda: reload_called.append(True) or {"status": "ok", "message": ""}
-    )
-    monkeypatch.setattr(cache_service.varnish, "purge_backend", lambda name: True)
+    captured = []
+    monkeypatch.setattr(cache_service, "_purge_zone", lambda z: captured.append(z) or True)
     result = cache_service.clear_backend_cache(db, backend.id)
     assert result["disk_cleared"] is True
     assert result["memory_cleared"] is False
-    assert len(reload_called) == 0, "HAProxy should not be reloaded when only disk cache is enabled"
+    assert captured == ["cache_disk_only"]
 
 
 def test_clear_all_caches(client, db, monkeypatch):
     """Clearing all caches returns a summary response."""
-    monkeypatch.setattr("app.services.haproxy.reload_haproxy", lambda: {"status": "ok", "message": "HAProxy reloaded"})
+    from app.services import cache as cache_service
+    monkeypatch.setattr(cache_service, "_purge_zone", lambda z: True)
     backend = make_backend(db)
     make_server(db, backend.id)
     make_cache_config(db, backend.id, haproxy_enabled=True)

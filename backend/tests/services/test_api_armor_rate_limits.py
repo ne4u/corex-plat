@@ -1,8 +1,13 @@
 """Tests for per-endpoint rate limiting (API Armor path/method scoping)."""
 
+import pytest
+
+pytestmark = pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
+
 from app.models.models import RateLimit
 from app.services import haproxy
 from tests.factories import make_backend, make_listener, make_server
+
 
 
 def test_rate_limit_without_path_scoping(db):

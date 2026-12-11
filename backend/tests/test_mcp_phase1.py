@@ -134,6 +134,7 @@ def test_write_config_bundle_writes_file(client, db):
 # ---- HAProxy generation tests ----
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_mcp_gateway_backend_emitted_when_enabled(db):
     from app.services.haproxy import generate_mcp_gateway_backend
 
@@ -153,6 +154,7 @@ def test_mcp_gateway_backend_emitted_when_enabled(db):
     assert "server mcp-gateway-rs mcp-gateway-rs:8089 check inter 5s fall 3 rise 2" in config
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_mcp_gateway_backend_rust_when_setting_is_rust(db):
     """When mcp_gateway_backend setting is 'rust', HAProxy routes to the Rust gateway."""
     from app.services.haproxy import generate_mcp_gateway_backend
@@ -164,6 +166,7 @@ def test_mcp_gateway_backend_rust_when_setting_is_rust(db):
     assert "mcp-gateway:8081" not in config
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_mcp_gateway_backend_python_when_setting_is_python(db):
     """When mcp_gateway_backend setting is 'python', HAProxy routes to the Python gateway."""
     from app.services.haproxy import generate_mcp_gateway_backend
@@ -182,6 +185,7 @@ def test_mcp_upstreams_empty_when_no_replicas(db):
     assert config == ""
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_mcp_upstreams_emitted_with_replicas(client, db):
     os.environ["MCP_SECRETS_KEY"] = "test-mcp-secrets-key-for-fernet-encryption"
     import app.services.mcp_secrets as ms
@@ -267,6 +271,7 @@ def test_invalid_protocol_rejected():
 # ---- Frontend routing injection tests ----
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_mcp_frontend_routing_dedicated_listener(db):
     """A listener with protocol=mcp gets default_backend mcp_gateway when flag is on."""
     from app.services import haproxy
@@ -283,6 +288,7 @@ def test_mcp_frontend_routing_dedicated_listener(db):
     assert "backend mcp_gateway" in cfg  # backend section also emitted
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_mcp_frontend_routing_shared_listener(db):
     """An HTTP listener with options.mcp_route_enabled gets use_backend mcp_gateway for /mcp paths."""
     from app.services import haproxy
@@ -309,6 +315,7 @@ def test_mcp_frontend_routing_shared_listener(db):
     assert "backend mcp_gateway" in cfg
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_mcp_frontend_routing_shared_listener_opt_out(db):
     """An HTTP listener WITHOUT mcp_route_enabled gets no /mcp route (per-listener opt-in)."""
     from app.services import haproxy
@@ -329,6 +336,7 @@ def test_mcp_frontend_routing_shared_listener_opt_out(db):
     assert "backend mcp_gateway" in cfg
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_mcp_frontend_routing_shared_listener_explicit_false(db):
     """mcp_route_enabled=False explicitly disables /mcp routing on the listener."""
     from app.services import haproxy
@@ -353,6 +361,7 @@ def test_mcp_frontend_routing_shared_listener_explicit_false(db):
     assert "use_backend mcp_gateway" not in cfg
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_mcp_frontend_routing_opt_in_is_per_listener(db):
     """With two HTTP listeners, only the opted-in one routes /mcp."""
     from app.services import haproxy
@@ -384,6 +393,7 @@ def test_mcp_frontend_routing_opt_in_is_per_listener(db):
     assert "use_backend mcp_gateway" in yes_section
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_mcp_frontend_routing_not_emitted_when_disabled(db):
     """No MCP routing rule when the feature flag is off."""
     from app.services import haproxy
@@ -537,6 +547,7 @@ def test_mcp_config_diff_includes_mcp_bundle(client, db):
     ms._fernet = None
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_mcp_config_status_resilient_to_bundle_failures(client, db):
     """Config status/diff should not crash when MCP bundle generation fails.
 
@@ -593,6 +604,7 @@ def test_mcp_config_status_resilient_to_bundle_failures(client, db):
     ms._fernet = None
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_mcp_config_status_resilient_to_fernet_runtime_error(client, db):
     """Config diff should not crash when _get_fernet raises RuntimeError.
 

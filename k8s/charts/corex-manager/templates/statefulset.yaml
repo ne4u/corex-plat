@@ -19,18 +19,16 @@ spec:
       shareProcessNamespace: {{ .Values.corexPod.shareProcessNamespace }}
       securityContext:
         sysctls:
-          {{- range $sysctl := .Values.corexPod.corex.sysctls }}
+          {{- range $sysctl := .Values.corexPod.angie.sysctls }}
           - name: {{ $sysctl | splitList "=" | first }}
             value: {{ $sysctl | splitList "=" | last | quote }}
           {{- end }}
 
-      # Downward API — expose pod name and namespace to the api container
-      # so the KubernetesRuntime can target exec/logs at this pod.
       volumes:
-        - name: haproxy-data
-          {{- if .Values.haproxyData.persistence.enabled }}
+        - name: angie-data
+          {{- if .Values.angieData.persistence.enabled }}
           persistentVolumeClaim:
-            claimName: haproxy-data
+            claimName: angie-data
           {{- else }}
           emptyDir: {}
           {{- end }}
@@ -41,26 +39,23 @@ spec:
           {{- else }}
           emptyDir: {}
           {{- end }}
-        - name: coraza-log
+        # Shared XNAP socket dir between angie, the policy agent and the api.
+        - name: xngin-run
           emptyDir: {}
         {{- if .Values.vector.enabled }}
         - name: vector-data
           emptyDir: {}
         {{- end }}
-        {{- if .Values.diskCache.enabled }}
-        - name: varnish-data
-          emptyDir: {}
-        {{- end }}
 
       containers:
-        # ── HAProxy (corex) ──────────────────────────────────────────
-        - name: corex
-          image: {{ include "corex-manager.image" .Values.image.corex }}
-          imagePullPolicy: {{ .Values.image.corex.pullPolicy }}
+        # ── Angie (edge dataplane) ───────────────────────────────────
+        - name: angie
+          image: {{ include "corex-manager.image" .Values.image.angie }}
+          imagePullPolicy: {{ .Values.image.angie.pullPolicy }}
           securityContext:
-            runAsUser: {{ .Values.corexPod.corex.runAsUser }}
+            runAsUser: {{ .Values.corexPod.angie.runAsUser }}
             capabilities:
-              add: {{ toYaml .Values.corexPod.corex.capabilities.add | nindent 16 }}
+              add: {{ toYaml .Values.corexPod.angie.capabilities.add | nindent 16 }}
           ports:
             - name: http
               containerPort: 80
@@ -68,28 +63,24 @@ spec:
             - name: https
               containerPort: 443
               protocol: TCP
-            - name: dataplane
-              containerPort: 5555
+            - name: remote-node
+              containerPort: 9100
               protocol: TCP
-            - name: haproxy-stats
+            - name: angie-stats
               containerPort: 8404
               protocol: TCP
-            {{- if .Values.ha.enabled }}
-            - name: haproxy-peer
-              containerPort: {{ .Values.ha.haproxyPeerPort }}
-              protocol: TCP
-            {{- end }}
-          volumeMounts:
-            - name: haproxy-data
-              mountPath: /app/data
-            - name: certs
-              mountPath: /app/certs
-          {{- if .Values.ha.enabled }}
+          envFrom:
+            - secretRef:
+                name: {{ .Values.secrets.existingSecret | default (printf "%s-secrets" .Release.Name) }}
+                optional: true
           env:
+            - name: POLICY_AGENT_SOCKET
+              value: "unix:/run/xngin/policy.sock"
+            {{- if .Values.ha.enabled }}
             - name: HA_ENABLED
               value: "true"
             - name: HAPROXY_PEER_PORT
-              value: {{ .Values.ha.haproxyPeerPort | quote }}
+              value: {{ .Values.ha.peerPort | quote }}
             - name: HAPROXY_PEER_NAME
               valueFrom:
                 fieldRef:
@@ -112,9 +103,16 @@ spec:
               value: {{ .Values.ha.keepalived.preempt | quote }}
             - name: KEEPALIVED_TRACK_SCRIPT
               value: {{ .Values.ha.keepalived.trackScript | quote }}
-          {{- end }}
+            {{- end }}
+          volumeMounts:
+            - name: angie-data
+              mountPath: /app/data
+            - name: certs
+              mountPath: /app/certs
+            - name: xngin-run
+              mountPath: /run/xngin
           resources:
-            {{- toYaml .Values.corexPod.corex.resources | nindent 12 }}
+            {{- toYaml .Values.corexPod.angie.resources | nindent 12 }}
 
         # ── API (backend) ────────────────────────────────────────────
         - name: api
@@ -138,7 +136,7 @@ spec:
             - name: HA_ENABLED
               value: "true"
             - name: HAPROXY_PEER_PORT
-              value: {{ .Values.ha.haproxyPeerPort | quote }}
+              value: {{ .Values.ha.peerPort | quote }}
             {{- if .Values.ha.sentinel.enabled }}
             - name: VALKEY_SENTINEL_ENABLED
               value: "true"
@@ -153,30 +151,35 @@ spec:
               containerPort: 8000
               protocol: TCP
           volumeMounts:
-            - name: haproxy-data
+            - name: angie-data
               mountPath: /app/data
             - name: certs
               mountPath: /app/certs
-            - name: coraza-log
-              mountPath: /app/data
-              subPath: coraza-spoa.log
+            - name: xngin-run
+              mountPath: /run/xngin
           resources:
             {{- toYaml .Values.corexPod.api.resources | nindent 12 }}
 
-        # ── Coraza SPOA ──────────────────────────────────────────────
-        - name: coraza-spoa
-          image: {{ include "corex-manager.image" .Values.image.corex }}
-          imagePullPolicy: {{ .Values.image.corex.pullPolicy }}
-          command: ["/usr/local/bin/coraza-spoa"]
-          args: ["-config", "/app/data/coraza.cfg"]
+        # ── Policy agent (XNAP) ──────────────────────────────────────
+        - name: policy-agent
+          image: {{ include "corex-manager.image" .Values.image.policyAgent }}
+          imagePullPolicy: {{ .Values.image.policyAgent.pullPolicy }}
           env:
-            - name: CORAZA_SPOA_LOG_PATH
-              value: /app/data/coraza-spoa.log
+            - name: POLICY_AGENT_SOCKET
+              value: "unix:/run/xngin/policy.sock"
+            - name: POLICY_AGENT_CONFIG_PATH
+              value: "/app/data/policy-agent.json"
+            - name: POLICY_AGENT_LOG_PATH
+              value: "/app/data/policy-agent.log"
+            - name: POLICY_AGENT_DEBUG_LISTEN
+              value: "tcp:127.0.0.1:9200"
           volumeMounts:
-            - name: haproxy-data
+            - name: angie-data
               mountPath: /app/data
+            - name: xngin-run
+              mountPath: /run/xngin
           resources:
-            {{- toYaml .Values.corexPod.coraza.resources | nindent 12 }}
+            {{- toYaml .Values.corexPod.policyAgent.resources | nindent 12 }}
 
         {{- if .Values.vector.enabled }}
         # ── Vector (log pipeline) ────────────────────────────────────
@@ -197,43 +200,13 @@ spec:
               containerPort: 601
               protocol: TCP
           volumeMounts:
-            - name: haproxy-data
+            - name: angie-data
               mountPath: /app/data
               readOnly: true
             - name: vector-data
               mountPath: /vector-data
           resources:
             {{- toYaml .Values.corexPod.vector.resources | nindent 12 }}
-        {{- end }}
-
-        {{- if .Values.diskCache.enabled }}
-        # ── Varnish (disk cache) ─────────────────────────────────────
-        - name: varnish
-          image: varnish:9.1
-          command:
-            - sh
-            - -c
-            - |
-              varnishd -F -a :6081 -T :6082 \
-                -f /app/data/varnish/default.vcl \
-                -s file,/varnish/varnish_storage.bin,{{ .Values.corexPod.varnish.storageSize }} \
-                -p feature=+http2 \
-                -p vcc_allow_inline_c=on \
-                -p vcc_unsafe_path=on
-          ports:
-            - name: varnish
-              containerPort: 6081
-              protocol: TCP
-            - name: varnish-admin
-              containerPort: 6082
-              protocol: TCP
-          volumeMounts:
-            - name: haproxy-data
-              mountPath: /app/data
-            - name: varnish-data
-              mountPath: /varnish
-          resources:
-            {{- toYaml .Values.corexPod.varnish.resources | nindent 12 }}
         {{- end }}
 
         {{- if .Values.mcpGateway.enabled }}
@@ -260,7 +233,7 @@ spec:
               containerPort: 8089
               protocol: TCP
           volumeMounts:
-            - name: haproxy-data
+            - name: angie-data
               mountPath: /app/data
           resources:
             {{- toYaml .Values.mcpGateway.resources | nindent 12 }}

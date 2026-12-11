@@ -25,18 +25,18 @@
     "systemHealth": "系统健康",
     "configPreview": "配置预览",
     "healthChecks": {
-      "haproxySocket": "coreX套接字",
       "valkeyRedis": "Valkey/Redis",
       "docker": "Docker",
       "geoipDatabases": "GeoIP数据库",
-      "corazaSpoa": "Coraza SPOA",
       "countryDb": "国家数据库",
       "cityDb": "城市数据库",
       "asnDb": "ASN数据库",
       "enabled": "已启用",
       "disabled": "已禁用",
       "available": "可用",
-      "notAvailable": "不可用"
+      "notAvailable": "不可用",
+      "angieApi": "coreX套接字",
+      "policyAgent": "Coraza SPOA"
     },
     "serverTableHeaders": {
       "backend": "后端",
@@ -92,10 +92,10 @@
       "bytesOut": "输出字节"
     },
     "statusSource": {
-      "haproxy": "前端",
       "backend": "后端",
-      "haproxyTooltip": "由 HAProxy 生成的状态（安全规则、速率限制、WAF、无后端等）",
-      "backendTooltip": "由后端服务器返回的状态"
+      "backendTooltip": "由后端服务器返回的状态",
+      "edge": "前端",
+      "edgeTooltip": "由 HAProxy 生成的状态（安全规则、速率限制、WAF、无后端等）"
     },
     "expandedFields": {
       "fullPath": "完整路径：",
@@ -198,9 +198,9 @@
   },
   "metrics": {
     "tabs": {
-      "haproxy": "coreX",
       "waf": "WAF",
-      "bandwidth": "节省的带宽"
+      "bandwidth": "节省的带宽",
+      "dataplane": "coreX"
     },
     "failedToLoadMetrics": "加载指标失败",
     "bandwidthSaved": "节省的带宽",
@@ -239,8 +239,8 @@
       "backDenials": "后端拒绝数"
     },
     "processCharts": {
-      "haproxyCpuLoad": "coreX CPU 负载",
-      "haproxyMemoryUsage": "coreX 内存使用"
+      "dataplaneCpuLoad": "coreX CPU 负载",
+      "dataplaneMemoryUsage": "coreX 内存使用"
     },
     "serverStatusTable": {
       "title": "服务器状态",
@@ -1526,15 +1526,15 @@
     "health": {
       "title": "WAF健康状态",
       "status": "状态：",
-      "spoaReachable": "SPOA可达：",
-      "spoaLatency": "SPOA延迟：",
       "configPresent": "配置存在：",
       "logPresent": "日志存在：",
       "configGenerated": "配置已生成：",
-      "spoaTargets": "SPOA目标：",
       "lastError": "最后错误：",
       "lastLogLine": "最后日志行：",
-      "unableToLoad": "无法加载WAF健康状态。"
+      "unableToLoad": "无法加载WAF健康状态。",
+      "agentReachable": "SPOA可达：",
+      "agentLatency": "SPOA延迟：",
+      "agentSocket": "SPOA目标："
     },
     "tooltips": {
       "name": "此WAF规则集的显示名称。",
@@ -1601,11 +1601,11 @@
     "loadingEllipsis": "加载中…",
     "health": {
       "status": "状态",
-      "spoaReachable": "SPOA可达",
       "configPresent": "配置存在",
       "logPresent": "日志存在",
       "lastError": "最后错误",
-      "latestLogLine": "最新日志行"
+      "latestLogLine": "最新日志行",
+      "agentReachable": "SPOA可达"
     },
     "error": "错误",
     "filterWafEvents": "过滤WAF事件...",
@@ -3110,28 +3110,6 @@
       "saveFailed": "保存可信来源列表失败。"
     }
   },
-  "haproxyOptionsEditor": {
-    "title": "高级coreX选项",
-    "closeCatalog": "关闭目录",
-    "addFromCatalog": "从目录添加",
-    "searchPlaceholder": "搜索选项...",
-    "noMatching": "无匹配选项.",
-    "noOptions": "无高级选项。",
-    "target": "目标",
-    "targetSection": "节",
-    "targetBindLine": "Bind行",
-    "directive": "指令",
-    "directivePlaceholder": "tune.bufsize",
-    "valuePlaceholder": "16384",
-    "removeOption": "移除选项",
-    "addCustomOption": "+ 添加自定义选项",
-    "tooltips": {
-      "target": "输出位置：主节或 bind 行。",
-      "directive": "HAProxy 关键字，如 tune.bufsize。",
-      "value": "指令的参数或值；对于布尔或仅默认选项留空。",
-      "enabled": "在生成的配置中启用/禁用此选项。"
-    }
-  },
   "riskScoring": {
     "title": "Risk Scoring",
     "addRule": "Add Rule",
@@ -3305,5 +3283,27 @@
     "loading": "加载中…",
     "addValue": "添加“{{value}}”",
     "noOptions": "无建议"
+  },
+  "optionsEditor": {
+    "title": "高级coreX选项",
+    "closeCatalog": "关闭目录",
+    "addFromCatalog": "从目录添加",
+    "searchPlaceholder": "搜索选项...",
+    "noMatching": "无匹配选项.",
+    "noOptions": "无高级选项。",
+    "target": "目标",
+    "targetSection": "节",
+    "targetBindLine": "Bind行",
+    "directive": "指令",
+    "directivePlaceholder": "tune.bufsize",
+    "valuePlaceholder": "16384",
+    "removeOption": "移除选项",
+    "addCustomOption": "+ 添加自定义选项",
+    "tooltips": {
+      "target": "输出位置：主节或 bind 行。",
+      "directive": "HAProxy 关键字，如 tune.bufsize。",
+      "value": "指令的参数或值；对于布尔或仅默认选项留空。",
+      "enabled": "在生成的配置中启用/禁用此选项。"
+    }
   }
 }

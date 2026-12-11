@@ -1,0 +1,616 @@
+//! Policy bundle — the JSON document the control plane writes alongside
+//! angie.conf (services/policy_agent.py) and the agent reloads on SIGHUP.
+//!
+//! Schema is deliberately additive: every section is optional so the
+//! backend can ship partial bundles during bring-up, and Phase 2 fields
+//! land without breaking older agents.
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use serde::Deserialize;
+
+/// Top-level bundle written to `policy-agent.json`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct PolicyBundle {
+    /// Monotonic version — bumped by the backend on every apply.
+    pub version: u64,
+    /// Coraza/CRS rule sets keyed by profile name (per-listener WafRule
+    /// parity — the listener ships `xngin_var waf_profile "<name>"`).
+    pub waf_profiles: HashMap<String, WafProfile>,
+    /// Named default profile when a NOTIFY carries no `waf_profile` var.
+    pub waf_default_profile: Option<String>,
+    /// Security rules, already priority-ordered for each listener.
+    pub security_rules: Vec<SecurityRuleCfg>,
+    /// Security lists: name → entries (IP/CIDR, ASN, country, JA4).
+    pub lists: HashMap<String, ListCfg>,
+    /// Sliding-window rate limits (stick-table gpc0 parity).
+    pub rate_limits: Vec<RateLimitCfg>,
+    /// Risk scoring configuration (risk_score.lua port).
+    pub risk: RiskCfg,
+    /// API Armor profiles + learned schemas.
+    pub api_armor: ApiArmorCfg,
+    /// CAPTCHA challenge configuration.
+    pub captcha: CaptchaCfg,
+    /// Response transforms (replace/inject/mask) — resp_transform.lua port.
+    pub resp_transform: RespTransformCfg,
+    /// Page Protect — CSP headers via `res-hdr-set`, csp_report/beacon
+    /// body capture → `$xngin_*` log vars, cxid + beacon-trust tables.
+    pub page_protect: PageProtectCfg,
+    /// Upstream health-check targets (active check parity).
+    pub health_checks: Vec<HealthCheckCfg>,
+    /// Paths to MaxMind MMDB files the agent owns (hot-reload parity).
+    pub geoip_dbs: GeoIpDbs,
+    /// Custom error pages per listener — deny verdicts render the page
+    /// matching the verdict status (HAProxy errorfile parity). Keyed by
+    /// listener id; `"*"` holds globally-bound pages (fallback).
+    pub error_pages: HashMap<String, HashMap<String, ErrorPageCfg>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct ErrorPageCfg {
+    pub content_type: String,
+    /// Raw `{{ var }}` template — rendered per deny with request fields.
+    pub content: String,
+}
+
+impl Default for ErrorPageCfg {
+    fn default() -> Self {
+        Self { content_type: "text/html".into(), content: String::new() }
+    }
+}
+
+/// One WAF profile — a SecLang document (may `Include` CRS files) either
+/// inline or referenced by path. Same content the backend generates for
+/// coraza-spoa.yaml today.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct WafProfile {
+    /// Inline SecLang directives (what coraza.cfg/coraza-spoa.yaml holds).
+    pub directives: Option<String>,
+    /// Or a path to a .conf the agent loads (CRS trees live on disk).
+    pub conf_path: Option<String>,
+    /// Per-profile WAF-deny rate limit (WafRule rate_* parity — the
+    /// first rate-enabled rule in the profile's scope).
+    pub rate_limit: Option<WafRateCfg>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct SecurityRuleCfg {
+    /// DB row id — challenge ctx attribution (cap:cid "i" field).
+    pub id: i64,
+    pub name: String,
+    pub enabled: bool,
+    pub priority: i64,
+    /// Empty = applies to all listeners.
+    pub listener_ids: Vec<i64>,
+    /// Expression AST — same JSON the backend already derives on save.
+    pub expression_ast: serde_json::Value,
+    pub action: RuleAction,
+    /// custom_response body / redirect target / challenge settings.
+    pub action_params: HashMap<String, serde_json::Value>,
+    /// Record the rule hit in the event log line (coraza log parity).
+    pub log: bool,
+    /// Suppress the entire request log line for matching requests
+    /// (surfaced to the engine as the `no_log` verdict var).
+    pub no_log: bool,
+    pub status: u16,
+}
+
+impl Default for SecurityRuleCfg {
+    fn default() -> Self {
+        Self {
+            id: 0,
+            name: String::new(),
+            enabled: false,
+            priority: 0,
+            listener_ids: Vec::new(),
+            expression_ast: serde_json::Value::Null,
+            action: RuleAction::default(),
+            action_params: HashMap::new(),
+            log: false,
+            no_log: false,
+            status: 403,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleAction {
+    #[default]
+    Block,
+    Allow,
+    Redirect,
+    CustomResponse,
+    Challenge,
+    SkipRules,
+    SkipRulesRatelimit,
+    SkipRulesWaf,
+    SkipAll,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct ListCfg {
+    pub kind: ListKind,
+    /// Entries as written to the .lst files today ("10.0.0.0/8", "AS1234",
+    /// "US", "t13d1516h2_8af36bd11f42_ab1cd2ef3").
+    pub entries: Vec<String>,
+}
+
+impl Default for ListCfg {
+    fn default() -> Self {
+        Self { kind: ListKind::default(), entries: Vec::new() }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ListKind {
+    #[default]
+    Network,
+    Asn,
+    Geo,
+    Ja4,
+}
+
+/// Full parity with backend RateLimit — see
+/// app/services/policy_agent.py::_rate_limits for the emission and the
+/// HAProxy stick-table semantics each field replaces.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct RateLimitCfg {
+    /// DB row id — challenge ctx attribution.
+    pub id: i64,
+    pub name: String,
+    pub enabled: bool,
+    pub priority: i64,
+    pub limit_type: LimitType,
+    /// Allowed events per window (sc_http_req_rate gt events).
+    pub events: u64,
+    pub window_secs: u64,
+    /// Extra requests tolerated over `events` before the first
+    /// blocking decision (dead knob in the old emit; honored here).
+    pub burst: u64,
+    /// allow|block|log|tarpit|challenge — string to survive unknown
+    /// future actions (mapped at decision time).
+    pub action: String,
+    /// Post-trip ban duration (block duration / tarpit parity).
+    pub duration_secs: u64,
+    /// advanced gate — HAProxy-ACL expression already translated to
+    /// the shared AST at bundle-write time.
+    pub expression_ast: Option<serde_json::Value>,
+    /// Deny status override (default 429).
+    pub response_code: Option<u16>,
+    /// response_code type: backend status that increments the counter
+    /// (default 404).
+    pub match_status_code: Option<u16>,
+    /// waf type: deny after this many WAF-deny events in
+    /// `waf_window_secs`.
+    pub waf_event_threshold: u64,
+    pub waf_window_secs: u64,
+    /// waf type: ban duration after the WAF-event threshold trips.
+    pub waf_block_secs: u64,
+    /// src|user_id|header|path|asn|graphql_operation|api_key —
+    /// string not enum: unknown keys resolve like the old
+    /// `_rate_key_track_expr` fallback (to src).
+    pub rate_key: String,
+    pub rate_header: Option<String>,
+    pub log: bool,
+    pub no_log: bool,
+    /// API Armor endpoint scope — path_beg semantics.
+    pub path_pattern: Option<String>,
+    /// API Armor endpoint scope — method match (None = all).
+    pub method: Option<String>,
+    pub api_armor_scoped: bool,
+    pub listener_id: Option<i64>,
+    pub listener_ids: Vec<i64>,
+}
+
+impl Default for RateLimitCfg {
+    fn default() -> Self {
+        Self {
+            id: 0,
+            name: String::new(),
+            enabled: false,
+            priority: 0,
+            limit_type: LimitType::default(),
+            events: 0,
+            window_secs: 60,
+            burst: 0,
+            action: "block".into(),
+            duration_secs: 0,
+            expression_ast: None,
+            response_code: None,
+            match_status_code: None,
+            waf_event_threshold: 1,
+            waf_window_secs: 60,
+            waf_block_secs: 0,
+            rate_key: "src".into(),
+            rate_header: None,
+            log: true,
+            no_log: false,
+            path_pattern: None,
+            method: None,
+            api_armor_scoped: false,
+            listener_id: None,
+            listener_ids: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LimitType {
+    #[default]
+    Basic,
+    Advanced,
+    Waf,
+    ResponseCode,
+}
+
+/// WafRule rate_* fields — per-profile WAF-deny-event rate limiting.
+/// Lives inside the profile because it travels with `rules[0]`'s scope.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct WafRateCfg {
+    pub events: u64,
+    pub window_secs: u64,
+    pub key: String,
+    pub header: Option<String>,
+    /// block|challenge
+    pub action: String,
+    pub duration_secs: u64,
+}
+
+impl Default for WafRateCfg {
+    fn default() -> Self {
+        Self {
+            events: 100,
+            window_secs: 60,
+            key: "src".into(),
+            header: None,
+            action: "block".into(),
+            duration_secs: 0,
+        }
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct RiskCfg {
+    /// Emitted whenever req_fp is on (risk_capture vars need the
+    /// fingerprint); compute runs even with zero rules → score=0 vars.
+    pub enabled: bool,
+    /// enabled ruleset slugs, priority order (default must exist for the
+    /// risk.score aliases).
+    pub rulesets: Vec<String>,
+    /// ALL rules from enabled rulesets — disabled entries count toward
+    /// `total_enabled` for hit_density but never evaluate.
+    pub rules: Vec<RiskRuleCfg>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct RiskRuleCfg {
+    pub id: i64,
+    pub name: String,
+    /// owning ruleset slug ("default" when unknown).
+    pub ruleset: String,
+    pub points: i64,
+    /// record the name in risk.<slug>.rules_hit on match.
+    pub log: bool,
+    pub enabled: bool,
+    pub listener_ids: Vec<i64>,
+    pub expression_ast: serde_json::Value,
+}
+
+impl Default for RiskRuleCfg {
+    fn default() -> Self {
+        Self {
+            id: 0, name: String::new(), ruleset: "default".into(),
+            points: 0, log: true, enabled: false,
+            listener_ids: Vec::new(), expression_ast: serde_json::Value::Null,
+        }
+    }
+}
+
+/// API Armor — ApiSchema/AuthPolicy/ApiKeyList/ApiProfile export.
+/// Field names match backend/app/services/policy_agent.py::_api_armor.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct ApiArmorCfg {
+    pub enabled: bool,
+    pub max_body_bytes: u64,
+    /// listener | backend | path (backend needs post-routing context —
+    /// listener+path handled at NOTIFY time).
+    pub scope: String,
+    pub backend_ids: Vec<i64>,
+    /// `is_api_armor_path` regex set (path|backend scopes).
+    pub path_patterns: Vec<String>,
+    /// Endpoint → JSON Schema (exact + `:`-wildcard paths).
+    pub schemas: Vec<SchemaCfg>,
+    pub auth_policies: Vec<AuthPolicyCfg>,
+    /// list id (string) → raw key strings.
+    pub api_key_lists: HashMap<String, Vec<String>>,
+    /// Learned ApiProfile baselines (learned=true only enforce).
+    pub profiles: Vec<ProfileCfg>,
+    /// req_fp feature flag — fingerprint subfields populate regardless
+    /// (cheap); the flag only gates the *capture stage* var emission.
+    pub req_fp_enabled: bool,
+    /// API_ARMOR_PROFILING_LEARNING_ENABLED / API_ARMOR_SCHEMA_LEARNING_ENABLED
+    /// setenv parity — either flag turns on profiling.log emission.
+    pub profiling_learning_enabled: bool,
+    pub schema_learning_enabled: bool,
+    /// API_ARMOR_PROFILING_LOG_PATH parity.
+    pub profiling_log_path: String,
+    /// API_ARMOR_PROFILE_LOG_MAX_BODY_BYTES parity (default 4096).
+    pub profile_log_max_body_bytes: usize,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct SchemaCfg {
+    pub method: String,
+    /// exact path or `:`-wildcard pattern (`/api/v1/users/:id`).
+    pub path: String,
+    pub schema: serde_json::Value,
+    pub source: String,
+}
+
+impl Default for SchemaCfg {
+    fn default() -> Self {
+        Self { method: "GET".into(), path: "/".into(), schema: serde_json::Value::Null, source: "openapi".into() }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct AuthPolicyCfg {
+    pub id: i64,
+    pub name: String,
+    pub enabled: bool,
+    pub listener_ids: Vec<i64>,
+    pub backend_ids: Vec<i64>,
+    /// jwt | api_key | both
+    pub auth_type: String,
+    /// resolved in the AGENT's env (Lua os.getenv parity).
+    pub jwt_secret_env: Option<String>,
+    /// secret resolved backend-side into the bundle (haproxy `setenv`
+    /// parity — preferred over `jwt_secret_env` when present).
+    #[serde(default)]
+    pub jwt_secret: Option<String>,
+    pub jwt_issuer: Option<String>,
+    pub jwt_audience: Option<String>,
+    /// [{claim, header}] → request-header injection toward upstream.
+    pub jwt_claim_headers: Vec<serde_json::Value>,
+    pub api_key_header: Option<String>,
+    pub api_key_list_id: Option<i64>,
+    /// block | challenge | log_only
+    pub on_failure: String,
+}
+
+impl Default for AuthPolicyCfg {
+    fn default() -> Self {
+        Self {
+            id: 0, name: String::new(), enabled: false,
+            listener_ids: Vec::new(), backend_ids: Vec::new(),
+            auth_type: "jwt".into(), jwt_secret_env: None, jwt_secret: None,
+            jwt_issuer: None, jwt_audience: None,
+            jwt_claim_headers: Vec::new(), api_key_header: None,
+            api_key_list_id: None, on_failure: "block".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct ProfileCfg {
+    pub method: String,
+    /// normalized path (`:id` wildcards already applied).
+    pub path: String,
+    /// {dimension: allowed-values-or-{values:[]}}.
+    pub dimensions: serde_json::Value,
+    pub learned: bool,
+}
+
+impl Default for ProfileCfg {
+    fn default() -> Self {
+        Self { method: String::new(), path: String::new(), dimensions: serde_json::Value::Null, learned: false }
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct CaptchaCfg {
+    pub provider: String,
+    pub challenge_path: String,
+    /// Valkey connection for `cap:cid:` / `cap:_cv:` lookups (agent
+    /// replaces captcha_ctx.lua's Valkey calls).
+    pub valkey_url: Option<String>,
+    pub valid_seconds: u64,
+    /// The _cv binding hash includes JA4 only when the engine emits it
+    /// (ja4_enabled parity — both sides used "" otherwise).
+    pub ja4_enabled: bool,
+}
+
+/// Global resp-transform settings — valkey_url reuses the shared
+/// VALKEY_* settings; fallback_key_env names the env var holding the
+/// AES-256 fail-to-encrypt key (RESP_TRANSFORM_FALLBACK_KEY_ENV parity,
+/// default RESP_TRANSFORM_KEY).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct RespTransformCfg {
+    pub enabled: bool,
+    pub valkey_url: Option<String>,
+    pub fallback_key_env: Option<String>,
+    /// Priority-ordered rules (resp_transform/{backend}.json parity).
+    pub rules: Vec<TransformCfg>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct TransformCfg {
+    pub id: i64,
+    pub name: String,
+    pub enabled: bool,
+    pub priority: i32,
+    /// "replace" | "inject" | "mask"
+    pub transform_type: String,
+    /// Per-backend scoping; empty = all backends (backend_ids column).
+    pub backend_ids: Vec<i64>,
+    /// MIME prefixes; empty = all.
+    pub content_types: Vec<String>,
+    /// URL path prefixes; empty = all (the mask-detok side ignores these).
+    pub path_patterns: Vec<String>,
+    #[serde(default = "default_max_body_size")]
+    pub max_body_size: usize,
+    pub find_regex: Option<String>,
+    /// replace mode — `$1` backreferences.
+    pub replace_string: Option<String>,
+    pub inject_string: Option<String>,
+    /// before | after | replace
+    pub inject_position: Option<String>,
+    /// regex | detector
+    pub mask_mode: Option<String>,
+    /// email | phone | ssn | credit_card | ip
+    pub detector: Option<String>,
+    /// tokenize | encrypt
+    pub token_mode: Option<String>,
+    pub token_prefix: Option<String>,
+    /// seconds; tokenize mode.
+    pub token_ttl: Option<u64>,
+    /// env var name holding the AES key — never the key itself.
+    pub encrypt_key_env: Option<String>,
+    /// Also detokenize URL query strings on request — verdict carries
+    /// no URI-rewrite primitive; resolved query goes out as a var for
+    /// an engine-side rewrite hop (see docs/parity.md).
+    pub detokenize_query: bool,
+}
+
+fn default_max_body_size() -> usize {
+    1_048_576
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct PageProtectCfg {
+    pub enabled: bool,
+    /// CSP report path — body captured into `vars.csp_report` (nginx
+    /// serves the 204; the sampler reads the JSON log).
+    pub report_path: String,
+    pub beacon: BeaconCfg,
+    /// Local hasher bypass — UA + token header → silent-allow.
+    pub hasher: HasherCfg,
+    /// CSP policies — `res-hdr-set` on the response verdict.
+    pub policies: Vec<CspPolicyCfg>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct BeaconCfg {
+    pub enabled: bool,
+    /// `bc+pp.beacon_trust` parity — cxid generation + beacon validation
+    /// + trusted-IP set with sliding TTL.
+    pub trust_enabled: bool,
+    /// POST endpoint the beacon JS sends resource JSON to.
+    pub beacon_path: String,
+    /// URL the transform rule injects `<script src=…>` for.
+    pub beacon_script_path: String,
+    /// [] = all backends.
+    pub backend_ids: Vec<i64>,
+    pub trust_ttl_secs: u64,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct HasherCfg {
+    pub user_agent: String,
+    pub token: String,
+    pub header: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct CspPolicyCfg {
+    pub name: String,
+    /// `Content-Security-Policy` | `…-Report-Only`.
+    pub header: String,
+    /// Pre-rendered header value (report-uri already appended).
+    pub value: String,
+    /// 'self'-injected rendering for beacon-fronted backends.
+    pub value_beacon: Option<String>,
+    /// [] = all backends.
+    pub backend_ids: Vec<i64>,
+    /// 1-100 — `rand(100) lt sample` parity.
+    pub sample_rate: u8,
+}
+
+/// One active-check target — `option httpchk`/`http-check expect` +
+/// per-server `check inter/rise/fall` parity. The prober result drives
+/// the backend's managed regen+reload (`server X down`) once the
+/// receiver API lands (docs/parity.md).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct HealthCheckCfg {
+    pub backend: String,
+    pub server_name: String,
+    /// Host:port the prober dials (`check_port` override applied).
+    pub address: String,
+    pub port: u16,
+    /// httpchk method/uri.
+    pub method: String,
+    pub url: String,
+    /// `http-check expect status` — bare int or "min-max" range.
+    pub expect_status: String,
+    /// `http-check expect string` — body substring match.
+    pub expect_body: Option<String>,
+    pub interval_secs: u64,
+    pub timeout_secs: u64,
+    pub fall: u32,
+    pub rise: u32,
+    /// `check-ssl` + `sni`.
+    pub ssl: bool,
+    pub sni: Option<String>,
+}
+
+impl Default for HealthCheckCfg {
+    fn default() -> Self {
+        Self {
+            backend: String::new(),
+            server_name: String::new(),
+            address: String::new(),
+            port: 80,
+            method: "GET".into(),
+            url: "/".into(),
+            expect_status: "200".into(),
+            expect_body: None,
+            interval_secs: 10,
+            timeout_secs: 2,
+            fall: 3,
+            rise: 2,
+            ssl: false,
+            sni: None,
+        }
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct GeoIpDbs {
+    pub country: Option<String>,
+    pub city: Option<String>,
+    pub asn: Option<String>,
+}
+
+impl PolicyBundle {
+    pub fn load(path: &Path) -> anyhow::Result<Self> {
+        let raw = std::fs::read_to_string(path)?;
+        let bundle: PolicyBundle = serde_json::from_str(&raw)?;
+        Ok(bundle)
+    }
+}

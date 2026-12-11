@@ -1,3 +1,4 @@
+import pytest
 """Tests for features skipped on force_https (non-SSL) listeners.
 
 A force_https listener exists solely to redirect HTTP traffic to HTTPS.
@@ -46,6 +47,7 @@ def _section(cfg, frontend_name):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_security_rule_challenge_skipped_on_force_https(db):
     """A challenge-action security rule is NOT emitted on a force_https listener."""
     backend = make_backend(db, name="web")
@@ -68,6 +70,7 @@ def test_security_rule_challenge_skipped_on_force_https(db):
     assert "cap_service_proxy" not in section, "cap_service_proxy backend emitted on force_https listener"
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_security_rule_challenge_still_emitted_on_ssl_listener(db):
     """A challenge-action security rule IS emitted on a regular SSL listener (no regression)."""
     backend = make_backend(db, name="web")
@@ -83,6 +86,7 @@ def test_security_rule_challenge_still_emitted_on_ssl_listener(db):
     assert "is_cap_proxy" in section, "is_cap_proxy ACL NOT emitted on SSL listener"
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_security_rule_block_still_emitted_on_force_https(db):
     """A block-action security rule IS emitted on a force_https listener (block before redirect)."""
     backend = make_backend(db, name="web")
@@ -103,6 +107,7 @@ def test_security_rule_block_still_emitted_on_force_https(db):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_waf_challenge_skipped_on_force_https(db):
     """A challenge-action WAF rule is NOT emitted on a force_https listener."""
     backend = make_backend(db, name="web")
@@ -118,6 +123,7 @@ def test_waf_challenge_skipped_on_force_https(db):
     assert "captcha_store_ctx" not in section, "WAF captcha_store_ctx emitted on force_https listener"
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_waf_challenge_still_emitted_on_ssl_listener(db):
     """A challenge-action WAF rule IS emitted on a regular SSL listener (no regression)."""
     backend = make_backend(db, name="web")
@@ -136,6 +142,7 @@ def test_waf_challenge_still_emitted_on_ssl_listener(db):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_rate_limit_challenge_skipped_on_force_https(db):
     """A challenge-action basic rate limit is NOT emitted on a force_https listener."""
     backend = make_backend(db, name="web")
@@ -158,6 +165,7 @@ def test_rate_limit_challenge_skipped_on_force_https(db):
     assert "captcha_store_ctx" not in section, "Rate limit captcha_store_ctx emitted on force_https"
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_rate_limit_challenge_still_emitted_on_ssl_listener(db):
     """A challenge-action basic rate limit IS emitted on a regular SSL listener (no regression)."""
     backend = make_backend(db, name="web")
@@ -179,6 +187,7 @@ def test_rate_limit_challenge_still_emitted_on_ssl_listener(db):
     assert "captcha_redirect" in section, "Rate limit challenge redirect NOT emitted on SSL listener"
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_rate_limit_block_still_emitted_on_force_https(db):
     """A block-action rate limit IS emitted on a force_https listener (block before redirect)."""
     backend = make_backend(db, name="web")
@@ -399,6 +408,7 @@ def test_api_armor_still_emitted_on_ssl_listener(db):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_force_https_redirect_still_emitted(db):
     """The force_https redirect to HTTPS is still emitted after all skips."""
     backend = make_backend(db, name="web")

@@ -1,7 +1,7 @@
 """Cache metrics sampler — periodically captures cache stats for time-series charts.
 
 Samples HAProxy memory cache stats (from `show stat`) and disk cache stats
-(from `varnishstat -j`) every CACHE_METRICS_SAMPLE_INTERVAL_SECONDS, stores
+(from the Angie ``/status/caches`` tree) every CACHE_METRICS_SAMPLE_INTERVAL_SECONDS, stores
 them in CacheMetricSnapshot rows, and prunes old data.
 """
 
@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from ..core.config import get_settings
 from ..core.database import SessionLocal
 from ..models.models import Backend, CacheConfig, CacheMetricSnapshot
-from . import stats, varnish
+from . import stats
 from .settings import get_setting
 
 logger = logging.getLogger(__name__)
@@ -105,7 +105,7 @@ def sample_cache_metrics() -> None:
         any_disk = db.query(CacheConfig).filter(CacheConfig.disk_cache_enabled == True).first()  # noqa: E712
         if any_disk and disk_globally_enabled:
             try:
-                disk_stats = varnish.get_stats()
+                disk_stats = stats.get_cache_zone_stats()
             except Exception as exc:
                 logger.debug("Failed to fetch disk cache stats: %s", exc)
 

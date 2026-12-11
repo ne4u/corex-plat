@@ -14,9 +14,14 @@ When API Armor is enabled on the listener, it handles body buffering via
 txn.api_body and the req_fp_parse_body path is skipped (no double buffering).
 """
 
+import pytest
+
+pytestmark = pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
+
 from app.services import haproxy
 from app.services.settings import set_setting
 from tests.factories import make_backend, make_listener, make_server
+
 
 
 def test_req_fp_parse_body_disabled_by_default(db):

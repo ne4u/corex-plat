@@ -19,11 +19,11 @@ from ..core.valkey_client import (
     queue_length,
 )
 from ..models.models import Certificate, Task
-from . import certificates, haproxy
+from . import angie, certificates
 from .scheduler import PeriodicTask
 
 settings = get_settings()
-QUEUE_NAME = "haproxy_tasks"
+QUEUE_NAME = "corex_tasks"
 
 # Track task IDs that should be cancelled. The worker checks this set
 # before and after long-running operations (e.g. acme.sh subprocess).
@@ -178,16 +178,16 @@ def _run_task(task: Task, db) -> None:
         if task.task_type == "apply_config":
             print(f"[TASK] Task {task.id}: starting write_config", flush=True)
             logger.info("Task %s: starting write_config", task.id)
-            haproxy.write_config(db, created_by=task.payload.get("created_by"), comment=task.payload.get("comment"))
-            print(f"[TASK] Task {task.id}: write_config complete, starting reload_haproxy", flush=True)
-            logger.info("Task %s: write_config complete, starting reload_haproxy", task.id)
-            result = haproxy.reload_haproxy()
-            print(f"[TASK] Task {task.id}: reload_haproxy complete: {result.get('status')}", flush=True)
-            logger.info("Task %s: reload_haproxy complete: %s", task.id, result.get("status"))
+            angie.write_config(db, created_by=task.payload.get("created_by"), comment=task.payload.get("comment"))
+            print(f"[TASK] Task {task.id}: write_config complete, starting reload_angie", flush=True)
+            logger.info("Task %s: write_config complete, starting reload_angie", task.id)
+            result = angie.reload_angie()
+            print(f"[TASK] Task {task.id}: reload_angie complete: {result.get('status')}", flush=True)
+            logger.info("Task %s: reload_angie complete: %s", task.id, result.get("status"))
         elif task.task_type == "revert_config":
-            result = haproxy.revert_to_applied_config(db, created_by=task.payload.get("created_by"))
+            result = angie.revert_to_applied_config(db, created_by=task.payload.get("created_by"))
         elif task.task_type == "rollback_snapshot":
-            result = haproxy.rollback_to_snapshot(
+            result = angie.rollback_to_snapshot(
                 db,
                 task.payload.get("snapshot_id"),
                 created_by=task.payload.get("created_by"),
@@ -201,8 +201,8 @@ def _run_task(task: Task, db) -> None:
                 renewed = [r for r in results if r.get("result", {}).get("status") == "ok"]
                 errors = [r for r in results if r.get("result", {}).get("status") != "ok"]
                 if renewed:
-                    haproxy.write_config(db)
-                    reload_result = haproxy.reload_haproxy()
+                    angie.write_config(db)
+                    reload_result = angie.reload_angie()
                     result = {
                         "status": reload_result.get("status", "error"),
                         "message": f"Renewed {len(renewed)} certificate(s); reload: {reload_result.get('message')}",

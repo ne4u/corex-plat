@@ -25,18 +25,18 @@
     "systemHealth": "सिस्टम स्वास्थ्य",
     "configPreview": "कॉन्फ़िग पूर्वावलोकन",
     "healthChecks": {
-      "haproxySocket": "coreX सॉकेट",
       "valkeyRedis": "Valkey/Redis",
       "docker": "Docker",
       "geoipDatabases": "GeoIP डेटाबेस",
-      "corazaSpoa": "Coraza SPOA",
       "countryDb": "देश डेटाबेस",
       "cityDb": "शहर डेटाबेस",
       "asnDb": "ASN डेटाबेस",
       "enabled": "सक्षम",
       "disabled": "अक्षम",
       "available": "उपलब्ध",
-      "notAvailable": "अनुपलब्ध"
+      "notAvailable": "अनुपलब्ध",
+      "angieApi": "coreX सॉकेट",
+      "policyAgent": "Coraza SPOA"
     },
     "serverTableHeaders": {
       "backend": "बैकएंड",
@@ -92,10 +92,10 @@
       "bytesOut": "बाइट्स आउट"
     },
     "statusSource": {
-      "haproxy": "फ्रंटएंड",
       "backend": "बैकएंड",
-      "haproxyTooltip": "HAProxy द्वारा उत्पन्न स्थिति (सुरक्षा नियम, दर सीमा, WAF, कोई बैकएंड नहीं, आदि)",
-      "backendTooltip": "बैकएंड सर्वर द्वारा लौटाई गई स्थिति"
+      "backendTooltip": "बैकएंड सर्वर द्वारा लौटाई गई स्थिति",
+      "edge": "फ्रंटएंड",
+      "edgeTooltip": "HAProxy द्वारा उत्पन्न स्थिति (सुरक्षा नियम, दर सीमा, WAF, कोई बैकएंड नहीं, आदि)"
     },
     "expandedFields": {
       "fullPath": "पूरा पाथ:",
@@ -198,9 +198,9 @@
   },
   "metrics": {
     "tabs": {
-      "haproxy": "coreX",
       "waf": "WAF",
-      "bandwidth": "बैंडविड्थ बचत"
+      "bandwidth": "बैंडविड्थ बचत",
+      "dataplane": "coreX"
     },
     "failedToLoadMetrics": "मेट्रिक्स लोड करना विफल",
     "bandwidthSaved": "बैंडविड्थ बचत",
@@ -239,8 +239,8 @@
       "backDenials": "बैक अस्वीकृत"
     },
     "processCharts": {
-      "haproxyCpuLoad": "coreX CPU लोड",
-      "haproxyMemoryUsage": "coreX मेमोरी उपयोग"
+      "dataplaneCpuLoad": "coreX CPU लोड",
+      "dataplaneMemoryUsage": "coreX मेमोरी उपयोग"
     },
     "serverStatusTable": {
       "title": "सर्वर स्थिति",
@@ -1526,15 +1526,15 @@
     "health": {
       "title": "WAF स्वास्थ्य",
       "status": "स्थिति:",
-      "spoaReachable": "SPOA पहुँच योग्य:",
-      "spoaLatency": "SPOA विलंबता:",
       "configPresent": "कॉन्फ़िगरेशन मौजूद:",
       "logPresent": "लॉग मौजूद:",
       "configGenerated": "कॉन्फ़िगरेशन उत्पन्न:",
-      "spoaTargets": "SPOA लक्ष्य:",
       "lastError": "अंतिम त्रुटि:",
       "lastLogLine": "अंतिम लॉग पंक्ति:",
-      "unableToLoad": "WAF स्वास्थ्य लोड करने में असमर्थ।"
+      "unableToLoad": "WAF स्वास्थ्य लोड करने में असमर्थ।",
+      "agentReachable": "SPOA पहुँच योग्य:",
+      "agentLatency": "SPOA विलंबता:",
+      "agentSocket": "SPOA लक्ष्य:"
     },
     "tooltips": {
       "name": "इस WAF नियम सेट के लिए प्रदर्शन नाम।",
@@ -1601,11 +1601,11 @@
     "loadingEllipsis": "लोड हो रहा है…",
     "health": {
       "status": "स्थिति",
-      "spoaReachable": "SPOA पहुँच योग्य",
       "configPresent": "कॉन्फ़िगरेशन मौजूद",
       "logPresent": "लॉग मौजूद",
       "lastError": "अंतिम त्रुटि",
-      "latestLogLine": "नवीनतम लॉग पंक्ति"
+      "latestLogLine": "नवीनतम लॉग पंक्ति",
+      "agentReachable": "SPOA पहुँच योग्य"
     },
     "error": "त्रुटि",
     "filterWafEvents": "WAF घटनाएँ फ़िल्टर करें...",
@@ -3110,28 +3110,6 @@
       "saveFailed": "Failed to save trusted source lists."
     }
   },
-  "haproxyOptionsEditor": {
-    "title": "उन्नत coreX विकल्प",
-    "closeCatalog": "कैटलॉग बंद करें",
-    "addFromCatalog": "कैटलॉग से जोड़ें",
-    "searchPlaceholder": "विकल्प खोजें...",
-    "noMatching": "कोई मेल खाते विकल्प नहीं.",
-    "noOptions": "No advanced options. Click \"Add from Catalog\" or add a custom option.",
-    "target": "लक्ष्य",
-    "targetSection": "अनुभाग",
-    "targetBindLine": "Bind लाइन",
-    "directive": "निर्देश",
-    "directivePlaceholder": "tune.bufsize",
-    "valuePlaceholder": "16384",
-    "removeOption": "विकल्प हटाएं",
-    "addCustomOption": "+ कस्टम विकल्प जोड़ें",
-    "tooltips": {
-      "target": "Where to emit this HAProxy option: the main section or the bind line of a listener.",
-      "directive": "The HAProxy keyword, e.g. tune.bufsize, option redispatch, or timeout connect.",
-      "value": "निर्देश के लिए तर्क या मान; बूलियन या केवल-डिफ़ॉल्ट विकल्पों के लिए खाली छोड़ें।",
-      "enabled": "Turn this advanced option on or off in the generated HAProxy configuration."
-    }
-  },
   "riskScoring": {
     "title": "Risk Scoring",
     "addRule": "Add Rule",
@@ -3305,5 +3283,27 @@
     "loading": "लोड हो रहा है…",
     "addValue": "\"{{value}}\" जोड़ें",
     "noOptions": "कोई सुझाव नहीं"
+  },
+  "optionsEditor": {
+    "title": "उन्नत coreX विकल्प",
+    "closeCatalog": "कैटलॉग बंद करें",
+    "addFromCatalog": "कैटलॉग से जोड़ें",
+    "searchPlaceholder": "विकल्प खोजें...",
+    "noMatching": "कोई मेल खाते विकल्प नहीं.",
+    "noOptions": "No advanced options. Click \"Add from Catalog\" or add a custom option.",
+    "target": "लक्ष्य",
+    "targetSection": "अनुभाग",
+    "targetBindLine": "Bind लाइन",
+    "directive": "निर्देश",
+    "directivePlaceholder": "tune.bufsize",
+    "valuePlaceholder": "16384",
+    "removeOption": "विकल्प हटाएं",
+    "addCustomOption": "+ कस्टम विकल्प जोड़ें",
+    "tooltips": {
+      "target": "Where to emit this HAProxy option: the main section or the bind line of a listener.",
+      "directive": "The HAProxy keyword, e.g. tune.bufsize, option redispatch, or timeout connect.",
+      "value": "निर्देश के लिए तर्क या मान; बूलियन या केवल-डिफ़ॉल्ट विकल्पों के लिए खाली छोड़ें।",
+      "enabled": "Turn this advanced option on or off in the generated HAProxy configuration."
+    }
   }
 }

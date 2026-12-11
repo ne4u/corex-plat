@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { SlidersHorizontal, Wrench, KeyRound, FileText, Timer } from 'lucide-react'
-import { haproxy, getConfigStatus, auth, settings } from '../services/api'
-import HaproxyOptionsEditor, { HaproxyOption } from '../components/HaproxyOptionsEditor'
+import { edge, getConfigStatus, auth, settings } from '../services/api'
+import OptionsEditor, { CorexOption } from '../components/OptionsEditor'
 import { Tabs } from '../components/ui'
 import Ciphers from './Ciphers'
 import CustomResponsePages from './CustomResponsePages'
@@ -11,7 +11,7 @@ type GlobalOptionsTab = 'advanced' | 'ciphers' | 'customPages'
 
 export default function GlobalOptions() {
   const { t } = useTranslation(['pages', 'common'])
-  const [options, setOptions] = useState<HaproxyOption[]>([])
+  const [options, setOptions] = useState<CorexOption[]>([])
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState('')
@@ -37,7 +37,7 @@ export default function GlobalOptions() {
 
   useEffect(() => {
     setLoading(true)
-    haproxy.globalOptions()
+    edge.globalOptions()
       .then((r) => setOptions(Array.isArray(r.data) ? r.data : []))
       .catch(() => setMessage(t('pages:globalOptions.couldNotLoad')))
       .finally(() => setLoading(false))
@@ -50,7 +50,7 @@ export default function GlobalOptions() {
     setSaving(true)
     setMessage('')
     try {
-      await haproxy.updateGlobalOptions(options as any[])
+      await edge.updateGlobalOptions(options as any[])
       setMessage(t('pages:globalOptions.settingsSaved'))
       // Fetch config status immediately and pass the result to Layout via
       // event detail so the banner appears without waiting for polling and
@@ -109,7 +109,7 @@ export default function GlobalOptions() {
       {tab === 'advanced' && (
       <>
       <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4 max-w-3xl">
-        <HaproxyOptionsEditor
+        <OptionsEditor
           scope="global"
           value={options}
           onChange={setOptions}

@@ -21,7 +21,6 @@ jobs:
     outputs:
       any: ${{ steps.detect.outputs.any }}
       build_matrix: ${{ steps.detect.outputs.build_matrix }}
-      module_build_matrix: ${{ steps.detect.outputs.module_build_matrix }}
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -99,12 +98,7 @@ jobs:
       fail-fast: false
       matrix:
         workspace:
-          - haproxy/api-armor
-          - haproxy/compression
-          - haproxy/geoip2
-          - haproxy/img_2_webp
-          - haproxy/req_fp
-          - haproxy/resp_transform
+          - policy-agent
           - mcp-gateway-rs
     steps:
       - name: Checkout
@@ -174,7 +168,7 @@ jobs:
           sed -i \
             -e 's/^SECRET_KEY=.*/SECRET_KEY=ci-validation-secret/' \
             -e 's/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=ci-validation-secret/' \
-            -e 's/^DATAPLANE_API_PASSWORD=.*/DATAPLANE_API_PASSWORD=ci-validation-secret/' \
+            -e 's/^REMOTE_NODE_API_PASSWORD=.*/REMOTE_NODE_API_PASSWORD=ci-validation-secret/' \
             .env
 
       - name: Validate Docker Compose configuration
@@ -217,39 +211,6 @@ jobs:
           file: ${{ matrix.file }}
           push: false
           provenance: false
-          cache-from: type=gha,scope=${{ matrix.name }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
-
-  docker-build-modules:
-    name: Docker build module (${{ matrix.name }})
-    runs-on: ubuntu-latest
-    needs: container-changes
-    if: needs.container-changes.outputs.module_build_matrix != '[]'
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.container-changes.outputs.module_build_matrix) }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
-
-      # Validates the per-module artifact image (haproxy/module.Dockerfile)
-      # for the module whose sources changed — the same build the publish
-      # workflow runs. corex itself still compiles all modules via its
-      # in-file *-local stages, covering the installer's local-build path.
-      - name: Build module artifact image
-        uses: docker/build-push-action@v7
-        with:
-          context: ${{ matrix.context }}
-          file: ${{ matrix.file }}
-          push: false
-          provenance: false
-          build-args: |
-            MODULE=${{ matrix.module }}
-            MODULE_PKG=${{ matrix.module_pkg }}
           cache-from: type=gha,scope=${{ matrix.name }}
           cache-to: type=gha,mode=max,scope=${{ matrix.name }}
 
@@ -299,15 +260,25 @@ jobs:
           provenance: false
           cache-from: type=gha,scope=frontend
 
-      - name: Build and load corex image
+      - name: Build and load angie image
         uses: docker/build-push-action@v7
         with:
           context: .
-          file: haproxy/Dockerfile
-          tags: ghcr.io/ne4u/corex-haproxy:ci-smoke
+          file: angie/Dockerfile
+          tags: ghcr.io/ne4u/corex-plat-angie:ci-smoke
           load: true
           provenance: false
-          cache-from: type=gha,scope=corex
+          cache-from: type=gha,scope=angie
+
+      - name: Build and load policy-agent image
+        uses: docker/build-push-action@v7
+        with:
+          context: policy-agent
+          file: policy-agent/Dockerfile
+          tags: ghcr.io/ne4u/corex-plat-policy-agent:ci-smoke
+          load: true
+          provenance: false
+          cache-from: type=gha,scope=policy-agent
 
       - name: Build and load mcp-gateway-rs image
         uses: docker/build-push-action@v7
@@ -344,7 +315,7 @@ jobs:
               "SECRET_KEY": secrets.token_urlsafe(32),
               "POSTGRES_PASSWORD": secrets.token_urlsafe(32),
               "VALKEY_PASSWORD": secrets.token_hex(32),
-              "DATAPLANE_API_PASSWORD": secrets.token_urlsafe(32),
+              "REMOTE_NODE_API_PASSWORD": secrets.token_urlsafe(32),
               "ADMIN_PASSWORD": secrets.token_urlsafe(24),
               "CAP_ADMIN_KEY": secrets.token_urlsafe(32),
               "MCP_SECRETS_KEY": secrets.token_urlsafe(32),
@@ -376,7 +347,6 @@ jobs:
       - install-script
       - compose-config
       - docker-build
-      - docker-build-modules
       - compose-smoke
     if: always()
     steps:
@@ -393,13 +363,12 @@ jobs:
           needs = json.loads(os.environ["NEEDS_JSON"])
           container_outputs = needs.get("container-changes", {}).get("outputs", {})
           containers_impacted = container_outputs.get("any") == "true"
-          modules_impacted = container_outputs.get("module_build_matrix", "[]") != "[]"
           smoke_required = os.environ.get("SMOKE_REQUIRED", "").lower() == "true"
 
           failed = {
               name: data["result"]
               for name, data in sorted(needs.items())
-              if name not in ("docker-build", "docker-build-modules", "compose-smoke")
+              if name not in ("docker-build", "compose-smoke")
               and data["result"] != "success"
           }
 
@@ -410,14 +379,6 @@ jobs:
               print("Docker builds intentionally skipped: no container image inputs changed.")
           else:
               failed["docker-build"] = docker_result
-
-          docker_modules_result = needs.get("docker-build-modules", {}).get("result", "missing")
-          if docker_modules_result == "success":
-              pass
-          elif docker_modules_result == "skipped" and not modules_impacted:
-              print("Module image builds intentionally skipped: no module inputs changed.")
-          else:
-              failed["docker-build-modules"] = docker_modules_result
 
           smoke_result = needs.get("compose-smoke", {}).get("result", "missing")
           if smoke_result == "success":

@@ -1,0 +1,297 @@
+"""Database config snapshots — extracted verbatim from services/haproxy.py.
+
+Snapshots every configuration table to JSON so "revert" and "rollback" can
+restore the exact applied state. Only the artifact paths changed:
+``_snapshot_path``/``_snapshots_dir`` now live next to ``ANGIE_CONFIG_PATH``
+instead of the old ``HAPROXY_CONFIG_PATH``, and ``save_config_snapshot``
+takes a ``{label: text}`` dict of generated artifacts (``angie.conf`` +
+``policy-agent.json``) instead of hard-coded haproxy.cfg/vcl keys.
+"""
+
+from __future__ import annotations
+
+import difflib
+import json
+import logging
+import os
+from datetime import UTC, datetime
+from typing import Any
+
+from sqlalchemy import DateTime, Table, text
+from sqlalchemy.orm import Session
+
+from ..core.config import get_settings
+from ..core.database import Base
+
+logger = logging.getLogger(__name__)
+settings = get_settings()
+
+# Runtime/observational tables — never part of a config snapshot.
+_SNAPSHOT_EXCLUDED = {
+    "users",
+    "audit_events",
+    "tasks",
+    "metric_snapshots",
+    "waf_metrics",
+    "waf_rule_versions",
+    "csp_reports",
+    "page_protect_scripts",
+    "cache_metric_snapshots",
+    "challenge_events",
+    # API Armor observational data (not configuration)
+    "api_profiles",
+    "api_anomalies",
+    # MCP Gateway observational data (not configuration)
+    "mcp_events",
+}
+
+
+def _snapshot_path() -> str:
+    return os.path.join(os.path.dirname(settings.ANGIE_CONFIG_PATH), "config_snapshot.json")
+
+
+def _snapshots_dir() -> str:
+    return os.path.join(os.path.dirname(settings.ANGIE_CONFIG_PATH), "snapshots")
+
+
+def _jsonable(value: Any) -> Any:
+    if isinstance(value, datetime):
+        return value.isoformat()
+    return value
+
+
+def _serialize_row(row: Any, table: Table) -> dict[str, Any]:
+    return {col.name: _jsonable(row[col.name]) for col in table.columns}
+
+
+def _build_db_snapshot(db: Session) -> dict[str, list[dict[str, Any]]]:
+    snapshot: dict[str, list[dict[str, Any]]] = {}
+    for table in Base.metadata.tables.values():
+        if table.name in _SNAPSHOT_EXCLUDED:
+            continue
+        rows = []
+        for row in db.execute(table.select()).mappings():
+            rows.append(_serialize_row(row, table))
+        snapshot[table.name] = rows
+    return snapshot
+
+
+def _write_db_snapshot(snapshot: dict[str, list[dict[str, Any]]], path: str) -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        json.dump(snapshot, f, indent=2, default=str)
+
+
+def _max_snapshots(db: Session) -> int:
+    from ..services.settings import get_setting
+
+    try:
+        return int(get_setting(db, "max_snapshots", "10") or 10)
+    except TypeError, ValueError:
+        return 10
+
+
+def _prune_snapshots(db: Session) -> None:
+    from ..models.models import ConfigSnapshot
+
+    max_keep = _max_snapshots(db)
+    total = db.query(ConfigSnapshot).count()
+    if total <= max_keep:
+        return
+    to_remove = db.query(ConfigSnapshot).order_by(ConfigSnapshot.created_at.desc()).offset(max_keep).all()
+    for snap in to_remove:
+        # Delete the dated snapshot file on disk to save space, but KEEP the
+        # ConfigSnapshot DB record. Audit events reference it via snapshot_id
+        # FK, and nulling that FK would make them reappear as "pending changes"
+        # in the audit log. The DB record is also needed for rollback.
+        if snap.snapshot_path and os.path.exists(snap.snapshot_path):
+            try:
+                os.remove(snap.snapshot_path)
+            except OSError:
+                pass
+        # Mark the snapshot as pruned so the UI/rollback can show it's no
+        # longer available on disk, but keep the row for FK integrity.
+        snap.snapshot_path = ""
+        db.commit()
+
+
+def _build_snapshot_diff(configs: dict[str, str], previous: dict[str, str]) -> str:
+    """Build a combined unified diff for all generated artifacts."""
+    parts: list[str] = []
+    for label, current in configs.items():
+        old = previous.get(label) or ""
+        diff = "\n".join(
+            difflib.unified_diff(
+                old.splitlines(),
+                current.splitlines(),
+                fromfile=f"{label}.applied",
+                tofile=label,
+                lineterm="",
+            )
+        )
+        if diff:
+            parts.append(f"--- {label} ---\n{diff}")
+    return "\n\n".join(parts)
+
+
+def save_config_snapshot(
+    db: Session,
+    artifacts: dict[str, str],
+    previous_artifacts: dict[str, str] | None = None,
+    created_by: str | None = None,
+    comment: str | None = None,
+) -> Any:
+    """Persist a JSON snapshot of all configuration tables.
+
+    The snapshot lives next to the applied angie config so it can be restored
+    later to discard unapplied changes. A dated copy is also kept in the
+    snapshots directory so users can roll back to any previous apply.
+    """
+    from ..models.models import ConfigSnapshot
+
+    snapshot = _build_db_snapshot(db)
+    timestamp = datetime.now(UTC).strftime("%Y%m%d%H%M%S_%f")
+    snapshot_dir = _snapshots_dir()
+    dated_path = os.path.join(snapshot_dir, f"snapshot_{timestamp}.json")
+
+    _write_db_snapshot(snapshot, _snapshot_path())
+    _write_db_snapshot(snapshot, dated_path)
+
+    diff = _build_snapshot_diff(artifacts, previous_artifacts or {})
+    record = ConfigSnapshot(
+        created_by=created_by,
+        comment=comment,
+        diff=diff,
+        snapshot_path=dated_path,
+    )
+    db.add(record)
+    db.commit()
+    db.refresh(record)
+
+    # Record the timestamp of this apply as the "last applied" marker.
+    # The audit log uses this (not snapshot_id FKs) to determine which
+    # events are pending vs applied — see audit_events.py.
+    from .settings import set_setting as _set_setting
+
+    _set_setting(db, "last_applied_at", (record.created_at or datetime.now(UTC)).isoformat())
+
+    try:
+        _prune_snapshots(db)
+    except Exception as e:
+        logger.warning("Snapshot pruning failed (non-fatal): %s", e)
+        db.rollback()
+    return record
+
+
+def _parse_value(value: Any, col: Any) -> Any:
+    if value is None:
+        return None
+    if isinstance(col.type, DateTime) and isinstance(value, str):
+        return datetime.fromisoformat(value)
+    return value
+
+
+def _reset_sequences(db: Session, snapshot: dict[str, list[dict[str, Any]]]) -> None:
+    """Reset auto-increment sequences after a snapshot restore.
+
+    On SQLite, updates the sqlite_sequence table so the next insert doesn't
+    reuse an ID from the restored rows. On PostgreSQL, uses setval() to
+    advance sequences past the highest restored ID.
+    """
+    if settings.DATABASE_URL.startswith("sqlite"):
+        res = db.execute(text("SELECT name FROM sqlite_master WHERE type='table' AND name='sqlite_sequence'"))
+        if not res.fetchone():
+            return
+        for table in Base.metadata.sorted_tables:
+            if table.name in _SNAPSHOT_EXCLUDED or table.name not in snapshot:
+                continue
+            rows = snapshot[table.name]
+            ids = [r.get("id") for r in rows if r.get("id") is not None]
+            if not ids:
+                continue
+            db.execute(
+                text("INSERT OR REPLACE INTO sqlite_sequence(name, seq) VALUES (:name, :seq)"),
+                {"name": table.name, "seq": max(ids)},
+            )
+        db.commit()
+    else:
+        for table in Base.metadata.sorted_tables:
+            if table.name in _SNAPSHOT_EXCLUDED or table.name not in snapshot:
+                continue
+            rows = snapshot[table.name]
+            ids = [r.get("id") for r in rows if r.get("id") is not None]
+            if not ids:
+                continue
+            # Find the sequence backing the 'id' column (if any) and reset it.
+            pk_col = next((c for c in table.columns if c.name == "id"), None)
+            if pk_col is None:
+                continue
+            seq_result = db.execute(text(f"SELECT pg_get_serial_sequence('{table.name}', 'id')")).scalar()
+            if seq_result:
+                db.execute(text(f"SELECT setval('{seq_result}', {max(ids)}, true)"))
+        db.commit()
+
+
+def _clear_excluded_table_fks(db: Session) -> None:
+    """Clear FK references from excluded (runtime) tables to included (config) tables.
+
+    Excluded tables contain runtime/observational data that shouldn't be reverted.
+    But some have FK constraints to config tables that ARE being deleted+restored.
+    On PostgreSQL, deleting a config row that's still referenced by an excluded
+    table raises a ForeignKeyViolation and aborts the transaction. On SQLite, FK
+    enforcement is off by default so this silently succeeds.
+
+    For nullable FKs: SET NULL (preserves observational data, detaches from config).
+    For non-nullable FKs: DELETE the rows (can't preserve them without the parent).
+    """
+    included_table_names = {t.name for t in Base.metadata.sorted_tables if t.name not in _SNAPSHOT_EXCLUDED}
+    for table in Base.metadata.sorted_tables:
+        if table.name not in _SNAPSHOT_EXCLUDED:
+            continue
+        for fk in table.foreign_keys:
+            ref_table_name = fk.column.table.name
+            if ref_table_name not in included_table_names:
+                continue
+            col = fk.parent
+            if col.nullable:
+                db.execute(table.update().values({col.name: None}))
+            else:
+                db.execute(table.delete())
+
+
+def load_config_snapshot(db: Session, path: str | None = None) -> None:
+    """Restore configuration tables from a saved JSON snapshot."""
+    path = path or _snapshot_path()
+    if not os.path.exists(path):
+        raise FileNotFoundError(f"No configuration snapshot exists at {path}")
+
+    with open(path) as f:
+        snapshot = json.load(f)
+
+    sorted_tables = list(Base.metadata.sorted_tables)
+    # Clear FK references from excluded (runtime) tables to config tables that
+    # are about to be deleted. Without this, PostgreSQL raises a FK violation
+    # (e.g. waf_rule_versions → waf_rules) and aborts the entire transaction.
+    _clear_excluded_table_fks(db)
+    # Delete in reverse dependency order to avoid FK errors.
+    for table in reversed(sorted_tables):
+        if table.name in _SNAPSHOT_EXCLUDED:
+            continue
+        db.execute(table.delete())
+
+    # Insert in dependency order.
+    for table in sorted_tables:
+        if table.name in _SNAPSHOT_EXCLUDED or table.name not in snapshot:
+            continue
+        rows = snapshot[table.name]
+        if not rows:
+            continue
+        cleaned_rows = []
+        for row in rows:
+            cleaned = {col.name: _parse_value(row.get(col.name), col) for col in table.columns if col.name in row}
+            cleaned_rows.append(cleaned)
+        if cleaned_rows:
+            db.execute(table.insert(), cleaned_rows)
+
+    db.commit()
+    _reset_sequences(db, snapshot)

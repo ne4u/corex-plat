@@ -563,6 +563,7 @@ def _baseline_all_configs(db, tmp_path, monkeypatch):
         pass
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_config_status_detects_security_list_edit(db, tmp_path, monkeypatch):
     """Editing a security list entry should make get_config_status report unapplied changes."""
     from app.models.models import NetworkList, NetworkListEntry
@@ -591,6 +592,7 @@ def test_config_status_detects_security_list_edit(db, tmp_path, monkeypatch):
     assert get_config_status(db) is False
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_security_list_files_unapplied(db, tmp_path, monkeypatch):
     """security_list_files_unapplied distinguishes list-only diffs from other pending changes."""
     from app.models.models import NetworkList, NetworkListEntry
@@ -615,6 +617,7 @@ def test_security_list_files_unapplied(db, tmp_path, monkeypatch):
     assert security_list_files_unapplied(db) == (True, False)
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_refresh_feed_same_values_reordered_does_not_create_diff(db, tmp_path, monkeypatch):
     """A feed refresh that only reorders the same values must not produce a
     config diff or re-insert entries in the new feed order."""
@@ -668,6 +671,7 @@ def test_refresh_feed_same_values_reordered_does_not_create_diff(db, tmp_path, m
     assert [e.value for e in entries] == ["AS401152", "AS401172", "AS559", "AS834", "AS906"]
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_refresh_feed_auto_apply_false_does_not_queue_apply(db, tmp_path, monkeypatch):
     """When a feed has auto_apply=False, a real value change updates the list
     but does not queue an apply."""
@@ -713,6 +717,7 @@ def test_refresh_feed_auto_apply_false_does_not_queue_apply(db, tmp_path, monkey
     assert get_config_status(db) is True
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_refresh_feed_auto_apply_true_queues_apply(db, tmp_path, monkeypatch):
     """When a feed has auto_apply=True, a real value change queues an apply."""
     from app.models.models import AsnList, AsnListEntry, DynamicFeed

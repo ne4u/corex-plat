@@ -30,7 +30,7 @@ def _run_lifespan(app):
 _COMMON_PATCHES = [
     "app.core.database.SessionLocal",
     "app.services.page_protect.resolve_pp_hasher_token",
-    "app.services.coraza_config.write_coraza_spoa_config",
+    "app.services.policy_agent.write_bundle",
     "app.services.certificates.migrate_cert_bundles",
     "app.services.settings.get_setting",
     "app.services.api_armor_profiler.sync_api_armor_learners",

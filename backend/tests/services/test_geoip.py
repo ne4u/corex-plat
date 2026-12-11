@@ -48,11 +48,11 @@ def test_geoip_downloader_skips_download_when_recently_downloaded(db, tmp_path, 
     _set_last_run_at(db, recent)
 
     mock_download = MagicMock(return_value={"ok": True, "results": []})
-    mock_write_maps = MagicMock(return_value={"country": {"ok": False}, "asn": {"ok": False}})
+    mock_reload = MagicMock()
 
     with _patch_sessionlocal(db):
         with patch("app.services.geoip.download_maxmind_dbs", mock_download):
-            with patch("app.services.geoip.write_haproxy_maps", mock_write_maps):
+            with patch("app.services.angie.reload_angie", mock_reload):
                 # Simulate the initial branch of _run
                 if downloader._is_due():
                     downloader._run_tick()
@@ -74,11 +74,11 @@ def test_geoip_downloader_downloads_when_files_missing(db, tmp_path, monkeypatch
     _set_last_run_at(db, recent)
 
     mock_download = MagicMock(return_value={"ok": True, "results": []})
-    mock_write_maps = MagicMock(return_value={"country": {"ok": False}, "asn": {"ok": False}})
+    mock_reload = MagicMock()
 
     with _patch_sessionlocal(db):
         with patch("app.services.geoip.download_maxmind_dbs", mock_download):
-            with patch("app.services.geoip.write_haproxy_maps", mock_write_maps):
+            with patch("app.services.angie.reload_angie", mock_reload):
                 assert downloader._is_due() is True
                 downloader._run_tick()
 
@@ -94,11 +94,11 @@ def test_geoip_downloader_downloads_when_never_run(db, tmp_path, monkeypatch):
     downloader = GeoIpDownloader(interval_hours=24.0)
 
     mock_download = MagicMock(return_value={"ok": True, "results": []})
-    mock_write_maps = MagicMock(return_value={"country": {"ok": False}, "asn": {"ok": False}})
+    mock_reload = MagicMock()
 
     with _patch_sessionlocal(db):
         with patch("app.services.geoip.download_maxmind_dbs", mock_download):
-            with patch("app.services.geoip.write_haproxy_maps", mock_write_maps):
+            with patch("app.services.angie.reload_angie", mock_reload):
                 assert downloader._is_due() is True
                 downloader._run_tick()
 
@@ -120,11 +120,11 @@ def test_geoip_downloader_stamps_on_success(db, tmp_path, monkeypatch):
     downloader = GeoIpDownloader(interval_hours=24.0)
 
     mock_download = MagicMock(return_value={"ok": True, "results": []})
-    mock_write_maps = MagicMock(return_value={"country": {"ok": False}, "asn": {"ok": False}})
+    mock_reload = MagicMock()
 
     with _patch_sessionlocal(db):
         with patch("app.services.geoip.download_maxmind_dbs", mock_download):
-            with patch("app.services.geoip.write_haproxy_maps", mock_write_maps):
+            with patch("app.services.angie.reload_angie", mock_reload):
                 downloader._run_tick()
 
     from app.models.models import Setting
@@ -149,11 +149,11 @@ def test_geoip_downloader_no_stamp_on_failure(db, tmp_path, monkeypatch):
     downloader = GeoIpDownloader(interval_hours=24.0)
 
     mock_download = MagicMock(return_value={"ok": False, "results": [{"ok": False}]})
-    mock_write_maps = MagicMock(return_value={"country": {"ok": False}, "asn": {"ok": False}})
+    mock_reload = MagicMock()
 
     with _patch_sessionlocal(db):
         with patch("app.services.geoip.download_maxmind_dbs", mock_download):
-            with patch("app.services.geoip.write_haproxy_maps", mock_write_maps):
+            with patch("app.services.angie.reload_angie", mock_reload):
                 # _run_tick is void; _tick returns False so no stamp should occur
                 downloader._run_tick()
 

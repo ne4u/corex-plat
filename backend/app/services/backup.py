@@ -20,11 +20,13 @@ from sqlalchemy.orm import Session
 
 from ..core.config import get_settings
 from ..core.database import Base, SessionLocal
-from ..services.haproxy import (
+from ..services.angie import (
+    reload_angie,
+    write_config,
+)
+from ..services.snapshots import (
     _parse_value,
     _serialize_row,
-    reload_haproxy,
-    write_config,
 )
 
 settings = get_settings()
@@ -316,10 +318,10 @@ def _collect_files(
     dirs: list[tuple[str, str]] = []
 
     # HAProxy + Coraza config files.
-    files.append((settings.HAPROXY_CONFIG_PATH, "config/haproxy.cfg"))
-    files.append((f"{settings.HAPROXY_CONFIG_PATH}.applied", "config/haproxy.cfg.applied"))
-    files.append((settings.CORAZA_SPOE_CONFIG_PATH, "config/coraza.cfg"))
-    files.append((settings.CORAZA_SPOA_CONFIG_PATH, "config/coraza-spoa.yaml"))
+    files.append((settings.ANGIE_CONFIG_PATH, "config/angie.conf"))
+    files.append((f"{settings.ANGIE_CONFIG_PATH}.applied", "config/angie.conf.applied"))
+    files.append((settings.POLICY_AGENT_CONFIG_PATH, "config/policy-agent.json"))
+    files.append((f"{settings.POLICY_AGENT_CONFIG_PATH}.applied", "config/policy-agent.json.applied"))
 
     # Vector pipeline config — contains inlined plaintext sink credentials, so
     # it is only archived when secrets are included. On restore it is also
@@ -339,7 +341,7 @@ def _collect_files(
     dirs.append((settings.CUSTOM_RULES_DIR, "data/custom-rules"))
 
     # Config snapshot history.
-    from ..services.haproxy import _snapshots_dir
+    from ..services.snapshots import _snapshots_dir
 
     dirs.append((_snapshots_dir(), "data/snapshots"))
 
@@ -557,10 +559,10 @@ def restore_export(
 
     # Config files.
     config_files = [
-        ("config/haproxy.cfg", settings.HAPROXY_CONFIG_PATH),
-        ("config/haproxy.cfg.applied", f"{settings.HAPROXY_CONFIG_PATH}.applied"),
-        ("config/coraza.cfg", settings.CORAZA_SPOE_CONFIG_PATH),
-        ("config/coraza-spoa.yaml", settings.CORAZA_SPOA_CONFIG_PATH),
+        ("config/angie.conf", settings.ANGIE_CONFIG_PATH),
+        ("config/angie.conf.applied", f"{settings.ANGIE_CONFIG_PATH}.applied"),
+        ("config/policy-agent.json", settings.POLICY_AGENT_CONFIG_PATH),
+        ("config/policy-agent.json.applied", f"{settings.POLICY_AGENT_CONFIG_PATH}.applied"),
         ("config/vector.toml", settings.VECTOR_CONFIG_PATH),
         ("config/vector.toml.applied", f"{settings.VECTOR_CONFIG_PATH}.applied"),
     ]
@@ -569,7 +571,7 @@ def restore_export(
             files_restored += 1
 
     # Directories.
-    from ..services.haproxy import _snapshots_dir
+    from ..services.snapshots import _snapshots_dir
 
     dir_mappings = [
         ("certs", settings.CERT_DIR),
@@ -599,7 +601,7 @@ def restore_export(
     if apply_config:
         try:
             write_config(db, created_by="system-restore")
-            reload_result = reload_haproxy()
+            reload_result = reload_angie()
             config_applied = True
         except Exception as exc:
             reload_result = {"error": str(exc)}

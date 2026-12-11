@@ -1,184 +1,44 @@
-"""HAProxy stick-table viewer — list tables, fetch paginated entries, clear entries.
+"""Shared-zone viewer — the Angie replacement for the HAProxy stick-table viewer.
 
-Talks to the HAProxy stats socket via ``stats._send_command`` (and a longer-timeout
-variant for ``show table`` since large tables can take several seconds to dump).
+Sources zone state from the Angie ``api`` module's ``/status/`` tree:
 
-Socket command reference:
-- ``show table`` → one line per table: ``# table: <name>, type: <type>, size:<n>, used:<n>``
-- ``show table <name>`` → header ``# table: ...`` then one line per entry:
-  ``0x<hex>: key=<k> use=<n> exp=<n> <store>=<v> ...``
-- ``clear table <name>`` → remove all entries
-- ``clear table <name> key <k>`` → remove one entry
+- ``http.limit_reqs.<zone>``  — rate-limit zones (pass/rejected counters)
+- ``http.limit_conns.<zone>`` — connection-limit zones
+- ``http.caches.<zone>``      — proxy_cache zones (hit/miss/size counters)
+- ``slabs.<zone>``            — shared-memory zones (pages/slots usage)
+- ``http.xngin.groups.<g>``   — xngin agent-group stats
 
-Parsed entry lists are cached in Valkey for ``STICK_TABLE_CACHE_TTL_SECONDS`` (default 5s)
-so repeated pagination clicks on a 100k+ entry table don't re-fetch+re-parse the whole
-dump. The cache is invalidated on clear operations.
+Agent-side state the status tree can't see (ban tables, rate-limit
+windows, beacon trust) comes from the policy-agent's debug API
+(``POLICY_AGENT_DEBUG_URL``, ``/debug/*`` endpoints) — merged in as
+``agent:*`` tables. Agent tables support ``clear`` via ``POST
+/debug/clear``; engine-zone counters remain read-only.
+
+API contract is identical to the old service (``list_tables`` / ``get_table`` /
+``clear_*`` returning the same dict shapes) so the System → Tables UI and its
+tests keep working.
 """
 
+from __future__ import annotations
+
 import logging
-import re
-import socket
 from typing import Any
+
+import httpx
 
 from ..core import valkey_client
 from ..core.config import get_settings
+from .stats import _fetch_status
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
-
-
-# ---------------------------------------------------------------------------
-# Low-level socket helper (longer timeout for large `show table` dumps)
-# ---------------------------------------------------------------------------
-
-
-def _send_table_command(cmd: str, timeout: float = 15.0) -> str:
-    """Send a command to the HAProxy socket with a longer timeout for table dumps.
-
-    ``stats._send_command`` uses a 5s timeout which is too short for ``show table``
-    on tables with hundreds of thousands of entries.
-    """
-    import os
-
-    path = settings.HAPROXY_SOCKET_PATH
-    if not os.path.exists(path):
-        logger.warning("HAProxy socket not found at %s", path)
-        return ""
-    try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
-            s.settimeout(timeout)
-            s.connect(path)
-            s.sendall(f"{cmd}\n".encode())
-            try:
-                s.shutdown(socket.SHUT_WR)
-            except OSError:
-                pass
-            data = b""
-            while True:
-                try:
-                    chunk = s.recv(16384)
-                except TimeoutError:
-                    break
-                if not chunk:
-                    break
-                data += chunk
-            return data.decode()
-    except Exception as e:
-        logger.warning("HAProxy socket error for '%s': %s", cmd, e)
-        return f"error: {e}"
-
-
-# ---------------------------------------------------------------------------
-# Parsers (pure functions — unit-testable without a socket)
-# ---------------------------------------------------------------------------
-
-_TABLE_HEADER_RE = re.compile(
-    r"^#\s*table:\s*(?P<name>[^,]+),\s*type:\s*(?P<type>[^,]+),\s*size:(?P<size>\d+),?\s*used:(?P<used>\d+)"
-)
-
-
-def parse_show_tables(raw: str) -> list[dict[str, Any]]:
-    """Parse the output of ``show table`` into a list of table summaries.
-
-    Each line looks like:
-        # table: beacon_trust_table, type: ip, size:1048576 used:1234
-    """
-    tables: list[dict[str, Any]] = []
-    for line in raw.splitlines():
-        line = line.strip()
-        if not line or not line.startswith("#"):
-            continue
-        m = _TABLE_HEADER_RE.match(line)
-        if not m:
-            continue
-        tables.append(
-            {
-                "name": m.group("name").strip(),
-                "type": m.group("type").strip(),
-                "size": int(m.group("size")),
-                "used": int(m.group("used")),
-            }
-        )
-    tables.sort(key=lambda t: t["name"])
-    return tables
-
-
-# Entry line: ``0x<hex>: key=<k> use=<n> exp=<n> <store>=<v> ...``
-# The address prefix is `0x...:` — split on the first `:` after the hex, but the
-# key value may itself contain `:` (IPv6). We anchor on the ` key=` marker.
-_ENTRY_PREFIX_RE = re.compile(r"^0x[0-9a-fA-F]+:\s")
-
-
-def _parse_entry_line(line: str) -> dict[str, Any] | None:
-    """Parse a single entry line from ``show table <name>`` output."""
-    line = line.strip()
-    if not line or line.startswith("#") or line.startswith("table:"):
-        return None
-    # Strip the `0x<hex>:` address prefix
-    line = _ENTRY_PREFIX_RE.sub("", line, count=1)
-    # Now split into `key=value` tokens. The key value may contain `=` only inside
-    # the value, so split on whitespace first, then split each token on the first `=`.
-    entry: dict[str, Any] = {"key": "", "use": 0, "exp": 0, "stores": {}}
-    tokens = line.split()
-    for tok in tokens:
-        if "=" not in tok:
-            continue
-        field, _, val = tok.partition("=")
-        field = field.strip()
-        if field == "key":
-            entry["key"] = val
-        elif field == "use":
-            try:
-                entry["use"] = int(val)
-            except ValueError:
-                entry["use"] = val
-        elif field == "exp":
-            try:
-                entry["exp"] = int(val)
-            except ValueError:
-                entry["exp"] = val
-        else:
-            # Store counter (gpc0, gpc0_rate(60s), http_req_rate(10s), gpt0, etc.)
-            entry["stores"][field] = val
-    if not entry["key"]:
-        return None
-    return entry
-
-
-def parse_show_table(raw: str) -> list[dict[str, Any]]:
-    """Parse the output of ``show table <name>`` into a list of entry dicts."""
-    entries: list[dict[str, Any]] = []
-    for line in raw.splitlines():
-        parsed = _parse_entry_line(line)
-        if parsed is not None:
-            entries.append(parsed)
-    return entries
-
-
-# ---------------------------------------------------------------------------
-# Public API
-# ---------------------------------------------------------------------------
 
 
 def _cache_key(name: str) -> str:
     return f"stick_table:{name}"
 
 
-def _get_cached(name: str) -> dict[str, Any] | None:
-    """Return the cached ``{type, size, used, entries}`` blob, or None."""
-    return valkey_client.cache_get(_cache_key(name))
-
-
-def _set_cached(name: str, blob: dict[str, Any]) -> None:
-    valkey_client.cache_set(
-        _cache_key(name),
-        blob,
-        ttl=getattr(settings, "STICK_TABLE_CACHE_TTL_SECONDS", 5),
-    )
-
-
 def _invalidate_cache(name: str) -> None:
-    """Drop the cached entry list for a table (e.g. after a clear)."""
     client = valkey_client._get_client()
     if not client:
         return
@@ -188,12 +48,146 @@ def _invalidate_cache(name: str) -> None:
         valkey_client._reset_client()
 
 
+def _int(value: Any, default: int = 0) -> int:
+    try:
+        return int(value)
+    except TypeError, ValueError:
+        return default
+
+
+def _flatten_counters(obj: Any, prefix: str = "") -> dict[str, str]:
+    """Flatten a nested status subtree into dotted ``name -> str(value)``."""
+    out: dict[str, str] = {}
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            out.update(_flatten_counters(v, f"{prefix}{k}."))
+    elif obj is not None:
+        out[prefix.rstrip(".")] = str(obj)
+    return out
+
+
+def _zones() -> dict[str, dict[str, Any]]:
+    """Return {display_name: {type, size, used, counters}} for every zone."""
+    root = _fetch_status()
+    http = root.get("http", {}) or {}
+    zones: dict[str, dict[str, Any]] = {}
+
+    for name, z in (http.get("limit_reqs") or {}).items():
+        counters = _flatten_counters(z)
+        used = _int(z.get("pass", 0)) + _int(z.get("rejected", 0))
+        zones[f"limit_req:{name}"] = {"type": "limit_req", "size": 0, "used": used, "counters": counters}
+
+    for name, z in (http.get("limit_conns") or {}).items():
+        counters = _flatten_counters(z)
+        used = _int(z.get("passed", 0)) + _int(z.get("rejected", 0))
+        zones[f"limit_conn:{name}"] = {"type": "limit_conn", "size": 0, "used": used, "counters": counters}
+
+    for name, z in (http.get("caches") or {}).items():
+        counters = _flatten_counters(z)
+        zones[f"cache:{name}"] = {
+            "type": "cache",
+            "size": _int(z.get("size", 0)),
+            "used": _int(z.get("used", _int(z.get("size", 0)))),
+            "counters": counters,
+        }
+
+    for name, z in (root.get("slabs") or {}).items():
+        counters = _flatten_counters(z)
+        used_pages = _int((z.get("pages") or {}).get("used", 0))
+        total_pages = used_pages + _int((z.get("pages") or {}).get("free", 0))
+        zones[f"slab:{name}"] = {"type": "slab", "size": total_pages, "used": used_pages, "counters": counters}
+
+    for name, g in ((http.get("xngin") or {}).get("groups") or {}).items():
+        counters = _flatten_counters(g)
+        zones[f"xngin:{name}"] = {"type": "xngin_group", "size": 0, "used": 0, "counters": counters}
+
+    return zones
+
+
+# ---------------------------------------------------------------------------
+# Policy-agent debug API — agent-side tables (bans/rate keys/trust)
+# ---------------------------------------------------------------------------
+
+
+def _agent_url() -> str:
+    return getattr(settings, "POLICY_AGENT_DEBUG_URL", "http://policy-agent:9200").rstrip("/")
+
+
+def _agent_get(path: str) -> Any | None:
+    try:
+        with httpx.Client(base_url=_agent_url(), timeout=3.0) as c:
+            r = c.get(path)
+            r.raise_for_status()
+            return r.json()
+    except Exception as e:
+        logger.debug("policy-agent debug API %s unavailable: %s", path, e)
+        return None
+
+
+def _agent_zones() -> dict[str, dict[str, Any]]:
+    """Agent-side tables — bans, rate-limit windows, beacon trust.
+
+    Entries carry the real per-key state the engine's counters-only
+    zones can't expose; ``used`` = live entry count.
+    """
+    zones: dict[str, dict[str, Any]] = {}
+
+    bans = _agent_get("/debug/bans")
+    if bans is not None:
+        counters: dict[str, str] = {}
+        for ip, ttl in bans.get("ips") or []:
+            counters[f"ip:{ip}"] = f"expires_in={ttl}s"
+        for fp, ttl in bans.get("ja4s") or []:
+            counters[f"ja4:{fp}"] = f"expires_in={ttl}s"
+        for key, ttl in bans.get("keys") or []:
+            counters[f"key:{key}"] = f"expires_in={ttl}s"
+        zones["agent:bans"] = {
+            "type": "agent_bans", "size": 0, "used": len(counters),
+            "counters": counters, "agent_table": "bans",
+        }
+
+    rl = _agent_get("/debug/ratelimits")
+    if rl is not None:
+        counters = {}
+        for e in rl.get("entries") or []:
+            counters[f"{e['ns']}|{e['rule']}|{e['key']}"] = (
+                f"count={e['count']} newest_age={e['newest_age_secs']}s")
+        zones["agent:rate_limits"] = {
+            "type": "agent_ratelimit", "size": 0, "used": len(counters),
+            "counters": counters, "agent_table": "ratelimits",
+        }
+
+    pp = _agent_get("/debug/page_protect")
+    if pp is not None:
+        counters = {f"ip:{ip}": f"expires_in={ttl}s"
+                    for ip, ttl in pp.get("trusted_ips") or []}
+        counters["cxids"] = str(pp.get("live_cxids", 0))
+        zones["agent:beacon_trust"] = {
+            "type": "agent_beacon_trust", "size": 0, "used": len(counters),
+            "counters": counters, "agent_table": "trusted",
+        }
+
+    return zones
+
+
+def _all_zones() -> dict[str, dict[str, Any]]:
+    zones = _zones()
+    zones.update(_agent_zones())
+    return zones
+
+
+# ---------------------------------------------------------------------------
+# Public API — same signatures as the HAProxy version
+# ---------------------------------------------------------------------------
+
+
 def list_tables() -> list[dict[str, Any]]:
-    """Return a list of all HAProxy stick-tables with their type/size/used counts."""
-    raw = _send_table_command("show table")
-    if not raw or raw.startswith("error:"):
-        return []
-    return parse_show_tables(raw)
+    """Return a list of all shared zones with type/size/used counts."""
+    zones = _all_zones()
+    return [
+        {"name": name, "type": z["type"], "size": z["size"], "used": z["used"]}
+        for name, z in sorted(zones.items())
+    ]
 
 
 def get_table(
@@ -202,93 +196,75 @@ def get_table(
     offset: int = 0,
     search: str | None = None,
 ) -> dict[str, Any]:
-    """Fetch a paginated, optionally filtered slice of a stick-table's entries.
+    """Fetch a paginated slice of a zone's counter "entries".
 
-    Returns ``{name, type, size, used, total, offset, limit, entries}``.
-    The full parsed entry list is cached in Valkey for ~5s so repeated pagination
-    clicks don't re-dump the whole table over the socket.
+    Counters are flattened to entries of the form
+    ``{key: <counter.path>, use: 0, exp: 0, stores: {value: <v>}}`` so the
+    existing dynamic-store-columns UI renders them without changes.
     """
     max_page = getattr(settings, "STICK_TABLE_MAX_PAGE_SIZE", 500)
     limit = max(1, min(limit, max_page))
     offset = max(0, offset)
 
-    # Try cache first — the blob holds {type, size, used, entries}
-    cached = _get_cached(name)
-    if cached is None:
-        raw = _send_table_command(f"show table {name}")
-        if not raw or raw.startswith("error:"):
-            return {
-                "name": name,
-                "type": "",
-                "size": 0,
-                "used": 0,
-                "total": 0,
-                "offset": offset,
-                "limit": limit,
-                "entries": [],
-            }
-        # Extract table metadata from the header line
-        header_meta: dict[str, Any] = {"type": "", "size": 0, "used": 0}
-        for line in raw.splitlines():
-            line = line.strip()
-            if line.startswith("#"):
-                m = _TABLE_HEADER_RE.match(line)
-                if m:
-                    header_meta = {
-                        "type": m.group("type").strip(),
-                        "size": int(m.group("size")),
-                        "used": int(m.group("used")),
-                    }
-                break
-        entries = parse_show_table(raw)
-        cached = {
-            "type": header_meta["type"],
-            "size": header_meta["size"],
-            "used": header_meta["used"],
-            "entries": entries,
+    zones = _all_zones()
+    zone = zones.get(name)
+    if zone is None:
+        return {
+            "name": name,
+            "type": "",
+            "size": 0,
+            "used": 0,
+            "total": 0,
+            "offset": offset,
+            "limit": limit,
+            "entries": [],
         }
-        _set_cached(name, cached)
 
-    table_type = cached.get("type", "")
-    table_size = cached.get("size", 0)
-    table_used = cached.get("used", 0)
-    entries = cached.get("entries", [])
-
-    # Apply optional key-substring search
+    entries = [
+        {"key": key, "use": 0, "exp": 0, "stores": {"value": val}}
+        for key, val in sorted(zone["counters"].items())
+    ]
     if search:
         s_lower = search.lower()
-        filtered = [e for e in entries if s_lower in str(e.get("key", "")).lower()]
-    else:
-        filtered = entries
+        entries = [e for e in entries if s_lower in e["key"].lower()]
 
-    total = len(filtered)
-    page = filtered[offset : offset + limit]
-
+    total = len(entries)
     return {
         "name": name,
-        "type": table_type,
-        "size": table_size,
-        "used": table_used,
+        "type": zone["type"],
+        "size": zone["size"],
+        "used": zone["used"],
         "total": total,
         "offset": offset,
         "limit": limit,
-        "entries": page,
+        "entries": entries[offset : offset + limit],
     }
 
 
 def clear_entry(name: str, key: str) -> dict[str, Any]:
-    """Remove a single entry from a stick-table. Returns ``{ok, cleared}``."""
-    raw = _send_table_command(f"clear table {name} key {key}")
-    ok = not (raw and raw.startswith("error:"))
-    if ok:
-        _invalidate_cache(name)
-    return {"ok": ok, "cleared": 1 if ok else 0}
+    """Per-entry clear isn't exposed by either API — the engine's status
+    tree is read-only and the agent clears whole tables only."""
+    return {"ok": False, "cleared": 0}
 
 
 def clear_table(name: str) -> dict[str, Any]:
-    """Remove all entries from a stick-table. Returns ``{ok, cleared}``."""
-    raw = _send_table_command(f"clear table {name}")
-    ok = not (raw and raw.startswith("error:"))
-    if ok:
-        _invalidate_cache(name)
-    return {"ok": ok, "cleared": -1 if ok else 0}
+    """Clear an agent-side table via ``POST /debug/clear``.
+
+    Engine zones (limit_req/limit_conn/cache/slab) remain read-only —
+    OSS Angie has no runtime clear for them.
+    """
+    zone = _all_zones().get(name)
+    if zone is None:
+        return {"ok": False, "cleared": 0}
+    agent_table = zone.get("agent_table")
+    if not agent_table:
+        return {"ok": False, "cleared": 0}
+    try:
+        with httpx.Client(base_url=_agent_url(), timeout=3.0) as c:
+            r = c.post("/debug/clear", json={"table": agent_table})
+            r.raise_for_status()
+            _invalidate_cache(name)
+            return {"ok": True, "cleared": zone["used"]}
+    except Exception as e:
+        logger.debug("policy-agent clear %s failed: %s", agent_table, e)
+        return {"ok": False, "cleared": 0}

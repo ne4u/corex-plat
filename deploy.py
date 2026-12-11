@@ -20,7 +20,7 @@ Usage:
     python3 deploy.py --target k8s-remote --host 1.2.3.4 --user admin
     python3 deploy.py --target k8s-cluster --release-name corex --namespace corex
     python3 deploy.py --dry-run
-    python3 deploy.py --force-rebuild corex
+    python3 deploy.py --force-rebuild angie
     python3 deploy.py --force-rebuild all
 
 Requirements (local):
@@ -82,14 +82,13 @@ RSYNC_EXCLUDES = [
     ".venv-*",
     "venv",
     "node_modules",
-    # Rust build artifacts. Each haproxy/*/ crate has its own `target/` dir
-    # (~2.3 GB combined) which is gitignored per-crate but would otherwise be
-    # rsynced and land in the haproxy Docker build context. They are also
-    # host-arch (macOS) artifacts, useless to the alpine Rust builder stages.
-    # Excluding them additionally keeps change detection honest: a local
-    # `cargo build` would otherwise flag the corex service for rebuild on
-    # every deploy. `_is_excluded` matches any path component, so this bare
-    # entry covers all crates.
+    # Rust build artifacts. policy-agent/target/ (and any vendored crate
+    # target dirs) are gitignored but would otherwise be rsynced into the
+    # Docker build context. They are also host-arch (macOS) artifacts,
+    # useless to the Debian Rust builder stages. Excluding them keeps
+    # change detection honest too: a local `cargo build` would otherwise
+    # flag the agent service for rebuild on every deploy. `_is_excluded`
+    # matches any path component, so this bare entry covers all crates.
     "target",
     "frontend/dist",
     "__tests__",
@@ -100,7 +99,7 @@ RSYNC_EXCLUDES = [
     "frontend/src/test-setup.ts",
     "frontend/src/vitest-globals.d.ts",
     # Runtime directories — never synced.
-    # `data/` is the bind-mount base (DATA_DIR) for haproxy/postgres/valkey/varnish;
+    # `data/` is the bind-mount base (DATA_DIR) for angie/postgres/valkey/varnish;
     # its contents are runtime-managed and must not be overwritten by rsync.
     # `certs/` is also bind-mounted under DATA_DIR; runtime-managed (acme.sh, backend).
     "data/",
@@ -130,13 +129,14 @@ RSYNC_EXCLUDES = [
 # (Dockerfile COPY paths baked into the image) vs a restart-only (bind-mounted
 # paths that are updated by rsync at runtime).
 #
-# Path matching is prefix-based: a changed file `haproxy/req_fp/src/lib.rs`
-# matches the `haproxy/` prefix, so the `corex` service needs a rebuild.
+# Path matching is prefix-based: a changed file `policy-agent/src/agent.rs`
+# matches the `policy-agent/` prefix, so that service needs a rebuild.
 #
 # Derived from:
 # - backend/Dockerfile: COPY requirements.txt, backend/app, backend/entrypoint.sh
 # - frontend/Dockerfile: COPY . . (entire frontend/ context)
-# - haproxy/Dockerfile: COPY haproxy/* (all subdirs + lua + entrypoint.sh)
+# - angie/Dockerfile: COPY angie/* (root context)
+# - policy-agent/Dockerfile: COPY vendor + src (policy-agent/ context)
 # - docker-compose.yml volumes: ./backend/app:/app/app (bind mount)
 
 SERVICE_PATHS: dict[str, dict[str, list[str]]] = {
@@ -146,24 +146,19 @@ SERVICE_PATHS: dict[str, dict[str, list[str]]] = {
         # Bind-mounted paths — changes only need a container restart
         "restart": ["backend/app/"],
     },
-    "corex": {
-        # Entire haproxy/ dir is COPYed into the image (Dockerfile + Rust modules + lua)
-        "rebuild": ["haproxy/"],
+    "angie": {
+        # angie/ holds the Dockerfile + entrypoint + receiver + keepalived scripts
+        "rebuild": ["angie/"],
+        "restart": [],
+    },
+    "policy-agent": {
+        # policy-agent/ is its own build context (src + vendored xngin-rs)
+        "rebuild": ["policy-agent/"],
         "restart": [],
     },
     "frontend": {
         # Entire frontend/ dir is the build context (COPY . .)
         "rebuild": ["frontend/"],
-        "restart": [],
-    },
-    "coraza-spoa-init": {
-        # No build (uses busybox image); init.sh and coraza-spoa.yaml are bind-mounted
-        "rebuild": [],
-        "restart": ["coraza-spoa/"],
-    },
-    "coraza-spoa": {
-        # No build; restarted as a dependency of coraza-spoa-init
-        "rebuild": [],
         "restart": [],
     },
     "mcp-gateway-rs": {
@@ -174,7 +169,7 @@ SERVICE_PATHS: dict[str, dict[str, list[str]]] = {
 }
 
 # Services that have a Dockerfile (can be rebuilt)
-BUILDABLE_SERVICES = {"api", "corex", "frontend", "mcp-gateway-rs"}
+BUILDABLE_SERVICES = {"api", "angie", "policy-agent", "frontend", "mcp-gateway-rs"}
 
 # Files that trigger a full redeploy (all services) when changed.
 # `.env` is deliberately absent: it is in RSYNC_EXCLUDES (so it is never hashed
@@ -196,14 +191,16 @@ HELM_CHART_PATH = PROJECT_ROOT / "k8s" / "charts" / "corex-manager"
 # k8s deploy targets to set image tags via --set when a service is rebuilt.
 K8S_SERVICE_TO_IMAGE_KEY = {
     "api": "image.api.tag",
-    "corex": "image.corex.tag",
+    "angie": "image.angie.tag",
+    "policy-agent": "image.policyAgent.tag",
     "frontend": "image.frontend.tag",
 }
 
 # Image names matching the Helm chart defaults (used for docker build / load)
 K8S_IMAGE_NAMES = {
     "api": "corex-api",
-    "corex": "corex-corex",
+    "angie": "corex-plat-angie",
+    "policy-agent": "corex-plat-policy-agent",
     "frontend": "corex-frontend",
 }
 
@@ -218,7 +215,8 @@ SWARM_STACK_FILE = "docker-swarm.yml"
 # These match the defaults in docker-swarm.yml (${SWARM_*_IMAGE}).
 SWARM_IMAGE_NAMES = {
     "api": "corex-api",
-    "corex": "corex-haproxy",
+    "angie": "corex-plat-angie",
+    "policy-agent": "corex-plat-policy-agent",
     "frontend": "corex-frontend",
 }
 
@@ -552,13 +550,12 @@ def _detect_ha_state_change(
 # HA counterpart services — when HA is enabled and a base service is rebuilt,
 # the corresponding HA service should also be rebuilt.
 _HA_COUNTERPARTS: dict[str, list[str]] = {
-    "corex": ["corex2"],
-    "coraza-spoa": ["coraza-spoa2"],
-    "coraza-spoa-init": [],  # shared init, no counterpart
+    "angie": ["angie2"],
+    "policy-agent": ["policy-agent2"],
 }
 
 # HA-specific data directories to create when HA is enabled
-_HA_DATA_DIRS = ["haproxy2", "valkey-replica", "valkey-sentinel"]
+_HA_DATA_DIRS = ["angie2", "valkey-replica", "valkey-sentinel"]
 
 
 def _detect_changed_files(
@@ -724,9 +721,6 @@ def _print_deploy_plan(
         if services_to_restart:
             restart_targets = " ".join(sorted(services_to_restart))
             print(f"    docker compose restart {restart_targets}")
-        if "coraza-spoa-init" in services_to_restart:
-            print("    docker compose up -d --force-recreate coraza-spoa-init")
-            print("    docker compose restart coraza-spoa")
     print("=" * 60)
 
 
@@ -788,9 +782,9 @@ def _build_image_local(service: str, image_tag: str = "latest") -> int:
     if service == "api":
         context = str(PROJECT_ROOT)
         dockerfile = "backend/Dockerfile"
-    elif service == "corex":
+    elif service == "angie":
         context = str(PROJECT_ROOT)
-        dockerfile = "haproxy/Dockerfile"
+        dockerfile = "angie/Dockerfile"
     elif service == "frontend":
         context = str(PROJECT_ROOT / "frontend")
         dockerfile = "Dockerfile"
@@ -991,7 +985,7 @@ def _deploy_docker(args: argparse.Namespace) -> int:
             services_to_restart -= services_to_rebuild
 
     # When HA is enabled, expand rebuild sets to include HA counterpart services.
-    # E.g., rebuilding "corex" should also rebuild "corex2".
+    # E.g., rebuilding "angie" should also rebuild "angie2".
     if ha_enabled:
         ha_additions: set[str] = set()
         for svc in services_to_rebuild:
@@ -1041,7 +1035,7 @@ def _deploy_docker(args: argparse.Namespace) -> int:
         f"cd {shlex.quote(remote_path)} && "
         f"set -a && . ./.env && set +a && "
         f"DATA_DIR=${{DATA_DIR:-./data}} && "
-        f"mkdir -p \"$DATA_DIR/haproxy\" \"$DATA_DIR/postgres\" "
+        f"mkdir -p \"$DATA_DIR/angie\" \"$DATA_DIR/postgres\" "
         f"\"$DATA_DIR/valkey\" \"$DATA_DIR/varnish\" \"$DATA_DIR/certs\""
         + (f" {ha_dirs_cmd}" if ha_dirs_cmd else ""),
         ssh_password,
@@ -1088,21 +1082,12 @@ def _deploy_docker(args: argparse.Namespace) -> int:
                 _compose_cmd(ha_enabled, f"restart {restart_targets}"),
             )
     else:
-        # Only restarts needed (e.g., backend/app/ changes or coraza-spoa config)
+        # Only restarts needed (e.g., backend/app/ bind-mount changes)
         restart_targets = " ".join(sorted(services_to_restart))
         print(f"\nRestarting services: {restart_targets}...")
         rc = _remote_docker(
             host, user, ssh_password, sudo_prefix, remote_path,
             _compose_cmd(ha_enabled, f"restart {restart_targets}"),
-        )
-
-    # Handle coraza-spoa special case: force-recreate init, then restart spoa
-    if rc == 0 and "coraza-spoa-init" in services_to_restart:
-        print("\nRecreating coraza-spoa-init and restarting coraza-spoa...")
-        rc = _remote_docker(
-            host, user, ssh_password, sudo_prefix, remote_path,
-            _compose_cmd(ha_enabled, "up -d --force-recreate coraza-spoa-init"),
-            _compose_cmd(ha_enabled, "restart coraza-spoa"),
         )
 
     if failed_builds:
@@ -1138,11 +1123,11 @@ def _deploy_docker(args: argparse.Namespace) -> int:
     print(f"  Frontend (HTTP):  http://{host}:3000")
     print(f"  Frontend (HTTPS): https://{host}:3443  (self-signed cert — browser will warn)")
     print(f"  API:              https://{host}:8000  (self-signed cert)")
-    print(f"  HAProxy:          http://{host}:80 / https://{host}:443")
+    print(f"  Angie:            http://{host}:80 / https://{host}:443")
     print(f"  Stats:            http://{host}:8404")
     print(f"  Captcha:          http://{host}:3001")
     if ha_enabled:
-        print(f"  HAProxy (corex2): http://{host}:8081 / https://{host}:8444")
+        print(f"  Angie (angie2):   http://{host}:8081 / https://{host}:8444")
         print(f"  HA VIP:           configured via KEEPALIVED_VIP in .env")
         print(f"  HA Health API:    https://{host}:8000/api/v1/ha/health")
     print(f"\n  Note: The backend API now serves over HTTPS with a self-signed")
@@ -1226,8 +1211,8 @@ def _deploy_swarm(args: argparse.Namespace) -> int:
     ha_enabled = _detect_ha_enabled(host, user, ssh_password, remote_path)
     if ha_enabled:
         print(f"\nHA mode: ENABLED (Swarm replicas + ingress mesh VIP)")
-        print(f"  HAProxy replicas: 2 (Swarm ingress mesh provides VIP)")
-        print(f"  Coraza replicas: 2 (load-balanced by HAProxy)")
+        print(f"  Angie replicas: 2 (Swarm ingress mesh provides VIP)")
+        print(f"  Policy-agent replicas: 2 (independent XNAP state)")
         print(f"  Valkey: primary + replica + 3 Sentinels")
         print(f"  No keepalived (Swarm mesh handles failover)")
     else:
@@ -1328,7 +1313,7 @@ def _deploy_swarm(args: argparse.Namespace) -> int:
         f"cd {shlex.quote(remote_path)} && "
         f"set -a && . ./.env && set +a && "
         f"DATA_DIR=${{DATA_DIR:-./data}} && "
-        f"mkdir -p \"$DATA_DIR/haproxy\" \"$DATA_DIR/postgres\" "
+        f"mkdir -p \"$DATA_DIR/angie\" \"$DATA_DIR/postgres\" "
         f"\"$DATA_DIR/valkey\" \"$DATA_DIR/varnish\" \"$DATA_DIR/certs\""
         + (f" {ha_dirs_cmd}" if ha_dirs_cmd else ""),
         ssh_password,
@@ -1357,9 +1342,12 @@ def _deploy_swarm(args: argparse.Namespace) -> int:
             if service == "api":
                 ctx = str(remote_path)
                 df = "backend/Dockerfile"
-            elif service == "corex":
+            elif service == "angie":
                 ctx = str(remote_path)
-                df = "haproxy/Dockerfile"
+                df = "angie/Dockerfile"
+            elif service == "policy-agent":
+                ctx = f"{remote_path}/policy-agent"
+                df = "Dockerfile"
             elif service == "frontend":
                 ctx = f"{remote_path}/frontend"
                 df = "Dockerfile"
@@ -1394,15 +1382,15 @@ def _deploy_swarm(args: argparse.Namespace) -> int:
     if ha_enabled:
         stack_env_parts.append("HA_ENABLED=true")
         stack_env_parts.append("SWARM_MODE=true")
-        stack_env_parts.append(f"SWARM_HAPROXY_REPLICAS=2")
-        stack_env_parts.append(f"SWARM_CORAZA_REPLICAS=2")
+        stack_env_parts.append(f"SWARM_ANGIE_REPLICAS=2")
+        stack_env_parts.append(f"SWARM_AGENT_REPLICAS=1")
         stack_env_parts.append(f"SWARM_VALKEY_REPLICA_REPLICAS=1")
         stack_env_parts.append(f"SWARM_SENTINEL_REPLICAS=3")
     else:
         stack_env_parts.append("HA_ENABLED=false")
         stack_env_parts.append("SWARM_MODE=true")
-        stack_env_parts.append("SWARM_HAPROXY_REPLICAS=1")
-        stack_env_parts.append("SWARM_CORAZA_REPLICAS=1")
+        stack_env_parts.append("SWARM_ANGIE_REPLICAS=1")
+        stack_env_parts.append("SWARM_AGENT_REPLICAS=1")
         stack_env_parts.append("SWARM_VALKEY_REPLICA_REPLICAS=0")
         stack_env_parts.append("SWARM_SENTINEL_REPLICAS=0")
 
@@ -1472,7 +1460,7 @@ def _deploy_swarm(args: argparse.Namespace) -> int:
     print(f"  Frontend (HTTP):  http://{host}:3000")
     print(f"  Frontend (HTTPS): https://{host}:3443  (self-signed cert)")
     print(f"  API:              https://{host}:8000  (self-signed cert)")
-    print(f"  HAProxy:          http://{host}:80 / https://{host}:443")
+    print(f"  Angie:            http://{host}:80 / https://{host}:443")
     print(f"  Stats:            http://{host}:8404")
     if ha_enabled:
         print(f"  HA Mode:          Swarm ingress mesh VIP (no keepalived)")
@@ -1571,8 +1559,8 @@ def _deploy_k8s(args: argparse.Namespace, target: str) -> int:
             # For k8s, restart-only changes still require a rebuild since
             # bind-mounted paths in Docker Compose become baked into the
             # image in k8s. So we treat all changed services as rebuild targets.
-            # However, coraza-spoa-init and coraza-spoa don't have images in k8s
-            # (they're sidecar containers in the corex pod), so filter them out.
+            # Only services with a Helm image key get rebuilt (policy-agent
+            # is a sidecar in the angie pod, no separate image key).
             services_to_rebuild = {s for s in services_to_rebuild if s in K8S_SERVICE_TO_IMAGE_KEY}
 
     # Apply --force-rebuild overrides
@@ -1636,9 +1624,12 @@ def _deploy_k8s(args: argparse.Namespace, target: str) -> int:
             if service == "api":
                 ctx = str(remote_path)
                 df = "backend/Dockerfile"
-            elif service == "corex":
+            elif service == "angie":
                 ctx = str(remote_path)
-                df = "haproxy/Dockerfile"
+                df = "angie/Dockerfile"
+            elif service == "policy-agent":
+                ctx = f"{remote_path}/policy-agent"
+                df = "Dockerfile"
             elif service == "frontend":
                 ctx = f"{remote_path}/frontend"
                 df = "Dockerfile"
@@ -1764,7 +1755,7 @@ def main() -> int:
         action="append",
         default=[],
         metavar="SERVICE",
-        help="Force rebuild of a service (e.g., --force-rebuild corex). "
+        help="Force rebuild of a service (e.g., --force-rebuild angie). "
         "Use 'all' for all buildable services. Can be specified multiple times.",
     )
     # Kubernetes-specific options

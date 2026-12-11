@@ -152,7 +152,7 @@ def _build_server_dict(server: McpServer, replicas: list[McpServerReplica]) -> d
 
         parsed = urlparse(server.url)
         path = parsed.path or "/"
-        url = f"http://haproxy:{settings.MCP_UPSTREAM_PORT}/mcp-up/{server.namespace}{path}"
+        url = f"http://angie:{settings.MCP_UPSTREAM_PORT}/mcp-up/{server.namespace}{path}"
 
     return {
         "id": server.id,

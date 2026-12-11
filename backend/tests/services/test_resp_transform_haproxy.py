@@ -6,12 +6,17 @@ via the combined modules.lua loader when the `resp_transform_enabled` toggle
 is on. Per-backend JSON config files are written to RESP_TRANSFORM_DIR.
 """
 
+import pytest
+
+pytestmark = pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
+
 import json
 import os
 
 from app.services import haproxy
 from app.services import resp_transform as rt_svc
 from tests.factories import make_backend, make_fcgi_app, make_response_transform, make_server
+
 
 
 def test_no_transform_by_default(db):

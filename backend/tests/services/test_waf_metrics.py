@@ -148,8 +148,8 @@ def test_geo_country_lookup_error():
     assert waf_metrics._geo_country("not-an-ip", reader) == "unknown"
 
 
-def test_sample_waf_metrics(db, temp_coraza_paths, monkeypatch):
-    log_path = temp_coraza_paths["log"]
+def test_sample_waf_metrics(db, temp_agent_paths, monkeypatch):
+    log_path = temp_agent_paths["log"]
     lines = [
         json.dumps(
             {"action": "deny", "rule_id": "1", "severity": "CRITICAL", "msg": "XSS", "client": "1.2.3.4", "uri": "/a"}
@@ -176,9 +176,9 @@ def test_sample_waf_metrics(db, temp_coraza_paths, monkeypatch):
     assert metrics[1].country == "CA"
 
 
-def test_sample_waf_metrics_offset_and_truncate(db, temp_coraza_paths, monkeypatch):
-    log_path = temp_coraza_paths["log"]
-    offset_path = temp_coraza_paths["offset"]
+def test_sample_waf_metrics_offset_and_truncate(db, temp_agent_paths, monkeypatch):
+    log_path = temp_agent_paths["log"]
+    offset_path = temp_agent_paths["offset"]
     line1 = json.dumps(
         {"action": "deny", "rule_id": "1", "severity": "CRITICAL", "msg": "XSS", "client": "1.2.3.4", "uri": "/a"}
     )
@@ -204,9 +204,9 @@ def test_sample_waf_metrics_offset_and_truncate(db, temp_coraza_paths, monkeypat
     assert state["rotated"] == 0
 
 
-def test_sample_waf_metrics_drains_rotated_then_live(db, temp_coraza_paths, monkeypatch):
+def test_sample_waf_metrics_drains_rotated_then_live(db, temp_agent_paths, monkeypatch):
     """After a rename rotation, the sampler drains .1 first, then the live file."""
-    log_path = temp_coraza_paths["log"]
+    log_path = temp_agent_paths["log"]
     rotated_path = log_path + ".1"
 
     def waf_line(uri):
@@ -235,10 +235,10 @@ def test_sample_waf_metrics_drains_rotated_then_live(db, temp_coraza_paths, monk
     assert state["live"] == os.path.getsize(log_path)
 
 
-def test_prune_waf_log_file_rotates_by_rename(db, temp_coraza_paths, monkeypatch):
+def test_prune_waf_log_file_rotates_by_rename(db, temp_agent_paths, monkeypatch):
     """prune_waf_log_file renames the live file to .1 and carries the offset."""
     monkeypatch.setattr(waf_metrics.settings, "WAF_LOG_RETENTION_LINES", 3)
-    log_path = temp_coraza_paths["log"]
+    log_path = temp_agent_paths["log"]
 
     signals = []
     monkeypatch.setattr(waf_metrics, "_signal_coraza_reopen", lambda: signals.append(True) or True)
@@ -264,10 +264,10 @@ def test_prune_waf_log_file_rotates_by_rename(db, temp_coraza_paths, monkeypatch
     assert state["rotated_ino"] == os.stat(log_path + ".1").st_ino
 
 
-def test_prune_waf_log_file_warns_when_reopen_fails(db, temp_coraza_paths, monkeypatch):
+def test_prune_waf_log_file_warns_when_reopen_fails(db, temp_agent_paths, monkeypatch):
     """A failed SIGHUP still rotates — coraza keeps appending to .1."""
     monkeypatch.setattr(waf_metrics.settings, "WAF_LOG_RETENTION_LINES", 1)
-    log_path = temp_coraza_paths["log"]
+    log_path = temp_agent_paths["log"]
     monkeypatch.setattr(waf_metrics, "_signal_coraza_reopen", lambda: False)
 
     with open(log_path, "w") as f:
@@ -277,10 +277,10 @@ def test_prune_waf_log_file_warns_when_reopen_fails(db, temp_coraza_paths, monke
     assert Path(log_path + ".1").exists()
 
 
-def test_prune_waf_log_file_retries_reopen_when_live_missing(db, temp_coraza_paths, monkeypatch):
+def test_prune_waf_log_file_retries_reopen_when_live_missing(db, temp_agent_paths, monkeypatch):
     """If the live file is gone and .1 is over the limit, retry the reopen signal."""
     monkeypatch.setattr(waf_metrics.settings, "WAF_LOG_RETENTION_LINES", 1)
-    log_path = temp_coraza_paths["log"]
+    log_path = temp_agent_paths["log"]
 
     calls = []
     monkeypatch.setattr(waf_metrics, "_signal_coraza_reopen", lambda: calls.append(True) or True)
@@ -385,10 +385,10 @@ def test_prune_waf_metrics(db, monkeypatch):
     assert db.query(WafMetric).count() == 1
 
 
-def test_prune_waf_log_file_noop_when_under_limit(temp_coraza_paths, monkeypatch):
+def test_prune_waf_log_file_noop_when_under_limit(temp_agent_paths, monkeypatch):
     """prune_waf_log_file does nothing when the file is within the limit."""
     monkeypatch.setattr(waf_metrics.settings, "WAF_LOG_RETENTION_LINES", 500)
-    log_path = temp_coraza_paths["log"]
+    log_path = temp_agent_paths["log"]
 
     with open(log_path, "w") as f:
         f.write("line 0\nline 1\n")
@@ -400,10 +400,10 @@ def test_prune_waf_log_file_noop_when_under_limit(temp_coraza_paths, monkeypatch
         assert len(f.readlines()) == 2
 
 
-def test_prune_waf_log_file_disabled(temp_coraza_paths, monkeypatch):
+def test_prune_waf_log_file_disabled(temp_agent_paths, monkeypatch):
     """WAF_LOG_RETENTION_LINES=0 disables pruning entirely."""
     monkeypatch.setattr(waf_metrics.settings, "WAF_LOG_RETENTION_LINES", 0)
-    log_path = temp_coraza_paths["log"]
+    log_path = temp_agent_paths["log"]
 
     with open(log_path, "w") as f:
         for i in range(10):
@@ -416,9 +416,9 @@ def test_prune_waf_log_file_disabled(temp_coraza_paths, monkeypatch):
         assert len(f.readlines()) == 10
 
 
-def test_prune_waf_log_file_missing_file(temp_coraza_paths, monkeypatch):
+def test_prune_waf_log_file_missing_file(temp_agent_paths, monkeypatch):
     """prune_waf_log_file returns 0 when the log file doesn't exist."""
     monkeypatch.setattr(waf_metrics.settings, "WAF_LOG_RETENTION_LINES", 3)
-    # Don't create the log file — temp_coraza_paths only sets the paths.
+    # Don't create the log file — temp_agent_paths only sets the paths.
     removed = waf_metrics.prune_waf_log_file()
     assert removed == 0

@@ -25,18 +25,18 @@
     "systemHealth": "Состояние системы",
     "configPreview": "Предпросмотр конфига",
     "healthChecks": {
-      "haproxySocket": "Сокет coreX",
       "valkeyRedis": "Valkey/Redis",
       "docker": "Docker",
       "geoipDatabases": "Базы данных GeoIP",
-      "corazaSpoa": "Coraza SPOA",
       "countryDb": "БД стран",
       "cityDb": "БД городов",
       "asnDb": "БД ASN",
       "enabled": "Включено",
       "disabled": "Выключено",
       "available": "Доступно",
-      "notAvailable": "Недоступно"
+      "notAvailable": "Недоступно",
+      "angieApi": "Сокет coreX",
+      "policyAgent": "Coraza SPOA"
     },
     "serverTableHeaders": {
       "backend": "Бэкенд",
@@ -92,10 +92,10 @@
       "bytesOut": "Байт отправлено"
     },
     "statusSource": {
-      "haproxy": "Фронтенд",
       "backend": "Бэкенд",
-      "haproxyTooltip": "Статус, сгенерированный HAProxy (правило безопасности, ограничение скорости, WAF, нет бэкенда и т.д.)",
-      "backendTooltip": "Статус, возвращённый сервером бэкенда"
+      "backendTooltip": "Статус, возвращённый сервером бэкенда",
+      "edge": "Фронтенд",
+      "edgeTooltip": "Статус, сгенерированный HAProxy (правило безопасности, ограничение скорости, WAF, нет бэкенда и т.д.)"
     },
     "expandedFields": {
       "fullPath": "Полный путь:",
@@ -198,9 +198,9 @@
   },
   "metrics": {
     "tabs": {
-      "haproxy": "coreX",
       "waf": "WAF",
-      "bandwidth": "Сэкономленный трафик"
+      "bandwidth": "Сэкономленный трафик",
+      "dataplane": "coreX"
     },
     "failedToLoadMetrics": "Не удалось загрузить метрики",
     "bandwidthSaved": "Сэкономленный трафик",
@@ -239,8 +239,8 @@
       "backDenials": "Отклонения бэкенда"
     },
     "processCharts": {
-      "haproxyCpuLoad": "Загрузка CPU coreX",
-      "haproxyMemoryUsage": "Использование памяти coreX"
+      "dataplaneCpuLoad": "Загрузка CPU coreX",
+      "dataplaneMemoryUsage": "Использование памяти coreX"
     },
     "serverStatusTable": {
       "title": "Статус серверов",
@@ -1526,15 +1526,15 @@
     "health": {
       "title": "Состояние WAF",
       "status": "Статус:",
-      "spoaReachable": "SPOA доступен:",
-      "spoaLatency": "Задержка SPOA:",
       "configPresent": "Конфиг присутствует:",
       "logPresent": "Лог присутствует:",
       "configGenerated": "Конфиг сгенерирован:",
-      "spoaTargets": "Цели SPOA:",
       "lastError": "Последняя ошибка:",
       "lastLogLine": "Последняя строка лога:",
-      "unableToLoad": "Не удалось загрузить состояние WAF."
+      "unableToLoad": "Не удалось загрузить состояние WAF.",
+      "agentReachable": "SPOA доступен:",
+      "agentLatency": "Задержка SPOA:",
+      "agentSocket": "Цели SPOA:"
     },
     "tooltips": {
       "name": "Отображаемое имя для этого набора правил WAF.",
@@ -1601,11 +1601,11 @@
     "loadingEllipsis": "Загрузка…",
     "health": {
       "status": "Статус",
-      "spoaReachable": "SPOA доступен",
       "configPresent": "Конфиг присутствует",
       "logPresent": "Лог присутствует",
       "lastError": "Последняя ошибка",
-      "latestLogLine": "Последняя строка лога"
+      "latestLogLine": "Последняя строка лога",
+      "agentReachable": "SPOA доступен"
     },
     "error": "Ошибка",
     "filterWafEvents": "Фильтр событий WAF...",
@@ -3110,28 +3110,6 @@
       "saveFailed": "Не удалось сохранить доверенные списки."
     }
   },
-  "haproxyOptionsEditor": {
-    "title": "Расширенные опции coreX",
-    "closeCatalog": "Закрыть каталог",
-    "addFromCatalog": "Добавить из каталога",
-    "searchPlaceholder": "Поиск опций...",
-    "noMatching": "Нет подходящих опций.",
-    "noOptions": "Нет расширенных опций.",
-    "target": "Цель",
-    "targetSection": "Раздел",
-    "targetBindLine": "Строка bind",
-    "directive": "Директива",
-    "directivePlaceholder": "tune.bufsize",
-    "valuePlaceholder": "16384",
-    "removeOption": "Удалить опцию",
-    "addCustomOption": "+ Добавить пользовательскую опцию",
-    "tooltips": {
-      "target": "Куда выводить опцию: основная секция или bind.",
-      "directive": "Ключевое слово HAProxy, напр. tune.bufsize.",
-      "value": "Аргумент или значение для директивы; оставьте пустым для булевых опций или опций только по умолчанию.",
-      "enabled": "Включить/выключить эту опцию в конфигурации."
-    }
-  },
   "riskScoring": {
     "title": "Risk Scoring",
     "addRule": "Add Rule",
@@ -3305,5 +3283,27 @@
     "loading": "Загрузка…",
     "addValue": "Добавить «{{value}}»",
     "noOptions": "Нет предложений"
+  },
+  "optionsEditor": {
+    "title": "Расширенные опции coreX",
+    "closeCatalog": "Закрыть каталог",
+    "addFromCatalog": "Добавить из каталога",
+    "searchPlaceholder": "Поиск опций...",
+    "noMatching": "Нет подходящих опций.",
+    "noOptions": "Нет расширенных опций.",
+    "target": "Цель",
+    "targetSection": "Раздел",
+    "targetBindLine": "Строка bind",
+    "directive": "Директива",
+    "directivePlaceholder": "tune.bufsize",
+    "valuePlaceholder": "16384",
+    "removeOption": "Удалить опцию",
+    "addCustomOption": "+ Добавить пользовательскую опцию",
+    "tooltips": {
+      "target": "Куда выводить опцию: основная секция или bind.",
+      "directive": "Ключевое слово HAProxy, напр. tune.bufsize.",
+      "value": "Аргумент или значение для директивы; оставьте пустым для булевых опций или опций только по умолчанию.",
+      "enabled": "Включить/выключить эту опцию в конфигурации."
+    }
   }
 }

@@ -440,7 +440,7 @@ def _haproxy_supports_geoip2() -> bool:
     try:
         output = ""
         runtime = get_runtime()
-        output = runtime.haproxy_version_verbose() or ""
+        output = runtime.dataplane_version() or ""
         if not output:
             haproxy_bin = shutil.which("haproxy")
             if haproxy_bin:
@@ -5363,7 +5363,7 @@ def write_config(
 def _haproxy_check_docker(config_path: str) -> tuple[bool, str]:
     """Run haproxy -c inside the running haproxy container via the runtime backend.
 
-    Delegates to ``get_runtime().validate_haproxy_config()`` which dispatches
+    Delegates to ``get_runtime().validate_dataplane_config()`` which dispatches
     to the Docker SDK (DockerRuntime) or Kubernetes API (KubernetesRuntime)
     depending on the ``COREX_RUNTIME`` setting.
 
@@ -5371,7 +5371,7 @@ def _haproxy_check_docker(config_path: str) -> tuple[bool, str]:
     is preserved in ``DockerRuntime.validate_haproxy_config``.
     """
     runtime = get_runtime()
-    return runtime.validate_haproxy_config(config_path)
+    return runtime.validate_dataplane_config(config_path)
 
 
 def _haproxy_check_local(config_path: str) -> tuple[bool, str]:

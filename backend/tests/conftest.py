@@ -21,6 +21,19 @@ test_data_dir = tempfile.mkdtemp(prefix="hpm_test_")
 os.environ["HAPROXY_CONFIG_PATH"] = os.path.join(test_data_dir, "haproxy.cfg")
 os.environ["CERT_DIR"] = os.path.join(test_data_dir, "certs")
 os.environ["API_ARMOR_DIR"] = os.path.join(test_data_dir, "api-armor")
+# GeoIP MMDB paths — expression validation (translate → _resolve_field)
+# requires the files to exist when the dataplane reports geoip2 support,
+# which is environment-dependent (a running angie container makes it true).
+# Point them at empty files in the temp dir so validation is deterministic;
+# tests that parse real MMDBs monkeypatch these paths themselves.
+for _geo_name, _geo_env in (
+    ("GeoLite2-Country.mmdb", "GEOIP_DB_PATH"),
+    ("GeoLite2-ASN.mmdb", "ASN_DB_PATH"),
+    ("GeoLite2-City.mmdb", "GEOIP_CITY_DB_PATH"),
+):
+    _geo_path = os.path.join(test_data_dir, _geo_name)
+    open(_geo_path, "ab").close()
+    os.environ[_geo_env] = _geo_path
 atexit.register(shutil.rmtree, test_data_dir, ignore_errors=True)
 
 import pytest
@@ -185,17 +198,17 @@ def tmp_map_files(tmp_path):
 
 
 @pytest.fixture
-def temp_coraza_paths(tmp_path, monkeypatch):
-    """Redirect Coraza config/log paths to a temp directory for the test."""
+def temp_agent_paths(tmp_path, monkeypatch):
+    """Redirect policy-agent config/log paths to a temp directory for the test."""
     from app.core.config import get_settings
 
     settings = get_settings()
-    log = tmp_path / "coraza-spoa.log"
-    cfg = tmp_path / "coraza-spoa.yaml"
+    log = tmp_path / "policy-agent.log"
+    cfg = tmp_path / "policy-agent.json"
     offset = tmp_path / ".waf_metrics_offset"
 
-    monkeypatch.setattr(settings, "CORAZA_SPOA_LOG_PATH", str(log))
-    monkeypatch.setattr(settings, "CORAZA_SPOA_CONFIG_PATH", str(cfg))
+    monkeypatch.setattr(settings, "POLICY_AGENT_LOG_PATH", str(log))
+    monkeypatch.setattr(settings, "POLICY_AGENT_CONFIG_PATH", str(cfg))
     # sample_waf_metrics hard-codes the offset path next to the log file;
     # by setting the log path in a temp dir the offset is also temp.
     return {"log": str(log), "cfg": str(cfg), "offset": str(offset)}

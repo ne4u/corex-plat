@@ -150,6 +150,6 @@ class RuleSetUpdater(PeriodicTask):
 
         if changed:
             # Regenerate Coraza config to pick up the new Include
-            from . import coraza_config
+            from . import policy_agent
 
-            coraza_config.write_coraza_spoa_config(db)
+            policy_agent.write_bundle(db)

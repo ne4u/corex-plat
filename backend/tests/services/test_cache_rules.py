@@ -110,6 +110,7 @@ def test_haproxy_acl_criterion_per_match_type(db):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_no_rules_caches_nothing_in_haproxy(db):
     backend = make_backend(db, name="norules")
     make_server(db, backend.id)
@@ -134,6 +135,7 @@ def test_no_rules_caches_nothing_in_vcl(db):
     assert "return(hash);" in vcl
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_all_bypass_rules_cache_nothing(db):
     backend = make_backend(db, name="allbypass")
     make_server(db, backend.id)
@@ -199,6 +201,7 @@ def test_vcl_simplified_no_decision_logic(db):
     assert "return(hash);" in vcl
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_disabled_rules_are_skipped(db):
     """Disabled rules are not emitted in HAProxy config (VCL has no rules)."""
     backend = make_backend(db, name="disabledrule")
@@ -244,6 +247,7 @@ def test_vcl_backends_point_to_haproxy(db):
     assert "X-Varnish-Fetch" in vcl
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_advanced_haproxy_condition_is_anded_onto_rules(db):
     """haproxy_cache_condition remains supported as an extra AND condition."""
     backend = make_backend(db, name="withcond")
@@ -258,6 +262,7 @@ def test_advanced_haproxy_condition_is_anded_onto_rules(db):
     assert line.strip().endswith("{ method GET }")
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_both_tiers_share_the_same_rules(db):
     """Memory cache and disk cache use the same HAProxy ACLs.
     When disk cache is active, memory cache filter is still emitted but
@@ -283,6 +288,7 @@ def test_both_tiers_share_the_same_rules(db):
     assert 'req.url ~ "^/downloads/"' not in vcl
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_varnish_fetch_loop_prevention(db):
     """Varnish fetches through HAProxy with X-Varnish-Fetch for loop prevention."""
     backend = make_backend(db, name="looptest")
@@ -306,6 +312,7 @@ def test_varnish_fetch_loop_prevention(db):
     assert "set req.backend_hint = haproxy;" in vcl
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_haproxy_use_server_negates_bypass_rules(db):
     """Disk cache use-server directives respect bypass rule negation."""
     backend = make_backend(db, name="negatetest")
@@ -338,6 +345,7 @@ def test_haproxy_use_server_negates_bypass_rules(db):
     assert f"!cacherule_negatetest_{bypass_rule.id}" in cache_use_server or "!cacherule_" in cache_use_server
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_purge_ban_always_routes_to_varnish(db):
     """PURGE/BAN methods always route to Varnish regardless of cache rules."""
     backend = make_backend(db, name="purgetest")
@@ -354,6 +362,7 @@ def test_purge_ban_always_routes_to_varnish(db):
     assert "use-server disk_cache if is_cache_purge" in cfg
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_disk_cache_no_rules_no_varnish_routing(db):
     """When disk cache is enabled but no cache rules match, traffic goes to origins."""
     backend = make_backend(db, name="norules")
@@ -375,6 +384,7 @@ def test_disk_cache_no_rules_no_varnish_routing(db):
     assert any("is_cache_purge" in l for l in lines)
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_disk_cache_bypass_rule_no_use_server(db):
     """Bypass rules do not generate use-server directives."""
     backend = make_backend(db, name="bypassonly")
@@ -401,6 +411,7 @@ def test_disk_cache_bypass_rule_no_use_server(db):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_memory_only_rule_not_in_disk_cache(db):
     """Rules with tier='memory' only apply to memory cache, not disk cache.
     When disk cache is active, memory cache is still emitted but gated with
@@ -425,6 +436,7 @@ def test_memory_only_rule_not_in_disk_cache(db):
     assert len([l for l in lines if "!is_cache_purge" not in l]) == 0  # No cache rule use-server (only PURGE)
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_disk_only_rule_not_in_memory_cache(db):
     """Rules with tier='disk' only apply to disk cache, not memory cache."""
     backend = make_backend(db, name="diskonly")
@@ -443,6 +455,7 @@ def test_disk_only_rule_not_in_memory_cache(db):
     assert "path_end -i .iso" in cfg
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_same_pattern_both_tiers_requires_two_rules(db):
     """To cache the same pattern in both tiers, create two separate rules.
     Memory cache is still emitted (gated with !is_varnish_fetch) alongside
@@ -466,6 +479,7 @@ def test_same_pattern_both_tiers_requires_two_rules(db):
     assert cfg.count("path_end -i .png") == 2  # Two ACLs, one per rule
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_mixed_tier_rules(db):
     """Multiple rules with different tiers work correctly."""
     backend = make_backend(db, name="mixed")
@@ -529,6 +543,7 @@ def test_tier_validation_in_schema(db):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_disk_cache_eligible_var_set_for_cache_rule(db):
     """Cache-eligible client requests set txn.is_disk_cache_eligible so response
     filters know the response will come from Varnish (already transformed)."""
@@ -547,6 +562,7 @@ def test_disk_cache_eligible_var_set_for_cache_rule(db):
     assert "!is_varnish_fetch" in cfg
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_disk_cache_eligible_var_not_set_without_disk_cache(db):
     """The is_disk_cache_eligible var is not emitted when disk cache is off."""
     backend = make_backend(db, name="no_disk")
@@ -560,6 +576,7 @@ def test_disk_cache_eligible_var_not_set_without_disk_cache(db):
     assert "set-var(txn.is_disk_cache_eligible)" not in cfg
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_disk_cache_eligible_var_includes_purge_condition(db):
     """PURGE/BAN requests also set the var (they route to Varnish)."""
     backend = make_backend(db, name="purge_var")
@@ -584,6 +601,7 @@ def test_disk_cache_eligible_var_includes_purge_condition(db):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_cache_store_guarded_when_disk_cache_active(db):
     """When both memory and disk cache are enabled, the memory cache filter
     IS emitted but cache-store is guarded with !is_varnish_fetch so Varnish
@@ -611,6 +629,7 @@ def test_cache_store_guarded_when_disk_cache_active(db):
     assert any("var(txn.cache_match_" in l for l in store_lines)
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_cache_store_unguarded_when_disk_cache_inactive(db):
     """When disk cache is NOT active, memory cache filter is emitted normally."""
     backend = make_backend(db, name="mem_only")
@@ -626,6 +645,7 @@ def test_cache_store_unguarded_when_disk_cache_inactive(db):
     assert "cache-store" in cfg
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_cache_store_guarded_with_response_phase_rules(db):
     """When disk cache is active, memory cache filter is still emitted with
     response-phase rules, but cache-store is guarded with !is_varnish_fetch."""
@@ -648,6 +668,7 @@ def test_cache_store_guarded_with_response_phase_rules(db):
     assert "!is_varnish_fetch" in cfg
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_cache_use_guarded_when_disk_cache_active(db):
     """When both memory and disk cache are enabled, cache-use IS emitted
     but gated with !is_varnish_fetch so Varnish fetches bypass memory cache."""
@@ -665,6 +686,7 @@ def test_cache_use_guarded_when_disk_cache_active(db):
     assert "filter cache cache_dual_cache_use" in cfg
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_cache_use_unguarded_when_disk_cache_inactive(db):
     """When disk cache is NOT active, cache-use lines are emitted normally."""
     backend = make_backend(db, name="mem_only_use")

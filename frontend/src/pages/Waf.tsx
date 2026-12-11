@@ -14,7 +14,7 @@ import WafLogs from './WafLogs'
 
 const actionOptions = ['block', 'allow', 'log', 'redirect', 'challenge']
 
-// Rate-based WAF counting only runs for actions that produce a Coraza deny
+// Rate-based WAF counting only runs for actions that produce a deny
 // verdict (the generator's non-allow branch). "allow" short-circuits before
 // the counters, so rate limiting is a no-op there.
 const RATE_ENABLED_ACTIONS = ['block', 'log', 'redirect', 'challenge']
@@ -656,12 +656,12 @@ export default function Waf() {
               <div className="space-y-4 text-sm">
                 <div className="grid grid-cols-2 gap-4">
                   <div><strong>{t('waf.health.status')}</strong> <span className={health.status === 'ok' ? 'text-green-400' : 'text-yellow-400'}>{health.status}</span></div>
-                  <div><strong>{t('waf.health.spoaReachable')}</strong> {health.coraza_spoa_reachable ? t('waf.rules.yes') : t('waf.rules.no')}</div>
-                  <div><strong>{t('waf.health.spoaLatency')}</strong> {health.coraza_spoa_latency_ms ?? 'N/A'} ms</div>
+                  <div><strong>{t('waf.health.agentReachable')}</strong> {health.agent_reachable ? t('waf.rules.yes') : t('waf.rules.no')}</div>
+                  <div><strong>{t('waf.health.agentLatency')}</strong> {health.agent_latency_ms ?? 'N/A'} ms</div>
                   <div><strong>{t('waf.health.configPresent')}</strong> {health.config_present ? t('waf.rules.yes') : t('waf.rules.no')}</div>
                   <div><strong>{t('waf.health.logPresent')}</strong> {health.log_present ? t('waf.rules.yes') : t('waf.rules.no')}</div>
                   <div><strong>{t('waf.health.configGenerated')}</strong> {health.config_generated ? t('waf.rules.yes') : t('waf.rules.no')}</div>
-                  <div><strong>{t('waf.health.spoaTargets')}</strong> {health.spoa_targets}</div>
+                  <div><strong>{t('waf.health.agentSocket')}</strong> {health.agent_socket}</div>
                 </div>
                 {health.counts && (
                   <div className="grid grid-cols-3 gap-4 border-t border-border pt-4">

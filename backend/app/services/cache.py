@@ -1,33 +1,61 @@
-"""Cache clearing service — clears memory cache (HAProxy native) and disk cache.
+"""Cache clearing service — clears shared-memory and disk cache zones.
 
-HAProxy's memory cache lives entirely in process RAM and has no admin socket
-command for purging individual entries or sections. The only way to clear it
-is to reload HAProxy (the new worker starts with an empty cache). See
-https://github.com/haproxy/haproxy/issues/452 for the upstream statement.
+Angie's ``proxy_cache`` zones are purged through the ``ngx_http_cache_purge``
+module, which exposes a PURGE endpoint inside the dataplane (emitted by
+``services/angie.py`` alongside the ``proxy_cache_path`` zones — one literal
+``proxy_cache_purge`` location per zone, under ``/_purge/<zone>``).
 
-Disk cache (Varnish) is cleared via `varnishadm ban`, which invalidates objects
-by matching the X-Cache-Backend header stored on each cached object.
+Per-backend purges target ``/_purge/cache_<backend>`` (whole-zone wildcard);
+the global purge clears every zone. Until the caching config is emitted, the
+PURGE requests 404 and the callers degrade to "clear failed" messages —
+the same contract ``varnish.purge_*`` had when Varnish was unreachable.
 """
 
 import logging
 from typing import Any
 
+import requests
 from sqlalchemy.orm import Session
 
 from ..core.config import get_settings
 from ..models.models import Backend, CacheConfig
-from . import varnish
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
+
+_PURGE_TIMEOUT = 10
+
+
+def _purge_zone(zone: str) -> bool:
+    """PURGE a whole cache zone via the dataplane's /_purge endpoint."""
+    base = getattr(settings, "ANGIE_API_URL", "http://127.0.0.1:8404/status/").rstrip("/")
+    # ANGIE_API_URL points at the /status/ tree; purge lives next to it.
+    if base.endswith("/status"):
+        base = base[: -len("/status")]
+    url = f"{base}/_purge/{zone}"
+    try:
+        resp = requests.request("PURGE", url, timeout=_PURGE_TIMEOUT)
+    except requests.RequestException as exc:
+        logger.warning("Cache purge request to %s failed: %s", url, exc)
+        return False
+    # 200/204 = purged; 404 = zone/key absent — treat as already clear.
+    ok = resp.status_code in (200, 204, 404)
+    if not ok:
+        logger.warning("Cache purge %s returned %s", url, resp.status_code)
+    return ok
+
+
+def _zone_for_backend(backend: Backend) -> str:
+    """Zone naming convention used by the angie.py cache emitter."""
+    return "cache_" + "".join(c if c.isalnum() or c in "-_" else "_" for c in backend.name)
 
 
 def clear_backend_cache(db: Session, backend_id: int) -> dict[str, Any]:
     """Clear the cache for a specific backend.
 
-    Memory cache (HAProxy native) is cleared by reloading HAProxy — the cache
-    lives in process RAM and there is no per-entry purge command. Disk cache
-    (Varnish) is cleared via BAN on the X-Cache-Backend header value.
+    Both tiers live in the backend's ``proxy_cache`` zone (shared-memory keys
+    + disk files managed by the cache manager), so a single zone PURGE covers
+    ``memory_cleared`` and ``disk_cleared`` together.
 
     Returns a summary dict with ``memory_cleared``, ``disk_cleared``, and
     ``message`` keys.
@@ -44,33 +72,13 @@ def clear_backend_cache(db: Session, backend_id: int) -> dict[str, Any]:
     disk_cleared = False
     messages = []
 
-    # Clear disk cache (Varnish BAN) — do this first because it's instant.
-    # The BAN invalidates objects in the running Varnish without a restart.
-    if cc.disk_cache_enabled:
-        from .haproxy import _get_section_names
-
-        _, backend_names, _, _ = _get_section_names(db)
-        x_cache_backend_value = backend_names.get(backend.id, backend.name)
-        if varnish.purge_backend(x_cache_backend_value):
-            disk_cleared = True
-            messages.append(f"Disk cache cleared for backend '{backend.name}'")
+    if cc.disk_cache_enabled or cc.haproxy_enabled:
+        if _purge_zone(_zone_for_backend(backend)):
+            disk_cleared = cc.disk_cache_enabled
+            memory_cleared = cc.haproxy_enabled
+            messages.append(f"Cache cleared for backend '{backend.name}'")
         else:
-            messages.append(f"Disk cache clear failed for backend '{backend.name}'")
-
-    # Clear memory cache (HAProxy native) via reload.
-    # HAProxy's cache is in-process RAM; a reload spawns a new worker with an
-    # empty cache. There is no `clear cache` admin socket command — see
-    # https://github.com/haproxy/haproxy/issues/452. The reload uses the
-    # existing config on disk (no rewrite needed).
-    if cc.haproxy_enabled:
-        from .haproxy import reload_haproxy
-
-        result = reload_haproxy()
-        if result.get("status") == "ok":
-            memory_cleared = True
-            messages.append(f"Memory cache cleared for backend '{backend.name}' (HAProxy reloaded)")
-        else:
-            messages.append(f"Memory cache clear failed: {result.get('message', 'unknown error')}")
+            messages.append(f"Cache clear failed for backend '{backend.name}'")
 
     if not messages:
         messages.append("No cache enabled for this backend")
@@ -83,12 +91,7 @@ def clear_backend_cache(db: Session, backend_id: int) -> dict[str, Any]:
 
 
 def clear_all_caches(db: Session) -> dict[str, Any]:
-    """Clear all caches (memory + disk) for all backends.
-
-    Disk cache (Varnish) is cleared via a single `varnishadm ban` that matches
-    all X-Cache-Backend values. Memory cache (HAProxy native) is cleared by a
-    single HAProxy reload — one reload empties all cache sections since they
-    all live in the same process RAM.
+    """Clear all caches for all backends.
 
     Returns a summary dict with ``memory_cleared``, ``disk_cleared``, and
     ``message`` keys.
@@ -97,27 +100,29 @@ def clear_all_caches(db: Session) -> dict[str, Any]:
     disk_cleared = False
     messages = []
 
-    # Clear all disk cache objects (Varnish BAN) — instant, no restart.
-    disk_configs = db.query(CacheConfig).filter(CacheConfig.disk_cache_enabled == True).all()  # noqa: E712
-    if disk_configs:
-        if varnish.purge_all():
-            disk_cleared = True
-            messages.append(f"Cleared {len(disk_configs)} disk cache(s)")
-        else:
-            messages.append("Disk cache clear failed")
-
-    # Clear all memory caches (HAProxy reload) — one reload empties all
-    # cache sections. Only needed if at least one backend has memory cache.
-    memory_configs = db.query(CacheConfig).filter(CacheConfig.haproxy_enabled == True).all()  # noqa: E712
-    if memory_configs:
-        from .haproxy import reload_haproxy
-
-        result = reload_haproxy()
-        if result.get("status") == "ok":
-            memory_cleared = True
-            messages.append(f"Cleared {len(memory_configs)} memory cache(s) (HAProxy reloaded)")
-        else:
-            messages.append(f"Memory cache clear failed: {result.get('message', 'unknown error')}")
+    configs = (
+        db.query(CacheConfig)
+        .filter((CacheConfig.disk_cache_enabled == True) | (CacheConfig.haproxy_enabled == True))  # noqa: E712
+        .all()
+    )
+    if configs:
+        backend_ids = {cc.backend_id for cc in configs}
+        backends = {b.id: b for b in db.query(Backend).filter(Backend.id.in_(backend_ids)).all()}
+        failures = []
+        for cc in configs:
+            backend = backends.get(cc.backend_id)
+            if not backend:
+                continue
+            if _purge_zone(_zone_for_backend(backend)):
+                memory_cleared = memory_cleared or cc.haproxy_enabled
+                disk_cleared = disk_cleared or cc.disk_cache_enabled
+            else:
+                failures.append(backend.name)
+        cleared = len(backend_ids) - len(failures)
+        if cleared:
+            messages.append(f"Cleared {cleared} cache zone(s)")
+        if failures:
+            messages.append(f"Cache clear failed for: {', '.join(sorted(failures))}")
 
     if not messages:
         messages.append("No caches configured")

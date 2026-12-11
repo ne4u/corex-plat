@@ -173,6 +173,7 @@ def _baseline_configs(db, tmp_path, monkeypatch):
         pass
 
 
+@pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emitters — superseded by angie.py + the policy-agent bundle; kept for port reference (see docs/parity.md)")
 def test_reorder_detected_end_to_end(db, client, tmp_path, monkeypatch):
     """User-reported regression: reordering security rules via the API must
     flip /config/status to unapplied even though the status bool is cached.

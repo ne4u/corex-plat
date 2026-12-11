@@ -47,17 +47,13 @@ class GeoIpDownloader(PeriodicTask):
         try:
             with SessionLocal() as db:
                 result = download_maxmind_dbs(db)
-                result["maps"] = write_haproxy_maps()
-                # When the Rust Lua module is enabled, it hot-reloads the MMDB
-                # files in-place on its own reload_interval cycle — no full
-                # HAProxy process reload needed. Only reload when the module is
-                # disabled (falls back to native geoip2 / map_ip files which
-                # require a process reload to pick up new DBs/map files).
-                if not getattr(settings, "GEOIP_LUA_MODULE_ENABLED", True):
-                    if any(m.get("ok") for m in result["maps"].values()):
-                        from . import haproxy as haproxy_service
+                # The geoip2 module loads MMDBs at config parse; a dataplane
+                # reload picks up freshly downloaded DBs (no map files —
+                # ngx_http_geoip2_module reads .mmdb directly).
+                if result.get("ok"):
+                    from . import angie
 
-                        haproxy_service.reload_haproxy()
+                    angie.reload_angie()
                 self.last_status = {
                     "ts": datetime.now(UTC).isoformat(),
                     "ok": True,
@@ -140,44 +136,6 @@ def _download_one(edition_id: str, dest_path: str, license_key: str) -> dict[str
         except OSError:
             pass
 
-
-# HAProxy map_ip fallback files. Derived from settings so they resolve
-# correctly in both dev (project-relative) and container (/app/data) contexts.
-# Populated by write_haproxy_maps() below and seeded empty by haproxy/entrypoint.sh.
-COUNTRY_MAP_PATH = os.path.abspath(settings.GEOIP_COUNTRY_MAP_PATH)
-ASN_MAP_PATH = os.path.abspath(settings.GEOIP_ASN_MAP_PATH)
-
-
-def _write_network_map(db_path: str, map_path: str, value_fn) -> dict[str, Any]:
-    """Read a MaxMind mmdb and write a HAProxy map_ip text file."""
-    if not db_path or not os.path.exists(db_path):
-        return {"ok": False, "error": f"Database not found: {db_path}"}
-    try:
-        with geoip2.database.Reader(db_path) as reader:
-            with open(map_path, "w") as f:
-                for network, record in reader.networks():
-                    value = value_fn(record)
-                    if value:
-                        f.write(f"{network} {value}\n")
-        return {"ok": True, "path": map_path}
-    except Exception as exc:
-        return {"ok": False, "error": str(exc)}
-
-
-def write_haproxy_maps() -> dict[str, Any]:
-    """Generate HAProxy map_ip files from downloaded MaxMind mmdb databases."""
-    result: dict[str, Any] = {}
-    result["country"] = _write_network_map(
-        os.path.abspath(settings.GEOIP_DB_PATH),
-        COUNTRY_MAP_PATH,
-        lambda r: r.country.iso_code.upper() if r and r.country and r.country.iso_code else None,
-    )
-    result["asn"] = _write_network_map(
-        os.path.abspath(settings.ASN_DB_PATH),
-        ASN_MAP_PATH,
-        lambda r: f"AS{r.autonomous_system_number}" if r and r.autonomous_system_number else None,
-    )
-    return result
 
 
 def download_maxmind_dbs(db: Session) -> dict[str, Any]:
