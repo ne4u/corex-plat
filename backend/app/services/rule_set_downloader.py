@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from ..core.config import get_settings
 from ..core.database import SessionLocal
 from ..models.models import WafRule
+from .rx_normalize import normalize_rx_text
 from .scheduler import PeriodicTask
 
 logger = logging.getLogger(__name__)
@@ -70,11 +71,16 @@ def download_rule_set(db: Session, rule: WafRule) -> bool:
             logger.warning("SHA256 mismatch for rule set '%s'", rule.name)
             return False
 
+    # Normalize PCRE-isms the Rust rule engine rejects (see crs_downloader)
+    content, rx_subs = normalize_rx_text(content)
+
     # Write to the shared volume
     path = _rule_file_path(rule.name)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
         f.write(content)
+    if rx_subs:
+        logger.info("normalized %d @rx pattern(s) for the Rust rule engine in '%s'", rx_subs, rule.name)
 
     rule.rule_set_last_updated_at = _utcnow().replace(tzinfo=None)
     rule.rule_set_last_error = None

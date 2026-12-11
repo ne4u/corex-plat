@@ -14,7 +14,7 @@ xngin-rs = { path = "vendor/xngin-rs" }
 
 # Pure-Rust ModSecurity/SecLang engine — runs the stock OWASP CRS, no FFI.
 # Chosen over libcoraza (Go c-shared) so the agent stays single-runtime.
-zentinel-modsec = "0.18"
+zentinel-modsec = "0.19"
 
 tokio = { version = "1", features = ["full"] }
 async-trait = "0.1"

@@ -8,10 +8,6 @@
 //! The control plane writes the bundle next to angie.conf on apply;
 //! SIGHUP reloads it (and reopens the event log after rotation).
 
-mod agent;
-mod config;
-mod modules;
-
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process::exit;
@@ -20,8 +16,9 @@ use std::sync::Arc;
 use tracing::info;
 use xngin_rs::Server;
 
-use agent::PolicyAgent;
-use config::PolicyBundle;
+use policy_agent::agent::PolicyAgent;
+use policy_agent::config::PolicyBundle;
+use policy_agent::modules;
 
 fn usage() -> ! {
     eprintln!(

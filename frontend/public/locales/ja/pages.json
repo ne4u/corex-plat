@@ -76,7 +76,7 @@
     "filterLogs": "ログを絞り込み...",
     "linesCount": "{{total}}行中{{filtered}}行",
     "filteredCount": "(絞り込み: {{nonJson}}件の非JSON{{controlSuffix}})",
-    "noLogsCaptured": "ログが記録されていません。ログ出力が有効で、haproxyコンテナが実行中であることを確認してください。",
+    "noLogsCaptured": "ログが記録されていません。ログ出力が有効で、angieコンテナが実行中であることを確認してください。",
     "noLogsMatchFilter": "フィルターに一致するログがありません。",
     "tableHeaders": {
       "timestamp": "タイムスタンプ",
@@ -95,7 +95,7 @@
       "backend": "バックエンド",
       "backendTooltip": "バックエンドサーバーから返されたステータス",
       "edge": "フロントエンド",
-      "edgeTooltip": "HAProxy が生成したステータス（セキュリティルール、レート制限、WAF、バックエンドなしなど）"
+      "edgeTooltip": "Angie が生成したステータス（セキュリティルール、レート制限、WAF、バックエンドなしなど）"
     },
     "expandedFields": {
       "fullPath": "フルパス:",
@@ -174,7 +174,7 @@
       "checking": "確認中…",
       "sources": "ログソース",
       "sourcesHint": "Vector が取り込むログフィードを選択します。",
-      "source_corex": "coreX (HAProxy)",
+      "source_corex": "coreX (Angie)",
       "source_waf": "WAF (Coraza)",
       "source_mcp": "MCP ゲートウェイ",
       "applyHint": "変更は次回の設定適用後に有効になります。",
@@ -400,7 +400,7 @@
       "description": "カスタムレスポンスページのコンテンツは{{placeholder}}プレースホルダーをサポートします。coreXはページ提供時にライブリクエスト値に置き換えます。例えば、WAFやその他のブロックページに{{requestId}}を追加すると、イベントを完全なcoreXログと関連付けることができます。",
       "common": "Common variables:",
       "vars": {
-        "requestId": "unique request ID (HAProxy's unique-id)",
+        "requestId": "unique request ID",
         "clientIp": "client IP address",
         "clientPort": "client TCP port",
         "method": "HTTPメソッド",
@@ -416,7 +416,7 @@
         "rateLimitWindow": "rate limit window in seconds (e.g. \"60\"), available on 429 rate limit pages",
         "rateLimitDuration": "block duration in seconds (e.g. \"300\"), 0 if no block duration"
       },
-      "advanced": "その他の{{name}}はトランザクション変数%[var(txn.name)]として扱われます。HAProxy sample-fetch構文を直接使用することもできます（例： %[req.hdr(X-Custom)]）。"
+      "advanced": "その他の{{name}}はポリシーエージェントが解決するrequest/verdict変数名として扱われます。"
     },
     "actions": {
       "preview": "プレビュー"
@@ -475,7 +475,7 @@
     },
     "reqFp": {
       "title": "HTTPリクエストフィンガープリント",
-      "description": "<code>txn.req_fp</code>に保存される17フィールドのHTTPリクエスト/レスポンスフィンガープリントを計算します。<code>%[var(txn.req_fp)]</code>経由でカスタムログ形式とヘッダーに使用できます。",
+      "description": "<code>$xngin_req_fp</code>に保存される15フィールドのHTTPリクエストフィンガープリントを計算します。<code>$xngin_req_fp</code>経由でカスタムログ形式とヘッダーに使用できます。",
       "enable": "リクエストフィンガープリントを有効化",
       "save": "リクエストフィンガープリント設定を保存",
       "enabled": "リクエストフィンガープリントが有効になりました。",
@@ -508,7 +508,7 @@
     },
     "compression": {
       "title": "レスポンス圧縮",
-      "description": "haproxy-compression Rust Luaモジュールを介してbrotliおよびzstdレスポンス圧縮アルゴリズムを有効にします。有効な場合、バックエンドエディターでバックエンドごとにアルゴリズムを選択できるようになります。gzipおよびdeflateは常に利用可能（ネイティブ）であり、これらのトグルを必要としません。",
+      "description": "Angieのネイティブモジュールによるbrotliおよびzstdレスポンス圧縮を有効にします。有効にすると、バックエンドエディターでバックエンドごとにアルゴリズムを選択できます。gzipとdeflateは常に利用可能で、これらのトグルは不要です。",
       "enable": "brotli + zstd圧縮モジュールを有効化",
       "save": "圧縮設定を保存",
       "enabled": "圧縮モジュールが有効になりました。",
@@ -526,7 +526,7 @@
     },
     "respTransform": {
       "title": "レスポンス変換",
-      "description": "haproxy-resp-transform Rust Luaモジュールを介して、レスポンスボディの書き換え、インジェクション、および双方向のマスク/アンマスクを有効にします。有効な場合、レスポンス変換ページでバックエンドごとに変換ルールが構成可能になります。マスクモードは、機密データ保護のためにValkey（トークン化）またはAES-256-GCM（暗号化）を使用します。",
+      "description": "ポリシーエージェント内でのレスポンスボディの書き換え、注入、双方向マスク/アンマスクを有効にします。有効にすると、Response Transformsページでバックエンドごとに変換ルールを設定できます。マスクモードは機密データ保護にValkey (トークン化) またはAES-256-GCM (暗号化) を使用します。",
       "enable": "レスポンス変換モジュールを有効化",
       "save": "レスポンス変換設定を保存",
       "enabled": "レスポンス変換モジュールが有効になりました。",
@@ -656,7 +656,7 @@
     "tooltips": {
       "name": "このフロントエンドリスナーの人間が読める名前。",
       "bindAddress": "バインドするIPアドレス。すべてのインターフェースには `0.0.0.0` を使用。",
-      "port": "HAProxyがクライアント接続を待ち受けるTCPポート。",
+      "port": "Angieがクライアント接続を待ち受けるTCPポート。",
       "protocol": "クライアントから期待されるレイヤー7プロトコル（HTTP、TCP、gRPC、JSON-RPC）。",
       "defaultBackend": "ルールに一致しない場合のトラフィック転送先バックエンド。",
       "certificates": "このリスナーでクライアントに提示するTLS証明書。",
@@ -839,7 +839,7 @@
       "ssl": "SSL"
     },
     "tooltips": {
-      "name": "HAProxy設定内のこのバックエンドプールの一意の識別子。",
+      "name": "Angie設定内のこのバックエンドプールの一意の識別子。",
       "protocol": "バックエンドサーバーが話すレイヤー7プロトコル（HTTP、TCP、gRPC、JSON-RPC、FastCGI）。",
       "fcgiApp": "バックエンドプロトコルがFastCGIの場合に使用するFastCGIアプリケーション。",
       "algorithm": "負荷分散アルゴリズム: roundrobin、leastconn、ソースハッシュ、URIベースなど。",
@@ -854,7 +854,7 @@
       "timeoutQueue": "リクエストがバックエンドキューで待機する最大時間。",
       "timeoutCheck": "ヘルスチェックプローブが完了するまでのタイムアウト。",
       "timeoutTunnel": "トンネル / 長期間接続のタイムアウト。",
-      "httpReuse": "HAProxyとバックエンド間の接続再利用戦略。",
+      "httpReuse": "Angieとバックエンド間の接続再利用戦略。",
       "fullconn": "新しいサーバーがローテーションに追加される接続数のしきい値。",
       "stickTableSize": "スティックテーブルの最大エントリ数。",
       "stickTableExpire": "エントリがスティックテーブルに残存する時間。",
@@ -869,7 +869,7 @@
       "stickySessions": "cookieを使用して戻ってきたクライアントを同じバックエンドサーバーにルーティング。",
       "redispatch": "接続失敗後にリクエストを別のサーバーに送信。",
       "stickTable": "クライアント状態追跡用の共有インメモリテーブルを有効化。",
-      "serverName": "HAProxy設定内のこのサーバー行の一意の識別子。",
+      "serverName": "Angie設定内のこのサーバー行の一意の識別子。",
       "serverAddress": "バックエンドサーバーのホスト名またはIPアドレス。",
       "serverPort": "バックエンドサーバーが待ち受けるTCPポート。",
       "serverWeight": "負荷分散の相対重み。値が大きいほどより多くのトラフィックを受信。",
@@ -893,8 +893,8 @@
       "serverCheckSsl": "ヘルスチェックプローブにSSLを使用。",
       "serverCheckSni": "SSLヘルスチェック中に送信するSNI値。",
       "serverCheckPort": "サーバーポートと異なる場合のヘルスチェック用ポート。",
-      "serverSendProxy": "サーバーにHAProxy PROXY protocol v1ヘッダーを送信。",
-      "serverSendProxyV2": "サーバーにHAProxy PROXY protocol v2ヘッダーを送信。",
+      "serverSendProxy": "サーバーにPROXY protocol v1ヘッダーを送信。",
+      "serverSendProxyV2": "サーバーにPROXY protocol v2ヘッダーを送信 (TCPリスナーのみ)。",
       "serverResolve": "設定されたDNSリゾルバを使用して実行時にサーバーアドレスを解決。",
       "serverInitAddr": "最初のDNS解決前に使用される初期アドレスリスト。",
       "serverAgentCheck": "サーバーのアップ/ダウン決定用のエージェントチェックを有効化。",
@@ -1004,18 +1004,18 @@
     },
     "tooltips": {
       "backend": "このキャッシュ設定が適用されるバックエンド。",
-      "memoryCache": "HAProxyの小さなオブジェクト向けインメモリキャッシュを有効化。",
+      "memoryCache": "共有メモリゾーンでproxy_cacheを有効化。",
       "totalMaxSize": "メモリキャッシュの合計サイズ（メガバイト、1-4095）。",
       "maxObjectSize": "メモリキャッシュに格納できる最大オブジェクトサイズ。",
       "maxAge": "メモリキャッシュ内のオブジェクトが再検証前に有効な時間。",
       "maxSecondaryEntries": "Varyヘッダー処理用のオブジェクトごとのキャッシュバリアント数。",
       "processVary": "異なるVaryヘッダー値ごとに個別のコピーをキャッシュ。",
-      "rfc7234Compliance": "RFC 7234準拠（CDN動作 — 無効推奨）。無効（デフォルト）の場合、メモリキャッシュルックアップ前にリクエスト側のCache-ControlおよびPragmaヘッダーが削除されるため、単一クライアントのハードリロード（Cache-Control: no-cacheを送信）が全員の共有キャッシュをバイパスすることはありません。有効な場合、HAProxyはRFC 7234に厳密に従い、Cache-Control: no-cacheを含むリクエストはキャッシュをバイパスします。",
+      "rfc7234Compliance": "RFC 7234準拠（CDN動作 — 無効推奨）。無効（デフォルト）の場合、メモリキャッシュルックアップ前にリクエスト側のCache-ControlおよびPragmaヘッダーが削除されるため、単一クライアントのハードリロード（Cache-Control: no-cacheを送信）が全員の共有キャッシュをバイパスすることはありません。有効な場合、AngieはRFC 7234に厳密に従い、Cache-Control: no-cacheを含むリクエストはキャッシュをバイパスします。",
       "diskCache": "大きなオブジェクト向けのファイルベースディスクキャッシュを有効化。ディスクキャッシュがグローバルに有効になっている必要があります。",
       "ttl": "ディスクキャッシュされたオブジェクトが有効な時間。",
       "grace": "再検証中に古いディスクキャッシュオブジェクトを提供できる時間。",
       "purge": "BANリクエストによるキャッシュ無効化を許可。",
-      "memoryCacheCondition": "メモリキャッシュを適用するために同時に真である必要のあるオプションのHAProxy ACL。",
+      "memoryCacheCondition": "キャッシュが適用されるために真でなければならないオプションの条件式 (ACL構文)。",
       "matchType": "リクエストまたはレスポンスのどの部分を一致させるか（path、extension、method、content-typeなど）。",
       "pattern": "一致させるパターン（例: /static/ または png）。",
       "action": "レスポンスを保存するにはCache、キャッシュをスキップするにはBypass。",
@@ -1049,7 +1049,7 @@
         "description": "Optional memory-cache gating condition. Most setups can leave this hidden.",
         "show": "表示",
         "hide": "非表示",
-        "memoryCacheCondition": "Memory Cache Condition (optional HAProxy ACL)",
+        "memoryCacheCondition": "Cache Condition (optional ACL expression)",
         "memoryCacheConditionPlaceholder": "e.g. { path_beg /static/ }",
         "memoryCacheConditionHelp": "When set, this condition is ANDed onto every memory cache rule. It does not apply to disk cache."
       },
@@ -1211,7 +1211,7 @@
       "dnsProvider": "DNS-01検証に使用されるDNSプロバイダ。",
       "wildcard": "*.domainのワイルドカード証明書をリクエスト。",
       "autoRenew": "有効期限前に証明書を自動的に再発行。",
-      "fullchain": "エンドエンティティ証明書とすべての中間CAを連結したもの。HAProxyはこのチェインを提供します。",
+      "fullchain": "エンドエンティティ証明書とすべての中間CAを連結したもの。Angieはこのチェインを提供します。",
       "privateKey": "証明書に対応する秘密鍵。",
       "chain": "オプションの個別中間CAファイル。中間CAが既にフルチェインPEMに含まれている場合は空白のままにしてください。",
       "caCertificates": "1つ以上のCA証明書を連結。秘密鍵は含めないでください。",
@@ -1707,7 +1707,7 @@
       "valuePlaceholder": "値 / 式",
       "enabled": "有効",
       "remove": "削除",
-      "hint": "HAProxyのサンプルフェッチを使用、例: %[req.uri] または /var/www/app%[path]。"
+      "hint": "値にはnginx変数を使用できます。例: $request_uri。"
     },
     "failedToSaveFcgiApp": "FCGIアプリケーションの保存に失敗しました",
     "tooltips": {
@@ -1722,7 +1722,7 @@
       "keepConnectionOpen": "リクエスト間でFastCGI接続を再利用。",
       "connectionMultiplexing": "単一のFastCGI接続で複数のリクエストを許可。",
       "paramName": "アプリケーションに渡されるFastCGIパラメータの名前。",
-      "paramValue": "値またはHAProxyサンプルフェッチ式、例: `%[req.uri]`。",
+      "paramValue": "値またはnginx変数式、例: `$request_uri`。",
       "paramEnabled": "このパラメータが送信されるかどうか。"
     }
   },
@@ -1825,7 +1825,7 @@
       "action": "制限を超えたときに実行するアクション。ブロック: 設定されたステータスコードでリクエストを即座に拒否。許可: リクエストを通過させる（一致するクライアントを他のレート制限から除外するために使用）。記録: リクエストをカウントして記録するがブロックしない。Tarpit: 応答せずに接続を開いたまま保持し、その後切断し、設定された期間クライアントをブロックしたままにする。チャレンジ: クライアントをCAPTCHAチャレンジページにリダイレクト; 解決されたチャレンジは設定されたTTLの間レート制限をバイパスします。",
       "logAction": "レート制限の決定を記録。",
       "suppressRequestLog": "基になるリクエストをアクセスログに書き込まない。",
-      "expression": "カウンターがインクリメントされるタイミングを制御するHAProxy stick-table / ACL式。",
+      "expression": "カウンターがいつインクリメントされるかを制御する条件式 (ACL構文)。",
       "advancedResponseCode": "ブロックされたクライアントに返されるHTTPステータス。",
       "urlPath": "式で使用されるパスまたはパターン。",
       "userAgent": "式で使用されるUser-Agent文字列またはパターン。",
@@ -1869,7 +1869,7 @@
       "code": "コード",
       "responsePageQueryString": "レスポンスページクエリ文字列",
       "responsePageQueryPlaceholder": "message=hello+world&foo=bar",
-      "responsePageQueryHelp": "レスポンスページが返される前に、パラメータがリクエストに設定されます。%[url_param(message)] や %[query] などのHAProxyサンプルフェッチ構文を使用してください。",
+      "responsePageQueryHelp": "パラメータはエラーページテンプレートで{{name}}プレースホルダーとして利用できます。",
       "responsePageNote": "このリダイレクトはURLリダイレクトを実行する代わりに、選択されたカスタムレスポンスページのコンテンツを直接返します。",
       "type": "タイプ",
       "typePermanent": "恒久",
@@ -2112,8 +2112,8 @@
       "samples": "{{count}}サンプル",
       "delete": "削除",
       "deleteAll": "学習済みを削除",
-      "confirmDelete": "{{method}} {{path}} を削除しますか？次の Apply で HAProxy から外れます。一致するトラフィックは再び学習します。",
-      "confirmDeleteAll": "学習済みスキーマ {{count}} 件をすべて削除しますか？OpenAPI スキーマは残ります。次の Apply で HAProxy から外れます。一致するトラフィックは再び学習します。",
+      "confirmDelete": "{{method}} {{path}} を削除しますか？次の Apply で生成バンドルから削除されます。一致するトラフィックが再度学習します。",
+      "confirmDeleteAll": "{{count}}件の学習スキーマをすべて削除しますか？OpenAPIスキーマは残ります。次のApplyで生成バンドルから削除されます。一致するトラフィックが再度学習します。",
       "deleted": "学習済みスキーマを {{count}} 件削除しました。",
       "failedToDelete": "スキーマの削除に失敗しました。"
     },
@@ -2443,11 +2443,11 @@
       "inventoryBeacon": "インベントリビーコン",
       "inventoryBeaconHelp": "HTMLレスポンスにJSビーコンを注入し、Resource Timing APIを介して読み込まれたすべてのリソースを収集します。CSPモードに関係なく完全なリソースインベントリを提供します。",
       "beaconTrust": "ビーコン信頼",
-      "beaconTrustHelp": "Server-Timingレスポンスヘッダーに一意のIDを挿入します。ビーコンJSがそれを読み取り、ビーコンPOSTと共に送信します。HAProxyはIDを検証してIPが実際のレスポンスを受信したことを証明し、リスクスコアリングのためにIPを信頼済みとしてマークします。リソース追跡とは独立して有効にできます。",
+      "beaconTrustHelp": "Server-Timingレスポンスヘッダーに一意のIDを挿入します。ビーコンJSがそれを読み取り、ビーコンPOSTと共に送信します。ポリシーエージェントがIDを検証してIPが実際のレスポンスを受信したことを証明し、IPをリスクスコアリング用に信頼済みとしてマークします。アセットトラッキングとは独立して有効化できます。",
       "beaconEndpointPath": "ビーコンエンドポイントパス",
       "beaconEndpointPathHelp": "ビーコンJSがリソースリストをPOSTするURLパス。",
       "beaconScriptPath": "ビーコンスクリプトパス",
-      "beaconScriptPathHelp": "HAProxyがビーコンJSファイルを提供するURLパス。",
+      "beaconScriptPathHelp": "AngieがビーコンJSファイルを提供するURLパス。",
       "beaconContentTypes": "コンテンツタイプ（カンマ区切り）",
       "beaconContentTypesHelp": "これらのcontent-typeプレフィックスを持つレスポンスにのみ注入します。デフォルト：text/html",
       "beaconPathPatterns": "パスパターン（カンマ区切り）",
@@ -2486,8 +2486,8 @@
   },
   "reqFpDecoder": {
     "title": "リクエストフィンガープリントデコーダー",
-    "label": "HTTPリクエストフィンガープリント (17フィールド)",
-    "placeholder": "7nQ_ge_11_01_nil_nil_0_0000_05_achru_0000_n_n_nil_n_200_1024",
+    "label": "HTTPリクエストフィンガープリント (15フィールド)",
+    "placeholder": "7nQ_ge_11_01_nil_nil_0_0000_05_achru_0000_n_n_nil_n",
     "decode": "デコード",
     "invalidReqFp": "無効なリクエストフィンガープリント",
     "fields": {
@@ -2513,7 +2513,7 @@
   },
   "uniqueIdDecoder": {
     "title": "ユニークIDデコーダー",
-    "label": "HAProxyユニークID",
+    "label": "リクエストID",
     "placeholder": "0A010170:E18D_6A721294_1274:006A",
     "decode": "デコード",
     "invalidUniqueId": "無効なユニークID",
@@ -3032,7 +3032,7 @@
       "gatewayBackend": "Gateway Backend",
       "gatewayBackendPython": "Python (mcp-gateway)",
       "gatewayBackendRust": "Rust (mcp-gateway-rs)",
-      "gatewayBackendHelp": "Controls which gateway HAProxy routes MCP traffic to. Python runs on port 8081; Rust runs on port 8089. After switching, regenerate the HAProxy config and reload HAProxy for the change to take effect.",
+      "gatewayBackendHelp": "Controls which gateway Angie routes MCP traffic to. Python runs on port 8081; Rust runs on port 8089. After switching, apply the config for the change to take effect.",
       "saveSettings": "設定保存",
       "settingsSaved": "設定が保存されました。",
       "saveSettingsFailed": "設定の保存に失敗",
@@ -3174,8 +3174,8 @@
     }
   },
   "systemTables": {
-    "title": "HAProxy スティックテーブル",
-    "description": "HAProxy スティックテーブル（レート制限カウンター、ビーコン信頼、セッションアフィニティ）を表示・管理します。大きなテーブルはサーバー側でページ分割・キャッシュされます。",
+    "title": "エッジステートテーブル",
+    "description": "エッジステートテーブル (レート制限カウンター、ビーコントラスト、セッションアフィニティ) を表示・管理。大きなテーブルはページ分割されサーバー側でキャッシュされます。",
     "tableName": "テーブル",
     "type": "タイプ",
     "size": "サイズ",
@@ -3196,7 +3196,7 @@
     "tableCleared": "テーブルを消去しました。",
     "clearFailed": "エントリの消去に失敗しました。",
     "noEntries": "このテーブルにエントリがありません。",
-    "noTables": "スティックテーブルが見つかりません。HAProxy が実行されていないか、統計ソケットが利用できない可能性があります。",
+    "noTables": "ステートテーブルが見つかりません。Angieまたはポリシーエージェントが実行されていない可能性があります。",
     "showing": "{{total}} 件中 {{from}}-{{to}} を表示",
     "pageOf": "{{total}} ページ中 {{page}} ページ目",
     "expiresAt": "期限時刻"
@@ -3248,23 +3248,23 @@
     "applySuccess": "すべてのインスタンスに設定を適用しました。",
     "applyFailed": "1つ以上のインスタンスで設定の適用に失敗しました。",
     "configSaved": "HA設定を保存しました。",
-    "haproxyInstances": "HAProxyインスタンス",
+    "haproxyInstances": "Angieインスタンス",
     "valkeyNodes": "Valkeyノード",
     "corazaInstances": "Coraza SPOAインスタンス",
-    "noInstances": "HAProxyインスタンスが設定されていません。",
+    "noInstances": "Angieインスタンスが設定されていません。",
     "noValkeyNodes": "Valkeyノードが見つかりません。",
     "noCorazaInstances": "Corazaインスタンスが見つかりません。",
     "connections": "接続",
     "configEditor": "設定",
     "topology": "トポロジー",
     "peerPort": "ピアポート",
-    "haproxyReplicas": "HAProxyレプリカ",
+    "haproxyReplicas": "Angieレプリカ",
     "valkeyReplicas": "Valkeyレプリカ",
     "corazaReplicas": "Corazaレプリカ",
     "sentinelEnabled": "Valkey Sentinelを有効化",
     "sentinelService": "Sentinelサービス名",
     "sentinelHosts": "Sentinelホスト",
-    "instanceEditor": "HAProxyインスタンス",
+    "instanceEditor": "Angieインスタンス (receiver API)",
     "keepalived": "Keepalived",
     "vip": "仮想IP (VIP)",
     "interface": "インターフェース",
@@ -3300,10 +3300,10 @@
     "removeOption": "オプション削除",
     "addCustomOption": "+ カスタムオプション追加",
     "tooltips": {
-      "target": "Where to emit this HAProxy option: the main section or the bind line of a listener.",
-      "directive": "The HAProxy keyword, e.g. tune.bufsize, option redispatch, or timeout connect.",
+      "target": "Where to emit this option: the enclosing block or the listen line of a listener.",
+      "directive": "The Angie directive, e.g. client_max_body_size, keepalive, or hash.",
       "value": "ディレクティブの引数または値; ブールまたはデフォルトのみのオプションの場合は空のままにします。",
-      "enabled": "Turn this advanced option on or off in the generated HAProxy configuration."
+      "enabled": "Turn this advanced option on or off in the generated Angie configuration."
     }
   }
 }

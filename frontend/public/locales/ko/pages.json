@@ -76,7 +76,7 @@
     "filterLogs": "로그 필터링...",
     "linesCount": "전체 {{total}} 줄 중 {{filtered}}",
     "filteredCount": "(필터됨: {{nonJson}}개 비-JSON{{controlSuffix}})",
-    "noLogsCaptured": "캡처된 로그가 없습니다. 로깅이 활성화되어 있고 haproxy 컨테이너가 실행 중인지 확인하세요.",
+    "noLogsCaptured": "캡처된 로그가 없습니다. 로깅이 활성화되어 있고 angie 컨테이너가 실행 중인지 확인하세요.",
     "noLogsMatchFilter": "필터와 일치하는 로그가 없습니다.",
     "tableHeaders": {
       "timestamp": "타임스탬프",
@@ -95,7 +95,7 @@
       "backend": "백엔드",
       "backendTooltip": "백엔드 서버에서 반환된 상태",
       "edge": "프론트엔드",
-      "edgeTooltip": "HAProxy가 생성한 상태 (보안 규칙, 속도 제한, WAF, 백엔드 없음 등)"
+      "edgeTooltip": "Angie가 생성한 상태 (보안 규칙, 속도 제한, WAF, 백엔드 없음 등)"
     },
     "expandedFields": {
       "fullPath": "전체 경로:",
@@ -174,7 +174,7 @@
       "checking": "확인 중…",
       "sources": "로그 소스",
       "sourcesHint": "Vector가 수집할 로그 피드를 선택합니다.",
-      "source_corex": "coreX (HAProxy)",
+      "source_corex": "coreX (Angie)",
       "source_waf": "WAF (Coraza)",
       "source_mcp": "MCP 게이트웨이",
       "applyHint": "변경 사항은 다음 구성 적용 후에 적용됩니다.",
@@ -400,7 +400,7 @@
       "description": "사용자 정의 응답 페이지 콘텐츠는 {{placeholder}} 플레이스홀더를 지원합니다. coreX는 페이지가 제공될 때 이를 실시간 요청 값으로 대체합니다. 예를 들어, WAF 또는 다른 차단 페이지에 {{requestId}}를 추가하면 이벤트를 전체 coreX 로그와 상관시킬 수 있습니다.",
       "common": "Common variables:",
       "vars": {
-        "requestId": "unique request ID (HAProxy's unique-id)",
+        "requestId": "unique request ID",
         "clientIp": "client IP address",
         "clientPort": "client TCP port",
         "method": "HTTP 메서드",
@@ -416,7 +416,7 @@
         "rateLimitWindow": "rate limit window in seconds (e.g. \"60\"), available on 429 rate limit pages",
         "rateLimitDuration": "block duration in seconds (e.g. \"300\"), 0 if no block duration"
       },
-      "advanced": "다른 모든 {{name}}은 트랜잭션 변수 %[var(txn.name)]로 처리됩니다. HAProxy sample-fetch 구문을 직접 사용할 수도 있습니다 (예: %[req.hdr(X-Custom)])."
+      "advanced": "다른 모든 {{name}}은 정책 에이전트가 해결하는 request/verdict 변수 이름으로 처리됩니다."
     },
     "actions": {
       "preview": "미리보기"
@@ -475,7 +475,7 @@
     },
     "reqFp": {
       "title": "HTTP 요청 핑거프린팅",
-      "description": "<code>txn.req_fp</code>에 저장되는 17필드 HTTP 요청/응답 핑거프린트를 계산합니다. <code>%[var(txn.req_fp)]</code>를 통해 사용자 정의 로그 형식 및 헤더에 사용할 수 있습니다.",
+      "description": "<code>$xngin_req_fp</code>에 저장되는 15필드 HTTP 요청 핑거프린트를 계산합니다. <code>$xngin_req_fp</code>를 통해 사용자 정의 로그 형식 및 헤더에 사용할 수 있습니다.",
       "enable": "요청 핑거프린팅 활성화",
       "save": "요청 핑거프린팅 설정 저장",
       "enabled": "요청 핑거프린팅이 활성화되었습니다.",
@@ -508,7 +508,7 @@
     },
     "compression": {
       "title": "응답 압축",
-      "description": "haproxy-compression Rust Lua 모듈을 통해 brotli 및 zstd 응답 압축 알고리즘을 활성화합니다. 활성화된 경우, 백엔드 편집기에서 백엔드별로 알고리즘을 선택할 수 있습니다. gzip 및 deflate는 항상 사용 가능(네이티브)하며 이 토글이 필요하지 않습니다.",
+      "description": "Angie의 네이티브 모듈을 통해 brotli 및 zstd 응답 압축을 활성화합니다. 활성화되면 백엔드 편집기에서 백엔드별로 알고리즘을 선택할 수 있습니다. gzip과 deflate는 항상 사용 가능하며 이 토글이 필요하지 않습니다.",
       "enable": "brotli + zstd 압축 모듈 활성화",
       "save": "압축 설정 저장",
       "enabled": "압축 모듈이 활성화되었습니다.",
@@ -526,7 +526,7 @@
     },
     "respTransform": {
       "title": "응답 변환",
-      "description": "haproxy-resp-transform Rust Lua 모듈을 통해 응답 본문 재작성, 인젝션 및 양방향 마스크/언마스크를 활성화합니다. 활성화된 경우, 응답 변환 페이지에서 백엔드별로 변환 규칙을 구성할 수 있습니다. 마스크 모드는 민감한 데이터 보호를 위해 Valkey(토큰화) 또는 AES-256-GCM(암호화)을 사용합니다.",
+      "description": "정책 에이전트 내에서 응답 본문 재작성, 주입, 양방향 마스크/언마스크를 활성화합니다. 활성화되면 Response Transforms 페이지에서 백엔드별로 변환 규칙을 구성할 수 있습니다. 마스크 모드는 민감한 데이터 보호를 위해 Valkey (토큰화) 또는 AES-256-GCM (암호화)를 사용합니다.",
       "enable": "응답 변환 모듈 활성화",
       "save": "응답 변환 설정 저장",
       "enabled": "응답 변환 모듈이 활성화되었습니다.",
@@ -656,7 +656,7 @@
     "tooltips": {
       "name": "이 프론트엔드 리스너의 사람이 읽을 수 있는 이름입니다.",
       "bindAddress": "바인드할 IP 주소; 모든 인터페이스에 `0.0.0.0`을 사용하세요.",
-      "port": "HAProxy가 클라이언트 연결을 수신하는 TCP 포트입니다.",
+      "port": "Angie가 클라이언트 연결을 수신하는 TCP 포트입니다.",
       "protocol": "클라이언트로부터 예상되는 레이어-7 프로토콜 (HTTP, TCP, gRPC, JSON-RPC).",
       "defaultBackend": "일치하는 규칙이 없을 때 트래픽을 라우팅할 백엔드입니다.",
       "certificates": "이 리스너에서 클라이언트에게 제시되는 TLS 인증서입니다.",
@@ -839,7 +839,7 @@
       "ssl": "SSL"
     },
     "tooltips": {
-      "name": "HAProxy 구성에서 이 백엔드 풀의 고유 식별자입니다.",
+      "name": "Angie 구성에서 이 백엔드 풀의 고유 식별자입니다.",
       "protocol": "백엔드 서버가 사용하는 레이어-7 프로토콜 (HTTP, TCP, gRPC, JSON-RPC, FastCGI).",
       "fcgiApp": "백엔드 프로토콜이 FastCGI일 때 사용할 FastCGI 응용 프로그램입니다.",
       "algorithm": "로드 밸런싱 알고리즘: roundrobin, leastconn, 소스 해싱, URI 기반 등.",
@@ -854,7 +854,7 @@
       "timeoutQueue": "요청이 백엔드 대기열에서 대기하는 최대 시간입니다.",
       "timeoutCheck": "헬스 체크 프로브가 완료되기 위한 타임아웃입니다.",
       "timeoutTunnel": "터널링된 / 장기 연결의 타임아웃입니다.",
-      "httpReuse": "HAProxy와 백엔드 간의 연결 재사용 전략입니다.",
+      "httpReuse": "Angie와 백엔드 간의 연결 재사용 전략입니다.",
       "fullconn": "새 서버가 로테이션에 추가되는 연결 수입니다.",
       "stickTableSize": "스틱 테이블의 최대 항목 수입니다.",
       "stickTableExpire": "항목이 스틱 테이블에 남아 있는 시간입니다.",
@@ -869,7 +869,7 @@
       "stickySessions": "쿠키를 사용하여 돌아오는 클라이언트를 동일한 백엔드 서버로 라우팅합니다.",
       "redispatch": "연결 실패 후 요청을 다른 서버로 전송합니다.",
       "stickTable": "클라이언트 상태 추적을 위한 공유 메모리 내 테이블을 활성화합니다.",
-      "serverName": "HAProxy 구성에서 이 서버 라인의 고유 식별자입니다.",
+      "serverName": "Angie 구성에서 이 서버 라인의 고유 식별자입니다.",
       "serverAddress": "백엔드 서버의 호스트 이름 또는 IP 주소입니다.",
       "serverPort": "백엔드 서버가 수신 중인 TCP 포트입니다.",
       "serverWeight": "로드 밸런싱을 위한 상대적 가중치; 값이 높을수록 더 많은 트래픽을 받습니다.",
@@ -893,8 +893,8 @@
       "serverCheckSsl": "헬스 체크 프로브에 SSL을 사용합니다.",
       "serverCheckSni": "SSL 헬스 체크 중 전송할 SNI 값입니다.",
       "serverCheckPort": "서버 포트와 다른 경우 헬스 체크에 사용되는 포트입니다.",
-      "serverSendProxy": "서버에 HAProxy PROXY 프로토콜 v1 헤더를 전송합니다.",
-      "serverSendProxyV2": "서버에 HAProxy PROXY 프로토콜 v2 헤더를 전송합니다.",
+      "serverSendProxy": "서버에 PROXY 프로토콜 v1 헤더를 전송합니다.",
+      "serverSendProxyV2": "서버에 PROXY 프로토콜 v2 헤더를 전송합니다 (TCP 리스너만).",
       "serverResolve": "구성된 DNS 리졸버를 사용하여 런타임에 서버 주소를 해석합니다.",
       "serverInitAddr": "첫 번째 DNS 해석 전에 사용되는 초기 주소 목록입니다.",
       "serverAgentCheck": "서버에서 업/다운 결정을 위한 에이전트 체크를 활성화합니다.",
@@ -1004,18 +1004,18 @@
     },
     "tooltips": {
       "backend": "이 캐시 구성이 적용되는 응답의 백엔드입니다.",
-      "memoryCache": "HAProxy의 작은 객체 메모리 내 캐시를 활성화합니다.",
+      "memoryCache": "공유 메모리 영역에서 proxy_cache를 활성화합니다.",
       "totalMaxSize": "총 메모리 캐시 크기 (메가바이트, 1-4095).",
       "maxObjectSize": "메모리 캐시에 저장할 수 있는 가장 큰 객체입니다.",
       "maxAge": "객체가 재검증 전까지 메모리 캐시에서 유효하게 남아 있는 시간입니다.",
       "maxSecondaryEntries": "Vary 헤더 처리를 위한 객체당 캐시된 변형 수입니다.",
       "processVary": "다른 Vary 헤더 값에 대해 별도의 복사본을 캐시합니다.",
-      "rfc7234Compliance": "RFC 7234 준수 (CDN 동작 — 비활성화 권장). 비활성화된 경우(기본값), 요청 측 Cache-Control 및 Pragma 헤더가 메모리 캐시 조회 전에 제거되므로 단일 클라이언트의 하드 리로드(Cache-Control: no-cache 전송)가 모든 사용자에 대한 공유 캐시를 우회하지 않습니다. 활성화된 경우, HAProxy는 RFC 7234를 엄격하게 준수하며 Cache-Control: no-cache 요청이 캐시를 우회합니다.",
+      "rfc7234Compliance": "RFC 7234 준수 (CDN 동작 — 비활성화 권장). 비활성화된 경우(기본값), 요청 측 Cache-Control 및 Pragma 헤더가 메모리 캐시 조회 전에 제거되므로 단일 클라이언트의 하드 리로드(Cache-Control: no-cache 전송)가 모든 사용자에 대한 공유 캐시를 우회하지 않습니다. 활성화된 경우, Angie는 RFC 7234를 엄격하게 준수하며 Cache-Control: no-cache 요청이 캐시를 우회합니다.",
       "diskCache": "더 큰 객체를 위해 파일 기반 디스크 캐시를 활성화합니다. 디스크 캐시가 전역적으로 활성화되어 있어야 합니다.",
       "ttl": "디스크 캐시된 객체가 유효하게 남아 있는 시간입니다.",
       "grace": "재검증 중에 오래된 디스크 캐시 객체를 계속 제공할 수 있는 시간입니다.",
       "purge": "BAN 요청을 통한 캐시 무효화를 허용합니다.",
-      "memoryCacheCondition": "메모리 캐싱이 적용되기 위해 참이어야 하는 선택적 HAProxy ACL입니다.",
+      "memoryCacheCondition": "캐싱이 적용되려면 참이어야 하는 선택적 조건 표현식 (ACL 구문).",
       "matchType": "요청 또는 응답의 일치시킬 부분 (path, extension, method, content-type 등).",
       "pattern": "일치시킬 패턴, 예: /static/ 또는 png.",
       "action": "응답을 저장하려면 Cache, 캐싱을 건너뛰려면 Bypass.",
@@ -1049,7 +1049,7 @@
         "description": "Optional memory-cache gating condition. Most setups can leave this hidden.",
         "show": "표시",
         "hide": "숨기기",
-        "memoryCacheCondition": "Memory Cache Condition (optional HAProxy ACL)",
+        "memoryCacheCondition": "Cache Condition (optional ACL expression)",
         "memoryCacheConditionPlaceholder": "e.g. { path_beg /static/ }",
         "memoryCacheConditionHelp": "When set, this condition is ANDed onto every memory cache rule. It does not apply to disk cache."
       },
@@ -1211,7 +1211,7 @@
       "dnsProvider": "DNS-01 검증에 사용되는 DNS 제공자입니다.",
       "wildcard": "*.domain에 대한 와일드카드 인증서를 요청합니다.",
       "autoRenew": "만료 전에 인증서를 자동으로 재발급합니다.",
-      "fullchain": "엔드 엔티티 인증서와 모든 중간 CA가 연결된 것입니다. HAProxy가 이 체인을 제공합니다.",
+      "fullchain": "엔드 엔티티 인증서와 모든 중간 CA가 연결된 것입니다. Angie가 이 체인을 제공합니다.",
       "privateKey": "인증서와 일치하는 개인 키입니다.",
       "chain": "선택적 별도의 중간 CA 파일입니다. 중간 CA가 이미 풀체인 PEM에 있는 경우 비워 두세요.",
       "caCertificates": "하나 이상의 CA 인증서가 연결된 것입니다. 개인 키가 포함되지 않아야 합니다.",
@@ -1707,7 +1707,7 @@
       "valuePlaceholder": "값 / 표현식",
       "enabled": "활성화",
       "remove": "제거",
-      "hint": "HAProxy 샘플 페치를 사용하세요, 예: %[req.uri] 또는 /var/www/app%[path]."
+      "hint": "값에 nginx 변수를 사용할 수 있습니다. 예: $request_uri."
     },
     "failedToSaveFcgiApp": "FCGI 응용 프로그램 저장 실패",
     "tooltips": {
@@ -1722,7 +1722,7 @@
       "keepConnectionOpen": "요청 간에 FastCGI 연결을 재사용합니다.",
       "connectionMultiplexing": "단일 FastCGI 연결에서 여러 요청을 허용합니다.",
       "paramName": "응용 프로그램에 전달되는 FastCGI 매개변수의 이름입니다.",
-      "paramValue": "값 또는 HAProxy 샘플 페치 표현식, 예: `%[req.uri]`.",
+      "paramValue": "값 또는 nginx 변수 표현식, 예: `$request_uri`.",
       "paramEnabled": "이 매개변수가 전송되는지 여부입니다."
     }
   },
@@ -1825,7 +1825,7 @@
       "action": "제한을 초과했을 때 수행할 작업입니다. 차단: 구성된 상태 코드로 요청을 즉시 거부합니다. 허용: 요청을 통과시킵니다 (일치하는 클라이언트를 다른 레이트 제한에서 제외하는 데 사용). 로그: 요청을 계산하고 로그하지만 차단하지 않습니다. 타핏: 응답 없이 연결을 열어둔 후 차단하고, 구성된 기간 동안 클라이언트를 차단 상태로 유지합니다. 챌린지: 클라이언트를 CAPTCHA 챌린지 페이지로 리디렉션합니다; 해결된 챌린지는 구성된 TTL 동안 레이트 제한을 우회합니다.",
       "logAction": "레이트 제한 결정을 로그합니다.",
       "suppressRequestLog": "기본 요청을 액세스 로그에 기록하지 않습니다.",
-      "expression": "카운터가 증가하는 시기를 제어하는 HAProxy 스틱 테이블 / ACL 표현식입니다.",
+      "expression": "카운터가 증가하는 시점을 제어하는 조건 표현식 (ACL 구문).",
       "advancedResponseCode": "차단된 클라이언트에게 반환되는 HTTP 상태입니다.",
       "urlPath": "표현식에 사용되는 경로 또는 패턴입니다.",
       "userAgent": "표현식에 사용되는 User-Agent 문자열 또는 패턴입니다.",
@@ -1869,7 +1869,7 @@
       "code": "코드",
       "responsePageQueryString": "응답 페이지 쿼리 문자열",
       "responsePageQueryPlaceholder": "message=hello+world&foo=bar",
-      "responsePageQueryHelp": "매개변수는 응답 페이지가 반환되기 전에 요청에 설정됩니다. %[url_param(message)] 또는 %[query]와 같은 HAProxy 샘플 페치 구문을 사용하세요.",
+      "responsePageQueryHelp": "매개변수는 오류 페이지 템플릿에서 {{name}} 플레이스홀더로 사용할 수 있습니다.",
       "responsePageNote": "이 리디렉션은 URL 리디렉션을 수행하는 대신 선택된 사용자 정의 응답 페이지 콘텐츠를 직접 반환합니다.",
       "type": "유형",
       "typePermanent": "영구",
@@ -2112,8 +2112,8 @@
       "samples": "{{count}} 샘플",
       "delete": "삭제",
       "deleteAll": "학습된 항목 삭제",
-      "confirmDelete": "{{method}} {{path}}을(를) 삭제할까요? 다음 Apply에서 HAProxy에서 제거됩니다. 일치하는 트래픽이 다시 학습합니다.",
-      "confirmDeleteAll": "학습된 스키마 {{count}}개를 모두 삭제할까요? OpenAPI 스키마는 유지됩니다. 다음 Apply에서 HAProxy에서 제거됩니다. 일치하는 트래픽이 다시 학습합니다.",
+      "confirmDelete": "{{method}} {{path}}을(를) 삭제할까요? 다음 Apply에서 생성된 번들에서 제거됩니다. 일치하는 트래픽이 다시 학습합니다.",
+      "confirmDeleteAll": "학습된 스키마 {{count}}개를 모두 삭제할까요? OpenAPI 스키마는 유지됩니다. 다음 Apply에서 생성된 번들에서 제거됩니다. 일치하는 트래픽이 다시 학습합니다.",
       "deleted": "학습된 스키마 {{count}}개를 삭제했습니다.",
       "failedToDelete": "스키마를 삭제하지 못했습니다."
     },
@@ -2443,11 +2443,11 @@
       "inventoryBeacon": "인벤토리 비콘",
       "inventoryBeaconHelp": "HTML 응답에 JS 비콘을 주입하여 Resource Timing API를 통해 로드된 모든 리소스를 수집합니다. CSP 모드에 관계없이 완전한 리소스 인벤토리를 제공합니다.",
       "beaconTrust": "비콘 신뢰",
-      "beaconTrustHelp": "Server-Timing 응답 헤더에 고유 ID를 삽입합니다. 비콘 JS가 이를 읽고 비콘 POST와 함께 제출합니다. HAProxy는 ID를 검증하여 IP가 실제 응답을 받았음을 증명한 다음 위험 점수를 위해 IP를 신뢰할 수 있는 것으로 표시합니다. 리소스 추적과 독립적으로 활성화할 수 있습니다.",
+      "beaconTrustHelp": "Server-Timing 응답 헤더에 고유 ID를 삽입합니다. 비콘 JS가 이를 읽고 비콘 POST와 함께 제출합니다. 정책 에이전트가 ID를 검증하여 IP가 실제 응답을 받았음을 증명한 후, 위험 점수 매기기를 위해 IP를 신뢰됨으로 표시합니다. 자산 추적과 독립적으로 활성화할 수 있습니다.",
       "beaconEndpointPath": "비콘 엔드포인트 경로",
       "beaconEndpointPathHelp": "비콘 JS가 리소스 목록을 POST하는 URL 경로입니다.",
       "beaconScriptPath": "비콘 스크립트 경로",
-      "beaconScriptPathHelp": "HAProxy가 비콘 JS 파일을 제공하는 URL 경로입니다.",
+      "beaconScriptPathHelp": "Angie가 비콘 JS 파일을 제공하는 URL 경로입니다.",
       "beaconContentTypes": "콘텐츠 유형 (쉼표로 구분)",
       "beaconContentTypesHelp": "이러한 content-type 접두사가 있는 응답에만 주입합니다. 기본값: text/html",
       "beaconPathPatterns": "경로 패턴 (쉼표로 구분)",
@@ -2486,8 +2486,8 @@
   },
   "reqFpDecoder": {
     "title": "요청 핑거프린트 디코더",
-    "label": "HTTP 요청 핑거프린트 (17 필드)",
-    "placeholder": "7nQ_ge_11_01_nil_nil_0_0000_05_achru_0000_n_n_nil_n_200_1024",
+    "label": "HTTP 요청 핑거프린트 (15 필드)",
+    "placeholder": "7nQ_ge_11_01_nil_nil_0_0000_05_achru_0000_n_n_nil_n",
     "decode": "디코드",
     "invalidReqFp": "잘못된 요청 핑거프린트",
     "fields": {
@@ -2513,7 +2513,7 @@
   },
   "uniqueIdDecoder": {
     "title": "고유 ID 디코더",
-    "label": "HAProxy 고유 ID",
+    "label": "요청 ID",
     "placeholder": "0A010170:E18D_6A721294_1274:006A",
     "decode": "디코드",
     "invalidUniqueId": "잘못된 고유 ID",
@@ -3032,7 +3032,7 @@
       "gatewayBackend": "Gateway Backend",
       "gatewayBackendPython": "Python (mcp-gateway)",
       "gatewayBackendRust": "Rust (mcp-gateway-rs)",
-      "gatewayBackendHelp": "Controls which gateway HAProxy routes MCP traffic to. Python runs on port 8081; Rust runs on port 8089. After switching, regenerate the HAProxy config and reload HAProxy for the change to take effect.",
+      "gatewayBackendHelp": "Controls which gateway Angie routes MCP traffic to. Python runs on port 8081; Rust runs on port 8089. After switching, apply the config for the change to take effect.",
       "saveSettings": "설정 저장",
       "settingsSaved": "설정이 저장되었습니다.",
       "saveSettingsFailed": "설정 저장 실패",
@@ -3174,8 +3174,8 @@
     }
   },
   "systemTables": {
-    "title": "HAProxy 스틱 테이블",
-    "description": "HAProxy 스틱 테이블(속도 제한 카운터, 비콘 신뢰, 세션 선호도)을 보고 관리합니다. 큰 테이블은 서버 측에서 페이지 매김 및 캐시됩니다.",
+    "title": "엣지 상태 테이블",
+    "description": "엣지 상태 테이블 (속도 제한 카운터, 비콘 신뢰, 세션 선호도)을 보고 관리합니다. 큰 테이블은 페이지로 나뉘어 서버 측에 캐시됩니다.",
     "tableName": "테이블",
     "type": "유형",
     "size": "크기",
@@ -3196,7 +3196,7 @@
     "tableCleared": "테이블이 지워졌습니다.",
     "clearFailed": "항목 지우기에 실패했습니다.",
     "noEntries": "이 테이블에 항목이 없습니다.",
-    "noTables": "스틱 테이블을 찾을 수 없습니다. HAProxy가 실행되지 않거나 통계 소켓을 사용할 수 없을 수 있습니다.",
+    "noTables": "상태 테이블을 찾을 수 없습니다. Angie 또는 정책 에이전트가 실행 중이 아닐 수 있습니다.",
     "showing": "{{total}}개 중 {{from}}-{{to}} 표시",
     "pageOf": "{{total}}페이지 중 {{page}}페이지",
     "expiresAt": "만료 시각"
@@ -3248,23 +3248,23 @@
     "applySuccess": "모든 인스턴스에 설정이 적용되었습니다.",
     "applyFailed": "하나 이상의 인스턴스에서 설정 적용이 실패했습니다.",
     "configSaved": "HA 설정이 저장되었습니다.",
-    "haproxyInstances": "HAProxy 인스턴스",
+    "haproxyInstances": "Angie 인스턴스",
     "valkeyNodes": "Valkey 노드",
     "corazaInstances": "Coraza SPOA 인스턴스",
-    "noInstances": "구성된 HAProxy 인스턴스가 없습니다.",
+    "noInstances": "구성된 Angie 인스턴스가 없습니다.",
     "noValkeyNodes": "Valkey 노드를 찾을 수 없습니다.",
     "noCorazaInstances": "Coraza 인스턴스를 찾을 수 없습니다.",
     "connections": "연결",
     "configEditor": "설정",
     "topology": "토폴로지",
     "peerPort": "피어 포트",
-    "haproxyReplicas": "HAProxy 복제본",
+    "haproxyReplicas": "Angie 복제본",
     "valkeyReplicas": "Valkey 복제본",
     "corazaReplicas": "Coraza 복제본",
     "sentinelEnabled": "Valkey Sentinel 활성화",
     "sentinelService": "Sentinel 서비스 이름",
     "sentinelHosts": "Sentinel 호스트",
-    "instanceEditor": "HAProxy 인스턴스",
+    "instanceEditor": "Angie 인스턴스 (receiver API)",
     "keepalived": "Keepalived",
     "vip": "가상 IP (VIP)",
     "interface": "인터페이스",
@@ -3300,10 +3300,10 @@
     "removeOption": "옵션 제거",
     "addCustomOption": "+ 사용자 정의 옵션 추가",
     "tooltips": {
-      "target": "Where to emit this HAProxy option: the main section or the bind line of a listener.",
-      "directive": "The HAProxy keyword, e.g. tune.bufsize, option redispatch, or timeout connect.",
+      "target": "Where to emit this option: the enclosing block or the listen line of a listener.",
+      "directive": "The Angie directive, e.g. client_max_body_size, keepalive, or hash.",
       "value": "디렉티브의 인수 또는 값; 불린 또는 기본 전용 옵션은 비워두세요.",
-      "enabled": "Turn this advanced option on or off in the generated HAProxy configuration."
+      "enabled": "Turn this advanced option on or off in the generated Angie configuration."
     }
   }
 }

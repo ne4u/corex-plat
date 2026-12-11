@@ -338,8 +338,6 @@ if (to_string(.ja4_cipher_count) ?? "") == "-" { .ja4_cipher_count = null }
 if (to_string(.ja4_ext_count) ?? "") == "-" { .ja4_ext_count = null }
 if (to_string(.req_fp_path_depth) ?? "") == "-" { .req_fp_path_depth = null }
 if (to_string(.req_fp_hdr_count) ?? "") == "-" { .req_fp_hdr_count = null }
-if (to_string(.req_fp_status) ?? "") == "-" { .req_fp_status = null }
-if (to_string(.req_fp_body_bytes) ?? "") == "-" { .req_fp_body_bytes = null }
 
 # xff (X-Forwarded-For) is a string; the json converter emits "-" when missing.
 if (to_string(.xff) ?? "") == "-" { .xff = null }
@@ -451,7 +449,9 @@ if !exists(.req_fp) || .req_fp == null || .req_fp == "" {
   .req_fp = ""
 } else if .req_fp != "err" {
   parts = split!(.req_fp, "_")
-  if length(parts) >= 17 {
+  # 15 request-phase fields (legacy 17-field strings with a
+  # _{status}_{body_bytes} suffix still decode — the tail is ignored)
+  if length(parts) >= 15 {
 
     # 1. path_b62 — kept as raw keyword for fingerprint matching/comparison.
     #    Not decoded — the `path` field from HAProxy %HP already has the
@@ -524,12 +524,6 @@ if !exists(.req_fp) || .req_fp == null || .req_fp == "" {
     else if .req_fp_referer_raw == "s" { .req_fp_referer = "same-origin" }
     else if .req_fp_referer_raw == "x" { .req_fp_referer = "cross-origin" }
     else { .req_fp_referer = .req_fp_referer_raw }
-
-    # 16. status (HTTP response status code)
-    .req_fp_status = to_int(parts[15]) ?? 0
-
-    # 17. body_bytes (response body size in bytes)
-    .req_fp_body_bytes = to_int(parts[16]) ?? 0
   }
 }
 

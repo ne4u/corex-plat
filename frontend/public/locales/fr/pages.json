@@ -76,7 +76,7 @@
     "filterLogs": "Filtrer les logs...",
     "linesCount": "{{filtered}} sur {{total}} lignes",
     "filteredCount": "(filtré : {{nonJson}} non-json{{controlSuffix}})",
-    "noLogsCaptured": "Aucun log capturé. Assurez-vous que la journalisation est activée et que le conteneur haproxy est en cours d'exécution.",
+    "noLogsCaptured": "Aucun log capturé. Assurez-vous que la journalisation est activée et que le conteneur angie est en cours d'exécution.",
     "noLogsMatchFilter": "Aucun log ne correspond au filtre.",
     "tableHeaders": {
       "timestamp": "Horodatage",
@@ -95,7 +95,7 @@
       "backend": "Backend",
       "backendTooltip": "Statut renvoyé par le serveur backend",
       "edge": "Frontend",
-      "edgeTooltip": "Statut généré par HAProxy (règle de sécurité, limite de débit, WAF, aucun backend, etc.)"
+      "edgeTooltip": "Statut généré par Angie (règle de sécurité, limite de débit, WAF, aucun backend, etc.)"
     },
     "expandedFields": {
       "fullPath": "Chemin complet :",
@@ -174,7 +174,7 @@
       "checking": "Vérification…",
       "sources": "Sources de journaux",
       "sourcesHint": "Sélectionnez les flux de journaux consommés par Vector.",
-      "source_corex": "coreX (HAProxy)",
+      "source_corex": "coreX (Angie)",
       "source_waf": "WAF (Coraza)",
       "source_mcp": "Passerelle MCP",
       "applyHint": "Les modifications prennent effet après la prochaine application de la configuration.",
@@ -416,7 +416,7 @@
         "rateLimitWindow": "fenêtre de limite en secondes",
         "rateLimitDuration": "durée de blocage en secondes"
       },
-      "advanced": "Tout autre {{name}} est traité comme une variable de transaction %[var(txn.name)]. Vous pouvez également utiliser la syntaxe sample-fetch HAProxy directement, comme %[req.hdr(X-Custom)]."
+      "advanced": "Tout autre {{name}} est traité comme un nom de variable de requête/verdict résolu par l'agent de politique."
     },
     "actions": {
       "preview": "Aperçu"
@@ -475,7 +475,7 @@
     },
     "reqFp": {
       "title": "Empreinte de requête HTTP",
-      "description": "Calcule une empreinte de requête/réponse HTTP à 17 champs stockée dans <code>txn.req_fp</code>. Disponible pour les formats de journal et en-têtes personnalisés via <code>%[var(txn.req_fp)]</code>.",
+      "description": "Calcule une empreinte de requête HTTP à 15 champs stockée dans <code>$xngin_req_fp</code>. Disponible pour les formats de journal et en-têtes personnalisés via <code>$xngin_req_fp</code>.",
       "enable": "Activer l'empreinte de requête",
       "save": "Enregistrer le paramètre d'empreinte de requête",
       "enabled": "Empreinte de requête activée.",
@@ -508,7 +508,7 @@
     },
     "compression": {
       "title": "Compression des réponses",
-      "description": "Active les algorithmes de compression de réponse brotli et zstd via le module Rust Lua haproxy-compression. Lorsqu'activé, l'algorithme devient sélectionnable par backend dans l'éditeur de backends. gzip et deflate sont toujours disponibles (natifs) et ne nécessitent pas ces commutateurs.",
+      "description": "Active la compression de réponse brotli et zstd via les modules natifs d'Angie. Lorsqu'activé, l'algorithme devient sélectionnable par backend dans l'éditeur de backends. gzip et deflate sont toujours disponibles et ne nécessitent pas ces commutateurs.",
       "enable": "Activer le module de compression brotli + zstd",
       "save": "Enregistrer le paramètre de compression",
       "enabled": "Module de compression activé.",
@@ -526,7 +526,7 @@
     },
     "respTransform": {
       "title": "Transformations de réponse",
-      "description": "Active la réécriture, l'injection et le masquage/démasquage bidirectionnel du corps de réponse via le module Rust Lua haproxy-resp-transform. Lorsqu'activé, les règles de transformation deviennent configurables par backend sur la page Transformations de réponse. Le mode masquage utilise Valkey (tokenisation) ou AES-256-GCM (chiffrement) pour la protection des données sensibles.",
+      "description": "Active la réécriture, l'injection et le masquage/démasquage bidirectionnel du corps de réponse dans l'agent de politique. Lorsqu'activé, les règles de transformation deviennent configurables par backend sur la page Transformations de réponse. Le mode masquage utilise Valkey (tokenisation) ou AES-256-GCM (chiffrement) pour la protection des données sensibles.",
       "enable": "Activer le module de transformations de réponse",
       "save": "Enregistrer le paramètre de transformations de réponse",
       "enabled": "Module de transformations de réponse activé.",
@@ -656,7 +656,7 @@
     "tooltips": {
       "name": "Nom lisible pour ce listener frontend.",
       "bindAddress": "Adresse IP à lier ; utilisez `0.0.0.0` pour toutes les interfaces.",
-      "port": "Port TCP sur lequel HAProxy écoute les connexions clients.",
+      "port": "Port TCP sur lequel Angie écoute les connexions clients.",
       "protocol": "Protocole de couche 7 attendu des clients (HTTP, TCP, gRPC, JSON-RPC).",
       "defaultBackend": "Backend vers lequel acheminer le trafic lorsqu'aucune règle ne correspond.",
       "certificates": "Certificats TLS présentés aux clients sur ce listener.",
@@ -839,7 +839,7 @@
       "ssl": "SSL"
     },
     "tooltips": {
-      "name": "Identifiant unique pour ce pool de backend dans la configuration HAProxy.",
+      "name": "Identifiant unique pour ce pool de backend dans la configuration Angie.",
       "protocol": "Protocole de couche 7 parlé par les serveurs backend (HTTP, TCP, gRPC, JSON-RPC, FastCGI).",
       "fcgiApp": "Application FastCGI à utiliser lorsque le protocole backend est FastCGI.",
       "algorithm": "Algorithme d'équilibrage de charge : roundrobin, leastconn, hachage source, basé sur URI, etc.",
@@ -854,7 +854,7 @@
       "timeoutQueue": "Temps maximum pendant lequel une requête attend dans la file d'attente du backend.",
       "timeoutCheck": "Timeout pour qu'une sonde de health check se termine.",
       "timeoutTunnel": "Timeout pour les connexions tunnellisées / longues durée.",
-      "httpReuse": "Stratégie de réutilisation de connexion entre HAProxy et le backend.",
+      "httpReuse": "Stratégie de réutilisation de connexion entre Angie et le backend.",
       "fullconn": "Nombre de connexions au-dessus duquel de nouveaux serveurs sont ajoutés à la rotation.",
       "stickTableSize": "Nombre maximum d'entrées dans la stick table.",
       "stickTableExpire": "Combien de temps les entrées restent dans la stick table.",
@@ -869,7 +869,7 @@
       "stickySessions": "Acheminer les clients revenant vers le même serveur backend en utilisant un cookie.",
       "redispatch": "Envoyer une requête à un autre serveur après un échec de connexion.",
       "stickTable": "Activer une table partagée en mémoire pour le suivi de l'état client.",
-      "serverName": "Identifiant unique pour cette ligne de serveur dans la configuration HAProxy.",
+      "serverName": "Identifiant unique pour cette ligne de serveur dans la configuration Angie.",
       "serverAddress": "Nom d'hôte ou adresse IP du serveur backend.",
       "serverPort": "Port TCP sur lequel le serveur backend écoute.",
       "serverWeight": "Poids relatif pour l'équilibrage de charge ; les valeurs plus élevées reçoivent plus de trafic.",
@@ -893,8 +893,8 @@
       "serverCheckSsl": "Utiliser SSL pour les sondes de health check.",
       "serverCheckSni": "Valeur SNI à envoyer pendant les health checks SSL.",
       "serverCheckPort": "Port utilisé pour les health checks, s'il diffère du port du serveur.",
-      "serverSendProxy": "Envoyer un en-tête de protocole PROXY HAProxy v1 au serveur.",
-      "serverSendProxyV2": "Envoyer un en-tête de protocole PROXY HAProxy v2 au serveur.",
+      "serverSendProxy": "Envoyer un en-tête de protocole PROXY v1 au serveur.",
+      "serverSendProxyV2": "Envoyer un en-tête de protocole PROXY v2 au serveur (listeners TCP uniquement).",
       "serverResolve": "Résoudre l'adresse du serveur à l'exécution en utilisant un résolveur DNS configuré.",
       "serverInitAddr": "Liste d'adresses initiale utilisée avant la première résolution DNS.",
       "serverAgentCheck": "Activer un agent check sur le serveur pour les décisions up/down.",
@@ -1004,18 +1004,18 @@
     },
     "tooltips": {
       "backend": "Backend dont les réponses sont soumises à cette configuration de cache.",
-      "memoryCache": "Activer le cache en mémoire de HAProxy pour les petits objets.",
+      "memoryCache": "Activer proxy_cache dans une zone de mémoire partagée.",
       "totalMaxSize": "Taille totale du cache mémoire en mégaoctets (1-4095).",
       "maxObjectSize": "Plus grand objet pouvant être stocké dans le cache mémoire.",
       "maxAge": "Temps pendant lequel un objet reste valide dans le cache mémoire avant revalidation.",
       "maxSecondaryEntries": "Nombre de variantes mises en cache par objet pour la gestion des en-têtes Vary.",
       "processVary": "Mettre en cache des copies séparées pour différentes valeurs d'en-tête Vary.",
-      "rfc7234Compliance": "Conformité RFC 7234 (comportement CDN — recommandé désactivé). Lorsque désactivé (par défaut), les en-têtes Cache-Control et Pragma côté requête sont supprimés avant la recherche dans le cache mémoire, de sorte qu'un hard-reload d'un seul client (qui envoie Cache-Control: no-cache) ne contourne pas le cache partagé pour tout le monde. Lorsque activé, HAProxy respecte strictement la RFC 7234 et une requête avec Cache-Control: no-cache contourne le cache.",
+      "rfc7234Compliance": "Conformité RFC 7234 (comportement CDN — recommandé désactivé). Lorsque désactivé (par défaut), les en-têtes Cache-Control et Pragma côté requête sont supprimés avant la recherche dans le cache mémoire, de sorte qu'un hard-reload d'un seul client (qui envoie Cache-Control: no-cache) ne contourne pas le cache partagé pour tout le monde. Lorsque activé, Angie respecte strictement la RFC 7234 et une requête avec Cache-Control: no-cache contourne le cache.",
       "diskCache": "Activer le cache disque basé sur fichier pour les objets plus volumineux. Nécessite que le cache disque soit activé globalement.",
       "ttl": "Combien de temps les objets mis en cache sur disque restent valides.",
       "grace": "Combien de temps les objets périmés en cache disque peuvent encore être servis pendant la revalidation.",
       "purge": "Autoriser l'invalidation du cache via des requêtes BAN.",
-      "memoryCacheCondition": "ACL HAProxy optionnelle qui doit également être vraie pour que la mise en cache mémoire s'applique.",
+      "memoryCacheCondition": "Expression de condition optionnelle (syntaxe ACL) qui doit également être vraie pour que la mise en cache s'applique.",
       "matchType": "Quelle partie de la requête ou de la réponse à comparer (chemin, extension, méthode, content-type, etc.).",
       "pattern": "Modèle à comparer, par ex. /static/ ou png.",
       "action": "Cache pour stocker la réponse, Bypass pour ignorer la mise en cache.",
@@ -1049,7 +1049,7 @@
         "description": "Condition optionnelle pour le cache mémoire.",
         "show": "Afficher",
         "hide": "Masquer",
-        "memoryCacheCondition": "Condition de cache mémoire (ACL HAProxy optionnelle)",
+        "memoryCacheCondition": "Condition de cache (expression ACL optionnelle)",
         "memoryCacheConditionPlaceholder": "e.g. { path_beg /static/ }",
         "memoryCacheConditionHelp": "Appliquée (ET) à chaque règle de cache mémoire."
       },
@@ -1211,7 +1211,7 @@
       "dnsProvider": "Fournisseur DNS utilisé pour la validation DNS-01.",
       "wildcard": "Demander un certificat wildcard pour *.domain.",
       "autoRenew": "Réémettre automatiquement le certificat avant son expiration.",
-      "fullchain": "Certificat d'entité finale plus toutes les CA intermédiaires, concaténées. HAProxy sert cette chain.",
+      "fullchain": "Certificat d'entité finale plus toutes les CA intermédiaires, concaténées. Angie sert cette chain.",
       "privateKey": "La clé privée correspondante pour le certificat.",
       "chain": "Fichier de CA intermédiaire séparé optionnel. Laisser vide si les intermédiaires sont déjà dans le Fullchain PEM.",
       "caCertificates": "Un ou plusieurs certificats CA, concaténés. Aucune clé privée ne doit être incluse.",
@@ -1707,7 +1707,7 @@
       "valuePlaceholder": "Valeur / expression",
       "enabled": "Activé",
       "remove": "Supprimer",
-      "hint": "Utilisez les sample fetchs HAProxy, ex. %[req.uri] ou /var/www/app%[path]."
+      "hint": "Les valeurs peuvent utiliser des variables nginx, ex. $request_uri."
     },
     "failedToSaveFcgiApp": "Échec de l'enregistrement de l'application FCGI",
     "tooltips": {
@@ -1722,7 +1722,7 @@
       "keepConnectionOpen": "Réutiliser les connexions FastCGI entre les requêtes.",
       "connectionMultiplexing": "Autoriser plusieurs requêtes sur une seule connexion FastCGI.",
       "paramName": "Nom du paramètre FastCGI passé à l'application.",
-      "paramValue": "Valeur ou expression sample-fetch HAProxy, ex. `%[req.uri]`.",
+      "paramValue": "Valeur ou expression de variable nginx, ex. `$request_uri`.",
       "paramEnabled": "Si ce paramètre est envoyé."
     }
   },
@@ -1825,7 +1825,7 @@
       "action": "Action à effectuer lorsque la limite est dépassée. Bloquer : refuser la requête immédiatement avec le code de statut configuré. Autoriser : laisser passer la requête (utiliser pour exempter les clients correspondants d'autres limites de débit). Journaliser : compter et journaliser la requête mais ne pas bloquer. Tarpit : maintenir la connexion ouverte sans répondre, puis l'abandonner, et garder le client bloqué pendant la Durée configurée. Défi : rediriger le client vers une page de défi CAPTCHA ; les défis résolus contournent la limitation de débit pendant le TTL configuré.",
       "logAction": "Journaliser les décisions de limitation de débit.",
       "suppressRequestLog": "Ne pas écrire la requête sous-jacente dans le log d'accès.",
-      "expression": "Expression stick-table / ACL HAProxy qui contrôle quand le compteur s'incrémente.",
+      "expression": "Expression de condition (syntaxe ACL) qui contrôle quand le compteur s'incrémente.",
       "advancedResponseCode": "Statut HTTP renvoyé aux clients bloqués.",
       "urlPath": "Chemin ou modèle utilisé dans l'expression.",
       "userAgent": "Chaîne ou modèle User-Agent utilisé dans l'expression.",
@@ -1869,7 +1869,7 @@
       "code": "Code",
       "responsePageQueryString": "Query string de la page de réponse",
       "responsePageQueryPlaceholder": "message=hello+world&foo=bar",
-      "responsePageQueryHelp": "Les paramètres sont définis sur la requête avant que la page de réponse ne soit renvoyée. Utilisez la syntaxe sample-fetch HAProxy comme %[url_param(message)] ou %[query].",
+      "responsePageQueryHelp": "Les paramètres sont disponibles pour le modèle de page d'erreur comme espaces réservés {{name}}.",
       "responsePageNote": "Cette redirection renverra directement le contenu de la page de réponse personnalisée sélectionnée au lieu d'effectuer une redirection URL.",
       "type": "Type",
       "typePermanent": "Permanent",
@@ -2112,8 +2112,8 @@
       "samples": "{{count}} échantillons",
       "delete": "Supprimer",
       "deleteAll": "Supprimer les appris",
-      "confirmDelete": "Supprimer {{method}} {{path}} ? Le prochain Apply le retire de HAProxy. Le trafic correspondant le réapprend.",
-      "confirmDeleteAll": "Supprimer les {{count}} schémas appris ? Les schémas OpenAPI restent. Le prochain Apply les retire de HAProxy. Le trafic correspondant les réapprend.",
+      "confirmDelete": "Supprimer {{method}} {{path}} ? Le prochain Apply le retire du bundle généré. Le trafic correspondant le réapprend.",
+      "confirmDeleteAll": "Supprimer les {{count}} schémas appris ? Les schémas OpenAPI restent. Le prochain Apply les retire du bundle généré. Le trafic correspondant les réapprend.",
       "deleted": "{{count}} schéma(s) appris supprimé(s).",
       "failedToDelete": "Échec de la suppression du schéma."
     },
@@ -2443,11 +2443,11 @@
       "inventoryBeacon": "Beacon d'Inventaire",
       "inventoryBeaconHelp": "Injecte un beacon JS dans les réponses HTML qui collecte toutes les ressources chargées via l'API Resource Timing. Fournit un inventaire complet des ressources quel que soit le mode CSP.",
       "beaconTrust": "Confiance du Beacon",
-      "beaconTrustHelp": "Insère un ID unique dans l'en-tête de réponse Server-Timing. Le beacon JS le lit et le soumet avec le POST du beacon. HAProxy valide l'ID pour prouver que l'IP a reçu une réponse réelle, puis marque l'IP comme fiable pour la notation des risques. Peut être activé indépendamment du suivi des ressources.",
+      "beaconTrustHelp": "Insère un ID unique dans l'en-tête de réponse Server-Timing. Le beacon JS le lit et le soumet avec le POST du beacon. L'agent de politique valide l'ID pour prouver que l'IP a reçu une réponse réelle, puis marque l'IP comme fiable pour la notation des risques. Peut être activé indépendamment du suivi des ressources.",
       "beaconEndpointPath": "Chemin du Endpoint du Beacon",
       "beaconEndpointPathHelp": "Chemin URL vers lequel le beacon JS envoie les listes de ressources.",
       "beaconScriptPath": "Chemin du Script du Beacon",
-      "beaconScriptPathHelp": "Chemin URL depuis lequel HAProxy sert le fichier JS du beacon.",
+      "beaconScriptPathHelp": "Chemin URL depuis lequel Angie sert le fichier JS du beacon.",
       "beaconContentTypes": "Types de Contenu (séparés par virgules)",
       "beaconContentTypesHelp": "Injecter uniquement dans les réponses avec ces préfixes de content-type. Par défaut : text/html",
       "beaconPathPatterns": "Modèles de Chemin (séparés par virgules)",
@@ -2486,8 +2486,8 @@
   },
   "reqFpDecoder": {
     "title": "Décodeur d'Empreinte de Requête",
-    "label": "Empreinte de requête HTTP (17 champs)",
-    "placeholder": "7nQ_ge_11_01_nil_nil_0_0000_05_achru_0000_n_n_nil_n_200_1024",
+    "label": "Empreinte de requête HTTP (15 champs)",
+    "placeholder": "7nQ_ge_11_01_nil_nil_0_0000_05_achru_0000_n_n_nil_n",
     "decode": "Décoder",
     "invalidReqFp": "Empreinte de requête invalide",
     "fields": {
@@ -2513,7 +2513,7 @@
   },
   "uniqueIdDecoder": {
     "title": "Décodeur d'ID Unique",
-    "label": "ID unique HAProxy",
+    "label": "ID de requête",
     "placeholder": "0A010170:E18D_6A721294_1274:006A",
     "decode": "Décoder",
     "invalidUniqueId": "ID unique invalide",
@@ -3032,7 +3032,7 @@
       "gatewayBackend": "Gateway Backend",
       "gatewayBackendPython": "Python (mcp-gateway)",
       "gatewayBackendRust": "Rust (mcp-gateway-rs)",
-      "gatewayBackendHelp": "Controls which gateway HAProxy routes MCP traffic to. Python runs on port 8081; Rust runs on port 8089. After switching, regenerate the HAProxy config and reload HAProxy for the change to take effect.",
+      "gatewayBackendHelp": "Controls which gateway Angie routes MCP traffic to. Python runs on port 8081; Rust runs on port 8089. After switching, apply the config for the change to take effect.",
       "saveSettings": "Enregistrer les paramètres",
       "settingsSaved": "Paramètres enregistrés.",
       "saveSettingsFailed": "Échec de sauvegarde des paramètres",
@@ -3174,8 +3174,8 @@
     }
   },
   "systemTables": {
-    "title": "Tables Stick HAProxy",
-    "description": "Afficher et gérer les tables stick HAProxy (compteurs de limite de débit, confiance beacon, affinité de session). Les grandes tables sont paginées et mises en cache côté serveur.",
+    "title": "Tables d'état de l'edge",
+    "description": "Afficher et gérer les tables d'état de l'edge (compteurs de limite de débit, confiance beacon, affinité de session). Les grandes tables sont paginées et mises en cache côté serveur.",
     "tableName": "Table",
     "type": "Type",
     "size": "Taille",
@@ -3196,7 +3196,7 @@
     "tableCleared": "Table effacée.",
     "clearFailed": "Échec de l'effacement de l'entrée.",
     "noEntries": "Aucune entrée dans cette table.",
-    "noTables": "Aucune table stick trouvée. HAProxy n'est peut-être pas en cours d'exécution ou le socket de statistiques n'est pas disponible.",
+    "noTables": "Aucune table d'état trouvée. Angie ou l'agent de politique n'est peut-être pas en cours d'exécution.",
     "showing": "Affichage de {{from}}-{{to}} sur {{total}}",
     "pageOf": "Page {{page}} sur {{total}}",
     "expiresAt": "Expire à"
@@ -3248,23 +3248,23 @@
     "applySuccess": "Configuration appliquée à toutes les instances.",
     "applyFailed": "Échec de l'application sur une ou plusieurs instances.",
     "configSaved": "Configuration HA enregistrée.",
-    "haproxyInstances": "Instances HAProxy",
+    "haproxyInstances": "Instances Angie",
     "valkeyNodes": "Nœuds Valkey",
     "corazaInstances": "Instances Coraza SPOA",
-    "noInstances": "Aucune instance HAProxy configurée.",
+    "noInstances": "Aucune instance Angie configurée.",
     "noValkeyNodes": "Aucun nœud Valkey trouvé.",
     "noCorazaInstances": "Aucune instance Coraza trouvée.",
     "connections": "Connexions",
     "configEditor": "Configuration",
     "topology": "Topologie",
     "peerPort": "Port Peer",
-    "haproxyReplicas": "Réplicas HAProxy",
+    "haproxyReplicas": "Réplicas Angie",
     "valkeyReplicas": "Réplicas Valkey",
     "corazaReplicas": "Réplicas Coraza",
     "sentinelEnabled": "Activer Valkey Sentinel",
     "sentinelService": "Nom du Service Sentinel",
     "sentinelHosts": "Hôtes Sentinel",
-    "instanceEditor": "Instances HAProxy",
+    "instanceEditor": "Instances Angie (receiver API)",
     "keepalived": "Keepalived",
     "vip": "IP Virtuelle (VIP)",
     "interface": "Interface",
@@ -3301,7 +3301,7 @@
     "addCustomOption": "+ Ajouter option personnalisée",
     "tooltips": {
       "target": "Où émettre cette option : section principale ou bind.",
-      "directive": "Mot-clé HAProxy, ex. tune.bufsize.",
+      "directive": "La directive Angie, ex. client_max_body_size, keepalive ou hash.",
       "value": "L'argument ou la valeur pour la directive ; laisser vide pour les options booléennes ou par défaut uniquement.",
       "enabled": "Activer/désactiver cette option dans la config."
     }

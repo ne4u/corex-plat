@@ -600,8 +600,8 @@ export default function Logs() {
               <div><span className="text-muted-foreground">{t('pages:reqFpDecoder.fields.cookie')}:</span> <span className="text-secondary-foreground font-mono text-xs">{reqFpDecoded.decoded.cookie}</span></div>
               <div><span className="text-muted-foreground">{t('pages:reqFpDecoder.fields.cookieFields')}:</span> <span className="text-secondary-foreground font-mono text-xs">{reqFpDecoded.decoded.cookieFields}</span></div>
               <div><span className="text-muted-foreground">{t('pages:reqFpDecoder.fields.referer')}:</span> <span className="text-secondary-foreground font-mono text-xs">{reqFpDecoded.decoded.referer}</span></div>
-              <div><span className="text-muted-foreground">{t('pages:reqFpDecoder.fields.responseStatus')}:</span> <span className="text-secondary-foreground font-mono text-xs">{reqFpDecoded.decoded.status}</span></div>
-              <div><span className="text-muted-foreground">{t('pages:reqFpDecoder.fields.responseBodyBytes')}:</span> <span className="text-secondary-foreground font-mono text-xs">{reqFpDecoded.decoded.bodyBytes}</span></div>
+              {reqFpDecoded.decoded.status !== undefined && <div><span className="text-muted-foreground">{t('pages:reqFpDecoder.fields.responseStatus')}:</span> <span className="text-secondary-foreground font-mono text-xs">{reqFpDecoded.decoded.status}</span></div>}
+              {reqFpDecoded.decoded.bodyBytes !== undefined && <div><span className="text-muted-foreground">{t('pages:reqFpDecoder.fields.responseBodyBytes')}:</span> <span className="text-secondary-foreground font-mono text-xs">{reqFpDecoded.decoded.bodyBytes}</span></div>}
             </div>
           ) : <p className="text-muted-foreground">{t('common:table.empty')}</p>}
         </div>

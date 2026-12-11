@@ -16,9 +16,8 @@
 //! and `=`-style ops false.
 //!
 //! Rule phase is derived from the AST like the backend's translate():
-//! any leaf touching an http.response.* field (or the full req_fp
-//! string, which needs response data) makes the whole rule run on
-//! `http-response` streams.
+//! any leaf touching an http.response.* field makes the whole rule run
+//! on `http-response` streams.
 
 use regex::Regex;
 use serde_json::Value as Json;
@@ -195,7 +194,7 @@ fn ast_is_response(ast: &Json) -> bool {
         _ => ast
             .get("field")
             .and_then(Json::as_str)
-            .is_some_and(|f| f.starts_with("http.response.") || f == "http.request.fingerprint"),
+            .is_some_and(|f| f.starts_with("http.response.")),
     }
 }
 
@@ -527,21 +526,8 @@ fn resolve(field: &str, req: &Request, ctx: &RuleCtx<'_>, response: bool) -> Opt
             ja4_counts(req).map(|(c, _)| Val::I(c))
         }
         "http.request.fingerprint.ext_count" => ja4_counts(req).map(|(_, e)| Val::I(e)),
-        "http.request.fingerprint" => fp_field(ctx, |a| {
-            if response {
-                // fields 16-17: status + body_bytes (req_fp_response)
-                let status = req.get("status").and_then(|s| s.parse::<u16>().ok()).unwrap_or(0);
-                crate::modules::armor::fingerprint::full(&a.fp.partial, status, req.body.len())
-            } else {
-                a.fp.partial.clone()
-            }
-        }).map(Val::S),
-        "http.response.fingerprint.status" if response => req
-            .get("status")
-            .and_then(|s| s.parse().ok())
-            .map(Val::I),
-        "http.response.fingerprint.body_bytes" if response => {
-            Some(Val::I(req.body.len() as i64))
+        "http.request.fingerprint" => {
+            fp_field(ctx, |a| a.fp.partial.clone()).map(Val::S)
         }
 
         // GraphQL (api_body_parse parity — non-graphql traffic reports
@@ -897,6 +883,8 @@ mod tests {
         assert!(ast_is_response(&json!({"type":"and","children":[
             {"type":"literal","value":true},
             {"type":"compare","field":"http.response.headers[\"x\"]","op":"=","value":"y"}]})));
+        // the fingerprint is request-phase only — no response fields
+        assert!(!ast_is_response(&json!({"type":"compare","field":"http.request.fingerprint","op":"=","value":"x"})));
     }
 
     #[test]

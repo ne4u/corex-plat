@@ -42,7 +42,7 @@ export default function ReqFpDecoder({ className }: ReqFpDecoderProps) {
       <div className="space-y-4">
         <div>
           <label htmlFor="reqfp-input" className="label">
-            HTTP request fingerprint (17 fields)
+            HTTP request fingerprint (15 fields)
           </label>
           <form onSubmit={handleSubmit} className="flex gap-2">
             <input
@@ -51,7 +51,7 @@ export default function ReqFpDecoder({ className }: ReqFpDecoderProps) {
               className="input font-mono"
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="7nQ_ge_11_01_nil_nil_0_0000_05_achru_0000_n_n_nil_n_200_1024"
+              placeholder="7nQ_ge_11_01_nil_nil_0_0000_05_achru_0000_n_n_nil_n"
             />
             <button type="submit" className="btn-primary shrink-0">
               Decode
@@ -86,12 +86,16 @@ export default function ReqFpDecoder({ className }: ReqFpDecoderProps) {
             <DecodedField label="Cookie" value={result.decoded.cookie} />
             <DecodedField label="Cookie Fields" value={result.decoded.cookieFields} />
             <DecodedField label="Referer" value={result.decoded.referer} />
-            <DecodedField label="Response Status" value={result.decoded.status.toString()} />
-            <DecodedField
-              label="Response Body Bytes"
-              value={result.decoded.bodyBytes.toString()}
-              className="sm:col-span-2"
-            />
+            {result.decoded.status !== undefined && (
+              <DecodedField label="Response Status" value={result.decoded.status.toString()} />
+            )}
+            {result.decoded.bodyBytes !== undefined && (
+              <DecodedField
+                label="Response Body Bytes"
+                value={result.decoded.bodyBytes.toString()}
+                className="sm:col-span-2"
+              />
+            )}
           </div>
         )}
       </div>

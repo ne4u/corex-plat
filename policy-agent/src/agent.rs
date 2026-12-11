@@ -336,16 +336,22 @@ impl PolicyAgent {
         let armor_data: Option<ArmorData> = if rt.armor.gated(req, listener_opted) {
             if rt.armor.body_oversize(req) {
                 self.events.record(req, "armor", EvAction::Deny(413), json!({"msg": "body over api_armor_max_body_bytes"}));
-                return Verdict::deny(413, "policy: request body too large");
+                let mut v = Verdict::deny(413, "policy: request body too large");
+                v.vars.push(("req_fp".into(), crate::modules::armor::fingerprint::compute(req).partial));
+                return v;
             }
             let data = rt.armor.analyze(req, listener);
             // profiling.log emit before deny checks (write_profiling_log
             // ran inside the parse action regardless of ACL outcome).
             rt.armor.write_profiling_line(req, &data, listener);
+            // req_fp → `$xngin_req_fp` on the early deny verdicts below —
+            // the ones that return before attach_risk exists.
             if !data.schema_valid {
                 self.events.record(req, "armor", EvAction::Deny(400),
                     json!({"msg": format!("schema: {}", data.schema_errors)}));
-                return Verdict::deny(400, "policy: api schema validation failed");
+                let mut v = Verdict::deny(400, "policy: api schema validation failed");
+                v.vars.push(("req_fp".into(), data.fp.partial.clone()));
+                return v;
             }
             if data.policy_matched && !data.auth_valid {
                 match data.on_failure.as_str() {
@@ -361,22 +367,30 @@ impl PolicyAgent {
                             Challenge::Solved => {
                                 let mut v = Verdict::allow();
                                 v.vars.push(("policy_agent".into(), "1".into()));
+                                v.vars.push(("req_fp".into(), data.fp.partial.clone()));
                                 return v;
                             }
-                            Challenge::Verdict(v) => return v,
+                            Challenge::Verdict(mut v) => {
+                                v.vars.push(("req_fp".into(), data.fp.partial.clone()));
+                                return v;
+                            }
                         }
                     }
                     "log_only" => {} // vars only — backend/rules see auth_valid=false
                     _ => {
                         self.events.record(req, "armor", EvAction::Deny(401),
                             json!({"msg": format!("auth: {}", data.auth_error)}));
-                        return Verdict::deny(401, &format!("policy: auth failed — {}", data.auth_error));
+                        let mut v = Verdict::deny(401, &format!("policy: auth failed — {}", data.auth_error));
+                        v.vars.push(("req_fp".into(), data.fp.partial.clone()));
+                        return v;
                     }
                 }
             }
             if data.profile_anomaly {
                 self.events.record(req, "armor", EvAction::Deny(403), json!({"msg": "profile anomaly"}));
-                return Verdict::deny(403, "policy: api profile anomaly");
+                let mut v = Verdict::deny(403, "policy: api profile anomaly");
+                v.vars.push(("req_fp".into(), data.fp.partial.clone()));
+                return v;
             }
             // jwt_claim_headers — claims → upstream request headers.
             if data.policy_matched {
@@ -431,6 +445,12 @@ impl PolicyAgent {
             }
             if let Some(r) = &risk_outcome {
                 v.vars.extend(r.verdict_vars(&rt.raw.risk));
+            }
+            // req_fp → `$xngin_req_fp` log field. Emitted at request
+            // phase — the fingerprint carries no response data, so the
+            // response-phase recompute was dropped with it.
+            if let Some(a) = &armor_data {
+                v.vars.push(("req_fp".into(), a.fp.partial.clone()));
             }
             // Echo routing vars back so the engine's `$xngin_listener_name`
             // / `$xngin_backend_id` log fields resolve (request-side
@@ -895,19 +915,6 @@ impl PolicyAgent {
                        "matched_rules": rules}),
             );
             return v;
-        }
-
-        // req_fp full-composite → `$xngin_req_fp` → the Vector VRL
-        // decodes all 17 subfields (fingerprint-on-response parity —
-        // status + body_bytes only exist in this phase).
-        if rt.raw.api_armor.req_fp_enabled {
-            let fp = crate::modules::armor::fingerprint::compute(req);
-            if let Some(status) = req.get("status").and_then(|s| s.parse::<u16>().ok()) {
-                v.vars.push((
-                    "req_fp".into(),
-                    crate::modules::armor::fingerprint::full(&fp.partial, status, req.body.len()),
-                ));
-            }
         }
 
         // CSP headers — `x-set-csp*` parity (per-backend + sampling).

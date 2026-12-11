@@ -130,7 +130,6 @@ const FIELD_GROUPS = [
       'http.request.fingerprint.cipher_count', 'http.request.fingerprint.ext_count',
       'http.request.user_agent_length', 'http.request.uri_length',
       'http.request.param_count', 'http.request.version_numeric',
-      'http.response.fingerprint.status', 'http.response.fingerprint.body_bytes',
     ],
   },
   {
@@ -190,7 +189,6 @@ const NUMERIC_FIELDS = new Set([
   'http.request.user_agent_length', 'http.request.uri_length',
   'http.request.param_count', 'http.request.version_numeric',
   'http.request.hour',
-  'http.response.fingerprint.status', 'http.response.fingerprint.body_bytes',
   'graphql.depth', 'graphql.complexity', 'graphql.field_count',
   'graphql.alias_count', 'graphql.fragment_count',
 ])

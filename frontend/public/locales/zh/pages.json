@@ -76,7 +76,7 @@
     "filterLogs": "过滤日志...",
     "linesCount": "{{total}} 行中的 {{filtered}} 行",
     "filteredCount": "（已过滤：{{nonJson}} 条非 JSON{{controlSuffix}}）",
-    "noLogsCaptured": "未捕获到日志。请确保已启用日志记录且 haproxy 容器正在运行。",
+    "noLogsCaptured": "未捕获到日志。请确保已启用日志记录且 angie 容器正在运行。",
     "noLogsMatchFilter": "没有日志匹配该过滤器。",
     "tableHeaders": {
       "timestamp": "时间戳",
@@ -95,7 +95,7 @@
       "backend": "后端",
       "backendTooltip": "由后端服务器返回的状态",
       "edge": "前端",
-      "edgeTooltip": "由 HAProxy 生成的状态（安全规则、速率限制、WAF、无后端等）"
+      "edgeTooltip": "由 Angie 生成的状态（安全规则、速率限制、WAF、无后端等）"
     },
     "expandedFields": {
       "fullPath": "完整路径：",
@@ -174,7 +174,7 @@
       "checking": "检查中…",
       "sources": "日志源",
       "sourcesHint": "选择 Vector 消费的日志流。",
-      "source_corex": "coreX (HAProxy)",
+      "source_corex": "coreX (Angie)",
       "source_waf": "WAF (Coraza)",
       "source_mcp": "MCP 网关",
       "applyHint": "更改将在下次应用配置后生效。",
@@ -416,7 +416,7 @@
         "rateLimitWindow": "速率限制窗口（秒）",
         "rateLimitDuration": "阻止持续时间（秒）"
       },
-      "advanced": "任何其他 {{name}} 被视为事务变量 %[var(txn.name)]。您也可以直接使用 HAProxy sample-fetch 语法，如 %[req.hdr(X-Custom)]。"
+      "advanced": "任何其他 {{name}} 都被视为由策略代理解析的 request/verdict 变量名。"
     },
     "actions": {
       "preview": "预览"
@@ -475,7 +475,7 @@
     },
     "reqFp": {
       "title": "HTTP 请求指纹识别",
-      "description": "计算存储在 <code>txn.req_fp</code> 中的 17 字段 HTTP 请求/响应指纹。可通过 <code>%[var(txn.req_fp)]</code> 用于自定义日志格式和标头。",
+      "description": "计算存储在 <code>$xngin_req_fp</code> 中的 15 字段 HTTP 请求指纹。可通过 <code>$xngin_req_fp</code> 用于自定义日志格式和标头。",
       "enable": "启用请求指纹识别",
       "save": "保存请求指纹识别设置",
       "enabled": "请求指纹识别已启用。",
@@ -508,7 +508,7 @@
     },
     "compression": {
       "title": "响应压缩",
-      "description": "通过 haproxy-compression Rust Lua 模块启用 brotli 和 zstd 响应压缩算法。启用后，可在后端编辑器中按后端选择算法。gzip 和 deflate 始终可用（原生），不需要这些开关。",
+      "description": "通过 Angie 原生模块启用 brotli 和 zstd 响应压缩。启用后，可在后端编辑器中按后端选择算法。gzip 和 deflate 始终可用，不需要这些开关。",
       "enable": "启用 brotli + zstd 压缩模块",
       "save": "保存压缩设置",
       "enabled": "压缩模块已启用。",
@@ -526,7 +526,7 @@
     },
     "respTransform": {
       "title": "响应转换",
-      "description": "通过 haproxy-resp-transform Rust Lua 模块启用响应正文重写、注入和双向掩码/取消掩码。启用后，可在响应转换页面上按后端配置转换规则。掩码模式使用 Valkey（令牌化）或 AES-256-GCM（加密）进行敏感数据保护。",
+      "description": "在策略代理内启用响应正文重写、注入和双向掩码/解掩。启用后，可在 Response Transforms 页面按后端配置转换规则。掩码模式使用 Valkey（令牌化）或 AES-256-GCM（加密）保护敏感数据。",
       "enable": "启用响应转换模块",
       "save": "保存响应转换设置",
       "enabled": "响应转换模块已启用。",
@@ -656,7 +656,7 @@
     "tooltips": {
       "name": "此前端监听器的易读名称。",
       "bindAddress": "要绑定的 IP 地址；使用 `0.0.0.0` 绑定所有接口。",
-      "port": "HAProxy 监听客户端连接的 TCP 端口。",
+      "port": "Angie 监听客户端连接的 TCP 端口。",
       "protocol": "客户端预期的七层协议（HTTP、TCP、gRPC、JSON-RPC）。",
       "defaultBackend": "没有规则匹配时流量路由到的后端。",
       "certificates": "在此监听器上向客户端展示的 TLS 证书。",
@@ -839,7 +839,7 @@
       "ssl": "SSL"
     },
     "tooltips": {
-      "name": "此后端池在 HAProxy 配置中的唯一标识符。",
+      "name": "此后端池在 Angie 配置中的唯一标识符。",
       "protocol": "后端服务器使用的七层协议（HTTP、TCP、gRPC、JSON-RPC、FastCGI）。",
       "fcgiApp": "后端协议为 FastCGI 时使用的 FastCGI 应用。",
       "algorithm": "负载均衡算法：roundrobin、leastconn、源哈希、基于 URI 等。",
@@ -854,7 +854,7 @@
       "timeoutQueue": "请求在后端队列中等待的最长时间。",
       "timeoutCheck": "健康检查探测完成超时时间。",
       "timeoutTunnel": "隧道/长连接超时时间。",
-      "httpReuse": "HAProxy 与后端之间的连接复用策略。",
+      "httpReuse": "Angie 与后端之间的连接复用策略。",
       "fullconn": "超过此连接数后新服务器加入轮转。",
       "stickTableSize": "粘性表中的最大条目数。",
       "stickTableExpire": "条目在粘性表中保留的时间。",
@@ -869,7 +869,7 @@
       "stickySessions": "使用 cookie 将返回的客户端路由到同一后端服务器。",
       "redispatch": "连接失败后将请求发送到另一台服务器。",
       "stickTable": "启用共享内存表以跟踪客户端状态。",
-      "serverName": "此服务器行在 HAProxy 配置中的唯一标识符。",
+      "serverName": "此服务器行在 Angie 配置中的唯一标识符。",
       "serverAddress": "后端服务器的主机名或 IP 地址。",
       "serverPort": "后端服务器监听的 TCP 端口。",
       "serverWeight": "负载均衡的相对权重；值越大接收的流量越多。",
@@ -893,8 +893,8 @@
       "serverCheckSsl": "健康检查探测使用 SSL。",
       "serverCheckSni": "SSL 健康检查期间发送的 SNI 值。",
       "serverCheckPort": "用于健康检查的端口，如果与服务器端口不同。",
-      "serverSendProxy": "向服务器发送 HAProxy PROXY 协议 v1 头。",
-      "serverSendProxyV2": "向服务器发送 HAProxy PROXY 协议 v2 头。",
+      "serverSendProxy": "向服务器发送 PROXY 协议 v1 头。",
+      "serverSendProxyV2": "向服务器发送 PROXY 协议 v2 头（仅限 TCP 监听器）。",
       "serverResolve": "在运行时使用配置的 DNS 解析器解析服务器地址。",
       "serverInitAddr": "首次 DNS 解析之前使用的初始地址列表。",
       "serverAgentCheck": "在服务器上启用代理检查以决定上/下线。",
@@ -1004,18 +1004,18 @@
     },
     "tooltips": {
       "backend": "此缓存配置应用到的后端。",
-      "memoryCache": "启用 HAProxy 的小对象内存缓存。",
+      "memoryCache": "在共享内存区域中启用 proxy_cache。",
       "totalMaxSize": "内存缓存总大小，以兆字节为单位（1-4095）。",
       "maxObjectSize": "可存储在内存缓存中的最大对象。",
       "maxAge": "对象在内存缓存中保持有效的时间，之后需要重新验证。",
       "maxSecondaryEntries": "每个对象的缓存变体数量，用于处理 Vary 头。",
       "processVary": "为不同的 Vary 头值缓存单独的副本。",
-      "rfc7234Compliance": "RFC 7234 合规（CDN 行为 — 建议禁用）。禁用时（默认），请求侧的 Cache-Control 和 Pragma 头会在内存缓存查找之前被移除，因此单个客户端的硬重载（发送 Cache-Control: no-cache）不会为所有人绕过共享缓存。启用时，HAProxy 严格遵循 RFC 7234，带有 Cache-Control: no-cache 的请求会绕过缓存。",
+      "rfc7234Compliance": "RFC 7234 合规（CDN 行为 — 建议禁用）。禁用时（默认），请求侧的 Cache-Control 和 Pragma 头会在内存缓存查找之前被移除，因此单个客户端的硬重载（发送 Cache-Control: no-cache）不会为所有人绕过共享缓存。启用时，Angie 严格遵循 RFC 7234，带有 Cache-Control: no-cache 的请求会绕过缓存。",
       "diskCache": "为较大对象启用文件支持的磁盘缓存。需要全局启用磁盘缓存。",
       "ttl": "磁盘缓存对象保持有效的时间。",
       "grace": "重新验证期间仍可提供过期磁盘缓存对象的时间。",
       "purge": "允许通过 BAN 请求使缓存失效。",
-      "memoryCacheCondition": "可选的 HAProxy ACL，必须同时为真才能应用内存缓存。",
+      "memoryCacheCondition": "缓存生效还必须为真的可选条件表达式 (ACL 语法)。",
       "matchType": "要匹配的请求或响应部分（路径、扩展名、方法、内容类型等）。",
       "pattern": "要匹配的模式，例如 /static/ 或 png。",
       "action": "缓存以存储响应，绕过以跳过缓存。",
@@ -1049,7 +1049,7 @@
         "description": "可选的内存缓存门控条件。",
         "show": "显示",
         "hide": "隐藏",
-        "memoryCacheCondition": "内存缓存条件 (可选 HAProxy ACL)",
+        "memoryCacheCondition": "缓存条件 (可选 ACL 表达式)",
         "memoryCacheConditionPlaceholder": "e.g. { path_beg /static/ }",
         "memoryCacheConditionHelp": "设置后，此条件与每条内存缓存规则进行 AND 运算。"
       },
@@ -1211,7 +1211,7 @@
       "dnsProvider": "用于 DNS-01 验证的 DNS 提供商。",
       "wildcard": "请求 *.domain 的通配符证书。",
       "autoRenew": "在证书过期前自动重新签发。",
-      "fullchain": "终端实体证书加上所有中间 CA，拼接在一起。HAProxy 提供此链。",
+      "fullchain": "终端实体证书加上所有中间 CA，拼接在一起。Angie 提供此链。",
       "privateKey": "证书的匹配私钥。",
       "chain": "可选的单独中间 CA 文件。如果中间证书已在完整链 PEM 中则留空。",
       "caCertificates": "一个或多个 CA 证书，拼接在一起。不应包含私钥。",
@@ -1707,7 +1707,7 @@
       "valuePlaceholder": "值 / 表达式",
       "enabled": "已启用",
       "remove": "移除",
-      "hint": "使用HAProxy sample fetch，例如 %[req.uri] 或 /var/www/app%[path]。"
+      "hint": "值可以使用 nginx 变量，例如 $request_uri。"
     },
     "failedToSaveFcgiApp": "保存FCGI应用失败",
     "tooltips": {
@@ -1722,7 +1722,7 @@
       "keepConnectionOpen": "跨请求重用FastCGI连接。",
       "connectionMultiplexing": "允许在单个FastCGI连接上进行多个请求。",
       "paramName": "传递给应用程序的FastCGI参数名称。",
-      "paramValue": "值或HAProxy sample-fetch表达式，例如 `%[req.uri]`。",
+      "paramValue": "值或 nginx 变量表达式，例如 `$request_uri`。",
       "paramEnabled": "是否发送此参数。"
     }
   },
@@ -1825,7 +1825,7 @@
       "action": "超出限制时采取的操作。阻止：使用配置的状态码立即拒绝请求。允许：让请求通过（用于将匹配的客户端从其他速率限制中豁免）。日志：计数并记录请求但不阻止。Tarpit：保持连接打开不响应，然后断开，并在配置的持续时间内保持客户端被阻止。挑战：将客户端重定向到CAPTCHA挑战页面；解决的挑战在配置的TTL内绕过速率限制。",
       "logAction": "记录速率限制决策。",
       "suppressRequestLog": "不将底层请求写入访问日志。",
-      "expression": "控制计数器何时递增的HAProxy stick-table / ACL表达式。",
+      "expression": "控制计数器何时递增的条件表达式 (ACL 语法)。",
       "advancedResponseCode": "返回给被阻止客户端的HTTP状态。",
       "urlPath": "表达式中使用的路径或模式。",
       "userAgent": "表达式中使用的User-Agent字符串或模式。",
@@ -1869,7 +1869,7 @@
       "code": "代码",
       "responsePageQueryString": "响应页面查询字符串",
       "responsePageQueryPlaceholder": "message=hello+world&foo=bar",
-      "responsePageQueryHelp": "参数在返回响应页面之前设置到请求上。使用HAProxy sample-fetch语法，如 %[url_param(message)] 或 %[query]。",
+      "responsePageQueryHelp": "参数可作为 {{name}} 占位符供错误页面模板使用。",
       "responsePageNote": "此重定向将直接返回所选自定义响应页面内容，而不是执行URL重定向。",
       "type": "类型",
       "typePermanent": "永久",
@@ -2112,8 +2112,8 @@
       "samples": "{{count}}个样本",
       "delete": "删除",
       "deleteAll": "删除已学习",
-      "confirmDelete": "删除 {{method}} {{path}}？下次 Apply 会将其从 HAProxy 中移除。匹配的流量会再次学习它。",
-      "confirmDeleteAll": "删除全部 {{count}} 个已学习模式？OpenAPI 模式会保留。下次 Apply 会将它们从 HAProxy 中移除。匹配的流量会再次学习它们。",
+      "confirmDelete": "删除 {{method}} {{path}}？下次 Apply 会将其从生成的包中移除。匹配的流量会再次学习它。",
+      "confirmDeleteAll": "删除全部 {{count}} 个已学习的模式？OpenAPI 模式保留。下次 Apply 会将其从生成的包中移除。匹配的流量会再次学习它们。",
       "deleted": "已删除 {{count}} 个已学习模式。",
       "failedToDelete": "删除模式失败。"
     },
@@ -2443,11 +2443,11 @@
       "inventoryBeacon": "清单信标",
       "inventoryBeaconHelp": "将 JS 信标注入 HTML 响应中，通过 Resource Timing API 收集所有已加载的资源。无论 CSP 模式如何，都提供完整的资源清单。",
       "beaconTrust": "信标信任",
-      "beaconTrustHelp": "在 Server-Timing 响应头中插入唯一 ID。信标 JS 读取它并与信标 POST 一起提交。HAProxy 验证该 ID 以证明 IP 收到了真实响应，然后将 IP 标记为风险评分的可信 IP。可以独立于资源跟踪启用。",
+      "beaconTrustHelp": "在 Server-Timing 响应头中插入唯一 ID。信标 JS 读取它并随信标 POST 提交。策略代理验证该 ID 以证明 IP 收到了真实响应，然后将该 IP 标记为可信以进行风险评分。可独立于资产跟踪启用。",
       "beaconEndpointPath": "信标端点路径",
       "beaconEndpointPathHelp": "信标 JS POST 资源列表的 URL 路径。",
       "beaconScriptPath": "信标脚本路径",
-      "beaconScriptPathHelp": "HAProxy 提供信标 JS 文件的 URL 路径。",
+      "beaconScriptPathHelp": "Angie 提供信标 JS 文件的 URL 路径。",
       "beaconContentTypes": "内容类型（逗号分隔）",
       "beaconContentTypesHelp": "仅注入具有这些 content-type 前缀的响应。默认值：text/html",
       "beaconPathPatterns": "路径模式（逗号分隔）",
@@ -2486,8 +2486,8 @@
   },
   "reqFpDecoder": {
     "title": "请求指纹解码器",
-    "label": "HTTP请求指纹 (17个字段)",
-    "placeholder": "7nQ_ge_11_01_nil_nil_0_0000_05_achru_0000_n_n_nil_n_200_1024",
+    "label": "HTTP请求指纹 (15个字段)",
+    "placeholder": "7nQ_ge_11_01_nil_nil_0_0000_05_achru_0000_n_n_nil_n",
     "decode": "解码",
     "invalidReqFp": "无效的请求指纹",
     "fields": {
@@ -2513,7 +2513,7 @@
   },
   "uniqueIdDecoder": {
     "title": "唯一ID解码器",
-    "label": "HAProxy唯一ID",
+    "label": "请求 ID",
     "placeholder": "0A010170:E18D_6A721294_1274:006A",
     "decode": "解码",
     "invalidUniqueId": "无效的唯一ID",
@@ -3032,7 +3032,7 @@
       "gatewayBackend": "Gateway Backend",
       "gatewayBackendPython": "Python (mcp-gateway)",
       "gatewayBackendRust": "Rust (mcp-gateway-rs)",
-      "gatewayBackendHelp": "Controls which gateway HAProxy routes MCP traffic to. Python runs on port 8081; Rust runs on port 8089. After switching, regenerate the HAProxy config and reload HAProxy for the change to take effect.",
+      "gatewayBackendHelp": "Controls which gateway Angie routes MCP traffic to. Python runs on port 8081; Rust runs on port 8089. After switching, apply the config for the change to take effect.",
       "saveSettings": "保存设置",
       "settingsSaved": "设置已保存。",
       "saveSettingsFailed": "保存设置失败",
@@ -3174,8 +3174,8 @@
     }
   },
   "systemTables": {
-    "title": "HAProxy 粘性表",
-    "description": "查看和管理 HAProxy 粘性表（速率限制计数器、信标信任、会话亲和性）。大表在服务器端分页并缓存。",
+    "title": "边缘状态表",
+    "description": "查看和管理边缘状态表（速率限制计数器、信标信任、会话亲和性）。大型表在服务器端分页和缓存。",
     "tableName": "表",
     "type": "类型",
     "size": "容量",
@@ -3196,7 +3196,7 @@
     "tableCleared": "表已清除。",
     "clearFailed": "清除条目失败。",
     "noEntries": "此表中没有条目。",
-    "noTables": "未找到粘性表。HAProxy 可能未运行或统计套接字不可用。",
+    "noTables": "未找到状态表。Angie 或策略代理可能未在运行。",
     "showing": "显示 {{from}}-{{to}}，共 {{total}}",
     "pageOf": "第 {{page}} 页，共 {{total}} 页",
     "expiresAt": "过期时间"
@@ -3248,23 +3248,23 @@
     "applySuccess": "配置已应用到所有实例。",
     "applyFailed": "配置在一个或多个实例上应用失败。",
     "configSaved": "HA配置已保存。",
-    "haproxyInstances": "HAProxy实例",
+    "haproxyInstances": "Angie实例",
     "valkeyNodes": "Valkey节点",
     "corazaInstances": "Coraza SPOA实例",
-    "noInstances": "未配置HAProxy实例。",
+    "noInstances": "未配置Angie实例。",
     "noValkeyNodes": "未找到Valkey节点。",
     "noCorazaInstances": "未找到Coraza实例。",
     "connections": "连接",
     "configEditor": "配置",
     "topology": "拓扑",
     "peerPort": "Peer端口",
-    "haproxyReplicas": "HAProxy副本",
+    "haproxyReplicas": "Angie副本",
     "valkeyReplicas": "Valkey副本",
     "corazaReplicas": "Coraza副本",
     "sentinelEnabled": "启用Valkey Sentinel",
     "sentinelService": "Sentinel服务名",
     "sentinelHosts": "Sentinel主机",
-    "instanceEditor": "HAProxy实例",
+    "instanceEditor": "Angie实例 (receiver API)",
     "keepalived": "Keepalived",
     "vip": "虚拟IP (VIP)",
     "interface": "接口",
@@ -3301,7 +3301,7 @@
     "addCustomOption": "+ 添加自定义选项",
     "tooltips": {
       "target": "输出位置：主节或 bind 行。",
-      "directive": "HAProxy 关键字，如 tune.bufsize。",
+      "directive": "Angie 指令，如 client_max_body_size、keepalive 或 hash。",
       "value": "指令的参数或值；对于布尔或仅默认选项留空。",
       "enabled": "在生成的配置中启用/禁用此选项。"
     }

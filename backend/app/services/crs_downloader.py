@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 
 from ..core.config import get_settings
 from ..models.models import Setting
+from .rx_normalize import normalize_rx_tree
 from .settings import get_setting, set_setting
 
 logger = logging.getLogger(__name__)
@@ -155,6 +156,17 @@ def download_crs(db: Session, created_by: str | None = None) -> dict[str, Any]:
         _extract_zip(zip_bytes, dest)
     except Exception as exc:
         return {"ok": False, "version": version, "file_hash": file_hash, "error": f"Extraction failed: {exc}"}
+
+    # Stock CRS uses PCRE-isms the Rust rule engine (zentinel-modsec)
+    # rejects: literal `{` outside counted repetitions and `\<punct>`
+    # escapes inside character classes. Normalize the extracted rules so
+    # every @rx pattern parses — the rewrites are PCRE-identical too.
+    try:
+        rx_subs = normalize_rx_tree(dest)
+        if rx_subs:
+            logger.info("normalized %d @rx pattern(s) for the Rust rule engine in %s", rx_subs, dest)
+    except Exception as exc:
+        logger.warning("rx normalization skipped for %s: %s", dest, exc)
 
     snapshot_id = _next_snapshot_id(db)
     snapshot_data = {

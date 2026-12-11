@@ -475,7 +475,7 @@
     },
     "reqFp": {
       "title": "HTTP Request Fingerprinting",
-      "description": "Computes a 17-field HTTP request/response fingerprint stored in <code>txn.req_fp</code>. Available for custom log formats and headers via <code>%[var(txn.req_fp)]</code>.",
+      "description": "Computes a 15-field HTTP request fingerprint exposed as the <code>$xngin_req_fp</code> variable for use in custom log formats and headers.",
       "enable": "Enable request fingerprinting",
       "requiredByApiArmor": "Required by API Armor. Disabling will also prevent API Armor from being enabled.",
       "save": "Save Request Fingerprinting Setting",
@@ -2719,8 +2719,8 @@
   },
   "reqFpDecoder": {
     "title": "Request Fingerprint Decoder",
-    "label": "HTTP request fingerprint (17 fields)",
-    "placeholder": "7nQ_ge_11_01_nil_nil_0_0000_05_achru_0000_n_n_nil_n_200_1024",
+    "label": "HTTP request fingerprint (15 fields)",
+    "placeholder": "7nQ_ge_11_01_nil_nil_0_0000_05_achru_0000_n_n_nil_n",
     "decode": "Decode",
     "invalidReqFp": "Invalid request fingerprint",
     "fields": {

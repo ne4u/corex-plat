@@ -76,7 +76,7 @@
     "filterLogs": "लॉग फ़िल्टर करें...",
     "linesCount": "{{total}} में से {{filtered}} पंक्तियां",
     "filteredCount": "(फ़िल्टर किए गए: {{nonJson}} गैर-json{{controlSuffix}})",
-    "noLogsCaptured": "कोई लॉग कैप्चर नहीं किए गए। सुनिश्चित करें कि लॉगिंग सक्षम है और haproxy कंटेनर चल रहा है।",
+    "noLogsCaptured": "कोई लॉग कैप्चर नहीं किए गए। सुनिश्चित करें कि लॉगिंग सक्षम है और angie कंटेनर चल रहा है।",
     "noLogsMatchFilter": "कोई लॉग फ़िल्टर से मेल नहीं खाते।",
     "tableHeaders": {
       "timestamp": "टाइमस्टैम्प",
@@ -95,7 +95,7 @@
       "backend": "बैकएंड",
       "backendTooltip": "बैकएंड सर्वर द्वारा लौटाई गई स्थिति",
       "edge": "फ्रंटएंड",
-      "edgeTooltip": "HAProxy द्वारा उत्पन्न स्थिति (सुरक्षा नियम, दर सीमा, WAF, कोई बैकएंड नहीं, आदि)"
+      "edgeTooltip": "Angie द्वारा उत्पन्न स्थिति (सुरक्षा नियम, दर सीमा, WAF, कोई बैकएंड नहीं, आदि)"
     },
     "expandedFields": {
       "fullPath": "पूरा पाथ:",
@@ -174,7 +174,7 @@
       "checking": "जाँच हो रही है…",
       "sources": "लॉग स्रोत",
       "sourcesHint": "चुनें कि Vector कौन-से लॉग फ़ीड उपभोग करता है।",
-      "source_corex": "coreX (HAProxy)",
+      "source_corex": "coreX (Angie)",
       "source_waf": "WAF (Coraza)",
       "source_mcp": "MCP गेटवे",
       "applyHint": "परिवर्तन अगले कॉन्फ़िग लागू करने के बाद प्रभावी होंगे।",
@@ -400,7 +400,7 @@
       "description": "कस्टम प्रतिक्रिया पृष्ठ सामग्री {{placeholder}} प्लेसहोल्डर का समर्थन करती है। coreX पृष्ठ परोसे जाने पर उन्हें लाइव अनुरोध मानों से बदल देता है। उदाहरण के लिए, WAF या अन्य ब्लॉक पृष्ठ में {{requestId}} जोड़ने से आप घटना को पूरे coreX लॉग के साथ सहसंबद्ध कर सकते हैं।",
       "common": "Common variables:",
       "vars": {
-        "requestId": "unique request ID (HAProxy's unique-id)",
+        "requestId": "unique request ID",
         "clientIp": "client IP address",
         "clientPort": "client TCP port",
         "method": "HTTP विधि",
@@ -416,7 +416,7 @@
         "rateLimitWindow": "rate limit window in seconds (e.g. \"60\"), available on 429 rate limit pages",
         "rateLimitDuration": "block duration in seconds (e.g. \"300\"), 0 if no block duration"
       },
-      "advanced": "कोई भी अन्य {{name}} लेन-देन चर %[var(txn.name)] के रूप में माना जाता है। आप सीधे HAProxy sample-fetch सिंटैक्स का उपयोग भी कर सकते हैं, जैसे %[req.hdr(X-Custom)]।"
+      "advanced": "कोई भी अन्य {{name}} पॉलिसी एजेंट द्वारा रिज़ॉल्व किए गए request/verdict वेरिएबल नाम के रूप में माना जाता है।"
     },
     "actions": {
       "preview": "पूर्वावलोकन"
@@ -475,7 +475,7 @@
     },
     "reqFp": {
       "title": "HTTP अनुरोध फिंगरप्रिंटिंग",
-      "description": "<code>txn.req_fp</code> में संग्रहीत 17-फील्ड HTTP अनुरोध/प्रतिक्रिया फिंगरप्रिंट की गणना करता है। <code>%[var(txn.req_fp)]</code> के माध्यम से कस्टम लॉग प्रारूपों और हेडर के लिए उपलब्ध।",
+      "description": "<code>$xngin_req_fp</code> में संग्रहीत 15-फील्ड HTTP अनुरोध फिंगरप्रिंट की गणना करता है। <code>$xngin_req_fp</code> के माध्यम से कस्टम लॉग प्रारूपों और हेडर के लिए उपलब्ध।",
       "enable": "अनुरोध फिंगरप्रिंटिंग सक्षम करें",
       "save": "अनुरोध फिंगरप्रिंटिंग सेटिंग सहेजें",
       "enabled": "अनुरोध फिंगरप्रिंटिंग सक्षम की गई।",
@@ -508,7 +508,7 @@
     },
     "compression": {
       "title": "प्रतिक्रिया संपीड़न",
-      "description": "haproxy-compression Rust Lua मॉड्यूल के माध्यम से brotli और zstd प्रतिक्रिया संपीड़न एल्गोरिथ्म सक्षम करता है। सक्षम होने पर, एल्गोरिथ्म बैकएंड एडिटर में प्रति-बैकएंड चयन योग्य हो जाता है। gzip और deflate हमेशा उपलब्ध (नेटिव) रहते हैं और इन टॉगल की आवश्यकता नहीं होती।",
+      "description": "Angie के नेटिव मॉड्यूल के माध्यम से brotli और zstd रिस्पॉन्स कम्प्रेशन सक्षम करता है। सक्षम होने पर, एल्गोरिथम बैकएंड एडिटर में प्रति-बैकएंड चयन योग्य हो जाता है। gzip और deflate हमेशा उपलब्ध हैं और इन टॉगल की आवश्यकता नहीं है।",
       "enable": "brotli + zstd संपीड़न मॉड्यूल सक्षम करें",
       "save": "संपीड़न सेटिंग सहेजें",
       "enabled": "संपीड़न मॉड्यूल सक्षम किया गया।",
@@ -526,7 +526,7 @@
     },
     "respTransform": {
       "title": "प्रतिक्रिया ट्रांसफ़ॉर्म",
-      "description": "haproxy-resp-transform Rust Lua मॉड्यूल के माध्यम से प्रतिक्रिया बॉडी पुनर्लेखन, इंजेक्शन और द्विदिश मास्क/अनमास्क सक्षम करता है। सक्षम होने पर, ट्रांसफ़ॉर्म नियम प्रतिक्रिया ट्रांसफ़ॉर्म पृष्ठ पर प्रति-बैकएंड कॉन्फ़िगर करने योग्य हो जाते हैं। मास्क मोड संवेदनशील डेटा सुरक्षा के लिए Valkey (टोकननाइज़) या AES-256-GCM (एन्क्रिप्ट) का उपयोग करता है।",
+      "description": "पॉलिसी एजेंट के अंदर रिस्पॉन्स बॉडी रीराइटिंग, इंजेक्शन और द्विदिश मास्क/अनमास्क सक्षम करता है। सक्षम होने पर, ट्रांसफ़ॉर्म नियम रिस्पॉन्स ट्रांसफ़ॉर्म पेज पर प्रति-बैकएंड कॉन्फ़िगरेबल हो जाते हैं। मास्क मोड संवेदनशील डेटा सुरक्षा के लिए Valkey (टोकनाइज़) या AES-256-GCM (एन्क्रिप्ट) का उपयोग करता है।",
       "enable": "प्रतिक्रिया ट्रांसफ़ॉर्म मॉड्यूल सक्षम करें",
       "save": "प्रतिक्रिया ट्रांसफ़ॉर्म सेटिंग सहेजें",
       "enabled": "प्रतिक्रिया ट्रांसफ़ॉर्म मॉड्यूल सक्षम किया गया।",
@@ -656,7 +656,7 @@
     "tooltips": {
       "name": "इस फ्रंटएंड लिसनर के लिए मानव-पठनीय नाम।",
       "bindAddress": "बाइंड करने के लिए IP पता; सभी इंटरफ़ेस के लिए `0.0.0.0` का उपयोग करें।",
-      "port": "TCP पोर्ट जिस पर HAProxy क्लाइंट कनेक्शन सुनता है।",
+      "port": "TCP पोर्ट जिस पर Angie क्लाइंट कनेक्शन सुनता है।",
       "protocol": "क्लाइंट से अपेक्षित लेयर-7 प्रोटोकॉल (HTTP, TCP, gRPC, JSON-RPC)।",
       "defaultBackend": "बैकएंड जिस पर ट्रैफ़िक भेजा जाता है जब कोई नियम मेल नहीं खाता।",
       "certificates": "इस लिसनर पर क्लाइंट को प्रस्तुत किए जाने वाले TLS प्रमाणपत्र।",
@@ -839,7 +839,7 @@
       "ssl": "SSL"
     },
     "tooltips": {
-      "name": "HAProxy कॉन्फ़िगरेशन में इस बैकएंड पूल के लिए अद्वितीय पहचानकर्ता।",
+      "name": "Angie कॉन्फ़िगरेशन में इस बैकएंड पूल के लिए अद्वितीय पहचानकर्ता।",
       "protocol": "लेयर-7 प्रोटोकॉल जो बैकएंड सर्वर बोलते हैं (HTTP, TCP, gRPC, JSON-RPC, FastCGI)।",
       "fcgiApp": "FastCGI एप्लिकेशन जो उपयोग होता है जब बैकएंड प्रोटोकॉल FastCGI है।",
       "algorithm": "लोड-बैलेंसिंग एल्गोरिथम: roundrobin, leastconn, source hashing, URI-आधारित, आदि।",
@@ -854,7 +854,7 @@
       "timeoutQueue": "अधिकतम समय जो एक अनुरोध बैकएंड क्यू में प्रतीक्षा करता है।",
       "timeoutCheck": "हेल्थ चेक प्रोब पूरा होने का टाइमआउट।",
       "timeoutTunnel": "टनल / लंबे जीवन वाले कनेक्शन का टाइमआउट।",
-      "httpReuse": "HAProxy और बैकएंड के बीच कनेक्शन पुनः उपयोग रणनीति।",
+      "httpReuse": "Angie और बैकएंड के बीच कनेक्शन पुनः उपयोग रणनीति।",
       "fullconn": "कनेक्शनों की संख्या जिसके बाद नए सर्वर रोटेशन में जोड़े जाते हैं।",
       "stickTableSize": "स्टिक टेबल में प्रविष्टियों की अधिकतम संख्या।",
       "stickTableExpire": "प्रविष्टियाँ स्टिक टेबल में कितनी देर रहती हैं।",
@@ -869,7 +869,7 @@
       "stickySessions": "कुकी का उपयोग करके वापस आने वाले क्लाइंट को उसी बैकएंड सर्वर पर रूट करें।",
       "redispatch": "कनेक्शन विफलता के बाद अनुरोध को दूसरे सर्वर पर भेजें।",
       "stickTable": "क्लाइंट स्थिति ट्रैक करने के लिए साझा इन-मेमोरी टेबल सक्षम करें।",
-      "serverName": "HAProxy कॉन्फ़िगरेशन में इस सर्वर लाइन के लिए अद्वितीय पहचानकर्ता।",
+      "serverName": "Angie कॉन्फ़िगरेशन में इस सर्वर लाइन के लिए अद्वितीय पहचानकर्ता।",
       "serverAddress": "बैकएंड सर्वर का होस्टनेम या IP पता।",
       "serverPort": "TCP पोर्ट जिस पर बैकएंड सर्वर सुन रहा है।",
       "serverWeight": "लोड बैलेंसिंग के लिए सापेक्ष वज़न; उच्च मान अधिक ट्रैफ़िक प्राप्त करते हैं।",
@@ -893,8 +893,8 @@
       "serverCheckSsl": "हेल्थ चेक प्रोब के लिए SSL का उपयोग करें।",
       "serverCheckSni": "SSL हेल्थ चेक के दौरान भेजने के लिए SNI मान।",
       "serverCheckPort": "हेल्थ चेक के लिए उपयोग किया जाने वाला पोर्ट, यदि सर्वर पोर्ट से भिन्न है।",
-      "serverSendProxy": "सर्वर को HAProxy PROXY प्रोटोकॉल v1 हेडर भेजें।",
-      "serverSendProxyV2": "सर्वर को HAProxy PROXY प्रोटोकॉल v2 हेडर भेजें।",
+      "serverSendProxy": "सर्वर को PROXY प्रोटोकॉल v1 हेडर भेजें।",
+      "serverSendProxyV2": "सर्वर को PROXY प्रोटोकॉल v2 हेडर भेजें (केवल TCP लिसनर)।",
       "serverResolve": "कॉन्फ़िगर किए गए DNS रिज़ॉल्वर का उपयोग करके रनटाइम पर सर्वर पता रिज़ॉल्व करें।",
       "serverInitAddr": "पहले DNS रिज़ॉल्यूशन से पहले उपयोग की जाने वाली प्रारंभिक पता सूची।",
       "serverAgentCheck": "सर्वर पर अप/डाउन निर्णय के लिए एजेंट चेक सक्षम करें।",
@@ -1004,18 +1004,18 @@
     },
     "tooltips": {
       "backend": "बैकएंड जिसकी प्रतिक्रियाओं पर यह कैश कॉन्फ़िगरेशन लागू होता है।",
-      "memoryCache": "HAProxy का छोटे-ऑब्जेक्ट इन-मेमोरी कैश सक्षम करें।",
+      "memoryCache": "साझा मेमोरी ज़ोन में proxy_cache सक्षम करें।",
       "totalMaxSize": "कुल मेमोरी कैश आकार मेगाबाइट्स में (1-4095)।",
       "maxObjectSize": "सबसे बड़ा ऑब्जेक्ट जो मेमोरी कैश में संग्रहीत किया जा सकता है।",
       "maxAge": "समय जो एक ऑब्जेक्ट मेमोरी कैश में मान्य रहता है, पुनः-सत्यापन से पहले।",
       "maxSecondaryEntries": "Vary-header हैंडलिंग के लिए प्रति ऑब्जेक्ट कैश किए गए संस्करणों की संख्या।",
       "processVary": "अलग-अलग Vary हेडर मानों के लिए अलग प्रतियाँ कैश करें।",
-      "rfc7234Compliance": "RFC 7234 अनुपालन (CDN व्यवहार — अनुशंसित अक्षम)। जब अक्षम (डिफ़ॉल्ट), अनुरोध-पक्ष Cache-Control और Pragma हेडर मेमोरी कैश लुकअप से पहले हटा दिए जाते हैं, इसलिए एक क्लाइंट का हार्ड-रीलोड (जो Cache-Control: no-cache भेजता है) सभी के लिए साझा कैश को बायपास नहीं करता। जब सक्षम, HAProxy RFC 7234 का सख्ती से पालन करता है और Cache-Control: no-cache वाला अनुरोध कैश को बायपास करता है।",
+      "rfc7234Compliance": "RFC 7234 अनुपालन (CDN व्यवहार — अनुशंसित अक्षम)। जब अक्षम (डिफ़ॉल्ट), अनुरोध-पक्ष Cache-Control और Pragma हेडर मेमोरी कैश लुकअप से पहले हटा दिए जाते हैं, इसलिए एक क्लाइंट का हार्ड-रीलोड (जो Cache-Control: no-cache भेजता है) सभी के लिए साझा कैश को बायपास नहीं करता। जब सक्षम, Angie RFC 7234 का सख्ती से पालन करता है और Cache-Control: no-cache वाला अनुरोध कैश को बायपास करता है।",
       "diskCache": "बड़े ऑब्जेक्ट्स के लिए फ़ाइल-आधारित डिस्क कैश सक्षम करें। डिस्क कैश का वैश्विक रूप से सक्षम होना आवश्यक है।",
       "ttl": "डिस्क-कैश किए गए ऑब्जेक्ट्स कितनी देर मान्य रहते हैं।",
       "grace": "कितनी देर पुराने डिस्क-कैश किए गए ऑब्जेक्ट्स पुनः-सत्यापन के दौरान परोसे जा सकते हैं।",
       "purge": "BAN अनुरोधों के माध्यम से कैश अमान्यीकरण की अनुमति दें।",
-      "memoryCacheCondition": "वैकल्पिक HAProxy ACL जो मेमोरी कैशिंग लागू होने के लिए सत्य होना चाहिए।",
+      "memoryCacheCondition": "वैकल्पिक शर्त अभिव्यक्ति (ACL सिंटैक्स) जो कैशिंग लागू होने के लिए भी सत्य होनी चाहिए।",
       "matchType": "अनुरोध या प्रतिक्रिया का कौन-सा भाग मैच करना है (path, extension, method, content-type, आदि)।",
       "pattern": "मैच करने के लिए पैटर्न, जैसे /static/ या png।",
       "action": "प्रतिक्रिया संग्रहीत करने के लिए Cache, कैशिंग छोड़ने के लिए Bypass।",
@@ -1049,7 +1049,7 @@
         "description": "Optional memory-cache gating condition. Most setups can leave this hidden.",
         "show": "दिखाएं",
         "hide": "छुपाएं",
-        "memoryCacheCondition": "Memory Cache Condition (optional HAProxy ACL)",
+        "memoryCacheCondition": "Cache Condition (optional ACL expression)",
         "memoryCacheConditionPlaceholder": "e.g. { path_beg /static/ }",
         "memoryCacheConditionHelp": "When set, this condition is ANDed onto every memory cache rule. It does not apply to disk cache."
       },
@@ -1211,7 +1211,7 @@
       "dnsProvider": "DNS-01 सत्यापन के लिए उपयोग किया जाने वाला DNS प्रदाता।",
       "wildcard": "*.domain के लिए वाइल्डकार्ड प्रमाणपत्र अनुरोध करें।",
       "autoRenew": "प्रमाणपत्र समाप्त होने से पहले स्वतः पुनः-जारी करें।",
-      "fullchain": "एंड-एंटिटी प्रमाणपत्र और सभी इंटरमीडिएट CA, जोड़े गए। HAProxy इस चेन को परोसता है।",
+      "fullchain": "एंड-एंटिटी प्रमाणपत्र और सभी इंटरमीडिएट CA, जोड़े गए। Angie इस चेन को परोसता है।",
       "privateKey": "प्रमाणपत्र के लिए मेल खाती निजी कुंजी।",
       "chain": "वैकल्पिक अलग इंटरमीडिएट CA फ़ाइल। यदि इंटरमीडिएट पहले से फुलचेन PEM में हैं तो रिक्त छोड़ें।",
       "caCertificates": "एक या अधिक CA प्रमाणपत्र, जोड़े गए। कोई निजी कुंजी शामिल नहीं होनी चाहिए।",
@@ -1707,7 +1707,7 @@
       "valuePlaceholder": "मान / अभिव्यक्ति",
       "enabled": "सक्षम",
       "remove": "हटाएं",
-      "hint": "HAProxy सैंपल फेच का उपयोग करें, जैसे %[req.uri] या /var/www/app%[path]."
+      "hint": "मान nginx वेरिएबल का उपयोग कर सकते हैं, जैसे $request_uri।"
     },
     "failedToSaveFcgiApp": "FCGI एप्लिकेशन सहेजने में विफल",
     "tooltips": {
@@ -1722,7 +1722,7 @@
       "keepConnectionOpen": "अनुरोधों के बीच FastCGI कनेक्शन का पुनः उपयोग करें।",
       "connectionMultiplexing": "एकल FastCGI कनेक्शन पर कई अनुरोधों की अनुमति दें।",
       "paramName": "एप्लिकेशन को पास किए गए FastCGI पैरामीटर का नाम।",
-      "paramValue": "मान या HAProxy सैंपल-फेच अभिव्यक्ति, जैसे `%[req.uri]`।",
+      "paramValue": "मान या nginx वेरिएबल अभिव्यक्ति, जैसे `$request_uri`।",
       "paramEnabled": "क्या यह पैरामीटर भेजा जाता है।"
     }
   },
@@ -1825,7 +1825,7 @@
       "action": "सीमा पार होने पर की जाने वाली क्रिया। ब्लॉक: कॉन्फ़िगर किए गए स्टेटस कोड के साथ अनुरोध तुरंत अस्वीकार करें। अनुमति दें: अनुरोध को पास होने दें (मेल खाते क्लाइंट्स को अन्य रेट सीमाओं से छूट देने के लिए उपयोग करें)। लॉग करें: अनुरोध को गिनें और लॉग करें लेकिन ब्लॉक न करें। Tarpit: बिना उत्तर दिए कनेक्शन खुला रखें, फिर उसे छोड़ें, और क्लाइंट को कॉन्फ़िगर की गई अवधि के लिए ब्लॉक रखें। चुनौती: क्लाइंट को CAPTCHA चुनौती पेज पर रीडायरेक्ट करें; हल की गई चुनौतियाँ कॉन्फ़िगर किए गए TTL के लिए रेट लिमिटिंग को बायपास करती हैं।",
       "logAction": "रेट-लिमिटिंग निर्णय लॉग करें।",
       "suppressRequestLog": "अंतर्निहित अनुरोध को एक्सेस लॉग में न लिखें।",
-      "expression": "HAProxy stick-table / ACL अभिव्यक्ति जो नियंत्रित करती है कि काउंटर कब बढ़ता है।",
+      "expression": "शर्त अभिव्यक्ति (ACL सिंटैक्स) जो नियंत्रित करती है कि काउंटर कब बढ़े।",
       "advancedResponseCode": "ब्लॉक किए गए क्लाइंट्स को लौटाया गया HTTP स्टेटस।",
       "urlPath": "अभिव्यक्ति में उपयोग किया गया पथ या पैटर्न।",
       "userAgent": "अभिव्यक्ति में उपयोग किया गया User-Agent स्ट्रिंग या पैटर्न।",
@@ -1869,7 +1869,7 @@
       "code": "कोड",
       "responsePageQueryString": "रिस्पॉन्स पेज क्वेरी स्ट्रिंग",
       "responsePageQueryPlaceholder": "message=hello+world&foo=bar",
-      "responsePageQueryHelp": "रिस्पॉन्स पेज लौटाए जाने से पहले अनुरोध पर पैरामीटर सेट किए जाते हैं। HAProxy सैंपल-फेच सिंटैक्स का उपयोग करें जैसे %[url_param(message)] या %[query]।",
+      "responsePageQueryHelp": "पैरामीटर {{name}} प्लेसहोल्डर के रूप में एरर पेज टेम्पलेट के लिए उपलब्ध हैं।",
       "responsePageNote": "यह रीडायरेक्ट URL रीडायरेक्ट करने के बजाय चयनित कस्टम रिस्पॉन्स पेज सामग्री को सीधे लौटाएगा।",
       "type": "प्रकार",
       "typePermanent": "स्थायी",
@@ -2112,8 +2112,8 @@
       "samples": "{{count}} नमूने",
       "delete": "हटाएं",
       "deleteAll": "सीखी गई हटाएं",
-      "confirmDelete": "{{method}} {{path}} हटाएं? अगला Apply इसे HAProxy से हटा देता है। मेल खाता ट्रैफ़िक इसे फिर सीखता है।",
-      "confirmDeleteAll": "सभी {{count}} सीखी गई स्कीमा हटाएं? OpenAPI स्कीमा रहती हैं। अगला Apply उन्हें HAProxy से हटा देता है। मेल खाता ट्रैफ़िक उन्हें फिर सीखता है।",
+      "confirmDelete": "{{method}} {{path}} हटाएं? अगला Apply इसे जनरेटेड बंडल से हटा देता है। मेल खाता ट्रैफ़िक इसे फिर से सीखता है।",
+      "confirmDeleteAll": "सभी {{count}} सीखे गए स्कीमा हटाएं? OpenAPI स्कीमा बने रहते हैं। अगला Apply उन्हें जनरेटेड बंडल से हटा देता है। मेल खाता ट्रैफ़िक उन्हें फिर से सीखता है।",
       "deleted": "{{count}} सीखी गई स्कीमा हटाई गईं।",
       "failedToDelete": "स्कीमा हटाना विफल रहा।"
     },
@@ -2443,11 +2443,11 @@
       "inventoryBeacon": "इन्वेंटरी बीकन",
       "inventoryBeaconHelp": "HTML प्रतिक्रियाओं में एक JS बीकन इंजेक्ट करता है जो Resource Timing API के माध्यम से सभी लोड किए गए संसाधनों को एकत्र करता है। CSP मोड की परवाह किए बिना संसाधनों की पूरी इन्वेंटरी प्रदान करता है।",
       "beaconTrust": "बीकन ट्रस्ट",
-      "beaconTrustHelp": "Server-Timing प्रतिक्रिया शीर्षलेख में एक अद्वितीय ID सम्मिलित करता है। बीकन JS इसे पढ़ता है और बीकन POST के साथ सबमिट करता है। HAProxy ID को मान्य करता है ताकि यह सिद्ध हो सके कि IP को वास्तविक प्रतिक्रिया प्राप्त हुई, फिर जोखिम स्कोरिंग के लिए IP को विश्वसनीय के रूप में चिह्नित करता है। इसे संसाधन ट्रैकिंग से स्वतंत्र रूप से सक्षम किया जा सकता है।",
+      "beaconTrustHelp": "Server-Timing रिस्पॉन्स हेडर में एक अद्वितीय ID डालता है। बीकन JS इसे पढ़ता है और बीकन POST के साथ सबमिट करता है। पॉलिसी एजेंट ID को मान्य करता है यह सिद्ध करने के लिए कि IP को वास्तविक रिस्पॉन्स मिला, फिर IP को जोखिम स्कोरिंग के लिए विश्वसनीय के रूप में चिह्नित करता है। एसेट ट्रैकिंग से स्वतंत्र रूप से सक्षम किया जा सकता है।",
       "beaconEndpointPath": "बीकन एंडपॉइंट पथ",
       "beaconEndpointPathHelp": "URL पथ जिस पर बीकन JS संसाधन सूचियां POST करता है।",
       "beaconScriptPath": "बीकन स्क्रिप्ट पथ",
-      "beaconScriptPathHelp": "URL पथ जहाँ से HAProxy बीकन JS फ़ाइल परोसता है।",
+      "beaconScriptPathHelp": "URL पथ जहाँ से Angie बीकन JS फ़ाइल परोसता है।",
       "beaconContentTypes": "सामग्री प्रकार (अल्पविराम से अलग)",
       "beaconContentTypesHelp": "केवल इन content-type प्रीफ़िक्स वाली प्रतिक्रियाओं में इंजेक्ट करें। डिफ़ॉल्ट: text/html",
       "beaconPathPatterns": "पथ पैटर्न (अल्पविराम से अलग)",
@@ -2486,8 +2486,8 @@
   },
   "reqFpDecoder": {
     "title": "अनुरोध फ़िंगरप्रिंट डिकोडर",
-    "label": "HTTP अनुरोध फ़िंगरप्रिंट (17 फ़ील्ड्स)",
-    "placeholder": "7nQ_ge_11_01_nil_nil_0_0000_05_achru_0000_n_n_nil_n_200_1024",
+    "label": "HTTP अनुरोध फ़िंगरप्रिंट (15 फ़ील्ड्स)",
+    "placeholder": "7nQ_ge_11_01_nil_nil_0_0000_05_achru_0000_n_n_nil_n",
     "decode": "डिकोड करें",
     "invalidReqFp": "अमान्य अनुरोध फ़िंगरप्रिंट",
     "fields": {
@@ -2513,7 +2513,7 @@
   },
   "uniqueIdDecoder": {
     "title": "यूनिक ID डिकोडर",
-    "label": "HAProxy यूनिक ID",
+    "label": "रिक्वेस्ट ID",
     "placeholder": "0A010170:E18D_6A721294_1274:006A",
     "decode": "डिकोड करें",
     "invalidUniqueId": "अमान्य यूनिक ID",
@@ -3032,7 +3032,7 @@
       "gatewayBackend": "Gateway Backend",
       "gatewayBackendPython": "Python (mcp-gateway)",
       "gatewayBackendRust": "Rust (mcp-gateway-rs)",
-      "gatewayBackendHelp": "Controls which gateway HAProxy routes MCP traffic to. Python runs on port 8081; Rust runs on port 8089. After switching, regenerate the HAProxy config and reload HAProxy for the change to take effect.",
+      "gatewayBackendHelp": "Controls which gateway Angie routes MCP traffic to. Python runs on port 8081; Rust runs on port 8089. After switching, apply the config for the change to take effect.",
       "saveSettings": "सेटिंग्स सहेजें",
       "settingsSaved": "सेटिंग्स सहेजी गईं।",
       "saveSettingsFailed": "सेटिंग्स सहेजना विफल",
@@ -3174,8 +3174,8 @@
     }
   },
   "systemTables": {
-    "title": "HAProxy स्टिक टेबल्स",
-    "description": "HAProxy स्टिक टेबल्स देखें और प्रबंधित करें (रेट-लिमिट काउंटर, बीकन ट्रस्ट, सत्र एफिनिटी)। बड़ी टेबल्स सर्वर-साइड पर पेजिनेटेड और कैश्ड होती हैं।",
+    "title": "एज स्टेट टेबल्स",
+    "description": "एज स्टेट टेबल्स देखें और प्रबंधित करें (रेट-लिमिट काउंटर, बीकन ट्रस्ट, सेशन एफिनिटी)। बड़ी टेबल्स सर्वर-साइड पेजिनेट और कैश होती हैं।",
     "tableName": "टेबल",
     "type": "प्रकार",
     "size": "आकार",
@@ -3196,7 +3196,7 @@
     "tableCleared": "टेबल साफ़ कर दी गई।",
     "clearFailed": "प्रविष्टि साफ़ करने में विफल।",
     "noEntries": "इस टेबल में कोई प्रविष्टि नहीं।",
-    "noTables": "कोई स्टिक टेबल नहीं मिली। HAProxy चल नहीं रहा है या सांख्यिकी सॉकेट अनुपलब्ध है।",
+    "noTables": "कोई स्टेट टेबल नहीं मिली। Angie या पॉलिसी एजेंट चल नहीं रहा हो सकता है।",
     "showing": "{{total}} में से {{from}}-{{to}} दिखा रहा है",
     "pageOf": "पृष्ठ {{page}} / {{total}}",
     "expiresAt": "समाप्ति समय"
@@ -3248,23 +3248,23 @@
     "applySuccess": "कॉन्फ़िगरेशन सभी इंस्टेंस पर लागू की गई।",
     "applyFailed": "एक या अधिक इंस्टेंस पर कॉन्फ़िग लागू करना विफल।",
     "configSaved": "HA कॉन्फ़िगरेशन सहेजी गई।",
-    "haproxyInstances": "HAProxy इंस्टेंस",
+    "haproxyInstances": "Angie इंस्टेंस",
     "valkeyNodes": "Valkey नोड्स",
     "corazaInstances": "Coraza SPOA इंस्टेंस",
-    "noInstances": "कोई HAProxy इंस्टेंस कॉन्फ़िगर नहीं है।",
+    "noInstances": "कोई Angie इंस्टेंस कॉन्फ़िगर नहीं है।",
     "noValkeyNodes": "कोई Valkey नोड नहीं मिला।",
     "noCorazaInstances": "कोई Coraza इंस्टेंस नहीं मिला।",
     "connections": "कनेक्शन्स",
     "configEditor": "कॉन्फ़िगरेशन",
     "topology": "टोपोलॉजी",
     "peerPort": "पीयर पोर्ट",
-    "haproxyReplicas": "HAProxy रेप्लिकास",
+    "haproxyReplicas": "Angie रेप्लिकास",
     "valkeyReplicas": "Valkey रेप्लिकास",
     "corazaReplicas": "Coraza रेप्लिकास",
     "sentinelEnabled": "Valkey Sentinel सक्षम करें",
     "sentinelService": "Sentinel सेवा नाम",
     "sentinelHosts": "Sentinel होस्ट",
-    "instanceEditor": "HAProxy इंस्टेंस",
+    "instanceEditor": "Angie इंस्टेंस (receiver API)",
     "keepalived": "Keepalived",
     "vip": "वर्चुअल IP (VIP)",
     "interface": "इंटरफ़ेस",
@@ -3300,10 +3300,10 @@
     "removeOption": "विकल्प हटाएं",
     "addCustomOption": "+ कस्टम विकल्प जोड़ें",
     "tooltips": {
-      "target": "Where to emit this HAProxy option: the main section or the bind line of a listener.",
-      "directive": "The HAProxy keyword, e.g. tune.bufsize, option redispatch, or timeout connect.",
+      "target": "Where to emit this option: the enclosing block or the listen line of a listener.",
+      "directive": "The Angie directive, e.g. client_max_body_size, keepalive, or hash.",
       "value": "निर्देश के लिए तर्क या मान; बूलियन या केवल-डिफ़ॉल्ट विकल्पों के लिए खाली छोड़ें।",
-      "enabled": "Turn this advanced option on or off in the generated HAProxy configuration."
+      "enabled": "Turn this advanced option on or off in the generated Angie configuration."
     }
   }
 }

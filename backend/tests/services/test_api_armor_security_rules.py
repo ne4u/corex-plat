@@ -17,9 +17,9 @@ def _tr(expr, db):
 
 
 def test_req_fp_full_fingerprint(db):
-    """http.request.fingerprint → var(txn.req_fp.full) (response-phase)."""
+    """http.request.fingerprint → var(txn.req_fp) (request-phase)."""
     cond = _tr('http.request.fingerprint = "abc123"', db)
-    assert "var(txn.req_fp.full)" in cond
+    assert "var(txn.req_fp)" in cond
     assert "-m str abc123" in cond
 
 
@@ -55,18 +55,6 @@ def test_req_fp_body_depth_int(db):
     cond = _tr("http.request.fingerprint.body_depth > 2", db)
     assert "var(txn.req_fp.body_depth)" in cond
     assert "gt 2" in cond
-
-
-def test_req_fp_response_status(db):
-    """http.response.fingerprint.status → integer comparison (response-phase)."""
-    cond = _tr("http.response.fingerprint.status = 200", db)
-    assert "var(txn.req_fp.status)" in cond
-
-
-def test_req_fp_response_body_bytes(db):
-    """http.response.fingerprint.body_bytes → integer comparison."""
-    cond = _tr("http.response.fingerprint.body_bytes > 1000", db)
-    assert "var(txn.req_fp.body_bytes)" in cond
 
 
 # --- GraphQL fields ---

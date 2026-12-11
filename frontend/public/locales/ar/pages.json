@@ -76,7 +76,7 @@
     "filterLogs": "تصفية السجلات...",
     "linesCount": "{{filtered}} من {{total}} سطر",
     "filteredCount": "(مُصفّى: {{nonJson}} غير JSON{{controlSuffix}})",
-    "noLogsCaptured": "لا توجد سجلات مسجّلة. تأكد من تفعيل التسجيل وأن حاوية haproxy تعمل.",
+    "noLogsCaptured": "لا توجد سجلات مسجّلة. تأكد من تفعيل التسجيل وأن حاوية angie تعمل.",
     "noLogsMatchFilter": "لا توجد سجلات تطابق عامل التصفية.",
     "tableHeaders": {
       "timestamp": "الطابع الزمني",
@@ -95,7 +95,7 @@
       "backend": "الخادم الخلفي",
       "backendTooltip": "الحالة التي أرجعها الخادم الخلفي",
       "edge": "الواجهة الأمامية",
-      "edgeTooltip": "الحالة التي أنشأها HAProxy (قاعدة أمان، حد المعدل، WAF، لا يوجد خادم خلفي، إلخ)"
+      "edgeTooltip": "الحالة التي أنشأها Angie (قاعدة أمان، حد المعدل، WAF، لا يوجد خادم خلفي، إلخ)"
     },
     "expandedFields": {
       "fullPath": "المسار الكامل:",
@@ -174,7 +174,7 @@
       "checking": "جارٍ الفحص…",
       "sources": "مصادر السجلات",
       "sourcesHint": "حدد تدفقات السجلات التي يستهلكها Vector.",
-      "source_corex": "coreX (HAProxy)",
+      "source_corex": "coreX (Angie)",
       "source_waf": "WAF (Coraza)",
       "source_mcp": "بوابة MCP",
       "applyHint": "تسري التغييرات بعد التطبيق التالي للتكوين.",
@@ -400,7 +400,7 @@
       "description": "محتوى صفحات الاستجابة المخصصة يدعم العناصر النائبة {{placeholder}}. يستبدلها coreX بقيم الطلب المباشرة عند تقديم الصفحة. على سبيل المثال، إضافة {{requestId}} إلى صفحة حظر WAF أو أخرى يتيح لك ربط الحدث بسجل coreX الكامل.",
       "common": "Common variables:",
       "vars": {
-        "requestId": "unique request ID (HAProxy's unique-id)",
+        "requestId": "unique request ID",
         "clientIp": "client IP address",
         "clientPort": "client TCP port",
         "method": "طريقة HTTP",
@@ -416,7 +416,7 @@
         "rateLimitWindow": "rate limit window in seconds (e.g. \"60\"), available on 429 rate limit pages",
         "rateLimitDuration": "block duration in seconds (e.g. \"300\"), 0 if no block duration"
       },
-      "advanced": "أي {{name}} آخر يُعامل كمتغير معاملة %[var(txn.name)]. يمكنك أيضاً استخدام صياغة HAProxy sample-fetch مباشرةً، مثل %[req.hdr(X-Custom)]."
+      "advanced": "أي {{name}} آخر يُعامل كاسم متغير طلب/حكم يحلّه وكيل السياسات."
     },
     "actions": {
       "preview": "معاينة"
@@ -475,7 +475,7 @@
     },
     "reqFp": {
       "title": "بصمة طلب HTTP",
-      "description": "يحسب بصمة طلب/استجابة HTTP مكونة من 17 حقلاً مخزنة في <code>txn.req_fp</code>. متاحة لتنسيقات السجلات المخصصة والرؤوس عبر <code>%[var(txn.req_fp)]</code>.",
+      "description": "يحسب بصمة طلب HTTP مكونة من 15 حقلاً مخزنة في <code>$xngin_req_fp</code>. متاحة لتنسيقات السجلات المخصصة والرؤوس عبر <code>$xngin_req_fp</code>.",
       "enable": "تفعيل بصمة الطلب",
       "save": "حفظ إعداد بصمة الطلب",
       "enabled": "تم تفعيل بصمة الطلب.",
@@ -508,7 +508,7 @@
     },
     "compression": {
       "title": "ضغط الاستجابة",
-      "description": "يفعّل خوارزميات ضغط الاستجابة brotli و zstd عبر وحدة haproxy-compression بـ Rust Lua. عند التفعيل، تصبح الخوارزمية قابلة للتحديد لكل خلفية في محرر الخلفيات. gzip و deflate متاحان دائمًا (أصليان) ولا يتطلبان هذه المفاتيح.",
+      "description": "يفعّل ضغط الاستجابة brotli و zstd عبر وحدات Angie الأصلية. عند التفعيل، تصبح الخوارزمية قابلة للتحديد لكل خلفية في محرر الخلفيات. gzip و deflate متاحان دائمًا ولا يتطلبان هذه المفاتيح.",
       "enable": "تفعيل وحدة ضغط brotli + zstd",
       "save": "حفظ إعداد الضغط",
       "enabled": "تم تفعيل وحدة الضغط.",
@@ -526,7 +526,7 @@
     },
     "respTransform": {
       "title": "تحويلات الاستجابة",
-      "description": "تفعّل إعادة كتابة هيئة الاستجابة والحقن والإخفاء/الكشف ثنائي الاتجاه عبر وحدة haproxy-resp-transform بـ Rust Lua. عند التفعيل، تصبح قواعد التحويل قابلة للتكوين لكل خلفية في صفحة تحويلات الاستجابة. يستخدم وضع الإخفاء Valkey (ترميز) أو AES-256-GCM (تشفير) لحماية البيانات الحساسة.",
+      "description": "يفعّل إعادة كتابة هيئة الاستجابة والحقن والإخفاء/الكشف ثنائي الاتجاه داخل وكيل السياسات. عند التفعيل، تصبح قواعد التحويل قابلة للتكوين لكل خلفية في صفحة تحويلات الاستجابة. يستخدم وضع الإخفاء Valkey (ترميز) أو AES-256-GCM (تشفير) لحماية البيانات الحساسة.",
       "enable": "تفعيل وحدة تحويلات الاستجابة",
       "save": "حفظ إعداد تحويلات الاستجابة",
       "enabled": "تم تفعيل وحدة تحويلات الاستجابة.",
@@ -656,7 +656,7 @@
     "tooltips": {
       "name": "اسم مقروء للمستخدم لهذا المستمع الأمامي.",
       "bindAddress": "عنوان IP للربط؛ استخدم `0.0.0.0` لجميع الواجهات.",
-      "port": "منفذ TCP الذي يستمع عليه HAProxy لاتصالات العملاء.",
+      "port": "منفذ TCP الذي يستمع عليه Angie لاتصالات العملاء.",
       "protocol": "بروتوكول الطبقة السابعة المتوقع من العملاء (HTTP، TCP، gRPC، JSON-RPC).",
       "defaultBackend": "الخادم الخلفي لتوجيه حركة المرور إليه عند عدم تطابق أي قاعدة.",
       "certificates": "شهادات TLS المقدّمة للعملاء على هذا المستمع.",
@@ -839,7 +839,7 @@
       "ssl": "SSL"
     },
     "tooltips": {
-      "name": "معرّف فريد لمجموعة الخوادم الخلفية هذه في تهيئة HAProxy.",
+      "name": "معرّف فريد لمجموعة الخوادم الخلفية هذه في تهيئة Angie.",
       "protocol": "بروتوكول الطبقة السابعة الذي تتحدث به خوادم الخلفية (HTTP، TCP، gRPC، JSON-RPC، FastCGI).",
       "fcgiApp": "تطبيق FastCGI لاستخدامه عندما يكون بروتوكول الخادم الخلفي هو FastCGI.",
       "algorithm": "خوارزمية موازنة الحمل: roundrobin، leastconn، تجزئة المصدر، قائمة على URI، إلخ.",
@@ -854,7 +854,7 @@
       "timeoutQueue": "أقصى وقت ينتظره الطلب في قائمة انتظار الخادم الخلفي.",
       "timeoutCheck": "مهلة اكتمال فحص الصحة.",
       "timeoutTunnel": "مهلة الاتصالات النفقية / طويلة الأمد.",
-      "httpReuse": "استراتيجية إعادة استخدام الاتصال بين HAProxy والخادم الخلفي.",
+      "httpReuse": "استراتيجية إعادة استخدام الاتصال بين Angie والخادم الخلفي.",
       "fullconn": "عدد الاتصالات الذي فوقه تُضاف خوادم جديدة إلى الدوران.",
       "stickTableSize": "أقصى عدد من الإدخالات في جدول الالتصاق.",
       "stickTableExpire": "مدة بقاء الإدخالات في جدول الالتصاق.",
@@ -869,7 +869,7 @@
       "stickySessions": "توجيه العملاء العائدين إلى نفس خادم الخلفية باستخدام كوكي.",
       "redispatch": "إرسال الطلب إلى خادم آخر بعد فشل الاتصال.",
       "stickTable": "تفعيل جدول مشترك في الذاكرة لتتبع حالة العميل.",
-      "serverName": "معرّف فريد لسطر هذا الخادم في تهيئة HAProxy.",
+      "serverName": "معرّف فريد لسطر هذا الخادم في تهيئة Angie.",
       "serverAddress": "اسم المضيف أو عنوان IP لخادم الخلفية.",
       "serverPort": "منفذ TCP الذي يستمع عليه خادم الخلفية.",
       "serverWeight": "وزن نسبي لموازنة الحمل؛ القيم الأعلى تستقبل حركة مرور أكثر.",
@@ -893,8 +893,8 @@
       "serverCheckSsl": "استخدام SSL لفحوصات الصحة.",
       "serverCheckSni": "قيمة SNI لإرسالها أثناء فحوصات الصحة SSL.",
       "serverCheckPort": "المنفذ المستخدم لفحوصات الصحة، إذا كان مختلفاً عن منفذ الخادم.",
-      "serverSendProxy": "إرسال ترويسة بروتوكول PROXY v1 من HAProxy إلى الخادم.",
-      "serverSendProxyV2": "إرسال ترويسة بروتوكول PROXY v2 من HAProxy إلى الخادم.",
+      "serverSendProxy": "إرسال ترويسة بروتوكول PROXY v1 إلى الخادم.",
+      "serverSendProxyV2": "إرسال ترويسة بروتوكول PROXY v2 إلى الخادم (مستمعو TCP فقط).",
       "serverResolve": "تحليل عنوان الخادم وقت التشغيل باستخدام محلّل DNS مُهيّأ.",
       "serverInitAddr": "قائمة العناوين الأولية المستخدمة قبل أول تحليل DNS.",
       "serverAgentCheck": "تفعيل فحص وكيل على الخادم لقرارات التشغيل/التوقف.",
@@ -1004,18 +1004,18 @@
     },
     "tooltips": {
       "backend": "الخادم الخلفي الذي تنطبق عليه تهيئة التخزين المؤقت هذه لاستجاباته.",
-      "memoryCache": "تفعيل تخزين الذاكرة المؤقت للكائنات الصغيرة من HAProxy.",
+      "memoryCache": "تفعيل proxy_cache في منطقة ذاكرة مشتركة.",
       "totalMaxSize": "إجمالي حجم تخزين الذاكرة المؤقت بالميجابايت (1-4095).",
       "maxObjectSize": "أكبر كائن يمكن تخزينه في تخزين الذاكرة المؤقت.",
       "maxAge": "الوقت الذي يبقى فيه الكائن صالحاً في تخزين الذاكرة المؤقت قبل إعادة التحقق.",
       "maxSecondaryEntries": "عدد النسخ المخزّنة مؤقتاً لكل كائن لمعالجة ترويسات Vary.",
       "processVary": "تخزين نسخ منفصلة لقيم ترويسة Vary المختلفة.",
-      "rfc7234Compliance": "التوافق مع RFC 7234 (سلوك CDN — يُوصى بالتعطيل). عند التعطيل (الافتراضي)، تتم إزالة ترويسات Cache-Control و Pragma من جانب الطلب قبل البحث في تخزين الذاكرة المؤقت، بحيث لا يتجاوز إعادة التحميل القاسي لعميل واحد (الذي يرسل Cache-Control: no-cache) التخزين المؤقت المشترك للجميع. عند التفعيل، يلتزم HAProxy بـ RFC 7234 بدقة ويتجاوز الطلب الذي يحتوي على Cache-Control: no-cache التخزين المؤقت.",
+      "rfc7234Compliance": "التوافق مع RFC 7234 (سلوك CDN — يُوصى بالتعطيل). عند التعطيل (الافتراضي)، تتم إزالة ترويسات Cache-Control و Pragma من جانب الطلب قبل البحث في تخزين الذاكرة المؤقت، بحيث لا يتجاوز إعادة التحميل القاسي لعميل واحد (الذي يرسل Cache-Control: no-cache) التخزين المؤقت المشترك للجميع. عند التفعيل، يلتزم Angie بـ RFC 7234 بدقة ويتجاوز الطلب الذي يحتوي على Cache-Control: no-cache التخزين المؤقت.",
       "diskCache": "تفعيل تخزين القرص المؤقت المدعوم بملف للكائنات الأكبر. يتطلب تفعيل تخزين القرص المؤقت عالمياً.",
       "ttl": "مدة صلاحية الكائنات المخزّنة على القرص.",
       "grace": "مدة تقديم الكائنات المخزّنة على القرص القديمة أثناء إعادة التحقق.",
       "purge": "السماح بإبطال التخزين المؤقت عبر طلبات BAN.",
-      "memoryCacheCondition": "ACL اختياري من HAProxy يجب أن يكون صحيحاً أيضاً لتطبيق التخزين المؤقت للذاكرة.",
+      "memoryCacheCondition": "تعبير شرط اختياري (صياغة ACL) يجب أن يكون صحيحاً أيضاً لتطبيق التخزين المؤقت.",
       "matchType": "أي جزء من الطلب أو الاستجابة للمطابقة معه (المسار، الامتداد، الطريقة، نوع المحتوى، إلخ).",
       "pattern": "النمط للمطابقة، مثلاً /static/ أو png.",
       "action": "Cache لتخزين الاستجابة، Bypass لتخطي التخزين المؤقت.",
@@ -1049,7 +1049,7 @@
         "description": "Optional memory-cache gating condition. Most setups can leave this hidden.",
         "show": "إظهار",
         "hide": "إخفاء",
-        "memoryCacheCondition": "Memory Cache Condition (optional HAProxy ACL)",
+        "memoryCacheCondition": "Cache Condition (optional ACL expression)",
         "memoryCacheConditionPlaceholder": "e.g. { path_beg /static/ }",
         "memoryCacheConditionHelp": "When set, this condition is ANDed onto every memory cache rule. It does not apply to disk cache."
       },
@@ -1211,7 +1211,7 @@
       "dnsProvider": "مزوّد DNS المستخدم للتحقق DNS-01.",
       "wildcard": "طلب شهادة wildcard لـ *.domain.",
       "autoRenew": "إعادة إصدار الشهادة تلقائياً قبل انتهاء صلاحيتها.",
-      "fullchain": "شهادة الكيان النهائي بالإضافة إلى جميع جهات CA الوسيطة، متسلسلة. يقدّم HAProxy هذه السلسلة.",
+      "fullchain": "شهادة الكيان النهائي بالإضافة إلى جميع جهات CA الوسيطة، متسلسلة. يقدّم Angie هذه السلسلة.",
       "privateKey": "المفتاح الخاص المطابق للشهادة.",
       "chain": "ملف جهة CA وسيط منفصل اختياري. اتركه فارغاً إذا كانت الجهات الوسيطة موجودة بالفعل في سلسلة PEM الكاملة.",
       "caCertificates": "شهادة CA واحدة أو أكثر، متسلسلة. يجب ألا يتم تضمين مفتاح خاص.",
@@ -1707,7 +1707,7 @@
       "valuePlaceholder": "قيمة / تعبير",
       "enabled": "مُفعّل",
       "remove": "إزالة",
-      "hint": "استخدم جلب عينات HAProxy، مثال: %[req.uri] أو /var/www/app%[path]."
+      "hint": "يمكن أن تستخدم القيم متغيرات nginx، مثال: $request_uri."
     },
     "failedToSaveFcgiApp": "فشل حفظ تطبيق FCGI",
     "tooltips": {
@@ -1722,7 +1722,7 @@
       "keepConnectionOpen": "إعادة استخدام اتصالات FastCGI عبر الطلبات.",
       "connectionMultiplexing": "السماح بطلبات متعددة على اتصال FastCGI واحد.",
       "paramName": "اسم معامل FastCGI المُمرر إلى التطبيق.",
-      "paramValue": "قيمة أو تعبير جلب عينات HAProxy، مثال: `%[req.uri]`.",
+      "paramValue": "قيمة أو تعبير متغير nginx، مثال: `$request_uri`.",
       "paramEnabled": "ما إذا كان هذا المعامل يُرسل."
     }
   },
@@ -1825,7 +1825,7 @@
       "action": "الإجراء المتخذ عند تجاوز الحد. الحظر: رفض الطلب فورًا برمز الحالة المُكوّن. السماح: تمرير الطلب (يُستخدم لإعفاء العملاء المطابقين من حدود المعدل الأخرى). التسجيل: عد وتسجيل الطلب دون حظره. فخ التأخير: إبقاء الاتصال مفتوحًا دون استجابة ثم قطعه، وإبقاء العميل محظورًا للمدة المُكوّنة. التحدي: إعادة توجيه العميل إلى صفحة تحدي CAPTCHA؛ التحديات المحلولة تتجاوز حدود المعدل لمدة TTL المُكوّنة.",
       "logAction": "تسجيل قرارات حدود المعدل.",
       "suppressRequestLog": "عدم كتابة الطلب الأساسي في سجل الوصول.",
-      "expression": "تعبير جدول الالتصاق / ACL الخاص بـ HAProxy الذي يتحكم في وقت زيادة العداد.",
+      "expression": "تعبير شرط (صياغة ACL) يتحكم في وقت زيادة العداد.",
       "advancedResponseCode": "رمز حالة HTTP المُعاد إلى العملاء المحظورين.",
       "urlPath": "المسار أو النمط المستخدم في التعبير.",
       "userAgent": "سلسلة وكيل المستخدم أو النمط المستخدم في التعبير.",
@@ -1869,7 +1869,7 @@
       "code": "الرمز",
       "responsePageQueryString": "سلسلة استعلام صفحة الاستجابة",
       "responsePageQueryPlaceholder": "message=hello+world&foo=bar",
-      "responsePageQueryHelp": "تُضبط المعاملات على الطلب قبل إرجاع صفحة الاستجابة. استخدم صياغة جلب عينات HAProxy مثل %[url_param(message)] أو %[query].",
+      "responsePageQueryHelp": "تكون المعاملات متاحة لقالب صفحة الخطأ كعناصر نائبة {{name}}.",
       "responsePageNote": "ستُعيد إعادة التوجيه هذه محتوى صفحة الاستجابة المخصصة المحددة مباشرةً بدلاً من تنفيذ إعادة توجيه URL.",
       "type": "النوع",
       "typePermanent": "دائم",
@@ -2112,8 +2112,8 @@
       "samples": "{{count}} عينات",
       "delete": "حذف",
       "deleteAll": "حذف المتعلَّمة",
-      "confirmDelete": "حذف {{method}} {{path}}؟ يزيله Apply التالي من HAProxy. تعيد الحركة المطابقة تعلّمه.",
-      "confirmDeleteAll": "حذف كل المخططات المتعلَّمة ({{count}})؟ تبقى مخططات OpenAPI. يزيلها Apply التالي من HAProxy. تعيد الحركة المطابقة تعلّمها.",
+      "confirmDelete": "حذف {{method}} {{path}}؟ يزيله Apply التالي من الحزمة المولدة. تعيد الحركة المطابقة تعلّمه.",
+      "confirmDeleteAll": "حذف كل المخططات المتعلَّمة ({{count}})؟ تبقى مخططات OpenAPI. يزيلها Apply التالي من الحزمة المولدة. تعيد الحركة المطابقة تعلّمها.",
       "deleted": "تم حذف {{count}} من المخططات المتعلَّمة.",
       "failedToDelete": "فشل حذف المخطط."
     },
@@ -2443,11 +2443,11 @@
       "inventoryBeacon": "منارة المخزون",
       "inventoryBeaconHelp": "يحقن منارة JS في استجابات HTML تجمع جميع الموارد المحملة عبر واجهة Resource Timing API. توفر مخزوناً كاملاً للموارد بغض النظر عن وضع CSP.",
       "beaconTrust": "ثقة المنارة",
-      "beaconTrustHelp": "يُدرج معرفاً فريداً في رأس استجابة Server-Timing. تقرأه منارة JS وتُرسله مع POST المنارة. يتحقق HAProxy من المعرف لإثبات أن IP تلقى استجابة حقيقية، ثم يُعلّم IP كموثوق لتقييم المخاطر. يمكن تمكينه بشكل مستقل عن تتبع الموارد.",
+      "beaconTrustHelp": "يُدرج معرفاً فريداً في رأس استجابة Server-Timing. تقرأه منارة JS وتُرسله مع POST المنارة. يتحقق وكيل السياسات من المعرف لإثبات أن IP تلقى استجابة حقيقية، ثم يُعلّم IP كموثوق لتقييم المخاطر. يمكن تمكينه بشكل مستقل عن تتبع الموارد.",
       "beaconEndpointPath": "مسار نقطة نهاية المنارة",
       "beaconEndpointPathHelp": "مسار URL الذي ترسل إليه منارة JS قوائم الموارد.",
       "beaconScriptPath": "مسار نص المنارة البرمجي",
-      "beaconScriptPathHelp": "مسار URL الذي يقدم منه HAProxy ملف JS للمنارة.",
+      "beaconScriptPathHelp": "مسار URL الذي يقدم منه Angie ملف JS للمنارة.",
       "beaconContentTypes": "أنواع المحتوى (مفصولة بفواصل)",
       "beaconContentTypesHelp": "الحقن فقط في الاستجابات التي تحتوي على بادئات content-type هذه. الافتراضي: text/html",
       "beaconPathPatterns": "أنماط المسار (مفصولة بفواصل)",
@@ -2486,8 +2486,8 @@
   },
   "reqFpDecoder": {
     "title": "فاك تشفير بصمة الطلب",
-    "label": "بصمة طلب HTTP (17 حقلاً)",
-    "placeholder": "7nQ_ge_11_01_nil_nil_0_0000_05_achru_0000_n_n_nil_n_200_1024",
+    "label": "بصمة طلب HTTP (15 حقلاً)",
+    "placeholder": "7nQ_ge_11_01_nil_nil_0_0000_05_achru_0000_n_n_nil_n",
     "decode": "فك التشفير",
     "invalidReqFp": "بصمة طلب غير صالحة",
     "fields": {
@@ -2513,7 +2513,7 @@
   },
   "uniqueIdDecoder": {
     "title": "فاك تشفير المعرف الفريد",
-    "label": "معرف HAProxy الفريد",
+    "label": "معرف الطلب",
     "placeholder": "0A010170:E18D_6A721294_1274:006A",
     "decode": "فك التشفير",
     "invalidUniqueId": "معرف فريد غير صالح",
@@ -3032,7 +3032,7 @@
       "gatewayBackend": "Gateway Backend",
       "gatewayBackendPython": "Python (mcp-gateway)",
       "gatewayBackendRust": "Rust (mcp-gateway-rs)",
-      "gatewayBackendHelp": "Controls which gateway HAProxy routes MCP traffic to. Python runs on port 8081; Rust runs on port 8089. After switching, regenerate the HAProxy config and reload HAProxy for the change to take effect.",
+      "gatewayBackendHelp": "Controls which gateway Angie routes MCP traffic to. Python runs on port 8081; Rust runs on port 8089. After switching, apply the config for the change to take effect.",
       "saveSettings": "حفظ الإعدادات",
       "settingsSaved": "تم حفظ الإعدادات.",
       "saveSettingsFailed": "فشل حفظ الإعدادات",
@@ -3174,8 +3174,8 @@
     }
   },
   "systemTables": {
-    "title": "جداول Stick لـ HAProxy",
-    "description": "عرض وإدارة جداول stick لـ HAProxy (عدادات تحديد المعدل، ثقة beacon، تقارب الجلسة). الجداول الكبيرة مقسمة إلى صففات ومخزنة مؤقتاً على الخادم.",
+    "title": "جداول حالة الحافة",
+    "description": "عرض وإدارة جداول حالة الحافة (عدادات تحديد المعدل، ثقة beacon، تقارب الجلسة). الجداول الكبيرة مقسمة إلى صفحات ومخزنة مؤقتاً على الخادم.",
     "tableName": "جدول",
     "type": "النوع",
     "size": "الحجم",
@@ -3196,7 +3196,7 @@
     "tableCleared": "تم مسح الجدول.",
     "clearFailed": "فشل في مسح الإدخال.",
     "noEntries": "لا توجد إدخالات في هذا الجدول.",
-    "noTables": "لم يتم العثور على جداول stick. قد لا يكون HAProxy قيد التشغيل أو مقبس الإحصائيات غير متاح.",
+    "noTables": "لم يتم العثور على جداول حالة. قد لا يكون Angie أو وكيل السياسات قيد التشغيل.",
     "showing": "عرض {{from}}-{{to}} من {{total}}",
     "pageOf": "صفحة {{page}} من {{total}}",
     "expiresAt": "ينتهي في"
@@ -3248,23 +3248,23 @@
     "applySuccess": "تم تطبيق التكوين على جميع المثيلات.",
     "applyFailed": "فشل تطبيق التكوين على مثيل واحد أو أكثر.",
     "configSaved": "تم حفظ تكوين HA.",
-    "haproxyInstances": "مثيلات HAProxy",
+    "haproxyInstances": "مثيلات Angie",
     "valkeyNodes": "عقد Valkey",
     "corazaInstances": "مثيلات Coraza SPOA",
-    "noInstances": "لا توجد مثيلات HAProxy مكونة.",
+    "noInstances": "لا توجد مثيلات Angie مكونة.",
     "noValkeyNodes": "لم يتم العثور على عقد Valkey.",
     "noCorazaInstances": "لم يتم العثور على مثيلات Coraza.",
     "connections": "الاتصالات",
     "configEditor": "التكوين",
     "topology": "الطوبولوجيا",
     "peerPort": "منفذ النظير",
-    "haproxyReplicas": "نسخ HAProxy",
+    "haproxyReplicas": "نسخ Angie",
     "valkeyReplicas": "نسخ Valkey",
     "corazaReplicas": "نسخ Coraza",
     "sentinelEnabled": "تمكين Valkey Sentinel",
     "sentinelService": "اسم خدمة Sentinel",
     "sentinelHosts": "مضيفات Sentinel",
-    "instanceEditor": "مثيلات HAProxy",
+    "instanceEditor": "مثيلات Angie (receiver API)",
     "keepalived": "Keepalived",
     "vip": "IP الظاهري (VIP)",
     "interface": "الواجهة",
@@ -3300,10 +3300,10 @@
     "removeOption": "إزالة الخيار",
     "addCustomOption": "+ إضافة خيار مخصص",
     "tooltips": {
-      "target": "Where to emit this HAProxy option: the main section or the bind line of a listener.",
-      "directive": "The HAProxy keyword, e.g. tune.bufsize, option redispatch, or timeout connect.",
+      "target": "Where to emit this option: the enclosing block or the listen line of a listener.",
+      "directive": "The Angie directive, e.g. client_max_body_size, keepalive, or hash.",
       "value": "الوسيطة أو القيمة للتوجيه؛ اتركها فارغة للخيارات المنطقية أو الافتراضية فقط.",
-      "enabled": "Turn this advanced option on or off in the generated HAProxy configuration."
+      "enabled": "Turn this advanced option on or off in the generated Angie configuration."
     }
   }
 }

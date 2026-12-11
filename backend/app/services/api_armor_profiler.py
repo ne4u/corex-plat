@@ -9,7 +9,7 @@ observed normal values across multiple dimensions:
 3. Content type
 4. Auth type
 5. Response status codes
-6. req_fp full fingerprint
+6. req_fp fingerprint
 7. Client signals (param keys, param types, header count, path depth)
 
 When a request's dimension values are not in the learned baseline, an anomaly

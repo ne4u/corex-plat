@@ -87,8 +87,9 @@ _FIELD_MAP: dict[str, tuple[str, str, str]] = {
     # Response fields
     "http.response.status_code": ("status", "response", "int"),
     # --- API Armor: Request Fingerprint (req_fp v2) ---
-    # Full fingerprint string (response-phase — needs status + body_bytes)
-    "http.request.fingerprint": ("var(txn.req_fp.full)", "response", "string"),
+    # Full fingerprint string (request-phase — 15 fields; the legacy
+    # status + body_bytes response suffix was removed)
+    "http.request.fingerprint": ("var(txn.req_fp)", "request", "string"),
     # Request-phase subfields (set by req_fp_capture in http-req)
     "http.request.fingerprint.content_type": ("var(txn.req_fp.ctype)", "request", "string"),
     "http.request.fingerprint.param_keys": ("var(txn.req_fp.param_keys)", "request", "string"),
@@ -99,9 +100,6 @@ _FIELD_MAP: dict[str, tuple[str, str, str]] = {
     "http.request.fingerprint.header_list": ("var(txn.req_fp.hdr_list)", "request", "string"),
     "http.request.fingerprint.auth_type": ("var(txn.req_fp.auth_type)", "request", "string"),
     "http.request.fingerprint.body_depth": ("var(txn.req_fp.body_depth)", "request", "int"),
-    # Response-phase subfields
-    "http.response.fingerprint.status": ("var(txn.req_fp.status)", "response", "int"),
-    "http.response.fingerprint.body_bytes": ("var(txn.req_fp.body_bytes)", "response", "int"),
     # --- API Armor: GraphQL (set by Rust body_parser) ---
     "graphql.operation": ("var(txn.gql_operation)", "request", "string"),
     "graphql.depth": ("var(txn.gql_depth)", "request", "int"),

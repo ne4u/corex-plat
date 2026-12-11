@@ -1,13 +1,16 @@
 // HTTP Request fingerprint (req_fp) decoder.
 //
-// Format: 17 underscore-separated fields:
+// Format: 15 underscore-separated fields:
 //   {path_b62}_{method2}_{http_ver}_{path_depth}_
 //   {param_keys}_{param_types}_{param_lens}_{req_ctype}_
 //   {hdr_count}_{hdr_list}_{accept_lang}_{auth_type}_
-//   {cookie}_{cookie_fields}_{referer}_
-//   {status}_{body_bytes}
+//   {cookie}_{cookie_fields}_{referer}
 //
-// Example: 7nQ_ge_11_01_nil_nil_0_0000_05_achru_0000_n_n_nil_n_200_1024
+// Example: 7nQ_ge_11_01_nil_nil_0_0000_05_achru_0000_n_n_nil_n
+//
+// Legacy 17-field fingerprints (trailing _{status}_{body_bytes}) are
+// still accepted so older log entries decode — the response fields
+// are populated when present.
 
 export interface DecodedReqFp {
   pathB62: string
@@ -26,8 +29,8 @@ export interface DecodedReqFp {
   cookie: string
   cookieFields: string
   referer: string
-  status: number
-  bodyBytes: number
+  status?: number
+  bodyBytes?: number
 }
 
 export interface ReqFpDecodeResult {
@@ -103,10 +106,10 @@ export function decodeReqFp(input: string): ReqFpDecodeResult {
   if (!value) return { valid: false, error: 'Enter a request fingerprint' }
 
   const parts = value.split('_')
-  if (parts.length !== 17) {
+  if (parts.length !== 15 && parts.length !== 17) {
     return {
       valid: false,
-      error: `Invalid format: expected 17 fields separated by "_", got ${parts.length}`,
+      error: `Invalid format: expected 15 fields separated by "_" (17 for legacy fingerprints), got ${parts.length}`,
     }
   }
 
@@ -120,10 +123,14 @@ export function decodeReqFp(input: string): ReqFpDecodeResult {
 
   const pathDepth = parseInt(pathDepthStr, 10)
   const headerCount = parseInt(hdrCountStr, 10)
-  const status = parseInt(statusStr, 10)
-  const bodyBytes = parseInt(bodyBytesStr, 10)
+  const status = statusStr !== undefined ? parseInt(statusStr, 10) : undefined
+  const bodyBytes = bodyBytesStr !== undefined ? parseInt(bodyBytesStr, 10) : undefined
 
-  if (isNaN(pathDepth) || isNaN(headerCount) || isNaN(status) || isNaN(bodyBytes)) {
+  if (
+    isNaN(pathDepth) || isNaN(headerCount) ||
+    (status !== undefined && isNaN(status)) ||
+    (bodyBytes !== undefined && isNaN(bodyBytes))
+  ) {
     return { valid: false, error: 'One or more numeric fields could not be parsed' }
   }
 

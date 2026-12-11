@@ -2,7 +2,7 @@
   "title": "Impostazioni di sistema",
   "geoip": {
     "title": "MaxMind GeoIP",
-    "description": "La chiave di licenza viene utilizzata per scaricare i database GeoLite2 Country, City e ASN ogni 24 ore. Il database City abilita ricerche regione/postale/fuso orario/lat/long nelle Regole di sicurezza e nei log di accesso. Le ricerche GeoIP utilizzano il modulo Rust Lua haproxy-geoip2 con hot-reload.",
+    "description": "La chiave di licenza viene utilizzata per scaricare i database GeoLite2 Country, City e ASN ogni 24 ore. Il database City abilita ricerche regione/postale/fuso orario/lat/long nelle Regole di sicurezza e nei log di accesso. Le ricerche GeoIP usano il modulo ngx_http_geoip2_module di Angie e il lettore MMDB nativo dell'agente policy con hot-reload.",
     "licenseKey": "Chiave di licenza",
     "licenseKeyPlaceholder": "pH3xK7mZq9Va2N_yB4wC8rLfS1uD6gJ_eR0vQnIz",
     "saveLicenseKey": "Salva chiave di licenza",

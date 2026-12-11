@@ -2,7 +2,7 @@
   "title": "시스템 설정",
   "geoip": {
     "title": "MaxMind GeoIP",
-    "description": "라이선스 키는 24시간마다 GeoLite2 Country, City, ASN 데이터베이스를 다운로드하는 데 사용됩니다. City 데이터베이스는 시큐리티 규칙 및 액세스 로그에서 지역/우편번호/시간대/위도/경도 조회를 가능하게 합니다. GeoIP 조회는 haproxy-geoip2 Rust Lua 모듈을 사용하며 핫 리로드를 지원합니다.",
+    "description": "라이선스 키는 24시간마다 GeoLite2 Country, City, ASN 데이터베이스를 다운로드하는 데 사용됩니다. City 데이터베이스는 시큐리티 규칙 및 액세스 로그에서 지역/우편번호/시간대/위도/경도 조회를 가능하게 합니다. GeoIP 조회는 Angie의 ngx_http_geoip2_module과 정책 에이전트의 네이티브 MMDB 리더를 사용하며 핫 리로드를 지원합니다.",
     "licenseKey": "라이선스 키",
     "licenseKeyPlaceholder": "pH3xK7mZq9Va2N_yB4wC8rLfS1uD6gJ_eR0vQnIz",
     "saveLicenseKey": "라이선스 키 저장",

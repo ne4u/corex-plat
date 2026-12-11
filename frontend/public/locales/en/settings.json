@@ -2,7 +2,7 @@
   "title": "System Settings",
   "geoip": {
     "title": "MaxMind GeoIP",
-    "description": "The license key is used to download GeoLite2 Country, City, and ASN databases every 24 hours. The City database enables region/postal/timezone/lat/long lookups in Security Rules and access logs. GeoIP lookups use the haproxy-geoip2 Rust Lua module with hot-reload.",
+    "description": "The license key is used to download GeoLite2 Country, City, and ASN databases every 24 hours. The City database enables region/postal/timezone/lat/long lookups in Security Rules and access logs. GeoIP lookups use Angie's ngx_http_geoip2_module and the policy agent's native MMDB reader with hot-reload.",
     "licenseKey": "License Key",
     "licenseKeyPlaceholder": "pH3xK7mZq9Va2N_yB4wC8rLfS1uD6gJ_eR0vQnIz",
     "saveLicenseKey": "Save License Key",

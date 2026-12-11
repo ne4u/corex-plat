@@ -5,8 +5,8 @@
 //! — the rest is a verbatim port (base62, type detection, ctype/lang/cookie
 //! initials, auth/referer classifiers, JSON body field extraction).
 //!
-//! Fields (all request-phase; the response appends status+body_bytes
-//! verbatim like req_fp_response did):
+//! Fields (request-phase only — the legacy status+body_bytes response
+//! suffix appended by req_fp_response was dropped):
 //!   {path_b62}_{method2}_{http_ver}_{path_depth}_{param_keys}_
 //!   {param_types}_{param_lens}_{req_ctype}_{hdr_count}_{hdr_list}_
 //!   {accept_lang}_{auth_type}_{cookie}_{cookie_fields}_{referer}
@@ -34,7 +34,7 @@ static RE_FLOAT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^-?\d*\.\d+$").
 
 #[derive(Debug, Default)]
 pub struct Fingerprint {
-    /// The 15-field partial fingerprint (txn.req_fp_partial parity).
+    /// The 15-field fingerprint (txn.req_fp parity).
     pub partial: String,
     pub ctype: String,
     pub param_keys: String,
@@ -55,16 +55,17 @@ pub struct Fingerprint {
 /// (may be empty — api_body/req_fp_body parity).
 pub fn compute(req: &Request) -> Fingerprint {
     // Flatten to name→first-value like the Lua `req.hdrs` table did.
-    let hdrs: HashMap<String, String> = req
+    // Borrowed — the map is lookup-only, no need to clone the headers.
+    let hdrs: HashMap<&str, &str> = req
         .headers
         .iter()
-        .filter_map(|(k, vs)| vs.first().map(|v| (k.clone(), v.clone())))
+        .filter_map(|(k, vs)| vs.first().map(|v| (k.as_str(), v.as_str())))
         .collect();
 
-    let path = req.get("uri").unwrap_or("/");
-    let (path, query) = match path.split_once('?') {
-        Some((p, q)) => (p.to_string(), q.to_string()),
-        None => (path.to_string(), String::new()),
+    let uri = req.get("uri").unwrap_or("/");
+    let (path, query) = match uri.split_once('?') {
+        Some((p, q)) => (p, q),
+        None => (uri, ""),
     };
     let method = req.get("method").unwrap_or("ge");
     let ver = req.get("http-version").unwrap_or("1.1");
@@ -75,11 +76,11 @@ pub fn compute(req: &Request) -> Fingerprint {
     let cookie_present = hdrs.get("cookie").is_some_and(|v| !v.is_empty());
     let cflag = if cookie_present { 'c' } else { 'n' };
     let referer = get_referer_flag(&hdrs);
-    let pdepth = get_path_depth(&path);
+    let pdepth = get_path_depth(path);
 
     // Body params (JSON/form) merge into the query params — api_body parity.
     let mut body_depth: u32 = 0;
-    let mut all_params = parse_params(&query);
+    let mut all_params = parse_params(query);
     if !req.body.is_empty() {
         match detect_body_ctype(&hdrs) {
             Some("json") => {
@@ -117,27 +118,31 @@ pub fn compute(req: &Request) -> Fingerprint {
             .map(|(name, _)| name.chars().next().unwrap_or(' '))
             .collect();
         let types: String = all_params.iter().map(|(_, v)| detect_type(v)).collect();
-        let lens: String = all_params
-            .iter()
-            .map(|(_, v)| v.chars().count().to_string())
-            .collect::<Vec<_>>()
-            .join("-");
+        let mut lens = String::new();
+        for (i, (_, v)) in all_params.iter().enumerate() {
+            if i > 0 {
+                lens.push('-');
+            }
+            lens.push_str(&v.chars().count().to_string());
+        }
         (keys, types, lens)
     };
 
     let accept_lang = get_accept_lang(&hdrs);
     let cookie_fields = get_cookie_fields(&hdrs);
+    let path_depth = format!("{:02}", pdepth);
+    let hdr_count_s = format!("{:02}", hdr_count);
     let partial = format!(
-        "{}_{}_{}_{}_{}_{}_{}_{}_{:02}_{}_{}_{}_{}_{}_{}",
+        "{}_{}_{}_{}_{}_{}_{}_{}_{}_{}_{}_{}_{}_{}_{}",
         base62_encode(path.as_bytes()),
         method.chars().take(2).map(|c| c.to_ascii_lowercase()).collect::<String>(),
         http_ver_code(ver),
-        format!("{:02}", pdepth),
+        path_depth,
         param_keys,
         param_types,
         param_lens,
         ctype,
-        hdr_count,
+        hdr_count_s,
         hdr_list,
         accept_lang,
         atype,
@@ -152,20 +157,14 @@ pub fn compute(req: &Request) -> Fingerprint {
         param_keys,
         param_types,
         param_lens,
-        path_depth: format!("{:02}", pdepth),
-        hdr_count: format!("{:02}", hdr_count),
+        path_depth,
+        hdr_count: hdr_count_s,
         hdr_list,
         auth_type: atype.to_string(),
         cookie: cflag.to_string(),
         referer: referer.to_string(),
         body_depth,
     }
-}
-
-/// Append the response-phase fields (status + body_bytes) — the
-/// req_fp_response parity that produced the full 17-field txn.req_fp.
-pub fn full(partial: &str, status: u16, body_bytes: usize) -> String {
-    format!("{}_{}_{}", partial, status, body_bytes)
 }
 
 // ---- ports ------------------------------------------------------------
@@ -212,8 +211,7 @@ fn detect_type(v: &str) -> char {
     if first == '[' {
         return 'l';
     }
-    let lv = v.to_ascii_lowercase();
-    if lv == "true" || lv == "false" {
+    if v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("false") {
         return 'b';
     }
     if RE_DATETIME.is_match(v) && RE_DT_TZ.is_match(v) {
@@ -357,9 +355,9 @@ fn header_sig(headers: &HashMap<String, Vec<String>>) -> (usize, String) {
     (count, chars.into_iter().collect())
 }
 
-fn get_req_ctype(hdrs: &HashMap<String, String>) -> String {
+fn get_req_ctype(hdrs: &HashMap<&str, &str>) -> String {
     let val = match hdrs.get("content-type") {
-        Some(v) if !v.is_empty() => v,
+        Some(v) if !v.is_empty() => *v,
         _ => return "0000".to_string(),
     };
     let subtype = match val.find('/') {
@@ -382,9 +380,9 @@ fn get_req_ctype(hdrs: &HashMap<String, String>) -> String {
     out
 }
 
-fn get_accept_lang(hdrs: &HashMap<String, String>) -> String {
+fn get_accept_lang(hdrs: &HashMap<&str, &str>) -> String {
     let val = match hdrs.get("accept-language") {
-        Some(v) if !v.is_empty() => v,
+        Some(v) if !v.is_empty() => *v,
         _ => return "0000".to_string(),
     };
     let mut out = String::new();
@@ -405,74 +403,71 @@ fn get_accept_lang(hdrs: &HashMap<String, String>) -> String {
     out
 }
 
-fn get_auth_type(hdrs: &HashMap<String, String>) -> char {
+fn get_auth_type(hdrs: &HashMap<&str, &str>) -> char {
     let val = match hdrs.get("authorization") {
-        Some(v) if !v.is_empty() => v,
+        Some(v) if !v.is_empty() => *v,
         _ => return 'n',
     };
-    let lv = val.to_ascii_lowercase();
-    if lv.starts_with("basic") {
+    let starts = |p: &str| val.get(..p.len()).is_some_and(|s| s.eq_ignore_ascii_case(p));
+    if starts("basic") {
         'b'
-    } else if lv.starts_with("bearer") {
+    } else if starts("bearer") {
         't'
-    } else if lv.starts_with("digest") {
+    } else if starts("digest") {
         'd'
     } else {
         'o'
     }
 }
 
-fn normalize_host(h: &str) -> String {
-    let lower = h.to_ascii_lowercase();
-    match lower.rfind(':') {
-        Some(idx) => lower[..idx].to_string(),
-        None => lower,
+fn host_no_port(h: &str) -> &str {
+    match h.rfind(':') {
+        Some(idx) => &h[..idx],
+        None => h,
     }
 }
 
-fn get_referer_flag(hdrs: &HashMap<String, String>) -> char {
+fn get_referer_flag(hdrs: &HashMap<&str, &str>) -> char {
     let ref_val = match hdrs.get("referer") {
-        Some(v) if !v.is_empty() => v,
+        Some(v) if !v.is_empty() => *v,
         _ => return 'n',
     };
     let host_val = match hdrs.get("host") {
-        Some(v) if !v.is_empty() => v,
+        Some(v) if !v.is_empty() => *v,
         _ => return 'x',
     };
-    let srv_host = normalize_host(host_val);
-    let ref_lower = ref_val.to_ascii_lowercase();
-    let after_scheme = match ref_lower.find("://") {
-        Some(idx) => &ref_lower[idx + 3..],
+    let after_scheme = match ref_val.find("://") {
+        Some(idx) => &ref_val[idx + 3..],
         None => return 'x',
     };
-    let ref_host_raw = match after_scheme.find(|c: char| c == '/' || c == '?' || c == '#') {
+    let ref_host_raw = match after_scheme.find(['/', '?', '#']) {
         Some(idx) => &after_scheme[..idx],
         None => after_scheme,
     };
     if ref_host_raw.is_empty() {
         return 'x';
     }
-    if normalize_host(ref_host_raw) == srv_host {
+    if host_no_port(ref_host_raw).eq_ignore_ascii_case(host_no_port(host_val)) {
         's'
     } else {
         'x'
     }
 }
 
-fn get_cookie_fields(hdrs: &HashMap<String, String>) -> String {
+fn get_cookie_fields(hdrs: &HashMap<&str, &str>) -> String {
     let cookie_val = match hdrs.get("cookie") {
-        Some(v) if !v.is_empty() => v,
+        Some(v) if !v.is_empty() => *v,
         _ => return "nil".to_string(),
     };
     let mut chars: Vec<char> = Vec::new();
     for pair in cookie_val.split(';') {
-        let name: String = pair
-            .trim_start()
-            .chars()
-            .take_while(|c| *c != '=' && !c.is_whitespace())
-            .collect();
-        if !name.is_empty() && chars.len() < MAX_PARAMS {
-            if let Some(c) = name.chars().next() {
+        if chars.len() >= MAX_PARAMS {
+            break;
+        }
+        // Only the first char of each cookie name is kept — a pair
+        // starting with '=' (or empty) contributes nothing.
+        if let Some(c) = pair.trim_start().chars().next() {
+            if c != '=' {
                 chars.push(c.to_ascii_lowercase());
             }
         }
@@ -484,16 +479,22 @@ fn get_cookie_fields(hdrs: &HashMap<String, String>) -> String {
     chars.into_iter().collect()
 }
 
-pub fn detect_body_ctype(hdrs: &HashMap<String, String>) -> Option<&'static str> {
+/// Case-insensitive substring check without lowercasing the haystack.
+fn contains_ci(hay: &str, needle: &str) -> bool {
+    hay.as_bytes()
+        .windows(needle.len())
+        .any(|w| w.eq_ignore_ascii_case(needle.as_bytes()))
+}
+
+pub fn detect_body_ctype(hdrs: &HashMap<&str, &str>) -> Option<&'static str> {
     let ct = hdrs.get("content-type")?;
-    let ct_lower = ct.to_ascii_lowercase();
-    if ct_lower.contains("application/json") || ct_lower.contains("application/+json") {
+    if contains_ci(ct, "application/json") || contains_ci(ct, "application/+json") {
         return Some("json");
     }
-    if ct_lower.contains("application/x-www-form-urlencoded") {
+    if contains_ci(ct, "application/x-www-form-urlencoded") {
         return Some("form");
     }
-    if ct_lower.contains("application/graphql") {
+    if contains_ci(ct, "application/graphql") {
         return Some("graphql");
     }
     None
