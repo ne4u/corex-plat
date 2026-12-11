@@ -462,10 +462,9 @@ class Settings(BaseSettings):
     MCP_GATEWAY_LISTEN: str = "0.0.0.0:8081"
     MCP_GATEWAY_INTERNAL_HOST: str = "mcp-gateway"
     MCP_GATEWAY_INTERNAL_PORT: int = 8081
-    # Which gateway backend HAProxy should route to: "python" or "rust".
-    # When "rust" (default), HAProxy routes to mcp-gateway-rs:8089.
-    # The Python gateway is no longer deployed by default; set this to
-    # "python" only if you re-add the Python mcp-gateway service.
+    # Which gateway backend Angie routes to: "rust" (the only remaining
+    # implementation — mcp-gateway-rs:8089). "python" is a dead value kept
+    # so old .env/DB settings still parse; it routes to a nonexistent host.
     MCP_GATEWAY_BACKEND: str = "rust"
     MCP_GATEWAY_RS_INTERNAL_HOST: str = "mcp-gateway-rs"
     MCP_GATEWAY_RS_INTERNAL_PORT: int = 8089

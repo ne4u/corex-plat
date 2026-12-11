@@ -561,7 +561,7 @@ The stack includes an optional MCP gateway (policy/DLP/guardrails proxy) and the
    COREX_MCP_TOKEN=<python -c "import secrets; print(secrets.token_urlsafe(32))">
    MCP_SERVICE_TOKEN=<python -c "import secrets; print(secrets.token_urlsafe(32))">
    ```
-2. Rebuild: `python scripts/deploy.py --force-rebuild mcp-gateway,mcp-server`
+2. Rebuild: `python scripts/deploy.py --force-rebuild mcp-gateway-rs,mcp-server`
 3. The backend auto-registers the mcp-server into the gateway on startup.
 
 ### Access after deploy

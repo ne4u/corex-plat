@@ -137,7 +137,7 @@ cd frontend && npm test        # frontend
 | `valkey` | Cache, rate limiting, sessions, task queue |
 | `postgres` | Primary database (SQLite also supported for development) |
 | `cap` | Built-in CAPTCHA service (optional) |
-| `mcp-server` / `mcp-gateway` | AI agent integration (optional) |
+| `mcp-server` / `mcp-gateway-rs` | AI agent integration (optional) |
 
 ## Project Structure
 
@@ -153,7 +153,7 @@ cd frontend && npm test        # frontend
 ├── angie/              # Angie dataplane image (Dockerfile, entrypoint, receiver, keepalived)
 ├── policy-agent/       # XNAP policy agent (Rust — rules, WAF, rate limits, Page Protect)
 ├── mcp-server/         # MCP server for AI-driven management
-├── mcp-gateway/        # multi-tenant MCP gateway
+├── mcp-gateway-rs/     # multi-tenant MCP gateway (Rust)
 ├── shared/             # code shared between backend and gateway
 ├── deploy.py           # selective-rebuild deploy script (see deploy.md)
 ├── docker-compose.yml

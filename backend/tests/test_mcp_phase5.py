@@ -19,14 +19,12 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 # Make mcp-gateway modules importable
-_GATEWAY_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "mcp-gateway")
-if _GATEWAY_DIR not in sys.path:
-    sys.path.insert(0, os.path.abspath(_GATEWAY_DIR))
 
 
 # ---- Detector pattern tests ----
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_email_detector():
     """Email detector matches standard email addresses."""
     import importlib
@@ -54,6 +52,7 @@ def test_email_detector():
     assert "alice@example.com" not in result.modified_data["text"]
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_ssn_detector():
     """SSN detector matches XXX-XX-XXXX format."""
     import importlib
@@ -79,6 +78,7 @@ def test_ssn_detector():
     assert "[REDACTED]" in result.modified_data["ssn"]
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_aws_key_detector():
     """AWS key detector matches AKIA-prefixed keys."""
     import importlib
@@ -105,6 +105,7 @@ def test_aws_key_detector():
     assert result.hits[0].action == "block"
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_github_token_detector():
     """GitHub token detector matches ghp_/ghs_/gho_ prefixed tokens."""
     import importlib
@@ -130,6 +131,7 @@ def test_github_token_detector():
     assert "[REDACTED]" in result.modified_data["token"]
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_custom_detector():
     """Custom detector uses user-provided regex."""
     import importlib
@@ -157,6 +159,7 @@ def test_custom_detector():
     assert "[REDACTED]" in result.modified_data["code"]
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_no_match_returns_original():
     """When no detector matches, data is unchanged."""
     import importlib
@@ -187,6 +190,7 @@ def test_no_match_returns_original():
 # ---- Action tests ----
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_block_action():
     """Block action sets blocked=True and returns original data."""
     import importlib
@@ -215,6 +219,7 @@ def test_block_action():
     assert result.hits[0].action == "block"
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_redact_action():
     """Redact action replaces matches with [REDACTED]."""
     import importlib
@@ -242,6 +247,7 @@ def test_redact_action():
     assert result.modified_data["b"] == "[REDACTED]"
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_tokenize_action_no_valkey():
     """Tokenize action falls back to [REDACTED] when Valkey unavailable."""
     import importlib
@@ -272,6 +278,7 @@ def test_tokenize_action_no_valkey():
     assert "test@example.com" not in result.modified_data["email"]
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_tokenize_action_with_valkey():
     """Tokenize action stores mapping in Valkey when available."""
     import importlib
@@ -309,6 +316,7 @@ def test_tokenize_action_with_valkey():
 # ---- Direction filtering tests ----
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_direction_request_only():
     """Rules with direction=request only scan requests, not responses."""
     import importlib
@@ -339,6 +347,7 @@ def test_direction_request_only():
     assert not resp_result.modified
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_direction_response_only():
     """Rules with direction=response only scan responses, not requests."""
     import importlib
@@ -369,6 +378,7 @@ def test_direction_response_only():
     assert resp_result.modified
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_direction_both():
     """Rules with direction=both scan both requests and responses."""
     import importlib
@@ -400,6 +410,7 @@ def test_direction_both():
 # ---- DLP rule loading tests ----
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_load_dlp_rules_empty():
     """Loading with no dlp_rules key sets has_dlp_configured=False."""
     import importlib
@@ -410,6 +421,7 @@ def test_load_dlp_rules_empty():
     assert len(dlp.get_dlp_rules()) == 0
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_load_dlp_rules_disabled():
     """Disabled rules are not compiled."""
     import importlib
@@ -432,6 +444,7 @@ def test_load_dlp_rules_disabled():
     assert not dlp.has_dlp_rules()
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_load_dlp_rules_invalid_detector():
     """Unknown detector is skipped without error."""
     import importlib
@@ -454,6 +467,7 @@ def test_load_dlp_rules_invalid_detector():
     assert len(dlp.get_dlp_rules()) == 0
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_load_dlp_rules_invalid_regex():
     """Invalid custom regex is skipped without error."""
     import importlib
@@ -477,6 +491,7 @@ def test_load_dlp_rules_invalid_regex():
     assert len(dlp.get_dlp_rules()) == 0
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_dlp_error_code():
     """MCP_DLP_BLOCKED is -32050."""
     import importlib
@@ -488,6 +503,7 @@ def test_dlp_error_code():
 # ---- Recursive scanning tests ----
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_scan_nested_json():
     """DLP scans recursively through nested JSON structures."""
     import importlib
@@ -523,6 +539,7 @@ def test_scan_nested_json():
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 async def test_protocol_dlp_request_blocked():
     """DLP block on request returns -32050."""
     import importlib
@@ -615,6 +632,7 @@ async def test_protocol_dlp_request_blocked():
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 async def test_protocol_dlp_request_redacted():
     """DLP redact on request modifies params before upstream call."""
     import importlib
@@ -711,6 +729,7 @@ async def test_protocol_dlp_request_redacted():
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 async def test_protocol_dlp_response_blocked():
     """DLP block on response returns -32050."""
     import importlib
@@ -806,6 +825,7 @@ async def test_protocol_dlp_response_blocked():
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 async def test_protocol_dlp_skip_dlp_policy():
     """Policy with skip_dlp action bypasses DLP scanning."""
     import importlib
@@ -944,6 +964,7 @@ def test_config_bundle_dlp_rules_empty(db):
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 async def test_protocol_dlp_event_logged(tmp_path):
     """DLP hits are logged in the event."""
     import importlib

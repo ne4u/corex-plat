@@ -1,5 +1,8 @@
 """Upstream MCP client — httpx-based Streamable HTTP client.
 
+Vendored from the removed ``mcp-gateway`` Python service; the Rust
+gateway has its own copy of this logic.
+
 Manages per-server httpx.AsyncClient instances, creates upstream sessions
 on first use (initialize), and forwards JSON-RPC requests with the stored
 auth header and Mcp-Session-Id.
@@ -17,12 +20,8 @@ from urllib.parse import urljoin, urlparse
 
 import httpx
 
-try:
-    from .ssrf import is_url_safe
-    from .stdio_proxy import get_process_manager
-except ImportError:
-    from ssrf import is_url_safe
-    from stdio_proxy import get_process_manager
+from .ssrf import is_url_safe
+from .stdio_proxy import get_process_manager
 
 logger = logging.getLogger(__name__)
 

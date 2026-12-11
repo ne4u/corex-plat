@@ -17,14 +17,12 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 # Make mcp-gateway modules importable
-_GATEWAY_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "mcp-gateway")
-if _GATEWAY_DIR not in sys.path:
-    sys.path.insert(0, os.path.abspath(_GATEWAY_DIR))
 
 
 # ---- Expression parser tests ----
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_parse_simple_comparison():
     import importlib
 
@@ -36,6 +34,7 @@ def test_parse_simple_comparison():
     assert ast["value"] == "jira__delete_issue"
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_parse_and_expression():
     import importlib
 
@@ -45,6 +44,7 @@ def test_parse_and_expression():
     assert len(ast["children"]) == 2
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_parse_or_expression():
     import importlib
 
@@ -54,6 +54,7 @@ def test_parse_or_expression():
     assert len(ast["children"]) == 2
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_parse_not_expression():
     import importlib
 
@@ -63,6 +64,7 @@ def test_parse_not_expression():
     assert ast["child"]["type"] == "compare"
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_parse_contains():
     import importlib
 
@@ -73,6 +75,7 @@ def test_parse_contains():
     assert ast["value"] == ".."
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_parse_bracket_field():
     import importlib
 
@@ -82,6 +85,7 @@ def test_parse_bracket_field():
     assert ast["field"] == 'mcp.arg["file"]'
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_parse_in_literals():
     import importlib
 
@@ -91,6 +95,7 @@ def test_parse_in_literals():
     assert ast["values"] == ["alice", "bob"]
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_parse_exists():
     import importlib
 
@@ -100,6 +105,7 @@ def test_parse_exists():
     assert ast["field"] == 'mcp.arg["path"]'
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_parse_not_exists():
     import importlib
 
@@ -109,6 +115,7 @@ def test_parse_not_exists():
     assert ast["child"]["type"] == "exists"
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_parse_complex_expression():
     import importlib
 
@@ -118,6 +125,7 @@ def test_parse_complex_expression():
     assert ast["type"] == "or"
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_parse_invalid_expression():
     import importlib
 
@@ -126,6 +134,7 @@ def test_parse_invalid_expression():
         expr.parse_expression("not a valid expression !!!")
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_parse_empty_expression():
     import importlib
 
@@ -134,6 +143,7 @@ def test_parse_empty_expression():
         expr.parse_expression("")
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_validate_expression_ok():
     import importlib
 
@@ -144,6 +154,7 @@ def test_validate_expression_ok():
     assert err is None
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_validate_expression_error():
     import importlib
 
@@ -154,6 +165,7 @@ def test_validate_expression_error():
     assert err is not None
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_validate_expression_empty():
     import importlib
 
@@ -166,6 +178,7 @@ def test_validate_expression_empty():
 # ---- Evaluator tests ----
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_eval_simple_eq():
     import importlib
 
@@ -175,6 +188,7 @@ def test_eval_simple_eq():
     assert expr.evaluate(ast, ctx) is True
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_eval_simple_neq():
     import importlib
 
@@ -186,6 +200,7 @@ def test_eval_simple_neq():
     assert expr.evaluate(ast, ctx2) is False
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_eval_and():
     import importlib
 
@@ -197,6 +212,7 @@ def test_eval_and():
     assert expr.evaluate(ast, ctx2) is False
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_eval_or():
     import importlib
 
@@ -208,6 +224,7 @@ def test_eval_or():
     assert expr.evaluate(ast, ctx2) is False
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_eval_not():
     import importlib
 
@@ -217,6 +234,7 @@ def test_eval_not():
     assert expr.evaluate(ast, ctx) is True
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_eval_contains():
     import importlib
 
@@ -228,6 +246,7 @@ def test_eval_contains():
     assert expr.evaluate(ast, ctx2) is False
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_eval_starts_with():
     import importlib
 
@@ -237,6 +256,7 @@ def test_eval_starts_with():
     assert expr.evaluate(ast, ctx) is True
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_eval_ends_with():
     import importlib
 
@@ -246,6 +266,7 @@ def test_eval_ends_with():
     assert expr.evaluate(ast, ctx) is True
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_eval_in_literals():
     import importlib
 
@@ -257,6 +278,7 @@ def test_eval_in_literals():
     assert expr.evaluate(ast, ctx2) is False
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_eval_exists():
     import importlib
 
@@ -268,6 +290,7 @@ def test_eval_exists():
     assert expr.evaluate(ast, ctx2) is False
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_eval_not_exists():
     import importlib
 
@@ -277,6 +300,7 @@ def test_eval_not_exists():
     assert expr.evaluate(ast, ctx) is True
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_eval_regex():
     import importlib
 
@@ -286,6 +310,7 @@ def test_eval_regex():
     assert expr.evaluate(ast, ctx) is True
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_eval_auth_claim():
     import importlib
 
@@ -295,6 +320,7 @@ def test_eval_auth_claim():
     assert expr.evaluate(ast, ctx) is True
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_eval_auth_claim_bracket():
     import importlib
 
@@ -304,6 +330,7 @@ def test_eval_auth_claim_bracket():
     assert expr.evaluate(ast, ctx) is True
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_eval_complex_and_or():
     import importlib
 
@@ -324,6 +351,7 @@ def test_eval_complex_and_or():
 # ---- Policy engine tests ----
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_policy_load_and_evaluate_allow():
     import importlib
 
@@ -348,6 +376,7 @@ def test_policy_load_and_evaluate_allow():
     assert pr.allowed is True
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_policy_deny():
     import importlib
 
@@ -386,6 +415,7 @@ def test_policy_deny():
     assert pr2.allowed is True
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_policy_no_policies_allows_all():
     """When no policies are configured, gateway is open (backward compat)."""
     import importlib
@@ -400,6 +430,7 @@ def test_policy_no_policies_allows_all():
     assert "no policies" in pr.rule_name
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_policy_default_deny_when_no_match():
     """When policies exist but none match, deny (fail closed)."""
     import importlib
@@ -427,6 +458,7 @@ def test_policy_default_deny_when_no_match():
     assert "no match" in pr.rule_name
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_policy_first_match_wins():
     import importlib
 
@@ -460,6 +492,7 @@ def test_policy_first_match_wins():
     assert pr.rule_name == "first-allow"
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_policy_disabled_skipped():
     import importlib
 
@@ -484,6 +517,7 @@ def test_policy_disabled_skipped():
     assert pr.denied is True  # No enabled policy → default deny
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_policy_skip_dlp():
     import importlib
 
@@ -517,6 +551,7 @@ def test_policy_skip_dlp():
     assert pr.action == "skip_dlp"
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_policy_arg_path_contains_deny():
     import importlib
 
@@ -553,6 +588,7 @@ def test_policy_arg_path_contains_deny():
     assert pr2.allowed is True
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_policy_uses_precompiled_ast():
     import importlib
 
@@ -582,6 +618,7 @@ def test_policy_uses_precompiled_ast():
 # ---- List-time filtering tests ----
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_filter_tool_list_hides_denied():
     import importlib
 
@@ -622,6 +659,7 @@ def test_filter_tool_list_hides_denied():
     assert "jira__create" in names
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_filter_tool_list_no_policies_shows_all():
     """When no policies are configured, all tools are visible (open gateway)."""
     import importlib
@@ -636,6 +674,7 @@ def test_filter_tool_list_no_policies_shows_all():
     assert len(filtered) == 1
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_filter_resource_list():
     import importlib
 
@@ -674,6 +713,7 @@ def test_filter_resource_list():
     assert "secret" not in uris[0]
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_filter_prompt_list():
     import importlib
 
@@ -715,6 +755,7 @@ def test_filter_prompt_list():
 # ---- Protocol integration tests ----
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_protocol_tools_list_filters_by_policy():
     import importlib
 
@@ -786,6 +827,7 @@ def test_protocol_tools_list_filters_by_policy():
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 async def test_protocol_route_call_denied_by_policy():
     import importlib
 
@@ -850,6 +892,7 @@ async def test_protocol_route_call_denied_by_policy():
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 async def test_protocol_route_call_allowed_by_policy():
     import importlib
 
@@ -941,6 +984,7 @@ def test_config_bundle_includes_policies():
 # ---- Error code test ----
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_policy_denied_error_code():
     import importlib
 

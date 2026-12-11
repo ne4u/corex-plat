@@ -139,21 +139,11 @@ async def _close_upstream_clients(upstream_mod: Any) -> None:
 
 
 async def _fetch_catalog_async(server: McpServer, db: Session) -> tuple[dict[str, Any] | None, str | None]:
-    """Fetch the catalog from the upstream server using the gateway upstream client.
+    """Fetch the catalog from the upstream server using the vendored upstream client.
 
     Returns (catalog, error).  catalog is None on any failure; error describes why.
     """
-    import importlib
-
-    upstream_mod = None
-    for mod_name in ("mcp-gateway.upstream", "gateway.upstream"):
-        try:
-            upstream_mod = importlib.import_module(mod_name)
-            break
-        except ImportError:
-            continue
-    if not upstream_mod:
-        return None, "MCP gateway upstream module is not available in this environment"
+    from . import mcp_upstream as upstream_mod
 
     await _close_upstream_clients(upstream_mod)
     initialize_upstream = upstream_mod.initialize_upstream

@@ -9,9 +9,6 @@ from datetime import UTC
 import pytest
 
 # Make mcp-gateway modules importable (directory has hyphen, not a valid package name)
-_GATEWAY_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "mcp-gateway")
-if _GATEWAY_DIR not in sys.path:
-    sys.path.insert(0, os.path.abspath(_GATEWAY_DIR))
 
 
 # ---- Config bundle tests ----
@@ -668,6 +665,7 @@ def test_mcp_config_status_resilient_to_fernet_runtime_error(client, db):
 # ---- Gateway auth module tests ----
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_pat_format_detection():
     import importlib
 
@@ -680,6 +678,7 @@ def test_pat_format_detection():
     assert secret == "mysecret"
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_pat_verification():
     import importlib
 
@@ -706,6 +705,7 @@ def test_pat_verification():
     assert result["name"] == "bot"
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_pat_wrong_secret_rejected():
     import importlib
 
@@ -730,6 +730,7 @@ def test_pat_wrong_secret_rejected():
     assert result is None
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_pat_expired_rejected():
     import importlib
 
@@ -757,6 +758,7 @@ def test_pat_expired_rejected():
     assert result is None
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_pat_disabled_rejected():
     import importlib
 
@@ -785,6 +787,7 @@ def test_pat_disabled_rejected():
 # ---- Gateway config loader tests ----
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_config_loader_empty_when_no_file(tmp_path):
     import importlib
 
@@ -796,6 +799,7 @@ def test_config_loader_empty_when_no_file(tmp_path):
     assert cl.is_configured() is False
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_config_loader_reads_file(tmp_path):
     import importlib
 
@@ -812,6 +816,7 @@ def test_config_loader_reads_file(tmp_path):
     assert cl.is_configured() is True
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_config_loader_check_origin():
     import importlib
 
@@ -822,6 +827,7 @@ def test_config_loader_check_origin():
     assert cl.check_origin("") is True  # non-browser
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_config_loader_empty_origins_rejects_non_empty():
     import importlib
 
@@ -834,6 +840,7 @@ def test_config_loader_empty_origins_rejects_non_empty():
 # ---- Gateway protocol tests ----
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_protocol_prefix_tool_name():
     import importlib
 
@@ -842,6 +849,7 @@ def test_protocol_prefix_tool_name():
     assert _prefix_tool_name("jira", "search") == "jira__search"
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_protocol_prefix_list_items():
     import importlib
 
@@ -854,6 +862,7 @@ def test_protocol_prefix_list_items():
     assert result[0]["_meta"]["mcp_original_name"] == "search"
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_protocol_is_notification():
     import importlib
 
@@ -863,6 +872,7 @@ def test_protocol_is_notification():
     assert _is_notification({"jsonrpc": "2.0", "id": 1, "method": "ping"}) is False
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_protocol_is_response():
     import importlib
 

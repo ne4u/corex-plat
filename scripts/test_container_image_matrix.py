@@ -32,7 +32,7 @@ class ImpactedImagesTests(unittest.TestCase):
             "backend/entrypoint.sh",
             "backend/app/main.py",
             "shared/example.py",
-            "mcp-gateway/upstream.py",
+            "shared/dlp_core.py",
         ]
         for path in cases:
             with self.subTest(path=path):

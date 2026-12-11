@@ -54,7 +54,7 @@ jobs:
           pip install -r requirements.txt -r requirements-dev.txt
 
       - name: Compile Python sources
-        run: python -m compileall -q backend/app mcp-gateway mcp-server shared
+        run: python -m compileall -q backend/app mcp-server shared
 
       - name: Run backend tests
         run: pytest backend/tests/

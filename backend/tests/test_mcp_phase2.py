@@ -9,14 +9,12 @@ from urllib.parse import quote
 import pytest
 
 # Make mcp-gateway modules importable (directory has hyphen, not a valid package name)
-_GATEWAY_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "mcp-gateway")
-if _GATEWAY_DIR not in sys.path:
-    sys.path.insert(0, os.path.abspath(_GATEWAY_DIR))
 
 
 # ---- Resource URI wrap/unwrap tests ----
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_wrap_resource_uri():
     import importlib
 
@@ -25,6 +23,7 @@ def test_wrap_resource_uri():
     assert wrapped == f"mcp://jira/{quote('issue://PROJ-123', safe='')}"
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_unwrap_resource_uri():
     import importlib
 
@@ -36,6 +35,7 @@ def test_unwrap_resource_uri():
     assert unwrapped == original
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_unwrap_resource_uri_not_wrapped():
     import importlib
 
@@ -45,6 +45,7 @@ def test_unwrap_resource_uri_not_wrapped():
     assert original == "https://example.com/res"
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_wrap_unwrap_roundtrip_special_chars():
     import importlib
 
@@ -59,6 +60,7 @@ def test_wrap_unwrap_roundtrip_special_chars():
 # ---- Catalog store/retrieve tests ----
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_catalog_store_and_retrieve():
     import importlib
 
@@ -71,6 +73,7 @@ def test_catalog_store_and_retrieve():
     assert result["tools"] == [{"name": "get"}]
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_catalog_clear():
     import importlib
 
@@ -82,6 +85,7 @@ def test_catalog_clear():
     assert catalog.get_catalog(1) is None
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_catalog_change_detection():
     import importlib
 
@@ -104,6 +108,7 @@ def test_catalog_change_detection():
     assert 1 not in changed
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_catalog_get_all_catalogs():
     import importlib
 
@@ -121,6 +126,7 @@ def test_catalog_get_all_catalogs():
 # ---- Config loader team helpers ----
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_config_loader_get_team_servers():
     import importlib
 
@@ -137,6 +143,7 @@ def test_config_loader_get_team_servers():
     assert team10[0]["name"] == "a"
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_config_loader_get_server_by_id():
     import importlib
 
@@ -158,7 +165,7 @@ def test_config_loader_get_server_by_id():
 def test_upstream_cancel_inflight_no_task():
     import importlib
 
-    upstream = importlib.import_module("upstream")
+    upstream = importlib.import_module("app.services.mcp_upstream.client")
     # No in-flight task → returns False
     assert upstream.cancel_inflight("sess1", 42) is False
 
@@ -167,7 +174,7 @@ def test_upstream_cancel_inflight_no_task():
 async def test_upstream_send_request_tracked_cleans_up():
     import importlib
 
-    upstream = importlib.import_module("upstream")
+    upstream = importlib.import_module("app.services.mcp_upstream.client")
     # Mock send_request to avoid real HTTP
     upstream.send_request = AsyncMock(return_value=(200, {"jsonrpc": "2.0", "result": {}}, {}))
     server = {
@@ -189,6 +196,7 @@ async def test_upstream_send_request_tracked_cleans_up():
 # ---- Protocol list handler tests (catalog-based) ----
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_tools_list_merges_catalogs():
     import importlib
 
@@ -226,6 +234,7 @@ def test_tools_list_merges_catalogs():
         assert "mcp_original_name" in t["_meta"]
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_resources_list_wraps_uris():
     import importlib
 
@@ -258,6 +267,7 @@ def test_resources_list_wraps_uris():
     assert resources[0]["_meta"]["mcp_original_uri"] == "issue://PROJ-123"
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_prompts_list_merges_catalogs():
     import importlib
 
@@ -287,6 +297,7 @@ def test_prompts_list_merges_catalogs():
     assert "wiki__triage" in names
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_tools_list_partial_failure_with_warnings():
     import importlib
 
@@ -317,6 +328,7 @@ def test_tools_list_partial_failure_with_warnings():
     assert body["result"]["_meta"]["warnings"][0]["server"] == "broken"
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_tools_list_empty_when_no_servers():
     import importlib
 
@@ -334,6 +346,7 @@ def test_tools_list_empty_when_no_servers():
     assert body["result"]["tools"] == []
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_resources_templates_list():
     import importlib
 
@@ -368,6 +381,7 @@ def test_resources_templates_list():
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 async def test_route_call_unknown_namespace():
     import importlib
 
@@ -385,6 +399,7 @@ async def test_route_call_unknown_namespace():
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 async def test_route_call_missing_prefix():
     import importlib
 
@@ -400,6 +415,7 @@ async def test_route_call_missing_prefix():
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 async def test_route_call_resource_unwrap():
     import importlib
 
@@ -435,6 +451,7 @@ async def test_route_call_resource_unwrap():
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 async def test_route_call_team_isolation():
     import importlib
 
@@ -457,6 +474,7 @@ async def test_route_call_team_isolation():
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 async def test_notification_cancelled_calls_cancel_inflight():
     import importlib
 
@@ -474,6 +492,7 @@ async def test_notification_cancelled_calls_cancel_inflight():
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 async def test_notification_initialized_fans_out():
     import importlib
 
@@ -497,6 +516,7 @@ async def test_notification_initialized_fans_out():
 # ---- Unknown method test ----
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_unknown_method_returns_method_not_found():
     """Verify -32601 is returned for unknown methods (not forwarded to upstream)."""
     import importlib
@@ -510,6 +530,7 @@ def test_unknown_method_returns_method_not_found():
 # ---- Catalog worker tests ----
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_catalog_worker_singleton():
     import importlib
 
@@ -519,6 +540,7 @@ def test_catalog_worker_singleton():
     assert w1 is w2
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_catalog_worker_creation_with_env():
     import importlib
 

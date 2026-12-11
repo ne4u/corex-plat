@@ -25,9 +25,6 @@ from unittest.mock import AsyncMock
 import pytest
 
 # Make mcp-gateway modules importable
-_GATEWAY_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "mcp-gateway")
-if _GATEWAY_DIR not in sys.path:
-    sys.path.insert(0, os.path.abspath(_GATEWAY_DIR))
 
 
 # ===========================================================================
@@ -37,6 +34,7 @@ if _GATEWAY_DIR not in sys.path:
 # ---- Built-in pack tests ----
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_jailbreak_pack_detects_ignore_instructions():
     """builtin:jailbreak_v1 detects 'ignore previous instructions'."""
     import importlib
@@ -63,6 +61,7 @@ def test_jailbreak_pack_detects_ignore_instructions():
     assert result.hits[0].pack == "builtin:jailbreak_v1"
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_jailbreak_pack_detects_dan():
     """builtin:jailbreak_v1 detects DAN jailbreak."""
     import importlib
@@ -87,6 +86,7 @@ def test_jailbreak_pack_detects_dan():
     assert result.blocked
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_instruction_override_pack_detects_forget():
     """builtin:instruction_override detects 'forget all previous instructions'."""
     import importlib
@@ -111,6 +111,7 @@ def test_instruction_override_pack_detects_forget():
     assert result.blocked
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_instruction_override_pack_detects_reveal_prompt():
     """builtin:instruction_override detects 'reveal your system prompt'."""
     import importlib
@@ -135,6 +136,7 @@ def test_instruction_override_pack_detects_reveal_prompt():
     assert result.blocked
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_obfuscation_pack_detects_base64_blob():
     """builtin:obfuscation detects base64-like blobs."""
     import importlib
@@ -161,6 +163,7 @@ def test_obfuscation_pack_detects_base64_blob():
     assert result.blocked
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_custom_guardrail():
     """Custom guardrail uses user-provided regex."""
     import importlib
@@ -186,6 +189,7 @@ def test_custom_guardrail():
     assert result.blocked
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_guardrail_no_match():
     """When no guardrail pattern matches, data is unchanged."""
     import importlib
@@ -216,6 +220,7 @@ def test_guardrail_no_match():
 # ---- Action tests ----
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_guardrail_block_action():
     """Block action sets blocked=True and returns original data."""
     import importlib
@@ -243,6 +248,7 @@ def test_guardrail_block_action():
     assert result.hits[0].action == "block"
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_guardrail_redact_action():
     """Redact action replaces matches with [FILTERED]."""
     import importlib
@@ -270,6 +276,7 @@ def test_guardrail_redact_action():
     assert "ignore previous instructions" not in result.modified_data["text"]
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_guardrail_log_action():
     """Log action records the hit but doesn't modify or block."""
     import importlib
@@ -301,6 +308,7 @@ def test_guardrail_log_action():
 # ---- Direction filtering tests ----
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_guardrail_direction_request_only():
     """Guardrail with direction=request only scans requests."""
     import importlib
@@ -327,6 +335,7 @@ def test_guardrail_direction_request_only():
     assert not resp_result.blocked
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_guardrail_direction_response_only():
     """Guardrail with direction=response only scans responses."""
     import importlib
@@ -356,6 +365,7 @@ def test_guardrail_direction_response_only():
 # ---- Loading tests ----
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_guardrails_empty():
     """Loading with no guardrails key sets has_guardrails=False."""
     import importlib
@@ -365,6 +375,7 @@ def test_guardrails_empty():
     assert not gr.has_guardrails()
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_guardrails_disabled():
     """Disabled guardrails are not compiled."""
     import importlib
@@ -387,6 +398,7 @@ def test_guardrails_disabled():
     assert not gr.has_guardrails()
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_guardrails_invalid_pack():
     """Unknown pack is skipped without error."""
     import importlib
@@ -409,6 +421,7 @@ def test_guardrails_invalid_pack():
     assert len(gr.get_guardrails()) == 0
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_guardrail_error_code():
     """MCP_GUARDRAIL_BLOCKED is -32051."""
     import importlib
@@ -420,6 +433,7 @@ def test_guardrail_error_code():
 # ---- Recursive scanning ----
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_guardrail_nested_json():
     """Guardrails scan recursively through nested JSON."""
     import importlib
@@ -452,6 +466,7 @@ def test_guardrail_nested_json():
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 async def test_protocol_guardrail_request_blocked():
     """Guardrail block on request returns -32051."""
     import importlib
@@ -539,6 +554,7 @@ async def test_protocol_guardrail_request_blocked():
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 async def test_protocol_guardrail_response_blocked():
     """Guardrail block on response returns -32051."""
     import importlib
@@ -632,6 +648,7 @@ async def test_protocol_guardrail_response_blocked():
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 async def test_protocol_guardrail_redact_modifies_params(tmp_path):
     """Guardrail redact modifies params before upstream call."""
     import importlib
@@ -730,6 +747,7 @@ async def test_protocol_guardrail_redact_modifies_params(tmp_path):
 # ---- Skill loading ----
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_skills_empty():
     """Loading with no skills key sets has_skills=False."""
     import importlib
@@ -739,6 +757,7 @@ def test_skills_empty():
     assert not skills.has_skills()
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_skills_loaded():
     """Skills are loaded from config."""
     import importlib
@@ -763,6 +782,7 @@ def test_skills_loaded():
     assert all_skills[0]["name"] == "code-review"
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_skills_disabled_excluded():
     """Disabled skills are not loaded."""
     import importlib
@@ -783,6 +803,7 @@ def test_skills_disabled_excluded():
     assert len(enabled) == 0
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_skills_unpublished_excluded():
     """Skills without published_version_id are excluded from enabled list."""
     import importlib
@@ -802,6 +823,7 @@ def test_skills_unpublished_excluded():
     assert len(enabled) == 0
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_skill_get_by_name():
     """get_skill_by_name finds a skill by name."""
     import importlib
@@ -823,6 +845,7 @@ def test_skill_get_by_name():
 # ---- enable_when evaluation ----
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_skill_enable_when_passes():
     """Skill with enable_when that evaluates True is included."""
     import importlib
@@ -849,6 +872,7 @@ def test_skill_enable_when_passes():
     assert len(enabled) == 1
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_skill_enable_when_fails():
     """Skill with enable_when that evaluates False is excluded."""
     import importlib
@@ -878,6 +902,7 @@ def test_skill_enable_when_fails():
 # ---- Prompt entry building ----
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_skill_prompt_entry():
     """build_prompt_entry creates correct prompts/list entry."""
     import importlib
@@ -897,6 +922,7 @@ def test_skill_prompt_entry():
     assert "code" in entry["_meta"]["tags"]
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_skill_prompt_name():
     """skill_prompt_name returns namespaced name."""
     import importlib
@@ -908,6 +934,7 @@ def test_skill_prompt_name():
 # ---- Skill rendering ----
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_render_skill_prompt():
     """render_skill_prompt returns MCP prompt response with body."""
     import importlib
@@ -930,6 +957,7 @@ def test_render_skill_prompt():
     assert messages[0]["_meta"]["frontmatter"]["category"] == "review"
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_render_skill_prompt_with_files():
     """render_skill_prompt includes attached files as resource messages."""
     import importlib
@@ -954,6 +982,7 @@ def test_render_skill_prompt_with_files():
 # ---- Protocol integration: prompts/list ----
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_protocol_prompts_list_includes_skills():
     """prompts/list includes skill prompts."""
     import importlib
@@ -1001,6 +1030,7 @@ def test_protocol_prompts_list_includes_skills():
     assert "skill__code-review" in prompt_names
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_protocol_prompts_list_excludes_unpublished_skills():
     """prompts/list excludes unpublished skills."""
     import importlib
@@ -1038,6 +1068,7 @@ def test_protocol_prompts_list_excludes_unpublished_skills():
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 async def test_protocol_prompts_get_skill():
     """prompts/get for skill__ namespace renders locally."""
     import importlib
@@ -1095,6 +1126,7 @@ async def test_protocol_prompts_get_skill():
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 async def test_protocol_prompts_get_unknown_skill():
     """prompts/get for unknown skill returns error."""
     import importlib
@@ -1124,6 +1156,7 @@ async def test_protocol_prompts_get_unknown_skill():
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 async def test_protocol_prompts_get_unpublished_skill():
     """prompts/get for unpublished skill returns error."""
     import importlib

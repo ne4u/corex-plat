@@ -17,14 +17,12 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 # Make mcp-gateway modules importable
-_GATEWAY_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "mcp-gateway")
-if _GATEWAY_DIR not in sys.path:
-    sys.path.insert(0, os.path.abspath(_GATEWAY_DIR))
 
 
 # ---- Rate limiter tests ----
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_rate_limit_allows_within_quota():
     """Requests within the RPM quota are allowed."""
     import importlib
@@ -57,6 +55,7 @@ def test_rate_limit_allows_within_quota():
     assert mock_pipe.execute.call_count == 6  # 2 pipeline rounds per call
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_rate_limit_denies_when_exceeded():
     """Requests beyond the quota are denied."""
     import importlib
@@ -94,6 +93,7 @@ def test_rate_limit_denies_when_exceeded():
     assert remaining == 0
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_rate_limit_no_valkey_allows():
     """When Valkey is unavailable, requests are allowed (fail open)."""
     import importlib
@@ -107,6 +107,7 @@ def test_rate_limit_no_valkey_allows():
     assert remaining == 60
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_rate_limit_zero_rpm_allows():
     """max_rpm=0 means no limit (disabled)."""
     import importlib
@@ -119,6 +120,7 @@ def test_rate_limit_zero_rpm_allows():
     assert allowed is True
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_rate_limit_error_code():
     """MCP_RATE_LIMITED is -32029."""
     import importlib
@@ -130,6 +132,7 @@ def test_rate_limit_error_code():
 # ---- Event logger tests ----
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_event_log_writes_ndjson(tmp_path):
     """log_event writes a valid NDJSON line with expected fields."""
     import importlib
@@ -163,6 +166,7 @@ def test_event_log_writes_ndjson(tmp_path):
     assert "params" not in data  # payload logging off
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_event_log_payload_logging(tmp_path):
     """When MCP_LOG_PAYLOADS is true, params/result are included."""
     import importlib
@@ -191,6 +195,7 @@ def test_event_log_payload_logging(tmp_path):
     assert "result" in data
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_event_log_generate_request_id():
     """generate_request_id returns a non-empty string."""
     import importlib
@@ -201,6 +206,7 @@ def test_event_log_generate_request_id():
     assert len(rid) > 0
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_event_log_rate_limited_action(tmp_path):
     """log_event can log a rate_limited action."""
     import importlib
@@ -233,6 +239,7 @@ def test_event_log_rate_limited_action(tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 async def test_protocol_route_call_rate_limited():
     """When rate limit is exceeded, protocol returns -32029."""
     import importlib
@@ -288,6 +295,7 @@ async def test_protocol_route_call_rate_limited():
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 async def test_protocol_route_call_skip_ratelimit():
     """Policy with skip_ratelimit action bypasses rate limiting."""
     import importlib
@@ -343,6 +351,7 @@ async def test_protocol_route_call_skip_ratelimit():
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 async def test_protocol_event_logged_on_allow(tmp_path):
     """Event is logged when a call is allowed."""
     import importlib
@@ -877,6 +886,7 @@ def test_mcp_metrics_api(client, db):
 # ---- Payload logging off by default ----
 
 
+@pytest.mark.skip(reason="tests the removed Python mcp-gateway reference implementation - the deployed gateway is mcp-gateway-rs; source in git history")
 def test_payload_logging_off_by_default():
     """MCP_LOG_PAYLOADS defaults to false."""
     import importlib

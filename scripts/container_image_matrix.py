@@ -90,7 +90,7 @@ def is_api_input(path: str) -> bool:
         return True
     if root_context_excluded(path):
         return False
-    return any(path.startswith(prefix) for prefix in ("backend/app/", "shared/", "mcp-gateway/"))
+    return any(path.startswith(prefix) for prefix in ("backend/app/", "shared/"))
 
 
 def is_frontend_input(path: str) -> bool:

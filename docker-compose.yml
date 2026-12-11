@@ -23,7 +23,6 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
       - ./backend/app:/app/app
       - ./shared:/app/shared
-      - ./mcp-gateway:/app/mcp-gateway
     environment:
       - DATABASE_URL=postgresql+psycopg2://${POSTGRES_USER:-haproxy}:${POSTGRES_PASSWORD:-haproxy}@postgres:5432/${POSTGRES_DB:-haproxy_manager}
       - UVICORN_WORKERS=${UVICORN_WORKERS:-1}
@@ -244,12 +243,9 @@ services:
     networks:
       - corex-net
 
-  # Rust MCP Gateway — the default MCP gateway (port 8089).
-  # The Python mcp-gateway service has been removed from deployment; its
-  # source remains in the repo for reference/rollback. The backend routes
-  # HAProxy to this service via the `mcp_gateway_backend` setting (default
-  # "rust"). The api container still bind-mounts ./mcp-gateway because the
-  # backend imports mcp-gateway.upstream for catalog fetching.
+  # Rust MCP Gateway — the MCP gateway (port 8089). The Python
+  # implementation was removed; the backend's upstream-MCP client is
+  # vendored in app/services/mcp_upstream/ for catalog refreshes.
   mcp-gateway-rs:
     container_name: mcp-gateway-rs
     image: ${COREX_IMAGE_REGISTRY:-ghcr.io/ne4u}/corex-mcp-gateway-rs:${COREX_IMAGE_TAG:-main}

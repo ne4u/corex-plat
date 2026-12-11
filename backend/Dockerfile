@@ -48,7 +48,6 @@ RUN apk add --no-cache --virtual .build-deps \
 
 COPY backend/app /app/app
 COPY shared /app/shared
-COPY mcp-gateway /app/mcp-gateway
 COPY backend/entrypoint.sh /app/entrypoint.sh
 RUN chmod +x /app/entrypoint.sh
 
