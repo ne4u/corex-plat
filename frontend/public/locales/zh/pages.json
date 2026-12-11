@@ -35,8 +35,8 @@
       "disabled": "已禁用",
       "available": "可用",
       "notAvailable": "不可用",
-      "angieApi": "Angie 状态 API",
-      "policyAgent": "xngin Agent"
+      "angieApi": "coreX 状态 API",
+      "policyAgent": "策略代理"
     },
     "serverTableHeaders": {
       "backend": "后端",

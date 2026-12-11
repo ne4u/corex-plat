@@ -35,8 +35,8 @@
       "disabled": "無効",
       "available": "利用可能",
       "notAvailable": "利用不可",
-      "angieApi": "Angie ステータス API",
-      "policyAgent": "xngin Agent"
+      "angieApi": "coreX ステータス API",
+      "policyAgent": "ポリシーエージェント"
     },
     "serverTableHeaders": {
       "backend": "バックエンド",

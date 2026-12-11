@@ -35,8 +35,8 @@
       "disabled": "Deshabilitado",
       "available": "Disponible",
       "notAvailable": "No disponible",
-      "angieApi": "API de estado Angie",
-      "policyAgent": "xngin Agent"
+      "angieApi": "API de estado coreX",
+      "policyAgent": "Agente de políticas"
     },
     "serverTableHeaders": {
       "backend": "Backend",

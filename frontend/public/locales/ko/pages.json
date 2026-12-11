@@ -35,8 +35,8 @@
       "disabled": "비활성화",
       "available": "사용 가능",
       "notAvailable": "사용 불가",
-      "angieApi": "Angie 상태 API",
-      "policyAgent": "xngin Agent"
+      "angieApi": "coreX 상태 API",
+      "policyAgent": "정책 에이전트"
     },
     "serverTableHeaders": {
       "backend": "백엔드",

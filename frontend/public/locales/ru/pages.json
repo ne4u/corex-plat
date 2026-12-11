@@ -35,8 +35,8 @@
       "disabled": "Выключено",
       "available": "Доступно",
       "notAvailable": "Недоступно",
-      "angieApi": "API статуса Angie",
-      "policyAgent": "xngin Agent"
+      "angieApi": "API статуса coreX",
+      "policyAgent": "Агент политик"
     },
     "serverTableHeaders": {
       "backend": "Бэкенд",

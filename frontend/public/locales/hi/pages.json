@@ -35,8 +35,8 @@
       "disabled": "अक्षम",
       "available": "उपलब्ध",
       "notAvailable": "अनुपलब्ध",
-      "angieApi": "Angie स्थिति API",
-      "policyAgent": "xngin Agent"
+      "angieApi": "coreX स्थिति API",
+      "policyAgent": "पॉलिसी एजेंट"
     },
     "serverTableHeaders": {
       "backend": "बैकएंड",

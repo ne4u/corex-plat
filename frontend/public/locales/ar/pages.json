@@ -35,8 +35,8 @@
       "disabled": "معطّل",
       "available": "متاح",
       "notAvailable": "غير متاح",
-      "angieApi": "واجهة حالة Angie",
-      "policyAgent": "xngin Agent"
+      "angieApi": "واجهة حالة coreX",
+      "policyAgent": "وكيل السياسات"
     },
     "serverTableHeaders": {
       "backend": "الخادم الخلفي",
