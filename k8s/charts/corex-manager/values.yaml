@@ -9,7 +9,7 @@ namespaceOverride: ""
 # kind/minikube, then set pullPolicy: Never. For prod, push to a registry.
 image:
   api:
-    repository: corex-api
+    repository: corex-plat-api
     tag: latest
     pullPolicy: IfNotPresent
   angie:
@@ -21,15 +21,15 @@ image:
     tag: latest
     pullPolicy: IfNotPresent
   frontend:
-    repository: corex-frontend
+    repository: corex-plat-frontend
     tag: latest
     pullPolicy: IfNotPresent
   mcpGateway:
-    repository: corex-mcp-gateway-rs
+    repository: corex-plat-mcp-gateway-rs
     tag: latest
     pullPolicy: IfNotPresent
   mcpServer:
-    repository: corex-mcp-server
+    repository: corex-plat-mcp-server
     tag: latest
     pullPolicy: IfNotPresent
   vector:

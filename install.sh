@@ -26,7 +26,7 @@ IMAGE_TAG=""
 IMAGE_REGISTRY="${COREX_IMAGE_REGISTRY:-ghcr.io/ne4u}"
 # Normalize: a trailing slash would produce double slashes in image refs.
 IMAGE_REGISTRY="${IMAGE_REGISTRY%/}"
-PREBUILT_IMAGE_NAMES=(corex-api corex-plat-angie corex-plat-policy-agent corex-frontend corex-mcp-gateway-rs corex-mcp-server)
+PREBUILT_IMAGE_NAMES=(corex-plat-api corex-plat-angie corex-plat-policy-agent corex-plat-frontend corex-plat-mcp-gateway-rs corex-plat-mcp-server)
 KEEP_RELEASES=5
 SKIP_BUILD=0
 BUILD_LOCAL=0
@@ -796,12 +796,12 @@ swarm_build_images() {
         return 0
     fi
 
-    build_one_swarm_image corex-api backend/Dockerfile .
+    build_one_swarm_image corex-plat-api backend/Dockerfile .
     build_one_swarm_image corex-plat-angie angie/Dockerfile .
     build_one_swarm_image corex-plat-policy-agent policy-agent/Dockerfile policy-agent
-    build_one_swarm_image corex-frontend frontend/Dockerfile frontend
-    build_one_swarm_image corex-mcp-gateway-rs mcp-gateway-rs/Dockerfile mcp-gateway-rs
-    build_one_swarm_image corex-mcp-server mcp-server/Dockerfile .
+    build_one_swarm_image corex-plat-frontend frontend/Dockerfile frontend
+    build_one_swarm_image corex-plat-mcp-gateway-rs mcp-gateway-rs/Dockerfile mcp-gateway-rs
+    build_one_swarm_image corex-plat-mcp-server mcp-server/Dockerfile .
 }
 
 swarm_deploy() {
@@ -829,12 +829,12 @@ swarm_deploy() {
     fi
 
     stack_env+=(
-        "SWARM_API_IMAGE=$(swarm_image_ref corex-api)"
+        "SWARM_API_IMAGE=$(swarm_image_ref corex-plat-api)"
         "SWARM_ANGIE_IMAGE=$(swarm_image_ref corex-plat-angie)"
         "SWARM_POLICY_AGENT_IMAGE=$(swarm_image_ref corex-plat-policy-agent)"
-        "SWARM_FRONTEND_IMAGE=$(swarm_image_ref corex-frontend)"
-        "SWARM_MCP_GATEWAY_RS_IMAGE=$(swarm_image_ref corex-mcp-gateway-rs)"
-        "SWARM_MCP_SERVER_IMAGE=$(swarm_image_ref corex-mcp-server)"
+        "SWARM_FRONTEND_IMAGE=$(swarm_image_ref corex-plat-frontend)"
+        "SWARM_MCP_GATEWAY_RS_IMAGE=$(swarm_image_ref corex-plat-mcp-gateway-rs)"
+        "SWARM_MCP_SERVER_IMAGE=$(swarm_image_ref corex-plat-mcp-server)"
     )
 
     deploy_args=(docker stack deploy -c docker-swarm.yml)

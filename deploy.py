@@ -99,7 +99,7 @@ RSYNC_EXCLUDES = [
     "frontend/src/test-setup.ts",
     "frontend/src/vitest-globals.d.ts",
     # Runtime directories — never synced.
-    # `data/` is the bind-mount base (DATA_DIR) for angie/postgres/valkey/varnish;
+    # `data/` is the bind-mount base (DATA_DIR) for angie/postgres/valkey;
     # its contents are runtime-managed and must not be overwritten by rsync.
     # `certs/` is also bind-mounted under DATA_DIR; runtime-managed (acme.sh, backend).
     "data/",
@@ -198,10 +198,10 @@ K8S_SERVICE_TO_IMAGE_KEY = {
 
 # Image names matching the Helm chart defaults (used for docker build / load)
 K8S_IMAGE_NAMES = {
-    "api": "corex-api",
+    "api": "corex-plat-api",
     "angie": "corex-plat-angie",
     "policy-agent": "corex-plat-policy-agent",
-    "frontend": "corex-frontend",
+    "frontend": "corex-plat-frontend",
 }
 
 
@@ -214,17 +214,17 @@ SWARM_STACK_FILE = "docker-swarm.yml"
 # Maps Docker Compose service names to Swarm image names (used for docker build).
 # These match the defaults in docker-swarm.yml (${SWARM_*_IMAGE}).
 SWARM_IMAGE_NAMES = {
-    "api": "corex-api",
+    "api": "corex-plat-api",
     "angie": "corex-plat-angie",
     "policy-agent": "corex-plat-policy-agent",
-    "frontend": "corex-frontend",
+    "frontend": "corex-plat-frontend",
 }
 
 # Additional Swarm services that have Dockerfiles but aren't in BUILDABLE_SERVICES
 # (mcp-server is optional and built on demand).
 SWARM_OPTIONAL_IMAGE_NAMES = {
-    "mcp-gateway-rs": "corex-mcp-gateway-rs",
-    "mcp-server": "corex-mcp-server",
+    "mcp-gateway-rs": "corex-plat-mcp-gateway-rs",
+    "mcp-server": "corex-plat-mcp-server",
 }
 
 # Files that trigger a full redeploy in Swarm mode.
@@ -1036,7 +1036,7 @@ def _deploy_docker(args: argparse.Namespace) -> int:
         f"set -a && . ./.env && set +a && "
         f"DATA_DIR=${{DATA_DIR:-./data}} && "
         f"mkdir -p \"$DATA_DIR/angie\" \"$DATA_DIR/postgres\" "
-        f"\"$DATA_DIR/valkey\" \"$DATA_DIR/varnish\" \"$DATA_DIR/certs\""
+        f"\"$DATA_DIR/valkey\" \"$DATA_DIR/certs\""
         + (f" {ha_dirs_cmd}" if ha_dirs_cmd else ""),
         ssh_password,
     )
@@ -1314,7 +1314,7 @@ def _deploy_swarm(args: argparse.Namespace) -> int:
         f"set -a && . ./.env && set +a && "
         f"DATA_DIR=${{DATA_DIR:-./data}} && "
         f"mkdir -p \"$DATA_DIR/angie\" \"$DATA_DIR/postgres\" "
-        f"\"$DATA_DIR/valkey\" \"$DATA_DIR/varnish\" \"$DATA_DIR/certs\""
+        f"\"$DATA_DIR/valkey\" \"$DATA_DIR/certs\""
         + (f" {ha_dirs_cmd}" if ha_dirs_cmd else ""),
         ssh_password,
     )

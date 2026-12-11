@@ -334,11 +334,6 @@ class Settings(BaseSettings):
     CACHE_METRICS_SAMPLE_INTERVAL_SECONDS: int = 30
     CACHE_METRICS_RETENTION_DAYS: int = 7
 
-    # Disk cache container (internal — not exposed in the GUI)
-    VARNISH_CONTAINER_NAME: str = "varnish"
-    VARNISH_PORT: int = 6081
-    VARNISH_VCL_PATH: str = "data/varnish/default.vcl"
-    VARNISH_STORAGE_SIZE: str = "1G"
 
     # Audit
     AUDIT_PAYLOAD_MAX_BYTES: int = 16384

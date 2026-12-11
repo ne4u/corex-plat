@@ -33,12 +33,12 @@ class ContainerImage:
 
 
 IMAGES = (
-    ContainerImage("api", "corex-api", ".", "backend/Dockerfile"),
-    ContainerImage("frontend", "corex-frontend", "frontend", "frontend/Dockerfile"),
+    ContainerImage("api", "corex-plat-api", ".", "backend/Dockerfile"),
+    ContainerImage("frontend", "corex-plat-frontend", "frontend", "frontend/Dockerfile"),
     ContainerImage("angie", "corex-plat-angie", ".", "angie/Dockerfile"),
     ContainerImage("policy-agent", "corex-plat-policy-agent", "policy-agent", "policy-agent/Dockerfile"),
-    ContainerImage("mcp-gateway-rs", "corex-mcp-gateway-rs", "mcp-gateway-rs", "mcp-gateway-rs/Dockerfile"),
-    ContainerImage("mcp-server", "corex-mcp-server", ".", "mcp-server/Dockerfile"),
+    ContainerImage("mcp-gateway-rs", "corex-plat-mcp-gateway-rs", "mcp-gateway-rs", "mcp-gateway-rs/Dockerfile"),
+    ContainerImage("mcp-server", "corex-plat-mcp-server", ".", "mcp-server/Dockerfile"),
 )
 IMAGE_BY_KEY = {image.key: image for image in IMAGES}
 ROOT_CONTEXT_IMAGE_KEYS = {"api", "angie", "mcp-server"}

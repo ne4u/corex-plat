@@ -357,7 +357,7 @@ test_prebuilt_pulls_instead_of_building() {
 
     grep -q 'Prebuilt images found for this commit' "$run_log" \
         || fail "prebuilt detection message missing"
-    grep -q "manifest inspect ghcr.io/ne4u/corex-api:$TEST_SHORT_SHA" "$shim_log" \
+    grep -q "manifest inspect ghcr.io/ne4u/corex-plat-api:$TEST_SHORT_SHA" "$shim_log" \
         || fail "installer did not probe the prebuilt manifest for the commit tag"
     grep -q -E '^docker compose .* pull \[tag='"$TEST_SHORT_SHA"' registry=ghcr\.io/ne4u\]$' "$shim_log" \
         || fail "compose pull with pinned image env not found in shim log"
@@ -459,7 +459,7 @@ test_swarm_prebuilt_deploys_ghcr_refs() {
 
     grep -q 'Using prebuilt images' "$run_log" \
         || fail "swarm prebuilt message missing"
-    grep -q "api-image=ghcr.io/ne4u/corex-api:$TEST_SHORT_SHA" "$shim_log" \
+    grep -q "api-image=ghcr.io/ne4u/corex-plat-api:$TEST_SHORT_SHA" "$shim_log" \
         || fail "swarm deploy did not use the prebuilt GHCR image ref"
     if grep -q -E '^docker build' "$shim_log"; then
         fail "swarm built images locally even though prebuilt images were available"

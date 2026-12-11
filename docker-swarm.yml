@@ -38,12 +38,12 @@
 #
 # Image names — the installer injects these at deploy time. The values below
 # are only fallbacks for manual stack deploys:
-#   SWARM_API_IMAGE=corex-api:latest
+#   SWARM_API_IMAGE=corex-plat-api:latest
 #   SWARM_ANGIE_IMAGE=corex-plat-angie:latest
 #   SWARM_POLICY_AGENT_IMAGE=corex-plat-policy-agent:latest
-#   SWARM_FRONTEND_IMAGE=corex-frontend:latest
-#   SWARM_MCP_GATEWAY_RS_IMAGE=corex-mcp-gateway-rs:latest
-#   SWARM_MCP_SERVER_IMAGE=corex-mcp-server:latest
+#   SWARM_FRONTEND_IMAGE=corex-plat-frontend:latest
+#   SWARM_MCP_GATEWAY_RS_IMAGE=corex-plat-mcp-gateway-rs:latest
+#   SWARM_MCP_SERVER_IMAGE=corex-plat-mcp-server:latest
 # =============================================================================
 
 services:
@@ -51,7 +51,7 @@ services:
   # API — backend control plane
   # -------------------------------------------------------------------------
   api:
-    image: ${SWARM_API_IMAGE:-corex-api:latest}
+    image: ${SWARM_API_IMAGE:-corex-plat-api:latest}
     ports:
       - "8000:8000"
     env_file:
@@ -81,10 +81,6 @@ services:
       - VALKEY_HOST=${VALKEY_HOST:-valkey}
       - VALKEY_PORT=6379
       - VALKEY_PASSWORD=${VALKEY_PASSWORD:-}
-      - VARNISH_CONTAINER_NAME=varnish
-      - VARNISH_PORT=6081
-      - VARNISH_VCL_PATH=/app/data/varnish/default.vcl
-      - VARNISH_STORAGE_SIZE=${VARNISH_STORAGE_SIZE:-1G}
       - DISK_CACHE_ENABLED=${DISK_CACHE_ENABLED:-false}
       - HA_ENABLED=${HA_ENABLED:-false}
       - SWARM_MODE=true
@@ -360,37 +356,10 @@ services:
       - corex-net
 
   # -------------------------------------------------------------------------
-  # varnish — disk cache (single instance, pinned for persistence)
-  # -------------------------------------------------------------------------
-  varnish:
-    image: varnish:9.1
-    user: "0:0"
-    volumes:
-      - ${DATA_DIR:-./data}/angie:/app/data
-      - ${DATA_DIR:-./data}/varnish:/var/lib/varnish
-    command: sh -c 'mkdir -p /app/data/varnish && if [ ! -f /app/data/varnish/default.vcl ]; then printf "vcl 4.1;\n\nbackend default none;\n\nsub vcl_recv {\n    return(synth(200, \"OK\"));\n}\n" > /app/data/varnish/default.vcl; fi && exec varnishd -F -a :6081 -f /app/data/varnish/default.vcl -s file,/var/lib/varnish/varnish_storage.bin,${VARNISH_STORAGE_SIZE:-1G} -p default_ttl=120 -p default_grace=600'
-    ulimits:
-      memlock: -1
-      nofile:
-        soft: 131072
-        hard: 131072
-    deploy:
-      replicas: 1
-      update_config:
-        parallelism: 1
-        order: stop-first
-        failure_action: rollback
-      restart_policy:
-        condition: any
-        max_attempts: 3
-    networks:
-      - corex-net
-
-  # -------------------------------------------------------------------------
   # frontend — nginx serving the React app + reverse proxy to API
   # -------------------------------------------------------------------------
   frontend:
-    image: ${SWARM_FRONTEND_IMAGE:-corex-frontend:latest}
+    image: ${SWARM_FRONTEND_IMAGE:-corex-plat-frontend:latest}
     ports:
       - "3000:80"
       - "3443:443"
@@ -410,7 +379,7 @@ services:
   # mcp-gateway-rs — Rust MCP Gateway proxy (optional)
   # -------------------------------------------------------------------------
   mcp-gateway-rs:
-    image: ${SWARM_MCP_GATEWAY_RS_IMAGE:-corex-mcp-gateway-rs:latest}
+    image: ${SWARM_MCP_GATEWAY_RS_IMAGE:-corex-plat-mcp-gateway-rs:latest}
     ports:
       - "8089:8089"
     env_file:
@@ -442,7 +411,7 @@ services:
   # mcp-server — coreX Manager MCP server (optional)
   # -------------------------------------------------------------------------
   mcp-server:
-    image: ${SWARM_MCP_SERVER_IMAGE:-corex-mcp-server:latest}
+    image: ${SWARM_MCP_SERVER_IMAGE:-corex-plat-mcp-server:latest}
     ports:
       - "8082:8082"
     env_file:

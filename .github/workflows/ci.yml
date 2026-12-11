@@ -245,7 +245,7 @@ jobs:
         with:
           context: .
           file: backend/Dockerfile
-          tags: ghcr.io/ne4u/corex-api:ci-smoke
+          tags: ghcr.io/ne4u/corex-plat-api:ci-smoke
           load: true
           provenance: false
           cache-from: type=gha,scope=api
@@ -255,7 +255,7 @@ jobs:
         with:
           context: frontend
           file: frontend/Dockerfile
-          tags: ghcr.io/ne4u/corex-frontend:ci-smoke
+          tags: ghcr.io/ne4u/corex-plat-frontend:ci-smoke
           load: true
           provenance: false
           cache-from: type=gha,scope=frontend
@@ -285,7 +285,7 @@ jobs:
         with:
           context: mcp-gateway-rs
           file: mcp-gateway-rs/Dockerfile
-          tags: ghcr.io/ne4u/corex-mcp-gateway-rs:ci-smoke
+          tags: ghcr.io/ne4u/corex-plat-mcp-gateway-rs:ci-smoke
           load: true
           provenance: false
           cache-from: type=gha,scope=mcp-gateway-rs
@@ -295,7 +295,7 @@ jobs:
         with:
           context: .
           file: mcp-server/Dockerfile
-          tags: ghcr.io/ne4u/corex-mcp-server:ci-smoke
+          tags: ghcr.io/ne4u/corex-plat-mcp-server:ci-smoke
           load: true
           provenance: false
           cache-from: type=gha,scope=mcp-server

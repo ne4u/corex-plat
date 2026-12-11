@@ -185,7 +185,7 @@ class MatrixRowsTests(unittest.TestCase):
     def test_matrix_rows_contain_build_metadata(self):
         build_rows, publish_rows = matrix.matrix_rows(["frontend"])
         row = build_rows[0]
-        self.assertEqual(row["image"], "corex-frontend")
+        self.assertEqual(row["image"], "corex-plat-frontend")
         self.assertEqual(row["context"], "frontend")
         self.assertEqual(row["file"], "frontend/Dockerfile")
         self.assertIn("context", publish_rows[1])

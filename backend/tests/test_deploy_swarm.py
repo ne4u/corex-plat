@@ -47,10 +47,10 @@ class TestSwarmConstants:
         assert "angie" in deploy.SWARM_IMAGE_NAMES
         assert "policy-agent" in deploy.SWARM_IMAGE_NAMES
         assert "frontend" in deploy.SWARM_IMAGE_NAMES
-        assert deploy.SWARM_IMAGE_NAMES["api"] == "corex-api"
+        assert deploy.SWARM_IMAGE_NAMES["api"] == "corex-plat-api"
         assert deploy.SWARM_IMAGE_NAMES["angie"] == "corex-plat-angie"
         assert deploy.SWARM_IMAGE_NAMES["policy-agent"] == "corex-plat-policy-agent"
-        assert deploy.SWARM_IMAGE_NAMES["frontend"] == "corex-frontend"
+        assert deploy.SWARM_IMAGE_NAMES["frontend"] == "corex-plat-frontend"
 
     def test_swarm_full_redeploy_paths(self):
         assert "docker-swarm.yml" in deploy.SWARM_FULL_REDEPLOY_PATHS
@@ -60,7 +60,7 @@ class TestSwarmConstants:
 
     def test_swarm_optional_image_names(self):
         assert "mcp-gateway-rs" in deploy.SWARM_OPTIONAL_IMAGE_NAMES
-        assert deploy.SWARM_OPTIONAL_IMAGE_NAMES["mcp-gateway-rs"] == "corex-mcp-gateway-rs"
+        assert deploy.SWARM_OPTIONAL_IMAGE_NAMES["mcp-gateway-rs"] == "corex-plat-mcp-gateway-rs"
         assert "mcp-server" in deploy.SWARM_OPTIONAL_IMAGE_NAMES
 
 

@@ -188,8 +188,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          for pkg in corex-api corex-plat-angie corex-plat-policy-agent corex-frontend \
-              corex-mcp-gateway-rs corex-mcp-server; do
+          for pkg in corex-plat-api corex-plat-angie corex-plat-policy-agent corex-plat-frontend \
+              corex-plat-mcp-gateway-rs corex-plat-mcp-server; do
             echo "== $pkg =="
             ids=$(
               gh api --paginate "/user/packages/container/$pkg/versions" 2>/dev/null |
