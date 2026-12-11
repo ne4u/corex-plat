@@ -337,7 +337,8 @@ impl PolicyAgent {
             if rt.armor.body_oversize(req) {
                 self.events.record(req, "armor", EvAction::Deny(413), json!({"msg": "body over api_armor_max_body_bytes"}));
                 let mut v = Verdict::deny(413, "policy: request body too large");
-                v.vars.push(("req_fp".into(), crate::modules::armor::fingerprint::compute(req).partial));
+                // Oversized body — not parsed, so the fp logs query params only.
+                v.vars.push(("req_fp".into(), crate::modules::armor::fingerprint::compute(req, false).partial));
                 return v;
             }
             let data = rt.armor.analyze(req, listener);
@@ -415,7 +416,22 @@ impl PolicyAgent {
         } else if rt.raw.api_armor.req_fp_enabled || rt.raw.api_armor.enabled {
             // req_fp parity — fingerprint subfields populate for rules
             // even without the api_armor gate (independent feature flag).
-            Some(ArmorData::fp_only(crate::modules::armor::fingerprint::compute(req)))
+            // is_req_fp_body_oversize parity: bodies over the cap skip
+            // param extraction; enforce_max_body upgrades that to a 413.
+            use crate::modules::armor::fingerprint as fp;
+            let cfg = &rt.raw.req_fp;
+            let body_len = req
+                .get("body-len")
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(req.body.len() as u64);
+            let oversize = cfg.max_body_bytes > 0 && body_len > cfg.max_body_bytes;
+            if oversize && cfg.enforce_max_body && fp::is_fp_body(req) {
+                self.events.record(req, "req_fp", EvAction::Deny(413), json!({"msg": "body over req_fp_max_body_bytes"}));
+                let mut v = Verdict::deny(413, "policy: request body too large");
+                v.vars.push(("req_fp".into(), fp::compute(req, false).partial));
+                return v;
+            }
+            Some(ArmorData::fp_only(fp::compute(req, cfg.parse_body && !oversize)))
         } else {
             None
         };

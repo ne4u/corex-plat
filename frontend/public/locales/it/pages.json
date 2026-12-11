@@ -483,7 +483,7 @@
       "failedToSave": "Salvataggio dell'impostazione dell'impronta di richiesta non riuscito.",
       "parseBody": {
         "enable": "Analizza i corpi delle richieste per i parametri dell'impronta",
-        "description": "Quando abilitato, i corpi delle richieste form-urlencoded e JSON vengono memorizzati nel buffer e analizzati per estrarre chiavi, tipi e lunghezze dei parametri nei campi param dell'impronta. Ciò aggiunge un overhead di buffering del corpo a ogni POST/PUT/PATCH corrispondente. Quando API Armor è abilitato su un listener, gestisce automaticamente il buffering del corpo e questa impostazione non ha alcun effetto aggiuntivo. I corpi più grandi della dimensione massima di ispezione configurata vengono respinti con HTTP 413 (se l'applicazione è abilitata) o saltano l'analisi del corpo — i parametri del corpo vengono restituiti come nil (chiavi/tipi di parametri = nil, lunghezze dei parametri = 0) e la richiesta procede normalmente.",
+        "description": "Quando abilitato, i corpi delle richieste form-urlencoded e JSON vengono analizzati per estrarre chiavi, tipi e lunghezze dei parametri nei campi param dell'impronta. I corpi delle richieste sono già memorizzati nel buffer per l'ispezione WAF, quindi questo aggiunge solo l'overhead di analisi. Quando API Armor è abilitato su un listener, analizza automaticamente i corpi e questa impostazione non ha alcun effetto aggiuntivo. I corpi più grandi della dimensione massima di ispezione configurata vengono respinti con HTTP 413 (se l'applicazione è abilitata) o saltano l'analisi del corpo — i parametri del corpo vengono restituiti come nil (chiavi/tipi di parametri = nil, lunghezze dei parametri = 0) e la richiesta procede normalmente.",
         "save": "Salva Impostazione Analisi Corpo",
         "enabled": "Analisi del corpo abilitata.",
         "disabled": "Analisi del corpo disabilitata.",
@@ -491,7 +491,7 @@
       },
       "maxBodyBytes": {
         "label": "Dimensione massima ispezione corpo",
-        "description": "Dimensione massima del corpo della richiesta (in byte) che verrà memorizzato nel buffer e analizzato per i parametri dell'impronta. I corpi più grandi vengono respinti (se l'applicazione è abilitata) o saltano l'analisi del corpo. Il valore predefinito è 1048576 (1 MB).",
+        "description": "Dimensione massima del corpo della richiesta (in byte) che verrà analizzata per i parametri dell'impronta. I corpi più grandi vengono respinti (se l'applicazione è abilitata) o saltano l'analisi del corpo. Il valore predefinito è 1048576 (1 MB).",
         "save": "Salva Dimensione Max Corpo",
         "saved": "Dimensione massima corpo salvata.",
         "failedToSave": "Salvataggio della dimensione massima corpo non riuscito."

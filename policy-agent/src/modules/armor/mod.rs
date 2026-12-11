@@ -160,7 +160,7 @@ impl Armor {
     /// The full analyze pass — api_body_parse parity. Called only after
     /// `gated()` returns true.
     pub fn analyze(&self, req: &Request, listener_id: Option<i64>) -> ArmorData {
-        let fp = fingerprint::compute(req);
+        let fp = fingerprint::compute(req, true);
         let body_str = String::from_utf8_lossy(&req.body);
         let content_type = req.header("content-type").unwrap_or("");
 

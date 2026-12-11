@@ -483,7 +483,7 @@
       "failedToSave": "Speichern der Einstellung für Anfrage-Fingerabdruck fehlgeschlagen.",
       "parseBody": {
         "enable": "Anfrage-Bodies für Fingerabdruck-Parameter parsen",
-        "description": "Wenn aktiviert, werden form-urlencoded- und JSON-Anfrage-Bodies gepuffert und geparst, um Parametertasten, -typen und -längen in die Parameterfelder des Fingerabdrucks zu extrahieren. Dies fügt jeder übereinstimmenden POST/PUT/PATCH-Anfrage Body-Puffer-Overhead hinzu. Wenn API Armor auf einem Listener aktiviert ist, übernimmt es das Body-Puffern automatisch und diese Einstellung hat keine zusätzliche Wirkung. Bodies, die größer als die konfigurierte maximale Inspektionsgröße sind, werden entweder mit HTTP 413 abgelehnt (wenn Durchsetzung aktiviert ist) oder überspringen das Body-Parsing — Body-Parameter werden als nil zurückgegeben (Parametertasten/-typen = nil, Parameterlängen = 0) und die Anfrage wird normal fortgesetzt.",
+        "description": "Wenn aktiviert, werden form-urlencoded- und JSON-Anfrage-Bodies geparst, um Parametertasten, -typen und -längen in die Parameterfelder des Fingerabdrucks zu extrahieren. Anfrage-Bodies werden bereits für die WAF-Inspektion gepuffert, sodass nur der Parsing-Overhead hinzukommt. Wenn API Armor auf einem Listener aktiviert ist, parst es Bodies automatisch und diese Einstellung hat keine zusätzliche Wirkung. Bodies, die größer als die konfigurierte maximale Inspektionsgröße sind, werden entweder mit HTTP 413 abgelehnt (wenn Durchsetzung aktiviert ist) oder überspringen das Body-Parsing — Body-Parameter werden als nil zurückgegeben (Parametertasten/-typen = nil, Parameterlängen = 0) und die Anfrage wird normal fortgesetzt.",
         "save": "Einstellung für Body-Parsing speichern",
         "enabled": "Body-Parsing aktiviert.",
         "disabled": "Body-Parsing deaktiviert.",
@@ -491,7 +491,7 @@
       },
       "maxBodyBytes": {
         "label": "Max. Body-Inspektionsgröße",
-        "description": "Maximale Anfrage-Body-Größe (in Bytes), die für Fingerabdruck-Parameter gepuffert und geparst wird. Größere Bodies werden entweder abgelehnt (wenn Durchsetzung aktiviert) oder überspringen das Body-Parsing. Standard ist 1048576 (1 MB).",
+        "description": "Maximale Anfrage-Body-Größe (in Bytes), die für Fingerabdruck-Parameter geparst wird. Größere Bodies werden entweder abgelehnt (wenn Durchsetzung aktiviert) oder überspringen das Body-Parsing. Standard ist 1048576 (1 MB).",
         "save": "Max. Body-Größe speichern",
         "saved": "Max. Body-Größe gespeichert.",
         "failedToSave": "Speichern der max. Body-Größe fehlgeschlagen."

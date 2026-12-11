@@ -483,7 +483,7 @@
       "failedToSave": "Échec de l'enregistrement du paramètre d'empreinte de requête.",
       "parseBody": {
         "enable": "Analyser les corps de requête pour les paramètres d'empreinte",
-        "description": "Lorsqu'activé, les corps de requête form-urlencoded et JSON sont mis en mémoire tampon et analysés pour extraire les clés, types et longueurs de paramètres dans les champs de paramètres de l'empreinte. Cela ajoute une surcharge de mise en mémoire tampon du corps à chaque requête POST/PUT/PATCH correspondante. Lorsque API Armor est activé sur un listener, il gère automatiquement la mise en mémoire tampon du corps et ce paramètre n'a aucun effet supplémentaire. Les corps supérieurs à la taille d'inspection maximale configurée sont soit rejetés avec HTTP 413 (si l'application est activée) soit ignorent l'analyse du corps — les paramètres du corps sont renvoyés comme nil (clés/types de paramètres = nil, longueurs de paramètres = 0) et la requête se poursuit normalement.",
+        "description": "Lorsqu'activé, les corps de requête form-urlencoded et JSON sont analysés pour extraire les clés, types et longueurs de paramètres dans les champs de paramètres de l'empreinte. Les corps de requête sont déjà mis en mémoire tampon pour l'inspection WAF, donc cela n'ajoute qu'une surcharge d'analyse. Lorsque API Armor est activé sur un listener, il analyse automatiquement les corps et ce paramètre n'a aucun effet supplémentaire. Les corps supérieurs à la taille d'inspection maximale configurée sont soit rejetés avec HTTP 413 (si l'application est activée) soit ignorent l'analyse du corps — les paramètres du corps sont renvoyés comme nil (clés/types de paramètres = nil, longueurs de paramètres = 0) et la requête se poursuit normalement.",
         "save": "Enregistrer le paramètre d'analyse du corps",
         "enabled": "Analyse du corps activée.",
         "disabled": "Analyse du corps désactivée.",
@@ -491,7 +491,7 @@
       },
       "maxBodyBytes": {
         "label": "Taille maximale d'inspection du corps",
-        "description": "Taille maximale du corps de requête (en octets) qui sera mis en mémoire tampon et analysé pour les paramètres d'empreinte. Les corps plus grands sont soit rejetés (si l'application est activée) soit ignorent l'analyse du corps. La valeur par défaut est 1048576 (1 MB).",
+        "description": "Taille maximale du corps de requête (en octets) qui sera analysée pour les paramètres d'empreinte. Les corps plus grands sont soit rejetés (si l'application est activée) soit ignorent l'analyse du corps. La valeur par défaut est 1048576 (1 MB).",
         "save": "Enregistrer la taille max du corps",
         "saved": "Taille maximale du corps enregistrée.",
         "failedToSave": "Échec de l'enregistrement de la taille maximale du corps."

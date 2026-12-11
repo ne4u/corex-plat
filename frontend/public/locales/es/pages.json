@@ -483,7 +483,7 @@
       "failedToSave": "Error al guardar el ajuste de huella digital de solicitud.",
       "parseBody": {
         "enable": "Analizar cuerpos de solicitud para parámetros de huella digital",
-        "description": "Cuando se activa, los cuerpos de solicitud form-urlencoded y JSON se almacenan en búfer y se analizan para extraer claves de parámetros, tipos y longitudes en los campos de parámetros de la huella digital. Esto añade sobrecarga de almacenamiento en búfer del cuerpo a cada solicitud POST/PUT/PATCH coincidente. Cuando API Armor está activado en un listener, gestiona el almacenamiento en búfer del cuerpo automáticamente y este ajuste no tiene ningún efecto adicional. Los cuerpos mayores que el tamaño máximo de inspección configurado se rechazan con HTTP 413 (si la aplicación está activada) o omiten el análisis del cuerpo — los parámetros del cuerpo se devuelven como nil (claves/tipos de parámetros = nil, longitudes de parámetros = 0) y la solicitud continúa normalmente.",
+        "description": "Cuando se activa, los cuerpos de solicitud form-urlencoded y JSON se analizan para extraer claves de parámetros, tipos y longitudes en los campos de parámetros de la huella digital. Los cuerpos de solicitud ya están almacenados en búfer para la inspección WAF, por lo que esto solo añade sobrecarga de análisis. Cuando API Armor está activado en un listener, analiza los cuerpos automáticamente y este ajuste no tiene ningún efecto adicional. Los cuerpos mayores que el tamaño máximo de inspección configurado se rechazan con HTTP 413 (si la aplicación está activada) o omiten el análisis del cuerpo — los parámetros del cuerpo se devuelven como nil (claves/tipos de parámetros = nil, longitudes de parámetros = 0) y la solicitud continúa normalmente.",
         "save": "Guardar ajuste de análisis de cuerpo",
         "enabled": "Análisis de cuerpo activado.",
         "disabled": "Análisis de cuerpo desactivado.",
@@ -491,7 +491,7 @@
       },
       "maxBodyBytes": {
         "label": "Tamaño máximo de inspección de cuerpo",
-        "description": "Tamaño máximo de cuerpo de solicitud (en bytes) que se almacenará en búfer y analizará para parámetros de huella digital. Los cuerpos mayores que este se rechazan (si la aplicación está activada) o omiten el análisis del cuerpo. El valor predeterminado es 1048576 (1 MB).",
+        "description": "Tamaño máximo de cuerpo de solicitud (en bytes) que se analizará para parámetros de huella digital. Los cuerpos mayores que este se rechazan (si la aplicación está activada) o omiten el análisis del cuerpo. El valor predeterminado es 1048576 (1 MB).",
         "save": "Guardar Tamaño Máximo de Cuerpo",
         "saved": "Tamaño máximo de cuerpo guardado.",
         "failedToSave": "Error al guardar el tamaño máximo de cuerpo."

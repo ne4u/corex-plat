@@ -1,7 +1,21 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Fingerprint, FileText, Gauge, HardDrive, Wand2, ShieldCheck, Image, Network } from 'lucide-react'
-import { settings, apiArmor, securityLists } from '../services/api'
+import { settings, apiArmor, securityLists, getConfigStatus } from '../services/api'
+
+// Fetch config status immediately and pass the result to Layout via event
+// detail so the apply banner appears without waiting for the 10s poll.
+async function notifyConfigChanged() {
+  let unapplied = true
+  try {
+    const sr = await getConfigStatus()
+    unapplied = sr.data.unapplied
+  } catch {
+    // If the status check fails, assume unapplied so the banner shows.
+    unapplied = true
+  }
+  window.dispatchEvent(new CustomEvent('config-status-changed', { detail: { unapplied } }))
+}
 
 export default function FeatureFlags() {
   const { t } = useTranslation(['pages', 'common'])
@@ -106,6 +120,7 @@ export default function FeatureFlags() {
     try {
       await settings.update('ja4_enabled', { value: String(ja4Enabled) })
       setJa4Message(ja4Enabled ? t('pages:globalOptions.ja4.enabled') : t('pages:globalOptions.ja4.disabled'))
+      void notifyConfigChanged()
     } catch (err: any) {
       setJa4Message(err?.response?.data?.detail || t('pages:globalOptions.ja4.failedToSave'))
     } finally {
@@ -119,6 +134,7 @@ export default function FeatureFlags() {
     try {
       await settings.update('req_fp_enabled', { value: String(reqFpEnabled) })
       setReqFpMessage(reqFpEnabled ? t('pages:globalOptions.reqFp.enabled') : t('pages:globalOptions.reqFp.disabled'))
+      void notifyConfigChanged()
     } catch (err: any) {
       setReqFpMessage(err?.response?.data?.detail || t('pages:globalOptions.reqFp.failedToSave'))
     } finally {
@@ -132,6 +148,7 @@ export default function FeatureFlags() {
     try {
       await settings.update('req_fp_parse_body', { value: String(reqFpParseBody) })
       setReqFpParseBodyMessage(reqFpParseBody ? t('pages:globalOptions.reqFp.parseBody.enabled') : t('pages:globalOptions.reqFp.parseBody.disabled'))
+      void notifyConfigChanged()
     } catch (err: any) {
       setReqFpParseBodyMessage(err?.response?.data?.detail || t('pages:globalOptions.reqFp.parseBody.failedToSave'))
     } finally {
@@ -147,6 +164,7 @@ export default function FeatureFlags() {
       await settings.update('req_fp_max_body_bytes', { value: String(v) })
       setReqFpMaxBodyBytes(v)
       setReqFpMaxBodyBytesMessage(t('pages:globalOptions.reqFp.maxBodyBytes.saved'))
+      void notifyConfigChanged()
     } catch (err: any) {
       setReqFpMaxBodyBytesMessage(err?.response?.data?.detail || t('pages:globalOptions.reqFp.maxBodyBytes.failedToSave'))
     } finally {
@@ -160,6 +178,7 @@ export default function FeatureFlags() {
     try {
       await settings.update('req_fp_enforce_max_body', { value: String(reqFpEnforceMaxBody) })
       setReqFpEnforceMaxBodyMessage(reqFpEnforceMaxBody ? t('pages:globalOptions.reqFp.enforceMaxBody.enabled') : t('pages:globalOptions.reqFp.enforceMaxBody.disabled'))
+      void notifyConfigChanged()
     } catch (err: any) {
       setReqFpEnforceMaxBodyMessage(err?.response?.data?.detail || t('pages:globalOptions.reqFp.enforceMaxBody.failedToSave'))
     } finally {
@@ -173,6 +192,7 @@ export default function FeatureFlags() {
     try {
       await settings.update('compression_enabled', { value: String(compressionEnabled) })
       setCompressionMessage(compressionEnabled ? t('pages:globalOptions.compression.enabled') : t('pages:globalOptions.compression.disabled'))
+      void notifyConfigChanged()
     } catch (err: any) {
       setCompressionMessage(err?.response?.data?.detail || t('pages:globalOptions.compression.failedToSave'))
     } finally {
@@ -186,6 +206,7 @@ export default function FeatureFlags() {
     try {
       await settings.update('disk_cache_enabled', { value: String(diskCacheEnabled) })
       setDiskCacheMessage(diskCacheEnabled ? t('pages:globalOptions.diskCache.enabled') : t('pages:globalOptions.diskCache.disabled'))
+      void notifyConfigChanged()
     } catch (err: any) {
       setDiskCacheMessage(err?.response?.data?.detail || t('pages:globalOptions.diskCache.failedToSave'))
     } finally {
@@ -199,6 +220,7 @@ export default function FeatureFlags() {
     try {
       await settings.update('resp_transform_enabled', { value: String(respTransformEnabled) })
       setRespTransformMessage(respTransformEnabled ? t('pages:globalOptions.respTransform.enabled') : t('pages:globalOptions.respTransform.disabled'))
+      void notifyConfigChanged()
       // Notify Layout to re-fetch feature flags so the nav menu updates.
       window.dispatchEvent(new Event('feature-flags-changed'))
     } catch (err: any) {
@@ -214,6 +236,7 @@ export default function FeatureFlags() {
     try {
       await settings.update('img_2_webp_enabled', { value: String(img2WebpEnabled) })
       setImg2WebpMessage(img2WebpEnabled ? t('pages:globalOptions.img2Webp.enabled') : t('pages:globalOptions.img2Webp.disabled'))
+      void notifyConfigChanged()
     } catch (err: any) {
       setImg2WebpMessage(err?.response?.data?.detail || t('pages:globalOptions.img2Webp.failedToSave'))
     } finally {
@@ -227,6 +250,7 @@ export default function FeatureFlags() {
     try {
       await apiArmor.settings.update({ api_armor_enabled: apiArmorEnabled })
       setApiArmorMessage(apiArmorEnabled ? t('pages:globalOptions.apiArmor.enabled') : t('pages:globalOptions.apiArmor.disabled'))
+      void notifyConfigChanged()
       window.dispatchEvent(new Event('feature-flags-changed'))
     } catch (err: any) {
       setApiArmorMessage(err?.response?.data?.detail || t('pages:globalOptions.apiArmor.failedToSave'))
@@ -241,6 +265,7 @@ export default function FeatureFlags() {
     try {
       await settings.update('mcp_gateway_enabled', { value: String(mcpGatewayEnabled) })
       setMcpGatewayMessage(mcpGatewayEnabled ? t('pages:featureFlags.mcpGateway.enabledMsg') : t('pages:featureFlags.mcpGateway.disabledMsg'))
+      void notifyConfigChanged()
       window.dispatchEvent(new Event('feature-flags-changed'))
     } catch (err: any) {
       setMcpGatewayMessage(err?.response?.data?.detail || t('pages:featureFlags.mcpGateway.saveFailed'))
@@ -256,6 +281,7 @@ export default function FeatureFlags() {
       const value = trustedNetworkLists.join(',')
       await settings.update('restore_client_ip_trusted_network_list', { value })
       setTrustedMessage(trustedNetworkLists.length > 0 ? t('pages:featureFlags.restoreClientIp.savedMsg') : t('pages:featureFlags.restoreClientIp.clearedMsg'))
+      void notifyConfigChanged()
     } catch (err: any) {
       setTrustedMessage(err?.response?.data?.detail || t('pages:featureFlags.restoreClientIp.saveFailed'))
     } finally {

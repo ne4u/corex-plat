@@ -52,8 +52,10 @@ pub struct Fingerprint {
 
 /// Compute the request-phase fingerprint. `headers` is the NOTIFY
 /// lowercased name→values map; `body` is the captured request body
-/// (may be empty — api_body/req_fp_body parity).
-pub fn compute(req: &Request) -> Fingerprint {
+/// (may be empty — api_body/req_fp_body parity). `parse_body` is the
+/// is_req_fp_body gate: false → body params stay nil, query params
+/// still extract.
+pub fn compute(req: &Request, parse_body: bool) -> Fingerprint {
     // Flatten to name→first-value like the Lua `req.hdrs` table did.
     // Borrowed — the map is lookup-only, no need to clone the headers.
     let hdrs: HashMap<&str, &str> = req
@@ -81,7 +83,7 @@ pub fn compute(req: &Request) -> Fingerprint {
     // Body params (JSON/form) merge into the query params — api_body parity.
     let mut body_depth: u32 = 0;
     let mut all_params = parse_params(query);
-    if !req.body.is_empty() {
+    if parse_body && !req.body.is_empty() {
         match detect_body_ctype(&hdrs) {
             Some("json") => {
                 if let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(&req.body) {
@@ -486,6 +488,18 @@ fn contains_ci(hay: &str, needle: &str) -> bool {
         .any(|w| w.eq_ignore_ascii_case(needle.as_bytes()))
 }
 
+/// is_req_fp_body parity — true when the content type is one the
+/// fingerprint body parser handles (json/form; graphql belongs to
+/// API Armor's own body parser).
+pub fn is_fp_body(req: &Request) -> bool {
+    let hdrs: HashMap<&str, &str> = req
+        .headers
+        .iter()
+        .filter_map(|(k, vs)| vs.first().map(|v| (k.as_str(), v.as_str())))
+        .collect();
+    matches!(detect_body_ctype(&hdrs), Some("json") | Some("form"))
+}
+
 pub fn detect_body_ctype(hdrs: &HashMap<&str, &str>) -> Option<&'static str> {
     let ct = hdrs.get("content-type")?;
     if contains_ci(ct, "application/json") || contains_ci(ct, "application/+json") {
@@ -535,5 +549,51 @@ mod tests {
         assert_eq!(detect_type("3.14"), 'f');
         assert_eq!(detect_type("x"), 'c');
         assert_eq!(detect_type("hello"), 's');
+    }
+
+    fn req_with_body(ct: Option<&str>, body: &[u8]) -> Request {
+        let mut r = Request::default();
+        r.fields.insert("uri".into(), xngin_rs::Value::Str("/p".into()));
+        if let Some(ct) = ct {
+            r.headers.insert("content-type".into(), vec![ct.to_string()]);
+        }
+        r.body = body.to_vec();
+        r
+    }
+
+    #[test]
+    fn parse_body_off_skips_body_params() {
+        let r = req_with_body(Some("application/json"), br#"{"user":"alice","id":42}"#);
+        let fp = compute(&r, false);
+        // is_req_fp_body_oversize parity — body params nil, not parsed.
+        assert_eq!(fp.param_keys, "nil");
+        assert_eq!(fp.param_types, "nil");
+        assert_eq!(fp.param_lens, "0");
+        assert_eq!(fp.body_depth, 0);
+    }
+
+    #[test]
+    fn parse_body_on_extracts_body_params() {
+        let r = req_with_body(Some("application/json"), br#"{"user":"alice","id":42}"#);
+        let fp = compute(&r, true);
+        // Sorted by param name: id, user → initials/types/lengths.
+        assert_eq!(fp.param_keys, "iu");
+        assert_eq!(fp.param_types, "is");
+        assert_eq!(fp.param_lens, "2-5");
+        assert_eq!(fp.body_depth, 1);
+    }
+
+    #[test]
+    fn is_fp_body_content_type_gate() {
+        // is_req_fp_body parity — json + form only, graphql belongs to
+        // API Armor's own body parser.
+        assert!(is_fp_body(&req_with_body(Some("application/json"), b"{}")));
+        assert!(is_fp_body(&req_with_body(
+            Some("application/x-www-form-urlencoded"),
+            b"a=1"
+        )));
+        assert!(!is_fp_body(&req_with_body(Some("application/graphql"), b"{q}")));
+        assert!(!is_fp_body(&req_with_body(Some("text/plain"), b"hi")));
+        assert!(!is_fp_body(&req_with_body(None, b"")));
     }
 }

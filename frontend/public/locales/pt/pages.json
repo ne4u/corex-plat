@@ -483,7 +483,7 @@
       "failedToSave": "Falha ao salvar configuração de impressão digital de requisição.",
       "parseBody": {
         "enable": "Analisar corpos de requisição para parâmetros de impressão digital",
-        "description": "Quando ativado, corpos de requisição form-urlencoded e JSON são armazenados em buffer e analisados para extrair chaves, tipos e comprimentos de parâmetros nos campos param da impressão digital. Isso adiciona sobrecarga de buffer de corpo a cada POST/PUT/PATCH correspondente. Quando API Armor está ativado em um listener, ele lida com o buffer de corpo automaticamente e esta configuração não tem efeito adicional. Corpos maiores que o tamanho máximo de inspeção configurado são rejeitados com HTTP 413 (se a aplicação estiver ativada) ou ignoram a análise do corpo — os parâmetros do corpo são retornados como nil (chaves/tipos de parâmetros = nil, comprimentos de parâmetros = 0) e a requisição prossegue normalmente.",
+        "description": "Quando ativado, corpos de requisição form-urlencoded e JSON são analisados para extrair chaves, tipos e comprimentos de parâmetros nos campos param da impressão digital. Os corpos de requisição já são armazenados em buffer para inspeção do WAF, portanto isso adiciona apenas a sobrecarga de análise. Quando API Armor está ativado em um listener, ele analisa os corpos automaticamente e esta configuração não tem efeito adicional. Corpos maiores que o tamanho máximo de inspeção configurado são rejeitados com HTTP 413 (se a aplicação estiver ativada) ou ignoram a análise do corpo — os parâmetros do corpo são retornados como nil (chaves/tipos de parâmetros = nil, comprimentos de parâmetros = 0) e a requisição prossegue normalmente.",
         "save": "Salvar Configuração de Análise de Corpo",
         "enabled": "Análise de corpo ativada.",
         "disabled": "Análise de corpo desativada.",
@@ -491,7 +491,7 @@
       },
       "maxBodyBytes": {
         "label": "Tamanho máximo de inspeção do corpo",
-        "description": "Tamanho máximo do corpo da requisição (em bytes) que será armazenado em buffer e analisado para parâmetros de impressão digital. Corpos maiores que este são rejeitados (se a aplicação estiver ativada) ou ignoram a análise do corpo. O padrão é 1048576 (1 MB).",
+        "description": "Tamanho máximo do corpo da requisição (em bytes) que será analisado para parâmetros de impressão digital. Corpos maiores que este são rejeitados (se a aplicação estiver ativada) ou ignoram a análise do corpo. O padrão é 1048576 (1 MB).",
         "save": "Salvar Tamanho Máx. do Corpo",
         "saved": "Tamanho máximo do corpo salvo.",
         "failedToSave": "Falha ao salvar o tamanho máximo do corpo."

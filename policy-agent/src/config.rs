@@ -31,6 +31,8 @@ pub struct PolicyBundle {
     pub risk: RiskCfg,
     /// API Armor profiles + learned schemas.
     pub api_armor: ApiArmorCfg,
+    /// Request-fingerprint body-parsing toggles (is_req_fp_body parity).
+    pub req_fp: ReqFpCfg,
     /// CAPTCHA challenge configuration.
     pub captcha: CaptchaCfg,
     /// Response transforms (replace/inject/mask) — resp_transform.lua port.
@@ -315,6 +317,39 @@ impl Default for RiskRuleCfg {
             id: 0, name: String::new(), ruleset: "default".into(),
             points: 0, log: true, enabled: false,
             listener_ids: Vec::new(), expression_ast: serde_json::Value::Null,
+        }
+    }
+}
+
+/// Request fingerprint — the old is_req_fp_body / is_req_fp_body_oversize
+/// ACL parity. The engine always captures request bodies (xngin_body_inspect
+/// is needed by the WAF, detokenization, and CSP report capture anyway);
+/// these flags only gate the fingerprint's body-param extraction step.
+/// Field names match backend/app/services/policy_agent.py::_req_fp.
+#[derive(Debug, Deserialize)]
+#[serde(default)]
+pub struct ReqFpCfg {
+    /// req_fp feature flag — same value as `api_armor.req_fp_enabled`
+    /// unless API Armor forced it on (armor needs fp subfields).
+    pub enabled: bool,
+    /// Parse form/JSON bodies into the fingerprint's param fields.
+    /// Defaults to true for bundles written before this section existed
+    /// (bodies were always parsed); the backend now emits it explicitly.
+    pub parse_body: bool,
+    /// Max body size parsed for params (req.body_len cap). 0 = unlimited.
+    pub max_body_bytes: u64,
+    /// Oversized fp-parseable bodies (json/form only) are denied 413
+    /// instead of skipping body parsing.
+    pub enforce_max_body: bool,
+}
+
+impl Default for ReqFpCfg {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            parse_body: true,
+            max_body_bytes: 0,
+            enforce_max_body: false,
         }
     }
 }

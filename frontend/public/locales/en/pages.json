@@ -484,7 +484,7 @@
       "failedToSave": "Failed to save request fingerprinting setting.",
       "parseBody": {
         "enable": "Parse request bodies for fingerprint params",
-        "description": "When enabled, form-urlencoded and JSON request bodies are buffered and parsed to extract parameter keys, types, and lengths into the fingerprint's param fields. This adds body buffering overhead to every matching POST/PUT/PATCH. When API Armor is enabled on a listener, it handles body buffering automatically and this setting has no additional effect. Bodies larger than the configured max inspection size are either rejected with HTTP 413 (if enforcement is enabled) or skip body parsing — body params are returned as nil (param keys/types = nil, param lengths = 0) and the request proceeds normally.",
+        "description": "When enabled, form-urlencoded and JSON request bodies are parsed to extract parameter keys, types, and lengths into the fingerprint's param fields. Request bodies are already buffered for WAF inspection, so this only adds parsing overhead. When API Armor is enabled on a listener, it parses bodies automatically and this setting has no additional effect. Bodies larger than the configured max inspection size are either rejected with HTTP 413 (if enforcement is enabled) or skip body parsing — body params are returned as nil (param keys/types = nil, param lengths = 0) and the request proceeds normally.",
         "save": "Save Body Parsing Setting",
         "enabled": "Body parsing enabled.",
         "disabled": "Body parsing disabled.",
@@ -492,7 +492,7 @@
       },
       "maxBodyBytes": {
         "label": "Max body inspection size",
-        "description": "Maximum request body size (in bytes) that will be buffered and parsed for fingerprint params. Bodies larger than this are either rejected (if enforcement is enabled) or skip body parsing. Default is 1048576 (1 MB).",
+        "description": "Maximum request body size (in bytes) that will be parsed for fingerprint params. Bodies larger than this are either rejected (if enforcement is enabled) or skip body parsing. Default is 1048576 (1 MB).",
         "save": "Save Max Body Size",
         "saved": "Max body size saved.",
         "failedToSave": "Failed to save max body size."

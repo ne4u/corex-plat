@@ -459,6 +459,25 @@ def _api_armor(db: Session) -> dict[str, Any]:
     }
 
 
+def _req_fp(db: Session) -> dict[str, Any]:
+    """Request-fingerprint toggles — is_req_fp_body/oversize ACL parity.
+
+    The engine always captures request bodies (xngin_body_inspect is needed
+    by the WAF, detokenization, and CSP report capture anyway), so these
+    settings only gate the fingerprint's body-param extraction step:
+    parse_body toggles it, max_body_bytes skips parsing over the cap
+    (body params come back nil), enforce_max_body upgrades the skip to a
+    413 deny. API Armor does its own body parsing when gated — these flags
+    have no effect on armor-gated listeners.
+    """
+    return {
+        "enabled": _truthy(_get_setting(db, "req_fp_enabled", str(settings.REQ_FP_ENABLED))),
+        "parse_body": _truthy(_get_setting(db, "req_fp_parse_body", "false")),
+        "max_body_bytes": int(_get_setting(db, "req_fp_max_body_bytes", settings.REQ_FP_MAX_BODY_BYTES)),
+        "enforce_max_body": _truthy(_get_setting(db, "req_fp_enforce_max_body", "false")),
+    }
+
+
 def _geoip_dbs() -> dict[str, Any]:
     return {
         "country": getattr(settings, "GEOIP_DB_PATH", None),
@@ -531,6 +550,7 @@ def generate_bundle(db: Session, version: int | None = None) -> str:
         "rate_limits": _rate_limits(db),
         "risk": _risk(db),
         "api_armor": _api_armor(db),
+        "req_fp": _req_fp(db),
         "captcha": {
             "provider": _get_setting(db, "captcha_provider", "cap"),
             "challenge_path": getattr(settings, "CAPTCHA_CHALLENGE_URL", "/_cap/challenge"),
