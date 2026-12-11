@@ -470,10 +470,11 @@ fn get_aes_key(env_var: &str) -> Option<[u8; 32]> {
 }
 
 fn aes_encrypt(key: &[u8; 32], plaintext: &[u8]) -> Option<String> {
-    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(key));
+    let cipher = Aes256Gcm::new(&Key::<Aes256Gcm>::try_from(key.as_slice()).ok()?);
     let mut nonce_bytes = [0u8; 12];
     rand::rng().fill_bytes(&mut nonce_bytes);
-    let ciphertext = cipher.encrypt(Nonce::from_slice(&nonce_bytes), plaintext).ok()?;
+    let nonce = Nonce::try_from(&nonce_bytes[..]).ok()?;
+    let ciphertext = cipher.encrypt(&nonce, plaintext).ok()?;
     let mut combined = Vec::with_capacity(12 + ciphertext.len());
     combined.extend_from_slice(&nonce_bytes);
     combined.extend_from_slice(&ciphertext);
@@ -485,9 +486,12 @@ fn aes_decrypt(key: &[u8; 32], encoded: &str) -> Option<Vec<u8>> {
     if combined.len() < 13 {
         return None;
     }
-    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(key));
+    let cipher = Aes256Gcm::new(&Key::<Aes256Gcm>::try_from(key.as_slice()).ok()?);
     cipher
-        .decrypt(Nonce::from_slice(&combined[..12]), &combined[12..])
+        .decrypt(
+            &Nonce::try_from(&combined[..12]).ok()?,
+            &combined[12..],
+        )
         .ok()
 }
 

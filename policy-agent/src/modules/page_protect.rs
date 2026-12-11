@@ -88,7 +88,7 @@ impl PageProtect {
         }
         if path == self.cfg.beacon.beacon_path {
             let body = String::from_utf8_lossy(&req.body).into_owned();
-            let mut vars = vec![("asset_beacon".into(), body.clone())];
+            let vars = vec![("asset_beacon".into(), body.clone())];
             if self.cfg.beacon.trust_enabled {
                 // `json_query('$.cxid')` + `table_http_req_cnt(cxid_table)`
                 if let Some(cxid) = body_cxid(&body) {
@@ -111,7 +111,7 @@ impl PageProtect {
     /// Per-request annotation — `bc+pp.beacon_trust` parity. Generates a
     /// fresh cxid (uuid) into `vars`, and refreshes the sliding trust
     /// TTL for already-trusted sources.
-    pub fn annotate(&self, req: &Request, vars: &mut Vec<(String, String)>) {
+    pub fn annotate(&self, _req: &Request, vars: &mut Vec<(String, String)>) {
         if !self.cfg.enabled || !self.cfg.beacon.trust_enabled {
             return;
         }

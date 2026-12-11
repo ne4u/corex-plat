@@ -19,7 +19,6 @@ impl Valkey {
     /// Parse `[valkey|redis]://[password@]host:port[/db]` — the bundle
     /// builder composes it from VALKEY_* settings.
     pub fn parse(raw: &str) -> Self {
-        let mut addr = String::new();
         let mut password = None;
         let mut db = 0i64;
         let mut s = raw;
@@ -36,8 +35,11 @@ impl Valkey {
             s = host;
             db = dbs.parse().unwrap_or(0);
         }
-        addr = s.to_string();
-        Self { addr, password, db }
+        Self {
+            addr: s.to_string(),
+            password,
+            db,
+        }
     }
 
     /// False when no Valkey is configured — callers degrade per
