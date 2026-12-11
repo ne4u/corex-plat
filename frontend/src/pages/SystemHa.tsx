@@ -278,7 +278,7 @@ export default function SystemHa() {
       {/* Health dashboard */}
       {health && (
         <div className="space-y-4">
-          {/* HAProxy instances */}
+          {/* Angie instances */}
           <div className="rounded-lg border border-border p-4">
             <div className="flex items-center gap-2 mb-3">
               <Server className="h-4 w-4 text-primary" />
@@ -464,7 +464,7 @@ export default function SystemHa() {
             )}
           </div>
 
-          {/* HAProxy instances editor */}
+          {/* Angie instances editor */}
           <div className="space-y-2">
             <div className="flex items-center justify-between">
               <span className="text-sm font-medium">{t('pages:systemHa.instanceEditor')}</span>

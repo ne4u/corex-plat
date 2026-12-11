@@ -46,14 +46,14 @@ describe('decodeUniqueId', () => {
 describe('UniqueIdDecoder', () => {
   test('renders input and decode button', () => {
     render(<UniqueIdDecoder />)
-    expect(screen.getByLabelText('HAProxy unique ID')).toBeInTheDocument()
+    expect(screen.getByLabelText('Request ID')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Decode/i })).toBeInTheDocument()
   })
 
   test('decodes a valid unique ID on submit', async () => {
     render(<UniqueIdDecoder />)
     const user = userEvent.setup()
-    const input = screen.getByLabelText('HAProxy unique ID')
+    const input = screen.getByLabelText('Request ID')
     await user.type(input, '0A010170:E18D_6A721294_1274:006A')
     await user.click(screen.getByRole('button', { name: /Decode/i }))
 
@@ -67,7 +67,7 @@ describe('UniqueIdDecoder', () => {
   test('shows error for invalid unique ID', async () => {
     render(<UniqueIdDecoder />)
     const user = userEvent.setup()
-    await user.type(screen.getByLabelText('HAProxy unique ID'), 'not-valid')
+    await user.type(screen.getByLabelText('Request ID'), 'not-valid')
     await user.click(screen.getByRole('button', { name: /Decode/i }))
     expect(await screen.findByText(/Invalid format/i)).toBeInTheDocument()
   })

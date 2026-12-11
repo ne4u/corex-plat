@@ -315,12 +315,12 @@ function toZonedDate(date: Date, timeZone: string): Date {
  * without a 'Z' suffix. JavaScript's Date constructor would incorrectly
  * interpret those as local time, so we append 'Z' to force UTC parsing.
  *
- * Also handles HAProxy's `%t` log format (e.g. `29/Aug/2026:14:30:05.123`),
- * treating it as UTC since the HAProxy container runs in UTC.
+ * Also handles the legacy `%t` log format (e.g. `29/Aug/2026:14:30:05.123`),
+ * treating it as UTC since the dataplane container runs in UTC.
  */
 function parseAsUtcDate(date: Date | string | number): Date {
   if (typeof date === 'string') {
-    // HAProxy %t format: "29/Aug/2026:14:30:05.123" (UTC, no timezone suffix)
+    // legacy %t format: "29/Aug/2026:14:30:05.123" (UTC, no timezone suffix)
     const haproxyMatch = date.match(
       /^(\d{1,2})\/(\w{3})\/(\d{4}):(\d{2}):(\d{2}):(\d{2})(?:\.(\d{3}))?$/,
     )
@@ -376,7 +376,7 @@ export function formatInTzSafe(
 }
 
 /**
- * Format a raw log timestamp string (which may be in HAProxy %t format,
+ * Format a raw log timestamp string (which may be in legacy %t format,
  * ISO 8601, Docker ISO, or other formats) in the given timezone. Falls back
  * to the original string if parsing fails, so log timestamps are always
  * shown even if the format is unrecognized.
