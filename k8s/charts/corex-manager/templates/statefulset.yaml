@@ -15,6 +15,11 @@ spec:
     metadata:
       labels:
         {{- include "corex-manager.podSelectorLabels" . | nindent 8 }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- if .Values.mcpServer.enabled }}
+        checksum/mcp-server-settings: {{ printf "%s|%s" .Values.mcpServer.toolScope .Values.mcpServer.allowedHosts | sha256sum }}
+        {{- end }}
     spec:
       shareProcessNamespace: {{ .Values.corexPod.shareProcessNamespace }}
       securityContext:

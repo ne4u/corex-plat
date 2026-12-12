@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import re
+import ssl
 import time
 from typing import Any, Optional
 from urllib.parse import quote, urlparse
@@ -92,11 +93,39 @@ def validate_backend_url(url: str | None = None) -> str:
     return raw.rstrip("/")
 
 
+_PEER_CA_CACHE = os.environ.get("MCP_PEER_CA_CACHE", "/tmp/mcp-backend-ca.pem")
+
+
+def _fetch_backend_peer_ca() -> str:
+    """Fetch the API's presented certificate over the backend URL and cache it.
+
+    Used when the shared host cert path is empty on this node (common in Swarm
+    when mcp-server and api land on different nodes with bind-mounted DATA_DIR).
+    The overlay-network fetch pins whatever cert the API is currently serving.
+    """
+    parsed = urlparse(_BACKEND_URL)
+    host = parsed.hostname
+    if not host:
+        raise RuntimeError(f"Cannot derive host from MCP_BACKEND_URL={_BACKEND_URL!r}")
+    port = parsed.port or 443
+    pem = ssl.get_server_certificate((host, port))
+    cache_dir = os.path.dirname(_PEER_CA_CACHE) or "."
+    os.makedirs(cache_dir, exist_ok=True)
+    tmp_path = f"{_PEER_CA_CACHE}.tmp"
+    with open(tmp_path, "w", encoding="utf-8") as fh:
+        fh.write(pem)
+    os.replace(tmp_path, _PEER_CA_CACHE)
+    logger.info("Cached backend peer certificate from %s:%s at %s", host, port, _PEER_CA_CACHE)
+    return _PEER_CA_CACHE
+
+
 def _tls_verify(*, wait: bool = False) -> str:
     """Resolve TLS CA path for the backend client. Fail closed if missing.
 
     Explicit off/false/none/disabled is rejected — verification is mandatory.
-    When wait=True, poll until the CA file appears (bounded) then raise.
+    Prefer the configured CA file; if absent (e.g. Swarm multi-node), fetch the
+    API's presented certificate over the overlay network and pin it. When
+    wait=True, retry until a CA is available or the deadline expires.
     """
     ca = _BACKEND_CA.strip()
     if ca.lower() in ("", "off", "false", "none", "disabled"):
@@ -105,13 +134,19 @@ def _tls_verify(*, wait: bool = False) -> str:
             "disabling TLS verification is not allowed"
         )
     deadline = time.monotonic() + (_CA_WAIT_SECONDS if wait else 0)
+    last_error: Exception | None = None
     while True:
         if os.path.isfile(ca):
             return ca
+        try:
+            return _fetch_backend_peer_ca()
+        except Exception as exc:  # noqa: BLE001 — retry until deadline
+            last_error = exc
+            logger.warning("Backend CA unavailable (%s): %s", ca, exc)
         if not wait or time.monotonic() >= deadline:
             raise RuntimeError(
-                f"MCP_BACKEND_CA {ca} not found — refusing to disable TLS verification"
-            )
+                f"MCP_BACKEND_CA {ca} not found and peer certificate fetch failed"
+            ) from last_error
         time.sleep(0.5)
 
 

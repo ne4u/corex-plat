@@ -102,8 +102,9 @@ def _ensure_admin_user():
 def _ensure_mcp_service_user():
     """Ensure the reserved mcp-service principal exists for MCP_SERVICE_TOKEN auth.
 
-    Password is a discarded random value — login is only possible via the
-    shared MCP_SERVICE_TOKEN header, not username/password.
+    Password is always a discarded random value — login is only possible via the
+    shared MCP_SERVICE_TOKEN header, not username/password. Existing rows are
+    rotated to an unusable password (never promote a human account's credentials).
     """
     import secrets
 
@@ -114,21 +115,19 @@ def _ensure_mcp_service_user():
     db = SessionLocal()
     try:
         existing = db.query(User).filter(User.username == username).first()
+        discarded = get_password_hash(secrets.token_urlsafe(32))
         if existing:
-            changed = False
-            if existing.role != "admin":
-                existing.role = "admin"
-                changed = True
-            if not existing.is_admin:
-                existing.is_admin = True
-                changed = True
-            if changed:
-                db.commit()
+            existing.hashed_password = discarded
+            existing.role = "admin"
+            existing.is_admin = True
+            existing.totp_enabled = False
+            existing.totp_secret = None
+            db.commit()
             return
         db.add(
             User(
                 username=username,
-                hashed_password=get_password_hash(secrets.token_urlsafe(32)),
+                hashed_password=discarded,
                 role="admin",
                 is_admin=True,
                 totp_enabled=False,

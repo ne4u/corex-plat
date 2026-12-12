@@ -226,24 +226,17 @@ async def _find_tool(name: str) -> dict | None:
 def _handle_initialize(params: dict, msg_id: Any, request: Request) -> dict:
     client_version = (params or {}).get("protocolVersion")
     header_version = request.headers.get("mcp-protocol-version")
-    chosen = PROTOCOL_VERSION
-    if client_version:
-        if client_version not in SUPPORTED_PROTOCOL_VERSIONS:
-            return _error_response(
-                msg_id,
-                INVALID_PARAMS,
-                f"Unsupported protocolVersion: {client_version}",
-            )
+    # Negotiate like the gateway: accept a supported client version, otherwise
+    # offer PROTOCOL_VERSION so multi-version clients can continue.
+    if client_version and client_version in SUPPORTED_PROTOCOL_VERSIONS:
         chosen = client_version
-    elif header_version and header_version not in SUPPORTED_PROTOCOL_VERSIONS:
-        return _error_response(
-            msg_id,
-            INVALID_PARAMS,
-            f"Unsupported MCP-Protocol-Version: {header_version}",
-        )
+    elif header_version and header_version in SUPPORTED_PROTOCOL_VERSIONS and not client_version:
+        chosen = header_version
+    else:
+        chosen = PROTOCOL_VERSION
 
     result = {
-        "protocolVersion": chosen if chosen in SUPPORTED_PROTOCOL_VERSIONS else PROTOCOL_VERSION,
+        "protocolVersion": chosen,
         "capabilities": {
             "tools": {"listChanged": False},
             "resources": {"listChanged": False, "subscribe": False},
@@ -373,12 +366,39 @@ async def mcp_post(request: Request):
     if not _check_auth(request):
         return _unauthorized()
 
-    body_bytes = await request.body()
-    if len(body_bytes) > _MAX_BODY_BYTES:
+    content_length = request.headers.get("content-length")
+    if content_length is not None:
+        try:
+            if int(content_length) > _MAX_BODY_BYTES:
+                return JSONResponse(
+                    status_code=413,
+                    content=_error_response(None, INVALID_REQUEST, "Request body too large"),
+                )
+        except ValueError:
+            return JSONResponse(
+                status_code=400,
+                content=_error_response(None, INVALID_REQUEST, "Invalid Content-Length"),
+            )
+
+    # Stream with a hard cap so missing/lying Content-Length cannot unbounded-buffer.
+    chunks: list[bytes] = []
+    total = 0
+    try:
+        async for chunk in request.stream():
+            total += len(chunk)
+            if total > _MAX_BODY_BYTES:
+                return JSONResponse(
+                    status_code=413,
+                    content=_error_response(None, INVALID_REQUEST, "Request body too large"),
+                )
+            chunks.append(chunk)
+    except Exception:
+        logger.exception("Failed reading MCP request body")
         return JSONResponse(
-            status_code=413,
-            content=_error_response(None, INVALID_REQUEST, "Request body too large"),
+            status_code=400,
+            content=_error_response(None, PARSE_ERROR, "Invalid request body"),
         )
+    body_bytes = b"".join(chunks)
 
     try:
         body = json.loads(body_bytes)

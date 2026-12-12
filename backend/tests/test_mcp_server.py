@@ -420,9 +420,26 @@ def test_initialize(mcp_app_client):
     assert body["jsonrpc"] == "2.0"
     result = body["result"]
     assert result["serverInfo"]["name"] == "corex-manager"
+    assert result["protocolVersion"] == "2025-11-25"
     assert "tools" in result["capabilities"]
     assert "resources" in result["capabilities"]
     assert "prompts" in result["capabilities"]
+
+
+def test_initialize_falls_back_for_unsupported_version(mcp_app_client):
+    """Unsupported client versions still get a successful negotiate to PROTOCOL_VERSION."""
+    resp = _rpc(
+        mcp_app_client,
+        "initialize",
+        {
+            "protocolVersion": "2025-03-26",
+            "capabilities": {},
+            "clientInfo": {"name": "test", "version": "0.0"},
+        },
+    )
+    assert resp.status_code == 200
+    assert "error" not in resp.json()
+    assert resp.json()["result"]["protocolVersion"] == "2025-11-25"
 
 
 def test_tools_list_via_rpc(mcp_app_client):
@@ -646,6 +663,59 @@ def test_service_call_is_audited(db, monkeypatch, service_auth_client):
     payload = events[0].payload
     if isinstance(payload, dict):
         assert payload.get("actor") == "mcp-service"
+
+
+def test_mcp_service_user_cannot_be_deleted_or_listed(db, client):
+    from app.api.deps import MCP_SERVICE_USERNAME
+    from app.models.models import User
+    from app.services.users import delete_user, list_users
+
+    svc = User(username=MCP_SERVICE_USERNAME, hashed_password="x", role="admin", is_admin=True)
+    admin = User(username="admin", hashed_password="x", role="admin", is_admin=True)
+    db.add_all([svc, admin])
+    db.commit()
+    db.refresh(svc)
+    db.refresh(admin)
+
+    names = {u.username for u in list_users(db)}
+    assert MCP_SERVICE_USERNAME not in names
+    assert "admin" in names
+
+    from fastapi import HTTPException
+    import pytest
+
+    with pytest.raises(HTTPException) as exc:
+        delete_user(db, svc.id, admin)
+    assert exc.value.status_code == 403
+
+
+def test_mcp_service_password_login_rejected(db):
+    from app.api.deps import MCP_SERVICE_USERNAME
+    from app.core.security import get_password_hash
+    from app.models.models import User
+    from app.services.auth import authenticate_user
+    import pytest
+
+    db.add(
+        User(
+            username=MCP_SERVICE_USERNAME,
+            hashed_password=get_password_hash("password123!"),
+            role="admin",
+            is_admin=True,
+        )
+    )
+    db.commit()
+    with pytest.raises(ValueError, match="Invalid credentials"):
+        authenticate_user(db, MCP_SERVICE_USERNAME, "password123!")
+
+
+def test_oversized_content_length_rejected(mcp_app_client):
+    resp = mcp_app_client.post(
+        "/mcp",
+        content=b"{}",
+        headers={"Content-Type": "application/json", "Content-Length": str(2 * 1024 * 1024)},
+    )
+    assert resp.status_code == 413
 
 
 # ---------------------------------------------------------------------------

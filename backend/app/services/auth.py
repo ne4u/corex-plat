@@ -45,6 +45,11 @@ def _session_warning_seconds(db: Session) -> int:
 
 
 def authenticate_user(db: Session, username: str, password: str, totp_code: str | None = None):
+    from ..api.deps import MCP_SERVICE_USERNAME
+
+    if username == MCP_SERVICE_USERNAME:
+        # Reserved service principal — password login is never allowed.
+        raise ValueError("Invalid credentials")
     user = db.query(User).filter(User.username == username).first()
     if not user or not verify_password(password, user.hashed_password):
         raise ValueError("Invalid credentials")
