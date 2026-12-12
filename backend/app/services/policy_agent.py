@@ -495,9 +495,9 @@ def _resp_transform(db: Session) -> dict[str, Any]:
     ``_build_resp_transform_configs`` — beacon injection runs through
     the same transform pipeline.
 
-    ``detokenize_query`` rules are emitted but query rewriting has no
-    XNAP verdict primitive — body detokenize works, query tokens stay
-    (docs/parity.md gap).
+    ``detokenize_query`` rules ride the verdict's ``req-args`` — the
+    resolved query replaces the upstream-bound args verbatim
+    (HAProxy ``set-query %[var(txn.detok_query)]`` parity).
     """
     from app.models.routing import ResponseTransform
     from app.services.page_protect import build_beacon_rule, get_beacon_settings

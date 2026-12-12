@@ -96,7 +96,9 @@ fn iso_now() -> String {
 /// (listener, status), render it into the verdict body.
 /// Verdict vars (e.g. `rate_limit_window` pushed by the deny site)
 /// take precedence over request-derived values.
-pub fn apply(pages: &PageMap, req: &Request, v: &mut Verdict) {
+/// `uid` is the request's minted unique_id — `waf_unique_id` renders it
+/// (matching the event-log value), `request_id` keeps the engine id.
+pub fn apply(pages: &PageMap, req: &Request, v: &mut Verdict, uid: &str) {
     if v.action != "deny" || v.body.is_some() {
         return;
     }
@@ -117,7 +119,8 @@ pub fn apply(pages: &PageMap, req: &Request, v: &mut Verdict) {
     let vars: HashMap<String, String> = v.vars.iter().cloned().collect();
     let lookup = |name: &str| -> Option<String> {
         match name {
-            "request_id" | "waf_unique_id" => req.get("request-id").map(str::to_string),
+            "request_id" => req.get("request-id").map(str::to_string),
+            "waf_unique_id" | "unique_id" => Some(uid.to_string()),
             "client_ip" => crate::modules::rules::src_ip(req).map(|a| a.to_string()),
             "client_port" => match req.fields.get("src-port") {
                 Some(xngin_rs::Value::Uint(p)) => Some(p.to_string()),

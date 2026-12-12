@@ -153,6 +153,7 @@ async fn main() -> anyhow::Result<()> {
                 tick.tick().await;
                 agent.bans.sweep();
                 agent.limits.sweep(std::time::Duration::from_secs(600));
+                agent.events.uids.sweep(std::time::Duration::from_secs(600));
             }
         });
     }

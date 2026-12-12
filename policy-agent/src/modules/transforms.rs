@@ -12,8 +12,9 @@
 //!   - request side resolves tokens back via cache → Valkey → AES
 //!     fallback and the result rides the verdict's `req-body`.
 //!
-//! `detokenize_query` has no XNAP verdict primitive (no URI rewrite) —
-//! tracked as a parity gap in docs/parity.md.
+//! `detokenize_query` does the same on URL query strings: resolved
+//! values are re-encoded and the rebuilt args ride the verdict's
+//! `req-args` (HAProxy `set-query %[var(txn.detok_query)]` parity).
 //!
 //! Compressed bodies are decompressed before rules and recompressed
 //! with the same encoding (Content-Encoding stays valid); an unchanged
@@ -42,9 +43,8 @@ const DEFAULT_FALLBACK_KEY_ENV: &str = "RESP_TRANSFORM_KEY";
 
 pub struct Transforms {
     rules: Vec<CompiledRule>,
-    /// mask rules flagged detokenize_query — kept for the day the
-    /// verdict learns a URI rewrite (docs/parity.md gap entry).
-    #[allow(dead_code)]
+    /// mask rules flagged detokenize_query — run on the request's
+    /// query string, resolved args ride the verdict's `req-args`.
     query_rules: Vec<CompiledRule>,
     valkey: Valkey,
     fallback_key_env: Option<String>,
@@ -295,6 +295,96 @@ impl Transforms {
         changed.then_some(work)
     }
 
+    /// Query side — `detokenize_query` parity: each `&`-separated
+    /// parameter's decoded value is scanned for the rules' token_re;
+    /// resolved values are re-encoded and the rebuilt args string rides
+    /// the verdict's `req-args` — the module applies it at verdict
+    /// time verbatim, so a resolved `&`/`=`/`#`/space must not reach
+    /// the wire unescaped (SPEC §6). Params without tokens pass
+    /// through byte-verbatim. Some(new_args) only when a token
+    /// actually resolved.
+    pub async fn detokenize_query(
+        &self,
+        backend_id: Option<i64>,
+        args: &str,
+    ) -> Option<String> {
+        if args.is_empty() || self.query_rules.is_empty() {
+            return None;
+        }
+        // ACL parity — the old emit gated the Lua action on
+        // `query -m sub <token_prefix>`; short-circuit before any
+        // decode/regex work.
+        let rules: Vec<&CompiledRule> = self
+            .query_rules
+            .iter()
+            .filter(|r| {
+                r.backend_matches(backend_id)
+                    && r.rule
+                        .token_prefix
+                        .as_deref()
+                        .is_some_and(|p| !p.is_empty() && args.contains(p))
+            })
+            .collect();
+        if rules.is_empty() {
+            return None;
+        }
+
+        let mut out = String::with_capacity(args.len());
+        let mut changed = false;
+        for (i, param) in args.split('&').enumerate() {
+            if i > 0 {
+                out.push('&');
+            }
+            let (name, value, had_eq) = match param.split_once('=') {
+                Some((n, v)) => (n, v, true),
+                None => ("", param, false),
+            };
+            let mut work = percent_decode(value).into_bytes();
+            let mut hit = false;
+            for rule in &rules {
+                let Some(token_re) = &rule.token_re else {
+                    continue;
+                };
+                if work.len() > rule.rule.max_body_size {
+                    continue;
+                }
+                match rule.rule.token_mode.as_deref().unwrap_or("tokenize") {
+                    "tokenize" => {
+                        let (new, c) = self.detokenize(token_re, &work).await;
+                        work = new;
+                        hit |= c;
+                    }
+                    "encrypt" => {
+                        if let Some(key) = rule
+                            .rule
+                            .encrypt_key_env
+                            .as_deref()
+                            .and_then(get_aes_key)
+                        {
+                            let (new, c) = decrypt_tokens(token_re, &work, &key, &rule.rule);
+                            work = new;
+                            hit |= c;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if hit {
+                changed = true;
+                out.push_str(name);
+                if had_eq {
+                    out.push('=');
+                }
+                out.push_str(&encode_query_component(
+                    std::str::from_utf8(&work).unwrap_or_default(),
+                ));
+            } else {
+                out.push_str(param);
+            }
+        }
+        changed.then_some(out)
+    }
+
     // -- mask ------------------------------------------------------------
 
     async fn apply_mask(&self, rule: &CompiledRule, body: &[u8]) -> Vec<u8> {
@@ -519,6 +609,63 @@ fn random_token() -> String {
     }
     if out.is_empty() {
         out.push('0');
+    }
+    out
+}
+
+/// Decode `%XX` escapes and `+`→space in one query component. Invalid
+/// escapes pass through literally — a malformed value still gets its
+/// token scan (resolution decides), never a hard failure.
+fn percent_decode(s: &str) -> String {
+    if !s.contains('%') && !s.contains('+') {
+        return s.to_string();
+    }
+    let b = s.as_bytes();
+    let hex = |c: u8| -> Option<u8> {
+        match c {
+            b'0'..=b'9' => Some(c - b'0'),
+            b'a'..=b'f' => Some(c - b'a' + 10),
+            b'A'..=b'F' => Some(c - b'A' + 10),
+            _ => None,
+        }
+    };
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'+' => out.push(b' '),
+            b'%' if i + 2 < b.len() => {
+                match (hex(b[i + 1]), hex(b[i + 2])) {
+                    (Some(h), Some(l)) => {
+                        out.push(h << 4 | l);
+                        i += 2;
+                    }
+                    _ => out.push(b'%'),
+                }
+            }
+            c => out.push(c),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Percent-encode a query component for the `req-args` wire form —
+/// everything outside RFC 3986 unreserved gets `%XX` (a resolved value
+/// carrying `&`, `=` or space must not split the rebuilt query).
+fn encode_query_component(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.as_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*b as char)
+            }
+            _ => {
+                out.push('%');
+                out.push(char::from_digit((b >> 4) as u32, 16).unwrap().to_ascii_uppercase());
+                out.push(char::from_digit((b & 0xf) as u32, 16).unwrap().to_ascii_uppercase());
+            }
+        }
     }
     out
 }
@@ -814,6 +961,78 @@ mod tests {
         let (out, changed) = t.detokenize(&re, b"see TOK_deadbeef12345 end").await;
         assert!(!changed);
         assert_eq!(out, b"see TOK_deadbeef12345 end".to_vec());
+    }
+
+    fn query_transforms() -> Transforms {
+        let mut r = rule("mask");
+        r.max_body_size = 1_048_576;
+        r.detokenize_query = true;
+        r.token_prefix = Some("SSN_".into());
+        r.token_mode = Some("tokenize".into());
+        Transforms::load(&RespTransformCfg {
+            enabled: true,
+            rules: vec![r],
+            ..Default::default()
+        })
+    }
+
+    #[tokio::test]
+    async fn detokenize_query_resolves_and_preserves_siblings() {
+        let t = query_transforms();
+        t.cache_put("SSN_abc123XYZ".into(), "123-45-6789".into());
+        let out = t
+            .detokenize_query(None, "a=1&ssn=SSN_abc123XYZ&b=2")
+            .await
+            .unwrap();
+        assert_eq!(out, "a=1&ssn=123-45-6789&b=2");
+    }
+
+    #[tokio::test]
+    async fn detokenize_query_encodes_resolved_value() {
+        let t = query_transforms();
+        t.cache_put("SSN_deadbeef42".into(), "a&b=c d".into());
+        let out = t
+            .detokenize_query(None, "ssn=SSN_deadbeef42")
+            .await
+            .unwrap();
+        // an unescaped resolved `&`/`=`/space would split the wire
+        // query — req-args is applied verbatim by the module.
+        assert_eq!(out, "ssn=a%26b%3Dc%20d");
+    }
+
+    #[tokio::test]
+    async fn detokenize_query_decodes_wire_token() {
+        let t = query_transforms();
+        // the wire form may percent-encode the token itself
+        t.cache_put("SSN_abc123XYZ".into(), "o".into());
+        let out = t
+            .detokenize_query(None, "ssn=SSN_%61bc123XYZ")
+            .await
+            .unwrap();
+        assert_eq!(out, "ssn=o");
+    }
+
+    #[tokio::test]
+    async fn detokenize_query_gates_and_misses() {
+        let t = query_transforms();
+        // no token prefix anywhere → ACL-parity short-circuit
+        assert!(t.detokenize_query(None, "a=1&b=2").await.is_none());
+        // prefix present but token unknown → no rewrite
+        assert!(t
+            .detokenize_query(None, "ssn=SSN_unknown123")
+            .await
+            .is_none());
+        // empty args
+        assert!(t.detokenize_query(None, "").await.is_none());
+    }
+
+    #[test]
+    fn query_codec_edges() {
+        assert_eq!(percent_decode("a+b%20c"), "a b c");
+        assert_eq!(percent_decode("100%"), "100%"); // dangling escape kept
+        assert_eq!(percent_decode("%zz"), "%zz");
+        assert_eq!(encode_query_component("a&b=c d"), "a%26b%3Dc%20d");
+        assert_eq!(encode_query_component("plain-._~"), "plain-._~");
     }
 
     #[test]

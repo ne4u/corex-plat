@@ -19,5 +19,6 @@ pub mod ratelimit;
 pub mod risk;
 pub mod rules;
 pub mod transforms;
+pub mod unique_id;
 pub mod valkey;
 pub mod waf;

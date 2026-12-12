@@ -538,7 +538,9 @@ if exists(.unique_id) && .unique_id != null && .unique_id != "" {
     # Part 1: client_ip:client_port (both hex)
     ip_port = split!(uid_parts[0], ":")
     ip_hex = to_string(ip_port[0])
-    if length(ip_hex) >= 8 {
+    # == 8 only: an IPv6 client is 32-hex — truncating to 8 chars
+    # would decode a bogus IPv4. (Frontend decoder handles v6.)
+    if length(ip_hex) == 8 {
       .unique_id_client_ip = to_string(parse_int(slice!(ip_hex, start: 0, end: 2), 16) ?? 0) + "." + to_string(parse_int(slice!(ip_hex, start: 2, end: 4), 16) ?? 0) + "." + to_string(parse_int(slice!(ip_hex, start: 4, end: 6), 16) ?? 0) + "." + to_string(parse_int(slice!(ip_hex, start: 6, end: 8), 16) ?? 0)
     }
     port_hex = to_string(ip_port[1])

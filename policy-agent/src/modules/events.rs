@@ -3,8 +3,9 @@
 //! backend/app/services/waf_metrics.py tails this file with the same
 //! rotation/offset scheme (`tail_state.py`), so the line format keeps
 //! the fields it parses: rule id, severity, message, client IP, URI,
-//! action, unique_id (= xngin request-id), plus our extra fields
-//! (module, rule name, fingerprints) under names it ignores.
+//! action, unique_id (HAProxy format — minted in `unique_id.rs`),
+//! plus our extra fields (module, rule name, fingerprints) under
+//! names it ignores.
 
 use std::io::Write;
 use std::sync::Mutex;
@@ -13,10 +14,15 @@ use serde_json::{json, Value};
 use tracing::warn;
 use xngin_rs::Request;
 
+use crate::modules::unique_id::UniqueIds;
+
 pub struct EventLog {
     /// None disables file output (events still hit tracing logs).
     path: Option<std::path::PathBuf>,
     writer: Mutex<Option<std::io::BufWriter<std::fs::File>>>,
+    /// unique_id minter — the agent also reads it for the
+    /// `$xngin_unique_id` verdict var, so both logs agree.
+    pub uids: UniqueIds,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -44,6 +50,7 @@ impl EventLog {
         Self {
             path: path.map(Into::into),
             writer: Mutex::new(writer),
+            uids: UniqueIds::default(),
         }
     }
 
@@ -64,7 +71,7 @@ impl EventLog {
             .as_secs();
         let line = json!({
             "time": ts,
-            "unique_id": req.get("request-id").unwrap_or(""),
+            "unique_id": self.uids.for_request(req),
             "client_ip": req.get_ip("src-ip").map(|a| a.to_string()).unwrap_or_default(),
             "uri": req.get("uri").unwrap_or(""),
             "host": req.get("host").unwrap_or(""),

@@ -521,9 +521,8 @@ pub struct TransformCfg {
     pub token_ttl: Option<u64>,
     /// env var name holding the AES key — never the key itself.
     pub encrypt_key_env: Option<String>,
-    /// Also detokenize URL query strings on request — verdict carries
-    /// no URI-rewrite primitive; resolved query goes out as a var for
-    /// an engine-side rewrite hop (see docs/parity.md).
+    /// Also detokenize URL query strings on request — the resolved
+    /// args ride the verdict's `req-args` (HAProxy set-query parity).
     pub detokenize_query: bool,
 }
 

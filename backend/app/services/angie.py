@@ -176,6 +176,9 @@ def _json_log_fields(db: Session | None = None) -> dict:
     fields = {
         "ts": "$time_iso8601",
         "request_id": "$request_id",
+        # HAProxy-format id minted by the agent (unique_id.rs) — the
+        # Vector remap splits it into unique_id_* decoded fields.
+        "unique_id": "$xngin_unique_id",
         "client_ip": "$remote_addr",
         "client_port": "$remote_port",
         "method": "$request_method",
@@ -326,9 +329,12 @@ def _server_params(srv: Server, backend_name: str = "") -> str:
         parts.append("backup")
     if srv.slowstart:
         parts.append(f"slow_start={max(1, srv.slowstart // 1000)}s")
-    # `resolve`, `maxqueue`, `agent_check`, `track`, `init_addr` have no
-    # OSS-Angie equivalent (`resolve` is Pro-only) — the address still
-    # resolves at config load, matching HAProxy's init-addr behavior.
+    # `maxqueue`, `agent_check`, `track`, `init_addr` have no OSS-Angie
+    # equivalent — the address still resolves at config load, matching
+    # HAProxy's init-addr behavior. `resolve` IS in OSS Angie (only
+    # nginx keeps it Plus-locked): it needs the shared zone (emitted)
+    # plus an in-context resolver (http has one; stream doesn't yet) —
+    # srv.resolve is still unemitted.
     if backend_name and f"{backend_name}/{srv.name}" in _agent_down_servers():
         parts.append("down")
     return " ".join(parts)
@@ -341,8 +347,10 @@ def generate_upstream(backend: Backend) -> str:
     if lb:
         lines.append(f"{lb};")
     if backend.sticky_sessions:
-        # HAProxy cookie persistence → consistent-hash on the cookie (OSS
-        # has no sticky-cookie insert; semantic diff noted in parity.md).
+        # HAProxy cookie persistence → consistent-hash on the cookie.
+        # `sticky cookie`/`route`/`learn` moved to OSS in Angie 1.11
+        # (only learn's remote_action variant stays PRO) — a real
+        # cookie insert, not yet emitted.
         cookie = backend.cookie_name or "SERVERID"
         lines.append(f"hash $cookie_{cookie} consistent;")
     # Shared zone — required for the upstream to appear under
@@ -1459,7 +1467,8 @@ def _emit_rewrites(listener: Listener, db: Session, ctx: "_GenCtx") -> list[str]
 
 _EP_SSI_VARS = {
     "request_id": "request_id",
-    "waf_unique_id": "request_id",
+    "waf_unique_id": "xngin_unique_id",
+    "unique_id": "xngin_unique_id",
     "client_ip": "remote_addr",
     "client_port": "remote_port",
     "frontend_ip": "server_addr",
@@ -2015,12 +2024,14 @@ def _stream_server_block(listener: Listener, db: Session, ctx: "_GenCtx") -> str
         lines.append('return  "no backend configured\\n";')
         return _block("server", "\n".join(lines))
     lines.append(f"proxy_pass  {_safe_name(be.name)};")
-    # send-proxy → stream proxy_protocol (v1; OSS stream has no v2 —
-    # send-proxy-v2 degrades to v1 with a note).
+    # send-proxy → stream proxy_protocol. `proxy_protocol_version 2`
+    # (+ proxy_protocol_tlv) is OSS since Angie 1.11 — not yet wired,
+    # so send-proxy-v2 still degrades to v1. HTTP upstreams have no
+    # proxy_protocol directive at all (send-proxy there stays a gap).
     if any(s.send_proxy or s.send_proxy_v2 for s in be.servers):
         lines.append("proxy_protocol  on;")
         if any(s.send_proxy_v2 for s in be.servers):
-            lines.append("# send-proxy-v2 → proxy_protocol on (v1; OSS stream lacks v2)")
+            lines.append("# send-proxy-v2 → proxy_protocol on (v1; proxy_protocol_version not yet wired)")
     if any(s.ssl for s in be.servers):
         lines.append("proxy_ssl  on;")
         lines.append("proxy_ssl_server_name  on;")

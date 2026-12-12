@@ -223,23 +223,28 @@ impl AgentHandler for PolicyAgent {
     /// as soon as this returns a verdict. WAF phase-1 (protocol/header
     /// rules) can also answer here, cutting phase-2 body inspection short.
     async fn early_verdict(&self, req: &Request) -> Option<Verdict> {
+        let uid = self.events.uids.for_request(req);
         if req.body_truncated {
-            return Some(tag_edge(Verdict::deny(403, "policy: body truncated")));
+            return Some(tag_edge(Verdict::deny(403, "policy: body truncated"), &uid));
         }
         if let Some(ip) = req.get_ip("src-ip") {
             if self.bans.is_banned_ip(&ip) {
-                return Some(tag_edge(Verdict::deny(403, "policy: banned ip")));
+                return Some(tag_edge(Verdict::deny(403, "policy: banned ip"), &uid));
             }
         }
         if let Some(fp) = req.get("ja4") {
             if !fp.is_empty() && self.bans.is_banned_ja4(fp) {
-                return Some(tag_edge(Verdict::deny(403, "policy: banned ja4")));
+                return Some(tag_edge(Verdict::deny(403, "policy: banned ja4"), &uid));
             }
         }
-        self.bundle.read().unwrap().waf.early(req).map(tag_edge)
+        self.bundle.read().unwrap().waf.early(req).map(|v| tag_edge(v, &uid))
     }
 
     async fn handle(&self, req: &Request) -> Verdict {
+        // Minted once per request-id — the same uid rides every verdict
+        // ($xngin_unique_id → JSON log) and every event line, so the
+        // Vector decode fields join access logs to WAF events.
+        let uid = self.events.uids.for_request(req);
         // Response streams run a different pipeline: no request-stage
         // modules, just response-phase rules, WAF phases 3+4, then
         // response transforms on the held body.
@@ -249,23 +254,37 @@ impl AgentHandler for PolicyAgent {
                 &self.bundle.read().unwrap().raw.error_pages,
                 req,
                 &mut v,
+                &uid,
             );
-            return tag_edge(v);
+            return tag_edge(v, &uid);
         }
 
         let mut v = self.decide_request(req).await;
-        // Mask detokenization rides `req-body` on allows only — a deny
-        // never reaches upstream. WAF scanned the pre-detok body, same
-        // as the SPOE-vs-filter ordering in the old stack.
-        if v.action == "allow" && !v.body_stream && !req.body.is_empty() {
+        // Mask detokenization rides `req-body`/`req-args` on allows
+        // only — a deny never reaches upstream. WAF scanned the
+        // pre-detok values, same as the SPOE-vs-filter ordering in
+        // the old stack.
+        if v.action == "allow" {
             let rt = self.bundle.read().unwrap().clone();
-            if rt.transforms.has_mask_rules() {
+            if !v.body_stream && !req.body.is_empty() && rt.transforms.has_mask_rules() {
                 if let Some(b) = rt
                     .transforms
                     .detokenize_request(transforms::backend_id(req), &req.body)
                     .await
                 {
                     v.req_body = Some(b);
+                }
+            }
+            // detokenize_query — the rebuilt args ride `req-args`
+            // (HAProxy `http-request set-query %[var(txn.detok_query)]`
+            // parity); the module applies it at verdict time.
+            if let Some((_, args)) = req.get("uri").and_then(|u| u.split_once('?')) {
+                if let Some(a) = rt
+                    .transforms
+                    .detokenize_query(transforms::backend_id(req), args)
+                    .await
+                {
+                    v.req_args = Some(a);
                 }
             }
         }
@@ -275,17 +294,21 @@ impl AgentHandler for PolicyAgent {
             &self.bundle.read().unwrap().raw.error_pages,
             req,
             &mut v,
+            &uid,
         );
-        tag_edge(v)
+        tag_edge(v, &uid)
     }
 
 
 }
 
-/// Mark non-allow verdicts as edge-generated so the JSON log's
-/// `status_source` field distinguishes policy denies/redirects from
-/// upstream statuses (HAProxy `txn.status_source` "haproxy" parity).
-fn tag_edge(mut v: Verdict) -> Verdict {
+/// `$xngin_unique_id` rides every verdict so the JSON log's `unique_id`
+/// field populates (the Vector remap splits it back out). Non-allow
+/// verdicts get marked edge-generated so the `status_source` field
+/// distinguishes policy denies/redirects from upstream statuses
+/// (HAProxy `txn.status_source` "haproxy" parity).
+fn tag_edge(mut v: Verdict, uid: &str) -> Verdict {
+    v.vars.push(("unique_id".into(), uid.into()));
     if v.action != "allow" && !v.vars.iter().any(|(k, _)| k == "status_source") {
         v.vars.push(("status_source".into(), "edge".into()));
     }
