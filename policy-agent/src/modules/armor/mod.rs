@@ -17,6 +17,7 @@
 pub mod fingerprint;
 pub mod graphql;
 pub mod jwt;
+pub mod pathutil;
 pub mod schema;
 
 use std::collections::HashMap;
@@ -60,6 +61,20 @@ pub struct ArmorData {
     pub policy_id: i64,
     pub policy_name: String,
     pub profile_anomaly: bool,
+    /// Learned profile is in `enforce` mode (default is log-only).
+    pub profile_enforce: bool,
+    /// Schema exists for this endpoint but the media type cannot be validated.
+    pub unsupported_media: bool,
+    /// `%2F` / `%00` or another rejected path encoding.
+    pub path_rejected: bool,
+    /// Configured claim-header names. Always unset before any claim is copied.
+    pub strip_headers: Vec<String>,
+    /// Claim headers safe to set. Empty unless JWT validation fully succeeded.
+    pub claim_headers: Vec<(String, String)>,
+    /// Stable validated identity (`ak:<sha256>` or `jwt:<sub>`). Empty when invalid.
+    pub identity: String,
+    /// Parsed JSON body, when the media type was JSON. Not logged raw.
+    pub body_json: Option<Json>,
 }
 
 pub struct Armor {
@@ -74,30 +89,55 @@ pub struct Armor {
     profiling: bool, // learning_enabled || schema_learning_enabled
     profiling_path: String,
     profiling_max_body: usize,
+    profiling_max_bytes: u64,
+    backend_ids: Vec<i64>,
+    /// Path patterns were configured but none compiled. Fail closed.
+    path_patterns_failed: bool,
 }
 
 struct SchemaEntry {
     method: String,
     pattern: String,
     schema: Json,
+    source_rank: u8,
+    wildcards: i32,
+    listener_ids: Vec<i64>,
+    backend_ids: Vec<i64>,
+    patterns: std::collections::HashMap<String, regex::Regex>,
 }
 
 impl Armor {
     pub fn load(cfg: &ApiArmorCfg) -> Self {
-        let path_res = cfg
+        let path_res: Vec<Regex> = cfg
             .path_patterns
             .iter()
             .filter_map(|p| Regex::new(&format!("(?i){p}")).ok())
             .collect();
-        let schemas = cfg
+        let mut schemas: Vec<SchemaEntry> = cfg
             .schemas
             .iter()
-            .map(|s| SchemaEntry {
-                method: s.method.to_uppercase(),
-                pattern: s.path.clone(),
-                schema: s.schema.clone(),
+            .map(|s| {
+                let pattern = pathutil::canonicalize_path(&s.path).unwrap_or_else(|_| s.path.clone());
+                let wildcards = pattern.split('/').filter(|seg| seg.starts_with(':')).count() as i32;
+                SchemaEntry {
+                    method: s.method.to_uppercase(),
+                    pattern,
+                    source_rank: if s.source.eq_ignore_ascii_case("openapi") { 0 } else { 1 },
+                    wildcards,
+                    listener_ids: s.listener_ids.clone(),
+                    backend_ids: s.backend_ids.clone(),
+                    patterns: schema::compile_patterns(&s.schema),
+                    schema: s.schema.clone(),
+                }
             })
             .collect();
+        schemas.sort_by(|a, b| {
+            a.source_rank
+                .cmp(&b.source_rank)
+                .then(a.wildcards.cmp(&b.wildcards))
+                .then(b.pattern.len().cmp(&a.pattern.len()))
+        });
+        let path_patterns_failed = !cfg.path_patterns.is_empty() && path_res.is_empty();
         let key_lists = cfg
             .api_key_lists
             .iter()
@@ -123,35 +163,52 @@ impl Armor {
             profiling,
             profiling_path: cfg.profiling_log_path.clone(),
             profiling_max_body: cfg.profile_log_max_body_bytes.max(1),
+            profiling_max_bytes: if cfg.profile_log_max_bytes == 0 {
+                100 * 1024 * 1024
+            } else {
+                cfg.profile_log_max_bytes
+            },
+            backend_ids: cfg.backend_ids.clone(),
+            path_patterns_failed,
         }
     }
 
-    /// `is_api_armor` ACL parity: gated content-type + optional path
-    /// patterns + the listener's api_armor option (xngin_var api_armor).
-    /// Returns None when the request isn't armored.
+    /// In-scope requests are armored regardless of method or Content-Type.
+    /// `scope=backend` matches `backend_id` only; an unknown backend does
+    /// not fall open onto every listener.
     pub fn gated(&self, req: &Request, listener_opted: bool) -> bool {
         if !self.enabled {
             return false;
         }
-        let ct = req.header("content-type").unwrap_or("").to_ascii_lowercase();
-        let ctype_ok = ct.starts_with("application/json")
-            || ct.starts_with("application/graphql")
-            || ct.starts_with("application/x-www-form-urlencoded");
-        if !ctype_ok {
-            return false;
-        }
+        let backend_id = request_backend_id(req);
+        let path_ok = |raw: &str| {
+            if self.path_patterns_failed {
+                return false;
+            }
+            if self.path_res.is_empty() {
+                return false;
+            }
+            let Ok(path) = pathutil::canonicalize_path(raw) else {
+                return true; // rejected paths are still in scope so auth runs
+            };
+            self.path_res.iter().any(|r| r.is_match(&path))
+        };
         match self.scope.as_str() {
-            "listener" => listener_opted,
-            _ => {
-                // backend|path — path_patterns gate (backend_ids need
-                // post-routing context — see module docs).
-                if self.path_res.is_empty() {
+            "backend" => {
+                let Some(id) = backend_id else {
+                    return false;
+                };
+                if self.backend_ids.is_empty() || !self.backend_ids.contains(&id) {
+                    return false;
+                }
+                if self.path_res.is_empty() && !self.path_patterns_failed {
                     true
                 } else {
-                    let path = req.get("uri").unwrap_or("").split('?').next().unwrap_or("");
-                    self.path_res.iter().any(|r| r.is_match(path))
+                    path_ok(req.get("uri").unwrap_or(""))
                 }
             }
+            "path" => path_ok(req.get("uri").unwrap_or("")),
+            _ => listener_opted,
         }
     }
 
@@ -169,44 +226,50 @@ impl Armor {
     /// `gated()` returns true.
     pub fn analyze(&self, req: &Request, listener_id: Option<i64>) -> ArmorData {
         let fp = fingerprint::compute(req, true);
+        let backend_id = request_backend_id(req);
+        let methods = effective_methods(req);
+        let header_ct = req.header("content-type").unwrap_or("");
+        let media = pathutil::classify_media(header_ct);
+        let content_type = pathutil::canonical_media_type(header_ct);
+        let raw_uri = req.get("uri").unwrap_or("/");
+        let (path_rejected, path) = match pathutil::canonicalize_path(raw_uri) {
+            Ok(path) => (false, path),
+            Err(()) => (true, "/".to_string()),
+        };
         let body_str = String::from_utf8_lossy(&req.body);
-        let content_type = req.header("content-type").unwrap_or("");
+        let body_json = parse_json_body(media, &body_str);
+        let json_invalid = media == pathutil::MediaKind::Json && !body_str.trim().is_empty() && body_json.is_none();
 
-        let method = req.get("method").unwrap_or("GET");
-        let path = req.get("uri").unwrap_or("/").split('?').next().unwrap_or("/");
+        let gql = analyze_graphql(req, &path, media, body_json.as_ref(), &body_str);
 
-        // ---- GraphQL ----
-        let ct_lower = content_type.to_ascii_lowercase();
-        let is_graphql = ct_lower.contains("application/graphql");
-        let json_body: Option<Json> = if ct_lower.contains("application/json")
-            || ct_lower.contains("application/+json")
-        {
-            serde_json::from_str(&body_str).ok()
-        } else {
-            None
-        };
-        let gql = if is_graphql {
-            Some(graphql::analyze(&body_str))
-        } else {
-            json_body
-                .as_ref()
-                .filter(|v| looks_like_graphql_json(path, v))
-                .and_then(|v| v.get("query"))
-                .and_then(|q| q.as_str())
-                .map(graphql::analyze)
-        };
-
-        // ---- Schema validation (find_schema_json parity) ----
         let mut schema_valid = true;
         let mut schema_errors = String::new();
-        if let Some(entry) = self.schemas.iter().find(|e| {
-            e.method.eq_ignore_ascii_case(method) && path_matches(&e.pattern, path)
-        }) {
-            let value = json_body.clone().unwrap_or(Json::Null);
-            let result = schema::validate(&value, &entry.schema);
-            schema_valid = result.valid;
-            if !result.valid {
-                schema_errors = result.errors.join("; ");
+        let mut unsupported_media = false;
+        if !path_rejected {
+            for method in &methods {
+                let Some(entry) = self.schemas.iter().find(|e| {
+                    schema_applies(e, method, &path, listener_id, backend_id)
+                }) else {
+                    continue;
+                };
+                match media {
+                    pathutil::MediaKind::Json | pathutil::MediaKind::Missing => {
+                        if json_invalid {
+                            schema_valid = false;
+                            schema_errors = "invalid JSON".into();
+                        } else {
+                            let value = body_json.clone().unwrap_or(Json::Null);
+                            let result = schema::validate_compiled(&value, &entry.schema, &entry.patterns);
+                            if !result.valid {
+                                schema_valid = false;
+                                if schema_errors.is_empty() {
+                                    schema_errors = result.errors.join("; ");
+                                }
+                            }
+                        }
+                    }
+                    _ => unsupported_media = true,
+                }
             }
         }
 
@@ -230,115 +293,53 @@ impl Armor {
         let mut auth_error = String::new();
         let mut claims = Map::new();
         let mut on_failure = "block".to_string();
+        let mut strip_headers = Vec::new();
+        let mut claim_headers = Vec::new();
+        let mut identity = String::new();
 
         if let Some(p) = policy {
             auth_valid = false;
             on_failure = p.on_failure.clone();
+            prepare_claim_headers(p, &mut strip_headers);
             match p.auth_type.as_str() {
                 "jwt" => {
                     auth_kind = "jwt".into();
-                    let auth_hdr = req.header("authorization").unwrap_or("");
-                    match jwt::extract_bearer_token(auth_hdr) {
-                        Some(token) => {
-                            // jwt_secret (bundle-resolved, setenv parity)
-                            // first; jwt_secret_env resolves in the
-                            // agent's env like Lua's os.getenv.
-                            let secret = p
-                                .jwt_secret
-                                .clone()
-                                .filter(|s| !s.is_empty())
-                                .or_else(|| {
-                                    p.jwt_secret_env
-                                        .as_deref()
-                                        .and_then(|env| std::env::var(env).ok())
-                                })
-                                .unwrap_or_default();
-                            if secret.is_empty() {
-                                auth_valid = false;
-                                auth_error = "JWT secret not configured".into();
-                            } else {
-                                let r = jwt::validate_jwt_with_claims(
-                                    token,
-                                    &secret,
-                                    p.jwt_issuer.as_deref(),
-                                    p.jwt_audience.as_deref(),
-                                );
-                                auth_valid = r.valid;
-                                auth_error = r.error;
-                                if let Json::Object(m) = r.claims {
-                                    claims = m;
-                                }
-                            }
-                        }
-                        None => {
-                            auth_valid = false;
-                            auth_error = "invalid authorization header".into();
-                        }
-                    }
+                    apply_jwt(req, p, &mut auth_valid, &mut auth_error, &mut claims, &mut identity);
                 }
                 "api_key" => {
                     auth_kind = "api_key".into();
-                    let header = p.api_key_header.as_deref().unwrap_or("X-API-Key");
-                    let key = req.header(&header.to_lowercase()).unwrap_or("");
-                    let valid: Vec<String> = p
-                        .api_key_list_id
-                        .and_then(|id| self.key_lists.get(&id).cloned())
-                        .unwrap_or_default();
-                    let r = jwt::validate_api_key(key, &valid);
-                    auth_valid = r.valid;
-                    auth_error = r.error;
+                    apply_api_key(self, req, p, &mut auth_valid, &mut auth_error, &mut identity);
                 }
-                _ => {
-                    // "both" — JWT then API key fallback
+                "both" => {
                     auth_kind = "jwt".into();
-                    let auth_hdr = req.header("authorization").unwrap_or("");
-                    if let Some(token) = jwt::extract_bearer_token(auth_hdr) {
-                        let secret = p
-                            .jwt_secret
-                            .clone()
-                            .filter(|s| !s.is_empty())
-                            .or_else(|| {
-                                p.jwt_secret_env
-                                    .as_deref()
-                                    .and_then(|env| std::env::var(env).ok())
-                            })
-                            .unwrap_or_default();
-                        if !secret.is_empty() {
-                            let r = jwt::validate_jwt_with_claims(
-                                token,
-                                &secret,
-                                p.jwt_issuer.as_deref(),
-                                p.jwt_audience.as_deref(),
-                            );
-                            auth_valid = r.valid;
-                            auth_error = r.error;
-                            if let Json::Object(m) = r.claims {
-                                claims = m;
-                            }
-                        }
-                    }
+                    apply_jwt(req, p, &mut auth_valid, &mut auth_error, &mut claims, &mut identity);
                     if !auth_valid {
                         auth_kind = "api_key".into();
-                        let header = p.api_key_header.as_deref().unwrap_or("X-API-Key");
-                        let key = req.header(&header.to_lowercase()).unwrap_or("");
-                        let valid: Vec<String> = p
-                            .api_key_list_id
-                            .and_then(|id| self.key_lists.get(&id).cloned())
-                            .unwrap_or_default();
-                        let r = jwt::validate_api_key(key, &valid);
-                        auth_valid = r.valid;
-                        if r.valid {
-                            auth_error.clear();
-                        } else {
-                            auth_error = r.error;
-                        }
+                        claims.clear();
+                        identity.clear();
+                        apply_api_key(self, req, p, &mut auth_valid, &mut auth_error, &mut identity);
                     }
                 }
+                "none" | "" => {
+                    auth_valid = true;
+                    auth_kind = "n".into();
+                    auth_error.clear();
+                }
+                other => {
+                    auth_valid = false;
+                    auth_error = format!("unsupported auth_type {other}");
+                }
+            }
+            if auth_valid && auth_kind == "jwt" {
+                fill_claim_headers(p, &claims, &mut claim_headers);
+            } else {
+                claims.clear();
             }
         }
 
-        // ---- Profile anomaly (check_profile_anomaly parity) ----
-        let profile_anomaly = self.check_anomaly(method, path, content_type, &fp);
+        let primary_method = methods.first().map(String::as_str).unwrap_or("GET");
+        let (profile_anomaly, profile_enforce) =
+            self.profile_decision(primary_method, &path, &content_type, &auth_kind, body_json.as_ref(), gql.as_ref(), &fp);
 
         ArmorData {
             armored: true,
@@ -355,47 +356,55 @@ impl Armor {
             policy_id: policy.map(|p| p.id).unwrap_or(0),
             policy_name: policy.map(|p| p.name.clone()).unwrap_or_default(),
             profile_anomaly,
+            profile_enforce,
+            unsupported_media,
+            path_rejected,
+            strip_headers,
+            claim_headers,
+            identity,
+            body_json: body_json.clone(),
         }
     }
 
-    /// Behavioral anomaly check — only `learned` profiles enforce.
-    fn check_anomaly(&self, method: &str, path: &str, content_type: &str, fp: &Fingerprint) -> bool {
-        let norm = normalize_path(path);
+    /// Compare the request to a learned profile using the profiler's dimension contract.
+    /// Returns `(anomaly, enforce)`. `enforce` is true only when the profile mode is `enforce`.
+    fn profile_decision(
+        &self,
+        method: &str,
+        path: &str,
+        content_type: &str,
+        auth_kind: &str,
+        body: Option<&Json>,
+        gql: Option<&graphql::GraphqlAnalysis>,
+        fp: &Fingerprint,
+    ) -> (bool, bool) {
+        let Ok(norm) = pathutil::learning_path(path) else {
+            return (false, false);
+        };
         let Some(profile) = self.profiles.iter().find(|p| {
             p.learned && p.method.eq_ignore_ascii_case(method) && p.path == norm
         }) else {
-            return false;
+            return (false, false);
         };
+        let enforce = profile.enforcement.eq_ignore_ascii_case("enforce");
         let Some(dims) = profile.dimensions.as_object() else {
-            return false;
+            return (false, enforce);
         };
-        let auth_type = fp.auth_type.clone();
-        let observed = serde_json::json!({
-            "content_type": content_type,
-            "auth_type": auth_type,
-        });
+        let mut keys = body
+            .and_then(|v| v.as_object())
+            .map(|o| o.keys().cloned().collect::<Vec<_>>())
+            .unwrap_or_default();
+        keys.sort();
         for (dim, allowed) in dims {
-            if let Some(value) = observed.get(dim) {
-                if !value_in_set(value, allowed) {
-                    let values = allowed.get("values").unwrap_or(allowed);
-                    if !value_in_set(value, values) {
-                        return true;
-                    }
-                }
+            let Some(token) = dimension_token(dim, content_type, auth_kind, &keys, gql, fp) else {
+                continue;
+            };
+            let values = allowed.get("values").unwrap_or(allowed);
+            if !token_in_values(&token, values) {
+                return (true, enforce);
             }
         }
-        if let Some(body_structure) = dims.get("body_structure") {
-            let keys: Vec<&str> = fp
-                .param_keys
-                .split(',')
-                .filter(|s| !s.is_empty())
-                .collect();
-            let value = Json::from(keys.iter().map(|s| s.to_string()).collect::<Vec<_>>());
-            if !value_in_set(&value, body_structure) {
-                return true;
-            }
-        }
-        false
+        (false, enforce)
     }
 
     /// Profiling-log emit — one JSON line per armored request, appended
@@ -407,88 +416,24 @@ impl Armor {
         if !self.profiling || self.profiling_path.is_empty() {
             return;
         }
-        let fp = &data.fp;
-        let mut entry = serde_json::json!({
-            "ts": std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs()
-                .to_string(),
-            "method": req.get("method").unwrap_or("GET"),
-            "path": req.get("uri").unwrap_or("/").split('?').next().unwrap_or("/"),
-            "content_type": fp.ctype,
-            "auth_type": data.auth_kind,
-            "auth_valid": data.auth_valid,
-            "schema_valid": data.schema_valid,
-            "profile_anomaly": data.profile_anomaly,
-            "req_fp": fp.partial,
-            "req_fp_ctype": fp.ctype,
-            "req_fp_param_keys": fp.param_keys,
-            "req_fp_param_types": fp.param_types,
-            "req_fp_path_depth": fp.path_depth,
-            "req_fp_hdr_count": fp.hdr_count,
-            "req_fp_body_depth": fp.body_depth.to_string(),
-            // consumed by ingest_profiling_entry when present (the old
-            // module never emitted them — harmless additions).
-            "listener_id": listener,
-            "client_ip": crate::modules::rules::src_ip(req).map(|a| a.to_string()).unwrap_or_default(),
-        });
-        if let Some(g) = &data.gql {
-            if !g.operation.is_empty() {
-                entry["graphql"] = serde_json::json!({
-                    "operation": g.operation,
-                    "depth": g.depth,
-                    "complexity": g.complexity,
-                    "field_count": g.field_count,
-                    "alias_count": g.alias_count,
-                    "fragment_count": g.fragment_count,
-                    "query_hash": g.query_hash,
-                    "valid": g.valid,
-                });
-            }
+        // Denied and unauthenticated traffic is not a learning sample.
+        if data.policy_matched && !data.auth_valid {
+            return;
         }
-        if let Ok(json) = serde_json::from_slice::<Json>(&req.body) {
-            entry["body_structure"] = serde_json::json!({
-                "is_json": true,
-                "top_keys": json.as_object().map(|o| o.keys().cloned().collect::<Vec<_>>())
-                    .unwrap_or_default(),
-            });
-            let mut sample = json;
-            truncate_body_sample(&mut sample, self.profiling_max_body);
-            entry["body_sample"] = sample;
+        if data.path_rejected || data.unsupported_media || !data.schema_valid {
+            return;
         }
-        let line = serde_json::to_string(&entry).unwrap_or_default();
-        if let Err(e) = append_profiling_line(&self.profiling_path, &line) {
+        let line = match serde_json::to_string(&profiling_record(req, data, listener, self.profiling_max_body)) {
+            Ok(line) => line,
+            Err(_) => return,
+        };
+        if let Err(e) = enqueue_profiling_line(&self.profiling_path, self.profiling_max_bytes, &line) {
             warn_profiling_log_once(&format!(
                 "API Armor profiling log write failed ({}): {e}",
                 self.profiling_path
             ));
         }
     }
-}
-
-/// `truncate_body_sample` parity — cap strings at max_bytes, keep only
-/// the first array element (schema learning needs shape, not bulk).
-fn truncate_body_sample(value: &mut Json, max_bytes: usize) {
-    match value {
-        Json::String(s) => {
-            if s.len() > max_bytes {
-                *s = s.chars().take(max_bytes).collect();
-            }
-        }
-        Json::Object(map) => map.values_mut().for_each(|v| truncate_body_sample(v, max_bytes)),
-        Json::Array(arr) => {
-            arr.truncate(1);
-            arr.iter_mut().for_each(|v| truncate_body_sample(v, max_bytes));
-        }
-        _ => {}
-    }
-}
-
-fn append_profiling_line(path: &str, line: &str) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
-    writeln!(f, "{line}")
 }
 
 /// First failure warns on stderr; later failures stay quiet (the
@@ -520,53 +465,441 @@ impl ArmorData {
             policy_id: 0,
             policy_name: String::new(),
             profile_anomaly: false,
+            profile_enforce: false,
+            unsupported_media: false,
+            path_rejected: false,
+            strip_headers: Vec::new(),
+            claim_headers: Vec::new(),
+            identity: String::new(),
+            body_json: None,
         }
     }
 }
 
-/// Schema path matching — `:`-prefixed segments are wildcards
-/// (body_parser path_matches parity).
-fn path_matches(pattern: &str, path: &str) -> bool {
-    let pat: Vec<&str> = pattern.split('/').collect();
-    let segs: Vec<&str> = path.split('/').collect();
-    if pat.len() != segs.len() {
+fn request_backend_id(req: &Request) -> Option<i64> {
+    let vars = req.fields.get("vars")?;
+    let xngin_rs::Value::Kvl(pairs) = vars else {
+        return None;
+    };
+    for (k, v) in pairs {
+        if k == "backend_id" {
+            if let xngin_rs::Value::Str(s) = v {
+                return s.parse().ok();
+            }
+        }
+    }
+    None
+}
+
+fn effective_methods(req: &Request) -> Vec<String> {
+    let wire = req.get("method").unwrap_or("GET").to_ascii_uppercase();
+    let mut methods = vec![wire.clone()];
+    for name in ["x-http-method-override", "x-http-method", "x-method-override"] {
+        if let Some(value) = req.header(name) {
+            let method = value.trim().to_ascii_uppercase();
+            if !method.is_empty() && method != wire && !methods.contains(&method) {
+                methods.push(method);
+            }
+        }
+    }
+    methods
+}
+
+fn schema_applies(
+    entry: &SchemaEntry,
+    method: &str,
+    path: &str,
+    listener_id: Option<i64>,
+    backend_id: Option<i64>,
+) -> bool {
+    if !entry.method.eq_ignore_ascii_case(method) || !pathutil::path_matches(&entry.pattern, path) {
         return false;
     }
-    pat.iter()
-        .zip(segs.iter())
-        .all(|(p, v)| p.starts_with(':') || p == v)
+    if !entry.listener_ids.is_empty() && !listener_id.is_some_and(|id| entry.listener_ids.contains(&id)) {
+        return false;
+    }
+    if !entry.backend_ids.is_empty() && !backend_id.is_some_and(|id| entry.backend_ids.contains(&id)) {
+        return false;
+    }
+    true
 }
 
-/// Numeric/UUID/ObjectId segments → `:id` (profiler parity).
-fn normalize_path(path: &str) -> String {
-    let mut parts = Vec::new();
-    for seg in path.split('/') {
-        if seg.is_empty() {
-            continue;
+fn parse_json_body(media: pathutil::MediaKind, body: &str) -> Option<Json> {
+    match media {
+        pathutil::MediaKind::Json => {
+            if body.trim().is_empty() {
+                Some(Json::Null)
+            } else {
+                serde_json::from_str(body).ok()
+            }
         }
-        if seg.parse::<i64>().is_ok() || seg.parse::<u64>().is_ok()
-            || is_uuid(seg) || is_objectid(seg)
+        pathutil::MediaKind::Missing if body.trim().is_empty() => Some(Json::Null),
+        _ => None,
+    }
+}
+
+fn analyze_graphql(
+    req: &Request,
+    path: &str,
+    media: pathutil::MediaKind,
+    body: Option<&Json>,
+    body_str: &str,
+) -> Option<graphql::GraphqlAnalysis> {
+    if media == pathutil::MediaKind::Graphql {
+        return Some(graphql::analyze(body_str));
+    }
+    if let Some(Json::Array(items)) = body {
+        if !items.is_empty()
+            && (path.contains("graphql") || items.iter().all(looks_like_graphql_value))
         {
-            parts.push(":id".to_string());
-        } else {
-            parts.push(seg.to_string());
+            let batch: Vec<(&str, Option<&str>)> = items
+                .iter()
+                .filter_map(|item| {
+                    let obj = item.as_object()?;
+                    let query = obj.get("query")?.as_str()?;
+                    let name = obj.get("operationName").and_then(|v| v.as_str());
+                    Some((query, name))
+                })
+                .collect();
+            if !batch.is_empty() {
+                return Some(graphql::analyze_batch(&batch));
+            }
         }
     }
-    format!("/{}", parts.join("/"))
+    if let Some(obj) = body.and_then(|v| v.as_object()) {
+        if looks_like_graphql_json(path, &Json::Object(obj.clone())) {
+            let query = obj.get("query").and_then(|v| v.as_str())?;
+            let name = obj.get("operationName").and_then(|v| v.as_str());
+            return Some(graphql::analyze_named(query, name));
+        }
+    }
+    let method = req.get("method").unwrap_or("");
+    if method.eq_ignore_ascii_case("GET") || method.eq_ignore_ascii_case("HEAD") {
+        if let Some(query) = query_param(req.get("uri").unwrap_or(""), "query") {
+            if path.to_ascii_lowercase().contains("graphql") || looks_like_graphql_text(&query) {
+                let name = query_param(req.get("uri").unwrap_or(""), "operationName");
+                return Some(graphql::analyze_named(&query, name.as_deref()));
+            }
+        }
+    }
+    None
 }
 
-fn is_uuid(s: &str) -> bool {
-    let lens = [8, 4, 4, 4, 12];
-    let parts: Vec<&str> = s.split('-').collect();
-    parts.len() == lens.len()
-        && parts
-            .iter()
-            .zip(lens.iter())
-            .all(|(p, &l)| p.len() == l && p.chars().all(|c| c.is_ascii_hexdigit()))
+fn looks_like_graphql_text(query: &str) -> bool {
+    let trimmed = query.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
+    trimmed.starts_with('{')
+        || trimmed.starts_with('#')
+        || trimmed.starts_with("query")
+        || trimmed.starts_with("mutation")
+        || trimmed.starts_with("subscription")
+        || trimmed.starts_with("fragment")
 }
 
-fn is_objectid(s: &str) -> bool {
-    s.len() == 24 && s.chars().all(|c| c.is_ascii_hexdigit())
+fn looks_like_graphql_value(value: &Json) -> bool {
+    value
+        .as_object()
+        .and_then(|obj| obj.get("query"))
+        .and_then(|q| q.as_str())
+        .is_some_and(|q| !q.trim().is_empty())
+}
+
+fn query_param(uri: &str, name: &str) -> Option<String> {
+    let query = uri.split_once('?')?.1.split('#').next().unwrap_or("");
+    for pair in query.split('&') {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if key == name {
+            return Some(percent_decode_query(value));
+        }
+    }
+    None
+}
+
+fn percent_decode_query(value: &str) -> String {
+    let value = value.replace('+', " ");
+    let bytes = value.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(b) = u8::from_str_radix(&value[i + 1..i + 3], 16) {
+                out.push(b);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn policy_secret(policy: &crate::config::AuthPolicyCfg) -> String {
+    if let Some(secret) = policy.jwt_secret.as_ref().filter(|s| !s.is_empty()) {
+        return secret.clone();
+    }
+    let Some(name) = policy.jwt_secret_env.as_deref() else {
+        return String::new();
+    };
+    if !pathutil::jwt_secret_env_ok(name) {
+        return String::new();
+    }
+    std::env::var(name).unwrap_or_default()
+}
+
+fn apply_jwt(
+    req: &Request,
+    policy: &crate::config::AuthPolicyCfg,
+    auth_valid: &mut bool,
+    auth_error: &mut String,
+    claims: &mut Map<String, Json>,
+    identity: &mut String,
+) {
+    let auth_hdr = req.header("authorization").unwrap_or("");
+    let Some(token) = jwt::extract_bearer_token(auth_hdr) else {
+        *auth_valid = false;
+        *auth_error = "invalid authorization header".into();
+        return;
+    };
+    let secret = policy_secret(policy);
+    if secret.is_empty() {
+        *auth_valid = false;
+        *auth_error = "JWT secret not configured".into();
+        return;
+    }
+    let result = jwt::validate_policy_jwt(
+        token,
+        &secret,
+        &policy.jwt_algorithm,
+        policy.jwt_require_exp,
+        policy.jwt_issuer.as_deref(),
+        policy.jwt_audience.as_deref(),
+    );
+    *auth_valid = result.valid;
+    *auth_error = result.error;
+    if result.valid {
+        if let Json::Object(map) = result.claims {
+            if let Some(sub) = map.get("sub").and_then(|v| v.as_str()) {
+                *identity = format!("jwt:{sub}");
+            }
+            *claims = map;
+        }
+    } else {
+        claims.clear();
+    }
+}
+
+fn apply_api_key(
+    armor: &Armor,
+    req: &Request,
+    policy: &crate::config::AuthPolicyCfg,
+    auth_valid: &mut bool,
+    auth_error: &mut String,
+    identity: &mut String,
+) {
+    let header = policy.api_key_header.as_deref().unwrap_or("X-API-Key");
+    let key = req.header(&header.to_lowercase()).unwrap_or("");
+    let valid = policy
+        .api_key_list_id
+        .and_then(|id| armor.key_lists.get(&id).cloned())
+        .unwrap_or_default();
+    let result = jwt::validate_api_key(key, &valid);
+    *auth_valid = result.valid;
+    if result.valid {
+        auth_error.clear();
+        *identity = format!("ak:{}", jwt::hash_api_key(key));
+    } else {
+        *auth_error = result.error;
+        identity.clear();
+    }
+}
+
+fn prepare_claim_headers(policy: &crate::config::AuthPolicyCfg, strip: &mut Vec<String>) {
+    for entry in &policy.jwt_claim_headers {
+        let header = entry.get("header").and_then(|v| v.as_str()).unwrap_or("").trim();
+        if header.is_empty() {
+            continue;
+        }
+        if !strip.iter().any(|existing| existing.eq_ignore_ascii_case(header)) {
+            strip.push(header.to_string());
+        }
+    }
+}
+
+fn fill_claim_headers(policy: &crate::config::AuthPolicyCfg, claims: &Map<String, Json>, out: &mut Vec<(String, String)>) {
+    for entry in &policy.jwt_claim_headers {
+        let header = entry.get("header").and_then(|v| v.as_str()).unwrap_or("").trim();
+        let claim = entry.get("claim").and_then(|v| v.as_str()).unwrap_or("");
+        if header.is_empty() || !pathutil::claim_header_allowed(header) {
+            continue;
+        }
+        if let Some(value) = claims.get(claim) {
+            let text = value.as_str().map(str::to_string).unwrap_or_else(|| value.to_string());
+            out.push((header.to_string(), text));
+        }
+    }
+}
+
+fn dimension_token(
+    dim: &str,
+    content_type: &str,
+    auth_kind: &str,
+    keys: &[String],
+    gql: Option<&graphql::GraphqlAnalysis>,
+    fp: &Fingerprint,
+) -> Option<String> {
+    match dim {
+        "content_type" => Some(content_type.to_string()),
+        "auth_type" => Some(auth_kind.to_string()),
+        "body_structure" => {
+            if keys.is_empty() {
+                None
+            } else {
+                Some(pathutil::python_json_string_list(keys))
+            }
+        }
+        "req_fp" if !fp.partial.is_empty() => Some(fp.partial.clone()),
+        "req_fp_param_keys" if !fp.param_keys.is_empty() => Some(fp.param_keys.clone()),
+        "req_fp_param_types" if !fp.param_types.is_empty() => Some(fp.param_types.clone()),
+        "graphql" => gql.filter(|g| !g.operation.is_empty()).map(|g| {
+            pathutil::python_json_graphql(&g.operation, g.depth, &g.query_hash)
+        }),
+        _ => None,
+    }
+}
+
+fn token_in_values(token: &str, allowed: &Json) -> bool {
+    match allowed {
+        Json::Array(items) => items.iter().any(|item| item.as_str() == Some(token)),
+        Json::String(value) => value == token,
+        _ => false,
+    }
+}
+
+fn profiling_record(req: &Request, data: &ArmorData, listener: Option<i64>, max_body: usize) -> Json {
+    let fp = &data.fp;
+    let mut entry = serde_json::json!({
+        "ts": std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs()
+            .to_string(),
+        "method": req.get("method").unwrap_or("GET"),
+        "path": req.get("uri").unwrap_or("/").split('?').next().unwrap_or("/"),
+        "content_type": pathutil::canonical_media_type(req.header("content-type").unwrap_or("")),
+        "auth_type": data.auth_kind,
+        "auth_valid": data.auth_valid,
+        "schema_valid": data.schema_valid,
+        "profile_anomaly": data.profile_anomaly,
+        "req_fp": fp.partial,
+        "req_fp_ctype": fp.ctype,
+        "req_fp_param_keys": fp.param_keys,
+        "req_fp_param_types": fp.param_types,
+        "req_fp_path_depth": fp.path_depth,
+        "req_fp_hdr_count": fp.hdr_count,
+        "req_fp_body_depth": fp.body_depth.to_string(),
+        "listener_id": listener,
+    });
+    if let Some(g) = &data.gql {
+        if !g.operation.is_empty() {
+            entry["graphql"] = serde_json::json!({
+                "operation": g.operation,
+                "operation_name": g.operation_name,
+                "depth": g.depth,
+                "complexity": g.complexity,
+                "field_count": g.field_count,
+                "alias_count": g.alias_count,
+                "fragment_count": g.fragment_count,
+                "query_hash": g.query_hash,
+                "valid": g.valid,
+            });
+        }
+    }
+    if let Some(json) = &data.body_json {
+        if let Some(obj) = json.as_object() {
+            let mut keys: Vec<String> = obj.keys().cloned().collect();
+            keys.sort();
+            entry["body_structure"] = serde_json::json!({"is_json": true, "top_keys": keys});
+        }
+        entry["body_sample"] = serde_json::json!({
+            "__armor_shape": true,
+            "node": structural_shape(json, 0, max_body),
+        });
+    }
+    entry
+}
+
+fn structural_shape(value: &Json, depth: u32, max_body: usize) -> Json {
+    if depth > 8 {
+        return serde_json::json!({"t": "object"});
+    }
+    match value {
+        Json::Null => serde_json::json!({"t": "null"}),
+        Json::Bool(_) => serde_json::json!({"t": "boolean"}),
+        Json::Number(n) if n.is_i64() || n.is_u64() => serde_json::json!({"t": "integer"}),
+        Json::Number(_) => serde_json::json!({"t": "number"}),
+        Json::String(s) => serde_json::json!({"t": "string", "len": s.chars().count().min(max_body)}),
+        Json::Array(items) => serde_json::json!({
+            "t": "array",
+            "len": items.len(),
+            "items": items.first().map(|item| structural_shape(item, depth + 1, max_body)).unwrap_or(serde_json::json!({"t": "null"})),
+        }),
+        Json::Object(map) => {
+            let mut fields = Map::new();
+            for (key, child) in map.iter().take(64) {
+                fields.insert(key.clone(), structural_shape(child, depth + 1, max_body));
+            }
+            serde_json::json!({"t": "object", "fields": fields})
+        }
+    }
+}
+
+fn enqueue_profiling_line(path: &str, max_bytes: u64, line: &str) -> std::io::Result<()> {
+    use std::sync::mpsc::{sync_channel, SyncSender};
+    use std::sync::OnceLock;
+    enum Cmd {
+        Line { path: String, max_bytes: u64, line: String },
+    }
+    static TX: OnceLock<SyncSender<Cmd>> = OnceLock::new();
+    let tx = TX.get_or_init(|| {
+        let (tx, rx) = sync_channel::<Cmd>(1024);
+        let _ = std::thread::Builder::new()
+            .name("armor-profile-log".into())
+            .spawn(move || {
+                while let Ok(Cmd::Line { path, max_bytes, line }) = rx.recv() {
+                    let _ = append_rotated(&path, max_bytes, &line);
+                }
+            });
+        tx
+    });
+    tx.try_send(Cmd::Line {
+        path: path.to_string(),
+        max_bytes,
+        line: line.to_string(),
+    })
+    .map_err(|err| std::io::Error::new(std::io::ErrorKind::Other, err.to_string()))
+}
+
+fn append_rotated(path: &str, max_bytes: u64, line: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(parent) = std::path::Path::new(path).parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o755));
+            }
+        }
+    }
+    if max_bytes > 0 {
+        if let Ok(meta) = std::fs::metadata(path) {
+            if meta.len().saturating_add(line.len() as u64 + 1) > max_bytes {
+                let _ = std::fs::rename(path, format!("{path}.1"));
+            }
+        }
+    }
+    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+    writeln!(file, "{line}")
 }
 
 fn looks_like_graphql_json(path: &str, body: &Json) -> bool {
@@ -589,14 +922,6 @@ fn looks_like_graphql_json(path: &str, body: &Json) -> bool {
         || trimmed.starts_with("mutation")
         || trimmed.starts_with("subscription")
         || trimmed.starts_with("fragment")
-}
-
-fn value_in_set(value: &Json, allowed: &Json) -> bool {
-    match allowed {
-        Json::Array(arr) => arr.contains(value),
-        Json::String(s) => value.as_str() == Some(s.as_str()),
-        _ => false,
-    }
 }
 
 #[cfg(test)]
@@ -629,7 +954,7 @@ mod tests {
 
     fn armor_with_both_policy(listener_ids: Vec<i64>) -> Armor {
         let mut api_key_lists = HashMap::new();
-        api_key_lists.insert("1".into(), vec!["secret-key".into()]);
+        api_key_lists.insert("1".into(), vec![jwt::hash_api_key("secret-key")]);
         let cfg = ApiArmorCfg {
             enabled: true,
             auth_policies: vec![AuthPolicyCfg {
@@ -680,8 +1005,8 @@ mod tests {
     #[test]
     fn auth_listener_policy_takes_precedence_over_global_policy() {
         let mut api_key_lists = HashMap::new();
-        api_key_lists.insert("1".into(), vec!["global-key".into()]);
-        api_key_lists.insert("2".into(), vec!["listener-key".into()]);
+        api_key_lists.insert("1".into(), vec![jwt::hash_api_key("global-key")]);
+        api_key_lists.insert("2".into(), vec![jwt::hash_api_key("listener-key")]);
         let cfg = ApiArmorCfg {
             enabled: true,
             auth_policies: vec![
@@ -735,5 +1060,227 @@ mod tests {
         req.fields.insert("uri".into(), Value::Str("/graphql".into()));
         let res_gql = armor.analyze(&req, None);
         assert!(!res_gql.gql.unwrap().valid);
+    }
+
+    fn req_with(method: &str, uri: &str, content_type: Option<&str>, body: &str) -> Request {
+        let mut req = make_req(&[]);
+        if content_type.is_none() {
+            req.headers.remove("content-type");
+        } else if let Some(ct) = content_type {
+            req.headers.insert("content-type".into(), vec![ct.into()]);
+        }
+        req.fields.insert("method".into(), Value::Str(method.into()));
+        req.fields.insert("uri".into(), Value::Str(uri.into()));
+        req.body = body.as_bytes().to_vec();
+        req
+    }
+
+    #[test]
+    fn auth_runs_for_get_delete_and_non_json_types() {
+        let armor = armor_with_both_policy(vec![7]);
+        for (method, ct) in [
+            ("GET", None),
+            ("DELETE", None),
+            ("POST", Some("text/plain")),
+            ("POST", Some("application/vnd.api+json")),
+            ("POST", Some("multipart/form-data")),
+        ] {
+            let req = req_with(method, "/api/test", ct, "");
+            assert!(armor.gated(&req, true), "{method} {ct:?} must be in scope");
+            let res = armor.analyze(&req, Some(7));
+            assert!(res.policy_matched, "{method}");
+            assert!(!res.auth_valid, "{method} {ct:?} must not skip auth");
+        }
+        assert!(!armor.gated(&req_with("GET", "/api/test", None, ""), false));
+    }
+
+    #[test]
+    fn schema_returns_unsupported_media_and_validates_json_suffix() {
+        let cfg = ApiArmorCfg {
+            enabled: true,
+            schemas: vec![crate::config::SchemaCfg {
+                method: "POST".into(),
+                path: "/api/test".into(),
+                schema: serde_json::json!({"type": "object", "required": ["name"], "properties": {"name": {"type": "string"}}}),
+                source: "openapi".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let armor = Armor::load(&cfg);
+        let plain = armor.analyze(&req_with("POST", "/api/test", Some("text/plain"), "name=a"), None);
+        assert!(plain.unsupported_media);
+        let vendor = armor.analyze(
+            &req_with("POST", "/api/test/", Some("application/vnd.api+json"), r#"{"name":"a"}"#),
+            None,
+        );
+        assert!(!vendor.unsupported_media);
+        assert!(vendor.schema_valid, "{}", vendor.schema_errors);
+        let missing = armor.analyze(&req_with("POST", "/api/test", None, ""), None);
+        assert!(!missing.unsupported_media);
+        assert!(!missing.schema_valid);
+    }
+
+    #[test]
+    fn learned_profile_contract_matches_profiler_shape() {
+        let dims = serde_json::json!({
+            "content_type": {"values": ["application/json"], "count": 2},
+            "auth_type": {"values": ["n"], "count": 2},
+            "body_structure": {"values": ["[\"email\", \"name\"]"], "count": 2}
+        });
+        let cfg = ApiArmorCfg {
+            enabled: true,
+            profiles: vec![crate::config::ProfileCfg {
+                method: "POST".into(),
+                path: "/users/:id".into(),
+                dimensions: dims,
+                learned: true,
+                enforcement: "log_only".into(),
+            }],
+            ..Default::default()
+        };
+        let armor = Armor::load(&cfg);
+        let ok = armor.analyze(
+            &req_with("POST", "/users/2/", Some("application/json"), r#"{"name":"a","email":"b"}"#),
+            None,
+        );
+        assert!(!ok.profile_anomaly, "profiler values must not 403 a matching request");
+        assert!(!ok.profile_enforce);
+        let bad = armor.analyze(
+            &req_with("POST", "/users/2", Some("text/plain"), "nope"),
+            None,
+        );
+        assert!(bad.profile_anomaly);
+        assert!(!bad.profile_enforce);
+
+        let mut enforce = cfg_profile_enforce();
+        enforce.profiles[0].enforcement = "enforce".into();
+        let enforcing = Armor::load(&enforce);
+        let denied = enforcing.analyze(
+            &req_with("POST", "/users/2", Some("text/plain"), "nope"),
+            None,
+        );
+        assert!(denied.profile_anomaly && denied.profile_enforce);
+    }
+
+    fn cfg_profile_enforce() -> ApiArmorCfg {
+        ApiArmorCfg {
+            enabled: true,
+            profiles: vec![crate::config::ProfileCfg {
+                method: "POST".into(),
+                path: "/users/:id".into(),
+                dimensions: serde_json::json!({"content_type": {"values": ["application/json"], "count": 1}}),
+                learned: true,
+                enforcement: "enforce".into(),
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn rejected_token_does_not_keep_claims_or_set_reserved_headers() {
+        let mut policy = AuthPolicyCfg {
+            id: 7,
+            name: "jwt".into(),
+            enabled: true,
+            listener_ids: vec![1],
+            auth_type: "jwt".into(),
+            jwt_secret: Some("jwt-secret".into()),
+            jwt_issuer: Some("good-iss".into()),
+            jwt_algorithm: "hs256".into(),
+            jwt_require_exp: true,
+            jwt_claim_headers: vec![
+                serde_json::json!({"claim": "sub", "header": "X-User-Id"}),
+                serde_json::json!({"claim": "sub", "header": "X-Forwarded-For"}),
+            ],
+            on_failure: "block".into(),
+            ..Default::default()
+        };
+        let cfg = ApiArmorCfg {
+            enabled: true,
+            auth_policies: vec![policy.clone()],
+            ..Default::default()
+        };
+        let armor = Armor::load(&cfg);
+        let header = format!(
+            "Bearer {}",
+            signed_jwt(r#"{"sub":"user-1","iss":"evil","exp":9999999999}"#)
+        );
+        let mut req = req_with("GET", "/api/test", None, "");
+        req.headers.insert("authorization".into(), vec![header]);
+        let res = armor.analyze(&req, Some(1));
+        assert!(!res.auth_valid);
+        assert!(res.claims.is_empty());
+        assert!(res.claim_headers.is_empty());
+        assert!(res.strip_headers.iter().any(|h| h == "X-User-Id"));
+        assert!(res.strip_headers.iter().any(|h| h == "X-Forwarded-For"));
+
+        policy.jwt_issuer = Some("good-iss".into());
+        let ok_header = format!(
+            "Bearer {}",
+            signed_jwt(r#"{"sub":"user-1","iss":"good-iss","exp":9999999999}"#)
+        );
+        let mut ok_req = req_with("GET", "/api/test", None, "");
+        ok_req.headers.insert("authorization".into(), vec![ok_header]);
+        let cfg = ApiArmorCfg {
+            enabled: true,
+            auth_policies: vec![policy],
+            ..Default::default()
+        };
+        let res = Armor::load(&cfg).analyze(&ok_req, Some(1));
+        assert!(res.auth_valid, "{}", res.auth_error);
+        assert_eq!(res.claim_headers, vec![("X-User-Id".into(), "user-1".into())]);
+        assert!(res.identity.starts_with("jwt:"));
+    }
+
+    fn signed_jwt(payload: &str) -> String {
+        use base64::Engine as _;
+        use hmac::{Hmac, Mac};
+        use sha2::Sha256;
+        let header = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(r#"{"alg":"HS256","typ":"JWT"}"#);
+        let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(payload);
+        let input = format!("{header}.{payload}");
+        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(b"jwt-secret").unwrap();
+        mac.update(input.as_bytes());
+        let sig = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes());
+        format!("{input}.{sig}")
+    }
+
+    #[test]
+    fn graphql_get_batch_and_method_override_are_covered() {
+        let armor = Armor::load(&ApiArmorCfg { enabled: true, ..Default::default() });
+        let get = req_with("GET", "/graphql?query=%7Buser%7Bid%7D%7D", None, "");
+        let res = armor.analyze(&get, None);
+        assert!(res.gql.as_ref().unwrap().valid, "{}", res.gql.as_ref().unwrap().error);
+        let batch = req_with(
+            "POST",
+            "/graphql",
+            Some("application/json"),
+            r#"[{"query":"{ a { id } }"},{"query":"mutation { b { id } }"}]"#,
+        );
+        let res = armor.analyze(&batch, None);
+        assert_eq!(res.gql.unwrap().operation, "mutation");
+        let cfg = ApiArmorCfg {
+            enabled: true,
+            schemas: vec![crate::config::SchemaCfg {
+                method: "DELETE".into(),
+                path: "/api/test".into(),
+                schema: serde_json::json!({"type": "object"}),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let armor = Armor::load(&cfg);
+        let mut req = req_with("POST", "/api/test", Some("application/json"), "{}");
+        req.headers.insert("x-http-method-override".into(), vec!["DELETE".into()]);
+        let res = armor.analyze(&req, None);
+        assert!(res.schema_valid, "override method must be schema-checked");
+    }
+
+    #[test]
+    fn path_encoding_is_rejected() {
+        let armor = Armor::load(&ApiArmorCfg { enabled: true, ..Default::default() });
+        let res = armor.analyze(&req_with("GET", "/api/%2Fsecret", None, ""), None);
+        assert!(res.path_rejected);
     }
 }

@@ -90,6 +90,14 @@ function SettingsTab() {
 
   return (
     <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4 max-w-3xl">
+      {Array.isArray(settings.warnings) && (settings.warnings as string[]).length > 0 && (
+        <div className="flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 p-3">
+          <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0 text-amber-500" />
+          <ul className="text-sm text-amber-200 space-y-1">
+            {(settings.warnings as string[]).map((warning) => <li key={warning}>{warning}</li>)}
+          </ul>
+        </div>
+      )}
       {!reqFpEnabled && (
         <div className="flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 p-3">
           <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0 text-amber-500" />
@@ -604,7 +612,7 @@ function AuthTab() {
             <select className="input" value={editing.auth_type} onChange={(e) => setEditing({ ...editing, auth_type: e.target.value })}>
               <option value="jwt">{t('pages:apiArmor.auth.typeJwt')}</option>
               <option value="api_key">{t('pages:apiArmor.auth.typeApiKey')}</option>
-              <option value="none">{t('pages:apiArmor.auth.typeNone')}</option>
+              <option value="both">{t('pages:apiArmor.auth.typeBoth')}</option>
             </select>
             <select className="input" value={editing.on_failure} onChange={(e) => setEditing({ ...editing, on_failure: e.target.value })}>
               <option value="block">block</option>
@@ -634,7 +642,7 @@ function AuthTab() {
             <span className="text-sm">{t('pages:apiArmor.schemas.enabled')}</span>
           </label>
 
-          {editing.auth_type === 'jwt' && (
+          {(editing.auth_type === 'jwt' || editing.auth_type === 'both') && (
             <div className="space-y-3 border-t border-subtle pt-3">
               <div className="grid grid-cols-2 gap-3">
                 <select className="input" value={editing.jwt_algorithm} onChange={(e) => setEditing({ ...editing, jwt_algorithm: e.target.value })}>
@@ -642,7 +650,7 @@ function AuthTab() {
                   <option value="HS384">HS384</option>
                   <option value="HS512">HS512</option>
                 </select>
-                <input className="input" placeholder={t('pages:apiArmor.auth.secretEnv')} value={editing.jwt_secret_env} onChange={(e) => setEditing({ ...editing, jwt_secret_env: e.target.value })} />
+                <input className="input" placeholder="API_ARMOR_JWT_SECRET" value={editing.jwt_secret_env} onChange={(e) => setEditing({ ...editing, jwt_secret_env: e.target.value })} />
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <input className="input" placeholder={t('pages:apiArmor.auth.issuer')} value={editing.jwt_issuer} onChange={(e) => setEditing({ ...editing, jwt_issuer: e.target.value })} />
@@ -651,7 +659,7 @@ function AuthTab() {
             </div>
           )}
 
-          {editing.auth_type === 'api_key' && (
+          {(editing.auth_type === 'api_key' || editing.auth_type === 'both') && (
             <div className="space-y-3 border-t border-subtle pt-3">
               <input className="input" placeholder={t('pages:apiArmor.auth.apiKeyHeader')} value={editing.api_key_header} onChange={(e) => setEditing({ ...editing, api_key_header: e.target.value })} />
               <select className="input" value={editing.api_key_list_id || ''} onChange={(e) => setEditing({ ...editing, api_key_list_id: e.target.value ? parseInt(e.target.value) : null })}>
@@ -899,7 +907,11 @@ function ProfilesTab() {
                 </button>
               </div>
             </div>
-            <div className="text-xs text-muted-foreground mt-1">{t('pages:apiArmor.profiles.samples', { count: p.sample_count })}</div>
+                <div className="text-xs text-muted-foreground mt-1">
+                  {t('pages:apiArmor.profiles.samples', { count: p.sample_count })}
+                  {' · '}
+                  {p.enforcement === 'enforce' ? 'enforce' : 'log only'}
+                </div>
             {Object.keys(p.dimensions || {}).length > 0 && (
               <div className="text-xs text-muted-foreground mt-1">
                 {t('pages:apiArmor.profiles.dimensions', { dims: Object.keys(p.dimensions).join(', ') })}

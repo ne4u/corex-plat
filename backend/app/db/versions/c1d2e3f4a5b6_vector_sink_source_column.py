@@ -33,7 +33,7 @@ def upgrade():
 
             try:
                 sources = json.loads(sources)
-            except json.JSONDecodeError, TypeError:
+            except (json.JSONDecodeError, TypeError):
                 sources = []
         first = sources[0] if sources else "corex"
         conn.execute(

@@ -1,4 +1,4 @@
-from sqlalchemy import JSON, Boolean, Column, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import JSON, Boolean, Column, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import relationship
 
 from .base import Base, utcnow
@@ -37,6 +37,7 @@ class ApiSchema(Base):
     """
 
     __tablename__ = "api_schemas"
+    __table_args__ = (UniqueConstraint("method", "path", "source", name="uq_api_schema_method_path_source"),)
 
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String, nullable=False)
@@ -110,7 +111,8 @@ class ApiKeyListEntry(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     list_id = Column(Integer, ForeignKey("api_key_lists.id"), nullable=False)
-    value = Column(String, nullable=False)  # exact API key string
+    value = Column(String, nullable=False)  # SHA-256 hex digest of the API key
+    key_prefix = Column(String, nullable=True)  # masked display prefix, never the secret
     note = Column(String, nullable=True)
     created_at = Column(DateTime, default=utcnow)
 
@@ -127,6 +129,7 @@ class ApiProfile(Base):
     """
 
     __tablename__ = "api_profiles"
+    __table_args__ = (UniqueConstraint("method", "path", name="uq_api_profile_method_path"),)
 
     id = Column(Integer, primary_key=True, index=True)
     listener_id = Column(Integer, ForeignKey("listeners.id"), nullable=True)
@@ -138,6 +141,8 @@ class ApiProfile(Base):
     last_seen = Column(DateTime, default=utcnow, onupdate=utcnow)
     status_codes = Column(JSON, default=dict, nullable=True)  # {code: count}
     learned = Column(Boolean, default=False)  # confirmed as normal baseline
+    # log_only records anomalies without a proxy 403. enforce denies.
+    enforcement = Column(String, default="log_only", nullable=False)
 
 
 class ApiAnomaly(Base):

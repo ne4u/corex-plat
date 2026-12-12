@@ -47,14 +47,14 @@ def update_setting_endpoint(
     if key == "session_timeout_minutes":
         try:
             val = int(s_in.value)
-        except TypeError, ValueError:
+        except (TypeError, ValueError):
             raise HTTPException(status_code=400, detail="session_timeout_minutes must be an integer")
         if val <= 4 or val >= 1441:
             raise HTTPException(status_code=400, detail="session_timeout_minutes must be between 5 and 1440")
     if key == "session_warning_seconds":
         try:
             val = int(s_in.value)
-        except TypeError, ValueError:
+        except (TypeError, ValueError):
             raise HTTPException(status_code=400, detail="session_warning_seconds must be an integer")
         if val <= 4 or val >= 121:
             raise HTTPException(status_code=400, detail="session_warning_seconds must be between 5 and 120")
@@ -62,7 +62,7 @@ def update_setting_endpoint(
     if key == "password_min_length":
         try:
             val = int(s_in.value)
-        except TypeError, ValueError:
+        except (TypeError, ValueError):
             raise HTTPException(status_code=400, detail="password_min_length must be an integer")
         if val < 8 or val > 128:
             raise HTTPException(status_code=400, detail="password_min_length must be between 8 and 128")
@@ -77,7 +77,7 @@ def update_setting_endpoint(
     if key == "password_rotation_months":
         try:
             val = int(s_in.value)
-        except TypeError, ValueError:
+        except (TypeError, ValueError):
             raise HTTPException(status_code=400, detail="password_rotation_months must be an integer")
         if val < 0 or val > 24:
             raise HTTPException(
@@ -90,7 +90,7 @@ def update_setting_endpoint(
             stored = get_setting(db, "ja4_auto_disabled_rule_ids", "[]") or "[]"
             try:
                 ids = json.loads(stored) if isinstance(stored, str) else []
-            except json.JSONDecodeError, TypeError:
+            except (json.JSONDecodeError, TypeError):
                 ids = []
             for rid in ids:
                 rule = db.get(SecurityRule, rid)
@@ -100,7 +100,7 @@ def update_setting_endpoint(
             risk_stored = get_setting(db, "ja4_risk_auto_disabled_rule_ids", "[]") or "[]"
             try:
                 risk_ids = json.loads(risk_stored) if isinstance(risk_stored, str) else []
-            except json.JSONDecodeError, TypeError:
+            except (json.JSONDecodeError, TypeError):
                 risk_ids = []
             from ...models.models import RiskRule
 
@@ -163,7 +163,7 @@ def update_setting_endpoint(
             stored = get_setting(db, "risk_auto_disabled_rule_ids", "[]") or "[]"
             try:
                 risk_ids = json.loads(stored) if isinstance(stored, str) else []
-            except json.JSONDecodeError, TypeError:
+            except (json.JSONDecodeError, TypeError):
                 risk_ids = []
             from ...models.models import RiskRule
 

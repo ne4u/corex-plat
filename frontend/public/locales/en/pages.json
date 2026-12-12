@@ -2323,6 +2323,7 @@
       "type": "Type",
       "typeJwt": "JWT",
       "typeApiKey": "API Key",
+      "typeBoth": "JWT or API key",
       "typeNone": "None",
       "algorithm": "Algorithm",
       "onFailure": "On failure",

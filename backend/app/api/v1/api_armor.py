@@ -9,8 +9,8 @@ import logging
 import re
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 
 from ...core.config import get_settings
@@ -29,8 +29,10 @@ class ApiArmorSettings(BaseModel):
     api_armor_enabled: bool = Field(default=False, description="Master toggle for API Armor")
     api_armor_max_body_bytes: int = Field(default=1048576, description="Max request body size for inspection (bytes)")
     api_armor_module_enabled: bool = Field(
-        default=True, description="Use Rust Lua module (true) vs Lua fallback (false)"
+        default=True,
+        description="Ignored. The policy agent always enforces API Armor in-process. Kept for compatibility.",
     )
+    warnings: list[str] = Field(default_factory=list, description="Scope and opt-in warnings")
     api_armor_schema_learning_enabled: bool = Field(
         default=False, description="Enable learned schema inference from traffic"
     )
@@ -58,8 +60,31 @@ def _parse_json_list(value: str | None, item_type: type) -> list[Any]:
         if not isinstance(parsed, list):
             return []
         return [item_type(x) for x in parsed]
-    except json.JSONDecodeError, TypeError, ValueError:
+    except (json.JSONDecodeError, TypeError, ValueError):
         return []
+
+
+def _api_armor_warnings(db: Session, scope: str, backend_ids: list[int]) -> list[str]:
+    """Tell operators when a scope cannot actually enforce anything."""
+    from ...models.api_armor import AuthPolicy
+    from ...models.models import Listener
+
+    warnings: list[str] = []
+    if scope == "backend" and not backend_ids:
+        warnings.append("API Armor scope is backend but no backend ids are selected, so no traffic is gated.")
+    if scope == "listener":
+        for listener in db.query(Listener).order_by(Listener.id).all():
+            options = listener.options or {}
+            if not options.get("api_armor"):
+                warnings.append(
+                    f"Listener {listener.name} ({listener.id}) has not opted in to API Armor."
+                )
+    for policy in db.query(AuthPolicy).filter(AuthPolicy.enabled.is_(True)).all():
+        if not (policy.listener_ids or []) and (policy.backend_ids or []):
+            warnings.append(
+                f"Auth policy {policy.name} is backend-scoped and is enforced only when the engine supplies backend_id."
+            )
+    return warnings
 
 
 def _get_api_armor_settings(db: Session) -> dict:
@@ -89,6 +114,7 @@ def _get_api_armor_settings(db: Session) -> dict:
         "api_armor_scope": scope,
         "api_armor_backend_ids": backend_ids,
         "api_armor_path_patterns": path_patterns,
+        "warnings": _api_armor_warnings(db, scope, backend_ids),
     }
 
 
@@ -141,11 +167,14 @@ def _update_api_armor_settings(db: Session, updates: dict) -> dict:
     if "api_armor_path_patterns" in updates:
         path_patterns = [str(x) for x in updates["api_armor_path_patterns"] if x]
         # Validate each pattern is a parseable regex to avoid breaking HAProxy
+        from ...services.api_armor_paths import rust_regex_ok
+
         for pattern in path_patterns:
-            try:
-                re.compile(pattern)
-            except re.error as e:
-                raise HTTPException(status_code=400, detail=f"Invalid path regex pattern '{pattern}': {e}")
+            if not rust_regex_ok(pattern):
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Invalid path regex pattern '{pattern}': must be a Rust-compatible regular expression",
+                )
         set_setting(db, "api_armor_path_patterns", json.dumps(path_patterns))
     db.commit()
     # The leader tails the profiling log. A save on a non-leader is picked
@@ -461,6 +490,33 @@ def delete_learned_schemas(
     return {"deleted": count}
 
 
+@router.post("/api-armor/schemas/{sid}/approve", response_model=ApiSchemaResponse)
+def approve_schema(
+    sid: int,
+    db: Session = Depends(get_db),
+    user=Depends(require_write),
+    _=Depends(rate_limit),
+):
+    """Enable a learned schema after it has reached the minimum sample count."""
+    from ...services.api_armor_schemas import approve_learned_schema
+
+    try:
+        schema = approve_learned_schema(db, sid)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return ApiSchemaResponse(
+        id=schema.id,
+        name=schema.name,
+        method=schema.method,
+        path=schema.path,
+        schema_def=schema.schema,
+        spec_id=schema.spec_id,
+        source=schema.source,
+        enabled=schema.enabled,
+        sample_count=schema.sample_count or 0,
+    )
+
+
 @router.delete("/api-armor/schemas/{sid}")
 def delete_schema(
     sid: int,
@@ -493,7 +549,7 @@ class AuthPolicyCreate(BaseModel):
     name: str
     listener_ids: list[int] = Field(default_factory=list)
     backend_ids: list[int] = Field(default_factory=list)
-    auth_type: str = "jwt"  # jwt | api_key | both
+    auth_type: str = "jwt"
     jwt_algorithm: str = "hs256"
     jwt_secret_env: str | None = None
     jwt_jwks_url: str | None = None
@@ -502,8 +558,65 @@ class AuthPolicyCreate(BaseModel):
     jwt_claim_headers: list[dict] = Field(default_factory=list)
     api_key_header: str | None = None
     api_key_list_id: int | None = None
-    on_failure: str = "block"  # block | challenge | log_only
+    on_failure: str = "block"
     enabled: bool = True
+
+    @field_validator("auth_type")
+    @classmethod
+    def _auth_type(cls, value: str) -> str:
+        kind = (value or "").strip().lower()
+        if kind not in ("jwt", "api_key", "both"):
+            raise ValueError("auth_type must be jwt, api_key, or both")
+        return kind
+
+    @field_validator("on_failure")
+    @classmethod
+    def _on_failure(cls, value: str) -> str:
+        action = (value or "").strip().lower()
+        if action not in ("block", "challenge", "log_only"):
+            raise ValueError("on_failure must be block, challenge, or log_only")
+        return action
+
+    @field_validator("jwt_algorithm")
+    @classmethod
+    def _jwt_algorithm(cls, value: str) -> str:
+        algorithm = (value or "hs256").strip().lower()
+        if algorithm in ("rs256", "rs384", "rs512", "es256", "es384", "es512", "ps256"):
+            raise ValueError("asymmetric JWT algorithms are not supported; use hs256, hs384, or hs512")
+        if algorithm not in ("hs256", "hs384", "hs512"):
+            raise ValueError("jwt_algorithm must be hs256, hs384, or hs512")
+        return algorithm
+
+    @field_validator("jwt_secret_env")
+    @classmethod
+    def _jwt_secret_env(cls, value: str | None) -> str | None:
+        from ...services.api_armor_keys import jwt_secret_env_ok
+
+        if value is None or value == "":
+            return None
+        if not jwt_secret_env_ok(value):
+            raise ValueError("jwt_secret_env must match API_ARMOR_JWT_[A-Z0-9_]+")
+        return value
+
+    @field_validator("jwt_claim_headers")
+    @classmethod
+    def _claim_headers(cls, value: list[dict]) -> list[dict]:
+        blocked = {
+            "host",
+            "content-length",
+            "content-type",
+            "transfer-encoding",
+            "authorization",
+            "cookie",
+            "set-cookie",
+            "connection",
+            "forwarded",
+        }
+        for item in value:
+            header = str(item.get("header", "")).strip().lower()
+            if header in blocked or header.startswith("x-forwarded-") or header.startswith("x-real-"):
+                raise ValueError(f"claim header {header} is reserved")
+        return value
 
 
 class AuthPolicyResponse(BaseModel):
@@ -669,10 +782,21 @@ class ApiKeyListResponse(BaseModel):
     entries: list[ApiKeyListEntryResponse] = Field(default_factory=list)
 
 
+def _masked_key_entry(entry) -> ApiKeyListEntryResponse:
+    return ApiKeyListEntryResponse(id=entry.id, value=entry.key_prefix or "****", note=entry.note)
+
+
+def _new_key_entry(list_id: int, raw: str, note: str | None = None):
+    from ...models.api_armor import ApiKeyListEntry
+    from ...services.api_armor_keys import hash_api_key, mask_api_key
+
+    return ApiKeyListEntry(list_id=list_id, value=hash_api_key(raw), key_prefix=mask_api_key(raw), note=note)
+
+
 @router.get("/api-armor/api-key-lists", response_model=list[ApiKeyListResponse])
 def list_api_key_lists(
     db: Session = Depends(get_db),
-    user=Depends(get_current_user),
+    user=Depends(require_write),
     _=Depends(rate_limit),
 ):
     """List all API key lists."""
@@ -687,7 +811,7 @@ def list_api_key_lists(
                 id=l.id,
                 name=l.name,
                 description=l.description,
-                entries=[ApiKeyListEntryResponse(id=e.id, value=e.value, note=e.note) for e in entries],
+                entries=[_masked_key_entry(e) for e in entries],
             )
         )
     return result
@@ -710,7 +834,7 @@ def create_api_key_list(
     db.add(key_list)
     db.flush()
     for value in k_in.entries:
-        entry = ApiKeyListEntry(list_id=key_list.id, value=value)
+        entry = _new_key_entry(key_list.id, value)
         db.add(entry)
     db.commit()
     db.refresh(key_list)
@@ -719,7 +843,7 @@ def create_api_key_list(
         id=key_list.id,
         name=key_list.name,
         description=key_list.description,
-        entries=[ApiKeyListEntryResponse(id=e.id, value=e.value, note=e.note) for e in entries],
+        entries=[_masked_key_entry(e) for e in entries],
     )
 
 
@@ -727,7 +851,7 @@ def create_api_key_list(
 def get_api_key_list(
     lid: int,
     db: Session = Depends(get_db),
-    user=Depends(get_current_user),
+    user=Depends(require_write),
     _=Depends(rate_limit),
 ):
     """Get a single API key list."""
@@ -741,7 +865,7 @@ def get_api_key_list(
         id=key_list.id,
         name=key_list.name,
         description=key_list.description,
-        entries=[ApiKeyListEntryResponse(id=e.id, value=e.value, note=e.note) for e in entries],
+        entries=[_masked_key_entry(e) for e in entries],
     )
 
 
@@ -778,7 +902,7 @@ def update_api_key_list(
     # Replace entries atomically.
     db.query(ApiKeyListEntry).filter(ApiKeyListEntry.list_id == key_list.id).delete()
     for value in k_in.entries:
-        db.add(ApiKeyListEntry(list_id=key_list.id, value=value))
+        db.add(_new_key_entry(key_list.id, value))
 
     db.commit()
     db.refresh(key_list)
@@ -787,7 +911,7 @@ def update_api_key_list(
         id=key_list.id,
         name=key_list.name,
         description=key_list.description,
-        entries=[ApiKeyListEntryResponse(id=e.id, value=e.value, note=e.note) for e in entries],
+        entries=[_masked_key_entry(e) for e in entries],
     )
 
 
@@ -810,11 +934,11 @@ def create_api_key_entry(
     key_list = db.get(ApiKeyList, lid)
     if not key_list:
         raise HTTPException(status_code=404, detail="API key list not found")
-    entry = ApiKeyListEntry(list_id=key_list.id, value=e_in.value, note=e_in.note)
+    entry = _new_key_entry(key_list.id, e_in.value, e_in.note)
     db.add(entry)
     db.commit()
     db.refresh(entry)
-    return ApiKeyListEntryResponse(id=entry.id, value=entry.value, note=entry.note)
+    return _masked_key_entry(entry)
 
 
 @router.delete("/api-armor/api-key-lists/{lid}/entries/{eid}")
@@ -868,6 +992,7 @@ class ApiProfileResponse(BaseModel):
     dimensions: dict
     sample_count: int = 0
     learned: bool = False
+    enforcement: str = "log_only"
     status_codes: dict = Field(default_factory=dict)
     first_seen: str | None = None
     last_seen: str | None = None
@@ -915,12 +1040,79 @@ def list_profiles(
             dimensions=p.dimensions or {},
             sample_count=p.sample_count or 0,
             learned=p.learned,
+            enforcement=p.enforcement or "log_only",
             status_codes=p.status_codes or {},
             first_seen=p.first_seen.isoformat() if p.first_seen else None,
             last_seen=p.last_seen.isoformat() if p.last_seen else None,
         )
         for p in profiles
     ]
+
+
+def _profile_response(p) -> ApiProfileResponse:
+    return ApiProfileResponse(
+        id=p.id,
+        listener_id=p.listener_id,
+        method=p.method,
+        path=p.path,
+        dimensions=p.dimensions or {},
+        sample_count=p.sample_count or 0,
+        learned=p.learned,
+        enforcement=p.enforcement or "log_only",
+        status_codes=p.status_codes or {},
+        first_seen=p.first_seen.isoformat() if p.first_seen else None,
+        last_seen=p.last_seen.isoformat() if p.last_seen else None,
+    )
+
+
+@router.get("/api-armor/profiles/{pid}", response_model=ApiProfileResponse)
+def get_profile(
+    pid: int,
+    db: Session = Depends(get_db),
+    user=Depends(get_current_user),
+    _=Depends(rate_limit),
+):
+    """Read one behavioral profile."""
+    from ...models.api_armor import ApiProfile
+
+    profile = db.get(ApiProfile, pid)
+    if not profile:
+        raise HTTPException(status_code=404, detail="Profile not found")
+    return _profile_response(profile)
+
+
+class ApiProfileEnforcementUpdate(BaseModel):
+    enforcement: str
+
+    @field_validator("enforcement")
+    @classmethod
+    def _mode(cls, value: str) -> str:
+        mode = (value or "").strip().lower()
+        if mode not in ("log_only", "enforce"):
+            raise ValueError("enforcement must be log_only or enforce")
+        return mode
+
+
+@router.put("/api-armor/profiles/{pid}", response_model=ApiProfileResponse)
+def update_profile_enforcement(
+    pid: int,
+    body: ApiProfileEnforcementUpdate,
+    db: Session = Depends(get_db),
+    user=Depends(require_write),
+    _=Depends(rate_limit),
+):
+    """Set whether a learned profile only logs anomalies or denies them."""
+    from ...models.api_armor import ApiProfile
+
+    profile = db.get(ApiProfile, pid)
+    if not profile:
+        raise HTTPException(status_code=404, detail="Profile not found")
+    if body.enforcement == "enforce" and not profile.learned:
+        raise HTTPException(status_code=400, detail="Profile must be learned before enforcement")
+    profile.enforcement = body.enforcement
+    db.commit()
+    db.refresh(profile)
+    return _profile_response(profile)
 
 
 @router.post("/api-armor/profiles/{pid}/finalize", response_model=ApiProfileResponse)
@@ -972,12 +1164,27 @@ def delete_profile(
     return {"status": "ok"}
 
 
+def _coerce_expected_values(raw: Any) -> dict | None:
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except json.JSONDecodeError:
+            return {"values": [raw]}
+    if isinstance(raw, list):
+        return {"values": raw}
+    if isinstance(raw, dict):
+        return raw
+    return {"values": [raw]}
+
+
 @router.get("/api-armor/anomalies", response_model=list[ApiAnomalyResponse])
 def list_anomalies(
     method: str | None = None,
     path: str | None = None,
     dimension: str | None = None,
-    limit: int = 100,
+    limit: int = Query(100, ge=1, le=500),
     db: Session = Depends(get_db),
     user=Depends(get_current_user),
     _=Depends(rate_limit),
@@ -1001,7 +1208,7 @@ def list_anomalies(
             path=a.path,
             dimension=a.dimension,
             observed_value=a.observed_value,
-            expected_values=a.expected_values,
+            expected_values=_coerce_expected_values(a.expected_values),
             request_id=a.request_id,
             client_ip=a.client_ip,
             created_at=a.created_at.isoformat() if a.created_at else None,
@@ -1141,7 +1348,7 @@ def ingest_anomaly(
         path=anomaly.path,
         dimension=anomaly.dimension,
         observed_value=anomaly.observed_value,
-        expected_values=anomaly.expected_values,
+        expected_values=_coerce_expected_values(anomaly.expected_values),
         request_id=anomaly.request_id,
         client_ip=anomaly.client_ip,
         created_at=anomaly.created_at.isoformat() if anomaly.created_at else None,

@@ -19,7 +19,7 @@ from ..core.config import get_settings
 from ..core.database import SessionLocal
 from ..models.api_armor import ApiSchema
 from .api_armor_profiler import api_armor_learning_on, ensure_profiling_log_dir, profiling_log_path
-from .api_armor_schemas import merge_learned_schema
+from .api_armor_schemas import merge_learned_schema, merge_learned_shape
 from .settings import get_setting
 
 logger = logging.getLogger(__name__)
@@ -38,7 +38,9 @@ class ApiArmorSchemaLearner:
         self._thread: threading.Thread | None = None
         self._stop_event = threading.Event()
         self._offset = 0
+        self._inode = 0
         self._last_prune_at = 0.0  # throttle DB prune to once per hour
+        self._load_offset()
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -67,41 +69,78 @@ class ApiArmorSchemaLearner:
                 logger.error("API Armor schema learner error: %s", e)
             self._stop_event.wait(self.sample_interval)
 
+    def _state_path(self) -> str:
+        return self.log_path + ".schema.offset"
+
+    def _load_offset(self) -> None:
+        try:
+            with open(self._state_path()) as handle:
+                data = json.load(handle)
+            self._offset = int(data.get("offset", 0))
+            self._inode = int(data.get("inode", 0))
+        except (OSError, ValueError, TypeError, json.JSONDecodeError):
+            self._offset = 0
+            self._inode = 0
+
+    def _save_offset(self, inode: int) -> None:
+        tmp = self._state_path() + ".tmp"
+        with open(tmp, "w") as handle:
+            json.dump({"offset": self._offset, "inode": inode}, handle)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, self._state_path())
+
     def _process_new_lines(self) -> int:
         if not os.path.exists(self.log_path):
             return 0
 
         try:
-            file_size = os.path.getsize(self.log_path)
+            stat = os.stat(self.log_path)
         except OSError:
             return 0
 
-        # Handle log rotation.
-        if file_size < self._offset:
+        if self._inode and stat.st_ino != self._inode:
             self._offset = 0
-
-        if file_size == self._offset:
+        if stat.st_size < self._offset:
+            self._offset = 0
+        if stat.st_size == self._offset:
             return 0
 
-        count = 0
+        entries: list[dict[str, Any]] = []
         try:
-            with open(self.log_path) as f:
-                f.seek(self._offset)
-                for line in f:
+            with open(self.log_path) as handle:
+                handle.seek(self._offset)
+                for line in handle:
                     line = line.strip()
                     if not line:
                         continue
                     try:
-                        entry = json.loads(line)
-                        ingest_schema_learning_entry_from_log(entry)
-                        count += 1
-                    except (json.JSONDecodeError, KeyError) as e:
-                        logger.debug("Skipping malformed schema-learning log line: %s", e)
-                self._offset = f.tell()
-        except OSError as e:
-            logger.error("Error reading profiling log for schema learning: %s", e)
+                        entries.append(json.loads(line))
+                    except (json.JSONDecodeError, KeyError) as exc:
+                        logger.debug("Skipping malformed schema-learning log line: %s", exc)
+                self._offset = handle.tell()
+        except OSError as exc:
+            logger.error("Error reading profiling log for schema learning: %s", exc)
+            return 0
 
-        return count
+        if entries:
+            db = SessionLocal()
+            try:
+                for entry in entries:
+                    ingest_schema_learning_entry(db, entry, commit=False)
+                db.commit()
+            except Exception as exc:
+                logger.error("Error merging learned schemas: %s", exc)
+                db.rollback()
+                return 0
+            finally:
+                db.close()
+        try:
+            self._save_offset(stat.st_ino)
+            self._inode = stat.st_ino
+        except OSError as exc:
+            logger.error("Error persisting schema-learner offset: %s", exc)
+        return len(entries)
 
     def _prune_old_schemas(self) -> None:
         now = time.monotonic()
@@ -110,7 +149,13 @@ class ApiArmorSchemaLearner:
         self._last_prune_at = now
         db = SessionLocal()
         try:
-            retention_days = getattr(settings, "API_ARMOR_SCHEMA_LEARN_RETENTION_DAYS", 30)
+            retention_days = int(
+                get_setting(
+                    db,
+                    "api_armor_schema_learn_retention_days",
+                    str(getattr(settings, "API_ARMOR_SCHEMA_LEARN_RETENTION_DAYS", 30)),
+                )
+            )
             prune_learned_schemas(db, retention_days)
             db.commit()
         except Exception as e:
@@ -121,43 +166,39 @@ class ApiArmorSchemaLearner:
 
 
 def ingest_schema_learning_entry_from_log(entry: dict[str, Any]) -> None:
-    """Ingest a single profiling log entry for schema learning.
+    """Ingest one profiling line in its own transaction."""
+    db = SessionLocal()
+    try:
+        ingest_schema_learning_entry(db, entry, commit=True)
+    except Exception as exc:
+        logger.error("Error merging learned schema: %s", exc)
+        db.rollback()
+    finally:
+        db.close()
 
-    Expects `method` and `path`, and either `body_sample` (raw body JSON) or
-    `graphql` (a parsed GraphQL query dict) to derive a schema.  Body samples
-    are truncated before storage to avoid leaking large payloads.
-    """
+
+def ingest_schema_learning_entry(db: Session, entry: dict[str, Any], *, commit: bool = True) -> None:
+    """Merge one profiling entry. Structural shapes never carry raw values."""
     method = entry.get("method", "")
     path = entry.get("path", "")
     if not method or not path:
         return
-
-    body = entry.get("body_sample")
-    if body is None:
-        # Fall back to graphql structure if this is a GraphQL request.
-        graphql = entry.get("graphql")
-        if graphql and isinstance(graphql, dict):
-            # GraphQL variables are a natural JSON schema target.
-            body = graphql.get("variables") or graphql
-        else:
-            # Nothing to learn from.
-            return
-
-    if not isinstance(body, dict):
-        # For now, only object bodies are learned.
+    if entry.get("auth_valid") is False:
         return
 
-    db = SessionLocal()
-    try:
-        # Truncate body before learning to bound schema size/privacy.
-        body = _truncate_body_sample(body)
-        merge_learned_schema(db, method, path, body)
-        db.commit()
-    except Exception as e:
-        logger.error("Error merging learned schema: %s", e)
-        db.rollback()
-    finally:
-        db.close()
+    body = entry.get("body_sample")
+    if isinstance(body, dict) and body.get("__armor_shape"):
+        merge_learned_shape(db, method, path, body, commit=commit)
+        return
+    if body is None:
+        graphql = entry.get("graphql")
+        if graphql and isinstance(graphql, dict):
+            body = {"operation": graphql.get("operation", ""), "hash": graphql.get("query_hash", "")}
+        else:
+            return
+    if not isinstance(body, dict):
+        return
+    merge_learned_schema(db, method, path, _truncate_body_sample(body), commit=commit)
 
 
 def _truncate_body_sample(body: Any) -> Any:
@@ -171,10 +212,7 @@ def _truncate_body_sample(body: Any) -> Any:
                 out[k] = _truncate_body_sample(v)
         return out
     if isinstance(body, list):
-        # Only keep the first item for schema inference to keep samples small.
-        if not body:
-            return []
-        return [_truncate_body_sample(body[0])]
+        return [_truncate_body_sample(item) for item in body[:8]]
     return body
 
 
@@ -183,7 +221,12 @@ def prune_learned_schemas(db: Session, retention_days: int) -> int:
     if retention_days <= 0:
         return 0
     cutoff = datetime.now(UTC) - timedelta(days=retention_days)
-    count = db.query(ApiSchema).filter(ApiSchema.source == "learned").filter(ApiSchema.created_at < cutoff).delete()
+    count = (
+        db.query(ApiSchema)
+        .filter(ApiSchema.source == "learned")
+        .filter(ApiSchema.updated_at < cutoff)
+        .delete(synchronize_session=False)
+    )
     return count
 
 

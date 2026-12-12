@@ -237,7 +237,7 @@ def _scan_log_tail() -> tuple[set, set, set, dict[tuple[str, str], None]]:
             continue
         try:
             obj = json.loads(stripped)
-        except json.JSONDecodeError, ValueError:
+        except (json.JSONDecodeError, ValueError):
             continue
         if not isinstance(obj, dict):
             continue

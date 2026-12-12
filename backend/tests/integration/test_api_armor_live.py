@@ -397,7 +397,7 @@ def jwt_setup():
         {
             "name": f"jwt-policy-{suffix}",
             "auth_type": "jwt",
-            "jwt_secret_env": "JWT_SECRET",
+            "jwt_secret_env": "API_ARMOR_JWT_SECRET",
             "jwt_issuer": JWT_ISSUER,
             "jwt_audience": JWT_AUDIENCE,
             "on_failure": "block",

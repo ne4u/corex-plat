@@ -72,7 +72,7 @@ def _parse_log_line(line: str) -> dict | None:
         log_line = line
     try:
         parsed = json.loads(log_line)
-    except json.JSONDecodeError, ValueError:
+    except (json.JSONDecodeError, ValueError):
         return None
     if not isinstance(parsed, dict):
         return None

@@ -41,7 +41,7 @@ def test_sync_starts_stops_and_is_idempotent(db, monkeypatch, tmp_path):
         profiler_thread = profiler._profiler._thread
         learner_thread = learner._learner._thread
         assert log_path.parent.is_dir()
-        assert (log_path.parent.stat().st_mode & 0o777) == 0o777
+        assert (log_path.parent.stat().st_mode & 0o777) == 0o755
         # The caller-supplied session stays open.
         assert get_setting(db, "api_armor_enabled") == "true"
 

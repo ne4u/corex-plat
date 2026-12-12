@@ -10,8 +10,26 @@ import re
 from typing import Any
 
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import flag_modified
 
+from ..core.config import get_settings
 from ..models.api_armor import ApiSchema, OpenApiSpec
+from .api_armor_paths import PathRejected, canonicalize_path, path_matches as segments_match
+
+_MAX_SPEC_BYTES = 2_000_000
+_MAX_REF_DEPTH = 32
+_MAX_REF_NODES = 10_000
+_MAX_LEARNED_SCHEMAS = 5_000
+
+
+class _Budget:
+    def __init__(self) -> None:
+        self.nodes = 0
+
+    def tick(self) -> None:
+        self.nodes += 1
+        if self.nodes > _MAX_REF_NODES:
+            raise ValueError("OpenAPI schema expansion exceeded the size cap")
 
 
 def parse_openapi_spec(spec_text: str) -> tuple[dict, str]:
@@ -20,17 +38,26 @@ def parse_openapi_spec(spec_text: str) -> tuple[dict, str]:
     Returns (parsed_spec, version_string).
     Raises ValueError on parse failure.
     """
+    if spec_text is None or len(spec_text) > _MAX_SPEC_BYTES:
+        raise ValueError("OpenAPI spec exceeds the 2MB size cap")
     # Try JSON first
     try:
         spec = json.loads(spec_text)
     except json.JSONDecodeError:
-        # Try YAML (simple fallback — requires PyYAML)
+        # Try YAML (simple fallback — requires PyYAML). Aliases are rejected
+        # so a YAML anchor bomb cannot expand without bound.
         try:
             import yaml
 
-            spec = yaml.safe_load(spec_text)
+            class _NoAliasLoader(yaml.SafeLoader):
+                def ignore_aliases(self, data: Any) -> bool:
+                    return True
+
+            spec = yaml.load(spec_text, Loader=_NoAliasLoader)
         except ImportError:
             raise ValueError("Spec is not valid JSON and PyYAML is not installed for YAML parsing")
+        except ValueError:
+            raise
         except Exception as e:
             raise ValueError(f"Failed to parse spec as YAML: {e}")
 
@@ -56,29 +83,35 @@ def extract_schemas_from_openapi(spec: dict) -> list[dict]:
     """
     schemas = []
     paths = spec.get("paths", {})
-    components = spec.get("components", {}).get("schemas", {})
+    components = spec.get("components", {}).get("schemas", {}) if isinstance(spec.get("components"), dict) else {}
+    definitions = spec.get("definitions", {}) if isinstance(spec.get("definitions"), dict) else {}
+    budget = _Budget()
 
     for path, path_item in paths.items():
         if not isinstance(path_item, dict):
             continue
 
-        for method in ["get", "post", "put", "patch", "delete"]:
-            if method not in path_item:
+        for method in ["get", "post", "put", "patch", "delete", "head", "options"]:
+            if method not in path_item or not isinstance(path_item[method], dict):
                 continue
 
             operation = path_item[method]
             request_body = operation.get("requestBody", {})
-            content = request_body.get("content", {})
+            if isinstance(request_body, dict) and "$ref" in request_body:
+                request_body = resolve_ref(request_body, components, definitions, budget, [])
+            content = request_body.get("content", {}) if isinstance(request_body, dict) else {}
+            # Swagger 2 keeps the body schema under parameters[].
+            if not content and isinstance(operation.get("parameters"), list):
+                for param in operation["parameters"]:
+                    if isinstance(param, dict) and param.get("in") == "body" and "schema" in param:
+                        content = {"application/json": {"schema": param["schema"]}}
+                        break
 
-            # Look for application/json
-            json_content = content.get("application/json", {})
-            schema_ref = json_content.get("schema", {})
-
+            schema_ref = _json_media_schema(content)
             if not schema_ref:
                 continue
 
-            # Resolve $ref if present
-            resolved_schema = resolve_ref(schema_ref, components)
+            resolved_schema = resolve_ref(schema_ref, components, definitions, budget, [])
 
             # Build a descriptive name
             operation_id = operation.get("operationId", "")
@@ -96,55 +129,102 @@ def extract_schemas_from_openapi(spec: dict) -> list[dict]:
     return schemas
 
 
-def resolve_ref(schema: dict, components: dict) -> dict:
-    """Resolve a $ref reference in an OpenAPI schema.
+def _json_media_schema(content: Any) -> dict:
+    """Pick the JSON request schema, including ``+json`` vendor types."""
+    if not isinstance(content, dict):
+        return {}
+    preferred = content.get("application/json")
+    if isinstance(preferred, dict) and preferred.get("schema"):
+        return preferred["schema"]
+    for media, body in content.items():
+        if not isinstance(media, str) or not isinstance(body, dict):
+            continue
+        essence = media.split(";", 1)[0].strip().lower()
+        subtype = essence.split("/", 1)[-1]
+        if subtype == "json" or subtype.endswith("+json"):
+            schema = body.get("schema")
+            if isinstance(schema, dict):
+                return schema
+    return {}
 
-    Supports both OpenAPI 3.x (#/components/schemas/Name) and
-    Swagger 2.0 (#/definitions/Name) reference formats.
+
+def resolve_ref(
+    schema: dict,
+    components: dict,
+    definitions: dict | None = None,
+    budget: _Budget | None = None,
+    stack: list[str] | None = None,
+) -> dict:
+    """Resolve a $ref, including OpenAPI 3 and Swagger 2 definitions.
+
+    Cycles and expansion bombs raise ValueError instead of recursing forever.
     """
+    if definitions is None:
+        definitions = components
+    if budget is None:
+        budget = _Budget()
+    if stack is None:
+        stack = []
+    budget.tick()
     if not isinstance(schema, dict):
         return schema
-
     if "$ref" not in schema:
-        # Recursively resolve refs in nested schemas
-        return resolve_nested_refs(schema, components)
+        return resolve_nested_refs(schema, components, definitions, budget, stack)
 
     ref = schema["$ref"]
-    # Format: #/components/schemas/Name or #/definitions/Name
-    parts = ref.lstrip("#/").split("/")
-    current: Any = {"components": {"schemas": components}, "definitions": components}
+    if not isinstance(ref, str):
+        raise ValueError("OpenAPI $ref must be a string")
+    if ref in stack:
+        raise ValueError(f"cyclic $ref: {ref}")
+    if len(stack) >= _MAX_REF_DEPTH:
+        raise ValueError("OpenAPI $ref expansion exceeded the depth cap")
+    root = {"components": {"schemas": components}, "definitions": definitions}
+    current: Any = root
+    parts = ref[2:].split("/") if ref.startswith("#/") else []
+    if not parts:
+        raise ValueError(f"unsupported $ref: {ref}")
     for part in parts:
+        part = part.replace("~1", "/").replace("~0", "~")
         if isinstance(current, dict) and part in current:
             current = current[part]
         else:
-            # Can't resolve — return as-is
-            return schema
-
-    if isinstance(current, dict):
-        # Recursively resolve refs in the resolved schema
-        return resolve_nested_refs(current, components)
-
-    return schema
+            raise ValueError(f"unresolvable $ref: {ref}")
+    if not isinstance(current, dict):
+        raise ValueError(f"unresolvable $ref: {ref}")
+    return resolve_nested_refs(current, components, definitions, budget, stack + [ref])
 
 
-def resolve_nested_refs(schema: Any, components: dict) -> Any:
+def resolve_nested_refs(
+    schema: Any,
+    components: dict,
+    definitions: dict | None = None,
+    budget: _Budget | None = None,
+    stack: list[str] | None = None,
+) -> Any:
     """Recursively resolve all $ref references in a schema."""
+    if budget is None:
+        budget = _Budget()
+    budget.tick()
     if isinstance(schema, dict):
         if "$ref" in schema:
-            return resolve_ref(schema, components)
-        return {k: resolve_nested_refs(v, components) for k, v in schema.items()}
+            return resolve_ref(schema, components, definitions, budget, stack or [])
+        return {k: resolve_nested_refs(v, components, definitions, budget, stack) for k, v in schema.items()}
     if isinstance(schema, list):
-        return [resolve_nested_refs(item, components) for item in schema]
+        return [resolve_nested_refs(item, components, definitions, budget, stack) for item in schema]
     return schema
 
 
 def normalize_path(path: str) -> str:
     """Normalize an OpenAPI path for matching.
 
-    Converts {param} to :param for HAProxy-style path matching.
-    Example: /api/v1/users/{id} → /api/v1/users/:id
+    Converts ``{param}`` to ``:param``, then applies the same canonicalization
+    the policy agent uses (case, dot segments, trailing slash).
     """
-    return re.sub(r"\{([^}]+)\}", r":\1", path)
+    converted = re.sub(r"\{([^}]+)\}", r":\1", path or "")
+    try:
+        return canonicalize_path(converted)
+    except PathRejected:
+        return converted.lower() or "/"
 
 
 def import_openapi_spec(
@@ -205,6 +285,13 @@ def import_openapi_spec(
     return spec, schemas
 
 
+def _schema_sort_key(schema: ApiSchema) -> tuple:
+    source = schema.source or ""
+    rank = 0 if source == "openapi" else 1
+    wildcards = sum(1 for seg in (schema.path or "").split("/") if seg.startswith(":"))
+    return (rank, wildcards, -len(schema.path or ""), schema.id or 0)
+
+
 def get_schema_for_endpoint(
     db: Session,
     method: str,
@@ -212,46 +299,38 @@ def get_schema_for_endpoint(
 ) -> dict | None:
     """Look up the JSON Schema for a given method + path.
 
-    Returns the schema dict, or None if no matching schema exists.
-    Prefers OpenAPI-sourced schemas over learned schemas.
+    OpenAPI schemas win over learned schemas, and a more specific path wins
+    over a wildcard. The lookup is deterministic.
     """
-    # Try exact match first
-    schema = (
-        db.query(ApiSchema)
-        .filter(ApiSchema.method == method.upper())
-        .filter(ApiSchema.path == path)
-        .filter(ApiSchema.enabled == True)  # noqa: E712
-        .order_by(ApiSchema.source.desc())  # openapi before learned
-        .first()
-    )
-    if schema:
-        return schema.schema
-
-    # Try pattern match (path with :param wildcards)
-    # Normalize the input path the same way
-    normalized = normalize_path(path)
-    all_schemas = (
+    try:
+        normalized = canonicalize_path(path)
+    except PathRejected:
+        return None
+    rows = (
         db.query(ApiSchema)
         .filter(ApiSchema.method == method.upper())
         .filter(ApiSchema.enabled == True)  # noqa: E712
         .all()
     )
-    for s in all_schemas:
-        if path_matches(s.path, normalized):
-            return s.schema
-
+    rows.sort(key=_schema_sort_key)
+    for schema in rows:
+        if schema.path == normalized or path_matches(schema.path, normalized):
+            return schema.schema
     return None
 
 
 def path_matches(pattern: str, path: str) -> bool:
     """Check if a path matches a pattern with :param wildcards.
 
-    Example: /api/v1/users/:id matches /api/v1/users/123
+    Both sides are canonicalized first. Example: ``/api/v1/users/:id`` matches
+    ``/API/v1/users/123/``.
     """
-    # Convert :param to regex
-    regex = re.sub(r":[^/]+", r"[^/]+", pattern)
-    regex = f"^{regex}$"
-    return bool(re.match(regex, path))
+    try:
+        pattern_c = canonicalize_path(pattern)
+        path_c = canonicalize_path(path)
+    except PathRejected:
+        return False
+    return segments_match(pattern_c, path_c)
 
 
 def merge_learned_schema(
@@ -259,53 +338,96 @@ def merge_learned_schema(
     method: str,
     path: str,
     body: dict,
+    *,
+    commit: bool = True,
 ) -> ApiSchema | None:
     """Merge an observed request body into a learned schema for the endpoint.
 
-    If no learned schema exists, creates one. If one exists, merges the
-    new observation into it.
+    Learned schemas stay disabled until ``approve_learned_schema`` and the
+    configured minimum sample count. Paths are normalized before they are
+    stored so ``/users/1`` and ``/users/2`` share one row.
     """
-    # This is a Python-side merge — the Rust merge_schemas is used by the
-    # profiler sampler for high-performance merging. This function is used
-    # by the API for manual schema review/editing.
+    from .api_armor_profiler import normalize_path
 
-    # Find existing learned schema
+    try:
+        path = normalize_path(path)
+    except PathRejected:
+        return None
+    return _merge_learned_document(db, method, path, _infer_schema_python(body), commit=commit)
+
+
+def merge_learned_shape(
+    db: Session,
+    method: str,
+    path: str,
+    shape: dict,
+    *,
+    commit: bool = True,
+) -> ApiSchema | None:
+    """Merge a structural shape (no raw values) produced by the policy agent."""
+    from .api_armor_profiler import normalize_path
+
+    try:
+        path = normalize_path(path)
+    except PathRejected:
+        return None
+    node = shape.get("node") if isinstance(shape, dict) and shape.get("__armor_shape") else shape
+    if not isinstance(node, dict):
+        return None
+    return _merge_learned_document(db, method, path, _infer_schema_from_shape(node), commit=commit)
+
+
+def approve_learned_schema(db: Session, schema_id: int) -> ApiSchema:
+    """Enable a learned schema after it has enough samples."""
+    schema = db.get(ApiSchema, schema_id)
+    if schema is None or schema.source != "learned":
+        raise ValueError("learned schema not found")
+    minimum = int(get_settings().API_ARMOR_SCHEMA_LEARN_MIN_SAMPLES)
+    if (schema.sample_count or 0) < minimum:
+        raise ValueError(f"learned schema needs at least {minimum} samples before approval")
+    schema.enabled = True
+    db.commit()
+    db.refresh(schema)
+    return schema
+
+
+def _merge_learned_document(db: Session, method: str, path: str, new_schema: dict, *, commit: bool) -> ApiSchema | None:
+    method = method.upper()
     existing = (
         db.query(ApiSchema)
-        .filter(ApiSchema.method == method.upper())
+        .filter(ApiSchema.method == method)
         .filter(ApiSchema.path == path)
         .filter(ApiSchema.source == "learned")
         .first()
     )
-
-    # Infer schema from the observed body
-    # (Using a simple Python equivalent of the Rust infer_schema)
-    new_schema = _infer_schema_python(body)
-
     if existing:
-        # Merge with existing
-        old_schema = existing.schema or {}
-        merged = _merge_schemas_python(old_schema, new_schema)
+        merged = _merge_schemas_python(existing.schema or {}, new_schema)
         existing.schema = merged
+        flag_modified(existing, "schema")
         existing.sample_count = (existing.sample_count or 0) + 1
-        db.commit()
-        db.refresh(existing)
+        if commit:
+            db.commit()
+            db.refresh(existing)
         return existing
-    else:
-        # Create new learned schema
-        schema = ApiSchema(
-            name=f"learned:{method.upper()} {path}",
-            method=method.upper(),
-            path=path,
-            schema=new_schema,
-            source="learned",
-            enabled=True,
-            sample_count=1,
-        )
-        db.add(schema)
+
+    learned_count = db.query(ApiSchema).filter(ApiSchema.source == "learned").count()
+    if learned_count >= _MAX_LEARNED_SCHEMAS:
+        return None
+    schema = ApiSchema(
+        name=f"learned:{method} {path}",
+        method=method,
+        path=path,
+        schema=new_schema,
+        source="learned",
+        enabled=False,
+        sample_count=1,
+    )
+    db.add(schema)
+    db.flush()
+    if commit:
         db.commit()
         db.refresh(schema)
-        return schema
+    return schema
 
 
 def _infer_schema_python(value: Any) -> dict:
@@ -335,19 +457,35 @@ def _infer_schema_python(value: Any) -> dict:
     return {}
 
 
+def _type_names(value: Any) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, list):
+        names: list[str] = []
+        for item in value:
+            for name in _type_names(item):
+                if name not in names:
+                    names.append(name)
+        return names
+    return []
+
+
 def _merge_schemas_python(s1: dict, s2: dict) -> dict:
-    """Python equivalent of the Rust merge_schemas function."""
-    t1 = s1.get("type")
-    t2 = s2.get("type")
-
-    if t1 != t2:
-        if t1 and t2:
-            return {"type": [t1, t2]}
+    """Widen constraints. Type unions stay flat and arrays grow maxItems."""
+    names = _type_names(s1.get("type"))
+    for name in _type_names(s2.get("type")):
+        if name not in names:
+            names.append(name)
+    if not names:
         return {}
+    if len(names) > 1:
+        return {"type": names}
 
+    kind = names[0]
     merged = dict(s1)
+    merged["type"] = kind
 
-    if t1 == "object":
+    if kind == "object":
         props1 = s1.get("properties", {})
         props2 = s2.get("properties", {})
         merged_props = dict(props1)
@@ -356,18 +494,55 @@ def _merge_schemas_python(s1: dict, s2: dict) -> dict:
                 merged_props[key] = _merge_schemas_python(merged_props[key], val2)
             else:
                 merged_props[key] = val2
-
         req1 = set(s1.get("required", []))
         req2 = set(s2.get("required", []))
         merged["properties"] = merged_props
-        merged["required"] = list(req1 & req2)
-
-    elif t1 == "string":
-        max1 = s1.get("maxLength", 0)
-        max2 = s2.get("maxLength", 0)
-        min1 = s1.get("minLength", 0)
-        min2 = s2.get("minLength", 0)
-        merged["maxLength"] = max(max1, max2)
-        merged["minLength"] = min(min1, min2)
-
+        merged["required"] = sorted(req1 & req2)
+    elif kind == "string":
+        merged["maxLength"] = max(s1.get("maxLength", 0), s2.get("maxLength", 0))
+        merged["minLength"] = min(s1.get("minLength", 0), s2.get("minLength", 0))
+    elif kind == "array":
+        items1 = s1.get("items") or {}
+        items2 = s2.get("items") or {}
+        merged["items"] = _merge_schemas_python(items1, items2) if items1 and items2 else (items1 or items2)
+        merged["minItems"] = min(s1.get("minItems", 0), s2.get("minItems", 0))
+        if "maxItems" in s1 and "maxItems" in s2:
+            merged["maxItems"] = max(s1["maxItems"], s2["maxItems"])
+        else:
+            merged.pop("maxItems", None)
+    elif kind in ("integer", "number"):
+        mins = [v for v in (s1.get("minimum"), s2.get("minimum")) if isinstance(v, (int, float))]
+        maxs = [v for v in (s1.get("maximum"), s2.get("maximum")) if isinstance(v, (int, float))]
+        if mins:
+            merged["minimum"] = min(mins)
+        if maxs:
+            merged["maximum"] = max(maxs)
     return merged
+
+
+def _infer_schema_from_shape(node: dict) -> dict:
+    """Infer a schema from a structural shape that contains no raw values."""
+    kind = node.get("t")
+    if kind == "object":
+        fields = node.get("fields") or {}
+        properties = {key: _infer_schema_from_shape(value) for key, value in fields.items() if isinstance(value, dict)}
+        return {
+            "type": "object",
+            "properties": properties,
+            "required": sorted(properties),
+            "additionalProperties": True,
+        }
+    if kind == "array":
+        items = node.get("items") if isinstance(node.get("items"), dict) else {"t": "null"}
+        schema: dict[str, Any] = {"type": "array", "items": _infer_schema_from_shape(items), "minItems": 0}
+        if isinstance(node.get("len"), int):
+            schema["maxItems"] = node["len"]
+        return schema
+    if kind == "string":
+        schema = {"type": "string", "minLength": 0}
+        if isinstance(node.get("len"), int):
+            schema["maxLength"] = node["len"]
+        return schema
+    if kind in ("integer", "number", "boolean", "null"):
+        return {"type": kind}
+    return {}

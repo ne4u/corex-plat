@@ -412,7 +412,7 @@ def truncate_payload(body_bytes: bytes, max_bytes: int) -> dict[str, Any] | None
             "_size": len(body_bytes),
             "_preview": text[:max_bytes],
         }
-    except json.JSONDecodeError, UnicodeDecodeError:
+    except (json.JSONDecodeError, UnicodeDecodeError):
         pass
     # Not JSON — store raw preview
     preview = body_bytes[:max_bytes].decode("utf-8", errors="replace")

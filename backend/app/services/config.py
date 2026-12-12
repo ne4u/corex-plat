@@ -255,7 +255,7 @@ def get_max_snapshots_row(db: Session):
 def set_max_snapshots(db: Session, value: str) -> Setting:
     try:
         val = max(1, int(value))
-    except TypeError, ValueError:
+    except (TypeError, ValueError):
         raise RuntimeError("max_snapshots must be a positive integer")
     return set_setting(db, "max_snapshots", str(val))
 

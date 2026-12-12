@@ -33,7 +33,7 @@ def _parse_iso(value: str) -> datetime | None:
     """Parse an ISO-8601 timestamp (with or without tzinfo) into a datetime."""
     try:
         dt = datetime.fromisoformat(value)
-    except TypeError, ValueError:
+    except (TypeError, ValueError):
         return None
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=UTC)

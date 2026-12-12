@@ -154,7 +154,7 @@ class KubernetesRuntime(RuntimeBackend):
             if last.startswith("EXIT_CODE:"):
                 try:
                     real_ec = int(last.split(":", 1)[1])
-                except ValueError, IndexError:
+                except (ValueError, IndexError):
                     pass
                 # Remove the EXIT_CODE line from the output
                 output = "\n".join(lines[:-1]).strip()

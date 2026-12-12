@@ -35,9 +35,9 @@ def ensure_haproxy_writable_dir(path: str) -> None:
     """
     os.makedirs(path, exist_ok=True)
     try:
-        os.chmod(path, 0o777)
+        os.chmod(path, 0o750)
     except OSError as exc:
-        logger.warning("Could not make %s writable by HAProxy: %s", path, exc)
+        logger.warning("Could not set permissions on %s: %s", path, exc)
 
 
 # Filename sanitizer. Must match the safe-name logic used for other data files.
@@ -155,7 +155,9 @@ def write_api_armor_api_keys(db: Session, base_dir: str) -> dict[str, Any]:
     for key_list in key_lists:
         filename = f"{_safe_filename(key_list.name)}.lst"
         path = os.path.join(keys_dir, filename)
-        entries = [e.value for e in key_list.entries]
+        from .api_armor_keys import stored_key_hash
+
+        entries = [stored_key_hash(e.value) for e in key_list.entries]
         content = "".join(f"{v}\n" for v in entries)
         with open(path, "w") as f:
             f.write(content)

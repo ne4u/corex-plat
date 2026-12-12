@@ -48,7 +48,7 @@ def _get_last_applied_at(db: Session) -> datetime | None:
             if dt.tzinfo:
                 dt = dt.astimezone(UTC).replace(tzinfo=None)
             return dt
-        except ValueError, TypeError:
+        except (ValueError, TypeError):
             pass
     # Fallback: use the latest snapshot's created_at
     snap = db.query(ConfigSnapshot).order_by(ConfigSnapshot.created_at.desc()).first()

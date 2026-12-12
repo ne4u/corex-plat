@@ -64,7 +64,15 @@ async def lifespan(app: FastAPI):
             _leader_renewer_stop.wait(8)
             while not _leader_renewer_stop.wait(_LEADER_LOCK_TTL / 3):
                 if not renew_leader_lock(_LEADER_LOCK_TTL):
-                    logging.getLogger(__name__).warning("Lost leader lock; a peer will take over")
+                    logging.getLogger(__name__).warning("Lost leader lock; stopping API Armor learners")
+                    try:
+                        from .services.api_armor_profiler import stop_profiler as _stop_profiler
+                        from .services.api_armor_schema_learner import stop_schema_learner as _stop_learner
+
+                        _stop_profiler()
+                        _stop_learner()
+                    except Exception as exc:
+                        logging.getLogger(__name__).warning("Failed to stop API Armor learners: %s", exc)
                     break
                 # A settings save that landed on a non-leader is picked up
                 # here. Losing the lock does not stop learners: the peer

@@ -250,7 +250,7 @@ def get_max_scans_per_host(db: Session) -> int:
     val = get_setting(db, "ssllabs_max_scans_per_host", str(_DEFAULT_MAX_SCANS_PER_HOST))
     try:
         n = int(val) if val else _DEFAULT_MAX_SCANS_PER_HOST
-    except TypeError, ValueError:
+    except (TypeError, ValueError):
         n = _DEFAULT_MAX_SCANS_PER_HOST
     return max(1, n)
 

@@ -496,13 +496,33 @@ def _api_armor(db: Session) -> dict[str, Any]:
     except (json.JSONDecodeError, TypeError):
         path_patterns = []
 
-    schemas = [
-        {"method": s.method.upper(), "path": s.path, "schema": s.schema, "source": s.source or "openapi"}
-        for s in db.query(ApiSchema).filter(ApiSchema.enabled.is_(True)).all()
-    ]
+    from .api_armor_keys import jwt_secret_env_ok, stored_key_hash
+
+    schema_rows = db.query(ApiSchema).filter(ApiSchema.enabled.is_(True)).all()
+
+    def _schema_rank(row: ApiSchema) -> tuple:
+        rank = 0 if (row.source or "openapi") == "openapi" else 1
+        wildcards = sum(1 for seg in (row.path or "").split("/") if seg.startswith(":"))
+        return (rank, wildcards, -len(row.path or ""), row.id or 0)
+
+    schema_rows.sort(key=_schema_rank)
+    schemas = []
+    for row in schema_rows:
+        spec = row.spec
+        schemas.append(
+            {
+                "method": row.method.upper(),
+                "path": row.path,
+                "schema": row.schema,
+                "source": row.source or "openapi",
+                "listener_ids": list((spec.listener_ids if spec is not None else None) or []),
+                "backend_ids": list((spec.backend_ids if spec is not None else None) or []),
+            }
+        )
     policies: list[dict[str, Any]] = []
     for p in db.query(AuthPolicy).filter(AuthPolicy.enabled.is_(True)).all():
-        secret = os.environ.get(p.jwt_secret_env, "") if p.jwt_secret_env else ""
+        env_name = p.jwt_secret_env if jwt_secret_env_ok(p.jwt_secret_env) else None
+        secret = os.environ.get(env_name, "") if env_name else ""
         policies.append(
             {
                 "id": p.id,
@@ -511,7 +531,9 @@ def _api_armor(db: Session) -> dict[str, Any]:
                 "listener_ids": p.listener_ids or [],
                 "backend_ids": p.backend_ids or [],
                 "auth_type": p.auth_type or "jwt",
-                "jwt_secret_env": p.jwt_secret_env,
+                "jwt_algorithm": (p.jwt_algorithm or "hs256").lower(),
+                "jwt_require_exp": True,
+                "jwt_secret_env": env_name,
                 "jwt_secret": secret or None,
                 "jwt_issuer": p.jwt_issuer,
                 "jwt_audience": p.jwt_audience,
@@ -522,11 +544,17 @@ def _api_armor(db: Session) -> dict[str, Any]:
             }
         )
     key_lists = {
-        str(lst.id): [e.value for e in lst.entries]
+        str(lst.id): [stored_key_hash(e.value) for e in lst.entries]
         for lst in db.query(ApiKeyList).all()
     }
     profiles = [
-        {"method": p.method, "path": p.path, "dimensions": p.dimensions, "learned": True}
+        {
+            "method": p.method,
+            "path": p.path,
+            "dimensions": p.dimensions,
+            "learned": True,
+            "enforcement": p.enforcement or "log_only",
+        }
         for p in db.query(ApiProfile).filter(ApiProfile.learned.is_(True)).all()
     ]
     return {
@@ -548,6 +576,7 @@ def _api_armor(db: Session) -> dict[str, Any]:
         ),
         "profiling_log_path": settings.API_ARMOR_PROFILE_LOG_PATH,
         "profile_log_max_body_bytes": settings.API_ARMOR_PROFILE_LOG_MAX_BODY_BYTES,
+        "profile_log_max_bytes": int(settings.API_ARMOR_PROFILE_LOG_MAX_SIZE_MB) * 1024 * 1024,
     }
 
 

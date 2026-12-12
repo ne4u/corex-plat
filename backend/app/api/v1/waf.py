@@ -722,7 +722,7 @@ def _waf_rule_version_max(db: Session) -> int:
     default = str(settings.WAF_RULE_VERSION_MAX_PER_RULE)
     try:
         return int(get_setting(db, "waf_rule_version_max_per_rule", default) or default)
-    except TypeError, ValueError:
+    except (TypeError, ValueError):
         return settings.WAF_RULE_VERSION_MAX_PER_RULE
 
 
@@ -830,7 +830,7 @@ def set_waf_rule_version_max(
         val = int(s_in.value)
         if val < 0:
             raise ValueError
-    except TypeError, ValueError:
+    except (TypeError, ValueError):
         raise HTTPException(
             status_code=400, detail="waf_rule_version_max_per_rule must be a non-negative integer (0 = unlimited)"
         )

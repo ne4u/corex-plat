@@ -88,6 +88,7 @@ def test_prune_learned_schemas(db):
         source="learned",
         enabled=True,
         created_at=datetime.now(UTC) - timedelta(days=90),
+        updated_at=datetime.now(UTC) - timedelta(days=90),
     )
     new = ApiSchema(
         name="new",

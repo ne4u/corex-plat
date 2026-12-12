@@ -79,7 +79,7 @@ def _extract_haproxy_cache_stats(backend_name: str, all_stats: list[dict[str, An
                     result["cache_bytes_saved_estimate"] = int(hits * avg_obj_size)
                 else:
                     result["cache_bytes_saved_estimate"] = 0
-            except TypeError, ValueError:
+            except (TypeError, ValueError):
                 result = {}
             break
     return result
