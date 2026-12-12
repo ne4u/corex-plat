@@ -82,6 +82,7 @@ services:
       - VALKEY_HOST=${VALKEY_HOST:-valkey}
       - VALKEY_PORT=6379
       - VALKEY_PASSWORD=${VALKEY_PASSWORD:-}
+      - MCP_ADMIN_TOKEN=${MCP_ADMIN_TOKEN:-}
       - POLICY_STATE_SHARED=${POLICY_STATE_SHARED:-auto}
       - DISK_CACHE_ENABLED=${DISK_CACHE_ENABLED:-false}
       - HA_ENABLED=${HA_ENABLED:-false}
@@ -435,6 +436,7 @@ services:
       - MCP_CONFIG_PATH=/app/data/mcp/config.bundle.json
       - MCP_EVENTS_LOG_PATH=/app/data/mcp/events.ndjson
       - MCP_SECRETS_KEY=${MCP_SECRETS_KEY:-}
+      - MCP_ADMIN_TOKEN=${MCP_ADMIN_TOKEN:-}
       - VALKEY_HOST=${VALKEY_HOST:-valkey}
       - VALKEY_PORT=6379
       - VALKEY_PASSWORD=${VALKEY_PASSWORD:-}

@@ -14,9 +14,11 @@
 //! - completion/complete
 //! - list_changed notifications (actually emitted, fixing the Python advertisement bug)
 
+use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
 
-use axum::extract::State;
+use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde_json::Value;
@@ -44,7 +46,7 @@ use corex_proxy::{CatalogStore, ProcessManager, UpstreamClient};
 
 pub const PROTOCOL_VERSION: &str = "2025-11-25";
 #[allow(dead_code)]
-pub const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2024-11-05"];
+pub const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26"];
 
 // JSON-RPC error codes.
 #[allow(dead_code)]
@@ -67,6 +69,9 @@ pub struct GatewayState {
     pub guardrail_rules: Arc<parking_lot::RwLock<Arc<Vec<CompiledGuardrailRule>>>>,
     pub skills: SkillsRegistry,
     pub upstream: UpstreamClient,
+    /// Serializes lazy upstream initialization per server so concurrent first
+    /// calls cannot create duplicate upstream sessions and leak one of them.
+    pub upstream_init_locks: Arc<parking_lot::Mutex<HashMap<i64, Arc<tokio::sync::Mutex<()>>>>>,
     pub stdio: ProcessManager,
     pub catalog_store: Arc<CatalogStore>,
     pub sessions: SessionStore,
@@ -89,7 +94,12 @@ impl GatewayState {
     pub fn team_servers(&self, team_id: i64) -> Vec<ServerConfig> {
         let config = self.config.read();
         match config.as_deref() {
-            Some(c) => c.servers.iter().filter(|s| s.enabled && s.team_id == team_id).cloned().collect(),
+            Some(c) => c
+                .servers
+                .iter()
+                .filter(|s| s.enabled && s.team_id == team_id)
+                .cloned()
+                .collect(),
             None => vec![],
         }
     }
@@ -182,7 +192,10 @@ pub fn success_response(id: &Value, result: Value) -> Response {
 
 /// Check if a message is a notification (no "id" field).
 fn is_notification(body: &Value) -> bool {
-    !body.as_object().map(|m| m.contains_key("id")).unwrap_or(false)
+    !body
+        .as_object()
+        .map(|m| m.contains_key("id"))
+        .unwrap_or(false)
 }
 
 /// Check if a message is a response (has "result" or "error" but no "method").
@@ -201,24 +214,13 @@ pub fn prefix_name(namespace: &str, name: &str) -> String {
 
 /// Wrap an upstream resource URI: mcp://{namespace}/{urlquoted original}.
 pub fn wrap_resource_uri(namespace: &str, original_uri: &str) -> String {
-    use urlencoding::encode;
-    format!("mcp://{namespace}/{}", encode(original_uri))
+    mcp_types::wrap_resource_uri(namespace, original_uri)
 }
 
 /// Unwrap a wrapped resource URI -> (namespace, original_uri).
 pub fn unwrap_resource_uri(wrapped: &str) -> (Option<String>, String) {
-    if !wrapped.starts_with("mcp://") {
-        return (None, wrapped.to_string());
-    }
-    let rest = &wrapped[6..]; // strip "mcp://"
-    match rest.find('/') {
-        Some(idx) => {
-            let namespace = rest[..idx].to_string();
-            let original = urlencoding::decode(&rest[idx + 1..])
-                .map(|s| s.to_string())
-                .unwrap_or_else(|_| rest[idx + 1..].to_string());
-            (Some(namespace), original)
-        }
+    match mcp_types::unwrap_resource_uri(wrapped) {
+        Some((ns, original)) => (Some(ns), original),
         None => (None, wrapped.to_string()),
     }
 }
@@ -229,9 +231,18 @@ pub fn prefix_list_items(items: &[Value], namespace: &str) -> Vec<Value> {
         .iter()
         .map(|item| {
             let mut prefixed = item.clone();
-            if let Some(name) = prefixed.get("name").and_then(|v| v.as_str()).map(|s| s.to_string()) {
+            if let Some(name) = prefixed
+                .get("name")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+            {
                 prefixed["name"] = Value::String(prefix_name(namespace, &name));
-                let mut meta = map_to_obj(prefixed.get("_meta").cloned().unwrap_or(Value::Object(Default::default())));
+                let mut meta = map_to_obj(
+                    prefixed
+                        .get("_meta")
+                        .cloned()
+                        .unwrap_or(Value::Object(Default::default())),
+                );
                 meta.insert("mcp_server".into(), Value::String(namespace.to_string()));
                 meta.insert("mcp_original_name".into(), Value::String(name));
                 prefixed["_meta"] = Value::Object(meta);
@@ -251,6 +262,7 @@ fn map_to_obj(v: Value) -> serde_json::Map<String, Value> {
 /// Main POST /mcp handler.
 pub async fn handle_post(
     State(state): State<GatewayState>,
+    ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     axum::Json(body): axum::Json<Value>,
 ) -> Response {
@@ -263,20 +275,37 @@ pub async fn handle_post(
     let config = match state.config() {
         Some(c) => c,
         None => {
-            log_event_unauth(&state, &req_id, "", "gateway_disabled", "error", "MCP gateway disabled or not configured");
+            log_event_unauth(
+                &state,
+                &req_id,
+                "",
+                "gateway_disabled",
+                "error",
+                "MCP gateway disabled or not configured",
+            );
             return error_response(
                 &Value::Null,
                 MCP_GATEWAY_ERROR,
                 "MCP gateway disabled or not configured",
                 StatusCode::SERVICE_UNAVAILABLE,
-            )
+            );
         }
     };
 
     // Validate Origin.
-    let origin = headers.get("origin").and_then(|v| v.to_str().ok()).unwrap_or("");
+    let origin = headers
+        .get("origin")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
     if !origin.is_empty() && !check_origin(&config, origin) {
-        log_event_unauth(&state, &req_id, "", "invalid_origin", "error", "Invalid Origin");
+        log_event_unauth(
+            &state,
+            &req_id,
+            "",
+            "invalid_origin",
+            "error",
+            "Invalid Origin",
+        );
         return error_response(
             &Value::Null,
             MCP_GATEWAY_ERROR,
@@ -286,21 +315,46 @@ pub async fn handle_post(
     }
 
     // Extract client IP.
-    let client_ip = extract_client_ip(&headers);
+    let client_ip = extract_client_ip(&headers, peer_addr);
 
     // Per-IP rate limiting (before auth).
     let ip_limit = config.per_ip_limit as i64;
-    let ip_decision = state.rate_limiter.check_ip_rate_limit(&client_ip, Some(ip_limit)).await;
+    let ip_decision = state
+        .rate_limiter
+        .check_ip_rate_limit(&client_ip, Some(ip_limit))
+        .await;
     if !ip_decision.allowed {
         state.metrics.inc_rate_limited();
-        log_event_unauth(&state, &req_id, "", "ip_rate_limited", "rate_limited", "IP rate limit exceeded");
-        return error_response(&Value::Null, MCP_RATE_LIMITED, "IP rate limit exceeded", StatusCode::OK);
+        log_event_unauth(
+            &state,
+            &req_id,
+            "",
+            "ip_rate_limited",
+            "rate_limited",
+            "IP rate limit exceeded",
+        );
+        return error_response(
+            &Value::Null,
+            MCP_RATE_LIMITED,
+            "IP rate limit exceeded",
+            StatusCode::TOO_MANY_REQUESTS,
+        );
     }
 
     // Authenticate.
-    let auth_header = headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("");
+    let auth_header = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
     if !auth_header.starts_with("Bearer ") {
-        log_event_unauth(&state, &req_id, "", "auth_failed", "auth_failed", "Missing or invalid Authorization header");
+        log_event_unauth(
+            &state,
+            &req_id,
+            "",
+            "auth_failed",
+            "auth_failed",
+            "Missing or invalid Authorization header",
+        );
         return unauthorized_response(&headers);
     }
     let token = &auth_header[7..];
@@ -321,7 +375,14 @@ pub async fn handle_post(
         Err(_) => {
             state.metrics.inc_auth_failure();
             state.alerter.record_event("auth_failed");
-            log_event_unauth(&state, &req_id, "", "auth_failed", "auth_failed", "Authentication failed");
+            log_event_unauth(
+                &state,
+                &req_id,
+                "",
+                "auth_failed",
+                "auth_failed",
+                "Authentication failed",
+            );
             return unauthorized_response(&headers);
         }
     };
@@ -329,10 +390,16 @@ pub async fn handle_post(
     // Parse message fields.
     let msg_id = body.get("id").cloned().unwrap_or(Value::Null);
     let method = body.get("method").and_then(|v| v.as_str()).unwrap_or("");
-    let params = body.get("params").cloned().unwrap_or(Value::Object(Default::default()));
+    let params = body
+        .get("params")
+        .cloned()
+        .unwrap_or(Value::Object(Default::default()));
 
     // Session handling.
-    let session_id = headers.get("mcp-session-id").and_then(|v| v.to_str().ok()).unwrap_or("");
+    let session_id = headers
+        .get("mcp-session-id")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
 
     // One Valkey round trip for the whole request:
     //   EXISTS rev:identity:{id} (+ rev:jti:{jti} for JWTs),
@@ -342,6 +409,10 @@ pub async fn handle_post(
     // The rate-limit counter is incremented before policy evaluation, so
     // denied calls also consume quota (documented semantic change).
     let jti = auth_ctx.claims.get("jti").and_then(|v| v.as_str());
+    let token_iat = auth_ctx.claims.get("iat").and_then(|v| v.as_i64());
+    let pat_prefix = (auth_ctx.kind == "pat")
+        .then(|| token.split_once('.').map(|(prefix, _)| prefix))
+        .flatten();
     let rl = call_rl(&config, method, &params, &auth_ctx);
     let sess_arg = if method != "initialize" && !session_id.is_empty() {
         Some(session_id)
@@ -354,35 +425,118 @@ pub async fn handle_post(
             sess_arg,
             auth_ctx.identity_id,
             jti,
+            token_iat,
+            pat_prefix,
             rl.as_ref().map(|(k, _)| (k.as_str(), WINDOW_SECONDS)),
         )
         .await;
     if check.revoked {
         state.metrics.inc_auth_failure();
         state.alerter.record_event("auth_failed");
-        log_event_unauth(&state, &req_id, "", "auth_failed", "auth_failed", "Token revoked");
+        log_event_unauth(
+            &state,
+            &req_id,
+            "",
+            "auth_failed",
+            "auth_failed",
+            "Token revoked",
+        );
         return unauthorized_response(&headers);
     }
 
-    // Notifications/responses → 202 Accepted.
-    if is_notification(&body) || is_response(&body) {
-        if !session_id.is_empty() && !method.is_empty() {
-            handle_notification(&state, session_id, method, &params, &auth_ctx, check.data.as_ref()).await;
+    // Notifications/responses → 202 Accepted. Only protocol notifications
+    // clients are allowed to originate are forwarded; arbitrary id-less
+    // methods must never become an uncontrolled broadcast to every upstream.
+    if is_notification(&body) {
+        if method.is_empty() || !is_allowed_client_notification(method) {
+            return error_response(
+                &Value::Null,
+                JSONRPC_INVALID_REQUEST,
+                "Unsupported client notification",
+                StatusCode::BAD_REQUEST,
+            );
         }
+        if session_id.is_empty() {
+            return error_response(
+                &Value::Null,
+                MCP_GATEWAY_ERROR,
+                "Missing session ID",
+                StatusCode::BAD_REQUEST,
+            );
+        }
+        let Some(session_data) = check.data.as_ref() else {
+            return error_response(
+                &Value::Null,
+                MCP_GATEWAY_ERROR,
+                "Unknown or expired session",
+                StatusCode::NOT_FOUND,
+            );
+        };
+        if session_data.identity_id != auth_ctx.identity_id
+            || session_data.team_id != auth_ctx.team_id
+        {
+            return error_response(
+                &Value::Null,
+                MCP_GATEWAY_ERROR,
+                "Session identity/team mismatch",
+                StatusCode::FORBIDDEN,
+            );
+        }
+        handle_notification(
+            &state,
+            session_id,
+            method,
+            &params,
+            &auth_ctx,
+            Some(session_data),
+        )
+        .await;
         log_event(
-            &state, &req_id, "", &auth_ctx, None, method,
-            "", "", "notification", "accepted", "", None, None, None,
+            &state,
+            &req_id,
+            session_id,
+            &auth_ctx,
+            None,
+            method,
+            "",
+            "",
+            "notification",
+            "accepted",
+            "",
+            None,
+            None,
+            None,
         );
+        return StatusCode::ACCEPTED.into_response();
+    }
+    if is_response(&body) {
         return StatusCode::ACCEPTED.into_response();
     }
 
     // It's a request — must have method.
     if method.is_empty() {
         log_event(
-            &state, &req_id, "", &auth_ctx, None, "",
-            "", "", "invalid_request", "error", "Missing method", None, None, None,
+            &state,
+            &req_id,
+            "",
+            &auth_ctx,
+            None,
+            "",
+            "",
+            "",
+            "invalid_request",
+            "error",
+            "Missing method",
+            None,
+            None,
+            None,
         );
-        return error_response(&msg_id, JSONRPC_INVALID_REQUEST, "Invalid Request", StatusCode::BAD_REQUEST);
+        return error_response(
+            &msg_id,
+            JSONRPC_INVALID_REQUEST,
+            "Invalid Request",
+            StatusCode::BAD_REQUEST,
+        );
     }
 
     // initialize creates the session.
@@ -391,8 +545,20 @@ pub async fn handle_post(
         let resp = handle_initialize(&state, &msg_id, &params, &auth_ctx).await;
         let latency_ms = t0.elapsed().as_millis() as u64;
         log_event(
-            &state, &req_id, "", &auth_ctx, None, "initialize",
-            "", "", "allow", "ok", "", Some(latency_ms), None, None,
+            &state,
+            &req_id,
+            "",
+            &auth_ctx,
+            None,
+            "initialize",
+            "",
+            "",
+            "allow",
+            "ok",
+            "",
+            Some(latency_ms),
+            None,
+            None,
         );
         return resp;
     }
@@ -400,9 +566,20 @@ pub async fn handle_post(
     // All other requests require a valid session.
     if session_id.is_empty() {
         log_event(
-            &state, &req_id, "", &auth_ctx, None, method,
-            "", "", "error", "no_session", "Invalid or missing session. Call initialize first.",
-            None, None, None,
+            &state,
+            &req_id,
+            "",
+            &auth_ctx,
+            None,
+            method,
+            "",
+            "",
+            "error",
+            "no_session",
+            "Invalid or missing session. Call initialize first.",
+            None,
+            None,
+            None,
         );
         return error_response(
             &msg_id,
@@ -415,100 +592,289 @@ pub async fn handle_post(
         Some(d) => d,
         None => {
             log_event(
-                &state, &req_id, session_id, &auth_ctx, None, method,
-                "", "", "error", "invalid_session", "Invalid or missing session. Call initialize first.",
-                None, None, None,
+                &state,
+                &req_id,
+                session_id,
+                &auth_ctx,
+                None,
+                method,
+                "",
+                "",
+                "error",
+                "invalid_session",
+                "Invalid or missing session. Call initialize first.",
+                None,
+                None,
+                None,
             );
             return error_response(
                 &msg_id,
                 MCP_GATEWAY_ERROR,
-                "Invalid or missing session. Call initialize first.",
-                StatusCode::BAD_REQUEST,
-            )
+                "Unknown or expired session. Call initialize first.",
+                StatusCode::NOT_FOUND,
+            );
         }
     };
-    if session_data.identity_id != auth_ctx.identity_id {
+    if session_data.identity_id != auth_ctx.identity_id || session_data.team_id != auth_ctx.team_id
+    {
         log_event(
-            &state, &req_id, session_id, &auth_ctx, None, method,
-            "", "", "error", "session_mismatch", "Session identity mismatch",
-            None, None, None,
+            &state,
+            &req_id,
+            session_id,
+            &auth_ctx,
+            None,
+            method,
+            "",
+            "",
+            "error",
+            "session_mismatch",
+            "Session identity/team mismatch",
+            None,
+            None,
+            None,
         );
-        return error_response(&msg_id, MCP_GATEWAY_ERROR, "Session identity mismatch", StatusCode::FORBIDDEN);
+        return error_response(
+            &msg_id,
+            MCP_GATEWAY_ERROR,
+            "Session identity/team mismatch",
+            StatusCode::FORBIDDEN,
+        );
+    }
+
+    // Streamable HTTP: a missing MCP-Protocol-Version header means the
+    // backwards-compatible 2025-03-26 version. Present values must be
+    // supported and match the version negotiated for this session.
+    let wire_protocol_version = headers
+        .get("mcp-protocol-version")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("2025-03-26");
+    if !SUPPORTED_PROTOCOL_VERSIONS.contains(&wire_protocol_version)
+        || wire_protocol_version != session_data.protocol_version
+    {
+        return error_response(
+            &msg_id,
+            JSONRPC_INVALID_REQUEST,
+            "Invalid or mismatched MCP-Protocol-Version",
+            StatusCode::BAD_REQUEST,
+        );
     }
 
     // Route to handler.
     match method {
         "ping" | "logging/setLevel" => {
             log_event(
-                &state, &req_id, session_id, &auth_ctx, None, method,
-                "", "", "allow", "ok", "", None, None, None,
+                &state, &req_id, session_id, &auth_ctx, None, method, "", "", "allow", "ok", "",
+                None, None, None,
             );
             success_response(&msg_id, serde_json::json!({}))
         }
         "tools/list" => {
-            let resp = handle_tools_list(&state, &msg_id, &auth_ctx).await;
+            let resp = handle_tools_list(&state, &msg_id, &auth_ctx, &client_ip).await;
             log_event(
-                &state, &req_id, session_id, &auth_ctx, None, "tools/list",
-                "", "", "allow", "ok", "", None, None, None,
+                &state,
+                &req_id,
+                session_id,
+                &auth_ctx,
+                None,
+                "tools/list",
+                "",
+                "",
+                "allow",
+                "ok",
+                "",
+                None,
+                None,
+                None,
             );
             resp
         }
         "resources/list" => {
-            let resp = handle_resources_list(&state, &msg_id, &auth_ctx).await;
+            let resp = handle_resources_list(&state, &msg_id, &auth_ctx, &client_ip).await;
             log_event(
-                &state, &req_id, session_id, &auth_ctx, None, "resources/list",
-                "", "", "allow", "ok", "", None, None, None,
+                &state,
+                &req_id,
+                session_id,
+                &auth_ctx,
+                None,
+                "resources/list",
+                "",
+                "",
+                "allow",
+                "ok",
+                "",
+                None,
+                None,
+                None,
             );
             resp
         }
         "resources/templates/list" => {
             let resp = handle_resources_templates_list(&state, &msg_id, &auth_ctx).await;
             log_event(
-                &state, &req_id, session_id, &auth_ctx, None, "resources/templates/list",
-                "", "", "allow", "ok", "", None, None, None,
+                &state,
+                &req_id,
+                session_id,
+                &auth_ctx,
+                None,
+                "resources/templates/list",
+                "",
+                "",
+                "allow",
+                "ok",
+                "",
+                None,
+                None,
+                None,
             );
             resp
         }
         "prompts/list" => {
-            let resp = handle_prompts_list(&state, &msg_id, &auth_ctx).await;
+            let resp = handle_prompts_list(&state, &msg_id, &auth_ctx, &client_ip).await;
             log_event(
-                &state, &req_id, session_id, &auth_ctx, None, "prompts/list",
-                "", "", "allow", "ok", "", None, None, None,
+                &state,
+                &req_id,
+                session_id,
+                &auth_ctx,
+                None,
+                "prompts/list",
+                "",
+                "",
+                "allow",
+                "ok",
+                "",
+                None,
+                None,
+                None,
             );
             resp
         }
-        "tools/call" => handle_call(&state, session_id, &msg_id, &params, &auth_ctx, "tool", &session_data, rl_decision(check.rl_count, &rl)).await,
-        "resources/read" => handle_call(&state, session_id, &msg_id, &params, &auth_ctx, "resource", &session_data, rl_decision(check.rl_count, &rl)).await,
-        "prompts/get" => handle_call(&state, session_id, &msg_id, &params, &auth_ctx, "prompt", &session_data, rl_decision(check.rl_count, &rl)).await,
+        "tools/call" => {
+            handle_call(
+                &state,
+                session_id,
+                &msg_id,
+                &params,
+                &auth_ctx,
+                "tool",
+                &session_data,
+                rl_decision(check.rl_count, &rl, state.rate_limiter.fail_closed()),
+                &client_ip,
+            )
+            .await
+        }
+        "resources/read" => {
+            handle_call(
+                &state,
+                session_id,
+                &msg_id,
+                &params,
+                &auth_ctx,
+                "resource",
+                &session_data,
+                rl_decision(check.rl_count, &rl, state.rate_limiter.fail_closed()),
+                &client_ip,
+            )
+            .await
+        }
+        "prompts/get" => {
+            handle_call(
+                &state,
+                session_id,
+                &msg_id,
+                &params,
+                &auth_ctx,
+                "prompt",
+                &session_data,
+                rl_decision(check.rl_count, &rl, state.rate_limiter.fail_closed()),
+                &client_ip,
+            )
+            .await
+        }
         "resources/subscribe" => {
             let resp = handle_resource_subscribe(&state, &msg_id, &params, &auth_ctx).await;
             log_event(
-                &state, &req_id, session_id, &auth_ctx, None, "resources/subscribe",
-                "", "", "allow", "ok", "", None, None, None,
+                &state,
+                &req_id,
+                session_id,
+                &auth_ctx,
+                None,
+                "resources/subscribe",
+                "",
+                "",
+                "allow",
+                "ok",
+                "",
+                None,
+                None,
+                None,
             );
             resp
         }
         "resources/unsubscribe" => {
             let resp = handle_resource_unsubscribe(&state, &msg_id, &params, &auth_ctx).await;
             log_event(
-                &state, &req_id, session_id, &auth_ctx, None, "resources/unsubscribe",
-                "", "", "allow", "ok", "", None, None, None,
+                &state,
+                &req_id,
+                session_id,
+                &auth_ctx,
+                None,
+                "resources/unsubscribe",
+                "",
+                "",
+                "allow",
+                "ok",
+                "",
+                None,
+                None,
+                None,
             );
             resp
         }
         "completion/complete" => {
-            let resp = handle_completion(&state, &msg_id, &params, &auth_ctx, &session_data).await;
+            let resp = handle_completion(
+                &state,
+                session_id,
+                &msg_id,
+                &params,
+                &auth_ctx,
+                &session_data,
+                &client_ip,
+            )
+            .await;
             log_event(
-                &state, &req_id, session_id, &auth_ctx, None, "completion/complete",
-                "", "", "allow", "ok", "", None, None, None,
+                &state,
+                &req_id,
+                session_id,
+                &auth_ctx,
+                None,
+                "completion/complete",
+                "",
+                "",
+                "allow",
+                "ok",
+                "",
+                None,
+                None,
+                None,
             );
             resp
         }
         _ => {
             log_event(
-                &state, &req_id, session_id, &auth_ctx, None, method,
-                "", "", "error", "method_not_found", &format!("Method not found: {method}"),
-                None, None, None,
+                &state,
+                &req_id,
+                session_id,
+                &auth_ctx,
+                None,
+                method,
+                "",
+                "",
+                "error",
+                "method_not_found",
+                &format!("Method not found: {method}"),
+                None,
+                None,
+                None,
             );
             error_response(
                 &msg_id,
@@ -524,10 +890,7 @@ pub async fn handle_post(
 pub async fn handle_get() -> Response {
     (
         StatusCode::METHOD_NOT_ALLOWED,
-        [
-            ("allow", "POST"),
-            ("content-type", "application/json"),
-        ],
+        [("allow", "POST"), ("content-type", "application/json")],
         axum::Json(serde_json::json!({
             "jsonrpc": "2.0",
             "id": null,
@@ -537,9 +900,27 @@ pub async fn handle_get() -> Response {
         .into_response()
 }
 
+/// DELETE /mcp — upstream session deletion is deliberately not exposed in v1.
+/// Streamable HTTP permits a clean 405 when DELETE is unsupported.
+pub async fn handle_delete() -> Response {
+    (
+        StatusCode::METHOD_NOT_ALLOWED,
+        [("allow", "POST")],
+        axum::Json(serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": null,
+            "error": {"code": MCP_GATEWAY_ERROR, "message": "Session deletion not supported"}
+        })),
+    )
+        .into_response()
+}
+
 /// OPTIONS /mcp — CORS preflight.
 pub async fn handle_options(State(state): State<GatewayState>, headers: HeaderMap) -> Response {
-    let origin = headers.get("origin").and_then(|v| v.to_str().ok()).unwrap_or("");
+    let origin = headers
+        .get("origin")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
     let config = state.config();
     let allowed = config
         .as_ref()
@@ -550,8 +931,15 @@ pub async fn handle_options(State(state): State<GatewayState>, headers: HeaderMa
             StatusCode::NO_CONTENT,
             [
                 ("access-control-allow-origin", origin),
-                ("access-control-allow-methods", "POST, GET, OPTIONS"),
-                ("access-control-allow-headers", "Authorization, Content-Type, Mcp-Session-Id"),
+                ("access-control-allow-methods", "POST, GET, DELETE, OPTIONS"),
+                (
+                    "access-control-allow-headers",
+                    "Authorization, Content-Type, Mcp-Session-Id, Mcp-Protocol-Version",
+                ),
+                (
+                    "access-control-expose-headers",
+                    "Mcp-Session-Id, Mcp-Protocol-Version",
+                ),
                 ("access-control-max-age", "3600"),
             ],
         )
@@ -561,12 +949,21 @@ pub async fn handle_options(State(state): State<GatewayState>, headers: HeaderMa
 }
 
 fn unauthorized_response(headers: &HeaderMap) -> Response {
-    let host = headers.get("host").and_then(|v| v.to_str().ok()).unwrap_or("");
-    let scheme = headers.get("x-forwarded-proto").and_then(|v| v.to_str().ok()).unwrap_or("https");
+    let host = headers
+        .get("host")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let scheme = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("https");
     let resource_metadata = format!("{scheme}://{host}/.well-known/oauth-protected-resource");
     (
         StatusCode::UNAUTHORIZED,
-        [("www-authenticate", format!("Bearer realm=\"mcp\", resource_metadata=\"{resource_metadata}\""))],
+        [(
+            "www-authenticate",
+            format!("Bearer realm=\"mcp\", resource_metadata=\"{resource_metadata}\""),
+        )],
         axum::Json(serde_json::json!({
             "jsonrpc": "2.0",
             "id": null,
@@ -583,13 +980,88 @@ fn check_origin(config: &ConfigBundle, origin: &str) -> bool {
     config.allowed_origins.iter().any(|o| o == origin)
 }
 
-fn extract_client_ip(headers: &HeaderMap) -> String {
-    headers
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.split(',').next())
-        .map(|s| s.trim().to_string())
-        .unwrap_or_default()
+fn is_allowed_client_notification(method: &str) -> bool {
+    matches!(
+        method,
+        "notifications/initialized"
+            | "notifications/cancelled"
+            | "notifications/progress"
+            | "notifications/roots/list_changed"
+    )
+}
+
+fn parse_trusted_proxy_cidrs(raw: &str) -> Vec<ipnet::IpNet> {
+    raw.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .filter_map(|entry| {
+            if entry.contains('/') {
+                entry.parse::<ipnet::IpNet>().ok()
+            } else {
+                entry.parse::<std::net::IpAddr>().ok().map(|ip| {
+                    let bits = if ip.is_ipv4() { 32 } else { 128 };
+                    ipnet::IpNet::new(ip, bits).expect("host prefix length is valid")
+                })
+            }
+        })
+        .collect()
+}
+
+fn extract_client_ip_with_trust(
+    headers: &HeaderMap,
+    peer_addr: SocketAddr,
+    trusted_proxies: &[ipnet::IpNet],
+    trusted_hops: usize,
+) -> String {
+    let peer_ip = peer_addr.ip();
+    let peer_is_trusted = trusted_proxies.iter().any(|net| net.contains(&peer_ip));
+    // XFF is attacker-controlled input unless the immediate TCP peer is an
+    // explicitly trusted reverse proxy. In particular, a client that can reach
+    // the published gateway port directly must not be able to choose the IP
+    // used for rate limits and ip_src policy evaluation merely by sending XFF.
+    if peer_is_trusted {
+        if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
+            let entries: Vec<&str> = xff
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect();
+            // With one appending edge proxy the right-most entry is the
+            // client. Each additional trusted proxy in front of the gateway
+            // contributes one right-most hop to discard. If the configured hop
+            // count consumes the entire header, the proxy chain is misconfigured
+            // or the client supplied every entry; fall back to the TCP peer
+            // rather than accidentally trusting the spoofable left-most entry.
+            if entries.len() > trusted_hops {
+                let idx = entries.len() - 1 - trusted_hops;
+                if let Ok(ip) = entries[idx].parse::<std::net::IpAddr>() {
+                    return ip.to_string();
+                }
+            }
+        }
+    }
+    peer_ip.to_string()
+}
+
+fn trusted_proxy_config() -> (&'static [ipnet::IpNet], usize) {
+    static TRUSTED_PROXIES: once_cell::sync::OnceCell<Vec<ipnet::IpNet>> =
+        once_cell::sync::OnceCell::new();
+    static TRUSTED_HOPS: once_cell::sync::OnceCell<usize> = once_cell::sync::OnceCell::new();
+    let proxies = TRUSTED_PROXIES.get_or_init(|| {
+        parse_trusted_proxy_cidrs(&std::env::var("MCP_TRUSTED_PROXY_CIDRS").unwrap_or_default())
+    });
+    let hops = *TRUSTED_HOPS.get_or_init(|| {
+        std::env::var("MCP_XFF_TRUSTED_HOPS")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(0)
+    });
+    (proxies, hops)
+}
+
+fn extract_client_ip(headers: &HeaderMap, peer_addr: SocketAddr) -> String {
+    let (trusted_proxies, trusted_hops) = trusted_proxy_config();
+    extract_client_ip_with_trust(headers, peer_addr, trusted_proxies, trusted_hops)
 }
 
 /// Per-tool rate-limit key suffix + limit for call methods. Returns None for
@@ -622,8 +1094,18 @@ fn call_rl(
 
 /// Pair the batched rate-limit count with the configured limit for
 /// enforcement inside `handle_call`.
-fn rl_decision(rl_count: Option<i64>, rl: &Option<(String, i64)>) -> Option<(i64, i64)> {
-    rl_count.zip(rl.as_ref().map(|(_, max)| *max))
+fn rl_decision(
+    rl_count: Option<i64>,
+    rl: &Option<(String, i64)>,
+    fail_closed: bool,
+) -> Option<(i64, i64)> {
+    rl_count.zip(rl.as_ref().map(|(_, max)| *max)).or_else(|| {
+        if fail_closed {
+            rl.as_ref().map(|(_, max)| (i64::MAX, *max))
+        } else {
+            None
+        }
+    })
 }
 
 /// Handle initialize — create session and answer capabilities from the
@@ -656,8 +1138,24 @@ async fn handle_initialize(
         }
     }
 
+    // Negotiate the protocol version. If the client requested an unsupported
+    // version, MCP negotiation returns the newest version this server supports
+    // rather than failing the initialize request.
+    let requested = _params
+        .get("protocolVersion")
+        .and_then(|v| v.as_str())
+        .unwrap_or("2025-03-26");
+    let negotiated = if SUPPORTED_PROTOCOL_VERSIONS.contains(&requested) {
+        requested
+    } else {
+        PROTOCOL_VERSION
+    };
+
     // Create session.
-    let session_id = state.sessions.create(auth.identity_id, auth.team_id).await;
+    let session_id = state
+        .sessions
+        .create(auth.identity_id, auth.team_id, negotiated)
+        .await;
 
     // Build capabilities.
     let mut capabilities = serde_json::Map::new();
@@ -667,9 +1165,12 @@ async fn handle_initialize(
     }
     if has_resources {
         // subscribe: true (we now support it, fixing the Python bug).
-        capabilities.insert("resources".into(), serde_json::json!({"listChanged": true, "subscribe": true}));
+        capabilities.insert(
+            "resources".into(),
+            serde_json::json!({"listChanged": true, "subscribe": true}),
+        );
     }
-    if has_prompts || state.skills.has_skills() {
+    if has_prompts || !state.skills.get_enabled_skills(auth).is_empty() {
         capabilities.insert("prompts".into(), serde_json::json!({"listChanged": true}));
     }
     capabilities.insert("logging".into(), serde_json::json!({}));
@@ -678,7 +1179,7 @@ async fn handle_initialize(
         "jsonrpc": "2.0",
         "id": msg_id,
         "result": {
-            "protocolVersion": PROTOCOL_VERSION,
+            "protocolVersion": negotiated,
             "capabilities": capabilities,
             "serverInfo": {"name": "mcp-gateway", "version": mcp_types::GATEWAY_VERSION},
         }
@@ -692,7 +1193,12 @@ async fn handle_initialize(
 }
 
 /// Handle tools/list — merge tools from catalogs with namespace prefixing.
-async fn handle_tools_list(state: &GatewayState, msg_id: &Value, auth: &AuthContext) -> Response {
+async fn handle_tools_list(
+    state: &GatewayState,
+    msg_id: &Value,
+    auth: &AuthContext,
+    client_ip: &str,
+) -> Response {
     state.metrics.inc_tools_listed();
     let servers = state.team_servers(auth.team_id);
     let discovery_mode = state.discovery_mode(auth.team_id);
@@ -712,13 +1218,20 @@ async fn handle_tools_list(state: &GatewayState, msg_id: &Value, auth: &AuthCont
         };
         let ns = &server.namespace;
         let prefixed = prefix_list_items(&catalog.tools, ns);
-        let filtered = filter_tool_list(&prefixed, ns, auth, "", &policy_engine);
+        let filtered = filter_tool_list(&prefixed, ns, auth, client_ip, &policy_engine);
         merged_tools.extend(filtered);
     }
 
     // Inject meta-tools if discovery mode is meta-tools or hybrid.
     if discovery_mode != DiscoveryMode::Passthrough {
-        merged_tools.extend(meta_tool_definitions());
+        let meta_defs = meta_tool_definitions();
+        merged_tools.extend(filter_tool_list(
+            &meta_defs,
+            "gateway",
+            auth,
+            client_ip,
+            &policy_engine,
+        ));
     }
 
     let mut result = serde_json::Map::new();
@@ -730,7 +1243,12 @@ async fn handle_tools_list(state: &GatewayState, msg_id: &Value, auth: &AuthCont
 }
 
 /// Handle resources/list — merge resources with URI wrapping.
-async fn handle_resources_list(state: &GatewayState, msg_id: &Value, auth: &AuthContext) -> Response {
+async fn handle_resources_list(
+    state: &GatewayState,
+    msg_id: &Value,
+    auth: &AuthContext,
+    client_ip: &str,
+) -> Response {
     let servers = state.team_servers(auth.team_id);
     let discovery_mode = state.discovery_mode(auth.team_id);
     let visible = visible_servers(&servers, discovery_mode);
@@ -753,9 +1271,18 @@ async fn handle_resources_list(state: &GatewayState, msg_id: &Value, auth: &Auth
             .iter()
             .map(|res| {
                 let mut prefixed = res.clone();
-                if let Some(uri) = prefixed.get("uri").and_then(|v| v.as_str()).map(|s| s.to_string()) {
+                if let Some(uri) = prefixed
+                    .get("uri")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string())
+                {
                     prefixed["uri"] = Value::String(wrap_resource_uri(ns, &uri));
-                    let mut meta = map_to_obj(prefixed.get("_meta").cloned().unwrap_or(Value::Object(Default::default())));
+                    let mut meta = map_to_obj(
+                        prefixed
+                            .get("_meta")
+                            .cloned()
+                            .unwrap_or(Value::Object(Default::default())),
+                    );
                     meta.insert("mcp_server".into(), Value::String(ns.to_string()));
                     meta.insert("mcp_original_uri".into(), Value::String(uri));
                     prefixed["_meta"] = Value::Object(meta);
@@ -763,7 +1290,7 @@ async fn handle_resources_list(state: &GatewayState, msg_id: &Value, auth: &Auth
                 prefixed
             })
             .collect();
-        let filtered = filter_resource_list(&wrapped, ns, auth, "", &policy_engine);
+        let filtered = filter_resource_list(&wrapped, ns, auth, client_ip, &policy_engine);
         merged.extend(filtered);
     }
 
@@ -776,7 +1303,11 @@ async fn handle_resources_list(state: &GatewayState, msg_id: &Value, auth: &Auth
 }
 
 /// Handle resources/templates/list.
-async fn handle_resources_templates_list(state: &GatewayState, msg_id: &Value, auth: &AuthContext) -> Response {
+async fn handle_resources_templates_list(
+    state: &GatewayState,
+    msg_id: &Value,
+    auth: &AuthContext,
+) -> Response {
     let servers = state.team_servers(auth.team_id);
     let discovery_mode = state.discovery_mode(auth.team_id);
     let visible = visible_servers(&servers, discovery_mode);
@@ -792,7 +1323,12 @@ async fn handle_resources_templates_list(state: &GatewayState, msg_id: &Value, a
             if let Some(template) = res.get("uriTemplate").and_then(|v| v.as_str()) {
                 let mut prefixed = res.clone();
                 prefixed["uriTemplate"] = Value::String(wrap_resource_uri(ns, template));
-                let mut meta = map_to_obj(prefixed.get("_meta").cloned().unwrap_or(Value::Object(Default::default())));
+                let mut meta = map_to_obj(
+                    prefixed
+                        .get("_meta")
+                        .cloned()
+                        .unwrap_or(Value::Object(Default::default())),
+                );
                 meta.insert("mcp_server".into(), Value::String(ns.to_string()));
                 prefixed["_meta"] = Value::Object(meta);
                 merged.push(prefixed);
@@ -804,7 +1340,12 @@ async fn handle_resources_templates_list(state: &GatewayState, msg_id: &Value, a
 }
 
 /// Handle prompts/list — merge prompts with namespace prefixing, inject skills.
-async fn handle_prompts_list(state: &GatewayState, msg_id: &Value, auth: &AuthContext) -> Response {
+async fn handle_prompts_list(
+    state: &GatewayState,
+    msg_id: &Value,
+    auth: &AuthContext,
+    client_ip: &str,
+) -> Response {
     let servers = state.team_servers(auth.team_id);
     let discovery_mode = state.discovery_mode(auth.team_id);
     let visible = visible_servers(&servers, discovery_mode);
@@ -823,14 +1364,25 @@ async fn handle_prompts_list(state: &GatewayState, msg_id: &Value, auth: &AuthCo
         };
         let ns = &server.namespace;
         let prefixed = prefix_list_items(&catalog.prompts, ns);
-        let filtered = filter_prompt_list(&prefixed, ns, auth, "", &policy_engine);
+        let filtered = filter_prompt_list(&prefixed, ns, auth, client_ip, &policy_engine);
         merged.extend(filtered);
     }
 
     // Inject enabled skills as virtual prompts.
     if state.skills.has_skills() {
         for skill in state.skills.get_enabled_skills(auth) {
-            merged.push(SkillsRegistry::build_prompt_entry(&skill));
+            let entry = SkillsRegistry::build_prompt_entry(&skill);
+            if !filter_prompt_list(
+                std::slice::from_ref(&entry),
+                "skill",
+                auth,
+                client_ip,
+                &policy_engine,
+            )
+            .is_empty()
+            {
+                merged.push(entry);
+            }
         }
     }
 
@@ -840,6 +1392,159 @@ async fn handle_prompts_list(state: &GatewayState, msg_id: &Value, auth: &AuthCo
         result.insert("_meta".into(), serde_json::json!({"warnings": warnings}));
     }
     success_response(msg_id, Value::Object(result))
+}
+
+/// RAII guard for a concurrency slot. Cancellation, disconnects, panics, and
+/// early returns all run Drop; the release itself is spawned because Drop
+/// cannot await.
+struct ConcurrentSlotGuard {
+    limiter: RateLimiter,
+    identity_id: i64,
+    acquired: bool,
+}
+
+impl Drop for ConcurrentSlotGuard {
+    fn drop(&mut self) {
+        if !self.acquired {
+            return;
+        }
+        let limiter = self.limiter.clone();
+        let identity_id = self.identity_id;
+        tokio::spawn(async move {
+            limiter.release_concurrent_slot(identity_id).await;
+        });
+    }
+}
+
+/// Ensure an upstream session exists. HTTP upstreams are initialized lazily;
+/// stdio initialization is idempotent inside ProcessManager.
+async fn ensure_upstream_session(
+    state: &GatewayState,
+    session_id: &str,
+    server: &ServerConfig,
+    session: &SessionData,
+) -> Option<String> {
+    // `stdio:{id}` is only a local compatibility marker, not a durable upstream
+    // session. A replacement child after restart has no memory of earlier
+    // handshakes, so stdio initialization is re-validated through the process
+    // manager every time instead of trusting a cached marker from Valkey.
+    let is_stdio = server.transport_type == "stdio";
+    if !is_stdio {
+        if let Some(sid) = session.upstreams.get(&server.id.to_string()) {
+            return Some(sid.clone());
+        }
+    }
+
+    // Initialization is serialized per upstream server. The session object
+    // passed by the caller is a snapshot from the start of the request, so
+    // after acquiring the lock re-read the session: another concurrent first
+    // call may already have written this server's upstream session.
+    let lock = {
+        let mut locks = state.upstream_init_locks.lock();
+        locks
+            .entry(server.id)
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
+    };
+    let _init_guard = lock.lock().await;
+    if is_stdio {
+        return state
+            .stdio
+            .initialize_upstream(server)
+            .await
+            .map(|_| format!("stdio:{}", server.id));
+    }
+    if let Some(fresh) = state.sessions.get(session_id).await {
+        if let Some(sid) = fresh.upstreams.get(&server.id.to_string()) {
+            return Some(sid.clone());
+        }
+    }
+
+    let upstream_sid = {
+        match state.upstream.initialize(server).await {
+            Some(sid) => {
+                let note = serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "method": "notifications/initialized",
+                    "params": {},
+                });
+                let _ = state
+                    .upstream
+                    .send_notification(server, &note, Some(sid.as_str()).filter(|s| !s.is_empty()))
+                    .await;
+                Some(sid)
+            }
+            None => None,
+        }
+    };
+    if let Some(sid) = &upstream_sid {
+        state
+            .sessions
+            .set_upstream_session(session_id, server.id, sid)
+            .await;
+    }
+    upstream_sid
+}
+
+/// Scan a request or response payload with same-team DLP and guardrail rules.
+/// Returns Err((code, message)) when blocked; otherwise the possibly redacted
+/// payload.
+fn scan_payload_for_team(
+    state: &GatewayState,
+    payload: &Value,
+    auth: &AuthContext,
+    direction: ScanDirection,
+    skip_dlp: bool,
+) -> Result<Value, (i32, &'static str)> {
+    let mut value = payload.clone();
+    if !skip_dlp {
+        let dlp_rules: Vec<_> = state
+            .dlp_rules
+            .read()
+            .iter()
+            .filter(|r| r.team_id == auth.team_id)
+            .cloned()
+            .collect();
+        if !dlp_rules.is_empty() {
+            let scan = match direction {
+                ScanDirection::Request => dlp::scan_request(&value, &dlp_rules, None),
+                ScanDirection::Response => dlp::scan_response(&value, &dlp_rules, None),
+            };
+            if scan.blocked {
+                return Err((MCP_DLP_BLOCKED, "DLP blocked"));
+            }
+            if scan.modified {
+                value = scan.modified_data;
+            }
+        }
+    }
+
+    let guardrail_rules: Vec<_> = state
+        .guardrail_rules
+        .read()
+        .iter()
+        .filter(|r| r.team_id == auth.team_id)
+        .cloned()
+        .collect();
+    if !guardrail_rules.is_empty() {
+        let scan = match direction {
+            ScanDirection::Request => guardrails::scan_request(&value, &guardrail_rules),
+            ScanDirection::Response => guardrails::scan_response(&value, &guardrail_rules),
+        };
+        if scan.blocked {
+            return Err((MCP_GUARDRAIL_BLOCKED, "Guardrail blocked"));
+        }
+        if scan.modified {
+            value = scan.modified_data;
+        }
+    }
+    Ok(value)
+}
+
+#[derive(Clone, Copy)]
+enum ScanDirection {
+    Request,
+    Response,
 }
 
 /// Handle a call (tools/call, resources/read, prompts/get) — route by namespace.
@@ -856,6 +1561,7 @@ async fn handle_call(
     kind: &str,
     session: &SessionData,
     rl: Option<(i64, i64)>,
+    client_ip: &str,
 ) -> Response {
     // Derive the JSON-RPC method from the call kind for event logging.
     let method = match kind {
@@ -872,13 +1578,61 @@ async fn handle_call(
     // Compute request payload size for event logging.
     let bytes_in = serde_json::to_string(params).map(|s| s.len() as u64).ok();
 
-    // Handle meta-tools.
+    // Handle meta-tools. They are gateway-local, but still subject to the
+    // same policy evaluation as upstream tools (`mcp.server = "gateway"`).
     if kind == "tool" && is_meta_tool(name) {
         let meta_req_id = EventLogger::generate_request_id();
-        let resp = handle_meta_tool_call(state, msg_id, params, auth).await;
+        let policy_engine = state.policy_engine.read().clone();
+        let pr = check_tool_access(
+            "tools/call",
+            name,
+            "gateway",
+            auth,
+            params.get("arguments"),
+            client_ip,
+            &policy_engine,
+        );
+        if pr.denied() {
+            state.metrics.inc_policy_denied();
+            log_event(
+                state,
+                &meta_req_id,
+                session_id,
+                auth,
+                None,
+                "tools/call",
+                name,
+                "tool",
+                "deny",
+                "policy_denied",
+                &format!("Policy denied: {}", pr.rule_name),
+                None,
+                bytes_in,
+                None,
+            );
+            return error_response(
+                msg_id,
+                MCP_POLICY_DENIED,
+                &format!("Policy denied: {}", pr.rule_name),
+                StatusCode::OK,
+            );
+        }
+        let resp = handle_meta_tool_call(state, msg_id, params, auth, client_ip).await;
         log_event(
-            state, &meta_req_id, session_id, auth, None, "tools/call",
-            name, "tool", "allow", "ok", "", None, bytes_in, None,
+            state,
+            &meta_req_id,
+            session_id,
+            auth,
+            None,
+            "tools/call",
+            name,
+            "tool",
+            "allow",
+            "ok",
+            "",
+            None,
+            bytes_in,
+            None,
         );
         return resp;
     }
@@ -919,7 +1673,44 @@ async fn handle_call(
 
     // Handle skill namespace — render locally.
     if namespace == "skill" && kind == "prompt" {
-        if let Some(skill) = state.skills.get_skill_by_name(&original_name) {
+        // Virtual skills are gateway-local, but they are still prompts and
+        // must not bypass prompt policy enforcement.
+        let policy_engine = state.policy_engine.read().clone();
+        let pr = check_prompt_access(
+            "prompts/get",
+            name,
+            "skill",
+            auth,
+            client_ip,
+            &policy_engine,
+        );
+        if pr.denied() {
+            state.metrics.inc_policy_denied();
+            let skill_req_id = EventLogger::generate_request_id();
+            log_event(
+                state,
+                &skill_req_id,
+                session_id,
+                auth,
+                None,
+                "prompts/get",
+                name,
+                "prompt",
+                "deny",
+                "policy_denied",
+                &format!("Policy denied: {}", pr.rule_name),
+                None,
+                bytes_in,
+                None,
+            );
+            return error_response(
+                msg_id,
+                MCP_POLICY_DENIED,
+                &format!("Policy denied: {}", pr.rule_name),
+                StatusCode::OK,
+            );
+        }
+        if let Some(skill) = state.skills.get_skill_by_name(&original_name, auth) {
             if skill.published_version_id.is_none() {
                 return error_response(
                     msg_id,
@@ -955,13 +1746,39 @@ async fn handle_call(
 
     // Call-time policy evaluation.
     let policy_engine = state.policy_engine.read().clone();
-    let call_args = if kind == "tool" { params.get("arguments") } else { None };
-    let pr = if kind == "tool" {
-        check_tool_access("tools/call", name, &namespace, auth, call_args, "", &policy_engine)
-    } else if kind == "resource" {
-        check_resource_access("resources/read", name, &namespace, auth, "", &policy_engine)
+    let call_args = if kind == "tool" {
+        params.get("arguments")
     } else {
-        check_prompt_access("prompts/get", name, &namespace, auth, "", &policy_engine)
+        None
+    };
+    let pr = if kind == "tool" {
+        check_tool_access(
+            "tools/call",
+            name,
+            &namespace,
+            auth,
+            call_args,
+            client_ip,
+            &policy_engine,
+        )
+    } else if kind == "resource" {
+        check_resource_access(
+            "resources/read",
+            &original_name,
+            &namespace,
+            auth,
+            client_ip,
+            &policy_engine,
+        )
+    } else {
+        check_prompt_access(
+            "prompts/get",
+            name,
+            &namespace,
+            auth,
+            client_ip,
+            &policy_engine,
+        )
     };
 
     let req_id = EventLogger::generate_request_id();
@@ -970,27 +1787,60 @@ async fn handle_call(
         state.metrics.inc_policy_denied();
         state.alerter.record_event("policy_denied");
         log_event(
-            state, &req_id, session_id, auth, Some(server.id), method,
-            name, kind, "deny", "policy_denied",
-            &format!("Policy denied: {}", pr.rule_name), None, bytes_in, None,
+            state,
+            &req_id,
+            session_id,
+            auth,
+            Some(server.id),
+            method,
+            name,
+            kind,
+            "deny",
+            "policy_denied",
+            &format!("Policy denied: {}", pr.rule_name),
+            None,
+            bytes_in,
+            None,
         );
-        return error_response(msg_id, MCP_POLICY_DENIED, &format!("Policy denied: {}", pr.rule_name), StatusCode::OK);
+        return error_response(
+            msg_id,
+            MCP_POLICY_DENIED,
+            &format!("Policy denied: {}", pr.rule_name),
+            StatusCode::OK,
+        );
     }
 
     // Rate limiting — the counter was incremented in the request batch;
     // enforce the result here. `rl` is None when no quota is configured or
-    // Valkey is unavailable (fail-open, same as before).
+    // when the backend is unavailable in fail-open mode. In fail-closed mode a
+    // missing backend count is converted into an always-over-quota decision.
     if !pr.skip_ratelimit {
         if let Some((count, max_rpm)) = rl {
             if count > max_rpm {
                 state.metrics.inc_rate_limited();
                 state.alerter.record_event("rate_limited");
                 log_event(
-                    state, &req_id, session_id, auth, Some(server.id), method,
-                    name, kind, "rate_limited", "rate_limited",
-                    &format!("Rate limit exceeded for {name}"), None, bytes_in, None,
+                    state,
+                    &req_id,
+                    session_id,
+                    auth,
+                    Some(server.id),
+                    method,
+                    name,
+                    kind,
+                    "rate_limited",
+                    "rate_limited",
+                    &format!("Rate limit exceeded for {name}"),
+                    None,
+                    bytes_in,
+                    None,
                 );
-                return error_response(msg_id, MCP_RATE_LIMITED, &format!("Rate limit exceeded for {name}"), StatusCode::OK);
+                return error_response(
+                    msg_id,
+                    MCP_RATE_LIMITED,
+                    &format!("Rate limit exceeded for {name}"),
+                    StatusCode::TOO_MANY_REQUESTS,
+                );
             }
         }
     }
@@ -998,18 +1848,40 @@ async fn handle_call(
     // DLP request scanning.
     let mut forward_params = params.clone();
     if !pr.skip_dlp {
-        let dlp_rules = state.dlp_rules.read().clone();
+        let dlp_rules: Vec<_> = state
+            .dlp_rules
+            .read()
+            .iter()
+            .filter(|r| r.team_id == auth.team_id)
+            .cloned()
+            .collect();
         if !dlp_rules.is_empty() {
             let scan_result = dlp::scan_request(&forward_params, &dlp_rules, None);
             if scan_result.blocked {
                 state.metrics.inc_dlp_blocked();
                 state.alerter.record_event("dlp_blocked");
                 log_event(
-                    state, &req_id, session_id, auth, Some(server.id), method,
-                    name, kind, "dlp_blocked", "dlp_blocked",
-                    "DLP blocked in request", None, bytes_in, None,
+                    state,
+                    &req_id,
+                    session_id,
+                    auth,
+                    Some(server.id),
+                    method,
+                    name,
+                    kind,
+                    "dlp_blocked",
+                    "dlp_blocked",
+                    "DLP blocked in request",
+                    None,
+                    bytes_in,
+                    None,
                 );
-                return error_response(msg_id, MCP_DLP_BLOCKED, "DLP blocked in request", StatusCode::OK);
+                return error_response(
+                    msg_id,
+                    MCP_DLP_BLOCKED,
+                    "DLP blocked in request",
+                    StatusCode::OK,
+                );
             }
             if scan_result.modified {
                 forward_params = scan_result.modified_data;
@@ -1019,18 +1891,40 @@ async fn handle_call(
 
     // Guardrail request scanning.
     {
-        let gr_rules = state.guardrail_rules.read().clone();
+        let gr_rules: Vec<_> = state
+            .guardrail_rules
+            .read()
+            .iter()
+            .filter(|r| r.team_id == auth.team_id)
+            .cloned()
+            .collect();
         if !gr_rules.is_empty() {
             let scan_result = guardrails::scan_request(&forward_params, &gr_rules);
             if scan_result.blocked {
                 state.metrics.inc_guardrail_blocked();
                 state.alerter.record_event("guardrail_blocked");
                 log_event(
-                    state, &req_id, session_id, auth, Some(server.id), method,
-                    name, kind, "guardrail_blocked", "guardrail_blocked",
-                    "Guardrail blocked in request", None, bytes_in, None,
+                    state,
+                    &req_id,
+                    session_id,
+                    auth,
+                    Some(server.id),
+                    method,
+                    name,
+                    kind,
+                    "guardrail_blocked",
+                    "guardrail_blocked",
+                    "Guardrail blocked in request",
+                    None,
+                    bytes_in,
+                    None,
                 );
-                return error_response(msg_id, MCP_GUARDRAIL_BLOCKED, "Guardrail blocked in request", StatusCode::OK);
+                return error_response(
+                    msg_id,
+                    MCP_GUARDRAIL_BLOCKED,
+                    "Guardrail blocked in request",
+                    StatusCode::OK,
+                );
             }
             if scan_result.modified {
                 forward_params = scan_result.modified_data;
@@ -1055,55 +1949,51 @@ async fn handle_call(
         "params": forward_params,
     });
 
-    // Get upstream session from the already-fetched session payload. On first
-    // use, initialize the upstream lazily and persist the resulting session id
-    // (concurrent first calls may double-initialize; last stored wins).
-    let mut upstream_sid = session.upstreams.get(&server.id.to_string()).cloned();
-    if upstream_sid.is_none() {
-        upstream_sid = if server.transport_type == "stdio" {
-            // Idempotent: initialize_upstream is a no-op once the process is up.
-            state
-                .stdio
-                .initialize_upstream(&server)
-                .await
-                .map(|_| format!("stdio:{}", server.id))
-        } else {
-            match state.upstream.initialize(&server).await {
-                Some(sid) => {
-                    // Complete the MCP handshake before forwarding the call.
-                    let note = serde_json::json!({
-                        "jsonrpc": "2.0",
-                        "method": "notifications/initialized",
-                        "params": {},
-                    });
-                    let _ = state
-                        .upstream
-                        .send_notification(&server, &note, Some(sid.as_str()).filter(|s| !s.is_empty()))
-                        .await;
-                    Some(sid)
-                }
-                None => None,
-            }
-        };
-        if let Some(sid) = &upstream_sid {
-            state
-                .sessions
-                .set_upstream_session(session_id, server.id, sid)
-                .await;
-        }
+    // Concurrent request limiting. Acquire before lazy upstream initialization
+    // so excess concurrent requests cannot still fan out to upstream servers.
+    let config = state.config();
+    let concurrent_limit = config
+        .as_ref()
+        .map(|c| c.concurrent_limit as i64)
+        .unwrap_or(0);
+    let slot_acquisition = state
+        .rate_limiter
+        .acquire_concurrent_slot(auth.identity_id, Some(concurrent_limit))
+        .await;
+    if !slot_acquisition.allowed {
+        log_event(
+            state,
+            &req_id,
+            session_id,
+            auth,
+            Some(server.id),
+            method,
+            name,
+            kind,
+            "rate_limited",
+            "concurrent_limit",
+            "Concurrent request limit exceeded",
+            None,
+            bytes_in,
+            None,
+        );
+        return error_response(
+            msg_id,
+            MCP_RATE_LIMITED,
+            "Concurrent request limit exceeded",
+            StatusCode::TOO_MANY_REQUESTS,
+        );
     }
 
-    // Concurrent request limiting.
-    let config = state.config();
-    let concurrent_limit = config.as_ref().map(|c| c.concurrent_limit as i64).unwrap_or(0);
-    if !state.rate_limiter.acquire_concurrent_slot(auth.identity_id, Some(concurrent_limit)).await {
-        log_event(
-            state, &req_id, session_id, auth, Some(server.id), method,
-            name, kind, "rate_limited", "concurrent_limit",
-            "Concurrent request limit exceeded", None, bytes_in, None,
-        );
-        return error_response(msg_id, MCP_RATE_LIMITED, "Concurrent request limit exceeded", StatusCode::OK);
-    }
+    let _concurrent_guard = ConcurrentSlotGuard {
+        limiter: state.rate_limiter.clone(),
+        identity_id: auth.identity_id,
+        acquired: slot_acquisition.acquired,
+    };
+
+    // Get or lazily initialize the upstream session only after a concurrency
+    // slot has been granted.
+    let upstream_sid = ensure_upstream_session(state, session_id, &server, session).await;
 
     let t0 = std::time::Instant::now();
     let upstream_resp = if server.transport_type == "stdio" {
@@ -1111,10 +2001,12 @@ async fn handle_call(
     } else {
         // Some("") marks an initialized stateless upstream — send no header.
         let sid = upstream_sid.as_deref().filter(|s| !s.is_empty());
-        let r = state.upstream.send_request(&server, &upstream_body, sid).await;
+        let r = state
+            .upstream
+            .send_request(&server, &upstream_body, sid)
+            .await;
         (r.status, r.body)
     };
-    state.rate_limiter.release_concurrent_slot(auth.identity_id).await;
     let latency_ms = t0.elapsed().as_millis() as u64;
     if kind == "tool" {
         state.metrics.observe_latency(latency_ms);
@@ -1128,18 +2020,40 @@ async fn handle_call(
     // DLP response scanning.
     let mut body = body;
     if !pr.skip_dlp {
-        let dlp_rules = state.dlp_rules.read().clone();
+        let dlp_rules: Vec<_> = state
+            .dlp_rules
+            .read()
+            .iter()
+            .filter(|r| r.team_id == auth.team_id)
+            .cloned()
+            .collect();
         if !dlp_rules.is_empty() && body.as_object().is_some() {
             let scan_result = dlp::scan_response(&body, &dlp_rules, None);
             if scan_result.blocked {
                 state.metrics.inc_dlp_blocked();
                 state.alerter.record_event("dlp_blocked");
                 log_event(
-                    state, &req_id, session_id, auth, Some(server.id), method,
-                    name, kind, "dlp_blocked", "dlp_blocked_response",
-                    "DLP blocked in response", Some(latency_ms), bytes_in, None,
+                    state,
+                    &req_id,
+                    session_id,
+                    auth,
+                    Some(server.id),
+                    method,
+                    name,
+                    kind,
+                    "dlp_blocked",
+                    "dlp_blocked_response",
+                    "DLP blocked in response",
+                    Some(latency_ms),
+                    bytes_in,
+                    None,
                 );
-                return error_response(msg_id, MCP_DLP_BLOCKED, "DLP blocked in response", StatusCode::OK);
+                return error_response(
+                    msg_id,
+                    MCP_DLP_BLOCKED,
+                    "DLP blocked in response",
+                    StatusCode::OK,
+                );
             }
             if scan_result.modified {
                 body = scan_result.modified_data;
@@ -1149,18 +2063,40 @@ async fn handle_call(
 
     // Guardrail response scanning.
     {
-        let gr_rules = state.guardrail_rules.read().clone();
+        let gr_rules: Vec<_> = state
+            .guardrail_rules
+            .read()
+            .iter()
+            .filter(|r| r.team_id == auth.team_id)
+            .cloned()
+            .collect();
         if !gr_rules.is_empty() && body.as_object().is_some() {
             let scan_result = guardrails::scan_response(&body, &gr_rules);
             if scan_result.blocked {
                 state.metrics.inc_guardrail_blocked();
                 state.alerter.record_event("guardrail_blocked");
                 log_event(
-                    state, &req_id, session_id, auth, Some(server.id), method,
-                    name, kind, "guardrail_blocked", "guardrail_blocked_response",
-                    "Guardrail blocked in response", Some(latency_ms), bytes_in, None,
+                    state,
+                    &req_id,
+                    session_id,
+                    auth,
+                    Some(server.id),
+                    method,
+                    name,
+                    kind,
+                    "guardrail_blocked",
+                    "guardrail_blocked_response",
+                    "Guardrail blocked in response",
+                    Some(latency_ms),
+                    bytes_in,
+                    None,
                 );
-                return error_response(msg_id, MCP_GUARDRAIL_BLOCKED, "Guardrail blocked in response", StatusCode::OK);
+                return error_response(
+                    msg_id,
+                    MCP_GUARDRAIL_BLOCKED,
+                    "Guardrail blocked in response",
+                    StatusCode::OK,
+                );
             }
             if scan_result.modified {
                 body = scan_result.modified_data;
@@ -1169,12 +2105,27 @@ async fn handle_call(
     }
 
     // Log the event.
-    let action = if status == 200 { "ok" } else { "upstream_error" };
+    let action = if status == 200 {
+        "ok"
+    } else {
+        "upstream_error"
+    };
     let bytes_out = serde_json::to_string(&body).map(|s| s.len() as u64).ok();
     log_event(
-        state, &req_id, session_id, auth, Some(server.id), method,
-        name, kind, "allow", action,
-        "", Some(latency_ms), bytes_in, bytes_out,
+        state,
+        &req_id,
+        session_id,
+        auth,
+        Some(server.id),
+        method,
+        name,
+        kind,
+        "allow",
+        action,
+        "",
+        Some(latency_ms),
+        bytes_in,
+        bytes_out,
     );
 
     if status >= 500 {
@@ -1187,8 +2138,8 @@ async fn handle_call(
         obj.insert("id".into(), msg_id.clone());
         obj.insert("jsonrpc".into(), Value::String("2.0".into()));
     }
-    let http_status = if status == 200 { StatusCode::OK } else { StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY) };
-    (http_status, axum::Json(resp_body)).into_response()
+    let _transport_status = status;
+    (StatusCode::OK, axum::Json(resp_body)).into_response()
 }
 
 /// Handle meta-tool calls.
@@ -1197,9 +2148,13 @@ async fn handle_meta_tool_call(
     msg_id: &Value,
     params: &Value,
     auth: &AuthContext,
+    client_ip: &str,
 ) -> Response {
     let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
-    let args = params.get("arguments").cloned().unwrap_or(Value::Object(Default::default()));
+    let args = params
+        .get("arguments")
+        .cloned()
+        .unwrap_or(Value::Object(Default::default()));
     let servers = state.team_servers(auth.team_id);
 
     // Gather catalogs for all visible servers.
@@ -1213,7 +2168,53 @@ async fn handle_meta_tool_call(
     }
 
     let result = execute_meta_tool(name, &args, &servers, &catalogs);
+    let policy_engine = state.policy_engine.read().clone();
+    let result = filter_meta_tool_result(result, auth, client_ip, &policy_engine);
     success_response(msg_id, result)
+}
+
+/// Meta-tools aggregate catalog entries after namespace prefixing. Filter the
+/// aggregate output so expressions written against public namespaced tool
+/// names (`jira--write`, canonically `jira__write`) behave exactly as they do
+/// in `tools/list` and cannot be bypassed through search/describe/list.
+fn filter_meta_tool_result(
+    mut result: Value,
+    auth: &AuthContext,
+    client_ip: &str,
+    engine: &PolicyEngine,
+) -> Value {
+    fn allowed_tool(
+        tool: &Value,
+        auth: &AuthContext,
+        client_ip: &str,
+        engine: &PolicyEngine,
+    ) -> bool {
+        let Some(name) = tool.get("name").and_then(|v| v.as_str()) else {
+            return false;
+        };
+        let Some((namespace, _)) = split_namespace(name) else {
+            return false;
+        };
+        !filter_tool_list(
+            std::slice::from_ref(tool),
+            namespace,
+            auth,
+            client_ip,
+            engine,
+        )
+        .is_empty()
+    }
+
+    if let Some(tools) = result.get_mut("tools").and_then(|v| v.as_array_mut()) {
+        tools.retain(|tool| allowed_tool(tool, auth, client_ip, engine));
+    }
+    if result.get("tool").is_some() {
+        let tool = result.get("tool").cloned().unwrap_or(Value::Null);
+        if !allowed_tool(&tool, auth, client_ip, engine) {
+            result = serde_json::json!({"error": "Tool not found"});
+        }
+    }
+    result
 }
 
 /// Handle resources/subscribe — track subscription in session.
@@ -1238,62 +2239,315 @@ async fn handle_resource_unsubscribe(
     success_response(msg_id, serde_json::json!({}))
 }
 
-/// Handle completion/complete — forward to upstream if ref is a tool/resource/prompt.
+/// Handle completion/complete through the same control pipeline as normal
+/// calls: tenant/policy checks, rate limiting, concurrency slots, DLP and
+/// guardrail scanning, lazy upstream initialization, and response scanning.
 async fn handle_completion(
     state: &GatewayState,
+    session_id: &str,
     msg_id: &Value,
     params: &Value,
     auth: &AuthContext,
     session: &SessionData,
+    client_ip: &str,
 ) -> Response {
-    // Extract the ref type and name.
-    let ref_obj = match params.get("ref") {
-        Some(r) => r,
-        None => return error_response(msg_id, JSONRPC_INVALID_REQUEST, "Missing ref", StatusCode::OK),
+    let req_id = EventLogger::generate_request_id();
+    let bytes_in = serde_json::to_string(params).map(|s| s.len() as u64).ok();
+
+    let Some(ref_obj) = params.get("ref") else {
+        return error_response(
+            msg_id,
+            JSONRPC_INVALID_REQUEST,
+            "Missing ref",
+            StatusCode::OK,
+        );
     };
     let ref_type = ref_obj.get("type").and_then(|v| v.as_str()).unwrap_or("");
-    let ref_name = ref_obj.get("name").or_else(|| ref_obj.get("uri")).and_then(|v| v.as_str()).unwrap_or("");
+    let ref_name = ref_obj
+        .get("name")
+        .or_else(|| ref_obj.get("uri"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
 
-    // Determine namespace.
-    let (namespace, _original) = if ref_type == "ref/resource" {
-        unwrap_resource_uri(ref_name)
-    } else {
+    let (namespace, original, kind) = if ref_type == "ref/resource" {
+        let (ns, orig) = unwrap_resource_uri(ref_name);
+        match ns {
+            Some(ns) => (ns, orig, "resource"),
+            None => {
+                return error_response(
+                    msg_id,
+                    JSONRPC_METHOD_NOT_FOUND,
+                    "Missing namespace in completion resource ref",
+                    StatusCode::OK,
+                )
+            }
+        }
+    } else if ref_type == "ref/prompt" {
         match split_namespace(ref_name) {
-            Some((n, o)) => (Some(n.to_string()), o.to_string()),
-            None => (None, ref_name.to_string()),
+            Some((ns, orig)) => (ns.to_string(), orig.to_string(), "prompt"),
+            None => {
+                return error_response(
+                    msg_id,
+                    JSONRPC_METHOD_NOT_FOUND,
+                    "Missing namespace in completion prompt ref",
+                    StatusCode::OK,
+                )
+            }
+        }
+    } else {
+        return error_response(
+            msg_id,
+            JSONRPC_INVALID_REQUEST,
+            "Unsupported completion ref type",
+            StatusCode::OK,
+        );
+    };
+
+    let server = match state.server_by_namespace(&namespace, auth.team_id) {
+        Some(s) => s,
+        None => {
+            return error_response(
+                msg_id,
+                JSONRPC_METHOD_NOT_FOUND,
+                &format!("Unknown namespace: {namespace}"),
+                StatusCode::OK,
+            )
         }
     };
 
-    let Some(ns) = namespace else {
-        return error_response(msg_id, JSONRPC_METHOD_NOT_FOUND, "Missing namespace in completion ref", StatusCode::OK);
+    let policy_engine = state.policy_engine.read().clone();
+    let pr = if kind == "resource" {
+        check_resource_access(
+            "completion/complete",
+            &original,
+            &namespace,
+            auth,
+            client_ip,
+            &policy_engine,
+        )
+    } else {
+        check_prompt_access(
+            "completion/complete",
+            ref_name,
+            &namespace,
+            auth,
+            client_ip,
+            &policy_engine,
+        )
     };
+    if pr.denied() {
+        state.metrics.inc_policy_denied();
+        state.alerter.record_event("policy_denied");
+        log_event(
+            state,
+            &req_id,
+            session_id,
+            auth,
+            Some(server.id),
+            "completion/complete",
+            ref_name,
+            kind,
+            "deny",
+            "policy_denied",
+            &format!("Policy denied: {}", pr.rule_name),
+            None,
+            bytes_in,
+            None,
+        );
+        return error_response(
+            msg_id,
+            MCP_POLICY_DENIED,
+            &format!("Policy denied: {}", pr.rule_name),
+            StatusCode::OK,
+        );
+    }
 
-    let server = match state.server_by_namespace(&ns, auth.team_id) {
-        Some(s) => s,
-        None => return error_response(msg_id, JSONRPC_METHOD_NOT_FOUND, &format!("Unknown namespace: {ns}"), StatusCode::OK),
-    };
+    // Completion was not part of the legacy per-tool batch key, so enforce a
+    // direct fixed-window check here using the same team quota.
+    if !pr.skip_ratelimit {
+        if let Some(config) = state.config() {
+            let max_rpm = get_team_rpm(
+                &config.team_rpm_overrides,
+                auth.team_id,
+                config.default_rpm as i64,
+            );
+            let decision = state
+                .rate_limiter
+                .check_rate_limit(auth.identity_id, &format!("completion:{ref_name}"), max_rpm)
+                .await;
+            if !decision.allowed {
+                state.metrics.inc_rate_limited();
+                state.alerter.record_event("rate_limited");
+                log_event(
+                    state,
+                    &req_id,
+                    session_id,
+                    auth,
+                    Some(server.id),
+                    "completion/complete",
+                    ref_name,
+                    kind,
+                    "rate_limited",
+                    "rate_limited",
+                    "Rate limit exceeded",
+                    None,
+                    bytes_in,
+                    None,
+                );
+                return error_response(
+                    msg_id,
+                    MCP_RATE_LIMITED,
+                    "Rate limit exceeded",
+                    StatusCode::TOO_MANY_REQUESTS,
+                );
+            }
+        }
+    }
 
-    // Forward completion request to upstream.
+    // Scan the completion request, including argument name/value/context.
+    let forward_params =
+        match scan_payload_for_team(state, params, auth, ScanDirection::Request, pr.skip_dlp) {
+            Ok(v) => v,
+            Err((code, message)) => {
+                if code == MCP_DLP_BLOCKED {
+                    state.metrics.inc_dlp_blocked();
+                } else {
+                    state.metrics.inc_guardrail_blocked();
+                }
+                log_event(
+                    state,
+                    &req_id,
+                    session_id,
+                    auth,
+                    Some(server.id),
+                    "completion/complete",
+                    ref_name,
+                    kind,
+                    "blocked",
+                    "scan_blocked",
+                    message,
+                    None,
+                    bytes_in,
+                    None,
+                );
+                return error_response(msg_id, code, message, StatusCode::OK);
+            }
+        };
+
+    // Strip gateway namespace/wrapping before forwarding.
+    let mut forward_params = forward_params;
+    if let Some(ref_mut) = forward_params
+        .get_mut("ref")
+        .and_then(|v| v.as_object_mut())
+    {
+        if ref_mut.contains_key("name") {
+            ref_mut.insert("name".into(), Value::String(original.clone()));
+        }
+        if ref_mut.contains_key("uri") {
+            ref_mut.insert("uri".into(), Value::String(original.clone()));
+        }
+    }
+
     let upstream_body = serde_json::json!({
         "jsonrpc": "2.0",
         "id": 1,
         "method": "completion/complete",
-        "params": params,
+        "params": forward_params,
     });
-    let upstream_sid = session.upstreams.get(&server.id.to_string()).cloned();
-    let resp = if server.transport_type == "stdio" {
+    let config = state.config();
+    let concurrent_limit = config
+        .as_ref()
+        .map(|c| c.concurrent_limit as i64)
+        .unwrap_or(0);
+    let slot_acquisition = state
+        .rate_limiter
+        .acquire_concurrent_slot(auth.identity_id, Some(concurrent_limit))
+        .await;
+    if !slot_acquisition.allowed {
+        return error_response(
+            msg_id,
+            MCP_RATE_LIMITED,
+            "Concurrent request limit exceeded",
+            StatusCode::TOO_MANY_REQUESTS,
+        );
+    }
+    let _concurrent_guard = ConcurrentSlotGuard {
+        limiter: state.rate_limiter.clone(),
+        identity_id: auth.identity_id,
+        acquired: slot_acquisition.acquired,
+    };
+    let upstream_sid = ensure_upstream_session(state, session_id, &server, session).await;
+
+    let t0 = std::time::Instant::now();
+    let (status, body) = if server.transport_type == "stdio" {
         state.stdio.send_request(&server, &upstream_body).await
     } else {
-        let r = state.upstream.send_request(&server, &upstream_body, upstream_sid.as_deref()).await;
+        let sid = upstream_sid.as_deref().filter(|s| !s.is_empty());
+        let r = state
+            .upstream
+            .send_request(&server, &upstream_body, sid)
+            .await;
         (r.status, r.body)
     };
-    let (status, mut body) = resp;
+    let latency_ms = t0.elapsed().as_millis() as u64;
+
+    let body = match scan_payload_for_team(state, &body, auth, ScanDirection::Response, pr.skip_dlp)
+    {
+        Ok(v) => v,
+        Err((code, message)) => {
+            if code == MCP_DLP_BLOCKED {
+                state.metrics.inc_dlp_blocked();
+            } else {
+                state.metrics.inc_guardrail_blocked();
+            }
+            log_event(
+                state,
+                &req_id,
+                session_id,
+                auth,
+                Some(server.id),
+                "completion/complete",
+                ref_name,
+                kind,
+                "blocked",
+                "scan_blocked_response",
+                message,
+                Some(latency_ms),
+                bytes_in,
+                None,
+            );
+            return error_response(msg_id, code, message, StatusCode::OK);
+        }
+    };
+
+    let bytes_out = serde_json::to_string(&body).map(|s| s.len() as u64).ok();
+    log_event(
+        state,
+        &req_id,
+        session_id,
+        auth,
+        Some(server.id),
+        "completion/complete",
+        ref_name,
+        kind,
+        "allow",
+        if status == 200 {
+            "ok"
+        } else {
+            "upstream_error"
+        },
+        "",
+        Some(latency_ms),
+        bytes_in,
+        bytes_out,
+    );
+
+    let mut body = body;
     if let Some(obj) = body.as_object_mut() {
         obj.insert("id".into(), msg_id.clone());
         obj.insert("jsonrpc".into(), Value::String("2.0".into()));
     }
-    let http_status = if status == 200 { StatusCode::OK } else { StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY) };
-    (http_status, axum::Json(body)).into_response()
+    (StatusCode::OK, axum::Json(body)).into_response()
 }
 
 /// Handle a client notification (no response expected).
@@ -1315,8 +2569,7 @@ async fn handle_notification(
     }
 
     let upstream_sid = |server_id: i64| -> Option<String> {
-        session
-            .and_then(|d| d.upstreams.get(&server_id.to_string()).cloned())
+        session.and_then(|d| d.upstreams.get(&server_id.to_string()).cloned())
     };
 
     if method == "notifications/initialized" {
@@ -1324,7 +2577,9 @@ async fn handle_notification(
         // without one get initialized (and notified) lazily on first call.
         let servers = state.team_servers(auth.team_id);
         for server in &servers {
-            let Some(sid) = upstream_sid(server.id) else { continue };
+            let Some(sid) = upstream_sid(server.id) else {
+                continue;
+            };
             let notification = serde_json::json!({
                 "jsonrpc": "2.0",
                 "method": method,
@@ -1333,7 +2588,10 @@ async fn handle_notification(
             if server.transport_type == "stdio" {
                 let _ = state.stdio.send_notification(server, &notification).await;
             } else {
-                let _ = state.upstream.send_notification(server, &notification, Some(&sid)).await;
+                let _ = state
+                    .upstream
+                    .send_notification(server, &notification, Some(&sid))
+                    .await;
             }
         }
         return;
@@ -1351,7 +2609,10 @@ async fn handle_notification(
         if server.transport_type == "stdio" {
             let _ = state.stdio.send_notification(server, &notification).await;
         } else {
-            let _ = state.upstream.send_notification(server, &notification, sid.as_deref()).await;
+            let _ = state
+                .upstream
+                .send_notification(server, &notification, sid.as_deref())
+                .await;
         }
     }
 }
@@ -1375,7 +2636,9 @@ fn log_event(
     bytes_out: Option<u64>,
 ) {
     let event = Event {
-        ts: chrono::Utc::now().to_rfc3339(),
+        ts: time::OffsetDateTime::now_utc()
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap_or_else(|_| "1970-01-01T00:00:00Z".into()),
         request_id: req_id.to_string(),
         session_id: session_id.to_string(),
         identity_id: Some(auth.identity_id),
@@ -1385,13 +2648,29 @@ fn log_event(
         server_id,
         server_name: server_id.and_then(|sid| state.server_name(sid)),
         method: method.to_string(),
-        tool: if kind == "tool" { Some(name.to_string()) } else { None },
-        resource_uri: if kind == "resource" { Some(name.to_string()) } else { None },
-        prompt: if kind == "prompt" { Some(name.to_string()) } else { None },
+        tool: if kind == "tool" {
+            Some(name.to_string())
+        } else {
+            None
+        },
+        resource_uri: if kind == "resource" {
+            Some(name.to_string())
+        } else {
+            None
+        },
+        prompt: if kind == "prompt" {
+            Some(name.to_string())
+        } else {
+            None
+        },
         action: action.to_string(),
         status: status.to_string(),
         latency_ms,
-        error: if error.is_empty() { None } else { Some(error.to_string()) },
+        error: if error.is_empty() {
+            None
+        } else {
+            Some(error.to_string())
+        },
         bytes_in,
         bytes_out,
         dlp_hits: None,
@@ -1414,7 +2693,9 @@ fn log_event_unauth(
     error: &str,
 ) {
     let event = Event {
-        ts: chrono::Utc::now().to_rfc3339(),
+        ts: time::OffsetDateTime::now_utc()
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap_or_else(|_| "1970-01-01T00:00:00Z".into()),
         request_id: req_id.to_string(),
         session_id: String::new(),
         identity_id: None,
@@ -1430,7 +2711,11 @@ fn log_event_unauth(
         action: action.to_string(),
         status: status.to_string(),
         latency_ms: None,
-        error: if error.is_empty() { None } else { Some(error.to_string()) },
+        error: if error.is_empty() {
+            None
+        } else {
+            Some(error.to_string())
+        },
         bytes_in: None,
         bytes_out: None,
         dlp_hits: None,
@@ -1441,40 +2726,28 @@ fn log_event_unauth(
     state.events.log(event);
 }
 
-// Minimal URL-encoding helper (avoids adding a dep).
-mod urlencoding {
-    pub fn encode(s: &str) -> String {
-        let mut out = String::with_capacity(s.len());
-        for byte in s.bytes() {
-            match byte {
-                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                    out.push(byte as char);
-                }
-                _ => out.push_str(&format!("%{byte:02X}")),
-            }
-        }
-        out
-    }
-    pub fn decode(s: &str) -> Result<std::borrow::Cow<'_, str>, std::str::Utf8Error> {
-        // Simple percent-decoding.
-        let mut result = String::with_capacity(s.len());
-        let mut chars = s.chars().peekable();
-        while let Some(c) = chars.next() {
-            if c == '%' {
-                let hex1 = chars.next();
-                let hex2 = chars.next();
-                if let (Some(h1), Some(h2)) = (hex1, hex2) {
-                    if let Ok(byte) = u8::from_str_radix(&format!("{h1}{h2}"), 16) {
-                        result.push(byte as char);
-                        continue;
-                    }
-                }
-                result.push(c);
-            } else {
-                result.push(c);
-            }
-        }
-        Ok(std::borrow::Cow::Owned(result))
+#[cfg(test)]
+pub(crate) fn test_gateway_state() -> GatewayState {
+    let ssrf = corex_core::ssrf::SsrfPolicy::from_env();
+    let breaker = corex_proxy::CircuitBreaker::new();
+    GatewayState {
+        config: Arc::new(parking_lot::RwLock::new(None)),
+        policy_engine: Arc::new(parking_lot::RwLock::new(PolicyEngine::default())),
+        dlp_rules: Arc::new(parking_lot::RwLock::new(Arc::new(Vec::new()))),
+        guardrail_rules: Arc::new(parking_lot::RwLock::new(Arc::new(Vec::new()))),
+        skills: SkillsRegistry::new(),
+        upstream: UpstreamClient::new(breaker, ssrf),
+        upstream_init_locks: Arc::new(parking_lot::Mutex::new(HashMap::new())),
+        stdio: ProcessManager::new(),
+        catalog_store: Arc::new(CatalogStore::new(None)),
+        sessions: SessionStore::new(None),
+        rate_limiter: RateLimiter::new(None, corex_policy::ratelimit::RateLimitConfig::default()),
+        brute: Arc::new(corex_policy::auth::BruteForceState::new()),
+        jwks: Arc::new(corex_policy::auth::JwksCache::new()),
+        auth_cache: corex_policy::auth::AuthCache::new(),
+        events: EventLogger::new(),
+        alerter: Alerter::new(),
+        metrics: Metrics::new(),
     }
 }
 
@@ -1497,7 +2770,9 @@ mod tests {
     #[test]
     fn notification_vs_response() {
         assert!(is_notification(&serde_json::json!({"method": "ping"})));
-        assert!(!is_notification(&serde_json::json!({"id": 1, "method": "ping"})));
+        assert!(!is_notification(
+            &serde_json::json!({"id": 1, "method": "ping"})
+        ));
         assert!(is_response(&serde_json::json!({"result": {}})));
         assert!(is_response(&serde_json::json!({"error": {"code": -1}})));
         assert!(!is_response(&serde_json::json!({"method": "ping"})));
@@ -1505,6 +2780,179 @@ mod tests {
 
     #[test]
     fn wrap_uri() {
-        assert_eq!(wrap_resource_uri("jira", "issues/123"), "mcp://jira/issues%2F123");
+        assert_eq!(
+            wrap_resource_uri("jira", "issues/123"),
+            "mcp://jira/issues%2F123"
+        );
+    }
+    #[test]
+    fn client_notification_allowlist() {
+        assert!(is_allowed_client_notification("notifications/initialized"));
+        assert!(is_allowed_client_notification("notifications/cancelled"));
+        assert!(is_allowed_client_notification("notifications/progress"));
+        assert!(is_allowed_client_notification(
+            "notifications/roots/list_changed"
+        ));
+        assert!(!is_allowed_client_notification("tools/call"));
+        assert!(!is_allowed_client_notification("notifications/admin"));
+        assert!(!is_allowed_client_notification(""));
+    }
+    #[test]
+    fn client_ip_ignores_xff_from_untrusted_peer() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-for", "203.0.113.9".parse().unwrap());
+        let peer: SocketAddr = "198.51.100.20:4444".parse().unwrap();
+        assert_eq!(
+            extract_client_ip_with_trust(&headers, peer, &[], 0),
+            "198.51.100.20"
+        );
+    }
+
+    #[test]
+    fn client_ip_uses_rightmost_xff_only_from_trusted_proxy() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-forwarded-for",
+            "198.51.100.1, 203.0.113.9".parse().unwrap(),
+        );
+        let peer: SocketAddr = "10.0.0.2:4444".parse().unwrap();
+        let trusted = parse_trusted_proxy_cidrs("10.0.0.0/24");
+        assert_eq!(
+            extract_client_ip_with_trust(&headers, peer, &trusted, 0),
+            "203.0.113.9"
+        );
+        // A second trusted proxy hop is discarded when explicitly configured.
+        assert_eq!(
+            extract_client_ip_with_trust(&headers, peer, &trusted, 1),
+            "198.51.100.1"
+        );
+        // Overstating the chain length must not wrap around to the spoofable
+        // left-most entry, and malformed selected values are not IP identities.
+        assert_eq!(
+            extract_client_ip_with_trust(&headers, peer, &trusted, 2),
+            "10.0.0.2"
+        );
+        headers.insert("x-forwarded-for", "not-an-ip".parse().unwrap());
+        assert_eq!(
+            extract_client_ip_with_trust(&headers, peer, &trusted, 0),
+            "10.0.0.2"
+        );
+    }
+
+    fn auth_for_team(team_id: i64) -> AuthContext {
+        AuthContext {
+            identity_id: team_id,
+            team_id,
+            team_slug: format!("team-{team_id}"),
+            name: "test".into(),
+            subject: "test".into(),
+            kind: "pat".into(),
+            claims: serde_json::json!({}),
+        }
+    }
+
+    #[test]
+    fn scan_payload_is_partitioned_by_team() {
+        let state = test_gateway_state();
+        let raw = vec![
+            corex_core::config::DlpRuleConfig {
+                id: 1,
+                team_id: 1,
+                name: "team-one-secret".into(),
+                enabled: true,
+                priority: 0,
+                direction: "both".into(),
+                detector: None,
+                find_regex: Some("topsecret".into()),
+                action: "block".into(),
+                token_prefix: None,
+                token_ttl: None,
+                apply_to: None,
+            },
+            corex_core::config::DlpRuleConfig {
+                id: 2,
+                team_id: 2,
+                name: "team-two-other".into(),
+                enabled: true,
+                priority: 0,
+                direction: "both".into(),
+                detector: None,
+                find_regex: Some("otherteamonly".into()),
+                action: "block".into(),
+                token_prefix: None,
+                token_ttl: None,
+                apply_to: None,
+            },
+        ];
+        let compiled = dlp::compile_rules(&raw).unwrap();
+        *state.dlp_rules.write() = Arc::new(compiled);
+
+        let payload = serde_json::json!({"text": "contains topsecret"});
+        let team_one = scan_payload_for_team(
+            &state,
+            &payload,
+            &auth_for_team(1),
+            ScanDirection::Request,
+            false,
+        );
+        assert!(team_one.is_err(), "team 1 rule must block team 1 payload");
+
+        let team_two = scan_payload_for_team(
+            &state,
+            &payload,
+            &auth_for_team(2),
+            ScanDirection::Request,
+            false,
+        );
+        assert!(
+            team_two.is_ok(),
+            "team 1 rule must not leak into team 2 enforcement"
+        );
+    }
+
+    #[test]
+    fn meta_tool_results_are_policy_filtered() {
+        let raw = vec![
+            corex_core::config::PolicyConfig {
+                id: 1,
+                team_id: 1,
+                name: "deny_create".into(),
+                enabled: true,
+                priority: 0,
+                expression: r#"mcp.tool ~ "create""#.into(),
+                expression_ast: None,
+                action: "deny".into(),
+                log: true,
+                no_log: false,
+            },
+            corex_core::config::PolicyConfig {
+                id: 2,
+                team_id: 1,
+                name: "allow_rest".into(),
+                enabled: true,
+                priority: 1,
+                expression: r#"mcp.server = "jira""#.into(),
+                expression_ast: None,
+                action: "allow".into(),
+                log: true,
+                no_log: false,
+            },
+        ];
+        let engine =
+            PolicyEngine::load_sorted(&raw, &corex_core::config::SecurityListsConfig::default())
+                .unwrap();
+        let auth = auth_for_team(1);
+        let result = serde_json::json!({"tools": [
+            {"name": "jira--create", "description": "write"},
+            {"name": "jira--read", "description": "read"}
+        ]});
+        let filtered = filter_meta_tool_result(result, &auth, "", &engine);
+        let tools = filtered["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0]["name"], "jira--read");
+
+        let describe = serde_json::json!({"tool": {"name": "jira--create"}});
+        let filtered = filter_meta_tool_result(describe, &auth, "", &engine);
+        assert_eq!(filtered["error"], "Tool not found");
     }
 }

@@ -57,20 +57,47 @@ pub struct RateLimitDecision {
     pub remaining: i64,
 }
 
+/// Result of attempting to acquire a concurrency slot. `acquired` is true
+/// only when the backend counter was actually incremented and therefore must
+/// be released. This distinction matters when limits are disabled or Valkey
+/// fails open: decrementing in those cases would drive the counter negative
+/// and later undercount real concurrency.
+#[derive(Debug, Clone, Copy)]
+pub struct ConcurrentSlotAcquisition {
+    pub allowed: bool,
+    pub acquired: bool,
+}
+
 impl RateLimiter {
     pub fn new(client: Option<ValkeyClient>, config: RateLimitConfig) -> Self {
         Self { client, config }
     }
 
+    /// Whether backend failures are configured to deny requests.
+    pub fn fail_closed(&self) -> bool {
+        self.config.fail_closed
+    }
+
     /// Check if a request is within the per-identity/tool fixed window.
-    pub async fn check_rate_limit(&self, identity_id: i64, tool: &str, max_rpm: i64) -> RateLimitDecision {
+    pub async fn check_rate_limit(
+        &self,
+        identity_id: i64,
+        tool: &str,
+        max_rpm: i64,
+    ) -> RateLimitDecision {
         if max_rpm <= 0 {
-            return RateLimitDecision { allowed: true, remaining: max_rpm };
+            return RateLimitDecision {
+                allowed: true,
+                remaining: max_rpm,
+            };
         }
         let Some(c) = &self.client else {
             return self.fail_open(max_rpm);
         };
-        match c.fixed_window(&format!("rl:{identity_id}:{tool}"), max_rpm, WINDOW_SECONDS).await {
+        match c
+            .fixed_window(&format!("rl:{identity_id}:{tool}"), max_rpm, WINDOW_SECONDS)
+            .await
+        {
             Ok((allowed, remaining)) => RateLimitDecision { allowed, remaining },
             Err(e) => {
                 ValkeyClient::log_failure("rate_limit", &e);
@@ -80,15 +107,25 @@ impl RateLimiter {
     }
 
     /// Check per-IP rate limit. Disabled if `max_ip_rpm` is 0.
-    pub async fn check_ip_rate_limit(&self, ip: &str, max_ip_rpm: Option<i64>) -> RateLimitDecision {
+    pub async fn check_ip_rate_limit(
+        &self,
+        ip: &str,
+        max_ip_rpm: Option<i64>,
+    ) -> RateLimitDecision {
         let limit = max_ip_rpm.unwrap_or(self.config.default_max_ip_rpm);
         if limit <= 0 {
-            return RateLimitDecision { allowed: true, remaining: limit };
+            return RateLimitDecision {
+                allowed: true,
+                remaining: limit,
+            };
         }
         let Some(c) = &self.client else {
             return self.fail_open(limit);
         };
-        match c.fixed_window(&format!("rl:ip:{ip}"), limit, WINDOW_SECONDS).await {
+        match c
+            .fixed_window(&format!("rl:ip:{ip}"), limit, WINDOW_SECONDS)
+            .await
+        {
             Ok((allowed, remaining)) => RateLimitDecision { allowed, remaining },
             Err(e) => {
                 ValkeyClient::log_failure("ip_rate_limit", &e);
@@ -99,26 +136,45 @@ impl RateLimiter {
 
     /// Acquire a concurrent request slot. Returns true if allowed.
     /// Must be released with `release_concurrent_slot`.
-    pub async fn acquire_concurrent_slot(&self, identity_id: i64, max_concurrent: Option<i64>) -> bool {
+    pub async fn acquire_concurrent_slot(
+        &self,
+        identity_id: i64,
+        max_concurrent: Option<i64>,
+    ) -> ConcurrentSlotAcquisition {
         let limit = max_concurrent.unwrap_or(self.config.default_max_concurrent);
         if limit <= 0 {
-            return true;
+            return ConcurrentSlotAcquisition {
+                allowed: true,
+                acquired: false,
+            };
         }
         let Some(c) = &self.client else {
-            return !self.config.fail_closed;
+            return ConcurrentSlotAcquisition {
+                allowed: !self.config.fail_closed,
+                acquired: false,
+            };
         };
         let key = format!("conc:{identity_id}");
         match c.incr_expire_nx(&key, CONCURRENT_SAFETY_TTL).await {
             Ok(count) => {
                 if count > limit {
                     let _ = c.decr(&key).await;
-                    return false;
+                    return ConcurrentSlotAcquisition {
+                        allowed: false,
+                        acquired: false,
+                    };
                 }
-                true
+                ConcurrentSlotAcquisition {
+                    allowed: true,
+                    acquired: true,
+                }
             }
             Err(e) => {
                 ValkeyClient::log_failure("concurrent", &e);
-                !self.config.fail_closed
+                ConcurrentSlotAcquisition {
+                    allowed: !self.config.fail_closed,
+                    acquired: false,
+                }
             }
         }
     }
@@ -141,9 +197,15 @@ impl RateLimiter {
 
     fn fail_open(&self, max_rpm: i64) -> RateLimitDecision {
         if self.config.fail_closed {
-            RateLimitDecision { allowed: false, remaining: 0 }
+            RateLimitDecision {
+                allowed: false,
+                remaining: 0,
+            }
         } else {
-            RateLimitDecision { allowed: true, remaining: max_rpm }
+            RateLimitDecision {
+                allowed: true,
+                remaining: max_rpm,
+            }
         }
     }
 }
@@ -173,19 +235,27 @@ mod tests {
         assert!(d.allowed);
         let d = rl.check_ip_rate_limit("1.2.3.4", Some(100)).await;
         assert!(d.allowed);
-        assert!(rl.acquire_concurrent_slot(1, Some(10)).await);
+        let acquisition = rl.acquire_concurrent_slot(1, Some(10)).await;
+        assert!(acquisition.allowed);
+        assert!(
+            !acquisition.acquired,
+            "fail-open backend errors must not be released"
+        );
     }
 
     #[tokio::test]
     async fn no_valkey_fail_closed() {
-        let rl = RateLimiter::new(None, RateLimitConfig {
-            fail_closed: true,
-            default_max_ip_rpm: 100,
-            default_max_concurrent: 10,
-        });
+        let rl = RateLimiter::new(
+            None,
+            RateLimitConfig {
+                fail_closed: true,
+                default_max_ip_rpm: 100,
+                default_max_concurrent: 10,
+            },
+        );
         let d = rl.check_rate_limit(1, "tool", 100).await;
         assert!(!d.allowed);
-        assert!(!rl.acquire_concurrent_slot(1, Some(10)).await);
+        assert!(!rl.acquire_concurrent_slot(1, Some(10)).await.allowed);
     }
 
     #[tokio::test]
@@ -195,7 +265,12 @@ mod tests {
         assert!(d.allowed);
         let d = rl.check_ip_rate_limit("1.2.3.4", Some(0)).await;
         assert!(d.allowed);
-        assert!(rl.acquire_concurrent_slot(1, Some(0)).await);
+        let acquisition = rl.acquire_concurrent_slot(1, Some(0)).await;
+        assert!(acquisition.allowed);
+        assert!(
+            !acquisition.acquired,
+            "disabled limits do not increment a slot"
+        );
     }
 
     #[test]
@@ -214,16 +289,19 @@ mod tests {
     async fn release_always_decrements_regardless_of_env_default() {
         // Simulate: env var MCP_MAX_CONCURRENT=0 (default), but config bundle
         // has concurrent_limit=1 (set via UI settings table).
-        let rl = RateLimiter::new(None, RateLimitConfig {
-            fail_closed: false,
-            default_max_ip_rpm: 0,
-            default_max_concurrent: 0, // env-var default is 0
-        });
+        let rl = RateLimiter::new(
+            None,
+            RateLimitConfig {
+                fail_closed: false,
+                default_max_ip_rpm: 0,
+                default_max_concurrent: 0, // env-var default is 0
+            },
+        );
 
         // Without Valkey, acquire returns true (fail-open).  Release is a
         // no-op (no client).  This test documents the contract: release
         // does NOT check default_max_concurrent.
-        assert!(rl.acquire_concurrent_slot(1, Some(1)).await);
+        assert!(rl.acquire_concurrent_slot(1, Some(1)).await.allowed);
         // Should not panic or short-circuit — no client so it's a no-op,
         // but the guard must not prevent the DECR path when a client exists.
         rl.release_concurrent_slot(1).await;

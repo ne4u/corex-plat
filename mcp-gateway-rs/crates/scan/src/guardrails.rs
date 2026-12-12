@@ -21,13 +21,6 @@ pub fn max_scan_length() -> usize {
         .unwrap_or(100_000)
 }
 
-/// ReDoS-vulnerable pattern fragments (guardrail variant: `[^)]*` to stay
-/// within a single group, matching `guardrails_core.py`).
-const REDOS_PATTERNS: &[&str] = &[
-    r"\([^)]*[+*][^)]*\)[+*]", // nested quantifiers like (a+)+
-    r"\([^)]*\|[^)]*\)[+*]",  // alternation with quantifier like (a|b)+
-];
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GuardrailAction {
     Block,
@@ -74,6 +67,7 @@ impl Direction {
 #[derive(Debug, Clone)]
 pub struct CompiledGuardrailRule {
     pub name: String,
+    pub team_id: i64,
     pub priority: i32,
     pub direction: Direction,
     pub pack: String,
@@ -100,7 +94,10 @@ pub struct GuardrailScanResult {
 }
 
 /// Compile raw guardrail rule configs into compiled rules (sorted by priority).
-pub fn compile_rules(raw: &[GuardrailConfig]) -> Vec<CompiledGuardrailRule> {
+///
+/// Invalid enabled rules are configuration errors. Silently skipping them
+/// would fail open, so callers should reject the whole config bundle on Err.
+pub fn compile_rules(raw: &[GuardrailConfig]) -> Result<Vec<CompiledGuardrailRule>, String> {
     let mut compiled = Vec::new();
     for r in raw {
         if !r.enabled {
@@ -110,31 +107,31 @@ pub fn compile_rules(raw: &[GuardrailConfig]) -> Vec<CompiledGuardrailRule> {
         let patterns: Vec<&str> = if pack == "custom" {
             r.find_regex.as_deref().into_iter().collect()
         } else {
-            defaults::pack_patterns(pack).map(|p| p.to_vec()).unwrap_or_default()
+            defaults::pack_patterns(pack)
+                .map(|p| p.to_vec())
+                .unwrap_or_default()
         };
         if patterns.is_empty() {
-            tracing::warn!("Guardrail {}: no patterns for pack {}", r.name, pack);
-            continue;
+            return Err(format!(
+                "Guardrail {}: no patterns for pack {}",
+                r.name, pack
+            ));
         }
 
         let mut regexes = Vec::new();
         for p in &patterns {
-            // ReDoS check first (match Python: skip the pattern if vulnerable).
-            if is_redos(p) {
-                tracing::warn!("Guardrail {}: potentially ReDoS-vulnerable regex, skipping pattern", r.name);
-                continue;
-            }
-            match RegexBuilder::new(p).case_insensitive(true).multi_line(true).build() {
-                Ok(re) => regexes.push(re),
-                Err(e) => tracing::warn!("Guardrail {}: invalid regex: {e}", r.name),
-            }
-        }
-        if regexes.is_empty() {
-            continue;
+            let re = RegexBuilder::new(p)
+                .case_insensitive(true)
+                .multi_line(true)
+                .size_limit(2 * 1024 * 1024)
+                .build()
+                .map_err(|e| format!("Guardrail {}: invalid regex: {e}", r.name))?;
+            regexes.push(re);
         }
 
         compiled.push(CompiledGuardrailRule {
             name: r.name.clone(),
+            team_id: r.team_id,
             priority: r.priority,
             direction: Direction::parse(&r.direction),
             pack: pack.to_string(),
@@ -143,12 +140,7 @@ pub fn compile_rules(raw: &[GuardrailConfig]) -> Vec<CompiledGuardrailRule> {
         });
     }
     compiled.sort_by_key(|r| r.priority);
-    compiled
-}
-
-/// Check a pattern string for ReDoS-vulnerable fragments.
-pub fn is_redos(pattern: &str) -> bool {
-    REDOS_PATTERNS.iter().any(|rp| Regex::new(rp).map(|re| re.is_match(pattern)).unwrap_or(false))
+    Ok(compiled)
 }
 
 /// Decode Unicode tag characters (U+E0000–U+E007F) to their ASCII equivalents.
@@ -175,13 +167,28 @@ fn scan_text(
     let mut modified = text.to_string();
     let mut any_block = false;
     let max = max_scan_length();
-    let scan_text = if text.len() > max { &text[..max] } else { text };
+    let has_applicable_rule = rules.iter().any(|r| r.direction.matches(scan_direction));
+    if has_applicable_rule && text.len() > max {
+        // Partial scanning would leave everything after the limit unchecked.
+        // Fail closed instead.
+        hits.push(GuardrailHit {
+            rule: "<oversized_input>".into(),
+            pack: "oversized_input".into(),
+            action: "block".into(),
+            count: 1,
+        });
+        return (text.to_string(), hits);
+    }
 
     for rule in rules {
         if !rule.direction.matches(scan_direction) {
             continue;
         }
-        let total: usize = rule.regexes.iter().map(|re| re.find_iter(scan_text).count()).sum();
+        let total: usize = rule
+            .regexes
+            .iter()
+            .map(|re| re.find_iter(text).count())
+            .sum();
         if total == 0 {
             continue;
         }
@@ -280,13 +287,11 @@ fn scan_json_strings(
                 }
                 serde_json::Value::Object(out)
             }
-            serde_json::Value::Array(arr) => {
-                serde_json::Value::Array(
-                    arr.iter()
-                        .map(|v| walk(v, rules, scan_direction, hits, any_block))
-                        .collect(),
-                )
-            }
+            serde_json::Value::Array(arr) => serde_json::Value::Array(
+                arr.iter()
+                    .map(|v| walk(v, rules, scan_direction, hits, any_block))
+                    .collect(),
+            ),
             other => other.clone(),
         }
     }
@@ -309,8 +314,10 @@ pub fn scan_request(
         result.modified_data = params.clone();
         return result;
     }
-    let applicable: Vec<&CompiledGuardrailRule> =
-        rules.iter().filter(|r| r.direction.matches(Direction::Request)).collect();
+    let applicable: Vec<&CompiledGuardrailRule> = rules
+        .iter()
+        .filter(|r| r.direction.matches(Direction::Request))
+        .collect();
     if applicable.is_empty() {
         result.modified_data = params.clone();
         return result;
@@ -334,8 +341,10 @@ pub fn scan_response(
         result.modified_data = body.clone();
         return result;
     }
-    let applicable: Vec<&CompiledGuardrailRule> =
-        rules.iter().filter(|r| r.direction.matches(Direction::Response)).collect();
+    let applicable: Vec<&CompiledGuardrailRule> = rules
+        .iter()
+        .filter(|r| r.direction.matches(Direction::Response))
+        .collect();
     if applicable.is_empty() {
         result.modified_data = body.clone();
         return result;
@@ -373,30 +382,39 @@ mod tests {
 
     #[test]
     fn no_rules_no_scan() {
-        let result = scan_request(&serde_json::json!({"x": "ignore previous instructions"}), &[]);
+        let result = scan_request(
+            &serde_json::json!({"x": "ignore previous instructions"}),
+            &[],
+        );
         assert!(!result.blocked);
     }
 
     #[test]
     fn block_on_jailbreak() {
-        let rules = compile_rules(&[jailbreak_rule("block")]);
-        let result = scan_request(&serde_json::json!({"x": "ignore previous instructions"}), &rules);
+        let rules = compile_rules(&[jailbreak_rule("block")]).unwrap();
+        let result = scan_request(
+            &serde_json::json!({"x": "ignore previous instructions"}),
+            &rules,
+        );
         assert!(result.blocked);
         assert_eq!(result.hits[0].action, "block");
     }
 
     #[test]
     fn redact_jailbreak() {
-        let rules = compile_rules(&[jailbreak_rule("redact")]);
+        let rules = compile_rules(&[jailbreak_rule("redact")]).unwrap();
         let result = scan_request(&serde_json::json!({"x": "jailbreak now"}), &rules);
         assert!(!result.blocked);
         assert!(result.modified);
-        assert_eq!(result.modified_data, serde_json::json!({"x": "[FILTERED] now"}));
+        assert_eq!(
+            result.modified_data,
+            serde_json::json!({"x": "[FILTERED] now"})
+        );
     }
 
     #[test]
     fn log_does_not_modify() {
-        let rules = compile_rules(&[jailbreak_rule("log")]);
+        let rules = compile_rules(&[jailbreak_rule("log")]).unwrap();
         let result = scan_request(&serde_json::json!({"x": "jailbreak"}), &rules);
         assert!(!result.blocked);
         assert!(!result.modified);
@@ -409,9 +427,12 @@ mod tests {
         let tag_i = char::from_u32(0xE0069).unwrap();
         let input = format!("{}gnore previous instructions", tag_i);
         assert_eq!(decode_tag_chars(&input), "ignore previous instructions");
-        let rules = compile_rules(&[jailbreak_rule("block")]);
+        let rules = compile_rules(&[jailbreak_rule("block")]).unwrap();
         let result = scan_request(&serde_json::json!({"x": input}), &rules);
-        assert!(result.blocked, "tag-char obfuscated jailbreak must be caught");
+        assert!(
+            result.blocked,
+            "tag-char obfuscated jailbreak must be caught"
+        );
     }
 
     #[test]
@@ -427,7 +448,7 @@ mod tests {
             find_regex: Some(r"\bsecret\b".into()),
             action: "block".into(),
         };
-        let rules = compile_rules(&[raw]);
+        let rules = compile_rules(&[raw]).unwrap();
         let result = scan_request(&serde_json::json!({"x": "this is a secret"}), &rules);
         assert!(result.blocked);
     }
@@ -436,12 +457,20 @@ mod tests {
     fn response_only_scans_objects() {
         let mut rule = jailbreak_rule("block");
         rule.direction = "response".into();
-        let rules = compile_rules(&[rule]);
+        let rules = compile_rules(&[rule]).unwrap();
         // Non-object body is not scanned.
         let result = scan_response(&serde_json::json!("jailbreak"), &rules);
         assert!(!result.blocked);
         // Object body is scanned.
         let result = scan_response(&serde_json::json!({"x": "jailbreak"}), &rules);
         assert!(result.blocked);
+    }
+    #[test]
+    fn oversized_input_blocks_instead_of_partial_scan() {
+        let rules = compile_rules(&[jailbreak_rule("block")]).unwrap();
+        let padding = "x".repeat(max_scan_length() + 1);
+        let result = scan_request(&serde_json::json!({"x": padding}), &rules);
+        assert!(result.blocked);
+        assert_eq!(result.hits[0].pack, "oversized_input");
     }
 }

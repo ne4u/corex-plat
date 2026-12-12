@@ -454,6 +454,7 @@ class Settings(BaseSettings):
     MCP_METRICS_SAMPLE_INTERVAL_SECONDS: int = 30
     MCP_METRICS_RETENTION_DAYS: int = 7
     MCP_SECRETS_KEY: str | None = None  # 32+ byte key for Fernet; separate from SECRET_KEY
+    MCP_ADMIN_TOKEN: str | None = None  # shared bearer token for gateway admin /status and /metrics
     MCP_JWT_ISSUER: str | None = None
     MCP_JWT_AUDIENCE: str | None = None
     MCP_JWT_JWKS_URL: str | None = None

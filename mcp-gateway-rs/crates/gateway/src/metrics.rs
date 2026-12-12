@@ -9,7 +9,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 /// Latency histogram bucket boundaries in milliseconds.
-const LATENCY_BUCKETS: &[f64] = &[1.0, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 5000.0];
+const LATENCY_BUCKETS: &[f64] = &[
+    1.0, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 5000.0,
+];
 
 #[derive(Clone)]
 pub struct Metrics {
@@ -49,26 +51,53 @@ impl Metrics {
             auth_cache_hits_total: Arc::new(AtomicU64::new(0)),
             auth_cache_misses_total: Arc::new(AtomicU64::new(0)),
             latency_buckets: Arc::new([
-                AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0),
-                AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0),
-                AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0),
-                AtomicU64::new(0), AtomicU64::new(0),
+                AtomicU64::new(0),
+                AtomicU64::new(0),
+                AtomicU64::new(0),
+                AtomicU64::new(0),
+                AtomicU64::new(0),
+                AtomicU64::new(0),
+                AtomicU64::new(0),
+                AtomicU64::new(0),
+                AtomicU64::new(0),
+                AtomicU64::new(0),
+                AtomicU64::new(0),
             ]),
             latency_sum: Arc::new(AtomicU64::new(0)),
             latency_count: Arc::new(AtomicU64::new(0)),
         }
     }
 
-    pub fn inc_requests(&self) { self.requests_total.fetch_add(1, Ordering::Relaxed); }
-    pub fn inc_auth_success(&self) { self.auth_success_total.fetch_add(1, Ordering::Relaxed); }
-    pub fn inc_auth_failure(&self) { self.auth_failure_total.fetch_add(1, Ordering::Relaxed); }
-    pub fn inc_policy_denied(&self) { self.policy_denied_total.fetch_add(1, Ordering::Relaxed); }
-    pub fn inc_rate_limited(&self) { self.rate_limited_total.fetch_add(1, Ordering::Relaxed); }
-    pub fn inc_dlp_blocked(&self) { self.dlp_blocked_total.fetch_add(1, Ordering::Relaxed); }
-    pub fn inc_guardrail_blocked(&self) { self.guardrail_blocked_total.fetch_add(1, Ordering::Relaxed); }
-    pub fn inc_upstream_errors(&self) { self.upstream_errors_total.fetch_add(1, Ordering::Relaxed); }
-    pub fn inc_tools_listed(&self) { self.tools_listed_total.fetch_add(1, Ordering::Relaxed); }
-    pub fn inc_tools_called(&self) { self.tools_called_total.fetch_add(1, Ordering::Relaxed); }
+    pub fn inc_requests(&self) {
+        self.requests_total.fetch_add(1, Ordering::Relaxed);
+    }
+    pub fn inc_auth_success(&self) {
+        self.auth_success_total.fetch_add(1, Ordering::Relaxed);
+    }
+    pub fn inc_auth_failure(&self) {
+        self.auth_failure_total.fetch_add(1, Ordering::Relaxed);
+    }
+    pub fn inc_policy_denied(&self) {
+        self.policy_denied_total.fetch_add(1, Ordering::Relaxed);
+    }
+    pub fn inc_rate_limited(&self) {
+        self.rate_limited_total.fetch_add(1, Ordering::Relaxed);
+    }
+    pub fn inc_dlp_blocked(&self) {
+        self.dlp_blocked_total.fetch_add(1, Ordering::Relaxed);
+    }
+    pub fn inc_guardrail_blocked(&self) {
+        self.guardrail_blocked_total.fetch_add(1, Ordering::Relaxed);
+    }
+    pub fn inc_upstream_errors(&self) {
+        self.upstream_errors_total.fetch_add(1, Ordering::Relaxed);
+    }
+    pub fn inc_tools_listed(&self) {
+        self.tools_listed_total.fetch_add(1, Ordering::Relaxed);
+    }
+    pub fn inc_tools_called(&self) {
+        self.tools_called_total.fetch_add(1, Ordering::Relaxed);
+    }
 
     /// Shared counter the async event logger bumps when its queue overflows.
     pub fn events_dropped_counter(&self) -> Arc<AtomicU64> {
@@ -77,21 +106,24 @@ impl Metrics {
 
     /// Shared counters the auth cache bumps on hit/miss.
     pub fn auth_cache_counters(&self) -> (Arc<AtomicU64>, Arc<AtomicU64>) {
-        (self.auth_cache_hits_total.clone(), self.auth_cache_misses_total.clone())
+        (
+            self.auth_cache_hits_total.clone(),
+            self.auth_cache_misses_total.clone(),
+        )
     }
 
     /// Observe a tools/call latency in milliseconds.
     pub fn observe_latency(&self, latency_ms: u64) {
         self.latency_sum.fetch_add(latency_ms, Ordering::Relaxed);
         self.latency_count.fetch_add(1, Ordering::Relaxed);
-        // Increment the appropriate cumulative bucket.
+        // Prometheus histogram buckets are cumulative: every observation at or
+        // below a boundary increments that bucket, and every observation also
+        // increments +Inf.
         for (i, &boundary) in LATENCY_BUCKETS.iter().enumerate() {
             if (latency_ms as f64) <= boundary {
                 self.latency_buckets[i].fetch_add(1, Ordering::Relaxed);
-                return;
             }
         }
-        // +Inf bucket.
         self.latency_buckets[LATENCY_BUCKETS.len()].fetch_add(1, Ordering::Relaxed);
     }
 
@@ -99,19 +131,58 @@ impl Metrics {
     pub fn render(&self) -> String {
         let mut out = String::new();
         let counters = [
-            ("mcp_gateway_requests_total", self.requests_total.load(Ordering::Relaxed)),
-            ("mcp_gateway_auth_success_total", self.auth_success_total.load(Ordering::Relaxed)),
-            ("mcp_gateway_auth_failure_total", self.auth_failure_total.load(Ordering::Relaxed)),
-            ("mcp_gateway_policy_denied_total", self.policy_denied_total.load(Ordering::Relaxed)),
-            ("mcp_gateway_rate_limited_total", self.rate_limited_total.load(Ordering::Relaxed)),
-            ("mcp_gateway_dlp_blocked_total", self.dlp_blocked_total.load(Ordering::Relaxed)),
-            ("mcp_gateway_guardrail_blocked_total", self.guardrail_blocked_total.load(Ordering::Relaxed)),
-            ("mcp_gateway_upstream_errors_total", self.upstream_errors_total.load(Ordering::Relaxed)),
-            ("mcp_gateway_tools_listed_total", self.tools_listed_total.load(Ordering::Relaxed)),
-            ("mcp_gateway_tools_called_total", self.tools_called_total.load(Ordering::Relaxed)),
-            ("mcp_gateway_events_dropped_total", self.events_dropped_total.load(Ordering::Relaxed)),
-            ("mcp_gateway_auth_cache_hits_total", self.auth_cache_hits_total.load(Ordering::Relaxed)),
-            ("mcp_gateway_auth_cache_misses_total", self.auth_cache_misses_total.load(Ordering::Relaxed)),
+            (
+                "mcp_gateway_requests_total",
+                self.requests_total.load(Ordering::Relaxed),
+            ),
+            (
+                "mcp_gateway_auth_success_total",
+                self.auth_success_total.load(Ordering::Relaxed),
+            ),
+            (
+                "mcp_gateway_auth_failure_total",
+                self.auth_failure_total.load(Ordering::Relaxed),
+            ),
+            (
+                "mcp_gateway_policy_denied_total",
+                self.policy_denied_total.load(Ordering::Relaxed),
+            ),
+            (
+                "mcp_gateway_rate_limited_total",
+                self.rate_limited_total.load(Ordering::Relaxed),
+            ),
+            (
+                "mcp_gateway_dlp_blocked_total",
+                self.dlp_blocked_total.load(Ordering::Relaxed),
+            ),
+            (
+                "mcp_gateway_guardrail_blocked_total",
+                self.guardrail_blocked_total.load(Ordering::Relaxed),
+            ),
+            (
+                "mcp_gateway_upstream_errors_total",
+                self.upstream_errors_total.load(Ordering::Relaxed),
+            ),
+            (
+                "mcp_gateway_tools_listed_total",
+                self.tools_listed_total.load(Ordering::Relaxed),
+            ),
+            (
+                "mcp_gateway_tools_called_total",
+                self.tools_called_total.load(Ordering::Relaxed),
+            ),
+            (
+                "mcp_gateway_events_dropped_total",
+                self.events_dropped_total.load(Ordering::Relaxed),
+            ),
+            (
+                "mcp_gateway_auth_cache_hits_total",
+                self.auth_cache_hits_total.load(Ordering::Relaxed),
+            ),
+            (
+                "mcp_gateway_auth_cache_misses_total",
+                self.auth_cache_misses_total.load(Ordering::Relaxed),
+            ),
         ];
         for (name, value) in &counters {
             out.push_str(&format!("# TYPE {name} counter\n{name} {value}\n"));
@@ -132,7 +203,9 @@ impl Metrics {
             "mcp_gateway_tools_call_latency_ms_bucket{{le=\"+Inf\"}} {inf_count}\n"
         ));
         out.push_str(&format!("mcp_gateway_tools_call_latency_ms_sum {sum}\n"));
-        out.push_str(&format!("mcp_gateway_tools_call_latency_ms_count {count}\n"));
+        out.push_str(&format!(
+            "mcp_gateway_tools_call_latency_ms_count {count}\n"
+        ));
 
         out
     }
@@ -212,17 +285,17 @@ mod tests {
     #[test]
     fn latency_histogram_buckets() {
         let m = Metrics::new();
-        m.observe_latency(5);   // <= 5ms bucket
-        m.observe_latency(50);  // <= 50ms bucket
+        m.observe_latency(5); // <= 5ms bucket
+        m.observe_latency(50); // <= 50ms bucket
         m.observe_latency(500); // <= 500ms bucket
         m.observe_latency(9999); // +Inf bucket
         let output = m.render();
         assert!(output.contains("mcp_gateway_tools_call_latency_ms_count 4"));
         assert!(output.contains("mcp_gateway_tools_call_latency_ms_sum 10554"));
-        assert!(output.contains("le=\"5\""));
-        assert!(output.contains("le=\"50\""));
-        assert!(output.contains("le=\"500\""));
-        assert!(output.contains("le=\"+Inf\""));
+        assert!(output.contains("le=\"5\"} 1"));
+        assert!(output.contains("le=\"50\"} 2"));
+        assert!(output.contains("le=\"500\"} 3"));
+        assert!(output.contains("le=\"+Inf\"} 4"));
     }
 
     #[test]

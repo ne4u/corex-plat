@@ -34,6 +34,8 @@ data:
   ACME_CHALLENGE_BACKEND_PORT: "80"
   MCP_GATEWAY_RS_INTERNAL_HOST: "{{ if .Values.mcpGateway.enabled }}127.0.0.1{{ end }}"
   MCP_GATEWAY_RS_INTERNAL_PORT: "{{ if .Values.mcpGateway.enabled }}8089{{ end }}"
+  MCP_TRUSTED_PROXY_CIDRS: {{ .Values.mcpGateway.trustedProxyCidrs | default "127.0.0.1/32,::1/128" | quote }}
+  MCP_XFF_TRUSTED_HOPS: {{ .Values.mcpGateway.xffTrustedHops | default "0" | quote }}
   MCP_SERVER_INTERNAL_HOST: "{{ if .Values.mcpServer.enabled }}127.0.0.1{{ end }}"
   # mcp-server proxies tool calls to the api sidecar (pod-local HTTPS; the
   # internal cert is written to the shared certs volume and doubles as CA).

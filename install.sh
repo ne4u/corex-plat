@@ -526,7 +526,7 @@ create_or_update_env() {
 
         for key in \
             SECRET_KEY POSTGRES_PASSWORD VALKEY_PASSWORD DATAPLANE_API_PASSWORD \
-            CAP_ADMIN_KEY MCP_SECRETS_KEY COREX_MCP_TOKEN MCP_SERVICE_TOKEN VECTOR_SECRETS_KEY
+            CAP_ADMIN_KEY MCP_SECRETS_KEY MCP_ADMIN_TOKEN COREX_MCP_TOKEN MCP_SERVICE_TOKEN VECTOR_SECRETS_KEY
         do
             provided=$(provided_env_value "$key")
             if [ -n "$provided" ]; then
@@ -568,6 +568,20 @@ create_or_update_env() {
         log "Using existing .env file; existing secrets and values will be preserved."
         migrate_renamed_env_keys "$env_file"
         append_missing_env_keys "$example" "$env_file"
+
+        # New shared secrets introduced by upgrades should not remain empty:
+        # the gateway correctly fails closed in that state, but then the
+        # control plane cannot read /status or metrics until the operator acts.
+        provided=$(provided_env_value MCP_ADMIN_TOKEN)
+        if [ -n "$provided" ]; then
+            value="$provided"
+        else
+            value=$(random_hex 32)
+        fi
+        if [ -z "$(env_get MCP_ADMIN_TOKEN "$env_file")" ]; then
+            set_env MCP_ADMIN_TOKEN "$value" "$env_file"
+            log "Generated missing MCP_ADMIN_TOKEN in $env_file"
+        fi
     fi
 
     normalize_data_dir

@@ -12,10 +12,12 @@ The bundle contains everything the gateway needs to operate:
 """
 
 import hashlib
-import hmac
 import json
 import logging
 import os
+import stat
+import tempfile
+from datetime import UTC
 
 from sqlalchemy.orm import Session
 
@@ -31,7 +33,15 @@ from ..models.models import (
     McpSkillVersion,
     Team,
 )
-from ..services.mcp_secrets import _get_fernet, decrypt_secret
+from ..models.security import (
+    AsnList,
+    GeoList,
+    Ja4List,
+    NetworkList,
+    PatternList,
+)
+from ..services.mcp_regex import validate_rust_compatible_regex
+from ..services.mcp_secrets import _get_fernet, decrypt_secret, has_secrets_key
 from ..services.settings import get_setting
 
 logger = logging.getLogger(__name__)
@@ -39,9 +49,11 @@ settings = get_settings()
 
 
 def _serialize_datetime(dt) -> str | None:
-    """Serialize a datetime to ISO format string, or None."""
+    """Serialize a datetime as RFC3339, treating DB-naive values as UTC."""
     if dt is None:
         return None
+    if getattr(dt, "tzinfo", None) is None:
+        dt = dt.replace(tzinfo=UTC)
     return dt.isoformat()
 
 
@@ -235,6 +247,10 @@ def _build_policy_dict(policy: McpPolicy) -> dict:
 
 def _build_dlp_rule_dict(rule: McpDlpRule) -> dict:
     """Build a DLP rule dict for the config bundle."""
+    if rule.detector == "custom":
+        error, _ = validate_rust_compatible_regex(rule.find_regex or "", "i")
+        if error:
+            raise ValueError(f"enabled MCP DLP rule {rule.id} has a Rust-incompatible regex: {error}")
     return {
         "id": rule.id,
         "team_id": rule.team_id,
@@ -253,6 +269,10 @@ def _build_dlp_rule_dict(rule: McpDlpRule) -> dict:
 
 def _build_guardrail_dict(gr: McpGuardrail) -> dict:
     """Build a guardrail dict for the config bundle."""
+    if gr.pack == "custom":
+        error, _ = validate_rust_compatible_regex(gr.find_regex or "", "im")
+        if error:
+            raise ValueError(f"enabled MCP guardrail {gr.id} has a Rust-incompatible regex: {error}")
     return {
         "id": gr.id,
         "team_id": gr.team_id,
@@ -287,6 +307,29 @@ def _build_skill_dict(skill: McpSkill, published_version: McpSkillVersion | None
         d["published_frontmatter"] = published_version.frontmatter
         d["published_files"] = published_version.files
     return d
+
+
+def _build_security_lists(db: Session) -> dict:
+    """Export security-list contents referenced by MCP policy expressions.
+
+    The Rust policy engine evaluates `$network:name`, `$asn:name`, `$geo:name`,
+    `$ja4:name`, and `$pattern:name` locally. Omitting the contents would make
+    every such list reference fail closed, so the authoritative database rows
+    must travel inside the authenticated bundle.
+    """
+
+    def export(model):
+        return {
+            lst.name: sorted(entry.value for entry in lst.entries) for lst in db.query(model).order_by(model.name).all()
+        }
+
+    return {
+        "network": export(NetworkList),
+        "asn": export(AsnList),
+        "geo": export(GeoList),
+        "ja4": export(Ja4List),
+        "pattern": export(PatternList),
+    }
 
 
 def build_config_bundle(db: Session) -> dict:
@@ -365,6 +408,7 @@ def build_config_bundle(db: Session) -> dict:
         "concurrent_limit": concurrent_limit,
         "catalog_refresh_seconds": settings.MCP_CATALOG_REFRESH_SECONDS,
         "team_rpm_overrides": _build_team_rpm_overrides(db, teams),
+        "security_lists": _build_security_lists(db),
     }
 
     return bundle
@@ -407,28 +451,115 @@ def _build_team_rpm_overrides(db: Session, teams: list[Team]) -> dict:
 
 
 def _sign_bundle(bundle: dict) -> dict:
-    """Sign the config bundle with HMAC-SHA256 if signing key is configured."""
-    signing_key = os.environ.get("MCP_CONFIG_SIGNING_KEY", "")
-    if not signing_key:
+    """Sign the config bundle for the Rust gateway when MCP_SECRETS_KEY is set.
+
+    The Rust gateway derives its HMAC key with HKDF-SHA256
+    (info=b"mcp-gateway-sig") and verifies the compact canonical JSON with all
+    signature fields removed. Do not use the legacy direct-key `_signature`
+    format here: it is not accepted as a substitute in production bundles.
+    """
+    if not has_secrets_key():
         return bundle
-    # Sign the JSON without the _signature field
-    payload = json.dumps(bundle, sort_keys=True, default=str).encode("utf-8")
-    signature = hmac.new(signing_key.encode("utf-8"), payload, hashlib.sha256).hexdigest()
-    bundle["_signature"] = signature
+    from .mcp_secrets import canonical_bundle_json, normalize_bundle_json_numbers, sign_bundle_aesgcm
+
+    bundle = normalize_bundle_json_numbers(bundle)
+    bundle.pop("_sig", None)
+    bundle.pop("_signature", None)
+    bundle["_sig"] = sign_bundle_aesgcm(canonical_bundle_json(bundle))
     return bundle
 
 
 def _encrypt_bundle_bytes(data: bytes) -> bytes:
-    """Encrypt config bundle bytes with Fernet if encryption key is configured.
+    """Encrypt config bundle bytes with Fernet when a key is configured.
 
-    Returns plaintext bytes if no key is set (backward compat).
+    Plaintext is only returned in explicit key-less development mode. Once
+    MCP_SECRETS_KEY is configured, encryption failures must abort the write:
+    silently falling back to plaintext would both expose secrets and be
+    rejected by the Rust gateway's authenticated loader.
     """
-    try:
-        f = _get_fernet()
-        return f.encrypt(data)
-    except Exception as e:
-        logger.warning("Config bundle encryption failed (writing plaintext): %s", e)
+    if not has_secrets_key():
         return data
+    return _get_fernet().encrypt(data)
+
+
+MCP_GATEWAY_GROUP_ID = 10001
+
+
+def _secure_shared_mcp_dir(config_dir: str) -> None:
+    """Give the non-root Rust gateway group access to the shared MCP directory.
+
+    The backend container currently runs as root while the Rust gateway runs as
+    uid/gid 10001. Keep the directory group-writeable (and setgid) so the
+    gateway can create/rotate its event log, while remaining inaccessible to
+    unrelated users. Non-root development installs cannot chown and simply skip
+    this normalization; local permissions are already user-correct there.
+    """
+    if not config_dir or not hasattr(os, "geteuid") or os.geteuid() != 0:
+        return
+    try:
+        os.chown(config_dir, -1, MCP_GATEWAY_GROUP_ID)
+        os.chmod(config_dir, 0o2770)
+        for name in ("events.ndjson", "events.ndjson.1"):
+            _secure_shared_file_no_follow(os.path.join(config_dir, name), MCP_GATEWAY_GROUP_ID)
+    except OSError as e:
+        logger.warning("Failed to normalize MCP shared directory permissions: %s", e)
+
+
+def _secure_shared_file_no_follow(path: str, gid: int) -> None:
+    """Normalize one event-log file without following symlinks or hard links.
+
+    The shared directory is writable by the non-root gateway uid. Opening with
+    O_NOFOLLOW and then using fchown/fchmod ensures a replaced symlink cannot
+    make the root-owned backend chmod/chown an arbitrary host file. Skipping
+    multi-linked regular files avoids the same ambiguity for hard links.
+    """
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except FileNotFoundError:
+        return
+    except OSError as e:
+        logger.warning("Skipping insecure MCP event log path %s: %s", path, e)
+        return
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            logger.warning("Skipping insecure MCP event log path %s: not a single-link regular file", path)
+            return
+        if hasattr(os, "fchown"):
+            os.fchown(fd, -1, gid)
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, 0o660)
+    finally:
+        os.close(fd)
+
+
+def _write_file_atomically(path: str, data: bytes, mode: int = 0o640) -> None:
+    """Write a file atomically without path-based chmod/follow races.
+
+    The shared MCP directory is writable by the non-root gateway user. A random
+    mkstemp name plus fchmod on the open descriptor prevents a pre-created or
+    swapped symlink at a predictable temporary path from redirecting root's
+    write or permission change outside the directory.
+    """
+    directory = os.path.dirname(path) or "."
+    basename = os.path.basename(path)
+    fd, tmp_path = tempfile.mkstemp(prefix=f".{basename}.", dir=directory)
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        try:
+            os.unlink(tmp_path)
+        except FileNotFoundError:
+            pass
+        raise
 
 
 def write_config_bundle(db: Session) -> str:
@@ -446,6 +577,7 @@ def write_config_bundle(db: Session) -> str:
     config_dir = os.path.dirname(config_path)
     if config_dir:
         os.makedirs(config_dir, exist_ok=True)
+        _secure_shared_mcp_dir(config_dir)
 
     # Serialize and encrypt.  Use sort_keys so the bundle is byte-for-byte
     # comparable with the .applied copy and so the on-disk file is stable.
@@ -453,10 +585,10 @@ def write_config_bundle(db: Session) -> str:
     encrypted = _encrypt_bundle_bytes(plaintext)
 
     # Write atomically (write to temp, then rename)
-    tmp_path = config_path + ".tmp"
-    with open(tmp_path, "wb") as f:
-        f.write(encrypted)
-    os.replace(tmp_path, config_path)
+    # The setgid shared directory gives this file the mcp group; keep the
+    # encrypted bundle readable by that non-root gateway user but not by
+    # unrelated users on the host.
+    _write_file_atomically(config_path, encrypted, 0o640)
 
     logger.info(
         "Wrote MCP config bundle to %s (%d servers, %d identities)",
@@ -473,20 +605,18 @@ def write_config_bundle(db: Session) -> str:
 
         if has_secrets_key():
             rust_encrypted = encrypt_bundle_aesgcm(plaintext)
-            tmp_rust = rust_path + ".tmp"
-            with open(tmp_rust, "wb") as f:
-                f.write(rust_encrypted)
-            os.replace(tmp_rust, rust_path)
+            _write_file_atomically(rust_path, rust_encrypted, 0o640)
             logger.info("Wrote Rust MCP config bundle to %s", rust_path)
         else:
             # No secrets key — write plaintext JSON for dev mode.
-            tmp_rust = rust_path + ".tmp"
-            with open(tmp_rust, "wb") as f:
-                f.write(plaintext)
-            os.replace(tmp_rust, rust_path)
+            _write_file_atomically(rust_path, plaintext, 0o640)
             logger.info("Wrote plaintext Rust MCP config bundle to %s", rust_path)
     except Exception as e:
-        logger.warning("Failed to write Rust config bundle: %s", e)
+        # The Rust bundle is the production control-plane input. Do not report
+        # a successful config write while the gateway keeps enforcing a stale
+        # bundle because its authenticated replacement could not be written.
+        logger.error("Failed to write Rust config bundle: %s", e)
+        raise
 
     return config_path
 
@@ -548,8 +678,7 @@ def write_applied_mcp_bundle(db: Session) -> None:
     applied_dir = os.path.dirname(applied_path)
     if applied_dir:
         os.makedirs(applied_dir, exist_ok=True)
-    with open(applied_path, "w") as f:
-        f.write(text)
+    _write_file_atomically(applied_path, text.encode("utf-8"), 0o640)
 
 
 def get_multi_replica_servers(db: Session) -> list[McpServer]:

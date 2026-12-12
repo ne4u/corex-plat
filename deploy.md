@@ -624,6 +624,7 @@ The stack includes an optional MCP gateway (policy/DLP/guardrails proxy) and the
    ```
    MCP_GATEWAY_ENABLED=true
    MCP_SECRETS_KEY=<python -c "import secrets; print(secrets.token_urlsafe(32))">
+   MCP_ADMIN_TOKEN=<python -c "import secrets; print(secrets.token_urlsafe(32))">
    MCP_SELF_REGISTER=true
    COREX_MCP_TOKEN=<python -c "import secrets; print(secrets.token_urlsafe(32))">
    MCP_SERVICE_TOKEN=<python -c "import secrets; print(secrets.token_urlsafe(32))">
@@ -631,9 +632,31 @@ The stack includes an optional MCP gateway (policy/DLP/guardrails proxy) and the
 2. Rebuild: `python scripts/deploy.py --force-rebuild mcp-gateway-rs,mcp-server`
 3. The backend auto-registers the mcp-server into the gateway on startup.
 
+### Gateway hardening knobs
+
+The secure defaults require no additional configuration. Optional controls
+available through `.env` include:
+
+- `MCP_SSRF_BLOCK_PRIVATE=true` — also block RFC1918/ULA upstreams. The
+  default allows private upstreams because many MCP servers are internal, but
+  loopback, link-local/cloud-metadata, multicast, reserved, and IPv4-in-IPv6
+  transition addresses are always blocked unless a concrete IP is explicitly
+  present in `MCP_UPSTREAM_ALLOWLIST`.
+- `MCP_UPSTREAM_ALLOWLIST=host.example,10.0.0.1` — administrator exceptions
+  for otherwise blocked upstream destinations. Prefer concrete IPs; hostname
+  exceptions still receive connect-time IP filtering.
+- `MCP_REVOCATION_FAIL_CLOSED=true` or `MCP_RATELIMIT_FAIL_CLOSED=true` —
+  deny requests when the corresponding Valkey-backed control cannot be
+  evaluated. The availability-preserving default is fail-open; internet-facing
+  or high-security deployments should prefer fail-closed revocation.
+- `MCP_MAX_SESSIONS_PER_IDENTITY=100` — bound concurrent gateway sessions per
+  identity.
+- `MCP_XFF_TRUSTED_HOPS=0` — number of right-most X-Forwarded-For entries
+  supplied by trusted proxies to discard when deriving the client IP.
+
 ### Access after deploy
 
-- **MCP Gateway:** `http://<host>:8081/mcp` (tools appear as `corex-manager__*`)
+- **MCP Gateway:** `http://<host>:8089/mcp` (tools appear as `corex-manager--*`)
 - **MCP Server (direct):** `http://<host>:8082/mcp` (bare tool names; requires `Authorization: Bearer <COREX_MCP_TOKEN>`)
 
 ### Connecting AI CLI agents

@@ -68,7 +68,10 @@ impl CircuitBreaker {
     pub fn record_failure(&self, server_id: i64) {
         let now = now_secs();
         let mut states = self.states.lock();
-        let s = states.entry(server_id).or_insert(CbState { failures: 0, open_until: 0.0 });
+        let s = states.entry(server_id).or_insert(CbState {
+            failures: 0,
+            open_until: 0.0,
+        });
         s.failures += 1;
         if s.failures >= self.failure_threshold {
             s.open_until = now + self.reset_seconds;

@@ -81,8 +81,8 @@ impl EventLogger {
     /// Construct a logger whose dropped-event counter is shared (e.g. with
     /// the metrics registry so `/metrics` can report it).
     pub fn with_drop_counter(dropped: Arc<AtomicU64>) -> Self {
-        let path_str =
-            std::env::var("MCP_EVENTS_LOG_PATH").unwrap_or_else(|_| "data/mcp/events.ndjson".into());
+        let path_str = std::env::var("MCP_EVENTS_LOG_PATH")
+            .unwrap_or_else(|_| "data/mcp/events.ndjson".into());
         let cfg = WriterConfig {
             path: PathBuf::from(&path_str),
             rotated_path: PathBuf::from(format!("{path_str}.1")),
@@ -99,9 +99,10 @@ impl EventLogger {
             .and_then(|v| v.parse().ok())
             .unwrap_or(DEFAULT_QUEUE_SIZE);
         let (tx, rx) = mpsc::sync_channel::<String>(queue_size.max(1));
+        let writer_dropped = dropped.clone();
         std::thread::Builder::new()
             .name("mcp-event-writer".into())
-            .spawn(move || writer_loop(rx, cfg))
+            .spawn(move || writer_loop(rx, cfg, writer_dropped))
             .expect("failed to spawn MCP event writer thread");
         Self {
             tx,
@@ -150,7 +151,7 @@ impl EventLogger {
 
 /// Dedicated writer: drains the channel in batches, keeps the file open via a
 /// buffered writer, and rotates to `.1` when the active file exceeds max_bytes.
-fn writer_loop(rx: mpsc::Receiver<String>, cfg: WriterConfig) {
+fn writer_loop(rx: mpsc::Receiver<String>, cfg: WriterConfig, dropped: Arc<AtomicU64>) {
     let mut current_size = std::fs::metadata(&cfg.path).map(|m| m.len()).unwrap_or(0);
     let mut file: Option<BufWriter<std::fs::File>> = None;
 
@@ -177,23 +178,33 @@ fn writer_loop(rx: mpsc::Receiver<String>, cfg: WriterConfig) {
             if let Some(parent) = cfg.path.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
-            file = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&cfg.path)
-                .ok()
-                .map(BufWriter::new);
+            let mut open_options = std::fs::OpenOptions::new();
+            open_options.create(true).append(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                open_options.mode(0o640);
+            }
+            file = open_options.open(&cfg.path).ok().map(BufWriter::new);
             if file.is_none() {
                 tracing::warn!("Failed to open MCP event log: {}", cfg.path.display());
+                dropped.fetch_add(batch.len() as u64, Ordering::Relaxed);
+                continue;
             }
         }
 
         if let Some(f) = file.as_mut() {
+            let mut write_failed = false;
             for line in &batch {
                 if let Err(e) = f.write_all(line.as_bytes()) {
                     tracing::warn!("Failed to write MCP event log: {e}");
+                    write_failed = true;
                     break;
                 }
+            }
+            if write_failed {
+                dropped.fetch_add(batch.len() as u64, Ordering::Relaxed);
+                continue;
             }
             // Flush per batch: at this point the channel is empty so this is
             // the lowest-latency point that still amortizes syscalls.
@@ -216,6 +227,8 @@ impl Default for EventLogger {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn sample_event() -> Event {
         Event {
@@ -264,6 +277,7 @@ mod tests {
 
     #[test]
     fn writes_lines_through_channel() {
+        let _guard = ENV_LOCK.lock().unwrap();
         let dir = std::env::temp_dir().join(format!("mcp-events-{}", std::process::id()));
         let path = dir.join("events.ndjson");
         let _ = std::fs::remove_dir_all(&dir);
@@ -275,13 +289,17 @@ mod tests {
         logger.log(sample_event());
         drop(logger); // closes channel → writer flushes and exits
 
+        // Wait for both logical lines rather than merely a non-empty file:
+        // the writer can flush a first one-line batch before the second event
+        // reaches the channel, so a non-empty check alone is inherently racy.
+        let mut content = String::new();
         for _ in 0..100 {
-            if std::fs::metadata(&path).map(|m| m.len() > 0).unwrap_or(false) {
+            content = std::fs::read_to_string(&path).unwrap_or_default();
+            if content.lines().count() == 2 {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        let content = std::fs::read_to_string(&path).unwrap();
         let lines: Vec<&str> = content.lines().collect();
         assert_eq!(lines.len(), 2);
         for line in lines {
@@ -292,6 +310,7 @@ mod tests {
 
     #[test]
     fn full_channel_drops_and_counts() {
+        let _guard = ENV_LOCK.lock().unwrap();
         let dir = std::env::temp_dir().join(format!("mcp-events-full-{}", std::process::id()));
         let path = dir.join("events.ndjson");
         let _ = std::fs::remove_dir_all(&dir);
@@ -314,6 +333,7 @@ mod tests {
 
     #[test]
     fn dropped_events_record_alert() {
+        let _guard = ENV_LOCK.lock().unwrap();
         let dir = std::env::temp_dir().join(format!("mcp-events-alert-{}", std::process::id()));
         let path = dir.join("events.ndjson");
         let _ = std::fs::remove_dir_all(&dir);
@@ -322,8 +342,7 @@ mod tests {
 
         let dropped = Arc::new(AtomicU64::new(0));
         let alerter = crate::alerting::Alerter::new();
-        let logger =
-            EventLogger::with_drop_counter(dropped.clone()).with_alerter(alerter.clone());
+        let logger = EventLogger::with_drop_counter(dropped.clone()).with_alerter(alerter.clone());
         for _ in 0..1000 {
             logger.log(sample_event());
         }
@@ -342,6 +361,7 @@ mod tests {
 
     #[test]
     fn rotates_to_dot_one() {
+        let _guard = ENV_LOCK.lock().unwrap();
         let dir = std::env::temp_dir().join(format!("mcp-events-rot-{}", std::process::id()));
         let path = dir.join("events.ndjson");
         let rotated = dir.join("events.ndjson.1");
@@ -363,9 +383,16 @@ mod tests {
                 logger.log(sample_event());
             }
         }
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        let mut rotated_exists = false;
+        for _ in 0..100 {
+            if rotated.exists() {
+                rotated_exists = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         assert!(
-            rotated.exists(),
+            rotated_exists,
             "rotation must produce {} — dir: {:?}",
             rotated.display(),
             std::fs::read_dir(&dir).map(|d| d.collect::<Vec<_>>())

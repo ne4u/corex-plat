@@ -21,15 +21,42 @@ pub struct PackPatterns {
 
 /// Built-in DLP detectors (ids + patterns match `shared/dlp_core.py`).
 pub static DETECTORS: &[DetectorPattern] = &[
-    DetectorPattern { id: "email", regex: r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b" },
-    DetectorPattern { id: "phone", regex: r"\b(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b" },
-    DetectorPattern { id: "ssn", regex: r"\b\d{3}-\d{2}-\d{4}\b" },
-    DetectorPattern { id: "credit_card", regex: r"\b(?:\d[ -]*?){13,19}\b" },
-    DetectorPattern { id: "ip", regex: r"\b(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\b" },
-    DetectorPattern { id: "aws_key", regex: r"\bAKIA[0-9A-Z]{16}\b" },
-    DetectorPattern { id: "private_key", regex: r"-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----" },
-    DetectorPattern { id: "github_token", regex: r"\bgh[pousr]_[A-Za-z0-9]{36}\b" },
-    DetectorPattern { id: "slack_token", regex: r"\bxox[baprs]-[A-Za-z0-9-]+\b" },
+    DetectorPattern {
+        id: "email",
+        regex: r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b",
+    },
+    DetectorPattern {
+        id: "phone",
+        regex: r"\b(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b",
+    },
+    DetectorPattern {
+        id: "ssn",
+        regex: r"\b\d{3}-\d{2}-\d{4}\b",
+    },
+    DetectorPattern {
+        id: "credit_card",
+        regex: r"\b(?:\d[ -]*?){13,19}\b",
+    },
+    DetectorPattern {
+        id: "ip",
+        regex: r"\b(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\b",
+    },
+    DetectorPattern {
+        id: "aws_key",
+        regex: r"\bAKIA[0-9A-Z]{16}\b",
+    },
+    DetectorPattern {
+        id: "private_key",
+        regex: r"-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----",
+    },
+    DetectorPattern {
+        id: "github_token",
+        regex: r"\bgh[pousr]_[A-Za-z0-9]{36}\b",
+    },
+    DetectorPattern {
+        id: "slack_token",
+        regex: r"\bxox[baprs]-[A-Za-z0-9-]+\b",
+    },
 ];
 
 /// Built-in guardrail packs (ids + patterns match `shared/guardrails_core.py`).

@@ -16,7 +16,9 @@ import hashlib
 import hmac as _hmac
 import json
 import logging
+import math
 import os
+from decimal import Decimal
 
 from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives import hashes
@@ -143,7 +145,96 @@ def verify_bundle_sig_aesgcm(canonical_json: bytes, expected_hex: str) -> bool:
     return _hmac.compare_digest(computed, expected_hex)
 
 
+def normalize_bundle_json_numbers(value):
+    """Validate/normalize a bundle tree for canonical JSON serialization.
+
+    Tuples become arrays and non-string mapping keys are stringified just as
+    JSON serialization would. Integers outside serde_json's native i64/u64
+    range and non-finite floats are rejected because the Rust gateway cannot
+    round-trip them as ordinary JSON numbers.
+    """
+    if isinstance(value, bool) or value is None or isinstance(value, str):
+        return value
+    if isinstance(value, int):
+        if -(2**63) <= value <= 2**64 - 1:
+            return value
+        raise ValueError("config bundle integer is outside serde_json's i64/u64 range")
+    if isinstance(value, float):
+        if math.isfinite(value):
+            return value
+        raise ValueError("config bundle numbers must be finite JSON values")
+    if isinstance(value, list):
+        return [normalize_bundle_json_numbers(v) for v in value]
+    if isinstance(value, tuple):
+        return [normalize_bundle_json_numbers(v) for v in value]
+    if isinstance(value, dict):
+        return {str(k): normalize_bundle_json_numbers(v) for k, v in value.items()}
+    raise TypeError(f"unsupported config bundle value type: {type(value).__name__}")
+
+
+def _serde_json_float(value: float) -> str:
+    """Format a finite f64 the way serde_json/zmij serializes it.
+
+    Python's repr/json float spelling differs in the fixed/scientific cutoff
+    for exponent -5 and pads one-digit exponents (`1e-05`). serde_json uses
+    fixed notation for decimal exponents -5 through 15 and unpadded signed
+    exponents (`1e-6`, `1e+16`). Both runtimes use shortest-roundtrip digits,
+    so formatting those digits with serde_json's policy makes canonical HMAC
+    input byte-identical across the implementation boundary.
+    """
+    if value == 0.0:
+        return "-0.0" if math.copysign(1.0, value) < 0 else "0.0"
+    sign = "-" if value < 0 else ""
+    dec = Decimal(repr(abs(value))).normalize()
+    digits_tuple, exponent = dec.as_tuple().digits, dec.as_tuple().exponent
+    digits = "".join(str(d) for d in digits_tuple)
+    sci_exp = exponent + len(digits) - 1
+
+    if -5 <= sci_exp <= 15:
+        if sci_exp >= len(digits) - 1:
+            body = digits + ("0" * (sci_exp - len(digits) + 1)) + ".0"
+        elif sci_exp >= 0:
+            body = digits[: sci_exp + 1] + "." + digits[sci_exp + 1 :]
+        else:
+            body = "0." + ("0" * (-sci_exp - 1)) + digits
+        return sign + body
+
+    mantissa = digits[0] + ("." + digits[1:] if len(digits) > 1 else "")
+    exp_sign = "+" if sci_exp >= 0 else "-"
+    return f"{sign}{mantissa}e{exp_sign}{abs(sci_exp)}"
+
+
+def _canonical_json_dumps(value) -> str:
+    """Canonical JSON serializer matching the Rust gateway's serde_json output."""
+    if value is None:
+        return "null"
+    if value is True:
+        return "true"
+    if value is False:
+        return "false"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        return _serde_json_float(value)
+    if isinstance(value, str):
+        return json.dumps(value, ensure_ascii=False)
+    if isinstance(value, list):
+        return "[" + ",".join(_canonical_json_dumps(v) for v in value) + "]"
+    if isinstance(value, dict):
+        items = sorted((str(k), v) for k, v in value.items())
+        return "{" + ",".join(
+            json.dumps(k, ensure_ascii=False) + ":" + _canonical_json_dumps(v) for k, v in items
+        ) + "}"
+    raise TypeError(f"unsupported canonical JSON value type: {type(value).__name__}")
+
+
 def canonical_bundle_json(bundle: dict) -> bytes:
-    """Serialize `bundle` with sorted keys and no signature fields, for HMAC."""
+    """Serialize `bundle` exactly like Rust serde_json canonical output for HMAC.
+
+    Non-ASCII text is emitted as UTF-8 (`ensure_ascii=False`) because serde_json
+    does not use Python's default unicode escaping. Floating-point values use
+    serde_json/zmij spelling rather than Python repr spelling.
+    """
     payload = {k: v for k, v in bundle.items() if k not in ("_sig", "_signature")}
-    return json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    payload = normalize_bundle_json_numbers(payload)
+    return _canonical_json_dumps(payload).encode("utf-8")
