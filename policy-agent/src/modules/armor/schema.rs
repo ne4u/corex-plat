@@ -241,7 +241,7 @@ fn check_type(value: &serde_json::Value, type_val: &serde_json::Value) -> bool {
     match type_str {
         "string" => value.is_string(),
         "number" => value.is_number(),
-        "integer" => value.is_i64() || value.is_u64() || (value.is_f64() && value.as_f64().map_or(false, |f| f.fract() == 0.0)),
+        "integer" => value.is_i64() || value.is_u64() || (value.is_f64() && value.as_f64().is_some_and(|f| f.fract() == 0.0)),
         "boolean" => value.is_boolean(),
         "object" => value.is_object(),
         "array" => value.is_array(),
@@ -272,16 +272,21 @@ fn path_or_root(path: &str) -> String {
     }
 }
 
-/// Basic pattern matching (supports prefix*, *suffix, *contains*, and exact match).
-/// Full regex is not available in this no-std-friendly context.
+/// Match a JSON Schema `pattern` (standard regex, with safe glob fallback for
+/// legacy `*` wildcards that aren't valid regexes).
 fn match_pattern(s: &str, pattern: &str) -> bool {
-    // Simple wildcard matching
-    if pattern.starts_with('*') && pattern.ends_with('*') {
+    if pattern == "*" {
+        return true;
+    }
+    if let Ok(re) = regex::Regex::new(pattern) {
+        return re.is_match(s);
+    }
+    if pattern.starts_with('*') && pattern.ends_with('*') && pattern.len() >= 2 {
         s.contains(&pattern[1..pattern.len() - 1])
-    } else if pattern.starts_with('*') {
-        s.ends_with(&pattern[1..])
-    } else if pattern.ends_with('*') {
-        s.starts_with(&pattern[..pattern.len() - 1])
+    } else if let Some(suffix) = pattern.strip_prefix('*') {
+        s.ends_with(suffix)
+    } else if let Some(prefix) = pattern.strip_suffix('*') {
+        s.starts_with(prefix)
     } else {
         s == pattern
     }
@@ -565,5 +570,17 @@ mod tests {
         let merged = merge_schemas(&s1, &s2);
         let types = merged.get("type").unwrap().as_array().unwrap();
         assert_eq!(types.len(), 2);
+    }
+
+    #[test]
+    fn test_pattern_wildcard_and_regex() {
+        // Regression: pattern="*" previously panicked on &pattern[1..0].
+        let star = json!({"type": "string", "pattern": "*"});
+        assert!(validate(&json!("anything"), &star).valid);
+
+        // OpenAPI regex pattern support.
+        let re = json!({"type": "string", "pattern": "^[a-z0-9]+$"});
+        assert!(validate(&json!("abc123"), &re).valid);
+        assert!(!validate(&json!("ABC!"), &re).valid);
     }
 }

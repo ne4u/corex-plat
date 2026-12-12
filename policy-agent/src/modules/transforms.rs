@@ -75,9 +75,17 @@ impl CompiledRule {
             None
         };
         let token_re = if rule.transform_type == "mask" {
-            rule.token_prefix.as_deref().and_then(|prefix| {
-                Regex::new(&format!(r"{}\S{{8,512}}", regex::escape(prefix))).ok()
-            })
+            let default_prefix = if rule.token_mode.as_deref() == Some("encrypt") {
+                "ENC_"
+            } else {
+                "TOK_"
+            };
+            let prefix = rule
+                .token_prefix
+                .as_deref()
+                .filter(|p| !p.is_empty())
+                .unwrap_or(default_prefix);
+            Regex::new(&format!(r"{}[A-Za-z0-9+/=_-]{{8,512}}", regex::escape(prefix))).ok()
         } else {
             None
         };
@@ -186,10 +194,9 @@ impl Transforms {
             .unwrap_or(0);
         // Content-Length pre-check: bigger than every matching rule's
         // max → nothing would apply; don't touch the body.
-        if let Some(cl) = resp_header(req, "content-length")
+        if let Ok(cl) = resp_header(req, "content-length")
             .trim()
             .parse::<usize>()
-            .ok()
         {
             if cl > applicable_size {
                 return None;
@@ -243,7 +250,13 @@ impl Transforms {
             if work == decompressed {
                 return None; // unchanged — keep original compressed bytes
             }
-            recompress_response(&encoding, &work).or(Some(work))
+            match recompress_response(&encoding, &work) {
+                Some(recompressed) => Some(recompressed),
+                None => {
+                    warn!("transform: failed to recompress response for encoding '{encoding}'; keeping original body");
+                    None
+                }
+            }
         } else if work == body {
             None
         } else {
@@ -273,7 +286,13 @@ impl Transforms {
             }
             match rule.rule.token_mode.as_deref().unwrap_or("tokenize") {
                 "tokenize" => {
-                    let (new, c) = self.detokenize(token_re, &work).await;
+                    let prefix = rule
+                        .rule
+                        .token_prefix
+                        .as_deref()
+                        .filter(|p| !p.is_empty())
+                        .unwrap_or("TOK_");
+                    let (new, c) = self.detokenize(token_re, prefix, &work).await;
                     work = new;
                     changed |= c;
                 }
@@ -350,7 +369,13 @@ impl Transforms {
                 }
                 match rule.rule.token_mode.as_deref().unwrap_or("tokenize") {
                     "tokenize" => {
-                        let (new, c) = self.detokenize(token_re, &work).await;
+                        let prefix = rule
+                            .rule
+                            .token_prefix
+                            .as_deref()
+                            .filter(|p| !p.is_empty())
+                            .unwrap_or("TOK_");
+                        let (new, c) = self.detokenize(token_re, prefix, &work).await;
                         work = new;
                         hit |= c;
                     }
@@ -457,7 +482,7 @@ impl Transforms {
 
     /// detokenize parity — cache → Valkey GET → AES fallback.
     /// Returns (body, changed).
-    async fn detokenize(&self, token_re: &Regex, body: &[u8]) -> (Vec<u8>, bool) {
+    async fn detokenize(&self, token_re: &Regex, prefix: &str, body: &[u8]) -> (Vec<u8>, bool) {
         let Ok(body_str) = std::str::from_utf8(body) else {
             return (body.to_vec(), false);
         };
@@ -478,7 +503,10 @@ impl Transforms {
             } else {
                 fallback_key
                     .as_ref()
-                    .and_then(|k| aes_decrypt(k, token))
+                    .and_then(|k| {
+                        let b64 = token.strip_prefix(prefix).unwrap_or(token);
+                        aes_decrypt(k, b64)
+                    })
                     .and_then(|pt| String::from_utf8(pt).ok())
             };
             if let Some(orig) = resolved {
@@ -707,7 +735,7 @@ fn encrypt_mask(re: &Regex, body: &[u8], prefix: &str, key: &[u8; 32]) -> Vec<u8
     let mut result = String::with_capacity(body_str.len());
     let mut last_end = 0;
     for m in re.find_iter(body_str) {
-        if let Some(enc) = aes_encrypt(key, &body_str[m.start()..m.end()].as_bytes()) {
+        if let Some(enc) = aes_encrypt(key, &body_str.as_bytes()[m.start()..m.end()]) {
             result.push_str(&body_str[last_end..m.start()]);
             result.push_str(&format!("{}{}", prefix, enc));
             last_end = m.end();
@@ -782,7 +810,7 @@ fn inject_at_anchor(re: &Regex, inject_str: &str, position: &str, body: &[u8]) -
 enum Decoder<'a> {
     Gzip(flate2::read::GzDecoder<&'a [u8]>),
     Deflate(flate2::read::ZlibDecoder<&'a [u8]>),
-    Brotli(brotli::Decompressor<&'a [u8]>),
+    Brotli(Box<brotli::Decompressor<&'a [u8]>>),
     Zstd(zstd::stream::read::Decoder<'a, std::io::BufReader<&'a [u8]>>),
 }
 
@@ -813,7 +841,7 @@ fn decompress_response(encoding: &str, body: &[u8], limit: usize) -> Option<Vec<
     let mut decoder = match enc.as_str() {
         "gzip" => Decoder::Gzip(flate2::read::GzDecoder::new(body)),
         "deflate" => Decoder::Deflate(flate2::read::ZlibDecoder::new(body)),
-        "br" | "brotli" => Decoder::Brotli(brotli::Decompressor::new(body, 4096)),
+        "br" | "brotli" => Decoder::Brotli(Box::new(brotli::Decompressor::new(body, 4096))),
         "zstd" => Decoder::Zstd(zstd::stream::read::Decoder::new(body).ok()?),
         _ => return None,
     };
@@ -958,7 +986,7 @@ mod tests {
             valkey_healthy: AtomicBool::new(true),
         };
         let re = Regex::new(r"TOK_\S{8,512}").unwrap();
-        let (out, changed) = t.detokenize(&re, b"see TOK_deadbeef12345 end").await;
+        let (out, changed) = t.detokenize(&re, "TOK_", b"see TOK_deadbeef12345 end").await;
         assert!(!changed);
         assert_eq!(out, b"see TOK_deadbeef12345 end".to_vec());
     }
@@ -1040,5 +1068,36 @@ mod tests {
         let body = b"hello transform".to_vec();
         let enc = recompress_response("gzip", &body).unwrap();
         assert_eq!(decompress_response("gzip", &enc, 1 << 20).unwrap(), body);
+    }
+
+    #[tokio::test]
+    async fn detokenize_aes_fallback_strips_prefix_and_preserves_json_delimiters() {
+        let env_var = "TEST_POLICY_AGENT_FALLBACK_KEY_1";
+        let key_str = "0123456789abcdef0123456789abcdef";
+        std::env::set_var(env_var, key_str);
+        let key = get_aes_key(env_var).unwrap();
+        let enc = aes_encrypt(&key, b"alice@example.com").unwrap();
+        let rule = TransformCfg {
+            name: "mask-email".into(),
+            enabled: true,
+            transform_type: "mask".into(),
+            token_mode: Some("tokenize".into()),
+            token_prefix: Some("TOK_".into()),
+            max_body_size: 1 << 20,
+            ..Default::default()
+        };
+        let compiled = CompiledRule::compile(rule).unwrap();
+        let t = Transforms {
+            rules: vec![compiled],
+            query_rules: vec![],
+            valkey: Valkey::default(),
+            fallback_key_env: Some(env_var.into()),
+            cache: DashMap::new(),
+            valkey_healthy: AtomicBool::new(true),
+        };
+        let body = format!(r#"{{"email":"TOK_{enc}"}}"#);
+        let out = t.detokenize_request(None, body.as_bytes()).await.unwrap();
+        assert_eq!(String::from_utf8(out).unwrap(), r#"{"email":"alice@example.com"}"#);
+        std::env::remove_var(env_var);
     }
 }

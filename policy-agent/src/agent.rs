@@ -24,7 +24,7 @@ use crate::modules::bans::BanTables;
 use crate::modules::events::{Action as EvAction, EventLog};
 use crate::modules::geoip::GeoIp;
 use crate::modules::lists::Lists;
-use crate::modules::page_protect::PageProtect;
+use crate::modules::page_protect::{PageProtect, PageProtectState};
 use crate::modules::ratelimit::{RateDecision, RateLimiter};
 use crate::modules::rules::{RuleEngine, RuleHit};
 use crate::modules::transforms::{self, Transforms};
@@ -53,6 +53,9 @@ pub struct PolicyAgent {
     pushers: Mutex<Vec<ControlSender>>,
     /// Active-check state — agent-owned so reloads don't flap servers.
     pub(crate) health: Arc<crate::modules::prober::HealthRegistry>,
+    /// Page Protect runtime tables — agent-owned so bundle reloads don't
+    /// wipe validated beacon trust or in-flight cxids.
+    page_protect_state: Arc<PageProtectState>,
 }
 
 /// Everything derived from one PolicyBundle — swapped atomically on
@@ -66,12 +69,26 @@ pub(crate) struct RuntimeBundle {
     pub(crate) captcha: Captcha,
     pub(crate) transforms: Transforms,
     pub(crate) page_protect: PageProtect,
+    pub(crate) has_waf_bypass_rules: bool,
     pub(crate) prober_handles: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+}
+
+fn has_waf_bypass_rules(bundle: &PolicyBundle) -> bool {
+    use crate::config::RuleAction;
+    bundle.security_rules.iter().any(|r| {
+        r.enabled
+            && matches!(
+                r.action,
+                RuleAction::Allow | RuleAction::SkipAll | RuleAction::SkipRulesWaf
+            )
+    })
 }
 
 impl PolicyAgent {
     pub fn new(bundle: PolicyBundle, events_path: Option<&str>) -> anyhow::Result<Self> {
         let health = Arc::new(crate::modules::prober::HealthRegistry::default());
+        let page_protect_state = Arc::new(PageProtectState::default());
+        let has_waf_bypass = has_waf_bypass_rules(&bundle);
         let rt = Arc::new(RuntimeBundle {
             waf: Waf::load(&bundle)?,
             lists: Lists::load(&bundle),
@@ -79,7 +96,11 @@ impl PolicyAgent {
             armor: Armor::load(&bundle.api_armor),
             captcha: Captcha::load(&bundle.captcha, bundle.captcha.ja4_enabled),
             transforms: Transforms::load(&bundle.resp_transform),
-            page_protect: PageProtect::load(bundle.page_protect.clone()),
+            page_protect: PageProtect::load_with_state(
+                bundle.page_protect.clone(),
+                page_protect_state.clone(),
+            ),
+            has_waf_bypass_rules: has_waf_bypass,
             prober_handles: Mutex::new(crate::modules::prober::spawn(
                 &bundle.health_checks,
                 health.clone(),
@@ -93,7 +114,17 @@ impl PolicyAgent {
             limits: RateLimiter::default(),
             pushers: Mutex::new(Vec::new()),
             health,
+            page_protect_state,
         })
+    }
+
+    /// Periodic maintenance: sweep expired bans, rate-limit windows,
+    /// request UIDs, and Page Protect tables.
+    pub fn sweep(&self) {
+        self.bans.sweep();
+        self.limits.sweep(Duration::from_secs(600));
+        self.events.uids.sweep(Duration::from_secs(600));
+        self.snapshot().page_protect.sweep();
     }
 
     /// Push a CONTROL ban to every live engine conn — prunes senders
@@ -137,6 +168,7 @@ impl PolicyAgent {
     /// Swap in a new bundle (SIGHUP / apply) — old snapshot stays alive
     /// until in-flight requests drop it.
     pub fn reload(&self, bundle: PolicyBundle) -> anyhow::Result<()> {
+        let has_waf_bypass = has_waf_bypass_rules(&bundle);
         let rt = Arc::new(RuntimeBundle {
             waf: Waf::load(&bundle)?,
             lists: Lists::load(&bundle),
@@ -144,7 +176,11 @@ impl PolicyAgent {
             armor: Armor::load(&bundle.api_armor),
             captcha: Captcha::load(&bundle.captcha, bundle.captcha.ja4_enabled),
             transforms: Transforms::load(&bundle.resp_transform),
-            page_protect: PageProtect::load(bundle.page_protect.clone()),
+            page_protect: PageProtect::load_with_state(
+                bundle.page_protect.clone(),
+                self.page_protect_state.clone(),
+            ),
+            has_waf_bypass_rules: has_waf_bypass,
             prober_handles: Mutex::new(crate::modules::prober::spawn(
                 &bundle.health_checks,
                 self.health.clone(),
@@ -168,11 +204,26 @@ impl PolicyAgent {
     /// On `http-response` streams, header keys read `req-headers`
     /// (the request headers), not the response headers.
     fn rate_key(cfg: &crate::config::RateLimitCfg, req: &Request, rt: &RuntimeBundle) -> String {
+        let src_fallback = || {
+            crate::modules::rules::src_ip(req)
+                .map(|a| a.to_string())
+                .unwrap_or_default()
+        };
+        let ip_fallback = || {
+            let ip = src_fallback();
+            if ip.is_empty() { ip } else { format!("ip:{ip}") }
+        };
         match cfg.rate_key.as_str() {
             "user_id" => req_header(req, cfg.rate_header.as_deref().unwrap_or("X-User-ID"))
-                .unwrap_or_default(),
-            "header" | "api_key" => req_header(req, cfg.rate_header.as_deref().unwrap_or("X-API-Key"))
-                .unwrap_or_default(),
+                .filter(|v| !v.is_empty())
+                .map(|v| format!("h:{v}"))
+                .unwrap_or_else(ip_fallback),
+            "header" | "api_key" => {
+                req_header(req, cfg.rate_header.as_deref().unwrap_or("X-API-Key"))
+                    .filter(|v| !v.is_empty())
+                    .map(|v| format!("h:{v}"))
+                    .unwrap_or_else(ip_fallback)
+            }
             "path" => req
                 .get("uri")
                 .unwrap_or("")
@@ -183,20 +234,39 @@ impl PolicyAgent {
             "asn" => req
                 .get_ip("src-ip")
                 .and_then(|ip| rt.geoip.asn_number(&ip))
-                .map(|a| a.to_string())
-                .unwrap_or_else(|| crate::modules::rules::src_ip(req).map(|a| a.to_string()).unwrap_or_default()),
-            "ja4" => req.get("ja4").unwrap_or("").to_string(),
+                .map(|a| format!("asn:{a}"))
+                .unwrap_or_else(ip_fallback),
+            "ja4" => req
+                .get("ja4")
+                .filter(|v| !v.is_empty())
+                .map(|v| format!("ja4:{v}"))
+                .unwrap_or_else(ip_fallback),
             // graphql_operation + unknowns: src fallback (graphql op
             // extraction lands with the api-armor stage).
-            _ => crate::modules::rules::src_ip(req).map(|a| a.to_string()).unwrap_or_default(),
+            _ => src_fallback(),
         }
     }
 
     /// Same resolution for a `WafRateCfg` (rate_key + rate_header).
     fn waf_rate_key(key: &str, header: Option<&str>, req: &Request, rt: &RuntimeBundle) -> String {
+        let src_fallback = || {
+            crate::modules::rules::src_ip(req)
+                .map(|a| a.to_string())
+                .unwrap_or_default()
+        };
+        let ip_fallback = || {
+            let ip = src_fallback();
+            if ip.is_empty() { ip } else { format!("ip:{ip}") }
+        };
         match key {
-            "user_id" => req_header(req, header.unwrap_or("X-User-ID")).unwrap_or_default(),
-            "header" | "api_key" => req_header(req, header.unwrap_or("X-API-Key")).unwrap_or_default(),
+            "user_id" => req_header(req, header.unwrap_or("X-User-ID"))
+                .filter(|v| !v.is_empty())
+                .map(|v| format!("h:{v}"))
+                .unwrap_or_else(ip_fallback),
+            "header" | "api_key" => req_header(req, header.unwrap_or("X-API-Key"))
+                .filter(|v| !v.is_empty())
+                .map(|v| format!("h:{v}"))
+                .unwrap_or_else(ip_fallback),
             "path" => req
                 .get("uri")
                 .unwrap_or("")
@@ -207,10 +277,14 @@ impl PolicyAgent {
             "asn" => req
                 .get_ip("src-ip")
                 .and_then(|ip| rt.geoip.asn_number(&ip))
-                .map(|a| a.to_string())
-                .unwrap_or_else(|| crate::modules::rules::src_ip(req).map(|a| a.to_string()).unwrap_or_default()),
-            "ja4" => req.get("ja4").unwrap_or("").to_string(),
-            _ => crate::modules::rules::src_ip(req).map(|a| a.to_string()).unwrap_or_default(),
+                .map(|a| format!("asn:{a}"))
+                .unwrap_or_else(ip_fallback),
+            "ja4" => req
+                .get("ja4")
+                .filter(|v| !v.is_empty())
+                .map(|v| format!("ja4:{v}"))
+                .unwrap_or_else(ip_fallback),
+            _ => src_fallback(),
         }
     }
 }
@@ -228,28 +302,71 @@ impl AgentHandler for PolicyAgent {
         for (fp, ttl) in &ja4s {
             ctl.ban_ja4(fp, *ttl);
         }
-        self.pushers.lock().unwrap().push(ctl.clone());
+        let mut pushers = self.pushers.lock().unwrap();
+        pushers.retain(|p| !p.is_closed());
+        pushers.push(ctl.clone());
     }
 
     /// Fast denies at NOTIFY time — the engine stops streaming the body
     /// as soon as this returns a verdict. WAF phase-1 (protocol/header
     /// rules) can also answer here, cutting phase-2 body inspection short.
     async fn early_verdict(&self, req: &Request) -> Option<Verdict> {
+        // Response taps are evaluated in handle_response; never fail-close
+        // them at NOTIFY time on body_truncated or request-side checks.
+        if req.msg == "http-response" {
+            return None;
+        }
+        let rt = self.snapshot();
+        // Page Protect intercepts (hasher bypass, CSP report, beacon) must
+        // pass through to handle() before bans/WAF phase-1 can block them.
+        if rt.page_protect.matches_intercept(req) {
+            return None;
+        }
         let uid = self.events.uids.for_request(req);
+        let finalize = |mut v: Verdict| {
+            crate::modules::error_pages::apply(&rt.raw.error_pages, req, &mut v, &uid);
+            tag_edge(v, &uid)
+        };
         if req.body_truncated {
-            return Some(tag_edge(Verdict::deny(403, "policy: body truncated"), &uid));
+            self.events.record(req, "policy", EvAction::Deny(403), json!({"msg": "body truncated"}));
+            return Some(finalize(Verdict::deny(403, "policy: body truncated")));
         }
         if let Some(ip) = req.get_ip("src-ip") {
             if self.bans.is_banned_ip(&ip) {
-                return Some(tag_edge(Verdict::deny(403, "policy: banned ip"), &uid));
+                self.events.record(req, "bans", EvAction::Deny(403), json!({"msg": "banned ip"}));
+                return Some(finalize(Verdict::deny(403, "policy: banned ip")));
             }
         }
         if let Some(fp) = req.get("ja4") {
             if !fp.is_empty() && self.bans.is_banned_ja4(fp) {
-                return Some(tag_edge(Verdict::deny(403, "policy: banned ja4"), &uid));
+                self.events.record(req, "bans", EvAction::Deny(403), json!({"msg": "banned ja4"}));
+                return Some(finalize(Verdict::deny(403, "policy: banned ja4")));
             }
         }
-        self.bundle.read().unwrap().waf.early(req).map(|v| tag_edge(v, &uid))
+        // Only short-circuit WAF phase 1 here when no security rules can
+        // allow/skip WAF; otherwise defer to decide_request so rule ordering holds.
+        if !rt.has_waf_bypass_rules {
+            if let Some(v) = rt.waf.early(req) {
+                let rules = v
+                    .vars
+                    .iter()
+                    .find(|(k, _)| k == "waf_rules")
+                    .map(|(_, r)| r.clone())
+                    .unwrap_or_default();
+                self.events.record(
+                    req,
+                    "waf",
+                    EvAction::Deny(v.status.unwrap_or(403) as u16),
+                    json!({
+                        "msg": v.reason.clone().unwrap_or_else(|| "waf intervention".into()),
+                        "rule_id": rules.split(',').next().unwrap_or(""),
+                        "matched_rules": rules,
+                    }),
+                );
+                return Some(finalize(v));
+            }
+        }
+        None
     }
 
     async fn handle(&self, req: &Request) -> Verdict {
@@ -408,7 +525,7 @@ impl PolicyAgent {
                             }
                             Challenge::Verdict(mut v) => {
                                 v.vars.push(("req_fp".into(), data.fp.partial.clone()));
-                                return v;
+                                return *v;
                             }
                         }
                     }
@@ -430,9 +547,13 @@ impl PolicyAgent {
             }
             // jwt_claim_headers — claims → upstream request headers.
             if data.policy_matched {
-                if let Some(p) = rt.raw.api_armor.auth_policies.iter().find(|p| {
-                    p.enabled && listener.is_some_and(|lid| p.listener_ids.contains(&lid))
-                }) {
+                if let Some(p) = rt
+                    .raw
+                    .api_armor
+                    .auth_policies
+                    .iter()
+                    .find(|p| p.enabled && p.id == data.policy_id)
+                {
                     for ch in &p.jwt_claim_headers {
                         let claim = ch.get("claim").and_then(|v| v.as_str()).unwrap_or("");
                         let hdr = ch.get("header").and_then(|v| v.as_str()).unwrap_or("");
@@ -448,7 +569,7 @@ impl PolicyAgent {
                 }
             }
             Some(data)
-        } else if rt.raw.api_armor.req_fp_enabled || rt.raw.api_armor.enabled {
+        } else if rt.raw.req_fp.enabled || rt.raw.api_armor.req_fp_enabled || rt.raw.api_armor.enabled {
             // req_fp parity — fingerprint subfields populate for rules
             // even without the api_armor gate (independent feature flag).
             // is_req_fp_body_oversize parity: bodies over the cap skip
@@ -516,82 +637,85 @@ impl PolicyAgent {
 
         // 2. security rules (first-match-wins, priority order) — emitted
         //    before rate limits today, so skip_* flags gate stage 3.
-        match RuleEngine::evaluate(&bundle.security_rules, listener, req, &ctx) {
-            Some((rule, hit)) => {
-                let record = |module: &str, action: EvAction, detail: serde_json::Value| {
-                    if rule.log {
-                        self.events.record(req, module, action, detail);
-                    }
-                };
-                // no_log suppresses the entire engine-side request line —
-                // carried to the log pipeline as a verdict var.
-                let with_no_log = |mut v: Verdict| {
-                    if rule.no_log {
-                        v.vars.push(("no_log".into(), "1".into()));
-                    }
-                    v
-                };
-                match hit {
-                    RuleHit::Block(status, name) => {
-                        record("rules", EvAction::Deny(status), json!({"msg": name}));
-                        let mut v = Verdict::deny(status as i32, &format!("policy: rule {name}"));
-                        v.vars.push(("rule".into(), name));
-                        return attach_risk(with_no_log(v));
-                    }
-                    RuleHit::Redirect(url, code) => {
-                        record("rules", EvAction::Redirect, json!({"msg": url.clone()}));
-                        return attach_risk(with_no_log(Verdict {
-                            action: "redirect".into(),
-                            status: Some(code as i32),
-                            location: Some(url),
-                            ..Default::default()
-                        }));
-                    }
-                    RuleHit::CustomResponse(status, ct, body) => {
-                        record("rules", EvAction::Deny(status), json!({"msg": "custom response"}));
-                        return attach_risk(with_no_log(Verdict {
-                            action: "deny".into(),
-                            status: Some(status as i32),
-                            content_type: Some(ct),
-                            body: Some(body.into_bytes()),
-                            ..Default::default()
-                        }));
-                    }
-                    RuleHit::Challenge => {
-                        record("rules", EvAction::Challenge, json!({"msg": "challenge"}));
-                        // rule.redirect_url backs both redirect+challenge.
-                        let url_override = rule
-                            .action_params
-                            .get("url")
-                            .and_then(|v| v.as_str());
-                        match rt
-                            .captcha
-                            .challenge_verdict(req, rule.id, "security", &rule.name, url_override)
-                            .await
-                        {
-                            Challenge::Solved => {
-                                return attach_risk(with_no_log(Verdict::allow()));
-                            }
-                            Challenge::Verdict(v) => {
-                                return attach_risk(with_no_log(v));
-                            }
+        if let Some((rule, hit)) = RuleEngine::evaluate(&bundle.security_rules, listener, req, &ctx) {
+            let record = |module: &str, action: EvAction, detail: serde_json::Value| {
+                if rule.log {
+                    self.events.record(req, module, action, detail);
+                }
+            };
+            // no_log suppresses the entire engine-side request line —
+            // carried to the log pipeline as a verdict var.
+            let with_no_log = |mut v: Verdict| {
+                if rule.no_log {
+                    v.vars.push(("no_log".into(), "1".into()));
+                }
+                v
+            };
+            match hit {
+                RuleHit::Block(status, name) => {
+                    record("rules", EvAction::Deny(status), json!({"msg": name}));
+                    let mut v = Verdict::deny(status as i32, &format!("policy: rule {name}"));
+                    v.vars.push(("rule".into(), name));
+                    return attach_risk(with_no_log(v));
+                }
+                RuleHit::Redirect(url, code) => {
+                    record("rules", EvAction::Redirect, json!({"msg": url.clone()}));
+                    return attach_risk(with_no_log(Verdict {
+                        action: "redirect".into(),
+                        status: Some(code as i32),
+                        location: Some(url),
+                        ..Default::default()
+                    }));
+                }
+                RuleHit::CustomResponse(status, ct, body) => {
+                    record("rules", EvAction::Deny(status), json!({"msg": "custom response"}));
+                    return attach_risk(with_no_log(Verdict {
+                        action: "deny".into(),
+                        status: Some(status as i32),
+                        content_type: Some(ct),
+                        body: Some(body.into_bytes()),
+                        ..Default::default()
+                    }));
+                }
+                RuleHit::Challenge => {
+                    record("rules", EvAction::Challenge, json!({"msg": "challenge"}));
+                    // rule.redirect_url backs both redirect+challenge.
+                    let url_override = rule
+                        .action_params
+                        .get("url")
+                        .and_then(|v| v.as_str());
+                    match rt
+                        .captcha
+                        .challenge_verdict(req, rule.id, "security", &rule.name, url_override)
+                        .await
+                    {
+                        Challenge::Solved => {
+                            let mut v = Verdict::allow();
+                            v.set_headers.extend(claim_headers);
+                            return attach_risk(with_no_log(v));
                         }
-                    }
-                    RuleHit::Allow => {
-                        record("rules", EvAction::Allow, json!({"msg": "allow"}));
-                        return attach_risk(with_no_log(Verdict::allow()));
-                    }
-                    RuleHit::Skip { ratelimit, waf, all } => {
-                        if all {
-                            record("rules", EvAction::Allow, json!({"msg": "skip_all"}));
-                            return attach_risk(with_no_log(Verdict::allow()));
+                        Challenge::Verdict(v) => {
+                            return attach_risk(with_no_log(*v));
                         }
-                        skip_ratelimit |= ratelimit;
-                        skip_waf |= waf;
                     }
                 }
+                RuleHit::Allow => {
+                    record("rules", EvAction::Allow, json!({"msg": "allow"}));
+                    let mut v = Verdict::allow();
+                    v.set_headers.extend(claim_headers);
+                    return attach_risk(with_no_log(v));
+                }
+                RuleHit::Skip { ratelimit, waf, all } => {
+                    if all {
+                        record("rules", EvAction::Allow, json!({"msg": "skip_all"}));
+                        let mut v = Verdict::allow();
+                        v.set_headers.extend(claim_headers);
+                        return attach_risk(with_no_log(v));
+                    }
+                    skip_ratelimit |= ratelimit;
+                    skip_waf |= waf;
+                }
             }
-            None => {}
         }
 
         // 3. rate limits — sliding-window parity for stick-table
@@ -603,8 +727,23 @@ impl PolicyAgent {
                     continue;
                 }
                 let key = Self::rate_key(cfg, req, &rt);
-                // Post-trip ban check (sc_get_gpc0(2) gt 0 parity).
-                if self.bans.is_banned_key(&format!("rlb:{key}")) {
+                if key.is_empty() {
+                    continue;
+                }
+                if cfg.limit_type == crate::config::LimitType::Advanced {
+                    if let Some(ast) = &cfg.expression_ast {
+                        if !crate::modules::rules::eval_ast(ast, req, &ctx, false) {
+                            continue;
+                        }
+                    }
+                }
+                let ban_key = format!("rlb:{}:{key}", cfg.name);
+                // Post-trip ban check (sc_get_gpc0(2) gt 0 parity) — scoped
+                // per rule and skipped for non-enforcing actions.
+                if cfg.action != "allow"
+                    && cfg.action != "log"
+                    && self.bans.is_banned_key(&ban_key)
+                {
                     let status = cfg.response_code.unwrap_or(429);
                     if cfg.log {
                         self.events.record(req, "ratelimit", EvAction::Deny(status),
@@ -620,13 +759,6 @@ impl PolicyAgent {
 
                 match cfg.limit_type {
                     crate::config::LimitType::Basic | crate::config::LimitType::Advanced => {
-                        if cfg.limit_type == crate::config::LimitType::Advanced {
-                            if let Some(ast) = &cfg.expression_ast {
-                                if !crate::modules::rules::eval_ast(ast, req, &ctx, false) {
-                                    continue;
-                                }
-                            }
-                        }
                         match self.limits.check(
                             &cfg.name,
                             &key,
@@ -652,16 +784,20 @@ impl PolicyAgent {
                                             .challenge_verdict(req, cfg.id, "rate_limit", &cfg.name, None)
                                             .await
                                         {
-                                            Challenge::Solved => return attach_risk(Verdict::allow()),
+                                            Challenge::Solved => {
+                                                let mut v = Verdict::allow();
+                                                v.set_headers.extend(claim_headers);
+                                                return attach_risk(v);
+                                            }
                                             Challenge::Verdict(mut v) => {
                                                 if cfg.no_log {
                                                     v.vars.push(("no_log".into(), "1".into()));
                                                 }
                                                 if cfg.duration_secs > 0 {
-                                                    self.bans.ban_key(format!("rlb:{key}"),
+                                                    self.bans.ban_key(ban_key,
                                                         Duration::from_secs(cfg.duration_secs));
                                                 }
-                                                return attach_risk(v);
+                                                return attach_risk(*v);
                                             }
                                         }
                                     }
@@ -671,7 +807,7 @@ impl PolicyAgent {
                                         // this stream open for TARPIT_DELAY.
                                         let status = cfg.response_code.unwrap_or(429);
                                         if cfg.duration_secs > 0 || cfg.action == "tarpit" {
-                                            self.bans.ban_key(format!("rlb:{key}"),
+                                            self.bans.ban_key(ban_key,
                                                 Duration::from_secs(cfg.duration_secs.max(1)));
                                         }
                                         if cfg.log {
@@ -703,7 +839,7 @@ impl PolicyAgent {
                         ) {
                             let status = cfg.response_code.unwrap_or(429);
                             if cfg.duration_secs > 0 {
-                                self.bans.ban_key(format!("rlb:{key}"),
+                                self.bans.ban_key(ban_key,
                                     Duration::from_secs(cfg.duration_secs));
                             }
                             if cfg.log {
@@ -820,6 +956,9 @@ impl PolicyAgent {
                 continue;
             }
             let key = Self::rate_key(cfg, req, rt);
+            if key.is_empty() {
+                continue;
+            }
             if self
                 .limits
                 .is_tripped(
@@ -829,8 +968,10 @@ impl PolicyAgent {
                 .is_some()
             {
                 if cfg.waf_block_secs > 0 {
-                    self.bans
-                        .ban_key(format!("rlb:{key}"), Duration::from_secs(cfg.waf_block_secs));
+                    self.bans.ban_key(
+                        format!("rlb:{}:{key}", cfg.name),
+                        Duration::from_secs(cfg.waf_block_secs),
+                    );
                 }
                 if cfg.log {
                     self.events.record(req, "ratelimit", EvAction::Deny(403),
@@ -854,35 +995,39 @@ impl PolicyAgent {
                 .and_then(|p| p.rate_limit.as_ref())
             {
                 let key = Self::waf_rate_key(&wr.key, wr.header.as_deref(), req, rt);
-                if self
-                    .limits
-                    .is_tripped(
-                        crate::modules::ratelimit::Ns::WafEvents,
-                        &format!("profile:{profile}"),
-                        &key,
-                        wr.window_secs,
-                        wr.events,
-                    )
-                    .is_some()
-                {
-                    if wr.duration_secs > 0 {
-                        self.bans
-                            .ban_key(format!("rlb:{key}"), Duration::from_secs(wr.duration_secs));
-                    }
-                    if wr.action == "challenge" {
-                        match rt
-                            .captcha
-                            .challenge_verdict(req, 0, "waf_rate", &profile, None)
-                            .await
-                        {
-                            Challenge::Solved => return Some(Verdict::allow()),
-                            Challenge::Verdict(v) => return Some(v),
+                if !key.is_empty() {
+                    let ban_key = format!("waf_rlb:{profile}:{key}");
+                    let banned = self.bans.is_banned_key(&ban_key);
+                    let tripped = !banned
+                        && self
+                            .limits
+                            .is_tripped(
+                                crate::modules::ratelimit::Ns::WafEvents,
+                                &format!("profile:{profile}"),
+                                &key,
+                                wr.window_secs,
+                                wr.events,
+                            )
+                            .is_some();
+                    if banned || tripped {
+                        if tripped && wr.duration_secs > 0 {
+                            self.bans.ban_key(ban_key, Duration::from_secs(wr.duration_secs));
                         }
+                        if wr.action == "challenge" {
+                            match rt
+                                .captcha
+                                .challenge_verdict(req, 0, "waf_rate", &profile, None)
+                                .await
+                            {
+                                Challenge::Solved => return Some(Verdict::allow()),
+                                Challenge::Verdict(v) => return Some(*v),
+                            }
+                        }
+                        let status: i32 = if wr.action == "block" { 429 } else { 403 };
+                        self.events.record(req, "ratelimit", EvAction::Deny(status as u16),
+                            json!({"msg": format!("waf rule rate limit '{profile}' tripped")}));
+                        return Some(Verdict::deny(status, &format!("policy: waf rule rate {profile}")));
                     }
-                    let status: i32 = if wr.action == "block" { 429 } else { 403 };
-                    self.events.record(req, "ratelimit", EvAction::Deny(status as u16),
-                        json!({"msg": format!("waf rule rate limit '{profile}' tripped")}));
-                    return Some(Verdict::deny(status, &format!("policy: waf rule rate {profile}")));
                 }
             }
         }
@@ -1067,14 +1212,16 @@ mod tests {
 
     fn rate_limited_agent(action: &str) -> Arc<PolicyAgent> {
         let mut bundle = PolicyBundle::default();
-        let mut cfg = RateLimitCfg::default();
-        cfg.enabled = true;
-        cfg.name = format!("rl-{action}");
-        // events=0 trips on the first counted request.
-        cfg.events = 0;
-        cfg.window_secs = 60;
-        cfg.action = action.into();
-        cfg.duration_secs = 60;
+        let cfg = RateLimitCfg {
+            enabled: true,
+            name: format!("rl-{action}"),
+            // events=0 trips on the first counted request.
+            events: 0,
+            window_secs: 60,
+            action: action.into(),
+            duration_secs: 60,
+            ..Default::default()
+        };
         bundle.rate_limits.push(cfg);
         Arc::new(PolicyAgent::new(bundle, None).expect("agent"))
     }
@@ -1141,5 +1288,159 @@ mod tests {
         let verdict = task.await.expect("verdict task");
         assert_eq!(verdict.action, "deny");
         assert_eq!(verdict.status, Some(429));
+    }
+
+    #[tokio::test]
+    async fn early_verdict_skips_responses_and_page_protect_and_renders_error_page() {
+        use crate::config::{ErrorPageCfg, HasherCfg, PageProtectCfg};
+        let mut bundle = PolicyBundle {
+            page_protect: PageProtectCfg {
+                enabled: true,
+                hasher: HasherCfg {
+                    user_agent: "CoreX-Hasher".into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut by_code = HashMap::new();
+        by_code.insert(
+            "403".into(),
+            ErrorPageCfg {
+                content_type: "text/html".into(),
+                content: "<h1>Denied {{ client_ip }}</h1>".into(),
+            },
+        );
+        bundle.error_pages.insert("*".into(), by_code);
+
+        let agent = PolicyAgent::new(bundle, None).unwrap();
+        agent.bans.ban_ip(
+            std::net::IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)),
+            Duration::from_secs(60),
+        );
+
+        // 1. Response tap with body_truncated must NOT be denied by early_verdict
+        let mut resp_tap = http_request();
+        resp_tap.msg = "http-response".into();
+        resp_tap.body_truncated = true;
+        assert!(agent.early_verdict(&resp_tap).await.is_none());
+
+        // 2. Hasher bypass must NOT be denied by early_verdict
+        let mut hasher_req = http_request();
+        hasher_req
+            .headers
+            .insert("user-agent".into(), vec!["CoreX-Hasher".into()]);
+        assert!(agent.early_verdict(&hasher_req).await.is_none());
+
+        // 3. Normal banned request gets custom error page in early_verdict
+        let v = agent.early_verdict(&http_request()).await.unwrap();
+        assert_eq!(v.action, "deny");
+        assert_eq!(v.status, Some(403));
+        assert_eq!(
+            String::from_utf8(v.body.unwrap()).unwrap(),
+            "<h1>Denied 192.0.2.1</h1>"
+        );
+    }
+
+    #[tokio::test]
+    async fn rate_limit_bans_are_rule_scoped_and_missing_header_falls_back_to_ip() {
+        let bundle = PolicyBundle {
+            rate_limits: vec![
+                RateLimitCfg {
+                    enabled: true,
+                    name: "rl-a".into(),
+                    path_pattern: Some("/a".into()),
+                    rate_key: "api_key".into(),
+                    events: 0,
+                    window_secs: 60,
+                    action: "block".into(),
+                    duration_secs: 60,
+                    ..Default::default()
+                },
+                RateLimitCfg {
+                    enabled: true,
+                    name: "rl-b".into(),
+                    path_pattern: Some("/b".into()),
+                    rate_key: "api_key".into(),
+                    events: 10,
+                    window_secs: 60,
+                    action: "block".into(),
+                    duration_secs: 60,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let agent = PolicyAgent::new(bundle, None).unwrap();
+
+        // Trip rl-a from IP 1 without X-API-Key
+        let mut req_a = http_request();
+        req_a.fields.insert("uri".into(), Value::Str("/a".into()));
+        assert_eq!(agent.handle(&req_a).await.action, "deny");
+
+        // Different rule rl-b from same IP must NOT be banned by rl-a's ban
+        let mut req_b = http_request();
+        req_b.fields.insert("uri".into(), Value::Str("/b".into()));
+        assert_eq!(agent.handle(&req_b).await.action, "allow");
+
+        // Different IP without X-API-Key must NOT collide on empty "" key,
+        // and a literal header value matching the IP must NOT collide with the IP fallback.
+        assert!(!agent.bans.is_banned_key("rlb:rl-a:ip:192.0.2.2"));
+        assert!(!agent.bans.is_banned_key("rlb:rl-a:h:192.0.2.1"));
+        assert!(agent.bans.is_banned_key("rlb:rl-a:ip:192.0.2.1"));
+    }
+
+    #[tokio::test]
+    async fn skip_rules_still_runs_rate_limits() {
+        use crate::config::{RuleAction, SecurityRuleCfg};
+        let mut bundle = PolicyBundle::default();
+        bundle.security_rules.push(SecurityRuleCfg {
+            name: "skip-rest".into(),
+            enabled: true,
+            action: RuleAction::SkipRules,
+            expression_ast: json!({"type":"literal","value":true}),
+            ..Default::default()
+        });
+        bundle.rate_limits.push(RateLimitCfg {
+            enabled: true,
+            name: "rl-strict".into(),
+            events: 0,
+            window_secs: 60,
+            action: "block".into(),
+            ..Default::default()
+        });
+        let agent = PolicyAgent::new(bundle, None).unwrap();
+        let v = agent.handle(&http_request()).await;
+        assert_eq!(v.action, "deny");
+        assert_eq!(v.status, Some(429));
+    }
+
+    #[tokio::test]
+    async fn page_protect_trust_survives_bundle_reload() {
+        use crate::config::{BeaconCfg, PageProtectCfg};
+        let make_bundle = || PolicyBundle {
+            page_protect: PageProtectCfg {
+                enabled: true,
+                beacon: BeaconCfg {
+                    enabled: true,
+                    trust_enabled: true,
+                    trust_ttl_secs: 300,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let agent = PolicyAgent::new(make_bundle(), None).unwrap();
+        let ip = std::net::IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1));
+        agent.snapshot().page_protect.seed_trusted(&[ip]);
+        assert!(agent.snapshot().page_protect.is_trusted(&http_request()));
+
+        agent.reload(make_bundle()).unwrap();
+        assert!(
+            agent.snapshot().page_protect.is_trusted(&http_request()),
+            "trusted IP must survive bundle reload"
+        );
     }
 }

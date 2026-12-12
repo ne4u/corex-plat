@@ -307,6 +307,11 @@ pub struct ControlSender {
 }
 
 impl ControlSender {
+    /// Returns true once the underlying connection's writer has exited.
+    pub fn is_closed(&self) -> bool {
+        self.tx.is_closed()
+    }
+
     /// Queue one CONTROL op (`ban-ip` / `ban-ja4` / `cache-drop`).
     /// Fire-and-forget — a full channel cannot block; a dead conn
     /// reports false.
@@ -902,12 +907,29 @@ impl<T> Io for T where T: AsyncRead + AsyncWrite + Unpin + Send + 'static {}
 /// On write failure it signals `stop` so the read loop gives up too —
 /// a dead write side must not queue frames forever.
 async fn writer<W>(mut wr: W, mut rx: mpsc::UnboundedReceiver<Vec<u8>>,
-                   stop: oneshot::Sender<()>)
+                   stop: oneshot::Sender<()>, mut close: oneshot::Receiver<()>)
 where
     W: AsyncWrite + Unpin,
 {
     let mut out = Vec::with_capacity(64 * 1024);
-    while let Some(first) = rx.recv().await {
+    loop {
+        let first = tokio::select! {
+            biased;
+            msg = rx.recv() => match msg {
+                Some(m) => m,
+                None => return,
+            },
+            _ = &mut close => {
+                while let Ok(next) = rx.try_recv() {
+                    out.extend_from_slice(&next);
+                }
+                if !out.is_empty() {
+                    let _ = wr.write_all(&out).await;
+                    let _ = wr.flush().await;
+                }
+                return;
+            }
+        };
         out.extend_from_slice(&first);
         while let Ok(next) = rx.try_recv() {
             out.extend_from_slice(&next);
@@ -1442,7 +1464,8 @@ pub(crate) async fn conn_with_streams<H>(
 
     let (wtx, wrx) = mpsc::unbounded_channel::<Vec<u8>>();
     let (stx, mut srx) = oneshot::channel::<()>();
-    tokio::spawn(writer(wr, wrx, stx));
+    let (_close_tx, close_rx) = oneshot::channel::<()>();
+    tokio::spawn(writer(wr, wrx, stx, close_rx));
 
     // request streams and response taps have separate slots, so taps
     // never hold the slots request inspection waits for

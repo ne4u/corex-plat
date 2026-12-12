@@ -15,6 +15,7 @@
 //!   verdict, per-backend with `rand(100) lt sample` gating.
 
 use std::net::IpAddr;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use dashmap::DashMap;
@@ -27,8 +28,10 @@ use crate::config::PageProtectCfg;
 /// beacon POST within this window. Sliding trust TTL comes from cfg.
 const CXID_TTL: Duration = Duration::from_secs(300);
 
-pub struct PageProtect {
-    cfg: PageProtectCfg,
+/// Agent-owned Page Protect runtime tables so bundle reloads don't wipe
+/// validated beacon trust or in-flight cxids.
+#[derive(Default)]
+pub struct PageProtectState {
     /// Generated cxids awaiting beacon validation (`cxid_table` parity).
     cxids: DashMap<String, Instant>,
     /// Validated source IPs (`beacon_trust_table` parity — `type ip`,
@@ -36,13 +39,18 @@ pub struct PageProtect {
     trusted: DashMap<IpAddr, Instant>,
 }
 
+pub struct PageProtect {
+    cfg: PageProtectCfg,
+    state: Arc<PageProtectState>,
+}
+
 impl PageProtect {
     pub fn load(cfg: PageProtectCfg) -> Self {
-        Self {
-            cfg,
-            cxids: DashMap::new(),
-            trusted: DashMap::new(),
-        }
+        Self::load_with_state(cfg, Arc::new(PageProtectState::default()))
+    }
+
+    pub fn load_with_state(cfg: PageProtectCfg, state: Arc<PageProtectState>) -> Self {
+        Self { cfg, state }
     }
 
     pub fn enabled(&self) -> bool {
@@ -86,18 +94,21 @@ impl PageProtect {
                 String::from_utf8_lossy(&req.body).into_owned(),
             )]);
         }
-        if path == self.cfg.beacon.beacon_path {
+        if self.cfg.beacon.enabled
+            && !self.cfg.beacon.beacon_path.is_empty()
+            && path == self.cfg.beacon.beacon_path
+        {
             let body = String::from_utf8_lossy(&req.body).into_owned();
             let vars = vec![("asset_beacon".into(), body.clone())];
             if self.cfg.beacon.trust_enabled {
                 // `json_query('$.cxid')` + `table_http_req_cnt(cxid_table)`
                 if let Some(cxid) = body_cxid(&body) {
-                    if let Some(ts) = self.cxids.get(&cxid) {
+                    if let Some(ts) = self.state.cxids.get(&cxid) {
                         if ts.elapsed() < CXID_TTL {
                             drop(ts);
-                            self.cxids.remove(&cxid);
+                            self.state.cxids.remove(&cxid);
                             if let Some(src) = rules::src_ip(req) {
-                                self.trusted.insert(src, Instant::now());
+                                self.state.trusted.insert(src, Instant::now());
                             }
                         }
                     }
@@ -108,6 +119,22 @@ impl PageProtect {
         None
     }
 
+    /// True if this request matches one of the Page Protect intercepts
+    /// (hasher bypass, CSP report endpoint, or beacon endpoint).
+    pub fn matches_intercept(&self, req: &Request) -> bool {
+        if !self.cfg.enabled {
+            return false;
+        }
+        if self.is_hasher(req) {
+            return true;
+        }
+        let path = rules::uri_path(req).unwrap_or_default();
+        (!self.cfg.report_path.is_empty() && path == self.cfg.report_path)
+            || (self.cfg.beacon.enabled
+                && !self.cfg.beacon.beacon_path.is_empty()
+                && path == self.cfg.beacon.beacon_path)
+    }
+
     /// Per-request annotation — `bc+pp.beacon_trust` parity. Generates a
     /// fresh cxid (uuid) into `vars`, and refreshes the sliding trust
     /// TTL for already-trusted sources.
@@ -116,9 +143,8 @@ impl PageProtect {
             return;
         }
         let cxid = new_cxid();
-        self.cxids.insert(cxid.clone(), Instant::now());
+        self.state.cxids.insert(cxid.clone(), Instant::now());
         vars.push(("cxid".into(), cxid));
-        self.sweep();
     }
 
     /// `table_http_req_cnt(beacon_trust_table) gt 0` — sliding window:
@@ -131,13 +157,13 @@ impl PageProtect {
             return false;
         };
         let ttl = Duration::from_secs(self.cfg.beacon.trust_ttl_secs.max(1));
-        match self.trusted.get_mut(&src) {
+        match self.state.trusted.get_mut(&src) {
             Some(mut ts) if ts.elapsed() < ttl => {
                 *ts = Instant::now(); // refresh — sliding TTL parity
                 true
             }
             Some(_) => {
-                self.trusted.remove(&src);
+                self.state.trusted.remove(&src);
                 false
             }
             None => false,
@@ -185,6 +211,7 @@ impl PageProtect {
         let ttl = Duration::from_secs(self.cfg.beacon.trust_ttl_secs.max(1));
         let now = Instant::now();
         let ips = self
+            .state
             .trusted
             .iter()
             .filter_map(|e| {
@@ -192,12 +219,12 @@ impl PageProtect {
                 Some((*e.key(), rem.as_secs()))
             })
             .collect();
-        (ips, self.cxids.len())
+        (ips, self.state.cxids.len())
     }
 
     /// Drop the trusted-IP set (zones-viewer `clear` parity).
     pub fn clear_trusted(&self) {
-        self.trusted.clear();
+        self.state.trusted.clear();
     }
 
     /// Restore trusted IPs after an agent restart — the Valkey snapshot
@@ -205,16 +232,21 @@ impl PageProtect {
     /// fresh sliding TTL, same as a beacon-verified insert.
     pub fn seed_trusted(&self, ips: &[IpAddr]) -> usize {
         for ip in ips {
-            self.trusted.insert(*ip, Instant::now());
+            self.state.trusted.insert(*ip, Instant::now());
         }
         ips.len()
     }
 
-    /// Drop expired cxids — the table self-cleans like HAProxy's expire.
-    fn sweep(&self) {
+    /// Drop expired cxids and expired trusted IPs (called from periodic maintenance).
+    pub fn sweep(&self) {
         let now = Instant::now();
-        self.cxids
+        self.state
+            .cxids
             .retain(|_, ts| now.duration_since(*ts) < CXID_TTL);
+        let ttl = Duration::from_secs(self.cfg.beacon.trust_ttl_secs.max(1));
+        self.state
+            .trusted
+            .retain(|_, ts| now.duration_since(*ts) < ttl);
     }
 }
 

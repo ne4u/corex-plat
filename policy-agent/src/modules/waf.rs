@@ -231,6 +231,14 @@ impl Waf {
         if tx.process_request_headers().is_err() || tx.process_request_body().is_err() {
             return Verdict::deny(500, "waf: request replay error");
         }
+        let status: u16 = match req.fields.get("status") {
+            Some(Value::Uint(n)) => (*n).min(u16::MAX as u64) as u16,
+            Some(Value::Int(n)) if *n >= 0 => (*n).min(u16::MAX as i64) as u16,
+            Some(Value::Str(s)) => s.parse().unwrap_or(200),
+            _ => 200,
+        };
+        let proto = format!("HTTP/{}", req.get("http-version").unwrap_or("1.1"));
+        tx.set_response_status(status, &proto);
         for (k, vs) in &req.headers {
             for v in vs {
                 if tx.add_response_header(k, v).is_err() {
@@ -240,6 +248,9 @@ impl Waf {
         }
         if tx.process_response_headers().is_err() {
             return Verdict::deny(500, "waf: response phase error");
+        }
+        if let Some(i) = tx.intervention() {
+            return self.deny_of(i, &tx, profile);
         }
         let mut capped = false;
         if !req.body.is_empty() {

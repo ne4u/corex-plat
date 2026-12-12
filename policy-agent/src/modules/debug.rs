@@ -17,6 +17,7 @@
 
 use std::net::IpAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::{json, Value};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -60,7 +61,10 @@ async fn handle<S>(s: &mut S, a: Arc<PolicyAgent>) -> std::io::Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    let (method, path, body) = read_request(s).await?;
+    let io_timeout = Duration::from_secs(5);
+    let (method, path, body) = tokio::time::timeout(io_timeout, read_request(s))
+        .await
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "read timeout"))??;
     let (code, payload) = route(&a, &method, &path, &body);
     let payload = payload.to_string();
     let status = match code {
@@ -69,14 +73,13 @@ where
         404 => "404 Not Found",
         _ => "500 Internal Server Error",
     };
-    s.write_all(
-        format!(
-            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
-            payload.len()
-        )
-        .as_bytes(),
-    )
-    .await
+    let resp = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+        payload.len()
+    );
+    tokio::time::timeout(io_timeout, s.write_all(resp.as_bytes()))
+        .await
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "write timeout"))?
 }
 
 /// Minimal request read — request line + headers, then Content-Length
@@ -112,8 +115,8 @@ where
     let clen = head
         .lines()
         .find_map(|l| {
-            l.strip_prefix("Content-Length:")
-                .or_else(|| l.strip_prefix("content-length:"))
+            let (k, v) = l.split_once(':')?;
+            k.eq_ignore_ascii_case("content-length").then_some(v)
         })
         .and_then(|v| v.trim().parse::<usize>().ok())
         .unwrap_or(0)

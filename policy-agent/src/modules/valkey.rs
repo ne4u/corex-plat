@@ -4,9 +4,12 @@
 
 use std::time::Duration;
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tracing::debug;
+
+const MAX_LINE_LEN: usize = 1 << 20;
+const MAX_BULK_LEN: usize = 4 << 20;
 
 #[derive(Debug, Clone, Default)]
 pub struct Valkey {
@@ -16,7 +19,7 @@ pub struct Valkey {
 }
 
 impl Valkey {
-    /// Parse `[valkey|redis]://[password@]host:port[/db]` — the bundle
+    /// Parse `[valkey|redis]://[[user]:password@]host:port[/db]` — the bundle
     /// builder composes it from VALKEY_* settings.
     pub fn parse(raw: &str) -> Self {
         let mut password = None;
@@ -27,8 +30,14 @@ impl Valkey {
         } else if let Some(rest) = s.strip_prefix("redis://") {
             s = rest;
         }
-        if let Some((auth, rest)) = s.split_once('@') {
-            password = Some(auth.trim_start_matches(':').to_string());
+        // Backend emits `valkey://[password@]host:port/db`; also accept
+        // standard `redis://:password@host` form while preserving `@` and
+        // internal `:` in passwords.
+        if let Some((auth, rest)) = s.rsplit_once('@') {
+            let pw = auth.strip_prefix(':').unwrap_or(auth);
+            if !pw.is_empty() {
+                password = Some(pw.to_string());
+            }
             s = rest;
         }
         if let Some((host, dbs)) = s.split_once('/') {
@@ -67,14 +76,18 @@ impl Valkey {
     /// these ops are rare: cookie checks, challenge issue, token stores).
     pub async fn command(&self, args: &[&str]) -> Option<String> {
         let timeout = Duration::from_secs(1);
-        let mut sock = tokio::time::timeout(timeout, TcpStream::connect(&self.addr))
+        let sock = tokio::time::timeout(timeout, TcpStream::connect(&self.addr))
             .await
             .ok()?
             .ok()?;
         sock.set_nodelay(true).ok();
+        let mut sock = BufReader::new(sock);
         if let Some(pw) = &self.password {
             if !pw.is_empty() {
-                sock.write_all(&resp_encode(&["AUTH", pw])).await.ok()?;
+                sock.get_mut()
+                    .write_all(&resp_encode(&["AUTH", pw]))
+                    .await
+                    .ok()?;
                 let r = resp_read(&mut sock, timeout).await?;
                 if !r.starts_with('+') {
                     return None;
@@ -82,12 +95,13 @@ impl Valkey {
             }
         }
         if self.db > 0 {
-            sock.write_all(&resp_encode(&["SELECT", &self.db.to_string()]))
+            sock.get_mut()
+                .write_all(&resp_encode(&["SELECT", &self.db.to_string()]))
                 .await
                 .ok()?;
             resp_read(&mut sock, timeout).await?;
         }
-        sock.write_all(&resp_encode(args)).await.ok()?;
+        sock.get_mut().write_all(&resp_encode(args)).await.ok()?;
         let line = resp_read(&mut sock, timeout).await?;
         match line.as_bytes().first() {
             Some(b'+') => Some(line[1..].to_string()),
@@ -98,15 +112,16 @@ impl Valkey {
             Some(b':') => Some(line[1..].to_string()),
             Some(b'$') => {
                 let len: i64 = line[1..].trim().parse().ok()?;
-                if len < 0 {
+                if len < 0 || (len as usize) > MAX_BULK_LEN {
                     return None;
                 }
-                let mut buf = vec![0u8; len as usize + 2];
+                let n = len as usize;
+                let mut buf = vec![0u8; n + 2];
                 tokio::time::timeout(timeout, sock.read_exact(&mut buf))
                     .await
                     .ok()?
                     .ok()?;
-                buf.truncate(len as usize);
+                buf.truncate(n);
                 Some(String::from_utf8_lossy(&buf).to_string())
             }
             _ => None,
@@ -122,24 +137,36 @@ fn resp_encode(args: &[&str]) -> Vec<u8> {
     out
 }
 
-/// Read one RESP line (up to CRLF) with a timeout.
-async fn resp_read(sock: &mut TcpStream, timeout: Duration) -> Option<String> {
+/// Read one RESP line (up to CRLF) with a timeout using buffered reads.
+async fn resp_read(sock: &mut BufReader<TcpStream>, timeout: Duration) -> Option<String> {
     let mut line = Vec::with_capacity(64);
-    let mut byte = [0u8; 1];
-    loop {
-        tokio::time::timeout(timeout, sock.read_exact(&mut byte))
-            .await
-            .ok()?
-            .ok()?;
-        if byte[0] == b'\n' {
-            if line.last() == Some(&b'\r') {
-                line.pop();
-            }
-            return Some(String::from_utf8_lossy(&line).to_string());
-        }
-        line.push(byte[0]);
-        if line.len() > 1 << 20 {
-            return None;
-        }
+    let n = tokio::time::timeout(timeout, sock.take(MAX_LINE_LEN as u64).read_until(b'\n', &mut line))
+        .await
+        .ok()?
+        .ok()?;
+    if n == 0 || !line.ends_with(b"\n") {
+        return None;
+    }
+    line.pop(); // '\n'
+    if line.last() == Some(&b'\r') {
+        line.pop();
+    }
+    Some(String::from_utf8_lossy(&line).to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_handles_at_and_colon_in_password() {
+        let v = Valkey::parse("valkey://p:w@rd@127.0.0.1:6379/2");
+        assert_eq!(v.addr, "127.0.0.1:6379");
+        assert_eq!(v.password.as_deref(), Some("p:w@rd"));
+        assert_eq!(v.db, 2);
+
+        let v2 = Valkey::parse("redis://:onlypass@127.0.0.1:6379");
+        assert_eq!(v2.addr, "127.0.0.1:6379");
+        assert_eq!(v2.password.as_deref(), Some("onlypass"));
     }
 }

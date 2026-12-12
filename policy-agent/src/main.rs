@@ -53,15 +53,19 @@ async fn main() -> anyhow::Result<()> {
 
     let args: Vec<String> = env::args().collect();
     let mut i = 1;
+    let next_arg = |i: &mut usize| -> String {
+        *i += 1;
+        args.get(*i).cloned().unwrap_or_else(|| usage())
+    };
     while i < args.len() {
         match args[i].as_str() {
-            "--listen" => { listen = args[i + 1].clone(); i += 1; }
-            "--config" => { config_path = args[i + 1].clone(); i += 1; }
-            "--events" => { events_path = Some(args[i + 1].clone()); i += 1; }
-            "--no-events" => { events_path = None; }
-            "--tls-cert" => { cert = Some(args[i + 1].clone()); i += 1; }
-            "--tls-key" => { key = Some(args[i + 1].clone()); i += 1; }
-            "--tls-client-ca" => { client_ca = Some(args[i + 1].clone()); i += 1; }
+            "--listen" => listen = next_arg(&mut i),
+            "--config" => config_path = next_arg(&mut i),
+            "--events" => events_path = Some(next_arg(&mut i)),
+            "--no-events" => events_path = None,
+            "--tls-cert" => cert = Some(next_arg(&mut i)),
+            "--tls-key" => key = Some(next_arg(&mut i)),
+            "--tls-client-ca" => client_ca = Some(next_arg(&mut i)),
             _ => usage(),
         }
         i += 1;
@@ -104,17 +108,19 @@ async fn main() -> anyhow::Result<()> {
                     continue;
                 }
                 last = now;
-                match PolicyBundle::load(&path) {
-                    Ok(b) => {
-                        let v = b.version;
-                        match agent.reload(b) {
-                            Ok(()) => info!("reloaded policy bundle v{v} (file change)"),
-                            Err(e) => tracing::error!("bundle reload failed: {e}"),
-                        }
-                    }
-                    Err(e) => tracing::error!(
-                        "bundle reload: cannot parse {}: {e}", path.display()
-                    ),
+                let a = Arc::clone(&agent);
+                let p = path.clone();
+                let res = tokio::task::spawn_blocking(move || {
+                    let b = PolicyBundle::load(&p)?;
+                    let v = b.version;
+                    a.reload(b)?;
+                    anyhow::Ok(v)
+                })
+                .await;
+                match res {
+                    Ok(Ok(v)) => info!("reloaded policy bundle v{v} (file change)"),
+                    Ok(Err(e)) => tracing::error!("bundle reload failed ({}): {e}", path.display()),
+                    Err(e) => tracing::error!("bundle reload task panicked: {e}"),
                 }
             }
         });
@@ -130,15 +136,19 @@ async fn main() -> anyhow::Result<()> {
                 tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
                     .expect("signal handler");
             while sig.recv().await.is_some() {
-                match PolicyBundle::load(&path) {
-                    Ok(b) => {
-                        let v = b.version;
-                        match agent.reload(b) {
-                            Ok(()) => info!("reloaded policy bundle v{v}"),
-                            Err(e) => tracing::error!("bundle reload failed: {e}"),
-                        }
-                    }
-                    Err(e) => tracing::error!("bundle reload: cannot parse {}: {e}", path.display()),
+                let a = Arc::clone(&agent);
+                let p = path.clone();
+                let res = tokio::task::spawn_blocking(move || {
+                    let b = PolicyBundle::load(&p)?;
+                    let v = b.version;
+                    a.reload(b)?;
+                    anyhow::Ok(v)
+                })
+                .await;
+                match res {
+                    Ok(Ok(v)) => info!("reloaded policy bundle v{v}"),
+                    Ok(Err(e)) => tracing::error!("bundle reload failed ({}): {e}", path.display()),
+                    Err(e) => tracing::error!("bundle reload task panicked: {e}"),
                 }
             }
         });
@@ -151,9 +161,7 @@ async fn main() -> anyhow::Result<()> {
             let mut tick = tokio::time::interval(std::time::Duration::from_secs(30));
             loop {
                 tick.tick().await;
-                agent.bans.sweep();
-                agent.limits.sweep(std::time::Duration::from_secs(600));
-                agent.events.uids.sweep(std::time::Duration::from_secs(600));
+                agent.sweep();
             }
         });
     }
@@ -195,6 +203,9 @@ struct AgentHandlerAdapter(Arc<PolicyAgent>);
 
 #[async_trait::async_trait]
 impl xngin_rs::AgentHandler for AgentHandlerAdapter {
+    fn on_connect(&self, ctl: &xngin_rs::server::ControlSender) {
+        self.0.on_connect(ctl);
+    }
     async fn early_verdict(&self, req: &xngin_rs::Request) -> Option<xngin_rs::Verdict> {
         self.0.early_verdict(req).await
     }

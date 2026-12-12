@@ -147,7 +147,7 @@ impl Captcha {
         if !rule_name.is_empty() {
             v.vars.push(("challenge_source_id".into(), rule_name.into()));
         }
-        Challenge::Verdict(v)
+        Challenge::Verdict(Box::new(v))
     }
 
     async fn get(&self, key: &str) -> Option<String> {
@@ -159,7 +159,7 @@ pub enum Challenge {
     /// `_cv` cookie validated — bypass the rest of the pipeline.
     Solved,
     /// 302 redirect to the challenge page (carries ?cid=<token>).
-    Verdict(Verdict),
+    Verdict(Box<Verdict>),
 }
 
 

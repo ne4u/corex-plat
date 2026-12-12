@@ -135,19 +135,13 @@ pub enum RuleAction {
     SkipAll,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct ListCfg {
     pub kind: ListKind,
     /// Entries as written to the .lst files today ("10.0.0.0/8", "AS1234",
     /// "US", "t13d1516h2_8af36bd11f42_ab1cd2ef3").
     pub entries: Vec<String>,
-}
-
-impl Default for ListCfg {
-    fn default() -> Self {
-        Self { kind: ListKind::default(), entries: Vec::new() }
-    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]

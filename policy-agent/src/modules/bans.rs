@@ -10,6 +10,9 @@ use std::time::{Duration, Instant};
 
 use dashmap::DashMap;
 
+/// Active IP and JA4 ban snapshots with remaining TTL in seconds.
+pub type ActiveBans = (Vec<(IpAddr, u32)>, Vec<(String, u32)>);
+
 #[derive(Default)]
 pub struct BanTables {
     ips: DashMap<IpAddr, Instant>,
@@ -82,7 +85,7 @@ impl BanTables {
     /// Live ip/ja4 bans with remaining TTL (secs, capped at the engine's
     /// 86400 max) — replayed over CONTROL when an engine conn opens so
     /// a restarted worker relearns our table.
-    pub fn active_entries(&self) -> (Vec<(IpAddr, u32)>, Vec<(String, u32)>) {
+    pub fn active_entries(&self) -> ActiveBans {
         let now = Instant::now();
         let ttl = |d: &Instant| {
             d.saturating_duration_since(now).as_secs().min(86400) as u32

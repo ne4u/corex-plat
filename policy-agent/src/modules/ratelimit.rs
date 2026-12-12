@@ -80,8 +80,7 @@ impl RateLimiter {
         let now = Instant::now();
         let mut entry = self
             .windows
-            .entry((ns, rule.to_string(), key.to_string()))
-            .or_default();
+            .get_mut(&(ns, rule.to_string(), key.to_string()))?;
         Self::tripped(entry.value_mut(), window, limit, now)
     }
 
@@ -99,10 +98,12 @@ impl RateLimiter {
             .entry((Ns::Req, rule.to_string(), key.to_string()))
             .or_default();
         let q = entry.value_mut();
-        // Faithful to sc_http_req_rate: every request counts, even the
-        // ones that trip — the deny check is "count > limit", not
-        // "count reached limit and stopped".
         while q.front().is_some_and(|t| now.duration_since(*t) > window) {
+            q.pop_front();
+        }
+        if (q.len() as u64) > limit {
+            // Already tripped: retain the most recent `limit + 1` timestamps
+            // so memory stays bounded while recent requests aren't lost.
             q.pop_front();
         }
         q.push_back(now);
@@ -152,5 +153,30 @@ impl RateLimiter {
     /// Drop every tracked window (zones-viewer `clear` parity).
     pub fn clear_all(&self) {
         self.windows.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn is_tripped_does_not_allocate_for_unseen_keys() {
+        let rl = RateLimiter::default();
+        assert!(rl.is_tripped(Ns::RespCode, "r1", "10.0.0.1", 60, 5).is_none());
+        assert_eq!(rl.tracked_keys(), 0);
+    }
+
+    #[test]
+    fn check_caps_queue_growth_under_flood() {
+        let rl = RateLimiter::default();
+        for _ in 0..1000 {
+            let _ = rl.check("r1", "10.0.0.1", 60, 3);
+        }
+        let entry = rl
+            .windows
+            .get(&(Ns::Req, "r1".into(), "10.0.0.1".into()))
+            .unwrap();
+        assert_eq!(entry.len(), 4);
     }
 }

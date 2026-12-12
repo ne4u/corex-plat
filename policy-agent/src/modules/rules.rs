@@ -172,7 +172,7 @@ fn hit_of(rule: &SecurityRuleCfg) -> RuleHit {
                 .into(),
         ),
         RuleAction::Challenge => RuleHit::Challenge,
-        RuleAction::SkipRules => RuleHit::Skip { ratelimit: false, waf: false, all: true },
+        RuleAction::SkipRules => RuleHit::Skip { ratelimit: false, waf: false, all: false },
         RuleAction::SkipRulesRatelimit => {
             RuleHit::Skip { ratelimit: true, waf: false, all: false }
         }
@@ -305,12 +305,30 @@ fn json_eq(actual: &str, expected: &Json) -> bool {
     }
 }
 
+/// Cached regex compilation for rule `~` / `!~` operators so patterns are
+/// compiled once instead of per-request.
+fn cached_regex(pattern: &str) -> Option<Regex> {
+    use std::sync::OnceLock;
+    static CACHE: OnceLock<dashmap::DashMap<String, Option<Regex>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(dashmap::DashMap::new);
+    if let Some(entry) = cache.get(pattern) {
+        return entry.clone();
+    }
+    let compiled = Regex::new(pattern).ok();
+    if cache.len() >= 2048 {
+        cache.clear();
+    }
+    cache.insert(pattern.to_string(), compiled.clone());
+    compiled
+}
+
 /// Compare semantics from evaluate_leaf: bool/int/string dispatch on the
 /// EXPECTED value's JSON type. `None` = incomparable (caller applies neg).
 fn compare(actual: &Val, op: &str, expected: &Json) -> Option<bool> {
     match expected {
         Json::Bool(b) => match op {
             "=" => Some(actual.truthy() == *b),
+            "!=" => Some(actual.truthy() != *b),
             _ => None,
         },
         Json::Number(n) => {
@@ -332,11 +350,11 @@ fn compare(actual: &Val, op: &str, expected: &Json) -> Option<bool> {
             Some(match op {
                 "=" => a == e,
                 "!=" => a != e,
-                "~" => Regex::new(&e).ok()?.is_match(&a),
-                "!~" => return Regex::new(&e).ok().map(|r| !r.is_match(&a)),
-                "contains" => a.contains(&e),
-                "starts_with" => a.starts_with(&e),
-                "ends_with" => a.ends_with(&e),
+                "~" => cached_regex(e)?.is_match(&a),
+                "!~" => return cached_regex(e).map(|r| !r.is_match(&a)),
+                "contains" => a.contains(e),
+                "starts_with" => a.starts_with(e),
+                "ends_with" => a.ends_with(e),
                 // Network membership (haproxy `{ src <cidr> }` parity).
                 "in_net" => {
                     let ip: std::net::IpAddr = a.parse().ok()?;
@@ -377,8 +395,8 @@ fn resolve(field: &str, req: &Request, ctx: &RuleCtx<'_>, response: bool) -> Opt
     // Bracket fields first: base["key"] — mirrors resolve_field_value.
     if let Some((base, key)) = bracket(field) {
         return match base {
-            "http.request.headers" => header_last(req, key).map(Val::S),
-            "http.request.cookies" => cookie(req, key).map(Val::S),
+            "http.request.headers" => req_header_last(req, key, response).map(Val::S),
+            "http.request.cookies" => cookie(req, key, response).map(Val::S),
             "http.request.uri.query" => query_param(req, key).map(Val::S),
             "http.response.headers" if response => header_last(req, key).map(Val::S),
             // API Armor JWT claims — auth.claim_sub/iss/aud var parity.
@@ -403,13 +421,13 @@ fn resolve(field: &str, req: &Request, ctx: &RuleCtx<'_>, response: bool) -> Opt
         ))),
         "http.request.uri.query" => uri_query(req).map(Val::S),
         "http.host" => req.get("host").map(|s| Val::S(s.into())),
-        "http.request.user_agent" => header_last(req, "user-agent").map(Val::S),
-        "http.request.referer" => header_last(req, "referer").map(Val::S),
+        "http.request.user_agent" => req_header_last(req, "user-agent", response).map(Val::S),
+        "http.request.referer" => req_header_last(req, "referer", response).map(Val::S),
         "http.request.version" => req.get("http-version").map(|s| Val::S(s.into())),
         "http.request.version_numeric" => req.get("http-version").map(|v| {
             let mut it = v.split('.');
             let maj: i64 = it.next().and_then(|m| m.parse().ok()).unwrap_or(1);
-            Val::I(maj * 10 + it.next().and_then(|m| m.parse().ok()).unwrap_or(1))
+            Val::I(maj * 10 + it.next().and_then(|m| m.parse().ok()).unwrap_or(0))
         }),
 
         // TLS
@@ -426,7 +444,7 @@ fn resolve(field: &str, req: &Request, ctx: &RuleCtx<'_>, response: bool) -> Opt
         )),
         "http.request.uri_length" => req.get("uri").map(|u| Val::I(u.len() as i64)),
         "http.request.user_agent_length" => {
-            header_last(req, "user-agent").map(|s| Val::I(s.len() as i64))
+            req_header_last(req, "user-agent", response).map(|s| Val::I(s.len() as i64))
         }
         // risk_capture parity: param_keys is one initial char per param
         // ("nil" sentinel → 0); no fingerprint → 0, not a query recount.
@@ -486,10 +504,7 @@ fn resolve(field: &str, req: &Request, ctx: &RuleCtx<'_>, response: bool) -> Opt
         // stage between armor and rules (missing → unset-var semantics).
         _ if field.starts_with("risk.") => ctx.risk.and_then(|r| {
             let rest = &field[5..];
-            let (slug, what) = rest
-                .rsplit_once('.')
-                .map(|(s, w)| (s, w))
-                .unwrap_or(("default", rest));
+            let (slug, what) = rest.rsplit_once('.').unwrap_or(("default", rest));
             let v = r.field(slug, what);
             if v.is_empty() && what == "rules_hit" {
                 // empty string is a meaningful value (no hits) but the
@@ -519,8 +534,7 @@ fn resolve(field: &str, req: &Request, ctx: &RuleCtx<'_>, response: bool) -> Opt
         "http.request.fingerprint.header_list" => fp_field(ctx, |a| a.fp.hdr_list.clone()).map(Val::S),
         "http.request.fingerprint.auth_type" => fp_field(ctx, |a| a.fp.auth_type.clone()).map(Val::S),
         "http.request.fingerprint.body_depth" => {
-            Some(Val::I(ctx.armor.map(|a| a.fp.body_depth as i64).unwrap_or(0)))
-                .filter(|_| ctx.armor.is_some())
+            ctx.armor.map(|a| Val::I(a.fp.body_depth as i64))
         }
         "http.request.fingerprint.cipher_count" => {
             ja4_counts(req).map(|(c, _)| Val::I(c))
@@ -589,7 +603,7 @@ fn armor_field(
     ctx: &RuleCtx<'_>,
     f: impl FnOnce(&crate::modules::armor::ArmorData) -> String,
 ) -> Option<String> {
-    ctx.armor.filter(|a| a.armored).map(|a| f(a))
+    ctx.armor.filter(|a| a.armored).map(f)
 }
 
 /// Fingerprint subfields — populated whenever a fingerprint exists
@@ -599,7 +613,7 @@ fn fp_field(
     ctx: &RuleCtx<'_>,
     f: impl FnOnce(&crate::modules::armor::ArmorData) -> String,
 ) -> Option<String> {
-    ctx.armor.map(|a| f(a))
+    ctx.armor.map(f)
 }
 
 /// JA4_a block → (cipher_count, ext_count). Format `t13d1516h2`:
@@ -627,7 +641,28 @@ fn bracket(field: &str) -> Option<(&str, &str)> {
 
 pub(crate) fn header_last(req: &Request, name: &str) -> Option<String> {
     // req.hdr(name) returns the LAST occurrence — same semantics here.
-    req.headers.get(name).and_then(|v| v.last()).cloned()
+    let key = name.to_ascii_lowercase();
+    req.headers.get(&key).and_then(|v| v.last()).cloned()
+}
+
+/// Read a request header, handling `http-response` streams where `req.headers`
+/// holds response headers and original request headers live in `req-headers`.
+fn req_header_last(req: &Request, name: &str, response: bool) -> Option<String> {
+    if !response {
+        return header_last(req, name);
+    }
+    if let Some(Value::Kvl(pairs)) = req.fields.get("req-headers") {
+        let mut last = None;
+        for (k, v) in pairs {
+            if k.eq_ignore_ascii_case(name) {
+                if let Value::Str(s) = v {
+                    last = Some(s.clone());
+                }
+            }
+        }
+        return last;
+    }
+    None
 }
 
 pub(crate) fn uri_path(req: &Request) -> Option<String> {
@@ -664,8 +699,8 @@ fn query_param(req: &Request, key: &str) -> Option<String> {
         .map(|(_, v)| v)
 }
 
-fn cookie(req: &Request, key: &str) -> Option<String> {
-    for h in req.headers.get("cookie")? {
+fn cookie(req: &Request, key: &str, response: bool) -> Option<String> {
+    let parse = |h: &str| -> Option<String> {
         for part in h.split(';') {
             let part = part.trim();
             if let Some((k, v)) = part.split_once('=') {
@@ -674,8 +709,37 @@ fn cookie(req: &Request, key: &str) -> Option<String> {
                 }
             }
         }
+        None
+    };
+    if response {
+        if let Some(Value::Kvl(pairs)) = req.fields.get("req-headers") {
+            for (k, v) in pairs {
+                if k.eq_ignore_ascii_case("cookie") {
+                    if let Value::Str(s) = v {
+                        if let Some(found) = parse(s) {
+                            return Some(found);
+                        }
+                    }
+                }
+            }
+        }
+        return None;
+    }
+    for h in req.headers.get("cookie")? {
+        if let Some(found) = parse(h) {
+            return Some(found);
+        }
     }
     None
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
 }
 
 fn url_decode(s: &str) -> String {
@@ -684,8 +748,8 @@ fn url_decode(s: &str) -> String {
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'%' && i + 2 < b.len() {
-            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                out.push(v);
+            if let (Some(hi), Some(lo)) = (hex_nibble(b[i + 1]), hex_nibble(b[i + 2])) {
+                out.push((hi << 4) | lo);
                 i += 3;
                 continue;
             }
@@ -932,5 +996,68 @@ mod tests {
             ..Default::default()
         }];
         assert!(RuleEngine::evaluate(&resp_rules, Some(1), &r, &c).is_none());
+    }
+
+    #[test]
+    fn case_insensitive_headers_response_req_headers_and_skip_rules() {
+        let r = req(
+            &[
+                ("uri", Value::Str("/test?k=%é".into())),
+                ("src-ip", Value::Str("1.2.3.4".into())),
+                ("http-version", Value::Str("2".into())),
+            ],
+            &[("x-custom", "val")],
+        );
+        let (lists, geo) = ctx();
+        let c = RuleCtx {
+            lists: &lists,
+            geoip: &geo,
+            armor: None,
+            risk: None,
+            beacon_trusted: false,
+        };
+
+        // Case-insensitive header lookup
+        let ast_hdr = json!({"type":"compare","field":"http.request.headers[\"X-Custom\"]","op":"=","value":"val"});
+        assert!(eval_ast(&ast_hdr, &r, &c, false));
+
+        // http.request.version_numeric for HTTP/2 is 20, not 21
+        let ast_ver = json!({"type":"compare","field":"http.request.version_numeric","op":"=","value":20});
+        assert!(eval_ast(&ast_ver, &r, &c, false));
+
+        // Bool != comparison
+        let ast_bool = json!({"type":"compare","field":"http.request.tls","op":"!=","value":true});
+        assert!(eval_ast(&ast_bool, &r, &c, false));
+
+        // url_decode does not panic on multi-byte UTF-8 after '%'
+        let ast_q = json!({"type":"compare","field":"http.request.uri.query[\"k\"]","op":"=","value":"%é"});
+        assert!(eval_ast(&ast_q, &r, &c, false));
+
+        // On http-response streams, http.request.headers reads req-headers, not response headers
+        let mut resp_req = req(
+            &[
+                ("uri", Value::Str("/test".into())),
+                ("src-ip", Value::Str("1.2.3.4".into())),
+                (
+                    "req-headers",
+                    Value::Kvl(vec![("X-Req-Only".into(), Value::Str("orig".into()))]),
+                ),
+            ],
+            &[("x-resp", "yes")],
+        );
+        resp_req.msg = "http-response".into();
+        let ast_req_on_resp = json!({"type":"compare","field":"http.request.headers[\"X-Req-Only\"]","op":"=","value":"orig"});
+        assert!(eval_ast(&ast_req_on_resp, &resp_req, &c, true));
+
+        // SkipRules sets all=false (only skips remaining rules, not ratelimit/waf)
+        let skip_rule = SecurityRuleCfg {
+            name: "skip-rules".into(),
+            enabled: true,
+            action: RuleAction::SkipRules,
+            expression_ast: json!({"type":"literal","value":true}),
+            ..Default::default()
+        };
+        let (_, hit) = RuleEngine::evaluate(&[skip_rule], None, &r, &c).unwrap();
+        assert!(matches!(hit, RuleHit::Skip { ratelimit: false, waf: false, all: false }));
     }
 }
