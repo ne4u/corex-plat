@@ -69,6 +69,37 @@ SSH_OPTS = [
     "-o", "LogLevel=ERROR",
 ]
 
+# Compose/stack files require COREX_MCP_TOKEN and MCP_SERVICE_TOKEN (fail-closed
+# interpolation). Generate any missing values on the remote before docker reads
+# the file so blank .env.example copies do not block deploy.
+_ENSURE_MCP_TOKENS_CMD = (
+    "python3 - <<'PY'\n"
+    "import re, secrets\n"
+    "from pathlib import Path\n"
+    "path = Path('.env')\n"
+    "text = path.read_text() if path.exists() else ''\n"
+    "changed = False\n"
+    "for key in ('COREX_MCP_TOKEN', 'MCP_SERVICE_TOKEN'):\n"
+    "    m = re.search(rf'^{re.escape(key)}=(.*)$', text, re.M)\n"
+    "    if m and m.group(1).strip():\n"
+    "        continue\n"
+    "    value = secrets.token_urlsafe(32)\n"
+    "    line = f'{key}={value}'\n"
+    "    if m:\n"
+    "        text = re.sub(rf'^{re.escape(key)}=.*$', line, text, count=1, flags=re.M)\n"
+    "    else:\n"
+    "        if text and not text.endswith('\\n'):\n"
+    "            text += '\\n'\n"
+    "        text += line + '\\n'\n"
+    "    changed = True\n"
+    "if changed or not path.exists():\n"
+    "    path.write_text(text)\n"
+    "    print('Generated missing MCP tokens in .env')\n"
+    "else:\n"
+    "    print('MCP tokens already present in .env')\n"
+    "PY"
+)
+
 
 RSYNC_EXCLUDES = [
     ".git",
@@ -1045,6 +1076,11 @@ def _deploy_docker(args: argparse.Namespace) -> int:
         host, user, ssh_password, sudo_prefix, remote_path,
         "test -f .env || cp .env.example .env",
     )
+    print("Ensuring MCP tokens are set (required by compose)...")
+    _remote_docker(
+        host, user, ssh_password, sudo_prefix, remote_path,
+        _ENSURE_MCP_TOKENS_CMD,
+    )
 
     # ------------------------------------------------------------------
     # Execute deploy plan
@@ -1322,6 +1358,11 @@ def _deploy_swarm(args: argparse.Namespace) -> int:
     _remote_docker(
         host, user, ssh_password, sudo_prefix, remote_path,
         "test -f .env || cp .env.example .env",
+    )
+    print("Ensuring MCP tokens are set (required by stack deploy)...")
+    _remote_docker(
+        host, user, ssh_password, sudo_prefix, remote_path,
+        _ENSURE_MCP_TOKENS_CMD,
     )
 
     # ------------------------------------------------------------------

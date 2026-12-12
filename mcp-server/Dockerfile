@@ -7,10 +7,17 @@ WORKDIR /app/mcp-server
 # its own slim requirements are needed (no backend dependency tree).
 COPY mcp-server/requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir -r /tmp/requirements.txt \
-    && pip uninstall -y pip setuptools
+    && pip uninstall -y pip setuptools \
+    && adduser -D -H -u 10001 mcp \
+    && chown -R mcp:mcp /app
 
-COPY mcp-server /app/mcp-server
+COPY --chown=mcp:mcp mcp-server /app/mcp-server
+
+USER mcp
 
 EXPOSE 8082
+
+HEALTHCHECK --interval=30s --timeout=3s --retries=10 \
+    CMD wget -q -O /dev/null http://127.0.0.1:8082/healthz || exit 1
 
 CMD ["uvicorn", "server:app", "--host", "0.0.0.0", "--port", "8082"]

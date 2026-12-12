@@ -52,6 +52,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt -r requirements-dev.txt
+          pip install -r mcp-server/requirements.txt
 
       - name: Compile Python sources
         run: python -m compileall -q backend/app mcp-server shared
@@ -206,6 +207,8 @@ jobs:
             -e 's/^SECRET_KEY=.*/SECRET_KEY=ci-validation-secret/' \
             -e 's/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=ci-validation-secret/' \
             -e 's/^REMOTE_NODE_API_PASSWORD=.*/REMOTE_NODE_API_PASSWORD=ci-validation-secret/' \
+            -e 's/^MCP_SERVICE_TOKEN=.*/MCP_SERVICE_TOKEN=ci-validation-mcp-service-token/' \
+            -e 's/^COREX_MCP_TOKEN=.*/COREX_MCP_TOKEN=ci-validation-corex-mcp-token/' \
             .env
 
       - name: Validate Docker Compose configuration
@@ -357,6 +360,7 @@ jobs:
               "CAP_ADMIN_KEY": secrets.token_urlsafe(32),
               "MCP_SECRETS_KEY": secrets.token_urlsafe(32),
               "MCP_SERVICE_TOKEN": secrets.token_urlsafe(32),
+              "COREX_MCP_TOKEN": secrets.token_urlsafe(32),
               "VARNISH_STORAGE_SIZE": "256m",
           }
           out = []

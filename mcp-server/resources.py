@@ -1,12 +1,10 @@
 """Curated read-only MCP resources — each maps to a backend GET endpoint.
 
-Resources are fetched in-process via the same ASGI transport as tools.
+Resources are fetched via the shared HTTPS client and MCP service credential.
 """
 import json
 import logging
 from typing import Optional
-
-import httpx
 
 logger = logging.getLogger(__name__)
 
@@ -15,7 +13,7 @@ _RESOURCES = [
     {
         "uri": "corex://config/preview",
         "name": "config-preview",
-        "description": "Preview the generated HAProxy config without applying it.",
+        "description": "Preview the generated Angie/proxy config without applying it.",
         "path": "/api/v1/config/preview",
         "mimeType": "text/plain",
     },
@@ -36,7 +34,7 @@ _RESOURCES = [
     {
         "uri": "corex://system/stats",
         "name": "system-stats",
-        "description": "System stats (HAProxy process info, uptime, connections).",
+        "description": "System stats (proxy process info, uptime, connections).",
         "path": "/api/v1/stats",
         "mimeType": "application/json",
     },
@@ -84,26 +82,45 @@ async def read_resource(uri: str) -> Optional[dict]:
         return None
 
     try:
-        from .tools import _get_client, _get_service_jwt, _get_service_token
+        from .tools import _backend_headers, _get_client
     except ImportError:
-        from tools import _get_client, _get_service_jwt, _get_service_token
+        from tools import _backend_headers, _get_client
 
     client = _get_client()
-    headers = {"Authorization": f"Bearer {_get_service_jwt()}"}
-    service_token = _get_service_token()
-    if service_token:
-        headers["X-MCP-Service-Token"] = service_token
-
     try:
-        resp = await client.get(res["path"], headers=headers)
-    except Exception as e:
-        logger.exception("Resource read failed: %s", uri)
+        headers = _backend_headers()
+    except RuntimeError as e:
         return {
             "contents": [
                 {
                     "uri": uri,
                     "mimeType": "text/plain",
                     "text": f"Error reading resource: {e}",
+                }
+            ]
+        }
+
+    try:
+        resp = await client.get(res["path"], headers=headers)
+    except Exception:
+        logger.exception("Resource read failed: %s", uri)
+        return {
+            "contents": [
+                {
+                    "uri": uri,
+                    "mimeType": "text/plain",
+                    "text": "Error reading resource: backend request failed",
+                }
+            ]
+        }
+
+    if resp.status_code >= 400:
+        return {
+            "contents": [
+                {
+                    "uri": uri,
+                    "mimeType": "text/plain",
+                    "text": f"HTTP {resp.status_code}: backend resource error",
                 }
             ]
         }
