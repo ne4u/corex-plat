@@ -34,7 +34,7 @@ Always call `tools/list` first to discover the exact tool names and their input 
 ## Key Workflows
 
 ### Inspect current state
-1. `list_listeners` — see all listeners (frontend bind points).
+1. `list_listener_endpoints` — see all listeners (frontend bind points).
 2. `list_backends` — see all backend pools and their servers.
 3. Read `corex://config/status` — check if there are unapplied changes.
 4. Read `corex://system/stats` — HAProxy process info and connection counts.
@@ -117,7 +117,7 @@ _PROMPTS = [
         "_render": lambda args: (
             f"Diagnose this traffic issue: {args.get('symptom', 'unspecified')}\n\n"
             "Steps:\n"
-            "1. Call `list_listeners` to see all frontend bind points.\n"
+            "1. Call `list_listener_endpoints` to see all frontend bind points.\n"
             "2. Call `list_backends` to see backend pools and server status.\n"
             "3. Call `list_backend_rules` to check listener→backend routing.\n"
             "4. Read `corex://system/proxy-stats` for frontend/backend metrics.\n"
@@ -139,7 +139,7 @@ _PROMPTS = [
             "3. Call `list_network_lists`, `list_asn_lists`, `list_geo_lists`, "
             "`list_ja4_lists` — review security lists and their entry counts.\n"
             "4. Call `list_rate_limits` — review rate limiting configuration.\n"
-            "5. Call `list_headers` — review security headers (HSTS, CSP, etc.).\n"
+            "5. Call `list_response_headers` / `list_request_headers` — review security headers (HSTS, CSP, etc.).\n"
             "6. Read `corex://audit-events` — check for recent security-relevant changes.\n"
             "7. Report: what's protected, what's missing, and recommendations.\n"
         ),
@@ -168,7 +168,7 @@ _PROMPTS = [
             "1. Call `create_backend` with the name.\n"
             "2. For each server address, call `add_server` with the backend ID "
             "and host:port.\n"
-            "3. Call `list_listeners` to find the listener to route through.\n"
+            "3. Call `list_listener_endpoints` to find the listener to route through.\n"
             "4. Call `create_backend_rule` to route the listener to the new backend.\n"
             "5. **Confirm with the user** before applying.\n"
             "6. Call `apply_config` to generate and apply the HAProxy config.\n"

@@ -474,7 +474,7 @@ class Settings(BaseSettings):
     MCP_DEFAULT_RPM: int = 600
     # MCP Server (coreX Manager's own MCP server exposing the control plane)
     MCP_SELF_REGISTER: bool = True  # auto-register the coreX Manager MCP server into the gateway
-    MCP_SERVICE_TOKEN: str | None = None  # shared secret for rate-limit bypass on in-process MCP calls
+    MCP_SERVICE_TOKEN: str | None = None  # shared secret authenticating mcp-server → api service calls
     MCP_SERVER_INTERNAL_HOST: str = "mcp-server"
     MCP_SERVER_INTERNAL_PORT: int = 8082
 

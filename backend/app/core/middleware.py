@@ -1,3 +1,4 @@
+import hmac
 import ipaddress
 import json
 import logging
@@ -22,11 +23,14 @@ settings = get_settings()
 
 
 def _is_service_call(request: Request) -> bool:
-    """True if this is an in-process MCP service call (skip audit + revocation)."""
-    token = settings.MCP_SERVICE_TOKEN
-    if not token:
+    """True if this is an MCP service call authenticated by X-MCP-Service-Token."""
+    expected = settings.MCP_SERVICE_TOKEN
+    if not expected:
         return False
-    return request.headers.get("x-mcp-service-token") == token
+    provided = request.headers.get("x-mcp-service-token") or ""
+    if len(provided) != len(expected):
+        return False
+    return hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8"))
 
 
 def _is_trusted_proxy(host: str | None) -> bool:
@@ -86,32 +90,22 @@ class AuditEventMiddleware(BaseHTTPMiddleware):
         if not path.startswith("/api/v1") or path == "/api/v1/health":
             return await call_next(request)
 
-        # Skip audit for in-process MCP service calls (identified by the
-        # X-MCP-Service-Token header). These calls mint their own admin JWT
-        # and don't need per-request audit logging — the MCP server's own
-        # event log captures tool invocations.
-        if _is_service_call(request):
-            response = await call_next(request)
-            # MCP tool calls can mutate config too — invalidate the cached
-            # /config/status flag even though the request skips auditing.
-            if is_config_change(method, path):
-                from ..services.config import invalidate_config_status
-
-                invalidate_config_status()
-            return response
-
         # Read request body before handler runs (Starlette caches it)
         body_bytes = await request.body()
         content_type = request.headers.get("content-type")
 
-        # Identify user from bearer token
+        # Identify user from bearer token or MCP service credential
         username = None
-        auth = request.headers.get("authorization")
-        if auth and auth.lower().startswith("bearer "):
-            token = auth.split(" ", 1)[1]
-            payload = decode_access_token(token)
-            if payload:
-                username = payload.get("sub")
+        service_call = _is_service_call(request)
+        if service_call:
+            username = "mcp-service"
+        else:
+            auth = request.headers.get("authorization")
+            if auth and auth.lower().startswith("bearer "):
+                token = auth.split(" ", 1)[1]
+                payload = decode_access_token(token)
+                if payload:
+                    username = payload.get("sub")
 
         ip = request.client.host if request.client else None
 
@@ -144,6 +138,16 @@ class AuditEventMiddleware(BaseHTTPMiddleware):
         # Falls back to synchronous write when the worker isn't running
         # (e.g. in tests) or Valkey is unavailable.
         config_change = is_config_change(method, path)
+        if service_call:
+            # Tag MCP service mutations so audit trails show actor=mcp-service.
+            tag = {"actor": "mcp-service"}
+            if isinstance(audit_payload, dict):
+                audit_payload = {**audit_payload, **tag}
+            elif audit_payload is None:
+                audit_payload = tag
+            else:
+                audit_payload = {"actor": "mcp-service", "body": audit_payload}
+
         audit_data = {
             "username": username,
             "action": action,

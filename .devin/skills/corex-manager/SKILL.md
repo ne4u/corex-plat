@@ -22,7 +22,7 @@ Always call `tools/list` first to discover the exact tool names and their input 
 ## Key Workflows
 
 ### Inspect current state
-1. `list_listeners` — see all listeners (frontend bind points).
+1. `list_listener_endpoints` — see all listeners (frontend bind points).
 2. `list_backends` — see all backend pools and their servers.
 3. Read `corex://config/status` — check if there are unapplied changes.
 4. Read `corex://system/stats` — HAProxy process info and connection counts.

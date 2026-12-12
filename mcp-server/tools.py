@@ -2,18 +2,21 @@
 
 Tools are generated from the backend's OpenAPI spec (GET {backend}/openapi.json)
 and executed by forwarding requests to the api service over its internal HTTPS
-endpoint with a service admin JWT. All route logic, validation, and middleware
-run in the api container exactly as they would for a normal HTTP request.
+endpoint with the X-MCP-Service-Token service credential. All route logic,
+validation, and middleware run in the api container.
 """
+from __future__ import annotations
+
+import asyncio
 import json
 import logging
 import os
 import re
 import time
 from typing import Any, Optional
+from urllib.parse import quote, urlparse
 
 import httpx
-import jwt
 
 logger = logging.getLogger(__name__)
 
@@ -21,44 +24,53 @@ logger = logging.getLogger(__name__)
 # Backend connection
 # ---------------------------------------------------------------------------
 
-# The api service serves HTTPS internally with a self-signed cert
-# (SANs: api, localhost, 127.0.0.1 — see backend/entrypoint.sh). The cert is
-# written to the shared certs volume, so it doubles as its own CA bundle.
 _BACKEND_URL = os.environ.get("MCP_BACKEND_URL", "https://api:8000").rstrip("/")
 _BACKEND_CA = os.environ.get("MCP_BACKEND_CA", "/app/certs/internal/api.crt")
-_SECRET_KEY = os.environ.get("SECRET_KEY", "")
+_MAX_RESPONSE_CHARS = int(os.environ.get("MCP_MAX_RESPONSE_CHARS", "262144"))
+_CALL_CONCURRENCY = int(os.environ.get("MCP_CALL_CONCURRENCY", "16"))
+_CA_WAIT_SECONDS = float(os.environ.get("MCP_CA_WAIT_SECONDS", "60"))
+
+
+def _tool_scope() -> str:
+    return os.environ.get("MCP_TOOL_SCOPE", "read").strip().lower() or "read"
+
+_call_semaphore = asyncio.Semaphore(max(1, _CALL_CONCURRENCY))
+
+# Paths / prefixes never exposed as MCP tools
+_EXCLUDE_PATHS = {
+    "/openapi.json",
+    "/docs",
+    "/redoc",
+    "/healthz",
+}
+_DENY_PREFIXES = (
+    "/api/v1/auth",
+    "/api/v1/users",
+    "/api/v1/system/export",
+    "/api/v1/settings",
+    "/api/v1/valkey",
+    "/api/v1/mcp",
+)
+
+_HTTP_METHODS = ("GET", "POST", "PUT", "DELETE", "PATCH")
+_READ_METHODS = frozenset({"GET", "HEAD"})
 
 # ---------------------------------------------------------------------------
-# Service JWT management
+# Service credential
 # ---------------------------------------------------------------------------
-
-_service_jwt: Optional[str] = None
-_service_jwt_at: float = 0.0
-_JWT_TTL = 20 * 3600  # 20 hours — refresh before the 24h expiry
-
-
-def _get_service_jwt() -> str:
-    """Mint (or return cached) a service admin JWT.
-
-    Matches backend core.security.create_access_token: HS256 signed with
-    SECRET_KEY, {"sub": "admin", "exp": ...}.
-    """
-    global _service_jwt, _service_jwt_at
-    now = time.time()
-    if _service_jwt and (now - _service_jwt_at) < _JWT_TTL:
-        return _service_jwt
-    _service_jwt = jwt.encode(
-        {"sub": "admin", "exp": int(now) + 24 * 3600},
-        _SECRET_KEY,
-        algorithm="HS256",
-    )
-    _service_jwt_at = now
-    return _service_jwt
 
 
 def _get_service_token() -> Optional[str]:
-    """Return the MCP_SERVICE_TOKEN for rate-limit bypass, if configured."""
-    return os.environ.get("MCP_SERVICE_TOKEN")
+    """Return MCP_SERVICE_TOKEN (required for backend calls)."""
+    token = os.environ.get("MCP_SERVICE_TOKEN", "").strip()
+    return token or None
+
+
+def _backend_headers() -> dict[str, str]:
+    token = _get_service_token()
+    if not token:
+        raise RuntimeError("MCP_SERVICE_TOKEN is not configured")
+    return {"X-MCP-Service-Token": token}
 
 
 # ---------------------------------------------------------------------------
@@ -66,34 +78,88 @@ def _get_service_token() -> Optional[str]:
 # ---------------------------------------------------------------------------
 
 _client: Optional[httpx.AsyncClient] = None
+_client_ca_mtime: float | None = None
 
 
-def _tls_verify():
-    """Resolve TLS verification for the backend client.
+def validate_backend_url(url: str | None = None) -> str:
+    """Require an https:// backend URL. Raises ValueError otherwise."""
+    raw = (url if url is not None else _BACKEND_URL).strip()
+    parsed = urlparse(raw)
+    if parsed.scheme != "https" or not parsed.netloc:
+        raise ValueError(
+            f"MCP_BACKEND_URL must be an https:// URL (got {raw!r})"
+        )
+    return raw.rstrip("/")
 
-    Uses the internal self-signed cert as CA when present; explicit
-    off/false/none disables verification. A missing CA file falls back to
-    disabled with a warning (dev setups where MCP_BACKEND_URL is plain http
-    or the api cert isn't shared).
+
+def _tls_verify(*, wait: bool = False) -> str:
+    """Resolve TLS CA path for the backend client. Fail closed if missing.
+
+    Explicit off/false/none/disabled is rejected — verification is mandatory.
+    When wait=True, poll until the CA file appears (bounded) then raise.
     """
     ca = _BACKEND_CA.strip()
     if ca.lower() in ("", "off", "false", "none", "disabled"):
-        return False
-    if os.path.isfile(ca):
-        return ca
-    logger.warning("MCP_BACKEND_CA %s not found — TLS verification disabled", ca)
-    return False
+        raise RuntimeError(
+            "MCP_BACKEND_CA must point to the internal API certificate; "
+            "disabling TLS verification is not allowed"
+        )
+    deadline = time.monotonic() + (_CA_WAIT_SECONDS if wait else 0)
+    while True:
+        if os.path.isfile(ca):
+            return ca
+        if not wait or time.monotonic() >= deadline:
+            raise RuntimeError(
+                f"MCP_BACKEND_CA {ca} not found — refusing to disable TLS verification"
+            )
+        time.sleep(0.5)
+
+
+def _ca_mtime(ca_path: str) -> float:
+    try:
+        return os.path.getmtime(ca_path)
+    except OSError:
+        return 0.0
 
 
 def _get_client() -> httpx.AsyncClient:
-    global _client
-    if _client is None:
-        _client = httpx.AsyncClient(
-            base_url=_BACKEND_URL,
-            verify=_tls_verify(),
-            timeout=60.0,
-        )
+    """Return a shared httpx client, rebuilding when the CA cert changes."""
+    global _client, _client_ca_mtime
+    ca = _tls_verify(wait=False)
+    mtime = _ca_mtime(ca)
+    if _client is not None and _client_ca_mtime == mtime:
+        return _client
+    if _client is not None:
+        # Best-effort close of the stale client; callers hold no refs.
+        try:
+            asyncio.get_event_loop().create_task(_client.aclose())
+        except RuntimeError:
+            pass
+        _client = None
+    validate_backend_url()
+    _client = httpx.AsyncClient(
+        base_url=_BACKEND_URL,
+        verify=ca,
+        timeout=60.0,
+    )
+    _client_ca_mtime = mtime
     return _client
+
+
+async def close_client() -> None:
+    global _client, _client_ca_mtime
+    if _client is not None:
+        await _client.aclose()
+        _client = None
+        _client_ca_mtime = None
+
+
+async def ensure_backend_ready() -> None:
+    """Validate URL and wait for the CA cert before accepting traffic."""
+    validate_backend_url()
+    # Run blocking wait off the event loop.
+    await asyncio.to_thread(_tls_verify, wait=True)
+    _get_client()
 
 
 async def _fetch_openapi() -> dict:
@@ -107,15 +173,26 @@ async def _fetch_openapi() -> dict:
 # OpenAPI → MCP tool transform
 # ---------------------------------------------------------------------------
 
-# Paths to exclude from tool generation
-_EXCLUDE_PATHS = {
-    "/openapi.json",
-    "/docs",
-    "/redoc",
-    "/healthz",
-}
 
-_HTTP_METHODS = ("GET", "POST", "PUT", "DELETE", "PATCH")
+def _path_denied(path: str) -> bool:
+    if path in _EXCLUDE_PATHS:
+        return True
+    return any(path == p or path.startswith(p + "/") or path.startswith(p) for p in _DENY_PREFIXES)
+
+
+def _method_allowed(method: str) -> bool:
+    if _tool_scope() == "write":
+        return method in _HTTP_METHODS
+    return method in _READ_METHODS
+
+
+def _tool_annotations(method: str) -> dict[str, bool]:
+    return {
+        "readOnlyHint": method in _READ_METHODS,
+        "destructiveHint": method == "DELETE",
+        "idempotentHint": method in ("GET", "HEAD", "PUT"),
+        "openWorldHint": False,
+    }
 
 
 def _clean_tool_name(endpoint_name: str) -> str:
@@ -129,12 +206,7 @@ def _clean_tool_name(endpoint_name: str) -> str:
 
 
 def _tool_name(operation_id: str, path: str, method: str) -> str:
-    """Recover the endpoint function name from a FastAPI operationId.
-
-    FastAPI builds operationId as re.sub(r"\\W", "_", f"{name}{path}") plus
-    "_{method}", so stripping the path+method suffix recovers the name.
-    Falls back to the full operationId if the pattern doesn't match.
-    """
+    """Recover the endpoint function name from a FastAPI operationId."""
     if operation_id:
         suffix = re.sub(r"\W", "_", path) + "_" + method.lower()
         if operation_id.endswith(suffix):
@@ -142,7 +214,6 @@ def _tool_name(operation_id: str, path: str, method: str) -> str:
             if name:
                 return name
         return operation_id
-    # No operationId — derive from method + path
     return re.sub(r"_+", "_", re.sub(r"\W", "_", f"{method.lower()}_{path}")).strip("_")
 
 
@@ -174,12 +245,7 @@ def _collect_component_refs(node: Any, out: set) -> None:
 
 
 def _standalone_schema(schema: dict, components: dict) -> dict:
-    """Return a self-contained copy of an OpenAPI schema.
-
-    Referenced #/components/schemas entries (transitively) are attached under
-    $defs so the result is usable as a JSON Schema without the full spec —
-    matching the shape of Pydantic's model_json_schema output.
-    """
+    """Return a self-contained copy of an OpenAPI schema with $defs."""
     needed: set = set()
     _collect_component_refs(schema, needed)
     resolved: set = set()
@@ -219,13 +285,79 @@ def _has_file_field(schema: dict, components: dict, _depth: int = 0) -> bool:
     return False
 
 
+def _simplify_schema_type(pschema: dict) -> dict[str, Any]:
+    """Normalize OpenAPI parameter schemas, including anyOf Optional forms."""
+    prop: dict[str, Any] = {}
+    schema = pschema or {}
+    # Unwrap anyOf: [{type: X}, {type: null}] → type X + nullable
+    any_of = schema.get("anyOf")
+    if isinstance(any_of, list) and any_of:
+        non_null = [s for s in any_of if isinstance(s, dict) and s.get("type") != "null"]
+        if len(non_null) == 1:
+            schema = {**schema, **non_null[0]}
+            schema.pop("anyOf", None)
+            prop["nullable"] = True
+        elif non_null:
+            # Keep first concrete type as a best-effort fallback
+            schema = {**schema, **non_null[0]}
+            schema.pop("anyOf", None)
+    for key in ("type", "default", "enum", "format", "items", "minimum", "maximum", "minLength", "maxLength", "pattern"):
+        if key in schema:
+            prop[key] = schema[key]
+    if "type" not in prop:
+        prop["type"] = "string"
+    return prop
+
+
+def _unique_tool_name(base: str, method: str, path: str, seen: dict[str, int]) -> str:
+    """Dedup tool names with method then path-hash suffixes to avoid collisions."""
+    if base not in seen:
+        seen[base] = 1
+        return base
+    seen[base] += 1
+    candidate = f"{base}_{method.lower()}"
+    if candidate not in seen:
+        seen[candidate] = 1
+        return candidate
+    seen[candidate] += 1
+    suffix = re.sub(r"_+", "_", re.sub(r"\W", "_", path)).strip("_")[-24:]
+    candidate2 = f"{base}_{method.lower()}_{suffix}"
+    n = seen.get(candidate2, 0) + 1
+    seen[candidate2] = n
+    return candidate2 if n == 1 else f"{candidate2}_{n}"
+
+
+def _merge_parameters(path_item: dict, operation: dict) -> list:
+    """Combine path-item and operation parameters (operation wins on name+in)."""
+    merged: dict[tuple[str, str], dict] = {}
+    for p in (path_item.get("parameters") or []) + (operation.get("parameters") or []):
+        if isinstance(p, dict) and p.get("name") and p.get("in"):
+            merged[(p["name"], p["in"])] = p
+    return list(merged.values())
+
+
+def _response_is_binary(operation: dict) -> bool:
+    """True if any 2xx response is explicitly binary/octet-stream."""
+    responses = operation.get("responses") or {}
+    for code, resp in responses.items():
+        if not str(code).startswith("2") or not isinstance(resp, dict):
+            continue
+        content = resp.get("content") or {}
+        for ct, meta in content.items():
+            if "octet-stream" in ct or "zip" in ct or ct.startswith("image/"):
+                return True
+            schema = (meta or {}).get("schema") or {}
+            if schema.get("format") == "binary" or schema.get("type") == "string" and schema.get("format") == "binary":
+                return True
+    return False
+
+
 async def discover_tools(spec: Optional[dict] = None) -> list[dict]:
     """Build MCP tool definitions from the backend OpenAPI spec.
 
-    Each tool dict has: name, description, inputSchema, and private fields
-    (_method, _path, _body_kind, _path_params, _query_params) used by call_tool.
-    Pass `spec` to inject a spec document (tests); otherwise it is fetched
-    from the backend.
+    Each tool dict has: name, description, inputSchema, annotations, and private
+    fields (_method, _path, _body_kind, _path_params, _query_params, _body_param)
+    used by call_tool. Pass `spec` to inject a spec document (tests).
     """
     if spec is None:
         spec = await _fetch_openapi()
@@ -235,21 +367,22 @@ async def discover_tools(spec: Optional[dict] = None) -> list[dict]:
     seen_names: dict[str, int] = {}
 
     for path, path_item in (spec.get("paths") or {}).items():
-        if path in _EXCLUDE_PATHS or not isinstance(path_item, dict):
+        if not isinstance(path_item, dict) or _path_denied(path):
             continue
 
-        for method, operation in path_item.items():
-            method = method.upper()
+        for method_key, operation in path_item.items():
+            if method_key.lower() == "parameters":
+                continue
+            method = method_key.upper()
             if method not in _HTTP_METHODS or not isinstance(operation, dict):
                 continue
+            if not _method_allowed(method):
+                continue
+            if _response_is_binary(operation):
+                continue
 
-            name = _clean_tool_name(_tool_name(operation.get("operationId", ""), path, method))
-            # Dedup: if the same name appears for different routes, suffix with method
-            if name in seen_names:
-                seen_names[name] += 1
-                name = f"{name}_{method.lower()}"
-            else:
-                seen_names[name] = 1
+            base_name = _clean_tool_name(_tool_name(operation.get("operationId", ""), path, method))
+            name = _unique_tool_name(base_name, method, path, seen_names)
 
             summary = operation.get("summary") or ""
             op_desc = operation.get("description") or ""
@@ -258,28 +391,20 @@ async def discover_tools(spec: Optional[dict] = None) -> list[dict]:
             else:
                 description = summary or op_desc or f"{method} {path}"
 
-            # Parameters (path + query)
             properties: dict[str, Any] = {}
             required: list[str] = []
             path_params: list[str] = []
             query_params: list[str] = []
 
-            for p in operation.get("parameters", []) or []:
-                if not isinstance(p, dict):
-                    continue
+            for p in _merge_parameters(path_item, operation):
                 loc = p.get("in")
                 pname = p.get("name")
                 if not pname or loc not in ("path", "query"):
                     continue
-                pschema = p.get("schema") or {}
-                prop: dict[str, Any] = {
-                    "description": p.get("description") or f"{'Path' if loc == 'path' else 'Query'} parameter: {pname}"
-                }
-                for key in ("type", "default", "enum", "format", "items"):
-                    if key in pschema:
-                        prop[key] = pschema[key]
-                if "type" not in prop:
-                    prop["type"] = "string"
+                prop = _simplify_schema_type(p.get("schema") or {})
+                prop["description"] = p.get("description") or (
+                    f"{'Path' if loc == 'path' else 'Query'} parameter: {pname}"
+                )
                 properties[pname] = prop
                 if loc == "path":
                     path_params.append(pname)
@@ -289,32 +414,49 @@ async def discover_tools(spec: Optional[dict] = None) -> list[dict]:
                     if p.get("required"):
                         required.append(pname)
 
-            # Request body
             body_kind: Optional[str] = None
+            body_param = "request_body"
             request_body = operation.get("requestBody") or {}
             content = request_body.get("content") or {}
             if "application/json" in content:
-                body_schema = _standalone_schema(content["application/json"].get("schema") or {}, components)
+                body_schema = _standalone_schema(
+                    content["application/json"].get("schema") or {}, components
+                )
                 body_schema.setdefault("description", "Request body")
-                properties["body"] = body_schema
+                # Avoid colliding with a path/query param named "body"
+                if "body" in properties:
+                    body_param = "request_body"
+                elif "request_body" in properties:
+                    body_param = "json_body"
+                else:
+                    body_param = "body"
+                properties[body_param] = body_schema
                 body_kind = "json"
             else:
                 form_ct = next(
-                    (ct for ct in ("application/x-www-form-urlencoded", "multipart/form-data") if ct in content),
+                    (
+                        ct
+                        for ct in ("application/x-www-form-urlencoded", "multipart/form-data")
+                        if ct in content
+                    ),
                     None,
                 )
                 if form_ct:
                     form_schema = content[form_ct].get("schema") or {}
                     if _has_file_field(form_schema, components):
-                        continue  # File uploads can't be represented as JSON tool args
+                        continue
                     body_schema = _standalone_schema(form_schema, components)
                     body_schema.setdefault("type", "object")
                     body_schema.setdefault("description", "Form fields")
-                    properties["body"] = body_schema
+                    if "body" in properties:
+                        body_param = "request_body"
+                    else:
+                        body_param = "body"
+                    properties[body_param] = body_schema
                     body_kind = "form"
 
             if body_kind and request_body.get("required", False):
-                required.append("body")
+                required.append(body_param)
 
             tools.append({
                 "name": name,
@@ -324,14 +466,93 @@ async def discover_tools(spec: Optional[dict] = None) -> list[dict]:
                     "properties": properties,
                     "required": required,
                 },
+                "annotations": _tool_annotations(method),
                 "_method": method,
                 "_path": path,
                 "_body_kind": body_kind,
+                "_body_param": body_param if body_kind else None,
                 "_path_params": path_params,
                 "_query_params": query_params,
             })
 
     return tools
+
+
+# ---------------------------------------------------------------------------
+# Argument validation & path substitution
+# ---------------------------------------------------------------------------
+
+_FORBIDDEN_PATH_RE = re.compile(r"(?i)(%2f|/|\.\.)")
+
+
+def _validate_path_param(name: str, val: Any) -> str:
+    """Validate and percent-encode a path parameter value."""
+    if val is None:
+        raise ValueError(f"Missing required path parameter: {name}")
+    s = str(val)
+    if _FORBIDDEN_PATH_RE.search(s):
+        raise ValueError(f"Invalid path parameter {name!r}: contains forbidden characters")
+    if "?" in s or "#" in s:
+        raise ValueError(f"Invalid path parameter {name!r}: contains query/fragment delimiters")
+    return quote(s, safe="")
+
+
+def _json_type_name(val: Any) -> str:
+    if val is None:
+        return "null"
+    if isinstance(val, bool):
+        return "boolean"
+    if isinstance(val, int) and not isinstance(val, bool):
+        return "integer"
+    if isinstance(val, float):
+        return "number"
+    if isinstance(val, str):
+        return "string"
+    if isinstance(val, list):
+        return "array"
+    if isinstance(val, dict):
+        return "object"
+    return type(val).__name__
+
+
+def _type_matches(expected: str | None, val: Any) -> bool:
+    if expected is None:
+        return True
+    actual = _json_type_name(val)
+    if expected == "number" and actual in ("integer", "number"):
+        return True
+    if expected == "integer" and actual == "integer":
+        return True
+    return actual == expected
+
+
+def _validate_args(tool: dict, args: dict) -> None:
+    """Validate arguments against the tool inputSchema (required + basic types)."""
+    schema = tool.get("inputSchema") or {}
+    props = schema.get("properties") or {}
+    required = schema.get("required") or []
+    if not isinstance(args, dict):
+        raise ValueError("Tool arguments must be an object")
+    for key in required:
+        if key not in args or args[key] is None:
+            raise ValueError(f"Missing required argument: {key}")
+    for key, val in args.items():
+        if key not in props:
+            continue
+        prop = props[key] or {}
+        expected = prop.get("type")
+        if prop.get("nullable") and val is None:
+            continue
+        if not _type_matches(expected, val):
+            raise ValueError(
+                f"Argument {key!r}: expected type {expected}, got {_json_type_name(val)}"
+            )
+
+
+def _truncate_text(text: str) -> str:
+    if len(text) <= _MAX_RESPONSE_CHARS:
+        return text
+    return text[: _MAX_RESPONSE_CHARS] + f"\n... [truncated, {len(text)} chars total]"
 
 
 # ---------------------------------------------------------------------------
@@ -344,59 +565,72 @@ async def call_tool(tool: dict, args: dict) -> tuple[str, bool]:
     Returns (text, is_error). text is the response body as a JSON string
     (or plain text). is_error is True when the backend returned >= 400.
     """
-    client = _get_client()
+    _validate_args(tool, args)
+
     method = tool["_method"]
     path = tool["_path"]
     path_params = tool.get("_path_params", [])
     query_params = tool.get("_query_params", [])
     body_kind = tool.get("_body_kind")
+    body_param = tool.get("_body_param") or "body"
 
-    # Substitute path params
     url_path = path
     for pp in path_params:
-        val = args.get(pp)
-        if val is not None:
-            url_path = url_path.replace(f"{{{pp}}}", str(val))
+        encoded = _validate_path_param(pp, args.get(pp))
+        url_path = url_path.replace(f"{{{pp}}}", encoded)
+    if "{" in url_path and "}" in url_path:
+        raise ValueError(f"Unresolved path parameters in {url_path}")
 
-    # Collect query params (exclude path params and body)
     params = {}
     for qp in query_params:
         val = args.get(qp)
         if val is not None:
             params[qp] = val
 
-    # Body
     json_body = None
     form_body = None
-    if body_kind and "body" in args:
+    if body_kind and body_param in args:
         if body_kind == "form":
-            form_body = args["body"]
+            form_body = args[body_param]
         else:
-            json_body = args["body"]
+            json_body = args[body_param]
 
-    # Headers
-    headers = {
-        "Authorization": f"Bearer {_get_service_jwt()}",
-    }
-    service_token = _get_service_token()
-    if service_token:
-        headers["X-MCP-Service-Token"] = service_token
+    headers = _backend_headers()
+    started = time.monotonic()
+    async with _call_semaphore:
+        try:
+            client = _get_client()
+            resp = await client.request(
+                method,
+                url_path,
+                params=params or None,
+                json=json_body,
+                data=form_body,
+                headers=headers,
+            )
+        except Exception:
+            logger.exception("Tool call failed: %s %s", method, path)
+            return json.dumps({"error": "Backend request failed"}), True
 
-    try:
-        resp = await client.request(
-            method,
-            url_path,
-            params=params or None,
-            json=json_body,
-            data=form_body,
-            headers=headers,
-        )
-    except Exception as e:
-        logger.exception("Tool call failed: %s %s", method, url_path)
-        return json.dumps({"error": str(e)}), True
+    duration_ms = int((time.monotonic() - started) * 1000)
+    logger.info(
+        "mcp_tool_call tool=%s method=%s path=%s status=%s duration_ms=%s",
+        tool.get("name"),
+        method,
+        path,
+        resp.status_code,
+        duration_ms,
+    )
 
-    # Parse response
     content_type = resp.headers.get("content-type", "")
+    if "octet-stream" in content_type or "zip" in content_type:
+        text = json.dumps({
+            "error": "Binary response not supported via MCP tools",
+            "content_type": content_type,
+            "status_code": resp.status_code,
+        })
+        return text, True
+
     if "application/json" in content_type:
         try:
             text = json.dumps(resp.json(), indent=2, default=str)
@@ -405,16 +639,8 @@ async def call_tool(tool: dict, args: dict) -> tuple[str, bool]:
     else:
         text = resp.text
 
+    text = _truncate_text(text)
     is_error = resp.status_code >= 400
     if is_error:
-        # Prefix with status code for clarity
         text = f"HTTP {resp.status_code}: {text}"
-
     return text, is_error
-
-
-async def close_client() -> None:
-    global _client
-    if _client is not None:
-        await _client.aclose()
-        _client = None

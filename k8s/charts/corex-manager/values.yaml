@@ -252,8 +252,11 @@ mcpGateway:
 # -- MCP Server (optional)
 mcpServer:
   enabled: false
+  # Required when enabled — generate with: python -c "import secrets; print(secrets.token_urlsafe(32))"
   corexMcpToken: ""
   mcpServiceToken: ""
+  toolScope: read
+  allowedHosts: "127.0.0.1,localhost,mcp-server"
   resources:
     requests:
       cpu: 50m

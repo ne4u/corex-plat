@@ -1,16 +1,18 @@
 """Tests for the coreX Manager MCP server (mcp-server/ package).
 
 Exercises:
-- Tool discovery (OpenAPI spec → MCP tool transform).
-- Tool execution forwarded over HTTP (tested via an ASGI-transport client).
+- Tool discovery (OpenAPI spec → MCP tool transform) with scope/denylist.
+- Tool execution forwarded over HTTP (ASGI transport + service token).
+- Path-param validation / injection rejection.
 - Resource listing and reading.
 - Prompt listing and fetching.
-- The JSON-RPC dispatch over the FastAPI app (initialize, tools/list, tools/call).
-- Auth gating when COREX_MCP_TOKEN is set.
+- JSON-RPC dispatch (initialize, tools/list, tools/call).
+- Fail-closed auth and anonymous opt-in.
 - Self-registration service (ensure_self_registration) against the DB.
 """
 
 import importlib
+import json as _json
 import sys
 from pathlib import Path
 
@@ -36,9 +38,21 @@ def openapi_spec():
     return backend_app.openapi()
 
 
+@pytest.fixture(autouse=True)
+def _mcp_test_env(monkeypatch):
+    """Default env for unit tests: anonymous edge auth + stubbed service token."""
+    monkeypatch.setenv("COREX_MCP_ALLOW_ANONYMOUS", "true")
+    monkeypatch.setenv("MCP_SERVICE_TOKEN", "test-mcp-service-token")
+    monkeypatch.setenv("MCP_TOOL_SCOPE", "read")
+    monkeypatch.setenv("MCP_BACKEND_URL", "https://api:8000")
+    monkeypatch.setenv("MCP_ALLOWED_HOSTS", "testserver,127.0.0.1,localhost,mcp-server")
+    # Reload modules that cache env at import for auth helpers that re-read env.
+    yield
+
+
 @pytest.mark.asyncio
 async def test_discover_tools_returns_non_empty_list(openapi_spec):
-    import tools as mcp_tools  # noqa: F401  (the mcp-server module)
+    import tools as mcp_tools
 
     discovered = await mcp_tools.discover_tools(spec=openapi_spec)
     assert isinstance(discovered, list)
@@ -53,8 +67,9 @@ async def test_discover_tools_have_required_fields(openapi_spec):
         assert "name" in t and isinstance(t["name"], str) and t["name"]
         assert "description" in t
         assert "inputSchema" in t and isinstance(t["inputSchema"], dict)
-        # JSON Schema must declare an object type for arguments
         assert t["inputSchema"].get("type") == "object"
+        assert "annotations" in t
+        assert t["annotations"]["readOnlyHint"] is True
 
 
 @pytest.mark.asyncio
@@ -71,7 +86,6 @@ async def test_discover_tools_include_core_endpoints(openapi_spec):
     import tools as mcp_tools
 
     names = {t["name"] for t in await mcp_tools.discover_tools(spec=openapi_spec)}
-    # At least one tool should mention backends or listeners
     assert any("backend" in n for n in names), names
     assert any("listener" in n for n in names), names
 
@@ -83,8 +97,6 @@ async def test_tool_names_match_operation_function_names(openapi_spec):
 
     discovered = await mcp_tools.discover_tools(spec=openapi_spec)
     names = {t["name"] for t in discovered}
-    # These are endpoint function names; if suffix stripping regressed the
-    # names would look like list_backends_api_v1_backends_get.
     assert "list_backends" in names
     assert "list_listener_endpoints" in names
     assert not any("_api_v1_" in n for n in names), [n for n in names if "_api_v1_" in n]
@@ -95,9 +107,7 @@ async def test_tool_name_derivation_unit():
     import tools as mcp_tools
 
     assert mcp_tools._tool_name("list_backends_api_v1_backends_get", "/api/v1/backends", "GET") == "list_backends"
-    # Fallback: non-matching operationId passes through
     assert mcp_tools._tool_name("customOp", "/api/v1/x", "GET") == "customOp"
-    # Missing operationId derives from method+path
     assert mcp_tools._tool_name("", "/api/v1/backends", "GET") == "get_api_v1_backends"
 
 
@@ -116,106 +126,210 @@ async def test_path_and_query_params_mapped(openapi_spec):
 
 
 @pytest.mark.asyncio
-async def test_json_body_schema_inlines_defs(openapi_spec):
+async def test_json_body_schema_inlines_defs(openapi_spec, monkeypatch):
     """Body schemas must be self-contained ($defs inlined, refs rewritten)."""
+    monkeypatch.setenv("MCP_TOOL_SCOPE", "write")
     import tools as mcp_tools
 
+    importlib.reload(mcp_tools)
     discovered = await mcp_tools.discover_tools(spec=openapi_spec)
     body_tools = [t for t in discovered if t["_body_kind"] == "json"]
     assert body_tools, "expected at least one JSON-body tool"
-    import json as _json
 
     for t in body_tools:
-        blob = _json.dumps(t["inputSchema"]["properties"]["body"])
+        body_param = t.get("_body_param") or "body"
+        blob = _json.dumps(t["inputSchema"]["properties"][body_param])
         assert "#/components/schemas/" not in blob, f"{t['name']}: unresolved component ref leaked into tool schema"
 
 
 @pytest.mark.asyncio
-async def test_form_body_tool_exists(openapi_spec):
-    """Form-encoded endpoints (e.g. /auth/token) are exposed with form bodies."""
+async def test_denylist_excludes_auth_and_export(openapi_spec, monkeypatch):
+    monkeypatch.setenv("MCP_TOOL_SCOPE", "write")
     import tools as mcp_tools
 
+    importlib.reload(mcp_tools)
     discovered = await mcp_tools.discover_tools(spec=openapi_spec)
-    by_key = {(t["_method"], t["_path"]): t for t in discovered}
-    token_tool = by_key.get(("POST", "/api/v1/auth/token"))
-    assert token_tool is not None, "expected POST /api/v1/auth/token tool"
-    assert token_tool["_body_kind"] == "form"
+    paths = {(t["_method"], t["_path"]) for t in discovered}
+    assert ("POST", "/api/v1/auth/token") not in paths
+    assert not any(p.startswith("/api/v1/system/export") for _, p in paths)
+    assert not any(p.startswith("/api/v1/users") for _, p in paths)
+    assert not any(p.startswith("/api/v1/valkey") for _, p in paths)
 
 
 @pytest.mark.asyncio
-async def test_file_upload_tools_skipped(openapi_spec):
-    """Operations whose only body is a file upload are not exposed as tools."""
+async def test_read_scope_excludes_mutations(openapi_spec, monkeypatch):
+    monkeypatch.setenv("MCP_TOOL_SCOPE", "read")
     import tools as mcp_tools
 
+    importlib.reload(mcp_tools)
+    discovered = await mcp_tools.discover_tools(spec=openapi_spec)
+    assert discovered
+    assert all(t["_method"] == "GET" for t in discovered)
+
+
+@pytest.mark.asyncio
+async def test_file_upload_tools_skipped(openapi_spec, monkeypatch):
+    """Operations whose only body is a file upload are not exposed as tools."""
+    monkeypatch.setenv("MCP_TOOL_SCOPE", "write")
+    import tools as mcp_tools
+
+    importlib.reload(mcp_tools)
     discovered = await mcp_tools.discover_tools(spec=openapi_spec)
     for t in discovered:
         props = t["inputSchema"]["properties"]
-        if "body" in props and t["_body_kind"] == "form":
-            import json as _json
-
-            assert '"binary"' not in _json.dumps(props["body"]), t["name"]
+        body_param = t.get("_body_param")
+        if body_param and body_param in props and t["_body_kind"] == "form":
+            assert '"binary"' not in _json.dumps(props[body_param]), t["name"]
 
 
 @pytest.mark.asyncio
 async def test_call_tool_via_asgi_transport(db, monkeypatch, openapi_spec):
-    """call_tool forwards to the backend; test with an in-process ASGI client."""
+    """call_tool forwards to the backend with the service token (no JWT)."""
     import httpx
     import tools as mcp_tools
+    from app.api.deps import MCP_SERVICE_USERNAME
     from app.main import app as backend_app
     from app.models.models import User
 
-    db.add(User(username="admin", hashed_password="x", role="admin", is_admin=True))
+    monkeypatch.setenv("MCP_SERVICE_TOKEN", "test-mcp-service-token")
+    monkeypatch.setattr("app.api.deps.settings.MCP_SERVICE_TOKEN", "test-mcp-service-token")
+    monkeypatch.setattr("app.core.middleware.settings.MCP_SERVICE_TOKEN", "test-mcp-service-token")
+    importlib.reload(mcp_tools)
+
+    db.add(User(username=MCP_SERVICE_USERNAME, hashed_password="x", role="admin", is_admin=True))
     db.commit()
 
     asgi_client = httpx.AsyncClient(transport=httpx.ASGITransport(app=backend_app), base_url="http://test")
-    monkeypatch.setattr(mcp_tools, "_client", asgi_client)
+    monkeypatch.setattr(mcp_tools, "_get_client", lambda: asgi_client)
 
     discovered = await mcp_tools.discover_tools(spec=openapi_spec)
     tool = next(t for t in discovered if t["_method"] == "GET" and t["_path"] == "/api/v1/backends")
     text, is_error = await mcp_tools.call_tool(tool, {})
     assert not is_error, text
-    import json as _json
-
     assert isinstance(_json.loads(text), list)
 
 
+@pytest.mark.asyncio
+async def test_path_param_injection_rejected():
+    import tools as mcp_tools
+
+    tool = {
+        "name": "get_backend",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"bid": {"type": "string"}},
+            "required": ["bid"],
+        },
+        "_method": "GET",
+        "_path": "/api/v1/backends/{bid}",
+        "_path_params": ["bid"],
+        "_query_params": [],
+        "_body_kind": None,
+    }
+    for bad in ("../secrets", "1%2f../export", "1?x=1", "1#frag", "a/b"):
+        with pytest.raises(ValueError):
+            await mcp_tools.call_tool(tool, {"bid": bad})
+
+
+@pytest.mark.asyncio
+async def test_missing_required_args_rejected():
+    import tools as mcp_tools
+
+    tool = {
+        "name": "get_backend",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"bid": {"type": "integer"}},
+            "required": ["bid"],
+        },
+        "_method": "GET",
+        "_path": "/api/v1/backends/{bid}",
+        "_path_params": ["bid"],
+        "_query_params": [],
+        "_body_kind": None,
+    }
+    with pytest.raises(ValueError, match="Missing required"):
+        await mcp_tools.call_tool(tool, {})
+
+
+def test_validate_path_param_encodes():
+    import tools as mcp_tools
+
+    assert mcp_tools._validate_path_param("bid", "abc def") == "abc%20def"
+    assert mcp_tools._validate_path_param("bid", 42) == "42"
+
+
+def test_validate_backend_url_requires_https():
+    import tools as mcp_tools
+
+    assert mcp_tools.validate_backend_url("https://api:8000") == "https://api:8000"
+    with pytest.raises(ValueError):
+        mcp_tools.validate_backend_url("http://api:8000")
+
+
+def test_tls_verify_rejects_disabled(monkeypatch, tmp_path):
+    import tools as mcp_tools
+
+    monkeypatch.setattr(mcp_tools, "_BACKEND_CA", "off")
+    with pytest.raises(RuntimeError):
+        mcp_tools._tls_verify(wait=False)
+
+    ca = tmp_path / "api.crt"
+    ca.write_text("dummy")
+    monkeypatch.setattr(mcp_tools, "_BACKEND_CA", str(ca))
+    assert mcp_tools._tls_verify(wait=False) == str(ca)
+
+
 # ---------------------------------------------------------------------------
-# Resources
+# Resources / prompts
 # ---------------------------------------------------------------------------
 
 
 def test_list_resources_returns_list():
     import resources as mcp_resources
 
-    res = mcp_resources.list_resources()
-    assert isinstance(res, list)
-    for r in res:
-        assert "uri" in r
-        assert "name" in r
+    items = mcp_resources.list_resources()
+    assert isinstance(items, list) and len(items) > 0
+    assert all("uri" in r and "name" in r for r in items)
 
 
 @pytest.mark.asyncio
 async def test_read_unknown_resource_returns_none():
     import resources as mcp_resources
 
-    result = await mcp_resources.read_resource("corex://does-not-exist")
-    assert result is None
+    assert await mcp_resources.read_resource("corex://nope") is None
 
 
-# ---------------------------------------------------------------------------
-# Prompts
-# ---------------------------------------------------------------------------
+@pytest.mark.asyncio
+async def test_read_resource_surfaces_http_error(monkeypatch):
+    import resources as mcp_resources
+    import tools as mcp_tools
+
+    class _Resp:
+        status_code = 500
+        headers = {"content-type": "application/json"}
+        text = '{"detail":"boom"}'
+
+        def json(self):
+            return {"detail": "boom"}
+
+    class _Client:
+        async def get(self, path, headers=None):
+            return _Resp()
+
+    monkeypatch.setattr(mcp_tools, "_get_client", lambda: _Client())
+    monkeypatch.setattr(mcp_tools, "_backend_headers", lambda: {"X-MCP-Service-Token": "t"})
+    result = await mcp_resources.read_resource("corex://health")
+    assert result is not None
+    text = result["contents"][0]["text"]
+    assert "HTTP 500" in text
 
 
 def test_list_prompts_returns_list():
     import prompts as mcp_prompts
 
-    plist = mcp_prompts.list_prompts()
-    assert isinstance(plist, list)
-    assert len(plist) > 0
-    for p in plist:
-        assert "name" in p
-        assert "description" in p
+    items = mcp_prompts.list_prompts()
+    assert isinstance(items, list) and len(items) > 0
 
 
 def test_get_prompt_corex_manager_guide():
@@ -223,13 +337,21 @@ def test_get_prompt_corex_manager_guide():
 
     result = mcp_prompts.get_prompt("corex-manager-guide", {})
     assert result is not None
-    # MCP prompt result shape: {"description": ..., "messages": [...]}
-    assert "messages" in result
-    messages = result["messages"]
-    assert len(messages) > 0
-    # The guide body should mention coreX Manager
-    blob = json_blob(messages)
-    assert "coreX Manager" in blob or "corex" in blob.lower()
+    text = result["messages"][0]["content"]["text"]
+    assert "list_listener_endpoints" in text
+    assert "list_listeners" not in text
+
+
+def test_prompt_tool_names_use_real_endpoints():
+    import prompts as mcp_prompts
+
+    for name in ("diagnose-traffic", "security-review", "add-backend"):
+        result = mcp_prompts.get_prompt(name, {"symptom": "x", "name": "y", "servers": "z"})
+        assert result is not None
+        blob = _json.dumps(result)
+        assert "list_listeners`" not in blob
+        if name == "security-review":
+            assert "list_response_headers" in blob
 
 
 def test_get_unknown_prompt_returns_none():
@@ -239,8 +361,6 @@ def test_get_unknown_prompt_returns_none():
 
 
 def json_blob(messages):
-    import json as _json
-
     return _json.dumps(messages)
 
 
@@ -251,29 +371,37 @@ def json_blob(messages):
 
 @pytest.fixture
 def mcp_app_client(monkeypatch, openapi_spec):
-    """Spin up the mcp-server FastAPI app with auth disabled and a fresh tool cache."""
+    """Spin up the mcp-server FastAPI app with anonymous auth and a fresh tool cache."""
+    monkeypatch.setenv("COREX_MCP_ALLOW_ANONYMOUS", "true")
     monkeypatch.delenv("COREX_MCP_TOKEN", raising=False)
-    # Stub the OpenAPI fetch — the spec comes from the backend app in-process.
+    monkeypatch.setenv("MCP_ALLOWED_HOSTS", "testserver,127.0.0.1,localhost,mcp-server")
     import tools as mcp_tools
 
     async def _fake_fetch():
         return openapi_spec
 
     monkeypatch.setattr(mcp_tools, "_fetch_openapi", _fake_fetch)
-    # Reset the tools cache so a stale cache from another test doesn't leak.
+    monkeypatch.setattr(mcp_tools, "ensure_backend_ready", lambda: _async_noop())
     import server as mcp_server
 
+    importlib.reload(mcp_server)
     mcp_server._tools_cache = None
+    mcp_server._tools_cache_at = 0.0
     from fastapi.testclient import TestClient
 
     with TestClient(mcp_server.app) as c:
         yield c
 
 
-def _rpc(client, method, params=None, msg_id=1):
+async def _async_noop():
+    return None
+
+
+def _rpc(client, method, params=None, msg_id=1, headers=None):
     return client.post(
         "/mcp",
         json={"jsonrpc": "2.0", "id": msg_id, "method": method, "params": params or {}},
+        headers=headers or {},
     )
 
 
@@ -304,6 +432,7 @@ def test_tools_list_via_rpc(mcp_app_client):
     assert len(tools) > 0
     names = {t["name"] for t in tools}
     assert any("backend" in n for n in names)
+    assert all("annotations" in t for t in tools)
 
 
 def test_resources_list_via_rpc(mcp_app_client):
@@ -325,13 +454,43 @@ def test_unknown_method_returns_error(mcp_app_client):
     resp = _rpc(mcp_app_client, "no/such/method")
     body = resp.json()
     assert "error" in body
-    assert body["error"]["code"] == -32601  # METHOD_NOT_FOUND
+    assert body["error"]["code"] == -32601
+
+
+def test_batch_rejected(mcp_app_client):
+    resp = mcp_app_client.post(
+        "/mcp",
+        json=[
+            {"jsonrpc": "2.0", "id": 1, "method": "ping"},
+            {"jsonrpc": "2.0", "id": 2, "method": "ping"},
+        ],
+    )
+    assert resp.status_code == 400
+    assert resp.json()["error"]["code"] == -32600
 
 
 def test_healthz(mcp_app_client):
     resp = mcp_app_client.get("/healthz")
     assert resp.status_code == 200
     assert resp.json()["status"] == "ok"
+
+
+def test_tools_cache_prewarm_sets_module_cache(monkeypatch, openapi_spec):
+    monkeypatch.setenv("COREX_MCP_ALLOW_ANONYMOUS", "true")
+    import tools as mcp_tools
+    import server as mcp_server
+
+    async def _fake_fetch():
+        return openapi_spec
+
+    monkeypatch.setattr(mcp_tools, "_fetch_openapi", _fake_fetch)
+    monkeypatch.setattr(mcp_tools, "ensure_backend_ready", lambda: _async_noop())
+    importlib.reload(mcp_server)
+    from fastapi.testclient import TestClient
+
+    with TestClient(mcp_server.app):
+        assert mcp_server._tools_cache is not None
+        assert len(mcp_server._tools_cache) > 0
 
 
 # ---------------------------------------------------------------------------
@@ -341,12 +500,16 @@ def test_healthz(mcp_app_client):
 
 def test_auth_required_when_token_set(monkeypatch, openapi_spec):
     monkeypatch.setenv("COREX_MCP_TOKEN", "secret-token-123")
+    monkeypatch.delenv("COREX_MCP_ALLOW_ANONYMOUS", raising=False)
+    monkeypatch.setenv("MCP_SERVICE_TOKEN", "svc")
+    monkeypatch.setenv("MCP_ALLOWED_HOSTS", "testserver,127.0.0.1,localhost")
     import tools as mcp_tools
 
     async def _fake_fetch():
         return openapi_spec
 
     monkeypatch.setattr(mcp_tools, "_fetch_openapi", _fake_fetch)
+    monkeypatch.setattr(mcp_tools, "ensure_backend_ready", lambda: _async_noop())
     import server as mcp_server
 
     importlib.reload(mcp_server)
@@ -354,20 +517,135 @@ def test_auth_required_when_token_set(monkeypatch, openapi_spec):
     from fastapi.testclient import TestClient
 
     with TestClient(mcp_server.app) as c:
-        # No auth header -> 401
         resp = c.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "initialize"})
         assert resp.status_code == 401
-        # With correct bearer token -> 200
+        assert resp.headers.get("www-authenticate", "").lower().startswith("bearer")
         resp = c.post(
             "/mcp",
-            json={"jsonrpc": "2.0", "id": 1, "method": "initialize"},
+            json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}},
             headers={"Authorization": "Bearer secret-token-123"},
         )
         assert resp.status_code == 200
-    # Cleanup: reload without the token so other tests aren't affected.
+        # Case-insensitive Bearer
+        resp = c.post(
+            "/mcp",
+            json={"jsonrpc": "2.0", "id": 1, "method": "ping"},
+            headers={"Authorization": "bearer secret-token-123"},
+        )
+        assert resp.status_code == 200
+
+
+def test_startup_requires_token_without_anonymous(monkeypatch):
     monkeypatch.delenv("COREX_MCP_TOKEN", raising=False)
+    monkeypatch.delenv("COREX_MCP_ALLOW_ANONYMOUS", raising=False)
+    monkeypatch.setenv("MCP_SERVICE_TOKEN", "svc")
+    import server as mcp_server
+
     importlib.reload(mcp_server)
-    mcp_server._tools_cache = None
+    with pytest.raises(RuntimeError, match="COREX_MCP_TOKEN"):
+        mcp_server._validate_startup_config()
+
+
+# ---------------------------------------------------------------------------
+# Backend MCP service credential
+# ---------------------------------------------------------------------------
+
+
+class _LifespanOff:
+    """Suppress FastAPI lifespan so TestClient does not re-run init_db."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "lifespan":
+            message = await receive()
+            assert message["type"] == "lifespan.startup"
+            await send({"type": "lifespan.startup.complete"})
+            message = await receive()
+            assert message["type"] == "lifespan.shutdown"
+            await send({"type": "lifespan.shutdown.complete"})
+            return
+        await self.app(scope, receive, send)
+
+
+@pytest.fixture
+def service_auth_client(db, monkeypatch):
+    """TestClient that exercises real get_current_user (no auth override)."""
+    from app.core.database import get_db
+    from app.core.dependencies import get_current_user, rate_limit, rate_limit_by_ip
+    from app.main import app
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setattr("app.api.deps.settings.MCP_SERVICE_TOKEN", "svc-secret")
+    monkeypatch.setattr("app.core.middleware.settings.MCP_SERVICE_TOKEN", "svc-secret")
+
+    def _get_db():
+        return db
+
+    app.dependency_overrides.clear()
+    app.dependency_overrides[get_db] = _get_db
+    app.dependency_overrides[rate_limit_by_ip] = lambda: None
+    assert get_current_user not in app.dependency_overrides
+    assert rate_limit not in app.dependency_overrides
+
+    with TestClient(_LifespanOff(app)) as c:
+        yield c
+    app.dependency_overrides.clear()
+
+
+def test_service_token_authenticates_without_jwt(db, monkeypatch, service_auth_client):
+    """X-MCP-Service-Token alone authenticates as the mcp-service user."""
+    from app.api.deps import MCP_SERVICE_USERNAME
+    from app.models.models import User
+
+    db.add(User(username=MCP_SERVICE_USERNAME, hashed_password="x", role="admin", is_admin=True))
+    db.commit()
+
+    resp = service_auth_client.get(
+        "/api/v1/backends", headers={"X-MCP-Service-Token": "svc-secret"}
+    )
+    assert resp.status_code == 200
+
+
+def test_service_token_mismatch_rejected(db, monkeypatch, service_auth_client):
+    from app.api.deps import MCP_SERVICE_USERNAME
+    from app.models.models import User
+
+    db.add(User(username=MCP_SERVICE_USERNAME, hashed_password="x", role="admin", is_admin=True))
+    db.commit()
+
+    resp = service_auth_client.get(
+        "/api/v1/backends", headers={"X-MCP-Service-Token": "wrong"}
+    )
+    assert resp.status_code == 401
+
+
+def test_service_call_is_audited(db, monkeypatch, service_auth_client):
+    from app.api.deps import MCP_SERVICE_USERNAME
+    from app.models.models import AuditEvent, User
+
+    db.add(User(username=MCP_SERVICE_USERNAME, hashed_password="x", role="admin", is_admin=True))
+    db.commit()
+
+    before = db.query(AuditEvent).count()
+    resp = service_auth_client.post(
+        "/api/v1/backends",
+        headers={"X-MCP-Service-Token": "svc-secret"},
+        json={"name": "mcp-audit-backend"},
+    )
+    assert resp.status_code < 400, resp.text
+    db.expire_all()
+    events = (
+        db.query(AuditEvent)
+        .filter(AuditEvent.username == MCP_SERVICE_USERNAME)
+        .order_by(AuditEvent.id.desc())
+        .all()
+    )
+    assert events, f"expected audit row for mcp-service (before={before})"
+    payload = events[0].payload
+    if isinstance(payload, dict):
+        assert payload.get("actor") == "mcp-service"
 
 
 # ---------------------------------------------------------------------------
@@ -406,13 +684,11 @@ def test_self_registration_creates_server_and_skill(db, monkeypatch):
     )
     monkeypatch.setattr(mod, "has_secrets_key", lambda: True)
     monkeypatch.setattr(mod, "encrypt_secret", lambda raw: f"enc:{raw}")
-    # decrypt_secret is imported lazily inside ensure_self_registration
     monkeypatch.setattr(
         "app.services.mcp_secrets.decrypt_secret",
         lambda raw: raw.split("enc:", 1)[-1] if raw else "",
     )
     monkeypatch.setenv("COREX_MCP_TOKEN", "test-token")
-    # Stub write_config_bundle so it doesn't touch the filesystem.
     monkeypatch.setattr(
         "app.services.mcp_config.write_config_bundle",
         lambda _db: None,
@@ -433,7 +709,6 @@ def test_self_registration_creates_server_and_skill(db, monkeypatch):
     team = db.query(Team).filter(Team.slug == "platform").first()
     assert team is not None
 
-    # Idempotent: running again should not duplicate rows.
     mod.ensure_self_registration(db)
     assert db.query(McpServer).filter(McpServer.namespace == "corex-manager").count() == 1
     assert db.query(McpSkill).filter(McpSkill.name == "corex-manager").count() == 1

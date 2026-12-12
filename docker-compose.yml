@@ -54,7 +54,7 @@ services:
       - MCP_EVENTS_LOG_PATH=/app/data/mcp/events.ndjson
       - MCP_SERVER_INTERNAL_HOST=mcp-server
       - MCP_SERVER_INTERNAL_PORT=8082
-      - MCP_SERVICE_TOKEN=${MCP_SERVICE_TOKEN:-}
+      - MCP_SERVICE_TOKEN=${MCP_SERVICE_TOKEN:?MCP_SERVICE_TOKEN is required}
       - VECTOR_CONFIG_PATH=/app/data/vector/vector.toml
       - VECTOR_SYSLOG_TARGET=${VECTOR_SYSLOG_TARGET:-vector:601}
       - VECTOR_SECRETS_KEY=${VECTOR_SECRETS_KEY:-}
@@ -64,6 +64,17 @@ services:
         condition: service_healthy
       valkey:
         condition: service_healthy
+    healthcheck:
+      # Internal API is HTTPS with a self-signed cert; skip verify for liveness.
+      test:
+        [
+          "CMD-SHELL",
+          "python -c \"import urllib.request,ssl; urllib.request.urlopen('https://127.0.0.1:8000/api/v1/health', context=ssl._create_unverified_context(), timeout=3)\"",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
     restart: unless-stopped
     networks:
       - corex-net
@@ -294,9 +305,8 @@ services:
       - corex-net
 
   # Thin MCP proxy — forwards tool calls to the api service over internal
-  # HTTPS. Needs SECRET_KEY (service JWT), the internal CA cert (shared certs
-  # volume, read-only), and MCP_SERVICE_TOKEN for rate-limit bypass. No direct
-  # Postgres/Valkey access — it no longer imports the backend app.
+  # HTTPS with MCP_SERVICE_TOKEN. Needs the internal CA cert (shared certs
+  # volume, read-only). No SECRET_KEY / .env — least privilege.
   mcp-server:
     container_name: mcp-server
     image: ${COREX_IMAGE_REGISTRY:-ghcr.io/ne4u}/corex-plat-mcp-server:${COREX_IMAGE_TAG:-main}
@@ -304,20 +314,27 @@ services:
       context: .
       dockerfile: mcp-server/Dockerfile
     ports:
-      - "8082:8082"
-    env_file:
-      - .env
+      # Loopback-only: local MCP clients; gateway uses corex-net.
+      - "127.0.0.1:8082:8082"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp
     volumes:
       - ${DATA_DIR:-./data}/certs:/app/certs:ro
     environment:
-      - SECRET_KEY=${SECRET_KEY}
       - MCP_BACKEND_URL=${MCP_BACKEND_URL:-https://api:8000}
       - MCP_BACKEND_CA=${MCP_BACKEND_CA:-/app/certs/internal/api.crt}
-      - COREX_MCP_TOKEN=${COREX_MCP_TOKEN:-}
-      - MCP_SERVICE_TOKEN=${MCP_SERVICE_TOKEN:-}
+      - COREX_MCP_TOKEN=${COREX_MCP_TOKEN:?COREX_MCP_TOKEN is required}
+      - MCP_SERVICE_TOKEN=${MCP_SERVICE_TOKEN:?MCP_SERVICE_TOKEN is required}
+      - MCP_TOOL_SCOPE=${MCP_TOOL_SCOPE:-read}
+      - MCP_ALLOWED_HOSTS=${MCP_ALLOWED_HOSTS:-127.0.0.1,localhost,mcp-server}
     depends_on:
       api:
-        condition: service_started
+        condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8082/healthz"]
       interval: 30s

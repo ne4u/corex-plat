@@ -306,6 +306,55 @@ def smoke(env: dict, env_values: dict[str, str]) -> None:
     wait_http("mcp-gateway-rs health", "http://localhost:8089/healthz")
     wait_http("cap health", "http://localhost:3001/health", validate=is_api_health)
 
+    # Authenticated MCP initialize (COREX_MCP_TOKEN required; anonymous refused).
+    mcp_token = env_values.get("COREX_MCP_TOKEN", "")
+    if not mcp_token:
+        raise SmokeFailure("COREX_MCP_TOKEN missing from CI .env")
+    mcp_req = urllib.request.Request(
+        "http://127.0.0.1:8082/mcp",
+        data=json.dumps({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-11-25",
+                "capabilities": {},
+                "clientInfo": {"name": "ci-smoke", "version": "0"},
+            },
+        }).encode(),
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {mcp_token}",
+            "Host": "127.0.0.1:8082",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(mcp_req, timeout=10) as resp:
+            mcp_body = resp.read().decode()
+            mcp_status = resp.status
+    except urllib.error.HTTPError as e:
+        raise SmokeFailure(f"mcp initialize failed: {e.code}: {e.read()[:300]!r}") from e
+    if mcp_status != 200:
+        raise SmokeFailure(f"mcp initialize unexpected status {mcp_status}: {mcp_body[:300]}")
+    mcp_json = json.loads(mcp_body)
+    if "result" not in mcp_json or mcp_json["result"].get("serverInfo", {}).get("name") != "corex-manager":
+        raise SmokeFailure(f"mcp initialize bad payload: {mcp_body[:400]}")
+    # Unauthenticated must fail closed
+    unauth = urllib.request.Request(
+        "http://127.0.0.1:8082/mcp",
+        data=json.dumps({"jsonrpc": "2.0", "id": 2, "method": "ping"}).encode(),
+        headers={"Content-Type": "application/json", "Host": "127.0.0.1:8082"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(unauth, timeout=10) as resp:
+            raise SmokeFailure(f"mcp unauthenticated call unexpectedly succeeded: {resp.status}")
+    except urllib.error.HTTPError as e:
+        if e.code != 401:
+            raise SmokeFailure(f"mcp unauthenticated expected 401, got {e.code}") from e
+    log("mcp-server authenticated initialize OK (anonymous rejected).")
+
     # ---- authenticated control-plane health ----
     log("Logging in as admin...")
     status, body = api("auth/token", method="POST", form={

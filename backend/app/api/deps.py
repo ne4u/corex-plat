@@ -1,3 +1,4 @@
+import hmac
 import time
 from collections import OrderedDict
 
@@ -13,7 +14,12 @@ from ..models.models import Team, User, UserTeam
 
 settings = get_settings()
 
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/token")
+# Reserved principal for mcp-server → api authentication via X-MCP-Service-Token.
+MCP_SERVICE_USERNAME = "mcp-service"
+
+# auto_error=False so MCP service calls can authenticate with only
+# X-MCP-Service-Token (no Bearer JWT).
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/token", auto_error=False)
 
 
 ROLE_LEVEL = {
@@ -25,9 +31,8 @@ ROLE_LEVEL = {
 # ---------------------------------------------------------------------------
 # In-process user lookup cache (short-lived LRU keyed by username).
 # Eliminates the per-request SELECT user query for repeated authentications
-# (e.g. the MCP server's fixed admin JWT). The cached User is a detached
-# instance merged into the current session via db.merge(load=False), which
-# avoids a DB round-trip while keeping the object usable for column access.
+# (e.g. the MCP service principal). The cached User is a detached instance
+# merged into the current session via db.merge(load=False).
 # ---------------------------------------------------------------------------
 _user_cache: OrderedDict[str, tuple[float, User]] = OrderedDict()
 _USER_CACHE_TTL = 30  # seconds
@@ -53,32 +58,44 @@ def _get_user_cached(db: Session, username: str) -> User | None:
     return user
 
 
-def _is_service_call(request: Request) -> bool:
-    """True if this is an in-process MCP service call (skip revocation check)."""
-    token = settings.MCP_SERVICE_TOKEN
-    if not token:
+def _service_token_ok(request: Request) -> bool:
+    """True if X-MCP-Service-Token matches the configured MCP_SERVICE_TOKEN."""
+    expected = settings.MCP_SERVICE_TOKEN
+    if not expected:
         return False
-    return request.headers.get("x-mcp-service-token") == token
+    provided = request.headers.get("x-mcp-service-token") or ""
+    if len(provided) != len(expected):
+        return False
+    return hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8"))
+
+
+def _is_service_call(request: Request) -> bool:
+    """True if this is an MCP service call authenticated by the service token."""
+    return _service_token_ok(request)
 
 
 async def get_current_user(
     request: Request,
-    token: str = Depends(oauth2_scheme),
+    token: str | None = Depends(oauth2_scheme),
     db: Session = Depends(get_db),
 ) -> User:
+    # Dedicated MCP service credential — no JWT required.
+    if _service_token_ok(request):
+        user = _get_user_cached(db, MCP_SERVICE_USERNAME)
+        if not user:
+            raise HTTPException(status_code=401, detail="MCP service user not found")
+        return user
+
+    if not token:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
     payload = decode_access_token(token)
     if not payload:
         raise HTTPException(status_code=401, detail="Invalid token")
     username = payload.get("sub")
-    if _is_service_call(request):
-        # In-process MCP service calls use a fixed admin JWT that is never
-        # revoked — skip the Valkey round-trip and use the user cache to
-        # avoid a per-request DB query.
-        user = _get_user_cached(db, username)
-    else:
-        if is_token_revoked(token):
-            raise HTTPException(status_code=401, detail="Token has been revoked")
-        user = db.query(User).filter(User.username == username).first()
+    if is_token_revoked(token):
+        raise HTTPException(status_code=401, detail="Token has been revoked")
+    user = db.query(User).filter(User.username == username).first()
     if not user:
         raise HTTPException(status_code=401, detail="User not found")
     return user
@@ -87,8 +104,8 @@ async def get_current_user(
 def rate_limit(request: Request, user: User = Depends(get_current_user)) -> User:
     if request.method == "GET":
         return user
-    # Bypass rate limiting for in-process MCP server calls (service token)
-    if settings.MCP_SERVICE_TOKEN and request.headers.get("X-MCP-Service-Token") == settings.MCP_SERVICE_TOKEN:
+    # Bypass rate limiting for MCP service automation calls
+    if _service_token_ok(request):
         return user
     path = request.url.path or "unknown"
     key = f"{user.username}:{request.client.host or 'unknown'}:{request.method}:{path}"

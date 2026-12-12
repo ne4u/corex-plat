@@ -457,17 +457,17 @@ services:
   mcp-server:
     image: ${SWARM_MCP_SERVER_IMAGE:-corex-plat-mcp-server:latest}
     ports:
-      - "8082:8082"
-    env_file:
-      - .env
+      - "127.0.0.1:8082:8082"
+    read_only: true
     volumes:
       - ${DATA_DIR:-./data}/certs:/app/certs:ro
     environment:
-      - SECRET_KEY=${SECRET_KEY}
       - MCP_BACKEND_URL=${MCP_BACKEND_URL:-https://api:8000}
       - MCP_BACKEND_CA=${MCP_BACKEND_CA:-/app/certs/internal/api.crt}
-      - COREX_MCP_TOKEN=${COREX_MCP_TOKEN:-}
-      - MCP_SERVICE_TOKEN=${MCP_SERVICE_TOKEN:-}
+      - COREX_MCP_TOKEN=${COREX_MCP_TOKEN:?COREX_MCP_TOKEN is required}
+      - MCP_SERVICE_TOKEN=${MCP_SERVICE_TOKEN:?MCP_SERVICE_TOKEN is required}
+      - MCP_TOOL_SCOPE=${MCP_TOOL_SCOPE:-read}
+      - MCP_ALLOWED_HOSTS=${MCP_ALLOWED_HOSTS:-127.0.0.1,localhost,mcp-server}
     deploy:
       replicas: 1
       update_config:

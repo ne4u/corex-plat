@@ -39,3 +39,5 @@ data:
   # internal cert is written to the shared certs volume and doubles as CA).
   MCP_BACKEND_URL: "https://127.0.0.1:8000"
   MCP_BACKEND_CA: "/app/certs/internal/api.crt"
+  MCP_TOOL_SCOPE: {{ .Values.mcpServer.toolScope | default "read" | quote }}
+  MCP_ALLOWED_HOSTS: {{ .Values.mcpServer.allowedHosts | default "127.0.0.1,localhost,mcp-server" | quote }}

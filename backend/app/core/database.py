@@ -99,6 +99,46 @@ def _ensure_admin_user():
         db.close()
 
 
+def _ensure_mcp_service_user():
+    """Ensure the reserved mcp-service principal exists for MCP_SERVICE_TOKEN auth.
+
+    Password is a discarded random value — login is only possible via the
+    shared MCP_SERVICE_TOKEN header, not username/password.
+    """
+    import secrets
+
+    from ..models.models import User
+    from .security import get_password_hash
+
+    username = "mcp-service"
+    db = SessionLocal()
+    try:
+        existing = db.query(User).filter(User.username == username).first()
+        if existing:
+            changed = False
+            if existing.role != "admin":
+                existing.role = "admin"
+                changed = True
+            if not existing.is_admin:
+                existing.is_admin = True
+                changed = True
+            if changed:
+                db.commit()
+            return
+        db.add(
+            User(
+                username=username,
+                hashed_password=get_password_hash(secrets.token_urlsafe(32)),
+                role="admin",
+                is_admin=True,
+                totp_enabled=False,
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
+
 def init_db():
     """Run Alembic migrations to bring the database to the latest revision."""
     import logging
@@ -159,6 +199,7 @@ def init_db():
         _log.info("init_db: upgrade complete")
 
     _ensure_admin_user()
+    _ensure_mcp_service_user()
     _migrate_stale_beacon_paths()
     _log.info("init_db: done")
 

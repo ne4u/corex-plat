@@ -46,6 +46,10 @@ spec:
         - name: vector-data
           emptyDir: {}
         {{- end }}
+        {{- if .Values.mcpServer.enabled }}
+        - name: mcp-tmp
+          emptyDir: {}
+        {{- end }}
 
       containers:
         # ── Angie (edge dataplane) ───────────────────────────────────
@@ -246,11 +250,45 @@ spec:
         - name: mcp-server
           image: {{ include "corex-manager.image" .Values.image.mcpServer }}
           imagePullPolicy: {{ .Values.image.mcpServer.pullPolicy }}
-          envFrom:
-            - configMapRef:
-                name: {{ .Release.Name }}-config
-            - secretRef:
-                name: {{ .Values.secrets.existingSecret | default (printf "%s-secrets" .Release.Name) }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 10001
+            capabilities:
+              drop:
+                - ALL
+          env:
+            - name: MCP_BACKEND_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: {{ .Release.Name }}-config
+                  key: MCP_BACKEND_URL
+            - name: MCP_BACKEND_CA
+              valueFrom:
+                configMapKeyRef:
+                  name: {{ .Release.Name }}-config
+                  key: MCP_BACKEND_CA
+            - name: MCP_TOOL_SCOPE
+              valueFrom:
+                configMapKeyRef:
+                  name: {{ .Release.Name }}-config
+                  key: MCP_TOOL_SCOPE
+            - name: MCP_ALLOWED_HOSTS
+              valueFrom:
+                configMapKeyRef:
+                  name: {{ .Release.Name }}-config
+                  key: MCP_ALLOWED_HOSTS
+            - name: COREX_MCP_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.existingSecret | default (printf "%s-secrets" .Release.Name) }}
+                  key: COREX_MCP_TOKEN
+            - name: MCP_SERVICE_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.existingSecret | default (printf "%s-secrets" .Release.Name) }}
+                  key: MCP_SERVICE_TOKEN
           ports:
             - name: mcp-server
               containerPort: 8082
@@ -259,6 +297,20 @@ spec:
             - name: certs
               mountPath: /app/certs
               readOnly: true
+            - name: mcp-tmp
+              mountPath: /tmp
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: mcp-server
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: mcp-server
+            initialDelaySeconds: 10
+            periodSeconds: 30
           resources:
             {{- toYaml .Values.mcpServer.resources | nindent 12 }}
         {{- end }}
