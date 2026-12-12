@@ -200,10 +200,13 @@ fn evaluate(cfg: &HealthCheckCfg, raw: &[u8]) -> Result<(), String> {
         }
         return Err(format!("expect string '{}' not found (status {})", want, status));
     }
+    if status == 0 {
+        return Err("no http response".into());
+    }
     // expect_status: "200" | "200-299" | "" (any = connection success)
     let spec = cfg.expect_status.trim();
     if spec.is_empty() {
-        return if status > 0 { Ok(()) } else { Err("no http response".into()) };
+        return Ok(());
     }
     let (negate, range_spec) = match spec.strip_prefix('!') {
         Some(rest) => (true, rest.trim()),
@@ -349,5 +352,6 @@ mod tests {
         assert!(evaluate(&cfg("!500-599", None), b"HTTP/1.1 200 OK\r\n\r\n").is_ok());
         assert!(evaluate(&cfg("!500-599", None), b"HTTP/1.1 404 Not Found\r\n\r\n").is_ok());
         assert!(evaluate(&cfg("!500-599", None), b"HTTP/1.1 503 Unavailable\r\n\r\n").is_err());
+        assert!(evaluate(&cfg("!500-599", None), b"").is_err());
     }
 }
