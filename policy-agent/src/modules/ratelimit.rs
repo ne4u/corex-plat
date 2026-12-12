@@ -101,13 +101,12 @@ impl RateLimiter {
         while q.front().is_some_and(|t| now.duration_since(*t) > window) {
             q.pop_front();
         }
-        if (q.len() as u64) <= limit {
-            q.push_back(now);
-        } else if let Some(last) = q.back_mut() {
-            // Already tripped: keep newest timestamp fresh for sweep() without
-            // growing the VecDeque unboundedly under a flood.
-            *last = now;
+        if (q.len() as u64) > limit {
+            // Already tripped: retain the most recent `limit + 1` timestamps
+            // so memory stays bounded while recent requests aren't lost.
+            q.pop_front();
         }
+        q.push_back(now);
         if q.len() as u64 > limit {
             let oldest = *q.front().unwrap();
             let retry = window.saturating_sub(now.duration_since(oldest)).as_secs().max(1);
