@@ -149,7 +149,7 @@ fn extract_operation(query: &str) -> String {
 }
 
 /// Strip the operation header (e.g. "query MyQuery {") to get the body,
-/// ignoring `#` comments and string literals before the first `{`.
+/// ignoring `#` comments and string literals before the first `{` in O(n).
 fn strip_operation_header(query: &str) -> String {
     let mut chars = query.char_indices().peekable();
     while let Some((idx, c)) = chars.next() {
@@ -162,14 +162,42 @@ fn strip_operation_header(query: &str) -> String {
                 }
             }
             '"' => {
-                // Skip string in header (e.g. default variable values)
-                let mut sub = query[idx + 1..].chars().peekable();
-                let _ = skip_string(&mut sub);
-                let remaining: usize = sub.map(char::len_utf8).sum();
-                let consumed = query[idx + 1..].len() - remaining;
-                let target = idx + 1 + consumed;
-                while chars.peek().is_some_and(|&(i, _)| i < target) {
+                // Skip regular or block string in header directly on `chars` in O(len).
+                let is_block = if chars.peek().is_some_and(|&(_, ch)| ch == '"') {
                     chars.next();
+                    if chars.peek().is_some_and(|&(_, ch)| ch == '"') {
+                        chars.next();
+                        true
+                    } else {
+                        // Empty string `""`
+                        continue;
+                    }
+                } else {
+                    false
+                };
+                if is_block {
+                    let mut quotes = 0u8;
+                    for (_, ch) in chars.by_ref() {
+                        if ch == '\\' {
+                            quotes = 0;
+                            chars.next();
+                        } else if ch == '"' {
+                            quotes += 1;
+                            if quotes == 3 {
+                                break;
+                            }
+                        } else {
+                            quotes = 0;
+                        }
+                    }
+                } else {
+                    for (_, ch) in chars.by_ref() {
+                        if ch == '\\' {
+                            chars.next();
+                        } else if ch == '"' || ch == '\n' || ch == '\r' {
+                            break;
+                        }
+                    }
                 }
             }
             '{' => return query[idx..].to_string(),
