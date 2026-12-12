@@ -5,19 +5,17 @@
 //! (see `crypto`). An optional HMAC `_sig` field is verified when a signing
 //! key is set.
 
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
-
-use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tracing::{info, warn};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use tracing::info;
 
 use crate::crypto;
 use crate::error::GatewayError;
 
 /// The full config bundle.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct ConfigBundle {
     /// Schema version (greenfield contract; absent on legacy bundles).
     #[serde(default)]
@@ -62,15 +60,32 @@ pub struct ConfigBundle {
     #[serde(default)]
     pub team_rpm_overrides: Value,
 
+    /// Security list contents referenced by MCP policy expressions.
+    #[serde(default)]
+    pub security_lists: SecurityListsConfig,
+
     /// HMAC signature (removed after verification).
     #[serde(default, rename = "_sig")]
     pub sig: Option<String>,
-    /// Legacy HMAC signature field name (Python gateway).
-    #[serde(default, rename = "_signature")]
-    pub legacy_sig: Option<String>,
 }
 
+/// Security lists included in the bundle for policy `$listtype:name`
+/// resolution. Keys are list names and values are normalized entries.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SecurityListsConfig {
+    #[serde(default)]
+    pub network: HashMap<String, Vec<String>>,
+    #[serde(default)]
+    pub asn: HashMap<String, Vec<String>>,
+    #[serde(default)]
+    pub geo: HashMap<String, Vec<String>>,
+    #[serde(default)]
+    pub ja4: HashMap<String, Vec<String>>,
+    #[serde(default)]
+    pub pattern: HashMap<String, Vec<String>>,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct ServerConfig {
     pub id: i64,
     pub team_id: i64,
@@ -135,13 +150,75 @@ pub struct ServerConfig {
     pub oauth_refresh_token: Option<String>,
 }
 
+impl std::fmt::Debug for ConfigBundle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConfigBundle")
+            .field("version", &self.version)
+            .field("servers", &self.servers.len())
+            .field("identities", &self.identities.len())
+            .field("teams", &self.teams.len())
+            .field("policies", &self.policies.len())
+            .field("dlp_rules", &self.dlp_rules.len())
+            .field("guardrails", &self.guardrails.len())
+            .field("skills", &self.skills.len())
+            .field("secrets", &"<redacted>")
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for ServerConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ServerConfig")
+            .field("id", &self.id)
+            .field("team_id", &self.team_id)
+            .field("name", &self.name)
+            .field("namespace", &self.namespace)
+            .field("url", &self.url)
+            .field("enabled", &self.enabled)
+            .field("verify_tls", &self.verify_tls)
+            .field("transport_type", &self.transport_type)
+            .field(
+                "auth_secret",
+                &self.auth_secret.as_ref().map(|_| "<redacted>"),
+            )
+            .field("env_vars", &"<redacted>")
+            .field(
+                "oauth_client_secret",
+                &self.oauth_client_secret.as_ref().map(|_| "<redacted>"),
+            )
+            .field(
+                "oauth_access_token",
+                &self.oauth_access_token.as_ref().map(|_| "<redacted>"),
+            )
+            .field(
+                "oauth_refresh_token",
+                &self.oauth_refresh_token.as_ref().map(|_| "<redacted>"),
+            )
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for IdentityConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IdentityConfig")
+            .field("id", &self.id)
+            .field("team_id", &self.team_id)
+            .field("name", &self.name)
+            .field("subject", &self.subject)
+            .field("kind", &self.kind)
+            .field("pat_hash", &self.pat_hash.as_ref().map(|_| "<redacted>"))
+            .field("enabled", &self.enabled)
+            .finish()
+    }
+}
+
 impl ServerConfig {
     pub fn is_stdio(&self) -> bool {
         self.transport_type == "stdio"
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct IdentityConfig {
     pub id: i64,
     pub team_id: i64,
@@ -186,7 +263,7 @@ pub struct TeamConfig {
 impl TeamConfig {
     pub fn discovery_mode(&self) -> DiscoveryMode {
         match self.discovery_mode.as_deref() {
-            Some("meta_tools") => DiscoveryMode::MetaTools,
+            Some("meta_tools") | Some("meta-tools") => DiscoveryMode::MetaTools,
             _ => DiscoveryMode::Passthrough,
         }
     }
@@ -299,123 +376,56 @@ fn default_transport() -> String {
     "streamable_http".to_string()
 }
 
-/// Thread-safe holder for the live config bundle.
-#[derive(Clone)]
-pub struct ConfigStore {
-    inner: Arc<RwLock<ConfigBundle>>,
-    path: PathBuf,
-    encryption_key: Option<String>,
-    signing_key: Option<String>,
-}
+/// Load and authenticate one config bundle from disk without committing it as
+/// the active config. Callers can compile/validate security engines first and
+/// only then atomically swap state.
+///
+/// Trust rules:
+/// - with a non-empty encryption key, plaintext JSON bundles are rejected;
+/// - encrypted bundles require the key and AES-GCM authentication;
+/// - with a non-empty signing key, the HKDF `_sig` field is mandatory and
+///   must verify over canonical JSON;
+/// - malformed input is always an error, never an implicit empty config.
+pub fn load_config_bundle(
+    path: impl AsRef<Path>,
+    encryption_key: Option<&str>,
+    signing_key: Option<&str>,
+) -> Result<ConfigBundle, GatewayError> {
+    let path = path.as_ref();
+    let raw = std::fs::read(path)
+        .map_err(|e| GatewayError::server_error(format!("read config {}: {e}", path.display())))?;
+    if raw.is_empty() {
+        return Err(GatewayError::server_error("empty config bundle"));
+    }
 
-impl ConfigStore {
-    pub fn new(
-        path: impl Into<PathBuf>,
-        encryption_key: Option<String>,
-        signing_key: Option<String>,
-    ) -> Self {
-        Self {
-            inner: Arc::new(RwLock::new(ConfigBundle::default())),
-            path: path.into(),
-            encryption_key,
-            signing_key,
+    let encrypted = raw[0] == 0x01;
+    if !encrypted && encryption_key.map(|k| !k.is_empty()).unwrap_or(false) {
+        return Err(GatewayError::server_error(
+            "plaintext config bundle rejected while MCP_SECRETS_KEY is configured",
+        ));
+    }
+
+    let (plaintext, _was_encrypted) = crypto::decrypt_bundle(encryption_key, &raw)?;
+    let mut bundle: ConfigBundle = serde_json::from_slice(&plaintext)?;
+
+    if let Some(sk) = signing_key.filter(|k| !k.is_empty()) {
+        // Only the HKDF `_sig` format is accepted. The legacy `_signature`
+        // field used a different Python-only key derivation and is explicitly
+        // not a production substitute; unknown fields are ignored by serde.
+        let sig = bundle
+            .sig
+            .take()
+            .ok_or_else(|| GatewayError::server_error("config bundle signature missing"))?;
+        let canonical = canonical_json_without_sig(&plaintext);
+        if !crypto::verify_bundle_sig(sk, canonical.as_bytes(), &sig) {
+            return Err(GatewayError::server_error(
+                "config bundle signature verification FAILED",
+            ));
         }
+        info!("MCP config bundle signature verified");
     }
 
-    /// Load (or reload) the bundle from disk if the file changed.
-    /// Returns the loaded bundle. On failure, keeps the previous bundle and
-    /// logs the error.
-    pub fn reload(&self) -> ConfigBundle {
-        match self.load_from_disk() {
-            Ok(bundle) => {
-                let n_servers = bundle.servers.len();
-                let n_identities = bundle.identities.len();
-                *self.inner.write() = bundle.clone();
-                info!(
-                    "Loaded MCP config: {} servers, {} identities",
-                    n_servers, n_identities
-                );
-                bundle
-            }
-            Err(e) => {
-                warn!("Failed to load MCP config (keeping previous): {e}");
-                self.inner.read().clone()
-            }
-        }
-    }
-
-    /// Read the current cached bundle (no disk I/O).
-    pub fn get(&self) -> ConfigBundle {
-        self.inner.read().clone()
-    }
-
-    pub fn is_configured(&self) -> bool {
-        !self.get().servers.is_empty()
-    }
-
-    pub fn enabled_servers(&self) -> Vec<ServerConfig> {
-        self.get()
-            .servers
-            .into_iter()
-            .filter(|s| s.enabled)
-            .collect()
-    }
-
-    pub fn team_servers(&self, team_id: i64) -> Vec<ServerConfig> {
-        self.enabled_servers()
-            .into_iter()
-            .filter(|s| s.team_id == team_id)
-            .collect()
-    }
-
-    pub fn server_by_namespace(&self, ns: &str) -> Option<ServerConfig> {
-        self.enabled_servers()
-            .into_iter()
-            .find(|s| s.namespace == ns)
-    }
-
-    pub fn check_origin(&self, origin: &str) -> bool {
-        let allowed = &self.get().allowed_origins;
-        if origin.is_empty() {
-            return true; // non-browser clients
-        }
-        if allowed.is_empty() {
-            return false;
-        }
-        allowed.iter().any(|o| o == origin)
-    }
-
-    fn load_from_disk(&self) -> Result<ConfigBundle, GatewayError> {
-        let raw = std::fs::read(&self.path).map_err(|e| {
-            GatewayError::server_error(format!("read config {}: {e}", self.path.display()))
-        })?;
-
-        // Decrypt (envelope or plaintext fallback).
-        let (plaintext, _was_encrypted) =
-            crypto::decrypt_bundle(self.encryption_key.as_deref(), &raw)?;
-
-        // Parse JSON.
-        let mut bundle: ConfigBundle = serde_json::from_slice(&plaintext)?;
-
-        // Verify HMAC signature if a signing key is configured.
-        if let Some(sk) = self.signing_key.as_deref() {
-            let sig = bundle.sig.take().or_else(|| bundle.legacy_sig.take());
-            if let Some(sig) = sig {
-                // Recompute the canonical JSON without the signature fields.
-                let canonical = canonical_json_without_sig(&plaintext);
-                if !crypto::verify_bundle_sig(sk, canonical.as_bytes(), &sig) {
-                    return Err(GatewayError::server_error(
-                        "config bundle signature verification FAILED",
-                    ));
-                }
-                info!("MCP config bundle signature verified");
-            } else {
-                warn!("Signing key set but bundle has no _sig/_signature — accepting");
-            }
-        }
-
-        Ok(bundle)
-    }
+    Ok(bundle)
 }
 
 /// Produce a canonical JSON string (sorted keys, no whitespace) with `_sig`
@@ -448,58 +458,16 @@ fn canonicalize_value(value: &Value) -> Value {
             }
             Value::Object(out)
         }
-        Value::Array(arr) => {
-            Value::Array(arr.iter().map(canonicalize_value).collect())
-        }
+        Value::Array(arr) => Value::Array(arr.iter().map(canonicalize_value).collect()),
         other => other.clone(),
     }
-}
-
-/// Spawn a background task that watches the config file for changes and
-/// reloads on mtime/modify events.
-pub fn spawn_watcher(store: ConfigStore) -> tokio::task::JoinHandle<()> {
-    let path = store.path.clone();
-    tokio::spawn(async move {
-        use notify::{EventKind, RecursiveMode, Watcher};
-        let (tx, mut rx) = tokio::sync::mpsc::channel::<notify::Result<notify::Event>>(16);
-        let mut watcher = match notify::recommended_watcher(move |res| {
-            let _ = tx.blocking_send(res);
-        }) {
-            Ok(w) => w,
-            Err(e) => {
-                warn!("config file watcher failed to start: {e}");
-                return;
-            }
-        };
-        if let Err(e) = watcher.watch(&path, RecursiveMode::NonRecursive) {
-            warn!("config file watch failed: {e}");
-            return;
-        }
-        // Initial load.
-        store.reload();
-        loop {
-            match rx.recv().await {
-                Some(Ok(event)) => {
-                    if matches!(
-                        event.kind,
-                        EventKind::Modify(_) | EventKind::Create(_) | EventKind::Remove(_)
-                    ) {
-                        // Small debounce: drain further events.
-                        while rx.try_recv().is_ok() {}
-                        store.reload();
-                    }
-                }
-                Some(Err(e)) => warn!("config watch error: {e}"),
-                None => break,
-            }
-        }
-    })
 }
 
 /// Read the config path from env, returning a sensible default.
 pub fn config_path_from_env() -> PathBuf {
     Path::new(
-        &std::env::var("MCP_CONFIG_PATH").unwrap_or_else(|_| "/app/data/mcp/config.json".into()),
+        &std::env::var("MCP_CONFIG_PATH")
+            .unwrap_or_else(|_| "/app/data/mcp/config.bundle.json".into()),
     )
     .to_path_buf()
 }
@@ -544,24 +512,16 @@ mod tests {
     }
 
     #[test]
-    fn origin_check() {
-        let bundle: ConfigBundle = serde_json::from_str(sample_bundle()).unwrap();
-        let store = ConfigStore::new("/nonexistent", None, None);
-        *store.inner.write() = bundle;
-        assert!(store.check_origin("https://app.example.com"));
-        assert!(!store.check_origin("https://evil.com"));
-        assert!(store.check_origin("")); // non-browser
-    }
-
-    #[test]
     fn team_servers_filtered() {
         let bundle: ConfigBundle = serde_json::from_str(sample_bundle()).unwrap();
-        let store = ConfigStore::new("/nonexistent", None, None);
-        *store.inner.write() = bundle;
-        assert_eq!(store.team_servers(1).len(), 1);
-        assert_eq!(store.team_servers(99).len(), 0);
-        assert!(store.server_by_namespace("jira").is_some());
-        assert!(store.server_by_namespace("nope").is_none());
+        let team1: Vec<_> = bundle
+            .servers
+            .iter()
+            .filter(|s| s.enabled && s.team_id == 1)
+            .collect();
+        assert_eq!(team1.len(), 1);
+        assert!(bundle.servers.iter().any(|s| s.namespace == "jira"));
+        assert!(!bundle.servers.iter().any(|s| s.namespace == "nope"));
     }
 
     #[test]
@@ -571,10 +531,94 @@ mod tests {
         let plaintext = sample_bundle().as_bytes().to_vec();
         let ct = crypto::encrypt_bundle(secret, &plaintext).unwrap();
         std::fs::write(&tmp, &ct).unwrap();
-        let store = ConfigStore::new(&tmp, Some(secret.into()), None);
-        let loaded = store.load_from_disk().unwrap();
+        let loaded = load_config_bundle(&tmp, Some(secret), None).unwrap();
         assert_eq!(loaded.servers.len(), 1);
         assert_eq!(loaded.teams[0].discovery_mode(), DiscoveryMode::MetaTools);
         let _ = std::fs::remove_file(&tmp);
+    }
+    fn temp_config_path(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("corex-config-{name}-{}", std::process::id()))
+    }
+
+    fn signed_sample(secret: &str) -> Vec<u8> {
+        let value: Value = serde_json::from_str(sample_bundle()).unwrap();
+        let canonical = canonicalize_value(&value).to_string();
+        let sig = crypto::sign_bundle(secret, canonical.as_bytes());
+        let mut value = value;
+        value["_sig"] = Value::String(sig);
+        serde_json::to_vec(&value).unwrap()
+    }
+
+    #[test]
+    fn plaintext_rejected_when_encryption_key_configured() {
+        let tmp = temp_config_path("plaintext-rejected");
+        std::fs::write(&tmp, sample_bundle()).unwrap();
+        let err = load_config_bundle(&tmp, Some("secret"), None)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("plaintext"), "unexpected error: {err}");
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn signed_encrypted_bundle_verifies() {
+        let tmp = temp_config_path("signed");
+        let secret = "signing-secret";
+        let plaintext = signed_sample(secret);
+        std::fs::write(&tmp, crypto::encrypt_bundle(secret, &plaintext).unwrap()).unwrap();
+        let loaded = load_config_bundle(&tmp, Some(secret), Some(secret)).unwrap();
+        assert_eq!(loaded.servers.len(), 1);
+        assert!(
+            loaded.sig.is_none(),
+            "signature is consumed after verification"
+        );
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn bad_or_missing_signature_rejected() {
+        let tmp = temp_config_path("bad-sig");
+        let secret = "signing-secret";
+        let mut value: Value = serde_json::from_str(sample_bundle()).unwrap();
+        value["_sig"] = Value::String("00".repeat(32));
+        std::fs::write(
+            &tmp,
+            crypto::encrypt_bundle(secret, &serde_json::to_vec(&value).unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert!(load_config_bundle(&tmp, Some(secret), Some(secret)).is_err());
+
+        std::fs::write(
+            &tmp,
+            crypto::encrypt_bundle(secret, sample_bundle().as_bytes()).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            load_config_bundle(&tmp, Some(secret), Some(secret)).is_err(),
+            "missing signature must fail"
+        );
+
+        let mut legacy: Value = serde_json::from_str(sample_bundle()).unwrap();
+        legacy["_signature"] = Value::String("00".repeat(32));
+        std::fs::write(
+            &tmp,
+            crypto::encrypt_bundle(secret, &serde_json::to_vec(&legacy).unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            load_config_bundle(&tmp, Some(secret), Some(secret)).is_err(),
+            "legacy _signature must not satisfy HKDF bundle authentication"
+        );
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn secret_debug_output_is_redacted() {
+        let bundle: ConfigBundle = serde_json::from_str(sample_bundle()).unwrap();
+        let dbg = format!("{:?}", bundle.servers[0]);
+        assert!(dbg.contains("<redacted>"));
+        assert!(!dbg.contains("auth_secret: Some(\"s\")"));
+        let bundle_dbg = format!("{:?}", bundle);
+        assert!(bundle_dbg.contains("<redacted>"));
     }
 }

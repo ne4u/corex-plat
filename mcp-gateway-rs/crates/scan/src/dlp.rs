@@ -21,12 +21,6 @@ pub fn max_scan_length() -> usize {
         .unwrap_or(100_000)
 }
 
-/// Known ReDoS-vulnerable pattern fragments (checked at compile time).
-const REDOS_PATTERNS: &[&str] = &[
-    r"\(.*[+*].*\)[+*]",   // nested quantifiers like (a+)+
-    r"\(.*\|.*\)[+*]?",    // alternation with quantifier
-];
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DlpAction {
     Block,
@@ -86,6 +80,7 @@ impl Direction {
 #[derive(Debug, Clone)]
 pub struct CompiledDlpRule {
     pub name: String,
+    pub team_id: i64,
     pub priority: i32,
     pub direction: Direction,
     pub detector: String,
@@ -101,8 +96,11 @@ pub struct CompiledDlpRule {
 pub type TokenizeFn = Box<dyn Fn(&str, &str, u32) -> String + Send + Sync>;
 
 /// Compile raw DLP rule configs into compiled rules (sorted by priority).
-/// Skips disabled rules, unknown detectors, invalid regex, and ReDoS patterns.
-pub fn compile_rules(raw: &[DlpRuleConfig]) -> Vec<CompiledDlpRule> {
+///
+/// Enabled rules that reference an unknown detector, have an empty pattern, or
+/// fail to compile are configuration errors. The gateway must not silently drop
+/// security rules, so callers should reject the whole config bundle on Err.
+pub fn compile_rules(raw: &[DlpRuleConfig]) -> Result<Vec<CompiledDlpRule>, String> {
     let mut compiled = Vec::new();
     for r in raw {
         if !r.enabled {
@@ -118,28 +116,25 @@ pub fn compile_rules(raw: &[DlpRuleConfig]) -> Vec<CompiledDlpRule> {
         let pattern = match pattern {
             Some(p) if !p.is_empty() => p,
             _ => {
-                tracing::warn!("DLP rule {}: unknown/empty detector {}", r.name, detector);
-                continue;
+                return Err(format!(
+                    "DLP rule {}: unknown/empty detector {}",
+                    r.name, detector
+                ));
             }
         };
 
-        // ReDoS check.
-        if is_redos(pattern) {
-            tracing::warn!("DLP rule {}: potentially ReDoS-vulnerable regex, skipping", r.name);
-            continue;
-        }
-
-        // Compile case-insensitive (Python uses re.IGNORECASE).
-        let regex = match RegexBuilder::new(pattern).case_insensitive(true).build() {
-            Ok(re) => re,
-            Err(e) => {
-                tracing::warn!("DLP rule {}: invalid regex: {e}", r.name);
-                continue;
-            }
-        };
+        // Compile case-insensitive (Python uses re.IGNORECASE). The regex
+        // crate is linear-time; the size limit only bounds compiled program
+        // memory. No fragile pattern-text "ReDoS heuristic" is needed.
+        let regex = RegexBuilder::new(pattern)
+            .case_insensitive(true)
+            .size_limit(2 * 1024 * 1024)
+            .build()
+            .map_err(|e| format!("DLP rule {}: invalid regex: {e}", r.name))?;
 
         compiled.push(CompiledDlpRule {
             name: r.name.clone(),
+            team_id: r.team_id,
             priority: r.priority,
             direction: Direction::parse(&r.direction),
             detector: detector.to_string(),
@@ -151,16 +146,7 @@ pub fn compile_rules(raw: &[DlpRuleConfig]) -> Vec<CompiledDlpRule> {
         });
     }
     compiled.sort_by_key(|r| r.priority);
-    compiled
-}
-
-/// Check a pattern string for ReDoS-vulnerable fragments.
-pub fn is_redos(pattern: &str) -> bool {
-    REDOS_PATTERNS.iter().any(|rp| {
-        Regex::new(rp)
-            .map(|re| re.is_match(pattern))
-            .unwrap_or(false)
-    })
+    Ok(compiled)
 }
 
 /// A single DLP detection hit.
@@ -191,13 +177,24 @@ fn scan_text(
     let mut modified = text.to_string();
     let mut any_block = false;
     let max = max_scan_length();
-    let scan_text = if text.len() > max { &text[..max] } else { text };
+    let has_applicable_rule = rules.iter().any(|r| r.direction.matches(scan_direction));
+    if has_applicable_rule && text.len() > max {
+        // Never scan only a prefix: bytes after the limit would be an obvious
+        // DLP bypass. Oversized input is blocked instead of partially scanned.
+        hits.push(DlpHit {
+            rule: "<oversized_input>".into(),
+            detector: "oversized_input".into(),
+            action: "block".into(),
+            count: 1,
+        });
+        return (text.to_string(), hits);
+    }
 
     for rule in rules {
         if !rule.direction.matches(scan_direction) {
             continue;
         }
-        let count = rule.regex.find_iter(scan_text).count();
+        let count = rule.regex.find_iter(text).count();
         if count == 0 {
             continue;
         }
@@ -286,17 +283,18 @@ fn scan_json_strings(
             serde_json::Value::Object(map) => {
                 let mut out = serde_json::Map::new();
                 for (k, v) in map {
-                    out.insert(k.clone(), walk(v, rules, scan_direction, tokenize, hits, any_block));
+                    out.insert(
+                        k.clone(),
+                        walk(v, rules, scan_direction, tokenize, hits, any_block),
+                    );
                 }
                 serde_json::Value::Object(out)
             }
-            serde_json::Value::Array(arr) => {
-                serde_json::Value::Array(
-                    arr.iter()
-                        .map(|v| walk(v, rules, scan_direction, tokenize, hits, any_block))
-                        .collect(),
-                )
-            }
+            serde_json::Value::Array(arr) => serde_json::Value::Array(
+                arr.iter()
+                    .map(|v| walk(v, rules, scan_direction, tokenize, hits, any_block))
+                    .collect(),
+            ),
             other => other.clone(),
         }
     }
@@ -413,13 +411,20 @@ mod tests {
         let result = scan_request(&serde_json::json!({"x": "4111 1111 1111 1111"}), &[], None);
         assert!(!result.blocked);
         assert!(!result.modified);
-        assert_eq!(result.modified_data, serde_json::json!({"x": "4111 1111 1111 1111"}));
+        assert_eq!(
+            result.modified_data,
+            serde_json::json!({"x": "4111 1111 1111 1111"})
+        );
     }
 
     #[test]
     fn block_on_credit_card() {
-        let rules = compile_rules(&[cc_rule("block")]);
-        let result = scan_request(&serde_json::json!({"x": "4111 1111 1111 1111"}), &rules, None);
+        let rules = compile_rules(&[cc_rule("block")]).unwrap();
+        let result = scan_request(
+            &serde_json::json!({"x": "4111 1111 1111 1111"}),
+            &rules,
+            None,
+        );
         assert!(result.blocked);
         assert_eq!(result.hits.len(), 1);
         assert_eq!(result.hits[0].action, "block");
@@ -427,8 +432,12 @@ mod tests {
 
     #[test]
     fn redact_credit_card() {
-        let rules = compile_rules(&[cc_rule("redact")]);
-        let result = scan_request(&serde_json::json!({"x": "4111 1111 1111 1111"}), &rules, None);
+        let rules = compile_rules(&[cc_rule("redact")]).unwrap();
+        let result = scan_request(
+            &serde_json::json!({"x": "4111 1111 1111 1111"}),
+            &rules,
+            None,
+        );
         assert!(!result.blocked);
         assert!(result.modified);
         assert_eq!(result.modified_data, serde_json::json!({"x": "[REDACTED]"}));
@@ -436,44 +445,114 @@ mod tests {
 
     #[test]
     fn tokenize_uses_callback() {
-        let rules = compile_rules(&[cc_rule("tokenize")]);
+        let rules = compile_rules(&[cc_rule("tokenize")]).unwrap();
         let tokenize: TokenizeFn = Box::new(|m, _p, _t| format!("tok_{}", &m[..4]));
-        let result = scan_request(&serde_json::json!({"x": "4111 1111 1111 1111"}), &rules, Some(&tokenize));
+        let result = scan_request(
+            &serde_json::json!({"x": "4111 1111 1111 1111"}),
+            &rules,
+            Some(&tokenize),
+        );
         assert!(!result.blocked);
         assert!(result.modified);
-        assert!(result.modified_data["x"].as_str().unwrap().starts_with("tok_"));
+        assert!(result.modified_data["x"]
+            .as_str()
+            .unwrap()
+            .starts_with("tok_"));
     }
 
     #[test]
-    fn redos_pattern_skipped() {
+    fn alternation_pattern_compiles() {
         let raw = DlpRuleConfig {
             id: 2,
             team_id: 1,
-            name: "redos".into(),
+            name: "alternation".into(),
             enabled: true,
             priority: 0,
             direction: "both".into(),
             detector: Some("custom".into()),
-            find_regex: Some(r"(a+)+b".into()),
+            find_regex: Some(r"(password|secret)".into()),
             action: "block".into(),
             token_prefix: None,
             token_ttl: None,
             apply_to: None,
         };
-        let rules = compile_rules(&[raw]);
-        assert!(rules.is_empty(), "ReDoS pattern must be skipped");
+        let rules = compile_rules(&[raw]).unwrap();
+        assert_eq!(rules.len(), 1, "safe alternation must compile");
+    }
+
+    #[test]
+    fn invalid_regex_fails_compilation() {
+        let raw = DlpRuleConfig {
+            id: 3,
+            team_id: 1,
+            name: "invalid".into(),
+            enabled: true,
+            priority: 0,
+            direction: "both".into(),
+            detector: Some("custom".into()),
+            find_regex: Some(r"(unclosed".into()),
+            action: "block".into(),
+            token_prefix: None,
+            token_ttl: None,
+            apply_to: None,
+        };
+        assert!(compile_rules(&[raw]).is_err());
     }
 
     #[test]
     fn direction_filter() {
         let mut rule = cc_rule("block");
         rule.direction = "response".into();
-        let rules = compile_rules(&[rule]);
+        let rules = compile_rules(&[rule]).unwrap();
         // Request scan should not block on a response-only rule.
-        let result = scan_request(&serde_json::json!({"x": "4111 1111 1111 1111"}), &rules, None);
+        let result = scan_request(
+            &serde_json::json!({"x": "4111 1111 1111 1111"}),
+            &rules,
+            None,
+        );
         assert!(!result.blocked);
         // Response scan should block.
-        let result = scan_response(&serde_json::json!({"x": "4111 1111 1111 1111"}), &rules, None);
+        let result = scan_response(
+            &serde_json::json!({"x": "4111 1111 1111 1111"}),
+            &rules,
+            None,
+        );
         assert!(result.blocked);
+    }
+    #[test]
+    fn builtin_private_key_detector_compiles_and_blocks() {
+        let mut raw = cc_rule("block");
+        raw.detector = Some("private_key".into());
+        let rules = compile_rules(&[raw]).unwrap();
+        let result = scan_request(
+            &serde_json::json!({"x": "-----BEGIN PRIVATE KEY-----
+abc"}),
+            &rules,
+            None,
+        );
+        assert!(result.blocked);
+    }
+
+    #[test]
+    fn oversized_input_blocks_instead_of_partial_scan() {
+        let rules = compile_rules(&[cc_rule("block")]).unwrap();
+        let padding = "x".repeat(max_scan_length() + 1);
+        let result = scan_request(&serde_json::json!({"x": padding}), &rules, None);
+        assert!(result.blocked);
+        assert_eq!(result.hits[0].detector, "oversized_input");
+    }
+
+    #[test]
+    fn multibyte_at_scan_boundary_does_not_panic() {
+        let rules = compile_rules(&[cc_rule("block")]).unwrap();
+        // Put a two-byte character across the historical byte-100000 slice
+        // boundary. The implementation must never slice inside UTF-8.
+        let mut text = "x".repeat(max_scan_length() - 1);
+        text.push('é');
+        let result = scan_request(&serde_json::json!({"x": text}), &rules, None);
+        assert!(
+            result.blocked,
+            "oversized multibyte input fails closed without panicking"
+        );
     }
 }

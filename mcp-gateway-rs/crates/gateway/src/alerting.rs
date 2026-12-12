@@ -40,7 +40,9 @@ pub struct AlertSnapshot {
 
 impl Alerter {
     pub fn new() -> Self {
-        let webhook_url = std::env::var("MCP_ALERT_WEBHOOK_URL").ok().filter(|s| !s.is_empty());
+        let webhook_url = std::env::var("MCP_ALERT_WEBHOOK_URL")
+            .ok()
+            .filter(|s| !s.is_empty());
         let webhook_timeout = std::env::var("MCP_ALERT_WEBHOOK_TIMEOUT")
             .ok()
             .and_then(|v| v.parse().ok())
@@ -144,7 +146,11 @@ impl Alerter {
                     event_type: event_type.clone(),
                     recent_count: count,
                     threshold,
-                    last_alert_ts: if last_alert > 0.0 { Some(last_alert) } else { None },
+                    last_alert_ts: if last_alert > 0.0 {
+                        Some(last_alert)
+                    } else {
+                        None
+                    },
                 }
             })
             .collect()
@@ -216,7 +222,10 @@ mod tests {
         alerter.record_event("test");
         alerter.record_event("test");
         // Not yet at threshold (3).
-        assert_eq!(alerter.inner.lock().counters.get("test").map(|v| v.len()), Some(2));
+        assert_eq!(
+            alerter.inner.lock().counters.get("test").map(|v| v.len()),
+            Some(2)
+        );
         alerter.record_event("test");
         // Threshold reached — last_alert should be set.
         assert!(alerter.inner.lock().last_alert.contains_key("test"));
@@ -237,7 +246,10 @@ mod tests {
         let alerter = Alerter::new();
         alerter.record_event("events_dropped");
         let snap = alerter.snapshot();
-        let entry = snap.iter().find(|a| a.event_type == "events_dropped").unwrap();
+        let entry = snap
+            .iter()
+            .find(|a| a.event_type == "events_dropped")
+            .unwrap();
         assert_eq!(entry.threshold, 1);
         assert_eq!(entry.recent_count, 1);
         assert!(entry.last_alert_ts.is_some());

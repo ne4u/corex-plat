@@ -18,10 +18,10 @@ from ..core.config import get_settings
 from ..core.database import SessionLocal
 from ..core.valkey_client import _get_client
 from ..models.mcp import McpServer
+from .mcp_valkey_keys import catalog_keys
 
 logger = logging.getLogger(__name__)
 
-CATALOG_KEY_PREFIX = "mcp:catalog:"
 SYNC_INTERVAL_SECONDS = int(os.environ.get("MCP_CATALOG_SYNC_INTERVAL_SECONDS", "10"))
 # Minimum seconds between backend-catalog-refresh fallbacks for a missing server.
 _FALLBACK_REFRESH_INTERVAL = 30
@@ -41,7 +41,11 @@ def _update_server_state(db: Session, server: McpServer) -> None:
     if not client:
         return
 
-    raw = client.get(f"{CATALOG_KEY_PREFIX}{server.id}")
+    raw = None
+    for key in catalog_keys(server.id):
+        raw = client.get(key)
+        if raw:
+            break
     if raw:
         try:
             catalog = raw if isinstance(raw, (dict, list)) else None

@@ -206,7 +206,9 @@ mod urlencoding {
                 i += 1;
             }
         }
-        String::from_utf8(out).map(std::borrow::Cow::Owned).map_err(|_| ())
+        String::from_utf8(out)
+            .map(std::borrow::Cow::Owned)
+            .map_err(|_| ())
     }
 
     fn hex_val(b: u8) -> Option<u8> {
@@ -281,5 +283,12 @@ mod tests {
     fn unwrap_rejects_non_gateway_uri() {
         assert!(unwrap_resource_uri("https://example.com").is_none());
         assert!(unwrap_resource_uri("mcp://onlynamespace").is_none());
+    }
+    #[test]
+    fn resource_uri_percent_decoding_is_utf8_not_latin1() {
+        let original = "corex:///-€";
+        let wrapped = wrap_resource_uri("corex", original);
+        let (_, decoded) = unwrap_resource_uri(&wrapped).unwrap();
+        assert_eq!(decoded, original);
     }
 }

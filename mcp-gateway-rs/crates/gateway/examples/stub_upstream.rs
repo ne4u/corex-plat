@@ -33,10 +33,7 @@ async fn main() {
         .await
         .expect("bind stub upstream");
     eprintln!("stub_upstream listening on :{port}");
-    axum::serve(listener, app)
-        .tcp_nodelay(true)
-        .await
-        .unwrap();
+    axum::serve(listener, app).tcp_nodelay(true).await.unwrap();
 }
 
 async fn handle_mcp(Json(body): Json<Value>) -> Response {
@@ -82,8 +79,10 @@ async fn handle_mcp(Json(body): Json<Value>) -> Response {
 
     let mut resp = Json(json!({"jsonrpc": "2.0", "id": id, "result": result})).into_response();
     if let Some(sid) = session {
-        resp.headers_mut()
-            .insert("mcp-session-id", axum::http::HeaderValue::from_str(&sid).unwrap());
+        resp.headers_mut().insert(
+            "mcp-session-id",
+            axum::http::HeaderValue::from_str(&sid).unwrap(),
+        );
     }
     resp
 }

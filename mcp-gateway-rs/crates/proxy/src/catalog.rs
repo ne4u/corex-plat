@@ -56,14 +56,31 @@ impl CatalogStore {
         hex::encode(&hasher.finalize()[..8])
     }
 
-    /// Store a server's catalog in Valkey and the in-memory cache.
-    pub async fn store(&self, server_id: i64, catalog: Catalog) {
+    /// Store a server's catalog in Valkey and the in-memory cache. Entries
+    /// are validated first: malformed upstream items must never be able to
+    /// panic or corrupt the gateway registry during prefixing.
+    pub async fn store(&self, server_id: i64, mut catalog: Catalog) {
+        catalog
+            .tools
+            .retain(|v| v.is_object() && v.get("name").and_then(|n| n.as_str()).is_some());
+        catalog
+            .prompts
+            .retain(|v| v.is_object() && v.get("name").and_then(|n| n.as_str()).is_some());
+        catalog.resources.retain(|v| {
+            v.is_object()
+                && (v.get("uri").and_then(|n| n.as_str()).is_some()
+                    || v.get("uriTemplate").and_then(|n| n.as_str()).is_some())
+        });
         let new_hash = Self::compute_hash(&catalog);
         let old_hash = self.hashes.lock().get(&server_id).cloned();
         if let Some(c) = &self.valkey {
             let payload = serde_json::to_string(&catalog).unwrap_or_else(|_| "{}".into());
-            let _ = c.setex(&format!("catalog:{server_id}"), CATALOG_TTL, &payload).await;
-            let _ = c.setex(&format!("catalog_hash:{server_id}"), CATALOG_TTL, &new_hash).await;
+            let _ = c
+                .setex(&format!("catalog:{server_id}"), CATALOG_TTL, &payload)
+                .await;
+            let _ = c
+                .setex(&format!("catalog_hash:{server_id}"), CATALOG_TTL, &new_hash)
+                .await;
         }
         self.cache.lock().insert(server_id, catalog);
         if let Some(old) = &old_hash {
@@ -118,7 +135,13 @@ impl CatalogStore {
             .lock()
             .iter()
             .map(|(id, c)| {
-                (*id, c.fetched_at, c.tools.len(), c.resources.len(), c.prompts.len())
+                (
+                    *id,
+                    c.fetched_at,
+                    c.tools.len(),
+                    c.resources.len(),
+                    c.prompts.len(),
+                )
             })
             .collect()
     }
@@ -199,21 +222,36 @@ impl CatalogWorker {
     async fn refresh_one(&self, server: ServerConfig) {
         let sid = server.id;
         let catalog = if server.transport_type == "stdio" {
-            // stdio: initialize then fetch.
+            // stdio: initialize then fetch. The shared ProcessManager owns the
+            // long-lived child, so no per-refresh process lifecycle is leaked.
             let _ = self.stdio.initialize_upstream(&server).await;
             self.stdio.fetch_catalog(&server).await
         } else {
-            // HTTP: initialize then fetch.
+            // HTTP refresh needs a temporary upstream session on stateful
+            // servers. Close it afterwards so catalog refresh does not leak
+            // upstream sessions indefinitely.
             let upstream_sid = self.http.initialize(&server).await;
-            self.http.fetch_catalog(&server, upstream_sid.as_deref()).await
+            let catalog = self
+                .http
+                .fetch_catalog(&server, upstream_sid.as_deref())
+                .await;
+            if let Some(sid) = upstream_sid.as_deref() {
+                self.http.close_session(&server, sid).await;
+            }
+            catalog
         };
         match catalog {
             Some(c) => {
                 self.store.store(sid, c).await;
             }
             None => {
-                self.store.clear(sid).await;
-                tracing::warn!("Failed to fetch catalog for server {}; cleared", server.name);
+                // Retain the last known-good catalog across transient refresh
+                // failures. Catalog entries are removed only when the server
+                // itself is disabled/removed in refresh_all.
+                tracing::warn!(
+                    "Failed to refresh catalog for server {}; retaining previous catalog",
+                    server.name
+                );
             }
         }
     }
@@ -246,15 +284,33 @@ mod tests {
 
     #[test]
     fn hash_changes_on_content_change() {
-        let c1 = Catalog { tools: vec![], resources: vec![], prompts: vec![], fetched_at: 1.0 };
-        let c2 = Catalog { tools: vec![serde_json::json!({"name": "a"})], resources: vec![], prompts: vec![], fetched_at: 1.0 };
-        assert_ne!(CatalogStore::compute_hash(&c1), CatalogStore::compute_hash(&c2));
+        let c1 = Catalog {
+            tools: vec![],
+            resources: vec![],
+            prompts: vec![],
+            fetched_at: 1.0,
+        };
+        let c2 = Catalog {
+            tools: vec![serde_json::json!({"name": "a"})],
+            resources: vec![],
+            prompts: vec![],
+            fetched_at: 1.0,
+        };
+        assert_ne!(
+            CatalogStore::compute_hash(&c1),
+            CatalogStore::compute_hash(&c2)
+        );
     }
 
     #[tokio::test]
     async fn store_and_get_in_memory() {
         let store = CatalogStore::new(None);
-        let c = Catalog { tools: vec![serde_json::json!({"name": "x"})], resources: vec![], prompts: vec![], fetched_at: 2.0 };
+        let c = Catalog {
+            tools: vec![serde_json::json!({"name": "x"})],
+            resources: vec![],
+            prompts: vec![],
+            fetched_at: 2.0,
+        };
         store.store(1, c.clone()).await;
         let got = store.get(1).await.unwrap();
         assert_eq!(got.tools.len(), 1);
@@ -263,10 +319,20 @@ mod tests {
     #[tokio::test]
     async fn pop_changed_tracks_changes() {
         let store = CatalogStore::new(None);
-        let c1 = Catalog { tools: vec![], resources: vec![], prompts: vec![], fetched_at: 1.0 };
+        let c1 = Catalog {
+            tools: vec![],
+            resources: vec![],
+            prompts: vec![],
+            fetched_at: 1.0,
+        };
         store.store(1, c1).await;
         assert!(store.pop_changed().is_empty()); // first store, no old hash
-        let c2 = Catalog { tools: vec![serde_json::json!({"name": "a"})], resources: vec![], prompts: vec![], fetched_at: 1.0 };
+        let c2 = Catalog {
+            tools: vec![serde_json::json!({"name": "a"})],
+            resources: vec![],
+            prompts: vec![],
+            fetched_at: 1.0,
+        };
         store.store(1, c2).await;
         let changed = store.pop_changed();
         assert!(changed.contains(&1));

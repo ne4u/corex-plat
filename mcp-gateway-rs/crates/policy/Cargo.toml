@@ -11,7 +11,7 @@ corex-scan = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-chrono = { workspace = true }
+time = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 once_cell = { workspace = true }
@@ -23,3 +23,5 @@ reqwest = { workspace = true }
 base64 = { workspace = true }
 rand = { workspace = true }
 sha2 = { workspace = true }
+ipnet = { workspace = true }
+regex = { workspace = true }

@@ -27,7 +27,12 @@ pub struct HealthStatus {
 
 impl HealthStatus {
     pub fn unknown(server_id: i64) -> Self {
-        Self { server_id, status: "unknown".into(), error: None, checked_at: 0.0 }
+        Self {
+            server_id,
+            status: "unknown".into(),
+            error: None,
+            checked_at: 0.0,
+        }
     }
 }
 
@@ -103,7 +108,9 @@ impl HealthChecker {
         };
         if let Some(c) = &self.valkey {
             let payload = serde_json::to_string(&health).unwrap_or_else(|_| "{}".into());
-            let _ = c.setex(&format!("health:{sid}"), self.interval * 3, &payload).await;
+            let _ = c
+                .setex(&format!("health:{sid}"), self.interval * 3, &payload)
+                .await;
         }
     }
 
@@ -141,16 +148,22 @@ impl HealthChecker {
 
     /// Get cached health status for a server (from Valkey).
     pub async fn get_status(&self, server_id: i64) -> HealthStatus {
-        let Some(c) = &self.valkey else { return HealthStatus::unknown(server_id) };
+        let Some(c) = &self.valkey else {
+            return HealthStatus::unknown(server_id);
+        };
         match c.get(&format!("health:{server_id}")).await {
-            Ok(Some(raw)) => serde_json::from_str(&raw).unwrap_or_else(|_| HealthStatus::unknown(server_id)),
+            Ok(Some(raw)) => {
+                serde_json::from_str(&raw).unwrap_or_else(|_| HealthStatus::unknown(server_id))
+            }
             _ => HealthStatus::unknown(server_id),
         }
     }
 }
 
 /// Snapshot the current server list from the shared (hot-reloaded) config.
-pub(crate) fn current_servers(config: &Arc<RwLock<Option<Arc<ConfigBundle>>>>) -> Vec<ServerConfig> {
+pub(crate) fn current_servers(
+    config: &Arc<RwLock<Option<Arc<ConfigBundle>>>>,
+) -> Vec<ServerConfig> {
     config
         .read()
         .as_deref()

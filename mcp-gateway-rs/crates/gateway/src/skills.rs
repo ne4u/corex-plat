@@ -15,7 +15,7 @@ use serde_json::Value;
 use corex_core::config::SkillConfig;
 use corex_core::mcp_types::prefix_name;
 use corex_policy::auth::AuthContext;
-use corex_scan::expression::{parse_expression, evaluate, build_mcp_context, Expr};
+use corex_scan::expression::{build_mcp_context, evaluate, parse_expression, Expr};
 
 pub const SKILL_NAMESPACE: &str = "skill";
 
@@ -48,8 +48,9 @@ impl SkillsRegistry {
         Self::default()
     }
 
-    /// Load and compile skills from the config bundle.
-    pub fn load(&self, raw: &[SkillConfig]) {
+    /// Load and compile skills from the config bundle. Invalid enable_when
+    /// expressions are configuration errors; no partial rule set is committed.
+    pub fn load(&self, raw: &[SkillConfig]) -> Result<(), String> {
         let has = !raw.is_empty();
         let mut compiled = Vec::new();
         for s in raw {
@@ -60,8 +61,7 @@ impl SkillsRegistry {
                 match parse_expression(expr) {
                     Ok(ast) => Some(ast),
                     Err(e) => {
-                        tracing::error!("Skill {}: failed to parse enable_when: {e}", s.name);
-                        None
+                        return Err(format!("skill {}: invalid enable_when: {e}", s.name));
                     }
                 }
             } else {
@@ -84,7 +84,11 @@ impl SkillsRegistry {
         }
         *self.skills.write() = compiled;
         *self.has_configured.write() = has;
-        tracing::info!("Loaded {} skills (has_config: {has})", self.skills.read().len());
+        tracing::info!(
+            "Loaded {} skills (has_config: {has})",
+            self.skills.read().len()
+        );
+        Ok(())
     }
 
     /// Return true if any skills are configured.
@@ -92,34 +96,49 @@ impl SkillsRegistry {
         *self.has_configured.read() && !self.skills.read().is_empty()
     }
 
-    /// Return skills that are enabled, published, and whose enable_when passes.
-    pub fn get_enabled_skills(&self, auth: &AuthContext) -> Vec<CompiledSkill> {
-        let skills = self.skills.read();
-        let mut result = Vec::new();
-        for skill in skills.iter() {
-            if !skill.enabled || skill.published_version_id.is_none() {
-                continue;
-            }
-            if let Some(ast) = &skill.enable_when_ast {
-                let ctx = build_mcp_context(
-                    "prompts/list",
-                    SKILL_NAMESPACE,
-                    "", "", "",
-                    &auth.name, &auth.kind, &auth.team_id.to_string(),
-                    None, Some(&auth.claims), "",
-                );
-                if !evaluate(ast, &ctx) {
-                    continue;
-                }
-            }
-            result.push(skill.clone());
+    fn enabled_for(&self, skill: &CompiledSkill, auth: &AuthContext) -> bool {
+        if skill.team_id != auth.team_id || !skill.enabled || skill.published_version_id.is_none() {
+            return false;
         }
-        result
+        if let Some(ast) = &skill.enable_when_ast {
+            let ctx = build_mcp_context(
+                "prompts/list",
+                SKILL_NAMESPACE,
+                "",
+                "",
+                "",
+                &auth.name,
+                &auth.kind,
+                &auth.team_slug,
+                None,
+                Some(&auth.claims),
+                "",
+            );
+            return evaluate(ast, &ctx);
+        }
+        true
     }
 
-    /// Find a skill by its name.
-    pub fn get_skill_by_name(&self, name: &str) -> Option<CompiledSkill> {
-        self.skills.read().iter().find(|s| s.name == name).cloned()
+    /// Return same-team skills that are enabled, published, and whose
+    /// enable_when passes.
+    pub fn get_enabled_skills(&self, auth: &AuthContext) -> Vec<CompiledSkill> {
+        self.skills
+            .read()
+            .iter()
+            .filter(|skill| self.enabled_for(skill, auth))
+            .cloned()
+            .collect()
+    }
+
+    /// Find a same-team skill by name and enforce the same enable_when rules
+    /// used for prompts/list. Cross-team names are invisible.
+    pub fn get_skill_by_name(&self, name: &str, auth: &AuthContext) -> Option<CompiledSkill> {
+        self.skills
+            .read()
+            .iter()
+            .find(|s| s.name == name)
+            .filter(|skill| self.enabled_for(skill, auth))
+            .cloned()
     }
 
     /// Return the namespaced prompt name for a skill.
@@ -161,7 +180,10 @@ impl SkillsRegistry {
             if let Some(arr) = files.as_array() {
                 for f in arr {
                     let path = f.get("path").and_then(|v| v.as_str()).unwrap_or("file");
-                    let media_type = f.get("media_type").and_then(|v| v.as_str()).unwrap_or("application/octet-stream");
+                    let media_type = f
+                        .get("media_type")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("application/octet-stream");
                     let content_b64 = f.get("content_b64").and_then(|v| v.as_str()).unwrap_or("");
                     if !content_b64.is_empty() {
                         messages.push(serde_json::json!({
@@ -193,23 +215,39 @@ mod tests {
 
     fn skill(name: &str, enabled: bool, published: bool) -> SkillConfig {
         SkillConfig {
-            id: 1, team_id: 1, name: name.into(), description: Some("test".into()),
-            enabled, enable_when: None, tags: Some(serde_json::json!(["a"])),
+            id: 1,
+            team_id: 1,
+            name: name.into(),
+            description: Some("test".into()),
+            enabled,
+            enable_when: None,
+            tags: Some(serde_json::json!(["a"])),
             enable_when_ast: None,
             published_version_id: if published { Some(1) } else { None },
             published_body: Some("# Hello".into()),
-            published_frontmatter: None, published_files: None,
+            published_frontmatter: None,
+            published_files: None,
         }
     }
 
     #[test]
     fn load_and_query() {
         let reg = SkillsRegistry::new();
-        reg.load(&[skill("s1", true, true), skill("s2", false, true), skill("s3", true, false)]);
+        reg.load(&[
+            skill("s1", true, true),
+            skill("s2", false, true),
+            skill("s3", true, false),
+        ])
+        .unwrap();
         assert!(reg.has_skills());
         let auth = AuthContext {
-            identity_id: 1, team_id: 1, name: "ci".into(), subject: "ci".into(),
-            kind: "pat".into(), claims: Value::Null,
+            identity_id: 1,
+            team_id: 1,
+            team_slug: "team".into(),
+            name: "ci".into(),
+            subject: "ci".into(),
+            kind: "pat".into(),
+            claims: Value::Null,
         };
         let enabled = reg.get_enabled_skills(&auth);
         assert_eq!(enabled.len(), 1);
@@ -218,13 +256,24 @@ mod tests {
 
     #[test]
     fn prompt_name_and_entry() {
-        assert_eq!(SkillsRegistry::skill_prompt_name("my_skill"), "skill--my_skill");
+        assert_eq!(
+            SkillsRegistry::skill_prompt_name("my_skill"),
+            "skill--my_skill"
+        );
         let _s = skill("test", true, true);
         let compiled = CompiledSkill {
-            id: 1, team_id: 1, name: "test".into(), description: Some("d".into()),
-            enabled: true, enable_when: None, enable_when_ast: None,
-            tags: None, published_version_id: Some(1),
-            published_body: Some("body".into()), published_frontmatter: None, published_files: None,
+            id: 1,
+            team_id: 1,
+            name: "test".into(),
+            description: Some("d".into()),
+            enabled: true,
+            enable_when: None,
+            enable_when_ast: None,
+            tags: None,
+            published_version_id: Some(1),
+            published_body: Some("body".into()),
+            published_frontmatter: None,
+            published_files: None,
         };
         let entry = SkillsRegistry::build_prompt_entry(&compiled);
         assert_eq!(entry["name"], "skill--test");
@@ -234,15 +283,52 @@ mod tests {
     #[test]
     fn render_prompt() {
         let compiled = CompiledSkill {
-            id: 1, team_id: 1, name: "test".into(), description: None,
-            enabled: true, enable_when: None, enable_when_ast: None,
-            tags: None, published_version_id: Some(1),
+            id: 1,
+            team_id: 1,
+            name: "test".into(),
+            description: None,
+            enabled: true,
+            enable_when: None,
+            enable_when_ast: None,
+            tags: None,
+            published_version_id: Some(1),
             published_body: Some("# Hello World".into()),
             published_frontmatter: Some(serde_json::json!({"version": "1.0"})),
             published_files: None,
         };
         let rendered = SkillsRegistry::render_skill_prompt(&compiled);
-        assert_eq!(rendered["result"]["messages"][0]["content"]["text"], "# Hello World");
-        assert_eq!(rendered["result"]["messages"][0]["_meta"]["frontmatter"]["version"], "1.0");
+        assert_eq!(
+            rendered["result"]["messages"][0]["content"]["text"],
+            "# Hello World"
+        );
+        assert_eq!(
+            rendered["result"]["messages"][0]["_meta"]["frontmatter"]["version"],
+            "1.0"
+        );
+    }
+    #[test]
+    fn tenant_isolation_and_invalid_enable_when() {
+        let reg = SkillsRegistry::new();
+        let mut other = skill("other", true, true);
+        other.team_id = 2;
+        let mut invalid = skill("invalid", true, true);
+        invalid.enable_when = Some("mcp.server =".into());
+        assert!(reg.load(&[skill("mine", true, true), invalid]).is_err());
+
+        let reg = SkillsRegistry::new();
+        reg.load(&[skill("mine", true, true), other]).unwrap();
+        let auth = AuthContext {
+            identity_id: 1,
+            team_id: 1,
+            team_slug: "team".into(),
+            name: "ci".into(),
+            subject: "ci".into(),
+            kind: "pat".into(),
+            claims: Value::Null,
+        };
+        assert!(reg.get_skill_by_name("mine", &auth).is_some());
+        assert!(reg.get_skill_by_name("other", &auth).is_none());
+        assert!(reg.get_skill_by_name("invalid", &auth).is_none());
+        assert_eq!(reg.get_enabled_skills(&auth).len(), 1);
     }
 }

@@ -3,7 +3,7 @@
 //! All keys are isolated under the `mcp:gw:` prefix so the Rust gateway does
 //! not collide with the Python gateway's `mcp:` keys during parallel validation.
 
-use redis::aio::MultiplexedConnection;
+use redis::aio::{ConnectionManager, ConnectionManagerConfig};
 use redis::AsyncCommands;
 use tracing::warn;
 
@@ -13,7 +13,16 @@ pub const GW_PREFIX: &str = "mcp:gw:";
 /// A Valkey client wrapper. Cloning is cheap (shares a multiplexed connection).
 #[derive(Clone)]
 pub struct ValkeyClient {
-    conn: MultiplexedConnection,
+    conn: ConnectionManager,
+}
+
+/// Credential identity inputs used for the pipelined revocation check.
+#[derive(Clone, Copy)]
+pub struct RevocationContext<'a> {
+    pub identity_id: i64,
+    pub jti: Option<&'a str>,
+    pub token_iat: Option<i64>,
+    pub pat_prefix: Option<&'a str>,
 }
 
 /// Results of [`ValkeyClient::session_bundle`].
@@ -25,6 +34,42 @@ pub struct SessionBundle {
     pub rl_count: Option<i64>,
 }
 
+/// Evaluate an identity revocation marker for one credential.
+///
+/// Current markers are JSON: `{"ts": <epoch>, "pat_prefix": "mcp_..."}`.
+/// The timestamp is the revocation cutoff for JWTs (compared with `iat`).
+/// PATs do not carry an issuance time, so their unguessable prefix acts as the
+/// token generation: only the prefix active at revocation time is rejected,
+/// allowing a rotated replacement PAT after the operator explicitly revokes the
+/// old one. Legacy numeric markers are retained for migration and conservatively
+/// reject credentials that cannot prove they were issued after the cutoff.
+fn identity_revoked_by_marker(
+    marker: &str,
+    token_iat: Option<i64>,
+    pat_prefix: Option<&str>,
+) -> bool {
+    if let Ok(ts) = marker.parse::<f64>() {
+        return token_iat.map(|iat| (iat as f64) <= ts).unwrap_or(true);
+    }
+
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(marker) {
+        if let Some(prefix) = pat_prefix {
+            let revoked_prefix = value.get("pat_prefix").and_then(|v| v.as_str());
+            return revoked_prefix == Some(prefix);
+        }
+        let ts = value
+            .get("ts")
+            .and_then(|v| v.as_f64().or_else(|| v.as_str()?.parse::<f64>().ok()));
+        return ts
+            .map(|ts| token_iat.map(|iat| (iat as f64) <= ts).unwrap_or(true))
+            // A structured marker without a usable cutoff is still a marker.
+            .unwrap_or(true);
+    }
+
+    // A present but malformed cutoff is still a revocation marker.
+    true
+}
+
 impl ValkeyClient {
     /// Connect using env vars: VALKEY_HOST (default "valkey"), VALKEY_PORT
     /// (default 6379), VALKEY_PASSWORD (optional).
@@ -34,13 +79,21 @@ impl ValkeyClient {
             .ok()
             .and_then(|p| p.parse().ok())
             .unwrap_or(6379);
-        let password = std::env::var("VALKEY_PASSWORD").ok().filter(|p| !p.is_empty());
+        let password = std::env::var("VALKEY_PASSWORD")
+            .ok()
+            .filter(|p| !p.is_empty());
         let url = match password {
             Some(pw) => format!("redis://:{pw}@{host}:{port}/0"),
             None => format!("redis://{host}:{port}/0"),
         };
         let client = redis::Client::open(url)?;
-        let conn = client.get_multiplexed_async_connection().await?;
+        let config = ConnectionManagerConfig::new()
+            .set_number_of_retries(3)
+            .set_factor(100)
+            .set_max_delay(1_000)
+            .set_connection_timeout(std::time::Duration::from_secs(2))
+            .set_response_timeout(std::time::Duration::from_secs(2));
+        let conn = client.get_connection_manager_with_config(config).await?;
         Ok(Self { conn })
     }
 
@@ -49,9 +102,15 @@ impl ValkeyClient {
         format!("{GW_PREFIX}{rest}")
     }
 
-    pub async fn setex(&self, key: &str, ttl_seconds: u64, value: &str) -> Result<(), redis::RedisError> {
+    pub async fn setex(
+        &self,
+        key: &str,
+        ttl_seconds: u64,
+        value: &str,
+    ) -> Result<(), redis::RedisError> {
         let mut conn = self.conn.clone();
-        conn.set_ex::<_, _, ()>(Self::key(key), value, ttl_seconds).await
+        conn.set_ex::<_, _, ()>(Self::key(key), value, ttl_seconds)
+            .await
     }
 
     pub async fn set(&self, key: &str, value: &str) -> Result<(), redis::RedisError> {
@@ -94,12 +153,20 @@ impl ValkeyClient {
 
     /// INCR a counter and set its TTL only if none exists (`EXPIRE … NX`),
     /// in a single round trip. Returns the post-increment count.
-    pub async fn incr_expire_nx(&self, key: &str, ttl_seconds: u64) -> Result<i64, redis::RedisError> {
+    pub async fn incr_expire_nx(
+        &self,
+        key: &str,
+        ttl_seconds: u64,
+    ) -> Result<i64, redis::RedisError> {
         let gkey = Self::key(key);
         let mut conn = self.conn.clone();
         let mut pipe = redis::pipe();
         pipe.cmd("INCR").arg(&gkey);
-        pipe.cmd("EXPIRE").arg(&gkey).arg(ttl_seconds as i64).arg("NX").ignore();
+        pipe.cmd("EXPIRE")
+            .arg(&gkey)
+            .arg(ttl_seconds as i64)
+            .arg("NX")
+            .ignore();
         let (count,): (i64,) = pipe.query_async(&mut conn).await?;
         Ok(count)
     }
@@ -125,8 +192,8 @@ impl ValkeyClient {
     }
 
     /// One round trip for the whole per-request Valkey batch:
-    /// `GET` + `EXPIRE` the session (when a session id is present),
-    /// `EXISTS` the identity revocation key (and the jti key for JWTs), and
+    /// `GET` + `EXPIRE` the session (when a session id is present), read the
+    /// identity revocation timestamp (and `EXISTS` the jti key for JWTs), and
     /// optionally `INCR` the per-tool rate-limit counter with a fresh window.
     ///
     /// Ignored commands contribute no entries to the result vector, so result
@@ -135,8 +202,7 @@ impl ValkeyClient {
         &self,
         session_id: Option<&str>,
         session_ttl_seconds: u64,
-        identity_id: i64,
-        jti: Option<&str>,
+        revocation: RevocationContext<'_>,
         rl: Option<(&str, u64)>,
     ) -> Result<SessionBundle, redis::RedisError> {
         let mut pipe = redis::pipe();
@@ -145,17 +211,27 @@ impl ValkeyClient {
         let sess_idx = session_id.map(|sid| {
             let k = Self::key(&format!("sess:{sid}"));
             pipe.cmd("GET").arg(&k);
-            pipe.cmd("EXPIRE").arg(&k).arg(session_ttl_seconds as i64).ignore();
+            pipe.cmd("EXPIRE")
+                .arg(&k)
+                .arg(session_ttl_seconds as i64)
+                .ignore();
             let i = next;
             next += 1;
             i
         });
 
-        pipe.cmd("EXISTS").arg(Self::key(&format!("rev:identity:{identity_id}")));
+        // GET (rather than EXISTS) the structured revocation marker so JWTs
+        // issued after the cutoff and PATs rotated to a new random prefix can
+        // be accepted when the identity is re-enabled. Legacy numeric markers
+        // retain the conservative no-iat behavior.
+        pipe.cmd("GET").arg(Self::key(&format!(
+            "rev:identity:{}",
+            revocation.identity_id
+        )));
         let rev_idx = next;
         next += 1;
 
-        let jti_idx = jti.map(|j| {
+        let jti_idx = revocation.jti.map(|j| {
             pipe.cmd("EXISTS").arg(Self::key(&format!("rev:jti:{j}")));
             let i = next;
             next += 1;
@@ -165,7 +241,11 @@ impl ValkeyClient {
         let rl_idx = rl.map(|(key, window)| {
             let k = Self::key(&format!("rl:{key}"));
             pipe.cmd("INCR").arg(&k);
-            pipe.cmd("EXPIRE").arg(&k).arg(window as i64).arg("NX").ignore();
+            pipe.cmd("EXPIRE")
+                .arg(&k)
+                .arg(window as i64)
+                .arg("NX")
+                .ignore();
             let i = next;
             next += 1;
             i
@@ -175,12 +255,206 @@ impl ValkeyClient {
         let results: Vec<redis::Value> = pipe.query_async(&mut conn).await?;
         let get_i64 = |i: usize| -> i64 { redis::from_redis_value(&results[i]).unwrap_or(0) };
 
+        let rev_marker: Option<String> = redis::from_redis_value(&results[rev_idx]).unwrap_or(None);
+        let identity_revoked = rev_marker
+            .as_deref()
+            .map(|marker| {
+                identity_revoked_by_marker(marker, revocation.token_iat, revocation.pat_prefix)
+            })
+            .unwrap_or(false);
+
         Ok(SessionBundle {
-            session_json: sess_idx.and_then(|i| redis::from_redis_value(&results[i]).unwrap_or(None)),
-            identity_revoked: get_i64(rev_idx) > 0,
+            session_json: sess_idx
+                .and_then(|i| redis::from_redis_value(&results[i]).unwrap_or(None)),
+            identity_revoked,
             jti_revoked: jti_idx.map(|i| get_i64(i) > 0).unwrap_or(false),
-            rl_count: rl_idx.map(|i| get_i64(i)),
+            rl_count: rl_idx.map(get_i64),
         })
+    }
+
+    /// Atomically add/update one upstream session id inside the session JSON
+    /// and refresh its TTL. Returns false when the session no longer exists.
+    pub async fn set_upstream_session_atomic(
+        &self,
+        session_key: &str,
+        server_id: i64,
+        upstream_sid: &str,
+        ttl_seconds: u64,
+    ) -> Result<bool, redis::RedisError> {
+        const LUA: &str = r#"
+local raw = redis.call('GET', KEYS[1])
+if not raw then
+  return 0
+end
+local data = cjson.decode(raw)
+if type(data) ~= 'table' then
+  return 0
+end
+local upstreams = data['upstreams']
+if type(upstreams) ~= 'table' then
+  upstreams = {}
+end
+upstreams[ARGV[1]] = ARGV[2]
+data['upstreams'] = upstreams
+redis.call('SETEX', KEYS[1], tonumber(ARGV[3]), cjson.encode(data))
+return 1
+"#;
+        let mut conn = self.conn.clone();
+        let result: i64 = redis::Script::new(LUA)
+            .key(Self::key(session_key))
+            .arg(server_id.to_string())
+            .arg(upstream_sid)
+            .arg(ttl_seconds)
+            .invoke_async(&mut conn)
+            .await?;
+        Ok(result == 1)
+    }
+
+    /// Insert/refresh a session in its identity index, prune stale members,
+    /// and enforce the per-identity cap atomically.
+    ///
+    /// Doing the count and eviction in one Lua script is important: a plain
+    /// ZCARD includes members whose authoritative session key was deleted or
+    /// expired, while naive eviction can then delete live sessions merely
+    /// because stale members inflated the count.
+    pub async fn index_session_and_cap(
+        &self,
+        identity_id: i64,
+        session_id: &str,
+        ttl_seconds: u64,
+        max_sessions: usize,
+    ) -> Result<(), redis::RedisError> {
+        const LUA: &str = r#"
+local index = KEYS[1]
+local sid = ARGV[1]
+local now_ms = tonumber(ARGV[2])
+local ttl_seconds = tonumber(ARGV[3])
+local max_sessions = tonumber(ARGV[4])
+local session_prefix = ARGV[5]
+
+redis.call('ZREMRANGEBYSCORE', index, '-inf', now_ms - (ttl_seconds * 1000))
+redis.call('ZADD', index, now_ms, sid)
+redis.call('EXPIRE', index, ttl_seconds)
+
+local members = redis.call('ZRANGE', index, 0, -1)
+local live = {}
+for _, member in ipairs(members) do
+  if redis.call('EXISTS', session_prefix .. member) == 1 then
+    table.insert(live, member)
+  else
+    redis.call('ZREM', index, member)
+  end
+end
+
+local excess = #live - max_sessions
+if excess <= 0 then
+  return 0
+end
+for i = 1, excess do
+  local victim = live[i]
+  redis.call('ZREM', index, victim)
+  redis.call('DEL', session_prefix .. victim)
+end
+return excess
+"#;
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        let mut conn = self.conn.clone();
+        let _: i64 = redis::Script::new(LUA)
+            .key(Self::key(&format!("sess_by_identity:{identity_id}")))
+            .arg(session_id)
+            .arg(now_ms)
+            .arg(ttl_seconds)
+            .arg(max_sessions as i64)
+            .arg(Self::key("sess:"))
+            .invoke_async(&mut conn)
+            .await?;
+        Ok(())
+    }
+
+    /// Count live sessions in an identity index while pruning stale members.
+    pub async fn count_live_indexed_sessions(
+        &self,
+        identity_id: i64,
+    ) -> Result<i64, redis::RedisError> {
+        const LUA: &str = r#"
+local index = KEYS[1]
+local session_prefix = ARGV[1]
+local members = redis.call('ZRANGE', index, 0, -1)
+local live = 0
+for _, member in ipairs(members) do
+  if redis.call('EXISTS', session_prefix .. member) == 1 then
+    live = live + 1
+  else
+    redis.call('ZREM', index, member)
+  end
+end
+return live
+"#;
+        let mut conn = self.conn.clone();
+        redis::Script::new(LUA)
+            .key(Self::key(&format!("sess_by_identity:{identity_id}")))
+            .arg(Self::key("sess:"))
+            .invoke_async(&mut conn)
+            .await
+    }
+
+    /// Return ZCARD for a gateway-relative key.
+    pub async fn zcard(&self, key: &str) -> Result<i64, redis::RedisError> {
+        let mut conn = self.conn.clone();
+        redis::cmd("ZCARD")
+            .arg(Self::key(key))
+            .query_async(&mut conn)
+            .await
+    }
+
+    /// Refresh one session's position and TTL in the per-identity index.
+    /// Scores represent last activity rather than original creation so an
+    /// actively renewed session continues to count toward its identity cap.
+    pub async fn touch_session_index(
+        &self,
+        identity_id: i64,
+        session_id: &str,
+        ttl_seconds: u64,
+    ) -> Result<(), redis::RedisError> {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        let key = Self::key(&format!("sess_by_identity:{identity_id}"));
+        let mut pipe = redis::pipe();
+        pipe.cmd("ZADD")
+            .arg(&key)
+            .arg(now_ms)
+            .arg(session_id)
+            .ignore();
+        pipe.cmd("EXPIRE")
+            .arg(&key)
+            .arg(ttl_seconds as i64)
+            .ignore();
+        let mut conn = self.conn.clone();
+        pipe.query_async(&mut conn).await
+    }
+
+    /// Delete a session and remove it from its identity cap index atomically
+    /// enough for cap accounting (one pipeline, no read/write race in this client).
+    pub async fn delete_session_with_index(
+        &self,
+        session_id: &str,
+        identity_id: i64,
+    ) -> Result<(), redis::RedisError> {
+        let mut pipe = redis::pipe();
+        pipe.cmd("DEL")
+            .arg(Self::key(&format!("sess:{session_id}")))
+            .ignore();
+        pipe.cmd("ZREM")
+            .arg(Self::key(&format!("sess_by_identity:{identity_id}")))
+            .arg(session_id)
+            .ignore();
+        let mut conn = self.conn.clone();
+        pipe.query_async(&mut conn).await
     }
 
     /// Log a best-effort failure (used by callers that degrade gracefully).
@@ -190,7 +464,11 @@ impl ValkeyClient {
 
     /// Count keys matching a glob pattern (relative to the gateway prefix).
     /// Uses SCAN with a bounded number of iterations to avoid blocking.
-    pub async fn scan_count(&self, pattern: &str, max_batches: usize) -> Result<usize, redis::RedisError> {
+    pub async fn scan_count(
+        &self,
+        pattern: &str,
+        max_batches: usize,
+    ) -> Result<usize, redis::RedisError> {
         let mut conn = self.conn.clone();
         let full_pattern = Self::key(pattern);
         let mut cursor: u64 = 0;
@@ -215,7 +493,11 @@ impl ValkeyClient {
 
     /// Return all keys matching a glob pattern (relative to the gateway prefix),
     /// bounded by `max_batches` SCAN iterations.
-    pub async fn scan_keys(&self, pattern: &str, max_batches: usize) -> Result<Vec<String>, redis::RedisError> {
+    pub async fn scan_keys(
+        &self,
+        pattern: &str,
+        max_batches: usize,
+    ) -> Result<Vec<String>, redis::RedisError> {
         let mut conn = self.conn.clone();
         let full_pattern = Self::key(pattern);
         let mut cursor: u64 = 0;
@@ -250,8 +532,13 @@ mod tests {
     /// Minimal RESP server: parses command arrays, answers from an in-memory
     /// store, and records every command so tests can assert the pipeline
     /// contents and order.
+    type FakeZsets = Arc<parking_lot::Mutex<HashMap<String, Vec<(i64, String)>>>>;
+    type FakeStrings = Arc<parking_lot::Mutex<HashMap<String, String>>>;
+
     struct Fake {
-        store: Arc<parking_lot::Mutex<HashMap<String, String>>>,
+        store: FakeStrings,
+        zsets: FakeZsets,
+        scripts_loaded: Arc<parking_lot::Mutex<bool>>,
         log: Arc<parking_lot::Mutex<Vec<Vec<String>>>>,
     }
 
@@ -260,14 +547,22 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let fake = Fake {
             store: Arc::new(parking_lot::Mutex::new(HashMap::new())),
+            zsets: Arc::new(parking_lot::Mutex::new(HashMap::new())),
+            scripts_loaded: Arc::new(parking_lot::Mutex::new(false)),
             log: Arc::new(parking_lot::Mutex::new(Vec::new())),
         };
         let store = fake.store.clone();
+        let zsets = fake.zsets.clone();
+        let scripts_loaded = fake.scripts_loaded.clone();
         let log = fake.log.clone();
         tokio::spawn(async move {
             loop {
-                let Ok((mut socket, _)) = listener.accept().await else { return };
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    return;
+                };
                 let store = store.clone();
+                let zsets = zsets.clone();
+                let scripts_loaded = scripts_loaded.clone();
                 let log = log.clone();
                 tokio::spawn(async move {
                     let mut buf = Vec::new();
@@ -281,7 +576,7 @@ mod tests {
                         while let Some((cmd, used)) = parse_command(&buf) {
                             buf.drain(..used);
                             log.lock().push(cmd.clone());
-                            let resp = respond(&cmd, &store);
+                            let resp = respond(&cmd, &store, &zsets, &scripts_loaded);
                             if socket.write_all(&resp).await.is_err() {
                                 return;
                             }
@@ -292,7 +587,11 @@ mod tests {
         });
         let conn = redis::Client::open(format!("redis://127.0.0.1:{port}"))
             .unwrap()
-            .get_multiplexed_async_connection()
+            .get_connection_manager_with_config(
+                ConnectionManagerConfig::new()
+                    .set_connection_timeout(std::time::Duration::from_secs(1))
+                    .set_response_timeout(std::time::Duration::from_secs(1)),
+            )
             .await
             .unwrap();
         (ValkeyClient { conn }, fake)
@@ -328,7 +627,74 @@ mod tests {
         Some((v, end + 2))
     }
 
-    fn respond(cmd: &[String], store: &parking_lot::Mutex<HashMap<String, String>>) -> Vec<u8> {
+    fn resp_bulk_array(items: &[String]) -> Vec<u8> {
+        let mut out = format!("*{}\r\n", items.len()).into_bytes();
+        for item in items {
+            out.extend_from_slice(format!("${}\r\n", item.len()).as_bytes());
+            out.extend_from_slice(item.as_bytes());
+            out.extend_from_slice(b"\r\n");
+        }
+        out
+    }
+
+    fn zadd(zsets: &mut HashMap<String, Vec<(i64, String)>>, key: &str, score: i64, member: &str) {
+        let entries = zsets.entry(key.to_string()).or_default();
+        entries.retain(|(_, existing)| existing != member);
+        entries.push((score, member.to_string()));
+        entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    }
+
+    /// Execute the session-cap script semantics against the fake store. The
+    /// first EVALSHA intentionally returns NOSCRIPT so tests also exercise the
+    /// redis crate's SCRIPT LOAD retry path.
+    fn eval_session_cap(
+        cmd: &[String],
+        store: &parking_lot::Mutex<HashMap<String, String>>,
+        zsets: &parking_lot::Mutex<HashMap<String, Vec<(i64, String)>>>,
+    ) -> Vec<u8> {
+        let index = cmd.get(3).map(String::as_str).unwrap_or("");
+        let sid = cmd.get(4).map(String::as_str).unwrap_or("");
+        let now_ms: i64 = cmd.get(5).and_then(|v| v.parse().ok()).unwrap_or(0);
+        let ttl_ms: i64 = cmd.get(6).and_then(|v| v.parse().ok()).unwrap_or(0) * 1000;
+        let max_sessions: usize = cmd.get(7).and_then(|v| v.parse().ok()).unwrap_or(0);
+        let prefix = cmd.get(8).map(String::as_str).unwrap_or("");
+
+        let mut zmap = zsets.lock();
+        let entries = zmap.entry(index.to_string()).or_default();
+        entries.retain(|(score, _)| *score > now_ms - ttl_ms);
+        zadd(&mut zmap, index, now_ms, sid);
+        let members = zmap.get(index).cloned().unwrap_or_default();
+        let mut live = Vec::new();
+        {
+            let store = store.lock();
+            for (_, member) in members {
+                if store.contains_key(&format!("{prefix}{member}")) {
+                    live.push(member);
+                }
+            }
+        }
+        let entries = zmap.entry(index.to_string()).or_default();
+        let live_set: std::collections::HashSet<&String> = live.iter().collect();
+        entries.retain(|(_, member)| live_set.contains(member));
+        let excess = live.len().saturating_sub(max_sessions);
+        if excess > 0 {
+            let victims: Vec<String> = live.iter().take(excess).cloned().collect();
+            let entries = zmap.entry(index.to_string()).or_default();
+            entries.retain(|(_, member)| !victims.contains(member));
+            let mut store = store.lock();
+            for victim in victims {
+                store.remove(&format!("{prefix}{victim}"));
+            }
+        }
+        format!(":{excess}\r\n").into_bytes()
+    }
+
+    fn respond(
+        cmd: &[String],
+        store: &parking_lot::Mutex<HashMap<String, String>>,
+        zsets: &parking_lot::Mutex<HashMap<String, Vec<(i64, String)>>>,
+        scripts_loaded: &parking_lot::Mutex<bool>,
+    ) -> Vec<u8> {
         let name = cmd.first().map(|s| s.to_uppercase()).unwrap_or_default();
         let arg = |i: usize| cmd.get(i).map(|s| s.as_str()).unwrap_or("");
         match name.as_str() {
@@ -337,12 +703,89 @@ mod tests {
                 None => b"$-1\r\n".to_vec(),
             },
             "SET" | "SETEX" => {
-                let (k, v) = if name == "SET" { (arg(1), arg(2)) } else { (arg(1), arg(3)) };
+                let (k, v) = if name == "SET" {
+                    (arg(1), arg(2))
+                } else {
+                    (arg(1), arg(3))
+                };
                 store.lock().insert(k.to_string(), v.to_string());
                 b"+OK\r\n".to_vec()
             }
+            "SCRIPT" => {
+                if arg(1).eq_ignore_ascii_case("LOAD") {
+                    *scripts_loaded.lock() = true;
+                    return b"$40\r\n0000000000000000000000000000000000000000\r\n".to_vec();
+                }
+                b"+OK\r\n".to_vec()
+            }
+            "EVALSHA" => {
+                if !*scripts_loaded.lock() {
+                    return b"-NOSCRIPT No matching script\r\n".to_vec();
+                }
+                if arg(3).contains("sess_by_identity") && cmd.len() >= 9 {
+                    eval_session_cap(cmd, store, zsets)
+                } else if arg(3).contains("sess_by_identity") {
+                    let prefix = arg(4);
+                    let members = zsets.lock().get(arg(3)).cloned().unwrap_or_default();
+                    let store = store.lock();
+                    let live = members
+                        .iter()
+                        .filter(|(_, member)| store.contains_key(&format!("{prefix}{member}")))
+                        .count();
+                    format!(":{live}\r\n").into_bytes()
+                } else {
+                    b":0\r\n".to_vec()
+                }
+            }
+            "ZADD" => {
+                let score: i64 = arg(2).parse().unwrap_or(0);
+                zadd(&mut zsets.lock(), arg(1), score, arg(3));
+                b":1\r\n".to_vec()
+            }
+            "ZREM" => {
+                let mut zmap = zsets.lock();
+                let entries = zmap.entry(arg(1).to_string()).or_default();
+                let before = entries.len();
+                let members: Vec<&str> = cmd.iter().skip(2).map(String::as_str).collect();
+                entries.retain(|(_, member)| !members.contains(&member.as_str()));
+                format!(":{}\r\n", before - entries.len()).into_bytes()
+            }
+            "ZRANGE" => {
+                let zmap = zsets.lock();
+                let entries = zmap.get(arg(1)).cloned().unwrap_or_default();
+                let start: i64 = arg(2).parse().unwrap_or(0);
+                let stop: i64 = arg(3).parse().unwrap_or(-1);
+                let len = entries.len() as i64;
+                let start = if start < 0 {
+                    (len + start).max(0)
+                } else {
+                    start.min(len)
+                };
+                let stop = if stop < 0 {
+                    len + stop
+                } else {
+                    stop.min(len - 1)
+                };
+                let items: Vec<String> = if stop >= start {
+                    entries[start as usize..=stop as usize]
+                        .iter()
+                        .map(|(_, member)| member.clone())
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                resp_bulk_array(&items)
+            }
+            "ZCARD" => {
+                let n = zsets.lock().get(arg(1)).map(|v| v.len()).unwrap_or(0);
+                format!(":{n}\r\n").into_bytes()
+            }
             "EXISTS" => {
-                let n = if store.lock().contains_key(arg(1)) { 1 } else { 0 };
+                let n = if store.lock().contains_key(arg(1)) {
+                    1
+                } else {
+                    0
+                };
                 format!(":{n}\r\n").into_bytes()
             }
             "INCR" | "DECR" => {
@@ -354,7 +797,11 @@ mod tests {
             }
             "EXPIRE" => b":1\r\n".to_vec(),
             "DEL" => {
-                let n = if store.lock().remove(arg(1)).is_some() { 1 } else { 0 };
+                let n = if store.lock().remove(arg(1)).is_some() {
+                    1
+                } else {
+                    0
+                };
                 format!(":{n}\r\n").into_bytes()
             }
             _ => b"+OK\r\n".to_vec(),
@@ -365,6 +812,15 @@ mod tests {
         fake.store
             .lock()
             .insert(ValkeyClient::key(key), value.to_string());
+    }
+
+    fn seed_z(fake: &Fake, key: &str, score: i64, member: &str) {
+        zadd(
+            &mut fake.zsets.lock(),
+            &ValkeyClient::key(key),
+            score,
+            member,
+        );
     }
 
     #[tokio::test]
@@ -385,17 +841,35 @@ mod tests {
             .iter()
             .find(|c| c.first().map(|s| s.as_str()) == Some("EXPIRE"))
             .expect("EXPIRE must be pipelined");
-        assert_eq!(expire.last().map(|s| s.as_str()), Some("NX"), "window TTL must only be set when absent");
+        assert_eq!(
+            expire.last().map(|s| s.as_str()),
+            Some("NX"),
+            "window TTL must only be set when absent"
+        );
     }
 
     #[tokio::test]
     async fn session_bundle_returns_all_parts() {
         let (client, fake) = spawn_fake().await;
-        seed(&fake, "sess:s1", r#"{"identity_id":9,"team_id":2,"created_at":1.0}"#);
-        seed(&fake, "rev:identity:9", "1");
+        seed(
+            &fake,
+            "sess:s1",
+            r#"{"identity_id":9,"team_id":2,"created_at":1.0}"#,
+        );
+        seed(&fake, "rev:identity:9", "100");
 
         let b = client
-            .session_bundle(Some("s1"), 3600, 9, Some("j1"), Some(("9:tool", 60)))
+            .session_bundle(
+                Some("s1"),
+                3600,
+                RevocationContext {
+                    identity_id: 9,
+                    jti: Some("j1"),
+                    token_iat: Some(50),
+                    pat_prefix: None,
+                },
+                Some(("9:tool", 60)),
+            )
             .await
             .unwrap();
         assert!(b.session_json.unwrap().contains("\"identity_id\":9"));
@@ -404,12 +878,55 @@ mod tests {
         assert_eq!(b.rl_count, Some(1));
 
         let b2 = client
-            .session_bundle(Some("s1"), 3600, 9, Some("j1"), Some(("9:tool", 60)))
+            .session_bundle(
+                Some("s1"),
+                3600,
+                RevocationContext {
+                    identity_id: 9,
+                    jti: Some("j1"),
+                    token_iat: Some(50),
+                    pat_prefix: None,
+                },
+                Some(("9:tool", 60)),
+            )
             .await
             .unwrap();
         assert_eq!(b2.rl_count, Some(2), "INCR must accumulate across calls");
 
-        // Command order in one pipeline: GET, EXPIRE, EXISTS, EXISTS, INCR, EXPIRE.
+        // A JWT issued after the revocation cutoff is accepted again; a token
+        // without iat (PAT-style) remains revoked while the marker exists.
+        let newer = client
+            .session_bundle(
+                None,
+                3600,
+                RevocationContext {
+                    identity_id: 9,
+                    jti: Some("j2"),
+                    token_iat: Some(150),
+                    pat_prefix: None,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(!newer.identity_revoked);
+        let no_iat = client
+            .session_bundle(
+                None,
+                3600,
+                RevocationContext {
+                    identity_id: 9,
+                    jti: None,
+                    token_iat: None,
+                    pat_prefix: None,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(no_iat.identity_revoked);
+
+        // Command order in the initial pipeline: GET, EXPIRE, GET, EXISTS, INCR, EXPIRE.
         let cmds: Vec<String> = fake
             .log
             .lock()
@@ -418,13 +935,102 @@ mod tests {
             .filter(|c| c != "CLIENT")
             .take(6)
             .collect();
-        assert_eq!(cmds, vec!["GET", "EXPIRE", "EXISTS", "EXISTS", "INCR", "EXPIRE"]);
+        assert_eq!(
+            cmds,
+            vec!["GET", "EXPIRE", "GET", "EXISTS", "INCR", "EXPIRE"]
+        );
+    }
+
+    #[tokio::test]
+    async fn structured_revocation_marker_allows_rotated_pat_only() {
+        let (client, fake) = spawn_fake().await;
+        seed(
+            &fake,
+            "rev:identity:9",
+            r#"{"ts":100.0,"pat_prefix":"mcp_old"}"#,
+        );
+
+        let old_pat = client
+            .session_bundle(
+                None,
+                3600,
+                RevocationContext {
+                    identity_id: 9,
+                    jti: None,
+                    token_iat: None,
+                    pat_prefix: Some("mcp_old"),
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(old_pat.identity_revoked);
+
+        let rotated_pat = client
+            .session_bundle(
+                None,
+                3600,
+                RevocationContext {
+                    identity_id: 9,
+                    jti: None,
+                    token_iat: None,
+                    pat_prefix: Some("mcp_new"),
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(!rotated_pat.identity_revoked);
+
+        let old_jwt = client
+            .session_bundle(
+                None,
+                3600,
+                RevocationContext {
+                    identity_id: 9,
+                    jti: None,
+                    token_iat: Some(50),
+                    pat_prefix: None,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(old_jwt.identity_revoked);
+        let new_jwt = client
+            .session_bundle(
+                None,
+                3600,
+                RevocationContext {
+                    identity_id: 9,
+                    jti: None,
+                    token_iat: Some(150),
+                    pat_prefix: None,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(!new_jwt.identity_revoked);
     }
 
     #[tokio::test]
     async fn session_bundle_without_session_only_checks_revocation() {
         let (client, fake) = spawn_fake().await;
-        let b = client.session_bundle(None, 3600, 7, None, None).await.unwrap();
+        let b = client
+            .session_bundle(
+                None,
+                3600,
+                RevocationContext {
+                    identity_id: 7,
+                    jti: None,
+                    token_iat: None,
+                    pat_prefix: None,
+                },
+                None,
+            )
+            .await
+            .unwrap();
         assert!(b.session_json.is_none());
         assert!(!b.identity_revoked);
         let cmds: Vec<String> = fake
@@ -434,16 +1040,56 @@ mod tests {
             .map(|c| c[0].clone())
             .filter(|c| c != "CLIENT")
             .collect();
-        assert_eq!(cmds, vec!["EXISTS"]);
+        assert_eq!(cmds, vec!["GET"]);
+    }
+
+    #[tokio::test]
+    async fn session_cap_prunes_deleted_members_before_evicting_live_sessions() {
+        let (client, fake) = spawn_fake().await;
+        seed(&fake, "sess:live_a", r#"{"identity_id":9,"team_id":1}"#);
+        seed(&fake, "sess:stale_b", r#"{"identity_id":9,"team_id":1}"#);
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        seed_z(&fake, "sess_by_identity:9", now_ms - 2_000, "live_a");
+        seed_z(&fake, "sess_by_identity:9", now_ms - 1_000, "stale_b");
+        // Simulate the authoritative session being deleted before older builds
+        // learned to remove its cap-index member.
+        fake.store.lock().remove(&ValkeyClient::key("sess:stale_b"));
+        // Production creates the authoritative session key before indexing it.
+        seed(&fake, "sess:new_c", r#"{"identity_id":9,"team_id":1}"#);
+
+        client
+            .index_session_and_cap(9, "new_c", 3600, 2)
+            .await
+            .unwrap();
+
+        let store = fake.store.lock();
+        assert!(store.contains_key(&ValkeyClient::key("sess:live_a")));
+        assert!(!store.contains_key(&ValkeyClient::key("sess:stale_b")));
+        drop(store);
+        let members = fake
+            .zsets
+            .lock()
+            .get(&ValkeyClient::key("sess_by_identity:9"))
+            .cloned()
+            .unwrap_or_default();
+        let ids: Vec<&str> = members.iter().map(|(_, member)| member.as_str()).collect();
+        assert_eq!(ids, vec!["live_a", "new_c"]);
     }
 
     #[tokio::test]
     async fn fetch_bundle_parses_session_and_flags() {
         let (client, fake) = spawn_fake().await;
-        seed(&fake, "sess:ok", r#"{"identity_id":1,"team_id":2,"created_at":1.0}"#);
+        seed(
+            &fake,
+            "sess:ok",
+            r#"{"identity_id":1,"team_id":2,"created_at":1.0}"#,
+        );
         let store = SessionStore::new(Some(client));
         let check = store
-            .fetch_bundle(Some("ok"), 1, None, Some(("1:t", 60)))
+            .fetch_bundle(Some("ok"), 1, None, None, None, Some(("1:t", 60)))
             .await;
         assert_eq!(check.data.unwrap().identity_id, 1);
         assert!(!check.revoked);
@@ -454,7 +1100,9 @@ mod tests {
     async fn fetch_bundle_missing_session_returns_none() {
         let (client, _fake) = spawn_fake().await;
         let store = SessionStore::new(Some(client));
-        let check = store.fetch_bundle(Some("nope"), 1, None, None).await;
+        let check = store
+            .fetch_bundle(Some("nope"), 1, None, None, None, None)
+            .await;
         assert!(check.data.is_none());
         assert!(!check.revoked);
     }
