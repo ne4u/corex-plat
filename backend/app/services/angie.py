@@ -33,6 +33,8 @@ Phase map (docs/parity.md owns the full checklist):
 from __future__ import annotations
 
 import fcntl
+import hashlib
+import ipaddress
 import json
 import logging
 import os
@@ -113,6 +115,47 @@ def _block(title: str, body: str) -> str:
 def _nginx_string(value: str) -> str:
     """Quote a value for use inside an nginx directive argument."""
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _resolver_directive() -> str:
+    """Resolver directive for runtime upstream DNS + ACME lookups.
+
+    HAPROXY_RESOLVER_NAMESERVER predates the Angie port (the HAProxy
+    resolver section name is unused — Angie resolvers are not named),
+    but its address carries over directly. Whitespace/comma-separated
+    entries are valid nginx resolver arguments; strip characters that
+    could terminate or inject a directive.
+    """
+    raw = str(settings.HAPROXY_RESOLVER_NAMESERVER or "127.0.0.11:53")
+    servers = []
+    for part in raw.replace(",", " ").split():
+        token = _safe_token(part)
+        # Resolver addresses are IPs/hostnames with an optional port;
+        # unlike a general HAProxy token, braces are never legitimate here.
+        token = re.sub(r"[^A-Za-z0-9_.\-:\[\]]", "", token)
+        if token:
+            servers.append(token)
+    return f"resolver  {' '.join(servers) or '127.0.0.11'} valid=30s ipv6=off;"
+
+
+def _is_ip_literal(address: str) -> bool:
+    try:
+        ipaddress.ip_address(str(address).strip("[]"))
+        return True
+    except ValueError:
+        return False
+
+
+def _sticky_sid(server_name: str) -> str:
+    """Angie `sid` token mirroring HAProxy's per-server cookie value.
+
+    Angie caps sid at 32 bytes; hash longer names rather than truncate
+    into a collision.
+    """
+    sid = _safe_name(server_name or "server")
+    if len(sid) > 32:
+        sid = hashlib.sha256(sid.encode()).hexdigest()[:32]
+    return sid
 
 
 def _nginx_regex(value: str) -> str:
@@ -311,7 +354,7 @@ def _agent_down_servers() -> set[str]:
     return down
 
 
-def _server_params(srv: Server, backend_name: str = "") -> str:
+def _server_params(srv: Server, backend_name: str = "", sticky_sid: bool = False) -> str:
     parts = [f"{srv.address}:{srv.port}"]
     if srv.weight and srv.weight != 100:
         # HAProxy weight is 0-256-ish scale; nginx weight is relative —
@@ -329,12 +372,17 @@ def _server_params(srv: Server, backend_name: str = "") -> str:
         parts.append("backup")
     if srv.slowstart:
         parts.append(f"slow_start={max(1, srv.slowstart // 1000)}s")
+    if srv.resolve:
+        # OSS-Angie runtime DNS. The required shared zone is emitted in
+        # every upstream; http{} always has a resolver and stream{} gets
+        # one when any referenced TCP server asks for dynamic DNS. IP
+        # literals simply parse statically even if this flag is set.
+        parts.append("resolve")
+    if sticky_sid:
+        parts.append(f"sid={_sticky_sid(srv.name)}")
     # `maxqueue`, `agent_check`, `track`, `init_addr` have no OSS-Angie
-    # equivalent — the address still resolves at config load, matching
-    # HAProxy's init-addr behavior. `resolve` IS in OSS Angie (only
-    # nginx keeps it Plus-locked): it needs the shared zone (emitted)
-    # plus an in-context resolver (http has one; stream doesn't yet) —
-    # srv.resolve is still unemitted.
+    # equivalent — without `resolve`, the address still resolves at
+    # config load, matching HAProxy's init-addr behavior.
     if backend_name and f"{backend_name}/{srv.name}" in _agent_down_servers():
         parts.append("down")
     return " ".join(parts)
@@ -347,12 +395,12 @@ def generate_upstream(backend: Backend) -> str:
     if lb:
         lines.append(f"{lb};")
     if backend.sticky_sessions:
-        # HAProxy cookie persistence → consistent-hash on the cookie.
-        # `sticky cookie`/`route`/`learn` moved to OSS in Angie 1.11
-        # (only learn's remote_action variant stays PRO) — a real
-        # cookie insert, not yet emitted.
-        cookie = backend.cookie_name or "SERVERID"
-        lines.append(f"hash $cookie_{cookie} consistent;")
+        # HAProxy `cookie <name> insert` + per-server `cookie <srv>`
+        # parity: Angie picks an unaffiliated peer with the configured
+        # balancer, then emits Set-Cookie carrying that peer's sid.
+        # `sticky` must follow the balancing-method directive.
+        cookie = _safe_name(backend.cookie_name or "SERVERID")
+        lines.append(f"sticky cookie {cookie};")
     # Shared zone — required for the upstream to appear under
     # /status/http/upstreams (peer state, responses, health timers).
     lines.append(f"zone {name} 1m;")
@@ -366,7 +414,7 @@ def generate_upstream(backend: Backend) -> str:
     if not backend.servers:
         lines.append("# no servers configured")
     for srv in backend.servers:
-        lines.append(f"server {_server_params(srv, backend.name)};")
+        lines.append(f"server {_server_params(srv, backend.name, sticky_sid=backend.sticky_sessions)};")
     lines += _render_angie_options(backend.haproxy_options)[1]
     return _block(f"upstream {name}", "\n".join(lines))
 
@@ -1759,7 +1807,13 @@ def generate_server_block(listener: Listener, db: Session, ctx: "_GenCtx") -> st
     lines += [
         "xngin_enable  on;",
         "xngin_group   policy;",
-    ] + ctx.cur_listener_vars + [
+    ]
+    if _tarpit_rate_limits_enabled(db, listener.id):
+        # xngin's 50ms default would fail the stream long before the
+        # policy agent's 5s tarpit hold finishes. Only opt into the
+        # longer agent wait when a tarpit action is configured.
+        lines.append("xngin_timeout  6s;")
+    lines += ctx.cur_listener_vars + [
         "xngin_body_inspect  on;",
         "xngin_response  on;",
     ]
@@ -1930,6 +1984,19 @@ def generate_force_https_servers(db: Session) -> str:
 # xngin agent group + status api server
 # ------------------------------------------------------------------
 
+def _tarpit_rate_limits_enabled(db: Session, listener_id: int) -> bool:
+    """Whether this listener can hit an enabled tarpit rate limit."""
+    try:
+        from app.models.routing import RateLimit
+        return db.query(RateLimit.id).filter(
+            RateLimit.enabled.is_(True),
+            RateLimit.action == "tarpit",
+            (RateLimit.listener_id.is_(None)) | (RateLimit.listener_id == listener_id),
+        ).first() is not None
+    except Exception:
+        return False
+
+
 def generate_xngin_group() -> str:
     sock = getattr(settings, "POLICY_AGENT_SOCKET", "unix:/run/xngin/policy.sock")
     # `server` takes `unix:/path` or bare `host:port` — a `tcp:` prefix
@@ -2024,14 +2091,16 @@ def _stream_server_block(listener: Listener, db: Session, ctx: "_GenCtx") -> str
         lines.append('return  "no backend configured\\n";')
         return _block("server", "\n".join(lines))
     lines.append(f"proxy_pass  {_safe_name(be.name)};")
-    # send-proxy → stream proxy_protocol. `proxy_protocol_version 2`
-    # (+ proxy_protocol_tlv) is OSS since Angie 1.11 — not yet wired,
-    # so send-proxy-v2 still degrades to v1. HTTP upstreams have no
-    # proxy_protocol directive at all (send-proxy there stays a gap).
+    # send-proxy → stream proxy_protocol. Angie applies the version at
+    # the proxying server context rather than per upstream server, so
+    # any v2-capable server upgrades the pool-wide header to v2 — the
+    # same pool collapse the emit already made for mixed v1/v2 rows.
+    # HTTP upstreams have no proxy_protocol directive at all (send-proxy
+    # there stays a documented gap).
     if any(s.send_proxy or s.send_proxy_v2 for s in be.servers):
         lines.append("proxy_protocol  on;")
         if any(s.send_proxy_v2 for s in be.servers):
-            lines.append("# send-proxy-v2 → proxy_protocol on (v1; proxy_protocol_version not yet wired)")
+            lines.append("proxy_protocol_version  2;")
     if any(s.ssl for s in be.servers):
         lines.append("proxy_ssl  on;")
         lines.append("proxy_ssl_server_name  on;")
@@ -2050,6 +2119,13 @@ def generate_stream_section(db: Session) -> str:
     wanted = {l.default_backend_id for l in listeners if l.default_backend_id}
     upstreams = [_stream_upstream(b) for bid in wanted
                  if (b := ctx.backends.get(bid)) is not None]
+    needs_resolver = any(
+        srv.resolve and not _is_ip_literal(srv.address)
+        for bid in wanted
+        if (b := ctx.backends.get(bid)) is not None
+        for srv in b.servers
+    )
+    resolver = _resolver_directive() if needs_resolver else ""
     log_fmt = (
         'log_format corex_tcp '
         'escape=json \'{ "ts":"$time_iso8601" "client_ip":"$remote_addr" '
@@ -2057,7 +2133,7 @@ def generate_stream_section(db: Session) -> str:
         '"upstream":"$upstream_addr" "status":"$status" '
         '"bytes_in":"$bytes_received" "bytes_out":"$bytes_sent" '
         '"session_time":"$session_time" }\';')
-    parts = [log_fmt, "", *upstreams, "",
+    parts = [log_fmt, "", resolver, "", *upstreams, "",
              *(_stream_server_block(l, db, ctx) for l in listeners)]
     return _block("stream", "\n".join(p for p in parts if p))
 
@@ -2080,7 +2156,7 @@ def generate_http_section(db: Session) -> str:
         "",
         generate_log_formats(db),
         "",
-        "resolver  127.0.0.11 valid=30s ipv6=off;  # docker embedded dns",
+        _resolver_directive(),
         "",
         generate_xngin_group(),
         "",

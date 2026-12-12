@@ -30,6 +30,18 @@ use crate::modules::rules::{RuleEngine, RuleHit};
 use crate::modules::transforms::{self, Transforms};
 use crate::modules::waf::Waf;
 
+/// HAProxy `http-request tarpit` held the request for `timeout tarpit`
+/// (falling back to the generated 5s `timeout connect`) before denying.
+/// XNAP verdicts carry no delay field, but handle() is async per stream:
+/// sleeping holds only this request open while other streams continue.
+const TARPIT_DELAY: Duration = Duration::from_secs(5);
+
+async fn tarpit_delay_if(action: &str) {
+    if action == "tarpit" {
+        tokio::time::sleep(TARPIT_DELAY).await;
+    }
+}
+
 pub struct PolicyAgent {
     bundle: RwLock<Arc<RuntimeBundle>>,
     pub events: EventLog,
@@ -602,6 +614,7 @@ impl PolicyAgent {
                     if cfg.no_log {
                         v.vars.push(("no_log".into(), "1".into()));
                     }
+                    tarpit_delay_if(&cfg.action).await;
                     return attach_risk(v);
                 }
 
@@ -653,9 +666,9 @@ impl PolicyAgent {
                                         }
                                     }
                                     _ => {
-                                        // block | tarpit — tarpit collapses to
-                                        // deny+ban (the old emit's deny_status
-                                        // + block-duration mechanism).
+                                        // block | tarpit — both deny and apply
+                                        // the post-trip ban; tarpit first holds
+                                        // this stream open for TARPIT_DELAY.
                                         let status = cfg.response_code.unwrap_or(429);
                                         if cfg.duration_secs > 0 || cfg.action == "tarpit" {
                                             self.bans.ban_key(format!("rlb:{key}"),
@@ -673,6 +686,7 @@ impl PolicyAgent {
                                         if cfg.no_log {
                                             v.vars.push(("no_log".into(), "1".into()));
                                         }
+                                        tarpit_delay_if(&cfg.action).await;
                                         return attach_risk(v);
                                     }
                                 }
@@ -703,6 +717,7 @@ impl PolicyAgent {
                             if cfg.no_log {
                                 v.vars.push(("no_log".into(), "1".into()));
                             }
+                            tarpit_delay_if(&cfg.action).await;
                             return attach_risk(v);
                         }
                     }
@@ -825,6 +840,7 @@ impl PolicyAgent {
                 if cfg.no_log {
                     v.vars.push(("no_log".into(), "1".into()));
                 }
+                tarpit_delay_if(&cfg.action).await;
                 return Some(v);
             }
         }
@@ -1038,5 +1054,92 @@ fn req_header(req: &Request, name: &str) -> Option<String> {
         None
     } else {
         req.headers.get(&name.to_lowercase()).and_then(|v| v.last()).cloned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{PolicyBundle, RateLimitCfg};
+    use std::collections::HashMap;
+    use std::net::Ipv4Addr;
+    use xngin_rs::Value;
+
+    fn rate_limited_agent(action: &str) -> Arc<PolicyAgent> {
+        let mut bundle = PolicyBundle::default();
+        let mut cfg = RateLimitCfg::default();
+        cfg.enabled = true;
+        cfg.name = format!("rl-{action}");
+        // events=0 trips on the first counted request.
+        cfg.events = 0;
+        cfg.window_secs = 60;
+        cfg.action = action.into();
+        cfg.duration_secs = 60;
+        bundle.rate_limits.push(cfg);
+        Arc::new(PolicyAgent::new(bundle, None).expect("agent"))
+    }
+
+    fn http_request() -> Request {
+        let mut fields = HashMap::new();
+        fields.insert(
+            "src-ip".into(),
+            Value::Ipv4(Ipv4Addr::new(192, 0, 2, 1)),
+        );
+        fields.insert("method".into(), Value::Str("GET".into()));
+        fields.insert("uri".into(), Value::Str("/".into()));
+        fields.insert("host".into(), Value::Str("example.test".into()));
+        Request {
+            msg: "http-request".into(),
+            fields,
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn tarpit_trip_holds_the_stream_before_denying() {
+        let agent = rate_limited_agent("tarpit");
+        let req = http_request();
+        let task = tokio::spawn(async move { agent.handle(&req).await });
+
+        tokio::time::advance(TARPIT_DELAY - Duration::from_millis(1)).await;
+        tokio::task::yield_now().await;
+        assert!(!task.is_finished(), "tarpit denied before the hold elapsed");
+
+        tokio::time::advance(Duration::from_millis(1)).await;
+        let verdict = task.await.expect("verdict task");
+        assert_eq!(verdict.action, "deny");
+        assert_eq!(verdict.status, Some(429));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn tarpit_ban_hits_are_also_held() {
+        let agent = rate_limited_agent("tarpit");
+        agent
+            .bans
+            .ban_key("rlb:192.0.2.1".to_string(), Duration::from_secs(60));
+        let req = http_request();
+        let task = tokio::spawn(async move { agent.handle(&req).await });
+
+        tokio::time::advance(TARPIT_DELAY - Duration::from_millis(1)).await;
+        tokio::task::yield_now().await;
+        assert!(!task.is_finished(), "post-trip ban denied before the hold elapsed");
+
+        tokio::time::advance(Duration::from_millis(1)).await;
+        let verdict = task.await.expect("verdict task");
+        assert_eq!(verdict.action, "deny");
+        assert_eq!(verdict.status, Some(429));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn block_trip_is_not_delayed() {
+        let agent = rate_limited_agent("block");
+        let req = http_request();
+        let task = tokio::spawn(async move { agent.handle(&req).await });
+
+        tokio::task::yield_now().await;
+        assert!(task.is_finished(), "plain block inherited the tarpit hold");
+        let verdict = task.await.expect("verdict task");
+        assert_eq!(verdict.action, "deny");
+        assert_eq!(verdict.status, Some(429));
     }
 }

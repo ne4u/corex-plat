@@ -258,6 +258,9 @@ def _rate_limits(db: Session) -> list[dict[str, Any]]:
         out.append({
             "id": r.id,
             "name": r.name,
+            # Rows are pre-filtered on enabled; make that explicit because
+            # RateLimitCfg::default().enabled is false in the Rust schema.
+            "enabled": True,
             "priority": r.priority,
             "limit_type": r.limit_type or "basic",
             "events": r.events or 0,
