@@ -123,28 +123,37 @@ pub fn validate_jwt(token: &str, secret: &str) -> JwtResult {
         Err(e) => return JwtResult::invalid(format!("invalid payload JSON: {}", e)),
     };
 
-    let now = std::time::SystemTime::now()
+    let now_dur = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
+        .unwrap_or_default();
+    let now = now_dur.as_secs() as i64;
+    let now_f = now_dur.as_secs_f64();
 
     // Check expiration (RFC 7519 §4.1.4: current time must be before exp;
     // accept both integer and float NumericDate values).
     if let Some(exp_val) = claims.get("exp") {
-        let Some(exp) = exp_val.as_i64().or_else(|| exp_val.as_f64().map(|f| f as i64)) else {
+        let expired = if let Some(exp) = exp_val.as_i64() {
+            now >= exp
+        } else if let Some(exp) = exp_val.as_f64().filter(|f| f.is_finite()) {
+            now_f >= exp
+        } else {
             return JwtResult::invalid("invalid exp claim");
         };
-        if now >= exp {
+        if expired {
             return JwtResult::invalid("token expired");
         }
     }
 
-    // Check not-before (RFC 7519 §4.1.5).
+    // Check not-before (RFC 7519 §4.1.5: fractional nbf must not activate early).
     if let Some(nbf_val) = claims.get("nbf") {
-        let Some(nbf) = nbf_val.as_i64().or_else(|| nbf_val.as_f64().map(|f| f as i64)) else {
+        let not_yet_valid = if let Some(nbf) = nbf_val.as_i64() {
+            now < nbf
+        } else if let Some(nbf) = nbf_val.as_f64().filter(|f| f.is_finite()) {
+            now_f < nbf
+        } else {
             return JwtResult::invalid("invalid nbf claim");
         };
-        if now < nbf {
+        if not_yet_valid {
             return JwtResult::invalid("token not yet valid");
         }
     }
