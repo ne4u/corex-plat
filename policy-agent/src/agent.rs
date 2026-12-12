@@ -290,7 +290,9 @@ impl AgentHandler for PolicyAgent {
         for (fp, ttl) in &ja4s {
             ctl.ban_ja4(fp, *ttl);
         }
-        self.pushers.lock().unwrap().push(ctl.clone());
+        let mut pushers = self.pushers.lock().unwrap();
+        pushers.retain(|p| !p.is_closed());
+        pushers.push(ctl.clone());
     }
 
     /// Fast denies at NOTIFY time — the engine stops streaming the body
