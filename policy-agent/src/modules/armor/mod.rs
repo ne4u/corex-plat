@@ -210,11 +210,19 @@ impl Armor {
 
         // ---- Auth policy select + validate ----
         // Listener-scoped or global (empty listener_ids & backend_ids) policies.
-        let policy = self.policies.iter().find(|p| {
-            p.enabled
-                && ((p.listener_ids.is_empty() && p.backend_ids.is_empty())
-                    || listener_id.is_some_and(|lid| p.listener_ids.contains(&lid)))
-        });
+        // Prefer a listener-specific policy over a global fallback so global
+        // credentials cannot override stricter per-listener authentication.
+        let policy = listener_id
+            .and_then(|lid| {
+                self.policies
+                    .iter()
+                    .find(|p| p.enabled && p.listener_ids.contains(&lid))
+            })
+            .or_else(|| {
+                self.policies
+                    .iter()
+                    .find(|p| p.enabled && p.listener_ids.is_empty() && p.backend_ids.is_empty())
+            });
         let mut auth_valid = true;
         let mut auth_kind = "n".to_string();
         let mut auth_error = String::new();
@@ -643,5 +651,47 @@ mod tests {
         assert!(res.policy_matched);
         assert_eq!(res.policy_id, 42);
         assert!(!res.auth_valid);
+    }
+
+    #[test]
+    fn auth_listener_policy_takes_precedence_over_global_policy() {
+        let mut api_key_lists = HashMap::new();
+        api_key_lists.insert("1".into(), vec!["global-key".into()]);
+        api_key_lists.insert("2".into(), vec!["listener-key".into()]);
+        let cfg = ApiArmorCfg {
+            enabled: true,
+            auth_policies: vec![
+                AuthPolicyCfg {
+                    id: 1,
+                    name: "global".into(),
+                    enabled: true,
+                    listener_ids: vec![],
+                    backend_ids: vec![],
+                    auth_type: "api_key".into(),
+                    api_key_header: Some("X-API-Key".into()),
+                    api_key_list_id: Some(1),
+                    on_failure: "block".into(),
+                    ..Default::default()
+                },
+                AuthPolicyCfg {
+                    id: 2,
+                    name: "listener-7".into(),
+                    enabled: true,
+                    listener_ids: vec![7],
+                    backend_ids: vec![],
+                    auth_type: "api_key".into(),
+                    api_key_header: Some("X-API-Key".into()),
+                    api_key_list_id: Some(2),
+                    on_failure: "block".into(),
+                    ..Default::default()
+                },
+            ],
+            api_key_lists,
+            ..Default::default()
+        };
+        let armor = Armor::load(&cfg);
+        let res = armor.analyze(&make_req(&[("x-api-key", "global-key")]), Some(7));
+        assert_eq!(res.policy_id, 2);
+        assert!(!res.auth_valid, "global key must not satisfy listener-specific policy");
     }
 }
