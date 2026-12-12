@@ -209,14 +209,20 @@ impl PolicyAgent {
                 .map(|a| a.to_string())
                 .unwrap_or_default()
         };
+        let ip_fallback = || {
+            let ip = src_fallback();
+            if ip.is_empty() { ip } else { format!("ip:{ip}") }
+        };
         match cfg.rate_key.as_str() {
             "user_id" => req_header(req, cfg.rate_header.as_deref().unwrap_or("X-User-ID"))
                 .filter(|v| !v.is_empty())
-                .unwrap_or_else(src_fallback),
+                .map(|v| format!("h:{v}"))
+                .unwrap_or_else(ip_fallback),
             "header" | "api_key" => {
                 req_header(req, cfg.rate_header.as_deref().unwrap_or("X-API-Key"))
                     .filter(|v| !v.is_empty())
-                    .unwrap_or_else(src_fallback)
+                    .map(|v| format!("h:{v}"))
+                    .unwrap_or_else(ip_fallback)
             }
             "path" => req
                 .get("uri")
@@ -228,13 +234,13 @@ impl PolicyAgent {
             "asn" => req
                 .get_ip("src-ip")
                 .and_then(|ip| rt.geoip.asn_number(&ip))
-                .map(|a| a.to_string())
-                .unwrap_or_else(src_fallback),
+                .map(|a| format!("asn:{a}"))
+                .unwrap_or_else(ip_fallback),
             "ja4" => req
                 .get("ja4")
                 .filter(|v| !v.is_empty())
-                .map(str::to_string)
-                .unwrap_or_else(src_fallback),
+                .map(|v| format!("ja4:{v}"))
+                .unwrap_or_else(ip_fallback),
             // graphql_operation + unknowns: src fallback (graphql op
             // extraction lands with the api-armor stage).
             _ => src_fallback(),
@@ -248,13 +254,19 @@ impl PolicyAgent {
                 .map(|a| a.to_string())
                 .unwrap_or_default()
         };
+        let ip_fallback = || {
+            let ip = src_fallback();
+            if ip.is_empty() { ip } else { format!("ip:{ip}") }
+        };
         match key {
             "user_id" => req_header(req, header.unwrap_or("X-User-ID"))
                 .filter(|v| !v.is_empty())
-                .unwrap_or_else(src_fallback),
+                .map(|v| format!("h:{v}"))
+                .unwrap_or_else(ip_fallback),
             "header" | "api_key" => req_header(req, header.unwrap_or("X-API-Key"))
                 .filter(|v| !v.is_empty())
-                .unwrap_or_else(src_fallback),
+                .map(|v| format!("h:{v}"))
+                .unwrap_or_else(ip_fallback),
             "path" => req
                 .get("uri")
                 .unwrap_or("")
@@ -265,13 +277,13 @@ impl PolicyAgent {
             "asn" => req
                 .get_ip("src-ip")
                 .and_then(|ip| rt.geoip.asn_number(&ip))
-                .map(|a| a.to_string())
-                .unwrap_or_else(src_fallback),
+                .map(|a| format!("asn:{a}"))
+                .unwrap_or_else(ip_fallback),
             "ja4" => req
                 .get("ja4")
                 .filter(|v| !v.is_empty())
-                .map(str::to_string)
-                .unwrap_or_else(src_fallback),
+                .map(|v| format!("ja4:{v}"))
+                .unwrap_or_else(ip_fallback),
             _ => src_fallback(),
         }
     }
@@ -1372,14 +1384,11 @@ mod tests {
         req_b.fields.insert("uri".into(), Value::Str("/b".into()));
         assert_eq!(agent.handle(&req_b).await.action, "allow");
 
-        // Different IP without X-API-Key must NOT collide on empty "" key
-        let mut req_a_ip2 = http_request();
-        req_a_ip2.fields.insert("uri".into(), Value::Str("/a".into()));
-        req_a_ip2
-            .fields
-            .insert("src-ip".into(), Value::Ipv4(Ipv4Addr::new(192, 0, 2, 2)));
-        // rl-a has events=0 so it trips on count, not prior ban; verify ip2 wasn't pre-banned:
-        assert!(!agent.bans.is_banned_key("rlb:rl-a:192.0.2.2"));
+        // Different IP without X-API-Key must NOT collide on empty "" key,
+        // and a literal header value matching the IP must NOT collide with the IP fallback.
+        assert!(!agent.bans.is_banned_key("rlb:rl-a:ip:192.0.2.2"));
+        assert!(!agent.bans.is_banned_key("rlb:rl-a:h:192.0.2.1"));
+        assert!(agent.bans.is_banned_key("rlb:rl-a:ip:192.0.2.1"));
     }
 
     #[tokio::test]
