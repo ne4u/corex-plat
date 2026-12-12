@@ -9,10 +9,11 @@
 //! and schema/auth/anomaly denies fire before rule evaluation (rules
 //! cannot skip armor; skip_all only gated the sections after it).
 //!
-//! Backend scope (`api_armor_scope=backend`) is not evaluated at
-//! NOTIFY time — the backend is chosen by routing later. Backend-scoped
-//! auth policies are skipped here; listener policies match by
-//! listener_id. See docs/parity.md.
+//! Backend scope (`api_armor_scope=backend`) and backend-scoped auth /
+//! schema rows match when the NOTIFY request carries `backend_id`
+//! (Angie/XNGIN injects it before armor runs). Without `backend_id`,
+//! backend-scoped policies do not match — see the API warning and
+//! docs/parity.md.
 
 pub mod fingerprint;
 pub mod graphql;
@@ -896,7 +897,7 @@ fn structural_shape(value: &Json, depth: u32, max_body: usize) -> Json {
 }
 
 fn enqueue_profiling_line(path: &str, max_bytes: u64, line: &str) -> std::io::Result<()> {
-    use std::sync::mpsc::{sync_channel, SyncSender};
+    use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
     use std::sync::OnceLock;
     enum Cmd {
         Line { path: String, max_bytes: u64, line: String },
@@ -913,12 +914,23 @@ fn enqueue_profiling_line(path: &str, max_bytes: u64, line: &str) -> std::io::Re
             });
         tx
     });
-    tx.try_send(Cmd::Line {
+    let cmd = Cmd::Line {
         path: path.to_string(),
         max_bytes,
         line: line.to_string(),
-    })
-    .map_err(|err| std::io::Error::new(std::io::ErrorKind::Other, err.to_string()))
+    };
+    match tx.try_send(cmd) {
+        Ok(()) => Ok(()),
+        // Prefer a synchronous append over dropping learning samples when
+        // the dedicated writer is briefly back-pressured.
+        Err(TrySendError::Full(Cmd::Line { path, max_bytes, line })) => {
+            append_rotated(&path, max_bytes, &line)
+        }
+        Err(TrySendError::Disconnected(_)) => Err(std::io::Error::new(
+            std::io::ErrorKind::Other,
+            "profiling log writer disconnected",
+        )),
+    }
 }
 
 fn append_rotated(path: &str, max_bytes: u64, line: &str) -> std::io::Result<()> {
