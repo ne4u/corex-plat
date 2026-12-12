@@ -69,12 +69,29 @@ fn hash_parts(parts: &[&str]) -> String {
     sha256_hex(&input)
 }
 
-fn rate_hash(ns: Ns, rule: &str, key: &str) -> String {
-    hash_parts(&[ns_str(ns), rule, key])
+fn algorithm_str(algorithm: crate::config::RateAlgorithm) -> &'static str {
+    match algorithm {
+        crate::config::RateAlgorithm::Sliding => "sliding",
+        crate::config::RateAlgorithm::Gcra => "gcra",
+    }
 }
 
-fn rate_state_key(ns: Ns, rule: &str, key: &str) -> (String, String) {
-    let hash = rate_hash(ns, rule, key);
+fn rate_hash(ns: Ns, rule: &str, key: &str, algorithm: crate::config::RateAlgorithm) -> String {
+    // The algorithm is part of the counter identity: sliding state is a
+    // sorted set while GCRA state is a string, so sharing one Valkey key
+    // across an algorithm change would produce type errors that open the
+    // shared-client circuit. Distinct representations therefore always
+    // use distinct keys, and switching algorithms starts a fresh counter.
+    hash_parts(&[ns_str(ns), rule, key, algorithm_str(algorithm)])
+}
+
+fn rate_state_key(
+    ns: Ns,
+    rule: &str,
+    key: &str,
+    algorithm: crate::config::RateAlgorithm,
+) -> (String, String) {
+    let hash = rate_hash(ns, rule, key, algorithm);
     (format!("{PREFIX}:rl:{hash}"), hash)
 }
 
@@ -1527,7 +1544,7 @@ impl SharedState {
     ) -> Option<Option<(i64, u64, u64)>> {
         static SCRIPT: OnceLock<redis::Script> = OnceLock::new();
         let script = SCRIPT.get_or_init(|| redis::Script::new(SLIDING_RATE_LUA));
-        let (state_key, hash) = rate_state_key(ns, rule, key);
+        let (state_key, hash) = rate_state_key(ns, rule, key, crate::config::RateAlgorithm::Sliding);
         let meta = rate_meta_key(&hash);
         let idx = rate_index_key();
         let member = format!("{}:{}:{}", now_ms(), cxid_suffix(), hash_prefix(&hash));
@@ -1563,7 +1580,7 @@ impl SharedState {
     ) -> Option<Option<(i64, u64, u64)>> {
         static SCRIPT: OnceLock<redis::Script> = OnceLock::new();
         let script = SCRIPT.get_or_init(|| redis::Script::new(GCRA_RATE_LUA));
-        let (state_key, hash) = rate_state_key(ns, rule, key);
+        let (state_key, hash) = rate_state_key(ns, rule, key, crate::config::RateAlgorithm::Gcra);
         let meta = rate_meta_key(&hash);
         let idx = rate_index_key();
         let metadata = json!({
@@ -1749,16 +1766,23 @@ mod tests {
 
     #[test]
     fn hashes_are_fixed_length() {
-        assert_eq!(rate_hash(Ns::Req, "rule", "key").len(), 64);
+        use crate::config::RateAlgorithm;
+        assert_eq!(rate_hash(Ns::Req, "rule", "key", RateAlgorithm::Sliding).len(), 64);
         assert_eq!(kind_hash("ban:key", "secret").len(), 64);
     }
 
     #[test]
     fn hash_components_are_unambiguous() {
+        use crate::config::RateAlgorithm;
         assert_ne!(
-            rate_hash(Ns::Req, "a|b", "c"),
-            rate_hash(Ns::Req, "a", "b|c"),
+            rate_hash(Ns::Req, "a|b", "c", RateAlgorithm::Sliding),
+            rate_hash(Ns::Req, "a", "b|c", RateAlgorithm::Sliding),
             "delimiter-bearing rule/key pairs must not merge counters"
+        );
+        assert_ne!(
+            rate_hash(Ns::Req, "rule", "key", RateAlgorithm::Sliding),
+            rate_hash(Ns::Req, "rule", "key", RateAlgorithm::Gcra),
+            "sliding and gcra representations must use distinct keys"
         );
         assert_ne!(
             kind_hash("ban|key", "x"),
@@ -1945,6 +1969,38 @@ mod tests {
             .await
             .expect("cross-agent gcra second response");
         assert!(matches!(second, RateDecision::Trip { .. }));
+
+        // Algorithm switching on an active rule must not collide on the
+        // stored representation: sliding state is a sorted set while GCRA
+        // state is a string. Distinct representations use distinct keys,
+        // so a switch starts a fresh counter instead of producing Valkey
+        // type errors that open the shared-client circuit breaker.
+        let after_switch = state
+            .rate_check(
+                Ns::Req,
+                &rule,
+                &key,
+                60,
+                1,
+                1,
+                crate::config::RateAlgorithm::Gcra,
+            )
+            .await
+            .expect("gcra check on a rule with live sliding state must not error");
+        assert!(matches!(after_switch, RateDecision::Pass));
+        let after_switch_back = state2
+            .rate_check(
+                Ns::Req,
+                &grule,
+                &key,
+                60,
+                1,
+                1,
+                crate::config::RateAlgorithm::Sliding,
+            )
+            .await
+            .expect("sliding check on a rule with live gcra state must not error");
+        assert!(matches!(after_switch_back, RateDecision::Pass));
 
         let cxid = format!("cxid-{suffix}");
         let ip: IpAddr = "192.0.2.44".parse().unwrap();

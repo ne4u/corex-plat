@@ -32,13 +32,13 @@ class _Client:
     def __exit__(self, *a):
         return False
 
-    def get(self, path):
+    def get(self, path, headers=None):
         self._calls.append(("GET", path))
         if self._get_error:
             raise self._get_error
         return _Resp(self._get_body)
 
-    def post(self, path, json=None):
+    def post(self, path, json=None, headers=None):
         self._calls.append(("POST", path, json))
         if self._post_error:
             raise self._post_error

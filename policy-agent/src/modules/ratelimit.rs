@@ -33,6 +33,31 @@ pub enum Ns {
 pub struct RateLimiter {
     /// (namespace, rule_name, rate-key) → recent event timestamps.
     windows: DashMap<(Ns, String, String), VecDeque<Instant>>,
+    /// (namespace, rule_name, rate-key) → GCRA theoretical-arrival
+    /// timestamp. Kept in a separate map because the representations
+    /// differ — exactly like the shared Valkey keys, whose state types
+    /// are incompatible.
+    gcra: DashMap<(Ns, String, String), Instant>,
+}
+
+fn duration_div(d: Duration, divisor: u64) -> Duration {
+    let nanos = (d.as_nanos() / divisor.max(1) as u128).max(1);
+    Duration::new(
+        (nanos / 1_000_000_000) as u64,
+        (nanos % 1_000_000_000) as u32,
+    )
+}
+
+fn duration_mul(d: Duration, factor: u64) -> Duration {
+    let nanos = d.as_nanos().saturating_mul(factor as u128);
+    Duration::new(
+        (nanos / 1_000_000_000).min(u64::MAX as u128) as u64,
+        (nanos % 1_000_000_000) as u32,
+    )
+}
+
+fn ceil_secs(d: Duration) -> u64 {
+    d.as_secs() + u64::from(d.subsec_nanos() > 0)
 }
 
 pub enum RateDecision {
@@ -174,23 +199,134 @@ impl RateLimiter {
         RateDecision::Pass
     }
 
+    /// GCRA record-without-evaluate — mirrors the shared Lua `hit` mode.
+    /// Stores the virtual timestamp of the latest event rather than the
+    /// next theoretical arrival; the check happens on a later peek.
+    pub fn hit_gcra_ns(
+        &self,
+        ns: Ns,
+        rule: &str,
+        key: &str,
+        window_secs: u64,
+        events: u64,
+        limit: u64,
+    ) {
+        if events == 0 || limit == 0 || limit == u64::MAX {
+            return;
+        }
+        let window = Duration::from_secs(window_secs.max(1));
+        let interval = duration_div(window, events);
+        let burst = duration_mul(interval, limit.saturating_sub(1));
+        let now = Instant::now();
+        let k = (ns, rule.to_string(), key.to_string());
+        let raw = self.gcra.get(&k).map(|v| *v);
+        let mut tat = match raw {
+            // The prior event has fully recovered only when raw + interval
+            // is in the past.
+            Some(r) if r + interval >= now => r + interval,
+            _ => now,
+        };
+        // Bound flood growth exactly like the shared script.
+        let max_tat = now + burst + interval;
+        if tat > max_tat {
+            tat = max_tat;
+        }
+        self.gcra.insert(k, tat);
+    }
+
+    /// GCRA evaluate-only — mirrors the shared Lua `peek` mode. Returns
+    /// `Some(retry_after_secs)` when tripped, `None` otherwise.
+    pub fn is_tripped_gcra_ns(
+        &self,
+        ns: Ns,
+        rule: &str,
+        key: &str,
+        window_secs: u64,
+        events: u64,
+        limit: u64,
+    ) -> Option<u64> {
+        if events == 0 || limit == 0 {
+            return Some(window_secs.max(1));
+        }
+        if limit == u64::MAX {
+            return None;
+        }
+        let window = Duration::from_secs(window_secs.max(1));
+        let interval = duration_div(window, events);
+        let burst = duration_mul(interval, limit.saturating_sub(1));
+        let now = Instant::now();
+        let raw = *self.gcra.get(&(ns, rule.to_string(), key.to_string()))?;
+        let tat = if raw < now { now } else { raw };
+        let boundary = now + burst;
+        if tat > boundary {
+            return Some(ceil_secs(tat.duration_since(boundary)).max(1));
+        }
+        None
+    }
+
+    /// GCRA record-and-evaluate — mirrors the shared Lua `check` mode.
+    /// `limit` is events + burst, same as the sliding-window primitives.
+    pub fn check_gcra_ns(
+        &self,
+        ns: Ns,
+        rule: &str,
+        key: &str,
+        window_secs: u64,
+        events: u64,
+        limit: u64,
+    ) -> RateDecision {
+        if limit == u64::MAX {
+            return RateDecision::Pass;
+        }
+        if events == 0 || limit == 0 {
+            return RateDecision::Trip {
+                retry_after_secs: window_secs.max(1),
+            };
+        }
+        let window = Duration::from_secs(window_secs.max(1));
+        let interval = duration_div(window, events);
+        let burst = duration_mul(interval, limit.saturating_sub(1));
+        let now = Instant::now();
+        let mut entry = self
+            .gcra
+            .entry((ns, rule.to_string(), key.to_string()))
+            .or_insert(now);
+        let tat = if *entry < now { now } else { *entry };
+        let boundary = now + burst;
+        if tat > boundary {
+            return RateDecision::Trip {
+                retry_after_secs: ceil_secs(tat.duration_since(boundary)).max(1),
+            };
+        }
+        // Only successful requests consume capacity.
+        *entry = tat + interval;
+        RateDecision::Pass
+    }
+
     /// Sweep dead windows (entries whose newest event has expired).
     pub fn sweep(&self, max_idle: Duration) {
         let now = Instant::now();
         self.windows
             .retain(|_, q| q.back().is_some_and(|t| now.duration_since(*t) <= max_idle));
+        // GCRA timestamps can be in the future (theoretical arrivals);
+        // those entries are still active debt and must be retained.
+        self.gcra.retain(|_, tat| {
+            now.checked_duration_since(*tat)
+                .is_none_or(|idle| idle <= max_idle)
+        });
     }
 
     /// Debug/status snapshot (System → Zones parity).
     pub fn tracked_keys(&self) -> usize {
-        self.windows.len()
+        self.windows.len() + self.gcra.len()
     }
 
     /// Per-key window entries for the debug API — (ns, rule, key,
     /// event count, newest-event age secs).
     pub fn entries(&self) -> Vec<(Ns, String, String, usize, u64)> {
         let now = Instant::now();
-        self.windows
+        let mut out: Vec<(Ns, String, String, usize, u64)> = self
+            .windows
             .iter()
             .filter(|e| !e.value().is_empty())
             .map(|e| {
@@ -206,12 +342,20 @@ impl RateLimiter {
                         .unwrap_or(0),
                 )
             })
-            .collect()
+            .collect();
+        // GCRA state is a single virtual timestamp, so no exact event
+        // count exists to report — same caveat as the shared store.
+        out.extend(self.gcra.iter().map(|e| {
+            let (ns, rule, key) = e.key();
+            (*ns, rule.clone(), key.clone(), 1, 0)
+        }));
+        out
     }
 
     /// Drop every tracked window (zones-viewer `clear` parity).
     pub fn clear_all(&self) {
         self.windows.clear();
+        self.gcra.clear();
     }
 }
 
@@ -239,6 +383,102 @@ mod tests {
             .get(&(Ns::Req, "r1".into(), "10.0.0.1".into()))
             .unwrap();
         assert_eq!(entry.len(), 4);
+    }
+
+    #[test]
+    fn gcra_check_recovers_incrementally_unlike_sliding() {
+        // The review example: two requests allowed per window. GCRA
+        // spreads capacity — after the burst is consumed, another request
+        // is allowed after roughly one interval rather than a full window.
+        let rl = RateLimiter::default();
+        // 1000 events/sec → 1ms interval; capacity 2 → 1ms burst tolerance.
+        let pass = |rl: &RateLimiter| {
+            matches!(
+                rl.check_gcra_ns(Ns::Req, "r1", "10.0.0.1", 1, 1000, 2),
+                RateDecision::Pass
+            )
+        };
+        assert!(pass(&rl));
+        assert!(pass(&rl));
+        assert!(matches!(
+            rl.check_gcra_ns(Ns::Req, "r1", "10.0.0.1", 1, 1000, 2),
+            RateDecision::Trip { .. }
+        ));
+        // A sliding window would still count both events; GCRA recovery is
+        // incremental — one interval later exactly one slot has regenerated.
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(pass(&rl));
+    }
+
+    #[test]
+    fn gcra_check_retry_after_is_positive() {
+        let rl = RateLimiter::default();
+        assert!(matches!(
+            rl.check_gcra_ns(Ns::Req, "r1", "k", 60, 1, 1),
+            RateDecision::Pass
+        ));
+        match rl.check_gcra_ns(Ns::Req, "r1", "k", 60, 1, 1) {
+            RateDecision::Trip { retry_after_secs } => assert!(retry_after_secs >= 1),
+            RateDecision::Pass => panic!("second immediate request must trip at capacity 1"),
+        }
+    }
+
+    #[test]
+    fn gcra_hit_fed_counter_trips_at_capacity() {
+        let rl = RateLimiter::default();
+        assert!(rl
+            .is_tripped_gcra_ns(Ns::WafEvents, "r1", "k", 60, 1, 1)
+            .is_none());
+        rl.hit_gcra_ns(Ns::WafEvents, "r1", "k", 60, 1, 1);
+        // One event with capacity 1 is not yet over the threshold.
+        assert!(rl
+            .is_tripped_gcra_ns(Ns::WafEvents, "r1", "k", 60, 1, 1)
+            .is_none());
+        rl.hit_gcra_ns(Ns::WafEvents, "r1", "k", 60, 1, 1);
+        assert!(rl
+            .is_tripped_gcra_ns(Ns::WafEvents, "r1", "k", 60, 1, 1)
+            .is_some());
+    }
+
+    #[test]
+    fn gcra_hit_fed_counter_recovers_after_quiet_interval() {
+        let rl = RateLimiter::default();
+        rl.hit_gcra_ns(Ns::WafEvents, "r1", "k", 1, 1000, 1);
+        rl.hit_gcra_ns(Ns::WafEvents, "r1", "k", 1, 1000, 1);
+        assert!(rl
+            .is_tripped_gcra_ns(Ns::WafEvents, "r1", "k", 1, 1000, 1)
+            .is_some());
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(rl
+            .is_tripped_gcra_ns(Ns::WafEvents, "r1", "k", 1, 1000, 1)
+            .is_none());
+    }
+
+    #[test]
+    fn gcra_and_sliding_state_are_independent() {
+        let rl = RateLimiter::default();
+        rl.hit_gcra_ns(Ns::Req, "r1", "k", 60, 1, 1);
+        // The sliding window for the same key must not observe gcra hits.
+        assert!(rl.is_tripped_ns(Ns::Req, "r1", "k", 60, 1).is_none());
+        rl.hit_ns(Ns::Req, "r1", "k", 60, 1);
+        assert!(rl
+            .is_tripped_gcra_ns(Ns::Req, "r1", "k", 60, 1, 1)
+            .is_none());
+    }
+
+    #[test]
+    fn gcra_state_cleared_and_swept() {
+        let rl = RateLimiter::default();
+        rl.hit_gcra_ns(Ns::Req, "r1", "k", 60, 1, 1);
+        assert_eq!(rl.tracked_keys(), 1);
+        rl.clear_all();
+        assert_eq!(rl.tracked_keys(), 0);
+        // A second hit pushes the theoretical arrival into the future —
+        // active debt that must survive even a zero-idle sweep.
+        rl.hit_gcra_ns(Ns::Req, "r1", "k", 60, 1, 1);
+        rl.hit_gcra_ns(Ns::Req, "r1", "k", 60, 1, 1);
+        rl.sweep(Duration::from_secs(0));
+        assert_eq!(rl.tracked_keys(), 1);
     }
 
     #[test]

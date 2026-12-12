@@ -109,6 +109,28 @@ def test_valkey_url_connection_params_and_legacy_url(monkeypatch):
     assert policy_agent._valkey_url() == "valkey://[2001:db8::10]:6380/3"
 
 
+def test_malformed_valkey_url_does_not_partially_override_fallback(monkeypatch):
+    """A URL that fails partway through parsing must not leak its host or
+    port into the discrete fallback settings."""
+    monkeypatch.setattr(policy_agent.settings, "VALKEY_HOST", "valkey")
+    monkeypatch.setattr(policy_agent.settings, "VALKEY_PORT", 6379)
+    monkeypatch.setattr(policy_agent.settings, "VALKEY_DB", 0)
+
+    for bad in (
+        "redis://other-cache:6380/not-a-db",
+        "redis://other-cache:not-a-port/0",
+        "redis://other-cache:99999/0",
+    ):
+        monkeypatch.setattr(policy_agent.settings, "VALKEY_URL", bad)
+        host, port, db, _pw, _user = policy_agent.valkey_connection_params(policy_agent.settings)
+        assert (host, port, db) == ("valkey", 6379, 0), bad
+
+    # A fully valid URL still overrides everything atomically.
+    monkeypatch.setattr(policy_agent.settings, "VALKEY_URL", "redis://other-cache:6380/2")
+    host, port, db, _pw, _user = policy_agent.valkey_connection_params(policy_agent.settings)
+    assert (host, port, db) == ("other-cache", 6380, 2)
+
+
 def test_rate_limit_consistency_algorithm_emitted(db):
     db.add(
         RateLimit(
@@ -187,3 +209,80 @@ def test_partial_waf_update_does_not_reset_rate_consistency_algorithm(db):
     db.refresh(row)
     assert row.rate_consistency == "local"
     assert row.rate_algorithm == "gcra"
+
+
+def test_redact_bundle_text_masks_credentials():
+    from app.services.policy_agent import redact_bundle_text
+
+    bundle = json.dumps({
+        "state_store": {
+            "direct": {"host": "v", "port": 6379, "password": "direct-pw", "username": "acl"},
+            "sentinel": {"password": "data-pw", "sentinel_password": "sentinel-pw", "nodes": ["s:26379"]},
+        },
+        "page_protect": {"hasher": {"token": "hasher-tok"}},
+        "debug_api": {"token": "debug-tok"},
+        "rate_limits": [{"name": "r", "key": "plain-config-value"}],
+    })
+    out = redact_bundle_text(bundle)
+    for secret in ("direct-pw", "data-pw", "sentinel-pw", "hasher-tok", "debug-tok"):
+        assert secret not in out
+    data = json.loads(out)
+    # Non-secret structure survives for diffing.
+    assert data["state_store"]["direct"]["host"] == "v"
+    assert data["state_store"]["direct"]["username"] == "acl"
+    assert data["rate_limits"][0]["key"] == "plain-config-value"
+
+
+def test_preview_all_configs_does_not_expose_bundle_credentials(db, monkeypatch):
+    monkeypatch.setattr(policy_agent.settings, "VALKEY_PASSWORD", "valkey-secret-pw")
+    monkeypatch.setattr(policy_agent.settings, "VALKEY_SENTINEL_PASSWORD", "sentinel-secret-pw")
+    set_setting(db, "valkey_sentinel_enabled", "true")
+    set_setting(db, "valkey_sentinel_hosts", "sentinel-a:26379")
+    set_setting(db, "ha_enabled", "true")
+
+    from app.services.config import preview_all_configs
+
+    configs = preview_all_configs(db)
+    bundle_text = configs["policy-agent.json"]
+    assert "valkey-secret-pw" not in bundle_text
+    assert "sentinel-secret-pw" not in bundle_text
+    # The internal generator still emits the real credentials for the agent.
+    raw = policy_agent.generate_bundle(db)
+    assert "valkey-secret-pw" in raw
+    assert "sentinel-secret-pw" in raw
+
+
+def test_backend_valkey_client_follows_effective_db_topology(db, monkeypatch):
+    """The backend client and the agent bundle must resolve the same
+    Sentinel topology: database HA settings override environment values."""
+    from app.core import valkey_client
+
+    monkeypatch.setattr(valkey_client._settings, "VALKEY_SENTINEL_ENABLED", False)
+    monkeypatch.setattr(valkey_client._settings, "VALKEY_SENTINEL_HOSTS", "env-sentinel:26379")
+    monkeypatch.setattr(valkey_client._settings, "VALKEY_SENTINEL_SERVICE", "envmaster")
+    set_setting(db, "valkey_sentinel_enabled", "true")
+    set_setting(db, "valkey_sentinel_hosts", "db-sentinel-a:26379,db-sentinel-b:26380")
+    set_setting(db, "valkey_sentinel_service", "dbmaster")
+
+    enabled, hosts, service = valkey_client._effective_sentinel_topology(refresh=True)
+    assert enabled is True
+    assert hosts == (("db-sentinel-a", 26379), ("db-sentinel-b", 26380))
+    assert service == "dbmaster"
+
+    # The bundle topology agrees with the backend resolution.
+    sec = _bundle(db)["state_store"]
+    assert sec["sentinel"]["master_name"] == "dbmaster"
+    assert sec["sentinel"]["nodes"] == ["db-sentinel-a:26379", "db-sentinel-b:26380"]
+
+
+def test_backend_valkey_topology_falls_back_to_env_without_db_rows(db, monkeypatch):
+    from app.core import valkey_client
+
+    monkeypatch.setattr(valkey_client._settings, "VALKEY_SENTINEL_ENABLED", True)
+    monkeypatch.setattr(valkey_client._settings, "VALKEY_SENTINEL_HOSTS", "env-sentinel:26379")
+    monkeypatch.setattr(valkey_client._settings, "VALKEY_SENTINEL_SERVICE", "envmaster")
+
+    enabled, hosts, service = valkey_client._effective_sentinel_topology(refresh=True)
+    assert enabled is True
+    assert hosts == (("env-sentinel", 26379),)
+    assert service == "envmaster"

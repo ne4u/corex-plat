@@ -41,7 +41,7 @@ def _mock_agent(monkeypatch, responses):
         def __exit__(self, *a):
             return False
 
-        def get(self, path):
+        def get(self, path, headers=None):
             resp = responses.get(path)
             if resp is None:
                 raise RuntimeError("agent unreachable")
@@ -55,7 +55,7 @@ def _mock_agent(monkeypatch, responses):
 
             return R()
 
-        def post(self, path, json=None):
+        def post(self, path, json=None, headers=None):
             calls.append((path, json))
 
             class R:

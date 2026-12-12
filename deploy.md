@@ -501,7 +501,11 @@ Rate rules have two independent controls:
 - `sliding` preserves the exact trailing-window event-count semantics;
   `gcra` stores one timestamp-like value per key for better cardinality
   and memory behavior, but is a leaky-bucket-style approximation rather
-  than an exact trailing-window count.
+  than an exact trailing-window count. Both algorithms are honored for
+  `strict` and `local` rules — in memory-only deployments and during
+  outage fallback the local limiter applies the same algorithm with
+  per-agent scope. Switching an active rule's algorithm starts a fresh
+  counter because the two state representations are incompatible.
 
 Bans and Page-Protect trusted IPs remain local-memory lookups on the
 request path. Valkey plus pub/sub/reconciliation replicates them between
@@ -510,6 +514,22 @@ available. During an outage, already replicated bans/trust remain enforced
 and cxid validation falls back to the generating agent's local table. New
 ban/trust writes are held in a bounded agent outbox and retried with their
 remaining TTL when Valkey recovers.
+
+Trusted-IP expiry is a sliding inactivity window: every trusted request
+refreshes the local deadline, and the central record is renewed at most
+once per minute (or half the TTL, whichever is smaller) per active IP so
+the shared deadline keeps tracking the latest cluster-wide activity
+without a Valkey write per request. Hydration never shortens a newer
+local deadline; in the worst case a replica that missed the traffic can
+expire trust up to one coalesce window earlier than the full TTL.
+
+The agent debug API requires a bearer token. The control plane generates
+`policy_agent_debug_token` into the bundle on first boot (override with
+the `POLICY_AGENT_DEBUG_TOKEN` environment variable) and attaches it to
+every control-plane call; seeding or clearing trust/bans/rate state
+replicates cluster-wide in HA mode, so the endpoints are no longer
+unauthenticated. Configuration preview and diff surfaces mask the token
+and the Valkey/Sentinel credentials embedded in the bundle.
 
 Operational caveats:
 

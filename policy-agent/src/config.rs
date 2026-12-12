@@ -51,6 +51,18 @@ pub struct PolicyBundle {
     /// matching the verdict status (HAProxy errorfile parity). Keyed by
     /// listener id; `"*"` holds globally-bound pages (fallback).
     pub error_pages: HashMap<String, HashMap<String, ErrorPageCfg>>,
+    /// Debug-API authentication. The control plane generates the token;
+    /// when present every `/debug/*` request must carry it.
+    pub debug_api: DebugApiCfg,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct DebugApiCfg {
+    /// Bearer token required on debug-API requests. Empty means legacy
+    /// unauthenticated mode — only possible with a pre-auth bundle, since
+    /// the control plane generates a token into every new bundle.
+    pub token: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]

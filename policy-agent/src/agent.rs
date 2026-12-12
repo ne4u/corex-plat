@@ -327,17 +327,33 @@ impl PolicyAgent {
                     .rate_check(ns, rule, key, window_secs, events, limit, algorithm)
                     .await
                 {
-                    // Keep a warm exact-window shadow so a later Valkey
-                    // outage does not fall back to an empty counter. For
-                    // GCRA rules this shadow is deliberately approximate;
-                    // it is only the degradation path.
-                    self.limits.hit_ns(ns, rule, key, window_secs, limit);
+                    // Keep a warm shadow in the rule's own algorithm so a
+                    // later Valkey outage does not fall back to an empty
+                    // counter. The fallback is then the same algorithm,
+                    // just per-agent instead of cluster-wide.
+                    match algorithm {
+                        crate::config::RateAlgorithm::Sliding => {
+                            self.limits.hit_ns(ns, rule, key, window_secs, limit);
+                        }
+                        crate::config::RateAlgorithm::Gcra => {
+                            self.limits
+                                .hit_gcra_ns(ns, rule, key, window_secs, events, limit);
+                        }
+                    }
                     return d;
                 }
                 shared.mark_fallback();
             }
         }
-        self.limits.check_ns(ns, rule, key, window_secs, limit)
+        match algorithm {
+            crate::config::RateAlgorithm::Sliding => {
+                self.limits.check_ns(ns, rule, key, window_secs, limit)
+            }
+            crate::config::RateAlgorithm::Gcra => {
+                self.limits
+                    .check_gcra_ns(ns, rule, key, window_secs, events, limit)
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -353,11 +369,19 @@ impl PolicyAgent {
         consistency: crate::config::RateConsistency,
         algorithm: crate::config::RateAlgorithm,
     ) {
+        let local_hit = |limiter: &crate::modules::ratelimit::RateLimiter| match algorithm {
+            crate::config::RateAlgorithm::Sliding => {
+                limiter.hit_ns(ns, rule, key, window_secs, limit);
+            }
+            crate::config::RateAlgorithm::Gcra => {
+                limiter.hit_gcra_ns(ns, rule, key, window_secs, events, limit);
+            }
+        };
         if consistency == crate::config::RateConsistency::Strict {
             // Shadow hit-fed counters locally even when the central write
-            // succeeds. The shadow is what makes the outage fallback warm;
-            // for GCRA it is an approximate exact-window representation.
-            self.limits.hit_ns(ns, rule, key, window_secs, limit);
+            // succeeds, using the rule's own algorithm. The shadow is what
+            // makes the outage fallback warm.
+            local_hit(&self.limits);
             if let Some(shared) = &rt.shared {
                 if shared
                     .rate_hit(ns, rule, key, window_secs, events, limit, algorithm)
@@ -370,7 +394,7 @@ impl PolicyAgent {
             }
             return;
         }
-        self.limits.hit_ns(ns, rule, key, window_secs, limit);
+        local_hit(&self.limits);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -397,7 +421,15 @@ impl PolicyAgent {
                 shared.mark_fallback();
             }
         }
-        self.limits.is_tripped_ns(ns, rule, key, window_secs, limit)
+        match algorithm {
+            crate::config::RateAlgorithm::Sliding => {
+                self.limits.is_tripped_ns(ns, rule, key, window_secs, limit)
+            }
+            crate::config::RateAlgorithm::Gcra => {
+                self.limits
+                    .is_tripped_gcra_ns(ns, rule, key, window_secs, events, limit)
+            }
+        }
     }
 
     /// Agent-side post-trip ban plus best-effort HA replication. The

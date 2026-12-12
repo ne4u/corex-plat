@@ -60,3 +60,28 @@ class TestRateLimitsAPI:
             json={"name": "rl-invalid", "limit_type": "basic", "consistency": "sometimes", "algorithm": "token"},
         )
         assert resp.status_code == 422
+
+    def test_update_rejects_invalid_rate_controls_without_committing(self, client):
+        """A PUT with unsupported values must fail validation before the
+        service commits — previously the row was corrupted and subsequent
+        bundles could not deserialize in the agent."""
+        r = self._create(client, "rl-update-guard", consistency="local", algorithm="gcra")
+        for payload in (
+            {"algorithm": "token"},
+            {"consistency": "sometimes"},
+            {"algorithm": None},
+            {"consistency": None},
+        ):
+            resp = client.put(f"/api/v1/rate-limits/{r['id']}", json=payload)
+            assert resp.status_code == 422, payload
+        stored = client.get(f"/api/v1/rate-limits").json()
+        row = next(x for x in stored if x["id"] == r["id"])
+        assert row["algorithm"] == "gcra"
+        assert row["consistency"] == "local"
+
+    def test_update_accepts_valid_rate_controls(self, client):
+        r = self._create(client, "rl-update-valid")
+        resp = client.put(f"/api/v1/rate-limits/{r['id']}", json={"algorithm": "gcra", "consistency": "local"})
+        assert resp.status_code == 200
+        assert resp.json()["algorithm"] == "gcra"
+        assert resp.json()["consistency"] == "local"

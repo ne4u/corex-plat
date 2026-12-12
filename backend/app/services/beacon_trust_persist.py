@@ -21,6 +21,7 @@ import httpx
 
 from ..core import valkey_client
 from ..core.config import get_settings
+from .policy_debug import debug_auth_headers
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -56,7 +57,7 @@ def export_trust_table() -> list[str]:
         return []
     try:
         with httpx.Client(base_url=_agent_url(), timeout=3.0) as c:
-            r = c.get("/debug/page_protect")
+            r = c.get("/debug/page_protect", headers=debug_auth_headers())
             r.raise_for_status()
             body = r.json()
     except Exception as e:
@@ -93,7 +94,7 @@ def seed_beacon_trust_table() -> int:
 
     try:
         with httpx.Client(base_url=_agent_url(), timeout=3.0) as c:
-            r = c.post("/debug/page_protect/seed", json={"ips": ips})
+            r = c.post("/debug/page_protect/seed", json={"ips": ips}, headers=debug_auth_headers())
             r.raise_for_status()
             seeded = int(r.json().get("seeded", 0))
     except Exception as e:

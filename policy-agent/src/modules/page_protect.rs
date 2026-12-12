@@ -29,6 +29,17 @@ use crate::modules::state::{CxidConsume, SharedState};
 /// beacon POST within this window. Sliding trust TTL comes from cfg.
 const CXID_TTL: Duration = Duration::from_secs(300);
 
+/// Trusted-IP state for one source. `deadline` is the local sliding
+/// expiry; `central_est` is a lower-bound estimate of the shared record's
+/// expiry, updated when this agent writes the central record or hydration
+/// observes it. Renewal decisions are based on the central estimate, not
+/// the mutable local deadline.
+#[derive(Clone, Copy, Debug)]
+pub struct TrustEntry {
+    pub deadline: Instant,
+    pub central_est: Instant,
+}
+
 /// Agent-owned Page Protect runtime tables so bundle reloads don't wipe
 /// validated beacon trust or in-flight cxids.
 #[derive(Default)]
@@ -36,17 +47,34 @@ pub struct PageProtectState {
     /// Generated cxids awaiting beacon validation (`cxid_table` parity).
     cxids: DashMap<String, Instant>,
     /// Validated source IPs (`beacon_trust_table` parity — `type ip`).
-    /// Values are expiry deadlines; a trusted request replaces the deadline
-    /// with now + configured TTL (sliding TTL parity).
-    trusted: DashMap<IpAddr, Instant>,
+    /// A trusted request replaces the deadline with now + configured TTL
+    /// (sliding TTL parity).
+    trusted: DashMap<IpAddr, TrustEntry>,
 }
 
 impl PageProtectState {
     /// Insert/replace a trusted IP with an explicit remaining TTL. HA
     /// hydration uses the central record's remaining TTL rather than
-    /// restarting the full sliding window.
+    /// restarting the full sliding window. Both the local deadline and the
+    /// central-expiry estimate are max-merged: hydration must never
+    /// regress newer local activity, and positive central evidence only
+    /// moves the estimate forward.
     pub fn insert_trusted_with_ttl(&self, ip: IpAddr, ttl: Duration) {
-        self.trusted.insert(ip, Instant::now() + ttl);
+        let deadline = Instant::now() + ttl;
+        self.trusted
+            .entry(ip)
+            .and_modify(|e| {
+                if deadline > e.deadline {
+                    e.deadline = deadline;
+                }
+                if deadline > e.central_est {
+                    e.central_est = deadline;
+                }
+            })
+            .or_insert(TrustEntry {
+                deadline,
+                central_est: deadline,
+            });
     }
 
     pub fn clear_trusted(&self) {
@@ -216,21 +244,40 @@ impl PageProtect {
         };
         let now = Instant::now();
         let ttl = self.trust_ttl();
+        // Coalesce central renewals to at most one shared write per window
+        // per IP. The central record then trails the latest activity by at
+        // most this window instead of needing a Valkey write per request.
+        let coalesce = (ttl / 2).min(Duration::from_secs(60));
         let mut refresh_shared = false;
-        let trusted = match self.state.trusted.get_mut(&src) {
-            Some(mut deadline) if *deadline > now => {
-                // Refresh the central record at most once per half-TTL per
-                // agent. Every request still refreshes the local sliding
-                // deadline in memory.
-                refresh_shared = deadline.saturating_duration_since(now) < ttl / 2;
-                *deadline = now + ttl; // refresh — sliding TTL parity
+        // One dashmap entry operation under a single shard guard: refresh,
+        // remove or miss. The previous get_mut-then-remove sequence held
+        // the shard write guard while trying to reacquire it, deadlocking
+        // the worker on expired replicated entries.
+        let trusted = match self.state.trusted.entry(src) {
+            dashmap::mapref::entry::Entry::Occupied(mut e) if e.get().deadline > now => {
+                let new_deadline = now + ttl;
+                let entry = e.get_mut();
+                entry.deadline = new_deadline; // refresh — sliding TTL parity
+                // Renew the central record when its estimated expiry does
+                // not already cover the new local deadline within the
+                // coalesce window. In continuous traffic this renews the
+                // shared record once per window, so all replicas keep
+                // tracking the latest cluster-wide activity.
+                let covered = entry
+                    .central_est
+                    .checked_add(coalesce)
+                    .is_some_and(|c| c >= new_deadline);
+                if !covered {
+                    refresh_shared = true;
+                    entry.central_est = new_deadline;
+                }
                 true
             }
-            Some(_) => {
-                drop_deadline_remove(&self.state.trusted, &src);
+            dashmap::mapref::entry::Entry::Occupied(e) => {
+                e.remove();
                 false
             }
-            None => false,
+            dashmap::mapref::entry::Entry::Vacant(_) => false,
         };
         if trusted && refresh_shared {
             if let Some(shared) = self.shared.clone() {
@@ -289,7 +336,7 @@ impl PageProtect {
             .trusted
             .iter()
             .filter_map(|e| {
-                let rem = e.value().checked_duration_since(now)?;
+                let rem = e.value().deadline.checked_duration_since(now)?;
                 Some((*e.key(), rem.as_secs()))
             })
             .collect();
@@ -317,12 +364,8 @@ impl PageProtect {
         self.state
             .cxids
             .retain(|_, ts| now.duration_since(*ts) < CXID_TTL);
-        self.state.trusted.retain(|_, deadline| *deadline > now);
+        self.state.trusted.retain(|_, entry| entry.deadline > now);
     }
-}
-
-fn drop_deadline_remove(map: &DashMap<IpAddr, Instant>, ip: &IpAddr) {
-    map.remove(ip);
 }
 
 /// `json_query('$.cxid')` on the beacon POST body.
@@ -426,6 +469,84 @@ mod tests {
             .insert("x-corex-internal".into(), vec!["tok".into()]);
         let vars = p.on_request(&r).await.unwrap();
         assert_eq!(vars[0], ("log_silent".to_string(), "1".to_string()));
+    }
+
+    #[test]
+    fn expired_trust_entry_removed_inline_without_deadlock() {
+        // Regression test: expiry removal previously re-locked the shard
+        // while the get_mut guard was still live, deadlocking the worker.
+        let p = pp(vec![]);
+        let ip: IpAddr = "1.2.3.4".parse().unwrap();
+        p.state.insert_trusted_with_ttl(ip, Duration::from_millis(1));
+        std::thread::sleep(Duration::from_millis(10));
+        let mut r = req("/");
+        r.fields.insert(
+            "src-ip".into(),
+            Value::Ipv4(std::net::Ipv4Addr::new(1, 2, 3, 4)),
+        );
+        assert!(!p.is_trusted(&r));
+        assert!(p.state.trusted.is_empty());
+    }
+
+    #[test]
+    fn hydration_never_shortens_newer_local_trust() {
+        let p = pp(vec![]);
+        let ip: IpAddr = "1.2.3.4".parse().unwrap();
+        // Local sliding renewal: activity extends the deadline far out.
+        p.state.insert_trusted_with_ttl(ip, Duration::from_secs(900));
+        let full = p.state.trusted.get(&ip).unwrap().deadline;
+        // A stale hydration with less remaining TTL must not regress it.
+        p.state.insert_trusted_with_ttl(ip, Duration::from_secs(100));
+        assert_eq!(p.state.trusted.get(&ip).unwrap().deadline, full);
+        // Newer central evidence still extends the deadline.
+        p.state.insert_trusted_with_ttl(ip, Duration::from_secs(1200));
+        assert!(p.state.trusted.get(&ip).unwrap().deadline > full);
+    }
+
+    #[test]
+    fn trusted_hit_renews_central_estimate_in_dense_traffic() {
+        // Dense traffic must keep the central-expiry estimate moving so the
+        // shared renewal write fires at least once per coalesce window —
+        // not never, as with the old remaining-local-TTL heuristic.
+        let p = pp(vec![]);
+        let ip: IpAddr = "1.2.3.4".parse().unwrap();
+        p.state.insert_trusted_with_ttl(ip, Duration::from_secs(900));
+        let before = p.state.trusted.get(&ip).unwrap().central_est;
+        // Simulate central evidence well behind the local deadline, as if
+        // the initial write had happened half a TTL ago.
+        if let Some(mut e) = p.state.trusted.get_mut(&ip) {
+            e.central_est = Instant::now() + Duration::from_secs(100);
+        }
+        let mut r = req("/");
+        r.fields.insert(
+            "src-ip".into(),
+            Value::Ipv4(std::net::Ipv4Addr::new(1, 2, 3, 4)),
+        );
+        assert!(p.is_trusted(&r));
+        let after = p.state.trusted.get(&ip).unwrap().central_est;
+        assert!(
+            after > before,
+            "a trusted hit whose new deadline is not centrally covered must refresh the estimate"
+        );
+        let deadline = p.state.trusted.get(&ip).unwrap().deadline;
+        assert_eq!(after, deadline);
+    }
+
+    #[test]
+    fn trusted_hit_skips_central_renewal_when_covered() {
+        let p = pp(vec![]);
+        let ip: IpAddr = "1.2.3.4".parse().unwrap();
+        // Fresh insert: central estimate equals the deadline, so an
+        // immediate hit is already covered and must not reschedule a write.
+        p.state.insert_trusted_with_ttl(ip, Duration::from_secs(900));
+        let est = p.state.trusted.get(&ip).unwrap().central_est;
+        let mut r = req("/");
+        r.fields.insert(
+            "src-ip".into(),
+            Value::Ipv4(std::net::Ipv4Addr::new(1, 2, 3, 4)),
+        );
+        assert!(p.is_trusted(&r));
+        assert_eq!(p.state.trusted.get(&ip).unwrap().central_est, est);
     }
 
     #[test]

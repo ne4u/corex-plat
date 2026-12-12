@@ -23,12 +23,14 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from typing import Any
 from urllib.parse import quote
 
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings, valkey_connection_params
+from app.services.policy_debug import resolve_debug_token
 
 settings = get_settings()
 
@@ -624,6 +626,46 @@ def _resp_transform(db: Session) -> dict[str, Any]:
     }
 
 
+# Bundle keys whose values are credentials. Preview/diff surfaces mask
+# them; the raw generated text is still used for unapplied-change
+# comparison so rotating a credential triggers the pending-changes banner.
+BUNDLE_SECRET_KEYS = frozenset({"password", "sentinel_password", "token"})
+_URL_USERINFO_RE = re.compile(r"((?:valkey|redis)://)[^/@\s]+@")
+BUNDLE_REDACTED = "\u2022\u2022\u2022\u2022\u2022\u2022"
+
+
+def redact_bundle_text(text: str) -> str:
+    """Return the bundle JSON with credential values masked.
+
+    Configuration preview and diff endpoints are readable by authenticated
+    users who must not learn the Valkey/Sentinel credentials, the Page
+    Protect hasher token, or the debug-API token embedded in the agent
+    bundle.
+    """
+    try:
+        data = json.loads(text)
+    except Exception:
+        return text
+
+    def scrub(obj: Any) -> None:
+        if isinstance(obj, dict):
+            for key, value in obj.items():
+                if key in BUNDLE_SECRET_KEYS and isinstance(value, str) and value:
+                    obj[key] = BUNDLE_REDACTED
+                elif isinstance(value, str) and ("://" in value):
+                    # Credentials can also be embedded as userinfo in legacy
+                    # connection URLs (valkey://user:password@host/db).
+                    obj[key] = _URL_USERINFO_RE.sub(r"\1" + BUNDLE_REDACTED + "@", value)
+                else:
+                    scrub(value)
+        elif isinstance(obj, list):
+            for item in obj:
+                scrub(item)
+
+    scrub(data)
+    return json.dumps(data, indent=2, sort_keys=True) + "\n"
+
+
 def generate_bundle(db: Session, version: int | None = None) -> str:
     """Render the full bundle JSON (pretty-printed for config diffing).
 
@@ -655,6 +697,11 @@ def generate_bundle(db: Session, version: int | None = None) -> str:
         "health_checks": _health_checks(db),
         "geoip_dbs": _geoip_dbs(),
         "error_pages": _error_pages(db),
+        # Bearer token the debug listener requires. Seeding/clearing
+        # replicates cluster-wide in HA mode, so an unauthenticated debug
+        # API would otherwise grant network-adjacent callers control-plane
+        # powers on every replica.
+        "debug_api": {"token": resolve_debug_token(db)},
     }
     return json.dumps(bundle, indent=2, sort_keys=True)
 

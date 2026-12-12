@@ -28,6 +28,7 @@ import httpx
 
 from ..core import valkey_client
 from ..core.config import get_settings
+from .policy_debug import debug_auth_headers
 from .stats import _fetch_status
 
 logger = logging.getLogger(__name__)
@@ -116,7 +117,7 @@ def _agent_url() -> str:
 def _agent_get(path: str) -> Any | None:
     try:
         with httpx.Client(base_url=_agent_url(), timeout=3.0) as c:
-            r = c.get(path)
+            r = c.get(path, headers=debug_auth_headers())
             r.raise_for_status()
             return r.json()
     except Exception as e:
@@ -273,7 +274,7 @@ def clear_table(name: str) -> dict[str, Any]:
         return {"ok": False, "cleared": 0}
     try:
         with httpx.Client(base_url=_agent_url(), timeout=3.0) as c:
-            r = c.post("/debug/clear", json={"table": agent_table})
+            r = c.post("/debug/clear", json={"table": agent_table}, headers=debug_auth_headers())
             r.raise_for_status()
             _invalidate_cache(name)
             return {"ok": True, "cleared": zone["used"]}

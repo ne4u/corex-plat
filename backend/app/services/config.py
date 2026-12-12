@@ -104,6 +104,15 @@ def _config_status_data(db: Session) -> tuple[bool, dict[str, str], dict[str, st
         if cur != gen:
             unapplied = True
 
+    # The policy-agent bundle embeds Valkey/Sentinel credentials and
+    # internal tokens. Compare raw text for the unapplied flag (already
+    # done above) but only expose redacted copies in status/diff payloads.
+    from ..services.policy_agent import redact_bundle_text
+
+    for store in (current, generated):
+        if store.get("policy-agent.json"):
+            store["policy-agent.json"] = redact_bundle_text(store["policy-agent.json"])
+
     if vector_active and not vector_failed:
         current["vector.toml"] = redact_vector_text(v_current_raw)
         generated["vector.toml"] = redact_vector_text(v_generated_raw)
@@ -277,7 +286,9 @@ def preview_all_configs(db: Session) -> dict[str, str]:
     cfg = get_settings()
     configs: dict[str, str] = {}
     configs["angie.conf"] = generate_config(db)
-    configs["policy-agent.json"] = generate_bundle(db)
+    from ..services.policy_agent import redact_bundle_text
+
+    configs["policy-agent.json"] = redact_bundle_text(generate_bundle(db))
     mcp_on = get_setting(db, "mcp_gateway_enabled", str(cfg.MCP_GATEWAY_ENABLED)).lower() in ("true", "1", "yes")
     if mcp_on:
         try:

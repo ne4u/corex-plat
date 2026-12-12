@@ -51,6 +51,10 @@ class Settings(BaseSettings):
     POLICY_AGENT_CONTAINER_NAME: str = "policy-agent"
     # Agent debug/state API — System → Zones viewer reads agent tables.
     POLICY_AGENT_DEBUG_URL: str = "http://policy-agent:9200"
+    # Shared bearer token for the agent debug API. Normally auto-generated
+    # and persisted in the DB on first bundle generation; set explicitly to
+    # rotate or to pin across disaster-recovery rebuilds.
+    POLICY_AGENT_DEBUG_TOKEN: str = ""
 
     # Remote dataplane-node API (HA config push / health — implemented by the
     # policy-agent's admin endpoint on each remote node; see services/dataplane.py)
@@ -617,15 +621,20 @@ def valkey_connection_params(settings: Settings | None = None) -> tuple[str, int
         try:
             u = urlparse(raw)
             if u.scheme in ("valkey", "redis"):
-                host = u.hostname or host
-                port = u.port or port
+                # Parse into temporaries and commit only after every
+                # component validates. A failure partway through (bad
+                # port, non-numeric db) must not leave a half-URL endpoint
+                # mixed into the discrete fallback settings.
+                url_host = u.hostname or host
+                url_port = u.port or port
+                url_db = db
                 path = u.path.strip("/")
                 if path:
-                    db = int(path.split("/", 1)[0])
-                if u.password is not None:
-                    password = unquote(u.password)
-                if u.username:
-                    username = unquote(u.username)
+                    url_db = int(path.split("/", 1)[0])
+                url_password = unquote(u.password) if u.password is not None else password
+                url_username = unquote(u.username) if u.username else username
+                host, port, db = url_host, url_port, url_db
+                password, username = url_password, url_username
         except (ValueError, TypeError):
             pass
     return host, port, db, password, username
