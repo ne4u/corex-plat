@@ -329,6 +329,23 @@ def test_policy_builder_resource_values_use_upstream_uri(client, db, monkeypatch
     assert not any(r.startswith("mcp://resources/") for r in data["resources"])
 
 
+def test_atomic_config_write_ignores_predictable_symlink(tmp_path):
+    from app.services.mcp_config import _write_file_atomically
+
+    victim = tmp_path / "victim"
+    victim.write_text("do-not-touch")
+    target = tmp_path / "config.json"
+    # A legacy predictable temp symlink must neither be followed nor influence
+    # the random mkstemp path used by the atomic writer.
+    (tmp_path / "config.json.tmp").symlink_to(victim)
+
+    _write_file_atomically(str(target), b"bundle", 0o640)
+
+    assert target.read_bytes() == b"bundle"
+    assert victim.read_text() == "do-not-touch"
+    assert (tmp_path / "config.json.tmp").is_symlink()
+
+
 def test_shared_event_file_permission_helper_never_follows_symlinks(tmp_path, monkeypatch):
     from app.services import mcp_config
 

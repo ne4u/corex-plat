@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import stat
+import tempfile
 from datetime import UTC
 
 from sqlalchemy.orm import Session
@@ -524,6 +525,34 @@ def _secure_shared_file_no_follow(path: str, gid: int) -> None:
         os.close(fd)
 
 
+def _write_file_atomically(path: str, data: bytes, mode: int = 0o640) -> None:
+    """Write a file atomically without path-based chmod/follow races.
+
+    The shared MCP directory is writable by the non-root gateway user. A random
+    mkstemp name plus fchmod on the open descriptor prevents a pre-created or
+    swapped symlink at a predictable temporary path from redirecting root's
+    write or permission change outside the directory.
+    """
+    directory = os.path.dirname(path) or "."
+    basename = os.path.basename(path)
+    fd, tmp_path = tempfile.mkstemp(prefix=f".{basename}.", dir=directory)
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        try:
+            os.unlink(tmp_path)
+        except FileNotFoundError:
+            pass
+        raise
+
+
 def write_config_bundle(db: Session) -> str:
     """Build and write the config bundle to MCP_CONFIG_PATH. Returns the path.
 
@@ -547,14 +576,10 @@ def write_config_bundle(db: Session) -> str:
     encrypted = _encrypt_bundle_bytes(plaintext)
 
     # Write atomically (write to temp, then rename)
-    tmp_path = config_path + ".tmp"
-    with open(tmp_path, "wb") as f:
-        f.write(encrypted)
     # The setgid shared directory gives this file the mcp group; keep the
     # encrypted bundle readable by that non-root gateway user but not by
     # unrelated users on the host.
-    os.chmod(tmp_path, 0o640)
-    os.replace(tmp_path, config_path)
+    _write_file_atomically(config_path, encrypted, 0o640)
 
     logger.info(
         "Wrote MCP config bundle to %s (%d servers, %d identities)",
@@ -571,19 +596,11 @@ def write_config_bundle(db: Session) -> str:
 
         if has_secrets_key():
             rust_encrypted = encrypt_bundle_aesgcm(plaintext)
-            tmp_rust = rust_path + ".tmp"
-            with open(tmp_rust, "wb") as f:
-                f.write(rust_encrypted)
-            os.chmod(tmp_rust, 0o640)
-            os.replace(tmp_rust, rust_path)
+            _write_file_atomically(rust_path, rust_encrypted, 0o640)
             logger.info("Wrote Rust MCP config bundle to %s", rust_path)
         else:
             # No secrets key — write plaintext JSON for dev mode.
-            tmp_rust = rust_path + ".tmp"
-            with open(tmp_rust, "wb") as f:
-                f.write(plaintext)
-            os.chmod(tmp_rust, 0o640)
-            os.replace(tmp_rust, rust_path)
+            _write_file_atomically(rust_path, plaintext, 0o640)
             logger.info("Wrote plaintext Rust MCP config bundle to %s", rust_path)
     except Exception as e:
         # The Rust bundle is the production control-plane input. Do not report
@@ -652,8 +669,7 @@ def write_applied_mcp_bundle(db: Session) -> None:
     applied_dir = os.path.dirname(applied_path)
     if applied_dir:
         os.makedirs(applied_dir, exist_ok=True)
-    with open(applied_path, "w") as f:
-        f.write(text)
+    _write_file_atomically(applied_path, text.encode("utf-8"), 0o640)
 
 
 def get_multi_replica_servers(db: Session) -> list[McpServer]:
