@@ -2,7 +2,7 @@
 Valkey round-trip, re-seed via the seed endpoint).
 """
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 from app.services import beacon_trust_persist
 
@@ -32,13 +32,13 @@ class _Client:
     def __exit__(self, *a):
         return False
 
-    def get(self, path):
+    def get(self, path, headers=None):
         self._calls.append(("GET", path))
         if self._get_error:
             raise self._get_error
         return _Resp(self._get_body)
 
-    def post(self, path, json=None):
+    def post(self, path, json=None, headers=None):
         self._calls.append(("POST", path, json))
         if self._post_error:
             raise self._post_error
@@ -132,3 +132,23 @@ class TestRoundTrip:
         calls = _patch_client(monkeypatch, post_body={"status": "ok", "seeded": 1})
         assert beacon_trust_persist.seed_beacon_trust_table() == 1
         assert ("POST", "/debug/page_protect/seed", {"ips": ["1.1.1.1"]}) in calls
+
+
+class TestSharedStateMode:
+    def test_export_skipped_when_shared_state_active(self, monkeypatch):
+        monkeypatch.setattr(beacon_trust_persist, "_shared_policy_state_active", lambda: True)
+        calls = _patch_client(monkeypatch, get_body={"trusted_ips": [["1.1.1.1", 500]]})
+        mock_set = MagicMock()
+        monkeypatch.setattr(beacon_trust_persist.valkey_client, "cache_set", mock_set)
+
+        assert beacon_trust_persist.export_trust_table() == []
+        assert calls == []
+        mock_set.assert_not_called()
+
+    def test_seed_skipped_when_shared_state_active(self, monkeypatch):
+        monkeypatch.setattr(beacon_trust_persist, "_shared_policy_state_active", lambda: True)
+        monkeypatch.setattr(beacon_trust_persist.valkey_client, "cache_get", lambda k: ["1.1.1.1"])
+        calls = _patch_client(monkeypatch, post_body={"status": "ok", "seeded": 1})
+
+        assert beacon_trust_persist.seed_beacon_trust_table() == 0
+        assert calls == []

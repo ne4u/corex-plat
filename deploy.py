@@ -54,10 +54,9 @@ import shlex
 import shutil
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from fnmatch import fnmatch
 from pathlib import Path
-
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 DEFAULT_REMOTE_PATH = "/opt/corex_manager"
@@ -1113,7 +1112,7 @@ def _deploy_docker(args: argparse.Namespace) -> int:
     # ------------------------------------------------------------------
     print("\nUploading deploy manifest...")
     manifest = {
-        "deployed_at": datetime.now(timezone.utc).isoformat(),
+        "deployed_at": datetime.now(UTC).isoformat(),
         "files": local_hashes,
         "ha_enabled": ha_enabled,
     }
@@ -1212,7 +1211,7 @@ def _deploy_swarm(args: argparse.Namespace) -> int:
     if ha_enabled:
         print(f"\nHA mode: ENABLED (Swarm replicas + ingress mesh VIP)")
         print(f"  Angie replicas: 2 (Swarm ingress mesh provides VIP)")
-        print(f"  Policy-agent replicas: 2 (independent XNAP state)")
+        print(f"  Policy-agent replicas: 2 (Valkey-shared HA policy state)")
         print(f"  Valkey: primary + replica + 3 Sentinels")
         print(f"  No keepalived (Swarm mesh handles failover)")
     else:
@@ -1382,10 +1381,18 @@ def _deploy_swarm(args: argparse.Namespace) -> int:
     if ha_enabled:
         stack_env_parts.append("HA_ENABLED=true")
         stack_env_parts.append("SWARM_MODE=true")
-        stack_env_parts.append(f"SWARM_ANGIE_REPLICAS=2")
-        stack_env_parts.append(f"SWARM_AGENT_REPLICAS=1")
-        stack_env_parts.append(f"SWARM_VALKEY_REPLICA_REPLICAS=1")
-        stack_env_parts.append(f"SWARM_SENTINEL_REPLICAS=3")
+        stack_env_parts.append("SWARM_ANGIE_REPLICAS=${SWARM_ANGIE_REPLICAS:-2}")
+        # Shared policy state removes the old single-agent restriction.
+        # Keep the values operator-overridable, but default HA to two agents.
+        stack_env_parts.append("SWARM_AGENT_REPLICAS=${SWARM_AGENT_REPLICAS:-2}")
+        stack_env_parts.append("SWARM_VALKEY_REPLICA_REPLICAS=${SWARM_VALKEY_REPLICA_REPLICAS:-1}")
+        stack_env_parts.append("SWARM_SENTINEL_REPLICAS=${SWARM_SENTINEL_REPLICAS:-3}")
+        # Sentinel containers alone do not tell the API to emit Sentinel
+        # topology; this setting does. Without it agents use direct mode and
+        # cannot follow a promoted Valkey primary.
+        stack_env_parts.append("VALKEY_SENTINEL_ENABLED=true")
+        stack_env_parts.append("VALKEY_SENTINEL_HOSTS=${VALKEY_SENTINEL_HOSTS:-valkey-sentinel:26379}")
+        stack_env_parts.append("VALKEY_SENTINEL_SERVICE=${VALKEY_SENTINEL_SERVICE:-mymaster}")
     else:
         stack_env_parts.append("HA_ENABLED=false")
         stack_env_parts.append("SWARM_MODE=true")
@@ -1393,6 +1400,7 @@ def _deploy_swarm(args: argparse.Namespace) -> int:
         stack_env_parts.append("SWARM_AGENT_REPLICAS=1")
         stack_env_parts.append("SWARM_VALKEY_REPLICA_REPLICAS=0")
         stack_env_parts.append("SWARM_SENTINEL_REPLICAS=0")
+        stack_env_parts.append("VALKEY_SENTINEL_ENABLED=false")
 
     stack_env_prefix = " ".join(stack_env_parts) + " "
 
@@ -1447,7 +1455,7 @@ def _deploy_swarm(args: argparse.Namespace) -> int:
     # ------------------------------------------------------------------
     print("\nUploading deploy manifest...")
     manifest = {
-        "deployed_at": datetime.now(timezone.utc).isoformat(),
+        "deployed_at": datetime.now(UTC).isoformat(),
         "files": local_hashes,
         "ha_enabled": ha_enabled,
         "target": "swarm",
@@ -1688,7 +1696,7 @@ def _deploy_k8s(args: argparse.Namespace, target: str) -> int:
         # Upload manifest
         print("\nUploading deploy manifest...")
         manifest = {
-            "deployed_at": datetime.now(timezone.utc).isoformat(),
+            "deployed_at": datetime.now(UTC).isoformat(),
             "files": local_hashes,
         }
         _upload_manifest(host, user, ssh_password, "", remote_path, manifest)
@@ -1721,7 +1729,7 @@ def _deploy_k8s(args: argparse.Namespace, target: str) -> int:
         # Save manifest locally
         print("\nSaving deploy manifest...")
         manifest = {
-            "deployed_at": datetime.now(timezone.utc).isoformat(),
+            "deployed_at": datetime.now(UTC).isoformat(),
             "files": local_hashes,
         }
         (PROJECT_ROOT / MANIFEST_FILENAME).write_text(json.dumps(manifest, indent=2, sort_keys=True))

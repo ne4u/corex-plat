@@ -141,3 +141,17 @@ class TestSwarmDeployFlow:
         """The swarm deploy flow should set SWARM_MODE=true in the stack env."""
         src = inspect.getsource(deploy._deploy_swarm)
         assert "SWARM_MODE=true" in src
+
+    def test_ha_swarm_defaults_to_two_policy_agents(self):
+        """HA output/topology and the actual agent replica default must agree."""
+        src = inspect.getsource(deploy._deploy_swarm)
+        assert "SWARM_AGENT_REPLICAS=${SWARM_AGENT_REPLICAS:-2}" in src
+        assert "SWARM_VALKEY_REPLICA_REPLICAS=${SWARM_VALKEY_REPLICA_REPLICAS:-1}" in src
+        assert "SWARM_SENTINEL_REPLICAS=${SWARM_SENTINEL_REPLICAS:-3}" in src
+
+    def test_ha_swarm_emits_sentinel_topology_settings(self):
+        """Sentinel containers alone do not configure the API client topology."""
+        src = inspect.getsource(deploy._deploy_swarm)
+        assert "VALKEY_SENTINEL_ENABLED=true" in src
+        assert "VALKEY_SENTINEL_HOSTS=${VALKEY_SENTINEL_HOSTS:-valkey-sentinel:26379}" in src
+        assert "VALKEY_SENTINEL_SERVICE=${VALKEY_SENTINEL_SERVICE:-mymaster}" in src

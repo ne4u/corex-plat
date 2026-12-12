@@ -44,6 +44,13 @@ rand = "0.10.5"
 tokio-rustls = "0.26.6"
 rustls = "0.23.48"
 
+# Valkey/Redis RESP client — persistent multiplexed connections, Lua,
+# pub/sub and Sentinel discovery for HA shared policy state. Exact-pin 1.8.3
+# for now: 1.8.4 was published fewer than seven days ago when this dependency
+# was introduced, and the exact pin prevents an accidental `cargo update`
+# from adopting it before that vetting window closes.
+redis = { version = "=1.8.3", default-features = false, features = ["tokio-comp", "sentinel", "script"] }
+
 # Phase 2+: valkey client (captcha ctx + shared rate state)
 
 [profile.release]

@@ -1,5 +1,6 @@
 from functools import lru_cache
 from typing import Any
+from urllib.parse import unquote, urlparse
 
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -50,6 +51,10 @@ class Settings(BaseSettings):
     POLICY_AGENT_CONTAINER_NAME: str = "policy-agent"
     # Agent debug/state API — System → Zones viewer reads agent tables.
     POLICY_AGENT_DEBUG_URL: str = "http://policy-agent:9200"
+    # Shared bearer token for the agent debug API. Normally auto-generated
+    # and persisted in the DB on first bundle generation; set explicitly to
+    # rotate or to pin across disaster-recovery rebuilds.
+    POLICY_AGENT_DEBUG_TOKEN: str = ""
 
     # Remote dataplane-node API (HA config push / health — implemented by the
     # policy-agent's admin endpoint on each remote node; see services/dataplane.py)
@@ -155,7 +160,10 @@ class Settings(BaseSettings):
     AUTO_RENEW_INTERVAL_SECONDS: int = 86400  # once per day
 
     SECRET_KEY: str
-    # Valkey (Redis-compatible) cache/store
+    # Valkey (Redis-compatible) cache/store. VALKEY_URL is the canonical
+    # Helm/container form; host/port/db/password remain supported for
+    # existing compose deployments.
+    VALKEY_URL: str | None = None
     VALKEY_HOST: str = "localhost"
     VALKEY_PORT: int = 6379
     VALKEY_DB: int = 0
@@ -488,6 +496,11 @@ class Settings(BaseSettings):
     HAPROXY_HA_REPLICAS: int = 1
     VALKEY_HA_REPLICAS: int = 1
     AGENT_HA_REPLICAS: int = 1
+    # Policy-agent runtime-state sharing. ``auto`` uses Valkey only for
+    # configured HA/multi-agent deployments; ``never`` forces the legacy
+    # memory-only behavior (rollback). There is intentionally no ``always``
+    # mode — single-agent installs must not grow a Valkey dependency.
+    POLICY_STATE_SHARED: str = "auto"
 
     # Dataplane instance inventory — comma-separated "name=url[,user[,password]]"
     # pairs. Each entry is one Angie container's receiver API endpoint.
@@ -536,6 +549,14 @@ class Settings(BaseSettings):
     # omits keepalived state.
     SWARM_MODE: bool = False
 
+    @field_validator("POLICY_STATE_SHARED")
+    @classmethod
+    def _validate_policy_state_shared(cls, v: str) -> str:
+        v = (v or "auto").lower()
+        if v not in ("auto", "never"):
+            raise ValueError("POLICY_STATE_SHARED must be 'auto' or 'never'")
+        return v
+
     @field_validator("SECRET_KEY")
     @classmethod
     def _validate_secret_key(cls, v: str) -> str:
@@ -581,3 +602,39 @@ class Settings(BaseSettings):
 @lru_cache
 def get_settings() -> Settings:
     return Settings()
+
+
+def valkey_connection_params(settings: Settings | None = None) -> tuple[str, int, int, str | None, str | None]:
+    """Return ``(host, port, db, password, username)`` for Valkey.
+
+    Helm and several Redis-compatible operators expose one URL while the
+    original compose deployment used discrete host/port/db/password envs.
+    Prefer ``VALKEY_URL`` when present; malformed URLs fall back to the
+    discrete settings so a bad optional value cannot disable the backend.
+    """
+    s = settings or get_settings()
+    host, port, db = s.VALKEY_HOST, s.VALKEY_PORT, s.VALKEY_DB
+    password = s.VALKEY_PASSWORD or None
+    username: str | None = None
+    raw = (s.VALKEY_URL or "").strip()
+    if raw:
+        try:
+            u = urlparse(raw)
+            if u.scheme in ("valkey", "redis"):
+                # Parse into temporaries and commit only after every
+                # component validates. A failure partway through (bad
+                # port, non-numeric db) must not leave a half-URL endpoint
+                # mixed into the discrete fallback settings.
+                url_host = u.hostname or host
+                url_port = u.port or port
+                url_db = db
+                path = u.path.strip("/")
+                if path:
+                    url_db = int(path.split("/", 1)[0])
+                url_password = unquote(u.password) if u.password is not None else password
+                url_username = unquote(u.username) if u.username else username
+                host, port, db = url_host, url_port, url_db
+                password, username = url_password, url_username
+        except (ValueError, TypeError):
+            pass
+    return host, port, db, password, username

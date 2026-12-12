@@ -12,8 +12,8 @@
 #   - angie: N replicas (SWARM_ANGIE_REPLICAS), Swarm ingress mesh provides
 #     VIP + failover — no keepalived
 #   - policy-agent: N replicas (SWARM_AGENT_REPLICAS) — XNAP over TCP
-#     (POLICY_AGENT_SOCKET=tcp:policy-agent:9000); note rate-limit/ban state
-#     is per-agent replica (no cross-replica sync yet)
+#     (POLICY_AGENT_SOCKET=tcp:policy-agent:9000); strict rate-limit,
+#     ban, and Page-Protect state replicate through Valkey in HA mode
 #   - Valkey: primary + replica + 3 Sentinels for quorum failover
 #   - Config pushes go through the per-node receiver API (:9100) —
 #     HAPROXY_INSTANCES lists each replica's receiver URL; the runtime's
@@ -78,9 +78,11 @@ services:
       - ACME_SH_ENABLED=true
       - ACME_SH_HOME=/app/certs/.acme.sh
       - ACME_SH_BIN=/opt/acme.sh/acme.sh
+      - VALKEY_URL=${VALKEY_URL:-}
       - VALKEY_HOST=${VALKEY_HOST:-valkey}
       - VALKEY_PORT=6379
       - VALKEY_PASSWORD=${VALKEY_PASSWORD:-}
+      - POLICY_STATE_SHARED=${POLICY_STATE_SHARED:-auto}
       - DISK_CACHE_ENABLED=${DISK_CACHE_ENABLED:-false}
       - HA_ENABLED=${HA_ENABLED:-false}
       - SWARM_MODE=true
@@ -88,6 +90,7 @@ services:
       - VALKEY_SENTINEL_ENABLED=${VALKEY_SENTINEL_ENABLED:-false}
       - VALKEY_SENTINEL_HOSTS=${VALKEY_SENTINEL_HOSTS:-valkey-sentinel:26379}
       - VALKEY_SENTINEL_SERVICE=${VALKEY_SENTINEL_SERVICE:-mymaster}
+      - AGENT_HA_REPLICAS=${SWARM_AGENT_REPLICAS:-1}
       - VECTOR_CONFIG_PATH=/app/data/vector/vector.toml
       - VECTOR_SYSLOG_TARGET=${VECTOR_SYSLOG_TARGET:-vector:601}
       - VECTOR_SECRETS_KEY=${VECTOR_SECRETS_KEY:-}
@@ -168,9 +171,9 @@ services:
   # -------------------------------------------------------------------------
   # policy-agent — XNAP security-policy engine
   #
-  # Replicas are independent: each keeps its own ban list, rate-limit
-  # counters and Page-Protect trust table (no cross-replica sync yet —
-  # keep at 1 unless request-distribution tolerance is acceptable).
+  # Replicas share strict rate counters, bans, and Page-Protect trust
+  # through Valkey when the bundle's HA state_store is enabled. Rules
+  # explicitly marked local remain per-agent for throughput.
   # -------------------------------------------------------------------------
   policy-agent:
     image: ${SWARM_POLICY_AGENT_IMAGE:-corex-plat-policy-agent:latest}
@@ -261,11 +264,26 @@ services:
     image: valkey/valkey:9-alpine
     volumes:
       - ${DATA_DIR:-./data}/valkey:/data
-    command: sh -c 'valkey-server --save 60 1 --loglevel warning --maxmemory-policy noeviction $${VALKEY_PASSWORD:+--requirepass $$VALKEY_PASSWORD}'
+    command:
+      - sh
+      - -c
+      - |
+        if [ -n "$$VALKEY_PASSWORD" ]; then
+          exec valkey-server --save 60 1 --loglevel warning --maxmemory-policy noeviction --requirepass "$$VALKEY_PASSWORD"
+        else
+          exec valkey-server --save 60 1 --loglevel warning --maxmemory-policy noeviction
+        fi
     environment:
       - VALKEY_PASSWORD=${VALKEY_PASSWORD:-}
     healthcheck:
-      test: ["CMD-SHELL", "valkey-cli $${VALKEY_PASSWORD:+-a $$VALKEY_PASSWORD} ping | grep -q PONG"]
+      test:
+        - CMD-SHELL
+        - |
+          if [ -n "$$VALKEY_PASSWORD" ]; then
+            valkey-cli --no-auth-warning -a "$$VALKEY_PASSWORD" ping | grep -q PONG
+          else
+            valkey-cli ping | grep -q PONG
+          fi
       interval: 5s
       timeout: 3s
       retries: 5
@@ -288,11 +306,26 @@ services:
     image: valkey/valkey:9-alpine
     volumes:
       - ${DATA_DIR:-./data}/valkey-replica:/data
-    command: sh -c 'valkey-server --save 60 1 --loglevel warning --maxmemory-policy noeviction --replicaof valkey 6379 $${VALKEY_PASSWORD:+--requirepass $$VALKEY_PASSWORD --replicaauth $$VALKEY_PASSWORD}'
+    command:
+      - sh
+      - -c
+      - |
+        if [ -n "$$VALKEY_PASSWORD" ]; then
+          exec valkey-server --save 60 1 --loglevel warning --maxmemory-policy noeviction --replicaof valkey 6379 --requirepass "$$VALKEY_PASSWORD" --replicaauth "$$VALKEY_PASSWORD"
+        else
+          exec valkey-server --save 60 1 --loglevel warning --maxmemory-policy noeviction --replicaof valkey 6379
+        fi
     environment:
       - VALKEY_PASSWORD=${VALKEY_PASSWORD:-}
     healthcheck:
-      test: ["CMD-SHELL", "valkey-cli $${VALKEY_PASSWORD:+-a $$VALKEY_PASSWORD} ping | grep -q PONG"]
+      test:
+        - CMD-SHELL
+        - |
+          if [ -n "$$VALKEY_PASSWORD" ]; then
+            valkey-cli --no-auth-warning -a "$$VALKEY_PASSWORD" ping | grep -q PONG
+          else
+            valkey-cli ping | grep -q PONG
+          fi
       interval: 5s
       timeout: 3s
       retries: 5
@@ -315,9 +348,20 @@ services:
   # -------------------------------------------------------------------------
   valkey-sentinel:
     image: valkey/valkey:9-alpine
-    command: sh -c 'valkey-sentinel /etc/valkey/sentinel.conf'
+    command:
+      - sh
+      - -c
+      - |
+        S=$${VALKEY_SENTINEL_SERVICE:-mymaster}
+        sed "s/mymaster/$$S/g" /etc/valkey/sentinel.conf > /tmp/sentinel.conf
+        if [ -n "$$VALKEY_PASSWORD" ]; then
+          EP=$$(printf '%s' "$$VALKEY_PASSWORD" | sed 's/\\/\\\\/g; s/"/\\"/g')
+          printf 'sentinel auth-pass %s "%s"\n' "$$S" "$$EP" >> /tmp/sentinel.conf
+        fi
+        exec valkey-sentinel /tmp/sentinel.conf
     environment:
       - VALKEY_PASSWORD=${VALKEY_PASSWORD:-}
+      - VALKEY_SENTINEL_SERVICE=${VALKEY_SENTINEL_SERVICE:-mymaster}
     volumes:
       - ./valkey/sentinel.conf:/etc/valkey/sentinel.conf:ro
       - ${DATA_DIR:-./data}/valkey-sentinel:/data

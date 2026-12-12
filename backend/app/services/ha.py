@@ -14,7 +14,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from ..core.config import get_settings
+from ..core.config import get_settings, valkey_connection_params
 from . import dataplane
 from .settings import get_setting, set_setting
 
@@ -410,7 +410,10 @@ def get_ha_health(db: Session | None = None) -> dict[str, Any]:
 
         haproxy_health.append(entry)
 
-    # Valkey node health
+    # Valkey node health. Parse the URL form here too — a deployment that
+    # configures VALKEY_URL must not have its health view silently fall back
+    # to the discrete default host/port/password.
+    valkey_host, valkey_port, _valkey_db, valkey_password, valkey_username = valkey_connection_params(settings)
     valkey_nodes: list[dict[str, Any]] = []
     try:
         from . import valkey_inspect
@@ -419,7 +422,7 @@ def get_ha_health(db: Session | None = None) -> dict[str, Any]:
         valkey_nodes.append(
             {
                 "role": info.get("role", ""),
-                "host": settings.VALKEY_HOST,
+                "host": valkey_host,
                 "available": info.get("available", False),
                 "error": info.get("error"),
             }
@@ -432,8 +435,9 @@ def get_ha_health(db: Session | None = None) -> dict[str, Any]:
 
                 replica = Valkey(
                     host="valkey-replica",
-                    port=settings.VALKEY_PORT,
-                    password=settings.VALKEY_PASSWORD or None,
+                    port=valkey_port,
+                    password=valkey_password or None,
+                    username=valkey_username or None,
                     socket_connect_timeout=1,
                     socket_timeout=1,
                     decode_responses=True,
@@ -461,7 +465,7 @@ def get_ha_health(db: Session | None = None) -> dict[str, Any]:
         valkey_nodes.append(
             {
                 "role": "",
-                "host": settings.VALKEY_HOST,
+                "host": valkey_host,
                 "available": False,
                 "error": str(e),
             }

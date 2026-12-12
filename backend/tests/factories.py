@@ -125,6 +125,8 @@ def make_waf_rule(
     rate_key: str = "src",
     rate_header: str | None = None,
     rate_duration_seconds: int = 0,
+    rate_consistency: str = "strict",
+    rate_algorithm: str = "sliding",
     fail_open: bool = False,
     sec_rules: str | None = None,
     export_rule_ids: bool = False,
@@ -154,6 +156,8 @@ def make_waf_rule(
         rate_key=rate_key,
         rate_header=rate_header,
         rate_duration_seconds=rate_duration_seconds,
+        rate_consistency=rate_consistency,
+        rate_algorithm=rate_algorithm,
         fail_open=fail_open,
         sec_rules=sec_rules,
         export_rule_ids=export_rule_ids,
@@ -256,6 +260,8 @@ def make_rate_limit(
     rate_key: str = "src",
     rate_header: str | None = None,
     expression: str | None = None,
+    consistency: str = "strict",
+    algorithm: str = "sliding",
 ) -> RateLimit:
     rl = RateLimit(
         listener_id=listener_id,
@@ -276,6 +282,8 @@ def make_rate_limit(
         rate_key=rate_key,
         rate_header=rate_header,
         expression=expression,
+        consistency=consistency,
+        algorithm=algorithm,
     )
     db.add(rl)
     db.flush()

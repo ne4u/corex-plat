@@ -34,7 +34,7 @@ use tracing::{info, warn};
 use xngin_rs::Request;
 
 use crate::config::{RespTransformCfg, TransformCfg};
-use crate::modules::valkey::Valkey;
+use crate::modules::state::ValkeyClient;
 
 const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
 const CACHE_MAX_SIZE: usize = 10_000;
@@ -46,7 +46,7 @@ pub struct Transforms {
     /// mask rules flagged detokenize_query — run on the request's
     /// query string, resolved args ride the verdict's `req-args`.
     query_rules: Vec<CompiledRule>,
-    valkey: Valkey,
+    valkey: Option<std::sync::Arc<ValkeyClient>>,
     fallback_key_env: Option<String>,
     cache: DashMap<String, (String, Instant)>,
     valkey_healthy: AtomicBool,
@@ -85,11 +85,19 @@ impl CompiledRule {
                 .as_deref()
                 .filter(|p| !p.is_empty())
                 .unwrap_or(default_prefix);
-            Regex::new(&format!(r"{}[A-Za-z0-9+/=_-]{{8,512}}", regex::escape(prefix))).ok()
+            Regex::new(&format!(
+                r"{}[A-Za-z0-9+/=_-]{{8,512}}",
+                regex::escape(prefix)
+            ))
+            .ok()
         } else {
             None
         };
-        Some(Self { rule, find_re, token_re })
+        Some(Self {
+            rule,
+            find_re,
+            token_re,
+        })
     }
 
     fn content_type_matches(&self, ct: &str) -> bool {
@@ -103,7 +111,11 @@ impl CompiledRule {
 
     fn path_matches(&self, path: &str) -> bool {
         self.rule.path_patterns.is_empty()
-            || self.rule.path_patterns.iter().any(|p| path.starts_with(p.as_str()))
+            || self
+                .rule
+                .path_patterns
+                .iter()
+                .any(|p| path.starts_with(p.as_str()))
     }
 
     fn backend_matches(&self, backend_id: Option<i64>) -> bool {
@@ -125,12 +137,11 @@ fn detector_regex(name: &str) -> Option<Regex> {
 }
 
 impl Transforms {
-    pub fn load(cfg: &RespTransformCfg) -> Self {
+    pub fn load(cfg: &RespTransformCfg, shared: Option<std::sync::Arc<ValkeyClient>>) -> Self {
         let mut rules: Vec<CompiledRule> = Vec::new();
         let mut query_rules: Vec<CompiledRule> = Vec::new();
         if cfg.enabled {
-            let mut src: Vec<&TransformCfg> =
-                cfg.rules.iter().filter(|r| r.enabled).collect();
+            let mut src: Vec<&TransformCfg> = cfg.rules.iter().filter(|r| r.enabled).collect();
             src.sort_by_key(|r| r.priority);
             for r in src {
                 if let Some(cr) = CompiledRule::compile(r.clone()) {
@@ -146,7 +157,8 @@ impl Transforms {
         Self {
             rules,
             query_rules,
-            valkey: Valkey::parse(cfg.valkey_url.as_deref().unwrap_or("")),
+            valkey: shared
+                .or_else(|| ValkeyClient::from_legacy_url(cfg.valkey_url.as_deref().unwrap_or(""))),
             fallback_key_env: cfg
                 .fallback_key_env
                 .clone()
@@ -176,12 +188,20 @@ impl Transforms {
             return None;
         }
         let ct = resp_header(req, "content-type").to_ascii_lowercase();
-        let path = req.get("uri").unwrap_or("").split('?').next().unwrap_or("").to_string();
+        let path = req
+            .get("uri")
+            .unwrap_or("")
+            .split('?')
+            .next()
+            .unwrap_or("")
+            .to_string();
         let matching: Vec<&CompiledRule> = self
             .rules
             .iter()
             .filter(|r| {
-                r.backend_matches(backend_id) && r.content_type_matches(&ct) && r.path_matches(&path)
+                r.backend_matches(backend_id)
+                    && r.content_type_matches(&ct)
+                    && r.path_matches(&path)
             })
             .collect();
         if matching.is_empty() {
@@ -194,10 +214,7 @@ impl Transforms {
             .unwrap_or(0);
         // Content-Length pre-check: bigger than every matching rule's
         // max → nothing would apply; don't touch the body.
-        if let Ok(cl) = resp_header(req, "content-length")
-            .trim()
-            .parse::<usize>()
-        {
+        if let Ok(cl) = resp_header(req, "content-length").trim().parse::<usize>() {
             if cl > applicable_size {
                 return None;
             }
@@ -267,7 +284,11 @@ impl Transforms {
     /// Request side — `transform_request_body` parity: every mask rule's
     /// token_re is applied (tokenize → detokenize, encrypt → decrypt).
     /// Some(new_body) only when a token actually resolved.
-    pub async fn detokenize_request(&self, backend_id: Option<i64>, body: &[u8]) -> Option<Vec<u8>> {
+    pub async fn detokenize_request(
+        &self,
+        backend_id: Option<i64>,
+        body: &[u8],
+    ) -> Option<Vec<u8>> {
         if body.is_empty() {
             return None;
         }
@@ -297,12 +318,7 @@ impl Transforms {
                     changed |= c;
                 }
                 "encrypt" => {
-                    if let Some(key) = rule
-                        .rule
-                        .encrypt_key_env
-                        .as_deref()
-                        .and_then(get_aes_key)
-                    {
+                    if let Some(key) = rule.rule.encrypt_key_env.as_deref().and_then(get_aes_key) {
                         let (new, c) = decrypt_tokens(token_re, &work, &key, &rule.rule);
                         work = new;
                         changed |= c;
@@ -322,11 +338,7 @@ impl Transforms {
     /// the wire unescaped (SPEC §6). Params without tokens pass
     /// through byte-verbatim. Some(new_args) only when a token
     /// actually resolved.
-    pub async fn detokenize_query(
-        &self,
-        backend_id: Option<i64>,
-        args: &str,
-    ) -> Option<String> {
+    pub async fn detokenize_query(&self, backend_id: Option<i64>, args: &str) -> Option<String> {
         if args.is_empty() || self.query_rules.is_empty() {
             return None;
         }
@@ -380,11 +392,8 @@ impl Transforms {
                         hit |= c;
                     }
                     "encrypt" => {
-                        if let Some(key) = rule
-                            .rule
-                            .encrypt_key_env
-                            .as_deref()
-                            .and_then(get_aes_key)
+                        if let Some(key) =
+                            rule.rule.encrypt_key_env.as_deref().and_then(get_aes_key)
                         {
                             let (new, c) = decrypt_tokens(token_re, &work, &key, &rule.rule);
                             work = new;
@@ -419,8 +428,13 @@ impl Transforms {
         match rule.rule.token_mode.as_deref().unwrap_or("tokenize") {
             "tokenize" => {
                 let ttl = rule.rule.token_ttl.unwrap_or(3600);
-                self.tokenize_mask(re, body, rule.rule.token_prefix.as_deref().unwrap_or("TOK_"), ttl)
-                    .await
+                self.tokenize_mask(
+                    re,
+                    body,
+                    rule.rule.token_prefix.as_deref().unwrap_or("TOK_"),
+                    ttl,
+                )
+                .await
             }
             "encrypt" => {
                 let env_var = rule.rule.encrypt_key_env.as_deref().unwrap_or("");
@@ -432,8 +446,10 @@ impl Transforms {
                         &key,
                     ),
                     None => {
-                        warn!("transform '{}': encrypt key '{}' unset or <32B — body unmasked",
-                              rule.rule.name, env_var);
+                        warn!(
+                            "transform '{}': encrypt key '{}' unset or <32B — body unmasked",
+                            rule.rule.name, env_var
+                        );
                         body.to_vec()
                     }
                 }
@@ -470,9 +486,13 @@ impl Transforms {
             } else {
                 static LOGGED_NO_KEY: AtomicBool = AtomicBool::new(false);
                 if !LOGGED_NO_KEY.swap(true, Ordering::Relaxed) {
-                    warn!("resp_transform: Valkey unreachable and no fallback key — \
+                    warn!(
+                        "resp_transform: Valkey unreachable and no fallback key — \
                            sensitive data passing through UNMASKED (set {})",
-                          self.fallback_key_env.as_deref().unwrap_or(DEFAULT_FALLBACK_KEY_ENV));
+                        self.fallback_key_env
+                            .as_deref()
+                            .unwrap_or(DEFAULT_FALLBACK_KEY_ENV)
+                    );
                 }
             }
         }
@@ -523,21 +543,29 @@ impl Transforms {
     // -- Valkey wrappers with health-transition logging -------------------
 
     async fn valkey_set(&self, key: &str, val: &str, ttl: u64) -> bool {
-        if !self.valkey.configured() {
+        let Some(valkey) = self.valkey.as_ref() else {
             return false;
-        }
-        let ok = self.valkey.set_ex(key, val, ttl).await;
+        };
+        let ok = valkey.set_ex(key, val, ttl).await;
         self.mark_health(ok);
         ok
     }
 
     async fn valkey_get(&self, key: &str) -> Option<String> {
-        if !self.valkey.configured() {
-            return None;
+        let valkey = self.valkey.as_ref()?;
+        match valkey
+            .command::<Option<String>>(redis::cmd("GET").arg(key))
+            .await
+        {
+            Some(v) => {
+                self.mark_health(true);
+                v
+            }
+            None => {
+                self.mark_health(false);
+                None
+            }
         }
-        let v = self.valkey.get(key).await;
-        self.mark_health(true);
-        v
     }
 
     fn mark_health(&self, ok: bool) {
@@ -568,7 +596,8 @@ impl Transforms {
         if self.cache.len() >= CACHE_MAX_SIZE {
             self.cache.clear(); // best-effort cache, same as the original
         }
-        self.cache.insert(token, (original, Instant::now() + CACHE_TTL));
+        self.cache
+            .insert(token, (original, Instant::now() + CACHE_TTL));
     }
 }
 
@@ -606,10 +635,7 @@ fn aes_decrypt(key: &[u8; 32], encoded: &str) -> Option<Vec<u8>> {
     }
     let cipher = Aes256Gcm::new(&Key::<Aes256Gcm>::try_from(key.as_slice()).ok()?);
     cipher
-        .decrypt(
-            &Nonce::try_from(&combined[..12]).ok()?,
-            &combined[12..],
-        )
+        .decrypt(&Nonce::try_from(&combined[..12]).ok()?, &combined[12..])
         .ok()
 }
 
@@ -662,15 +688,13 @@ fn percent_decode(s: &str) -> String {
     while i < b.len() {
         match b[i] {
             b'+' => out.push(b' '),
-            b'%' if i + 2 < b.len() => {
-                match (hex(b[i + 1]), hex(b[i + 2])) {
-                    (Some(h), Some(l)) => {
-                        out.push(h << 4 | l);
-                        i += 2;
-                    }
-                    _ => out.push(b'%'),
+            b'%' if i + 2 < b.len() => match (hex(b[i + 1]), hex(b[i + 2])) {
+                (Some(h), Some(l)) => {
+                    out.push(h << 4 | l);
+                    i += 2;
                 }
-            }
+                _ => out.push(b'%'),
+            },
             c => out.push(c),
         }
         i += 1;
@@ -690,8 +714,16 @@ fn encode_query_component(s: &str) -> String {
             }
             _ => {
                 out.push('%');
-                out.push(char::from_digit((b >> 4) as u32, 16).unwrap().to_ascii_uppercase());
-                out.push(char::from_digit((b & 0xf) as u32, 16).unwrap().to_ascii_uppercase());
+                out.push(
+                    char::from_digit((b >> 4) as u32, 16)
+                        .unwrap()
+                        .to_ascii_uppercase(),
+                );
+                out.push(
+                    char::from_digit((b & 0xf) as u32, 16)
+                        .unwrap()
+                        .to_ascii_uppercase(),
+                );
             }
         }
     }
@@ -827,7 +859,13 @@ impl Read for Decoder<'_> {
 
 /// Historical `x-` aliases → canonical encoder names.
 fn canonical_encoding(encoding: &str) -> String {
-    let raw = encoding.trim().split(',').next().unwrap_or(encoding).trim().to_ascii_lowercase();
+    let raw = encoding
+        .trim()
+        .split(',')
+        .next()
+        .unwrap_or(encoding)
+        .trim()
+        .to_ascii_lowercase();
     match raw.as_str() {
         "x-gzip" => "gzip".into(),
         "x-deflate" => "deflate".into(),
@@ -939,7 +977,7 @@ mod tests {
         let t = Transforms {
             rules: vec![CompiledRule::compile(r).unwrap()],
             query_rules: vec![],
-            valkey: Valkey::default(),
+            valkey: None,
             fallback_key_env: None,
             cache: DashMap::new(),
             valkey_healthy: AtomicBool::new(true),
@@ -947,8 +985,10 @@ mod tests {
         let _ = &t;
         let body = b"foo=42";
         let re = Regex::new("(foo)=(\\d+)").unwrap();
-        let out = re.replace_all(std::str::from_utf8(body).unwrap(),
-                                 convert_backrefs("$2-$1").as_str());
+        let out = re.replace_all(
+            std::str::from_utf8(body).unwrap(),
+            convert_backrefs("$2-$1").as_str(),
+        );
         assert_eq!(out, "42-foo");
     }
 
@@ -956,12 +996,18 @@ mod tests {
     fn inject_positions() {
         let re = Regex::new("</body>").unwrap();
         let body = b"<html>x</body></html>".to_vec();
-        assert_eq!(inject_at_anchor(&re, "S", "before", &body),
-                   b"<html>xS</body></html>".to_vec());
-        assert_eq!(inject_at_anchor(&re, "S", "after", &body),
-                   b"<html>x</body>S</html>".to_vec());
-        assert_eq!(inject_at_anchor(&re, "S", "replace", &body),
-                   b"<html>xS</html>".to_vec());
+        assert_eq!(
+            inject_at_anchor(&re, "S", "before", &body),
+            b"<html>xS</body></html>".to_vec()
+        );
+        assert_eq!(
+            inject_at_anchor(&re, "S", "after", &body),
+            b"<html>x</body>S</html>".to_vec()
+        );
+        assert_eq!(
+            inject_at_anchor(&re, "S", "replace", &body),
+            b"<html>xS</html>".to_vec()
+        );
         assert_eq!(inject_at_anchor(&re, "S", "bogus", &body), body);
     }
 
@@ -980,13 +1026,15 @@ mod tests {
         let t = Transforms {
             rules: vec![],
             query_rules: vec![],
-            valkey: Valkey::default(), // unconfigured → misses
+            valkey: None, // unconfigured → misses
             fallback_key_env: None,
             cache: DashMap::new(),
             valkey_healthy: AtomicBool::new(true),
         };
         let re = Regex::new(r"TOK_\S{8,512}").unwrap();
-        let (out, changed) = t.detokenize(&re, "TOK_", b"see TOK_deadbeef12345 end").await;
+        let (out, changed) = t
+            .detokenize(&re, "TOK_", b"see TOK_deadbeef12345 end")
+            .await;
         assert!(!changed);
         assert_eq!(out, b"see TOK_deadbeef12345 end".to_vec());
     }
@@ -997,11 +1045,14 @@ mod tests {
         r.detokenize_query = true;
         r.token_prefix = Some("SSN_".into());
         r.token_mode = Some("tokenize".into());
-        Transforms::load(&RespTransformCfg {
-            enabled: true,
-            rules: vec![r],
-            ..Default::default()
-        })
+        Transforms::load(
+            &RespTransformCfg {
+                enabled: true,
+                rules: vec![r],
+                ..Default::default()
+            },
+            None,
+        )
     }
 
     #[tokio::test]
@@ -1090,14 +1141,17 @@ mod tests {
         let t = Transforms {
             rules: vec![compiled],
             query_rules: vec![],
-            valkey: Valkey::default(),
+            valkey: None,
             fallback_key_env: Some(env_var.into()),
             cache: DashMap::new(),
             valkey_healthy: AtomicBool::new(true),
         };
         let body = format!(r#"{{"email":"TOK_{enc}"}}"#);
         let out = t.detokenize_request(None, body.as_bytes()).await.unwrap();
-        assert_eq!(String::from_utf8(out).unwrap(), r#"{"email":"alice@example.com"}"#);
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            r#"{"email":"alice@example.com"}"#
+        );
         std::env::remove_var(env_var);
     }
 }

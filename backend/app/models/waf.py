@@ -44,6 +44,9 @@ class WafRule(Base):
     rate_header = Column(String, nullable=True)
     rate_action = Column(String, default="block")  # block, challenge
     rate_duration_seconds = Column(Integer, default=0)  # 0 = no block duration (sliding window only)
+    # HA shared-state controls for the profile-level deny counter.
+    rate_consistency = Column(String, default="strict", nullable=False)  # strict, local
+    rate_algorithm = Column(String, default="sliding", nullable=False)  # sliding, gcra
     # Fail mode
     fail_open = Column(Boolean, default=False)
     created_at = Column(DateTime, default=utcnow)

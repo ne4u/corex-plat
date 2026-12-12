@@ -1,4 +1,5 @@
 {{- if .Values.valkey.enabled }}
+{{- $haReplicas := and .Values.ha.enabled (gt (int (.Values.valkey.replicas | default 1)) 1) }}
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -7,7 +8,7 @@ metadata:
   labels:
     {{- include "corex-manager.labels" . | nindent 4 }}
 spec:
-  serviceName: valkey
+  serviceName: valkey-headless
   replicas: {{ .Values.valkey.replicas | default 1 }}
   selector:
     matchLabels:
@@ -24,10 +25,10 @@ spec:
       containers:
         - name: valkey
           image: {{ .Values.valkey.image }}
-          {{- if .Values.valkey.password }}
-          args: ["--requirepass", "{{ .Values.valkey.password }}"]
+          {{- if and .Values.valkey.password (not $haReplicas) }}
+          args: ["--requirepass", {{ .Values.valkey.password | quote }}]
           {{- end }}
-          {{- if and .Values.ha.enabled (gt (int (.Values.valkey.replicas | default 1)) 1) }}
+          {{- if $haReplicas }}
           # In HA mode with replicas > 1, pods after the first are replicas.
           # The first pod (ordinal 0) is the primary; others use --replicaof.
           env:
@@ -41,14 +42,19 @@ spec:
             - sh
             - -c
             - |
-              ORDINAL=$${POD_NAME##*-}
-              if [ "$$ORDINAL" = "0" ]; then
-                exec valkey-server --save 60 1 --loglevel warning --maxmemory-policy noeviction \
-                  $${VALKEY_PASSWORD:+--requirepass $$VALKEY_PASSWORD}
+              ORDINAL=${POD_NAME##*-}
+              if [ "$ORDINAL" = "0" ]; then
+                if [ -n "$VALKEY_PASSWORD" ]; then
+                  exec valkey-server --save 60 1 --loglevel warning --maxmemory-policy noeviction --requirepass "$VALKEY_PASSWORD"
+                else
+                  exec valkey-server --save 60 1 --loglevel warning --maxmemory-policy noeviction
+                fi
               else
-                exec valkey-server --save 60 1 --loglevel warning --maxmemory-policy noeviction \
-                  --replicaof valkey-0.valkey.{{ .Release.Namespace }}.svc.cluster.local 6379 \
-                  $${VALKEY_PASSWORD:+--requirepass $$VALKEY_PASSWORD --replicaauth $$VALKEY_PASSWORD}
+                if [ -n "$VALKEY_PASSWORD" ]; then
+                  exec valkey-server --save 60 1 --loglevel warning --maxmemory-policy noeviction --replicaof valkey-0.valkey-headless.{{ include "corex-manager.namespace" . }}.svc.cluster.local 6379 --requirepass "$VALKEY_PASSWORD" --replicaauth "$VALKEY_PASSWORD"
+                else
+                  exec valkey-server --save 60 1 --loglevel warning --maxmemory-policy noeviction --replicaof valkey-0.valkey-headless.{{ include "corex-manager.namespace" . }}.svc.cluster.local 6379
+                fi
               fi
           {{- end }}
           ports:
@@ -91,7 +97,6 @@ spec:
       port: 6379
       targetPort: valkey
       protocol: TCP
-{{- if and .Values.ha.enabled .Values.ha.sentinel.enabled }}
 ---
 # Headless service for Valkey StatefulSet stable DNS names (peer discovery)
 apiVersion: v1
@@ -113,6 +118,7 @@ spec:
       port: 6379
       targetPort: valkey
       protocol: TCP
+{{- if and .Values.ha.enabled .Values.ha.sentinel.enabled }}
 ---
 # Valkey Sentinel — monitors the primary and fails over to a replica
 apiVersion: apps/v1
@@ -123,7 +129,7 @@ metadata:
   labels:
     {{- include "corex-manager.labels" . | nindent 4 }}
 spec:
-  replicas: 1
+  replicas: {{ .Values.ha.sentinel.replicas | default 3 }}
   selector:
     matchLabels:
       app.kubernetes.io/name: corex-manager
@@ -139,20 +145,26 @@ spec:
       containers:
         - name: sentinel
           image: {{ .Values.valkey.image }}
+          env:
+            - name: VALKEY_PASSWORD
+              value: {{ .Values.valkey.password | quote }}
           command:
             - sh
             - -c
             - |
               cat > /tmp/sentinel.conf <<EOF
               port 26379
-              sentinel monitor {{ .Values.ha.sentinel.service }} valkey 6379 {{ .Values.ha.sentinel.quorum }}
+              sentinel resolve-hostnames yes
+              sentinel announce-hostnames yes
+              sentinel monitor {{ .Values.ha.sentinel.service }} valkey-0.valkey-headless.{{ include "corex-manager.namespace" . }}.svc.cluster.local 6379 {{ .Values.ha.sentinel.quorum }}
               sentinel down-after-milliseconds {{ .Values.ha.sentinel.service }} {{ .Values.ha.sentinel.downAfterMilliseconds }}
               sentinel failover-timeout {{ .Values.ha.sentinel.service }} {{ .Values.ha.sentinel.failoverTimeout }}
               sentinel parallel-syncs {{ .Values.ha.sentinel.service }} 1
-              {{- if .Values.valkey.password }}
-              sentinel auth-pass {{ .Values.ha.sentinel.service }} {{ .Values.valkey.password }}
-              {{- end }}
               EOF
+              if [ -n "$VALKEY_PASSWORD" ]; then
+                EP=$(printf '%s' "$VALKEY_PASSWORD" | sed 's/\\/\\\\/g; s/"/\\"/g')
+                printf 'sentinel auth-pass %s "%s"\n' '{{ .Values.ha.sentinel.service }}' "$EP" >> /tmp/sentinel.conf
+              fi
               exec valkey-sentinel /tmp/sentinel.conf
           ports:
             - name: sentinel

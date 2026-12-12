@@ -1,7 +1,6 @@
 """Tests for the shared-zone viewer (Angie /status/ + policy-agent debug API)."""
 
 import pytest
-
 from app.services import stick_tables
 
 
@@ -42,7 +41,7 @@ def _mock_agent(monkeypatch, responses):
         def __exit__(self, *a):
             return False
 
-        def get(self, path):
+        def get(self, path, headers=None):
             resp = responses.get(path)
             if resp is None:
                 raise RuntimeError("agent unreachable")
@@ -56,7 +55,7 @@ def _mock_agent(monkeypatch, responses):
 
             return R()
 
-        def post(self, path, json=None):
+        def post(self, path, json=None, headers=None):
             calls.append((path, json))
 
             class R:
@@ -94,15 +93,27 @@ class TestAgentZones:
         _mock_status(monkeypatch)
         _mock_agent(monkeypatch, {
             "/debug/bans": {"ips": [["1.2.3.4", 55]], "ja4s": [], "keys": []},
-            "/debug/ratelimits": {"entries": [
-                {"ns": "rl", "rule": "r1", "key": "9.9.9.9", "count": 3, "newest_age_secs": 1}
-            ]},
+            "/debug/ratelimits": {
+                "entries": [
+                    {"ns": "rl", "rule": "r1", "key": "9.9.9.9", "count": 3, "newest_age_secs": 1}
+                ],
+                "shared_entries": [
+                    {"ns": "req", "rule": "strict1", "key_hash": "abcdef0123456789", "count": 7, "algorithm": "sliding"},
+                    {"ns": "req", "rule": "gcra1", "key_hash": "0011223344556677", "count": None, "algorithm": "gcra"},
+                ],
+            },
             "/debug/page_protect": {"trusted_ips": [["5.6.7.8", 300]], "live_cxids": 2},
         })
         zones = stick_tables._agent_zones()
         assert zones["agent:bans"]["used"] == 1
         assert zones["agent:bans"]["counters"]["ip:1.2.3.4"] == "expires_in=55s"
         assert zones["agent:rate_limits"]["counters"]["rl|r1|9.9.9.9"].startswith("count=3")
+        assert zones["agent:rate_limits"]["counters"]["shared|req|strict1|abcdef012345"] == (
+            "shared_count=7 algorithm=sliding"
+        )
+        assert zones["agent:rate_limits"]["counters"]["shared|req|gcra1|001122334455"] == (
+            "shared_count=unknown algorithm=gcra"
+        )
         assert zones["agent:beacon_trust"]["counters"]["cxids"] == "2"
 
     def test_agent_unreachable_no_agent_tables(self, monkeypatch):

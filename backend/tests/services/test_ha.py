@@ -18,6 +18,7 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
 from app.services import ha as ha_service
+from app.services import valkey_inspect
 from app.services.ha import HaproxyInstance, _instances_to_str, _parse_instances
 
 # ---------------------------------------------------------------------------
@@ -260,3 +261,24 @@ class TestPushConfigToAll:
                 results = ha_service.push_config_to_all_instances(None, "config text")
                 assert results["corex"]["status"] == "error"
                 assert "network error" in results["corex"]["message"]
+
+
+class TestValkeyHealthConnectionParams:
+    def test_primary_health_host_comes_from_valkey_url(self, monkeypatch):
+        """VALKEY_URL is canonical in Helm; the HA health view must not
+        report/connect using the unrelated discrete default host."""
+        monkeypatch.setattr(
+            ha_service.settings,
+            "VALKEY_URL",
+            "valkey://:secret@valkey-custom.example:6380/2",
+        )
+        monkeypatch.setattr(ha_service, "get_haproxy_instances", lambda db: [])
+        monkeypatch.setattr(ha_service, "is_ha_enabled", lambda db=None: False)
+        monkeypatch.setattr(
+            valkey_inspect,
+            "server_info",
+            lambda: {"role": "master", "available": True, "error": None},
+        )
+
+        health = ha_service.get_ha_health(None)
+        assert health["valkey_nodes"][0]["host"] == "valkey-custom.example"

@@ -48,14 +48,18 @@ Valkey URL
 */}}
 {{- define "corex-manager.valkeyUrl" -}}
 {{- if .Values.valkey.enabled -}}
+{{- $host := "valkey" -}}
+{{- if and .Values.ha.enabled (gt (int (.Values.valkey.replicas | default 1)) 1) -}}
+{{- $host = printf "valkey-0.valkey-headless.%s.svc.cluster.local" (include "corex-manager.namespace" .) -}}
+{{- end -}}
 {{- if .Values.valkey.password -}}
-valkey://:{{ .Values.valkey.password }}@valkey:6379/0
+valkey://:{{ .Values.valkey.password | urlquery | replace "+" "%20" }}@{{ $host }}:6379/0
 {{- else -}}
-valkey://valkey:6379/0
+valkey://{{ $host }}:6379/0
 {{- end -}}
 {{- else -}}
 {{- if .Values.valkey.external.password -}}
-valkey://:{{ .Values.valkey.external.password }}@{{ .Values.valkey.external.host }}:{{ .Values.valkey.external.port | default 6379 }}/0
+valkey://:{{ .Values.valkey.external.password | urlquery | replace "+" "%20" }}@{{ .Values.valkey.external.host }}:{{ .Values.valkey.external.port | default 6379 }}/0
 {{- else -}}
 valkey://{{ .Values.valkey.external.host }}:{{ .Values.valkey.external.port | default 6379 }}/0
 {{- end -}}

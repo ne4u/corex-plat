@@ -47,6 +47,8 @@ class WafRuleBase(BaseModel):
     rate_header: str | None = None
     rate_action: str = "block"
     rate_duration_seconds: int = 0
+    rate_consistency: str = Field(default="strict", pattern="^(strict|local)$")
+    rate_algorithm: str = Field(default="sliding", pattern="^(sliding|gcra)$")
     fail_open: bool = False
 
     @field_validator("rule_set")

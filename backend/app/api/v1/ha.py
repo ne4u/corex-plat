@@ -49,6 +49,12 @@ def update_ha_config(
     returns the new full config.
     """
     ha_service.update_ha_config(db, update.model_dump(exclude_unset=True))
+    # Sentinel topology may have changed: the backend Valkey client must
+    # reconnect through the same effective topology the agent bundle uses,
+    # otherwise CAPTCHA contexts split across two stores.
+    from ...core import valkey_client
+
+    valkey_client.refresh_topology()
     # Regenerate keepalived configs with the new settings
     ha_service.write_keepalived_configs(db)
     return ha_service.get_ha_config(db)

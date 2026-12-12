@@ -18,6 +18,11 @@ class RateLimit(Base):
     burst = Column(Integer, default=20)
     action = Column(String, default="block")  # allow, block, log, tarpit, challenge
     duration_seconds = Column(Integer, default=300)
+    # HA shared-state controls. strict = one shared Valkey counter in
+    # multi-agent HA mode; local = deliberate per-agent counter.
+    consistency = Column(String, default="strict", nullable=False)  # strict, local
+    # sliding = exact trailing-window parity; gcra = O(1) scalable limiter.
+    algorithm = Column(String, default="sliding", nullable=False)  # sliding, gcra
     expression = Column(Text, nullable=True)  # For advanced/waf conditions
     response_code = Column(Integer, nullable=True)
     match_status_code = Column(Integer, nullable=True)  # For response_code type: backend status to count (e.g. 404)

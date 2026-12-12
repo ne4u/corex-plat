@@ -24,7 +24,7 @@
 #   REMOTE_NODE_API_USER=<receiver basic-auth user>
 #   REMOTE_NODE_API_PASSWORD=<receiver basic-auth password>
 #   HAPROXY_INSTANCES=angie=http://angie:9100,angie2=http://angie2:9100
-#   VALKEY_SENTINEL_ENABLED=true
+# Sentinel is enabled automatically by this override; optionally override:
 #   VALKEY_SENTINEL_HOSTS=valkey-sentinel:26379
 #   VALKEY_SENTINEL_SERVICE=mymaster
 # =============================================================================
@@ -139,11 +139,26 @@ services:
     image: valkey/valkey:9-alpine
     volumes:
       - ${DATA_DIR:-./data}/valkey-replica:/data
-    command: sh -c 'valkey-server --save 60 1 --loglevel warning --maxmemory-policy noeviction --replicaof valkey 6379 $${VALKEY_PASSWORD:+--requirepass $$VALKEY_PASSWORD --replicaauth $$VALKEY_PASSWORD}'
+    command:
+      - sh
+      - -c
+      - |
+        if [ -n "$$VALKEY_PASSWORD" ]; then
+          exec valkey-server --save 60 1 --loglevel warning --maxmemory-policy noeviction --replicaof valkey 6379 --requirepass "$$VALKEY_PASSWORD" --replicaauth "$$VALKEY_PASSWORD"
+        else
+          exec valkey-server --save 60 1 --loglevel warning --maxmemory-policy noeviction --replicaof valkey 6379
+        fi
     environment:
       - VALKEY_PASSWORD=${VALKEY_PASSWORD:-}
     healthcheck:
-      test: ["CMD-SHELL", "valkey-cli $${VALKEY_PASSWORD:+-a $$VALKEY_PASSWORD} ping | grep -q PONG"]
+      test:
+        - CMD-SHELL
+        - |
+          if [ -n "$$VALKEY_PASSWORD" ]; then
+            valkey-cli --no-auth-warning -a "$$VALKEY_PASSWORD" ping | grep -q PONG
+          else
+            valkey-cli ping | grep -q PONG
+          fi
       interval: 5s
       timeout: 3s
       retries: 5
@@ -159,9 +174,20 @@ services:
   # -------------------------------------------------------------------------
   valkey-sentinel:
     image: valkey/valkey:9-alpine
-    command: sh -c 'valkey-sentinel /etc/valkey/sentinel.conf'
+    command:
+      - sh
+      - -c
+      - |
+        S=$${VALKEY_SENTINEL_SERVICE:-mymaster}
+        sed "s/mymaster/$$S/g" /etc/valkey/sentinel.conf > /tmp/sentinel.conf
+        if [ -n "$$VALKEY_PASSWORD" ]; then
+          EP=$$(printf '%s' "$$VALKEY_PASSWORD" | sed 's/\\/\\\\/g; s/"/\\"/g')
+          printf 'sentinel auth-pass %s "%s"\n' "$$S" "$$EP" >> /tmp/sentinel.conf
+        fi
+        exec valkey-sentinel /tmp/sentinel.conf
     environment:
       - VALKEY_PASSWORD=${VALKEY_PASSWORD:-}
+      - VALKEY_SENTINEL_SERVICE=${VALKEY_SENTINEL_SERVICE:-mymaster}
     volumes:
       - ./valkey/sentinel.conf:/etc/valkey/sentinel.conf:ro
       - ${DATA_DIR:-./data}/valkey-sentinel:/data
@@ -184,6 +210,8 @@ services:
       - HAPROXY_INSTANCES=${HAPROXY_INSTANCES:-angie=http://angie:9100;angie2=http://angie2:9100}
       - REMOTE_NODE_API_USER=${REMOTE_NODE_API_USER:-}
       - REMOTE_NODE_API_PASSWORD=${REMOTE_NODE_API_PASSWORD:-}
+      # This override always runs policy-agent + policy-agent2.
+      - AGENT_HA_REPLICAS=2
       - VALKEY_SENTINEL_ENABLED=true
       - VALKEY_SENTINEL_HOSTS=${VALKEY_SENTINEL_HOSTS:-valkey-sentinel:26379}
       - VALKEY_SENTINEL_SERVICE=${VALKEY_SENTINEL_SERVICE:-mymaster}

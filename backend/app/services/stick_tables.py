@@ -28,6 +28,7 @@ import httpx
 
 from ..core import valkey_client
 from ..core.config import get_settings
+from .policy_debug import debug_auth_headers
 from .stats import _fetch_status
 
 logger = logging.getLogger(__name__)
@@ -116,7 +117,7 @@ def _agent_url() -> str:
 def _agent_get(path: str) -> Any | None:
     try:
         with httpx.Client(base_url=_agent_url(), timeout=3.0) as c:
-            r = c.get(path)
+            r = c.get(path, headers=debug_auth_headers())
             r.raise_for_status()
             return r.json()
     except Exception as e:
@@ -152,6 +153,18 @@ def _agent_zones() -> dict[str, dict[str, Any]]:
         for e in rl.get("entries") or []:
             counters[f"{e['ns']}|{e['rule']}|{e['key']}"] = (
                 f"count={e['count']} newest_age={e['newest_age_secs']}s")
+        # Strict HA counters are central. The enforcing agent keeps only a
+        # warm local shadow, so an arbitrary replica's local entries are not
+        # a complete zones view. Central metadata deliberately exposes the
+        # key hash rather than user IDs/API keys/header values.
+        for e in rl.get("shared_entries") or []:
+            key_hash = str(e.get("key_hash") or "")[:12]
+            algorithm = e.get("algorithm") or "sliding"
+            count = e.get("count")
+            count_txt = f"shared_count={count}" if count is not None else "shared_count=unknown"
+            counters[f"shared|{e.get('ns')}|{e.get('rule')}|{key_hash}"] = (
+                f"{count_txt} algorithm={algorithm}"
+            )
         zones["agent:rate_limits"] = {
             "type": "agent_ratelimit", "size": 0, "used": len(counters),
             "counters": counters, "agent_table": "ratelimits",
@@ -261,7 +274,7 @@ def clear_table(name: str) -> dict[str, Any]:
         return {"ok": False, "cleared": 0}
     try:
         with httpx.Client(base_url=_agent_url(), timeout=3.0) as c:
-            r = c.post("/debug/clear", json={"table": agent_table})
+            r = c.post("/debug/clear", json={"table": agent_table}, headers=debug_auth_headers())
             r.raise_for_status()
             _invalidate_cache(name)
             return {"ok": True, "cleared": zone["used"]}

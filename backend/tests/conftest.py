@@ -18,6 +18,7 @@ os.environ.setdefault("CAPTCHA_SECRET", "test-secret")
 # with "Read-only file system: '/app'" on macOS host runs.
 test_data_dir = tempfile.mkdtemp(prefix="hpm_test_")
 os.environ["HAPROXY_CONFIG_PATH"] = os.path.join(test_data_dir, "haproxy.cfg")
+os.environ["ANGIE_CONFIG_PATH"] = os.path.join(test_data_dir, "angie.conf")
 os.environ["CERT_DIR"] = os.path.join(test_data_dir, "certs")
 os.environ["API_ARMOR_DIR"] = os.path.join(test_data_dir, "api-armor")
 # GeoIP MMDB paths — expression validation (translate → _resolve_field)

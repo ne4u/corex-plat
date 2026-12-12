@@ -1092,3 +1092,40 @@ def test_exception_order_changes_generated_config(client, db):
     after = policy_agent.generate_bundle(db)
     assert before != after
     assert db.query(WafException).count() == 2
+
+
+def test_waf_rule_ha_rate_controls_roundtrip(client):
+    res = client.post(
+        "/api/v1/waf-rules",
+        json={
+            "name": "ha-rate-controls",
+            "action": "block",
+            "rate_enabled": True,
+            "rate_consistency": "local",
+            "rate_algorithm": "gcra",
+        },
+    )
+    assert res.status_code == 200
+    assert res.json()["rate_consistency"] == "local"
+    assert res.json()["rate_algorithm"] == "gcra"
+
+
+def test_waf_rule_update_rejects_invalid_rate_controls_without_committing(client):
+    res = client.post(
+        "/api/v1/waf-rules",
+        json={"name": "ha-rate-update-guard", "rate_enabled": True, "rate_consistency": "local", "rate_algorithm": "gcra"},
+    )
+    assert res.status_code == 200
+    rid = res.json()["id"]
+    for payload in (
+        {"rate_algorithm": "token"},
+        {"rate_consistency": "sometimes"},
+        {"rate_algorithm": None},
+        {"rate_consistency": None},
+    ):
+        resp = client.put(f"/api/v1/waf-rules/{rid}", json=payload)
+        assert resp.status_code == 422, payload
+    rules = client.get("/api/v1/waf-rules").json()
+    row = next(x for x in rules if x["id"] == rid)
+    assert row["rate_algorithm"] == "gcra"
+    assert row["rate_consistency"] == "local"

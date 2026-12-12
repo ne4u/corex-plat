@@ -19,7 +19,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from .config import get_settings
+from .config import get_settings, valkey_connection_params
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +30,94 @@ _settings = get_settings()
 # function degrades gracefully (returns None / True / passes through) if the
 # client can't connect.
 _client = None
+_client_topology: tuple | None = None
+_topology_cache: tuple[float, tuple] | None = None
+# Effective topology is re-resolved at most this often. The TTL keeps
+# runtime HA-setting changes propagating to every worker without putting
+# a settings query on each cache operation.
+_TOPOLOGY_CACHE_TTL = 5.0
+
+
+def _parse_sentinel_hosts(raw: str) -> list[tuple[str, int]]:
+    hosts = []
+    for chunk in str(raw or "").split(","):
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+        if ":" in chunk:
+            host, port = chunk.rsplit(":", 1)
+            try:
+                hosts.append((host, int(port)))
+                continue
+            except ValueError:
+                pass
+        hosts.append((chunk, 26379))
+    return hosts
+
+
+def _effective_sentinel_topology(refresh: bool = False) -> tuple[bool, tuple, str]:
+    """Resolve ``(enabled, hosts, service)`` exactly like the agent bundle.
+
+    The HA settings endpoint persists Sentinel topology in the database and
+    generated policy-agent bundles follow those database values through
+    ``get_ha_config``. The backend client must resolve the same effective
+    topology — otherwise an operator applying a database-only Sentinel
+    change points agents at one primary while backend CAPTCHA reads keep
+    following the environment-only topology.
+    """
+    global _topology_cache
+    now = time.monotonic()
+    if not refresh and _topology_cache is not None and now - _topology_cache[0] < _TOPOLOGY_CACHE_TTL:
+        return _topology_cache[1]
+
+    enabled = bool(getattr(_settings, "VALKEY_SENTINEL_ENABLED", False))
+    hosts_raw = getattr(_settings, "VALKEY_SENTINEL_HOSTS", "") or ""
+    service = getattr(_settings, "VALKEY_SENTINEL_SERVICE", "mymaster")
+    try:
+        from ..models.auth import Setting
+        from .database import SessionLocal
+
+        with SessionLocal() as db:
+            rows = (
+                db.query(Setting)
+                .filter(
+                    Setting.key.in_(
+                        [
+                            "valkey_sentinel_enabled",
+                            "valkey_sentinel_hosts",
+                            "valkey_sentinel_service",
+                        ]
+                    )
+                )
+                .all()
+            )
+            values = {row.key: row.value for row in rows if row.value is not None}
+        if "valkey_sentinel_enabled" in values:
+            enabled = str(values["valkey_sentinel_enabled"]).lower() in ("true", "1", "yes")
+        if "valkey_sentinel_hosts" in values:
+            hosts_raw = values["valkey_sentinel_hosts"]
+        if "valkey_sentinel_service" in values:
+            service = values["valkey_sentinel_service"]
+    except Exception:
+        # Before migrations (startup leader election) or without a database
+        # the environment topology is the only available source.
+        pass
+
+    topology = (enabled, tuple(_parse_sentinel_hosts(hosts_raw)), str(service or "mymaster"))
+    _topology_cache = (now, topology)
+    return topology
+
+
+def refresh_topology() -> None:
+    """Drop cached topology and client so the next operation reconnects.
+
+    Called when HA settings change; other workers pick the change up within
+    ``_TOPOLOGY_CACHE_TTL`` seconds even without an explicit invalidation.
+    """
+    global _client_topology
+    _effective_sentinel_topology(refresh=True)
+    _client_topology = None
+    _reset_client()
 
 
 def _get_client():
@@ -42,46 +130,54 @@ def _get_client():
     default), the direct ``VALKEY_HOST:VALKEY_PORT`` connection is used,
     preserving the original single-instance behavior.
     """
-    global _client
+    global _client, _client_topology
+    topology = _effective_sentinel_topology()
     if _client is not None:
-        return _client
+        if _client_topology == topology:
+            return _client
+        # The effective topology changed (HA settings applied). Reconnect
+        # rather than keeping a client pinned to the old primary.
+        _reset_client()
 
     try:
         from valkey import Valkey
     except ImportError:
         return None
 
+    host, port, db, password, username = valkey_connection_params(_settings)
+    sentinel_enabled, sentinel_hosts, service_name = topology
+
     # Sentinel mode (HA)
-    if getattr(_settings, "VALKEY_SENTINEL_ENABLED", False):
+    if sentinel_enabled:
         try:
             from valkey.sentinel import Sentinel
 
-            sentinel_hosts_raw = getattr(_settings, "VALKEY_SENTINEL_HOSTS", "") or ""
-            sentinel_hosts = []
-            for chunk in sentinel_hosts_raw.split(","):
-                chunk = chunk.strip()
-                if not chunk:
-                    continue
-                if ":" in chunk:
-                    h, p = chunk.rsplit(":", 1)
-                    sentinel_hosts.append((h, int(p)))
-                else:
-                    sentinel_hosts.append((chunk, 26379))
             if not sentinel_hosts:
                 logger.warning("Sentinel enabled but no hosts configured; falling back to direct")
             else:
-                service_name = getattr(_settings, "VALKEY_SENTINEL_SERVICE", "mymaster")
-                sentinel_password = getattr(_settings, "VALKEY_PASSWORD", None) or None
+                sentinel_password = getattr(_settings, "VALKEY_SENTINEL_PASSWORD", None) or None
+                sentinel_kwargs = (
+                    {
+                        "password": sentinel_password,
+                        "socket_connect_timeout": 1,
+                        "socket_timeout": 1,
+                    }
+                    if sentinel_password
+                    else None
+                )
                 sentinel = Sentinel(
-                    sentinel_hosts,
+                    list(sentinel_hosts),
                     socket_connect_timeout=1,
                     socket_timeout=1,
-                    password=sentinel_password,
+                    sentinel_kwargs=sentinel_kwargs,
+                    password=password,
+                    username=username,
                     decode_responses=True,
                 )
-                client = sentinel.master_for(service_name, db=_settings.VALKEY_DB)
+                client = sentinel.master_for(service_name, db=db)
                 client.ping()
                 _client = client
+                _client_topology = topology
                 return client
         except Exception as e:
             logger.debug("Valkey Sentinel not available: %s", e)
@@ -91,16 +187,18 @@ def _get_client():
     # Direct mode (single-instance or Sentinel fallback)
     try:
         client = Valkey(
-            host=_settings.VALKEY_HOST,
-            port=_settings.VALKEY_PORT,
-            db=_settings.VALKEY_DB,
-            password=_settings.VALKEY_PASSWORD or None,
+            host=host,
+            port=port,
+            db=db,
+            password=password,
+            username=username,
             socket_connect_timeout=1,
             socket_timeout=1,
             decode_responses=True,
         )
         client.ping()
         _client = client
+        _client_topology = topology
         return client
     except Exception as e:
         logger.debug("Valkey not available: %s", e)

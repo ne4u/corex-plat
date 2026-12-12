@@ -21,6 +21,7 @@ import httpx
 
 from ..core import valkey_client
 from ..core.config import get_settings
+from .policy_debug import debug_auth_headers
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -32,14 +33,31 @@ def _agent_url() -> str:
     return getattr(settings, "POLICY_AGENT_DEBUG_URL", "http://policy-agent:9200").rstrip("/")
 
 
+def _shared_policy_state_active() -> bool:
+    """True when agents hydrate/replicate trust through the shared state
+    store. Legacy snapshots must not overwrite one arbitrary replica or
+    extend central TTLs in that mode."""
+    try:
+        from ..core.database import SessionLocal
+        from .policy_agent import shared_policy_state_enabled
+
+        with SessionLocal() as db:
+            return shared_policy_state_enabled(db)
+    except Exception:
+        return False
+
+
 def export_trust_table() -> list[str]:
     """Export the agent's trusted-IP set to Valkey.
 
     Returns the list of trusted IPs (for testing/logging).
     """
+    if _shared_policy_state_active():
+        logger.debug("beacon_trust export skipped: shared HA policy state is authoritative")
+        return []
     try:
         with httpx.Client(base_url=_agent_url(), timeout=3.0) as c:
-            r = c.get("/debug/page_protect")
+            r = c.get("/debug/page_protect", headers=debug_auth_headers())
             r.raise_for_status()
             body = r.json()
     except Exception as e:
@@ -66,6 +84,9 @@ def seed_beacon_trust_table() -> int:
 
     Returns the number of IPs re-seeded.
     """
+    if _shared_policy_state_active():
+        logger.debug("beacon_trust re-seed skipped: shared HA policy state is authoritative")
+        return 0
     ips = valkey_client.cache_get(VALKEY_KEY)
     if not ips or not isinstance(ips, list):
         logger.debug("beacon_trust re-seed: no IPs in Valkey")
@@ -73,7 +94,7 @@ def seed_beacon_trust_table() -> int:
 
     try:
         with httpx.Client(base_url=_agent_url(), timeout=3.0) as c:
-            r = c.post("/debug/page_protect/seed", json={"ips": ips})
+            r = c.post("/debug/page_protect/seed", json={"ips": ips}, headers=debug_auth_headers())
             r.raise_for_status()
             seeded = int(r.json().get("seeded", 0))
     except Exception as e:

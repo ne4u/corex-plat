@@ -18,7 +18,7 @@ export default function RateLimits() {
   const [editing, setEditing] = useState<number | null>(null)
   const [asnDbAvailable, setAsnDbAvailable] = useState(false)
   const [dragOverId, setDragOverId] = useState<number | null>(null)
-  const initialForm = { name: '', listener_id: null as number | null, enabled: true, limit_type: 'basic', events: 100, window_seconds: 60, burst: 0, action: 'block', duration_seconds: 300, expression: '', response_code: '', match_status_code: 404, url_path: '', user_agent: '', waf_event_threshold: 5, waf_window_seconds: 60, waf_block_duration: 900, rate_key: 'src', rate_header: '', log: true, no_log: false }
+  const initialForm = { name: '', listener_id: null as number | null, enabled: true, limit_type: 'basic', events: 100, window_seconds: 60, burst: 0, action: 'block', duration_seconds: 300, consistency: 'strict', algorithm: 'sliding', expression: '', response_code: '', match_status_code: 404, url_path: '', user_agent: '', waf_event_threshold: 5, waf_window_seconds: 60, waf_block_duration: 900, rate_key: 'src', rate_header: '', log: true, no_log: false }
   const [form, setForm] = useState<any>(initialForm)
 
   useEffect(() => {
@@ -31,7 +31,7 @@ export default function RateLimits() {
   }, [])
 
   const openAdd = () => { setEditing(null); setForm(initialForm); setOpen(true) }
-  const openEdit = (r: any) => { setEditing(r.id); setForm({ ...r, rate_key: r.rate_key || 'src', rate_header: r.rate_header || '' }); setOpen(true) }
+  const openEdit = (r: any) => { setEditing(r.id); setForm({ ...r, rate_key: r.rate_key || 'src', rate_header: r.rate_header || '', consistency: r.consistency || 'strict', algorithm: r.algorithm || 'sliding' }); setOpen(true) }
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -133,6 +133,20 @@ export default function RateLimits() {
               </select>
             </div>
             <div>
+              <LabelWithTooltip tooltip={t('pages:rateLimits.tooltips.consistency')} className="label">{t('pages:rateLimits.modal.consistency')}</LabelWithTooltip>
+              <select className="input" value={form.consistency || 'strict'} onChange={e => setForm({ ...form, consistency: e.target.value })}>
+                <option value="strict">{t('pages:rateLimits.modal.consistencyStrict')}</option>
+                <option value="local">{t('pages:rateLimits.modal.consistencyLocal')}</option>
+              </select>
+            </div>
+            <div>
+              <LabelWithTooltip tooltip={t('pages:rateLimits.tooltips.algorithm')} className="label">{t('pages:rateLimits.modal.algorithm')}</LabelWithTooltip>
+              <select className="input" value={form.algorithm || 'sliding'} onChange={e => setForm({ ...form, algorithm: e.target.value })}>
+                <option value="sliding">{t('pages:rateLimits.modal.algorithmSliding')}</option>
+                <option value="gcra">{t('pages:rateLimits.modal.algorithmGcra')}</option>
+              </select>
+            </div>
+            <div>
               <LabelWithTooltip tooltip={t('pages:rateLimits.tooltips.logAction')} className="label">{t('pages:rateLimits.modal.logAction')}</LabelWithTooltip>
               <label className="flex items-center gap-2 mt-2">
                 <input type="checkbox" checked={form.log} onChange={e => setForm({ ...form, log: e.target.checked })} />
@@ -219,6 +233,9 @@ export default function RateLimits() {
                 </div>
               </div>
             </div>
+          )}
+          {form.algorithm === 'gcra' && (
+            <p className="text-xs text-muted-foreground">{t('pages:rateLimits.gcraSemanticNote')}</p>
           )}
           <button className="btn-primary w-full">{t('pages:rateLimits.modal.save')}</button>
         </form>

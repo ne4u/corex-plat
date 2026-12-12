@@ -36,7 +36,9 @@ pub async fn serve(agent: Arc<PolicyAgent>, listen: &str) -> anyhow::Result<()> 
             match l.accept().await {
                 Ok((mut s, _)) => {
                     let a = Arc::clone(&agent);
-                    tokio::spawn(async move { let _ = handle(&mut s, a).await; });
+                    tokio::spawn(async move {
+                        let _ = handle(&mut s, a).await;
+                    });
                 }
                 Err(e) => warn!("debug accept: {e}"),
             }
@@ -49,7 +51,9 @@ pub async fn serve(agent: Arc<PolicyAgent>, listen: &str) -> anyhow::Result<()> 
             match l.accept().await {
                 Ok((mut s, _)) => {
                     let a = Arc::clone(&agent);
-                    tokio::spawn(async move { let _ = handle(&mut s, a).await; });
+                    tokio::spawn(async move {
+                        let _ = handle(&mut s, a).await;
+                    });
                 }
                 Err(e) => warn!("debug accept: {e}"),
             }
@@ -62,14 +66,15 @@ where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     let io_timeout = Duration::from_secs(5);
-    let (method, path, body) = tokio::time::timeout(io_timeout, read_request(s))
+    let (method, path, headers, body) = tokio::time::timeout(io_timeout, read_request(s))
         .await
         .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "read timeout"))??;
-    let (code, payload) = route(&a, &method, &path, &body);
+    let (code, payload) = route(&a, &method, &path, &body, &headers).await;
     let payload = payload.to_string();
     let status = match code {
         200 => "200 OK",
         400 => "400 Bad Request",
+        401 => "401 Unauthorized",
         404 => "404 Not Found",
         _ => "500 Internal Server Error",
     };
@@ -84,7 +89,10 @@ where
 
 /// Minimal request read — request line + headers, then Content-Length
 /// body. Requests here are small JSON; 64KiB cap is generous.
-async fn read_request<S>(s: &mut S) -> std::io::Result<(String, String, Vec<u8>)>
+/// Header names are lowercased for case-insensitive lookup.
+async fn read_request<S>(
+    s: &mut S,
+) -> std::io::Result<(String, String, Vec<(String, String)>, Vec<u8>)>
 where
     S: AsyncRead + Unpin,
 {
@@ -94,7 +102,10 @@ where
     loop {
         let n = s.read(&mut chunk).await?;
         if n == 0 {
-            return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "eof"));
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "eof",
+            ));
         }
         buf.extend_from_slice(&chunk[..n]);
         if let Some(p) = find_head_end(&buf) {
@@ -109,9 +120,17 @@ where
         }
     }
     let head = String::from_utf8_lossy(&buf[..head_end]).into_owned();
-    let mut it = head.split_whitespace();
+    let mut lines = head.lines();
+    let request_line = lines.next().unwrap_or("");
+    let mut it = request_line.split_whitespace();
     let method = it.next().unwrap_or("").to_string();
     let path = it.next().unwrap_or("/").to_string();
+    let headers: Vec<(String, String)> = lines
+        .filter_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            Some((k.trim().to_ascii_lowercase(), v.trim().to_string()))
+        })
+        .collect();
     let clen = head
         .lines()
         .find_map(|l| {
@@ -130,15 +149,69 @@ where
         body.extend_from_slice(&chunk[..n]);
     }
     body.truncate(clen);
-    Ok((method, path, body))
+    Ok((method, path, headers, body))
+}
+
+fn header_value<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|(k, _)| k == name)
+        .map(|(_, v)| v.as_str())
+}
+
+/// Constant-time token comparison — the debug token is a bearer secret,
+/// so byte equality must not short-circuit on length-matched prefixes.
+fn token_eq(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    a.iter().zip(b.iter()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// Extract the presented credential: `Authorization: Bearer <token>` or
+/// the `x-corex-debug-token` header used by simple tooling.
+fn presented_token(headers: &[(String, String)]) -> Option<&str> {
+    if let Some(auth) = header_value(headers, "authorization") {
+        if let Some(token) = auth
+            .strip_prefix("Bearer ")
+            .or_else(|| auth.strip_prefix("bearer "))
+        {
+            return Some(token.trim());
+        }
+    }
+    header_value(headers, "x-corex-debug-token")
+}
+
+fn debug_authorized(a: &PolicyAgent, headers: &[(String, String)]) -> bool {
+    let required = &a.snapshot().raw.debug_api.token;
+    if required.is_empty() {
+        // Legacy bundle without a provisioned token. The control plane
+        // generates a token into every new bundle, so this only covers
+        // not-yet-regenerated pre-auth configurations.
+        return true;
+    }
+    presented_token(headers).is_some_and(|t| token_eq(t, required))
 }
 
 fn find_head_end(buf: &[u8]) -> Option<usize> {
     buf.windows(4).position(|w| w == b"\r\n\r\n").map(|p| p + 4)
 }
 
-fn route(a: &PolicyAgent, method: &str, path: &str, body: &[u8]) -> (u16, Value) {
+async fn route(
+    a: &PolicyAgent,
+    method: &str,
+    path: &str,
+    body: &[u8],
+    headers: &[(String, String)],
+) -> (u16, Value) {
     let path = path.split('?').next().unwrap_or(path);
+    // Every debug endpoint exposes or mutates enforcement state — and in
+    // HA shared-state mode mutations replicate cluster-wide — so the
+    // bearer token gates reads as well as writes.
+    if !debug_authorized(a, headers) {
+        return (401, json!({"status": "error", "message": "unauthorized"}));
+    }
     match (method, path) {
         ("GET", "/debug/stats") => {
             let rt = a.snapshot();
@@ -149,6 +222,7 @@ fn route(a: &PolicyAgent, method: &str, path: &str, body: &[u8]) -> (u16, Value)
                     "bundle_version": rt.raw.version,
                     "bans": {"ips": ips, "ja4s": ja4s, "keys": keys},
                     "rate_limit_keys": a.limits.tracked_keys(),
+                    "shared_state": rt.shared.as_ref().map(|s| s.stats_json()),
                     "agent": "corex-plat-policy",
                 }),
             )
@@ -179,7 +253,14 @@ fn route(a: &PolicyAgent, method: &str, path: &str, body: &[u8]) -> (u16, Value)
                     })
                 })
                 .collect();
-            (200, json!({"entries": entries}))
+            let shared_entries = match &a.snapshot().shared {
+                Some(shared) => shared.rate_entries().await,
+                None => Vec::new(),
+            };
+            (
+                200,
+                json!({"entries": entries, "shared_entries": shared_entries}),
+            )
         }
         ("GET", "/debug/page_protect") => {
             let rt = a.snapshot();
@@ -191,6 +272,7 @@ fn route(a: &PolicyAgent, method: &str, path: &str, body: &[u8]) -> (u16, Value)
                     "trusted_ips": trusted.iter()
                         .map(|(ip, t)| json!([ip.to_string(), t])).collect::<Vec<_>>(),
                     "live_cxids": cxids,
+                    "shared_state": rt.shared.as_ref().map(|s| s.stats_json()),
                 }),
             )
         }
@@ -208,7 +290,23 @@ fn route(a: &PolicyAgent, method: &str, path: &str, body: &[u8]) -> (u16, Value)
                 })
                 .unwrap_or_default();
             let n = rt.page_protect.seed_trusted(&ips);
+            if let Some(shared) = &rt.shared {
+                let ttl = Duration::from_secs(rt.raw.page_protect.beacon.trust_ttl_secs.max(1));
+                for ip in &ips {
+                    shared.publish_trust_ip(*ip, ttl).await;
+                }
+            }
             (200, json!({"status": "ok", "seeded": n}))
+        }
+        ("GET", "/debug/state") => {
+            let rt = a.snapshot();
+            (
+                200,
+                rt.shared
+                    .as_ref()
+                    .map(|s| s.stats_json())
+                    .unwrap_or_else(|| json!({"enabled": false})),
+            )
         }
         ("GET", "/debug/health") => {
             let snap = a.health.snapshot();
@@ -251,15 +349,48 @@ fn route(a: &PolicyAgent, method: &str, path: &str, body: &[u8]) -> (u16, Value)
             match j.get("table").and_then(Value::as_str) {
                 Some("bans") => {
                     a.bans.clear_all();
-                    (200, json!({"status": "ok", "cleared": "bans"}))
+                    let central_ok = match &rt.shared {
+                        Some(shared) => shared.clear_bans().await,
+                        None => true,
+                    };
+                    if central_ok {
+                        (200, json!({"status": "ok", "cleared": "bans"}))
+                    } else {
+                        (
+                            503,
+                            json!({"status": "error", "message": "local bans cleared; shared state unavailable"}),
+                        )
+                    }
                 }
                 Some("ratelimits") => {
                     a.limits.clear_all();
-                    (200, json!({"status": "ok", "cleared": "ratelimits"}))
+                    let central_ok = match &rt.shared {
+                        Some(shared) => shared.clear_ratelimits().await,
+                        None => true,
+                    };
+                    if central_ok {
+                        (200, json!({"status": "ok", "cleared": "ratelimits"}))
+                    } else {
+                        (
+                            503,
+                            json!({"status": "error", "message": "local rate limits cleared; shared state unavailable"}),
+                        )
+                    }
                 }
                 Some("trusted") | Some("beacon_trust") => {
                     rt.page_protect.clear_trusted();
-                    (200, json!({"status": "ok", "cleared": "trusted"}))
+                    let central_ok = match &rt.shared {
+                        Some(shared) => shared.clear_trusted().await,
+                        None => true,
+                    };
+                    if central_ok {
+                        (200, json!({"status": "ok", "cleared": "trusted"}))
+                    } else {
+                        (
+                            503,
+                            json!({"status": "error", "message": "local trusted IPs cleared; shared state unavailable"}),
+                        )
+                    }
                 }
                 _ => (
                     400,
@@ -280,5 +411,48 @@ fn ns_str(ns: Ns) -> &'static str {
         Ns::Req => "req",
         Ns::WafEvents => "waf",
         Ns::RespCode => "resp_code",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn headers(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn token_eq_is_exact() {
+        assert!(token_eq("secret", "secret"));
+        assert!(!token_eq("secret", "secreu"));
+        assert!(!token_eq("secret", "secre"));
+        assert!(!token_eq("secret", "secret "));
+        assert!(!token_eq("", "x"));
+    }
+
+    #[test]
+    fn presented_token_bearer_and_header_forms() {
+        let h = headers(&[("authorization", "Bearer abc123")]);
+        assert_eq!(presented_token(&h), Some("abc123"));
+        let h = headers(&[("authorization", "bearer abc123")]);
+        assert_eq!(presented_token(&h), Some("abc123"));
+        let h = headers(&[("x-corex-debug-token", "tok")]);
+        assert_eq!(presented_token(&h), Some("tok"));
+        let h = headers(&[("authorization", "Basic abc123")]);
+        assert_eq!(presented_token(&h), None);
+        let h = headers(&[]);
+        assert_eq!(presented_token(&h), None);
+    }
+
+    #[test]
+    fn header_lookup_is_case_insensitive_through_lowercase_storage() {
+        // read_request lowercases header names at parse time.
+        let h = headers(&[("authorization", "Bearer x")]);
+        assert_eq!(header_value(&h, "authorization"), Some("Bearer x"));
+        assert_eq!(header_value(&h, "content-length"), None);
     }
 }

@@ -80,6 +80,29 @@ postgres:
 
 The same pattern applies to `valkey`.
 
+When `ha.enabled=true` and `ha.sentinel.enabled=true`, the chart deploys a
+Valkey primary/replica StatefulSet plus Sentinel. The API emits a Sentinel-
+aware `state_store` in the policy bundle; strict rate counters, post-trip
+bans, and Page-Protect trust/cxid state replicate through Valkey across
+policy agents. The chart defaults to three Sentinel pods when Sentinel is
+enabled; keep `ha.sentinel.quorum` at 2 for production (the chart value
+remains 1 for small/local clusters). `env.POLICY_STATE_SHARED` defaults to `auto`; set it to
+`never` to restore memory-only policy state. Rules marked `local` remain
+per-agent by design. Valkey replication is asynchronous, so Sentinel
+failover can lose very recent writes; this state is short-lived enforcement
+state rather than a zero-loss store. Size Valkey memory for strict sliding
+counters and keep the policy dataset `noeviction`. If replicas are enabled
+without Sentinel, the direct endpoint is pinned to the initial primary pod's
+stable headless-service DNS name so writes are not load-balanced onto
+read-only replicas; that mode does not provide automatic Valkey failover.
+
+**Upgrade note:** the Valkey StatefulSet now uses the dedicated
+`valkey-headless` governing service, which is required for stable pod DNS.
+`spec.serviceName` is immutable in Kubernetes, so existing releases with an
+in-chart Valkey StatefulSet must recreate that StatefulSet during upgrade
+(its PVCs can be retained). Plan a maintenance window and treat in-memory
+CAPTCHA/token/policy state as disposable or export it before recreation.
+
 ## Quick Start
 
 ### Prerequisites

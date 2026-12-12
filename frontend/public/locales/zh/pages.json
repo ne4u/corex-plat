@@ -1389,7 +1389,13 @@
         "enabled": "已启用",
         "save": "保存",
         "lastUpdated": "最后更新：",
-        "lastError": "最后错误："
+        "lastError": "最后错误：",
+        "rateConsistency": "HA 一致性",
+        "rateConsistencyStrict": "严格 — 在 HA 中共享",
+        "rateConsistencyLocal": "本地 — 每个代理",
+        "rateAlgorithm": "算法",
+        "rateAlgorithmSliding": "滑动窗口（精确）",
+        "rateAlgorithmGcra": "GCRA（可扩展）"
       },
       "ruleSet": {
         "crs": "OWASP CRS",
@@ -1397,7 +1403,8 @@
         "remote": "远程"
       },
       "challengeNote": "挑战有效时长在<a href=\"/captcha\">CAPTCHA页面</a>中全局配置。",
-      "blockDurationPlaceholder": "0 = 不阻止"
+      "blockDurationPlaceholder": "0 = 不阻止",
+      "gcraSemanticNote": "GCRA 使用恒定内存且扩展性更好，但它是 leaky-bucket 风格的近似，而不是对 trailing window 内 WAF 拒绝事件的精确计数。"
     },
     "exceptions": {
       "title": "例外",
@@ -1569,7 +1576,9 @@
       "exConditionVariable": "可选——仅当此请求变量匹配时才应用例外，例如 REQUEST_URI 或 REQUEST_HEADERS:Host。",
       "exConditionOperator": "如何将条件变量与值进行比较。",
       "exConditionValue": "条件变量必须匹配的值，例如 /api/ 或 IP 地址。",
-      "exDescription": "关于此例外的人类可读备注。"
+      "exDescription": "关于此例外的人类可读备注。",
+      "rateConsistency": "在多代理 HA 模式下，严格规则使用一个共享的 Valkey 计数器。本地规则有意保留每个代理独立的计数器。触发后的封禁在 HA 模式下仍会复制。",
+      "rateAlgorithm": "滑动窗口保留精确的 trailing-window 语义。GCRA 为获得更好的扩展性，每个键只存储一个值，但使用 leaky-bucket 风格的速率语义。"
     },
     "errors": {
       "exportFailed": "导出WAF规则失败",
@@ -1796,7 +1805,13 @@
       "blockDuration": "阻止持续时间",
       "matchStatusCode": "匹配状态码",
       "blockStatusCode": "阻止状态码",
-      "save": "保存"
+      "save": "保存",
+      "consistency": "HA 一致性",
+      "consistencyStrict": "严格 — 在 HA 中共享",
+      "consistencyLocal": "本地 — 每个代理",
+      "algorithm": "算法",
+      "algorithmSliding": "滑动窗口（精确）",
+      "algorithmGcra": "GCRA（可扩展）"
     },
     "responseCodeDescription": "阻止在{{window}}秒内收到超过{{events}}个状态为{{statusCode}}响应的客户端。计数器在响应阶段（后端回复后）递增，因此只计算实际的后端响应。",
     "tooltips": {
@@ -1820,8 +1835,11 @@
       "matchStatusCode": "递增计数器的后端状态码，例如 `404`。",
       "blockStatusCode": "达到限制时返回给客户端的状态码。",
       "rateKey": "按维度计算请求：源IP、用户ID、头部、路径或ASN（需要MaxMind ASN数据库）。只有基本、高级和WAF触发类型支持非src键；响应码始终按源IP计算。",
-      "rateHeader": "当速率键设为header/user_id时包含用户ID或API密钥的头部。"
-    }
+      "rateHeader": "当速率键设为header/user_id时包含用户ID或API密钥的头部。",
+      "consistency": "在多代理 HA 模式下，严格规则使用一个共享的 Valkey 计数器。本地规则有意保留每个代理独立的计数器。触发后的封禁在 HA 模式下仍会复制。",
+      "algorithm": "滑动窗口保留精确的 trailing-window 语义。GCRA 为获得更好的扩展性，每个键只存储一个值，但使用 leaky-bucket 风格的速率语义。"
+    },
+    "gcraSemanticNote": "GCRA 使用恒定内存且扩展性更好，但它是 leaky-bucket 风格的近似，而不是对 trailing window 内事件的精确计数。"
   },
   "redirects": {
     "redirects": "重定向",
