@@ -40,7 +40,7 @@ FROM debian:trixie-slim
 # itself never inherits its environment into children; these binaries merely
 # make allowlisted `node`/`python3`/`npx` stdio servers usable in the image.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates libssl3t64 nodejs npm python3 python3-pip \
+    ca-certificates libssl3t64 nodejs npm python3 python3-pip python-is-python3 \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --system --gid 10001 mcp \
     && useradd --system --uid 10001 --gid mcp --home /app --shell /usr/sbin/nologin mcp

@@ -162,7 +162,7 @@ struct StdioProcess {
     stdin: Mutex<ChildStdin>,
     next_id: AtomicI64,
     pending: Arc<SyncMutex<HashMap<i64, tokio::sync::oneshot::Sender<Value>>>>,
-    initialized: AtomicBool,
+    initialized: Arc<AtomicBool>,
 }
 
 impl StdioProcess {
@@ -298,7 +298,7 @@ impl StdioProcess {
             stdin: Mutex::new(stdin),
             next_id: AtomicI64::new(1),
             pending,
-            initialized: AtomicBool::new(false),
+            initialized,
         }))
     }
 
@@ -768,6 +768,12 @@ def handle(msg):
             sys.stdout.write("x" * (1024 * 1024 + 10) + "\n")
             sys.stdout.flush()
         return
+    elif method == "noisy_stderr":
+        # Far larger than a typical OS pipe buffer. If the parent stops
+        # draining stderr, this write blocks before the JSON response.
+        sys.stderr.write("noise\n" * 40000)
+        sys.stderr.flush()
+        out = {"jsonrpc":"2.0","id":msg["id"],"result":{"done":True}}
     else:
         out = {"jsonrpc":"2.0","id":msg["id"],"result":{}}
     write_json(out)
@@ -852,6 +858,26 @@ for line in sys.stdin:
         std::env::remove_var("VALKEY_PASSWORD");
         std::env::remove_var("LD_PRELOAD");
         std::env::remove_var("NODE_OPTIONS");
+    }
+
+    #[tokio::test]
+    async fn stdio_chatty_stderr_is_drained_without_blocking_response() {
+        let Some((dir, server)) = write_stdio_fixture("stderr") else {
+            eprintln!("python3 unavailable; skipping stdio integration test");
+            return;
+        };
+        let manager = ProcessManager::new();
+        let req = serde_json::json!({"jsonrpc":"2.0","id":30,"method":"noisy_stderr","params":{}});
+        let (_, resp) = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            manager.send_request(&server, &req),
+        )
+        .await
+        .expect("chatty stderr must not deadlock the child");
+        assert_eq!(resp["id"], 30);
+        assert_eq!(resp["result"]["done"], true);
+        manager.shutdown_all().await;
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

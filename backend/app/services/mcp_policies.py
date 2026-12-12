@@ -366,7 +366,11 @@ def build_policy_builder_metadata(db: Session, team_ids: list[int]) -> dict[str,
             for resource in catalog.get("resources", []):
                 uri = resource.get("uri") if isinstance(resource, dict) else None
                 if uri:
-                    resources.append(_wrap_resource_uri(namespace, uri))
+                    # Policy evaluation intentionally uses the upstream resource
+                    # URI after the gateway strips its external mcp://namespace/
+                    # transport wrapper. The picker must emit that same canonical
+                    # value; namespace disambiguation belongs in mcp.server.
+                    resources.append(uri)
             for prompt in catalog.get("prompts", []):
                 name = prompt.get("name") if isinstance(prompt, dict) else None
                 if name:

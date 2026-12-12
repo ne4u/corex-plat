@@ -15,6 +15,7 @@ import hashlib
 import json
 import logging
 import os
+import stat
 from datetime import UTC
 
 from sqlalchemy.orm import Session
@@ -449,8 +450,9 @@ def _sign_bundle(bundle: dict) -> dict:
     """
     if not has_secrets_key():
         return bundle
-    from .mcp_secrets import canonical_bundle_json, sign_bundle_aesgcm
+    from .mcp_secrets import canonical_bundle_json, normalize_bundle_json_numbers, sign_bundle_aesgcm
 
+    bundle = normalize_bundle_json_numbers(bundle)
     bundle.pop("_sig", None)
     bundle.pop("_signature", None)
     bundle["_sig"] = sign_bundle_aesgcm(canonical_bundle_json(bundle))
@@ -488,12 +490,38 @@ def _secure_shared_mcp_dir(config_dir: str) -> None:
         os.chown(config_dir, -1, MCP_GATEWAY_GROUP_ID)
         os.chmod(config_dir, 0o2770)
         for name in ("events.ndjson", "events.ndjson.1"):
-            path = os.path.join(config_dir, name)
-            if os.path.exists(path):
-                os.chown(path, -1, MCP_GATEWAY_GROUP_ID)
-                os.chmod(path, 0o660)
+            _secure_shared_file_no_follow(os.path.join(config_dir, name), MCP_GATEWAY_GROUP_ID)
     except OSError as e:
         logger.warning("Failed to normalize MCP shared directory permissions: %s", e)
+
+
+def _secure_shared_file_no_follow(path: str, gid: int) -> None:
+    """Normalize one event-log file without following symlinks or hard links.
+
+    The shared directory is writable by the non-root gateway uid. Opening with
+    O_NOFOLLOW and then using fchown/fchmod ensures a replaced symlink cannot
+    make the root-owned backend chmod/chown an arbitrary host file. Skipping
+    multi-linked regular files avoids the same ambiguity for hard links.
+    """
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except FileNotFoundError:
+        return
+    except OSError as e:
+        logger.warning("Skipping insecure MCP event log path %s: %s", path, e)
+        return
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            logger.warning("Skipping insecure MCP event log path %s: not a single-link regular file", path)
+            return
+        if hasattr(os, "fchown"):
+            os.fchown(fd, -1, gid)
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, 0o660)
+    finally:
+        os.close(fd)
 
 
 def write_config_bundle(db: Session) -> str:

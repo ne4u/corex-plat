@@ -16,6 +16,15 @@ pub struct ValkeyClient {
     conn: ConnectionManager,
 }
 
+/// Credential identity inputs used for the pipelined revocation check.
+#[derive(Clone, Copy)]
+pub struct RevocationContext<'a> {
+    pub identity_id: i64,
+    pub jti: Option<&'a str>,
+    pub token_iat: Option<i64>,
+    pub pat_prefix: Option<&'a str>,
+}
+
 /// Results of [`ValkeyClient::session_bundle`].
 pub struct SessionBundle {
     pub session_json: Option<String>,
@@ -23,6 +32,42 @@ pub struct SessionBundle {
     pub jti_revoked: bool,
     /// Post-increment per-tool rate-limit count (when a limit was configured).
     pub rl_count: Option<i64>,
+}
+
+/// Evaluate an identity revocation marker for one credential.
+///
+/// Current markers are JSON: `{"ts": <epoch>, "pat_prefix": "mcp_..."}`.
+/// The timestamp is the revocation cutoff for JWTs (compared with `iat`).
+/// PATs do not carry an issuance time, so their unguessable prefix acts as the
+/// token generation: only the prefix active at revocation time is rejected,
+/// allowing a rotated replacement PAT after the operator explicitly revokes the
+/// old one. Legacy numeric markers are retained for migration and conservatively
+/// reject credentials that cannot prove they were issued after the cutoff.
+fn identity_revoked_by_marker(
+    marker: &str,
+    token_iat: Option<i64>,
+    pat_prefix: Option<&str>,
+) -> bool {
+    if let Ok(ts) = marker.parse::<f64>() {
+        return token_iat.map(|iat| (iat as f64) <= ts).unwrap_or(true);
+    }
+
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(marker) {
+        if let Some(prefix) = pat_prefix {
+            let revoked_prefix = value.get("pat_prefix").and_then(|v| v.as_str());
+            return revoked_prefix == Some(prefix);
+        }
+        let ts = value
+            .get("ts")
+            .and_then(|v| v.as_f64().or_else(|| v.as_str()?.parse::<f64>().ok()));
+        return ts
+            .map(|ts| token_iat.map(|iat| (iat as f64) <= ts).unwrap_or(true))
+            // A structured marker without a usable cutoff is still a marker.
+            .unwrap_or(true);
+    }
+
+    // A present but malformed cutoff is still a revocation marker.
+    true
 }
 
 impl ValkeyClient {
@@ -157,9 +202,7 @@ impl ValkeyClient {
         &self,
         session_id: Option<&str>,
         session_ttl_seconds: u64,
-        identity_id: i64,
-        jti: Option<&str>,
-        token_iat: Option<i64>,
+        revocation: RevocationContext<'_>,
         rl: Option<(&str, u64)>,
     ) -> Result<SessionBundle, redis::RedisError> {
         let mut pipe = redis::pipe();
@@ -177,16 +220,18 @@ impl ValkeyClient {
             i
         });
 
-        // GET (rather than EXISTS) the revocation timestamp so JWTs issued
-        // after an identity-level revocation can be accepted when the identity
-        // is re-enabled. Tokens without a trustworthy iat (notably PATs) stay
-        // revoked while the marker exists.
-        pipe.cmd("GET")
-            .arg(Self::key(&format!("rev:identity:{identity_id}")));
+        // GET (rather than EXISTS) the structured revocation marker so JWTs
+        // issued after the cutoff and PATs rotated to a new random prefix can
+        // be accepted when the identity is re-enabled. Legacy numeric markers
+        // retain the conservative no-iat behavior.
+        pipe.cmd("GET").arg(Self::key(&format!(
+            "rev:identity:{}",
+            revocation.identity_id
+        )));
         let rev_idx = next;
         next += 1;
 
-        let jti_idx = jti.map(|j| {
+        let jti_idx = revocation.jti.map(|j| {
             pipe.cmd("EXISTS").arg(Self::key(&format!("rev:jti:{j}")));
             let i = next;
             next += 1;
@@ -210,17 +255,13 @@ impl ValkeyClient {
         let results: Vec<redis::Value> = pipe.query_async(&mut conn).await?;
         let get_i64 = |i: usize| -> i64 { redis::from_redis_value(&results[i]).unwrap_or(0) };
 
-        let rev_ts: Option<String> = redis::from_redis_value(&results[rev_idx]).unwrap_or(None);
-        let identity_revoked = match rev_ts.as_deref().map(str::parse::<f64>) {
-            Some(Ok(ts)) => token_iat
-                .map(|iat| (iat as f64) <= ts)
-                // No iat means there is no way to prove the credential predates
-                // or postdates the revocation; fail closed while the marker exists.
-                .unwrap_or(true),
-            // A present but malformed cutoff is still a revocation marker.
-            Some(Err(_)) => true,
-            None => false,
-        };
+        let rev_marker: Option<String> = redis::from_redis_value(&results[rev_idx]).unwrap_or(None);
+        let identity_revoked = rev_marker
+            .as_deref()
+            .map(|marker| {
+                identity_revoked_by_marker(marker, revocation.token_iat, revocation.pat_prefix)
+            })
+            .unwrap_or(false);
 
         Ok(SessionBundle {
             session_json: sess_idx
@@ -570,9 +611,12 @@ mod tests {
             .session_bundle(
                 Some("s1"),
                 3600,
-                9,
-                Some("j1"),
-                Some(50),
+                RevocationContext {
+                    identity_id: 9,
+                    jti: Some("j1"),
+                    token_iat: Some(50),
+                    pat_prefix: None,
+                },
                 Some(("9:tool", 60)),
             )
             .await
@@ -586,9 +630,12 @@ mod tests {
             .session_bundle(
                 Some("s1"),
                 3600,
-                9,
-                Some("j1"),
-                Some(50),
+                RevocationContext {
+                    identity_id: 9,
+                    jti: Some("j1"),
+                    token_iat: Some(50),
+                    pat_prefix: None,
+                },
                 Some(("9:tool", 60)),
             )
             .await
@@ -598,12 +645,32 @@ mod tests {
         // A JWT issued after the revocation cutoff is accepted again; a token
         // without iat (PAT-style) remains revoked while the marker exists.
         let newer = client
-            .session_bundle(None, 3600, 9, Some("j2"), Some(150), None)
+            .session_bundle(
+                None,
+                3600,
+                RevocationContext {
+                    identity_id: 9,
+                    jti: Some("j2"),
+                    token_iat: Some(150),
+                    pat_prefix: None,
+                },
+                None,
+            )
             .await
             .unwrap();
         assert!(!newer.identity_revoked);
         let no_iat = client
-            .session_bundle(None, 3600, 9, None, None, None)
+            .session_bundle(
+                None,
+                3600,
+                RevocationContext {
+                    identity_id: 9,
+                    jti: None,
+                    token_iat: None,
+                    pat_prefix: None,
+                },
+                None,
+            )
             .await
             .unwrap();
         assert!(no_iat.identity_revoked);
@@ -624,10 +691,93 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn structured_revocation_marker_allows_rotated_pat_only() {
+        let (client, fake) = spawn_fake().await;
+        seed(
+            &fake,
+            "rev:identity:9",
+            r#"{"ts":100.0,"pat_prefix":"mcp_old"}"#,
+        );
+
+        let old_pat = client
+            .session_bundle(
+                None,
+                3600,
+                RevocationContext {
+                    identity_id: 9,
+                    jti: None,
+                    token_iat: None,
+                    pat_prefix: Some("mcp_old"),
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(old_pat.identity_revoked);
+
+        let rotated_pat = client
+            .session_bundle(
+                None,
+                3600,
+                RevocationContext {
+                    identity_id: 9,
+                    jti: None,
+                    token_iat: None,
+                    pat_prefix: Some("mcp_new"),
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(!rotated_pat.identity_revoked);
+
+        let old_jwt = client
+            .session_bundle(
+                None,
+                3600,
+                RevocationContext {
+                    identity_id: 9,
+                    jti: None,
+                    token_iat: Some(50),
+                    pat_prefix: None,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(old_jwt.identity_revoked);
+        let new_jwt = client
+            .session_bundle(
+                None,
+                3600,
+                RevocationContext {
+                    identity_id: 9,
+                    jti: None,
+                    token_iat: Some(150),
+                    pat_prefix: None,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(!new_jwt.identity_revoked);
+    }
+
+    #[tokio::test]
     async fn session_bundle_without_session_only_checks_revocation() {
         let (client, fake) = spawn_fake().await;
         let b = client
-            .session_bundle(None, 3600, 7, None, None, None)
+            .session_bundle(
+                None,
+                3600,
+                RevocationContext {
+                    identity_id: 7,
+                    jti: None,
+                    token_iat: None,
+                    pat_prefix: None,
+                },
+                None,
+            )
             .await
             .unwrap();
         assert!(b.session_json.is_none());
@@ -652,7 +802,7 @@ mod tests {
         );
         let store = SessionStore::new(Some(client));
         let check = store
-            .fetch_bundle(Some("ok"), 1, None, None, Some(("1:t", 60)))
+            .fetch_bundle(Some("ok"), 1, None, None, None, Some(("1:t", 60)))
             .await;
         assert_eq!(check.data.unwrap().identity_id, 1);
         assert!(!check.revoked);
@@ -663,7 +813,9 @@ mod tests {
     async fn fetch_bundle_missing_session_returns_none() {
         let (client, _fake) = spawn_fake().await;
         let store = SessionStore::new(Some(client));
-        let check = store.fetch_bundle(Some("nope"), 1, None, None, None).await;
+        let check = store
+            .fetch_bundle(Some("nope"), 1, None, None, None, None)
+            .await;
         assert!(check.data.is_none());
         assert!(!check.revoked);
     }

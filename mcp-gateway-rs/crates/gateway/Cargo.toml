@@ -31,6 +31,7 @@ base64 = { workspace = true }
 sha2 = { workspace = true }
 futures = { workspace = true }
 url = { workspace = true }
+ipnet = { workspace = true }
 
 [[bin]]
 name = "mcp-gateway"

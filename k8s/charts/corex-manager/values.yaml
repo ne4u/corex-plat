@@ -243,6 +243,11 @@ mcpGateway:
   adminToken: ""
   # -- RUST_LOG level for the gateway container
   rustLog: "info"
+  # -- Proxy peers allowed to supply X-Forwarded-For. Pod-local Angie is the
+  # safe chart default; external ingress paths may need a different CIDR list.
+  trustedProxyCidrs: "127.0.0.1/32,::1/128"
+  # -- Additional trusted XFF proxy hops to discard from the right side
+  xffTrustedHops: "0"
   resources:
     requests:
       cpu: 50m

@@ -2,6 +2,7 @@
 
 import json
 
+import pytest
 from app.models.security import (
     AsnList,
     AsnListEntry,
@@ -107,12 +108,69 @@ def test_canonical_json_preserves_utf8_like_serde_json():
     assert canonical_bundle_json(payload) == '{"a":{"b":1},"z":"é🚀"}'.encode()
 
 
+def test_custom_dlp_and_guardrail_regex_are_validated_on_save(client):
+    client.post("/api/v1/mcp/teams", json={"name": "Regex Team", "slug": "regex-team"})
+    tid = client.get("/api/v1/mcp/teams").json()[0]["id"]
+
+    bad_dlp = {
+        "team_id": tid,
+        "name": "bad-dlp",
+        "detector": "custom",
+        "find_regex": r"(?<=token)secret",
+    }
+    resp = client.post("/api/v1/mcp/dlp-rules", json=bad_dlp)
+    assert resp.status_code == 400
+    assert "lookbehind" in resp.json()["detail"]
+
+    bad_guardrail = {
+        "team_id": tid,
+        "name": "bad-gr",
+        "pack": "custom",
+        "find_regex": r"(unclosed",
+    }
+    resp = client.post("/api/v1/mcp/guardrails", json=bad_guardrail)
+    assert resp.status_code == 400
+    assert "Invalid regex" in resp.json()["detail"]
+
+    good_dlp = dict(bad_dlp, name="good-dlp", find_regex=r"(password|secret)")
+    resp = client.post("/api/v1/mcp/dlp-rules", json=good_dlp)
+    assert resp.status_code == 200
+    rid = resp.json()["id"]
+    resp = client.put(f"/api/v1/mcp/dlp-rules/{rid}", json={"find_regex": r"(?=secret)"})
+    assert resp.status_code == 400
+    assert "lookahead" in resp.json()["detail"]
+    resp = client.put(f"/api/v1/mcp/dlp-rules/{rid}", json={"find_regex": r"token\Z"})
+    assert resp.status_code == 400
+    assert "end anchor" in resp.json()["detail"]
+
+
+def test_signed_bundle_uses_serde_float_spelling_and_rejects_nonfinite(monkeypatch):
+    from app.services import mcp_config
+    from app.services.mcp_secrets import canonical_bundle_json, normalize_bundle_json_numbers
+
+    monkeypatch.setattr(mcp_config.settings, "MCP_SECRETS_KEY", "test-signing-key")
+    signed = mcp_config._sign_bundle({"servers": [], "limit": 5.0, "nested": [1.0, "x"]})
+    assert isinstance(signed["limit"], float)
+    assert isinstance(signed["nested"][0], float)
+    assert b'"limit":5.0' in canonical_bundle_json(signed)
+
+    # serde_json/zmij spelling differs from Python json.dumps at the
+    # fixed/scientific cutoff and in exponent zero padding.
+    assert canonical_bundle_json({"small": 1e-5, "tiny": 1e-6, "large": 1e20}) == (
+        b'{"large":1e+20,"small":0.00001,"tiny":1e-6}'
+    )
+    assert canonical_bundle_json({"fraction": 1.5}) == b'{"fraction":1.5}'
+    with pytest.raises(ValueError, match="finite"):
+        normalize_bundle_json_numbers({"bad": float("nan")})
+
+
 class _FakeValkey:
     def __init__(self):
         self.values = {}
 
-    def scan_iter(self, pattern):
-        prefix = pattern[:-1] if pattern.endswith("*") else pattern
+    def scan_iter(self, match="*", count=100):
+        assert count == 200
+        prefix = match[:-1] if match.endswith("*") else match
         return [key for key in list(self.values) if key.startswith(prefix)]
 
     def get(self, key):
@@ -164,16 +222,45 @@ def test_sessions_use_rust_gateway_keys_and_normalize_shape(client, monkeypatch)
     assert "mcp:gw:sess:abc123" not in fake.values
 
 
+def test_delete_identity_preserves_revoked_pat_generation(client, monkeypatch):
+    from app.api.v1 import mcp as mcp_api
+
+    client.post("/api/v1/mcp/teams", json={"name": "Identity Team", "slug": "identity-team"})
+    tid = client.get("/api/v1/mcp/teams").json()[0]["id"]
+    resp = client.post(
+        "/api/v1/mcp/identities",
+        json={"team_id": tid, "name": "bot", "kind": "pat", "enabled": True},
+    )
+    assert resp.status_code == 200
+    iid = resp.json()["id"]
+    resp = client.post(f"/api/v1/mcp/identities/{iid}/tokens")
+    assert resp.status_code == 200
+    prefix = resp.json()["prefix"]
+
+    fake = _FakeValkey()
+    monkeypatch.setattr(mcp_api, "get_valkey_client", lambda: fake)
+    resp = client.delete(f"/api/v1/mcp/identities/{iid}")
+    assert resp.status_code == 200
+    marker = json.loads(fake.values[f"mcp:gw:rev:identity:{iid}"])
+    assert marker["pat_prefix"] == prefix
+
+
 def test_identity_revocation_writes_rust_gateway_key(monkeypatch):
     import app.api.v1.mcp as mcp_api
 
     fake = _FakeValkey()
     monkeypatch.setattr(mcp_api, "get_valkey_client", lambda: fake)
 
-    mcp_api._write_identity_revocation(42)
+    mcp_api._write_identity_revocation(42, "mcp_oldpat")
 
-    assert "mcp:gw:rev:identity:42" in fake.values
-    assert "mcp:rev:identity:42" in fake.values
+    rust_marker = fake.values["mcp:gw:rev:identity:42"]
+    import json
+
+    marker = json.loads(rust_marker)
+    assert marker["pat_prefix"] == "mcp_oldpat"
+    assert marker["ts"] > 0
+    # Legacy readers continue to receive the original numeric timestamp shape.
+    assert float(fake.values["mcp:rev:identity:42"]) > 0
 
 
 def test_server_catalog_reads_rust_gateway_key(client, db, monkeypatch):
@@ -194,6 +281,61 @@ def test_server_catalog_reads_rust_gateway_key(client, db, monkeypatch):
     resp = client.get(f"/api/v1/mcp/servers/{server.id}/catalog")
     assert resp.status_code == 200
     assert resp.json()["tools"] == [{"name": "search"}]
+
+
+def test_policy_builder_resource_values_use_upstream_uri(client, db, monkeypatch):
+    from app.models.mcp import McpServer, Team
+    from app.services import mcp_policies
+
+    team = Team(name="Resource Policy Team", slug="resource-policy-team")
+    db.add(team)
+    db.commit()
+    server = McpServer(
+        team_id=team.id,
+        name="resource-server",
+        namespace="resources",
+        enabled=True,
+    )
+    db.add(server)
+    db.commit()
+
+    fake = _FakeValkey()
+    fake.values[f"mcp:gw:catalog:{server.id}"] = json.dumps(
+        {
+            "tools": [],
+            "resources": [{"uri": "issue://PROJ-123"}],
+            "prompts": [],
+            "fetched_at": 1.0,
+        }
+    )
+    monkeypatch.setattr(mcp_policies, "_get_client", lambda: fake)
+
+    data = mcp_policies.build_policy_builder_metadata(db, [team.id])
+    assert "issue://PROJ-123" in data["resources"]
+    assert not any(r.startswith("mcp://resources/") for r in data["resources"])
+
+
+def test_shared_event_file_permission_helper_never_follows_symlinks(tmp_path, monkeypatch):
+    from app.services import mcp_config
+
+    target = tmp_path / "target"
+    target.write_text("secret")
+    link = tmp_path / "events.ndjson"
+    link.symlink_to(target)
+
+    calls = []
+    monkeypatch.setattr(mcp_config.os, "fchown", lambda fd, uid, gid: calls.append(("chown", fd, uid, gid)))
+    monkeypatch.setattr(mcp_config.os, "fchmod", lambda fd, mode: calls.append(("chmod", fd, mode)))
+
+    mcp_config._secure_shared_file_no_follow(str(link), 10001)
+    assert calls == []
+
+    regular = tmp_path / "events.ndjson.1"
+    regular.write_text("events")
+    mcp_config._secure_shared_file_no_follow(str(regular), 10001)
+    assert [c[0] for c in calls] == ["chown", "chmod"]
+    assert calls[0][3] == 10001
+    assert calls[1][2] == 0o660
 
 
 def test_backend_catalog_refresh_writes_rust_and_legacy_keys(monkeypatch):

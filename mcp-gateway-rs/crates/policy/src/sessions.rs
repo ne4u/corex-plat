@@ -6,7 +6,7 @@
 //! - TTL: 1 hour sliding (refreshed on each request)
 
 use crate::revocation::revocation_fail_closed;
-use crate::valkey::ValkeyClient;
+use crate::valkey::{RevocationContext, ValkeyClient};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -191,11 +191,13 @@ impl SessionStore {
     ///
     /// `session_id` may be None/empty (e.g. `initialize`), in which case only
     /// the revocation reads are piped. Identity revocation is a timestamp
-    /// cutoff compared with `token_iat`; credentials without `iat` stay revoked
-    /// while the marker exists. `rl` is `(key_suffix, window_seconds)` — e.g.
+    /// cutoff compared with `token_iat` (or the PAT prefix generation). Legacy
+    /// numeric markers keep no-`iat` credentials revoked while the marker exists.
+    /// `rl` is `(key_suffix, window_seconds)` — e.g.
     /// `("123:my-tool", 60)`.
     ///
-    /// Failure semantics: revocation fails open, a missing/unparseable session
+    /// Failure semantics: revocation fails open unless `MCP_REVOCATION_FAIL_CLOSED`
+    /// is enabled; a missing/unparseable session
     /// yields `data: None`, and a Valkey outage falls back to the bounded local
     /// mirror only when the Valkey operation itself errors. An authoritative
     /// Valkey miss is never overridden by the mirror.
@@ -205,6 +207,7 @@ impl SessionStore {
         identity_id: i64,
         jti: Option<&str>,
         token_iat: Option<i64>,
+        pat_prefix: Option<&str>,
         rl: Option<(&str, u64)>,
     ) -> SessionCheck {
         let Some(c) = &self.client else {
@@ -216,19 +219,29 @@ impl SessionStore {
                 self.memory_store(sid, &data);
                 return SessionCheck {
                     data: Some(data),
-                    revoked: false,
+                    revoked: revocation_fail_closed(),
                     rl_count: None,
                 };
             }
             return SessionCheck {
                 data: None,
-                revoked: false,
+                revoked: revocation_fail_closed(),
                 rl_count: None,
             };
         };
         let session_id = session_id.filter(|s| !s.is_empty());
         match c
-            .session_bundle(session_id, SESSION_TTL, identity_id, jti, token_iat, rl)
+            .session_bundle(
+                session_id,
+                SESSION_TTL,
+                RevocationContext {
+                    identity_id,
+                    jti,
+                    token_iat,
+                    pat_prefix,
+                },
+                rl,
+            )
             .await
         {
             Ok(b) => SessionCheck {

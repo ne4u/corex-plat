@@ -603,6 +603,17 @@ async fn verify_jwt(
         if ident.kind != "jwt" {
             continue;
         }
+        // JWT subjects are only unique within an issuer namespace. Before
+        // counting subject ambiguity, eliminate identities whose effective
+        // issuer cannot match this token. Identities without any issuer
+        // constraint remain candidates and can still make the mapping ambiguous.
+        let effective_issuer = ident.jwt_issuer.as_deref().or(global_issuer);
+        if effective_issuer
+            .map(|expected| expected != iss)
+            .unwrap_or(false)
+        {
+            continue;
+        }
         if !ident.subject.is_empty() {
             if ident.subject == sub {
                 exact_subject_count += 1;
@@ -977,12 +988,12 @@ KBEggClIBu+BmSjSnh43699a
         jwks
     }
 
-    fn signed_jwt(sub: &str, kid: Option<&str>, exp_offset: i64) -> String {
+    fn signed_jwt_with_issuer(sub: &str, iss: &str, kid: Option<&str>, exp_offset: i64) -> String {
         let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::RS256);
         header.kid = kid.map(str::to_string);
         let claims = serde_json::json!({
             "sub": sub,
-            "iss": "issuer",
+            "iss": iss,
             "aud": "aud",
             "exp": now_secs() as i64 + exp_offset,
         });
@@ -992,6 +1003,10 @@ KBEggClIBu+BmSjSnh43699a
             &jsonwebtoken::EncodingKey::from_rsa_pem(TEST_PRIVATE_KEY.as_bytes()).unwrap(),
         )
         .unwrap()
+    }
+
+    fn signed_jwt(sub: &str, kid: Option<&str>, exp_offset: i64) -> String {
+        signed_jwt_with_issuer(sub, "issuer", kid, exp_offset)
     }
 
     #[tokio::test]
@@ -1006,6 +1021,30 @@ KBEggClIBu+BmSjSnh43699a
         assert_eq!(
             identity.id, 2,
             "issuer order must not select the wrong subject"
+        );
+    }
+
+    #[tokio::test]
+    async fn jwt_same_subject_can_be_disambiguated_by_issuer() {
+        let mut other = jwt_identity(1, "subject");
+        other.jwt_issuer = Some("other-issuer".into());
+        let matching = jwt_identity(2, "subject");
+        let token = signed_jwt_with_issuer("subject", "issuer", Some("test-key"), 300);
+        let result = verify_jwt(&token, &[other, matching], None, None, None, &seeded_jwks()).await;
+        let (identity, _) = result.expect("issuer-specific subjects must not collide");
+        assert_eq!(identity.id, 2);
+    }
+
+    #[tokio::test]
+    async fn jwt_same_subject_same_issuer_remains_ambiguous() {
+        let first = jwt_identity(1, "subject");
+        let second = jwt_identity(2, "subject");
+        let token = signed_jwt("subject", Some("test-key"), 300);
+        assert!(
+            verify_jwt(&token, &[first, second], None, None, None, &seeded_jwks())
+                .await
+                .is_none(),
+            "duplicate subjects within one issuer must fail closed"
         );
     }
 

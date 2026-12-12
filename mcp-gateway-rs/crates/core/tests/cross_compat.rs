@@ -128,3 +128,53 @@ print("OK")
     assert_eq!(decrypted, pt);
     let _ = std::fs::remove_file(&tmp);
 }
+
+#[test]
+fn rust_verifies_python_signature_with_serde_float_spellings() {
+    // Python's json float spelling is intentionally different from serde_json
+    // at exponent cutoffs/padding. The backend canonical serializer must still
+    // sign the exact bytes that Rust reconstructs after parsing the plaintext.
+    let tmp = std::env::temp_dir().join(format!("corex_py_float_sig_{}.bin", std::process::id()));
+    let script = format!(
+        r#"
+import json
+import sys
+sys.path.insert(0, {backend:?})
+from app.services.mcp_secrets import canonical_bundle_json, encrypt_bundle_aesgcm, sign_bundle_aesgcm
+bundle = {{
+    "version": 1,
+    "probe": [
+        0.0, -0.0, 1.0, 1e15, 1e16, 1e20, 1.2e20,
+        1e-4, 1e-5, 1.234e-5, 1e-6, 2.9802322387695312e-08,
+        5e-324, 5.444310685350916e14, 3.439070283483335e35,
+        1.2345678901234567,
+    ],
+}}
+bundle["_sig"] = sign_bundle_aesgcm(canonical_bundle_json(bundle))
+plaintext = json.dumps(bundle, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+open({tmp:?}, "wb").write(encrypt_bundle_aesgcm(plaintext))
+print("OK")
+"#,
+        backend = backend_root(),
+        tmp = tmp.display()
+    );
+    let out = Command::new("python")
+        .arg("-c")
+        .arg(&script)
+        .envs(python_env())
+        .output()
+        .expect("python not available");
+    assert!(
+        out.status.success(),
+        "python float-signature bundle generation failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let loaded = corex_core::config::load_config_bundle(&tmp, Some(SECRET), Some(SECRET));
+    assert!(
+        loaded.is_ok(),
+        "Rust rejected Python float canonical signature: {:?}",
+        loaded.err()
+    );
+    let _ = std::fs::remove_file(&tmp);
+}

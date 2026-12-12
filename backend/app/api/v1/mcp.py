@@ -128,16 +128,24 @@ MCP_LEGACY_REVOCATION_PREFIX = "mcp:rev:"
 MCP_REVOCATION_PREFIXES = (MCP_GW_REVOCATION_PREFIX, MCP_LEGACY_REVOCATION_PREFIX)
 
 
-def _write_identity_revocation(iid: int) -> None:
-    """Write identity revocation markers for the Rust gateway (and legacy readers)."""
+def _write_identity_revocation(iid: int, pat_prefix: str | None = None) -> None:
+    """Write identity revocation markers for Rust and legacy gateway readers.
+
+    Rust stores a structured marker: ``ts`` is the JWT issuance-time cutoff and
+    ``pat_prefix`` identifies the PAT generation revoked at that moment. A
+    rotated PAT has a new prefix and can be issued without reopening the old
+    token. The legacy namespace keeps the historic numeric marker because older
+    readers only understand timestamp/presence semantics.
+    """
     import time
 
     client = get_valkey_client()
     if not client:
         return
-    ts = str(time.time())
-    for prefix in MCP_REVOCATION_PREFIXES:
-        client.set(f"{prefix}identity:{iid}", ts)
+    ts = time.time()
+    rust_marker = _json.dumps({"ts": ts, "pat_prefix": pat_prefix}, separators=(",", ":"))
+    client.set(f"{MCP_GW_REVOCATION_PREFIX}identity:{iid}", rust_marker)
+    client.set(f"{MCP_LEGACY_REVOCATION_PREFIX}identity:{iid}", str(ts))
 
 
 def _session_timestamp(value: Any) -> str:
@@ -779,7 +787,7 @@ def update_identity(
     # If identity was disabled, revoke all tokens in Valkey
     if was_enabled and not obj.enabled:
         try:
-            _write_identity_revocation(iid)
+            _write_identity_revocation(iid, obj.pat_prefix)
         except Exception:
             pass
     return _identity_to_response(obj)
@@ -798,11 +806,13 @@ def delete_identity(
     team_ids = get_user_team_ids(db, user)
     if obj.team_id not in team_ids:
         raise HTTPException(status_code=403, detail="Not a member of this team")
+    pat_prefix = obj.pat_prefix
     db.delete(obj)
     db.commit()
-    # Revoke all tokens for deleted identity
+    # Revoke all tokens for deleted identity. The ORM object is expired by the
+    # delete commit, so the revoked PAT generation must be captured beforehand.
     try:
-        _write_identity_revocation(iid)
+        _write_identity_revocation(iid, pat_prefix)
     except Exception:
         pass
     return {"ok": True}
@@ -950,6 +960,11 @@ _RUST_UNSUPPORTED = [
     (re.compile(r"\(\?P\s*=\w+\)"), "named backreferences (?P=name) are not supported by Rust's regex engine"),
     (re.compile(r"\\[1-9]"), "numeric backreferences (\\1-\\9) are not supported by Rust's regex engine"),
     (re.compile(r"\\g<"), "backreference groups (\\g<...>) are not supported by Rust's regex engine"),
+    (re.compile(r"\\Z"), "Python's \\Z end anchor is not supported by Rust's regex engine (use \\z)"),
+    (re.compile(r"\\N\\{"), "Unicode character-name escapes (\\N{...}) are not supported by Rust's regex engine"),
+    (re.compile(r"\(\?\("), "conditional groups (?(id)yes|no) are not supported by Rust's regex engine"),
+    (re.compile(r"\(\?#"), "inline comments (?#...) are not supported by Rust's regex engine"),
+    (re.compile(r"\(\?[a-zA-Z]*[aL][a-zA-Z]*[):]"), "Python re.ASCII/re.LOCALE inline flags are not supported by Rust's regex engine"),
     (re.compile(r"\(\?<="), "lookbehind (?<=...) is not supported by Rust's regex engine"),
     (re.compile(r"\(\?<!"), "negative lookbehind (?<!...) is not supported by Rust's regex engine"),
     (re.compile(r"\(\?="), "lookahead (?=...) is not supported by Rust's regex engine"),
@@ -957,6 +972,45 @@ _RUST_UNSUPPORTED = [
     (re.compile(r"\(\?>"), "atomic groups (?>...) are not supported by Rust's regex engine"),
     (re.compile(r"[*+?]\+"), "possessive quantifiers (*+, ++, ?+) are not supported by Rust's regex engine"),
 ]
+
+
+def _validate_rust_compatible_regex(pattern: str, flags: str = "") -> tuple[str | None, bool]:
+    """Return `(error, rust_compatible)` for a custom DLP/guardrail regex.
+
+    Python performs the syntax check while `_RUST_UNSUPPORTED` rejects common
+    constructs accepted by Python but guaranteed not to compile in the Rust
+    gateway. `flags` must match the gateway compile mode for the rule type.
+    """
+    if not pattern:
+        return "Pattern is required", True
+
+    rust_compatible = True
+    rust_error = None
+    for rx, msg in _RUST_UNSUPPORTED:
+        if rx.search(pattern):
+            rust_compatible = False
+            rust_error = msg
+            break
+
+    py_flags = 0
+    if "i" in flags:
+        py_flags |= re.IGNORECASE
+    if "m" in flags:
+        py_flags |= re.MULTILINE
+    try:
+        re.compile(pattern, py_flags)
+    except re.error as e:
+        return f"Invalid regex: {e}", rust_compatible
+
+    if not rust_compatible:
+        return rust_error, False
+    return None, True
+
+
+def _custom_regex_error(pattern: str | None, flags: str) -> str | None:
+    """Validation error for a custom pattern using the gateway's flags."""
+    error, _ = _validate_rust_compatible_regex(pattern or "", flags)
+    return error
 
 
 @router.post("/validate-regex", response_model=McpRegexValidateResponse)
@@ -971,42 +1025,13 @@ def validate_regex(
     does not support (so rules behave identically in the Rust gateway). Rust's
     regex engine is linear-time, so no ReDoS pattern heuristic is applied.
     """
-    pattern = payload.pattern
-    if not pattern:
-        return McpRegexValidateResponse(ok=False, error="Pattern is required")
-
-    # 1. Rust-compatibility check (before compile so the error is specific).
-    rust_compatible = True
-    rust_error = None
-    for rx, msg in _RUST_UNSUPPORTED:
-        if rx.search(pattern):
-            rust_compatible = False
-            rust_error = msg
-            break
-
-    # 2. Basic validity via Python re (syntax check).
-    flags = 0
-    if "i" in payload.flags:
-        flags |= re.IGNORECASE
-    if "m" in payload.flags:
-        flags |= re.MULTILINE
-    try:
-        re.compile(pattern, flags)
-    except re.error as e:
+    error, rust_compatible = _validate_rust_compatible_regex(payload.pattern, payload.flags)
+    if error:
         return McpRegexValidateResponse(
             ok=False,
-            error=f"Invalid regex: {e}",
+            error=error,
             rust_compatible=rust_compatible,
         )
-
-    # 4. Rust-incompatible (but otherwise valid) patterns.
-    if not rust_compatible:
-        return McpRegexValidateResponse(
-            ok=False,
-            error=rust_error,
-            rust_compatible=False,
-        )
-
     return McpRegexValidateResponse(ok=True)
 
 
@@ -1112,8 +1137,11 @@ def create_dlp_rule(
     team_ids = get_user_team_ids(db, user)
     if r.team_id not in team_ids:
         raise HTTPException(status_code=403, detail="Not a member of this team")
-    if r.detector == "custom" and not r.find_regex:
-        raise HTTPException(status_code=400, detail="find_regex required when detector=custom")
+    if r.detector == "custom":
+        error = _custom_regex_error(r.find_regex, "i")
+        if error:
+            detail = "find_regex required when detector=custom" if not r.find_regex else error
+            raise HTTPException(status_code=400, detail=detail)
     max_priority = db.query(McpDlpRule).order_by(McpDlpRule.priority.desc()).first()
     priority = (max_priority.priority + 1) if max_priority else 0
     obj = McpDlpRule(
@@ -1149,7 +1177,15 @@ def update_dlp_rule(
     team_ids = get_user_team_ids(db, user)
     if obj.team_id not in team_ids:
         raise HTTPException(status_code=403, detail="Not a member of this team")
-    for k, v in r_in.model_dump(exclude_unset=True).items():
+    updates = r_in.model_dump(exclude_unset=True)
+    detector = updates.get("detector", obj.detector)
+    find_regex = updates.get("find_regex", obj.find_regex)
+    if detector == "custom":
+        error = _custom_regex_error(find_regex, "i")
+        if error:
+            detail = "find_regex required when detector=custom" if not find_regex else error
+            raise HTTPException(status_code=400, detail=detail)
+    for k, v in updates.items():
         setattr(obj, k, v)
     db.commit()
     db.refresh(obj)
@@ -1199,8 +1235,11 @@ def create_guardrail(
     team_ids = get_user_team_ids(db, user)
     if g.team_id not in team_ids:
         raise HTTPException(status_code=403, detail="Not a member of this team")
-    if g.pack == "custom" and not g.find_regex:
-        raise HTTPException(status_code=400, detail="find_regex required when pack=custom")
+    if g.pack == "custom":
+        error = _custom_regex_error(g.find_regex, "im")
+        if error:
+            detail = "find_regex required when pack=custom" if not g.find_regex else error
+            raise HTTPException(status_code=400, detail=detail)
     max_priority = db.query(McpGuardrail).order_by(McpGuardrail.priority.desc()).first()
     priority = (max_priority.priority + 1) if max_priority else 0
     obj = McpGuardrail(
@@ -1233,7 +1272,15 @@ def update_guardrail(
     team_ids = get_user_team_ids(db, user)
     if obj.team_id not in team_ids:
         raise HTTPException(status_code=403, detail="Not a member of this team")
-    for k, v in g_in.model_dump(exclude_unset=True).items():
+    updates = g_in.model_dump(exclude_unset=True)
+    pack = updates.get("pack", obj.pack)
+    find_regex = updates.get("find_regex", obj.find_regex)
+    if pack == "custom":
+        error = _custom_regex_error(find_regex, "im")
+        if error:
+            detail = "find_regex required when pack=custom" if not find_regex else error
+            raise HTTPException(status_code=400, detail=detail)
+    for k, v in updates.items():
         setattr(obj, k, v)
     db.commit()
     db.refresh(obj)
@@ -2326,7 +2373,7 @@ def list_sessions(
     seen_session_ids = set()
     try:
         for prefix in MCP_SESSION_PREFIXES:
-            for key in client.scan_iter(f"{prefix}*"):
+            for key in client.scan_iter(match=f"{prefix}*", count=200):
                 raw = client.get(key)
                 if not raw:
                     continue
@@ -2389,15 +2436,13 @@ def revoke_identity_tokens(
     client = get_valkey_client()
     if client:
         import json
-        import time
 
         try:
             # Set identity-level revocation in the Rust gateway namespace.
-            for prefix in MCP_REVOCATION_PREFIXES:
-                client.set(f"{prefix}identity:{iid}", str(time.time()))
+            _write_identity_revocation(iid, identity.pat_prefix)
             # Delete all sessions for this identity (current and legacy keys).
             for prefix in MCP_SESSION_PREFIXES:
-                for key in client.scan_iter(f"{prefix}*"):
+                for key in client.scan_iter(match=f"{prefix}*", count=200):
                     raw = client.get(key)
                     if raw:
                         data = json.loads(raw)

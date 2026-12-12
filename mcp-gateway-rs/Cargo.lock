@@ -340,6 +340,7 @@ dependencies = [
  "corex-proxy",
  "corex-scan",
  "futures",
+ "ipnet",
  "jsonwebtoken",
  "once_cell",
  "parking_lot",
