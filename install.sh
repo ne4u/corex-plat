@@ -572,18 +572,16 @@ create_or_update_env() {
         # New shared secrets introduced by upgrades should not remain empty:
         # the gateway correctly fails closed in that state, but then the
         # control plane cannot read /status or metrics until the operator acts.
-        for key in MCP_ADMIN_TOKEN; do
-            provided=$(provided_env_value "$key")
-            if [ -n "$provided" ]; then
-                value="$provided"
-            else
-                value=$(random_hex 32)
-            fi
-            if [ -z "$(env_get "$key" "$env_file")" ]; then
-                set_env "$key" "$value" "$env_file"
-                log "Generated missing $key in $env_file"
-            fi
-        done
+        provided=$(provided_env_value MCP_ADMIN_TOKEN)
+        if [ -n "$provided" ]; then
+            value="$provided"
+        else
+            value=$(random_hex 32)
+        fi
+        if [ -z "$(env_get MCP_ADMIN_TOKEN "$env_file")" ]; then
+            set_env MCP_ADMIN_TOKEN "$value" "$env_file"
+            log "Generated missing MCP_ADMIN_TOKEN in $env_file"
+        fi
     fi
 
     normalize_data_dir
