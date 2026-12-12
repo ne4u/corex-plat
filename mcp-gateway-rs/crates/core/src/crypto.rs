@@ -118,9 +118,9 @@ pub fn decrypt_bundle(secret: Option<&str>, data: &[u8]) -> Result<(Vec<u8>, boo
     let cipher =
         Aes256Gcm::new_from_slice(&key).map_err(|e| GatewayError::server_error(e.to_string()))?;
 
-    let plaintext = cipher
-        .decrypt(nonce, ciphertext)
-        .map_err(|_| GatewayError::server_error("AES-GCM decrypt failed (wrong key or corrupted)"))?;
+    let plaintext = cipher.decrypt(nonce, ciphertext).map_err(|_| {
+        GatewayError::server_error("AES-GCM decrypt failed (wrong key or corrupted)")
+    })?;
 
     Ok((plaintext, true))
 }

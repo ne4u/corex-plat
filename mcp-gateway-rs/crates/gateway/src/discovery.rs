@@ -30,7 +30,7 @@ pub enum DiscoveryMode {
 impl DiscoveryMode {
     pub fn parse(s: &str) -> Self {
         match s {
-            "meta-tools" => DiscoveryMode::MetaTools,
+            "meta-tools" | "meta_tools" => DiscoveryMode::MetaTools,
             "hybrid" => DiscoveryMode::Hybrid,
             _ => DiscoveryMode::Passthrough,
         }
@@ -140,7 +140,11 @@ pub fn execute_meta_tool(
                     let ns = &server.namespace;
                     for tool in &catalog.tools {
                         let mut prefixed = tool.clone();
-                        if let Some(name) = prefixed.get("name").and_then(|v| v.as_str()).map(|s| s.to_string()) {
+                        if let Some(name) = prefixed
+                            .get("name")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string())
+                        {
                             prefixed["name"] = Value::String(prefix_name(ns, &name));
                         }
                         all_tools.push(prefixed);
@@ -150,15 +154,24 @@ pub fn execute_meta_tool(
             serde_json::json!({"tools": all_tools})
         }
         META_SEARCH_TOOLS => {
-            let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("").to_lowercase();
+            let query = args
+                .get("query")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_lowercase();
             let mut matches = Vec::new();
             for (sid, catalog) in catalogs {
                 if let Some(server) = servers.iter().find(|s| s.id == *sid) {
                     let ns = &server.namespace;
                     for tool in &catalog.tools {
                         let name = tool.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                        let desc = tool.get("description").and_then(|v| v.as_str()).unwrap_or("");
-                        if name.to_lowercase().contains(&query) || desc.to_lowercase().contains(&query) {
+                        let desc = tool
+                            .get("description")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        if name.to_lowercase().contains(&query)
+                            || desc.to_lowercase().contains(&query)
+                        {
                             let mut prefixed = tool.clone();
                             prefixed["name"] = Value::String(prefix_name(ns, name));
                             matches.push(prefixed);
@@ -213,19 +226,37 @@ mod tests {
 
     fn server(id: i64, ns: &str, expose: Option<bool>) -> ServerConfig {
         ServerConfig {
-            id, team_id: 1, name: ns.into(), namespace: ns.into(),
-            display_name: None, description: None,
-            url: Some(format!("http://{ns}.example.com/mcp")), original_url: None,
-            enabled: true, verify_tls: true,
-            auth_type: None, auth_header: None, auth_secret: None,
-            timeout_ms: 30000, max_body_bytes: 1048576,
-            has_replicas: false, replica_count: 1,
+            id,
+            team_id: 1,
+            name: ns.into(),
+            namespace: ns.into(),
+            display_name: None,
+            description: None,
+            url: Some(format!("http://{ns}.example.com/mcp")),
+            original_url: None,
+            enabled: true,
+            verify_tls: true,
+            auth_type: None,
+            auth_header: None,
+            auth_secret: None,
+            timeout_ms: 30000,
+            max_body_bytes: 1048576,
+            has_replicas: false,
+            replica_count: 1,
             transport_type: "streamable_http".into(),
-            command: None, args: vec![], env_vars: Value::Null,
-            package_manager: None, source_package_name: None, installed_version: None,
-            expose, oauth_enabled: false,
-            oauth_client_id: None, oauth_client_secret: None, oauth_scopes: None,
-            oauth_access_token: None, oauth_refresh_token: None,
+            command: None,
+            args: vec![],
+            env_vars: Value::Null,
+            package_manager: None,
+            source_package_name: None,
+            installed_version: None,
+            expose,
+            oauth_enabled: false,
+            oauth_client_id: None,
+            oauth_client_secret: None,
+            oauth_scopes: None,
+            oauth_access_token: None,
+            oauth_refresh_token: None,
         }
     }
 
@@ -259,10 +290,7 @@ mod tests {
 
     #[test]
     fn passthrough_shows_all() {
-        let servers = vec![
-            server(1, "a", Some(false)),
-            server(2, "b", Some(true)),
-        ];
+        let servers = vec![server(1, "a", Some(false)), server(2, "b", Some(true))];
         let visible = visible_servers(&servers, DiscoveryMode::Passthrough);
         assert_eq!(visible.len(), 2);
     }
@@ -282,9 +310,16 @@ mod tests {
                 serde_json::json!({"name": "create", "description": "Create an issue"}),
                 serde_json::json!({"name": "read", "description": "Read an issue"}),
             ],
-            resources: vec![], prompts: vec![], fetched_at: 0.0,
+            resources: vec![],
+            prompts: vec![],
+            fetched_at: 0.0,
         };
-        let result = execute_meta_tool(META_SEARCH_TOOLS, &serde_json::json!({"query": "create"}), &servers, &[(1, catalog)]);
+        let result = execute_meta_tool(
+            META_SEARCH_TOOLS,
+            &serde_json::json!({"query": "create"}),
+            &servers,
+            &[(1, catalog)],
+        );
         assert_eq!(result["tools"].as_array().unwrap().len(), 1);
         assert_eq!(result["tools"][0]["name"], "jira--create");
     }

@@ -144,6 +144,10 @@ def verify_bundle_sig_aesgcm(canonical_json: bytes, expected_hex: str) -> bool:
 
 
 def canonical_bundle_json(bundle: dict) -> bytes:
-    """Serialize `bundle` with sorted keys and no signature fields, for HMAC."""
+    """Serialize `bundle` exactly like Rust serde_json canonical output for HMAC.
+
+    Non-ASCII text is emitted as UTF-8 (`ensure_ascii=False`) because serde_json
+    does not use Python's default unicode escaping.
+    """
     payload = {k: v for k, v in bundle.items() if k not in ("_sig", "_signature")}
-    return json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")

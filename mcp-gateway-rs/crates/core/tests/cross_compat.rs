@@ -54,7 +54,11 @@ print("OK")
         .envs(python_env())
         .output()
         .expect("python not available");
-    assert!(out.status.success(), "python decrypt failed: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "python decrypt failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let _ = std::fs::remove_file(&tmp);
 }
 
@@ -81,7 +85,11 @@ print("OK")
         .envs(python_env())
         .output()
         .expect("python not available");
-    assert!(out.status.success(), "python verify failed: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "python verify failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 #[test]
@@ -108,7 +116,11 @@ print("OK")
         .envs(python_env())
         .output()
         .expect("python not available");
-    assert!(out.status.success(), "python encrypt failed: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "python encrypt failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 
     let ct = std::fs::read(&tmp).unwrap();
     let (decrypted, was_enc) = crypto::decrypt_bundle(Some(SECRET), &ct).unwrap();

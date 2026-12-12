@@ -239,6 +239,8 @@ corexService:
 mcpGateway:
   enabled: false
   secretsKey: ""
+  # -- Shared bearer token for gateway admin /status and /metrics endpoints
+  adminToken: ""
   # -- RUST_LOG level for the gateway container
   rustLog: "info"
   resources:

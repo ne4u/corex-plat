@@ -14,7 +14,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Utc};
 use jsonwebtoken::{decode, Algorithm, DecodingKey, Validation};
 use parking_lot::{Mutex, RwLock};
 use serde::Deserialize;
@@ -31,6 +30,10 @@ const AUTH_LOCKOUT_SECONDS: i64 = 300;
 const JWKS_TTL: u64 = 300;
 const AUTH_CACHE_DEFAULT_TTL_SECONDS: u64 = 60;
 const AUTH_CACHE_MAX_ENTRIES: usize = 10_000;
+const BRUTE_FORCE_MAX_ENTRIES: usize = 10_000;
+const JWKS_FAILURE_TTL: u64 = 30;
+const JWKS_MAX_BYTES: usize = 1024 * 1024;
+const JWKS_MAX_URLS: usize = 256;
 
 #[derive(Debug, Clone)]
 pub struct AuthError(pub String);
@@ -39,6 +42,7 @@ pub struct AuthError(pub String);
 pub struct AuthContext {
     pub identity_id: i64,
     pub team_id: i64,
+    pub team_slug: String,
     pub name: String,
     pub subject: String,
     pub kind: String, // "pat" | "jwt"
@@ -63,11 +67,14 @@ impl BruteForceState {
             return None;
         }
         let now = now_secs();
-        let lockouts = self.lockouts.lock();
+        let mut lockouts = self.lockouts.lock();
         let until = *lockouts.get(ip).unwrap_or(&0.0);
         if until > now {
             Some(until)
         } else {
+            if until != 0.0 {
+                lockouts.remove(ip);
+            }
             None
         }
     }
@@ -79,12 +86,22 @@ impl BruteForceState {
         let now = now_secs();
         let cutoff = now - AUTH_FAIL_WINDOW as f64;
         let mut counts = self.fail_counts.lock();
+        counts.retain(|_, failures| failures.iter().any(|t| *t > cutoff));
+        if counts.len() >= BRUTE_FORCE_MAX_ENTRIES && !counts.contains_key(ip) {
+            // Bounded-memory degradation: keep tracking existing offenders and
+            // do not evict active lockout evidence in favor of new random IPs.
+            return;
+        }
         let failures = counts.entry(ip.to_string()).or_default();
         failures.retain(|t| *t > cutoff);
         failures.push(now);
         if failures.len() >= AUTH_FAIL_THRESHOLD {
             let until = now + AUTH_LOCKOUT_SECONDS as f64;
-            self.lockouts.lock().insert(ip.to_string(), until);
+            let mut lockouts = self.lockouts.lock();
+            lockouts.retain(|_, until| *until > now);
+            if lockouts.len() < BRUTE_FORCE_MAX_ENTRIES || lockouts.contains_key(ip) {
+                lockouts.insert(ip.to_string(), until);
+            }
             tracing::warn!(
                 "Auth brute-force lockout for {ip} ({} failures in {AUTH_FAIL_WINDOW}s)",
                 failures.len()
@@ -102,9 +119,9 @@ impl BruteForceState {
 }
 
 /// JWKS cache entry.
-struct JwksEntry {
-    keys: Vec<Jwk>,
-    fetched_at: f64,
+enum JwksEntry {
+    Keys { keys: Vec<Jwk>, fetched_at: f64 },
+    Failure { fetched_at: f64 },
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -132,48 +149,139 @@ struct Jwk {
 }
 
 /// JWKS cache (URL → entry).
-#[derive(Default)]
 pub struct JwksCache {
     inner: Mutex<HashMap<String, JwksEntry>>,
+    ssrf: corex_core::ssrf::SsrfPolicy,
+}
+
+impl Default for JwksCache {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl JwksCache {
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            inner: Mutex::new(HashMap::new()),
+            ssrf: corex_core::ssrf::SsrfPolicy::from_env(),
+        }
     }
 
     async fn fetch(&self, jwks_url: &str) -> Result<Vec<Jwk>, AuthError> {
         let now = now_secs();
         {
             let cache = self.inner.lock();
-            if let Some(entry) = cache.get(jwks_url) {
-                if now - entry.fetched_at < JWKS_TTL as f64 {
-                    return Ok(entry.keys.clone());
+            match cache.get(jwks_url) {
+                Some(JwksEntry::Keys { keys, fetched_at })
+                    if now - fetched_at < JWKS_TTL as f64 =>
+                {
+                    return Ok(keys.clone());
                 }
+                Some(JwksEntry::Failure { fetched_at })
+                    if now - fetched_at < JWKS_FAILURE_TTL as f64 =>
+                {
+                    return Err(AuthError("Cannot fetch JWKS (cached failure)".into()));
+                }
+                _ => {}
             }
         }
 
-        let resp = reqwest::get(jwks_url)
-            .await
-            .map_err(|e| {
-                tracing::error!("Failed to fetch JWKS from {jwks_url}: {e}");
+        let (safe, reason) = self.ssrf.is_url_safe(jwks_url).await;
+        if !safe {
+            tracing::error!("SSRF blocked JWKS URL {jwks_url}: {reason}");
+            self.record_jwks_failure(jwks_url, now);
+            return Err(AuthError("JWKS URL is not allowed".into()));
+        }
+
+        let client = match reqwest::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .connect_timeout(Duration::from_secs(2))
+            .redirect(reqwest::redirect::Policy::none())
+            .dns_resolver(Arc::new(corex_core::ssrf::SsrfResolver::new(
+                self.ssrf.clone(),
+            )))
+            .build()
+        {
+            Ok(c) => c,
+            Err(e) => {
+                tracing::error!("Failed to build JWKS client: {e}");
+                return Err(AuthError("Cannot fetch JWKS".into()));
+            }
+        };
+
+        let result = async {
+            let mut resp = client
+                .get(jwks_url)
+                .send()
+                .await
+                .map_err(|e| {
+                    tracing::error!("Failed to fetch JWKS from {jwks_url}: {e}");
+                    AuthError("Cannot fetch JWKS".into())
+                })?
+                .error_for_status()
+                .map_err(|e| {
+                    tracing::error!("JWKS endpoint returned error for {jwks_url}: {e}");
+                    AuthError("Cannot fetch JWKS".into())
+                })?;
+            if resp
+                .content_length()
+                .map(|n| n as usize > JWKS_MAX_BYTES)
+                .unwrap_or(false)
+            {
+                return Err(AuthError("JWKS response too large".into()));
+            }
+            let mut body = Vec::new();
+            while let Some(chunk) = resp.chunk().await.map_err(|e| {
+                tracing::error!("Failed reading JWKS from {jwks_url}: {e}");
                 AuthError("Cannot fetch JWKS".into())
-            })?
-            .json::<JwksResponse>()
-            .await
-            .map_err(|e| {
+            })? {
+                if body.len() + chunk.len() > JWKS_MAX_BYTES {
+                    return Err(AuthError("JWKS response too large".into()));
+                }
+                body.extend_from_slice(&chunk);
+            }
+            serde_json::from_slice::<JwksResponse>(&body).map_err(|e| {
                 tracing::error!("Failed to parse JWKS from {jwks_url}: {e}");
                 AuthError("Cannot parse JWKS".into())
-            })?;
+            })
+        }
+        .await;
 
-        let keys = resp.keys;
-        self.inner.lock().insert(
-            jwks_url.to_string(),
-            JwksEntry { keys: keys.clone(), fetched_at: now },
-        );
-        Ok(keys)
+        match result {
+            Ok(resp) => {
+                let keys = resp.keys;
+                let mut cache = self.inner.lock();
+                if cache.len() >= JWKS_MAX_URLS {
+                    cache.clear();
+                }
+                cache.insert(
+                    jwks_url.to_string(),
+                    JwksEntry::Keys {
+                        keys: keys.clone(),
+                        fetched_at: now_secs(),
+                    },
+                );
+                Ok(keys)
+            }
+            Err(e) => {
+                self.record_jwks_failure(jwks_url, now_secs());
+                Err(e)
+            }
+        }
+    }
+
+    fn record_jwks_failure(&self, jwks_url: &str, now: f64) {
+        let mut cache = self.inner.lock();
+        if cache.len() >= JWKS_MAX_URLS {
+            cache.clear();
+        }
+        cache.insert(jwks_url.to_string(), JwksEntry::Failure { fetched_at: now });
     }
 }
+
+type VerifiedMap = HashMap<String, (AuthContext, Instant, Duration)>;
+type InflightMap = HashMap<String, Arc<tokio::sync::OnceCell<Result<AuthContext, AuthError>>>>;
 
 /// Successful-verify memo for bearer tokens (PAT and JWT).
 ///
@@ -189,8 +297,8 @@ impl JwksCache {
 /// so a thundering herd cannot stack up bcrypt work.
 #[derive(Clone)]
 pub struct AuthCache {
-    verified: Arc<RwLock<HashMap<String, (AuthContext, Instant)>>>,
-    inflight: Arc<Mutex<HashMap<String, Arc<tokio::sync::OnceCell<Result<AuthContext, AuthError>>>>>>,
+    verified: Arc<RwLock<VerifiedMap>>,
+    inflight: Arc<Mutex<InflightMap>>,
     ttl: Duration,
     hits: Arc<AtomicU64>,
     misses: Arc<AtomicU64>,
@@ -248,8 +356,8 @@ impl AuthCache {
         let key = sha256_hex(token);
 
         // Fast path — fresh entry.
-        if let Some((ctx, ts)) = self.verified.read().get(&key) {
-            if ts.elapsed() < self.ttl {
+        if let Some((ctx, ts, ttl)) = self.verified.read().get(&key) {
+            if ts.elapsed() < *ttl {
                 self.hits.fetch_add(1, Ordering::Relaxed);
                 return Ok(ctx.clone());
             }
@@ -263,7 +371,7 @@ impl AuthCache {
                 .or_insert_with(|| Arc::new(tokio::sync::OnceCell::new()))
                 .clone()
         };
-        let result = cell.get_or_init(|| verify()).await.clone();
+        let result = cell.get_or_init(verify).await.clone();
         self.inflight.lock().remove(&key);
 
         match result {
@@ -272,11 +380,28 @@ impl AuthCache {
                 if m.len() >= AUTH_CACHE_MAX_ENTRIES {
                     m.clear();
                 }
-                m.insert(key, (ctx.clone(), Instant::now()));
+                let ttl = self.cache_ttl_for(&ctx);
+                if !ttl.is_zero() {
+                    m.insert(key, (ctx.clone(), Instant::now(), ttl));
+                }
                 Ok(ctx)
             }
             Err(e) => Err(e),
         }
+    }
+    fn cache_ttl_for(&self, ctx: &AuthContext) -> Duration {
+        if ctx.kind != "jwt" {
+            return self.ttl;
+        }
+        let Some(exp) = ctx.claims.get("exp").and_then(|v| v.as_i64()) else {
+            return self.ttl.min(Duration::from_secs(1));
+        };
+        let now = now_secs() as i64;
+        let remaining = exp.saturating_sub(now);
+        if remaining <= 0 {
+            return Duration::ZERO;
+        }
+        self.ttl.min(Duration::from_secs(remaining as u64))
     }
 }
 
@@ -306,7 +431,10 @@ pub async fn authenticate(
         )));
     }
 
-    match cache.get_or_verify(token, || verify_token(token, config, jwks)).await {
+    match cache
+        .get_or_verify(token, || verify_token(token, config, jwks))
+        .await
+    {
         Ok(ctx) => {
             brute.record_success(client_ip);
             Ok(ctx)
@@ -316,6 +444,15 @@ pub async fn authenticate(
             Err(e)
         }
     }
+}
+
+fn team_slug(config: &ConfigBundle, team_id: i64) -> String {
+    config
+        .teams
+        .iter()
+        .find(|t| t.id == team_id)
+        .map(|t| t.slug.clone())
+        .unwrap_or_else(|| team_id.to_string())
 }
 
 /// Verify a bearer token against the config bundle (no revocation, no
@@ -341,8 +478,13 @@ async fn verify_token(
                 return Ok(AuthContext {
                     identity_id: ident.id,
                     team_id: ident.team_id,
+                    team_slug: team_slug(config, ident.team_id),
                     name: ident.name.clone(),
-                    subject: if ident.subject.is_empty() { ident.name.clone() } else { ident.subject.clone() },
+                    subject: if ident.subject.is_empty() {
+                        ident.name.clone()
+                    } else {
+                        ident.subject.clone()
+                    },
                     kind: "pat".into(),
                     claims: serde_json::Value::Null,
                 });
@@ -364,8 +506,13 @@ async fn verify_token(
         Some((ident, claims)) => Ok(AuthContext {
             identity_id: ident.id,
             team_id: ident.team_id,
+            team_slug: team_slug(config, ident.team_id),
             name: ident.name.clone(),
-            subject: if ident.subject.is_empty() { ident.name.clone() } else { ident.subject.clone() },
+            subject: if ident.subject.is_empty() {
+                ident.name.clone()
+            } else {
+                ident.subject.clone()
+            },
             kind: "jwt".into(),
             claims,
         }),
@@ -407,13 +554,12 @@ fn pat_candidate<'a>(prefix: &str, identities: &'a [IdentityConfig]) -> Option<&
 }
 
 fn is_expired(expires_at: &str) -> bool {
-    DateTime::parse_from_rfc3339(expires_at)
+    time::OffsetDateTime::parse(expires_at, &time::format_description::well_known::Rfc3339)
         .ok()
-        .map(|dt| {
-            let utc: DateTime<Utc> = dt.with_timezone(&Utc);
-            Utc::now() > utc
-        })
-        .unwrap_or(false)
+        .map(|dt| time::OffsetDateTime::now_utc() > dt)
+        // An unparseable expiry is invalid configuration data, not evidence
+        // that the identity is still valid; fail closed.
+        .unwrap_or(true)
 }
 
 async fn verify_jwt(
@@ -432,8 +578,14 @@ async fn verify_jwt(
     let unverified_payload =
         jsonwebtoken::dangerous::insecure_decode::<serde_json::Value>(token).ok()?;
     let payload_value = unverified_payload.claims;
-    let sub = payload_value.get("sub").and_then(|v| v.as_str()).unwrap_or("");
-    let iss = payload_value.get("iss").and_then(|v| v.as_str()).unwrap_or("");
+    let sub = payload_value
+        .get("sub")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let iss = payload_value
+        .get("iss")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
 
     // Find matching identity by subject or issuer.
     let mut target: Option<&IdentityConfig> = None;
@@ -441,25 +593,55 @@ async fn verify_jwt(
     let mut expected_issuer = global_issuer.map(|s| s.to_string());
     let mut expected_audience = global_audience.map(|s| s.to_string());
 
+    // Prefer an exact subject match. Issuer-only mapping is a fallback for
+    // identities that do not pin a subject; it must never select an identity
+    // whose configured subject contradicts the token subject.
+    let mut issuer_fallback: Option<&IdentityConfig> = None;
+    let mut issuer_fallback_count = 0usize;
+    let mut exact_subject_count = 0usize;
     for ident in identities {
         if ident.kind != "jwt" {
             continue;
         }
-        if !ident.subject.is_empty() && ident.subject == sub {
-            target = Some(ident);
-            if let Some(u) = &ident.jwt_jwks_url { jwks_url = Some(u.clone()); }
-            if let Some(i) = &ident.jwt_issuer { expected_issuer = Some(i.clone()); }
-            if let Some(a) = &ident.jwt_audience { expected_audience = Some(a.clone()); }
-            break;
+        if !ident.subject.is_empty() {
+            if ident.subject == sub {
+                exact_subject_count += 1;
+                if target.is_none() {
+                    target = Some(ident);
+                }
+            }
+            // Explicit subject mismatch: issuer similarity is irrelevant.
+            continue;
+        }
+        if ident
+            .jwt_issuer
+            .as_deref()
+            .map(|issuer| issuer == iss)
+            .unwrap_or(false)
+        {
+            issuer_fallback_count += 1;
+            if issuer_fallback.is_none() {
+                issuer_fallback = Some(ident);
+            }
+        }
+    }
+    // Duplicate mappings are ambiguous across teams/tenants. Fail closed rather
+    // than silently assigning the token to whichever row appears first.
+    if exact_subject_count > 1 || (exact_subject_count == 0 && issuer_fallback_count > 1) {
+        return None;
+    }
+    if target.is_none() {
+        target = issuer_fallback;
+    }
+    if let Some(ident) = target {
+        if let Some(u) = &ident.jwt_jwks_url {
+            jwks_url = Some(u.clone());
         }
         if let Some(i) = &ident.jwt_issuer {
-            if i == iss {
-                target = Some(ident);
-                if let Some(u) = &ident.jwt_jwks_url { jwks_url = Some(u.clone()); }
-                if let Some(i2) = &ident.jwt_issuer { expected_issuer = Some(i2.clone()); }
-                if let Some(a) = &ident.jwt_audience { expected_audience = Some(a.clone()); }
-                break;
-            }
+            expected_issuer = Some(i.clone());
+        }
+        if let Some(a) = &ident.jwt_audience {
+            expected_audience = Some(a.clone());
         }
     }
 
@@ -475,8 +657,15 @@ async fn verify_jwt(
 
     let jwks_url = jwks_url?;
     let keys = jwks.fetch(&jwks_url).await.ok()?;
-    let jwk = keys.iter().find(|k| kid.as_deref().is_some() && k.kid.as_deref() == kid.as_deref())
-        .or_else(|| keys.first())?;
+    let jwk = match kid.as_deref() {
+        // A token that names a key must match that key. Never fall back to
+        // keys.first(): unknown/kid-confusion tokens are invalid.
+        Some(kid_value) => keys.iter().find(|k| k.kid.as_deref() == Some(kid_value))?,
+        // Unsigned key selection is only unambiguous when the JWKS contains
+        // exactly one key.
+        None if keys.len() == 1 => keys.first()?,
+        None => return None,
+    };
 
     let decoding_key = jwk_to_decoding_key(jwk)?;
 
@@ -488,8 +677,12 @@ async fn verify_jwt(
     if let Some(aud) = &expected_audience {
         validation.set_audience(&[aud]);
     }
-    // Only accept RS256/ES256.
-    validation.algorithms = vec![Algorithm::RS256, Algorithm::ES256];
+    // Only accept RS256/ES256. Validation must contain only the actual token
+    // algorithm: jsonwebtoken rejects mixed-family algorithm lists even when
+    // the header itself is valid.
+    if !matches!(header.alg, Algorithm::RS256 | Algorithm::ES256) {
+        return None;
+    }
 
     match decode::<serde_json::Value>(token, &decoding_key, &validation) {
         Ok(data) => Some((target.clone(), data.claims)),
@@ -531,11 +724,22 @@ mod tests {
 
     fn pat_identity(prefix: &str, hash: &str, enabled: bool) -> IdentityConfig {
         IdentityConfig {
-            id: 1, team_id: 1, name: "ci".into(), description: None,
-            subject: "ci".into(), kind: "pat".into(),
-            pat_hash: Some(hash.into()), pat_prefix: Some(prefix.into()),
-            jwt_issuer: None, jwt_audience: None, jwt_jwks_url: None,
-            enabled, expires_at: None, idp_source: None, idp_external_id: None, idp_user_info: None,
+            id: 1,
+            team_id: 1,
+            name: "ci".into(),
+            description: None,
+            subject: "ci".into(),
+            kind: "pat".into(),
+            pat_hash: Some(hash.into()),
+            pat_prefix: Some(prefix.into()),
+            jwt_issuer: None,
+            jwt_audience: None,
+            jwt_jwks_url: None,
+            enabled,
+            expires_at: None,
+            idp_source: None,
+            idp_external_id: None,
+            idp_user_info: None,
         }
     }
 
@@ -560,7 +764,9 @@ mod tests {
         let idents = vec![pat_identity("mcp_test", &hash, true)];
         let found = pat_candidate("mcp_test", &idents);
         assert!(found.is_some());
-        assert!(bcrypt::verify(token, found.unwrap().pat_hash.as_deref().unwrap()).unwrap_or(false));
+        assert!(
+            bcrypt::verify(token, found.unwrap().pat_hash.as_deref().unwrap()).unwrap_or(false)
+        );
         // Wrong prefix.
         assert!(pat_candidate("mcp_other", &idents).is_none());
         // Disabled.
@@ -608,9 +814,11 @@ mod tests {
         let brute = BruteForceState::new();
         let jwks = JwksCache::new();
 
-        assert!(authenticate("mcp_test.wrong", &config, "", &brute, &jwks, &cache)
-            .await
-            .is_err());
+        assert!(
+            authenticate("mcp_test.wrong", &config, "", &brute, &jwks, &cache)
+                .await
+                .is_err()
+        );
         // Failures are never cached — map stays empty, miss count grows.
         assert!(cache.verified.read().is_empty());
         assert_eq!(cache.stats(), (0, 1));
@@ -645,8 +853,13 @@ mod tests {
         let counter = Arc::new(AtomicU64::new(0));
         let cache = AuthCache::new();
         let ctx = AuthContext {
-            identity_id: 7, team_id: 2, name: "ci".into(), subject: "ci".into(),
-            kind: "pat".into(), claims: serde_json::Value::Null,
+            identity_id: 7,
+            team_id: 2,
+            team_slug: "team".into(),
+            name: "ci".into(),
+            subject: "ci".into(),
+            kind: "pat".into(),
+            claims: serde_json::Value::Null,
         };
         let mut handles = Vec::new();
         for _ in 0..8 {
@@ -670,7 +883,11 @@ mod tests {
         for h in handles {
             h.await.unwrap().unwrap();
         }
-        assert_eq!(counter.load(Ordering::Relaxed), 1, "single-flight must run one verify");
+        assert_eq!(
+            counter.load(Ordering::Relaxed),
+            1,
+            "single-flight must run one verify"
+        );
     }
 
     #[test]
@@ -692,6 +909,148 @@ mod tests {
     fn is_expired_checks() {
         assert!(is_expired("2000-01-01T00:00:00Z"));
         assert!(!is_expired("2999-01-01T00:00:00Z"));
-        assert!(!is_expired("not-a-date")); // unparseable → not expired (conservative)
+        assert!(is_expired("not-a-date")); // unparseable → expired (fail closed)
+    }
+    const TEST_PRIVATE_KEY: &str = r#"-----BEGIN PRIVATE KEY-----
+MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQCtVuZ2qCEpR2li
+Im1qD3Z0HSx4ojOsWhYixZM0bdqQyq5ndGRwxOu7seZQ8cugC/NVVXDrzRv0ugDy
+0AEfDDKRdK+QWI2cHCIy1nvZnxsVzTjdXHHnu3GuXpCcCjNinp1jJLllQgQ1BhaZ
+F/K7FPkoD710YmdNMj7g8S+Xi08TzEnOFyc1RUqlHn2yfVX7mxNCsR9zPeyysvoW
+ex5ktMlx7Yzk8/5IV/AUjEsmBEVkn/xcomknCce5ecHZ86/G2U6lduDTz+9PjMzz
+yXkQ1hOwzJwp1pWwncsCvftLRNQriAphv0JvApZoteLiwZ95uuneNUm6/dkO863W
+DXalXQ8fAgMBAAECggEABjfa1qDbZ66vIh0YDbj2R94QDVfMQL+OkbrCuBvEvnL2
+5LExNTZrOnV8TKUP5/LlzMbe4SaffRz7EbrSf3mhisRD1ArJMbN0qpw1Hy5s+1A8
+XPyG/Ygk4Nt1lpNrGnuUK81SdUZz/i70upM4Wuu6sGw4IKezCvrldI5SZb5SnOQk
+/9gCgW+OoKecKh26RhC4Z2fLA2ZLFX8wNXxGUgQ4YbsFnJ+JPUab7RiTRnhwraRB
+OCpfm75zHtCWccsRgdB3HTOxG0EpIJpK5ozZ6XiRqwYwOeFbXQps0FPZhqB3xZZy
+wCbJIlnfvfTo4F+KGeRU73UcyXbE1ujoZuHhRODHiQKBgQDr1gx6ej97U6ZyeLVd
+TPPKLeTCmio8Giq84Xe6otcFOeKgHo4PC7mq9qgfKyCl9ghxMHflwRgv8ClgC6F1
+nEo7IDlqu1BMZEL0kJF4+K7HQ25NwkrXcPu/H2Gra1rg+IpDcfYOOC+8vgs4YU/Z
+QWUyFwhpbCNv8C8jlg6Q+dHP+wKBgQC8KO6m6S9mG4rmxwXjJQRxrvcAfQgYSCRP
+bV2SVJdFefxnwBED8kNTMhcXgPapjMMBfXE1F/jnP0YCYIEgQ2OHMp0kU0Ue+Gsc
+WhlaHHTr/sB/Zb16sY4GzBhFlk4V0fJOjE+m3Dn1c7cY/35alwWYAVE4Aq27lbP0
+cL9l3BqALQKBgGmkR5CxpDAtZ3kNo0h5CRe++SNHBbZIjm5vnT9oZGM968uIBGCv
+AuuXc/YKTqSpEl0JthugJKKMtSwF6bySVxonNDEgWTbvDqMZA2EqHLi79vQ0HWxm
+ew7BEvJDs8Dk9KKDsRHrj06/3qzRwn/ycE9AzA7VVwZ0k9kgBcRhc9/zAoGBAIWk
+PP1oGjZX0axgJ5pRrHpiXyWFqL42XzPa5d8NHfRG1DOMg4leBNuOdEBJZOjABbGF
+O2cOg8cbdcoyaQRVWNep51rpmeqJXupgRClwlMsZwfe6d34xpkLFq2ehfgyZdZS8
+q8ZEHRZs/dtPfJszMNHp/ZnerS7TAWHYwtjCIEBxAoGBAJAeHdPZlsKzn5iwKGGo
+By6xDkvYiJor1R/jI+0HZhK42Xlz1oz8KRdbTMGVMxyT5WnD/ys9yt7PafwX0GZg
+8uVezGStu4CdLl0lwr+komAVoFIaSYZZdkxHDL1rN9pvXT7XFvBox8jmY6f8eRus
+KBEggClIBu+BmSjSnh43699a
+-----END PRIVATE KEY-----
+"#;
+
+    const TEST_JWK_JSON: &str = r#"{"kty":"RSA","kid":"test-key","use":"sig","alg":"RS256","n":"rVbmdqghKUdpYiJtag92dB0seKIzrFoWIsWTNG3akMquZ3RkcMTru7HmUPHLoAvzVVVw680b9LoA8tABHwwykXSvkFiNnBwiMtZ72Z8bFc043Vxx57txrl6QnAozYp6dYyS5ZUIENQYWmRfyuxT5KA-9dGJnTTI-4PEvl4tPE8xJzhcnNUVKpR59sn1V-5sTQrEfcz3ssrL6FnseZLTJce2M5PP-SFfwFIxLJgRFZJ_8XKJpJwnHuXnB2fOvxtlOpXbg08_vT4zM88l5ENYTsMycKdaVsJ3LAr37S0TUK4gKYb9CbwKWaLXi4sGfebrp3jVJuv3ZDvOt1g12pV0PHw","e":"AQAB"}"#;
+
+    fn jwt_identity(id: i64, subject: &str) -> IdentityConfig {
+        IdentityConfig {
+            id,
+            team_id: 1,
+            name: format!("jwt-{id}"),
+            description: None,
+            subject: subject.into(),
+            kind: "jwt".into(),
+            pat_hash: None,
+            pat_prefix: None,
+            jwt_issuer: Some("issuer".into()),
+            jwt_audience: Some("aud".into()),
+            jwt_jwks_url: Some("https://jwks.example.test/keys".into()),
+            enabled: true,
+            expires_at: None,
+            idp_source: None,
+            idp_external_id: None,
+            idp_user_info: None,
+        }
+    }
+
+    fn seeded_jwks() -> JwksCache {
+        let jwks = JwksCache::new();
+        let key: Jwk = serde_json::from_str(TEST_JWK_JSON).unwrap();
+        jwks.inner.lock().insert(
+            "https://jwks.example.test/keys".into(),
+            JwksEntry::Keys {
+                keys: vec![key],
+                fetched_at: now_secs(),
+            },
+        );
+        jwks
+    }
+
+    fn signed_jwt(sub: &str, kid: Option<&str>, exp_offset: i64) -> String {
+        let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::RS256);
+        header.kid = kid.map(str::to_string);
+        let claims = serde_json::json!({
+            "sub": sub,
+            "iss": "issuer",
+            "aud": "aud",
+            "exp": now_secs() as i64 + exp_offset,
+        });
+        jsonwebtoken::encode(
+            &header,
+            &claims,
+            &jsonwebtoken::EncodingKey::from_rsa_pem(TEST_PRIVATE_KEY.as_bytes()).unwrap(),
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn jwt_exact_subject_wins_over_issuer_order_confusion() {
+        let mut wrong = jwt_identity(1, "wrong-subject");
+        wrong.name = "wrong".into();
+        let mut right = jwt_identity(2, "right-subject");
+        right.name = "right".into();
+        let token = signed_jwt("right-subject", Some("test-key"), 300);
+        let result = verify_jwt(&token, &[wrong, right], None, None, None, &seeded_jwks()).await;
+        let (identity, _) = result.expect("valid JWT must verify");
+        assert_eq!(
+            identity.id, 2,
+            "issuer order must not select the wrong subject"
+        );
+    }
+
+    #[tokio::test]
+    async fn jwt_unknown_kid_is_rejected() {
+        let identity = jwt_identity(1, "subject");
+        let token = signed_jwt("subject", Some("unknown-key"), 300);
+        assert!(
+            verify_jwt(&token, &[identity], None, None, None, &seeded_jwks())
+                .await
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn jwt_known_kid_verifies() {
+        let identity = jwt_identity(1, "subject");
+        let token = signed_jwt("subject", Some("test-key"), 300);
+        assert!(
+            verify_jwt(&token, &[identity], None, None, None, &seeded_jwks())
+                .await
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn auth_cache_ttl_is_capped_by_jwt_exp() {
+        let cache = AuthCache::new();
+        let ctx = AuthContext {
+            identity_id: 1,
+            team_id: 1,
+            team_slug: "team".into(),
+            name: "jwt".into(),
+            subject: "subject".into(),
+            kind: "jwt".into(),
+            claims: serde_json::json!({"exp": now_secs() as i64 + 5}),
+        };
+        let ttl = cache.cache_ttl_for(&ctx);
+        assert!(ttl <= Duration::from_secs(5));
+        assert!(ttl > Duration::ZERO);
+
+        let expired = AuthContext {
+            claims: serde_json::json!({"exp": now_secs() as i64 - 1}),
+            ..ctx
+        };
+        assert_eq!(cache.cache_ttl_for(&expired), Duration::ZERO);
     }
 }

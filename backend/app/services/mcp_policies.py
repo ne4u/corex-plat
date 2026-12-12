@@ -29,6 +29,7 @@ from shared.expression_core import (
 from ..core.config import get_settings
 from ..core.valkey_client import _get_client
 from ..models.mcp import McpIdentity, McpServer, McpServerReplica, Team
+from .mcp_valkey_keys import catalog_keys
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -84,9 +85,10 @@ def _get_server_catalog(server: McpServer, client: Any) -> dict[str, Any] | None
     if not client:
         return None
     try:
-        raw = client.get(f"mcp:catalog:{server.id}")
-        if raw:
-            return json.loads(raw)
+        for key in catalog_keys(server.id):
+            raw = client.get(key)
+            if raw:
+                return json.loads(raw)
     except Exception:
         pass
     return None
@@ -98,7 +100,9 @@ def _store_server_catalog(server_id: int, catalog: dict[str, Any]) -> None:
     if not client:
         return
     try:
-        client.setex(f"mcp:catalog:{server_id}", _CATALOG_TTL, json.dumps(catalog, default=str))
+        payload = json.dumps(catalog, default=str)
+        for key in catalog_keys(server_id):
+            client.setex(key, _CATALOG_TTL, payload)
     except Exception:
         pass
 
@@ -109,7 +113,7 @@ def _clear_server_catalog(server_id: int) -> None:
     if not client:
         return
     try:
-        client.delete(f"mcp:catalog:{server_id}")
+        client.delete(*catalog_keys(server_id))
     except Exception:
         pass
 

@@ -1,10 +1,12 @@
+FROM ghcr.io/astral-sh/uv:0.13.12 AS uvbin
+
 FROM rust:1.98-slim-trixie AS builder
 
 WORKDIR /build
 
 # Install build dependencies.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    pkg-config libssl-dev ca-certificates \
+    pkg-config libssl-dev ca-certificates cmake \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy workspace manifest and crate manifests first for layer caching.
@@ -21,28 +23,37 @@ RUN mkdir -p crates/core/src crates/scan/src crates/policy/src crates/proxy/src 
     touch crates/core/src/lib.rs crates/scan/src/lib.rs crates/policy/src/lib.rs crates/proxy/src/lib.rs
 
 # Build dependencies only (cached layer).
-RUN cargo build --release --bin mcp-gateway || true
+RUN cargo build --release --locked --bin mcp-gateway
 
 # Copy actual source code.
 COPY crates/ crates/
 
 # Build the gateway binary.
 RUN touch crates/core/src/lib.rs crates/scan/src/lib.rs crates/policy/src/lib.rs crates/proxy/src/lib.rs && \
-    cargo build --release --bin mcp-gateway
+    cargo build --release --locked --bin mcp-gateway
 
 # --- Runtime stage ---
 # Must match the builder's Debian version (Trixie) to avoid glibc mismatch.
 FROM debian:trixie-slim
 
+# Runtime dependencies include minimal stdio server runtimes. The gateway
+# itself never inherits its environment into children; these binaries merely
+# make allowlisted `node`/`python3`/`npx` stdio servers usable in the image.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates libssl3t64 \
-    && rm -rf /var/lib/apt/lists/*
+    ca-certificates libssl3t64 nodejs npm python3 python3-pip \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --system --gid 10001 mcp \
+    && useradd --system --uid 10001 --gid mcp --home /app --shell /usr/sbin/nologin mcp
+
+COPY --from=uvbin /uv /usr/local/bin/uv
+COPY --from=uvbin /uvx /usr/local/bin/uvx
 
 WORKDIR /app
 
 COPY --from=builder /build/target/release/mcp-gateway /app/mcp-gateway
 
-RUN mkdir -p /app/data/mcp
+RUN mkdir -p /app/data/mcp && chown -R mcp:mcp /app
+USER mcp
 
 EXPOSE 8089
 

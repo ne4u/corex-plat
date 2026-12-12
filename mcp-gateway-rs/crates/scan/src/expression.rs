@@ -7,7 +7,7 @@
 //! bundle also carries a pre-computed `expression_ast` JSON, but re-parsing
 //! avoids coupling to the Python AST dict shape).
 
-use regex::Regex;
+use regex::{Regex, RegexBuilder};
 use serde_json::{Map, Value};
 
 /// A typed expression AST node.
@@ -80,8 +80,11 @@ impl Literal {
 /// Evaluation context: a flat field map plus an optional list resolver.
 pub struct EvalContext {
     pub fields: Map<String, Value>,
+    /// Resolve `(list_type, list_name, value)` to membership. `None` means the
+    /// referenced list is missing or cannot be evaluated; list expressions fail
+    /// closed in that case, including negated `not in` expressions.
     #[allow(clippy::type_complexity)]
-    pub list_resolver: Option<Box<dyn Fn(&str, &str, &str) -> bool + Send + Sync>>,
+    pub list_resolver: Option<Box<dyn Fn(&str, &str, &str) -> Option<bool> + Send + Sync>>,
 }
 
 impl EvalContext {
@@ -154,27 +157,42 @@ fn tokenize(text: &str) -> Result<Vec<Token>, String> {
         }
         match c {
             '(' => {
-                tokens.push(Token { kind: TokenKind::LParen, pos: i });
+                tokens.push(Token {
+                    kind: TokenKind::LParen,
+                    pos: i,
+                });
                 i += 1;
                 continue;
             }
             ')' => {
-                tokens.push(Token { kind: TokenKind::RParen, pos: i });
+                tokens.push(Token {
+                    kind: TokenKind::RParen,
+                    pos: i,
+                });
                 i += 1;
                 continue;
             }
             '[' => {
-                tokens.push(Token { kind: TokenKind::LBracket, pos: i });
+                tokens.push(Token {
+                    kind: TokenKind::LBracket,
+                    pos: i,
+                });
                 i += 1;
                 continue;
             }
             ']' => {
-                tokens.push(Token { kind: TokenKind::RBracket, pos: i });
+                tokens.push(Token {
+                    kind: TokenKind::RBracket,
+                    pos: i,
+                });
                 i += 1;
                 continue;
             }
             ',' => {
-                tokens.push(Token { kind: TokenKind::Comma, pos: i });
+                tokens.push(Token {
+                    kind: TokenKind::Comma,
+                    pos: i,
+                });
                 i += 1;
                 continue;
             }
@@ -185,13 +203,19 @@ fn tokenize(text: &str) -> Result<Vec<Token>, String> {
         if i + 1 < n {
             let two: String = chars[i..i + 2].iter().collect();
             if two_char_ops.contains(&two.as_str()) {
-                tokens.push(Token { kind: TokenKind::Op(two), pos: i });
+                tokens.push(Token {
+                    kind: TokenKind::Op(two),
+                    pos: i,
+                });
                 i += 2;
                 continue;
             }
         }
         if one_char_ops.contains(&c) {
-            tokens.push(Token { kind: TokenKind::Op(c.to_string()), pos: i });
+            tokens.push(Token {
+                kind: TokenKind::Op(c.to_string()),
+                pos: i,
+            });
             i += 1;
             continue;
         }
@@ -218,7 +242,10 @@ fn tokenize(text: &str) -> Result<Vec<Token>, String> {
                 return Err(format!("Unterminated string at position {start}"));
             }
             i += 1; // skip closing quote
-            tokens.push(Token { kind: TokenKind::String(buf), pos: start });
+            tokens.push(Token {
+                kind: TokenKind::String(buf),
+                pos: start,
+            });
             continue;
         }
 
@@ -232,8 +259,13 @@ fn tokenize(text: &str) -> Result<Vec<Token>, String> {
                 i += 1;
             }
             let s: String = chars[start..i].iter().collect();
-            let num: i64 = s.parse().map_err(|_| format!("Invalid number at {start}"))?;
-            tokens.push(Token { kind: TokenKind::Number(num), pos: start });
+            let num: i64 = s
+                .parse()
+                .map_err(|_| format!("Invalid number at {start}"))?;
+            tokens.push(Token {
+                kind: TokenKind::Number(num),
+                pos: start,
+            });
             continue;
         }
 
@@ -287,9 +319,15 @@ fn tokenize(text: &str) -> Result<Vec<Token>, String> {
             let word: String = chars[start..i].iter().collect();
             let lower = word.to_lowercase();
             if KEYWORDS.contains(&lower.as_str()) {
-                tokens.push(Token { kind: TokenKind::Keyword(lower), pos: start });
+                tokens.push(Token {
+                    kind: TokenKind::Keyword(lower),
+                    pos: start,
+                });
             } else {
-                tokens.push(Token { kind: TokenKind::Ident(word), pos: start });
+                tokens.push(Token {
+                    kind: TokenKind::Ident(word),
+                    pos: start,
+                });
             }
             continue;
         }
@@ -297,7 +335,10 @@ fn tokenize(text: &str) -> Result<Vec<Token>, String> {
         return Err(format!("Unexpected character {c:?} at position {i}"));
     }
 
-    tokens.push(Token { kind: TokenKind::Eof, pos: n });
+    tokens.push(Token {
+        kind: TokenKind::Eof,
+        pos: n,
+    });
     Ok(tokens)
 }
 
@@ -313,7 +354,11 @@ struct Parser {
 
 impl Parser {
     fn new(tokens: Vec<Token>, bool_fields: Vec<String>) -> Self {
-        Self { tokens, pos: 0, bool_fields }
+        Self {
+            tokens,
+            pos: 0,
+            bool_fields,
+        }
     }
 
     fn peek(&self) -> &Token {
@@ -470,11 +515,12 @@ impl Parser {
             }
             TokenKind::Keyword(k) if k == "exists" => {
                 self.advance();
-                Ok(Expr::Exists { field: full_field, negated })
+                Ok(Expr::Exists {
+                    field: full_field,
+                    negated,
+                })
             }
-            TokenKind::Keyword(k)
-                if k == "contains" || k == "starts_with" || k == "ends_with" =>
-            {
+            TokenKind::Keyword(k) if k == "contains" || k == "starts_with" || k == "ends_with" => {
                 let op = match k.as_str() {
                     "contains" => Op::Contains,
                     "starts_with" => Op::StartsWith,
@@ -483,11 +529,19 @@ impl Parser {
                 };
                 self.advance();
                 let value = self.parse_value()?;
-                Ok(Expr::Compare { field: full_field, op, value, regex: None })
+                Ok(Expr::Compare {
+                    field: full_field,
+                    op,
+                    value,
+                    regex: None,
+                })
             }
             TokenKind::Eof | TokenKind::RParen => {
                 if self.bool_fields.contains(&full_field) {
-                    Ok(Expr::BoolField { field: full_field, negated })
+                    Ok(Expr::BoolField {
+                        field: full_field,
+                        negated,
+                    })
                 } else {
                     Err(format!(
                         "Field {full_field:?} requires an operator at position {}",
@@ -497,7 +551,10 @@ impl Parser {
             }
             TokenKind::Keyword(k) if k == "and" || k == "or" => {
                 if self.bool_fields.contains(&full_field) {
-                    Ok(Expr::BoolField { field: full_field, negated })
+                    Ok(Expr::BoolField {
+                        field: full_field,
+                        negated,
+                    })
                 } else {
                     Err(format!(
                         "Field {full_field:?} requires an operator at position {}",
@@ -509,7 +566,12 @@ impl Parser {
                 self.advance();
                 let value = self.parse_value()?;
                 let (op_enum, regex) = parse_op(op, &value)?;
-                Ok(Expr::Compare { field: full_field, op: op_enum, value, regex })
+                Ok(Expr::Compare {
+                    field: full_field,
+                    op: op_enum,
+                    value,
+                    regex,
+                })
             }
             _ => Err(format!(
                 "Expected operator after field {full_field:?} at position {}",
@@ -601,7 +663,12 @@ fn parse_op(op: &str, value: &Literal) -> Result<(Op, Option<Regex>), String> {
     };
     let regex = if matches!(op_enum, Op::RegexMatch | Op::RegexNotMatch) {
         let pat = value.as_str();
-        Some(Regex::new(&pat).map_err(|e| format!("Invalid regex {pat:?}: {e}"))?)
+        Some(
+            RegexBuilder::new(&pat)
+                .size_limit(2 * 1024 * 1024)
+                .build()
+                .map_err(|e| format!("Invalid regex {pat:?}: {e}"))?,
+        )
     } else {
         None
     };
@@ -626,10 +693,7 @@ pub fn parse_expression(text: &str) -> Result<Expr, String> {
 }
 
 /// Parse with a set of bare-boolean field names.
-pub fn parse_expression_with_bool_fields(
-    text: &str,
-    bool_fields: &[&str],
-) -> Result<Expr, String> {
+pub fn parse_expression_with_bool_fields(text: &str, bool_fields: &[&str]) -> Result<Expr, String> {
     if text.trim().is_empty() {
         return Err("Expression is required".into());
     }
@@ -692,37 +756,74 @@ pub fn evaluate(expr: &Expr, ctx: &EvalContext) -> bool {
         Expr::BoolField { field, negated } => {
             let val = resolve_field_value(field, &ctx.fields);
             let result = val.map(|v| value_truthy(&v)).unwrap_or(false);
-            if *negated { !result } else { result }
+            if *negated {
+                !result
+            } else {
+                result
+            }
         }
         Expr::Exists { field, negated } => {
             let val = resolve_field_value(field, &ctx.fields);
             let result = val.map(|v| !is_empty(&v)).unwrap_or(false);
-            if *negated { !result } else { result }
+            if *negated {
+                !result
+            } else {
+                result
+            }
         }
-        Expr::Compare { field, op, value, regex } => {
+        Expr::Compare {
+            field,
+            op,
+            value,
+            regex,
+        } => {
             let actual = resolve_field_value(field, &ctx.fields);
             evaluate_compare(actual.as_ref(), *op, value, regex.as_ref())
         }
-        Expr::InLiterals { field, values, negated } => {
+        Expr::InLiterals {
+            field,
+            values,
+            negated,
+        } => {
             let actual = resolve_field_value(field, &ctx.fields);
             if actual.is_none() {
                 return *negated;
             }
             let actual = actual.unwrap();
             let result = values.iter().any(|v| literal_matches(v, &actual));
-            if *negated { !result } else { result }
+            if *negated {
+                !result
+            } else {
+                result
+            }
         }
-        Expr::InList { field, list_type, list_name, negated } => {
+        Expr::InList {
+            field,
+            list_type,
+            list_name,
+            negated,
+        } => {
             let actual = resolve_field_value(field, &ctx.fields);
             if actual.is_none() {
                 return *negated;
             }
             let actual_str = value_to_string(&actual.unwrap());
             if let Some(resolver) = &ctx.list_resolver {
-                let in_list = resolver(list_type, list_name, &actual_str);
-                if *negated { !in_list } else { in_list }
+                match resolver(list_type, list_name, &actual_str) {
+                    Some(in_list) => {
+                        if *negated {
+                            !in_list
+                        } else {
+                            in_list
+                        }
+                    }
+                    // Missing/unresolvable lists fail closed even for `not in`.
+                    None => false,
+                }
             } else {
-                *negated
+                // No resolver is wired: do not allow negated list references to
+                // become an automatic pass.
+                false
             }
         }
     }
@@ -736,7 +837,11 @@ fn evaluate_compare(
 ) -> bool {
     let actual = match actual {
         Some(v) => v,
-        None => return false,
+        // Negative inequality is true for a missing field: the absent value
+        // cannot be equal to the expected literal. Positive comparisons stay
+        // false. This matters for inverse deny rules such as
+        // `mcp.args["tier"] != "trusted"`.
+        None => return op == Op::Neq,
     };
 
     match expected {
@@ -814,7 +919,10 @@ fn value_to_string(v: &Value) -> String {
 fn value_to_i64(v: &Value) -> Option<i64> {
     match v {
         Value::Number(n) => n.as_i64().or_else(|| n.as_f64().map(|f| f as i64)),
-        Value::String(s) => s.parse().ok().or_else(|| s.parse::<f64>().ok().map(|f| f as i64)),
+        Value::String(s) => s
+            .parse()
+            .ok()
+            .or_else(|| s.parse::<f64>().ok().map(|f| f as i64)),
         Value::Bool(b) => Some(*b as i64),
         _ => None,
     }
@@ -846,9 +954,15 @@ pub fn build_mcp_context(
     fields.insert("mcp.resource".into(), Value::String(resource.into()));
     fields.insert("mcp.prompt".into(), Value::String(prompt.into()));
     fields.insert("mcp.identity".into(), Value::String(identity_name.into()));
-    fields.insert("mcp.identity.kind".into(), Value::String(identity_kind.into()));
+    fields.insert(
+        "mcp.identity.kind".into(),
+        Value::String(identity_kind.into()),
+    );
     fields.insert("mcp.team".into(), Value::String(team_slug.into()));
-    fields.insert("mcp.arg".into(), args.cloned().unwrap_or(Value::Object(Map::new())));
+    fields.insert(
+        "mcp.arg".into(),
+        args.cloned().unwrap_or(Value::Object(Map::new())),
+    );
     fields.insert(
         "auth.claim".into(),
         claims.cloned().unwrap_or(Value::Object(Map::new())),
@@ -868,7 +982,10 @@ pub fn build_mcp_context(
         }
     }
 
-    EvalContext { fields, list_resolver: None }
+    EvalContext {
+        fields,
+        list_resolver: None,
+    }
 }
 
 #[cfg(test)]
@@ -884,10 +1001,19 @@ mod tests {
         fields.insert("mcp.team".into(), json!("engineering"));
         fields.insert("mcp.identity.kind".into(), json!("pat"));
         fields.insert("ip.src".into(), json!("10.0.0.1"));
-        fields.insert("mcp.arg".into(), json!({"summary": "fix bug", "priority": 3}));
-        fields.insert("auth.claim".into(), json!({"sub": "user-1", "iss": "auth0", "role": "admin"}));
+        fields.insert(
+            "mcp.arg".into(),
+            json!({"summary": "fix bug", "priority": 3}),
+        );
+        fields.insert(
+            "auth.claim".into(),
+            json!({"sub": "user-1", "iss": "auth0", "role": "admin"}),
+        );
         fields.insert("auth.claim.sub".into(), json!("user-1"));
-        EvalContext { fields, list_resolver: None }
+        EvalContext {
+            fields,
+            list_resolver: None,
+        }
     }
 
     #[test]
@@ -953,6 +1079,15 @@ mod tests {
     }
 
     #[test]
+    fn neq_on_missing_field_is_true() {
+        let e = parse_expression(r#"mcp.args["tier"] != "trusted""#).unwrap();
+        let c = ctx();
+        assert!(evaluate(&e, &c));
+        let eq = parse_expression(r#"mcp.args["tier"] = "trusted""#).unwrap();
+        assert!(!evaluate(&eq, &c));
+    }
+
+    #[test]
     fn parse_in_literals() {
         let e = parse_expression(r#"mcp.server in ["jira", "github"]"#).unwrap();
         assert!(evaluate(&e, &ctx()));
@@ -982,7 +1117,7 @@ mod tests {
     fn parse_in_list_with_resolver() {
         let e = parse_expression(r#"ip.src in $network:internal"#).unwrap();
         let mut c = ctx();
-        c.list_resolver = Some(Box::new(|_t, _n, val| val == "10.0.0.1"));
+        c.list_resolver = Some(Box::new(|_t, _n, val| Some(val == "10.0.0.1")));
         assert!(evaluate(&e, &c));
     }
 
@@ -998,8 +1133,17 @@ mod tests {
         let args = json!({"x": 1});
         let claims = json!({"sub": "s", "iss": "i", "aud": "a"});
         let c = build_mcp_context(
-            "tools/call", "jira", "jira__t", "", "", "ci", "pat", "eng",
-            Some(&args), Some(&claims), "1.2.3.4",
+            "tools/call",
+            "jira",
+            "jira__t",
+            "",
+            "",
+            "ci",
+            "pat",
+            "eng",
+            Some(&args),
+            Some(&claims),
+            "1.2.3.4",
         );
         assert_eq!(c.fields.get("mcp.server").unwrap(), &json!("jira"));
         assert_eq!(c.fields.get("auth.claim.sub").unwrap(), &json!("s"));

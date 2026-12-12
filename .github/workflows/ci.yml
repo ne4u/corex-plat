@@ -113,11 +113,46 @@ jobs:
       - name: Install native build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pkg-config libssl-dev
+          sudo apt-get install -y --no-install-recommends pkg-config libssl-dev cmake
+
+      - name: Set up Python for backend cross-compatibility tests
+        if: matrix.workspace == 'mcp-gateway-rs'
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+          cache: pip
+
+      - name: Install Python crypto test dependencies
+        if: matrix.workspace == 'mcp-gateway-rs'
+        run: pip install cryptography==50.0.2 pydantic==2.13.4 pydantic-settings==2.15.0
 
       - name: cargo check
         working-directory: ${{ matrix.workspace }}
         run: cargo check --locked --workspace
+
+      - name: cargo fmt
+        if: matrix.workspace == 'mcp-gateway-rs'
+        working-directory: ${{ matrix.workspace }}
+        run: cargo fmt --all -- --check
+
+      - name: cargo clippy
+        if: matrix.workspace == 'mcp-gateway-rs'
+        working-directory: ${{ matrix.workspace }}
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: cargo test
+        if: matrix.workspace == 'mcp-gateway-rs'
+        working-directory: ${{ matrix.workspace }}
+        run: cargo test --workspace --locked
+
+      - name: Install cargo-audit
+        if: matrix.workspace == 'mcp-gateway-rs'
+        run: cargo install cargo-audit --locked --version 0.23.0
+
+      - name: cargo audit
+        if: matrix.workspace == 'mcp-gateway-rs'
+        working-directory: ${{ matrix.workspace }}
+        run: cargo audit --file Cargo.lock
 
   renovate-config:
     name: Renovate config validation

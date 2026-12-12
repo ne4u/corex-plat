@@ -109,11 +109,42 @@ from ...services.mcp_policies import (
     validate_mcp_expression,
 )
 from ...services.mcp_secrets import encrypt_secret, has_secrets_key
+from ...services.mcp_valkey_keys import catalog_keys
 from ..deps import get_current_user, get_db, get_user_team_ids, rate_limit, require_write
 
 router = APIRouter(prefix="/mcp", tags=["mcp"])
 
 _NamespaceRe = re.compile(r"^[a-z0-9_-]+$")
+
+# Rust gateway keys are namespaced under mcp:gw:. The legacy unprefixed
+# mcp:sess/mcp:rev keys are still read/deleted during the migration window, but
+# revocation must always be written to the Rust namespace or token revocation
+# silently fails open in production.
+MCP_GW_SESSION_PREFIX = "mcp:gw:sess:"
+MCP_LEGACY_SESSION_PREFIX = "mcp:sess:"
+MCP_SESSION_PREFIXES = (MCP_GW_SESSION_PREFIX, MCP_LEGACY_SESSION_PREFIX)
+MCP_GW_REVOCATION_PREFIX = "mcp:gw:rev:"
+MCP_LEGACY_REVOCATION_PREFIX = "mcp:rev:"
+MCP_REVOCATION_PREFIXES = (MCP_GW_REVOCATION_PREFIX, MCP_LEGACY_REVOCATION_PREFIX)
+
+
+def _write_identity_revocation(iid: int) -> None:
+    """Write identity revocation markers for the Rust gateway (and legacy readers)."""
+    import time
+
+    client = get_valkey_client()
+    if not client:
+        return
+    ts = str(time.time())
+    for prefix in MCP_REVOCATION_PREFIXES:
+        client.set(f"{prefix}identity:{iid}", ts)
+
+
+def _session_timestamp(value: Any) -> str:
+    """Normalize old ISO-string and new epoch-second session timestamps."""
+    if isinstance(value, (int, float)):
+        return datetime.fromtimestamp(float(value), UTC).isoformat()
+    return str(value or "")
 
 
 def _slugify(name: str) -> str:
@@ -748,7 +779,7 @@ def update_identity(
     # If identity was disabled, revoke all tokens in Valkey
     if was_enabled and not obj.enabled:
         try:
-            valkey_cache.set(f"mcp:rev:identity:{iid}", str(__import__("time").time()))
+            _write_identity_revocation(iid)
         except Exception:
             pass
     return _identity_to_response(obj)
@@ -771,7 +802,7 @@ def delete_identity(
     db.commit()
     # Revoke all tokens for deleted identity
     try:
-        valkey_cache.set(f"mcp:rev:identity:{iid}", str(__import__("time").time()))
+        _write_identity_revocation(iid)
     except Exception:
         pass
     return {"ok": True}
@@ -927,13 +958,6 @@ _RUST_UNSUPPORTED = [
     (re.compile(r"[*+?]\+"), "possessive quantifiers (*+, ++, ?+) are not supported by Rust's regex engine"),
 ]
 
-# ReDoS-vulnerable pattern fragments (checked at compile time). Uses [^)]* to
-# stay within a single group, matching shared/guardrails_core.py.
-_REGEX_REDOS_PATTERNS = [
-    re.compile(r"\([^)]*[+*][^)]*\)[+*]"),  # nested quantifiers like (a+)+
-    re.compile(r"\([^)]*\|[^)]*\)[+*]"),  # alternation with quantifier like (a|b)+
-]
-
 
 @router.post("/validate-regex", response_model=McpRegexValidateResponse)
 def validate_regex(
@@ -943,9 +967,9 @@ def validate_regex(
 ):
     """Validate a custom regex pattern for DLP/guardrail rules.
 
-    Rejects: invalid syntax, ReDoS-risk patterns, and patterns using features
-    Rust's `regex` crate does not support (so rules behave identically in the
-    Rust gateway).
+    Rejects invalid syntax and patterns using features Rust's `regex` crate
+    does not support (so rules behave identically in the Rust gateway). Rust's
+    regex engine is linear-time, so no ReDoS pattern heuristic is applied.
     """
     pattern = payload.pattern
     if not pattern:
@@ -972,16 +996,6 @@ def validate_regex(
         return McpRegexValidateResponse(
             ok=False,
             error=f"Invalid regex: {e}",
-            rust_compatible=rust_compatible,
-        )
-
-    # 3. ReDoS heuristic.
-    redos_risk = any(rx.search(pattern) for rx in _REGEX_REDOS_PATTERNS)
-    if redos_risk:
-        return McpRegexValidateResponse(
-            ok=False,
-            error="Pattern may be vulnerable to ReDoS (nested quantifiers or alternation with quantifier)",
-            redos_risk=True,
             rust_compatible=rust_compatible,
         )
 
@@ -2309,22 +2323,28 @@ def list_sessions(
     if not client:
         return SessionListResponse(sessions=[], total=0)
     sessions = []
+    seen_session_ids = set()
     try:
-        for key in client.scan_iter("mcp:sess:*"):
-            raw = client.get(key)
-            if raw:
+        for prefix in MCP_SESSION_PREFIXES:
+            for key in client.scan_iter(f"{prefix}*"):
+                raw = client.get(key)
+                if not raw:
+                    continue
                 data = json.loads(raw)
                 if identity_id and data.get("identity_id") != identity_id:
                     continue
-                session_id = key.split("mcp:sess:", 1)[1]
+                session_id = key[len(prefix) :] if key.startswith(prefix) else key.rsplit(":", 1)[-1]
+                if session_id in seen_session_ids:
+                    continue
+                seen_session_ids.add(session_id)
                 sessions.append(
                     SessionInfo(
                         session_id=session_id,
                         identity_id=data.get("identity_id", 0),
                         team_id=data.get("team_id"),
-                        created_at=data.get("created_at", ""),
-                        last_activity=data.get("last_activity"),
-                        server_sessions=data.get("server_sessions"),
+                        created_at=_session_timestamp(data.get("created_at")),
+                        last_activity=_session_timestamp(data.get("last_activity") or data.get("last_seen")) or None,
+                        server_sessions=data.get("server_sessions") or data.get("upstreams"),
                     )
                 )
     except Exception:
@@ -2343,10 +2363,10 @@ def revoke_session(
     client = get_valkey_client()
     if not client:
         raise HTTPException(status_code=503, detail="Session store unavailable")
-    key = f"mcp:sess:{session_id}"
-    if not client.exists(key):
+    keys = [f"{prefix}{session_id}" for prefix in MCP_SESSION_PREFIXES]
+    if not any(client.exists(key) for key in keys):
         raise HTTPException(status_code=404, detail="Session not found")
-    client.delete(key)
+    client.delete(*keys)
     return {"ok": True}
 
 
@@ -2372,15 +2392,17 @@ def revoke_identity_tokens(
         import time
 
         try:
-            # Set identity-level revocation
-            client.set(f"mcp:rev:identity:{iid}", str(time.time()))
-            # Delete all sessions for this identity
-            for key in client.scan_iter("mcp:sess:*"):
-                raw = client.get(key)
-                if raw:
-                    data = json.loads(raw)
-                    if data.get("identity_id") == iid:
-                        client.delete(key)
+            # Set identity-level revocation in the Rust gateway namespace.
+            for prefix in MCP_REVOCATION_PREFIXES:
+                client.set(f"{prefix}identity:{iid}", str(time.time()))
+            # Delete all sessions for this identity (current and legacy keys).
+            for prefix in MCP_SESSION_PREFIXES:
+                for key in client.scan_iter(f"{prefix}*"):
+                    raw = client.get(key)
+                    if raw:
+                        data = json.loads(raw)
+                        if data.get("identity_id") == iid:
+                            client.delete(key)
         except Exception:
             pass
 
@@ -2577,7 +2599,11 @@ def get_server_catalog(
     client = get_valkey_client()
     if client:
         try:
-            raw = client.get(f"mcp:catalog:{sid}")
+            raw = None
+            for key in catalog_keys(sid):
+                raw = client.get(key)
+                if raw:
+                    break
             if raw:
                 catalog = json.loads(raw)
                 tools = catalog.get("tools", [])
@@ -2635,10 +2661,16 @@ def gateway_status(
     """
     import httpx
 
+    from ...core.config import get_settings
+
     url, backend = _gateway_status_url(db)
+    settings = get_settings()
 
     try:
-        resp = httpx.get(url, timeout=5.0)
+        headers = {}
+        if settings.MCP_ADMIN_TOKEN:
+            headers["authorization"] = f"Bearer {settings.MCP_ADMIN_TOKEN}"
+        resp = httpx.get(url, headers=headers, timeout=5.0)
         if resp.status_code != 200:
             return GatewayStatusResponse(
                 backend=backend,
