@@ -127,6 +127,18 @@ def test_corex_source_and_transforms(db):
     assert "parse_regex(raw" in toml_text
 
 
+def test_unique_id_ipv6_decode_present(db):
+    """The unique_id remap must decode 32-hex IPv6 client IPs to RFC 5952
+    canonical form — not just the 8-hex IPv4 case."""
+    _make_sink(db, options={"bucket": "logs", "region": "us-east-1"})
+    toml_text, _ = vp.generate_vector_toml(db)
+    assert "if length(ip_hex) == 8" in toml_text
+    assert "else if length(ip_hex) == 32" in toml_text
+    # Zero-run compression cascade (longest-first) and lowercase canonical form
+    assert "downcase(ip_hex)" in toml_text
+    assert toml_text.count("(?::0){") == 6
+
+
 def test_waf_and_mcp_sources(db):
     _make_sink(db, name="s3waf", source="waf", options={"bucket": "logs", "region": "us-east-1"})
     _make_sink(db, name="s3mcp", source="mcp", options={"bucket": "logs", "region": "us-east-1"})

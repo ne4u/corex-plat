@@ -1711,6 +1711,180 @@ def _cert_paths(listener: Listener, db: Session) -> list[tuple[str, str]]:
     return paths
 
 
+# ------------------------------------------------------------------
+# CAPTCHA data-plane routing — cap_api_proxy / cap_service_proxy parity
+# ------------------------------------------------------------------
+
+def _captcha_proxy_path() -> str:
+    """Sanitized CAPTCHA_PROXY_PATH (no trailing slash). Braces/whitespace
+    would break nginx location syntax; a URL path never needs them here."""
+    raw = str(settings.CAPTCHA_PROXY_PATH or "/_cap").rstrip("/") or "/_cap"
+    return re.sub(r"[^A-Za-z0-9/_.\-]", "", raw)
+
+
+def _captcha_service_hostport() -> tuple[str, bool]:
+    """Parse CAPTCHA_SERVICE_URL → (host:port, https?)."""
+    from urllib.parse import urlparse
+
+    p = urlparse(str(settings.CAPTCHA_SERVICE_URL or "http://cap:3000"))
+    https = p.scheme == "https"
+    host = _safe_token(p.hostname or "cap")
+    port = p.port or (443 if https else 3000)
+    return f"{host}:{port}", https
+
+
+def _listener_has_challenge_action(db: Session, listener: Listener) -> bool:
+    """True when any enabled rule scoped to this listener uses a challenge
+    action (WAF rule/rate, security rule, rate limit, API Armor auth policy).
+
+    force_https plain-HTTP listeners redirect everything to HTTPS — the
+    challenge must fire on the TLS listener after the redirect (the old
+    emit skipped these exactly the same way)."""
+    if listener.force_https and not listener.ssl_enabled:
+        return False
+    # WAF rules — action or rate-limited action.
+    try:
+        from app.services.waf_directives import rules_for_listener as waf_rules_for_listener
+        for rule in waf_rules_for_listener(db, listener.id):
+            if (rule.action or "") == "challenge":
+                return True
+            if rule.rate_enabled and (rule.rate_action or "") == "challenge":
+                return True
+    except Exception:
+        pass
+    # Security rules.
+    try:
+        from app.services.security_rules import rules_for_listener as sec_rules_for_listener
+        for rule in sec_rules_for_listener(db, listener.id):
+            if (rule.action or "") == "challenge":
+                return True
+    except Exception:
+        pass
+    # Rate limits.
+    try:
+        from app.models.routing import RateLimit
+        for rl in db.query(RateLimit).filter(RateLimit.enabled.is_(True)).all():
+            if _matches_listener(rl, listener) and (rl.action or "") == "challenge":
+                return True
+    except Exception:
+        pass
+    # API Armor auth policies — on_failure=challenge.
+    try:
+        from app.models.api_armor import AuthPolicy
+        for p in db.query(AuthPolicy).filter(AuthPolicy.enabled.is_(True)).all():
+            if p.on_failure != "challenge":
+                continue
+            lids = p.listener_ids or []
+            if not lids or listener.id in lids:
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def _any_listener_has_challenge(db: Session) -> bool:
+    """True when any enabled HTTP listener carries a challenge-action rule —
+    gates the cap upstream blocks (the old emit's `_any_listener_has_challenge`)."""
+    for listener in db.query(Listener).filter(Listener.enabled.is_(True)).all():
+        if (listener.mode or "http") == "http" and _listener_has_challenge_action(db, listener):
+            return True
+    return False
+
+
+def _captcha_provider(db: Session) -> str:
+    return str(_get_setting(db, "captcha_provider", "cap") or "cap")
+
+
+def _captcha_api_proxy_body(db: Session, target_path: str) -> str:
+    """Shared body of the challenge/verify exact-match locations.
+
+    xngin_enable off is the `http-request allow if is_cap_proxy` parity —
+    the challenge page must never be re-challenged or WAF-blocked (redirect
+    loop), and xngin's response hold mode keys off the same flag. The API
+    is HTTPS-only on the internal network (self-signed cert), matching the
+    old `server api … ssl verify none`. Host/X-Forwarded-* feed the verify
+    endpoint's same-origin redirect check and client-binding hash; the JA4
+    header is the agent-side binding's third component (only forwarded when
+    the fingerprint engine is enabled, exactly like the old frontend emit —
+    otherwise the two hash sides disagree)."""
+    lines = [
+        "xngin_enable  off;",
+        f"rewrite  ^  {target_path}  break;",
+        "proxy_pass  https://cap_api_proxy;",
+        "proxy_ssl_verify  off;",
+        "proxy_http_version  1.1;",
+        'proxy_set_header  Connection  "";',
+        "proxy_set_header  Host  $host;",
+        "proxy_set_header  X-Real-IP  $remote_addr;",
+        "proxy_set_header  X-Forwarded-For  $proxy_add_x_forwarded_for;",
+        "proxy_set_header  X-Forwarded-Proto  $scheme;",
+    ]
+    if _truthy(_get_setting(db, "ja4_enabled", True)):
+        lines.append("proxy_set_header  X-JA4-Fingerprint  $xngin_ja4;")
+    return "\n".join(lines)
+
+
+def _emit_captcha_locations(listener: Listener, db: Session) -> list[str]:
+    """`use_backend cap_api_proxy/cap_service_proxy` parity.
+
+    `/_cap/challenge` + `/_cap/verify` are exact matches → the backend
+    API's challenge page + verify endpoint; everything else under the
+    prefix (Cap widget API calls `/{siteKey}/challenge|redeem`, self-hosted
+    widget assets) strips the prefix and proxies to the Cap service — only
+    when the active provider is cap (reCAPTCHA/Turnstile talk directly to
+    Google/Cloudflare)."""
+    if not _listener_has_challenge_action(db, listener):
+        return []
+    cap = _captcha_proxy_path()
+    out = [
+        _block(f"location = {cap}/challenge",
+               _captcha_api_proxy_body(db, "/api/v1/waf/captcha")),
+        _block(f"location = {cap}/verify",
+               _captcha_api_proxy_body(db, "/api/v1/waf/verify-captcha")),
+    ]
+    if _captcha_provider(db) == "cap":
+        _, https = _captcha_service_hostport()
+        scheme = "https" if https else "http"
+        out.append(_block(
+            f"location ^~ {cap}/",
+            "\n".join([
+                "xngin_enable  off;",
+                # trailing-slash proxy_pass swaps the location prefix for
+                # `/` — `set-path %[path,regsub(^{cap_path},)]` parity.
+                f"proxy_pass  {scheme}://cap_service_proxy/;",
+                "proxy_ssl_verify  off;",
+                "proxy_http_version  1.1;",
+                'proxy_set_header  Connection  "";',
+                "proxy_set_header  Host  $host;",
+                "proxy_set_header  X-Real-IP  $remote_addr;",
+                "proxy_set_header  X-Forwarded-For  $proxy_add_x_forwarded_for;",
+                "proxy_set_header  X-Forwarded-Proto  $scheme;",
+            ])))
+    return out
+
+
+def generate_captcha_upstreams(db: Session) -> str:
+    """`backend cap_api_proxy` / `cap_service_proxy` parity — emitted only
+    when at least one enabled listener carries a challenge-action rule."""
+    if not _any_listener_has_challenge(db):
+        return ""
+    api_host = _safe_token(str(settings.CAPTCHA_API_BACKEND_HOST or "api"))
+    api_port = int(settings.CAPTCHA_API_BACKEND_PORT or 8000)
+    parts = [_block(
+        "upstream cap_api_proxy",
+        f"server  {api_host}:{api_port};\n"
+        "zone  cap_api_proxy 1m;\n"
+        "keepalive  8;")]
+    if _captcha_provider(db) == "cap":
+        hostport, _ = _captcha_service_hostport()
+        parts.append(_block(
+            "upstream cap_service_proxy",
+            f"server  {hostport};\n"
+            "zone  cap_service_proxy 1m;\n"
+            "keepalive  8;"))
+    return "\n\n".join(parts)
+
+
 def _emit_page_protect_locations(listener: Listener, db: Session) -> list[str]:
     """Page Protect endpoints — paths HAProxy answered inline.
     CSP-report + beacon-POST get `return 204` (the agent already
@@ -1906,6 +2080,11 @@ def generate_server_block(listener: Listener, db: Session, ctx: "_GenCtx") -> st
     # backend prefixes regardless of order, but emit them first for
     # readability (they're the proxy's own paths).
     lines += _emit_page_protect_locations(listener, db)
+    # CAPTCHA challenge/verify/service proxy — same internal-path class
+    # as page protect; exact matches win over user regex locations and
+    # `^~` keeps the service prefix ahead of them (use_backend ordering
+    # parity).
+    lines += _emit_captcha_locations(listener, db)
     # ACME HTTP-01 — plain-HTTP listeners only (parity: SSL listeners
     # never served the challenge; the :80 companion server covers
     # force-https listeners).
@@ -2164,6 +2343,7 @@ def generate_http_section(db: Session) -> str:
         "",
         generate_mcp_upstreams(db),
         generate_mcp_gateway_upstream(db),
+        generate_captcha_upstreams(db),
         "",
         *generate_cache_http(db, ctx),
         "",

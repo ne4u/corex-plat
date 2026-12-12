@@ -538,10 +538,65 @@ if exists(.unique_id) && .unique_id != null && .unique_id != "" {
     # Part 1: client_ip:client_port (both hex)
     ip_port = split!(uid_parts[0], ":")
     ip_hex = to_string(ip_port[0])
-    # == 8 only: an IPv6 client is 32-hex — truncating to 8 chars
-    # would decode a bogus IPv4. (Frontend decoder handles v6.)
     if length(ip_hex) == 8 {
+      # IPv4 — 4 bytes hex -> dotted-decimal
       .unique_id_client_ip = to_string(parse_int(slice!(ip_hex, start: 0, end: 2), 16) ?? 0) + "." + to_string(parse_int(slice!(ip_hex, start: 2, end: 4), 16) ?? 0) + "." + to_string(parse_int(slice!(ip_hex, start: 4, end: 6), 16) ?? 0) + "." + to_string(parse_int(slice!(ip_hex, start: 6, end: 8), 16) ?? 0)
+    } else if length(ip_hex) == 32 {
+      # IPv6 — 16 bytes hex -> RFC 5952 canonical form: lowercase, leading
+      # zeros stripped per group, longest run of 2+ zero groups compressed
+      # to "::" (same output as the frontend decoder).
+      v6 = downcase(ip_hex)
+      g0 = slice!(v6, start: 0, end: 4)
+      g1 = slice!(v6, start: 4, end: 8)
+      g2 = slice!(v6, start: 8, end: 12)
+      g3 = slice!(v6, start: 12, end: 16)
+      g4 = slice!(v6, start: 16, end: 20)
+      g5 = slice!(v6, start: 20, end: 24)
+      g6 = slice!(v6, start: 24, end: 28)
+      g7 = slice!(v6, start: 28, end: 32)
+
+      # Strip leading zeros in each group (keeps at least one digit).
+      if starts_with(g0, "000") { g0 = slice!(g0, start: 3, end: 4) } else if starts_with(g0, "00") { g0 = slice!(g0, start: 2, end: 4) } else if starts_with(g0, "0") { g0 = slice!(g0, start: 1, end: 4) }
+      if starts_with(g1, "000") { g1 = slice!(g1, start: 3, end: 4) } else if starts_with(g1, "00") { g1 = slice!(g1, start: 2, end: 4) } else if starts_with(g1, "0") { g1 = slice!(g1, start: 1, end: 4) }
+      if starts_with(g2, "000") { g2 = slice!(g2, start: 3, end: 4) } else if starts_with(g2, "00") { g2 = slice!(g2, start: 2, end: 4) } else if starts_with(g2, "0") { g2 = slice!(g2, start: 1, end: 4) }
+      if starts_with(g3, "000") { g3 = slice!(g3, start: 3, end: 4) } else if starts_with(g3, "00") { g3 = slice!(g3, start: 2, end: 4) } else if starts_with(g3, "0") { g3 = slice!(g3, start: 1, end: 4) }
+      if starts_with(g4, "000") { g4 = slice!(g4, start: 3, end: 4) } else if starts_with(g4, "00") { g4 = slice!(g4, start: 2, end: 4) } else if starts_with(g4, "0") { g4 = slice!(g4, start: 1, end: 4) }
+      if starts_with(g5, "000") { g5 = slice!(g5, start: 3, end: 4) } else if starts_with(g5, "00") { g5 = slice!(g5, start: 2, end: 4) } else if starts_with(g5, "0") { g5 = slice!(g5, start: 1, end: 4) }
+      if starts_with(g6, "000") { g6 = slice!(g6, start: 3, end: 4) } else if starts_with(g6, "00") { g6 = slice!(g6, start: 2, end: 4) } else if starts_with(g6, "0") { g6 = slice!(g6, start: 1, end: 4) }
+      if starts_with(g7, "000") { g7 = slice!(g7, start: 3, end: 4) } else if starts_with(g7, "00") { g7 = slice!(g7, start: 2, end: 4) } else if starts_with(g7, "0") { g7 = slice!(g7, start: 1, end: 4) }
+
+      ip6 = g0 + ":" + g1 + ":" + g2 + ":" + g3 + ":" + g4 + ":" + g5 + ":" + g6 + ":" + g7
+      if ip6 == "0:0:0:0:0:0:0:0" {
+        ip6 = "::"
+      } else {
+        # Compress the longest zero run — try longest first, stop at the
+        # first hit. A match consumes the bounding colons, so "::" slots in
+        # correctly at the start, middle, or end of the address.
+        compressed = false
+        comp = replace(ip6, r'(?:^|:)0(?::0){6}(?::|$)', "::", count: 1)
+        if comp != ip6 { ip6 = comp; compressed = true }
+        if !compressed {
+          comp = replace(ip6, r'(?:^|:)0(?::0){5}(?::|$)', "::", count: 1)
+          if comp != ip6 { ip6 = comp; compressed = true }
+        }
+        if !compressed {
+          comp = replace(ip6, r'(?:^|:)0(?::0){4}(?::|$)', "::", count: 1)
+          if comp != ip6 { ip6 = comp; compressed = true }
+        }
+        if !compressed {
+          comp = replace(ip6, r'(?:^|:)0(?::0){3}(?::|$)', "::", count: 1)
+          if comp != ip6 { ip6 = comp; compressed = true }
+        }
+        if !compressed {
+          comp = replace(ip6, r'(?:^|:)0(?::0){2}(?::|$)', "::", count: 1)
+          if comp != ip6 { ip6 = comp; compressed = true }
+        }
+        if !compressed {
+          comp = replace(ip6, r'(?:^|:)0(?::0){1}(?::|$)', "::", count: 1)
+          if comp != ip6 { ip6 = comp }
+        }
+      }
+      .unique_id_client_ip = ip6
     }
     port_hex = to_string(ip_port[1])
     if port_hex != "" {
