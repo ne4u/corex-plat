@@ -24,10 +24,11 @@ from __future__ import annotations
 import json
 import os
 from typing import Any
+from urllib.parse import quote
 
 from sqlalchemy.orm import Session
 
-from app.core.config import get_settings
+from app.core.config import get_settings, valkey_connection_params
 
 settings = get_settings()
 
@@ -109,6 +110,8 @@ def _waf_profiles(db: Session) -> dict[str, Any]:
                 "header": rate_rule.rate_header,
                 "action": rate_rule.rate_action or "block",
                 "duration_secs": rate_rule.rate_duration_seconds or 0,
+                "consistency": rate_rule.rate_consistency or "strict",
+                "algorithm": rate_rule.rate_algorithm or "sliding",
             }
         profiles[name] = profile
     return {
@@ -170,7 +173,10 @@ def _lists(db: Session) -> dict[str, Any]:
     out: dict[str, Any] = {}
     try:
         from app.models.security import (
-            AsnList, GeoList, Ja4List, NetworkList,
+            AsnList,
+            GeoList,
+            Ja4List,
+            NetworkList,
         )
         kinds = (
             (NetworkList, "network", "entries"),
@@ -268,6 +274,8 @@ def _rate_limits(db: Session) -> list[dict[str, Any]]:
             "burst": r.burst or 0,
             "action": r.action or "block",
             "duration_secs": r.duration_seconds or 0,
+            "consistency": r.consistency or "strict",
+            "algorithm": r.algorithm or "sliding",
             "expression_ast": gate,
             "response_code": r.response_code,
             "match_status_code": r.match_status_code,
@@ -323,13 +331,92 @@ def _truthy(v: Any) -> bool:
 
 
 def _valkey_url() -> str:
-    """valkey://[password@]host:port/db — captcha_ctx.lua VK_* params."""
-    pw = getattr(settings, "VALKEY_PASSWORD", None)
-    auth = f"{pw}@" if pw else ""
-    return (
-        f"valkey://{auth}{settings.VALKEY_HOST}:{settings.VALKEY_PORT}"
-        f"/{settings.VALKEY_DB}"
-    )
+    """valkey://[:password@]host:port/db — captcha_ctx.lua VK_* params."""
+    host, port, db, password, username = valkey_connection_params(settings)
+    if password or username:
+        user = f"{quote(username, safe='')}:" if username else ":"
+        auth = f"{user}{quote(password or '', safe='')}@"
+    else:
+        auth = ""
+    hostpart = f"[{host}]" if ":" in host and not host.startswith("[") else host
+    return f"valkey://{auth}{hostpart}:{port}/{db}"
+
+
+def _shared_state_enabled(db: Session) -> bool:
+    """True only for configured HA/multi-agent policy deployments.
+
+    Sentinel by itself is not sufficient: a single policy agent keeps the
+    legacy memory-only tables even when Valkey HA exists for other services.
+    """
+    mode = str(getattr(settings, "POLICY_STATE_SHARED", "auto") or "auto").lower()
+    if mode == "never":
+        return False
+    try:
+        from app.services.ha import get_ha_config
+
+        ha = get_ha_config(db)
+        return bool(ha.get("ha_enabled")) or int(ha.get("agent_ha_replicas") or 1) > 1
+    except Exception:
+        return bool(getattr(settings, "HA_ENABLED", False)) or int(getattr(settings, "AGENT_HA_REPLICAS", 1) or 1) > 1
+
+
+def shared_policy_state_enabled(db: Session) -> bool:
+    """Public predicate for services that must avoid conflicting with
+    replicated HA policy state."""
+    return _shared_state_enabled(db)
+
+
+def _state_store(db: Session) -> dict[str, Any]:
+    """Structured Valkey topology plus shared-policy-state activation.
+
+    ``enabled``/``mode`` govern policy-state sharing only. The Sentinel
+    topology is emitted whenever Sentinel is configured, even while policy
+    state remains memory-only, so low-volume CAPTCHA/transform clients can
+    still discover the current Valkey primary in HA deployments.
+    """
+    host, port, dbnum, password, username = valkey_connection_params(settings)
+    direct: dict[str, Any] = {"host": host, "port": port, "db": dbnum}
+    if password:
+        direct["password"] = password
+    if username:
+        direct["username"] = username
+
+    sentinel_cfg: dict[str, Any] | None = None
+    try:
+        from app.services.ha import get_ha_config
+
+        ha = get_ha_config(db)
+        nodes = list(ha.get("valkey_sentinel_hosts") or [])
+        if ha.get("valkey_sentinel_enabled") and nodes:
+            sentinel_cfg = {
+                "master_name": ha.get("valkey_sentinel_service") or "mymaster",
+                "nodes": nodes,
+                "db": dbnum,
+            }
+            if password:
+                sentinel_cfg["password"] = password
+            if username:
+                sentinel_cfg["username"] = username
+            sentinel_password = getattr(settings, "VALKEY_SENTINEL_PASSWORD", None)
+            if sentinel_password:
+                sentinel_cfg["sentinel_password"] = sentinel_password
+    except Exception:
+        sentinel_cfg = None
+
+    enabled = _shared_state_enabled(db)
+    mode = "disabled"
+    if enabled:
+        mode = "sentinel" if sentinel_cfg else "direct"
+
+    return {
+        "enabled": enabled,
+        "mode": mode,
+        "direct": direct,
+        "sentinel": sentinel_cfg,
+        "connect_timeout_ms": 200,
+        "command_timeout_ms": 150,
+        "reconcile_interval_secs": 2,
+    }
 
 
 def _risk(db: Session) -> dict[str, Any]:
@@ -551,6 +638,7 @@ def generate_bundle(db: Session, version: int | None = None) -> str:
         "security_rules": _security_rules(db),
         "lists": _lists(db),
         "rate_limits": _rate_limits(db),
+        "state_store": _state_store(db),
         "risk": _risk(db),
         "api_armor": _api_armor(db),
         "req_fp": _req_fp(db),

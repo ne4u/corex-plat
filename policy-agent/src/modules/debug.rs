@@ -36,7 +36,9 @@ pub async fn serve(agent: Arc<PolicyAgent>, listen: &str) -> anyhow::Result<()> 
             match l.accept().await {
                 Ok((mut s, _)) => {
                     let a = Arc::clone(&agent);
-                    tokio::spawn(async move { let _ = handle(&mut s, a).await; });
+                    tokio::spawn(async move {
+                        let _ = handle(&mut s, a).await;
+                    });
                 }
                 Err(e) => warn!("debug accept: {e}"),
             }
@@ -49,7 +51,9 @@ pub async fn serve(agent: Arc<PolicyAgent>, listen: &str) -> anyhow::Result<()> 
             match l.accept().await {
                 Ok((mut s, _)) => {
                     let a = Arc::clone(&agent);
-                    tokio::spawn(async move { let _ = handle(&mut s, a).await; });
+                    tokio::spawn(async move {
+                        let _ = handle(&mut s, a).await;
+                    });
                 }
                 Err(e) => warn!("debug accept: {e}"),
             }
@@ -65,7 +69,7 @@ where
     let (method, path, body) = tokio::time::timeout(io_timeout, read_request(s))
         .await
         .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "read timeout"))??;
-    let (code, payload) = route(&a, &method, &path, &body);
+    let (code, payload) = route(&a, &method, &path, &body).await;
     let payload = payload.to_string();
     let status = match code {
         200 => "200 OK",
@@ -94,7 +98,10 @@ where
     loop {
         let n = s.read(&mut chunk).await?;
         if n == 0 {
-            return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "eof"));
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "eof",
+            ));
         }
         buf.extend_from_slice(&chunk[..n]);
         if let Some(p) = find_head_end(&buf) {
@@ -137,7 +144,7 @@ fn find_head_end(buf: &[u8]) -> Option<usize> {
     buf.windows(4).position(|w| w == b"\r\n\r\n").map(|p| p + 4)
 }
 
-fn route(a: &PolicyAgent, method: &str, path: &str, body: &[u8]) -> (u16, Value) {
+async fn route(a: &PolicyAgent, method: &str, path: &str, body: &[u8]) -> (u16, Value) {
     let path = path.split('?').next().unwrap_or(path);
     match (method, path) {
         ("GET", "/debug/stats") => {
@@ -149,6 +156,7 @@ fn route(a: &PolicyAgent, method: &str, path: &str, body: &[u8]) -> (u16, Value)
                     "bundle_version": rt.raw.version,
                     "bans": {"ips": ips, "ja4s": ja4s, "keys": keys},
                     "rate_limit_keys": a.limits.tracked_keys(),
+                    "shared_state": rt.shared.as_ref().map(|s| s.stats_json()),
                     "agent": "corex-plat-policy",
                 }),
             )
@@ -179,7 +187,14 @@ fn route(a: &PolicyAgent, method: &str, path: &str, body: &[u8]) -> (u16, Value)
                     })
                 })
                 .collect();
-            (200, json!({"entries": entries}))
+            let shared_entries = match &a.snapshot().shared {
+                Some(shared) => shared.rate_entries().await,
+                None => Vec::new(),
+            };
+            (
+                200,
+                json!({"entries": entries, "shared_entries": shared_entries}),
+            )
         }
         ("GET", "/debug/page_protect") => {
             let rt = a.snapshot();
@@ -191,6 +206,7 @@ fn route(a: &PolicyAgent, method: &str, path: &str, body: &[u8]) -> (u16, Value)
                     "trusted_ips": trusted.iter()
                         .map(|(ip, t)| json!([ip.to_string(), t])).collect::<Vec<_>>(),
                     "live_cxids": cxids,
+                    "shared_state": rt.shared.as_ref().map(|s| s.stats_json()),
                 }),
             )
         }
@@ -208,7 +224,23 @@ fn route(a: &PolicyAgent, method: &str, path: &str, body: &[u8]) -> (u16, Value)
                 })
                 .unwrap_or_default();
             let n = rt.page_protect.seed_trusted(&ips);
+            if let Some(shared) = &rt.shared {
+                let ttl = Duration::from_secs(rt.raw.page_protect.beacon.trust_ttl_secs.max(1));
+                for ip in &ips {
+                    shared.publish_trust_ip(*ip, ttl).await;
+                }
+            }
             (200, json!({"status": "ok", "seeded": n}))
+        }
+        ("GET", "/debug/state") => {
+            let rt = a.snapshot();
+            (
+                200,
+                rt.shared
+                    .as_ref()
+                    .map(|s| s.stats_json())
+                    .unwrap_or_else(|| json!({"enabled": false})),
+            )
         }
         ("GET", "/debug/health") => {
             let snap = a.health.snapshot();
@@ -251,15 +283,48 @@ fn route(a: &PolicyAgent, method: &str, path: &str, body: &[u8]) -> (u16, Value)
             match j.get("table").and_then(Value::as_str) {
                 Some("bans") => {
                     a.bans.clear_all();
-                    (200, json!({"status": "ok", "cleared": "bans"}))
+                    let central_ok = match &rt.shared {
+                        Some(shared) => shared.clear_bans().await,
+                        None => true,
+                    };
+                    if central_ok {
+                        (200, json!({"status": "ok", "cleared": "bans"}))
+                    } else {
+                        (
+                            503,
+                            json!({"status": "error", "message": "local bans cleared; shared state unavailable"}),
+                        )
+                    }
                 }
                 Some("ratelimits") => {
                     a.limits.clear_all();
-                    (200, json!({"status": "ok", "cleared": "ratelimits"}))
+                    let central_ok = match &rt.shared {
+                        Some(shared) => shared.clear_ratelimits().await,
+                        None => true,
+                    };
+                    if central_ok {
+                        (200, json!({"status": "ok", "cleared": "ratelimits"}))
+                    } else {
+                        (
+                            503,
+                            json!({"status": "error", "message": "local rate limits cleared; shared state unavailable"}),
+                        )
+                    }
                 }
                 Some("trusted") | Some("beacon_trust") => {
                     rt.page_protect.clear_trusted();
-                    (200, json!({"status": "ok", "cleared": "trusted"}))
+                    let central_ok = match &rt.shared {
+                        Some(shared) => shared.clear_trusted().await,
+                        None => true,
+                    };
+                    if central_ok {
+                        (200, json!({"status": "ok", "cleared": "trusted"}))
+                    } else {
+                        (
+                            503,
+                            json!({"status": "error", "message": "local trusted IPs cleared; shared state unavailable"}),
+                        )
+                    }
                 }
                 _ => (
                     400,

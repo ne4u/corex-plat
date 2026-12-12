@@ -3117,9 +3117,21 @@
         "description_kind": "plain",
         "optional": true
        },
+       "algorithm": {
+        "type": "string",
+        "description": "Rate limiting algorithm (sliding/gcra).",
+        "description_kind": "plain",
+        "optional": true
+       },
        "burst": {
         "type": "number",
         "description": "Burst allowance.",
+        "description_kind": "plain",
+        "optional": true
+       },
+       "consistency": {
+        "type": "string",
+        "description": "HA counter consistency mode (strict/local).",
         "description_kind": "plain",
         "optional": true
        },
@@ -4304,6 +4316,60 @@
        "path_pattern": {
         "type": "string",
         "description": "Path pattern to match.",
+        "description_kind": "plain",
+        "optional": true
+       },
+       "rate_action": {
+        "type": "string",
+        "description": "Action when the WAF rate limit trips.",
+        "description_kind": "plain",
+        "optional": true
+       },
+       "rate_algorithm": {
+        "type": "string",
+        "description": "WAF rate limiting algorithm (sliding/gcra).",
+        "description_kind": "plain",
+        "optional": true
+       },
+       "rate_consistency": {
+        "type": "string",
+        "description": "HA WAF rate counter consistency mode (strict/local).",
+        "description_kind": "plain",
+        "optional": true
+       },
+       "rate_duration_seconds": {
+        "type": "number",
+        "description": "Post-trip block duration in seconds.",
+        "description_kind": "plain",
+        "optional": true
+       },
+       "rate_enabled": {
+        "type": "bool",
+        "description": "Enable WAF-event rate limiting.",
+        "description_kind": "plain",
+        "optional": true
+       },
+       "rate_events": {
+        "type": "number",
+        "description": "Number of WAF events allowed in the window.",
+        "description_kind": "plain",
+        "optional": true
+       },
+       "rate_header": {
+        "type": "string",
+        "description": "Header used when the WAF rate key is header or user_id.",
+        "description_kind": "plain",
+        "optional": true
+       },
+       "rate_key": {
+        "type": "string",
+        "description": "WAF rate limiting key.",
+        "description_kind": "plain",
+        "optional": true
+       },
+       "rate_window_seconds": {
+        "type": "number",
+        "description": "WAF rate limit window in seconds.",
         "description_kind": "plain",
         "optional": true
        },

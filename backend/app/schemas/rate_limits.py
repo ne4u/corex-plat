@@ -15,6 +15,8 @@ class RateLimitBase(BaseModel):
     burst: int | None = 20
     action: str | None = Field(default="block", pattern="^(allow|block|log|tarpit|challenge)$")
     duration_seconds: int | None = 300
+    consistency: str = Field(default="strict", pattern="^(strict|local)$")
+    algorithm: str = Field(default="sliding", pattern="^(sliding|gcra)$")
     expression: str | None = None
     response_code: int | None = None
     match_status_code: int | None = None

@@ -23,6 +23,7 @@ use xngin_rs::{Request, Verdict};
 
 use super::rules;
 use crate::config::PageProtectCfg;
+use crate::modules::state::{CxidConsume, SharedState};
 
 /// `table cxid_table` expire — a generated cxid must be echoed by a
 /// beacon POST within this window. Sliding trust TTL comes from cfg.
@@ -34,27 +35,50 @@ const CXID_TTL: Duration = Duration::from_secs(300);
 pub struct PageProtectState {
     /// Generated cxids awaiting beacon validation (`cxid_table` parity).
     cxids: DashMap<String, Instant>,
-    /// Validated source IPs (`beacon_trust_table` parity — `type ip`,
-    /// sliding TTL refreshed on every request).
+    /// Validated source IPs (`beacon_trust_table` parity — `type ip`).
+    /// Values are expiry deadlines; a trusted request replaces the deadline
+    /// with now + configured TTL (sliding TTL parity).
     trusted: DashMap<IpAddr, Instant>,
+}
+
+impl PageProtectState {
+    /// Insert/replace a trusted IP with an explicit remaining TTL. HA
+    /// hydration uses the central record's remaining TTL rather than
+    /// restarting the full sliding window.
+    pub fn insert_trusted_with_ttl(&self, ip: IpAddr, ttl: Duration) {
+        self.trusted.insert(ip, Instant::now() + ttl);
+    }
+
+    pub fn clear_trusted(&self) {
+        self.trusted.clear();
+    }
 }
 
 pub struct PageProtect {
     cfg: PageProtectCfg,
     state: Arc<PageProtectState>,
+    shared: Option<SharedState>,
 }
 
 impl PageProtect {
     pub fn load(cfg: PageProtectCfg) -> Self {
-        Self::load_with_state(cfg, Arc::new(PageProtectState::default()))
+        Self::load_with_state(cfg, Arc::new(PageProtectState::default()), None)
     }
 
-    pub fn load_with_state(cfg: PageProtectCfg, state: Arc<PageProtectState>) -> Self {
-        Self { cfg, state }
+    pub fn load_with_state(
+        cfg: PageProtectCfg,
+        state: Arc<PageProtectState>,
+        shared: Option<SharedState>,
+    ) -> Self {
+        Self { cfg, state, shared }
     }
 
     pub fn enabled(&self) -> bool {
         self.cfg.enabled
+    }
+
+    pub fn trust_enabled(&self) -> bool {
+        self.cfg.enabled && self.cfg.beacon.trust_enabled
     }
 
     /// `is_pp_hasher` — the local hash-checker fetches URLs itself and
@@ -80,7 +104,7 @@ impl PageProtect {
     /// attach when the request is handled (`None` → continue pipeline).
     /// All three end in an implicit allow: nginx owns the 204/200 for
     /// report/beacon/script paths, and the hasher must pass everything.
-    pub fn on_request(&self, req: &Request) -> Option<Vec<(String, String)>> {
+    pub async fn on_request(&self, req: &Request) -> Option<Vec<(String, String)>> {
         if !self.cfg.enabled {
             return None;
         }
@@ -101,14 +125,37 @@ impl PageProtect {
             let body = String::from_utf8_lossy(&req.body).into_owned();
             let vars = vec![("asset_beacon".into(), body.clone())];
             if self.cfg.beacon.trust_enabled {
-                // `json_query('$.cxid')` + `table_http_req_cnt(cxid_table)`
+                // `json_query('$.cxid')` + `table_http_req_cnt(cxid_table)`.
+                // In HA mode the central cxid is one-time-consumed first;
+                // the local generated-cxid table remains the outage/same-
+                // agent fallback.
                 if let Some(cxid) = body_cxid(&body) {
-                    if let Some(ts) = self.state.cxids.get(&cxid) {
-                        if ts.elapsed() < CXID_TTL {
-                            drop(ts);
-                            self.state.cxids.remove(&cxid);
-                            if let Some(src) = rules::src_ip(req) {
-                                self.state.trusted.insert(src, Instant::now());
+                    let mut valid = false;
+                    let mut central_negative = false;
+                    if let Some(shared) = &self.shared {
+                        match shared.consume_cxid(&cxid).await {
+                            CxidConsume::Valid(_) => valid = true,
+                            // A healthy central miss means the cxid was
+                            // already consumed or never existed. Do not
+                            // resurrect the local copy on the generator.
+                            CxidConsume::Invalid => central_negative = true,
+                            CxidConsume::Missing | CxidConsume::Unavailable => {}
+                        }
+                    }
+                    if !valid && !central_negative {
+                        if let Some(ts) = self.state.cxids.get(&cxid) {
+                            if ts.elapsed() < CXID_TTL {
+                                valid = true;
+                            }
+                        }
+                    }
+                    if valid {
+                        self.state.cxids.remove(&cxid);
+                        if let Some(src) = rules::src_ip(req) {
+                            let ttl = self.trust_ttl();
+                            self.state.insert_trusted_with_ttl(src, ttl);
+                            if let Some(shared) = &self.shared {
+                                shared.publish_trust_ip(src, ttl).await;
                             }
                         }
                     }
@@ -138,13 +185,24 @@ impl PageProtect {
     /// Per-request annotation — `bc+pp.beacon_trust` parity. Generates a
     /// fresh cxid (uuid) into `vars`, and refreshes the sliding trust
     /// TTL for already-trusted sources.
-    pub fn annotate(&self, _req: &Request, vars: &mut Vec<(String, String)>) {
+    pub async fn annotate(&self, req: &Request, vars: &mut Vec<(String, String)>) {
         if !self.cfg.enabled || !self.cfg.beacon.trust_enabled {
             return;
         }
         let cxid = new_cxid();
         self.state.cxids.insert(cxid.clone(), Instant::now());
+        if let (Some(shared), Some(ip)) = (self.shared.clone(), rules::src_ip(req)) {
+            // A cxid can be echoed on a different agent almost immediately
+            // after the response carrying it. Write-before-response is the
+            // only way to avoid a read-your-write race; the local table is
+            // the outage fallback when this central write fails.
+            shared.store_cxid(&cxid, ip, CXID_TTL).await;
+        }
         vars.push(("cxid".into(), cxid));
+    }
+
+    fn trust_ttl(&self) -> Duration {
+        Duration::from_secs(self.cfg.beacon.trust_ttl_secs.max(1))
     }
 
     /// `table_http_req_cnt(beacon_trust_table) gt 0` — sliding window:
@@ -156,18 +214,34 @@ impl PageProtect {
         let Some(src) = rules::src_ip(req) else {
             return false;
         };
-        let ttl = Duration::from_secs(self.cfg.beacon.trust_ttl_secs.max(1));
-        match self.state.trusted.get_mut(&src) {
-            Some(mut ts) if ts.elapsed() < ttl => {
-                *ts = Instant::now(); // refresh — sliding TTL parity
+        let now = Instant::now();
+        let ttl = self.trust_ttl();
+        let mut refresh_shared = false;
+        let trusted = match self.state.trusted.get_mut(&src) {
+            Some(mut deadline) if *deadline > now => {
+                // Refresh the central record at most once per half-TTL per
+                // agent. Every request still refreshes the local sliding
+                // deadline in memory.
+                refresh_shared = deadline.saturating_duration_since(now) < ttl / 2;
+                *deadline = now + ttl; // refresh — sliding TTL parity
                 true
             }
             Some(_) => {
-                self.state.trusted.remove(&src);
+                drop_deadline_remove(&self.state.trusted, &src);
                 false
             }
             None => false,
+        };
+        if trusted && refresh_shared {
+            if let Some(shared) = self.shared.clone() {
+                if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                    handle.spawn(async move {
+                        shared.publish_trust_ip(src, ttl).await;
+                    });
+                }
+            }
         }
+        trusted
     }
 
     /// Response phase — `x-set-csp*` parity. `backend_id` is the
@@ -194,8 +268,9 @@ impl PageProtect {
                 continue;
             }
             let value = match backend_id {
-                Some(b) if self.cfg.beacon.enabled
-                    && (beacon_backends.is_empty() || beacon_backends.contains(&b)) =>
+                Some(b)
+                    if self.cfg.beacon.enabled
+                        && (beacon_backends.is_empty() || beacon_backends.contains(&b)) =>
                 {
                     p.value_beacon.as_deref().unwrap_or(&p.value)
                 }
@@ -208,14 +283,13 @@ impl PageProtect {
 
     /// Debug-API snapshot — (trusted ips with remaining TTL, live cxids).
     pub fn snapshot(&self) -> (Vec<(IpAddr, u64)>, usize) {
-        let ttl = Duration::from_secs(self.cfg.beacon.trust_ttl_secs.max(1));
         let now = Instant::now();
         let ips = self
             .state
             .trusted
             .iter()
             .filter_map(|e| {
-                let rem = ttl.checked_sub(now.duration_since(*e.value()))?;
+                let rem = e.value().checked_duration_since(now)?;
                 Some((*e.key(), rem.as_secs()))
             })
             .collect();
@@ -224,7 +298,7 @@ impl PageProtect {
 
     /// Drop the trusted-IP set (zones-viewer `clear` parity).
     pub fn clear_trusted(&self) {
-        self.state.trusted.clear();
+        self.state.clear_trusted();
     }
 
     /// Restore trusted IPs after an agent restart — the Valkey snapshot
@@ -232,7 +306,7 @@ impl PageProtect {
     /// fresh sliding TTL, same as a beacon-verified insert.
     pub fn seed_trusted(&self, ips: &[IpAddr]) -> usize {
         for ip in ips {
-            self.state.trusted.insert(*ip, Instant::now());
+            self.state.insert_trusted_with_ttl(*ip, self.trust_ttl());
         }
         ips.len()
     }
@@ -243,11 +317,12 @@ impl PageProtect {
         self.state
             .cxids
             .retain(|_, ts| now.duration_since(*ts) < CXID_TTL);
-        let ttl = Duration::from_secs(self.cfg.beacon.trust_ttl_secs.max(1));
-        self.state
-            .trusted
-            .retain(|_, ts| now.duration_since(*ts) < ttl);
+        self.state.trusted.retain(|_, deadline| *deadline > now);
     }
+}
+
+fn drop_deadline_remove(map: &DashMap<IpAddr, Instant>, ip: &IpAddr) {
+    map.remove(ip);
 }
 
 /// `json_query('$.cxid')` on the beacon POST body.
@@ -301,51 +376,55 @@ mod tests {
         })
     }
 
-    #[test]
-    fn csp_report_captured() {
+    #[tokio::test]
+    async fn csp_report_captured() {
         let p = pp(vec![]);
         let mut r = req("/_csp-report");
         r.body = b"{\"csp-report\":{}}".to_vec();
-        let vars = p.on_request(&r).unwrap();
+        let vars = p.on_request(&r).await.unwrap();
         assert_eq!(vars[0].0, "csp_report");
         assert!(vars[0].1.contains("csp-report"));
     }
 
-    #[test]
-    fn beacon_validates_cxid() {
+    #[tokio::test]
+    async fn beacon_validates_cxid() {
         let p = pp(vec![]);
         let mut vars = vec![];
         // annotate generates a cxid — grab it, then beacon-post it back.
-        p.annotate(&req("/"), &mut vars);
+        p.annotate(&req("/"), &mut vars).await;
         let cxid = vars.iter().find(|(k, _)| k == "cxid").unwrap().1.clone();
         let mut r = req("/_cx-assets");
-        r.fields
-            .insert("src-ip".into(), Value::Ipv4(std::net::Ipv4Addr::new(1, 2, 3, 4)));
+        r.fields.insert(
+            "src-ip".into(),
+            Value::Ipv4(std::net::Ipv4Addr::new(1, 2, 3, 4)),
+        );
         r.body = format!("{{\"cxid\":\"{cxid}\"}}").into_bytes();
-        assert!(p.on_request(&r).is_some());
+        assert!(p.on_request(&r).await.is_some());
         assert!(p.is_trusted(&r));
     }
 
-    #[test]
-    fn beacon_rejects_unknown_cxid() {
+    #[tokio::test]
+    async fn beacon_rejects_unknown_cxid() {
         let p = pp(vec![]);
         let mut r = req("/_cx-assets");
-        r.fields
-            .insert("src-ip".into(), Value::Ipv4(std::net::Ipv4Addr::new(1, 2, 3, 4)));
+        r.fields.insert(
+            "src-ip".into(),
+            Value::Ipv4(std::net::Ipv4Addr::new(1, 2, 3, 4)),
+        );
         r.body = b"{\"cxid\":\"nope\"}".to_vec();
-        assert!(p.on_request(&r).is_some());
+        assert!(p.on_request(&r).await.is_some());
         assert!(!p.is_trusted(&r));
     }
 
-    #[test]
-    fn hasher_bypass() {
+    #[tokio::test]
+    async fn hasher_bypass() {
         let p = pp(vec![]);
         let mut r = req("/anything");
         r.headers
             .insert("user-agent".into(), vec!["hasher-ua".into()]);
         r.headers
             .insert("x-corex-internal".into(), vec!["tok".into()]);
-        let vars = p.on_request(&r).unwrap();
+        let vars = p.on_request(&r).await.unwrap();
         assert_eq!(vars[0], ("log_silent".to_string(), "1".to_string()));
     }
 
@@ -368,7 +447,10 @@ mod tests {
         p.on_response(&r, &mut v);
         assert_eq!(
             v.res_set_headers[0],
-            ("Content-Security-Policy".to_string(), "default-src 'self'".to_string())
+            (
+                "Content-Security-Policy".to_string(),
+                "default-src 'self'".to_string()
+            )
         );
     }
 }

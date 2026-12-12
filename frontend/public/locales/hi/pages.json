@@ -1389,7 +1389,13 @@
         "enabled": "सक्षम",
         "save": "सहेजें",
         "lastUpdated": "अंतिम अपडेट:",
-        "lastError": "अंतिम त्रुटि:"
+        "lastError": "अंतिम त्रुटि:",
+        "rateConsistency": "HA स्थिरता",
+        "rateConsistencyStrict": "स्ट्रिक्ट — HA में साझा",
+        "rateConsistencyLocal": "लोकल — प्रति एजेंट",
+        "rateAlgorithm": "एल्गोरिदम",
+        "rateAlgorithmSliding": "स्लाइडिंग विंडो (सटीक)",
+        "rateAlgorithmGcra": "GCRA (स्केलेबल)"
       },
       "ruleSet": {
         "crs": "OWASP CRS",
@@ -1397,7 +1403,8 @@
         "remote": "रिमोट"
       },
       "challengeNote": "चुनौती की वैधता अवधि वैश्विक रूप से <a href=\"/captcha\">CAPTCHA पृष्ठ</a> पर कॉन्फ़िगर की जाती है।",
-      "blockDurationPlaceholder": "0 = कोई ब्लॉक नहीं"
+      "blockDurationPlaceholder": "0 = कोई ब्लॉक नहीं",
+      "gcraSemanticNote": "GCRA स्थिर memory उपयोग करता है और बेहतर scale करता है, लेकिन यह trailing window के भीतर WAF-deny events की सटीक गिनती के बजाय leaky-bucket शैली का approximation है।"
     },
     "exceptions": {
       "title": "अपवाद",
@@ -1569,7 +1576,9 @@
       "exConditionVariable": "वैकल्पिक — इस अपवाद को तभी लागू करें जब यह अनुरोध वेरिएबल मेल खाए, जैसे REQUEST_URI या REQUEST_HEADERS:Host।",
       "exConditionOperator": "शर्त वेरिएबल की तुलना मान से कैसे करें।",
       "exConditionValue": "शर्त वेरिएबल को जिस मान से मेल खाना चाहिए, जैसे /api/ या कोई IP पता।",
-      "exDescription": "इस अपवाद के बारे में मानव-पठनीय नोट।"
+      "exDescription": "इस अपवाद के बारे में मानव-पठनीय नोट।",
+      "rateConsistency": "मल्टी-एजेंट HA मोड में, strict नियम एक साझा Valkey काउंटर उपयोग करते हैं। local नियम जानबूझकर प्रति-एजेंट स्वतंत्र काउंटर रखते हैं। HA मोड में trip के बाद के ban अभी भी replicate होते हैं।",
+      "rateAlgorithm": "स्लाइडिंग विंडो सटीक trailing-window semantics बनाए रखती है। GCRA बेहतर scale के लिए प्रति key एक मान रखता है, लेकिन leaky-bucket शैली की rate semantics उपयोग करता है।"
     },
     "errors": {
       "exportFailed": "WAF नियम निर्यात करने में विफल",
@@ -1796,7 +1805,13 @@
       "blockDuration": "ब्लॉक अवधि",
       "matchStatusCode": "स्टेटस कोड मिलान",
       "blockStatusCode": "ब्लॉक स्टेटस कोड",
-      "save": "सहेजें"
+      "save": "सहेजें",
+      "consistency": "HA स्थिरता",
+      "consistencyStrict": "स्ट्रिक्ट — HA में साझा",
+      "consistencyLocal": "लोकल — प्रति एजेंट",
+      "algorithm": "एल्गोरिदम",
+      "algorithmSliding": "स्लाइडिंग विंडो (सटीक)",
+      "algorithmGcra": "GCRA (स्केलेबल)"
     },
     "responseCodeDescription": "उन क्लाइंट्स को ब्लॉक करता है जिन्हें {{window}} सेकंड में स्टेटस {{statusCode}} के साथ {{events}} से अधिक रिस्पॉन्स प्राप्त होते हैं। काउंटर रिस्पॉन्स चरण में (backend के उत्तर देने के बाद) बढ़ता है, इसलिए केवल वास्तविक backend रिस्पॉन्स ही गिने जाते हैं।",
     "tooltips": {
@@ -1820,8 +1835,11 @@
       "matchStatusCode": "Backend स्टेटस कोड जो काउंटर बढ़ाता है, जैसे `404`।",
       "blockStatusCode": "सीमा हिट होने पर क्लाइंट को लौटाया गया स्टेटस कोड।",
       "rateKey": "अनुरोध गिनने का आयाम: स्रोत IP, उपयोगकर्ता ID, हेडर, पथ, या ASN (MaxMind ASN डेटाबेस की आवश्यकता)। केवल बेसिक, उन्नत, और WAF-ट्रिगर प्रकार गैर-src कुंजी का समर्थन करते हैं; रिस्पॉन्स-कोड हमेशा स्रोत IP द्वारा गिनता है।",
-      "rateHeader": "हेडर जिसमें उपयोगकर्ता ID या API कुंजी होती है जब रेट कुंजी हेडर/उपयोगकर्ता_id पर सेट हो।"
-    }
+      "rateHeader": "हेडर जिसमें उपयोगकर्ता ID या API कुंजी होती है जब रेट कुंजी हेडर/उपयोगकर्ता_id पर सेट हो।",
+      "consistency": "मल्टी-एजेंट HA मोड में, strict नियम एक साझा Valkey काउंटर उपयोग करते हैं। local नियम जानबूझकर प्रति-एजेंट स्वतंत्र काउंटर रखते हैं। HA मोड में trip के बाद के ban अभी भी replicate होते हैं।",
+      "algorithm": "स्लाइडिंग विंडो सटीक trailing-window semantics बनाए रखती है। GCRA बेहतर scale के लिए प्रति key एक मान रखता है, लेकिन leaky-bucket शैली की rate semantics उपयोग करता है।"
+    },
+    "gcraSemanticNote": "GCRA स्थिर memory उपयोग करता है और बेहतर scale करता है, लेकिन यह trailing window के भीतर events की सटीक गिनती के बजाय leaky-bucket शैली का approximation है।"
   },
   "redirects": {
     "redirects": "रीडायरेक्ट",

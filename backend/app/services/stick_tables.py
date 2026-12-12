@@ -152,6 +152,18 @@ def _agent_zones() -> dict[str, dict[str, Any]]:
         for e in rl.get("entries") or []:
             counters[f"{e['ns']}|{e['rule']}|{e['key']}"] = (
                 f"count={e['count']} newest_age={e['newest_age_secs']}s")
+        # Strict HA counters are central. The enforcing agent keeps only a
+        # warm local shadow, so an arbitrary replica's local entries are not
+        # a complete zones view. Central metadata deliberately exposes the
+        # key hash rather than user IDs/API keys/header values.
+        for e in rl.get("shared_entries") or []:
+            key_hash = str(e.get("key_hash") or "")[:12]
+            algorithm = e.get("algorithm") or "sliding"
+            count = e.get("count")
+            count_txt = f"shared_count={count}" if count is not None else "shared_count=unknown"
+            counters[f"shared|{e.get('ns')}|{e.get('rule')}|{key_hash}"] = (
+                f"{count_txt} algorithm={algorithm}"
+            )
         zones["agent:rate_limits"] = {
             "type": "agent_ratelimit", "size": 0, "used": len(counters),
             "counters": counters, "agent_table": "ratelimits",

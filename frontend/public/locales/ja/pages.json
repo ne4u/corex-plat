@@ -1389,7 +1389,13 @@
         "enabled": "有効",
         "save": "保存",
         "lastUpdated": "最終更新:",
-        "lastError": "最終エラー:"
+        "lastError": "最終エラー:",
+        "rateConsistency": "HA一貫性",
+        "rateConsistencyStrict": "Strict — HAで共有",
+        "rateConsistencyLocal": "Local — エージェントごと",
+        "rateAlgorithm": "アルゴリズム",
+        "rateAlgorithmSliding": "スライディングウィンドウ（厳密）",
+        "rateAlgorithmGcra": "GCRA（スケーラブル）"
       },
       "ruleSet": {
         "crs": "OWASP CRS",
@@ -1397,7 +1403,8 @@
         "remote": "リモート"
       },
       "challengeNote": "チャレンジの有効期間は<a href=\"/captcha\">CAPTCHAページ</a>でグローバルに設定されています。",
-      "blockDurationPlaceholder": "0 = ブロックなし"
+      "blockDurationPlaceholder": "0 = ブロックなし",
+      "gcraSemanticNote": "GCRAは一定メモリでスケール性に優れますが、trailing window内のWAF denyイベントを厳密に数えるのではなく、leaky-bucket方式の近似です。"
     },
     "exceptions": {
       "title": "例外",
@@ -1569,7 +1576,9 @@
       "exConditionVariable": "任意 — このリクエスト変数が一致する場合のみ例外を適用（例: REQUEST_URI、REQUEST_HEADERS:Host）。",
       "exConditionOperator": "条件変数と値の比較方法。",
       "exConditionValue": "条件変数が一致すべき値（例: /api/ や IP アドレス）。",
-      "exDescription": "この例外に関する人間が読めるメモ。"
+      "exDescription": "この例外に関する人間が読めるメモ。",
+      "rateConsistency": "マルチエージェントHAモードでは、strictルールは1つの共有Valkeyカウンターを使用します。localルールは意図的にエージェントごとの独立したカウンターを維持します。trip後のbanはHAモードでも引き続き複製されます。",
+      "rateAlgorithm": "スライディングウィンドウは厳密なtrailing-windowセマンティクスを維持します。GCRAはスケール向上のためキーごとに1つの値だけを保存しますが、leaky-bucket方式のレートセマンティクスを使用します。"
     },
     "errors": {
       "exportFailed": "WAFルールのエクスポートに失敗しました",
@@ -1796,7 +1805,13 @@
       "blockDuration": "ブロック期間",
       "matchStatusCode": "ステータスコード一致",
       "blockStatusCode": "ブロックステータスコード",
-      "save": "保存"
+      "save": "保存",
+      "consistency": "HA一貫性",
+      "consistencyStrict": "Strict — HAで共有",
+      "consistencyLocal": "Local — エージェントごと",
+      "algorithm": "アルゴリズム",
+      "algorithmSliding": "スライディングウィンドウ（厳密）",
+      "algorithmGcra": "GCRA（スケーラブル）"
     },
     "responseCodeDescription": "{{window}}秒以内にステータス{{statusCode}}のレスポンスを{{events}}件より多く受信したクライアントをブロックします。カウンターはレスポンスフェーズ（バックエンドの応答後）でインクリメントされるため、実際のバックエンドレスポンスのみがカウントされます。",
     "tooltips": {
@@ -1820,8 +1835,11 @@
       "matchStatusCode": "カウンターをインクリメントするバックエンドステータスコード、例: `404`。",
       "blockStatusCode": "制限に達したときにクライアントに返されるステータスコード。",
       "rateKey": "リクエストをカウントする次元: 送信元IP、ユーザーID、ヘッダー、パス、またはASN（MaxMind ASNデータベースが必要）。基本、高度、WAFトリガータイプのみが非srcキーをサポート; レスポンスコードは常に送信元IPでカウント。",
-      "rateHeader": "レートキーがヘッダー/ユーザーIDに設定されている場合、ユーザーIDまたはAPIキーを含むヘッダー。"
-    }
+      "rateHeader": "レートキーがヘッダー/ユーザーIDに設定されている場合、ユーザーIDまたはAPIキーを含むヘッダー。",
+      "consistency": "マルチエージェントHAモードでは、strictルールは1つの共有Valkeyカウンターを使用します。localルールは意図的にエージェントごとの独立したカウンターを維持します。trip後のbanはHAモードでも引き続き複製されます。",
+      "algorithm": "スライディングウィンドウは厳密なtrailing-windowセマンティクスを維持します。GCRAはスケール向上のためキーごとに1つの値だけを保存しますが、leaky-bucket方式のレートセマンティクスを使用します。"
+    },
+    "gcraSemanticNote": "GCRAは一定メモリでスケール性に優れますが、trailing window内のイベントを厳密に数えるのではなく、leaky-bucket方式の近似です。"
   },
   "redirects": {
     "redirects": "リダイレクト",

@@ -44,3 +44,19 @@ class TestRateLimitsAPI:
         rules = client.get("/api/v1/rate-limits").json()
         assert [r["name"] for r in rules] == ["rl2", "rl1", "rl3"]
         assert r3["priority"] == 2
+
+    def test_create_and_update_ha_rate_controls(self, client):
+        r = self._create(client, "rl-ha", consistency="local", algorithm="gcra")
+        assert r["consistency"] == "local"
+        assert r["algorithm"] == "gcra"
+        resp = client.put(f"/api/v1/rate-limits/{r['id']}", json={"consistency": "strict", "algorithm": "sliding"})
+        assert resp.status_code == 200
+        assert resp.json()["consistency"] == "strict"
+        assert resp.json()["algorithm"] == "sliding"
+
+    def test_invalid_ha_rate_controls_rejected(self, client):
+        resp = client.post(
+            "/api/v1/rate-limits",
+            json={"name": "rl-invalid", "limit_type": "basic", "consistency": "sometimes", "algorithm": "token"},
+        )
+        assert resp.status_code == 422

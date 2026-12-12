@@ -27,6 +27,9 @@ pub struct PolicyBundle {
     pub lists: HashMap<String, ListCfg>,
     /// Sliding-window rate limits (stick-table gpc0 parity).
     pub rate_limits: Vec<RateLimitCfg>,
+    /// HA shared policy-state connection. Disabled/absent means the
+    /// legacy memory-only tables (single-agent deployments).
+    pub state_store: StateStoreCfg,
     /// Risk scoring configuration (risk_score.lua port).
     pub risk: RiskCfg,
     /// API Armor profiles + learned schemas.
@@ -60,7 +63,10 @@ pub struct ErrorPageCfg {
 
 impl Default for ErrorPageCfg {
     fn default() -> Self {
-        Self { content_type: "text/html".into(), content: String::new() }
+        Self {
+            content_type: "text/html".into(),
+            content: String::new(),
+        }
     }
 }
 
@@ -191,6 +197,10 @@ pub struct RateLimitCfg {
     pub waf_window_secs: u64,
     /// waf type: ban duration after the WAF-event threshold trips.
     pub waf_block_secs: u64,
+    /// strict = shared across agents in HA mode; local = per-agent.
+    pub consistency: RateConsistency,
+    /// sliding = exact trailing window; gcra = O(1)-state approximation.
+    pub algorithm: RateAlgorithm,
     /// src|user_id|header|path|asn|graphql_operation|api_key —
     /// string not enum: unknown keys resolve like the old
     /// `_rate_key_track_expr` fallback (to src).
@@ -226,6 +236,8 @@ impl Default for RateLimitCfg {
             waf_event_threshold: 1,
             waf_window_secs: 60,
             waf_block_secs: 0,
+            consistency: RateConsistency::default(),
+            algorithm: RateAlgorithm::default(),
             rate_key: "src".into(),
             rate_header: None,
             log: true,
@@ -249,6 +261,28 @@ pub enum LimitType {
     ResponseCode,
 }
 
+/// Counter consistency in multi-agent HA mode. Missing/legacy bundles
+/// default to strict because strict local and strict shared are identical
+/// on a single agent.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RateConsistency {
+    #[default]
+    Strict,
+    Local,
+}
+
+/// Counter representation. Sliding preserves exact trailing-window
+/// semantics; GCRA uses one state value per key and is intentionally a
+/// scalable approximation/leaky-bucket-style limiter.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RateAlgorithm {
+    #[default]
+    Sliding,
+    Gcra,
+}
+
 /// WafRule rate_* fields — per-profile WAF-deny-event rate limiting.
 /// Lives inside the profile because it travels with `rules[0]`'s scope.
 #[derive(Debug, Clone, Deserialize)]
@@ -261,6 +295,8 @@ pub struct WafRateCfg {
     /// block|challenge
     pub action: String,
     pub duration_secs: u64,
+    pub consistency: RateConsistency,
+    pub algorithm: RateAlgorithm,
 }
 
 impl Default for WafRateCfg {
@@ -272,8 +308,72 @@ impl Default for WafRateCfg {
             header: None,
             action: "block".into(),
             duration_secs: 0,
+            consistency: RateConsistency::default(),
+            algorithm: RateAlgorithm::default(),
         }
     }
+}
+
+/// Structured Valkey/Sentinel connection emitted by the control plane.
+/// `enabled=false` or an absent section means memory-only policy state.
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct StateStoreCfg {
+    pub enabled: bool,
+    /// disabled | direct | sentinel
+    pub mode: String,
+    pub direct: DirectStateStoreCfg,
+    pub sentinel: Option<SentinelStateStoreCfg>,
+    pub connect_timeout_ms: u64,
+    pub command_timeout_ms: u64,
+    pub reconcile_interval_secs: u64,
+}
+
+impl Default for StateStoreCfg {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            mode: "disabled".into(),
+            direct: DirectStateStoreCfg::default(),
+            sentinel: None,
+            connect_timeout_ms: 200,
+            command_timeout_ms: 150,
+            reconcile_interval_secs: 2,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct DirectStateStoreCfg {
+    pub host: String,
+    pub port: u16,
+    pub db: i64,
+    pub password: Option<String>,
+    pub username: Option<String>,
+}
+
+impl Default for DirectStateStoreCfg {
+    fn default() -> Self {
+        Self {
+            host: String::new(),
+            port: 6379,
+            db: 0,
+            password: None,
+            username: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct SentinelStateStoreCfg {
+    pub master_name: String,
+    pub nodes: Vec<String>,
+    pub db: i64,
+    pub password: Option<String>,
+    pub username: Option<String>,
+    pub sentinel_password: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -308,9 +408,14 @@ pub struct RiskRuleCfg {
 impl Default for RiskRuleCfg {
     fn default() -> Self {
         Self {
-            id: 0, name: String::new(), ruleset: "default".into(),
-            points: 0, log: true, enabled: false,
-            listener_ids: Vec::new(), expression_ast: serde_json::Value::Null,
+            id: 0,
+            name: String::new(),
+            ruleset: "default".into(),
+            points: 0,
+            log: true,
+            enabled: false,
+            listener_ids: Vec::new(),
+            expression_ast: serde_json::Value::Null,
         }
     }
 }
@@ -393,7 +498,12 @@ pub struct SchemaCfg {
 
 impl Default for SchemaCfg {
     fn default() -> Self {
-        Self { method: "GET".into(), path: "/".into(), schema: serde_json::Value::Null, source: "openapi".into() }
+        Self {
+            method: "GET".into(),
+            path: "/".into(),
+            schema: serde_json::Value::Null,
+            source: "openapi".into(),
+        }
     }
 }
 
@@ -426,12 +536,20 @@ pub struct AuthPolicyCfg {
 impl Default for AuthPolicyCfg {
     fn default() -> Self {
         Self {
-            id: 0, name: String::new(), enabled: false,
-            listener_ids: Vec::new(), backend_ids: Vec::new(),
-            auth_type: "jwt".into(), jwt_secret_env: None, jwt_secret: None,
-            jwt_issuer: None, jwt_audience: None,
-            jwt_claim_headers: Vec::new(), api_key_header: None,
-            api_key_list_id: None, on_failure: "block".into(),
+            id: 0,
+            name: String::new(),
+            enabled: false,
+            listener_ids: Vec::new(),
+            backend_ids: Vec::new(),
+            auth_type: "jwt".into(),
+            jwt_secret_env: None,
+            jwt_secret: None,
+            jwt_issuer: None,
+            jwt_audience: None,
+            jwt_claim_headers: Vec::new(),
+            api_key_header: None,
+            api_key_list_id: None,
+            on_failure: "block".into(),
         }
     }
 }
@@ -449,7 +567,12 @@ pub struct ProfileCfg {
 
 impl Default for ProfileCfg {
     fn default() -> Self {
-        Self { method: String::new(), path: String::new(), dimensions: serde_json::Value::Null, learned: false }
+        Self {
+            method: String::new(),
+            path: String::new(),
+            dimensions: serde_json::Value::Null,
+            learned: false,
+        }
     }
 }
 

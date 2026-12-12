@@ -1805,8 +1805,8 @@ class TestFieldPreservation:
     def test_waf_rule_all_fields_preserved(self, db):
         """WAF rule model fields should be preserved in the module main.tf.
 
-        Only fields in the provider schema are exported; content_types,
-        sec_rules, rate_* are skipped (not in provider schema).
+        Only fields in the provider schema are exported; content_types and
+        sec_rules are skipped (not in provider schema).
         """
         be = make_backend(db, name="web")
         ln = make_listener(db, backend=be, name="https")
@@ -1820,6 +1820,15 @@ class TestFieldPreservation:
             path_pattern="/api/*",
             http_methods="GET,POST",
             content_types="application/json",
+            rate_enabled=True,
+            rate_events=25,
+            rate_window_seconds=30,
+            rate_key="header",
+            rate_header="X-API-Key",
+            rate_action="block",
+            rate_duration_seconds=120,
+            rate_consistency="local",
+            rate_algorithm="gcra",
         )
         db.commit()
         zf = _export(db)
@@ -1833,20 +1842,42 @@ class TestFieldPreservation:
             "rule_set_version",
             "rule_set_url",
             "rule_set_sha256",
-        ]:
-            assert f"{field} = " in waf_tf, f"WAF rule field '{field}' missing from module main.tf"
-        # Fields not in the provider schema should be skipped
-        for skipped in [
-            "content_types",
-            "sec_rules",
-            "rate_header",
             "rate_enabled",
             "rate_events",
             "rate_window_seconds",
+            "rate_key",
+            "rate_header",
+            "rate_action",
+            "rate_duration_seconds",
+            "rate_consistency",
+            "rate_algorithm",
         ]:
+            assert f"{field} = " in waf_tf, f"WAF rule field '{field}' missing from module main.tf"
+        # Fields not in the provider schema should be skipped
+        for skipped in ["content_types", "sec_rules"]:
             assert f"{skipped} = " not in waf_tf, (
                 f"WAF rule field '{skipped}' should be skipped (not in provider schema)"
             )
+
+    def test_rate_limit_ha_controls_exported(self, db):
+        """Rate-limit consistency and algorithm should round-trip into Terraform."""
+        be = make_backend(db, name="web")
+        ln = make_listener(db, backend=be, name="https")
+        make_rate_limit(
+            db,
+            listener_id=ln.id,
+            name="api_limit",
+            consistency="local",
+            algorithm="gcra",
+        )
+        db.commit()
+        zf = _export(db)
+        traffic_tf = _module_tf(zf, "traffic")
+        assert "consistency = " in traffic_tf
+        assert "algorithm = " in traffic_tf
+        tv = _tfvars(zf)
+        assert '"consistency" = "local"' in tv
+        assert '"algorithm" = "gcra"' in tv
 
     def test_none_values_omitted_from_tfvars(self, db):
         """None/null values should be omitted from tfvars entries."""

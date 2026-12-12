@@ -480,9 +480,56 @@ When `HA_ENABLED=true` + `SWARM_MODE=true`:
 - **Angie**: 2 replicas, Swarm ingress mesh provides the VIP (no keepalived)
 - **Policy-agent**: 2 replicas (dnsrr), reached over TCP XNAP `policy-agent:9000`
 - **Valkey**: primary + replica + 3 Sentinels for quorum failover
+- **Policy state**: strict rate-limit counters, post-trip bans, and Page-Protect trust/cxid state replicate through Valkey when HA is enabled or multiple policy-agent replicas are configured; `local` rate rules remain per-agent, and `POLICY_STATE_SHARED=never` restores the legacy memory-only behavior
 - **Config sync**: the API pushes `angie.conf` + the policy bundle to every
   instance via each replica's receiver API (`tasks.angie` dnsrr)
 - **No keepalived**: Swarm's routing mesh handles failover
+
+#### Shared policy-state semantics
+
+Shared Valkey state is emitted only when HA is enabled or the configured
+policy-agent replica count is greater than one. A single-agent deployment
+keeps the legacy memory-only tables even if Sentinel is enabled for other
+services. Set `POLICY_STATE_SHARED=never` to force the rollback behavior.
+
+Rate rules have two independent controls:
+
+- `strict` uses one atomic Valkey counter in HA mode and falls back to a
+  local counter during a Valkey outage; `local` intentionally remains
+  per-agent for maximum throughput. Post-trip bans replicate in HA mode
+  for both settings.
+- `sliding` preserves the exact trailing-window event-count semantics;
+  `gcra` stores one timestamp-like value per key for better cardinality
+  and memory behavior, but is a leaky-bucket-style approximation rather
+  than an exact trailing-window count.
+
+Bans and Page-Protect trusted IPs remain local-memory lookups on the
+request path. Valkey plus pub/sub/reconciliation replicates them between
+agents; cxids use atomic central one-time consumption when Valkey is
+available. During an outage, already replicated bans/trust remain enforced
+and cxid validation falls back to the generating agent's local table. New
+ban/trust writes are held in a bounded agent outbox and retried with their
+remaining TTL when Valkey recovers.
+
+Operational caveats:
+
+- Valkey replication is asynchronous. Sentinel failover can lose recently
+  acknowledged ban/trust/counter writes; the design is availability-oriented,
+  not zero-loss strong consistency.
+- Strict rules are evaluated sequentially and each strict decision can cost
+  one Valkey round trip. Page-Protect cxid generation also performs one
+  write-before-response in shared mode so a beacon can validly echo the
+  cxid on another agent. Use `local` for coarse high-volume counters or
+  `gcra` where leaky-bucket-style semantics are acceptable.
+- Keep Valkey memory sized for strict sliding windows and use `noeviction`
+  for the policy-state dataset. Evicted counters or bans cannot be enforced.
+- Clearing agent bans clears local and central state, but already-pushed
+  xngin CONTROL fast-path bans cannot be retracted because the engine
+  protocol exposes ban operations but no unban operation; they age out at
+  their pushed TTL.
+- The single-host Compose HA override uses one Sentinel/quorum 1 for local
+  bring-up. Production Sentinel deployments should use three independent
+  Sentinel instances and quorum 2.
 
 ### Swarm-specific options
 

@@ -1569,7 +1569,13 @@
         "enabled": "Enabled",
         "save": "Save",
         "lastUpdated": "Last updated:",
-        "lastError": "Last error:"
+        "lastError": "Last error:",
+        "rateConsistency": "HA Consistency",
+        "rateConsistencyStrict": "Strict — shared in HA",
+        "rateConsistencyLocal": "Local — per agent",
+        "rateAlgorithm": "Algorithm",
+        "rateAlgorithmSliding": "Sliding window (exact)",
+        "rateAlgorithmGcra": "GCRA (scalable)"
       },
       "ruleSet": {
         "crs": "OWASP CRS",
@@ -1577,7 +1583,8 @@
         "remote": "Remote"
       },
       "challengeNote": "Challenge valid duration is configured globally on the <a href=\"/captcha\">CAPTCHA page</a>.",
-      "blockDurationPlaceholder": "0 = no block"
+      "blockDurationPlaceholder": "0 = no block",
+      "gcraSemanticNote": "GCRA uses constant memory and scales better, but it is a leaky-bucket-style approximation rather than an exact count of WAF-deny events inside the trailing window."
     },
     "exceptions": {
       "title": "Exceptions",
@@ -1749,7 +1756,9 @@
       "exConditionVariable": "Optional — only apply this exception when this request variable matches, e.g. REQUEST_URI or REQUEST_HEADERS:Host.",
       "exConditionOperator": "How to compare the condition variable to the value.",
       "exConditionValue": "The value the condition variable must match, e.g. /api/ or an IP address.",
-      "exDescription": "Human-readable note about this exception."
+      "exDescription": "Human-readable note about this exception.",
+      "rateConsistency": "In multi-agent HA mode, strict rate rules use one shared Valkey counter. Local rules deliberately keep independent per-agent counters. Post-trip bans are still replicated in HA mode.",
+      "rateAlgorithm": "Sliding window preserves exact trailing-window semantics. GCRA stores one value per key for better scale, but uses leaky-bucket-style rate semantics."
     },
     "errors": {
       "exportFailed": "Failed to export WAF rules",
@@ -1978,7 +1987,13 @@
       "blockDuration": "Block Duration",
       "matchStatusCode": "Match Status Code",
       "blockStatusCode": "Block Status Code",
-      "save": "Save"
+      "save": "Save",
+      "consistency": "HA Consistency",
+      "consistencyStrict": "Strict — shared in HA",
+      "consistencyLocal": "Local — per agent",
+      "algorithm": "Algorithm",
+      "algorithmSliding": "Sliding window (exact)",
+      "algorithmGcra": "GCRA (scalable)"
     },
     "responseCodeDescription": "Blocks clients that receive more than {{events}} responses with status {{statusCode}} within {{window}}s. The counter increments in the response phase (after the backend replies), so only actual backend responses are counted.",
     "tooltips": {
@@ -2002,8 +2017,11 @@
       "matchStatusCode": "Backend status code that increments the counter, e.g. `404`.",
       "blockStatusCode": "Status code returned to the client when the limit is hit.",
       "rateKey": "Dimension to count requests by: source IP, user ID, header, path, or ASN (requires MaxMind ASN database). Only basic, advanced, and WAF-triggered types support non-src keys; response-code always counts by source IP.",
-      "rateHeader": "Header containing the user ID or API key when Rate Key is set to header/user_id."
-    }
+      "rateHeader": "Header containing the user ID or API key when Rate Key is set to header/user_id.",
+      "consistency": "In multi-agent HA mode, strict rules use one shared Valkey counter. Local rules deliberately keep independent per-agent counters. Post-trip bans are still replicated in HA mode.",
+      "algorithm": "Sliding window preserves exact trailing-window semantics. GCRA stores one value per key for better scale, but uses leaky-bucket-style rate semantics."
+    },
+    "gcraSemanticNote": "GCRA uses constant memory and scales better, but it is a leaky-bucket-style approximation rather than an exact count of events inside the trailing window."
   },
   "redirects": {
     "redirects": "Redirects",

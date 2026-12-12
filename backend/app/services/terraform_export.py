@@ -100,13 +100,6 @@ PROVIDER_FIELD_OVERRIDES: dict[str, dict[str, Any]] = {
             "captcha_valid_seconds",
             "content_types",
             "export_rule_ids",
-            "rate_enabled",
-            "rate_events",
-            "rate_window_seconds",
-            "rate_key",
-            "rate_header",
-            "rate_action",
-            "rate_duration_seconds",
         },
     },
     "cache_config": {
@@ -5119,6 +5112,13 @@ This project manages coreX Manager resources via the
 provider. It is structured as reusable modules that use `for_each` to iterate over
 resource collections, enabling the same configuration to be deployed to multiple
 environments (dev, prod, staging) with different `.tfvars` files.
+
+> **Provider compatibility:** rate-limit `consistency`/`algorithm` and WAF
+> rate-limit attributes require a terraform-provider-corex release that
+> implements those fields. If the installed provider does not include them yet,
+> remove those attributes from the generated tfvars or pin/update to a provider
+> build that does. This export schema is generated ahead of that companion
+> provider change.
 
 ## Structure
 

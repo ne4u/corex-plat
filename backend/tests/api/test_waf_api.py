@@ -1092,3 +1092,19 @@ def test_exception_order_changes_generated_config(client, db):
     after = policy_agent.generate_bundle(db)
     assert before != after
     assert db.query(WafException).count() == 2
+
+
+def test_waf_rule_ha_rate_controls_roundtrip(client):
+    res = client.post(
+        "/api/v1/waf-rules",
+        json={
+            "name": "ha-rate-controls",
+            "action": "block",
+            "rate_enabled": True,
+            "rate_consistency": "local",
+            "rate_algorithm": "gcra",
+        },
+    )
+    assert res.status_code == 200
+    assert res.json()["rate_consistency"] == "local"
+    assert res.json()["rate_algorithm"] == "gcra"

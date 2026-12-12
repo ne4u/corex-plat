@@ -119,6 +119,8 @@ ha:
   sentinel:
     enabled: false
     service: mymaster
+    # -- Sentinel pod count. Use 3 independent Sentinels for production quorum.
+    replicas: 3
     quorum: 1
     downAfterMilliseconds: 5000
     failoverTimeout: 30000
@@ -283,6 +285,8 @@ env:
   WAF_METRICS_SAMPLE_INTERVAL_SECONDS: "10"
   TASK_QUEUE_ENABLED: "true"
   AUTO_RENEW_ENABLED: "true"
+  # auto enables shared policy state only in HA/multi-agent mode; never is the rollback switch
+  POLICY_STATE_SHARED: "auto"
 
 # -- Secret env vars — provide via --set or an existing Secret
 secrets:

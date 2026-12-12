@@ -17,22 +17,24 @@ use tracing::warn;
 use xngin_rs::{Request, Verdict};
 
 use crate::config::CaptchaCfg;
-use crate::modules::valkey::Valkey;
+use crate::modules::state::ValkeyClient;
+use std::sync::Arc;
 
 const CID_TTL_SECS: u64 = 120;
 
 pub struct Captcha {
     challenge_url: String,
-    valkey: Valkey,
+    valkey: Option<Arc<ValkeyClient>>,
     /// binding excludes JA4 when the engine-side fingerprint is off.
     ja4_enabled: bool,
 }
 
 impl Captcha {
-    pub fn load(cfg: &CaptchaCfg, ja4_enabled: bool) -> Self {
+    pub fn load(cfg: &CaptchaCfg, ja4_enabled: bool, shared: Option<Arc<ValkeyClient>>) -> Self {
         Self {
             challenge_url: cfg.challenge_path.clone(),
-            valkey: Valkey::parse(cfg.valkey_url.as_deref().unwrap_or("")),
+            valkey: shared
+                .or_else(|| ValkeyClient::from_legacy_url(cfg.valkey_url.as_deref().unwrap_or(""))),
             ja4_enabled,
         }
     }
@@ -41,7 +43,7 @@ impl Captcha {
     /// redirect (cid empty → "Challenge Expired"), matching the Lua
     /// failure path.
     pub fn configured(&self) -> bool {
-        self.valkey.configured()
+        self.valkey.is_some()
     }
 
     /// `captcha_validate_cookie` parity: `_cv` cookie → GET cap:_cv:<t>
@@ -63,7 +65,9 @@ impl Captcha {
     /// lowercase hex. JA4 empty when the fingerprint module is off
     /// (both sides used "" in that case — Python parity).
     fn binding_hash(&self, req: &Request) -> String {
-        let ip = crate::modules::rules::src_ip(req).map(|a| a.to_string()).unwrap_or_default();
+        let ip = crate::modules::rules::src_ip(req)
+            .map(|a| a.to_string())
+            .unwrap_or_default();
         let ip = ip.as_str();
         let ua = header_last(req, "user-agent");
         let ja4 = if self.ja4_enabled {
@@ -73,7 +77,11 @@ impl Captcha {
         };
         let input = format!("{ip}\n{ua}\n{ja4}");
         let digest = Sha256::digest(input.as_bytes());
-        digest.iter().map(|b| format!("{b:02x}")).collect::<String>()[..32].to_string()
+        digest
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()[..32]
+            .to_string()
     }
 
     /// `captcha_store_ctx` parity — returns the opaque token ("" on
@@ -93,16 +101,15 @@ impl Captcha {
         .to_string();
         let token = random_token();
         let key = format!("cap:cid:{token}");
-        match self
-            .valkey
-            .command(&["SET", &key, &ctx, "EX", &CID_TTL_SECS.to_string(), "NX"])
-            .await
-        {
-            Some(_) => token,
-            None => {
-                warn!("captcha: context store failed — issuing empty cid");
-                String::new()
-            }
+        let ok = match self.valkey.as_ref() {
+            Some(v) => v.set_ex_nx(&key, &ctx, CID_TTL_SECS).await,
+            None => false,
+        };
+        if ok {
+            token
+        } else {
+            warn!("captcha: context store failed — issuing empty cid");
+            String::new()
         }
     }
 
@@ -135,7 +142,9 @@ impl Captcha {
             .store_ctx(rule_id, rule_type, rule_name, request_id, &redirect_to)
             .await;
         // redirect_url override — `rule.redirect_url or CHALLENGE_URL` parity.
-        let base = url_override.filter(|u| !u.is_empty()).unwrap_or(&self.challenge_url);
+        let base = url_override
+            .filter(|u| !u.is_empty())
+            .unwrap_or(&self.challenge_url);
         let mut v = Verdict {
             action: "redirect".into(),
             status: Some(302),
@@ -145,13 +154,14 @@ impl Captcha {
         v.vars.push(("challenge".into(), "1".into()));
         v.vars.push(("challenge_source".into(), rule_type.into()));
         if !rule_name.is_empty() {
-            v.vars.push(("challenge_source_id".into(), rule_name.into()));
+            v.vars
+                .push(("challenge_source_id".into(), rule_name.into()));
         }
         Challenge::Verdict(Box::new(v))
     }
 
     async fn get(&self, key: &str) -> Option<String> {
-        self.valkey.get(key).await
+        self.valkey.as_ref()?.get(key).await
     }
 }
 
@@ -161,7 +171,6 @@ pub enum Challenge {
     /// 302 redirect to the challenge page (carries ?cid=<token>).
     Verdict(Box<Verdict>),
 }
-
 
 /// 16 random bytes → 32 lowercase hex chars (/dev/urandom via getrandom
 /// semantics — std has no CSPRNG; read the file like the Lua did).

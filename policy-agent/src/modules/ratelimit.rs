@@ -39,19 +39,31 @@ pub enum RateDecision {
     Pass,
     /// Window tripped — caller maps the rule's action (deny/log/
     /// tarpit/challenge/allow-exempt) and applies `duration_secs` bans.
-    Trip { retry_after_secs: u64 },
+    Trip {
+        retry_after_secs: u64,
+    },
 }
 
 impl RateLimiter {
     /// Prune `q` to events inside `window`, then tell whether the
     /// window is already over `limit` events.
-    fn tripped(q: &mut VecDeque<Instant>, window: Duration, limit: u64, now: Instant) -> Option<u64> {
+    fn tripped(
+        q: &mut VecDeque<Instant>,
+        window: Duration,
+        limit: u64,
+        now: Instant,
+    ) -> Option<u64> {
         while q.front().is_some_and(|t| now.duration_since(*t) > window) {
             q.pop_front();
         }
         if q.len() as u64 > limit {
             let oldest = *q.front().unwrap();
-            return Some(window.saturating_sub(now.duration_since(oldest)).as_secs().max(1));
+            return Some(
+                window
+                    .saturating_sub(now.duration_since(oldest))
+                    .as_secs()
+                    .max(1),
+            );
         }
         None
     }
@@ -59,6 +71,11 @@ impl RateLimiter {
     /// Record an event without evaluating — `waf`/`response_code`
     /// counters are fed this way (the check happens on later requests).
     pub fn hit(&self, ns: Ns, rule: &str, key: &str, window_secs: u64) {
+        self.hit_ns(ns, rule, key, window_secs, u64::MAX);
+    }
+
+    /// Namespace-explicit form used by the HA shared/local dispatcher.
+    pub fn hit_ns(&self, ns: Ns, rule: &str, key: &str, window_secs: u64, limit: u64) {
         let window = Duration::from_secs(window_secs.max(1));
         let now = Instant::now();
         let mut entry = self
@@ -69,13 +86,38 @@ impl RateLimiter {
         while q.front().is_some_and(|t| now.duration_since(*t) > window) {
             q.pop_front();
         }
+        if (q.len() as u64) > limit {
+            // Same bounded-trip representation as request-time counters:
+            // the newest `limit + 1` timestamps are enough to preserve the
+            // blocking decision without letting a flood grow the window.
+            q.pop_front();
+        }
         q.push_back(now);
     }
 
     /// Evaluate only — current event count vs `limit` in the window.
     /// Used for counters fed by `hit` (waf events, response codes)
     /// and by the request-time deny check for already-banned keys.
-    pub fn is_tripped(&self, ns: Ns, rule: &str, key: &str, window_secs: u64, limit: u64) -> Option<u64> {
+    pub fn is_tripped(
+        &self,
+        ns: Ns,
+        rule: &str,
+        key: &str,
+        window_secs: u64,
+        limit: u64,
+    ) -> Option<u64> {
+        self.is_tripped_ns(ns, rule, key, window_secs, limit)
+    }
+
+    /// Namespace-explicit form used by the HA shared/local dispatcher.
+    pub fn is_tripped_ns(
+        &self,
+        ns: Ns,
+        rule: &str,
+        key: &str,
+        window_secs: u64,
+        limit: u64,
+    ) -> Option<u64> {
         let window = Duration::from_secs(window_secs.max(1));
         let now = Instant::now();
         let mut entry = self
@@ -88,6 +130,18 @@ impl RateLimiter {
     /// `limit` is events + burst (burst = excess requests allowed
     /// before the first blocking decision).
     pub fn check(&self, rule: &str, key: &str, window_secs: u64, limit: u64) -> RateDecision {
+        self.check_ns(Ns::Req, rule, key, window_secs, limit)
+    }
+
+    /// Namespace-explicit record-and-evaluate primitive.
+    pub fn check_ns(
+        &self,
+        ns: Ns,
+        rule: &str,
+        key: &str,
+        window_secs: u64,
+        limit: u64,
+    ) -> RateDecision {
         if limit == u64::MAX {
             return RateDecision::Pass;
         }
@@ -95,7 +149,7 @@ impl RateLimiter {
         let now = Instant::now();
         let mut entry = self
             .windows
-            .entry((Ns::Req, rule.to_string(), key.to_string()))
+            .entry((ns, rule.to_string(), key.to_string()))
             .or_default();
         let q = entry.value_mut();
         while q.front().is_some_and(|t| now.duration_since(*t) > window) {
@@ -109,8 +163,13 @@ impl RateLimiter {
         q.push_back(now);
         if q.len() as u64 > limit {
             let oldest = *q.front().unwrap();
-            let retry = window.saturating_sub(now.duration_since(oldest)).as_secs().max(1);
-            return RateDecision::Trip { retry_after_secs: retry };
+            let retry = window
+                .saturating_sub(now.duration_since(oldest))
+                .as_secs()
+                .max(1);
+            return RateDecision::Trip {
+                retry_after_secs: retry,
+            };
         }
         RateDecision::Pass
     }
@@ -163,7 +222,9 @@ mod tests {
     #[test]
     fn is_tripped_does_not_allocate_for_unseen_keys() {
         let rl = RateLimiter::default();
-        assert!(rl.is_tripped(Ns::RespCode, "r1", "10.0.0.1", 60, 5).is_none());
+        assert!(rl
+            .is_tripped(Ns::RespCode, "r1", "10.0.0.1", 60, 5)
+            .is_none());
         assert_eq!(rl.tracked_keys(), 0);
     }
 
@@ -176,6 +237,19 @@ mod tests {
         let entry = rl
             .windows
             .get(&(Ns::Req, "r1".into(), "10.0.0.1".into()))
+            .unwrap();
+        assert_eq!(entry.len(), 4);
+    }
+
+    #[test]
+    fn hit_caps_queue_growth_under_flood() {
+        let rl = RateLimiter::default();
+        for _ in 0..1000 {
+            rl.hit_ns(Ns::WafEvents, "r1", "10.0.0.1", 60, 3);
+        }
+        let entry = rl
+            .windows
+            .get(&(Ns::WafEvents, "r1".into(), "10.0.0.1".into()))
             .unwrap();
         assert_eq!(entry.len(), 4);
     }

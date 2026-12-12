@@ -81,7 +81,7 @@ function emptyRule() {
     status_code: 403,
     path_pattern: '', http_methods: '', content_types: '',
     rate_enabled: false, rate_events: 100, rate_window_seconds: 60, rate_key: 'src',
-    rate_header: '', rate_action: 'block', rate_duration_seconds: 0, fail_open: false,
+    rate_header: '', rate_action: 'block', rate_duration_seconds: 0, rate_consistency: 'strict', rate_algorithm: 'sliding', fail_open: false,
   }
 }
 
@@ -202,6 +202,8 @@ export default function Waf() {
       rate_key: r.rate_key || 'src',
       rate_action: r.rate_action || 'block',
       rate_duration_seconds: r.rate_duration_seconds ?? 0,
+      rate_consistency: r.rate_consistency || 'strict',
+      rate_algorithm: r.rate_algorithm || 'sliding',
       fail_open: r.fail_open ?? false,
     })
     setOpen(true)
@@ -734,6 +736,9 @@ export default function Waf() {
                 <div><LabelWithTooltip tooltip={t(wafRuleTooltips.rateHeader)} className="label">{t('waf.rules.fields.rateHeader')}</LabelWithTooltip><input className="input" value={form.rate_header || ''} onChange={e => setForm({ ...form, rate_header: e.target.value })} placeholder={form.rate_key === 'user_id' ? 'X-User-ID' : 'X-API-Key'} disabled={form.rate_key !== 'header' && form.rate_key !== 'user_id'} /></div>
                 <div><LabelWithTooltip tooltip={t(wafRuleTooltips.rateAction)} className="label">{t('waf.rules.fields.rateAction')}</LabelWithTooltip><select className="input" value={form.rate_action} onChange={e => setForm({ ...form, rate_action: e.target.value })}><option value="block">{t('waf.rules.fields.rateActionBlock')}</option><option value="challenge">{t('waf.rules.fields.rateActionChallenge')}</option></select></div>
                 <div><LabelWithTooltip tooltip={t(wafRuleTooltips.rateDurationSeconds)} className="label">{t('waf.rules.fields.blockDurationSeconds')}</LabelWithTooltip><input type="number" className="input" value={form.rate_duration_seconds} onChange={e => setForm({ ...form, rate_duration_seconds: Number(e.target.value) })} placeholder={t('waf.rules.blockDurationPlaceholder')} /></div>
+                <div><LabelWithTooltip tooltip={t('waf.tooltips.rateConsistency')} className="label">{t('waf.rules.fields.rateConsistency')}</LabelWithTooltip><select className="input" value={form.rate_consistency || 'strict'} onChange={e => setForm({ ...form, rate_consistency: e.target.value })}><option value="strict">{t('waf.rules.fields.rateConsistencyStrict')}</option><option value="local">{t('waf.rules.fields.rateConsistencyLocal')}</option></select></div>
+                <div><LabelWithTooltip tooltip={t('waf.tooltips.rateAlgorithm')} className="label">{t('waf.rules.fields.rateAlgorithm')}</LabelWithTooltip><select className="input" value={form.rate_algorithm || 'sliding'} onChange={e => setForm({ ...form, rate_algorithm: e.target.value })}><option value="sliding">{t('waf.rules.fields.rateAlgorithmSliding')}</option><option value="gcra">{t('waf.rules.fields.rateAlgorithmGcra')}</option></select></div>
+                {form.rate_algorithm === 'gcra' && <p className="col-span-4 text-xs text-muted-foreground">{t('waf.rules.gcraSemanticNote')}</p>}
               </div>
             )}
           </div>

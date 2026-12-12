@@ -19,7 +19,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from .config import get_settings
+from .config import get_settings, valkey_connection_params
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +51,8 @@ def _get_client():
     except ImportError:
         return None
 
+    host, port, db, password, username = valkey_connection_params(_settings)
+
     # Sentinel mode (HA)
     if getattr(_settings, "VALKEY_SENTINEL_ENABLED", False):
         try:
@@ -71,15 +73,26 @@ def _get_client():
                 logger.warning("Sentinel enabled but no hosts configured; falling back to direct")
             else:
                 service_name = getattr(_settings, "VALKEY_SENTINEL_SERVICE", "mymaster")
-                sentinel_password = getattr(_settings, "VALKEY_PASSWORD", None) or None
+                sentinel_password = getattr(_settings, "VALKEY_SENTINEL_PASSWORD", None) or None
+                sentinel_kwargs = (
+                    {
+                        "password": sentinel_password,
+                        "socket_connect_timeout": 1,
+                        "socket_timeout": 1,
+                    }
+                    if sentinel_password
+                    else None
+                )
                 sentinel = Sentinel(
                     sentinel_hosts,
                     socket_connect_timeout=1,
                     socket_timeout=1,
-                    password=sentinel_password,
+                    sentinel_kwargs=sentinel_kwargs,
+                    password=password,
+                    username=username,
                     decode_responses=True,
                 )
-                client = sentinel.master_for(service_name, db=_settings.VALKEY_DB)
+                client = sentinel.master_for(service_name, db=db)
                 client.ping()
                 _client = client
                 return client
@@ -91,10 +104,11 @@ def _get_client():
     # Direct mode (single-instance or Sentinel fallback)
     try:
         client = Valkey(
-            host=_settings.VALKEY_HOST,
-            port=_settings.VALKEY_PORT,
-            db=_settings.VALKEY_DB,
-            password=_settings.VALKEY_PASSWORD or None,
+            host=host,
+            port=port,
+            db=db,
+            password=password,
+            username=username,
             socket_connect_timeout=1,
             socket_timeout=1,
             decode_responses=True,
