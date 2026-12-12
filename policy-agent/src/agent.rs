@@ -996,7 +996,7 @@ impl PolicyAgent {
             {
                 let key = Self::waf_rate_key(&wr.key, wr.header.as_deref(), req, rt);
                 if !key.is_empty() {
-                    let ban_key = format!("rlb:profile:{profile}:{key}");
+                    let ban_key = format!("waf_rlb:{profile}:{key}");
                     let banned = self.bans.is_banned_key(&ban_key);
                     let tripped = !banned
                         && self
