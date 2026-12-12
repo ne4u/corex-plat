@@ -468,7 +468,12 @@ impl PolicyAgent {
     /// parity. Unknown keys fall back to src like the old emit did.
     /// On `http-response` streams, header keys read `req-headers`
     /// (the request headers), not the response headers.
-    fn rate_key(cfg: &crate::config::RateLimitCfg, req: &Request, rt: &RuntimeBundle) -> String {
+    fn rate_key(
+        cfg: &crate::config::RateLimitCfg,
+        req: &Request,
+        rt: &RuntimeBundle,
+        armor: Option<&ArmorData>,
+    ) -> String {
         let src_fallback = || {
             crate::modules::rules::src_ip(req)
                 .map(|a| a.to_string())
@@ -487,12 +492,26 @@ impl PolicyAgent {
                 .filter(|v| !v.is_empty())
                 .map(|v| format!("h:{v}"))
                 .unwrap_or_else(ip_fallback),
-            "header" | "api_key" => {
-                req_header(req, cfg.rate_header.as_deref().unwrap_or("X-API-Key"))
-                    .filter(|v| !v.is_empty())
-                    .map(|v| format!("h:{v}"))
-                    .unwrap_or_else(ip_fallback)
-            }
+            "header" => req_header(req, cfg.rate_header.as_deref().unwrap_or("X-API-Key"))
+                .filter(|v| !v.is_empty())
+                .map(|v| format!("h:{v}"))
+                .unwrap_or_else(ip_fallback),
+            "api_key" => armor
+                .filter(|data| data.auth_valid && data.auth_kind == "api_key" && !data.identity.is_empty())
+                .map(|data| data.identity.clone())
+                .unwrap_or_else(ip_fallback),
+            "graphql_operation" => armor
+                .and_then(|data| data.gql.as_ref())
+                .filter(|gql| gql.valid && !gql.operation.is_empty())
+                .map(|gql| {
+                    let name = if gql.operation_name.is_empty() {
+                        gql.query_hash.as_str()
+                    } else {
+                        gql.operation_name.as_str()
+                    };
+                    format!("gql:{}:{name}", gql.operation)
+                })
+                .unwrap_or_else(ip_fallback),
             "path" => req
                 .get("uri")
                 .unwrap_or("")
@@ -510,14 +529,18 @@ impl PolicyAgent {
                 .filter(|v| !v.is_empty())
                 .map(|v| format!("ja4:{v}"))
                 .unwrap_or_else(ip_fallback),
-            // graphql_operation + unknowns: src fallback (graphql op
-            // extraction lands with the api-armor stage).
             _ => src_fallback(),
         }
     }
 
     /// Same resolution for a `WafRateCfg` (rate_key + rate_header).
-    fn waf_rate_key(key: &str, header: Option<&str>, req: &Request, rt: &RuntimeBundle) -> String {
+    fn waf_rate_key(
+        key: &str,
+        header: Option<&str>,
+        req: &Request,
+        rt: &RuntimeBundle,
+        armor: Option<&ArmorData>,
+    ) -> String {
         let src_fallback = || {
             crate::modules::rules::src_ip(req)
                 .map(|a| a.to_string())
@@ -536,9 +559,13 @@ impl PolicyAgent {
                 .filter(|v| !v.is_empty())
                 .map(|v| format!("h:{v}"))
                 .unwrap_or_else(ip_fallback),
-            "header" | "api_key" => req_header(req, header.unwrap_or("X-API-Key"))
+            "header" => req_header(req, header.unwrap_or("X-API-Key"))
                 .filter(|v| !v.is_empty())
                 .map(|v| format!("h:{v}"))
+                .unwrap_or_else(ip_fallback),
+            "api_key" => armor
+                .filter(|data| data.auth_valid && data.auth_kind == "api_key" && !data.identity.is_empty())
+                .map(|data| data.identity.clone())
                 .unwrap_or_else(ip_fallback),
             "path" => req
                 .get("uri")
@@ -722,6 +749,19 @@ impl AgentHandler for PolicyAgent {
 /// verdicts get marked edge-generated so the `status_source` field
 /// distinguishes policy denies/redirects from upstream statuses
 /// (HAProxy `txn.status_source` "haproxy" parity).
+fn apply_claim_headers(v: &mut Verdict, set: &[(String, String)], unset: &[String]) {
+    for header in unset {
+        if !v
+            .unset_headers
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(header))
+        {
+            v.unset_headers.push(header.clone());
+        }
+    }
+    v.set_headers.extend(set.iter().cloned());
+}
+
 fn tag_edge(mut v: Verdict, uid: &str) -> Verdict {
     v.vars.push(("unique_id".into(), uid.into()));
     if v.action != "allow" && !v.vars.iter().any(|(k, _)| k == "status_source") {
@@ -775,6 +815,7 @@ impl PolicyAgent {
         //        anomaly 403) fire before rule evaluation.
         let listener_opted = var_of(req, "api_armor").is_some_and(|v| v == "1" || v == "true");
         let mut claim_headers: Vec<(String, String)> = Vec::new();
+        let mut strip_headers: Vec<String> = Vec::new();
         let armor_data: Option<ArmorData> = if rt.armor.gated(req, listener_opted) {
             if rt.armor.body_oversize(req) {
                 self.events.record(
@@ -791,23 +832,9 @@ impl PolicyAgent {
                 ));
                 return v;
             }
-            let data = rt.armor.analyze(req, listener);
-            // profiling.log emit before deny checks (write_profiling_log
-            // ran inside the parse action regardless of ACL outcome).
-            rt.armor.write_profiling_line(req, &data, listener);
-            // req_fp → `$xngin_req_fp` on the early deny verdicts below —
-            // the ones that return before attach_risk exists.
-            if !data.schema_valid {
-                self.events.record(
-                    req,
-                    "armor",
-                    EvAction::Deny(400),
-                    json!({"msg": format!("schema: {}", data.schema_errors)}),
-                );
-                let mut v = Verdict::deny(400, "policy: api schema validation failed");
-                v.vars.push(("req_fp".into(), data.fp.partial.clone()));
-                return v;
-            }
+            let mut data = rt.armor.analyze(req, listener);
+            // Auth runs before schema so an unauthenticated client cannot
+            // probe endpoint shape from a 400 vs 401 difference.
             if data.policy_matched && !data.auth_valid {
                 match data.on_failure.as_str() {
                     "challenge" => {
@@ -828,14 +855,17 @@ impl PolicyAgent {
                             )
                             .await
                         {
+                            // The challenge satisfied this policy. Credential
+                            // claims and the API-key identity stay empty, but
+                            // auth.valid must not keep tripping the invalid-auth
+                            // preset after the CAPTCHA succeeds.
                             Challenge::Solved => {
-                                let mut v = Verdict::allow();
-                                v.vars.push(("policy_agent".into(), "1".into()));
-                                v.vars.push(("req_fp".into(), data.fp.partial.clone()));
-                                return v;
+                                data.auth_valid = true;
+                                data.auth_error.clear();
                             }
                             Challenge::Verdict(mut v) => {
                                 v.vars.push(("req_fp".into(), data.fp.partial.clone()));
+                                apply_claim_headers(&mut v, &[], &data.strip_headers);
                                 return *v;
                             }
                         }
@@ -857,41 +887,39 @@ impl PolicyAgent {
                     }
                 }
             }
-            if data.profile_anomaly {
+            if data.path_rejected {
+                self.events.record(req, "armor", EvAction::Deny(400), json!({"msg": "rejected path encoding"}));
+                let mut v = Verdict::deny(400, "policy: rejected path encoding");
+                v.vars.push(("req_fp".into(), data.fp.partial.clone()));
+                return v;
+            }
+            if data.unsupported_media {
+                self.events.record(req, "armor", EvAction::Deny(415), json!({"msg": "unsupported media type"}));
+                let mut v = Verdict::deny(415, "policy: unsupported media type");
+                v.vars.push(("req_fp".into(), data.fp.partial.clone()));
+                return v;
+            }
+            if !data.schema_valid {
                 self.events.record(
                     req,
                     "armor",
-                    EvAction::Deny(403),
-                    json!({"msg": "profile anomaly"}),
+                    EvAction::Deny(400),
+                    json!({"msg": format!("schema: {}", data.schema_errors)}),
                 );
+                let mut v = Verdict::deny(400, "policy: api schema validation failed");
+                v.vars.push(("req_fp".into(), data.fp.partial.clone()));
+                return v;
+            }
+            if data.profile_anomaly && data.profile_enforce {
+                self.events.record(req, "armor", EvAction::Deny(403), json!({"msg": "profile anomaly"}));
                 let mut v = Verdict::deny(403, "policy: api profile anomaly");
                 v.vars.push(("req_fp".into(), data.fp.partial.clone()));
                 return v;
             }
-            // jwt_claim_headers — claims → upstream request headers.
-            if data.policy_matched {
-                if let Some(p) = rt
-                    .raw
-                    .api_armor
-                    .auth_policies
-                    .iter()
-                    .find(|p| p.enabled && p.id == data.policy_id)
-                {
-                    for ch in &p.jwt_claim_headers {
-                        let claim = ch.get("claim").and_then(|v| v.as_str()).unwrap_or("");
-                        let hdr = ch.get("header").and_then(|v| v.as_str()).unwrap_or("");
-                        if let Some(v) = data.claims.get(claim) {
-                            if !hdr.is_empty() {
-                                claim_headers.push((
-                                    hdr.to_string(),
-                                    v.as_str()
-                                        .map(str::to_string)
-                                        .unwrap_or_else(|| v.to_string()),
-                                ));
-                            }
-                        }
-                    }
-                }
+            rt.armor.write_profiling_line(req, &data, listener);
+            strip_headers = data.strip_headers.clone();
+            if data.auth_valid {
+                claim_headers = data.claim_headers.clone();
             }
             Some(data)
         } else if rt.raw.req_fp.enabled
@@ -1035,7 +1063,7 @@ impl PolicyAgent {
                     {
                         Challenge::Solved => {
                             let mut v = Verdict::allow();
-                            v.set_headers.extend(claim_headers);
+                            apply_claim_headers(&mut v, &claim_headers, &strip_headers);
                             return attach_risk(with_no_log(v));
                         }
                         Challenge::Verdict(v) => {
@@ -1046,7 +1074,7 @@ impl PolicyAgent {
                 RuleHit::Allow => {
                     record("rules", EvAction::Allow, json!({"msg": "allow"}));
                     let mut v = Verdict::allow();
-                    v.set_headers.extend(claim_headers);
+                    apply_claim_headers(&mut v, &claim_headers, &strip_headers);
                     return attach_risk(with_no_log(v));
                 }
                 RuleHit::Skip {
@@ -1057,7 +1085,7 @@ impl PolicyAgent {
                     if all {
                         record("rules", EvAction::Allow, json!({"msg": "skip_all"}));
                         let mut v = Verdict::allow();
-                        v.set_headers.extend(claim_headers);
+                        apply_claim_headers(&mut v, &claim_headers, &strip_headers);
                         return attach_risk(with_no_log(v));
                     }
                     skip_ratelimit |= ratelimit;
@@ -1074,7 +1102,7 @@ impl PolicyAgent {
                 if !rl_in_scope(cfg, listener, req) {
                     continue;
                 }
-                let key = Self::rate_key(cfg, req, &rt);
+                let key = Self::rate_key(cfg, req, &rt, armor_data.as_ref());
                 if key.is_empty() {
                     continue;
                 }
@@ -1151,7 +1179,7 @@ impl PolicyAgent {
                                         {
                                             Challenge::Solved => {
                                                 let mut v = Verdict::allow();
-                                                v.set_headers.extend(claim_headers);
+                                                apply_claim_headers(&mut v, &claim_headers, &strip_headers);
                                                 return attach_risk(v);
                                             }
                                             Challenge::Verdict(mut v) => {
@@ -1285,19 +1313,19 @@ impl PolicyAgent {
                            "rule_id": rules.split(',').next().unwrap_or(""),
                            "matched_rules": rules}),
                 );
-                self.count_waf_deny(req, &rt, listener).await;
+                self.count_waf_deny(req, &rt, listener, armor_data.as_ref()).await;
                 return attach_risk(v);
             }
             // WAF allowed — but a waf-type rate limit may still deny
             // (its counter only trips on past denies).
-            if let Some(v) = self.check_waf_rate_limits(req, &rt, listener).await {
+            if let Some(v) = self.check_waf_rate_limits(req, &rt, listener, armor_data.as_ref()).await {
                 return attach_risk(v);
             }
             // Carry WAF vars/score through on allow — the final verdict
             // below merges them so $xngin_waf_rules/score stay visible.
             let mut out = v;
             out.vars.push(("policy_agent".into(), "1".into()));
-            out.set_headers.extend(claim_headers);
+            apply_claim_headers(&mut out, &claim_headers, &strip_headers);
             debug!("allow: {}", req.get("uri").unwrap_or(""));
             return attach_risk(out);
         }
@@ -1306,18 +1334,24 @@ impl PolicyAgent {
         //    phase 2: port risk_rules_data.lua evaluation.
         let mut v = Verdict::allow();
         v.vars.push(("policy_agent".into(), "1".into()));
-        v.set_headers.extend(claim_headers);
+        apply_claim_headers(&mut v, &claim_headers, &strip_headers);
         debug!("allow: {}", req.get("uri").unwrap_or(""));
         attach_risk(v)
     }
     /// Feed `waf`-type rate-limit and per-profile WafRule-rate counters
     /// on a WAF deny (sc-inc-gpc0/gpc1 `if coraza.action=deny` parity).
-    async fn count_waf_deny(&self, req: &Request, rt: &RuntimeBundle, listener: Option<i64>) {
+    async fn count_waf_deny(
+        &self,
+        req: &Request,
+        rt: &RuntimeBundle,
+        listener: Option<i64>,
+        armor: Option<&ArmorData>,
+    ) {
         for cfg in &rt.raw.rate_limits {
             if cfg.limit_type != crate::config::LimitType::Waf || !rl_in_scope(cfg, listener, req) {
                 continue;
             }
-            let key = Self::rate_key(cfg, req, rt);
+            let key = Self::rate_key(cfg, req, rt, armor);
             self.rate_hit_event(
                 rt,
                 Ns::WafEvents,
@@ -1343,7 +1377,7 @@ impl PolicyAgent {
                 .get(&profile)
                 .and_then(|p| p.rate_limit.as_ref())
             {
-                let key = Self::waf_rate_key(&wr.key, wr.header.as_deref(), req, rt);
+                let key = Self::waf_rate_key(&wr.key, wr.header.as_deref(), req, rt, armor);
                 self.rate_hit_event(
                     rt,
                     Ns::WafEvents,
@@ -1369,12 +1403,13 @@ impl PolicyAgent {
         req: &Request,
         rt: &RuntimeBundle,
         listener: Option<i64>,
+        armor: Option<&ArmorData>,
     ) -> Option<Verdict> {
         for cfg in &rt.raw.rate_limits {
             if cfg.limit_type != crate::config::LimitType::Waf || !rl_in_scope(cfg, listener, req) {
                 continue;
             }
-            let key = Self::rate_key(cfg, req, rt);
+            let key = Self::rate_key(cfg, req, rt, armor);
             if key.is_empty() {
                 continue;
             }
@@ -1428,7 +1463,7 @@ impl PolicyAgent {
                 .get(&profile)
                 .and_then(|p| p.rate_limit.as_ref())
             {
-                let key = Self::waf_rate_key(&wr.key, wr.header.as_deref(), req, rt);
+                let key = Self::waf_rate_key(&wr.key, wr.header.as_deref(), req, rt, armor);
                 if !key.is_empty() {
                     let ban_key = format!("waf_rlb:{profile}:{key}");
                     let banned = self.bans.is_banned_key(&ban_key);
@@ -1499,7 +1534,7 @@ impl PolicyAgent {
                     continue;
                 }
                 if status == u32::from(cfg.match_status_code.unwrap_or(404)) {
-                    let key = Self::rate_key(cfg, req, &rt);
+                    let key = Self::rate_key(cfg, req, &rt, None);
                     self.rate_hit_event(
                         &rt,
                         Ns::RespCode,

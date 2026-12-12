@@ -130,7 +130,7 @@ class AuditEventMiddleware(BaseHTTPMiddleware):
                     resp_json = json.loads(response_body_bytes.decode("utf-8"))
                     if isinstance(resp_json, dict) and "id" in resp_json:
                         resource_id = str(resp_json["id"])
-                except json.JSONDecodeError, UnicodeDecodeError:
+                except (json.JSONDecodeError, UnicodeDecodeError):
                     pass
             except Exception:
                 logger.debug("Could not buffer POST response body for audit", exc_info=True)

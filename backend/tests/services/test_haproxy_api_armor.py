@@ -151,7 +151,7 @@ def test_api_armor_sets_env_and_auth_policy(db):
         name="test-jwt",
         auth_type="jwt",
         enabled=True,
-        jwt_secret_env="JWT_SECRET",
+        jwt_secret_env="API_ARMOR_JWT_SECRET",
         jwt_issuer="test",
         listener_ids=[listener.id],
     )

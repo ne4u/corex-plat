@@ -50,9 +50,29 @@ pub struct ApiKeyResult {
     pub auth_type: String,
 }
 
+/// Options for HMAC JWT checks. `expected_alg` is the policy's `jwt_algorithm`
+/// (`hs256` / `hs384` / `hs512`). Asymmetric algorithms are rejected by the caller.
+#[derive(Debug, Clone)]
+pub struct JwtOptions<'a> {
+    pub expected_alg: Option<&'a str>,
+    pub require_exp: bool,
+}
+
 /// Validate a JWT token with the given HMAC secret.
-/// Supports HS256, HS384, HS512 algorithms.
+/// Requires `exp` and accepts HS256, HS384, and HS512.
 pub fn validate_jwt(token: &str, secret: &str) -> JwtResult {
+    validate_jwt_with_options(
+        token,
+        secret,
+        JwtOptions {
+            expected_alg: None,
+            require_exp: true,
+        },
+    )
+}
+
+/// Validate a JWT token with algorithm pinning and an optional `exp` requirement.
+pub fn validate_jwt_with_options(token: &str, secret: &str, opts: JwtOptions<'_>) -> JwtResult {
     let parts: Vec<&str> = token.split('.').collect();
     if parts.len() != 3 {
         return JwtResult::invalid("invalid token format");
@@ -73,6 +93,25 @@ pub fn validate_jwt(token: &str, secret: &str) -> JwtResult {
         .get("alg")
         .and_then(|v| v.as_str())
         .unwrap_or("none");
+
+    let alg_l = alg.to_ascii_lowercase();
+    if matches!(
+        alg_l.as_str(),
+        "rs256" | "rs384" | "rs512" | "es256" | "es384" | "es512" | "ps256" | "none"
+    ) {
+        if alg_l == "none" {
+            return JwtResult::invalid("none algorithm not allowed");
+        }
+        return JwtResult::invalid(format!(
+            "asymmetric JWT algorithm {alg} is not supported; configure hs256, hs384, or hs512"
+        ));
+    }
+    if let Some(expected) = opts.expected_alg {
+        let expected = expected.trim();
+        if !expected.is_empty() && !alg.eq_ignore_ascii_case(expected) {
+            return JwtResult::invalid(format!("algorithm {alg} does not match policy {expected}"));
+        }
+    }
 
     // Verify signature
     let signing_input = format!("{}.{}", parts[0], parts[1]);
@@ -99,9 +138,6 @@ pub fn validate_jwt(token: &str, secret: &str) -> JwtResult {
                 .expect("HMAC can take key of any size");
             mac.update(signing_input.as_bytes());
             mac.verify_slice(&signature).is_ok()
-        }
-        "none" => {
-            return JwtResult::invalid("none algorithm not allowed");
         }
         _ => {
             return JwtResult::invalid(format!("unsupported algorithm: {}", alg));
@@ -131,6 +167,9 @@ pub fn validate_jwt(token: &str, secret: &str) -> JwtResult {
 
     // Check expiration (RFC 7519 §4.1.4: current time must be before exp;
     // accept both integer and float NumericDate values).
+    if opts.require_exp && claims.get("exp").is_none() {
+        return JwtResult::invalid("missing exp claim");
+    }
     if let Some(exp_val) = claims.get("exp") {
         let expired = if let Some(exp) = exp_val.as_i64() {
             now >= exp
@@ -162,6 +201,36 @@ pub fn validate_jwt(token: &str, secret: &str) -> JwtResult {
 }
 
 /// Validate a JWT token with additional claim checks (issuer, audience).
+pub fn validate_policy_jwt(
+    token: &str,
+    secret: &str,
+    algorithm: &str,
+    require_exp: bool,
+    expected_issuer: Option<&str>,
+    expected_audience: Option<&str>,
+) -> JwtResult {
+    let alg = algorithm.trim().to_ascii_lowercase();
+    if matches!(alg.as_str(), "rs256" | "rs384" | "rs512" | "es256" | "es384" | "es512" | "ps256") {
+        return JwtResult::invalid(format!(
+            "asymmetric JWT algorithm {alg} is not supported; configure hs256, hs384, or hs512"
+        ));
+    }
+    let mut result = validate_jwt_with_options(
+        token,
+        secret,
+        JwtOptions {
+            expected_alg: if alg.is_empty() { None } else { Some(alg.as_str()) },
+            require_exp,
+        },
+    );
+    if !result.valid {
+        result.claims = serde_json::Value::Null;
+        return result;
+    }
+    apply_claim_checks(&mut result, expected_issuer, expected_audience);
+    result
+}
+
 pub fn validate_jwt_with_claims(
     token: &str,
     secret: &str,
@@ -170,20 +239,27 @@ pub fn validate_jwt_with_claims(
 ) -> JwtResult {
     let mut result = validate_jwt(token, secret);
     if !result.valid {
+        result.claims = serde_json::Value::Null;
         return result;
     }
+    apply_claim_checks(&mut result, expected_issuer, expected_audience);
+    result
+}
 
-    // Check issuer
+fn apply_claim_checks(
+    result: &mut JwtResult,
+    expected_issuer: Option<&str>,
+    expected_audience: Option<&str>,
+) {
     if let Some(expected_iss) = expected_issuer {
         let actual_iss = result.claims.get("iss").and_then(|v| v.as_str());
         if actual_iss != Some(expected_iss) {
             result.valid = false;
             result.error = format!("invalid issuer: expected {}, got {:?}", expected_iss, actual_iss);
-            return result;
+            result.claims = serde_json::Value::Null;
+            return;
         }
     }
-
-    // Check audience
     if let Some(expected_aud) = expected_audience {
         let actual_aud = result.claims.get("aud");
         let aud_match = match actual_aud {
@@ -194,17 +270,35 @@ pub fn validate_jwt_with_claims(
         if !aud_match {
             result.valid = false;
             result.error = format!("invalid audience: expected {}", expected_aud);
-            return result;
+            result.claims = serde_json::Value::Null;
         }
     }
+}
 
-    result
+/// SHA-256 hex digest of an API key. The bundle stores digests, not plaintext.
+pub fn hash_api_key(key: &str) -> String {
+    use sha2::Digest;
+    let mut hasher = Sha256::new();
+    hasher.update(key.as_bytes());
+    hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{:02x}", b))
+        .collect()
 }
 
 /// Validate an API key against a list of valid keys.
 pub fn validate_api_key(key: &str, valid_keys: &[String]) -> ApiKeyResult {
+    if key.is_empty() {
+        return ApiKeyResult {
+            valid: false,
+            error: "invalid API key".to_string(),
+            auth_type: "api_key".to_string(),
+        };
+    }
+    let presented = hash_api_key(key);
     for valid_key in valid_keys {
-        if constant_time_eq(key.as_bytes(), valid_key.as_bytes()) {
+        if constant_time_eq(presented.as_bytes(), valid_key.as_bytes()) {
             return ApiKeyResult {
                 valid: true,
                 auth_type: "api_key".to_string(),
@@ -220,19 +314,17 @@ pub fn validate_api_key(key: &str, valid_keys: &[String]) -> ApiKeyResult {
 }
 
 /// Extract a JWT token from an Authorization header value.
-/// Supports "Bearer <token>" and raw token formats.
+/// Only the `Bearer ` prefix is accepted.
 pub fn extract_bearer_token(auth_header: &str) -> Option<&str> {
     let trimmed = auth_header.trim();
-    if let Some(rest) = trimmed
+    let rest = trimmed
         .strip_prefix("Bearer ")
-        .or_else(|| trimmed.strip_prefix("bearer "))
-    {
-        Some(rest.trim())
-    } else if !trimmed.is_empty() && !trimmed.contains(' ') {
-        // Raw token (no Bearer prefix)
-        Some(trimmed)
-    } else {
+        .or_else(|| trimmed.strip_prefix("bearer "))?;
+    let token = rest.trim();
+    if token.is_empty() || token.contains(' ') {
         None
+    } else {
+        Some(token)
     }
 }
 
@@ -297,7 +389,7 @@ mod tests {
 
     #[test]
     fn test_validate_valid_jwt() {
-        let payload = r#"{"sub":"user-123","iss":"test-issuer","aud":"test-audience"}"#;
+        let payload = r#"{"sub":"user-123","iss":"test-issuer","aud":"test-audience","exp":9999999999}"#;
         let token = make_jwt(payload, "secret123");
         let result = validate_jwt(&token, "secret123");
         assert!(result.valid);
@@ -306,7 +398,7 @@ mod tests {
 
     #[test]
     fn test_validate_wrong_secret() {
-        let payload = r#"{"sub":"user-123"}"#;
+        let payload = r#"{"sub":"user-123","exp":9999999999}"#;
         let token = make_jwt(payload, "secret123");
         let result = validate_jwt(&token, "wrong-secret");
         assert!(!result.valid);
@@ -324,7 +416,7 @@ mod tests {
 
     #[test]
     fn test_validate_with_issuer_check() {
-        let payload = r#"{"sub":"user-123","iss":"correct-issuer"}"#;
+        let payload = r#"{"sub":"user-123","iss":"correct-issuer","exp":9999999999}"#;
         let token = make_jwt(payload, "secret123");
         let result = validate_jwt_with_claims(&token, "secret123", Some("correct-issuer"), None);
         assert!(result.valid);
@@ -332,11 +424,12 @@ mod tests {
         let result = validate_jwt_with_claims(&token, "secret123", Some("wrong-issuer"), None);
         assert!(!result.valid);
         assert!(result.error.contains("issuer"));
+        assert!(result.claims.is_null());
     }
 
     #[test]
     fn test_validate_with_audience_check() {
-        let payload = r#"{"sub":"user-123","aud":"my-api"}"#;
+        let payload = r#"{"sub":"user-123","aud":"my-api","exp":9999999999}"#;
         let token = make_jwt(payload, "secret123");
         let result = validate_jwt_with_claims(&token, "secret123", None, Some("my-api"));
         assert!(result.valid);
@@ -365,7 +458,7 @@ mod tests {
 
     #[test]
     fn test_validate_api_key_valid() {
-        let keys = vec!["key1".to_string(), "key2".to_string(), "key3".to_string()];
+        let keys = vec![hash_api_key("key1"), hash_api_key("key2"), hash_api_key("key3")];
         let result = validate_api_key("key2", &keys);
         assert!(result.valid);
         assert_eq!(result.auth_type, "api_key");
@@ -373,7 +466,7 @@ mod tests {
 
     #[test]
     fn test_validate_api_key_invalid() {
-        let keys = vec!["key1".to_string(), "key2".to_string()];
+        let keys = vec![hash_api_key("key1"), hash_api_key("key2")];
         let result = validate_api_key("wrong-key", &keys);
         assert!(!result.valid);
         assert!(result.error.contains("invalid API key"));
@@ -383,7 +476,7 @@ mod tests {
     fn test_extract_bearer_token() {
         assert_eq!(extract_bearer_token("Bearer abc123"), Some("abc123"));
         assert_eq!(extract_bearer_token("bearer abc123"), Some("abc123"));
-        assert_eq!(extract_bearer_token("abc123"), Some("abc123"));
+        assert_eq!(extract_bearer_token("abc123"), None);
         assert_eq!(extract_bearer_token(""), None);
         assert_eq!(extract_bearer_token("Basic abc123"), None);
     }
@@ -403,7 +496,10 @@ mod tests {
             .unwrap()
             .as_secs() as i64
             + 3600;
-        let tok_nbf = make_jwt(&serde_json::json!({"sub": "u", "nbf": future}).to_string(), "secret");
+        let tok_nbf = make_jwt(
+            &serde_json::json!({"sub": "u", "nbf": future, "exp": future + 10}).to_string(),
+            "secret",
+        );
         assert!(!validate_jwt(&tok_nbf, "secret").valid);
 
         let tok_float_exp = make_jwt(&serde_json::json!({"sub": "u", "exp": 1000.5}).to_string(), "secret");

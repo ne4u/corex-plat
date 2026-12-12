@@ -199,7 +199,7 @@ def list_crs_snapshots(db: Session) -> list[dict[str, Any]]:
         try:
             data = json.loads(row.value)
             snapshots.append(data)
-        except json.JSONDecodeError, TypeError:
+        except (json.JSONDecodeError, TypeError):
             continue
     snapshots.sort(key=lambda s: s.get("created_at", ""), reverse=True)
     return snapshots
@@ -216,7 +216,7 @@ def rollback_crs(db: Session, snapshot_id: int, created_by: str | None = None) -
 
     try:
         data = json.loads(row.value)
-    except json.JSONDecodeError, TypeError:
+    except (json.JSONDecodeError, TypeError):
         return {"ok": False, "version": None, "error": "Invalid snapshot data"}
 
     dir_version = data.get("dir_version")
@@ -244,7 +244,7 @@ def delete_crs_snapshot(db: Session, snapshot_id: int) -> dict[str, Any]:
 
     try:
         data = json.loads(row.value)
-    except json.JSONDecodeError, TypeError:
+    except (json.JSONDecodeError, TypeError):
         data = {}
 
     dir_version = data.get("dir_version")
@@ -277,7 +277,7 @@ def _next_snapshot_id(db: Session) -> int:
             sid = int(data.get("id", 0))
             if sid > max_id:
                 max_id = sid
-        except json.JSONDecodeError, TypeError, ValueError:
+        except (json.JSONDecodeError, TypeError, ValueError):
             continue
     return max_id + 1
 

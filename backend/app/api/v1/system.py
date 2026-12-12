@@ -258,7 +258,7 @@ def get_recent_logs(limit: int = Query(100, le=1000), user=Depends(get_current_u
         # and are filtered out.
         try:
             parsed = json.loads(log_line)
-        except json.JSONDecodeError, ValueError:
+        except (json.JSONDecodeError, ValueError):
             skipped_non_json += 1
             continue
 
@@ -378,7 +378,7 @@ def lookup_asn(
                 result.asn = r.autonomous_system_number
                 result.organization = r.autonomous_system_organization
                 result.network = str(r.network) if r.network else None
-        except geoip2.errors.AddressNotFoundError, ValueError:
+        except (geoip2.errors.AddressNotFoundError, ValueError):
             pass
         except Exception:
             pass
@@ -391,7 +391,7 @@ def lookup_asn(
                 result.city = r.city.name
                 result.country = r.country.name
                 result.country_code = r.country.iso_code
-        except geoip2.errors.AddressNotFoundError, ValueError:
+        except (geoip2.errors.AddressNotFoundError, ValueError):
             pass
         except Exception:
             pass
@@ -402,7 +402,7 @@ def lookup_asn(
                 r = reader.country(ip)
                 result.country = r.country.name
                 result.country_code = r.country.iso_code
-        except geoip2.errors.AddressNotFoundError, ValueError:
+        except (geoip2.errors.AddressNotFoundError, ValueError):
             pass
         except Exception:
             pass

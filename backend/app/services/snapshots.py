@@ -87,7 +87,7 @@ def _max_snapshots(db: Session) -> int:
 
     try:
         return int(get_setting(db, "max_snapshots", "10") or 10)
-    except TypeError, ValueError:
+    except (TypeError, ValueError):
         return 10
 
 

@@ -32,7 +32,7 @@ def _session_timeout_minutes(db: Session) -> int:
     raw = get_setting(db, "session_timeout_minutes", str(settings.SESSION_TIMEOUT_MINUTES))
     try:
         return max(5, min(1440, int(raw)))
-    except TypeError, ValueError:
+    except (TypeError, ValueError):
         return max(5, min(1440, settings.SESSION_TIMEOUT_MINUTES))
 
 
@@ -40,7 +40,7 @@ def _session_warning_seconds(db: Session) -> int:
     raw = get_setting(db, "session_warning_seconds", str(settings.SESSION_WARNING_SECONDS))
     try:
         return max(5, min(120, int(raw)))
-    except TypeError, ValueError:
+    except (TypeError, ValueError):
         return max(5, min(120, settings.SESSION_WARNING_SECONDS))
 
 

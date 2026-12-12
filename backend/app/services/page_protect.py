@@ -172,13 +172,13 @@ def get_page_protect_settings(db: Session) -> dict[str, Any]:
         elif isinstance(default, int):
             try:
                 result[key] = int(val)
-            except TypeError, ValueError:
+            except (TypeError, ValueError):
                 result[key] = default
         elif isinstance(default, list):
             try:
                 parsed = json.loads(val) if val else []
                 result[key] = parsed if isinstance(parsed, list) else []
-            except json.JSONDecodeError, ValueError, TypeError:
+            except (json.JSONDecodeError, ValueError, TypeError):
                 result[key] = []
         else:
             result[key] = val
@@ -234,7 +234,7 @@ def parse_csp_report(body: str) -> dict[str, Any] | None:
     """
     try:
         data = json.loads(body)
-    except json.JSONDecodeError, ValueError:
+    except (json.JSONDecodeError, ValueError):
         return None
 
     if isinstance(data, list):
@@ -453,12 +453,12 @@ def parse_beacon_data(body: Any) -> list[dict[str, Any]]:
     if isinstance(body, str):
         try:
             body = json.loads(body)
-        except json.JSONDecodeError, ValueError:
+        except (json.JSONDecodeError, ValueError):
             return []
     if isinstance(body, bytes):
         try:
             body = json.loads(body.decode("utf-8", errors="replace"))
-        except json.JSONDecodeError, ValueError:
+        except (json.JSONDecodeError, ValueError):
             return []
     if not isinstance(body, dict):
         return []

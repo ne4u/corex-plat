@@ -351,7 +351,7 @@ def test_create_auth_policy(client, db):
             "name": "test-jwt-policy",
             "auth_type": "jwt",
             "jwt_algorithm": "hs256",
-            "jwt_secret_env": "JWT_SECRET",
+            "jwt_secret_env": "API_ARMOR_JWT_SECRET",
             "jwt_issuer": "test-issuer",
             "on_failure": "block",
         },
@@ -360,7 +360,7 @@ def test_create_auth_policy(client, db):
     data = resp.json()
     assert data["name"] == "test-jwt-policy"
     assert data["auth_type"] == "jwt"
-    assert data["jwt_secret_env"] == "JWT_SECRET"
+    assert data["jwt_secret_env"] == "API_ARMOR_JWT_SECRET"
 
 
 def test_create_auth_policy_duplicate(client, db):
@@ -468,7 +468,9 @@ def test_update_api_key_list(client, db):
     data = resp.json()
     assert data["name"] == "updated-keys"
     assert data["description"] == "Updated"
-    assert [e["value"] for e in data["entries"]] == ["new1", "new2"]
+    assert len(data["entries"]) == 2
+    assert all(e["value"] != "new1" and e["value"] != "new2" for e in data["entries"])
+    assert all("…" in e["value"] or e["value"] == "****" for e in data["entries"])
     assert db.query(ApiKeyListEntry).filter(ApiKeyListEntry.list_id == lid).count() == 2
 
 
@@ -487,7 +489,7 @@ def test_create_api_key_entry(client, db):
     lid = create_resp.json()["id"]
     resp = client.post(f"/api/v1/api-armor/api-key-lists/{lid}/entries", json={"value": "new-key", "note": "note"})
     assert resp.status_code == 200
-    assert resp.json()["value"] == "new-key"
+    assert resp.json()["value"] != "new-key"
     assert resp.json()["note"] == "note"
     list_resp = client.get(f"/api/v1/api-armor/api-key-lists/{lid}")
     assert len(list_resp.json()["entries"]) == 1

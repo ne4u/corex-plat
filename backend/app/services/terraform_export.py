@@ -527,7 +527,7 @@ def _coerce_setting_value(key: str, value):
             return value
         try:
             return int(value)
-        except ValueError, TypeError:
+        except (ValueError, TypeError):
             return value
     if key in SINGLETON_LIST_KEYS:
         if isinstance(value, list):
@@ -536,7 +536,7 @@ def _coerce_setting_value(key: str, value):
             try:
                 parsed = json.loads(value)
                 return parsed if isinstance(parsed, list) else [value]
-            except json.JSONDecodeError, ValueError:
+            except (json.JSONDecodeError, ValueError):
                 # Comma-separated fallback
                 return [v.strip() for v in value.split(",") if v.strip()] if value else []
         return value
@@ -557,7 +557,7 @@ def _try_json_parse(value):
         return value
     try:
         return json.loads(value)
-    except json.JSONDecodeError, ValueError:
+    except (json.JSONDecodeError, ValueError):
         return value
 
 
@@ -3833,7 +3833,10 @@ replace the `"change-me"` values with real secrets or secrets manager references
             for ent in api_key_entries:
                 list_key = list_map.get(ent.list_id)
                 if list_key:
-                    entries_by_list.setdefault(list_key, []).append({"value": ent.value, "note": ent.note})
+                    # Never export key material, including short-key prefixes.
+                    entries_by_list.setdefault(list_key, []).append(
+                        {"value": "****", "note": ent.note, "redacted": True}
+                    )
             if "api_key_lists" in tfvars and entries_by_list:
                 for lk, entries in entries_by_list.items():
                     if lk in tfvars["api_key_lists"]:
@@ -3986,7 +3989,7 @@ replace the `"change-me"` values with real secrets or secrets manager references
         if alert_row and alert_row.value:
             try:
                 alert_thresholds = json.loads(alert_row.value)
-            except json.JSONDecodeError, ValueError:
+            except (json.JSONDecodeError, ValueError):
                 pass
         tfvars["mcp_alert_config"] = {
             "webhook_url": alert_webhook,

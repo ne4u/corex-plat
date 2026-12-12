@@ -25,6 +25,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import flag_modified
 
 from ..core.config import get_settings
 from ..core.database import SessionLocal
@@ -101,7 +102,9 @@ class ApiArmorProfiler:
         self._thread: threading.Thread | None = None
         self._stop_event = threading.Event()
         self._offset = 0  # byte offset in the log file
+        self._inode = 0
         self._last_prune_at = 0.0  # throttle DB prune to once per hour
+        self._load_offset()
 
     def start(self) -> None:
         """Start the profiler background thread."""
@@ -140,7 +143,9 @@ class ApiArmorProfiler:
         self._last_prune_at = now
         db = SessionLocal()
         try:
-            retention_days = getattr(settings, "API_ARMOR_PROFILE_RETENTION_DAYS", 30)
+            retention_days = int(
+                get_setting(db, "api_armor_profile_retention_days", str(settings.API_ARMOR_PROFILE_RETENTION_DAYS))
+            )
             prune_profiles(db, retention_days)
             db.commit()
         except Exception as e:
@@ -149,8 +154,30 @@ class ApiArmorProfiler:
         finally:
             db.close()
 
+    def _state_path(self) -> str:
+        return self.log_path + ".profiler.offset"
+
+    def _load_offset(self) -> None:
+        try:
+            with open(self._state_path()) as handle:
+                data = json.load(handle)
+            self._offset = int(data.get("offset", 0))
+            self._inode = int(data.get("inode", 0))
+        except (OSError, ValueError, TypeError, json.JSONDecodeError):
+            self._offset = 0
+            self._inode = 0
+
+    def _save_offset(self, inode: int) -> None:
+        payload = json.dumps({"offset": self._offset, "inode": inode})
+        tmp = self._state_path() + ".tmp"
+        with open(tmp, "w") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, self._state_path())
+
     def _process_new_lines(self) -> int:
-        """Read new lines from the log file and process them.
+        """Read new lines from the log file and process them in one transaction.
 
         Returns the number of lines processed.
         """
@@ -158,48 +185,90 @@ class ApiArmorProfiler:
             return 0
 
         try:
-            file_size = os.path.getsize(self.log_path)
+            stat = os.stat(self.log_path)
         except OSError:
             return 0
 
-        # Handle log rotation (file shrank)
-        if file_size < self._offset:
+        rotated_entries: list[dict] = []
+        switched = False
+        if self._inode and stat.st_ino != self._inode:
+            rotated_entries = read_rotated_tail(self.log_path, self._inode, self._offset)
             self._offset = 0
-
-        if file_size == self._offset:
+            switched = True
+        if stat.st_size < self._offset:
+            self._offset = 0
+        if stat.st_size == self._offset and not rotated_entries:
+            if switched:
+                self._inode = stat.st_ino
+                try:
+                    self._save_offset(stat.st_ino)
+                except OSError as exc:
+                    logger.error("Error persisting profiling offset: %s", exc)
             return 0
 
-        count = 0
+        entries: list[dict] = list(rotated_entries)
         try:
-            with open(self.log_path) as f:
-                f.seek(self._offset)
-                for line in f:
+            with open(self.log_path) as handle:
+                handle.seek(self._offset)
+                for line in handle:
                     line = line.strip()
                     if not line:
                         continue
                     try:
-                        entry = json.loads(line)
-                        self._process_entry(entry)
-                        count += 1
-                    except (json.JSONDecodeError, KeyError) as e:
-                        logger.debug("Skipping malformed profiling log line: %s", e)
-                self._offset = f.tell()
-        except OSError as e:
-            logger.error("Error reading profiling log: %s", e)
+                        entries.append(json.loads(line))
+                    except (json.JSONDecodeError, KeyError) as exc:
+                        logger.debug("Skipping malformed profiling log line: %s", exc)
+                self._offset = handle.tell()
+        except OSError as exc:
+            logger.error("Error reading profiling log: %s", exc)
+            return 0
 
-        return count
-
-    def _process_entry(self, entry: dict) -> None:
-        """Process a single profiling log entry — upsert the endpoint profile."""
-        db = SessionLocal()
+        if entries:
+            db = SessionLocal()
+            try:
+                for entry in entries:
+                    ingest_profiling_entry(db, entry)
+                db.commit()
+            except Exception as exc:
+                logger.error("Error processing profiling batch: %s", exc)
+                db.rollback()
+                return 0
+            finally:
+                db.close()
         try:
-            ingest_profiling_entry(db, entry)
-            db.commit()
-        except Exception as e:
-            logger.error("Error processing profiling entry: %s", e)
-            db.rollback()
-        finally:
-            db.close()
+            self._save_offset(stat.st_ino)
+            self._inode = stat.st_ino
+        except OSError as exc:
+            logger.error("Error persisting profiling offset: %s", exc)
+        return len(entries)
+
+
+def read_rotated_tail(log_path: str, inode: int, offset: int) -> list[dict]:
+    """Read samples left in ``log_path.1`` after the active log was renamed."""
+    rotated = log_path + ".1"
+    if inode <= 0 or not os.path.exists(rotated):
+        return []
+    try:
+        stat = os.stat(rotated)
+    except OSError:
+        return []
+    if stat.st_ino != inode or stat.st_size <= offset:
+        return []
+    rows: list[dict] = []
+    try:
+        with open(rotated) as handle:
+            handle.seek(offset)
+            for line in handle:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rows.append(json.loads(line))
+                except (json.JSONDecodeError, KeyError):
+                    continue
+    except OSError:
+        return rows
+    return rows
 
 
 def ingest_profiling_entry(db: Session, entry: dict) -> None:
@@ -208,13 +277,17 @@ def ingest_profiling_entry(db: Session, entry: dict) -> None:
     This is public so it can be called both by the background sampler and by
     the manual /api-armor/profiles/ingest test endpoint.
     """
+    from .api_armor_paths import PathRejected
+
     method = entry.get("method", "")
     path = entry.get("path", "")
     if not method or not path:
         return
 
-    # Normalize the path (replace IDs with :id)
-    normalized_path = normalize_path(path)
+    try:
+        normalized_path = normalize_path(path)
+    except PathRejected:
+        return
 
     # Find or create the profile
     profile = (
@@ -231,6 +304,7 @@ def ingest_profiling_entry(db: Session, entry: dict) -> None:
             learned=False,
         )
         db.add(profile)
+        db.flush()
 
     # Update dimensions with observed values
     dims = profile.dimensions or {}
@@ -247,8 +321,11 @@ def ingest_profiling_entry(db: Session, entry: dict) -> None:
             dim_data["count"] = dim_data.get("count", 0) + 1
 
     profile.dimensions = dims
+    flag_modified(profile, "dimensions")
     profile.sample_count = (profile.sample_count or 0) + 1
     profile.last_seen = datetime.now(UTC)
+    if not profile.enforcement:
+        profile.enforcement = "log_only"
 
     # Update status codes
     status = entry.get("response_status")
@@ -257,6 +334,7 @@ def ingest_profiling_entry(db: Session, entry: dict) -> None:
         status_str = str(status)
         codes[status_str] = codes.get(status_str, 0) + 1
         profile.status_codes = codes
+        flag_modified(profile, "status_codes")
 
     # Check for anomalies if profile is learned
     if profile.learned:
@@ -268,7 +346,7 @@ def ingest_profiling_entry(db: Session, entry: dict) -> None:
                 path=normalized_path,
                 dimension=anomaly_dim,
                 observed_value=json.dumps(extract_dimension(entry, anomaly_dim)),
-                expected_values=json.dumps(dims.get(anomaly_dim, {}).get("values", [])),
+                expected_values={"values": list(dims.get(anomaly_dim, {}).get("values", []))},
                 request_id=entry.get("request_id"),
                 client_ip=entry.get("client_ip"),
             )
@@ -276,19 +354,14 @@ def ingest_profiling_entry(db: Session, entry: dict) -> None:
 
 
 def normalize_path(path: str) -> str:
-    """Normalize a path by replacing numeric/UUID segments with :id.
+    """Canonicalize a path, then replace numeric/UUID/ObjectId segments with ``:id``.
 
-    Example: /api/v1/users/123/posts/456 → /api/v1/users/:id/posts/:id
+    Example: ``/API/v1/users/123/`` → ``/api/v1/users/:id``.
+    ``%2F`` and ``%00`` raise ``PathRejected``.
     """
-    import re
+    from .api_armor_paths import learning_path
 
-    # Replace UUIDs first (most specific pattern)
-    path = re.sub(r"/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", "/:id", path, flags=re.IGNORECASE)
-    # Replace hex IDs (24-char MongoDB ObjectIds) before numeric IDs
-    path = re.sub(r"/[0-9a-f]{24}", "/:id", path, flags=re.IGNORECASE)
-    # Replace numeric IDs last (least specific)
-    path = re.sub(r"/\d+", "/:id", path)
-    return path
+    return learning_path(path)
 
 
 def extract_dimension(entry: dict, dimension: str) -> Any:
@@ -368,10 +441,12 @@ def ensure_profiling_log_dir() -> None:
     run as a different user and then cannot create profiling.log; the module
     used to drop those lines. The directory is on the private data volume.
     """
-    from .api_armor_writer import ensure_haproxy_writable_dir
-
     directory = os.path.dirname(profiling_log_path()) or "."
-    ensure_haproxy_writable_dir(directory)
+    os.makedirs(directory, exist_ok=True)
+    try:
+        os.chmod(directory, 0o755)
+    except OSError:
+        pass
 
 
 def start_profiler() -> None:

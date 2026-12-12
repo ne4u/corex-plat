@@ -67,7 +67,7 @@ def test_write_api_armor_files_creates_schema_index(db, monkeypatch):
     result = write_api_armor_files(db)
     assert result["base_dir"] == tmp
     # HAProxy may run as a different user and must create profiling.log here.
-    assert stat.S_IMODE(os.stat(tmp).st_mode) == 0o777
+    assert stat.S_IMODE(os.stat(tmp).st_mode) == 0o750
     assert os.path.exists(os.path.join(tmp, "schema-index.json"))
     assert os.path.exists(os.path.join(tmp, "schemas"))
 
@@ -111,9 +111,12 @@ def test_write_api_armor_files_creates_api_key_files(db, monkeypatch):
     assert keys[0]["name"] == "test-keys"
     assert keys[0]["count"] == 3
 
+    from app.services.api_armor_keys import hash_api_key
+
     with open(keys[0]["path"]) as f:
         lines = f.read().strip().split("\n")
-    assert lines == ["key1", "key2", "key3"]
+    assert lines == [hash_api_key("key1"), hash_api_key("key2"), hash_api_key("key3")]
+    assert "key1" not in lines
 
 
 def test_write_api_armor_files_creates_auth_policies(db, monkeypatch):
@@ -127,7 +130,7 @@ def test_write_api_armor_files_creates_auth_policies(db, monkeypatch):
         name="jwt-policy",
         auth_type="jwt",
         jwt_algorithm="HS256",
-        jwt_secret_env="JWT_SECRET",
+        jwt_secret_env="API_ARMOR_JWT_SECRET",
         jwt_issuer="test-issuer",
         jwt_audience="test-audience",
         on_failure="block",

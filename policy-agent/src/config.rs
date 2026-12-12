@@ -467,7 +467,7 @@ impl Default for ReqFpCfg {
 
 /// API Armor — ApiSchema/AuthPolicy/ApiKeyList/ApiProfile export.
 /// Field names match backend/app/services/policy_agent.py::_api_armor.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(default)]
 pub struct ApiArmorCfg {
     pub enabled: bool,
@@ -496,6 +496,9 @@ pub struct ApiArmorCfg {
     pub profiling_log_path: String,
     /// API_ARMOR_PROFILE_LOG_MAX_BODY_BYTES parity (default 4096).
     pub profile_log_max_body_bytes: usize,
+    /// API_ARMOR_PROFILE_LOG_MAX_SIZE_MB, in bytes. 0 uses 100 MiB.
+    #[serde(default)]
+    pub profile_log_max_bytes: u64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -506,6 +509,14 @@ pub struct SchemaCfg {
     pub path: String,
     pub schema: serde_json::Value,
     pub source: String,
+    /// Empty applies to every listener. Copied from the parent OpenAPI spec.
+    #[serde(default)]
+    pub listener_ids: Vec<i64>,
+    #[serde(default)]
+    pub backend_ids: Vec<i64>,
+    /// When false, a request with no body and no Content-Type skips this schema.
+    #[serde(default)]
+    pub body_required: bool,
 }
 
 impl Default for SchemaCfg {
@@ -515,11 +526,14 @@ impl Default for SchemaCfg {
             path: "/".into(),
             schema: serde_json::Value::Null,
             source: "openapi".into(),
+            listener_ids: Vec::new(),
+            backend_ids: Vec::new(),
+            body_required: false,
         }
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(default)]
 pub struct AuthPolicyCfg {
     pub id: i64,
@@ -527,8 +541,14 @@ pub struct AuthPolicyCfg {
     pub enabled: bool,
     pub listener_ids: Vec<i64>,
     pub backend_ids: Vec<i64>,
-    /// jwt | api_key | both
+    /// jwt | api_key | both. Any other value is not treated as `both`.
     pub auth_type: String,
+    /// hs256 | hs384 | hs512. rs256/es256 are rejected at request time.
+    #[serde(default = "default_hs256")]
+    pub jwt_algorithm: String,
+    /// Missing `exp` fails validation unless this is explicitly false.
+    #[serde(default = "default_true")]
+    pub jwt_require_exp: bool,
     /// resolved in the AGENT's env (Lua os.getenv parity).
     pub jwt_secret_env: Option<String>,
     /// secret resolved backend-side into the bundle (haproxy `setenv`
@@ -554,6 +574,8 @@ impl Default for AuthPolicyCfg {
             listener_ids: Vec::new(),
             backend_ids: Vec::new(),
             auth_type: "jwt".into(),
+            jwt_algorithm: "hs256".into(),
+            jwt_require_exp: true,
             jwt_secret_env: None,
             jwt_secret: None,
             jwt_issuer: None,
@@ -575,6 +597,9 @@ pub struct ProfileCfg {
     /// {dimension: allowed-values-or-{values:[]}}.
     pub dimensions: serde_json::Value,
     pub learned: bool,
+    /// `log_only` (default) records the anomaly without a 403. `enforce` denies.
+    #[serde(default = "default_log_only")]
+    pub enforcement: String,
 }
 
 impl Default for ProfileCfg {
@@ -584,7 +609,57 @@ impl Default for ProfileCfg {
             path: String::new(),
             dimensions: serde_json::Value::Null,
             learned: false,
+            enforcement: "log_only".into(),
         }
+    }
+}
+
+fn default_hs256() -> String {
+    "hs256".into()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_log_only() -> String {
+    "log_only".into()
+}
+
+impl std::fmt::Debug for ApiArmorCfg {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let lists: Vec<(&String, usize)> = self
+            .api_key_lists
+            .iter()
+            .map(|(id, keys)| (id, keys.len()))
+            .collect();
+        f.debug_struct("ApiArmorCfg")
+            .field("enabled", &self.enabled)
+            .field("scope", &self.scope)
+            .field("schemas", &self.schemas.len())
+            .field("auth_policies", &self.auth_policies)
+            .field("api_key_lists", &lists)
+            .field("profiles", &self.profiles.len())
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for AuthPolicyCfg {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuthPolicyCfg")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("enabled", &self.enabled)
+            .field("auth_type", &self.auth_type)
+            .field("jwt_algorithm", &self.jwt_algorithm)
+            .field("jwt_secret_env", &self.jwt_secret_env)
+            .field("jwt_secret", &self.jwt_secret.as_ref().map(|_| "<redacted>"))
+            .field("jwt_issuer", &self.jwt_issuer)
+            .field("jwt_audience", &self.jwt_audience)
+            .field("api_key_header", &self.api_key_header)
+            .field("api_key_list_id", &self.api_key_list_id)
+            .field("on_failure", &self.on_failure)
+            .finish()
     }
 }
 

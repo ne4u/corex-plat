@@ -36,7 +36,7 @@ def _to_int(value: str | None, default: int) -> int:
         return default
     try:
         return int(str(value).strip())
-    except TypeError, ValueError:
+    except (TypeError, ValueError):
         return default
 
 

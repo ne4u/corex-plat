@@ -93,7 +93,7 @@ def _build_server_dict(server: McpServer, replicas: list[McpServerReplica]) -> d
     if server.auth_secret_enc and server.auth_type != "none":
         try:
             auth_secret = decrypt_secret(server.auth_secret_enc)
-        except ValueError, RuntimeError:
+        except (ValueError, RuntimeError):
             logger.error("Failed to decrypt secret for server %s", server.name)
 
     # Decrypt OAuth client secret if present
@@ -101,7 +101,7 @@ def _build_server_dict(server: McpServer, replicas: list[McpServerReplica]) -> d
     if server.oauth_client_secret_enc:
         try:
             oauth_client_secret = decrypt_secret(server.oauth_client_secret_enc)
-        except ValueError, RuntimeError:
+        except (ValueError, RuntimeError):
             logger.error("Failed to decrypt OAuth client secret for server %s", server.name)
 
     # Decrypt OAuth access/refresh tokens if present
@@ -109,14 +109,14 @@ def _build_server_dict(server: McpServer, replicas: list[McpServerReplica]) -> d
     if server.oauth_token_enc:
         try:
             oauth_access_token = decrypt_secret(server.oauth_token_enc)
-        except ValueError, RuntimeError:
+        except (ValueError, RuntimeError):
             logger.error("Failed to decrypt OAuth access token for server %s", server.name)
 
     oauth_refresh_token = None
     if server.oauth_refresh_token_enc:
         try:
             oauth_refresh_token = decrypt_secret(server.oauth_refresh_token_enc)
-        except ValueError, RuntimeError:
+        except (ValueError, RuntimeError):
             logger.error("Failed to decrypt OAuth refresh token for server %s", server.name)
 
     # Decrypt env vars (stored as JSON: {"key": "encrypted_value", ...})
@@ -128,11 +128,11 @@ def _build_server_dict(server: McpServer, replicas: list[McpServerReplica]) -> d
                 if v and isinstance(v, str):
                     try:
                         env_vars[k] = decrypt_secret(v)
-                    except ValueError, RuntimeError:
+                    except (ValueError, RuntimeError):
                         env_vars[k] = v  # might be plaintext
                 else:
                     env_vars[k] = v
-        except json.JSONDecodeError, TypeError:
+        except (json.JSONDecodeError, TypeError):
             logger.error("Failed to parse env_vars_json for server %s", server.name)
 
     # Parse args_json
@@ -140,7 +140,7 @@ def _build_server_dict(server: McpServer, replicas: list[McpServerReplica]) -> d
     if server.args_json:
         try:
             args = json.loads(server.args_json)
-        except json.JSONDecodeError, TypeError:
+        except (json.JSONDecodeError, TypeError):
             logger.error("Failed to parse args_json for server %s", server.name)
 
     # If replicas exist, rewrite URL to the internal HAProxy upstream frontend

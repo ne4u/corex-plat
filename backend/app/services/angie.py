@@ -2477,15 +2477,9 @@ def write_config(
         except Exception as e:
             logger.warning("Failed to write vector.toml: %s", e)
 
-        # API Armor data files — same files the haproxy flow wrote; the
-        # agent's api-armor module consumes them (or the bundle embeds
-        # them once Phase 2 lands the schema-index section).
-        try:
-            from .api_armor_writer import write_api_armor_files
-
-            write_api_armor_files(db)
-        except Exception as e:
-            logger.warning("Failed to write API Armor data files: %s", e)
+        # API Armor is embedded in the policy-agent bundle. The legacy
+        # writer dropped plaintext API keys into a world-writable directory
+        # and is no longer invoked from config generation.
 
         # Capture previous applied texts for the snapshot diff.
         previous: dict[str, str] = {}

@@ -230,7 +230,7 @@ def _preview_value(client, key: str, ktype: str) -> str:
             try:
                 parsed = json.loads(s)
                 s = json.dumps(parsed, default=str, ensure_ascii=False)
-            except json.JSONDecodeError, TypeError, ValueError:
+            except (json.JSONDecodeError, TypeError, ValueError):
                 pass
             return _truncate(s, 200)
         if ktype == "list":
