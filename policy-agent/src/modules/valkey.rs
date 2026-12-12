@@ -30,11 +30,13 @@ impl Valkey {
         } else if let Some(rest) = s.strip_prefix("redis://") {
             s = rest;
         }
-        // Backend emits `valkey://[password@]host:port/db`; use rsplit_once
-        // so passwords containing '@' or ':' parse intact.
+        // Backend emits `valkey://[password@]host:port/db`; also accept
+        // standard `redis://:password@host` form while preserving `@` and
+        // internal `:` in passwords.
         if let Some((auth, rest)) = s.rsplit_once('@') {
-            if !auth.is_empty() {
-                password = Some(auth.to_string());
+            let pw = auth.strip_prefix(':').unwrap_or(auth);
+            if !pw.is_empty() {
+                password = Some(pw.to_string());
             }
             s = rest;
         }
@@ -162,5 +164,9 @@ mod tests {
         assert_eq!(v.addr, "127.0.0.1:6379");
         assert_eq!(v.password.as_deref(), Some("p:w@rd"));
         assert_eq!(v.db, 2);
+
+        let v2 = Valkey::parse("redis://:onlypass@127.0.0.1:6379");
+        assert_eq!(v2.addr, "127.0.0.1:6379");
+        assert_eq!(v2.password.as_deref(), Some("onlypass"));
     }
 }
