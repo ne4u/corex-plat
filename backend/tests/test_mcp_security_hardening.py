@@ -144,6 +144,31 @@ def test_custom_dlp_and_guardrail_regex_are_validated_on_save(client):
     assert "end anchor" in resp.json()["detail"]
 
 
+def test_bundle_generation_rejects_legacy_rust_incompatible_regex(db):
+    from app.models.mcp import McpDlpRule, Team
+    from app.services.mcp_config import build_config_bundle
+
+    team = Team(name="Legacy Regex Team", slug="legacy-regex-team")
+    db.add(team)
+    db.commit()
+    db.add(
+        McpDlpRule(
+            team_id=team.id,
+            name="legacy-lookbehind",
+            enabled=True,
+            priority=0,
+            direction="request",
+            detector="custom",
+            find_regex=r"(?<=token)secret",
+            action="block",
+        )
+    )
+    db.commit()
+
+    with pytest.raises(ValueError, match="Rust-incompatible regex"):
+        build_config_bundle(db)
+
+
 def test_signed_bundle_uses_serde_float_spelling_and_rejects_nonfinite(monkeypatch):
     from app.services import mcp_config
     from app.services.mcp_secrets import canonical_bundle_json, normalize_bundle_json_numbers

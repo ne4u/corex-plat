@@ -40,6 +40,7 @@ from ..models.security import (
     NetworkList,
     PatternList,
 )
+from ..services.mcp_regex import validate_rust_compatible_regex
 from ..services.mcp_secrets import _get_fernet, decrypt_secret, has_secrets_key
 from ..services.settings import get_setting
 
@@ -246,6 +247,10 @@ def _build_policy_dict(policy: McpPolicy) -> dict:
 
 def _build_dlp_rule_dict(rule: McpDlpRule) -> dict:
     """Build a DLP rule dict for the config bundle."""
+    if rule.detector == "custom":
+        error, _ = validate_rust_compatible_regex(rule.find_regex or "", "i")
+        if error:
+            raise ValueError(f"enabled MCP DLP rule {rule.id} has a Rust-incompatible regex: {error}")
     return {
         "id": rule.id,
         "team_id": rule.team_id,
@@ -264,6 +269,10 @@ def _build_dlp_rule_dict(rule: McpDlpRule) -> dict:
 
 def _build_guardrail_dict(gr: McpGuardrail) -> dict:
     """Build a guardrail dict for the config bundle."""
+    if gr.pack == "custom":
+        error, _ = validate_rust_compatible_regex(gr.find_regex or "", "im")
+        if error:
+            raise ValueError(f"enabled MCP guardrail {gr.id} has a Rust-incompatible regex: {error}")
     return {
         "id": gr.id,
         "team_id": gr.team_id,
