@@ -181,7 +181,7 @@ fn base62_encode(s: &[u8]) -> String {
     if head > 0 {
         limbs.push(bytes[..head].iter().fold(0u32, |acc, &b| (acc << 8) | b as u32));
     }
-    for chunk in bytes[head..].chunks_exact(4) {
+    for chunk in bytes[head..].as_chunks::<4>().0 {
         limbs.push(u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
     }
     let mut out: Vec<u8> = Vec::with_capacity(limbs.len() * 6);
@@ -256,14 +256,23 @@ fn parse_params(qs: &str) -> Vec<(String, String)> {
     params
 }
 
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
 fn url_decode(s: &str) -> String {
     let mut out = Vec::with_capacity(s.len());
     let b = s.as_bytes();
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'%' && i + 2 < b.len() {
-            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                out.push(v);
+            if let (Some(hi), Some(lo)) = (hex_nibble(b[i + 1]), hex_nibble(b[i + 2])) {
+                out.push((hi << 4) | lo);
                 i += 3;
                 continue;
             }
@@ -595,5 +604,12 @@ mod tests {
         assert!(!is_fp_body(&req_with_body(Some("application/graphql"), b"{q}")));
         assert!(!is_fp_body(&req_with_body(Some("text/plain"), b"hi")));
         assert!(!is_fp_body(&req_with_body(None, b"")));
+    }
+
+    #[test]
+    fn url_decode_handles_multibyte_utf8_after_percent() {
+        // Regression: slicing &s[i+1..i+3] panicked when a multi-byte UTF-8 char followed '%'.
+        assert_eq!(url_decode("a=%é"), "a=%é");
+        assert_eq!(url_decode("%20%é%2F"), " %é/");
     }
 }

@@ -81,12 +81,26 @@ pub fn validate_jwt(token: &str, secret: &str) -> JwtResult {
         Err(e) => return JwtResult::invalid(format!("invalid signature encoding: {}", e)),
     };
 
-    let expected_signature = match alg {
-        "HS256" => hmac_sha256(signing_input.as_bytes(), secret.as_bytes()),
-        "HS384" => hmac_sha384(signing_input.as_bytes(), secret.as_bytes()),
-        "HS512" => hmac_sha512(signing_input.as_bytes(), secret.as_bytes()),
+    let verified = match alg {
+        "HS256" => {
+            let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes())
+                .expect("HMAC can take key of any size");
+            mac.update(signing_input.as_bytes());
+            mac.verify_slice(&signature).is_ok()
+        }
+        "HS384" => {
+            let mut mac = Hmac::<Sha384>::new_from_slice(secret.as_bytes())
+                .expect("HMAC can take key of any size");
+            mac.update(signing_input.as_bytes());
+            mac.verify_slice(&signature).is_ok()
+        }
+        "HS512" => {
+            let mut mac = Hmac::<Sha512>::new_from_slice(secret.as_bytes())
+                .expect("HMAC can take key of any size");
+            mac.update(signing_input.as_bytes());
+            mac.verify_slice(&signature).is_ok()
+        }
         "none" => {
-            // No signature — only valid for none algorithm (insecure, usually rejected)
             return JwtResult::invalid("none algorithm not allowed");
         }
         _ => {
@@ -94,7 +108,7 @@ pub fn validate_jwt(token: &str, secret: &str) -> JwtResult {
         }
     };
 
-    if !constant_time_eq(&expected_signature, &signature) {
+    if !verified {
         return JwtResult::invalid("signature verification failed");
     }
 
@@ -109,14 +123,29 @@ pub fn validate_jwt(token: &str, secret: &str) -> JwtResult {
         Err(e) => return JwtResult::invalid(format!("invalid payload JSON: {}", e)),
     };
 
-    // Check expiration
-    if let Some(exp) = claims.get("exp").and_then(|v| v.as_i64()) {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
-        if now > exp {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+
+    // Check expiration (RFC 7519 §4.1.4: current time must be before exp;
+    // accept both integer and float NumericDate values).
+    if let Some(exp_val) = claims.get("exp") {
+        let Some(exp) = exp_val.as_i64().or_else(|| exp_val.as_f64().map(|f| f as i64)) else {
+            return JwtResult::invalid("invalid exp claim");
+        };
+        if now >= exp {
             return JwtResult::invalid("token expired");
+        }
+    }
+
+    // Check not-before (RFC 7519 §4.1.5).
+    if let Some(nbf_val) = claims.get("nbf") {
+        let Some(nbf) = nbf_val.as_i64().or_else(|| nbf_val.as_f64().map(|f| f as i64)) else {
+            return JwtResult::invalid("invalid nbf claim");
+        };
+        if now < nbf {
+            return JwtResult::invalid("token not yet valid");
         }
     }
 
@@ -185,10 +214,11 @@ pub fn validate_api_key(key: &str, valid_keys: &[String]) -> ApiKeyResult {
 /// Supports "Bearer <token>" and raw token formats.
 pub fn extract_bearer_token(auth_header: &str) -> Option<&str> {
     let trimmed = auth_header.trim();
-    if trimmed.starts_with("Bearer ") {
-        Some(trimmed[7..].trim())
-    } else if trimmed.starts_with("bearer ") {
-        Some(trimmed[7..].trim())
+    if let Some(rest) = trimmed
+        .strip_prefix("Bearer ")
+        .or_else(|| trimmed.strip_prefix("bearer "))
+    {
+        Some(rest.trim())
     } else if !trimmed.is_empty() && !trimmed.contains(' ') {
         // Raw token (no Bearer prefix)
         Some(trimmed)
@@ -218,20 +248,9 @@ pub fn detect_auth_type(auth_header: &str, api_key_header: Option<&str>) -> Stri
 
 // --- Internal helpers ---
 
+#[cfg(test)]
 fn hmac_sha256(data: &[u8], key: &[u8]) -> Vec<u8> {
     let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key).expect("HMAC key error");
-    mac.update(data);
-    mac.finalize().into_bytes().to_vec()
-}
-
-fn hmac_sha384(data: &[u8], key: &[u8]) -> Vec<u8> {
-    let mut mac = <Hmac<Sha384> as Mac>::new_from_slice(key).expect("HMAC key error");
-    mac.update(data);
-    mac.finalize().into_bytes().to_vec()
-}
-
-fn hmac_sha512(data: &[u8], key: &[u8]) -> Vec<u8> {
-    let mut mac = <Hmac<Sha512> as Mac>::new_from_slice(key).expect("HMAC key error");
     mac.update(data);
     mac.finalize().into_bytes().to_vec()
 }
@@ -366,5 +385,19 @@ mod tests {
         assert_eq!(detect_auth_type("Bearer simplekey", None), "api_key");
         assert_eq!(detect_auth_type("", Some("my-api-key")), "api_key");
         assert_eq!(detect_auth_type("", None), "n");
+    }
+
+    #[test]
+    fn test_validate_nbf_and_float_exp() {
+        let future = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64
+            + 3600;
+        let tok_nbf = make_jwt(&serde_json::json!({"sub": "u", "nbf": future}).to_string(), "secret");
+        assert!(!validate_jwt(&tok_nbf, "secret").valid);
+
+        let tok_float_exp = make_jwt(&serde_json::json!({"sub": "u", "exp": 1000.5}).to_string(), "secret");
+        assert!(!validate_jwt(&tok_float_exp, "secret").valid);
     }
 }

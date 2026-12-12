@@ -103,6 +103,14 @@ impl Armor {
             .iter()
             .filter_map(|(k, v)| k.parse::<i64>().ok().map(|id| (id, v.clone())))
             .collect();
+        let profiling = cfg.profiling_learning_enabled || cfg.schema_learning_enabled;
+        if profiling && !cfg.profiling_log_path.is_empty() {
+            if let Some(parent) = std::path::Path::new(&cfg.profiling_log_path).parent() {
+                if !parent.as_os_str().is_empty() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+            }
+        }
         Self {
             enabled: cfg.enabled,
             max_body_bytes: cfg.max_body_bytes,
@@ -112,7 +120,7 @@ impl Armor {
             policies: cfg.auth_policies.clone(),
             key_lists,
             profiles: cfg.profiles.clone(),
-            profiling: cfg.profiling_learning_enabled || cfg.schema_learning_enabled,
+            profiling,
             profiling_path: cfg.profiling_log_path.clone(),
             profiling_max_body: cfg.profile_log_max_body_bytes.max(1),
         }
@@ -201,11 +209,11 @@ impl Armor {
         }
 
         // ---- Auth policy select + validate ----
-        // Listener-scoped policies: first enabled match on listener_ids.
+        // Listener-scoped or global (empty listener_ids & backend_ids) policies.
         let policy = self.policies.iter().find(|p| {
             p.enabled
-                && listener_id
-                    .is_some_and(|lid| p.listener_ids.contains(&lid))
+                && ((p.listener_ids.is_empty() && p.backend_ids.is_empty())
+                    || listener_id.is_some_and(|lid| p.listener_ids.contains(&lid)))
         });
         let mut auth_valid = true;
         let mut auth_kind = "n".to_string();
@@ -214,6 +222,7 @@ impl Armor {
         let mut on_failure = "block".to_string();
 
         if let Some(p) = policy {
+            auth_valid = false;
             on_failure = p.on_failure.clone();
             match p.auth_type.as_str() {
                 "jwt" => {
@@ -468,9 +477,6 @@ fn truncate_body_sample(value: &mut Json, max_bytes: usize) {
 
 fn append_profiling_line(path: &str, line: &str) -> std::io::Result<()> {
     use std::io::Write;
-    if let Some(parent) = std::path::Path::new(path).parent() {
-        std::fs::create_dir_all(parent)?;
-    }
     let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
     writeln!(f, "{line}")
 }
@@ -558,5 +564,84 @@ fn value_in_set(value: &Json, allowed: &Json) -> bool {
         Json::Array(arr) => arr.contains(value),
         Json::String(s) => value.as_str() == Some(s.as_str()),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::AuthPolicyCfg;
+    use xngin_rs::Value;
+
+    fn make_req(headers: &[(&str, &str)]) -> Request {
+        let mut hdrs: HashMap<String, Vec<String>> = HashMap::new();
+        hdrs.insert("content-type".into(), vec!["application/json".into()]);
+        for (k, v) in headers {
+            hdrs.entry((*k).to_ascii_lowercase())
+                .or_default()
+                .push((*v).into());
+        }
+        let mut fields = HashMap::new();
+        fields.insert("method".into(), Value::Str("POST".into()));
+        fields.insert("uri".into(), Value::Str("/api/test".into()));
+        Request {
+            msg: "http-request".into(),
+            async_mode: false,
+            fields,
+            headers: hdrs,
+            body: b"{}".to_vec(),
+            full_body: true,
+            body_truncated: false,
+        }
+    }
+
+    fn armor_with_both_policy(listener_ids: Vec<i64>) -> Armor {
+        let mut api_key_lists = HashMap::new();
+        api_key_lists.insert("1".into(), vec!["secret-key".into()]);
+        let cfg = ApiArmorCfg {
+            enabled: true,
+            auth_policies: vec![AuthPolicyCfg {
+                id: 42,
+                name: "both-policy".into(),
+                enabled: true,
+                listener_ids,
+                backend_ids: vec![],
+                auth_type: "both".into(),
+                jwt_secret: Some("jwt-secret".into()),
+                api_key_header: Some("X-API-Key".into()),
+                api_key_list_id: Some(1),
+                on_failure: "block".into(),
+                ..Default::default()
+            }],
+            api_key_lists,
+            ..Default::default()
+        };
+        Armor::load(&cfg)
+    }
+
+    #[test]
+    fn auth_both_rejects_missing_credentials() {
+        let armor = armor_with_both_policy(vec![7]);
+        let res = armor.analyze(&make_req(&[]), Some(7));
+        assert!(res.policy_matched);
+        assert!(!res.auth_valid, "auth_type=both must reject unauthenticated requests");
+    }
+
+    #[test]
+    fn auth_both_accepts_api_key_fallback() {
+        let armor = armor_with_both_policy(vec![7]);
+        let res = armor.analyze(&make_req(&[("x-api-key", "secret-key")]), Some(7));
+        assert!(res.policy_matched);
+        assert!(res.auth_valid);
+        assert_eq!(res.auth_kind, "api_key");
+    }
+
+    #[test]
+    fn auth_global_policy_matches_without_listener_id() {
+        let armor = armor_with_both_policy(vec![]);
+        let res = armor.analyze(&make_req(&[]), None);
+        assert!(res.policy_matched);
+        assert_eq!(res.policy_id, 42);
+        assert!(!res.auth_valid);
     }
 }

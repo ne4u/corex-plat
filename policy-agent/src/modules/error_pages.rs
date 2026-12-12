@@ -14,6 +14,21 @@ use crate::config::ErrorPageCfg;
 
 pub type PageMap = HashMap<String, HashMap<String, ErrorPageCfg>>;
 
+fn html_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#x27;"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 /// Render `{{ name }}` placeholders in a page template.
 fn render(template: &str, lookup: &dyn Fn(&str) -> Option<String>) -> String {
     let mut out = String::with_capacity(template.len() + 64);
@@ -117,8 +132,12 @@ pub fn apply(pages: &PageMap, req: &Request, v: &mut Verdict, uid: &str) {
         return;
     }
     let vars: HashMap<String, String> = v.vars.iter().cloned().collect();
+    let escape_html = {
+        let ct = page.content_type.to_ascii_lowercase();
+        ct.contains("html") || ct.contains("xml")
+    };
     let lookup = |name: &str| -> Option<String> {
-        match name {
+        let raw = match name {
             "request_id" => req.get("request-id").map(str::to_string),
             "waf_unique_id" | "unique_id" => Some(uid.to_string()),
             "client_ip" => crate::modules::rules::src_ip(req).map(|a| a.to_string()),
@@ -145,7 +164,12 @@ pub fn apply(pages: &PageMap, req: &Request, v: &mut Verdict, uid: &str) {
             "frontend_name" => var_of(req, "listener_name").map(str::to_string),
             _ => None,
         }
-        .or_else(|| vars.get(name).cloned())
+        .or_else(|| vars.get(name).cloned());
+        if escape_html {
+            raw.map(|s| html_escape(&s))
+        } else {
+            raw
+        }
     };
     v.body = Some(render(&page.content, &lookup).into_bytes());
     v.content_type = Some(page.content_type.clone());
@@ -165,5 +189,42 @@ mod tests {
     #[test]
     fn unclosed_brace_passthrough() {
         assert_eq!(render("a {{ b", &|_| None), "a {{ b");
+    }
+
+    #[test]
+    fn apply_html_escapes_request_fields_for_html_pages() {
+        let mut pages = PageMap::new();
+        let mut by_code = HashMap::new();
+        by_code.insert(
+            "403".into(),
+            ErrorPageCfg {
+                content_type: "text/html; charset=utf-8".into(),
+                content: "<p>{{ uri }} / {{ user_agent }}</p>".into(),
+            },
+        );
+        pages.insert("*".into(), by_code);
+
+        let mut fields = HashMap::new();
+        fields.insert(
+            "uri".into(),
+            Value::Str("/<script>alert(1)</script>".into()),
+        );
+        let mut headers = HashMap::new();
+        headers.insert("user-agent".into(), vec!["\"onmouseover='x'".into()]);
+        let req = Request {
+            msg: "http-request".into(),
+            async_mode: false,
+            fields,
+            headers,
+            body: Vec::new(),
+            full_body: true,
+            body_truncated: false,
+        };
+        let mut v = Verdict::deny(403, "blocked");
+        apply(&pages, &req, &mut v, "uid-1");
+        let rendered = String::from_utf8(v.body.unwrap()).unwrap();
+        assert!(!rendered.contains("<script>"));
+        assert!(rendered.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+        assert!(rendered.contains("&quot;onmouseover=&#x27;x&#x27;"));
     }
 }

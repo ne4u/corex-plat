@@ -136,8 +136,9 @@ async fn probe_once(cfg: &HealthCheckCfg) -> Result<(), String> {
     // Read status line + body over whichever stream we built.
     let mut raw: Vec<u8> = Vec::new();
     if cfg.ssl {
-        let tls = tls_connect(tcp, &host).await?;
-        let mut tls = tls;
+        let mut tls = tokio::time::timeout(timeout, tls_connect(tcp, &host))
+            .await
+            .map_err(|_| "tls handshake timeout".to_string())??;
         tokio::time::timeout(timeout, tls.write_all(request.as_bytes()))
             .await
             .map_err(|_| "write timeout")?
@@ -204,17 +205,20 @@ fn evaluate(cfg: &HealthCheckCfg, raw: &[u8]) -> Result<(), String> {
     if spec.is_empty() {
         return if status > 0 { Ok(()) } else { Err("no http response".into()) };
     }
-    let (lo, hi) = match spec.split_once('-') {
+    let (negate, range_spec) = match spec.strip_prefix('!') {
+        Some(rest) => (true, rest.trim()),
+        None => (false, spec),
+    };
+    let (lo, hi) = match range_spec.split_once('-') {
         Some((a, b)) => (
             a.trim().parse::<u16>().unwrap_or(0),
             b.trim().parse::<u16>().unwrap_or(599),
         ),
         None => {
-            let v = spec.trim_start_matches('!').parse::<u16>().unwrap_or(0);
+            let v = range_spec.parse::<u16>().unwrap_or(0);
             (v, v)
         }
     };
-    let negate = spec.starts_with('!');
     let inside = status >= lo && status <= hi;
     if inside != negate {
         Ok(())
@@ -338,5 +342,12 @@ mod tests {
         assert!(!h.up);
         reg.states.insert("b/s".into(), h);
         assert!(!reg.is_up("b", "s"));
+    }
+
+    #[test]
+    fn negated_status_range() {
+        assert!(evaluate(&cfg("!500-599", None), b"HTTP/1.1 200 OK\r\n\r\n").is_ok());
+        assert!(evaluate(&cfg("!500-599", None), b"HTTP/1.1 404 Not Found\r\n\r\n").is_ok());
+        assert!(evaluate(&cfg("!500-599", None), b"HTTP/1.1 503 Unavailable\r\n\r\n").is_err());
     }
 }

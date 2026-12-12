@@ -45,33 +45,102 @@ pub fn analyze(query: &str) -> GraphqlAnalysis {
     let body = strip_operation_header(trimmed);
 
     // Parse the body for depth, complexity, fields, aliases, fragments
-    let (depth, complexity, field_count, alias_count, fragment_count) = analyze_body(&body);
-    result.depth = depth;
-    result.complexity = complexity;
-    result.field_count = field_count;
-    result.alias_count = alias_count;
-    result.fragment_count = fragment_count;
-
-    // Compute query hash (normalized: whitespace-stripped, sorted fields)
-    result.query_hash = compute_query_hash(trimmed);
-
-    result.valid = true;
+    match analyze_body(&body) {
+        Ok((depth, complexity, field_count, alias_count, fragment_count)) => {
+            result.depth = depth;
+            result.complexity = complexity;
+            result.field_count = field_count;
+            result.alias_count = alias_count;
+            result.fragment_count = fragment_count;
+            result.query_hash = compute_query_hash(trimmed);
+            result.valid = true;
+        }
+        Err(err) => {
+            result.valid = false;
+            result.error = err.to_string();
+        }
+    }
     result
 }
 
-/// Extract the operation type from the query.
-fn extract_operation(query: &str) -> String {
-    let lower = query.to_lowercase();
-    for op in &["query", "mutation", "subscription"] {
-        // Look for the operation keyword at the start or after whitespace/brace
-        let pattern = format!("{} ", op);
-        if lower.trim_start().starts_with(&pattern) || lower.trim_start().starts_with(op) {
-            // Check it's not part of a field name (preceded by non-whitespace)
-            let start = lower.find(op);
-            if let Some(pos) = start {
-                if pos == 0 || lower.as_bytes()[pos - 1].is_ascii_whitespace() {
-                    return op.to_string();
+/// Skip a GraphQL string literal (regular `"..."` or block `"""..."""`),
+/// assuming the opening `"` has already been consumed. Returns `Ok(())` on
+/// clean termination or `Err` on EOF before closing delimiter.
+fn skip_string(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Result<(), &'static str> {
+    // Check for block string """..."""
+    if chars.peek() == Some(&'"') {
+        chars.next();
+        if chars.peek() == Some(&'"') {
+            chars.next();
+            let mut quotes = 0u8;
+            while let Some(c) = chars.next() {
+                if c == '\\' {
+                    // \""" escapes a triple quote inside a block string
+                    if chars.peek() == Some(&'"') {
+                        chars.next();
+                    }
+                    quotes = 0;
+                } else if c == '"' {
+                    quotes += 1;
+                    if quotes == 3 {
+                        return Ok(());
+                    }
+                } else {
+                    quotes = 0;
                 }
+            }
+            return Err("unterminated block string");
+        }
+        // Empty regular string ""
+        return Ok(());
+    }
+    // Regular string "..."
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                // Consume escaped character (e.g. \" or \\)
+                if chars.next().is_none() {
+                    return Err("unterminated string");
+                }
+            }
+            '"' => return Ok(()),
+            '\n' | '\r' => return Err("unterminated string"),
+            _ => {}
+        }
+    }
+    Err("unterminated string")
+}
+
+/// Skip a GraphQL `#` line comment until newline or EOF.
+fn skip_comment(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    for c in chars.by_ref() {
+        if c == '\n' {
+            break;
+        }
+    }
+}
+
+/// Extract the operation type from the query (skipping leading comments).
+fn extract_operation(query: &str) -> String {
+    let mut rest = query;
+    loop {
+        rest = rest.trim_start();
+        if let Some(after) = rest.strip_prefix('#') {
+            rest = after.split_once('\n').map_or("", |(_, tail)| tail);
+        } else {
+            break;
+        }
+    }
+    let lower = rest.to_lowercase();
+    for op in &["query", "mutation", "subscription"] {
+        if let Some(after) = lower.strip_prefix(op) {
+            if after.is_empty()
+                || after
+                    .chars()
+                    .next()
+                    .is_some_and(|c| !c.is_alphanumeric() && c != '_')
+            {
+                return (*op).to_string();
             }
         }
     }
@@ -79,39 +148,58 @@ fn extract_operation(query: &str) -> String {
     "query".to_string()
 }
 
-/// Strip the operation header (e.g. "query MyQuery {") to get the body.
+/// Strip the operation header (e.g. "query MyQuery {") to get the body,
+/// ignoring `#` comments and string literals before the first `{`.
 fn strip_operation_header(query: &str) -> String {
-    let trimmed = query.trim();
-    // Find the first opening brace
-    if let Some(brace_pos) = trimmed.find('{') {
-        return trimmed[brace_pos..].to_string();
+    let mut chars = query.char_indices().peekable();
+    while let Some((idx, c)) = chars.next() {
+        match c {
+            '#' => {
+                for (_, cc) in chars.by_ref() {
+                    if cc == '\n' {
+                        break;
+                    }
+                }
+            }
+            '"' => {
+                // Skip string in header (e.g. default variable values)
+                let mut sub = query[idx + 1..].chars().peekable();
+                let _ = skip_string(&mut sub);
+                let remaining: usize = sub.map(char::len_utf8).sum();
+                let consumed = query[idx + 1..].len() - remaining;
+                let target = idx + 1 + consumed;
+                while chars.peek().is_some_and(|&(i, _)| i < target) {
+                    chars.next();
+                }
+            }
+            '{' => return query[idx..].to_string(),
+            _ => {}
+        }
     }
-    trimmed.to_string()
+    query.trim().to_string()
 }
 
 /// Analyze the GraphQL body for depth, complexity, fields, aliases, fragments.
-fn analyze_body(body: &str) -> (i32, i32, i32, i32, i32) {
+fn analyze_body(body: &str) -> Result<(i32, i32, i32, i32, i32), &'static str> {
     let mut depth: i32 = 0;
     let mut max_depth: i32 = 0;
+    let mut saw_brace = false;
     let mut complexity: i32 = 0;
     let mut field_count: i32 = 0;
     let mut alias_count: i32 = 0;
     let mut fragment_count: i32 = 0;
-    let mut in_string = false;
     let mut prev_was_colon = false;
     let mut chars = body.chars().peekable();
 
     while let Some(c) = chars.next() {
-        if in_string {
-            if c == '"' {
-                in_string = false;
-            }
-            continue;
-        }
-
         match c {
-            '"' => in_string = true,
+            '#' => skip_comment(&mut chars),
+            '"' => {
+                skip_string(&mut chars)?;
+                prev_was_colon = false;
+            }
             '{' => {
+                saw_brace = true;
                 depth += 1;
                 if depth > max_depth {
                     max_depth = depth;
@@ -121,7 +209,10 @@ fn analyze_body(body: &str) -> (i32, i32, i32, i32, i32) {
                 prev_was_colon = false;
             }
             '}' => {
-                depth = (depth - 1).max(0);
+                if depth == 0 {
+                    return Err("unbalanced braces");
+                }
+                depth -= 1;
                 prev_was_colon = false;
             }
             '.' => {
@@ -137,25 +228,27 @@ fn analyze_body(body: &str) -> (i32, i32, i32, i32, i32) {
             }
             ':' => {
                 // Could be an alias (field: actualField)
-                // Check if we just saw a field name (identifier)
                 prev_was_colon = true;
             }
             '(' => {
-                // Skip arguments
-                let mut paren_depth = 1;
+                // Skip arguments, respecting strings (with escapes/blocks) and comments
+                let mut paren_depth = 1i32;
                 while let Some(pc) = chars.next() {
-                    if pc == '"' {
-                        in_string = !in_string;
-                    } else if !in_string {
-                        if pc == '(' {
-                            paren_depth += 1;
-                        } else if pc == ')' {
+                    match pc {
+                        '#' => skip_comment(&mut chars),
+                        '"' => skip_string(&mut chars)?,
+                        '(' => paren_depth += 1,
+                        ')' => {
                             paren_depth -= 1;
                             if paren_depth == 0 {
                                 break;
                             }
                         }
+                        _ => {}
                     }
+                }
+                if paren_depth != 0 {
+                    return Err("unbalanced parentheses");
                 }
                 prev_was_colon = false;
             }
@@ -192,10 +285,17 @@ fn analyze_body(body: &str) -> (i32, i32, i32, i32, i32) {
         }
     }
 
+    if !saw_brace {
+        return Err("missing selection set");
+    }
+    if depth != 0 {
+        return Err("unbalanced braces");
+    }
+
     // Depth is the number of nested selection sets beyond the root.
     // The root `{` is depth 0, so subtract 1 from max_depth.
     let depth = (max_depth - 1).max(0);
-    (depth, complexity, field_count, alias_count, fragment_count)
+    Ok((depth, complexity, field_count, alias_count, fragment_count))
 }
 
 /// Compute a normalized SHA-256 hash of the query.
@@ -278,5 +378,34 @@ mod tests {
         let a1 = analyze(q1);
         let a2 = analyze(q2);
         assert_eq!(a1.query_hash, a2.query_hash);
+    }
+
+    #[test]
+    fn test_escaped_quotes_comments_and_block_strings() {
+        // Escaped quote inside argument must not leave string mode open and hide depth.
+        let q = r#"{ user(name: "a\"b") { posts { comments { id } } } }"#;
+        let a = analyze(q);
+        assert!(a.valid, "err={}", a.error);
+        assert_eq!(a.depth, 3);
+
+        // '#' comment with a stray quote must not swallow subsequent fields.
+        let q_comment = "# \"unclosed in comment\n{ user { posts { id } } }";
+        let ac = analyze(q_comment);
+        assert!(ac.valid, "err={}", ac.error);
+        assert_eq!(ac.depth, 2);
+
+        // Block string """...""" with nested quotes.
+        let q_block = "{ user(bio: \"\"\"hello \"world\" \"\"\") { id } }";
+        let ab = analyze(q_block);
+        assert!(ab.valid, "err={}", ab.error);
+        assert_eq!(ab.depth, 1);
+    }
+
+    #[test]
+    fn test_invalid_queries_rejected() {
+        assert!(!analyze("{ user { id }").valid);
+        assert!(!analyze("{ user { id } } }").valid);
+        assert!(!analyze("not graphql at all").valid);
+        assert!(!analyze(r#"{ user(a: "unterminated) { id } }"#).valid);
     }
 }

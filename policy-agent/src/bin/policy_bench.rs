@@ -754,7 +754,7 @@ async fn run_conn<WH, RH>(
 
 async fn run_wire(a: &Args) -> anyhow::Result<()> {
     let fixtures = expand_scenarios(&a.scenarios, a.body, false);
-    let pool = a.pool.max(1).min(1024);
+    let pool = a.pool.clamp(1, 1024);
     // Payloads are encoded once per pool ip; BODY chunking is finalized
     // per conn at handshake time (Prepared::push uses s.chunk).
     let chunk = DEFAULT_MAX_FRAME as usize - FRAME_OVERHEAD;
