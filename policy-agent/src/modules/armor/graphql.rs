@@ -177,7 +177,7 @@ fn strip_operation_header(query: &str) -> String {
                 };
                 if is_block {
                     let mut quotes = 0u8;
-                    for (_, ch) in chars.by_ref() {
+                    while let Some((_, ch)) = chars.next() {
                         if ch == '\\' {
                             quotes = 0;
                             chars.next();
@@ -191,7 +191,7 @@ fn strip_operation_header(query: &str) -> String {
                         }
                     }
                 } else {
-                    for (_, ch) in chars.by_ref() {
+                    while let Some((_, ch)) = chars.next() {
                         if ch == '\\' {
                             chars.next();
                         } else if ch == '"' || ch == '\n' || ch == '\r' {
