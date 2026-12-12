@@ -981,38 +981,39 @@ impl PolicyAgent {
                 .and_then(|p| p.rate_limit.as_ref())
             {
                 let key = Self::waf_rate_key(&wr.key, wr.header.as_deref(), req, rt);
-                if !key.is_empty()
-                    && self
-                        .limits
-                        .is_tripped(
-                            crate::modules::ratelimit::Ns::WafEvents,
-                            &format!("profile:{profile}"),
-                            &key,
-                            wr.window_secs,
-                            wr.events,
-                        )
-                        .is_some()
-                {
-                    if wr.duration_secs > 0 {
-                        self.bans.ban_key(
-                            format!("rlb:profile:{profile}:{key}"),
-                            Duration::from_secs(wr.duration_secs),
-                        );
-                    }
-                    if wr.action == "challenge" {
-                        match rt
-                            .captcha
-                            .challenge_verdict(req, 0, "waf_rate", &profile, None)
-                            .await
-                        {
-                            Challenge::Solved => return Some(Verdict::allow()),
-                            Challenge::Verdict(v) => return Some(*v),
+                if !key.is_empty() {
+                    let ban_key = format!("rlb:profile:{profile}:{key}");
+                    let banned = self.bans.is_banned_key(&ban_key);
+                    let tripped = !banned
+                        && self
+                            .limits
+                            .is_tripped(
+                                crate::modules::ratelimit::Ns::WafEvents,
+                                &format!("profile:{profile}"),
+                                &key,
+                                wr.window_secs,
+                                wr.events,
+                            )
+                            .is_some();
+                    if banned || tripped {
+                        if tripped && wr.duration_secs > 0 {
+                            self.bans.ban_key(ban_key, Duration::from_secs(wr.duration_secs));
                         }
+                        if wr.action == "challenge" {
+                            match rt
+                                .captcha
+                                .challenge_verdict(req, 0, "waf_rate", &profile, None)
+                                .await
+                            {
+                                Challenge::Solved => return Some(Verdict::allow()),
+                                Challenge::Verdict(v) => return Some(*v),
+                            }
+                        }
+                        let status: i32 = if wr.action == "block" { 429 } else { 403 };
+                        self.events.record(req, "ratelimit", EvAction::Deny(status as u16),
+                            json!({"msg": format!("waf rule rate limit '{profile}' tripped")}));
+                        return Some(Verdict::deny(status, &format!("policy: waf rule rate {profile}")));
                     }
-                    let status: i32 = if wr.action == "block" { 429 } else { 403 };
-                    self.events.record(req, "ratelimit", EvAction::Deny(status as u16),
-                        json!({"msg": format!("waf rule rate limit '{profile}' tripped")}));
-                    return Some(Verdict::deny(status, &format!("policy: waf rule rate {profile}")));
                 }
             }
         }
