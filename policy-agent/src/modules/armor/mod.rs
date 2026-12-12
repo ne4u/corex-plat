@@ -172,6 +172,9 @@ impl Armor {
         let body_str = String::from_utf8_lossy(&req.body);
         let content_type = req.header("content-type").unwrap_or("");
 
+        let method = req.get("method").unwrap_or("GET");
+        let path = req.get("uri").unwrap_or("/").split('?').next().unwrap_or("/");
+
         // ---- GraphQL ----
         let ct_lower = content_type.to_ascii_lowercase();
         let is_graphql = ct_lower.contains("application/graphql");
@@ -187,14 +190,13 @@ impl Armor {
         } else {
             json_body
                 .as_ref()
+                .filter(|v| looks_like_graphql_json(path, v))
                 .and_then(|v| v.get("query"))
                 .and_then(|q| q.as_str())
                 .map(graphql::analyze)
         };
 
         // ---- Schema validation (find_schema_json parity) ----
-        let method = req.get("method").unwrap_or("GET");
-        let path = req.get("uri").unwrap_or("/").split('?').next().unwrap_or("/");
         let mut schema_valid = true;
         let mut schema_errors = String::new();
         if let Some(entry) = self.schemas.iter().find(|e| {
@@ -567,6 +569,28 @@ fn is_objectid(s: &str) -> bool {
     s.len() == 24 && s.chars().all(|c| c.is_ascii_hexdigit())
 }
 
+fn looks_like_graphql_json(path: &str, body: &Json) -> bool {
+    let Some(obj) = body.as_object() else {
+        return false;
+    };
+    let Some(q) = obj.get("query").and_then(|v| v.as_str()) else {
+        return false;
+    };
+    if path.to_ascii_lowercase().contains("graphql")
+        || obj.contains_key("operationName")
+        || obj.contains_key("variables")
+    {
+        return true;
+    }
+    let trimmed = q.trim_start();
+    trimmed.starts_with('{')
+        || trimmed.starts_with('#')
+        || trimmed.starts_with("query")
+        || trimmed.starts_with("mutation")
+        || trimmed.starts_with("subscription")
+        || trimmed.starts_with("fragment")
+}
+
 fn value_in_set(value: &Json, allowed: &Json) -> bool {
     match allowed {
         Json::Array(arr) => arr.contains(value),
@@ -693,5 +717,23 @@ mod tests {
         let res = armor.analyze(&make_req(&[("x-api-key", "global-key")]), Some(7));
         assert_eq!(res.policy_id, 2);
         assert!(!res.auth_valid, "global key must not satisfy listener-specific policy");
+    }
+
+    #[test]
+    fn json_search_query_field_is_not_treated_as_invalid_graphql() {
+        let armor = Armor::load(&ApiArmorCfg {
+            enabled: true,
+            ..Default::default()
+        });
+        let mut req = make_req(&[]);
+        req.fields.insert("uri".into(), Value::Str("/api/search".into()));
+        req.body = br#"{"query":"running shoes"}"#.to_vec();
+        let res = armor.analyze(&req, None);
+        assert!(res.gql.is_none(), "non-GraphQL JSON search must not be parsed as GraphQL");
+
+        // Malformed query on /graphql is still validated and rejected.
+        req.fields.insert("uri".into(), Value::Str("/graphql".into()));
+        let res_gql = armor.analyze(&req, None);
+        assert!(!res_gql.gql.unwrap().valid);
     }
 }
