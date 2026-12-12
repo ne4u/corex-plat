@@ -179,8 +179,11 @@ fn strip_operation_header(query: &str) -> String {
                     let mut quotes = 0u8;
                     while let Some((_, ch)) = chars.next() {
                         if ch == '\\' {
+                            // GraphQL §2.9.4: only \""" is escaped in block strings, not \\.
+                            if chars.peek().is_some_and(|&(_, next)| next == '"') {
+                                chars.next();
+                            }
                             quotes = 0;
-                            chars.next();
                         } else if ch == '"' {
                             quotes += 1;
                             if quotes == 3 {
