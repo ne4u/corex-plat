@@ -582,7 +582,7 @@ fn looks_like_graphql_json(path: &str, body: &Json) -> bool {
     {
         return true;
     }
-    let trimmed = q.trim_start();
+    let trimmed = q.trim_start_matches(|c: char| c.is_whitespace() || c == ',' || c == '\u{FEFF}');
     trimmed.starts_with('{')
         || trimmed.starts_with('#')
         || trimmed.starts_with("query")
