@@ -86,6 +86,43 @@ def test_openapi_ref_cycle_is_a_value_error():
         extract_schemas_from_openapi(spec)
 
 
+def test_reusable_request_body_ref_resolves():
+    spec = {
+        "openapi": "3.0.3",
+        "paths": {"/users": {"post": {"requestBody": {"$ref": "#/components/requestBodies/CreateUser"}}}},
+        "components": {
+            "requestBodies": {
+                "CreateUser": {
+                    "required": False,
+                    "content": {"application/json": {"schema": {"type": "object", "properties": {"name": {"type": "string"}}}}},
+                }
+            }
+        },
+    }
+    schemas = extract_schemas_from_openapi(spec)
+    assert schemas[0]["body_required"] is False
+    assert schemas[0]["schema"]["properties"]["name"]["type"] == "string"
+
+
+def test_key_list_update_keeps_masked_entries(client, db):
+    from app.models.api_armor import ApiKeyListEntry
+
+    created = client.post(
+        "/api/v1/api-armor/api-key-lists",
+        json={"name": "retain-keys", "entries": ["super-secret-key"]},
+    )
+    assert created.status_code == 200
+    lid = created.json()["id"]
+    shown = created.json()["entries"][0]["value"]
+    updated = client.put(
+        f"/api/v1/api-armor/api-key-lists/{lid}",
+        json={"description": "renamed", "entries": [shown]},
+    )
+    assert updated.status_code == 200
+    stored = db.query(ApiKeyListEntry).filter(ApiKeyListEntry.list_id == lid).one()
+    assert stored.value == hash_api_key("super-secret-key")
+
+
 def test_swagger_definitions_and_json_suffix_resolve():
     spec = {
         "swagger": "2.0",

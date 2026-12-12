@@ -52,6 +52,17 @@ export default function ApiArmor() {
 
 type Msg = { text: string; isError: boolean }
 
+function apiErrorText(detail: unknown, fallback: string): string {
+  if (typeof detail === 'string' && detail) return detail
+  if (Array.isArray(detail)) {
+    const messages = detail
+      .map((item) => (item && typeof item === 'object' && 'msg' in item ? String((item as { msg?: unknown }).msg || '') : ''))
+      .filter(Boolean)
+    if (messages.length) return messages.join('; ')
+  }
+  return fallback
+}
+
 function parseIds(value: string): number[] {
   return value
     .split(/[,\s]+/)
@@ -580,7 +591,7 @@ function AuthTab() {
       setEditing(null)
       load()
     } catch (e: any) {
-      setMsg({ text: e?.response?.data?.detail || t('pages:apiArmor.auth.failedToSavePolicy'), isError: true })
+      setMsg({ text: apiErrorText(e?.response?.data?.detail, t('pages:apiArmor.auth.failedToSavePolicy')), isError: true })
     }
   }
 

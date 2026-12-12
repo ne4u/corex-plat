@@ -22,7 +22,7 @@ depends_on: str | Sequence[str] | None = None
 
 
 def _mask(value: str) -> str:
-    if not value or len(value) < 8:
+    if not value or len(value) < 16:
         return "****"
     return f"{value[:4]}…{value[-4:]}"
 
@@ -33,18 +33,19 @@ def upgrade() -> None:
         "api_profiles",
         sa.Column("enforcement", sa.String(), nullable=False, server_default="log_only"),
     )
+    op.add_column(
+        "api_schemas",
+        sa.Column("body_required", sa.Boolean(), nullable=False, server_default=sa.false()),
+    )
     conn = op.get_bind()
+    # Every existing value is plaintext, including 64-character hex strings.
     rows = conn.execute(sa.text("SELECT id, value FROM api_key_list_entries")).fetchall()
     for row in rows:
         value = row[1] or ""
-        if len(value) == 64 and all(c in "0123456789abcdef" for c in value):
-            digest, prefix = value, "****"
-        else:
-            digest = hashlib.sha256(value.encode("utf-8")).hexdigest()
-            prefix = _mask(value)
+        digest = hashlib.sha256(value.encode("utf-8")).hexdigest()
         conn.execute(
             sa.text("UPDATE api_key_list_entries SET value = :value, key_prefix = :prefix WHERE id = :id"),
-            {"value": digest, "prefix": prefix, "id": row[0]},
+            {"value": digest, "prefix": _mask(value), "id": row[0]},
         )
     conn.execute(
         sa.text(
@@ -54,18 +55,35 @@ def upgrade() -> None:
     )
     conn.execute(
         sa.text(
-            "DELETE FROM api_schemas WHERE id NOT IN ("
-            "SELECT MIN(id) FROM api_schemas GROUP BY method, path, source)"
+            "DELETE FROM api_schemas WHERE source = 'learned' AND id NOT IN ("
+            "SELECT MIN(id) FROM api_schemas WHERE source = 'learned' GROUP BY method, path)"
         )
     )
-    op.create_unique_constraint("uq_api_profile_method_path", "api_profiles", ["method", "path"])
-    op.create_unique_constraint(
-        "uq_api_schema_method_path_source", "api_schemas", ["method", "path", "source"]
+    # CREATE UNIQUE INDEX works on SQLite and PostgreSQL. ALTER TABLE ADD
+    # CONSTRAINT does not on SQLite, which is the default database.
+    op.create_index("uq_api_profile_method_path", "api_profiles", ["method", "path"], unique=True)
+    op.create_index(
+        "uq_api_schema_learned_method_path",
+        "api_schemas",
+        ["method", "path"],
+        unique=True,
+        sqlite_where=sa.text("source = 'learned'"),
+        postgresql_where=sa.text("source = 'learned'"),
+    )
+    op.create_index(
+        "uq_api_schema_spec_method_path",
+        "api_schemas",
+        ["spec_id", "method", "path"],
+        unique=True,
+        sqlite_where=sa.text("spec_id IS NOT NULL"),
+        postgresql_where=sa.text("spec_id IS NOT NULL"),
     )
 
 
 def downgrade() -> None:
-    op.drop_constraint("uq_api_schema_method_path_source", "api_schemas", type_="unique")
-    op.drop_constraint("uq_api_profile_method_path", "api_profiles", type_="unique")
+    op.drop_index("uq_api_schema_spec_method_path", table_name="api_schemas")
+    op.drop_index("uq_api_schema_learned_method_path", table_name="api_schemas")
+    op.drop_index("uq_api_profile_method_path", table_name="api_profiles")
+    op.drop_column("api_schemas", "body_required")
     op.drop_column("api_profiles", "enforcement")
     op.drop_column("api_key_list_entries", "key_prefix")

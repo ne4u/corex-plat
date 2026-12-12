@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 from ..core.config import get_settings
 from ..core.database import SessionLocal
 from ..models.api_armor import ApiSchema
-from .api_armor_profiler import api_armor_learning_on, ensure_profiling_log_dir, profiling_log_path
+from .api_armor_profiler import api_armor_learning_on, ensure_profiling_log_dir, profiling_log_path, read_rotated_tail
 from .api_armor_schemas import merge_learned_schema, merge_learned_shape
 from .settings import get_setting
 
@@ -99,14 +99,16 @@ class ApiArmorSchemaLearner:
         except OSError:
             return 0
 
+        rotated_entries: list[dict[str, Any]] = []
         if self._inode and stat.st_ino != self._inode:
+            rotated_entries = read_rotated_tail(self.log_path, self._inode, self._offset)
             self._offset = 0
         if stat.st_size < self._offset:
             self._offset = 0
-        if stat.st_size == self._offset:
+        if stat.st_size == self._offset and not rotated_entries:
             return 0
 
-        entries: list[dict[str, Any]] = []
+        entries: list[dict[str, Any]] = list(rotated_entries)
         try:
             with open(self.log_path) as handle:
                 handle.seek(self._offset)

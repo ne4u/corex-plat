@@ -42,6 +42,15 @@ pub fn canonicalize_path(raw: &str) -> Result<String, ()> {
     }
 }
 
+fn hex_val(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
 fn percent_decode(path: &str) -> Result<String, ()> {
     let bytes = path.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -51,9 +60,9 @@ fn percent_decode(path: &str) -> Result<String, ()> {
             if i + 2 >= bytes.len() {
                 return Err(());
             }
-            let hex = &path[i + 1..i + 3];
-            let val = u8::from_str_radix(hex, 16).map_err(|_| ())?;
-            out.push(val);
+            let hi = hex_val(bytes[i + 1]).ok_or(())?;
+            let lo = hex_val(bytes[i + 2]).ok_or(())?;
+            out.push((hi << 4) | lo);
             i += 3;
         } else {
             out.push(bytes[i]);
@@ -237,6 +246,8 @@ mod tests {
         assert!(canonicalize_path("/a/%2f/b").is_err());
         assert!(canonicalize_path("/a/%00").is_err());
         assert!(canonicalize_path("/%5Cetc").is_err());
+        // '%' followed by a multibyte character must not panic on a char boundary.
+        assert!(canonicalize_path("/%€").is_err());
         assert_eq!(learning_path("/users/%31/").unwrap(), "/users/:id");
         assert_eq!(
             learning_path("/API/users/550e8400-e29b-41d4-a716-446655440000").unwrap(),

@@ -1,4 +1,4 @@
-from sqlalchemy import JSON, Boolean, Column, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import JSON, Boolean, Column, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, text
 from sqlalchemy.orm import relationship
 
 from .base import Base, utcnow
@@ -37,7 +37,25 @@ class ApiSchema(Base):
     """
 
     __tablename__ = "api_schemas"
-    __table_args__ = (UniqueConstraint("method", "path", "source", name="uq_api_schema_method_path_source"),)
+    __table_args__ = (
+        Index(
+            "uq_api_schema_learned_method_path",
+            "method",
+            "path",
+            unique=True,
+            sqlite_where=text("source = 'learned'"),
+            postgresql_where=text("source = 'learned'"),
+        ),
+        Index(
+            "uq_api_schema_spec_method_path",
+            "spec_id",
+            "method",
+            "path",
+            unique=True,
+            sqlite_where=text("spec_id IS NOT NULL"),
+            postgresql_where=text("spec_id IS NOT NULL"),
+        ),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String, nullable=False)
@@ -47,6 +65,8 @@ class ApiSchema(Base):
     spec_id = Column(Integer, ForeignKey("openapi_specs.id"), nullable=True)
     source = Column(String, default="openapi")  # openapi | learned
     enabled = Column(Boolean, default=True)
+    # OpenAPI requestBody.required. Absent bodies skip validation when this is false.
+    body_required = Column(Boolean, default=False, nullable=False)
     sample_count = Column(Integer, default=0)  # for learned schemas: observations
     created_at = Column(DateTime, default=utcnow)
     updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)

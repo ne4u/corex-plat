@@ -24,7 +24,9 @@ def is_key_hash(value: str) -> bool:
 
 
 def mask_api_key(value: str) -> str:
-    if not value or is_key_hash(value) or len(value) < 8:
+    # Eight-character keys are fully exposed by a 4+4 split. Hide anything
+    # shorter than 16 characters.
+    if not value or is_key_hash(value) or len(value) < 16:
         return "****"
     return f"{value[:4]}…{value[-4:]}"
 

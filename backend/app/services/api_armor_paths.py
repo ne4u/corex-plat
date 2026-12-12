@@ -127,9 +127,11 @@ def rust_regex_ok(pattern: str) -> bool:
 
     if len(pattern) > 512:
         return False
-    if re.search(r"\(\?(?:[=!]|<[=!])", pattern):
+    if re.search(r"\(\?(?:[=!]|<[=!]|x|[\d])", pattern):
         return False
-    if re.search(r"\\[1-9]", pattern):
+    if re.search(r"\\[1-9Z]", pattern):
+        return False
+    if "(?(" in pattern:
         return False
     try:
         re.compile(pattern)

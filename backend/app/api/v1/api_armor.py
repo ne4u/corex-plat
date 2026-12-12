@@ -453,6 +453,13 @@ def update_schema(
     schema = db.get(ApiSchema, sid)
     if not schema:
         raise HTTPException(status_code=404, detail="Schema not found")
+    if schema.source == "learned" and s_in.enabled and not schema.enabled:
+        minimum = int(get_settings().API_ARMOR_SCHEMA_LEARN_MIN_SAMPLES)
+        if (schema.sample_count or 0) < minimum:
+            raise HTTPException(
+                status_code=400,
+                detail=f"learned schema needs at least {minimum} samples before it can be enabled",
+            )
     schema.enabled = s_in.enabled
     if s_in.schema_def:
         schema.schema = s_in.schema_def
@@ -899,10 +906,27 @@ def update_api_key_list(
     if k_in.description is not None:
         key_list.description = k_in.description
 
-    # Replace entries atomically.
-    db.query(ApiKeyListEntry).filter(ApiKeyListEntry.list_id == key_list.id).delete()
-    for value in k_in.entries:
-        db.add(_new_key_entry(key_list.id, value))
+    # Displayed values are masks. Keep the stored digest when the client
+    # sends that mask back, and hash only genuinely new secrets.
+    current = db.query(ApiKeyListEntry).filter(ApiKeyListEntry.list_id == key_list.id).all()
+    pools: dict[str, list] = {}
+    for entry in current:
+        pools.setdefault(entry.key_prefix or "****", []).append(entry)
+    kept_ids: set[int] = set()
+    fresh: list[str] = []
+    for raw in k_in.entries:
+        pool = pools.get(raw)
+        if pool:
+            kept_ids.add(pool.pop(0).id)
+        elif raw == "****" and pools.get("****"):
+            kept_ids.add(pools["****"].pop(0).id)
+        else:
+            fresh.append(raw)
+    for entry in current:
+        if entry.id not in kept_ids:
+            db.delete(entry)
+    for raw in fresh:
+        db.add(_new_key_entry(key_list.id, raw))
 
     db.commit()
     db.refresh(key_list)

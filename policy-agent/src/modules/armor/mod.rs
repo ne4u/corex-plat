@@ -103,6 +103,7 @@ struct SchemaEntry {
     wildcards: i32,
     listener_ids: Vec<i64>,
     backend_ids: Vec<i64>,
+    body_required: bool,
     patterns: std::collections::HashMap<String, regex::Regex>,
 }
 
@@ -126,6 +127,7 @@ impl Armor {
                     wildcards,
                     listener_ids: s.listener_ids.clone(),
                     backend_ids: s.backend_ids.clone(),
+                    body_required: s.body_required,
                     patterns: schema::compile_patterns(&s.schema),
                     schema: s.schema.clone(),
                 }
@@ -183,7 +185,8 @@ impl Armor {
         let backend_id = request_backend_id(req);
         let path_ok = |raw: &str| {
             if self.path_patterns_failed {
-                return false;
+                // Uncompilable patterns must not disable authentication.
+                return true;
             }
             if self.path_res.is_empty() {
                 return false;
@@ -252,6 +255,10 @@ impl Armor {
                 }) else {
                     continue;
                 };
+                let body_absent = req.body.is_empty() && media == pathutil::MediaKind::Missing;
+                if body_absent && !entry.body_required {
+                    continue;
+                }
                 match media {
                     pathutil::MediaKind::Json | pathutil::MediaKind::Missing => {
                         if json_invalid {
@@ -277,17 +284,7 @@ impl Armor {
         // Listener-scoped or global (empty listener_ids & backend_ids) policies.
         // Prefer a listener-specific policy over a global fallback so global
         // credentials cannot override stricter per-listener authentication.
-        let policy = listener_id
-            .and_then(|lid| {
-                self.policies
-                    .iter()
-                    .find(|p| p.enabled && p.listener_ids.contains(&lid))
-            })
-            .or_else(|| {
-                self.policies
-                    .iter()
-                    .find(|p| p.enabled && p.listener_ids.is_empty() && p.backend_ids.is_empty())
-            });
+        let policy = select_policy(&self.policies, listener_id, backend_id);
         let mut auth_valid = true;
         let mut auth_kind = "n".to_string();
         let mut auth_error = String::new();
@@ -320,12 +317,10 @@ impl Armor {
                         apply_api_key(self, req, p, &mut auth_valid, &mut auth_error, &mut identity);
                     }
                 }
-                "none" | "" => {
-                    auth_valid = true;
-                    auth_kind = "n".into();
-                    auth_error.clear();
-                }
                 other => {
+                    // "none" used to fall through to JWT-or-API-key. It is not
+                    // a supported mode; leaving it open would drop auth on
+                    // policies saved before the UI stopped offering it.
                     auth_valid = false;
                     auth_error = format!("unsupported auth_type {other}");
                 }
@@ -621,8 +616,8 @@ fn percent_decode_query(value: &str) -> String {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(b) = u8::from_str_radix(&value[i + 1..i + 3], 16) {
-                out.push(b);
+            if let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
                 i += 3;
                 continue;
             }
@@ -631,6 +626,50 @@ fn percent_decode_query(value: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn select_policy<'a>(
+    policies: &'a [crate::config::AuthPolicyCfg],
+    listener_id: Option<i64>,
+    backend_id: Option<i64>,
+) -> Option<&'a crate::config::AuthPolicyCfg> {
+    let matches = |policy: &crate::config::AuthPolicyCfg| -> bool {
+        if !policy.enabled {
+            return false;
+        }
+        if !policy.listener_ids.is_empty() {
+            let listener_ok = listener_id.is_some_and(|id| policy.listener_ids.contains(&id));
+            let backend_ok = policy.backend_ids.is_empty()
+                || backend_id.is_some_and(|id| policy.backend_ids.contains(&id));
+            return listener_ok && backend_ok;
+        }
+        if !policy.backend_ids.is_empty() {
+            return backend_id.is_some_and(|id| policy.backend_ids.contains(&id));
+        }
+        true
+    };
+    policies
+        .iter()
+        .find(|policy| matches(policy) && !policy.listener_ids.is_empty())
+        .or_else(|| {
+            policies
+                .iter()
+                .find(|policy| matches(policy) && policy.listener_ids.is_empty() && !policy.backend_ids.is_empty())
+        })
+        .or_else(|| {
+            policies.iter().find(|policy| {
+                matches(policy) && policy.listener_ids.is_empty() && policy.backend_ids.is_empty()
+            })
+        })
 }
 
 fn policy_secret(policy: &crate::config::AuthPolicyCfg) -> String {
@@ -1103,6 +1142,7 @@ mod tests {
                 path: "/api/test".into(),
                 schema: serde_json::json!({"type": "object", "required": ["name"], "properties": {"name": {"type": "string"}}}),
                 source: "openapi".into(),
+                body_required: true,
                 ..Default::default()
             }],
             ..Default::default()
@@ -1119,6 +1159,79 @@ mod tests {
         let missing = armor.analyze(&req_with("POST", "/api/test", None, ""), None);
         assert!(!missing.unsupported_media);
         assert!(!missing.schema_valid);
+
+        let optional = Armor::load(&ApiArmorCfg {
+            enabled: true,
+            schemas: vec![crate::config::SchemaCfg {
+                method: "POST".into(),
+                path: "/api/test".into(),
+                schema: serde_json::json!({"type": "object"}),
+                body_required: false,
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let absent = optional.analyze(&req_with("POST", "/api/test", None, ""), None);
+        assert!(absent.schema_valid);
+        assert!(!absent.unsupported_media);
+    }
+
+    #[test]
+    fn backend_policy_matches_backend_id_and_none_does_not_allow() {
+        let mut fields = HashMap::new();
+        fields.insert("method".into(), Value::Str("GET".into()));
+        fields.insert("uri".into(), Value::Str("/api/test".into()));
+        fields.insert(
+            "vars".into(),
+            Value::Kvl(vec![("backend_id".into(), Value::Str("9".into()))]),
+        );
+        let req = Request {
+            msg: "http-request".into(),
+            async_mode: false,
+            fields,
+            headers: HashMap::new(),
+            body: Vec::new(),
+            full_body: true,
+            body_truncated: false,
+        };
+        let cfg = ApiArmorCfg {
+            enabled: true,
+            scope: "backend".into(),
+            backend_ids: vec![9],
+            auth_policies: vec![AuthPolicyCfg {
+                id: 3,
+                name: "backend-only".into(),
+                enabled: true,
+                backend_ids: vec![9],
+                auth_type: "api_key".into(),
+                api_key_header: Some("X-API-Key".into()),
+                api_key_list_id: Some(1),
+                on_failure: "block".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let armor = Armor::load(&cfg);
+        assert!(armor.gated(&req, false));
+        let res = armor.analyze(&req, None);
+        assert!(res.policy_matched);
+        assert!(!res.auth_valid);
+
+        let none = Armor::load(&ApiArmorCfg {
+            enabled: true,
+            auth_policies: vec![AuthPolicyCfg {
+                id: 4,
+                name: "legacy-none".into(),
+                enabled: true,
+                auth_type: "none".into(),
+                on_failure: "block".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let res = none.analyze(&req_with("GET", "/api/test", None, ""), Some(1));
+        assert!(res.policy_matched);
+        assert!(!res.auth_valid);
     }
 
     #[test]

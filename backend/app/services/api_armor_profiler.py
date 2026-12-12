@@ -189,14 +189,16 @@ class ApiArmorProfiler:
         except OSError:
             return 0
 
+        rotated_entries: list[dict] = []
         if self._inode and stat.st_ino != self._inode:
+            rotated_entries = read_rotated_tail(self.log_path, self._inode, self._offset)
             self._offset = 0
         if stat.st_size < self._offset:
             self._offset = 0
-        if stat.st_size == self._offset:
+        if stat.st_size == self._offset and not rotated_entries:
             return 0
 
-        entries: list[dict] = []
+        entries: list[dict] = list(rotated_entries)
         try:
             with open(self.log_path) as handle:
                 handle.seek(self._offset)
@@ -231,6 +233,34 @@ class ApiArmorProfiler:
         except OSError as exc:
             logger.error("Error persisting profiling offset: %s", exc)
         return len(entries)
+
+
+def read_rotated_tail(log_path: str, inode: int, offset: int) -> list[dict]:
+    """Read samples left in ``log_path.1`` after the active log was renamed."""
+    rotated = log_path + ".1"
+    if inode <= 0 or not os.path.exists(rotated):
+        return []
+    try:
+        stat = os.stat(rotated)
+    except OSError:
+        return []
+    if stat.st_ino != inode or stat.st_size <= offset:
+        return []
+    rows: list[dict] = []
+    try:
+        with open(rotated) as handle:
+            handle.seek(offset)
+            for line in handle:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rows.append(json.loads(line))
+                except (json.JSONDecodeError, KeyError):
+                    continue
+    except OSError:
+        return rows
+    return rows
 
 
 def ingest_profiling_entry(db: Session, entry: dict) -> None:

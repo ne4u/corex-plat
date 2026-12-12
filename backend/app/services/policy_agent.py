@@ -517,6 +517,7 @@ def _api_armor(db: Session) -> dict[str, Any]:
                 "source": row.source or "openapi",
                 "listener_ids": list((spec.listener_ids if spec is not None else None) or []),
                 "backend_ids": list((spec.backend_ids if spec is not None else None) or []),
+                "body_required": bool(row.body_required),
             }
         )
     policies: list[dict[str, Any]] = []

@@ -514,6 +514,9 @@ pub struct SchemaCfg {
     pub listener_ids: Vec<i64>,
     #[serde(default)]
     pub backend_ids: Vec<i64>,
+    /// When false, a request with no body and no Content-Type skips this schema.
+    #[serde(default)]
+    pub body_required: bool,
 }
 
 impl Default for SchemaCfg {
@@ -525,6 +528,7 @@ impl Default for SchemaCfg {
             source: "openapi".into(),
             listener_ids: Vec::new(),
             backend_ids: Vec::new(),
+            body_required: false,
         }
     }
 }

@@ -3833,11 +3833,9 @@ replace the `"change-me"` values with real secrets or secrets manager references
             for ent in api_key_entries:
                 list_key = list_map.get(ent.list_id)
                 if list_key:
-                    from .api_armor_keys import mask_api_key
-
-                    # Never export a usable key. Operators re-enter secrets out of band.
+                    # Never export key material, including short-key prefixes.
                     entries_by_list.setdefault(list_key, []).append(
-                        {"value": ent.key_prefix or mask_api_key(ent.value), "note": ent.note, "redacted": True}
+                        {"value": "****", "note": ent.note, "redacted": True}
                     )
             if "api_key_lists" in tfvars and entries_by_list:
                 for lk, entries in entries_by_list.items():

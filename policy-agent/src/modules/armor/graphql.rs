@@ -25,6 +25,7 @@ pub struct GraphqlAnalysis {
 }
 
 const MAX_NODES: i32 = 100_000;
+const MAX_PARSE_DEPTH: i32 = 64;
 pub const BATCH_CAP: usize = 10;
 
 /// Parse a GraphQL query string and return analysis metrics.
@@ -188,6 +189,9 @@ fn walk(
         m.nodes = m.nodes.saturating_add(1);
         if m.nodes > MAX_NODES {
             return Err("query too large");
+        }
+        if depth > MAX_PARSE_DEPTH {
+            return Err("query too deep");
         }
         match sel {
             Sel::Field { alias, children } => {
@@ -358,7 +362,7 @@ impl<'a> P<'a> {
             self.skip_balanced('(', ')')?;
         }
         self.skip_directives()?;
-        let root = self.parse_selection_set()?;
+        let root = self.parse_selection_set(0)?;
         Ok(Op {
             kind: kind.to_string(),
             name,
@@ -379,11 +383,14 @@ impl<'a> P<'a> {
         }
         let _ty = self.require_name()?;
         self.skip_directives()?;
-        let body = self.parse_selection_set()?;
+        let body = self.parse_selection_set(0)?;
         Ok((name, body))
     }
 
-    fn parse_selection_set(&mut self) -> Result<Vec<Sel>, &'static str> {
+    fn parse_selection_set(&mut self, depth: u32) -> Result<Vec<Sel>, &'static str> {
+        if depth > MAX_PARSE_DEPTH as u32 {
+            return Err("query too deep");
+        }
         self.skip();
         if self.bump() != Some('{') {
             return Err("missing selection set");
@@ -398,12 +405,12 @@ impl<'a> P<'a> {
                 self.i += 1;
                 break;
             }
-            sels.push(self.parse_selection()?);
+            sels.push(self.parse_selection(depth)?);
         }
         Ok(sels)
     }
 
-    fn parse_selection(&mut self) -> Result<Sel, &'static str> {
+    fn parse_selection(&mut self, depth: u32) -> Result<Sel, &'static str> {
         self.skip();
         if self.rest().starts_with("...") {
             self.i += 3;
@@ -413,7 +420,7 @@ impl<'a> P<'a> {
                     let _ty = self.require_name()?;
                 }
                 self.skip_directives()?;
-                let body = self.parse_selection_set()?;
+                let body = self.parse_selection_set(depth + 1)?;
                 return Ok(Sel::Inline(body));
             }
             let name = self.require_name()?;
@@ -433,7 +440,7 @@ impl<'a> P<'a> {
         }
         self.skip_directives()?;
         let children = if self.peek() == Some('{') {
-            self.parse_selection_set()?
+            self.parse_selection_set(depth + 1)?
         } else {
             Vec::new()
         };
@@ -715,6 +722,20 @@ mod tests {
         let ab = analyze(q_block);
         assert!(ab.valid, "err={}", ab.error);
         assert_eq!(ab.depth, 1);
+    }
+
+    #[test]
+    fn deeply_nested_query_is_rejected() {
+        let mut q = String::new();
+        for _ in 0..80 {
+            q.push_str("{a");
+        }
+        for _ in 0..80 {
+            q.push('}');
+        }
+        let analysis = analyze(&q);
+        assert!(!analysis.valid);
+        assert!(analysis.error.contains("deep"));
     }
 
     #[test]

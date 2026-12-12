@@ -855,15 +855,12 @@ impl PolicyAgent {
                             )
                             .await
                         {
-                            Challenge::Solved => {
-                                let mut v = Verdict::allow();
-                                v.vars.push(("policy_agent".into(), "1".into()));
-                                v.vars.push(("req_fp".into(), data.fp.partial.clone()));
-                                apply_claim_headers(&mut v, &[], &data.strip_headers);
-                                return v;
-                            }
+                            // A solved challenge clears auth only. Schema,
+                            // media type, and profile checks still run.
+                            Challenge::Solved => {}
                             Challenge::Verdict(mut v) => {
                                 v.vars.push(("req_fp".into(), data.fp.partial.clone()));
+                                apply_claim_headers(&mut v, &[], &data.strip_headers);
                                 return *v;
                             }
                         }

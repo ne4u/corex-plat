@@ -97,8 +97,10 @@ def extract_schemas_from_openapi(spec: dict) -> list[dict]:
 
             operation = path_item[method]
             request_body = operation.get("requestBody", {})
+            body_required = bool(request_body.get("required")) if isinstance(request_body, dict) else False
             if isinstance(request_body, dict) and "$ref" in request_body:
-                request_body = resolve_ref(request_body, components, definitions, budget, [])
+                request_body = resolve_ref(request_body, components, definitions, budget, [], spec)
+                body_required = bool(request_body.get("required")) if isinstance(request_body, dict) else body_required
             content = request_body.get("content", {}) if isinstance(request_body, dict) else {}
             # Swagger 2 keeps the body schema under parameters[].
             if not content and isinstance(operation.get("parameters"), list):
@@ -111,7 +113,7 @@ def extract_schemas_from_openapi(spec: dict) -> list[dict]:
             if not schema_ref:
                 continue
 
-            resolved_schema = resolve_ref(schema_ref, components, definitions, budget, [])
+            resolved_schema = resolve_ref(schema_ref, components, definitions, budget, [], spec)
 
             # Build a descriptive name
             operation_id = operation.get("operationId", "")
@@ -123,6 +125,7 @@ def extract_schemas_from_openapi(spec: dict) -> list[dict]:
                     "method": method.upper(),
                     "path": normalize_path(path),
                     "schema": resolved_schema,
+                    "body_required": body_required,
                 }
             )
 
@@ -154,6 +157,7 @@ def resolve_ref(
     definitions: dict | None = None,
     budget: _Budget | None = None,
     stack: list[str] | None = None,
+    root: dict | None = None,
 ) -> dict:
     """Resolve a $ref, including OpenAPI 3 and Swagger 2 definitions.
 
@@ -169,7 +173,7 @@ def resolve_ref(
     if not isinstance(schema, dict):
         return schema
     if "$ref" not in schema:
-        return resolve_nested_refs(schema, components, definitions, budget, stack)
+        return resolve_nested_refs(schema, components, definitions, budget, stack, root)
 
     ref = schema["$ref"]
     if not isinstance(ref, str):
@@ -178,8 +182,8 @@ def resolve_ref(
         raise ValueError(f"cyclic $ref: {ref}")
     if len(stack) >= _MAX_REF_DEPTH:
         raise ValueError("OpenAPI $ref expansion exceeded the depth cap")
-    root = {"components": {"schemas": components}, "definitions": definitions}
-    current: Any = root
+    document = root if root is not None else {"components": {"schemas": components}, "definitions": definitions}
+    current: Any = document
     parts = ref[2:].split("/") if ref.startswith("#/") else []
     if not parts:
         raise ValueError(f"unsupported $ref: {ref}")
@@ -191,7 +195,7 @@ def resolve_ref(
             raise ValueError(f"unresolvable $ref: {ref}")
     if not isinstance(current, dict):
         raise ValueError(f"unresolvable $ref: {ref}")
-    return resolve_nested_refs(current, components, definitions, budget, stack + [ref])
+    return resolve_nested_refs(current, components, definitions, budget, stack + [ref], root)
 
 
 def resolve_nested_refs(
@@ -200,6 +204,7 @@ def resolve_nested_refs(
     definitions: dict | None = None,
     budget: _Budget | None = None,
     stack: list[str] | None = None,
+    root: dict | None = None,
 ) -> Any:
     """Recursively resolve all $ref references in a schema."""
     if budget is None:
@@ -207,10 +212,10 @@ def resolve_nested_refs(
     budget.tick()
     if isinstance(schema, dict):
         if "$ref" in schema:
-            return resolve_ref(schema, components, definitions, budget, stack or [])
-        return {k: resolve_nested_refs(v, components, definitions, budget, stack) for k, v in schema.items()}
+            return resolve_ref(schema, components, definitions, budget, stack or [], root)
+        return {k: resolve_nested_refs(v, components, definitions, budget, stack, root) for k, v in schema.items()}
     if isinstance(schema, list):
-        return [resolve_nested_refs(item, components, definitions, budget, stack) for item in schema]
+        return [resolve_nested_refs(item, components, definitions, budget, stack, root) for item in schema]
     return schema
 
 
@@ -274,6 +279,7 @@ def import_openapi_spec(
             spec_id=spec.id,
             source="openapi",
             enabled=True,
+            body_required=bool(item.get("body_required")),
         )
         db.add(schema)
         schemas.append(schema)
