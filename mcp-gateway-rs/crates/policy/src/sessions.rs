@@ -44,6 +44,7 @@ pub struct SessionStore {
     memory: Arc<parking_lot::Mutex<HashMap<String, SessionData>>>,
     max_sessions_per_identity: usize,
     active_count_cache: Arc<parking_lot::Mutex<(f64, usize)>>,
+    index_touches: Arc<parking_lot::Mutex<HashMap<String, f64>>>,
 }
 
 impl SessionStore {
@@ -57,6 +58,7 @@ impl SessionStore {
             memory: Arc::new(parking_lot::Mutex::new(HashMap::new())),
             max_sessions_per_identity,
             active_count_cache: Arc::new(parking_lot::Mutex::new((0.0, 0))),
+            index_touches: Arc::new(parking_lot::Mutex::new(HashMap::new())),
         }
     }
 
@@ -97,6 +99,24 @@ impl SessionStore {
         memory.retain(|_, d| now - d.created_at <= SESSION_TTL as f64);
     }
 
+    fn should_touch_session_index(&self, session_id: &str) -> bool {
+        if self.max_sessions_per_identity == 0 {
+            return false;
+        }
+        let now = now_secs();
+        let mut touches = self.index_touches.lock();
+        if now - touches.get(session_id).copied().unwrap_or(0.0) < 60.0 {
+            return false;
+        }
+        // The map is bounded in practice by the per-identity cap, but prune
+        // stale deleted session ids if cap enforcement is disabled/reconfigured.
+        if touches.len() > 10_000 {
+            touches.retain(|_, ts| now - *ts <= SESSION_TTL as f64);
+        }
+        touches.insert(session_id.to_string(), now);
+        true
+    }
+
     /// Create a new session, store in Valkey when available, and return the
     /// session ID. If the Valkey write errors, the session is kept in the
     /// local TTL-enforced fallback so one gateway instance remains usable
@@ -133,35 +153,20 @@ impl SessionStore {
             return;
         }
         // Sorted-set index for inexpensive active-session counts and caps.
-        // The cleanup operations are best-effort; session security never
-        // depends on the index existing.
-        let index_key = format!("sess_by_identity:{identity_id}");
-        let now_ms = (now_secs() * 1000.0) as i64;
-        let cutoff = now_ms - (SESSION_TTL as i64 * 1000);
-        let mut pipe = redis::pipe();
-        pipe.cmd("ZREMRANGEBYSCORE")
-            .arg(ValkeyClient::key(&index_key))
-            .arg("-inf")
-            .arg(cutoff)
-            .ignore();
-        pipe.cmd("ZADD")
-            .arg(ValkeyClient::key(&index_key))
-            .arg(now_ms)
-            .arg(session_id)
-            .ignore();
-        pipe.cmd("EXPIRE")
-            .arg(ValkeyClient::key(&index_key))
-            .arg(SESSION_TTL as i64)
-            .arg("NX")
-            .ignore();
-        pipe.cmd("ZCARD").arg(ValkeyClient::key(&index_key));
-        // Pipeline execution is deliberately indirect through a raw helper on
-        // ValkeyClient to keep connection details encapsulated.
-        if let Ok(count) = c.pipeline_zcard(pipe).await {
-            if count > self.max_sessions_per_identity as i64 {
-                let excess = count - self.max_sessions_per_identity as i64;
-                let _ = c.evict_oldest_sessions(&index_key, excess).await;
-            }
+        // Insertion, stale-member pruning, counting, and eviction are one Lua
+        // transaction so a deleted session cannot inflate the count and cause a
+        // live session to be evicted. The operation is best-effort; session
+        // security never depends on the index existing.
+        if let Err(e) = c
+            .index_session_and_cap(
+                identity_id,
+                session_id,
+                SESSION_TTL,
+                self.max_sessions_per_identity,
+            )
+            .await
+        {
+            ValkeyClient::log_failure("index_session_and_cap", &e);
         }
     }
 
@@ -244,11 +249,35 @@ impl SessionStore {
             )
             .await
         {
-            Ok(b) => SessionCheck {
-                data: b.session_json.and_then(|s| serde_json::from_str(&s).ok()),
-                revoked: b.identity_revoked || b.jti_revoked,
-                rl_count: b.rl_count,
-            },
+            Ok(b) => {
+                let data: Option<SessionData> =
+                    b.session_json.and_then(|s| serde_json::from_str(&s).ok());
+                if let (Some(sid), Some(session)) = (session_id, data.as_ref()) {
+                    // `session_bundle` renews the authoritative session TTL, so
+                    // keep the cap index on the same sliding lifetime. Use the
+                    // identity embedded in the session rather than the caller's
+                    // claimed identity; mismatched sessions are rejected later
+                    // and must not create entries in a victim identity's index.
+                    if self.should_touch_session_index(sid) {
+                        let client = c.clone();
+                        let sid = sid.to_string();
+                        let identity_id = session.identity_id;
+                        tokio::spawn(async move {
+                            if let Err(e) = client
+                                .touch_session_index(identity_id, &sid, SESSION_TTL)
+                                .await
+                            {
+                                ValkeyClient::log_failure("touch_session_index", &e);
+                            }
+                        });
+                    }
+                }
+                SessionCheck {
+                    data,
+                    revoked: b.identity_revoked || b.jti_revoked,
+                    rl_count: b.rl_count,
+                }
+            }
             Err(e) => {
                 ValkeyClient::log_failure("session_bundle", &e);
                 // Best-effort fallback: try a plain GET so a transient pipe
@@ -269,7 +298,23 @@ impl SessionStore {
     /// Slide the TTL forward in Valkey and the local fallback.
     pub async fn refresh(&self, session_id: &str) {
         if let Some(c) = &self.client {
+            let identity_id = match c.get(&format!("sess:{session_id}")).await {
+                Ok(Some(raw)) => serde_json::from_str::<SessionData>(&raw)
+                    .ok()
+                    .map(|data| data.identity_id),
+                _ => None,
+            };
             let _ = c.expire(&format!("sess:{session_id}"), SESSION_TTL).await;
+            if let Some(identity_id) = identity_id {
+                if self.should_touch_session_index(session_id) {
+                    if let Err(e) = c
+                        .touch_session_index(identity_id, session_id, SESSION_TTL)
+                        .await
+                    {
+                        ValkeyClient::log_failure("touch_session_index", &e);
+                    }
+                }
+            }
         }
         let mut memory = self.memory.lock();
         if let Some(data) = memory.get_mut(session_id) {
@@ -282,9 +327,25 @@ impl SessionStore {
     /// Delete a session from Valkey and the local fallback.
     pub async fn delete(&self, session_id: &str) {
         if let Some(c) = &self.client {
-            let _ = c.del(&format!("sess:{session_id}")).await;
+            // Read once so the per-identity cap index can be kept in sync with
+            // authoritative deletion. If the read fails, still delete the
+            // session; cap pruning in the eviction Lua removes any stale member.
+            let identity_id = match c.get(&format!("sess:{session_id}")).await {
+                Ok(Some(raw)) => serde_json::from_str::<SessionData>(&raw)
+                    .ok()
+                    .map(|data| data.identity_id),
+                _ => None,
+            };
+            let result = match identity_id {
+                Some(iid) => c.delete_session_with_index(session_id, iid).await,
+                None => c.del(&format!("sess:{session_id}")).await,
+            };
+            if let Err(e) = result {
+                ValkeyClient::log_failure("session_delete", &e);
+            }
         }
         self.memory.lock().remove(session_id);
+        self.index_touches.lock().remove(session_id);
     }
 
     /// Store the upstream MCP session ID for a given server atomically. The
@@ -328,7 +389,7 @@ impl SessionStore {
     /// available. This is used by /status instead of unbounded SCAN where possible.
     pub async fn active_count_for_identity(&self, identity_id: i64) -> Option<usize> {
         let c = self.client.as_ref()?;
-        c.zcard(&format!("sess_by_identity:{identity_id}"))
+        c.count_live_indexed_sessions(identity_id)
             .await
             .ok()
             .map(|n| n as usize)

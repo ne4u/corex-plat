@@ -2411,9 +2411,30 @@ def revoke_session(
     if not client:
         raise HTTPException(status_code=503, detail="Session store unavailable")
     keys = [f"{prefix}{session_id}" for prefix in MCP_SESSION_PREFIXES]
-    if not any(client.exists(key) for key in keys):
+    raw_values = {key: client.get(key) for key in keys}
+    if not any(raw_values.values()):
         raise HTTPException(status_code=404, detail="Session not found")
+
+    # Keep the Rust per-identity sorted-set index in sync with authoritative
+    # session deletion. Otherwise stale entries count toward the session cap
+    # and can evict unrelated live sessions.
+    identity_id = None
+    rust_raw = raw_values.get(f"{MCP_GW_SESSION_PREFIX}{session_id}")
+    if rust_raw:
+        try:
+            import json
+
+            identity_id = json.loads(rust_raw).get("identity_id")
+        except Exception:
+            identity_id = None
     client.delete(*keys)
+    if identity_id is not None:
+        try:
+            client.zrem(f"mcp:gw:sess_by_identity:{identity_id}", session_id)
+        except Exception:
+            # The authoritative session is already gone; Rust cap enforcement
+            # also prunes stale members before counting or evicting.
+            pass
     return {"ok": True}
 
 
@@ -2442,12 +2463,16 @@ def revoke_identity_tokens(
             _write_identity_revocation(iid, identity.pat_prefix)
             # Delete all sessions for this identity (current and legacy keys).
             for prefix in MCP_SESSION_PREFIXES:
-                for key in client.scan_iter(match=f"{prefix}*", count=200):
+                keys = list(client.scan_iter(match=f"{prefix}*", count=200))
+                for key in keys:
                     raw = client.get(key)
                     if raw:
                         data = json.loads(raw)
                         if data.get("identity_id") == iid:
                             client.delete(key)
+            # Every session for this identity is gone, so the Rust cap index
+            # must not retain members that no longer represent live sessions.
+            client.delete(f"mcp:gw:sess_by_identity:{iid}")
         except Exception:
             pass
 

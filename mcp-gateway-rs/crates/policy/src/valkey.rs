@@ -310,14 +310,95 @@ return 1
         Ok(result == 1)
     }
 
-    /// Execute a pipeline whose final command is ZCARD and return that count.
-    pub async fn pipeline_zcard(&self, pipe: redis::Pipeline) -> Result<i64, redis::RedisError> {
+    /// Insert/refresh a session in its identity index, prune stale members,
+    /// and enforce the per-identity cap atomically.
+    ///
+    /// Doing the count and eviction in one Lua script is important: a plain
+    /// ZCARD includes members whose authoritative session key was deleted or
+    /// expired, while naive eviction can then delete live sessions merely
+    /// because stale members inflated the count.
+    pub async fn index_session_and_cap(
+        &self,
+        identity_id: i64,
+        session_id: &str,
+        ttl_seconds: u64,
+        max_sessions: usize,
+    ) -> Result<(), redis::RedisError> {
+        const LUA: &str = r#"
+local index = KEYS[1]
+local sid = ARGV[1]
+local now_ms = tonumber(ARGV[2])
+local ttl_seconds = tonumber(ARGV[3])
+local max_sessions = tonumber(ARGV[4])
+local session_prefix = ARGV[5]
+
+redis.call('ZREMRANGEBYSCORE', index, '-inf', now_ms - (ttl_seconds * 1000))
+redis.call('ZADD', index, now_ms, sid)
+redis.call('EXPIRE', index, ttl_seconds)
+
+local members = redis.call('ZRANGE', index, 0, -1)
+local live = {}
+for _, member in ipairs(members) do
+  if redis.call('EXISTS', session_prefix .. member) == 1 then
+    table.insert(live, member)
+  else
+    redis.call('ZREM', index, member)
+  end
+end
+
+local excess = #live - max_sessions
+if excess <= 0 then
+  return 0
+end
+for i = 1, excess do
+  local victim = live[i]
+  redis.call('ZREM', index, victim)
+  redis.call('DEL', session_prefix .. victim)
+end
+return excess
+"#;
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
         let mut conn = self.conn.clone();
-        let results: Vec<redis::Value> = pipe.query_async(&mut conn).await?;
-        let Some(last) = results.last() else {
-            return Ok(0);
-        };
-        Ok(redis::from_redis_value(last).unwrap_or(0))
+        let _: i64 = redis::Script::new(LUA)
+            .key(Self::key(&format!("sess_by_identity:{identity_id}")))
+            .arg(session_id)
+            .arg(now_ms)
+            .arg(ttl_seconds)
+            .arg(max_sessions as i64)
+            .arg(Self::key("sess:"))
+            .invoke_async(&mut conn)
+            .await?;
+        Ok(())
+    }
+
+    /// Count live sessions in an identity index while pruning stale members.
+    pub async fn count_live_indexed_sessions(
+        &self,
+        identity_id: i64,
+    ) -> Result<i64, redis::RedisError> {
+        const LUA: &str = r#"
+local index = KEYS[1]
+local session_prefix = ARGV[1]
+local members = redis.call('ZRANGE', index, 0, -1)
+local live = 0
+for _, member in ipairs(members) do
+  if redis.call('EXISTS', session_prefix .. member) == 1 then
+    live = live + 1
+  else
+    redis.call('ZREM', index, member)
+  end
+end
+return live
+"#;
+        let mut conn = self.conn.clone();
+        redis::Script::new(LUA)
+            .key(Self::key(&format!("sess_by_identity:{identity_id}")))
+            .arg(Self::key("sess:"))
+            .invoke_async(&mut conn)
+            .await
     }
 
     /// Return ZCARD for a gateway-relative key.
@@ -329,36 +410,50 @@ return 1
             .await
     }
 
-    /// Evict the oldest session ids in an identity index and delete their
-    /// session keys. Best-effort helper for per-identity session caps.
-    pub async fn evict_oldest_sessions(
+    /// Refresh one session's position and TTL in the per-identity index.
+    /// Scores represent last activity rather than original creation so an
+    /// actively renewed session continues to count toward its identity cap.
+    pub async fn touch_session_index(
         &self,
-        index_key: &str,
-        excess: i64,
+        identity_id: i64,
+        session_id: &str,
+        ttl_seconds: u64,
     ) -> Result<(), redis::RedisError> {
-        if excess <= 0 {
-            return Ok(());
-        }
-        let mut conn = self.conn.clone();
-        let members: Vec<String> = redis::cmd("ZRANGE")
-            .arg(Self::key(index_key))
-            .arg(0)
-            .arg(excess - 1)
-            .query_async(&mut conn)
-            .await?;
-        if members.is_empty() {
-            return Ok(());
-        }
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        let key = Self::key(&format!("sess_by_identity:{identity_id}"));
         let mut pipe = redis::pipe();
-        pipe.cmd("ZREM")
-            .arg(Self::key(index_key))
-            .arg(&members)
+        pipe.cmd("ZADD")
+            .arg(&key)
+            .arg(now_ms)
+            .arg(session_id)
             .ignore();
-        for sid in &members {
-            pipe.cmd("DEL")
-                .arg(Self::key(&format!("sess:{sid}")))
-                .ignore();
-        }
+        pipe.cmd("EXPIRE")
+            .arg(&key)
+            .arg(ttl_seconds as i64)
+            .ignore();
+        let mut conn = self.conn.clone();
+        pipe.query_async(&mut conn).await
+    }
+
+    /// Delete a session and remove it from its identity cap index atomically
+    /// enough for cap accounting (one pipeline, no read/write race in this client).
+    pub async fn delete_session_with_index(
+        &self,
+        session_id: &str,
+        identity_id: i64,
+    ) -> Result<(), redis::RedisError> {
+        let mut pipe = redis::pipe();
+        pipe.cmd("DEL")
+            .arg(Self::key(&format!("sess:{session_id}")))
+            .ignore();
+        pipe.cmd("ZREM")
+            .arg(Self::key(&format!("sess_by_identity:{identity_id}")))
+            .arg(session_id)
+            .ignore();
+        let mut conn = self.conn.clone();
         pipe.query_async(&mut conn).await
     }
 
@@ -437,8 +532,13 @@ mod tests {
     /// Minimal RESP server: parses command arrays, answers from an in-memory
     /// store, and records every command so tests can assert the pipeline
     /// contents and order.
+    type FakeZsets = Arc<parking_lot::Mutex<HashMap<String, Vec<(i64, String)>>>>;
+    type FakeStrings = Arc<parking_lot::Mutex<HashMap<String, String>>>;
+
     struct Fake {
-        store: Arc<parking_lot::Mutex<HashMap<String, String>>>,
+        store: FakeStrings,
+        zsets: FakeZsets,
+        scripts_loaded: Arc<parking_lot::Mutex<bool>>,
         log: Arc<parking_lot::Mutex<Vec<Vec<String>>>>,
     }
 
@@ -447,9 +547,13 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let fake = Fake {
             store: Arc::new(parking_lot::Mutex::new(HashMap::new())),
+            zsets: Arc::new(parking_lot::Mutex::new(HashMap::new())),
+            scripts_loaded: Arc::new(parking_lot::Mutex::new(false)),
             log: Arc::new(parking_lot::Mutex::new(Vec::new())),
         };
         let store = fake.store.clone();
+        let zsets = fake.zsets.clone();
+        let scripts_loaded = fake.scripts_loaded.clone();
         let log = fake.log.clone();
         tokio::spawn(async move {
             loop {
@@ -457,6 +561,8 @@ mod tests {
                     return;
                 };
                 let store = store.clone();
+                let zsets = zsets.clone();
+                let scripts_loaded = scripts_loaded.clone();
                 let log = log.clone();
                 tokio::spawn(async move {
                     let mut buf = Vec::new();
@@ -470,7 +576,7 @@ mod tests {
                         while let Some((cmd, used)) = parse_command(&buf) {
                             buf.drain(..used);
                             log.lock().push(cmd.clone());
-                            let resp = respond(&cmd, &store);
+                            let resp = respond(&cmd, &store, &zsets, &scripts_loaded);
                             if socket.write_all(&resp).await.is_err() {
                                 return;
                             }
@@ -521,7 +627,74 @@ mod tests {
         Some((v, end + 2))
     }
 
-    fn respond(cmd: &[String], store: &parking_lot::Mutex<HashMap<String, String>>) -> Vec<u8> {
+    fn resp_bulk_array(items: &[String]) -> Vec<u8> {
+        let mut out = format!("*{}\r\n", items.len()).into_bytes();
+        for item in items {
+            out.extend_from_slice(format!("${}\r\n", item.len()).as_bytes());
+            out.extend_from_slice(item.as_bytes());
+            out.extend_from_slice(b"\r\n");
+        }
+        out
+    }
+
+    fn zadd(zsets: &mut HashMap<String, Vec<(i64, String)>>, key: &str, score: i64, member: &str) {
+        let entries = zsets.entry(key.to_string()).or_default();
+        entries.retain(|(_, existing)| existing != member);
+        entries.push((score, member.to_string()));
+        entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    }
+
+    /// Execute the session-cap script semantics against the fake store. The
+    /// first EVALSHA intentionally returns NOSCRIPT so tests also exercise the
+    /// redis crate's SCRIPT LOAD retry path.
+    fn eval_session_cap(
+        cmd: &[String],
+        store: &parking_lot::Mutex<HashMap<String, String>>,
+        zsets: &parking_lot::Mutex<HashMap<String, Vec<(i64, String)>>>,
+    ) -> Vec<u8> {
+        let index = cmd.get(3).map(String::as_str).unwrap_or("");
+        let sid = cmd.get(4).map(String::as_str).unwrap_or("");
+        let now_ms: i64 = cmd.get(5).and_then(|v| v.parse().ok()).unwrap_or(0);
+        let ttl_ms: i64 = cmd.get(6).and_then(|v| v.parse().ok()).unwrap_or(0) * 1000;
+        let max_sessions: usize = cmd.get(7).and_then(|v| v.parse().ok()).unwrap_or(0);
+        let prefix = cmd.get(8).map(String::as_str).unwrap_or("");
+
+        let mut zmap = zsets.lock();
+        let entries = zmap.entry(index.to_string()).or_default();
+        entries.retain(|(score, _)| *score > now_ms - ttl_ms);
+        zadd(&mut zmap, index, now_ms, sid);
+        let members = zmap.get(index).cloned().unwrap_or_default();
+        let mut live = Vec::new();
+        {
+            let store = store.lock();
+            for (_, member) in members {
+                if store.contains_key(&format!("{prefix}{member}")) {
+                    live.push(member);
+                }
+            }
+        }
+        let entries = zmap.entry(index.to_string()).or_default();
+        let live_set: std::collections::HashSet<&String> = live.iter().collect();
+        entries.retain(|(_, member)| live_set.contains(member));
+        let excess = live.len().saturating_sub(max_sessions);
+        if excess > 0 {
+            let victims: Vec<String> = live.iter().take(excess).cloned().collect();
+            let entries = zmap.entry(index.to_string()).or_default();
+            entries.retain(|(_, member)| !victims.contains(member));
+            let mut store = store.lock();
+            for victim in victims {
+                store.remove(&format!("{prefix}{victim}"));
+            }
+        }
+        format!(":{excess}\r\n").into_bytes()
+    }
+
+    fn respond(
+        cmd: &[String],
+        store: &parking_lot::Mutex<HashMap<String, String>>,
+        zsets: &parking_lot::Mutex<HashMap<String, Vec<(i64, String)>>>,
+        scripts_loaded: &parking_lot::Mutex<bool>,
+    ) -> Vec<u8> {
         let name = cmd.first().map(|s| s.to_uppercase()).unwrap_or_default();
         let arg = |i: usize| cmd.get(i).map(|s| s.as_str()).unwrap_or("");
         match name.as_str() {
@@ -537,6 +710,75 @@ mod tests {
                 };
                 store.lock().insert(k.to_string(), v.to_string());
                 b"+OK\r\n".to_vec()
+            }
+            "SCRIPT" => {
+                if arg(1).eq_ignore_ascii_case("LOAD") {
+                    *scripts_loaded.lock() = true;
+                    return b"$40\r\n0000000000000000000000000000000000000000\r\n".to_vec();
+                }
+                b"+OK\r\n".to_vec()
+            }
+            "EVALSHA" => {
+                if !*scripts_loaded.lock() {
+                    return b"-NOSCRIPT No matching script\r\n".to_vec();
+                }
+                if arg(3).contains("sess_by_identity") && cmd.len() >= 9 {
+                    eval_session_cap(cmd, store, zsets)
+                } else if arg(3).contains("sess_by_identity") {
+                    let prefix = arg(4);
+                    let members = zsets.lock().get(arg(3)).cloned().unwrap_or_default();
+                    let store = store.lock();
+                    let live = members
+                        .iter()
+                        .filter(|(_, member)| store.contains_key(&format!("{prefix}{member}")))
+                        .count();
+                    format!(":{live}\r\n").into_bytes()
+                } else {
+                    b":0\r\n".to_vec()
+                }
+            }
+            "ZADD" => {
+                let score: i64 = arg(2).parse().unwrap_or(0);
+                zadd(&mut zsets.lock(), arg(1), score, arg(3));
+                b":1\r\n".to_vec()
+            }
+            "ZREM" => {
+                let mut zmap = zsets.lock();
+                let entries = zmap.entry(arg(1).to_string()).or_default();
+                let before = entries.len();
+                let members: Vec<&str> = cmd.iter().skip(2).map(String::as_str).collect();
+                entries.retain(|(_, member)| !members.contains(&member.as_str()));
+                format!(":{}\r\n", before - entries.len()).into_bytes()
+            }
+            "ZRANGE" => {
+                let zmap = zsets.lock();
+                let entries = zmap.get(arg(1)).cloned().unwrap_or_default();
+                let start: i64 = arg(2).parse().unwrap_or(0);
+                let stop: i64 = arg(3).parse().unwrap_or(-1);
+                let len = entries.len() as i64;
+                let start = if start < 0 {
+                    (len + start).max(0)
+                } else {
+                    start.min(len)
+                };
+                let stop = if stop < 0 {
+                    len + stop
+                } else {
+                    stop.min(len - 1)
+                };
+                let items: Vec<String> = if stop >= start {
+                    entries[start as usize..=stop as usize]
+                        .iter()
+                        .map(|(_, member)| member.clone())
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                resp_bulk_array(&items)
+            }
+            "ZCARD" => {
+                let n = zsets.lock().get(arg(1)).map(|v| v.len()).unwrap_or(0);
+                format!(":{n}\r\n").into_bytes()
             }
             "EXISTS" => {
                 let n = if store.lock().contains_key(arg(1)) {
@@ -570,6 +812,15 @@ mod tests {
         fake.store
             .lock()
             .insert(ValkeyClient::key(key), value.to_string());
+    }
+
+    fn seed_z(fake: &Fake, key: &str, score: i64, member: &str) {
+        zadd(
+            &mut fake.zsets.lock(),
+            &ValkeyClient::key(key),
+            score,
+            member,
+        );
     }
 
     #[tokio::test]
@@ -790,6 +1041,42 @@ mod tests {
             .filter(|c| c != "CLIENT")
             .collect();
         assert_eq!(cmds, vec!["GET"]);
+    }
+
+    #[tokio::test]
+    async fn session_cap_prunes_deleted_members_before_evicting_live_sessions() {
+        let (client, fake) = spawn_fake().await;
+        seed(&fake, "sess:live_a", r#"{"identity_id":9,"team_id":1}"#);
+        seed(&fake, "sess:stale_b", r#"{"identity_id":9,"team_id":1}"#);
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        seed_z(&fake, "sess_by_identity:9", now_ms - 2_000, "live_a");
+        seed_z(&fake, "sess_by_identity:9", now_ms - 1_000, "stale_b");
+        // Simulate the authoritative session being deleted before older builds
+        // learned to remove its cap-index member.
+        fake.store.lock().remove(&ValkeyClient::key("sess:stale_b"));
+        // Production creates the authoritative session key before indexing it.
+        seed(&fake, "sess:new_c", r#"{"identity_id":9,"team_id":1}"#);
+
+        client
+            .index_session_and_cap(9, "new_c", 3600, 2)
+            .await
+            .unwrap();
+
+        let store = fake.store.lock();
+        assert!(store.contains_key(&ValkeyClient::key("sess:live_a")));
+        assert!(!store.contains_key(&ValkeyClient::key("sess:stale_b")));
+        drop(store);
+        let members = fake
+            .zsets
+            .lock()
+            .get(&ValkeyClient::key("sess_by_identity:9"))
+            .cloned()
+            .unwrap_or_default();
+        let ids: Vec<&str> = members.iter().map(|(_, member)| member.as_str()).collect();
+        assert_eq!(ids, vec!["live_a", "new_c"]);
     }
 
     #[tokio::test]

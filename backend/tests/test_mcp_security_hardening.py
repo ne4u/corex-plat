@@ -167,6 +167,7 @@ def test_signed_bundle_uses_serde_float_spelling_and_rejects_nonfinite(monkeypat
 class _FakeValkey:
     def __init__(self):
         self.values = {}
+        self.zsets = {}
 
     def scan_iter(self, match="*", count=100):
         assert count == 200
@@ -191,6 +192,17 @@ class _FakeValkey:
         removed = 0
         for key in keys:
             removed += int(self.values.pop(key, None) is not None)
+            if key in self.zsets:
+                self.zsets.pop(key, None)
+                removed += 1
+        return removed
+
+    def zrem(self, key, *members):
+        zset = self.zsets.setdefault(key, set())
+        removed = 0
+        for member in members:
+            removed += int(member in zset)
+            zset.discard(member)
         return removed
 
 
@@ -206,6 +218,7 @@ def test_sessions_use_rust_gateway_keys_and_normalize_shape(client, monkeypatch)
             "upstreams": {"4": "upstream-session"},
         }
     )
+    fake.zsets["mcp:gw:sess_by_identity:7"] = {"abc123"}
     monkeypatch.setattr(mcp_api, "get_valkey_client", lambda: fake)
 
     resp = client.get("/api/v1/mcp/sessions")
@@ -220,6 +233,7 @@ def test_sessions_use_rust_gateway_keys_and_normalize_shape(client, monkeypatch)
     resp = client.delete("/api/v1/mcp/sessions/abc123")
     assert resp.status_code == 200
     assert "mcp:gw:sess:abc123" not in fake.values
+    assert "abc123" not in fake.zsets["mcp:gw:sess_by_identity:7"]
 
 
 def test_delete_identity_preserves_revoked_pat_generation(client, monkeypatch):

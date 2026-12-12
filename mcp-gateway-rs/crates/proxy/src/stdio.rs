@@ -163,6 +163,7 @@ struct StdioProcess {
     next_id: AtomicI64,
     pending: Arc<SyncMutex<HashMap<i64, tokio::sync::oneshot::Sender<Value>>>>,
     initialized: Arc<AtomicBool>,
+    init_lock: Mutex<()>,
 }
 
 impl StdioProcess {
@@ -299,6 +300,7 @@ impl StdioProcess {
             next_id: AtomicI64::new(1),
             pending,
             initialized,
+            init_lock: Mutex::new(()),
         }))
     }
 
@@ -383,6 +385,14 @@ impl StdioProcess {
     }
 
     async fn initialize(&self) -> Option<String> {
+        if self.initialized.load(Ordering::SeqCst) {
+            return Some(format!("stdio:{}", self.server_id));
+        }
+        // Traffic and catalog refresh share the same child. Serialize only the
+        // handshake so a server that permits one initialize per connection does
+        // not receive duplicate handshakes from overlapping callers. Ordinary
+        // post-initialization requests remain concurrent.
+        let _init_guard = self.init_lock.lock().await;
         if self.initialized.load(Ordering::SeqCst) {
             return Some(format!("stdio:{}", self.server_id));
         }
@@ -517,11 +527,7 @@ async fn read_stderr_lines(mut stderr: tokio::process::ChildStderr, server_id: i
         buf.extend_from_slice(&chunk[..n]);
         while let Some(pos) = buf.iter().position(|b| *b == b'\n') {
             let line: Vec<u8> = buf.drain(..=pos).collect();
-            let mut text = String::from_utf8_lossy(trim_ascii(&line)).into_owned();
-            if text.len() > 512 {
-                text.truncate(512);
-                text.push('…');
-            }
+            let text = stderr_line_text(&line);
             if !text.is_empty() {
                 tracing::warn!("stdio server {server_id} stderr: {text}");
             }
@@ -530,6 +536,19 @@ async fn read_stderr_lines(mut stderr: tokio::process::ChildStderr, server_id: i
             buf.clear();
         }
     }
+}
+
+fn stderr_line_text(line: &[u8]) -> String {
+    let mut text = String::from_utf8_lossy(trim_ascii(line)).into_owned();
+    if text.len() > 512 {
+        let mut end = 512;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+        text.push('…');
+    }
+    text
 }
 
 fn trim_ascii(mut bytes: &[u8]) -> &[u8] {
@@ -751,6 +770,14 @@ def write_json(obj):
 def handle(msg):
     method = msg.get("method")
     if method == "initialize":
+        if mode == "single_init":
+            time.sleep(0.2)
+            with write_lock:
+                count = getattr(handle, "init_count", 0) + 1
+                handle.init_count = count
+            if count > 1:
+                write_json({"jsonrpc":"2.0","id":msg["id"],"error":{"code":-32600,"message":"duplicate initialize"}})
+                return
         out = {"jsonrpc":"2.0","id":msg["id"],"result":{"protocolVersion":"2025-11-25","capabilities":{},"serverInfo":{"name":"fixture","version":"1"}}}
     elif method == "slow":
         time.sleep(0.25)
@@ -876,6 +903,44 @@ for line in sys.stdin:
         .expect("chatty stderr must not deadlock the child");
         assert_eq!(resp["id"], 30);
         assert_eq!(resp["result"]["done"], true);
+        manager.shutdown_all().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn stderr_truncation_respects_utf8_boundaries() {
+        let mut line = vec![b'a'; 511];
+        line.extend_from_slice("é".as_bytes());
+        line.push(b'\n');
+        let text = stderr_line_text(&line);
+        assert!(text.ends_with('…'));
+        assert!(text.is_char_boundary(text.len() - '…'.len_utf8()));
+    }
+
+    #[tokio::test]
+    async fn overlapping_stdio_callers_send_one_initialize() {
+        let Some((dir, server)) = write_stdio_fixture("single_init") else {
+            eprintln!("python3 unavailable; skipping stdio integration test");
+            return;
+        };
+        let manager = ProcessManager::new();
+        let req_a = serde_json::json!({"jsonrpc":"2.0","id":41,"method":"one","params":{}});
+        let req_b = serde_json::json!({"jsonrpc":"2.0","id":42,"method":"two","params":{}});
+        let ((status_a, resp_a), (status_b, resp_b)) = tokio::join!(
+            manager.send_request(&server, &req_a),
+            manager.send_request(&server, &req_b),
+        );
+        assert_eq!((status_a, status_b), (200, 200));
+        assert_eq!(resp_a["id"], 41);
+        assert_eq!(resp_b["id"], 42);
+        assert!(
+            resp_a.get("error").is_none(),
+            "duplicate initialize: {resp_a}"
+        );
+        assert!(
+            resp_b.get("error").is_none(),
+            "duplicate initialize: {resp_b}"
+        );
         manager.shutdown_all().await;
         let _ = std::fs::remove_dir_all(dir);
     }
