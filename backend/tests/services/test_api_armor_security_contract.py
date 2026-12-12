@@ -123,6 +123,50 @@ def test_key_list_update_keeps_masked_entries(client, db):
     assert stored.value == hash_api_key("super-secret-key")
 
 
+def test_swagger_required_body_is_preserved():
+    spec = {
+        "swagger": "2.0",
+        "paths": {
+            "/pets": {
+                "post": {
+                    "parameters": [
+                        {
+                            "in": "body",
+                            "name": "body",
+                            "required": True,
+                            "schema": {"$ref": "#/definitions/Pet"},
+                        }
+                    ]
+                }
+            }
+        },
+        "definitions": {"Pet": {"type": "object", "properties": {"name": {"type": "string"}}}},
+    }
+    schemas = extract_schemas_from_openapi(spec)
+    assert schemas[0]["body_required"] is True
+
+
+def test_shared_mask_removal_uses_entry_id(client, db):
+    from app.models.api_armor import ApiKeyListEntry
+
+    created = client.post(
+        "/api/v1/api-armor/api-key-lists",
+        json={"name": "twin-masks", "entries": ["aaaa-key-one", "bbbb-key-two"]},
+    )
+    assert created.status_code == 200
+    lid = created.json()["id"]
+    keep = created.json()["entries"][0]
+    updated = client.put(
+        f"/api/v1/api-armor/api-key-lists/{lid}",
+        json={"entries": [{"id": keep["id"], "value": keep["value"]}]},
+    )
+    assert updated.status_code == 200
+    rows = db.query(ApiKeyListEntry).filter(ApiKeyListEntry.list_id == lid).all()
+    assert len(rows) == 1
+    assert rows[0].id == keep["id"]
+    assert rows[0].value == hash_api_key("aaaa-key-one")
+
+
 def test_swagger_definitions_and_json_suffix_resolve():
     spec = {
         "swagger": "2.0",

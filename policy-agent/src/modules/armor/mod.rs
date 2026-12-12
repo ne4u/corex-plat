@@ -101,6 +101,7 @@ struct SchemaEntry {
     schema: Json,
     source_rank: u8,
     wildcards: i32,
+    scope_rank: u8,
     listener_ids: Vec<i64>,
     backend_ids: Vec<i64>,
     body_required: bool,
@@ -125,6 +126,7 @@ impl Armor {
                     pattern,
                     source_rank: if s.source.eq_ignore_ascii_case("openapi") { 0 } else { 1 },
                     wildcards,
+                    scope_rank: if s.listener_ids.is_empty() && s.backend_ids.is_empty() { 1 } else { 0 },
                     listener_ids: s.listener_ids.clone(),
                     backend_ids: s.backend_ids.clone(),
                     body_required: s.body_required,
@@ -137,6 +139,7 @@ impl Armor {
             a.source_rank
                 .cmp(&b.source_rank)
                 .then(a.wildcards.cmp(&b.wildcards))
+                .then(a.scope_rank.cmp(&b.scope_rank))
                 .then(b.pattern.len().cmp(&a.pattern.len()))
         });
         let path_patterns_failed = !cfg.path_patterns.is_empty() && path_res.is_empty();
@@ -1232,6 +1235,39 @@ mod tests {
         let res = none.analyze(&req_with("GET", "/api/test", None, ""), Some(1));
         assert!(res.policy_matched);
         assert!(!res.auth_valid);
+    }
+
+    #[test]
+    fn listener_schema_wins_over_older_global_schema() {
+        let cfg = ApiArmorCfg {
+            enabled: true,
+            schemas: vec![
+                crate::config::SchemaCfg {
+                    method: "POST".into(),
+                    path: "/api/test".into(),
+                    schema: serde_json::json!({"type": "object", "properties": {"id": {"type": "string"}}}),
+                    source: "openapi".into(),
+                    body_required: true,
+                    ..Default::default()
+                },
+                crate::config::SchemaCfg {
+                    method: "POST".into(),
+                    path: "/api/test".into(),
+                    schema: serde_json::json!({"type": "object", "properties": {"id": {"type": "integer"}}}),
+                    source: "openapi".into(),
+                    listener_ids: vec![7],
+                    body_required: true,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let armor = Armor::load(&cfg);
+        let req = req_with("POST", "/api/test", Some("application/json"), r#"{"id":1}"#);
+        let scoped = armor.analyze(&req, Some(7));
+        assert!(scoped.schema_valid, "{}", scoped.schema_errors);
+        let global = armor.analyze(&req, Some(8));
+        assert!(!global.schema_valid);
     }
 
     #[test]

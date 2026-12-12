@@ -832,7 +832,7 @@ impl PolicyAgent {
                 ));
                 return v;
             }
-            let data = rt.armor.analyze(req, listener);
+            let mut data = rt.armor.analyze(req, listener);
             // Auth runs before schema so an unauthenticated client cannot
             // probe endpoint shape from a 400 vs 401 difference.
             if data.policy_matched && !data.auth_valid {
@@ -855,9 +855,14 @@ impl PolicyAgent {
                             )
                             .await
                         {
-                            // A solved challenge clears auth only. Schema,
-                            // media type, and profile checks still run.
-                            Challenge::Solved => {}
+                            // The challenge satisfied this policy. Credential
+                            // claims and the API-key identity stay empty, but
+                            // auth.valid must not keep tripping the invalid-auth
+                            // preset after the CAPTCHA succeeds.
+                            Challenge::Solved => {
+                                data.auth_valid = true;
+                                data.auth_error.clear();
+                            }
                             Challenge::Verdict(mut v) => {
                                 v.vars.push(("req_fp".into(), data.fp.partial.clone()));
                                 apply_claim_headers(&mut v, &[], &data.strip_headers);

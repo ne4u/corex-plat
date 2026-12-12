@@ -759,7 +759,9 @@ function KeysTab() {
     const payload = {
       name: editing.name,
       description: editing.description,
-      entries: (editing.entries || []).map((e: any) => typeof e === 'string' ? e : e.value).filter(Boolean),
+      entries: (editing.entries || []).map((e: any) => (
+        typeof e === 'string' ? { value: e } : { id: e.id ?? null, value: e.value || '' }
+      )).filter((e: { value: string }) => e.value),
     }
     try {
       if (editing.id) {

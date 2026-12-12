@@ -503,7 +503,9 @@ def _api_armor(db: Session) -> dict[str, Any]:
     def _schema_rank(row: ApiSchema) -> tuple:
         rank = 0 if (row.source or "openapi") == "openapi" else 1
         wildcards = sum(1 for seg in (row.path or "").split("/") if seg.startswith(":"))
-        return (rank, wildcards, -len(row.path or ""), row.id or 0)
+        spec = row.spec
+        scoped = 0 if ((spec.listener_ids if spec is not None else None) or (spec.backend_ids if spec is not None else None)) else 1
+        return (rank, wildcards, scoped, -len(row.path or ""), row.id or 0)
 
     schema_rows.sort(key=_schema_rank)
     schemas = []

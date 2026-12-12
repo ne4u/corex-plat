@@ -107,6 +107,7 @@ def extract_schemas_from_openapi(spec: dict) -> list[dict]:
                 for param in operation["parameters"]:
                     if isinstance(param, dict) and param.get("in") == "body" and "schema" in param:
                         content = {"application/json": {"schema": param["schema"]}}
+                        body_required = bool(param.get("required"))
                         break
 
             schema_ref = _json_media_schema(content)

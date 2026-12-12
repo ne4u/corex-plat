@@ -100,12 +100,20 @@ class ApiArmorSchemaLearner:
             return 0
 
         rotated_entries: list[dict[str, Any]] = []
+        switched = False
         if self._inode and stat.st_ino != self._inode:
             rotated_entries = read_rotated_tail(self.log_path, self._inode, self._offset)
             self._offset = 0
+            switched = True
         if stat.st_size < self._offset:
             self._offset = 0
         if stat.st_size == self._offset and not rotated_entries:
+            if switched:
+                self._inode = stat.st_ino
+                try:
+                    self._save_offset(stat.st_ino)
+                except OSError as exc:
+                    logger.error("Error persisting schema-learner offset: %s", exc)
             return 0
 
         entries: list[dict[str, Any]] = list(rotated_entries)

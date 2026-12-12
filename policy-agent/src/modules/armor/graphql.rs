@@ -52,6 +52,9 @@ pub fn analyze_named(query: &str, operation_name: Option<&str>) -> GraphqlAnalys
         Err(err) => {
             result.valid = false;
             result.error = err.to_string();
+            if result.error.contains("too deep") {
+                result.depth = MAX_PARSE_DEPTH.saturating_add(1);
+            }
             result.operation = risky_operation_guess(trimmed);
             return result;
         }
@@ -84,6 +87,9 @@ pub fn analyze_named(query: &str, operation_name: Option<&str>) -> GraphqlAnalys
     if let Err(err) = walk(&selected.root, 0, &doc.frags, &mut stack, &mut metrics) {
         result.valid = false;
         result.error = err.to_string();
+        if result.error.contains("too deep") {
+            result.depth = MAX_PARSE_DEPTH.saturating_add(1);
+        }
         result.operation = selected.kind.clone();
         result.operation_name = selected.name.clone().unwrap_or_default();
         return result;
@@ -736,6 +742,7 @@ mod tests {
         let analysis = analyze(&q);
         assert!(!analysis.valid);
         assert!(analysis.error.contains("deep"));
+        assert!(analysis.depth > 10);
     }
 
     #[test]

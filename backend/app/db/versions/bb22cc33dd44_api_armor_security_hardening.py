@@ -21,6 +21,37 @@ branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 
+def _backfill_body_required(conn) -> None:
+    """Keep existing required OpenAPI bodies required after the column default.
+
+    Rows whose spec cannot be read stay required. Learned rows stay optional.
+    """
+    conn.execute(sa.text("UPDATE api_schemas SET body_required = 1 WHERE source IS NULL OR source != 'learned'"))
+    try:
+        from app.services.api_armor_schemas import extract_schemas_from_openapi, parse_openapi_spec
+    except Exception:
+        return
+    specs = conn.execute(sa.text("SELECT id, spec FROM openapi_specs")).fetchall()
+    for spec_id, spec_text in specs:
+        if not spec_text:
+            continue
+        try:
+            parsed, _version = parse_openapi_spec(spec_text)
+            extracted = extract_schemas_from_openapi(parsed)
+        except Exception:
+            continue
+        for item in extracted:
+            if item.get("body_required"):
+                continue
+            conn.execute(
+                sa.text(
+                    "UPDATE api_schemas SET body_required = 0 "
+                    "WHERE spec_id = :sid AND upper(method) = :method AND path = :path"
+                ),
+                {"sid": spec_id, "method": item["method"], "path": item["path"]},
+            )
+
+
 def _mask(value: str) -> str:
     if not value or len(value) < 16:
         return "****"
@@ -38,6 +69,7 @@ def upgrade() -> None:
         sa.Column("body_required", sa.Boolean(), nullable=False, server_default=sa.false()),
     )
     conn = op.get_bind()
+    _backfill_body_required(conn)
     # Every existing value is plaintext, including 64-character hex strings.
     rows = conn.execute(sa.text("SELECT id, value FROM api_key_list_entries")).fetchall()
     for row in rows:

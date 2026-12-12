@@ -879,7 +879,9 @@ def get_api_key_list(
 class ApiKeyListUpdate(BaseModel):
     name: str | None = None
     description: str | None = None
-    entries: list[str] = Field(default_factory=list)
+    # Strings are new secrets or legacy masks. Objects may include the entry id
+    # so two keys that share a mask can be removed independently.
+    entries: list[Any] = Field(default_factory=list)
 
 
 @router.put("/api-armor/api-key-lists/{lid}", response_model=ApiKeyListResponse)
@@ -906,21 +908,31 @@ def update_api_key_list(
     if k_in.description is not None:
         key_list.description = k_in.description
 
-    # Displayed values are masks. Keep the stored digest when the client
-    # sends that mask back, and hash only genuinely new secrets.
+    # Keep a stored digest when the client sends its id or, for older
+    # clients, its display mask. Hash only genuinely new secrets.
     current = db.query(ApiKeyListEntry).filter(ApiKeyListEntry.list_id == key_list.id).all()
+    by_id = {entry.id: entry for entry in current}
     pools: dict[str, list] = {}
     for entry in current:
         pools.setdefault(entry.key_prefix or "****", []).append(entry)
     kept_ids: set[int] = set()
     fresh: list[str] = []
-    for raw in k_in.entries:
+    for item in k_in.entries:
+        entry_id = None
+        raw = item
+        if isinstance(item, dict):
+            entry_id = item.get("id")
+            raw = item.get("value") or ""
+        raw = str(raw)
+        if isinstance(entry_id, int) and entry_id in by_id:
+            kept_ids.add(entry_id)
+            continue
         pool = pools.get(raw)
         if pool:
             kept_ids.add(pool.pop(0).id)
         elif raw == "****" and pools.get("****"):
             kept_ids.add(pools["****"].pop(0).id)
-        else:
+        elif raw:
             fresh.append(raw)
     for entry in current:
         if entry.id not in kept_ids:
