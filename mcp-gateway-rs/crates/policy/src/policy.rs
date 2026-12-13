@@ -249,10 +249,7 @@ fn resolve_security_list(
                 .iter()
                 .any(|n| n.contains(&ip))
         }
-        "asn" => lists
-            .asn
-            .get(list_name)?
-            .contains(&normalize_asn(value)),
+        "asn" => lists.asn.get(list_name)?.contains(&normalize_asn(value)),
         "geo" => lists
             .geo
             .get(list_name)?
