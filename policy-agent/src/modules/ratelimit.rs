@@ -60,6 +60,7 @@ fn ceil_secs(d: Duration) -> u64 {
     d.as_secs() + u64::from(d.subsec_nanos() > 0)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RateDecision {
     Pass,
     /// Window tripped — caller maps the rule's action (deny/log/

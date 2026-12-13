@@ -273,6 +273,16 @@ def generate_log_formats(db: Session | None = None) -> str:
         f'"{k}":"{v}"' if not v.startswith("$") or True else f'"{k}":{v}'
         for k, v in fields.items()
     )
+    # Only suppress CSP/beacon stdout when Vector's coreX source is active
+    # and will write page_protect_events.jsonl. Without that pipeline the
+    # sampler falls back to dataplane stdout.
+    try:
+        from app.services.vector_pipeline import corex_source_enabled
+
+        pp_sidechannel = bool(db is not None and corex_source_enabled(db))
+    except Exception:
+        pp_sidechannel = False
+    stdout_if = "$cx_log_stdout" if pp_sidechannel else "$cx_log_write"
     # escape=none would emit raw bytes (faster, matches HAProxy's opaque
     # log strings) — use escape=json so binary/greased values stay valid.
     return (
@@ -281,11 +291,8 @@ def generate_log_formats(db: Session | None = None) -> str:
         # Vector keeps ingesting via syslog on :601 — same transport today.
         # `if=` gates on the $xngin_* suppression vars — the hasher's
         # `set-log-level silent` parity plus `no_log` rule suppression.
-        "access_log  syslog:server=vector:601,severity=info corex_json if=$cx_log_write;\n"
-        # Page Protect CSP/beacon bodies are ingested via Vector's JSONL side
-        # channel — skip duplicate stdout lines when those vars are populated
-        # ($cx_log_stdout already ANDs $cx_log_write).
-        "access_log  /dev/stdout corex_json if=$cx_log_stdout;"
+        "access_log  syslog:server=vector:601,facility=info corex_json if=$cx_log_write;\n"
+        f"access_log  /dev/stdout corex_json if={stdout_if};"
     )
 
 
@@ -846,8 +853,15 @@ class _GenCtx:
                 body_ids.add(lid)
                 resp_ids.add(lid)
 
-            if api_armor_on and (listener.options or {}).get("api_armor"):
-                body_ids.add(lid)
+            # Armor backend/path scopes do not require per-listener opt-in;
+            # any HTTP listener may route an in-scope request, so bodies
+            # must be available whenever Armor is enabled for those scopes.
+            if api_armor_on:
+                armor_scope = str(
+                    _get_setting(db, "api_armor_scope", str(settings.API_ARMOR_SCOPE))
+                ).lower()
+                if armor_scope in ("backend", "path") or (listener.options or {}).get("api_armor"):
+                    body_ids.add(lid)
 
             if (
                 req_fp_on
@@ -2520,20 +2534,30 @@ def generate_http_section(db: Session) -> str:
     ctx.http_maps.append(_block(
         'map "${xngin_log_silent}|${xngin_no_log}" $cx_log_write',
         "default  1;\n~1  0;"))
-    # Empty / "-" (Angie unset markers) → ok for stdout; any other payload
-    # means CSP/beacon content and should only go via Vector's side channel.
-    ctx.http_maps.append(_block(
-        'map "${xngin_csp_report}|${xngin_asset_beacon}" $cx_pp_sidechannel',
-        'default  0;\n'
-        '""  1;\n'
-        '"|"  1;\n'
-        '"-|-"  1;\n'
-        '"-|"  1;\n'
-        '"|-"  1;'))
-    ctx.http_maps.append(_block(
-        'map "${cx_log_write}${cx_pp_sidechannel}" $cx_log_stdout',
-        'default  0;\n'
-        '"11"  1;'))
+    # Page Protect stdout suppression maps are only useful when Vector's
+    # coreX source is writing the dedicated events file; otherwise the
+    # sampler still reads dataplane stdout.
+    try:
+        from app.services.vector_pipeline import corex_source_enabled
+
+        emit_pp_stdout_gate = corex_source_enabled(db)
+    except Exception:
+        emit_pp_stdout_gate = False
+    if emit_pp_stdout_gate:
+        # Empty / "-" (Angie unset markers) → ok for stdout; any other payload
+        # means CSP/beacon content and should only go via Vector's side channel.
+        ctx.http_maps.append(_block(
+            'map "${xngin_csp_report}|${xngin_asset_beacon}" $cx_pp_sidechannel',
+            'default  0;\n'
+            '""  1;\n'
+            '"|"  1;\n'
+            '"-|-"  1;\n'
+            '"-|"  1;\n'
+            '"|-"  1;'))
+        ctx.http_maps.append(_block(
+            'map "${cx_log_write}${cx_pp_sidechannel}" $cx_log_stdout',
+            'default  0;\n'
+            '"11"  1;'))
     listener_blocks = [generate_server_block(l, db, ctx) for l in listeners]
     # Maps collected during server generation must precede the servers.
     if ctx.http_maps:

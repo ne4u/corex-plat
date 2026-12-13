@@ -373,16 +373,12 @@ def prune_waf_log_file(max_lines: int | None = None) -> int:
 
     path = settings.POLICY_AGENT_LOG_PATH
     rotated = _rotated_path()
-    # ~512 bytes/line average — use size as a cheap prefilter before counting.
-    size_hint = max_lines * 512
 
     if not os.path.exists(path):
         # Live file missing but the rotated file is over the limit — the agent
         # is still appending to .1 (a previous reopen signal never landed).
         # Retry the signal so a fresh live file gets created.
-        if os.path.exists(rotated) and (
-            os.path.getsize(rotated) > size_hint and _count_lines(rotated) > max_lines
-        ):
+        if os.path.exists(rotated) and _count_lines(rotated) > max_lines:
             _signal_agent_reopen()
         return 0
 
@@ -390,9 +386,16 @@ def prune_waf_log_file(max_lines: int | None = None) -> int:
         state = _read_offsets()
         size = os.path.getsize(path)
         prev_size = int(state.get("live_size", 0))
-        if size <= size_hint:
-            return 0
-        if prev_size == size and int(state.get("live_line_estimate", 0)) <= max_lines:
+        # Skip a full re-read when the file has not grown and we already know
+        # it is under the line limit. Always count when size changed or we
+        # have no prior estimate — short lines can exceed max_lines well
+        # below any byte-based size hint.
+        if (
+            prev_size == size
+            and prev_size > 0
+            and int(state.get("live_line_estimate", 0)) > 0
+            and int(state.get("live_line_estimate", 0)) <= max_lines
+        ):
             return 0
         line_count = _count_lines(path)
         state["live_size"] = size

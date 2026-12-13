@@ -243,7 +243,11 @@ fn resolve_security_list(
     Some(match list_type {
         "network" => {
             let ip = value.parse::<IpAddr>().ok()?;
-            lists.network.get(list_name)?.iter().any(|n| n.contains(&ip))
+            lists
+                .network
+                .get(list_name)?
+                .iter()
+                .any(|n| n.contains(&ip))
         }
         "asn" => lists
             .asn

@@ -99,6 +99,7 @@ pub struct Rules {
     response: RulePhaseSet,
 }
 
+#[derive(Default)]
 struct RulePhaseSet {
     rules: Vec<CompiledSecurityRule>,
     order: HashMap<Option<i64>, Vec<usize>>,
@@ -235,8 +236,12 @@ impl RulePhaseSet {
     }
 
     fn indices(&self, listener: Option<i64>) -> &[usize] {
+        // Listeners without scoped rules still receive the global order
+        // (empty listener_ids). Falling back to None avoids skipping
+        // global block/allow rules on unindexed listeners.
         self.order
             .get(&listener)
+            .or_else(|| self.order.get(&None))
             .map(|v| v.as_slice())
             .unwrap_or(&[])
     }
@@ -525,7 +530,12 @@ fn compile_leaf(node: &Json) -> Option<CompiledLeaf> {
                 .and_then(Json::as_array)
                 .map(|vs| {
                     vs.iter()
-                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .filter_map(|v| match v {
+                            Json::String(s) => Some(s.clone()),
+                            Json::Number(n) => Some(n.to_string()),
+                            Json::Bool(b) => Some(b.to_string()),
+                            _ => None,
+                        })
                         .collect()
                 })
                 .unwrap_or_default();

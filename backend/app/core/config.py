@@ -340,6 +340,8 @@ class Settings(BaseSettings):
     PAGE_PROTECT_BEACON_JS_PATH: str = "/app/data/page-protect-beacon.js"
     # JSONL sink written by Vector — Page Protect sampler tails this file.
     PAGE_PROTECT_EVENTS_PATH: str = "/app/data/page_protect_events.jsonl"
+    # Rotate the Vector JSONL spool once it exceeds this size (bytes).
+    PAGE_PROTECT_EVENTS_MAX_BYTES: int = 8 * 1024 * 1024
     # Beacon Trust — IP trust via Page Protect beacon + Server-Timing cxid
     BEACON_TRUST_TTL_SECONDS: int = 900  # 15 min sliding window, refreshed on every request
     BEACON_CXID_TTL_SECONDS: int = 120  # 2 min cxid validity window (page load → beacon POST)

@@ -582,66 +582,6 @@ impl ValkeyClient {
         }
     }
 
-    /// Run multiple Lua scripts in one Redis pipeline (single round trip).
-    pub async fn script_pipeline(
-        &self,
-        items: &[(&redis::Script, Vec<String>, Vec<String>)],
-    ) -> Option<Vec<Vec<i64>>> {
-        if items.is_empty() {
-            return Some(vec![]);
-        }
-        if self.circuit_open() {
-            return None;
-        }
-        let mut conn = match self.connect().await {
-            Ok(c) => c,
-            Err(e) => {
-                self.mark_failure(e);
-                return None;
-            }
-        };
-        let mut pipe = redis::pipe();
-        for &(script, ref keys, ref args) in items {
-            let mut inv = script.prepare_invoke();
-            for k in keys {
-                inv.key(k);
-            }
-            for a in args {
-                inv.arg(a);
-            }
-            inv.add_command(&mut pipe);
-        }
-        match tokio::time::timeout(self.command_timeout, pipe.query_async::<Vec<Vec<i64>>>(&mut conn))
-            .await
-        {
-            Ok(Ok(v)) => {
-                self.mark_success();
-                Some(v)
-            }
-            Ok(Err(e)) => {
-                self.mark_failure(&e);
-                self.reset_connection().await;
-                None
-            }
-            Err(e) => {
-                self.mark_failure(e);
-                self.reset_connection().await;
-                None
-            }
-        }
-    }
-}
-
-/// One strict rate-limit check — used for batched Valkey evaluation.
-#[derive(Debug, Clone)]
-pub struct RateCheckSpec {
-    pub ns: Ns,
-    pub rule: String,
-    pub rate_key: String,
-    pub window_secs: u64,
-    pub events: u64,
-    pub limit: u64,
-    pub algorithm: crate::config::RateAlgorithm,
 }
 
 /// Runtime mutation replicated through Valkey. The state task applies it
@@ -1545,97 +1485,6 @@ impl SharedState {
         shared_decision(out)
     }
 
-    pub async fn rate_check_batch(&self, specs: &[RateCheckSpec]) -> Option<Vec<RateDecision>> {
-        if specs.is_empty() {
-            return Some(vec![]);
-        }
-        let mut invocations = Vec::with_capacity(specs.len());
-        for spec in specs {
-            invocations.push(self.rate_script_invoke(spec, "check")?);
-        }
-        let raw = self.inner.client.script_pipeline(&invocations)?;
-        let mut out = Vec::with_capacity(specs.len());
-        for v in raw {
-            out.push(shared_decision(parse_rate_result(&v))?);
-        }
-        Some(out)
-    }
-
-    fn rate_script_invoke(
-        &self,
-        spec: &RateCheckSpec,
-        mode: &str,
-    ) -> Option<(&'static redis::Script, Vec<String>, Vec<String>)> {
-        match spec.algorithm {
-            crate::config::RateAlgorithm::Sliding => {
-                static SCRIPT: OnceLock<redis::Script> = OnceLock::new();
-                let script = SCRIPT.get_or_init(|| redis::Script::new(SLIDING_RATE_LUA));
-                let (state_key, hash) = rate_state_key(
-                    spec.ns,
-                    &spec.rule,
-                    &spec.rate_key,
-                    crate::config::RateAlgorithm::Sliding,
-                );
-                let meta = rate_meta_key(&hash);
-                let idx = rate_index_key();
-                let member = format!("{}:{}:{}", now_ms(), cxid_suffix(), hash_prefix(&hash));
-                let metadata = json!({
-                    "ns": ns_str(spec.ns),
-                    "rule": &spec.rule,
-                    "key_hash": &hash,
-                    "algorithm": "sliding",
-                    "window_ms": spec.window_secs.max(1) * 1000,
-                })
-                .to_string();
-                let args = vec![
-                    mode.to_string(),
-                    (spec.window_secs.max(1) * 1000).to_string(),
-                    spec.limit.to_string(),
-                    member,
-                    metadata,
-                    hash,
-                ];
-                Some((
-                    script,
-                    vec![state_key, meta, idx],
-                    args,
-                ))
-            }
-            crate::config::RateAlgorithm::Gcra => {
-                static SCRIPT: OnceLock<redis::Script> = OnceLock::new();
-                let script = SCRIPT.get_or_init(|| redis::Script::new(GCRA_RATE_LUA));
-                let (state_key, hash) = rate_state_key(
-                    spec.ns,
-                    &spec.rule,
-                    &spec.rate_key,
-                    crate::config::RateAlgorithm::Gcra,
-                );
-                let meta = rate_meta_key(&hash);
-                let idx = rate_index_key();
-                let metadata = json!({
-                    "ns": ns_str(spec.ns),
-                    "rule": &spec.rule,
-                    "key_hash": &hash,
-                    "algorithm": "gcra",
-                })
-                .to_string();
-                let args = vec![
-                    mode.to_string(),
-                    (spec.window_secs.max(1) * 1000).to_string(),
-                    spec.events.to_string(),
-                    spec.limit.to_string(),
-                    metadata,
-                    hash,
-                ];
-                Some((
-                    script,
-                    vec![state_key, meta, idx],
-                    args,
-                ))
-            }
-        }
-    }
-
     async fn prune_sliding_rate_windows(&self) {
         let idx = rate_index_key();
         let members: Vec<String> = self
@@ -1835,6 +1684,10 @@ local metadata = ARGV[5]
 local hash = ARGV[6]
 local t = redis.call('TIME')
 local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+local cutoff = now - window
+-- Prune out-of-window hits on every check so enforcement never depends on
+-- the background index reconcile (which can drop live counters from the index).
+redis.call('ZREMRANGEBYSCORE', state, '-inf', '(' .. tostring(cutoff))
 local new_key = 0
 if mode ~= 'peek' then
     if redis.call('EXISTS', state) == 0 then
@@ -1850,6 +1703,7 @@ end
 local count = redis.call('ZCARD', state)
 if mode ~= 'peek' then
     redis.call('PEXPIRE', state, window + 1000)
+    -- Metadata/index only on key create; reconcile refreshes index TTL.
     if new_key == 1 then
         redis.call('SET', meta, metadata, 'PX', window + 10000)
         redis.call('ZADD', idx, now + window + 10000, hash)

@@ -159,12 +159,53 @@ def _process_entries(db: Session, entries: list[dict]) -> int:
     return stored
 
 
-def _sample_from_events_file(db: Session, force_recent: bool = False) -> int | None:
-    """Tail Vector's page_protect_events.jsonl. Returns None if file absent."""
+def _events_max_bytes() -> int:
+    return int(getattr(settings, "PAGE_PROTECT_EVENTS_MAX_BYTES", 8 * 1024 * 1024) or (8 * 1024 * 1024))
+
+
+def _rotate_events_file(live: str, state: dict) -> dict:
+    """Rename live JSONL to .1 once it exceeds the retention budget.
+
+    Mirrors the WAF sampler: rename preserves Vector's checksum fingerprint;
+    unread offsets carry into .1. The live file is recreated on Vector's next write.
+    """
+    rotated = live + ".1"
+    if not os.path.exists(live):
+        return state
+    try:
+        if os.path.getsize(live) <= _events_max_bytes():
+            return state
+    except OSError:
+        return state
+    try:
+        if os.path.exists(rotated):
+            os.remove(rotated)
+        os.rename(live, rotated)
+        state = {
+            "live": 0,
+            "live_ino": 0,
+            "rotated": int(state.get("live", 0)),
+            "rotated_ino": os.stat(rotated).st_ino,
+        }
+        logger.info("Rotated Page Protect events file to %s", rotated)
+    except OSError as exc:
+        logger.warning("Failed to rotate Page Protect events file: %s", exc)
+    return state
+
+
+def _sample_from_events_file(
+    db: Session, force_recent: bool = False
+) -> tuple[int, dict] | tuple[None, None]:
+    """Tail Vector's page_protect_events.jsonl.
+
+    Returns ``(stored, pending_offsets)`` or ``(None, None)`` if the file is
+    absent. Offsets are returned for the caller to persist only after a
+    successful DB commit.
+    """
     live = _events_path()
     rotated = live + ".1"
     if not os.path.exists(live) and not os.path.exists(rotated):
-        return None
+        return None, None
     if force_recent and os.path.exists(live):
         size = os.path.getsize(live)
         state = {"live": max(0, size - 262_144), "live_ino": 0, "rotated": 0, "rotated_ino": 0}
@@ -190,8 +231,8 @@ def _sample_from_events_file(db: Session, force_recent: bool = False) -> int | N
                     entries.append(entry)
             state[key] = f.tell()
         stored += _process_entries(db, entries)
-    tail_state.write_offsets(_events_offset_path(), state)
-    return stored
+    return stored, state
+
 
 
 def sample_csp_reports(force_recent: bool = False) -> int:
@@ -209,11 +250,12 @@ def sample_csp_reports(force_recent: bool = False) -> int:
         pp_settings = get_page_protect_settings(db)
         retention_days = pp_settings.get("report_retention_days", 7)
 
-        file_result = _sample_from_events_file(db, force_recent=force_recent)
-        if file_result is not None:
-            stored = file_result
+        file_stored, pending_offsets = _sample_from_events_file(db, force_recent=force_recent)
+        if file_stored is not None:
+            stored = file_stored
             max_ts = None
         else:
+            pending_offsets = None
             runtime = get_runtime()
             if not runtime.is_available():
                 logger.debug(
@@ -251,6 +293,17 @@ def sample_csp_reports(force_recent: bool = False) -> int:
         if stored:
             db.commit()
             logger.info("Stored %d CSP reports from Page Protect events", stored)
+        elif pending_offsets is not None:
+            # Advance the offset even when nothing was stored so we do not
+            # re-scan empty / non-CSP lines forever.
+            db.commit()
+
+        # Persist file offsets only after a successful commit so a failed
+        # transaction retries the same bytes on the next poll.
+        if pending_offsets is not None:
+            tail_state.write_offsets(_events_offset_path(), pending_offsets)
+            pending_offsets = _rotate_events_file(_events_path(), pending_offsets)
+            tail_state.write_offsets(_events_offset_path(), pending_offsets)
 
         # Prune old reports (throttled to once per hour)
         global _last_prune_at

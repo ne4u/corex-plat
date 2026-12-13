@@ -32,11 +32,100 @@ pub struct Waf {
 
 const DEFAULT_MAX_DECODED: usize = 1 << 20;
 
+/// Hash directive text plus the contents of any `Include` targets so a
+/// remote signature refresh that rewrites the same path invalidates the
+/// cached `Arc<ModSecurity>` even when the directive string is unchanged.
 fn profile_content_hash(directives: Option<&str>, conf_path: Option<&str>) -> Option<[u8; 32]> {
+    let mut hasher = Sha256::new();
     match (directives, conf_path) {
-        (Some(d), _) => Some(Sha256::digest(d.as_bytes()).into()),
-        (None, Some(p)) => Some(Sha256::digest(format!("file:{p}").as_bytes()).into()),
+        (Some(d), _) => {
+            hasher.update(d.as_bytes());
+            hash_include_targets(&mut hasher, d);
+            Some(hasher.finalize().into())
+        }
+        (None, Some(p)) => {
+            hasher.update(format!("file:{p}").as_bytes());
+            hash_path_contents(&mut hasher, p);
+            if let Ok(text) = std::fs::read_to_string(p) {
+                hash_include_targets(&mut hasher, &text);
+            }
+            Some(hasher.finalize().into())
+        }
         (None, None) => None,
+    }
+}
+
+fn hash_path_contents(hasher: &mut Sha256, path: &str) {
+    match std::fs::read(path) {
+        Ok(bytes) => hasher.update(&bytes),
+        Err(_) => hasher.update(path.as_bytes()),
+    }
+}
+
+fn hash_include_targets(hasher: &mut Sha256, directives: &str) {
+    for line in directives.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed
+            .strip_prefix("Include ")
+            .or_else(|| trimmed.strip_prefix("Include\t"))
+        else {
+            continue;
+        };
+        let path = rest.trim().trim_matches('"').trim_matches('\'');
+        if path.is_empty() {
+            continue;
+        }
+        if path.contains('*') || path.contains('?') || path.contains('[') {
+            if let Ok(paths) = glob_includes(path) {
+                for p in paths {
+                    hash_path_contents(hasher, &p);
+                }
+            } else {
+                hasher.update(path.as_bytes());
+            }
+        } else {
+            hash_path_contents(hasher, path);
+        }
+    }
+}
+
+fn glob_includes(pattern: &str) -> Result<Vec<String>, ()> {
+    // Minimal glob: expand a single trailing `*.conf` / `*` segment without
+    // pulling in an extra crate. Other patterns fall back to the pattern string.
+    let (dir, file_pat) = match pattern.rsplit_once('/') {
+        Some((d, f)) => (d, f),
+        None => (".", pattern),
+    };
+    let entries = std::fs::read_dir(dir).map_err(|_| ())?;
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if glob_match(file_pat, &name) {
+            out.push(entry.path().to_string_lossy().into_owned());
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+fn glob_match(pat: &str, name: &str) -> bool {
+    match pat.split_once('*') {
+        None => pat == name,
+        Some((pre, rest)) => {
+            if let Some((mid, suf)) = rest.split_once('*') {
+                // Only one `*` is supported cleanly; extra stars require
+                // prefix/suffix match with the middle ignored.
+                name.starts_with(pre)
+                    && name.ends_with(suf)
+                    && name.len() >= pre.len() + mid.len() + suf.len()
+                    && name[pre.len()..name.len() - suf.len()].contains(mid)
+            } else if rest.is_empty() {
+                name.starts_with(pre)
+            } else {
+                name.starts_with(pre) && name.ends_with(rest) && name.len() >= pre.len() + rest.len()
+            }
+        }
     }
 }
 
