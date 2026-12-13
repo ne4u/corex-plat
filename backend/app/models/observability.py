@@ -6,7 +6,7 @@ from .base import Base, utcnow
 class MetricSnapshot(Base):
     __tablename__ = "metric_snapshots"
 
-    id = Column(Integer, primary_key=True, index=True)
+    id = Column(Integer, primary_key=True)
     captured_at = Column(DateTime, default=utcnow, index=True)
     process_info = Column(JSON, nullable=True)
     stats = Column(JSON, nullable=True)  # list of HAProxy CSV stat rows

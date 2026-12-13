@@ -84,9 +84,13 @@ pub struct Armor {
     scope: String,
     path_res: Vec<Regex>,
     schemas: Vec<SchemaEntry>,
+    /// method → schema indexes into `schemas` for first-pass filtering.
+    schemas_by_method: HashMap<String, Vec<usize>>,
     policies: Vec<crate::config::AuthPolicyCfg>,
     key_lists: HashMap<i64, Vec<String>>,
     profiles: Vec<crate::config::ProfileCfg>,
+    /// `(METHOD, learning_path)` → profile index for O(1) lookup.
+    profiles_by_key: HashMap<(String, String), usize>,
     profiling: bool, // learning_enabled || schema_learning_enabled
     profiling_path: String,
     profiling_max_body: usize,
@@ -146,6 +150,21 @@ impl Armor {
                 .then(b.pattern.len().cmp(&a.pattern.len()))
                 .then(a.id.cmp(&b.id))
         });
+        let mut schemas_by_method: HashMap<String, Vec<usize>> = HashMap::new();
+        for (idx, entry) in schemas.iter().enumerate() {
+            schemas_by_method
+                .entry(entry.method.clone())
+                .or_default()
+                .push(idx);
+        }
+        let profiles = cfg.profiles.clone();
+        let mut profiles_by_key: HashMap<(String, String), usize> = HashMap::new();
+        for (idx, p) in profiles.iter().enumerate() {
+            if !p.learned {
+                continue;
+            }
+            profiles_by_key.insert((p.method.to_uppercase(), p.path.clone()), idx);
+        }
         let path_patterns_failed = !cfg.path_patterns.is_empty() && path_res.is_empty();
         let key_lists = cfg
             .api_key_lists
@@ -166,9 +185,11 @@ impl Armor {
             scope: cfg.scope.clone(),
             path_res,
             schemas,
+            schemas_by_method,
             policies: cfg.auth_policies.clone(),
             key_lists,
-            profiles: cfg.profiles.clone(),
+            profiles,
+            profiles_by_key,
             profiling,
             profiling_path: cfg.profiling_log_path.clone(),
             profiling_max_body: cfg.profile_log_max_body_bytes.max(1),
@@ -257,7 +278,12 @@ impl Armor {
         let mut unsupported_media = false;
         if !path_rejected {
             for method in &methods {
-                let Some(entry) = self.schemas.iter().find(|e| {
+                let idxs = self
+                    .schemas_by_method
+                    .get(&method.to_uppercase())
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                let Some(entry) = idxs.iter().map(|&i| &self.schemas[i]).find(|e| {
                     schema_applies(e, method, &path, listener_id, backend_id)
                 }) else {
                     continue;
@@ -383,11 +409,11 @@ impl Armor {
         let Ok(norm) = pathutil::learning_path(path) else {
             return (false, false);
         };
-        let Some(profile) = self.profiles.iter().find(|p| {
-            p.learned && p.method.eq_ignore_ascii_case(method) && p.path == norm
-        }) else {
+        let key = (method.to_uppercase(), norm);
+        let Some(&idx) = self.profiles_by_key.get(&key) else {
             return (false, false);
         };
+        let profile = &self.profiles[idx];
         let enforce = profile.enforcement.eq_ignore_ascii_case("enforce");
         let Some(dims) = profile.dimensions.as_object() else {
             return (false, enforce);
@@ -906,6 +932,7 @@ fn structural_shape(value: &Json, depth: u32, max_body: usize) -> Json {
 }
 
 fn enqueue_profiling_line(path: &str, max_bytes: u64, line: &str) -> std::io::Result<()> {
+    use std::io::Write;
     use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
     use std::sync::OnceLock;
     enum Cmd {
@@ -917,8 +944,40 @@ fn enqueue_profiling_line(path: &str, max_bytes: u64, line: &str) -> std::io::Re
         let _ = std::thread::Builder::new()
             .name("armor-profile-log".into())
             .spawn(move || {
-                while let Ok(Cmd::Line { path, max_bytes, line }) = rx.recv() {
-                    let _ = append_rotated(&path, max_bytes, &line);
+                let mut open: Option<(String, std::io::BufWriter<std::fs::File>, u64)> = None;
+                while let Ok(Cmd::Line {
+                    path,
+                    max_bytes,
+                    line,
+                }) = rx.recv()
+                {
+                    let mut batch = vec![line];
+                    let mut batch_path = path;
+                    let mut batch_max = max_bytes;
+                    while let Ok(Cmd::Line {
+                        path,
+                        max_bytes,
+                        line,
+                    }) = rx.try_recv()
+                    {
+                        if path != batch_path {
+                            // Different path — flush current batch first.
+                            let _ = write_profiling_batch(
+                                &mut open,
+                                &batch_path,
+                                batch_max,
+                                &batch,
+                            );
+                            batch.clear();
+                            batch_path = path;
+                            batch_max = max_bytes;
+                        }
+                        batch.push(line);
+                    }
+                    let _ = write_profiling_batch(&mut open, &batch_path, batch_max, &batch);
+                }
+                if let Some((_, mut w, _)) = open.take() {
+                    let _ = w.flush();
                 }
             });
         tx
@@ -930,13 +989,9 @@ fn enqueue_profiling_line(path: &str, max_bytes: u64, line: &str) -> std::io::Re
     };
     match tx.try_send(cmd) {
         Ok(()) => Ok(()),
-        // Keep rotation/append on the dedicated writer only. A sync spill here
-        // races with the writer and can clobber `{path}.1` before the profiler
-        // reads unread samples. Blocking send back-pressures the request
-        // briefly instead of opening a second append path.
-        Err(TrySendError::Full(cmd)) => tx.send(cmd).map_err(|err| {
-            std::io::Error::new(std::io::ErrorKind::Other, err.to_string())
-        }),
+        // Drop samples when the writer is saturated — profiling must not
+        // back-pressure request handling or race a second append path.
+        Err(TrySendError::Full(_)) => Ok(()),
         Err(TrySendError::Disconnected(_)) => Err(std::io::Error::new(
             std::io::ErrorKind::Other,
             "profiling log writer disconnected",
@@ -944,27 +999,65 @@ fn enqueue_profiling_line(path: &str, max_bytes: u64, line: &str) -> std::io::Re
     }
 }
 
-fn append_rotated(path: &str, max_bytes: u64, line: &str) -> std::io::Result<()> {
+fn write_profiling_batch(
+    open: &mut Option<(String, std::io::BufWriter<std::fs::File>, u64)>,
+    path: &str,
+    max_bytes: u64,
+    lines: &[String],
+) -> std::io::Result<()> {
     use std::io::Write;
-    if let Some(parent) = std::path::Path::new(path).parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o755));
+    if lines.is_empty() {
+        return Ok(());
+    }
+    let add: u64 = lines.iter().map(|l| l.len() as u64 + 1).sum();
+    let need_reopen = match open {
+        Some((p, _, size)) => p != path || (max_bytes > 0 && *size + add > max_bytes),
+        None => true,
+    };
+    if need_reopen {
+        if let Some((_, mut w, size)) = open.take() {
+            let _ = w.flush();
+            if max_bytes > 0 && size + add > max_bytes {
+                // Rotation is handled below after drop.
+                let _ = size;
             }
         }
-    }
-    if max_bytes > 0 {
-        if let Ok(meta) = std::fs::metadata(path) {
-            if meta.len().saturating_add(line.len() as u64 + 1) > max_bytes {
-                let _ = std::fs::rename(path, format!("{path}.1"));
+        if let Some(parent) = std::path::Path::new(path).parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ =
+                        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o755));
+                }
             }
         }
+        let mut size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+        if max_bytes > 0 && size + add > max_bytes && size > 0 {
+            let _ = std::fs::rename(path, format!("{path}.1"));
+            size = 0;
+        }
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)?;
+        *open = Some((path.to_string(), std::io::BufWriter::new(file), size));
     }
-    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
-    writeln!(file, "{line}")
+    if let Some((_, w, size)) = open.as_mut() {
+        for line in lines {
+            writeln!(w, "{line}")?;
+        }
+        w.flush()?;
+        *size += add;
+    }
+    Ok(())
+}
+
+fn append_rotated(path: &str, max_bytes: u64, line: &str) -> std::io::Result<()> {
+    // Test helper / sync path — keep open-writer semantics for unit tests.
+    let mut open = None;
+    write_profiling_batch(&mut open, path, max_bytes, &[line.to_string()])
 }
 
 fn looks_like_graphql_json(path: &str, body: &Json) -> bool {

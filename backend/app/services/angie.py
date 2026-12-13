@@ -273,6 +273,16 @@ def generate_log_formats(db: Session | None = None) -> str:
         f'"{k}":"{v}"' if not v.startswith("$") or True else f'"{k}":{v}'
         for k, v in fields.items()
     )
+    # Only suppress CSP/beacon stdout when Vector's coreX source is active
+    # and will write page_protect_events.jsonl. Without that pipeline the
+    # sampler falls back to dataplane stdout.
+    try:
+        from app.services.vector_pipeline import corex_source_enabled
+
+        pp_sidechannel = bool(db is not None and corex_source_enabled(db))
+    except Exception:
+        pp_sidechannel = False
+    stdout_if = "$cx_log_stdout" if pp_sidechannel else "$cx_log_write"
     # escape=none would emit raw bytes (faster, matches HAProxy's opaque
     # log strings) — use escape=json so binary/greased values stay valid.
     return (
@@ -281,8 +291,8 @@ def generate_log_formats(db: Session | None = None) -> str:
         # Vector keeps ingesting via syslog on :601 — same transport today.
         # `if=` gates on the $xngin_* suppression vars — the hasher's
         # `set-log-level silent` parity plus `no_log` rule suppression.
-        "access_log  syslog:server=vector:601,severity=info corex_json if=$cx_log_write;\n"
-        "access_log  /dev/stdout corex_json if=$cx_log_write;"
+        "access_log  syslog:server=vector:601,facility=info corex_json if=$cx_log_write;\n"
+        f"access_log  /dev/stdout corex_json if={stdout_if};"
     )
 
 
@@ -749,6 +759,148 @@ class _GenCtx:
                 and get_beacon_settings(db).get("trust_enabled"))
         except Exception:
             pass
+        try:
+            from app.services.waf_directives import waf_rule_index
+
+            self.waf_index = waf_rule_index(db)
+        except Exception:
+            self.waf_index = None
+        self._xngin_gates = self._build_xngin_gates(db)
+
+    def _build_xngin_gates(self, db: Session) -> tuple[set[int], set[int]]:
+        """Precompute per-listener xngin_body_inspect / xngin_response needs."""
+        from app.models.proxy import BackendRule
+        from app.models.routing import RateLimit, ResponseTransform
+        from app.models.security import SecurityRule
+        from app.services.page_protect import is_page_protect_enabled
+        from app.services.resp_transform import _matches_backend
+        from app.services.security_rules import expression_ast_is_response
+        from app.services.waf_directives import has_waf_for_listener
+
+        body_ids: set[int] = set()
+        resp_ids: set[int] = set()
+
+        listener_backends: dict[int, set[int]] = {}
+        for listener in db.query(Listener).filter(Listener.enabled.is_(True)).all():
+            bids: set[int] = set()
+            if listener.default_backend_id:
+                bids.add(listener.default_backend_id)
+            listener_backends[listener.id] = bids
+        for br in db.query(BackendRule).filter(BackendRule.enabled.is_(True)).all():
+            if br.listener_id in listener_backends:
+                listener_backends[br.listener_id].add(br.backend_id)
+
+        waf_ix = self.waf_index
+        api_armor_on = _truthy(
+            _get_setting(db, "api_armor_enabled", str(settings.API_ARMOR_ENABLED)),
+        )
+        req_fp_on = _truthy(_get_setting(db, "req_fp_enabled", str(settings.REQ_FP_ENABLED)))
+        req_fp_parse = _truthy(_get_setting(db, "req_fp_parse_body", str(settings.REQ_FP_PARSE_BODY)))
+        resp_tx_on = _truthy(
+            _get_setting(db, "resp_transform_enabled", str(settings.RESP_TRANSFORM_ENABLED)),
+        )
+
+        mask_backends: set[int] = set()
+        resp_tx_backends: set[int] = set()
+        query_detok = False
+        if resp_tx_on:
+            transforms = db.query(ResponseTransform).filter(ResponseTransform.enabled.is_(True)).all()
+            backends = list(self.backends.values())
+            for t in transforms:
+                for backend in backends:
+                    if _matches_backend(t, backend):
+                        resp_tx_backends.add(backend.id)
+                        if t.transform_type == "mask":
+                            mask_backends.add(backend.id)
+                            if t.detokenize_query:
+                                query_detok = True
+
+        sec_rules = db.query(SecurityRule).filter(SecurityRule.enabled.is_(True)).all()
+        resp_sec_by_listener: dict[int, bool] = {}
+        for rule in sec_rules:
+            if not expression_ast_is_response(rule.expression_ast):
+                continue
+            lids = list(rule.listener_ids or [])
+            targets = db.query(Listener).filter(Listener.enabled.is_(True)).all() if not lids else [
+                l for l in db.query(Listener).filter(Listener.enabled.is_(True)).all() if l.id in lids
+            ]
+            for listener in targets:
+                resp_sec_by_listener[listener.id] = True
+
+        rate_limits = db.query(RateLimit).filter(RateLimit.enabled.is_(True)).all()
+        pp_enabled = False
+        pp_policies = False
+        try:
+            from app.models.page_protect import PageProtectPolicy
+
+            pp_enabled = is_page_protect_enabled(db)
+            pp_policies = (
+                db.query(PageProtectPolicy.id)
+                .filter(PageProtectPolicy.enabled.is_(True))
+                .first()
+                is not None
+            )
+        except Exception:
+            pass
+
+        for listener in db.query(Listener).filter(Listener.enabled.is_(True)).all():
+            if (listener.mode or "http") != "http":
+                continue
+            lid = listener.id
+            bids = listener_backends.get(lid, set())
+
+            if has_waf_for_listener(db, lid, index=waf_ix):
+                body_ids.add(lid)
+                resp_ids.add(lid)
+
+            # Armor backend/path scopes do not require per-listener opt-in;
+            # any HTTP listener may route an in-scope request, so bodies
+            # must be available whenever Armor is enabled for those scopes.
+            if api_armor_on:
+                armor_scope = str(
+                    _get_setting(db, "api_armor_scope", str(settings.API_ARMOR_SCOPE))
+                ).lower()
+                if armor_scope in ("backend", "path") or (listener.options or {}).get("api_armor"):
+                    body_ids.add(lid)
+
+            if (
+                req_fp_on
+                and req_fp_parse
+                and not (listener.options or {}).get("api_armor")
+            ):
+                body_ids.add(lid)
+
+            if resp_tx_on and (bids & mask_backends or query_detok):
+                body_ids.add(lid)
+
+            if pp_enabled:
+                body_ids.add(lid)
+
+            if resp_sec_by_listener.get(lid):
+                resp_ids.add(lid)
+
+            for rl in rate_limits:
+                if not _matches_listener(rl, listener):
+                    continue
+                if (rl.limit_type or "") == "response_code":
+                    resp_ids.add(lid)
+                    break
+
+            if resp_tx_on and bids & resp_tx_backends:
+                resp_ids.add(lid)
+
+            if pp_enabled and pp_policies:
+                resp_ids.add(lid)
+
+        return body_ids, resp_ids
+
+    def listener_needs_body_inspect(self, listener: Listener) -> bool:
+        body_ids, _ = self._xngin_gates
+        return listener.id in body_ids
+
+    def listener_needs_response_hook(self, listener: Listener) -> bool:
+        _, resp_ids = self._xngin_gates
+        return listener.id in resp_ids
 
 
 def _cache_zone(backend_name: str) -> str:
@@ -1975,7 +2127,9 @@ def generate_server_block(listener: Listener, db: Session, ctx: "_GenCtx") -> st
     ctx.cur_listener_vars = [
         'xngin_var     listener_id  "' + str(listener.id) + '";',
         'xngin_var     listener_name "' + name + '";',
-        'xngin_var     waf_profile  "' + waf_profile_for_listener(listener.id, db) + '";',
+        'xngin_var     waf_profile  "'
+        + waf_profile_for_listener(listener.id, db, index=ctx.waf_index)
+        + '";',
     ]
     # API Armor per-listener opt-in — the agent's scope=listener gate
     # reads vars.api_armor from the NOTIFY (is_api_armor ACL parity).
@@ -1992,10 +2146,14 @@ def generate_server_block(listener: Listener, db: Session, ctx: "_GenCtx") -> st
         # policy agent's 5s tarpit hold finishes. Only opt into the
         # longer agent wait when a tarpit action is configured.
         lines.append("xngin_timeout  6s;")
-    lines += ctx.cur_listener_vars + [
-        "xngin_body_inspect  on;",
-        "xngin_response  on;",
-    ]
+    lines += list(ctx.cur_listener_vars)
+    # Gate body/response XNAP hooks — unconditional on forces a second
+    # agent RTT + response buffering even when the listener has no
+    # response-phase consumer / body inspector.
+    if ctx.listener_needs_body_inspect(listener):
+        lines.append("xngin_body_inspect  on;")
+    if ctx.listener_needs_response_hook(listener):
+        lines.append("xngin_response  on;")
 
     # TLS
     if listener.ssl_enabled:
@@ -2337,6 +2495,10 @@ def generate_http_section(db: Session) -> str:
         "server_tokens   off;",
         "keepalive_timeout  65;",
         "client_max_body_size  100m;",
+        # Server-side TLS session cache — tickets stay off per-listener for
+        # forward secrecy; returning clients still resume via this cache.
+        "ssl_session_cache   shared:SSL:50m;",
+        "ssl_session_timeout 1h;",
         "",
         generate_log_formats(db),
         "",
@@ -2372,6 +2534,30 @@ def generate_http_section(db: Session) -> str:
     ctx.http_maps.append(_block(
         'map "${xngin_log_silent}|${xngin_no_log}" $cx_log_write',
         "default  1;\n~1  0;"))
+    # Page Protect stdout suppression maps are only useful when Vector's
+    # coreX source is writing the dedicated events file; otherwise the
+    # sampler still reads dataplane stdout.
+    try:
+        from app.services.vector_pipeline import corex_source_enabled
+
+        emit_pp_stdout_gate = corex_source_enabled(db)
+    except Exception:
+        emit_pp_stdout_gate = False
+    if emit_pp_stdout_gate:
+        # Empty / "-" (Angie unset markers) → ok for stdout; any other payload
+        # means CSP/beacon content and should only go via Vector's side channel.
+        ctx.http_maps.append(_block(
+            'map "${xngin_csp_report}|${xngin_asset_beacon}" $cx_pp_sidechannel',
+            'default  0;\n'
+            '""  1;\n'
+            '"|"  1;\n'
+            '"-|-"  1;\n'
+            '"-|"  1;\n'
+            '"|-"  1;'))
+        ctx.http_maps.append(_block(
+            'map "${cx_log_write}${cx_pp_sidechannel}" $cx_log_stdout',
+            'default  0;\n'
+            '"11"  1;'))
     listener_blocks = [generate_server_block(l, db, ctx) for l in listeners]
     # Maps collected during server generation must precede the servers.
     if ctx.http_maps:
@@ -2532,9 +2718,9 @@ def write_config(
         # Invalidate the cached /config/status flag — applied files were just
         # rewritten, so a stale cached "unapplied" would linger until the TTL.
         try:
-            from .config import invalidate_config_status
+            from .config import mark_config_applied
 
-            invalidate_config_status()
+            mark_config_applied(db)
         except Exception:
             pass
         return config_text

@@ -581,6 +581,7 @@ impl ValkeyClient {
             }
         }
     }
+
 }
 
 /// Runtime mutation replicated through Valkey. The state task applies it
@@ -751,12 +752,12 @@ impl SharedState {
     }
 
     fn cache_trust_miss(&self, ip: IpAddr) {
-        // A hostile scan can otherwise turn the negative cache into an
-        // unbounded per-IP memory structure. Clearing at the cap briefly
-        // increases cold lookups but keeps memory bounded and preserves
-        // positive replicated trust entries.
+        // Bound memory under scan load: CLOCK-style eviction of one slot
+        // instead of wiping the whole negative cache at the cap.
         if self.inner.trust_misses.len() >= TRUST_MISS_CACHE_MAX {
-            self.inner.trust_misses.clear();
+            if let Some(evict) = self.inner.trust_misses.iter().next().map(|e| *e.key()) {
+                self.inner.trust_misses.remove(&evict);
+            }
         }
         self.inner.trust_misses.insert(
             ip,
@@ -1124,6 +1125,7 @@ impl SharedState {
         let mut sweep = redis::cmd("ZREMRANGEBYSCORE");
         sweep.arg(rate_index_key()).arg("-inf").arg(now_ms());
         let _ = self.inner.client.command::<i64>(&sweep).await;
+        self.prune_sliding_rate_windows().await;
         let now = Instant::now();
         self.inner.trust_misses.retain(|_, until| *until > now);
         self.inner.control_sent.retain(|_, until| *until > now);
@@ -1483,6 +1485,41 @@ impl SharedState {
         shared_decision(out)
     }
 
+    async fn prune_sliding_rate_windows(&self) {
+        let idx = rate_index_key();
+        let members: Vec<String> = self
+            .inner
+            .client
+            .command::<Vec<String>>(redis::cmd("ZRANGE").arg(&idx).arg(0).arg(-1))
+            .await
+            .unwrap_or_default();
+        if members.is_empty() {
+            return;
+        }
+        let now = now_ms();
+        for hash in members {
+            let meta_key = rate_meta_key(&hash);
+            let Some(meta) = self.inner.client.get(&meta_key).await else {
+                continue;
+            };
+            let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&meta) else {
+                continue;
+            };
+            if parsed.get("algorithm").and_then(|v| v.as_str()) != Some("sliding") {
+                continue;
+            }
+            let window_ms = parsed
+                .get("window_ms")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(60_000);
+            let state_key = format!("{PREFIX}:rl:{hash}");
+            let cutoff = now.saturating_sub(window_ms);
+            let mut prune = redis::cmd("ZREMRANGEBYSCORE");
+            prune.arg(&state_key).arg("-inf").arg(format!("({cutoff}"));
+            let _ = self.inner.client.command::<i64>(&prune).await;
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub async fn rate_hit(
         &self,
@@ -1550,6 +1587,7 @@ impl SharedState {
         let member = format!("{}:{}:{}", now_ms(), cxid_suffix(), hash_prefix(&hash));
         let metadata = json!({
             "ns": ns_str(ns), "rule": rule, "key_hash": hash, "algorithm": "sliding",
+            "window_ms": window_secs.max(1) * 1000,
         })
         .to_string();
         let args = vec![
@@ -1647,9 +1685,14 @@ local hash = ARGV[6]
 local t = redis.call('TIME')
 local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
 local cutoff = now - window
-redis.call('ZREMRANGEBYSCORE', idx, '-inf', now)
+-- Prune out-of-window hits on every check so enforcement never depends on
+-- the background index reconcile (which can drop live counters from the index).
 redis.call('ZREMRANGEBYSCORE', state, '-inf', '(' .. tostring(cutoff))
+local new_key = 0
 if mode ~= 'peek' then
+    if redis.call('EXISTS', state) == 0 then
+        new_key = 1
+    end
     local before = redis.call('ZCARD', state)
     if before > limit then
         local old = redis.call('ZRANGE', state, 0, 0)
@@ -1660,8 +1703,11 @@ end
 local count = redis.call('ZCARD', state)
 if mode ~= 'peek' then
     redis.call('PEXPIRE', state, window + 1000)
-    redis.call('SET', meta, metadata, 'PX', window + 10000)
-    redis.call('ZADD', idx, now + window + 10000, hash)
+    -- Metadata/index only on key create; reconcile refreshes index TTL.
+    if new_key == 1 then
+        redis.call('SET', meta, metadata, 'PX', window + 10000)
+        redis.call('ZADD', idx, now + window + 10000, hash)
+    end
 end
 if count > limit then
     local old = redis.call('ZRANGE', state, 0, 0)
@@ -1690,12 +1736,17 @@ local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
 local interval = window / math.max(events, 1)
 local burst_ms = math.max(0, capacity - 1) * interval
 local ttl = math.max(1000, math.ceil(window + burst_ms + 1000))
-redis.call('ZREMRANGEBYSCORE', idx, '-inf', now)
+local new_key = 0
+if mode ~= 'peek' and redis.call('EXISTS', state) == 0 then
+    new_key = 1
+end
 if events <= 0 or capacity <= 0 then
     if mode ~= 'peek' then
         redis.call('SET', state, now + window, 'PX', ttl)
-        redis.call('SET', meta, metadata, 'PX', ttl + 9000)
-        redis.call('ZADD', idx, now + ttl + 9000, hash)
+        if new_key == 1 then
+            redis.call('SET', meta, metadata, 'PX', ttl + 9000)
+            redis.call('ZADD', idx, now + ttl + 9000, hash)
+        end
     end
     return {1, math.max(1, math.ceil(window / 1000)), 0}
 end
@@ -1715,8 +1766,10 @@ if mode == 'hit' then
     local max_tat = now + burst_ms + interval
     if tat > max_tat then tat = max_tat end
     redis.call('SET', state, tat, 'PX', ttl)
-    redis.call('SET', meta, metadata, 'PX', ttl + 9000)
-    redis.call('ZADD', idx, now + ttl + 9000, hash)
+    if new_key == 1 then
+        redis.call('SET', meta, metadata, 'PX', ttl + 9000)
+        redis.call('ZADD', idx, now + ttl + 9000, hash)
+    end
     return {0, 0, 0}
 end
 local boundary = now + burst_ms
@@ -1728,7 +1781,7 @@ elseif mode == 'check' then
     tat = tat + interval
     redis.call('SET', state, tat, 'PX', ttl)
 end
-if mode == 'check' then
+if mode == 'check' and new_key == 1 then
     redis.call('SET', meta, metadata, 'PX', ttl + 9000)
     redis.call('ZADD', idx, now + ttl + 9000, hash)
 end

@@ -730,17 +730,13 @@ def _source_blocks(sources: dict[str, bool]) -> str:
     parts: list[str] = []
     if sources.get("corex"):
         parts.append(
-            "# coreX (HAProxy) request logs via TCP syslog.\n"
-            "# HAProxy emits a managed `log backend@vector_logs` line in the\n"
-            "# global section when this source is enabled. The `backend vector_logs`\n"
-            "# section uses `mode log` with `server vector vector:601` — HAProxy's\n"
-            "# `mode log` backends use TCP by default for server lines (and the\n"
-            "# `udp@` prefix requires an IP, not a hostname), so the Vector source\n"
-            "# listens on TCP to match.\n"
+            "# coreX (Angie) request logs via UDP syslog.\n"
+            "# Angie emits `access_log syslog:server=vector:601,...` — nginx-family\n"
+            "# syslog is UDP-only, so Vector must listen on UDP to receive lines.\n"
             "[sources.corex_syslog]\n"
             'type = "syslog"\n'
             'address = "0.0.0.0:601"\n'
-            'mode = "tcp"\n'
+            'mode = "udp"\n'
         )
     if sources.get("waf"):
         parts.append(
@@ -773,29 +769,23 @@ def _source_blocks(sources: dict[str, bool]) -> str:
 def _transform_blocks(sources: dict[str, bool]) -> str:
     parts: list[str] = []
     if sources.get("corex"):
-        parts.append(
-            "[transforms.haproxy_parse_json]\n"
-            'type = "remap"\n'
-            'inputs = ["corex_syslog"]\n'
-            f"source = '''{_HAPROXY_PARSE_JSON}'''\n"
-        )
-        parts.append(
-            "[transforms.decode_ja4]\n"
-            'type = "remap"\n'
-            'inputs = ["haproxy_parse_json"]\n'
-            f"source = '''{_DECODE_JA4}'''\n"
-        )
-        parts.append(
-            "[transforms.decode_req_fp]\n"
-            'type = "remap"\n'
-            'inputs = ["decode_ja4"]\n'
-            f"source = '''{_DECODE_REQ_FP}'''\n"
+        # Single remap: parse JSON + JA4 + req_fp + finalize (was four chained
+        # transforms; one hop cuts Vector remap overhead per access log line).
+        merged = (
+            _HAPROXY_PARSE_JSON.strip()
+            + "\n"
+            + _DECODE_JA4.strip()
+            + "\n"
+            + _DECODE_REQ_FP.strip()
+            + "\n"
+            + _HAPROXY_FINALIZE.strip()
+            + "\n"
         )
         parts.append(
             "[transforms.haproxy_finalize]\n"
             'type = "remap"\n'
-            'inputs = ["decode_req_fp"]\n'
-            f"source = '''{_HAPROXY_FINALIZE}'''\n"
+            'inputs = ["corex_syslog"]\n'
+            f"source = '''{merged}'''\n"
         )
     if sources.get("waf"):
         parts.append(
@@ -810,6 +800,26 @@ def _transform_blocks(sources: dict[str, bool]) -> str:
             'type = "remap"\n'
             'inputs = ["mcp_file"]\n'
             f"source = '''{_MCP_PARSE_JSON}'''\n"
+        )
+    if sources.get("corex"):
+        # Route CSP/beacon access-log lines to a dedicated file the Page
+        # Protect sampler tails — avoids scraping full Angie stdout via Docker.
+        parts.append(
+            "[transforms.page_protect_filter]\n"
+            'type = "filter"\n'
+            'inputs = ["haproxy_finalize"]\n'
+            "condition = '''\n"
+            '!(is_null(.csp_report) || .csp_report == "-" || .csp_report == "") '
+            '|| !(is_null(.asset_beacon) || .asset_beacon == "-" || .asset_beacon == "")\n'
+            "'''\n"
+        )
+        parts.append(
+            "[sinks.page_protect_file]\n"
+            'type = "file"\n'
+            'inputs = ["page_protect_filter"]\n'
+            'path = "/app/data/page_protect_events.jsonl"\n'
+            "[sinks.page_protect_file.encoding]\n"
+            'codec = "json"\n'
         )
     return "\n".join(parts)
 

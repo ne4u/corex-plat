@@ -168,17 +168,13 @@ _NON_CONFIG_PATHS: list[tuple[str, str]] = [
     # --- Cache flush (operational, no config change) ---
     ("POST", r"^/cache/\d+/clear$"),
     ("POST", r"^/cache/clear-all$"),
-    # --- API Armor runtime / observational data (not consumed by generators) ---
+    # --- API Armor observational / learning data (not in the policy bundle) ---
+    # Auth policies, schemas, and API key lists ARE emitted into the
+    # policy-agent bundle — those paths intentionally stay config-affecting
+    # so Apply becomes visible after edits.
     ("POST", r"^/api-armor/specs$"),
     ("DELETE", r"^/api-armor/specs/\d+$"),
-    ("PUT", r"^/api-armor/schemas/\d+$"),
     ("DELETE", r"^/api-armor/schemas/learned$"),
-    ("DELETE", r"^/api-armor/schemas/\d+$"),
-    ("POST", r"^/api-armor/auth-policies$"),
-    ("PUT", r"^/api-armor/auth-policies/\d+$"),
-    ("DELETE", r"^/api-armor/auth-policies/\d+$"),
-    ("POST", r"^/api-armor/api-key-lists$"),
-    ("DELETE", r"^/api-armor/api-key-lists/\d+$"),
     ("POST", r"^/api-armor/profiles/\d+/finalize$"),
     ("DELETE", r"^/api-armor/profiles/\d+$"),
     ("DELETE", r"^/api-armor/anomalies$"),

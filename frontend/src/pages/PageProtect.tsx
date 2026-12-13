@@ -6,6 +6,7 @@ import useApiList from '../hooks/useApiList'
 import Modal from '../components/Modal'
 import { Tabs, IconButton } from '../components/ui'
 import { useDateTime } from '../contexts/DateTimeContext'
+import { usePollWhenVisible } from '../hooks/usePollWhenVisible'
 
 interface PageProtectPolicy {
   id: number
@@ -190,10 +191,7 @@ export default function PageProtect() {
 
 function DashboardTab({ stats, reload }: { stats: PageProtectStats | null; reload: () => void }) {
   const { t } = useTranslation(['pages', 'common'])
-  useEffect(() => {
-    const iv = setInterval(reload, 15000)
-    return () => clearInterval(iv)
-  }, [reload])
+  usePollWhenVisible(reload, 15000)
 
   if (!stats) return <div className="text-muted-foreground">{t('pages:pageProtect.dashboard.loading')}</div>
 
@@ -272,11 +270,7 @@ function BaselineTab() {
     }
   }, [])
 
-  useEffect(() => {
-    load()
-    const iv = setInterval(load, 5000)
-    return () => clearInterval(iv)
-  }, [load])
+  usePollWhenVisible(load, 5000)
 
   const startBaseline = async () => {
     setLoading(true); setError('')

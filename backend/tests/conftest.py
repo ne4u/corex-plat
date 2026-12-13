@@ -49,7 +49,7 @@ from fastapi.testclient import TestClient
 # so a live TTL would serve stale "unapplied" results between a mutation and
 # the next get_config_status call. tests/services/test_config_status_cache.py
 # covers the cache mechanics explicitly.
-_config_service._CONFIG_STATUS_TTL = 0
+# Generation-based status: tests bump/invalidate via config service APIs.
 
 
 @pytest.fixture(autouse=True)

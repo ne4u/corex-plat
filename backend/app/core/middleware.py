@@ -6,6 +6,7 @@ import logging
 from fastapi import Request, Response
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import StreamingResponse
+from starlette.types import Scope
 
 from ..core.config import get_settings
 from ..services.audit import (
@@ -42,6 +43,27 @@ def _is_trusted_proxy(host: str | None) -> bool:
         return False
 
 
+def access_token_payload_from_scope(scope: Scope) -> dict | None:
+    """Decode the Bearer JWT once per HTTP request; cached on ``scope['state']``."""
+    state = scope.setdefault("state", {})
+    if "_access_token_payload" in state:
+        return state["_access_token_payload"]
+    payload = None
+    headers = {
+        k.decode("latin-1").lower(): v.decode("latin-1")
+        for k, v in scope.get("headers") or []
+    }
+    auth = headers.get("authorization")
+    if auth and auth.lower().startswith("bearer "):
+        payload = decode_access_token(auth.split(" ", 1)[1])
+    state["_access_token_payload"] = payload
+    return payload
+
+
+def access_token_payload(request: Request) -> dict | None:
+    return access_token_payload_from_scope(request.scope)
+
+
 def _get_forwarded_client(request: Request) -> str | None:
     if not _is_trusted_proxy(request.client.host if request.client else None):
         return None
@@ -55,15 +77,25 @@ def _get_forwarded_client(request: Request) -> str | None:
     return None
 
 
-class ProxyHeadersMiddleware(BaseHTTPMiddleware):
-    """Rewrite request.client from X-Forwarded-For/X-Real-IP when behind a trusted reverse proxy."""
+class ProxyHeadersMiddleware:
+    """Rewrite request.client from X-Forwarded-For/X-Real-IP when behind a trusted reverse proxy.
 
-    async def dispatch(self, request: Request, call_next):
-        forwarded = _get_forwarded_client(request)
-        if forwarded:
-            port = request.scope["client"][1] if request.scope.get("client") else 0
-            request.scope["client"] = (forwarded, port)
-        return await call_next(request)
+    Plain ASGI (not BaseHTTPMiddleware) to avoid an extra task per request.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            # Build a temporary Request only to reuse header helpers.
+            request = Request(scope, receive)
+            forwarded = _get_forwarded_client(request)
+            if forwarded:
+                port = scope["client"][1] if scope.get("client") else 0
+                scope = dict(scope)
+                scope["client"] = (forwarded, port)
+        await self.app(scope, receive, send)
 
 
 async def _buffer_response_body(response: StreamingResponse) -> bytes:
@@ -100,12 +132,9 @@ class AuditEventMiddleware(BaseHTTPMiddleware):
         if service_call:
             username = "mcp-service"
         else:
-            auth = request.headers.get("authorization")
-            if auth and auth.lower().startswith("bearer "):
-                token = auth.split(" ", 1)[1]
-                payload = decode_access_token(token)
-                if payload:
-                    username = payload.get("sub")
+            payload = access_token_payload(request)
+            if payload:
+                username = payload.get("sub")
 
         ip = request.client.host if request.client else None
 
@@ -161,7 +190,10 @@ class AuditEventMiddleware(BaseHTTPMiddleware):
             "config_change": config_change,
         }
         if not enqueue_audit_event(audit_data):
-            write_audit_event(audit_data)
+            # Offload sync DB/Valkey audit writes so the request path stays async.
+            import anyio
+
+            await anyio.to_thread.run_sync(write_audit_event, audit_data)
 
         if config_change:
             # Bust the cached /config/status flag so the next poll reflects

@@ -436,20 +436,22 @@ def test_derive_action_delete_api_schemas():
 
 
 def test_is_config_change_api_armor_runtime():
-    """API Armor runtime/observational data is not consumed by generators."""
+    """Observational Armor paths stay non-config; bundle inputs do not."""
     assert is_config_change("POST", "/api/v1/api-armor/specs") is False
     assert is_config_change("DELETE", "/api/v1/api-armor/specs/3") is False
-    assert is_config_change("PUT", "/api/v1/api-armor/schemas/3") is False
     assert is_config_change("DELETE", "/api/v1/api-armor/schemas/learned") is False
-    assert is_config_change("DELETE", "/api/v1/api-armor/schemas/3") is False
-    assert is_config_change("POST", "/api/v1/api-armor/auth-policies") is False
-    assert is_config_change("PUT", "/api/v1/api-armor/auth-policies/2") is False
-    assert is_config_change("DELETE", "/api/v1/api-armor/auth-policies/2") is False
-    assert is_config_change("POST", "/api/v1/api-armor/api-key-lists") is False
-    assert is_config_change("DELETE", "/api/v1/api-armor/api-key-lists/1") is False
     assert is_config_change("POST", "/api/v1/api-armor/profiles/4/finalize") is False
     assert is_config_change("DELETE", "/api/v1/api-armor/profiles/4") is False
     assert is_config_change("DELETE", "/api/v1/api-armor/anomalies") is False
+    # Schemas, auth policies, and API key lists are emitted into the
+    # policy-agent bundle — edits must surface Apply.
+    assert is_config_change("PUT", "/api/v1/api-armor/schemas/3") is True
+    assert is_config_change("DELETE", "/api/v1/api-armor/schemas/3") is True
+    assert is_config_change("POST", "/api/v1/api-armor/auth-policies") is True
+    assert is_config_change("PUT", "/api/v1/api-armor/auth-policies/2") is True
+    assert is_config_change("DELETE", "/api/v1/api-armor/auth-policies/2") is True
+    assert is_config_change("POST", "/api/v1/api-armor/api-key-lists") is True
+    assert is_config_change("DELETE", "/api/v1/api-armor/api-key-lists/1") is True
 
 
 def test_is_config_change_page_protect_observational():

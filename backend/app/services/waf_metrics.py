@@ -250,13 +250,14 @@ def _signal_agent_reopen() -> bool:
 
 def _ingest_file(path: str, offset: int, db: Session, reader: geoip2.database.Reader | None) -> int:
     """Ingest new lines from ``path`` starting at ``offset``; returns new offset."""
-    new_records = 0
     current_size = os.path.getsize(path)
     if current_size < offset:
         # File was replaced/truncated under us — start over. The missed tail
         # is only lost to the DB (Vector still tails the file itself).
         logger.warning("WAF log %s shrank below sampler offset %d; resuming at 0", path, offset)
         offset = 0
+    rows: list[WafMetric] = []
+    now = datetime.now(UTC).replace(tzinfo=None)
     with open(path, encoding="utf-8", errors="replace") as f:
         f.seek(offset)
         for line in f:
@@ -269,21 +270,22 @@ def _ingest_file(path: str, offset: int, db: Session, reader: geoip2.database.Re
             if not parsed.get("action") or parsed["action"] == "unknown":
                 continue
             parsed["country"] = _geo_country(parsed.get("client"), reader)
-            metric = WafMetric(
-                captured_at=datetime.now(UTC).replace(tzinfo=None),
-                action=parsed["action"],
-                rule_id=parsed.get("rule_id"),
-                severity=parsed.get("severity"),
-                msg=parsed.get("msg"),
-                client=parsed.get("client"),
-                country=parsed.get("country"),
-                uri=parsed.get("uri"),
+            rows.append(
+                WafMetric(
+                    captured_at=now,
+                    action=parsed["action"],
+                    rule_id=parsed.get("rule_id"),
+                    severity=parsed.get("severity"),
+                    msg=parsed.get("msg"),
+                    client=parsed.get("client"),
+                    country=parsed.get("country"),
+                    uri=parsed.get("uri"),
+                )
             )
-            db.add(metric)
-            new_records += 1
         new_offset = f.tell()
-    if new_records:
-        logger.info("Stored %d WAF events from %s", new_records, path)
+    if rows:
+        db.bulk_save_objects(rows)
+        logger.info("Stored %d WAF events from %s", len(rows), path)
     return new_offset
 
 
@@ -327,6 +329,8 @@ def sample_waf_metrics() -> None:
             except Exception:
                 pass
         if state is not None:
+            if os.path.exists(live):
+                state["live_size"] = os.path.getsize(live)
             _write_offsets(state)
         if db:
             try:
@@ -357,8 +361,7 @@ def prune_waf_log_file(max_lines: int | None = None) -> int:
     Never rewrites a file Vector is tailing: renaming preserves inode +
     content, so Vector's checksum fingerprint follows the file to its new
     name and the tail survives across rotations. policy-agent is then sent
-    SIGHUP — its config reload re-creates the application loggers and
-    re-opens ``log_file`` by name, producing a fresh live file.
+    SIGUSR1 so it reopens the event log without a CRS rebuild.
 
     Returns the number of lines moved to the rotated file (0 if the live
     file was within the limit or didn't exist).
@@ -380,11 +383,27 @@ def prune_waf_log_file(max_lines: int | None = None) -> int:
         return 0
 
     try:
+        state = _read_offsets()
+        size = os.path.getsize(path)
+        prev_size = int(state.get("live_size", 0))
+        # Skip a full re-read when the file has not grown and we already know
+        # it is under the line limit. Always count when size changed or we
+        # have no prior estimate — short lines can exceed max_lines well
+        # below any byte-based size hint.
+        if (
+            prev_size == size
+            and prev_size > 0
+            and int(state.get("live_line_estimate", 0)) > 0
+            and int(state.get("live_line_estimate", 0)) <= max_lines
+        ):
+            return 0
         line_count = _count_lines(path)
+        state["live_size"] = size
+        state["live_line_estimate"] = line_count
+        _write_offsets(state)
         if line_count <= max_lines:
             return 0
 
-        state = _read_offsets()
         # The not-yet-sampled tail (live offset .. EOF) moves to the rotated
         # file — carry the offset over so sample_waf_metrics drains it from
         # .1 instead of losing it.

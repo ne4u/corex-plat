@@ -5,12 +5,14 @@
 //!
 //! Transaction flow is the crs_waf example's: phases 1+2 on
 //! `http-request` streams, 3+4 on `http-response`, response bodies
-//! decoded under a cap, truncation fail-closed. Each listener's
-//! generated directives compile into an independent engine, so a vhost
-//! can run a tuned subset while another runs the full CRS tree.
+//! decoded under a cap, truncation fail-closed. Engines are deduplicated
+//! by sha256(directives) / conf_path so identical CRS trees share one
+//! `Arc<ModSecurity>` across listeners (and across reloads when reused).
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
+use sha2::{Digest, Sha256};
 use tracing::{info, warn};
 use xngin_rs::{Request, Value, Verdict};
 use zentinel_modsec::{Intervention, ModSecurity, Transaction};
@@ -18,7 +20,10 @@ use zentinel_modsec::{Intervention, ModSecurity, Transaction};
 use crate::config::PolicyBundle;
 
 pub struct Waf {
-    engines: HashMap<String, ModSecurity>,
+    engines: HashMap<String, Arc<ModSecurity>>,
+    /// sha256 of directives/conf key per profile name — enables Arc reuse
+    /// across reloads when content is unchanged.
+    content_hashes: HashMap<String, [u8; 32]>,
     default_profile: Option<String>,
     /// Decoded-size bound for coded response bodies (XNAP v2 carries wire
     /// bytes; decoded plaintext is unbounded without this).
@@ -27,33 +32,169 @@ pub struct Waf {
 
 const DEFAULT_MAX_DECODED: usize = 1 << 20;
 
+/// Hash directive text plus the contents of any `Include` targets so a
+/// remote signature refresh that rewrites the same path invalidates the
+/// cached `Arc<ModSecurity>` even when the directive string is unchanged.
+fn profile_content_hash(directives: Option<&str>, conf_path: Option<&str>) -> Option<[u8; 32]> {
+    let mut hasher = Sha256::new();
+    match (directives, conf_path) {
+        (Some(d), _) => {
+            hasher.update(d.as_bytes());
+            hash_include_targets(&mut hasher, d);
+            Some(hasher.finalize().into())
+        }
+        (None, Some(p)) => {
+            hasher.update(format!("file:{p}").as_bytes());
+            hash_path_contents(&mut hasher, p);
+            if let Ok(text) = std::fs::read_to_string(p) {
+                hash_include_targets(&mut hasher, &text);
+            }
+            Some(hasher.finalize().into())
+        }
+        (None, None) => None,
+    }
+}
+
+fn hash_path_contents(hasher: &mut Sha256, path: &str) {
+    match std::fs::read(path) {
+        Ok(bytes) => hasher.update(&bytes),
+        Err(_) => hasher.update(path.as_bytes()),
+    }
+}
+
+fn hash_include_targets(hasher: &mut Sha256, directives: &str) {
+    for line in directives.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed
+            .strip_prefix("Include ")
+            .or_else(|| trimmed.strip_prefix("Include\t"))
+        else {
+            continue;
+        };
+        let path = rest.trim().trim_matches('"').trim_matches('\'');
+        if path.is_empty() {
+            continue;
+        }
+        if path.contains('*') || path.contains('?') || path.contains('[') {
+            if let Ok(paths) = glob_includes(path) {
+                for p in paths {
+                    hash_path_contents(hasher, &p);
+                }
+            } else {
+                hasher.update(path.as_bytes());
+            }
+        } else {
+            hash_path_contents(hasher, path);
+        }
+    }
+}
+
+fn glob_includes(pattern: &str) -> Result<Vec<String>, ()> {
+    // Minimal glob: expand a single trailing `*.conf` / `*` segment without
+    // pulling in an extra crate. Other patterns fall back to the pattern string.
+    let (dir, file_pat) = match pattern.rsplit_once('/') {
+        Some((d, f)) => (d, f),
+        None => (".", pattern),
+    };
+    let entries = std::fs::read_dir(dir).map_err(|_| ())?;
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if glob_match(file_pat, &name) {
+            out.push(entry.path().to_string_lossy().into_owned());
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+fn glob_match(pat: &str, name: &str) -> bool {
+    match pat.split_once('*') {
+        None => pat == name,
+        Some((pre, rest)) => {
+            if let Some((mid, suf)) = rest.split_once('*') {
+                // Only one `*` is supported cleanly; extra stars require
+                // prefix/suffix match with the middle ignored.
+                name.starts_with(pre)
+                    && name.ends_with(suf)
+                    && name.len() >= pre.len() + mid.len() + suf.len()
+                    && name[pre.len()..name.len() - suf.len()].contains(mid)
+            } else if rest.is_empty() {
+                name.starts_with(pre)
+            } else {
+                name.starts_with(pre) && name.ends_with(rest) && name.len() >= pre.len() + rest.len()
+            }
+        }
+    }
+}
+
 impl Waf {
     /// Build engines from the bundle. Unknown/absent profiles are fine —
     /// engine_for fails closed per request, which is the safe side for a
     /// WAF that can't find its rules.
     pub fn load(bundle: &PolicyBundle) -> anyhow::Result<Self> {
-        let mut engines = HashMap::new();
-        for (name, prof) in &bundle.waf_profiles {
-            let engine = match (&prof.directives, &prof.conf_path) {
-                (Some(d), _) => ModSecurity::from_string(d),
-                (None, Some(p)) => ModSecurity::from_file(p),
-                (None, None) => {
-                    warn!("waf profile '{name}': no directives or conf_path");
-                    continue;
-                }
-            };
-            match engine {
-                Ok(m) => {
-                    info!("waf profile '{name}': {} rules", m.rule_count());
-                    engines.insert(name.clone(), m);
-                }
-                Err(e) => {
-                    warn!("waf profile '{name}' failed to load: {e}");
+        Self::load_reusing(bundle, None)
+    }
+
+    /// Like [`load`], but reuses unchanged `Arc<ModSecurity>` instances
+    /// from `previous` when the directive/conf content hash matches.
+    pub fn load_reusing(
+        bundle: &PolicyBundle,
+        previous: Option<&Waf>,
+    ) -> anyhow::Result<Self> {
+        let mut prev_by_hash: HashMap<[u8; 32], Arc<ModSecurity>> = HashMap::new();
+        if let Some(prev) = previous {
+            for (name, eng) in &prev.engines {
+                if let Some(h) = prev.content_hashes.get(name) {
+                    prev_by_hash.entry(*h).or_insert_with(|| Arc::clone(eng));
                 }
             }
         }
+
+        let mut by_hash: HashMap<[u8; 32], Arc<ModSecurity>> = HashMap::new();
+        let mut engines = HashMap::new();
+        let mut hashes = HashMap::new();
+        for (name, prof) in &bundle.waf_profiles {
+            let Some(hash) =
+                profile_content_hash(prof.directives.as_deref(), prof.conf_path.as_deref())
+            else {
+                warn!("waf profile '{name}': no directives or conf_path");
+                continue;
+            };
+
+            let engine = if let Some(shared) = by_hash.get(&hash) {
+                Arc::clone(shared)
+            } else if let Some(shared) = prev_by_hash.get(&hash) {
+                info!("waf profile '{name}': reusing compiled engine (hash match)");
+                let shared = Arc::clone(shared);
+                by_hash.insert(hash, Arc::clone(&shared));
+                shared
+            } else {
+                let compiled = match (&prof.directives, &prof.conf_path) {
+                    (Some(d), _) => ModSecurity::from_string(d),
+                    (None, Some(p)) => ModSecurity::from_file(p),
+                    (None, None) => unreachable!("hash requires source"),
+                };
+                match compiled {
+                    Ok(m) => {
+                        info!("waf profile '{name}': {} rules", m.rule_count());
+                        let shared = Arc::new(m);
+                        by_hash.insert(hash, Arc::clone(&shared));
+                        shared
+                    }
+                    Err(e) => {
+                        warn!("waf profile '{name}' failed to load: {e}");
+                        continue;
+                    }
+                }
+            };
+            hashes.insert(name.clone(), hash);
+            engines.insert(name.clone(), engine);
+        }
         Ok(Self {
             engines,
+            content_hashes: hashes,
             default_profile: bundle.waf_default_profile.clone(),
             max_decoded: DEFAULT_MAX_DECODED,
         })
@@ -72,7 +213,7 @@ impl Waf {
             .or_else(|| self.default_profile.clone())
             .ok_or_else(|| "no waf_profile var and no default profile".to_string())?;
         match self.engines.get(&name) {
-            Some(m) => Ok((name, m)),
+            Some(m) => Ok((name, m.as_ref())),
             None => Err(format!("unknown waf profile '{name}'")),
         }
     }

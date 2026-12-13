@@ -7,7 +7,7 @@ from .base import Base, utcnow
 class AuditEvent(Base):
     __tablename__ = "audit_events"
 
-    id = Column(Integer, primary_key=True, index=True)
+    id = Column(Integer, primary_key=True)
     created_at = Column(DateTime, default=utcnow, index=True)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
     username = Column(String, nullable=True)

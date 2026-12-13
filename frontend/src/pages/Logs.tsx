@@ -9,6 +9,7 @@ import { decodeJa4 } from '../lib/ja4'
 import { computePopoverPosition } from '../lib/popover'
 import { Tabs } from '../components/ui'
 import { useDateTime } from '../contexts/DateTimeContext'
+import { usePollWhenVisible } from '../hooks/usePollWhenVisible'
 
 interface LogLine {
   raw: string
@@ -102,12 +103,7 @@ export default function Logs() {
     }
   }
 
-  useEffect(() => {
-    if (tab !== 'live') return
-    loadLogs()
-    const id = setInterval(loadLogs, 5000)
-    return () => clearInterval(id)
-  }, [tab, logLimit])
+  usePollWhenVisible(loadLogs, 5000, tab === 'live')
 
   const actionColor = (action: string | undefined): string => {
     if (!action) return 'text-muted-foreground'

@@ -19,6 +19,9 @@
 //! any leaf touching an http.response.* field makes the whole rule run
 //! on `http-response` streams.
 
+use std::collections::HashMap;
+
+use ipnet::IpNet;
 use regex::Regex;
 use serde_json::Value as Json;
 use xngin_rs::{Request, Value, Verdict};
@@ -88,6 +91,186 @@ impl Val {
     }
 }
 
+/// Bundle-load compiled view of security rules: AST with embedded regex/CIDR,
+/// request/response split, and per-listener evaluation order.
+#[derive(Default)]
+pub struct Rules {
+    request: RulePhaseSet,
+    response: RulePhaseSet,
+}
+
+#[derive(Default)]
+struct RulePhaseSet {
+    rules: Vec<CompiledSecurityRule>,
+    order: HashMap<Option<i64>, Vec<usize>>,
+}
+
+struct CompiledSecurityRule {
+    cfg: SecurityRuleCfg,
+    ast: CompiledAst,
+    is_response: bool,
+}
+
+#[derive(Clone)]
+enum CompiledAst {
+    And(Vec<CompiledAst>),
+    Or(Vec<CompiledAst>),
+    Not(Box<CompiledAst>),
+    Leaf(CompiledLeaf),
+}
+
+#[derive(Clone)]
+enum CompiledLeaf {
+    Literal(bool),
+    BoolField {
+        field: Box<str>,
+        negated: bool,
+    },
+    Exists {
+        field: Box<str>,
+        negated: bool,
+    },
+    Compare {
+        field: Box<str>,
+        op: CompareOp,
+        expected: CompareExpected,
+        negated: bool,
+    },
+    InLiterals {
+        field: Box<str>,
+        values: Vec<String>,
+        negated: bool,
+    },
+    InList {
+        field: Box<str>,
+        list_type: Box<str>,
+        list_name: Box<str>,
+        negated: bool,
+    },
+}
+
+#[derive(Clone, Copy)]
+enum CompareOp {
+    Eq,
+    Ne,
+    Gt,
+    Lt,
+    Ge,
+    Le,
+    Regex,
+    NotRegex,
+    Contains,
+    StartsWith,
+    EndsWith,
+    InNet,
+}
+
+#[derive(Clone)]
+enum CompareExpected {
+    Bool(bool),
+    Int(i64),
+    Str(String),
+    Regex(Regex),
+    IpNet(IpNet),
+}
+
+impl Rules {
+    pub fn load(rules: &[SecurityRuleCfg]) -> Self {
+        let mut request_rules = Vec::new();
+        let mut response_rules = Vec::new();
+        let mut sorted: Vec<&SecurityRuleCfg> = rules.iter().filter(|r| r.enabled).collect();
+        sorted.sort_by_key(|r| r.priority);
+        for rule in sorted {
+            let is_response = ast_is_response(&rule.expression_ast);
+            let Some(ast) = compile_ast(&rule.expression_ast) else {
+                continue;
+            };
+            let compiled = CompiledSecurityRule {
+                cfg: rule.clone(),
+                ast,
+                is_response,
+            };
+            if is_response {
+                response_rules.push(compiled);
+            } else {
+                request_rules.push(compiled);
+            }
+        }
+        Self {
+            request: RulePhaseSet::build(request_rules),
+            response: RulePhaseSet::build(response_rules),
+        }
+    }
+}
+
+impl RulePhaseSet {
+    fn build(rules: Vec<CompiledSecurityRule>) -> Self {
+        let mut listener_ids: HashMap<i64, ()> = HashMap::new();
+        for r in &rules {
+            for &id in &r.cfg.listener_ids {
+                listener_ids.insert(id, ());
+            }
+        }
+        let mut order = HashMap::new();
+        order.insert(None, Self::indices_for(&rules, None));
+        for &id in listener_ids.keys() {
+            order.insert(Some(id), Self::indices_for(&rules, Some(id)));
+        }
+        Self { rules, order }
+    }
+
+    fn indices_for(rules: &[CompiledSecurityRule], listener: Option<i64>) -> Vec<usize> {
+        let mut global = Vec::new();
+        let mut scoped = Vec::new();
+        for (i, r) in rules.iter().enumerate() {
+            if !in_scope(&r.cfg, listener) {
+                continue;
+            }
+            if r.cfg.listener_ids.is_empty() {
+                global.push(i);
+            } else {
+                scoped.push(i);
+            }
+        }
+        merge_priority_indices(rules, global, scoped)
+    }
+
+    fn indices(&self, listener: Option<i64>) -> &[usize] {
+        // Listeners without scoped rules still receive the global order
+        // (empty listener_ids). Falling back to None avoids skipping
+        // global block/allow rules on unindexed listeners.
+        self.order
+            .get(&listener)
+            .or_else(|| self.order.get(&None))
+            .map(|v| v.as_slice())
+            .unwrap_or(&[])
+    }
+}
+
+fn merge_priority_indices(
+    rules: &[CompiledSecurityRule],
+    mut global: Vec<usize>,
+    mut scoped: Vec<usize>,
+) -> Vec<usize> {
+    let mut out = Vec::with_capacity(global.len() + scoped.len());
+    let mut gi = 0;
+    let mut si = 0;
+    while gi < global.len() && si < scoped.len() {
+        let gp = rules[global[gi]].cfg.priority;
+        let sp = rules[scoped[si]].cfg.priority;
+        if gp <= sp {
+            out.push(global[gi]);
+            gi += 1;
+        } else {
+            out.push(scoped[si]);
+            si += 1;
+        }
+    }
+    out.extend_from_slice(&global[gi..]);
+    out.extend_from_slice(&scoped[si..]);
+    out
+}
+
 #[derive(Default)]
 pub struct RuleEngine;
 
@@ -115,8 +298,39 @@ impl RuleEngine {
         None
     }
 
+    /// Evaluate using a precompiled [`Rules`] snapshot (preferred hot path).
+    pub fn evaluate_compiled<'a>(
+        compiled: &'a Rules,
+        listener_id: Option<i64>,
+        req: &Request,
+        ctx: &RuleCtx<'_>,
+    ) -> Option<(&'a SecurityRuleCfg, RuleHit)> {
+        for &idx in compiled.request.indices(listener_id) {
+            let rule = &compiled.request.rules[idx];
+            if !eval_compiled(&rule.ast, req, ctx, false) {
+                continue;
+            }
+            return Some((&rule.cfg, hit_of(&rule.cfg)));
+        }
+        None
+    }
+
     /// Response-phase rules — evaluated on `http-response` streams.
-    /// Only terminal actions apply (block/allow/redirect).
+    /// True when any enabled response-phase rule in scope references
+    /// ``ip.beacon_trusted`` (avoids cold Valkey trust lookups otherwise).
+    pub fn response_rules_need_beacon_trusted(
+        rules: &[SecurityRuleCfg],
+        listener_id: Option<i64>,
+    ) -> bool {
+        rules.iter().any(|r| {
+            r.enabled
+                && in_scope(r, listener_id)
+                && ast_is_response(&r.expression_ast)
+                && ast_references_field(&r.expression_ast, "ip.beacon_trusted")
+        })
+    }
+
+    /// Response-phase rules — evaluated on `http-response` streams.
     pub fn evaluate_response<'a>(
         rules: &'a [SecurityRuleCfg],
         listener_id: Option<i64>,
@@ -130,6 +344,22 @@ impl RuleEngine {
                 continue;
             }
             return Some((rule, hit_of(rule)));
+        }
+        None
+    }
+
+    pub fn evaluate_response_compiled<'a>(
+        compiled: &'a Rules,
+        listener_id: Option<i64>,
+        req: &Request,
+        ctx: &RuleCtx<'_>,
+    ) -> Option<(&'a SecurityRuleCfg, RuleHit)> {
+        for &idx in compiled.response.indices(listener_id) {
+            let rule = &compiled.response.rules[idx];
+            if !eval_compiled(&rule.ast, req, ctx, true) {
+                continue;
+            }
+            return Some((&rule.cfg, hit_of(&rule.cfg)));
         }
         None
     }
@@ -183,7 +413,7 @@ fn hit_of(rule: &SecurityRuleCfg) -> RuleHit {
 
 /// A rule runs at response phase when any leaf resolves to a
 /// response-time field — same derivation as the backend's translate().
-fn ast_is_response(ast: &Json) -> bool {
+pub fn ast_is_response(ast: &Json) -> bool {
     let t = ast.get("type").and_then(Json::as_str).unwrap_or("");
     match t {
         "and" | "or" => ast
@@ -198,14 +428,277 @@ fn ast_is_response(ast: &Json) -> bool {
     }
 }
 
+fn ast_references_field(ast: &Json, field: &str) -> bool {
+    let t = ast.get("type").and_then(Json::as_str).unwrap_or("");
+    match t {
+        "and" | "or" => ast
+            .get("children")
+            .and_then(Json::as_array)
+            .is_some_and(|c| c.iter().any(|n| ast_references_field(n, field))),
+        "not" => ast
+            .get("child")
+            .is_some_and(|c| ast_references_field(c, field)),
+        _ => ast.get("field").and_then(Json::as_str) == Some(field),
+    }
+}
+
+/// True when any leaf references ``ip.beacon_trusted``.
+pub fn ast_mentions_beacon(ast: &Json) -> bool {
+    let t = ast.get("type").and_then(Json::as_str).unwrap_or("");
+    match t {
+        "and" | "or" => ast
+            .get("children")
+            .and_then(Json::as_array)
+            .is_some_and(|c| c.iter().any(ast_mentions_beacon)),
+        "not" => ast.get("child").is_some_and(ast_mentions_beacon),
+        _ => ast
+            .get("field")
+            .and_then(Json::as_str)
+            .is_some_and(|f| f == "ip.beacon_trusted"),
+    }
+}
+
 // ------------------------------------------------------------------
 // AST evaluation (evaluate / evaluate_leaf parity)
 // ------------------------------------------------------------------
 
 /// Evaluate a bare AST node — public so the rate-limiter's `advanced`
-/// gate can reuse the same evaluator/fields as security rules.
+/// gate and risk scoring can reuse the same evaluator/fields as rules.
 pub fn eval_ast(node: &Json, req: &Request, ctx: &RuleCtx<'_>, response: bool) -> bool {
+    if let Some(ast) = compile_ast(node) {
+        return eval_compiled(&ast, req, ctx, response);
+    }
     eval(node, req, ctx, response)
+}
+
+fn compile_ast(node: &Json) -> Option<CompiledAst> {
+    let t = node.get("type").and_then(Json::as_str).unwrap_or("");
+    match t {
+        "and" => {
+            let children = node.get("children").and_then(Json::as_array)?;
+            let mut out = Vec::with_capacity(children.len());
+            for c in children {
+                out.push(compile_ast(c)?);
+            }
+            Some(CompiledAst::And(out))
+        }
+        "or" => {
+            let children = node.get("children").and_then(Json::as_array)?;
+            let mut out = Vec::with_capacity(children.len());
+            for c in children {
+                out.push(compile_ast(c)?);
+            }
+            Some(CompiledAst::Or(out))
+        }
+        "not" => {
+            let child = node.get("child")?;
+            Some(CompiledAst::Not(Box::new(compile_ast(child)?)))
+        }
+        _ => compile_leaf(node).map(CompiledAst::Leaf),
+    }
+}
+
+fn compile_leaf(node: &Json) -> Option<CompiledLeaf> {
+    let t = node.get("type").and_then(Json::as_str).unwrap_or("");
+    let negated = node.get("negated").and_then(Json::as_bool).unwrap_or(false);
+    let field = node.get("field").and_then(Json::as_str).unwrap_or("");
+    match t {
+        "literal" => Some(CompiledLeaf::Literal(
+            node.get("value").and_then(Json::as_bool).unwrap_or(false),
+        )),
+        "bool_field" => Some(CompiledLeaf::BoolField {
+            field: field.into(),
+            negated,
+        }),
+        "exists" => Some(CompiledLeaf::Exists {
+            field: field.into(),
+            negated,
+        }),
+        "compare" => {
+            let op = parse_compare_op(node.get("op").and_then(Json::as_str).unwrap_or(""))?;
+            let expected = compile_expected(op, node.get("value").cloned().unwrap_or(Json::Null))?;
+            Some(CompiledLeaf::Compare {
+                field: field.into(),
+                op,
+                expected,
+                negated,
+            })
+        }
+        "in_literals" => {
+            let values = node
+                .get("values")
+                .and_then(Json::as_array)
+                .map(|vs| {
+                    vs.iter()
+                        .filter_map(|v| match v {
+                            Json::String(s) => Some(s.clone()),
+                            Json::Number(n) => Some(n.to_string()),
+                            Json::Bool(b) => Some(b.to_string()),
+                            _ => None,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            Some(CompiledLeaf::InLiterals {
+                field: field.into(),
+                values,
+                negated,
+            })
+        }
+        "in_list" => Some(CompiledLeaf::InList {
+            field: field.into(),
+            list_type: node
+                .get("list_type")
+                .and_then(Json::as_str)
+                .unwrap_or("")
+                .into(),
+            list_name: node
+                .get("list_name")
+                .and_then(Json::as_str)
+                .unwrap_or("")
+                .into(),
+            negated,
+        }),
+        _ => Some(CompiledLeaf::Literal(false)),
+    }
+}
+
+fn parse_compare_op(op: &str) -> Option<CompareOp> {
+    Some(match op {
+        "=" => CompareOp::Eq,
+        "!=" => CompareOp::Ne,
+        ">" => CompareOp::Gt,
+        "<" => CompareOp::Lt,
+        ">=" => CompareOp::Ge,
+        "<=" => CompareOp::Le,
+        "~" => CompareOp::Regex,
+        "!~" => CompareOp::NotRegex,
+        "contains" => CompareOp::Contains,
+        "starts_with" => CompareOp::StartsWith,
+        "ends_with" => CompareOp::EndsWith,
+        "in_net" => CompareOp::InNet,
+        _ => return None,
+    })
+}
+
+fn compile_expected(op: CompareOp, expected: Json) -> Option<CompareExpected> {
+    match op {
+        CompareOp::Regex | CompareOp::NotRegex => {
+            let e = expected.as_str().unwrap_or_default();
+            Some(CompareExpected::Regex(Regex::new(e).ok()?))
+        }
+        CompareOp::InNet => {
+            let e = expected.as_str().unwrap_or_default();
+            Some(CompareExpected::IpNet(e.parse::<IpNet>().ok()?))
+        }
+        CompareOp::Eq | CompareOp::Ne | CompareOp::Gt | CompareOp::Lt | CompareOp::Ge | CompareOp::Le => {
+            if let Some(b) = expected.as_bool() {
+                Some(CompareExpected::Bool(b))
+            } else if let Some(n) = expected.as_i64() {
+                Some(CompareExpected::Int(n))
+            } else {
+                Some(CompareExpected::Str(expected.as_str().unwrap_or_default().to_string()))
+            }
+        }
+        CompareOp::Contains | CompareOp::StartsWith | CompareOp::EndsWith => Some(CompareExpected::Str(
+            expected.as_str().unwrap_or_default().to_string(),
+        )),
+    }
+}
+
+fn eval_compiled(node: &CompiledAst, req: &Request, ctx: &RuleCtx<'_>, response: bool) -> bool {
+    match node {
+        CompiledAst::And(children) => children
+            .iter()
+            .all(|c| eval_compiled(c, req, ctx, response)),
+        CompiledAst::Or(children) => children
+            .iter()
+            .any(|c| eval_compiled(c, req, ctx, response)),
+        CompiledAst::Not(child) => !eval_compiled(child, req, ctx, response),
+        CompiledAst::Leaf(leaf) => eval_compiled_leaf(leaf, req, ctx, response),
+    }
+}
+
+fn eval_compiled_leaf(leaf: &CompiledLeaf, req: &Request, ctx: &RuleCtx<'_>, response: bool) -> bool {
+    match leaf {
+        CompiledLeaf::Literal(v) => *v,
+        CompiledLeaf::BoolField { field, negated } => {
+            let result = resolve(field, req, ctx, response).is_some_and(|v| v.truthy());
+            result != *negated
+        }
+        CompiledLeaf::Exists { field, negated } => {
+            let result = resolve(field, req, ctx, response).is_some_and(|v| v.truthy());
+            result != *negated
+        }
+        CompiledLeaf::Compare {
+            field,
+            op,
+            expected,
+            negated,
+        } => {
+            let actual = match resolve(field, req, ctx, response) {
+                Some(v) => v,
+                None => {
+                    return matches!(op, CompareOp::Ne | CompareOp::NotRegex) != *negated
+                }
+            };
+            let result = compare_compiled(&actual, *op, expected);
+            match result {
+                Some(r) => r != *negated,
+                None => *negated,
+            }
+        }
+        CompiledLeaf::InLiterals {
+            field,
+            values,
+            negated,
+        } => {
+            let actual = match resolve(field, req, ctx, response) {
+                Some(v) => v.as_str(),
+                None => return *negated,
+            };
+            let hit = values.iter().any(|v| actual == *v);
+            hit != *negated
+        }
+        CompiledLeaf::InList {
+            field,
+            list_type,
+            list_name,
+            negated,
+        } => {
+            let actual = match resolve(field, req, ctx, response) {
+                Some(v) => v,
+                None => return *negated,
+            };
+            let hit = in_list(list_type, list_name, &actual, req, ctx);
+            hit != *negated
+        }
+    }
+}
+
+fn compare_compiled(actual: &Val, op: CompareOp, expected: &CompareExpected) -> Option<bool> {
+    match (op, expected) {
+        (CompareOp::Eq, CompareExpected::Bool(b)) => Some(actual.truthy() == *b),
+        (CompareOp::Ne, CompareExpected::Bool(b)) => Some(actual.truthy() != *b),
+        (CompareOp::Eq, CompareExpected::Int(e)) => Some(actual.as_int()? == *e),
+        (CompareOp::Ne, CompareExpected::Int(e)) => Some(actual.as_int()? != *e),
+        (CompareOp::Gt, CompareExpected::Int(e)) => Some(actual.as_int()? > *e),
+        (CompareOp::Lt, CompareExpected::Int(e)) => Some(actual.as_int()? < *e),
+        (CompareOp::Ge, CompareExpected::Int(e)) => Some(actual.as_int()? >= *e),
+        (CompareOp::Le, CompareExpected::Int(e)) => Some(actual.as_int()? <= *e),
+        (CompareOp::Eq, CompareExpected::Str(e)) => Some(actual.as_str() == *e),
+        (CompareOp::Ne, CompareExpected::Str(e)) => Some(actual.as_str() != *e),
+        (CompareOp::Regex, CompareExpected::Regex(re)) => Some(re.is_match(&actual.as_str())),
+        (CompareOp::NotRegex, CompareExpected::Regex(re)) => Some(!re.is_match(&actual.as_str())),
+        (CompareOp::Contains, CompareExpected::Str(e)) => Some(actual.as_str().contains(e)),
+        (CompareOp::StartsWith, CompareExpected::Str(e)) => Some(actual.as_str().starts_with(e)),
+        (CompareOp::EndsWith, CompareExpected::Str(e)) => Some(actual.as_str().ends_with(e)),
+        (CompareOp::InNet, CompareExpected::IpNet(net)) => {
+            let ip: std::net::IpAddr = actual.as_str().parse().ok()?;
+            Some(net.contains(&ip))
+        }
+        _ => None,
+    }
 }
 
 fn eval(node: &Json, req: &Request, ctx: &RuleCtx<'_>, response: bool) -> bool {
@@ -322,6 +815,22 @@ fn cached_regex(pattern: &str) -> Option<Regex> {
     compiled
 }
 
+/// Cached CIDR parse for `in_net` so literals are not re-parsed per request.
+fn cached_ipnet(cidr: &str) -> Option<ipnet::IpNet> {
+    use std::sync::OnceLock;
+    static CACHE: OnceLock<dashmap::DashMap<String, Option<ipnet::IpNet>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(dashmap::DashMap::new);
+    if let Some(entry) = cache.get(cidr) {
+        return *entry;
+    }
+    let compiled = cidr.parse::<ipnet::IpNet>().ok();
+    if cache.len() >= 2048 {
+        cache.clear();
+    }
+    cache.insert(cidr.to_string(), compiled);
+    compiled
+}
+
 /// Compare semantics from evaluate_leaf: bool/int/string dispatch on the
 /// EXPECTED value's JSON type. `None` = incomparable (caller applies neg).
 fn compare(actual: &Val, op: &str, expected: &Json) -> Option<bool> {
@@ -358,7 +867,7 @@ fn compare(actual: &Val, op: &str, expected: &Json) -> Option<bool> {
                 // Network membership (haproxy `{ src <cidr> }` parity).
                 "in_net" => {
                     let ip: std::net::IpAddr = a.parse().ok()?;
-                    e.parse::<ipnet::IpNet>().ok()?.contains(&ip)
+                    cached_ipnet(e)?.contains(&ip)
                 }
                 _ => return None,
             })
@@ -985,7 +1494,8 @@ mod tests {
                 ..Default::default()
             },
         ];
-        let (rule, hit) = RuleEngine::evaluate(&rules, Some(1), &r, &c).unwrap();
+        let compiled = Rules::load(&rules);
+        let (rule, hit) = RuleEngine::evaluate_compiled(&compiled, Some(1), &r, &c).unwrap();
         assert_eq!(rule.name, "match");
         assert!(matches!(hit, RuleHit::Block(451, _)));
         // response-phase rule is skipped at request time
@@ -995,7 +1505,8 @@ mod tests {
             expression_ast: json!({"type":"compare","field":"http.response.status_code","op":"=","value":404}),
             ..Default::default()
         }];
-        assert!(RuleEngine::evaluate(&resp_rules, Some(1), &r, &c).is_none());
+        let compiled_resp = Rules::load(&resp_rules);
+        assert!(RuleEngine::evaluate_compiled(&compiled_resp, Some(1), &r, &c).is_none());
     }
 
     #[test]
@@ -1057,7 +1568,8 @@ mod tests {
             expression_ast: json!({"type":"literal","value":true}),
             ..Default::default()
         };
-        let (_, hit) = RuleEngine::evaluate(&[skip_rule], None, &r, &c).unwrap();
+        let compiled_skip = Rules::load(&[skip_rule]);
+        let (_, hit) = RuleEngine::evaluate_compiled(&compiled_skip, None, &r, &c).unwrap();
         assert!(matches!(hit, RuleHit::Skip { ratelimit: false, waf: false, all: false }));
     }
 }

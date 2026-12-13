@@ -6,8 +6,8 @@ Only the workload names and commands changed:
 
   haproxy -c -f <cfg>        → angie -t -c <cfg>
   dataplane API reload       → SIGHUP to PID 1 (angie master, daemon off)
-  coraza-spoa container      → policy-agent container (SIGHUP = bundle reload
-                               AND log reopen; the agent handles both)
+  coraza-spoa container      → policy-agent container (SIGHUP = bundle reload;
+                               SIGUSR1 = event-log reopen only)
   varnish ops                → removed (cache purge is HTTP to the angie
                                cache_purge location, see services/cache.py)
 """
@@ -154,9 +154,8 @@ class DockerRuntime(RuntimeBackend):
             logger.error("Failed to restart policy-agent: %s", exc)
             return False
 
-    def _hup_agent(self) -> bool:
-        """Shared SIGHUP helper — the agent treats HUP as bundle reload +
-        log reopen (same contract coraza-spoa had)."""
+    def _signal_agent(self, signal: str) -> bool:
+        """Send ``signal`` to the policy-agent container (PID 1)."""
         if docker is None:
             return False
         try:
@@ -165,18 +164,22 @@ class DockerRuntime(RuntimeBackend):
             if not container:
                 logger.warning("policy-agent container not found")
                 return False
-            container.kill(signal="SIGHUP")
-            logger.info("Sent SIGHUP to policy-agent container: %s", container.name)
+            container.kill(signal=signal)
+            logger.info(
+                "Sent %s to policy-agent container: %s", signal, container.name
+            )
             return True
         except Exception as exc:
-            logger.error("Failed to signal policy-agent: %s", exc)
+            logger.error("Failed to signal policy-agent (%s): %s", signal, exc)
             return False
 
     def reload_agent(self) -> bool:
-        return self._hup_agent()
+        """SIGHUP — reload policy bundle (content-hash skip when unchanged)."""
+        return self._signal_agent("SIGHUP")
 
     def reopen_agent_log(self) -> bool:
-        return self._hup_agent()
+        """SIGUSR1 — reopen event log after rotation without CRS rebuild."""
+        return self._signal_agent("SIGUSR1")
 
     @staticmethod
     def _find_agent_container(client):

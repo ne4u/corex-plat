@@ -83,7 +83,7 @@ class WafException(Base):
 class WafMetric(Base):
     __tablename__ = "waf_metrics"
 
-    id = Column(Integer, primary_key=True, index=True)
+    id = Column(Integer, primary_key=True)
     captured_at = Column(DateTime, default=utcnow, index=True)
     action = Column(String, nullable=False)
     rule_id = Column(String, nullable=True)

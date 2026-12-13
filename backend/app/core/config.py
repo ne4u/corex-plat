@@ -338,6 +338,10 @@ class Settings(BaseSettings):
     PAGE_PROTECT_HASHER_BYPASS_HEADER: str = "X-CoreX-Internal"
     PAGE_PROTECT_DEFAULT_REPORT_PATH: str = "/_csp-report"
     PAGE_PROTECT_BEACON_JS_PATH: str = "/app/data/page-protect-beacon.js"
+    # JSONL sink written by Vector — Page Protect sampler tails this file.
+    PAGE_PROTECT_EVENTS_PATH: str = "/app/data/page_protect_events.jsonl"
+    # Rotate the Vector JSONL spool once it exceeds this size (bytes).
+    PAGE_PROTECT_EVENTS_MAX_BYTES: int = 8 * 1024 * 1024
     # Beacon Trust — IP trust via Page Protect beacon + Server-Timing cxid
     BEACON_TRUST_TTL_SECONDS: int = 900  # 15 min sliding window, refreshed on every request
     BEACON_CXID_TTL_SECONDS: int = 120  # 2 min cxid validity window (page load → beacon POST)
@@ -393,7 +397,7 @@ class Settings(BaseSettings):
 
     # Vector log pipeline (managed vector.dev sidecar/service)
     VECTOR_CONFIG_PATH: str = "data/vector/vector.toml"  # generated config on the shared haproxy data volume
-    VECTOR_SYSLOG_TARGET: str = "vector:601"  # HAProxy `log` target (used in `server vector <target>` line of the `ring vector_tcp` section). Helm overrides to 127.0.0.1:601 (same-pod sidecar). The ring uses TCP (HAProxy default for server lines); the Vector syslog source listens on TCP to match.
+    VECTOR_SYSLOG_TARGET: str = "vector:601"  # Angie `access_log syslog:server=<target>` host:port. Helm overrides to 127.0.0.1:601 (same-pod sidecar). nginx-family syslog is UDP; Vector's corex_syslog source listens on UDP to match.
     VECTOR_SECRETS_KEY: str | None = None  # Fernet key material for vector sink secrets; falls back to SECRET_KEY
     VECTOR_CONTAINER_NAME: str = "vector"  # container name/compose service for the vector sidecar
     VECTOR_CONTAINER_CONFIG_PATH: str = (

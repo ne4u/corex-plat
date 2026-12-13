@@ -12,11 +12,8 @@ request is allowed through — the next token refresh will add the claim.
 
 import re
 
-from fastapi import Request
-from starlette.middleware.base import BaseHTTPMiddleware
-
+from .middleware import access_token_payload_from_scope
 from .orjson_response import OrjsonResponse
-from .security import decode_access_token
 
 # Endpoints always allowed even when the password is expired. Matched against
 # the path with the /api/v1 prefix stripped. Patterns are regexes anchored to
@@ -43,32 +40,33 @@ def _is_whitelisted(path: str) -> bool:
     return any(p.search(path) for p in _WHITELIST_PATTERNS)
 
 
-class PasswordExpiryMiddleware(BaseHTTPMiddleware):
+class PasswordExpiryMiddleware:
     """Return 403 ``password_change_required`` for non-auth endpoints when the
     JWT ``pwd_exp`` claim is true.
+
+    Plain ASGI (not BaseHTTPMiddleware) to avoid an extra task per request.
     """
 
-    async def dispatch(self, request: Request, call_next):
-        path = request.url.path
-        # Only gate API paths; static assets and non-API routes pass through.
-        if not path.startswith(_API_PREFIX):
-            return await call_next(request)
-        if _is_whitelisted(path):
-            return await call_next(request)
+    def __init__(self, app):
+        self.app = app
 
-        auth = request.headers.get("authorization")
-        if not auth or not auth.lower().startswith("bearer "):
-            return await call_next(request)
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
 
-        token = auth.split(" ", 1)[1]
-        payload = decode_access_token(token)
-        if not payload:
-            return await call_next(request)
+        path = scope.get("path") or ""
+        if not path.startswith(_API_PREFIX) or _is_whitelisted(path):
+            await self.app(scope, receive, send)
+            return
 
-        if payload.get("pwd_exp") is True:
-            return OrjsonResponse(
-                status_code=403,
-                content={"detail": "password_change_required"},
-            )
+        payload = access_token_payload_from_scope(scope)
+        if not payload or payload.get("pwd_exp") is not True:
+            await self.app(scope, receive, send)
+            return
 
-        return await call_next(request)
+        response = OrjsonResponse(
+            status_code=403,
+            content={"detail": "password_change_required"},
+        )
+        await response(scope, receive, send)
