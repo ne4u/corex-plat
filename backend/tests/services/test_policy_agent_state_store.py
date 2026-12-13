@@ -221,16 +221,18 @@ def test_redact_bundle_text_masks_credentials():
         },
         "page_protect": {"hasher": {"token": "hasher-tok"}},
         "debug_api": {"token": "debug-tok"},
+        "api_armor": {"auth_policies": [{"name": "jwt", "jwt_secret": "armor-jwt-secret"}]},
         "rate_limits": [{"name": "r", "key": "plain-config-value"}],
     })
     out = redact_bundle_text(bundle)
-    for secret in ("direct-pw", "data-pw", "sentinel-pw", "hasher-tok", "debug-tok"):
+    for secret in ("direct-pw", "data-pw", "sentinel-pw", "hasher-tok", "debug-tok", "armor-jwt-secret"):
         assert secret not in out
     data = json.loads(out)
     # Non-secret structure survives for diffing.
     assert data["state_store"]["direct"]["host"] == "v"
     assert data["state_store"]["direct"]["username"] == "acl"
     assert data["rate_limits"][0]["key"] == "plain-config-value"
+    assert data["api_armor"]["auth_policies"][0]["jwt_secret"] != "armor-jwt-secret"
 
 
 def test_preview_all_configs_does_not_expose_bundle_credentials(db, monkeypatch):

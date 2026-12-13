@@ -26,7 +26,6 @@ import os
 import secrets
 import time
 import urllib.request
-from pathlib import Path
 
 import pytest
 
@@ -665,9 +664,9 @@ def test_haproxy_api_armor_profile_anomaly(profile_setup):
 
 
 def test_haproxy_api_armor_data_files_written(api_key_setup):
-    """The API Armor runtime data bundle exists in the shared data directory."""
-    data_dir = Path(__file__).resolve().parents[3] / "data" / "haproxy" / "api-armor"
-    assert data_dir.exists()
-    assert (data_dir / "schema-index.json").exists()
-    assert (data_dir / "auth-policies.json").exists()
-    assert (data_dir / "api-keys").exists()
+    """Legacy HAProxy file-bundle check — skipped on the Angie/policy-agent path.
+
+    Runtime config is now the atomic policy-agent JSON bundle, not
+    ``data/haproxy/api-armor/*.json`` / ``api-keys/*.lst`` dumps.
+    """
+    pytest.skip("HAProxy API Armor file writer removed; policy-agent bundle is authoritative")

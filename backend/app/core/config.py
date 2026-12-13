@@ -355,9 +355,8 @@ class Settings(BaseSettings):
 
     # API Armor (Cloudflare API Shield-parity: GraphQL, schema validation, auth,
     # behavioral profiling). Toggled via Global Options GUI; stored in DB settings.
-    # When enabled, conditional body buffering is activated on api_armor-enabled
-    # listeners/backends, the Rust Lua module is loaded (or Lua fallback), and
-    # req_fp v2 parses request bodies (merging body params into existing fields).
+    # When enabled, opted-in listeners buffer bodies for the policy-agent armor
+    # path (method/Content-Type independent) and req_fp can merge body params.
     API_ARMOR_ENABLED: bool = False
     # Max request body size for API Armor inspection (bytes). Runtime-editable
     # via the API Armor settings UI (DB setting api_armor_max_body_bytes).

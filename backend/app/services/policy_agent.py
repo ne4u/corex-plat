@@ -497,6 +497,7 @@ def _api_armor(db: Session) -> dict[str, Any]:
         path_patterns = []
 
     from .api_armor_keys import jwt_secret_env_ok, stored_key_hash
+    from .api_armor_paths import canonicalize_path
 
     schema_rows = db.query(ApiSchema).filter(ApiSchema.enabled.is_(True)).all()
 
@@ -511,10 +512,15 @@ def _api_armor(db: Session) -> dict[str, Any]:
     schemas = []
     for row in schema_rows:
         spec = row.spec
+        try:
+            path = canonicalize_path(row.path)
+        except ValueError:
+            path = row.path
         schemas.append(
             {
+                "id": row.id,
                 "method": row.method.upper(),
-                "path": row.path,
+                "path": path,
                 "schema": row.schema,
                 "source": row.source or "openapi",
                 "listener_ids": list((spec.listener_ids if spec is not None else None) or []),
@@ -661,7 +667,9 @@ def _resp_transform(db: Session) -> dict[str, Any]:
 # Bundle keys whose values are credentials. Preview/diff surfaces mask
 # them; the raw generated text is still used for unapplied-change
 # comparison so rotating a credential triggers the pending-changes banner.
-BUNDLE_SECRET_KEYS = frozenset({"password", "sentinel_password", "token", "signing_key"})
+BUNDLE_SECRET_KEYS = frozenset(
+    {"password", "sentinel_password", "token", "signing_key", "jwt_secret"}
+)
 _URL_USERINFO_RE = re.compile(r"((?:valkey|redis)://)[^/@\s]+@")
 BUNDLE_REDACTED = "\u2022\u2022\u2022\u2022\u2022\u2022"
 

@@ -504,6 +504,9 @@ pub struct ApiArmorCfg {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct SchemaCfg {
+    /// Stable DB id — used as a final sort tie-break with the Python exporter.
+    #[serde(default)]
+    pub id: i64,
     pub method: String,
     /// exact path or `:`-wildcard pattern (`/api/v1/users/:id`).
     pub path: String,
@@ -522,6 +525,7 @@ pub struct SchemaCfg {
 impl Default for SchemaCfg {
     fn default() -> Self {
         Self {
+            id: 0,
             method: "GET".into(),
             path: "/".into(),
             schema: serde_json::Value::Null,

@@ -9,10 +9,11 @@
 //! and schema/auth/anomaly denies fire before rule evaluation (rules
 //! cannot skip armor; skip_all only gated the sections after it).
 //!
-//! Backend scope (`api_armor_scope=backend`) is not evaluated at
-//! NOTIFY time — the backend is chosen by routing later. Backend-scoped
-//! auth policies are skipped here; listener policies match by
-//! listener_id. See docs/parity.md.
+//! Backend scope (`api_armor_scope=backend`) and backend-scoped auth /
+//! schema rows match when the NOTIFY request carries `backend_id`
+//! (Angie/XNGIN injects it before armor runs). Without `backend_id`,
+//! backend-scoped policies do not match — see the API warning and
+//! docs/parity.md.
 
 pub mod fingerprint;
 pub mod graphql;
@@ -96,6 +97,7 @@ pub struct Armor {
 }
 
 struct SchemaEntry {
+    id: i64,
     method: String,
     pattern: String,
     schema: Json,
@@ -122,6 +124,7 @@ impl Armor {
                 let pattern = pathutil::canonicalize_path(&s.path).unwrap_or_else(|_| s.path.clone());
                 let wildcards = pattern.split('/').filter(|seg| seg.starts_with(':')).count() as i32;
                 SchemaEntry {
+                    id: s.id,
                     method: s.method.to_uppercase(),
                     pattern,
                     source_rank: if s.source.eq_ignore_ascii_case("openapi") { 0 } else { 1 },
@@ -141,6 +144,7 @@ impl Armor {
                 .then(a.wildcards.cmp(&b.wildcards))
                 .then(a.scope_rank.cmp(&b.scope_rank))
                 .then(b.pattern.len().cmp(&a.pattern.len()))
+                .then(a.id.cmp(&b.id))
         });
         let path_patterns_failed = !cfg.path_patterns.is_empty() && path_res.is_empty();
         let key_lists = cfg
@@ -819,14 +823,20 @@ fn token_in_values(token: &str, allowed: &Json) -> bool {
 
 fn profiling_record(req: &Request, data: &ArmorData, listener: Option<i64>, max_body: usize) -> Json {
     let fp = &data.fp;
+    let methods = effective_methods(req);
+    let method = methods.first().map(String::as_str).unwrap_or("GET");
+    let raw_path = req.get("uri").unwrap_or("/");
+    let path = pathutil::learning_path(raw_path)
+        .or_else(|_| pathutil::canonicalize_path(raw_path))
+        .unwrap_or_else(|_| raw_path.split(['?', '#']).next().unwrap_or("/").to_string());
     let mut entry = serde_json::json!({
         "ts": std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs()
             .to_string(),
-        "method": req.get("method").unwrap_or("GET"),
-        "path": req.get("uri").unwrap_or("/").split('?').next().unwrap_or("/"),
+        "method": method,
+        "path": path,
         "content_type": pathutil::canonical_media_type(req.header("content-type").unwrap_or("")),
         "auth_type": data.auth_kind,
         "auth_valid": data.auth_valid,
@@ -896,7 +906,7 @@ fn structural_shape(value: &Json, depth: u32, max_body: usize) -> Json {
 }
 
 fn enqueue_profiling_line(path: &str, max_bytes: u64, line: &str) -> std::io::Result<()> {
-    use std::sync::mpsc::{sync_channel, SyncSender};
+    use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
     use std::sync::OnceLock;
     enum Cmd {
         Line { path: String, max_bytes: u64, line: String },
@@ -913,12 +923,25 @@ fn enqueue_profiling_line(path: &str, max_bytes: u64, line: &str) -> std::io::Re
             });
         tx
     });
-    tx.try_send(Cmd::Line {
+    let cmd = Cmd::Line {
         path: path.to_string(),
         max_bytes,
         line: line.to_string(),
-    })
-    .map_err(|err| std::io::Error::new(std::io::ErrorKind::Other, err.to_string()))
+    };
+    match tx.try_send(cmd) {
+        Ok(()) => Ok(()),
+        // Keep rotation/append on the dedicated writer only. A sync spill here
+        // races with the writer and can clobber `{path}.1` before the profiler
+        // reads unread samples. Blocking send back-pressures the request
+        // briefly instead of opening a second append path.
+        Err(TrySendError::Full(cmd)) => tx.send(cmd).map_err(|err| {
+            std::io::Error::new(std::io::ErrorKind::Other, err.to_string())
+        }),
+        Err(TrySendError::Disconnected(_)) => Err(std::io::Error::new(
+            std::io::ErrorKind::Other,
+            "profiling log writer disconnected",
+        )),
+    }
 }
 
 fn append_rotated(path: &str, max_bytes: u64, line: &str) -> std::io::Result<()> {
@@ -1431,5 +1454,22 @@ mod tests {
         let armor = Armor::load(&ApiArmorCfg { enabled: true, ..Default::default() });
         let res = armor.analyze(&req_with("GET", "/api/%2Fsecret", None, ""), None);
         assert!(res.path_rejected);
+    }
+
+    #[test]
+    fn append_rotated_archives_previous_file_before_overwrite() {
+        let dir = std::env::temp_dir().join(format!("armor-profile-rot-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("profiling.log");
+        let path_s = path.to_string_lossy().into_owned();
+        let max = 64u64;
+        append_rotated(&path_s, max, &"a".repeat(40)).unwrap();
+        append_rotated(&path_s, max, &"b".repeat(40)).unwrap();
+        let archived = std::fs::read_to_string(format!("{path_s}.1")).expect(".1 archive");
+        assert!(archived.contains('a'), "first record must survive in .1");
+        let active = std::fs::read_to_string(&path_s).unwrap();
+        assert!(active.contains('b'));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
