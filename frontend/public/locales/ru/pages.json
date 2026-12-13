@@ -27,6 +27,7 @@
     "healthChecks": {
       "valkeyRedis": "Valkey/Redis",
       "docker": "Docker",
+      "vector": "Vector",
       "geoipDatabases": "Базы данных GeoIP",
       "countryDb": "БД стран",
       "cityDb": "БД городов",
@@ -36,7 +37,20 @@
       "available": "Доступно",
       "notAvailable": "Недоступно",
       "angieApi": "API статуса coreX",
-      "policyAgent": "Агент политик"
+      "policyAgent": "Агент политик",
+      "mcpGateway": "Шлюз MCP",
+      "mcpServers": "Серверы MCP",
+      "mcpHealthyOfTotal": "{{healthy}}/{{total}} работают",
+      "mcpUnhealthyCount": "{{count}} неисправны",
+      "mcpNoServers": "Серверы не настроены",
+      "running": "Работает",
+      "notRunning": "Не работает",
+      "restart": "Перезапустить",
+      "restartUnhealthyServices": "Перезапустить неисправные",
+      "confirmRestartService": "Перезапустить {{service}}? Сервис будет кратковременно недоступен.",
+      "confirmRestartUnhealthy": "Перезапустить все неисправные сервисы ({{services}})?",
+      "serviceRestarted": "{{service}} перезапущен",
+      "serviceRestartFailed": "Не удалось перезапустить {{service}}"
     },
     "serverTableHeaders": {
       "backend": "Бэкенд",

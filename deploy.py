@@ -69,9 +69,10 @@ SSH_OPTS = [
     "-o", "LogLevel=ERROR",
 ]
 
-# Compose/stack files require COREX_MCP_TOKEN and MCP_SERVICE_TOKEN (fail-closed
-# interpolation). Generate any missing values on the remote before docker reads
-# the file so blank .env.example copies do not block deploy.
+# Compose/stack files require MCP auth tokens, and MCP self-registration plus
+# authenticated gateway bundles require MCP_SECRETS_KEY. Generate any missing
+# values on the remote before docker reads the file so blank .env.example
+# copies neither block deploy nor silently disable self-registration.
 _ENSURE_MCP_TOKENS_CMD = (
     "python3 - <<'PY'\n"
     "import re, secrets\n"
@@ -79,7 +80,7 @@ _ENSURE_MCP_TOKENS_CMD = (
     "path = Path('.env')\n"
     "text = path.read_text() if path.exists() else ''\n"
     "changed = False\n"
-    "for key in ('COREX_MCP_TOKEN', 'MCP_SERVICE_TOKEN'):\n"
+    "for key in ('COREX_MCP_TOKEN', 'MCP_SERVICE_TOKEN', 'MCP_SECRETS_KEY', 'MCP_ADMIN_TOKEN'):\n"
     "    m = re.search(rf'^{re.escape(key)}=(.*)$', text, re.M)\n"
     "    if m and m.group(1).strip():\n"
     "        continue\n"
@@ -94,9 +95,9 @@ _ENSURE_MCP_TOKENS_CMD = (
     "    changed = True\n"
     "if changed or not path.exists():\n"
     "    path.write_text(text)\n"
-    "    print('Generated missing MCP tokens in .env')\n"
+    "    print('Generated missing MCP secrets in .env')\n"
     "else:\n"
-    "    print('MCP tokens already present in .env')\n"
+    "    print('MCP secrets already present in .env')\n"
     "PY"
 )
 

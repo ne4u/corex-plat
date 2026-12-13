@@ -569,19 +569,22 @@ create_or_update_env() {
         migrate_renamed_env_keys "$env_file"
         append_missing_env_keys "$example" "$env_file"
 
-        # New shared secrets introduced by upgrades should not remain empty:
-        # the gateway correctly fails closed in that state, but then the
-        # control plane cannot read /status or metrics until the operator acts.
-        provided=$(provided_env_value MCP_ADMIN_TOKEN)
-        if [ -n "$provided" ]; then
-            value="$provided"
-        else
-            value=$(random_hex 32)
-        fi
-        if [ -z "$(env_get MCP_ADMIN_TOKEN "$env_file")" ]; then
-            set_env MCP_ADMIN_TOKEN "$value" "$env_file"
-            log "Generated missing MCP_ADMIN_TOKEN in $env_file"
-        fi
+        # Shared secrets introduced by upgrades should not remain empty. In
+        # particular, MCP_SECRETS_KEY gates bundle authentication and the MCP
+        # server's self-registration, while blank compose-required tokens make
+        # docker fail before the stack can start.
+        for key in MCP_SECRETS_KEY MCP_ADMIN_TOKEN COREX_MCP_TOKEN MCP_SERVICE_TOKEN; do
+            if [ -z "$(env_get "$key" "$env_file")" ]; then
+                provided=$(provided_env_value "$key")
+                if [ -n "$provided" ]; then
+                    value="$provided"
+                else
+                    value=$(random_hex 32)
+                fi
+                set_env "$key" "$value" "$env_file"
+                log "Generated missing $key in $env_file"
+            fi
+        done
     fi
 
     normalize_data_dir

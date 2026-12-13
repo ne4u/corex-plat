@@ -78,17 +78,24 @@ def system_health(
     _=Depends(rate_limit),
 ):
     """Return health status for key system components."""
-    from ...core.valkey_client import is_available as valkey_available
+    from ...core.valkey_client import health as valkey_health
 
     # Angie status API reachability
     angie_ok, _angie_err = _angie_reachable()
 
-    # Valkey/Redis
-    valkey = valkey_available()
+    # Valkey/Redis — live PING (the cached-client check would never reflect
+    # an outage that starts after the first successful connection).
+    valkey = valkey_health()
 
     # Runtime backend reachability (Docker SDK or Kubernetes API)
     runtime = get_runtime()
     rt_desc = runtime.describe()
+
+    # Vector log-pipeline container/sidecar status
+    try:
+        vector_desc = runtime.describe_vector()
+    except Exception as exc:
+        vector_desc = {"available": False, "running": False, "error": str(exc)}
 
     # GeoIP DB status
     geoip = {
@@ -112,15 +119,99 @@ def system_health(
 
     return {
         "angie_api": {"available": angie_ok, "url": settings.ANGIE_API_URL},
-        "valkey": {"available": valkey},
+        "valkey": valkey,
         "docker": {"available": rt_desc.get("available", False), "error": rt_desc.get("error")},
+        "vector": {
+            "available": vector_desc.get("available", False),
+            "running": vector_desc.get("running", False),
+            "error": vector_desc.get("error"),
+        },
         "geoip": geoip,
         "policy_agent": {
             "enabled": agent_enabled,
             "available": isinstance(agent_stats, dict),
             "bundle_version": (agent_stats or {}).get("bundle_version") if isinstance(agent_stats, dict) else None,
         },
+        "mcp": _mcp_health(db),
     }
+
+
+def _mcp_health(db: Session) -> dict[str, Any]:
+    """Health of the MCP gateway plus aggregate upstream MCP server status.
+
+    Gateway availability is a live probe of the Rust gateway's /status
+    endpoint; per-server health uses the live Valkey value written by the
+    gateway health checker when present, falling back to the DB column.
+    """
+    import httpx
+
+    from ...core.config import get_settings as _get_settings
+    from ...models.mcp import McpServer
+    from .mcp import _read_server_health_from_valkey
+
+    st = _get_settings()
+    url = f"http://{st.MCP_GATEWAY_RS_INTERNAL_HOST}:{st.MCP_GATEWAY_RS_INTERNAL_PORT}/status"
+
+    gateway_ok = False
+    gateway_error: str | None = None
+    try:
+        headers = {}
+        if st.MCP_ADMIN_TOKEN:
+            headers["authorization"] = f"Bearer {st.MCP_ADMIN_TOKEN}"
+        resp = httpx.get(url, headers=headers, timeout=3.0)
+        gateway_ok = resp.status_code == 200
+        if not gateway_ok:
+            gateway_error = f"HTTP {resp.status_code}"
+    except Exception as exc:
+        gateway_error = str(exc)
+
+    total = healthy = unhealthy = unknown = 0
+    try:
+        servers = db.query(McpServer).all()
+        total = len(servers)
+        for srv in servers:
+            status = _read_server_health_from_valkey(srv.id) or srv.health_status or "unknown"
+            if status == "healthy":
+                healthy += 1
+            elif status in ("unhealthy", "stopped"):
+                unhealthy += 1
+            else:
+                unknown += 1
+    except Exception:
+        pass
+
+    return {
+        "gateway": {"available": gateway_ok, "error": gateway_error},
+        "servers": {"total": total, "healthy": healthy, "unhealthy": unhealthy, "unknown": unknown},
+    }
+
+
+# Platform services an admin may restart from the dashboard. The backend api
+# container itself is deliberately excluded — restarting it mid-request would
+# kill the process serving the request. Keys match the compose/k8s service names.
+RESTARTABLE_SERVICES = frozenset({"angie", "vector", "policy-agent", "valkey", "mcp-gateway-rs", "mcp-server", "cap"})
+
+
+@router.post("/system/services/{service}/restart")
+def restart_service(
+    service: str,
+    user=Depends(require_admin),
+    _=Depends(rate_limit),
+):
+    """Restart a platform service container/sidecar via the runtime backend.
+
+    Used from the dashboard System Health panel to recover unhealthy services.
+    """
+    if service not in RESTARTABLE_SERVICES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"unknown or non-restartable service {service!r}; allowed: {sorted(RESTARTABLE_SERVICES)}",
+        )
+    runtime = get_runtime()
+    ok, message = runtime.restart_service(service)
+    if not ok:
+        raise HTTPException(status_code=503, detail=message or f"could not restart {service}")
+    return {"status": "ok", "service": service}
 
 
 @router.get("/stats", response_model=StatsResponse)

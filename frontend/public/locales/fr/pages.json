@@ -27,6 +27,7 @@
     "healthChecks": {
       "valkeyRedis": "Valkey/Redis",
       "docker": "Docker",
+      "vector": "Vector",
       "geoipDatabases": "Bases de données GeoIP",
       "countryDb": "BD Pays",
       "cityDb": "BD Ville",
@@ -36,7 +37,20 @@
       "available": "Disponible",
       "notAvailable": "Non disponible",
       "angieApi": "API de statut coreX",
-      "policyAgent": "Agent de politique"
+      "policyAgent": "Agent de politique",
+      "mcpGateway": "Passerelle MCP",
+      "mcpServers": "Serveurs MCP",
+      "mcpHealthyOfTotal": "{{healthy}}/{{total}} sains",
+      "mcpUnhealthyCount": "{{count}} en échec",
+      "mcpNoServers": "Aucun serveur configuré",
+      "running": "En cours",
+      "notRunning": "Arrêté",
+      "restart": "Redémarrer",
+      "restartUnhealthyServices": "Redémarrer les défaillants",
+      "confirmRestartService": "Redémarrer {{service}} ? Le service sera brièvement interrompu.",
+      "confirmRestartUnhealthy": "Redémarrer tous les services défaillants ({{services}}) ?",
+      "serviceRestarted": "{{service}} redémarré",
+      "serviceRestartFailed": "Échec du redémarrage de {{service}}"
     },
     "serverTableHeaders": {
       "backend": "Backend",

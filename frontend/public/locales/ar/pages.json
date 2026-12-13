@@ -27,6 +27,7 @@
     "healthChecks": {
       "valkeyRedis": "Valkey/Redis",
       "docker": "Docker",
+      "vector": "Vector",
       "geoipDatabases": "قواعد بيانات GeoIP",
       "countryDb": "قاعدة بيانات الدولة",
       "cityDb": "قاعدة بيانات المدينة",
@@ -36,7 +37,20 @@
       "available": "متاح",
       "notAvailable": "غير متاح",
       "angieApi": "واجهة حالة coreX",
-      "policyAgent": "وكيل السياسات"
+      "policyAgent": "وكيل السياسات",
+      "mcpGateway": "بوابة MCP",
+      "mcpServers": "خوادم MCP",
+      "mcpHealthyOfTotal": "{{healthy}}/{{total}} سليمة",
+      "mcpUnhealthyCount": "{{count}} غير سليمة",
+      "mcpNoServers": "لا توجد خوادم مهيأة",
+      "running": "يعمل",
+      "notRunning": "لا يعمل",
+      "restart": "إعادة التشغيل",
+      "restartUnhealthyServices": "إعادة تشغيل المعطلة",
+      "confirmRestartService": "إعادة تشغيل {{service}}؟ ستتوقف الخدمة لفترة وجيزة.",
+      "confirmRestartUnhealthy": "إعادة تشغيل جميع الخدمات المعطلة ({{services}})؟",
+      "serviceRestarted": "تمت إعادة تشغيل {{service}}",
+      "serviceRestartFailed": "فشل في إعادة تشغيل {{service}}"
     },
     "serverTableHeaders": {
       "backend": "الخادم الخلفي",

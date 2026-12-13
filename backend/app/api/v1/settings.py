@@ -1,4 +1,5 @@
 import json
+import logging
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
@@ -11,6 +12,7 @@ from ...services.settings import get_setting, list_settings, set_setting
 from ..deps import get_db, rate_limit, require_admin
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 
 @router.get("/settings", response_model=list[SettingResponse])
@@ -187,4 +189,14 @@ def update_setting_endpoint(
                         detail=f"trusted network list not found: {n}",
                     )
 
-    return set_setting(db, key, s_in.value)
+    row = set_setting(db, key, s_in.value)
+
+    if key == "mcp_gateway_enabled" and (s_in.value or "").strip().lower() in ("true", "1", "yes"):
+        try:
+            from ...services.mcp_self_register import ensure_self_registration
+
+            ensure_self_registration(db)
+        except Exception as exc:
+            logger.warning("MCP self-registration after feature enable failed: %s", exc)
+
+    return row

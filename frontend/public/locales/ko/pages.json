@@ -27,6 +27,7 @@
     "healthChecks": {
       "valkeyRedis": "Valkey/Redis",
       "docker": "Docker",
+      "vector": "Vector",
       "geoipDatabases": "GeoIP 데이터베이스",
       "countryDb": "국가 DB",
       "cityDb": "도시 DB",
@@ -36,7 +37,20 @@
       "available": "사용 가능",
       "notAvailable": "사용 불가",
       "angieApi": "coreX 상태 API",
-      "policyAgent": "정책 에이전트"
+      "policyAgent": "정책 에이전트",
+      "mcpGateway": "MCP 게이트웨이",
+      "mcpServers": "MCP 서버",
+      "mcpHealthyOfTotal": "{{healthy}}/{{total}} 정상",
+      "mcpUnhealthyCount": "{{count}} 비정상",
+      "mcpNoServers": "구성된 서버 없음",
+      "running": "실행 중",
+      "notRunning": "실행 중 아님",
+      "restart": "재시작",
+      "restartUnhealthyServices": "비정상 서비스 재시작",
+      "confirmRestartService": "{{service}}를 재시작하시겠습니까? 서비스가 잠시 중단됩니다.",
+      "confirmRestartUnhealthy": "비정상 서비스를 모두 재시작하시겠습니까({{services}})?",
+      "serviceRestarted": "{{service}} 재시작됨",
+      "serviceRestartFailed": "{{service}} 재시작 실패"
     },
     "serverTableHeaders": {
       "backend": "백엔드",

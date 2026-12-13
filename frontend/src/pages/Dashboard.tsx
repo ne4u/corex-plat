@@ -1,13 +1,23 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
-  getStats, applyConfig, previewAllConfigs, getSystemHealth, cache, metrics,
+  getStats, applyConfig, previewAllConfigs, getSystemHealth, restartService, cache, metrics,
 } from '../services/api'
 import { useNotifications } from '../contexts/NotificationContext'
 import {
   LayoutDashboard, Server, Users, ArrowUpDown, Play, Eye, Cpu, MemoryStick,
-  Gauge, CheckCircle, XCircle, FileText, X,
+  Gauge, CheckCircle, XCircle, FileText, X, RotateCw,
 } from 'lucide-react'
+
+// Platform services that can be restarted from the System Health panel,
+// mapped to their health-check state. Keys match backend service names.
+const RESTARTABLE_ROWS: { service: string; labelKey: string; isOk: (h: any) => boolean }[] = [
+  { service: 'angie', labelKey: 'pages:dashboard.healthChecks.angieApi', isOk: (h) => !!h.angie_api?.available },
+  { service: 'valkey', labelKey: 'pages:dashboard.healthChecks.valkeyRedis', isOk: (h) => !!h.valkey?.available },
+  { service: 'vector', labelKey: 'pages:dashboard.healthChecks.vector', isOk: (h) => !!h.vector?.running },
+  { service: 'policy-agent', labelKey: 'pages:dashboard.healthChecks.policyAgent', isOk: (h) => !!h.policy_agent?.available },
+  { service: 'mcp-gateway-rs', labelKey: 'pages:dashboard.healthChecks.mcpGateway', isOk: (h) => !!h.mcp?.gateway?.available },
+]
 import { Tabs } from '../components/ui'
 
 function fmtBytes(bytes: number): string {
@@ -34,6 +44,7 @@ export default function Dashboard() {
   const [health, setHealth] = useState<any>(null)
   const [serverRows, setServerRows] = useState<{ backend: string; server: string; status: string; scur: number; rtime: number; requests_rate: number; bytes_in_rate: number; bytes_out_rate: number }[]>([])
   const [rateMetrics, setRateMetrics] = useState<{ rps: number; throughputBps: number } | null>(null)
+  const [restarting, setRestarting] = useState<Record<string, boolean>>({})
   const { addNotification, trackTask } = useNotifications()
 
   useEffect(() => {
@@ -92,15 +103,52 @@ export default function Dashboard() {
   }, [])
 
   useEffect(() => {
-    const loadHealth = () => {
-      getSystemHealth()
-        .then((r) => setHealth(r.data))
-        .catch(() => setHealth(null))
-    }
     loadHealth()
     const id = setInterval(loadHealth, 30000)
     return () => clearInterval(id)
   }, [])
+
+  function loadHealth() {
+    getSystemHealth()
+      .then((r) => setHealth(r.data))
+      .catch(() => setHealth(null))
+  }
+
+  const restartSvc = async (service: string, label: string, skipConfirm = false) => {
+    if (!skipConfirm && !confirm(t('pages:dashboard.healthChecks.confirmRestartService', { service: label }))) return
+    setRestarting((prev) => ({ ...prev, [service]: true }))
+    try {
+      await restartService(service)
+      addNotification({
+        type: 'success',
+        title: t('pages:dashboard.systemHealth'),
+        message: t('pages:dashboard.healthChecks.serviceRestarted', { service: label }),
+      })
+      // Give the container a moment to come back before re-probing.
+      setTimeout(loadHealth, 5000)
+    } catch (err: any) {
+      addNotification({
+        type: 'error',
+        title: t('pages:dashboard.systemHealth'),
+        message: err?.response?.data?.detail || t('pages:dashboard.healthChecks.serviceRestartFailed', { service: label }),
+      })
+    } finally {
+      setRestarting((prev) => ({ ...prev, [service]: false }))
+    }
+  }
+
+  const unhealthyServices = health
+    ? RESTARTABLE_ROWS.filter((row) => !row.isOk(health))
+    : []
+
+  const restartAllUnhealthy = async () => {
+    if (unhealthyServices.length === 0) return
+    const names = unhealthyServices.map((r) => t(r.labelKey)).join(', ')
+    if (!confirm(t('pages:dashboard.healthChecks.confirmRestartUnhealthy', { services: names }))) return
+    for (const row of unhealthyServices) {
+      await restartSvc(row.service, t(row.labelKey), true)
+    }
+  }
 
   const handlePreview = async () => {
     try {
@@ -182,7 +230,19 @@ export default function Dashboard() {
 
         {/* System Health */}
         <div className="rounded-lg border border-border bg-card p-6 shadow-sm lg:col-span-2">
-          <h3 className="font-semibold mb-4">{t('pages:dashboard.systemHealth')}</h3>
+          <div className="flex items-center justify-between mb-4">
+            <h3 className="font-semibold">{t('pages:dashboard.systemHealth')}</h3>
+            {unhealthyServices.length > 0 && (
+              <button
+                className="btn-secondary text-xs px-2 py-1 flex items-center gap-1"
+                onClick={restartAllUnhealthy}
+                disabled={unhealthyServices.some((r) => restarting[r.service])}
+              >
+                <RotateCw className={`w-3.5 h-3.5 ${unhealthyServices.some((r) => restarting[r.service]) ? 'animate-spin' : ''}`} />
+                {t('pages:dashboard.healthChecks.restartUnhealthyServices')}
+              </button>
+            )}
+          </div>
           {!health ? (
             <p className="text-muted-foreground text-sm">N/A</p>
           ) : (
@@ -192,12 +252,18 @@ export default function Dashboard() {
                 ok={health.angie_api?.available}
                 okText={t('pages:dashboard.healthChecks.available')}
                 failText={t('pages:dashboard.healthChecks.notAvailable')}
+                onRestart={() => restartSvc('angie', t('pages:dashboard.healthChecks.angieApi'))}
+                restarting={restarting['angie']}
+                restartLabel={t('pages:dashboard.healthChecks.restart')}
               />
               <HealthRow
                 label={t('pages:dashboard.healthChecks.valkeyRedis')}
                 ok={health.valkey?.available}
                 okText={t('pages:dashboard.healthChecks.available')}
-                failText={t('pages:dashboard.healthChecks.notAvailable')}
+                failText={health.valkey?.error || t('pages:dashboard.healthChecks.notAvailable')}
+                onRestart={() => restartSvc('valkey', t('pages:dashboard.healthChecks.valkeyRedis'))}
+                restarting={restarting['valkey']}
+                restartLabel={t('pages:dashboard.healthChecks.restart')}
               />
               <HealthRow
                 label={t('pages:dashboard.healthChecks.docker')}
@@ -206,11 +272,49 @@ export default function Dashboard() {
                 failText={health.docker?.error || t('pages:dashboard.healthChecks.notAvailable')}
               />
               <HealthRow
+                label={t('pages:dashboard.healthChecks.vector')}
+                ok={health.vector?.running}
+                okText={t('pages:dashboard.healthChecks.running')}
+                failText={health.vector?.error || t('pages:dashboard.healthChecks.notRunning')}
+                onRestart={() => restartSvc('vector', t('pages:dashboard.healthChecks.vector'))}
+                restarting={restarting['vector']}
+                restartLabel={t('pages:dashboard.healthChecks.restart')}
+              />
+              <HealthRow
                 label={t('pages:dashboard.healthChecks.policyAgent')}
                 ok={health.policy_agent?.available}
                 okText={t('pages:dashboard.healthChecks.available')}
                 failText={t('pages:dashboard.healthChecks.notAvailable')}
+                onRestart={() => restartSvc('policy-agent', t('pages:dashboard.healthChecks.policyAgent'))}
+                restarting={restarting['policy-agent']}
+                restartLabel={t('pages:dashboard.healthChecks.restart')}
               />
+              <HealthRow
+                label={t('pages:dashboard.healthChecks.mcpGateway')}
+                ok={health.mcp?.gateway?.available}
+                okText={t('pages:dashboard.healthChecks.available')}
+                failText={health.mcp?.gateway?.error || t('pages:dashboard.healthChecks.notAvailable')}
+                onRestart={() => restartSvc('mcp-gateway-rs', t('pages:dashboard.healthChecks.mcpGateway'))}
+                restarting={restarting['mcp-gateway-rs']}
+                restartLabel={t('pages:dashboard.healthChecks.restart')}
+              />
+              <div className="flex items-center justify-between py-1">
+                <span className="text-sm text-secondary-foreground">{t('pages:dashboard.healthChecks.mcpServers')}</span>
+                {!health.mcp?.servers || health.mcp.servers.total === 0 ? (
+                  <span className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                    {t('pages:dashboard.healthChecks.mcpNoServers')}
+                  </span>
+                ) : (
+                  <span className={`flex items-center gap-1.5 text-xs font-medium ${health.mcp.servers.unhealthy > 0 ? 'text-red-400' : 'text-emerald-400'}`}>
+                    {health.mcp.servers.unhealthy > 0 ? <XCircle className="w-4 h-4" /> : <CheckCircle className="w-4 h-4" />}
+                    {t('pages:dashboard.healthChecks.mcpHealthyOfTotal', {
+                      healthy: health.mcp.servers.healthy,
+                      total: health.mcp.servers.total,
+                    })}
+                    {health.mcp.servers.unhealthy > 0 && ` · ${t('pages:dashboard.healthChecks.mcpUnhealthyCount', { count: health.mcp.servers.unhealthy })}`}
+                  </span>
+                )}
+              </div>
               <div className="pt-2 border-t border-border">
                 <p className="text-xs text-muted-foreground mb-2">{t('pages:dashboard.healthChecks.geoipDatabases')}</p>
                 <div className="grid grid-cols-3 gap-2">
@@ -320,21 +424,37 @@ function StatCard({ icon: Icon, label, value }: { icon: any, label: string, valu
 }
 
 function HealthRow({
-  label, ok, okText, failText, compact,
+  label, ok, okText, failText, compact, onRestart, restarting, restartLabel,
 }: {
   label: string
   ok: boolean | undefined
   okText: string
   failText: string
   compact?: boolean
+  onRestart?: () => void
+  restarting?: boolean
+  restartLabel?: string
 }) {
   const isOk = !!ok
   return (
     <div className={`flex items-center justify-between ${compact ? '' : 'py-1'}`}>
       <span className="text-sm text-secondary-foreground">{label}</span>
-      <span className={`flex items-center gap-1.5 text-xs font-medium ${isOk ? 'text-emerald-400' : 'text-red-400'}`}>
-        {isOk ? <CheckCircle className="w-4 h-4" /> : <XCircle className="w-4 h-4" />}
-        {isOk ? okText : failText}
+      <span className="flex items-center gap-2">
+        <span className={`flex items-center gap-1.5 text-xs font-medium ${isOk ? 'text-emerald-400' : 'text-red-400'}`}>
+          {isOk ? <CheckCircle className="w-4 h-4" /> : <XCircle className="w-4 h-4" />}
+          {isOk ? okText : failText}
+        </span>
+        {onRestart && (
+          <button
+            className={`p-1 rounded hover:bg-primary/10 ${isOk ? 'text-muted-foreground' : 'text-red-400'} disabled:opacity-50`}
+            onClick={onRestart}
+            disabled={restarting}
+            title={restartLabel}
+            aria-label={restartLabel}
+          >
+            <RotateCw className={`w-3.5 h-3.5 ${restarting ? 'animate-spin' : ''}`} />
+          </button>
+        )}
       </span>
     </div>
   )

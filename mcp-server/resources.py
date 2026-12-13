@@ -4,7 +4,6 @@ Resources are fetched via the shared HTTPS client and MCP service credential.
 """
 import json
 import logging
-from typing import Optional
 
 logger = logging.getLogger(__name__)
 
@@ -13,7 +12,7 @@ _RESOURCES = [
     {
         "uri": "corex://config/preview",
         "name": "config-preview",
-        "description": "Preview the generated Angie/proxy config without applying it.",
+        "description": "Preview the generated nginx/Angie configuration without applying it.",
         "path": "/api/v1/config/preview",
         "mimeType": "text/plain",
     },
@@ -34,14 +33,14 @@ _RESOURCES = [
     {
         "uri": "corex://system/stats",
         "name": "system-stats",
-        "description": "System stats (proxy process info, uptime, connections).",
+        "description": "Angie status summary (version, config generation, connections, requests, bytes).",
         "path": "/api/v1/stats",
         "mimeType": "application/json",
     },
     {
         "uri": "corex://system/proxy-stats",
         "name": "proxy-stats",
-        "description": "Dataplane stats (listener/backend/server metrics).",
+        "description": "Angie dataplane metrics (listener/upstream/server statistics).",
         "path": "/api/v1/haproxy-stats",
         "mimeType": "application/json",
     },
@@ -75,7 +74,7 @@ def list_resources() -> list[dict]:
     ]
 
 
-async def read_resource(uri: str) -> Optional[dict]:
+async def read_resource(uri: str) -> dict | None:
     """Read a resource by URI. Returns the MCP resource-read result or None."""
     res = next((r for r in _RESOURCES if r["uri"] == uri), None)
     if not res:

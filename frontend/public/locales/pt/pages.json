@@ -27,6 +27,7 @@
     "healthChecks": {
       "valkeyRedis": "Valkey/Redis",
       "docker": "Docker",
+      "vector": "Vector",
       "geoipDatabases": "Bancos de dados GeoIP",
       "countryDb": "BD de País",
       "cityDb": "BD de Cidade",
@@ -36,7 +37,20 @@
       "available": "Disponível",
       "notAvailable": "Indisponível",
       "angieApi": "API de status coreX",
-      "policyAgent": "Agente de políticas"
+      "policyAgent": "Agente de políticas",
+      "mcpGateway": "Gateway MCP",
+      "mcpServers": "Servidores MCP",
+      "mcpHealthyOfTotal": "{{healthy}}/{{total}} saudáveis",
+      "mcpUnhealthyCount": "{{count}} com falha",
+      "mcpNoServers": "Nenhum servidor configurado",
+      "running": "Em execução",
+      "notRunning": "Parado",
+      "restart": "Reiniciar",
+      "restartUnhealthyServices": "Reiniciar com falha",
+      "confirmRestartService": "Reiniciar {{service}}? O serviço será brevemente interrompido.",
+      "confirmRestartUnhealthy": "Reiniciar todos os serviços com falha ({{services}})?",
+      "serviceRestarted": "{{service}} reiniciado",
+      "serviceRestartFailed": "Falha ao reiniciar {{service}}"
     },
     "serverTableHeaders": {
       "backend": "Backend",

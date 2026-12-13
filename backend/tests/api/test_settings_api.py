@@ -3,6 +3,31 @@
 from app.models.models import NetworkList
 
 
+def test_enable_mcp_gateway_triggers_self_registration(client, monkeypatch):
+    """Turning the runtime feature flag on should not require an API restart."""
+    from app.services import mcp_self_register as mod
+
+    called = []
+    monkeypatch.setattr(mod, "ensure_self_registration", lambda db: called.append(db))
+
+    r = client.put("/api/v1/settings/mcp_gateway_enabled", json={"value": "true"})
+
+    assert r.status_code == 200
+    assert len(called) == 1
+
+
+def test_disable_mcp_gateway_does_not_trigger_self_registration(client, monkeypatch):
+    from app.services import mcp_self_register as mod
+
+    called = []
+    monkeypatch.setattr(mod, "ensure_self_registration", lambda db: called.append(db))
+
+    r = client.put("/api/v1/settings/mcp_gateway_enabled", json={"value": "false"})
+
+    assert r.status_code == 200
+    assert called == []
+
+
 def test_set_trusted_network_list_existing(client, db):
     """PUT setting to an existing NetworkList name returns 200."""
     nl = NetworkList(name="cdn_edges")

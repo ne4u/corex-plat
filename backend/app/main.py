@@ -224,7 +224,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="coreX Manager",
-    description="Control plane API and data plane orchestration for HAProxy load balancing and WAF.",
+    description="Control plane API and data plane orchestration for nginx/Angie load balancing and security.",
     version="1.0.0",
     lifespan=lifespan,
     default_response_class=OrjsonResponse,

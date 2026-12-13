@@ -494,8 +494,8 @@ def test_healthz(mcp_app_client):
 
 def test_tools_cache_prewarm_sets_module_cache(monkeypatch, openapi_spec):
     monkeypatch.setenv("COREX_MCP_ALLOW_ANONYMOUS", "true")
-    import tools as mcp_tools
     import server as mcp_server
+    import tools as mcp_tools
 
     async def _fake_fetch():
         return openapi_spec
@@ -681,8 +681,8 @@ def test_mcp_service_user_cannot_be_deleted_or_listed(db, client):
     assert MCP_SERVICE_USERNAME not in names
     assert "admin" in names
 
-    from fastapi import HTTPException
     import pytest
+    from fastapi import HTTPException
 
     with pytest.raises(HTTPException) as exc:
         delete_user(db, svc.id, admin)
@@ -690,11 +690,11 @@ def test_mcp_service_user_cannot_be_deleted_or_listed(db, client):
 
 
 def test_mcp_service_password_login_rejected(db):
+    import pytest
     from app.api.deps import MCP_SERVICE_USERNAME
     from app.core.security import get_password_hash
     from app.models.models import User
     from app.services.auth import authenticate_user
-    import pytest
 
     db.add(
         User(
@@ -730,6 +730,70 @@ def test_self_registration_skipped_when_gateway_disabled(db, monkeypatch):
 
     monkeypatch.setattr("app.services.mcp_self_register.settings.MCP_GATEWAY_ENABLED", False)
     ensure_self_registration(db)
+    assert db.query(McpServer).filter(McpServer.namespace == "corex-manager").count() == 0
+
+
+def test_self_registration_uses_db_gateway_feature_flag(db, monkeypatch):
+    """The UI-managed mcp_gateway_enabled setting overrides the process env default."""
+    from app.models.mcp import McpServer
+    from app.services import mcp_self_register as mod
+    from app.services.settings import set_setting
+
+    monkeypatch.setattr(
+        mod,
+        "settings",
+        type(
+            "S",
+            (),
+            {
+                "MCP_GATEWAY_ENABLED": False,
+                "MCP_SELF_REGISTER": True,
+                "MCP_SERVER_INTERNAL_HOST": "mcp-server",
+                "MCP_SERVER_INTERNAL_PORT": 8082,
+            },
+        )(),
+    )
+    monkeypatch.setattr(mod, "has_secrets_key", lambda: True)
+    monkeypatch.setattr(mod, "encrypt_secret", lambda raw: f"enc:{raw}")
+    monkeypatch.setenv("COREX_MCP_TOKEN", "test-token")
+    monkeypatch.setattr(
+        "app.services.mcp_config.write_config_bundle",
+        lambda _db: None,
+        raising=False,
+    )
+    set_setting(db, "mcp_gateway_enabled", "true")
+
+    mod.ensure_self_registration(db)
+
+    assert db.query(McpServer).filter(McpServer.namespace == "corex-manager").count() == 1
+
+
+def test_self_registration_requires_shared_mcp_token_for_new_server(db, monkeypatch):
+    """A registration without COREX_MCP_TOKEN would never authenticate, so don't create it."""
+    from app.models.mcp import McpServer
+    from app.services import mcp_self_register as mod
+    from app.services.settings import set_setting
+
+    monkeypatch.setattr(
+        mod,
+        "settings",
+        type(
+            "S",
+            (),
+            {
+                "MCP_GATEWAY_ENABLED": True,
+                "MCP_SELF_REGISTER": True,
+                "MCP_SERVER_INTERNAL_HOST": "mcp-server",
+                "MCP_SERVER_INTERNAL_PORT": 8082,
+            },
+        )(),
+    )
+    monkeypatch.setattr(mod, "has_secrets_key", lambda: True)
+    monkeypatch.delenv("COREX_MCP_TOKEN", raising=False)
+    set_setting(db, "mcp_gateway_enabled", "true")
+
+    mod.ensure_self_registration(db)
+
     assert db.query(McpServer).filter(McpServer.namespace == "corex-manager").count() == 0
 
 

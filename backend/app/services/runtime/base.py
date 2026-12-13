@@ -133,3 +133,11 @@ class RuntimeBackend(ABC):
         Default implementation delegates to ``describe()``.
         """
         return self.describe()
+
+    def restart_service(self, service: str) -> tuple[bool, str]:
+        """Restart a platform service by name (e.g. ``angie``, ``valkey``).
+
+        Returns (ok, message). The default implementation reports the
+        operation as unsupported; runtime backends override it.
+        """
+        return False, f"restart not supported for {service!r} (no runtime backend)"

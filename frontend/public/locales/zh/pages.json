@@ -27,6 +27,7 @@
     "healthChecks": {
       "valkeyRedis": "Valkey/Redis",
       "docker": "Docker",
+      "vector": "Vector",
       "geoipDatabases": "GeoIP数据库",
       "countryDb": "国家数据库",
       "cityDb": "城市数据库",
@@ -36,7 +37,20 @@
       "available": "可用",
       "notAvailable": "不可用",
       "angieApi": "coreX 状态 API",
-      "policyAgent": "策略代理"
+      "policyAgent": "策略代理",
+      "mcpGateway": "MCP 网关",
+      "mcpServers": "MCP 服务器",
+      "mcpHealthyOfTotal": "{{healthy}}/{{total}} 健康",
+      "mcpUnhealthyCount": "{{count}} 不健康",
+      "mcpNoServers": "未配置服务器",
+      "running": "运行中",
+      "notRunning": "未运行",
+      "restart": "重启",
+      "restartUnhealthyServices": "重启异常服务",
+      "confirmRestartService": "重启 {{service}}？服务将短暂中断。",
+      "confirmRestartUnhealthy": "重启所有异常服务（{{services}}）？",
+      "serviceRestarted": "{{service}} 已重启",
+      "serviceRestartFailed": "重启 {{service}} 失败"
     },
     "serverTableHeaders": {
       "backend": "后端",

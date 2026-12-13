@@ -308,3 +308,43 @@ class DockerRuntime(RuntimeBackend):
             }
         except Exception as exc:
             return {"available": False, "running": False, "error": str(exc), "type": "docker"}
+
+    # ------------------------------------------------------------------
+    # Generic service restart
+    # ------------------------------------------------------------------
+
+    def restart_service(self, service: str) -> tuple[bool, str]:
+        """Restart a platform service container by compose service name.
+
+        Locates the container by ``com.docker.compose.service`` label first,
+        falling back to a name match. Uses the specialized restart paths for
+        vector/policy-agent so behavior stays consistent with the rest of the
+        codebase.
+        """
+        if service == "vector":
+            ok = self.restart_vector()
+            return ok, "" if ok else "vector container not available"
+        if service == "policy-agent":
+            ok = self.restart_agent()
+            return ok, "" if ok else "policy-agent container not available"
+        if docker is None:
+            return False, "Docker SDK not installed"
+        try:
+            client = docker.from_env()
+            container = None
+            for c in client.containers.list(all=True):
+                labels = c.labels or {}
+                if labels.get("com.docker.compose.service") == service:
+                    container = c
+                    break
+                if c.name == service:
+                    container = c
+                    break
+            if not container:
+                return False, f"container for service {service!r} not found"
+            logger.info("Restarting %s container: %s", service, container.name)
+            container.restart(timeout=10)
+            return True, ""
+        except Exception as exc:
+            logger.error("Failed to restart %s: %s", service, exc)
+            return False, str(exc)

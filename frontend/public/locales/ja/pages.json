@@ -27,6 +27,7 @@
     "healthChecks": {
       "valkeyRedis": "Valkey/Redis",
       "docker": "Docker",
+      "vector": "Vector",
       "geoipDatabases": "GeoIPデータベース",
       "countryDb": "国DB",
       "cityDb": "都市DB",
@@ -36,7 +37,20 @@
       "available": "利用可能",
       "notAvailable": "利用不可",
       "angieApi": "coreX ステータス API",
-      "policyAgent": "ポリシーエージェント"
+      "policyAgent": "ポリシーエージェント",
+      "mcpGateway": "MCP ゲートウェイ",
+      "mcpServers": "MCP サーバー",
+      "mcpHealthyOfTotal": "{{healthy}}/{{total}} 正常",
+      "mcpUnhealthyCount": "{{count}} 異常",
+      "mcpNoServers": "サーバーが設定されていません",
+      "running": "実行中",
+      "notRunning": "停止中",
+      "restart": "再起動",
+      "restartUnhealthyServices": "異常なサービスを再起動",
+      "confirmRestartService": "{{service}} を再起動しますか？サービスは一時的に中断します。",
+      "confirmRestartUnhealthy": "異常なサービスをすべて再起動しますか（{{services}}）？",
+      "serviceRestarted": "{{service}} を再起動しました",
+      "serviceRestartFailed": "{{service}} の再起動に失敗しました"
     },
     "serverTableHeaders": {
       "backend": "バックエンド",

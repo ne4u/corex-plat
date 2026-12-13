@@ -428,3 +428,41 @@ class KubernetesRuntime(RuntimeBackend):
             }
         except Exception as exc:
             return {"available": False, "running": False, "error": str(exc), "type": "kubernetes"}
+
+    # ------------------------------------------------------------------
+    # Generic service restart
+    # ------------------------------------------------------------------
+
+    def restart_service(self, service: str) -> tuple[bool, str]:
+        """Restart an in-pod service container (SIGTERM to PID 1).
+
+        Kubernetes restarts the container per the pod's restartPolicy.
+        Services that live outside this pod (valkey sentinel pods, postgres)
+        cannot be restarted through the in-pod exec mechanism.
+        """
+        if service == "vector":
+            ok = self.restart_vector()
+            return ok, "" if ok else "vector restart failed"
+        if service == "policy-agent":
+            ok = self.restart_agent()
+            return ok, "" if ok else "policy-agent restart failed"
+
+        in_pod = {
+            "angie": self._angie_container,
+            "mcp-gateway-rs": "mcp-gateway-rs",
+            "mcp-server": "mcp-server",
+            "cap": "cap",
+        }
+        container = in_pod.get(service)
+        if not container:
+            return False, f"restart of {service!r} is not supported in kubernetes (not an in-pod container)"
+        if not self._ready():
+            return False, f"Kubernetes runtime not ready: {self._init_error or 'pod name not set'}"
+        try:
+            ec, output = self._exec_with_exit_code(container, ["kill", "-TERM", "1"], timeout=10)
+            if ec == 0:
+                logger.info("%s container signaled to restart (SIGTERM to PID 1)", service)
+                return True, ""
+            return False, f"kill -TERM 1 in {container} failed (ec={ec}): {output}"
+        except Exception as exc:
+            return False, f"failed to restart {service}: {exc}"

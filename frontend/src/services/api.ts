@@ -72,6 +72,7 @@ export const previewAllConfigs = () => api.get('/config/preview-all')
 export const getConfigStatus = () => api.get('/config/status')
 export const getConfigDiff = () => api.get('/config/diff')
 export const getSystemHealth = () => api.get('/system/health')
+export const restartService = (service: string) => api.post(`/system/services/${service}/restart`)
 
 export const snapshots = {
   list: () => api.get('/config/snapshots'),

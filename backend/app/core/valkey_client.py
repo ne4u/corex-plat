@@ -251,6 +251,26 @@ def is_available() -> bool:
     return _get_client() is not None
 
 
+def health() -> dict[str, Any]:
+    """Live health probe — ping the server and report topology mode.
+
+    Unlike ``is_available()`` (which only checks that a client object exists,
+    possibly cached from an earlier successful connection), this performs a
+    real PING so health endpoints reflect the current service state.
+    """
+    sentinel_enabled, _hosts, _service = _effective_sentinel_topology()
+    mode = "sentinel" if sentinel_enabled else "standalone"
+    client = _get_client()
+    if client is None:
+        return {"available": False, "error": "could not connect", "mode": mode}
+    try:
+        client.ping()
+        return {"available": True, "error": None, "mode": mode}
+    except Exception as exc:
+        _reset_client()
+        return {"available": False, "error": str(exc), "mode": mode}
+
+
 # ---------------------------------------------------------------------------
 # Function-result caching
 # ---------------------------------------------------------------------------

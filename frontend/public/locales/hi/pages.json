@@ -27,6 +27,7 @@
     "healthChecks": {
       "valkeyRedis": "Valkey/Redis",
       "docker": "Docker",
+      "vector": "Vector",
       "geoipDatabases": "GeoIP डेटाबेस",
       "countryDb": "देश डेटाबेस",
       "cityDb": "शहर डेटाबेस",
@@ -36,7 +37,20 @@
       "available": "उपलब्ध",
       "notAvailable": "अनुपलब्ध",
       "angieApi": "coreX स्थिति API",
-      "policyAgent": "पॉलिसी एजेंट"
+      "policyAgent": "पॉलिसी एजेंट",
+      "mcpGateway": "MCP गेटवे",
+      "mcpServers": "MCP सर्वर",
+      "mcpHealthyOfTotal": "{{healthy}}/{{total}} स्वस्थ",
+      "mcpUnhealthyCount": "{{count}} अस्वस्थ",
+      "mcpNoServers": "कोई सर्वर कॉन्फ़िगर नहीं",
+      "running": "चल रहा है",
+      "notRunning": "नहीं चल रहा",
+      "restart": "पुनः आरंभ करें",
+      "restartUnhealthyServices": "अस्वस्थ पुनः आरंभ करें",
+      "confirmRestartService": "{{service}} पुनः आरंभ करें? सेवा थोड़ी देर के लिए बाधित होगी।",
+      "confirmRestartUnhealthy": "सभी अस्वस्थ सेवाएं पुनः आरंभ करें ({{services}})?",
+      "serviceRestarted": "{{service}} पुनः आरंभ हुआ",
+      "serviceRestartFailed": "{{service}} पुनः आरंभ करने में विफल"
     },
     "serverTableHeaders": {
       "backend": "बैकएंड",
