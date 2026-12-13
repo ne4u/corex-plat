@@ -97,6 +97,7 @@ pub struct Armor {
 }
 
 struct SchemaEntry {
+    id: i64,
     method: String,
     pattern: String,
     schema: Json,
@@ -123,6 +124,7 @@ impl Armor {
                 let pattern = pathutil::canonicalize_path(&s.path).unwrap_or_else(|_| s.path.clone());
                 let wildcards = pattern.split('/').filter(|seg| seg.starts_with(':')).count() as i32;
                 SchemaEntry {
+                    id: s.id,
                     method: s.method.to_uppercase(),
                     pattern,
                     source_rank: if s.source.eq_ignore_ascii_case("openapi") { 0 } else { 1 },
@@ -142,6 +144,7 @@ impl Armor {
                 .then(a.wildcards.cmp(&b.wildcards))
                 .then(a.scope_rank.cmp(&b.scope_rank))
                 .then(b.pattern.len().cmp(&a.pattern.len()))
+                .then(a.id.cmp(&b.id))
         });
         let path_patterns_failed = !cfg.path_patterns.is_empty() && path_res.is_empty();
         let key_lists = cfg
@@ -820,14 +823,20 @@ fn token_in_values(token: &str, allowed: &Json) -> bool {
 
 fn profiling_record(req: &Request, data: &ArmorData, listener: Option<i64>, max_body: usize) -> Json {
     let fp = &data.fp;
+    let methods = effective_methods(req);
+    let method = methods.first().map(String::as_str).unwrap_or("GET");
+    let raw_path = req.get("uri").unwrap_or("/");
+    let path = pathutil::learning_path(raw_path)
+        .or_else(|_| pathutil::canonicalize_path(raw_path))
+        .unwrap_or_else(|_| raw_path.split(['?', '#']).next().unwrap_or("/").to_string());
     let mut entry = serde_json::json!({
         "ts": std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs()
             .to_string(),
-        "method": req.get("method").unwrap_or("GET"),
-        "path": req.get("uri").unwrap_or("/").split('?').next().unwrap_or("/"),
+        "method": method,
+        "path": path,
         "content_type": pathutil::canonical_media_type(req.header("content-type").unwrap_or("")),
         "auth_type": data.auth_kind,
         "auth_valid": data.auth_valid,

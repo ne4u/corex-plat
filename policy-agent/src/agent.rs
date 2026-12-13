@@ -492,10 +492,22 @@ impl PolicyAgent {
                 .filter(|v| !v.is_empty())
                 .map(|v| format!("h:{v}"))
                 .unwrap_or_else(ip_fallback),
-            "header" => req_header(req, cfg.rate_header.as_deref().unwrap_or("X-API-Key"))
-                .filter(|v| !v.is_empty())
-                .map(|v| format!("h:{v}"))
-                .unwrap_or_else(ip_fallback),
+            "header" => {
+                let header_name = cfg.rate_header.as_deref().unwrap_or("X-API-Key");
+                // Prefer validated armor identity; otherwise hash so fake keys
+                // cannot inflate tables with plaintext material.
+                if let Some(id) = armor
+                    .filter(|data| data.auth_valid && data.auth_kind == "api_key" && !data.identity.is_empty())
+                    .map(|data| data.identity.clone())
+                {
+                    Some(id)
+                } else {
+                    req_header(req, header_name)
+                        .filter(|v| !v.is_empty())
+                        .map(|v| format!("h:{}", crate::modules::armor::jwt::hash_api_key(&v)))
+                }
+                .unwrap_or_else(ip_fallback)
+            }
             "api_key" => armor
                 .filter(|data| data.auth_valid && data.auth_kind == "api_key" && !data.identity.is_empty())
                 .map(|data| data.identity.clone())
@@ -559,10 +571,20 @@ impl PolicyAgent {
                 .filter(|v| !v.is_empty())
                 .map(|v| format!("h:{v}"))
                 .unwrap_or_else(ip_fallback),
-            "header" => req_header(req, header.unwrap_or("X-API-Key"))
-                .filter(|v| !v.is_empty())
-                .map(|v| format!("h:{v}"))
-                .unwrap_or_else(ip_fallback),
+            "header" => {
+                let header_name = header.unwrap_or("X-API-Key");
+                if let Some(id) = armor
+                    .filter(|data| data.auth_valid && data.auth_kind == "api_key" && !data.identity.is_empty())
+                    .map(|data| data.identity.clone())
+                {
+                    Some(id)
+                } else {
+                    req_header(req, header_name)
+                        .filter(|v| !v.is_empty())
+                        .map(|v| format!("h:{}", crate::modules::armor::jwt::hash_api_key(&v)))
+                }
+                .unwrap_or_else(ip_fallback)
+            }
             "api_key" => armor
                 .filter(|data| data.auth_valid && data.auth_kind == "api_key" && !data.identity.is_empty())
                 .map(|data| data.identity.clone())
@@ -883,6 +905,10 @@ impl PolicyAgent {
                             &format!("policy: auth failed — {}", data.auth_error),
                         );
                         v.vars.push(("req_fp".into(), data.fp.partial.clone()));
+                        // Always strip configured claim headers on deny so a
+                        // client-supplied X-User-Id cannot ride a 401 response
+                        // path if the proxy still forwards the request.
+                        apply_claim_headers(&mut v, &[], &data.strip_headers);
                         return v;
                     }
                 }
@@ -891,12 +917,14 @@ impl PolicyAgent {
                 self.events.record(req, "armor", EvAction::Deny(400), json!({"msg": "rejected path encoding"}));
                 let mut v = Verdict::deny(400, "policy: rejected path encoding");
                 v.vars.push(("req_fp".into(), data.fp.partial.clone()));
+                apply_claim_headers(&mut v, &[], &data.strip_headers);
                 return v;
             }
             if data.unsupported_media {
                 self.events.record(req, "armor", EvAction::Deny(415), json!({"msg": "unsupported media type"}));
                 let mut v = Verdict::deny(415, "policy: unsupported media type");
                 v.vars.push(("req_fp".into(), data.fp.partial.clone()));
+                apply_claim_headers(&mut v, &[], &data.strip_headers);
                 return v;
             }
             if !data.schema_valid {
@@ -908,12 +936,14 @@ impl PolicyAgent {
                 );
                 let mut v = Verdict::deny(400, "policy: api schema validation failed");
                 v.vars.push(("req_fp".into(), data.fp.partial.clone()));
+                apply_claim_headers(&mut v, &[], &data.strip_headers);
                 return v;
             }
             if data.profile_anomaly && data.profile_enforce {
                 self.events.record(req, "armor", EvAction::Deny(403), json!({"msg": "profile anomaly"}));
                 let mut v = Verdict::deny(403, "policy: api profile anomaly");
                 v.vars.push(("req_fp".into(), data.fp.partial.clone()));
+                apply_claim_headers(&mut v, &[], &data.strip_headers);
                 return v;
             }
             rt.armor.write_profiling_line(req, &data, listener);
