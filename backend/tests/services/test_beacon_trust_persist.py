@@ -67,7 +67,7 @@ class TestExportTrustTable:
 
         entries = beacon_trust_persist.export_trust_table()
 
-        assert entries == [["192.168.1.5", 800], ["10.0.0.1", 300]]
+        assert entries == [["192.168.1.5", 800, 0], ["10.0.0.1", 300, 0]]
         assert ("GET", "/debug/page_protect") in calls
         key, val, ttl = mock_set.call_args[0][0], mock_set.call_args[0][1], mock_set.call_args[1]["ttl"]
         assert key == "beacon_trust:ips"
@@ -104,7 +104,7 @@ class TestSeedBeaconTrustTable:
 
         assert beacon_trust_persist.seed_beacon_trust_table() == 2
         assert ("POST", "/debug/page_protect/seed",
-                {"entries": [["192.168.1.5", 400], ["10.0.0.1", 200]]}) in calls
+                {"entries": [["192.168.1.5", 400, 0], ["10.0.0.1", 200, 0]]}) in calls
 
     def test_seed_legacy_ip_list(self, monkeypatch):
         monkeypatch.setattr(
@@ -117,7 +117,7 @@ class TestSeedBeaconTrustTable:
 
         assert beacon_trust_persist.seed_beacon_trust_table() == 2
         assert calls[0][0] == "POST"
-        assert calls[0][2]["entries"] == [["192.168.1.5", 900], ["10.0.0.1", 900]]
+        assert calls[0][2]["entries"] == [["192.168.1.5", 900, 0], ["10.0.0.1", 900, 0]]
 
     def test_seed_no_snapshot(self, monkeypatch):
         monkeypatch.setattr(beacon_trust_persist.valkey_client, "cache_get", lambda k: None)
@@ -149,12 +149,12 @@ class TestRoundTrip:
 
         _patch_client(monkeypatch, get_body={"trusted_ips": [["1.1.1.1", 500]], "live_cxids": 0})
         beacon_trust_persist.export_trust_table()
-        assert store["beacon_trust:ips"] == [["1.1.1.1", 500]]
+        assert store["beacon_trust:ips"] == [["1.1.1.1", 500, 0]]
 
         calls = _patch_client(monkeypatch, post_body={"status": "ok", "seeded": 1})
         assert beacon_trust_persist.seed_beacon_trust_table() == 1
         assert ("POST", "/debug/page_protect/seed",
-                {"entries": [["1.1.1.1", 500]]}) in calls
+                {"entries": [["1.1.1.1", 500, 0]]}) in calls
 
 
 class TestSharedStateMode:

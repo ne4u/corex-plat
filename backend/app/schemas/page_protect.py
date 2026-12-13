@@ -137,9 +137,9 @@ class PageProtectSettings(BaseModel):
     beacon_backend_ids: list = []
     # Sliding trust TTL (seconds). Mirrored to DB setting
     # ``page_protect_beacon_trust_ttl_seconds`` / agent ``trust_ttl_secs``.
-    beacon_trust_ttl_seconds: int = 900
+    beacon_trust_ttl_seconds: int = Field(default=900, ge=1, le=86_400)
     # Signed cxid validity window (page load → beacon POST).
-    beacon_cxid_ttl_seconds: int = 120
+    beacon_cxid_ttl_seconds: int = Field(default=120, ge=1, le=3600)
     auto_prune_stale_days: int = 7
 
 

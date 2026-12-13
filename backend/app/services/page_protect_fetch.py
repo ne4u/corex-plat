@@ -6,7 +6,7 @@ originate from untrusted beacon POSTs, so every fetch must:
 1. Reject non-http(s), userinfo, and dangerous IP ranges (loopback, link-local /
    cloud metadata, multicast, reserved, unspecified).
 2. Only attach the internal WAF/rule bypass token when the destination host is
-   one of our managed listener / certificate / backend hostnames.
+   one of our managed certificate identities (listener front-doors).
 3. Pin DNS at connect time (resolve once, refuse unsafe answers) so a rebinding
    race cannot swap in a blocked address after the pre-flight check.
 """
@@ -24,7 +24,8 @@ from sqlalchemy.orm import Session
 
 logger = logging.getLogger(__name__)
 
-MAX_HASH_BODY_BYTES = 2 * 1024 * 1024  # 2 MiB
+MAX_HASH_BODY_BYTES = 2 * 1024 * 1024  # 2 MiB of decoded text kept for review
+MAX_TRANSFER_BYTES = 10 * 1024 * 1024  # 10 MiB hard transfer ceiling
 MAX_REDIRECTS = 3
 
 _MANAGED_HOSTS_TTL_SECONDS = 30.0
@@ -118,7 +119,7 @@ def _normalize_host(value: str | None) -> str | None:
 
 
 def _load_managed_hosts(db: Session) -> set[str]:
-    from ..models.models import Backend, Certificate
+    from ..models.models import Certificate
 
     hosts: set[str] = set()
     for cert in db.query(Certificate).all():
@@ -131,18 +132,17 @@ def _load_managed_hosts(db: Session) -> set[str]:
                 normalized = _normalize_host(part)
                 if normalized:
                     hosts.add(normalized)
-    for backend in db.query(Backend).all():
-        normalized = _normalize_host(backend.host_header)
-        if normalized:
-            hosts.add(normalized)
+    # Intentionally omit Backend.host_header — that field often names an
+    # upstream origin (CDN, origin pool) and must not receive the WAF
+    # bypass token. Only certificate identities are listener front-doors.
     return hosts
 
 
 def managed_listener_hosts(db: Session | None = None) -> set[str]:
     """Return hostname patterns for managed listeners (30s process cache).
 
-    Sources: Certificate ``domain`` / ``subject_cn`` / ``sans``, and Backend
-    ``host_header``. Patterns may include wildcards like ``*.cdn.example.com``.
+    Sources: Certificate ``domain`` / ``subject_cn`` / ``sans`` only.
+    Patterns may include wildcards like ``*.cdn.example.com``.
     """
     global _managed_hosts_cache
     now = time.monotonic()

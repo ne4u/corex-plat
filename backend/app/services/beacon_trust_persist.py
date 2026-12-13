@@ -15,6 +15,7 @@ Two functions:
   POSTs ``entries: [[ip, remaining_ttl], ...]`` to ``/debug/page_protect/seed``.
 """
 
+import json
 import logging
 import threading
 import time
@@ -108,13 +109,15 @@ def export_trust_table() -> list[list]:
         if not isinstance(item, (list, tuple)) or len(item) < 2:
             continue
         ip, ttl = item[0], item[1]
+        age = item[2] if len(item) >= 3 else 0
         try:
             ttl_i = int(ttl)
+            age_i = int(age)
         except (TypeError, ValueError):
             continue
         if not ip or ttl_i <= 0:
             continue
-        entries.append([str(ip), ttl_i])
+        entries.append([str(ip), ttl_i, max(0, age_i)])
 
     if not entries:
         # Empty export must clear Valkey — otherwise /debug/clear followed by
@@ -152,27 +155,53 @@ def seed_beacon_trust_table() -> int:
         logger.debug("beacon_trust re-seed: no IPs in Valkey")
         return 0
 
-    # Support legacy `[ip, ...]` snapshots and new `[[ip, ttl], ...]`.
+    # Support legacy `[ip, ...]`, `[[ip, ttl], ...]`, and
+    # `[[ip, ttl, granted_age], ...]` snapshots.
     entries: list[list] = []
     default_ttl = _trust_ttl_seconds()
     for item in raw:
-        if isinstance(item, (list, tuple)) and len(item) >= 2:
-            entries.append([str(item[0]), int(item[1])])
+        if isinstance(item, (list, tuple)) and len(item) >= 3:
+            entries.append([str(item[0]), int(item[1]), int(item[2])])
+        elif isinstance(item, (list, tuple)) and len(item) >= 2:
+            entries.append([str(item[0]), int(item[1]), 0])
         elif isinstance(item, str):
-            entries.append([item, default_ttl])
+            entries.append([item, default_ttl, 0])
 
     if not entries:
         return 0
 
+    # Debug reader caps bodies at 64 KiB. Batch by serialized size so large
+    # [[ip, ttl], ...] snapshots still restore instead of truncating to
+    # invalid JSON and seeding zero IPs.
+    max_body = 48 * 1024
+    batches: list[list[list]] = []
+    current: list[list] = []
+    current_size = 16  # {"entries":[]} overhead
+    for entry in entries:
+        piece = len(json.dumps(entry)) + 1
+        if current and current_size + piece > max_body:
+            batches.append(current)
+            current = []
+            current_size = 16
+        current.append(entry)
+        current_size += piece
+    if current:
+        batches.append(current)
+
+    seeded = 0
     try:
         with httpx.Client(base_url=_agent_url(), timeout=3.0) as c:
-            r = c.post(
-                "/debug/page_protect/seed",
-                json={"entries": entries},
-                headers=debug_auth_headers(),
-            )
-            r.raise_for_status()
-            seeded = int(r.json().get("seeded", 0))
+            for batch in batches:
+                r = c.post(
+                    "/debug/page_protect/seed",
+                    json={"entries": batch},
+                    headers=debug_auth_headers(),
+                )
+                r.raise_for_status()
+                body = r.json()
+                if body.get("status") == "error":
+                    raise RuntimeError(body.get("message") or "seed rejected")
+                seeded += int(body.get("seeded", 0))
     except Exception as e:
         logger.warning("beacon_trust re-seed: agent unreachable: %s", e)
         return 0

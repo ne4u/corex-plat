@@ -661,7 +661,7 @@ def _resp_transform(db: Session) -> dict[str, Any]:
 # Bundle keys whose values are credentials. Preview/diff surfaces mask
 # them; the raw generated text is still used for unapplied-change
 # comparison so rotating a credential triggers the pending-changes banner.
-BUNDLE_SECRET_KEYS = frozenset({"password", "sentinel_password", "token"})
+BUNDLE_SECRET_KEYS = frozenset({"password", "sentinel_password", "token", "signing_key"})
 _URL_USERINFO_RE = re.compile(r"((?:valkey|redis)://)[^/@\s]+@")
 BUNDLE_REDACTED = "\u2022\u2022\u2022\u2022\u2022\u2022"
 
@@ -824,20 +824,35 @@ def _page_protect(db: Session) -> dict[str, Any]:
             "beacon_path": beacon.get("beacon_path") or "/_cx-assets",
             "beacon_script_path": script_path,
             "backend_ids": beacon_ids,
-            "trust_ttl_secs": int(
-                pp_settings.get(
-                    "beacon_trust_ttl_seconds", settings.BEACON_TRUST_TTL_SECONDS
-                )
-                or settings.BEACON_TRUST_TTL_SECONDS
+            "trust_ttl_secs": max(
+                1,
+                min(
+                    86_400,
+                    int(
+                        pp_settings.get(
+                            "beacon_trust_ttl_seconds",
+                            settings.BEACON_TRUST_TTL_SECONDS,
+                        )
+                        or settings.BEACON_TRUST_TTL_SECONDS
+                    ),
+                ),
             ),
-            "trust_absolute_max_secs": int(
-                getattr(settings, "BEACON_TRUST_ABSOLUTE_MAX_SECONDS", 86_400)
+            "trust_absolute_max_secs": max(
+                1,
+                int(getattr(settings, "BEACON_TRUST_ABSOLUTE_MAX_SECONDS", 86_400)),
             ),
-            "cxid_ttl_secs": int(
-                pp_settings.get(
-                    "beacon_cxid_ttl_seconds", settings.BEACON_CXID_TTL_SECONDS
-                )
-                or settings.BEACON_CXID_TTL_SECONDS
+            "cxid_ttl_secs": max(
+                1,
+                min(
+                    3600,
+                    int(
+                        pp_settings.get(
+                            "beacon_cxid_ttl_seconds",
+                            settings.BEACON_CXID_TTL_SECONDS,
+                        )
+                        or settings.BEACON_CXID_TTL_SECONDS
+                    ),
+                ),
             ),
             "signing_key": (
                 resolve_beacon_signing_key(db)

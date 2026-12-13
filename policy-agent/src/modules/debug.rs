@@ -273,35 +273,62 @@ async fn route(
                 200,
                 json!({
                     "enabled": rt.page_protect.enabled(),
+                    // [ip, remaining_ttl, granted_age_secs]
                     "trusted_ips": trusted.iter()
-                        .map(|(ip, t)| json!([ip.to_string(), t])).collect::<Vec<_>>(),
+                        .map(|(ip, t, age)| json!([ip.to_string(), t, age])).collect::<Vec<_>>(),
                     "live_cxids": cxids,
                     "shared_state": rt.shared.as_ref().map(|s| s.stats_json()),
                 }),
             )
         }
         ("POST", "/debug/page_protect/seed") => {
-            let j: Value = serde_json::from_slice(body).unwrap_or_default();
+            if body.is_empty() {
+                return (
+                    400,
+                    json!({"status": "error", "message": "empty body"}),
+                );
+            }
+            let j: Value = match serde_json::from_slice(body) {
+                Ok(v) => v,
+                Err(_) => {
+                    return (
+                        400,
+                        json!({"status": "error", "message": "invalid json (body may be truncated)"}),
+                    );
+                }
+            };
             let rt = a.snapshot();
             let default_ttl = Duration::from_secs(rt.raw.page_protect.beacon.trust_ttl_secs.max(1));
-            // Prefer `entries: [[ip, remaining_ttl], ...]` so re-seeds
-            // preserve remaining TTL instead of resetting every IP to a
-            // full sliding window. Legacy `ips: [str]` still works.
-            let mut entries: Vec<(IpAddr, Duration)> = Vec::new();
+            // Prefer `entries: [[ip, remaining_ttl], ...]` or
+            // `[[ip, remaining_ttl, granted_age_secs], ...]` so re-seeds
+            // preserve remaining TTL and absolute max age. Legacy
+            // `ips: [str]` still works.
+            let mut entries: Vec<(IpAddr, Duration, Option<Duration>)> = Vec::new();
             let mut dropped = 0usize;
             if let Some(arr) = j.get("entries").and_then(Value::as_array) {
                 for item in arr {
                     let pair = item.as_array();
-                    let (ip_s, ttl_v) = match pair {
+                    let (ip_s, ttl_v, age_v) = match pair {
+                        Some(p) if p.len() >= 3 => (
+                            p[0].as_str(),
+                            p[1].as_u64().or_else(|| p[1].as_i64().map(|n| n as u64)),
+                            p[2].as_u64().or_else(|| p[2].as_i64().map(|n| n as u64)),
+                        ),
                         Some(p) if p.len() >= 2 => (
                             p[0].as_str(),
                             p[1].as_u64().or_else(|| p[1].as_i64().map(|n| n as u64)),
+                            None,
                         ),
-                        _ => (None, None),
+                        _ => (None, None, None),
                     };
                     match (ip_s.and_then(|s| s.parse::<IpAddr>().ok()), ttl_v) {
                         (Some(ip), Some(ttl)) => {
-                            entries.push((ip, Duration::from_secs(ttl.max(1).min(default_ttl.as_secs()))));
+                            let age = age_v.map(|a| Duration::from_secs(a));
+                            entries.push((
+                                ip,
+                                Duration::from_secs(ttl.max(1).min(default_ttl.as_secs())),
+                                age,
+                            ));
                         }
                         _ => dropped += 1,
                     }
@@ -309,7 +336,7 @@ async fn route(
             } else if let Some(arr) = j.get("ips").and_then(Value::as_array) {
                 for item in arr {
                     match item.as_str().and_then(|s| s.parse::<IpAddr>().ok()) {
-                        Some(ip) => entries.push((ip, default_ttl)),
+                        Some(ip) => entries.push((ip, default_ttl, None)),
                         None => dropped += 1,
                     }
                 }
@@ -321,9 +348,9 @@ async fn route(
                 dropped += entries.len() - MAX_SEED;
                 entries.truncate(MAX_SEED);
             }
-            let n = rt.page_protect.seed_trusted_with_ttl(&entries);
+            let n = rt.page_protect.seed_trusted_entries(&entries);
             if let Some(shared) = &rt.shared {
-                for (ip, ttl) in &entries {
+                for (ip, ttl, _) in &entries {
                     shared.publish_trust_ip(*ip, *ttl).await;
                 }
             }

@@ -16,6 +16,7 @@
 //! - `x-set-csp*` response headers → `res-hdr-set` on the response verdict.
 
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -57,6 +58,9 @@ pub struct TrustEntry {
 pub struct PageProtectState {
     /// Validated source IPs (`beacon_trust_table` parity — `type ip`).
     trusted: DashMap<IpAddr, TrustEntry>,
+    /// Bumped on clear so previously minted signed cxids cannot re-seed
+    /// trust without a fresh HTML annotation.
+    trust_epoch: AtomicU64,
 }
 
 impl PageProtectState {
@@ -65,11 +69,20 @@ impl PageProtectState {
     /// restarting the full sliding window. Both the local deadline and the
     /// central-expiry estimate are max-merged.
     pub fn insert_trusted_with_ttl(&self, ip: IpAddr, ttl: Duration) {
+        self.insert_trusted(ip, ttl, None);
+    }
+
+    /// Like [`insert_trusted_with_ttl`] but preserves absolute max age when
+    /// ``granted_age`` is known (Valkey re-seed / HA hydration).
+    pub fn insert_trusted(&self, ip: IpAddr, ttl: Duration, granted_age: Option<Duration>) {
         if self.trusted.len() >= MAX_TRUSTED && !self.trusted.contains_key(&ip) {
             return;
         }
         let now = Instant::now();
         let deadline = now + ttl;
+        let granted_at = granted_age
+            .and_then(|age| now.checked_sub(age))
+            .unwrap_or(now);
         self.trusted
             .entry(ip)
             .and_modify(|e| {
@@ -79,16 +92,26 @@ impl PageProtectState {
                 if deadline > e.central_est {
                     e.central_est = deadline;
                 }
+                // Never move granted_at forward — absolute max age must not
+                // reset on hydration/seed of an already-trusted IP.
+                if granted_at < e.granted_at {
+                    e.granted_at = granted_at;
+                }
             })
             .or_insert(TrustEntry {
                 deadline,
-                granted_at: now,
+                granted_at,
                 central_est: deadline,
             });
     }
 
     pub fn clear_trusted(&self) {
         self.trusted.clear();
+        self.trust_epoch.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn trust_epoch(&self) -> u64 {
+        self.trust_epoch.load(Ordering::Relaxed)
     }
 }
 
@@ -211,7 +234,13 @@ impl PageProtect {
             return;
         };
         let ua = rules::header_last(req, "user-agent").unwrap_or_default();
-        let cxid = mint_cxid(&self.cfg.beacon.signing_key, ip, &ua, self.cxid_ttl());
+        let cxid = mint_cxid(
+            &self.cfg.beacon.signing_key,
+            ip,
+            &ua,
+            self.state.trust_epoch(),
+            self.cxid_ttl(),
+        );
         vars.push(("cxid".into(), cxid));
     }
 
@@ -246,6 +275,7 @@ impl PageProtect {
             cxid,
             ip,
             ua,
+            self.state.trust_epoch(),
             self.cxid_ttl(),
         )
     }
@@ -341,9 +371,9 @@ impl PageProtect {
         }
     }
 
-    /// Debug-API snapshot — (trusted ips with remaining TTL, live cxids).
+    /// Debug-API snapshot — (ip, remaining TTL, granted age secs) + live cxids.
     /// Signed cxids are stateless, so live_cxids is always 0.
-    pub fn snapshot(&self) -> (Vec<(IpAddr, u64)>, usize) {
+    pub fn snapshot(&self) -> (Vec<(IpAddr, u64, u64)>, usize) {
         let now = Instant::now();
         let ips = self
             .state
@@ -351,7 +381,8 @@ impl PageProtect {
             .iter()
             .filter_map(|e| {
                 let rem = e.value().deadline.checked_duration_since(now)?;
-                Some((*e.key(), rem.as_secs()))
+                let age = now.saturating_duration_since(e.value().granted_at).as_secs();
+                Some((*e.key(), rem.as_secs(), age))
             })
             .collect();
         (ips, 0)
@@ -364,18 +395,31 @@ impl PageProtect {
     /// Restore trusted IPs after an agent restart — legacy full-TTL seed.
     pub fn seed_trusted(&self, ips: &[IpAddr]) -> usize {
         let ttl = self.trust_ttl();
-        let entries: Vec<_> = ips.iter().copied().map(|ip| (ip, ttl)).collect();
-        self.seed_trusted_with_ttl(&entries)
+        let entries: Vec<_> = ips.iter().copied().map(|ip| (ip, ttl, None)).collect();
+        self.seed_trusted_entries(&entries)
     }
 
-    /// Restore trusted IPs with per-entry remaining TTLs.
+    /// Restore trusted IPs with per-entry remaining TTLs (no granted age).
     pub fn seed_trusted_with_ttl(&self, entries: &[(IpAddr, Duration)]) -> usize {
+        let mapped: Vec<_> = entries
+            .iter()
+            .map(|(ip, ttl)| (*ip, *ttl, None))
+            .collect();
+        self.seed_trusted_entries(&mapped)
+    }
+
+    /// Restore trusted IPs with remaining TTL and optional granted age so
+    /// absolute max age survives Valkey re-seed.
+    pub fn seed_trusted_entries(
+        &self,
+        entries: &[(IpAddr, Duration, Option<Duration>)],
+    ) -> usize {
         let mut n = 0;
-        for (ip, ttl) in entries {
+        for (ip, ttl, age) in entries {
             if ttl.is_zero() {
                 continue;
             }
-            self.state.insert_trusted_with_ttl(*ip, *ttl);
+            self.state.insert_trusted(*ip, *ttl, *age);
             n += 1;
         }
         n
@@ -392,11 +436,11 @@ impl PageProtect {
 }
 
 fn truncate_capture(s: &str) -> String {
-    if s.len() <= MAX_CAPTURE_BODY_BYTES {
-        s.to_string()
-    } else {
-        s[..MAX_CAPTURE_BODY_BYTES].to_string()
+    let mut end = s.len().min(MAX_CAPTURE_BODY_BYTES);
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
     }
+    s[..end].to_string()
 }
 
 fn body_field(body: &str, key: &str) -> Option<String> {
@@ -440,15 +484,15 @@ fn proof_hash(cxid: &str) -> String {
     format!("{:x}", h as u32)
 }
 
-/// Mint `v1.<b64(ts_be||nonce[8]||mac[16])>` bound to IP + UA hash.
-fn mint_cxid(key: &str, ip: IpAddr, ua: &str, _ttl: Duration) -> String {
+/// Mint `v1.<b64(ts_be||nonce[8]||mac[16])>` bound to IP + UA hash + epoch.
+fn mint_cxid(key: &str, ip: IpAddr, ua: &str, epoch: u64, _ttl: Duration) -> String {
     let ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let nonce: [u8; 8] = rand::random();
     let ua_hash = ua_hash(ua);
-    let mac = cxid_mac(key, ts, &ip.to_string(), &ua_hash, &nonce);
+    let mac = cxid_mac(key, ts, &ip.to_string(), &ua_hash, epoch, &nonce);
     let mut raw = Vec::with_capacity(8 + 8 + 16);
     raw.extend_from_slice(&ts.to_be_bytes());
     raw.extend_from_slice(&nonce);
@@ -461,6 +505,7 @@ fn verify_signed_cxid(
     cxid: &str,
     ip: IpAddr,
     ua: &str,
+    epoch: u64,
     ttl: Duration,
 ) -> bool {
     if key.is_empty() {
@@ -489,11 +534,18 @@ fn verify_signed_cxid(
         return false;
     }
     let ua_hash = ua_hash(ua);
-    let expected = cxid_mac(key, ts, &ip.to_string(), &ua_hash, &nonce);
+    let expected = cxid_mac(key, ts, &ip.to_string(), &ua_hash, epoch, &nonce);
     constant_time_eq(mac, &expected)
 }
 
-fn cxid_mac(key: &str, ts: u64, ip: &str, ua_hash: &str, nonce: &[u8; 8]) -> [u8; 16] {
+fn cxid_mac(
+    key: &str,
+    ts: u64,
+    ip: &str,
+    ua_hash: &str,
+    epoch: u64,
+    nonce: &[u8; 8],
+) -> [u8; 16] {
     let mut mac = HmacSha256::new_from_slice(key.as_bytes())
         .unwrap_or_else(|_| HmacSha256::new_from_slice(&[0u8; 32]).expect("hmac"));
     mac.update(b"v1|");
@@ -502,6 +554,8 @@ fn cxid_mac(key: &str, ts: u64, ip: &str, ua_hash: &str, nonce: &[u8; 8]) -> [u8
     mac.update(ip.as_bytes());
     mac.update(b"|");
     mac.update(ua_hash.as_bytes());
+    mac.update(b"|");
+    mac.update(epoch.to_string().as_bytes());
     mac.update(b"|");
     mac.update(nonce);
     let full = mac.finalize().into_bytes();
@@ -748,6 +802,47 @@ mod tests {
             .insert("accept".into(), vec!["application/json".into()]);
         p.annotate(&r, &mut vars).await;
         assert!(vars.iter().all(|(k, _)| k != "cxid"));
+    }
+
+    #[tokio::test]
+    async fn clear_invalidates_outstanding_cxids() {
+        let p = pp(vec![]);
+        let mut vars = vec![];
+        let mut html = with_ip(req("/"), 1, 2, 3, 4);
+        html.fields
+            .insert("method".into(), Value::Str("GET".into()));
+        html.headers
+            .insert("accept".into(), vec!["text/html".into()]);
+        html.headers
+            .insert("user-agent".into(), vec!["Mozilla/5.0".into()]);
+        p.annotate(&html, &mut vars).await;
+        let cxid = vars.iter().find(|(k, _)| k == "cxid").unwrap().1.clone();
+        let proof = format!("p1.{}", proof_hash(&cxid));
+        p.clear_trusted();
+        let mut r = with_ip(req("/_cx-assets"), 1, 2, 3, 4);
+        r.headers
+            .insert("user-agent".into(), vec!["Mozilla/5.0".into()]);
+        r.body = format!("{{\"cxid\":\"{cxid}\",\"proof\":\"{proof}\"}}").into_bytes();
+        assert!(p.on_request(&r).await.is_some());
+        assert!(!p.is_trusted(&r), "cleared epoch must reject pre-clear cxids");
+    }
+
+    #[test]
+    fn seed_preserves_granted_age() {
+        let p = pp(vec![]);
+        let ip: IpAddr = "1.2.3.4".parse().unwrap();
+        p.seed_trusted_entries(&[(ip, Duration::from_secs(900), Some(Duration::from_secs(500)))]);
+        let age = p.state.trusted.get(&ip).unwrap().granted_at;
+        // granted_at should be ~500s in the past, not "now".
+        assert!(Instant::now().duration_since(age) >= Duration::from_secs(400));
+    }
+
+    #[test]
+    fn truncate_capture_respects_utf8_boundaries() {
+        let s = "a".to_string() + &"€".repeat(MAX_CAPTURE_BODY_BYTES); // euro is 3 bytes
+        let out = truncate_capture(&s);
+        assert!(out.len() <= MAX_CAPTURE_BODY_BYTES);
+        assert!(out.is_char_boundary(out.len()));
     }
 
     #[test]
