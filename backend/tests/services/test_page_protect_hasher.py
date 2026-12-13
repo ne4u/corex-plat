@@ -3,8 +3,41 @@
 import hashlib
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from app.models.models import PageProtectScript
 from app.services.page_protect_hasher import check_all_scripts, check_script, hash_script, reset_script_hash
+
+
+@pytest.fixture(autouse=True)
+def _bypass_hasher_ssrf_gates(request):
+    """Most hasher unit tests mock httpx only — stub SSRF/DNS so they still run.
+
+    Tests that assert SSRF/bypass-token behaviour opt out via the
+    ``real_hasher_ssrf`` mark.
+    """
+    if request.node.get_closest_marker("real_hasher_ssrf"):
+        yield
+        return
+    with (
+        patch(
+            "app.services.page_protect_hasher.is_hasher_url_safe",
+            return_value=(True, ""),
+        ),
+        patch(
+            "app.services.page_protect_hasher.pinned_connect_host",
+            side_effect=lambda url: ("host.example", "93.184.216.34"),
+        ),
+        patch(
+            "app.services.page_protect_hasher.managed_listener_hosts",
+            return_value=set(),
+        ),
+        patch(
+            "app.services.page_protect_hasher.host_is_managed",
+            return_value=False,
+        ),
+    ):
+        yield
 
 
 def _mock_response(content=b"console.log(1);", status_code=200, content_type="text/javascript"):
@@ -49,6 +82,8 @@ def _mock_httpx_client(responses=None, side_effect=None):
 def test_hash_script_success():
     script = MagicMock()
     script.url = "https://cdn.example.com/lib.js"
+    script.fetch_method = "GET"
+    script.last_fetch_method = None
     mock_response = _mock_response(b"console.log(1);")
     with patch("httpx.Client", return_value=_mock_httpx_client(responses=mock_response)):
         result = hash_script(script)
@@ -56,6 +91,63 @@ def test_hash_script_success():
     assert result.hash == hashlib.sha256(b"console.log(1);").hexdigest()
     assert result.content == "console.log(1);"
     assert result.content_type == "text/javascript"
+
+
+@pytest.mark.real_hasher_ssrf
+def test_hash_script_blocks_link_local():
+    script = MagicMock()
+    script.url = "http://169.254.169.254/latest/meta-data/"
+    assert hash_script(script) is None
+
+
+@pytest.mark.real_hasher_ssrf
+def test_hash_script_omits_bypass_for_unmanaged_host(monkeypatch):
+    script = MagicMock()
+    script.url = "https://evil.example/x.js"
+    script.fetch_method = "GET"
+    script.last_fetch_method = None
+    captured = {}
+
+    class _Client:
+        def __init__(self, *a, **k):
+            captured["headers"] = dict(k.get("headers") or {})
+            self.headers = captured["headers"]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def request(self, method, url, follow_redirects=False):
+            return _mock_response(b"alert(1)")
+
+    monkeypatch.setattr(
+        "app.services.page_protect_hasher.is_hasher_url_safe",
+        lambda url: (True, ""),
+    )
+    monkeypatch.setattr(
+        "app.services.page_protect_hasher.pinned_connect_host",
+        lambda url: ("evil.example", "1.2.3.4"),
+    )
+    monkeypatch.setattr(
+        "app.services.page_protect_hasher.managed_listener_hosts",
+        lambda db=None: set(),
+    )
+    monkeypatch.setattr(
+        "app.services.page_protect_hasher.host_is_managed",
+        lambda hostname, managed=None: False,
+    )
+    monkeypatch.setattr(
+        "app.services.page_protect_hasher.settings.PAGE_PROTECT_HASHER_BYPASS_TOKEN",
+        "super-secret-token",
+    )
+    with patch("httpx.Client", side_effect=lambda *a, **k: _Client(*a, **k)):
+        result = hash_script(script)
+    assert result is not None
+    assert "X-CoreX-Internal" not in {k.lower(): k for k in captured["headers"]}
+    # Header may be present under the configured name — ensure token is absent.
+    assert "super-secret-token" not in captured["headers"].values()
 
 
 def test_hash_script_non_http_url():
@@ -326,7 +418,9 @@ def test_hash_script_explicit_get():
     assert result is not None
     assert result.hash == hashlib.sha256(b"console.log(1);").hexdigest()
     # Verify GET was used (not POST)
-    mock_client_cls.return_value.request.assert_called_with("GET", script.url)
+    mock_client_cls.return_value.request.assert_called_with(
+        "GET", script.url, follow_redirects=False
+    )
 
 
 def test_hash_script_explicit_post():
@@ -340,7 +434,9 @@ def test_hash_script_explicit_post():
         result = hash_script(script)
     assert result is not None
     assert result.hash == hashlib.sha256(b"console.log(1);").hexdigest()
-    mock_client_cls.return_value.request.assert_called_with("POST", script.url)
+    mock_client_cls.return_value.request.assert_called_with(
+        "POST", script.url, follow_redirects=False
+    )
 
 
 def test_hash_script_auto_uses_last_fetch_method():
@@ -355,7 +451,9 @@ def test_hash_script_auto_uses_last_fetch_method():
     assert result is not None
     assert result.hash == hashlib.sha256(b"console.log(1);").hexdigest()
     # Should use POST (from last_fetch_method) without probing
-    mock_client_cls.return_value.request.assert_called_once_with("POST", script.url)
+    mock_client_cls.return_value.request.assert_called_once_with(
+        "POST", script.url, follow_redirects=False
+    )
 
 
 def test_hash_script_auto_probes_get_then_post_on_405():

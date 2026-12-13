@@ -8,10 +8,13 @@ persisted so an AI agent or user can later inspect the actual content.
 
 import hashlib
 import logging
+import socket
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from urllib.parse import urljoin, urlparse
 
 from sqlalchemy.orm import Session
 
@@ -19,6 +22,15 @@ from ..core.config import get_settings
 from ..core.database import SessionLocal
 from ..models.models import PageProtectScript
 from .page_protect import get_page_protect_settings
+from .page_protect_fetch import (
+    MAX_HASH_BODY_BYTES,
+    MAX_REDIRECTS,
+    MAX_TRANSFER_BYTES,
+    host_is_managed,
+    is_hasher_url_safe,
+    managed_listener_hosts,
+    pinned_connect_host,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -75,17 +87,16 @@ def _decode_text_content(resp) -> str | None:
     return text
 
 
-def _hasher_headers() -> dict:
+def _hasher_headers(*, include_bypass: bool = False) -> dict:
     """Build browser-like request headers for the hasher.
 
     The User-Agent stays as the non-browser coreX-Manager-PageProtect/2.0
     string (so HAProxy can identify hasher requests), but every other header
     mimics a modern browser to avoid being flagged by origin-side bot
-    detection. A secret internal bypass header is included so HAProxy can
-    skip logging, risk scoring, security rules, rate limiting, and WAF for
-    the hasher's local requests.
+    detection. The secret internal bypass header is attached only for
+    managed listener hosts so it cannot leak to attacker-controlled URLs.
     """
-    return {
+    headers = {
         "User-Agent": settings.PAGE_PROTECT_HASH_USER_AGENT,
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
         "Accept-Language": "en-US,en;q=0.9",
@@ -97,8 +108,126 @@ def _hasher_headers() -> dict:
         "Sec-Ch-Ua-Mobile": "?0",
         "Sec-Ch-Ua-Platform": '"macOS"',
         "Upgrade-Insecure-Requests": "1",
-        settings.PAGE_PROTECT_HASHER_BYPASS_HEADER: settings.PAGE_PROTECT_HASHER_BYPASS_TOKEN,
     }
+    if include_bypass and settings.PAGE_PROTECT_HASHER_BYPASS_TOKEN:
+        headers[settings.PAGE_PROTECT_HASHER_BYPASS_HEADER] = (
+            settings.PAGE_PROTECT_HASHER_BYPASS_TOKEN
+        )
+    return headers
+
+
+_pin_tls = threading.local()
+_orig_getaddrinfo = socket.getaddrinfo
+
+
+def _pinned_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
+    """Resolve ``host`` to a pre-validated IP when a pin is active for this thread."""
+    pin = getattr(_pin_tls, "map", None)
+    if pin and host in pin:
+        host = pin[host]
+    return _orig_getaddrinfo(host, port, family, type, proto, flags)
+
+
+@contextmanager
+def _dns_pin(hostname: str, ip: str):
+    """Force subsequent DNS lookups for ``hostname`` onto ``ip`` in this thread."""
+    prev = getattr(_pin_tls, "map", None)
+    mapping = dict(prev or {})
+    mapping[hostname] = ip
+    # Also pin bare/bracketed IPv6 forms used by some resolvers.
+    mapping[hostname.strip("[]")] = ip
+    _pin_tls.map = mapping
+    socket.getaddrinfo = _pinned_getaddrinfo
+    try:
+        yield
+    finally:
+        if prev is None:
+            if hasattr(_pin_tls, "map"):
+                del _pin_tls.map
+            socket.getaddrinfo = _orig_getaddrinfo
+        else:
+            _pin_tls.map = prev
+
+
+def _prepare_fetch_url(url: str) -> tuple[bool, str, tuple[str, str] | None]:
+    """SSRF-check and DNS-pin ``url``. Returns ``(ok, reason, pin_or_none)``."""
+    safe, reason = is_hasher_url_safe(url)
+    if not safe:
+        return False, reason, None
+    try:
+        pin = pinned_connect_host(url)
+    except Exception as exc:
+        return False, str(exc), None
+    return True, "", pin
+
+
+def _drop_bypass_header(headers: dict) -> None:
+    headers.pop(settings.PAGE_PROTECT_HASHER_BYPASS_HEADER, None)
+
+
+def _digest_and_preview(body: bytes, headers) -> FetchResult | None:
+    """Hash the full body; keep at most ``MAX_HASH_BODY_BYTES`` for inspection.
+
+    Bodies larger than ``MAX_TRANSFER_BYTES`` must already have been rejected
+    by the caller — a partial digest must never become a baseline.
+    """
+    if len(body) > MAX_TRANSFER_BYTES:
+        logger.warning(
+            "Hasher response exceeded transfer limit (%d > %d); failing check",
+            len(body),
+            MAX_TRANSFER_BYTES,
+        )
+        return None
+    content_hash = hashlib.sha256(body).hexdigest()
+    preview = body[:MAX_HASH_BODY_BYTES]
+    capped = type("_CappedResp", (), {"headers": headers, "content": preview})()
+    text = _decode_text_content(capped)
+    return FetchResult(
+        hash=content_hash,
+        content=text,
+        content_type=headers.get("content-type"),
+    )
+
+
+def _fetch_follow(
+    client,
+    method: str,
+    url: str,
+    managed: set[str],
+) -> tuple[object, str] | None:
+    """Run one method through the redirect chain. Returns ``(resp, initial_method)``."""
+    initial_method = method
+    hop_method = method
+    current_url = url
+    for redirects in range(MAX_REDIRECTS + 1):
+        ok, reason, pin = _prepare_fetch_url(current_url)
+        if not ok or pin is None:
+            logger.warning("Refusing hasher fetch for %s: %s", current_url, reason)
+            return None
+        hostname, ip = pin
+        if not host_is_managed(hostname, managed):
+            _drop_bypass_header(client.headers)
+        else:
+            # Re-attach if a prior hop dropped it and this hop is managed.
+            hdr = settings.PAGE_PROTECT_HASHER_BYPASS_HEADER
+            tok = settings.PAGE_PROTECT_HASHER_BYPASS_TOKEN
+            if tok and hdr not in client.headers:
+                client.headers[hdr] = tok
+        with _dns_pin(hostname, ip):
+            resp = client.request(hop_method, current_url, follow_redirects=False)
+        if resp.status_code in (301, 302, 303, 307, 308):
+            if redirects >= MAX_REDIRECTS:
+                logger.warning("Too many redirects fetching %s", url)
+                return None
+            location = resp.headers.get("location")
+            if not location:
+                return None
+            current_url = urljoin(current_url, location)
+            if resp.status_code in (301, 302, 303):
+                hop_method = "GET"
+            continue
+        return resp, initial_method
+    return None
 
 
 def hash_script(script: PageProtectScript) -> FetchResult | None:
@@ -111,8 +240,13 @@ def hash_script(script: PageProtectScript) -> FetchResult | None:
     The HTTP method is determined by ``script.fetch_method``:
     - ``"GET"`` / ``"POST"``: always use that method.
     - ``"auto"`` (default): use ``last_fetch_method`` if set; otherwise probe
-      GET, and on 405/403 fall back to POST. The working method is persisted
-      to ``last_fetch_method`` so the probe cost is one-time.
+      GET across redirects, and on a final 405/403 fall back to POST from the
+      original URL. The successful *initial* method is persisted.
+
+    Fetches refuse unsafe URLs, pin DNS to a pre-validated address, disable
+    automatic redirects (manual follow with per-hop SSRF re-validation),
+    attach the bypass token only for managed cert hosts, hash the full body,
+    and keep at most ``MAX_HASH_BODY_BYTES`` of text for inspection.
     """
     url = script.url
     if not url or not url.startswith(("http://", "https://")):
@@ -123,39 +257,70 @@ def hash_script(script: PageProtectScript) -> FetchResult | None:
         logger.warning("httpx not installed; cannot hash scripts")
         return None
 
+    ok, reason, _pin = _prepare_fetch_url(url)
+    if not ok:
+        logger.warning("Refusing hasher fetch for %s: %s", url, reason)
+        return None
+
     configured = (script.fetch_method or "auto").upper()
     if configured == "AUTO":
         method = (script.last_fetch_method or "GET").upper()
     else:
         method = configured
 
+    managed = managed_listener_hosts()
+    hostname = urlparse(url).hostname
+    headers = _hasher_headers(include_bypass=host_is_managed(hostname, managed))
+
     try:
         with httpx.Client(
             timeout=settings.PAGE_PROTECT_HASH_TIMEOUT_SECONDS,
-            headers=_hasher_headers(),
-            follow_redirects=True,
+            headers=headers,
+            follow_redirects=False,
         ) as client:
-            resp = client.request(method, url)
-            # Auto-probe: if GET is rejected (405 Method Not Allowed or 403
-            # Forbidden), retry with POST. Only probe when configured as
-            # "auto" and we haven't already persisted a working method.
+            result = _fetch_follow(client, method, url, managed)
+            if result is None:
+                return None
+            resp, initial_method = result
+            # Auto-probe: if the *final* response is 403/405, retry POST from
+            # the original URL (not a redirect hop).
             if (
                 configured == "AUTO"
                 and not script.last_fetch_method
                 and resp.status_code in (403, 405)
-                and method != "POST"
+                and initial_method != "POST"
             ):
-                logger.info("GET rejected (%d) for %s, retrying with POST", resp.status_code, url)
-                method = "POST"
-                resp = client.request(method, url)
+                logger.info(
+                    "GET rejected (%d) for %s, retrying with POST",
+                    resp.status_code,
+                    url,
+                )
+                # Restore bypass for the original URL if it is managed.
+                if host_is_managed(hostname, managed) and settings.PAGE_PROTECT_HASHER_BYPASS_TOKEN:
+                    client.headers[settings.PAGE_PROTECT_HASHER_BYPASS_HEADER] = (
+                        settings.PAGE_PROTECT_HASHER_BYPASS_TOKEN
+                    )
+                result = _fetch_follow(client, "POST", url, managed)
+                if result is None:
+                    return None
+                resp, initial_method = result
             resp.raise_for_status()
-            # Persist the working method for auto-mode scripts.
-            if configured == "AUTO" and script.last_fetch_method != method:
-                script.last_fetch_method = method
-            content_hash = hashlib.sha256(resp.content).hexdigest()
-            content_type = resp.headers.get("content-type")
-            text = _decode_text_content(resp)
-            return FetchResult(hash=content_hash, content=text, content_type=content_type)
+            cl = resp.headers.get("content-length")
+            if cl is not None:
+                try:
+                    if int(cl) > MAX_TRANSFER_BYTES:
+                        logger.warning(
+                            "Hasher Content-Length %s exceeds transfer limit for %s",
+                            cl,
+                            url,
+                        )
+                        return None
+                except ValueError:
+                    pass
+            body = resp.content or b""
+            if configured == "AUTO" and script.last_fetch_method != initial_method:
+                script.last_fetch_method = initial_method
+            return _digest_and_preview(body, resp.headers)
     except Exception as exc:
         logger.warning("Failed to hash script %s: %s", url, exc)
         return None

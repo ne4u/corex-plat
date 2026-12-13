@@ -172,8 +172,11 @@ def _agent_zones() -> dict[str, dict[str, Any]]:
 
     pp = _agent_get("/debug/page_protect")
     if pp is not None:
-        counters = {f"ip:{ip}": f"expires_in={ttl}s"
-                    for ip, ttl in pp.get("trusted_ips") or []}
+        counters = {}
+        for item in pp.get("trusted_ips") or []:
+            if isinstance(item, (list, tuple)) and len(item) >= 2:
+                ip, ttl = item[0], item[1]
+                counters[f"ip:{ip}"] = f"expires_in={ttl}s"
         counters["cxids"] = str(pp.get("live_cxids", 0))
         zones["agent:beacon_trust"] = {
             "type": "agent_beacon_trust", "size": 0, "used": len(counters),

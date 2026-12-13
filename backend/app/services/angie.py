@@ -1910,8 +1910,13 @@ def _emit_page_protect_locations(listener: Listener, db: Session) -> list[str]:
            for p in sorted(paths)]
     beacon = get_beacon_settings(db)
     if beacon.get("enabled") or beacon.get("trust_enabled"):
+        # Beacon POST only — cap body to PAGE_PROTECT_REPORT_BODY_MAX_BYTES
+        # so unauthenticated callers cannot dump 100m bodies into access logs.
+        body_max = int(getattr(settings, "PAGE_PROTECT_REPORT_BODY_MAX_BYTES", 16384) or 16384)
         out.append(_block(
             f"location = {_safe_token(beacon['beacon_path'])}",
+            "limit_except  POST  { deny all; }\n"
+            f"client_max_body_size  {body_max};\n"
             "return  204;"))
         out.append(_block(
             f"location = {_safe_token(beacon['beacon_script_path'])}",

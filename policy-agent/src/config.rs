@@ -766,6 +766,13 @@ pub struct BeaconCfg {
     /// [] = all backends.
     pub backend_ids: Vec<i64>,
     pub trust_ttl_secs: u64,
+    /// Absolute ceiling on trust age (sliding TTL cannot extend past this).
+    /// 0 → default 86400s.
+    pub trust_absolute_max_secs: u64,
+    /// HMAC key for IP-bound signed cxids. Empty disables minting (fail closed).
+    pub signing_key: String,
+    /// Signed-cxid validity window (page load → beacon POST). 0 → 120s.
+    pub cxid_ttl_secs: u64,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

@@ -158,7 +158,9 @@ services:
       - xngin-run:/run/xngin
     environment:
       # Debug/state API for the System → Zones viewer (bans, rate-limit
-      # windows, beacon trust, health). Container-net only.
+      # windows, beacon trust, health). Bound on the compose network so the
+      # backend can reach it; every /debug/* call requires the shared bearer
+      # token from the policy bundle (fail-closed when unset).
       - POLICY_AGENT_DEBUG_LISTEN=tcp:0.0.0.0:9200
     restart: unless-stopped
     networks:
