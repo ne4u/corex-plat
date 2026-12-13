@@ -109,3 +109,11 @@ def test_tarpit_timeout_scopes_to_configured_listener(db):
 
     assert angie._tarpit_rate_limits_enabled(db, first.id) is True
     assert angie._tarpit_rate_limits_enabled(db, second.id) is False
+
+
+def test_http_syslog_access_log_uses_valid_severity_parameter():
+    out = angie.generate_log_formats()
+
+    assert "syslog:server=vector:601,severity=info" in out
+    assert "facility=info" not in out
+

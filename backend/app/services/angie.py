@@ -291,7 +291,7 @@ def generate_log_formats(db: Session | None = None) -> str:
         # Vector keeps ingesting via syslog on :601 — same transport today.
         # `if=` gates on the $xngin_* suppression vars — the hasher's
         # `set-log-level silent` parity plus `no_log` rule suppression.
-        "access_log  syslog:server=vector:601,facility=info corex_json if=$cx_log_write;\n"
+        "access_log  syslog:server=vector:601,severity=info corex_json if=$cx_log_write;\n"
         f"access_log  /dev/stdout corex_json if={stdout_if};"
     )
 
