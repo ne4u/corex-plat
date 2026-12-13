@@ -111,8 +111,8 @@ class AuthPolicy(Base):
 class ApiKeyList(Base):
     """Named collection of API keys for proxy-side validation.
 
-    Entries are exact-match strings (not regex). Written to
-    {API_ARMOR_DIR}/api-keys/{name}.lst for HAProxy -m str -f matching.
+    Entries are stored as digests and exported into the policy-agent
+    bundle ``api_key_lists`` map (never as plaintext ``.lst`` files).
     """
 
     __tablename__ = "api_key_lists"

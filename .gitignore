@@ -2,6 +2,10 @@
 /.venv
 /.venv-3.14
 
+# Local toolchains used by agents / offline builds
+/.cargo-tmp/
+/.rustup-tmp/
+
 # Secrets / environment — never commit real .env files
 .env
 .env.bak
