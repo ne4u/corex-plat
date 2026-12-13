@@ -12,8 +12,8 @@ request is allowed through — the next token refresh will add the claim.
 
 import re
 
+from .middleware import access_token_payload
 from .orjson_response import OrjsonResponse
-from .security import decode_access_token
 
 # Endpoints always allowed even when the password is expired. Matched against
 # the path with the /api/v1 prefix stripped. Patterns are regexes anchored to

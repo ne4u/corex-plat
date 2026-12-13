@@ -113,13 +113,13 @@ def test_corex_source_and_transforms(db):
     _make_sink(db, options={"bucket": "logs", "region": "us-east-1"})
     toml_text, _ = vp.generate_vector_toml(db)
     assert "[sources.corex_syslog]" in toml_text
-    assert 'mode = "tcp"' in toml_text
+    assert 'mode = "udp"' in toml_text
     assert 'address = "0.0.0.0:601"' in toml_text
-    assert "[transforms.haproxy_parse_json]" in toml_text
-    assert "[transforms.decode_ja4]" in toml_text
-    assert "[transforms.decode_req_fp]" in toml_text
     assert "[transforms.haproxy_finalize]" in toml_text
-    # VRL content is preserved
+    assert "[transforms.haproxy_parse_json]" not in toml_text
+    assert "[transforms.decode_ja4]" not in toml_text
+    assert "[transforms.decode_req_fp]" not in toml_text
+    # VRL content is preserved inside the merged remap
     assert "parse_json(.message)" in toml_text
     assert '.corex_source = "corex"' in toml_text
     # Internal HAProxy log fallback parsing (SSL handshake errors, etc.)

@@ -1,3 +1,4 @@
+import asyncio
 import hmac
 import ipaddress
 import json
@@ -6,6 +7,7 @@ import logging
 from fastapi import Request, Response
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import StreamingResponse
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from ..core.config import get_settings
 from ..services.audit import (
@@ -110,12 +112,9 @@ class AuditEventMiddleware(BaseHTTPMiddleware):
         if service_call:
             username = "mcp-service"
         else:
-            auth = request.headers.get("authorization")
-            if auth and auth.lower().startswith("bearer "):
-                token = auth.split(" ", 1)[1]
-                payload = decode_access_token(token)
-                if payload:
-                    username = payload.get("sub")
+            payload = access_token_payload(request)
+            if payload:
+                username = payload.get("sub")
 
         ip = request.client.host if request.client else None
 
