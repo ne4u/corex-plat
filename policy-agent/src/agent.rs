@@ -36,7 +36,7 @@ use crate::modules::lists::Lists;
 use crate::modules::page_protect::{PageProtect, PageProtectState};
 use crate::modules::ratelimit::{Ns, RateDecision, RateLimiter};
 use crate::modules::rules::{src_ip, RuleEngine, RuleHit, Rules};
-use crate::modules::state::{SharedState, StateEvent};
+use crate::modules::state::{RateCheckSpec, SharedState, StateEvent};
 use crate::modules::transforms::{self, Transforms};
 use crate::modules::waf::Waf;
 
@@ -1188,6 +1188,57 @@ impl PolicyAgent {
         //    counters. Deny checks run in priority order; `allow`
         //    exempts from ALL remaining limits (breaks the loop).
         if !skip_ratelimit {
+            use std::collections::HashMap;
+            let mut strict_prefetch: HashMap<(String, String), RateDecision> = HashMap::new();
+            if let Some(shared) = &rt.shared {
+                let mut specs = Vec::new();
+                let mut keys: Vec<(String, String)> = Vec::new();
+                for cfg in &bundle.rate_limits {
+                    if cfg.consistency != crate::config::RateConsistency::Strict {
+                        continue;
+                    }
+                    if !matches!(
+                        cfg.limit_type,
+                        crate::config::LimitType::Basic | crate::config::LimitType::Advanced
+                    ) {
+                        continue;
+                    }
+                    if !rl_in_scope(cfg, listener, req) {
+                        continue;
+                    }
+                    let key = Self::rate_key(cfg, req, &rt, armor_data.as_ref());
+                    if key.is_empty() {
+                        continue;
+                    }
+                    if cfg.limit_type == crate::config::LimitType::Advanced {
+                        if let Some(ast) = &cfg.expression_ast {
+                            if !crate::modules::rules::eval_ast(ast, req, &ctx, false) {
+                                continue;
+                            }
+                        }
+                    }
+                    keys.push((cfg.name.clone(), key.clone()));
+                    specs.push(RateCheckSpec {
+                        ns: Ns::Req,
+                        rule: cfg.name.clone(),
+                        rate_key: key,
+                        window_secs: cfg.window_secs,
+                        events: cfg.events,
+                        limit: cfg.events.saturating_add(cfg.burst),
+                        algorithm: cfg.algorithm,
+                    });
+                }
+                if !specs.is_empty() {
+                    match shared.rate_check_batch(&specs).await {
+                        Some(results) => {
+                            for (k, decision) in keys.into_iter().zip(results) {
+                                strict_prefetch.insert(k, decision);
+                            }
+                        }
+                        None => shared.mark_fallback(),
+                    }
+                }
+            }
             'rl: for cfg in &bundle.rate_limits {
                 if !rl_in_scope(cfg, listener, req) {
                     continue;
@@ -1228,8 +1279,49 @@ impl PolicyAgent {
 
                 match cfg.limit_type {
                     crate::config::LimitType::Basic | crate::config::LimitType::Advanced => {
-                        match self
-                            .rate_check_decision(
+                        let decision = if cfg.consistency == crate::config::RateConsistency::Strict
+                        {
+                            if let Some(d) =
+                                strict_prefetch.get(&(cfg.name.clone(), key.clone())).cloned()
+                            {
+                                match cfg.algorithm {
+                                    crate::config::RateAlgorithm::Sliding => {
+                                        self.limits.hit_ns(
+                                            Ns::Req,
+                                            &cfg.name,
+                                            &key,
+                                            cfg.window_secs,
+                                            cfg.events.saturating_add(cfg.burst),
+                                        );
+                                    }
+                                    crate::config::RateAlgorithm::Gcra => {
+                                        self.limits.hit_gcra_ns(
+                                            Ns::Req,
+                                            &cfg.name,
+                                            &key,
+                                            cfg.window_secs,
+                                            cfg.events,
+                                            cfg.events.saturating_add(cfg.burst),
+                                        );
+                                    }
+                                }
+                                d
+                            } else {
+                                self.rate_check_decision(
+                                    &rt,
+                                    Ns::Req,
+                                    &cfg.name,
+                                    &key,
+                                    cfg.window_secs,
+                                    cfg.events,
+                                    cfg.events.saturating_add(cfg.burst),
+                                    cfg.consistency,
+                                    cfg.algorithm,
+                                )
+                                .await
+                            }
+                        } else {
+                            self.rate_check_decision(
                                 &rt,
                                 Ns::Req,
                                 &cfg.name,
@@ -1241,7 +1333,8 @@ impl PolicyAgent {
                                 cfg.algorithm,
                             )
                             .await
-                        {
+                        };
+                        match decision {
                             RateDecision::Pass => continue,
                             RateDecision::Trip { retry_after_secs } => {
                                 match cfg.action.as_str() {

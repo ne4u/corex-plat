@@ -282,7 +282,10 @@ def generate_log_formats(db: Session | None = None) -> str:
         # `if=` gates on the $xngin_* suppression vars — the hasher's
         # `set-log-level silent` parity plus `no_log` rule suppression.
         "access_log  syslog:server=vector:601,severity=info corex_json if=$cx_log_write;\n"
-        "access_log  /dev/stdout corex_json if=$cx_log_write;"
+        # Page Protect CSP/beacon bodies are ingested via Vector's JSONL side
+        # channel — skip duplicate stdout lines when those vars are populated
+        # ($cx_log_stdout already ANDs $cx_log_write).
+        "access_log  /dev/stdout corex_json if=$cx_log_stdout;"
     )
 
 
@@ -2517,6 +2520,20 @@ def generate_http_section(db: Session) -> str:
     ctx.http_maps.append(_block(
         'map "${xngin_log_silent}|${xngin_no_log}" $cx_log_write',
         "default  1;\n~1  0;"))
+    # Empty / "-" (Angie unset markers) → ok for stdout; any other payload
+    # means CSP/beacon content and should only go via Vector's side channel.
+    ctx.http_maps.append(_block(
+        'map "${xngin_csp_report}|${xngin_asset_beacon}" $cx_pp_sidechannel',
+        'default  0;\n'
+        '""  1;\n'
+        '"|"  1;\n'
+        '"-|-"  1;\n'
+        '"-|"  1;\n'
+        '"|-"  1;'))
+    ctx.http_maps.append(_block(
+        'map "${cx_log_write}${cx_pp_sidechannel}" $cx_log_stdout',
+        'default  0;\n'
+        '"11"  1;'))
     listener_blocks = [generate_server_block(l, db, ctx) for l in listeners]
     # Maps collected during server generation must precede the servers.
     if ctx.http_maps:

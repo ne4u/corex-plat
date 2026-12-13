@@ -581,6 +581,67 @@ impl ValkeyClient {
             }
         }
     }
+
+    /// Run multiple Lua scripts in one Redis pipeline (single round trip).
+    pub async fn script_pipeline(
+        &self,
+        items: &[(&redis::Script, Vec<String>, Vec<String>)],
+    ) -> Option<Vec<Vec<i64>>> {
+        if items.is_empty() {
+            return Some(vec![]);
+        }
+        if self.circuit_open() {
+            return None;
+        }
+        let mut conn = match self.connect().await {
+            Ok(c) => c,
+            Err(e) => {
+                self.mark_failure(e);
+                return None;
+            }
+        };
+        let mut pipe = redis::pipe();
+        for &(script, ref keys, ref args) in items {
+            let mut inv = script.prepare_invoke();
+            for k in keys {
+                inv.key(k);
+            }
+            for a in args {
+                inv.arg(a);
+            }
+            inv.add_command(&mut pipe);
+        }
+        match tokio::time::timeout(self.command_timeout, pipe.query_async::<Vec<Vec<i64>>>(&mut conn))
+            .await
+        {
+            Ok(Ok(v)) => {
+                self.mark_success();
+                Some(v)
+            }
+            Ok(Err(e)) => {
+                self.mark_failure(&e);
+                self.reset_connection().await;
+                None
+            }
+            Err(e) => {
+                self.mark_failure(e);
+                self.reset_connection().await;
+                None
+            }
+        }
+    }
+}
+
+/// One strict rate-limit check — used for batched Valkey evaluation.
+#[derive(Debug, Clone)]
+pub struct RateCheckSpec {
+    pub ns: Ns,
+    pub rule: String,
+    pub rate_key: String,
+    pub window_secs: u64,
+    pub events: u64,
+    pub limit: u64,
+    pub algorithm: crate::config::RateAlgorithm,
 }
 
 /// Runtime mutation replicated through Valkey. The state task applies it
@@ -1124,6 +1185,7 @@ impl SharedState {
         let mut sweep = redis::cmd("ZREMRANGEBYSCORE");
         sweep.arg(rate_index_key()).arg("-inf").arg(now_ms());
         let _ = self.inner.client.command::<i64>(&sweep).await;
+        self.prune_sliding_rate_windows().await;
         let now = Instant::now();
         self.inner.trust_misses.retain(|_, until| *until > now);
         self.inner.control_sent.retain(|_, until| *until > now);
@@ -1483,6 +1545,132 @@ impl SharedState {
         shared_decision(out)
     }
 
+    pub async fn rate_check_batch(&self, specs: &[RateCheckSpec]) -> Option<Vec<RateDecision>> {
+        if specs.is_empty() {
+            return Some(vec![]);
+        }
+        let mut invocations = Vec::with_capacity(specs.len());
+        for spec in specs {
+            invocations.push(self.rate_script_invoke(spec, "check")?);
+        }
+        let raw = self.inner.client.script_pipeline(&invocations)?;
+        let mut out = Vec::with_capacity(specs.len());
+        for v in raw {
+            out.push(shared_decision(parse_rate_result(&v))?);
+        }
+        Some(out)
+    }
+
+    fn rate_script_invoke(
+        &self,
+        spec: &RateCheckSpec,
+        mode: &str,
+    ) -> Option<(&'static redis::Script, Vec<String>, Vec<String>)> {
+        match spec.algorithm {
+            crate::config::RateAlgorithm::Sliding => {
+                static SCRIPT: OnceLock<redis::Script> = OnceLock::new();
+                let script = SCRIPT.get_or_init(|| redis::Script::new(SLIDING_RATE_LUA));
+                let (state_key, hash) = rate_state_key(
+                    spec.ns,
+                    &spec.rule,
+                    &spec.rate_key,
+                    crate::config::RateAlgorithm::Sliding,
+                );
+                let meta = rate_meta_key(&hash);
+                let idx = rate_index_key();
+                let member = format!("{}:{}:{}", now_ms(), cxid_suffix(), hash_prefix(&hash));
+                let metadata = json!({
+                    "ns": ns_str(spec.ns),
+                    "rule": &spec.rule,
+                    "key_hash": &hash,
+                    "algorithm": "sliding",
+                    "window_ms": spec.window_secs.max(1) * 1000,
+                })
+                .to_string();
+                let args = vec![
+                    mode.to_string(),
+                    (spec.window_secs.max(1) * 1000).to_string(),
+                    spec.limit.to_string(),
+                    member,
+                    metadata,
+                    hash,
+                ];
+                Some((
+                    script,
+                    vec![state_key, meta, idx],
+                    args,
+                ))
+            }
+            crate::config::RateAlgorithm::Gcra => {
+                static SCRIPT: OnceLock<redis::Script> = OnceLock::new();
+                let script = SCRIPT.get_or_init(|| redis::Script::new(GCRA_RATE_LUA));
+                let (state_key, hash) = rate_state_key(
+                    spec.ns,
+                    &spec.rule,
+                    &spec.rate_key,
+                    crate::config::RateAlgorithm::Gcra,
+                );
+                let meta = rate_meta_key(&hash);
+                let idx = rate_index_key();
+                let metadata = json!({
+                    "ns": ns_str(spec.ns),
+                    "rule": &spec.rule,
+                    "key_hash": &hash,
+                    "algorithm": "gcra",
+                })
+                .to_string();
+                let args = vec![
+                    mode.to_string(),
+                    (spec.window_secs.max(1) * 1000).to_string(),
+                    spec.events.to_string(),
+                    spec.limit.to_string(),
+                    metadata,
+                    hash,
+                ];
+                Some((
+                    script,
+                    vec![state_key, meta, idx],
+                    args,
+                ))
+            }
+        }
+    }
+
+    async fn prune_sliding_rate_windows(&self) {
+        let idx = rate_index_key();
+        let members: Vec<String> = self
+            .inner
+            .client
+            .command::<Vec<String>>(redis::cmd("ZRANGE").arg(&idx).arg(0).arg(-1))
+            .await
+            .unwrap_or_default();
+        if members.is_empty() {
+            return;
+        }
+        let now = now_ms();
+        for hash in members {
+            let meta_key = rate_meta_key(&hash);
+            let Some(meta) = self.inner.client.get(&meta_key).await else {
+                continue;
+            };
+            let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&meta) else {
+                continue;
+            };
+            if parsed.get("algorithm").and_then(|v| v.as_str()) != Some("sliding") {
+                continue;
+            }
+            let window_ms = parsed
+                .get("window_ms")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(60_000);
+            let state_key = format!("{PREFIX}:rl:{hash}");
+            let cutoff = now.saturating_sub(window_ms);
+            let mut prune = redis::cmd("ZREMRANGEBYSCORE");
+            prune.arg(&state_key).arg("-inf").arg(format!("({cutoff}"));
+            let _ = self.inner.client.command::<i64>(&prune).await;
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub async fn rate_hit(
         &self,
@@ -1550,6 +1738,7 @@ impl SharedState {
         let member = format!("{}:{}:{}", now_ms(), cxid_suffix(), hash_prefix(&hash));
         let metadata = json!({
             "ns": ns_str(ns), "rule": rule, "key_hash": hash, "algorithm": "sliding",
+            "window_ms": window_secs.max(1) * 1000,
         })
         .to_string();
         let args = vec![

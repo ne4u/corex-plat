@@ -25,6 +25,7 @@ from .page_protect import (
     store_beacon_resources,
     store_csp_report,
 )
+from . import tail_state
 from .runtime import get_runtime
 
 logger = logging.getLogger(__name__)
@@ -39,8 +40,8 @@ def _offset_path() -> str:
     return os.path.join(base, ".page_protect_sampler_offset")
 
 
-def _file_offset_path() -> str:
-    base = os.path.dirname(settings.ANGIE_CONFIG_PATH) or "."
+def _events_offset_path() -> str:
+    base = os.path.dirname(_events_path()) or "."
     return os.path.join(base, ".page_protect_events_offset")
 
 
@@ -66,22 +67,6 @@ def _write_offset(ts: float | None) -> None:
     try:
         with open(_offset_path(), "w") as f:
             f.write(str(ts) if ts is not None else "")
-    except Exception:
-        pass
-
-
-def _read_file_offset() -> int:
-    try:
-        with open(_file_offset_path()) as f:
-            return int(f.read().strip() or "0")
-    except Exception:
-        return 0
-
-
-def _write_file_offset(offset: int) -> None:
-    try:
-        with open(_file_offset_path(), "w") as f:
-            f.write(str(offset))
     except Exception:
         pass
 
@@ -176,23 +161,36 @@ def _process_entries(db: Session, entries: list[dict]) -> int:
 
 def _sample_from_events_file(db: Session, force_recent: bool = False) -> int | None:
     """Tail Vector's page_protect_events.jsonl. Returns None if file absent."""
-    path = _events_path()
-    if not os.path.exists(path):
+    live = _events_path()
+    rotated = live + ".1"
+    if not os.path.exists(live) and not os.path.exists(rotated):
         return None
-    offset = 0 if force_recent else _read_file_offset()
-    size = os.path.getsize(path)
-    if size < offset:
-        offset = 0
-    entries: list[dict] = []
-    with open(path, encoding="utf-8", errors="replace") as f:
-        f.seek(offset)
-        for line in f:
-            entry = _parse_log_line(line)
-            if entry:
-                entries.append(entry)
-        new_offset = f.tell()
-    stored = _process_entries(db, entries)
-    _write_file_offset(new_offset)
+    if force_recent and os.path.exists(live):
+        size = os.path.getsize(live)
+        state = {"live": max(0, size - 262_144), "live_ino": 0, "rotated": 0, "rotated_ino": 0}
+    else:
+        state = tail_state.reconcile(
+            tail_state.read_offsets(_events_offset_path()), live, rotated
+        )
+    stored = 0
+    for path, key in ((rotated, "rotated"), (live, "live")):
+        if not os.path.exists(path):
+            state[key] = 0
+            continue
+        offset = int(state.get(key, 0))
+        size = os.path.getsize(path)
+        if size < offset:
+            offset = 0
+        entries: list[dict] = []
+        with open(path, encoding="utf-8", errors="replace") as f:
+            f.seek(offset)
+            for line in f:
+                entry = _parse_log_line(line)
+                if entry:
+                    entries.append(entry)
+            state[key] = f.tell()
+        stored += _process_entries(db, entries)
+    tail_state.write_offsets(_events_offset_path(), state)
     return stored
 
 

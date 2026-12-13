@@ -329,6 +329,8 @@ def sample_waf_metrics() -> None:
             except Exception:
                 pass
         if state is not None:
+            if os.path.exists(live):
+                state["live_size"] = os.path.getsize(live)
             _write_offsets(state)
         if db:
             try:
@@ -385,13 +387,20 @@ def prune_waf_log_file(max_lines: int | None = None) -> int:
         return 0
 
     try:
-        if os.path.getsize(path) <= size_hint:
+        state = _read_offsets()
+        size = os.path.getsize(path)
+        prev_size = int(state.get("live_size", 0))
+        if size <= size_hint:
+            return 0
+        if prev_size == size and int(state.get("live_line_estimate", 0)) <= max_lines:
             return 0
         line_count = _count_lines(path)
+        state["live_size"] = size
+        state["live_line_estimate"] = line_count
+        _write_offsets(state)
         if line_count <= max_lines:
             return 0
 
-        state = _read_offsets()
         # The not-yet-sampled tail (live offset .. EOF) moves to the rotated
         # file — carry the offset over so sample_waf_metrics drains it from
         # .1 instead of losing it.
