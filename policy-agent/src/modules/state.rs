@@ -1646,10 +1646,11 @@ local metadata = ARGV[5]
 local hash = ARGV[6]
 local t = redis.call('TIME')
 local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
-local cutoff = now - window
-redis.call('ZREMRANGEBYSCORE', idx, '-inf', now)
-redis.call('ZREMRANGEBYSCORE', state, '-inf', '(' .. tostring(cutoff))
+local new_key = 0
 if mode ~= 'peek' then
+    if redis.call('EXISTS', state) == 0 then
+        new_key = 1
+    end
     local before = redis.call('ZCARD', state)
     if before > limit then
         local old = redis.call('ZRANGE', state, 0, 0)
@@ -1660,8 +1661,10 @@ end
 local count = redis.call('ZCARD', state)
 if mode ~= 'peek' then
     redis.call('PEXPIRE', state, window + 1000)
-    redis.call('SET', meta, metadata, 'PX', window + 10000)
-    redis.call('ZADD', idx, now + window + 10000, hash)
+    if new_key == 1 then
+        redis.call('SET', meta, metadata, 'PX', window + 10000)
+        redis.call('ZADD', idx, now + window + 10000, hash)
+    end
 end
 if count > limit then
     local old = redis.call('ZRANGE', state, 0, 0)
@@ -1690,12 +1693,17 @@ local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
 local interval = window / math.max(events, 1)
 local burst_ms = math.max(0, capacity - 1) * interval
 local ttl = math.max(1000, math.ceil(window + burst_ms + 1000))
-redis.call('ZREMRANGEBYSCORE', idx, '-inf', now)
+local new_key = 0
+if mode ~= 'peek' and redis.call('EXISTS', state) == 0 then
+    new_key = 1
+end
 if events <= 0 or capacity <= 0 then
     if mode ~= 'peek' then
         redis.call('SET', state, now + window, 'PX', ttl)
-        redis.call('SET', meta, metadata, 'PX', ttl + 9000)
-        redis.call('ZADD', idx, now + ttl + 9000, hash)
+        if new_key == 1 then
+            redis.call('SET', meta, metadata, 'PX', ttl + 9000)
+            redis.call('ZADD', idx, now + ttl + 9000, hash)
+        end
     end
     return {1, math.max(1, math.ceil(window / 1000)), 0}
 end
@@ -1715,8 +1723,10 @@ if mode == 'hit' then
     local max_tat = now + burst_ms + interval
     if tat > max_tat then tat = max_tat end
     redis.call('SET', state, tat, 'PX', ttl)
-    redis.call('SET', meta, metadata, 'PX', ttl + 9000)
-    redis.call('ZADD', idx, now + ttl + 9000, hash)
+    if new_key == 1 then
+        redis.call('SET', meta, metadata, 'PX', ttl + 9000)
+        redis.call('ZADD', idx, now + ttl + 9000, hash)
+    end
     return {0, 0, 0}
 end
 local boundary = now + burst_ms
@@ -1728,7 +1738,7 @@ elseif mode == 'check' then
     tat = tat + interval
     redis.call('SET', state, tat, 'PX', ttl)
 end
-if mode == 'check' then
+if mode == 'check' and new_key == 1 then
     redis.call('SET', meta, metadata, 'PX', ttl + 9000)
     redis.call('ZADD', idx, now + ttl + 9000, hash)
 end

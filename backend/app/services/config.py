@@ -323,7 +323,8 @@ _generation_seeded = False
 
 
 def _generation_file_path() -> str:
-    base = get_settings().DATA_DIR or "/app/data"
+    cfg = get_settings()
+    base = os.path.dirname(os.path.abspath(cfg.ANGIE_CONFIG_PATH))
     return os.path.join(base, ".config_generation")
 
 

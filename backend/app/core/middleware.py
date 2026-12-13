@@ -1,4 +1,3 @@
-import asyncio
 import hmac
 import ipaddress
 import json
@@ -7,7 +6,7 @@ import logging
 from fastapi import Request, Response
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import StreamingResponse
-from starlette.types import ASGIApp, Message, Receive, Scope, Send
+from starlette.types import Scope
 
 from ..core.config import get_settings
 from ..services.audit import (
@@ -42,6 +41,27 @@ def _is_trusted_proxy(host: str | None) -> bool:
         return ipaddress.ip_address(host).is_private
     except ValueError:
         return False
+
+
+def access_token_payload_from_scope(scope: Scope) -> dict | None:
+    """Decode the Bearer JWT once per HTTP request; cached on ``scope['state']``."""
+    state = scope.setdefault("state", {})
+    if "_access_token_payload" in state:
+        return state["_access_token_payload"]
+    payload = None
+    headers = {
+        k.decode("latin-1").lower(): v.decode("latin-1")
+        for k, v in scope.get("headers") or []
+    }
+    auth = headers.get("authorization")
+    if auth and auth.lower().startswith("bearer "):
+        payload = decode_access_token(auth.split(" ", 1)[1])
+    state["_access_token_payload"] = payload
+    return payload
+
+
+def access_token_payload(request: Request) -> dict | None:
+    return access_token_payload_from_scope(request.scope)
 
 
 def _get_forwarded_client(request: Request) -> str | None:

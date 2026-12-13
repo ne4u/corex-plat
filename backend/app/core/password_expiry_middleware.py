@@ -12,7 +12,7 @@ request is allowed through — the next token refresh will add the claim.
 
 import re
 
-from .middleware import access_token_payload
+from .middleware import access_token_payload_from_scope
 from .orjson_response import OrjsonResponse
 
 # Endpoints always allowed even when the password is expired. Matched against
@@ -60,17 +60,7 @@ class PasswordExpiryMiddleware:
             await self.app(scope, receive, send)
             return
 
-        headers = {
-            k.decode("latin-1").lower(): v.decode("latin-1")
-            for k, v in scope.get("headers") or []
-        }
-        auth = headers.get("authorization")
-        if not auth or not auth.lower().startswith("bearer "):
-            await self.app(scope, receive, send)
-            return
-
-        token = auth.split(" ", 1)[1]
-        payload = decode_access_token(token)
+        payload = access_token_payload_from_scope(scope)
         if not payload or payload.get("pwd_exp") is not True:
             await self.app(scope, receive, send)
             return
