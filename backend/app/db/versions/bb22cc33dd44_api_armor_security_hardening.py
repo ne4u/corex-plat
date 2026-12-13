@@ -26,7 +26,7 @@ def _backfill_body_required(conn) -> None:
 
     Rows whose spec cannot be read stay required. Learned rows stay optional.
     """
-    conn.execute(sa.text("UPDATE api_schemas SET body_required = 1 WHERE source IS NULL OR source != 'learned'"))
+    conn.execute(sa.text("UPDATE api_schemas SET body_required = true WHERE source IS NULL OR source != 'learned'"))
     try:
         from app.services.api_armor_schemas import extract_schemas_from_openapi, parse_openapi_spec
     except Exception:
@@ -45,7 +45,7 @@ def _backfill_body_required(conn) -> None:
                 continue
             conn.execute(
                 sa.text(
-                    "UPDATE api_schemas SET body_required = 0 "
+                    "UPDATE api_schemas SET body_required = false "
                     "WHERE spec_id = :sid AND upper(method) = :method AND path = :path"
                 ),
                 {"sid": spec_id, "method": item["method"], "path": item["path"]},
