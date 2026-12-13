@@ -125,6 +125,9 @@ services:
       - ${DATA_DIR:-./data}/angie2:/app/data
       - xngin2-run:/run/xngin
     environment:
+      # Debug API is bearer-token gated (fail-closed). Prefer
+      # SWARM_AGENT_REPLICAS=1 unless POLICY_STATE_SHARED is active — signed
+      # cxids are replica-safe, but legacy in-memory trust still is not.
       - POLICY_AGENT_DEBUG_LISTEN=tcp:0.0.0.0:9200
     restart: unless-stopped
     networks:

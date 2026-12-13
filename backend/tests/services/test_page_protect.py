@@ -270,6 +270,23 @@ def test_parse_beacon_data_filters_non_http(db):
     assert resources[0]["url"] == "https://cdn.example.com/a.js"
 
 
+def test_parse_beacon_data_caps_and_validates(db):
+    """Beacon ingest caps resource count and rejects invalid domains/types."""
+    from app.services.page_protect import parse_beacon_data
+
+    resources = [
+        {"url": f"https://cdn.example.com/{i}.js", "resource_type": "script", "domain": "cdn.example.com"}
+        for i in range(100)
+    ]
+    resources.append({"url": "https://evil/x.js", "resource_type": "totally-fake", "domain": "169.254.169.254"})
+    resources.append({"url": "https://user:pass@cdn.example.com/x.js", "resource_type": "script"})
+    parsed = parse_beacon_data({"resources": resources})
+    assert len(parsed) <= 64
+    assert all(r["resource_type"] in {"script", "style", "img", "connect", "font", "frame", "object", "other"} for r in parsed)
+    assert all(r.get("domain") != "169.254.169.254" for r in parsed)
+    assert all("@" not in r["url"] for r in parsed)
+
+
 def test_parse_beacon_data_invalid_json(db):
     """parse_beacon_data returns empty list for invalid JSON."""
     from app.services.page_protect import parse_beacon_data

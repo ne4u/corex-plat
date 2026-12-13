@@ -57,6 +57,9 @@ pub struct PolicyAgent {
     /// Page Protect runtime tables — agent-owned so bundle reloads don't
     /// wipe validated beacon trust or in-flight cxids.
     page_protect_state: Arc<PageProtectState>,
+    /// Process-local identity — changes every agent start so the control
+    /// plane can detect restarts and re-seed beacon trust.
+    boot_id: String,
 }
 
 /// Everything derived from one PolicyBundle — swapped atomically on
@@ -140,7 +143,12 @@ impl PolicyAgent {
             pushers,
             health,
             page_protect_state,
+            boot_id: format!("{:016x}{:016x}", rand::random::<u64>(), rand::random::<u64>()),
         })
+    }
+
+    pub fn boot_id(&self) -> &str {
+        &self.boot_id
     }
 
     fn start_shared(
@@ -1792,6 +1800,8 @@ mod tests {
                 enabled: true,
                 hasher: HasherCfg {
                     user_agent: "CoreX-Hasher".into(),
+                    token: "hasher-secret".into(),
+                    header: "x-corex-internal".into(),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -1820,11 +1830,15 @@ mod tests {
         resp_tap.body_truncated = true;
         assert!(agent.early_verdict(&resp_tap).await.is_none());
 
-        // 2. Hasher bypass must NOT be denied by early_verdict
+        // 2. Hasher bypass (UA + token) must NOT be denied by early_verdict.
+        //    Empty token fails closed — UA alone is not enough.
         let mut hasher_req = http_request();
         hasher_req
             .headers
             .insert("user-agent".into(), vec!["CoreX-Hasher".into()]);
+        hasher_req
+            .headers
+            .insert("x-corex-internal".into(), vec!["hasher-secret".into()]);
         assert!(agent.early_verdict(&hasher_req).await.is_none());
 
         // 3. Normal banned request gets custom error page in early_verdict

@@ -185,11 +185,12 @@ fn presented_token(headers: &[(String, String)]) -> Option<&str> {
 
 fn debug_authorized(a: &PolicyAgent, headers: &[(String, String)]) -> bool {
     let required = &a.snapshot().raw.debug_api.token;
+    // Fail closed: an empty token means the control plane has not
+    // provisioned auth yet (or the env/DB token is missing). The debug
+    // API mutates bans/trust cluster-wide in HA mode and must never be
+    // reachable without a shared secret — even on the compose network.
     if required.is_empty() {
-        // Legacy bundle without a provisioned token. The control plane
-        // generates a token into every new bundle, so this only covers
-        // not-yet-regenerated pre-auth configurations.
-        return true;
+        return false;
     }
     presented_token(headers).is_some_and(|t| token_eq(t, required))
 }
@@ -220,6 +221,9 @@ async fn route(
                 200,
                 json!({
                     "bundle_version": rt.raw.version,
+                    // Process-local boot id so the control plane can detect
+                    // agent restarts and re-seed beacon trust.
+                    "boot_id": a.boot_id(),
                     "bans": {"ips": ips, "ja4s": ja4s, "keys": keys},
                     "rate_limit_keys": a.limits.tracked_keys(),
                     "shared_state": rt.shared.as_ref().map(|s| s.stats_json()),
@@ -279,24 +283,51 @@ async fn route(
         ("POST", "/debug/page_protect/seed") => {
             let j: Value = serde_json::from_slice(body).unwrap_or_default();
             let rt = a.snapshot();
-            let ips: Vec<IpAddr> = j
-                .get("ips")
-                .and_then(Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .filter_map(Value::as_str)
-                        .filter_map(|s| s.parse().ok())
-                        .collect()
-                })
-                .unwrap_or_default();
-            let n = rt.page_protect.seed_trusted(&ips);
-            if let Some(shared) = &rt.shared {
-                let ttl = Duration::from_secs(rt.raw.page_protect.beacon.trust_ttl_secs.max(1));
-                for ip in &ips {
-                    shared.publish_trust_ip(*ip, ttl).await;
+            let default_ttl = Duration::from_secs(rt.raw.page_protect.beacon.trust_ttl_secs.max(1));
+            // Prefer `entries: [[ip, remaining_ttl], ...]` so re-seeds
+            // preserve remaining TTL instead of resetting every IP to a
+            // full sliding window. Legacy `ips: [str]` still works.
+            let mut entries: Vec<(IpAddr, Duration)> = Vec::new();
+            let mut dropped = 0usize;
+            if let Some(arr) = j.get("entries").and_then(Value::as_array) {
+                for item in arr {
+                    let pair = item.as_array();
+                    let (ip_s, ttl_v) = match pair {
+                        Some(p) if p.len() >= 2 => (
+                            p[0].as_str(),
+                            p[1].as_u64().or_else(|| p[1].as_i64().map(|n| n as u64)),
+                        ),
+                        _ => (None, None),
+                    };
+                    match (ip_s.and_then(|s| s.parse::<IpAddr>().ok()), ttl_v) {
+                        (Some(ip), Some(ttl)) => {
+                            entries.push((ip, Duration::from_secs(ttl.max(1).min(default_ttl.as_secs()))));
+                        }
+                        _ => dropped += 1,
+                    }
+                }
+            } else if let Some(arr) = j.get("ips").and_then(Value::as_array) {
+                for item in arr {
+                    match item.as_str().and_then(|s| s.parse::<IpAddr>().ok()) {
+                        Some(ip) => entries.push((ip, default_ttl)),
+                        None => dropped += 1,
+                    }
                 }
             }
-            (200, json!({"status": "ok", "seeded": n}))
+            // Bound seed size so a buggy persist loop cannot grow the
+            // trusted map without limit.
+            const MAX_SEED: usize = 50_000;
+            if entries.len() > MAX_SEED {
+                dropped += entries.len() - MAX_SEED;
+                entries.truncate(MAX_SEED);
+            }
+            let n = rt.page_protect.seed_trusted_with_ttl(&entries);
+            if let Some(shared) = &rt.shared {
+                for (ip, ttl) in &entries {
+                    shared.publish_trust_ip(*ip, *ttl).await;
+                }
+            }
+            (200, json!({"status": "ok", "seeded": n, "dropped": dropped}))
         }
         ("GET", "/debug/state") => {
             let rt = a.snapshot();
@@ -430,7 +461,7 @@ mod tests {
         assert!(token_eq("secret", "secret"));
         assert!(!token_eq("secret", "secreu"));
         assert!(!token_eq("secret", "secre"));
-        assert!(!token_eq("secret", "secret "));
+        assert!(!token_eq("secret", "secret\0"));
         assert!(!token_eq("", "x"));
     }
 

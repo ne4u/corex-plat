@@ -190,6 +190,8 @@ services:
       - POLICY_AGENT_CONFIG_PATH=/app/data/policy-agent.json
       - POLICY_AGENT_LOG_PATH=/app/data/policy-agent.log
       - POLICY_AGENT_EVENTS_PATH=/app/data/policy-agent-events.jsonl
+      # Bearer-token gated (fail-closed). Keep replicas at 1 unless HA
+      # shared state is enabled; signed cxids are replica-safe.
       - POLICY_AGENT_DEBUG_LISTEN=tcp:0.0.0.0:9200
       - RUST_LOG=${RUST_LOG:-info}
     deploy:

@@ -341,6 +341,8 @@ class Settings(BaseSettings):
     # Beacon Trust — IP trust via Page Protect beacon + Server-Timing cxid
     BEACON_TRUST_TTL_SECONDS: int = 900  # 15 min sliding window, refreshed on every request
     BEACON_CXID_TTL_SECONDS: int = 120  # 2 min cxid validity window (page load → beacon POST)
+    BEACON_TRUST_ABSOLUTE_MAX_SECONDS: int = 86_400  # sliding TTL cannot extend past 24h
+    BEACON_TRUST_SIGNING_KEY: str = ""  # HMAC key for IP-bound cxids; auto-generated if empty
     BEACON_TRUST_PERSIST_INTERVAL_SECONDS: int = 60  # export trust table to Valkey
 
     # Stick-table viewer (System → Tables tab). The full parsed entry list for a

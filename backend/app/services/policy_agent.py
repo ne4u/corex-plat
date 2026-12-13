@@ -755,12 +755,15 @@ def _page_protect(db: Session) -> dict[str, Any]:
     from app.services.page_protect import (
         build_csp_header,
         get_beacon_settings,
+        get_page_protect_settings,
         get_report_path,
         is_page_protect_enabled,
+        resolve_beacon_signing_key,
         resolve_pp_hasher_token,
     )
 
     enabled = is_page_protect_enabled(db)
+    pp_settings = get_page_protect_settings(db)
     beacon = get_beacon_settings(db)
     hasher_token = resolve_pp_hasher_token(db) if enabled else ""
     beacon_active = enabled and bool(
@@ -822,8 +825,25 @@ def _page_protect(db: Session) -> dict[str, Any]:
             "beacon_script_path": script_path,
             "backend_ids": beacon_ids,
             "trust_ttl_secs": int(
-                _get_setting(db, "beacon_trust_ttl_seconds",
-                             settings.BEACON_TRUST_TTL_SECONDS)),
+                pp_settings.get(
+                    "beacon_trust_ttl_seconds", settings.BEACON_TRUST_TTL_SECONDS
+                )
+                or settings.BEACON_TRUST_TTL_SECONDS
+            ),
+            "trust_absolute_max_secs": int(
+                getattr(settings, "BEACON_TRUST_ABSOLUTE_MAX_SECONDS", 86_400)
+            ),
+            "cxid_ttl_secs": int(
+                pp_settings.get(
+                    "beacon_cxid_ttl_seconds", settings.BEACON_CXID_TTL_SECONDS
+                )
+                or settings.BEACON_CXID_TTL_SECONDS
+            ),
+            "signing_key": (
+                resolve_beacon_signing_key(db)
+                if enabled and beacon.get("trust_enabled")
+                else ""
+            ),
         },
         "hasher": {
             "user_agent": settings.PAGE_PROTECT_HASH_USER_AGENT,

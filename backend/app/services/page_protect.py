@@ -59,6 +59,8 @@ _DEFAULTS = {
     "beacon_content_types": "text/html",
     "beacon_path_patterns": "",
     "beacon_backend_ids": [],
+    "beacon_trust_ttl_seconds": settings.BEACON_TRUST_TTL_SECONDS,
+    "beacon_cxid_ttl_seconds": settings.BEACON_CXID_TTL_SECONDS,
     "auto_prune_stale_days": 7,
 }
 
@@ -154,6 +156,28 @@ def resolve_pp_hasher_token(db: Session) -> str:
     settings.PAGE_PROTECT_HASHER_BYPASS_TOKEN = token
     logger.info("Generated and persisted pp_hasher_bypass_token (stable across restarts)")
     return token
+
+
+def resolve_beacon_signing_key(db: Session) -> str:
+    """Resolve the HMAC key used to mint IP-bound beacon-trust cxids.
+
+    Precedence:
+    1. ``BEACON_TRUST_SIGNING_KEY`` env var.
+    2. ``beacon_trust_signing_key`` DB setting.
+    3. Generate and persist a random key.
+    """
+    import secrets as _secrets
+
+    key = getattr(settings, "BEACON_TRUST_SIGNING_KEY", "") or ""
+    if key:
+        return key
+    key = get_setting(db, "beacon_trust_signing_key", "") or ""
+    if key:
+        return key
+    key = _secrets.token_urlsafe(32)
+    set_setting(db, "beacon_trust_signing_key", key)
+    logger.info("Generated and persisted beacon_trust_signing_key")
+    return key
 
 
 def is_page_protect_hashing_enabled(db: Session) -> bool:
@@ -444,11 +468,48 @@ def prune_stale_scripts(db: Session, stale_days: int) -> int:
     return len(stale)
 
 
+# Beacon ingest caps — unauthenticated POSTs must not grow the inventory
+# without bound or feed the hasher attacker-controlled SSRF targets.
+_MAX_BEACON_RESOURCES = 64
+_MAX_BEACON_URL_LEN = 2048
+_MAX_BEACON_DOMAIN_LEN = 253
+_ALLOWED_RESOURCE_TYPES = frozenset(
+    {"script", "style", "img", "connect", "font", "frame", "object", "other"}
+)
+
+
+def _valid_beacon_domain(domain: Any) -> str | None:
+    if domain is None:
+        return None
+    if not isinstance(domain, str):
+        return None
+    domain = domain.strip().lower().rstrip(".")
+    if not domain or len(domain) > _MAX_BEACON_DOMAIN_LEN:
+        return None
+    if "/" in domain or "\\" in domain or " " in domain or ":" in domain:
+        return None
+    # Hostname labels only — reject IPs here; SSRF gate handles those at fetch.
+    try:
+        from ipaddress import ip_address
+
+        ip_address(domain)
+        return None
+    except ValueError:
+        pass
+    if not all(c.isalnum() or c in ".-" for c in domain):
+        return None
+    return domain
+
+
 def parse_beacon_data(body: Any) -> list[dict[str, Any]]:
     """Parse a beacon POST body and return a list of resource dicts.
 
     The beacon JS sends JSON: ``{"page": "...", "resources": [...], "ts": ...}``
     Each resource has ``url``, ``resource_type``, ``domain``.
+
+    Caps per-request resource count and URL length; drops non-http(s) URLs,
+    unknown resource types, and invalid domains so the hasher inventory cannot
+    be used as an open SSRF proxy.
     """
     if isinstance(body, str):
         try:
@@ -466,19 +527,36 @@ def parse_beacon_data(body: Any) -> list[dict[str, Any]]:
     if not isinstance(resources, list):
         return []
     result = []
-    for r in resources:
+    for r in resources[:_MAX_BEACON_RESOURCES]:
         if not isinstance(r, dict):
             continue
         url = r.get("url")
         if not url or not isinstance(url, str):
             continue
+        url = url.strip()
+        if len(url) > _MAX_BEACON_URL_LEN:
+            continue
         if not url.startswith(("http://", "https://")):
             continue
+        try:
+            parsed = urlparse(url)
+        except Exception:
+            continue
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            continue
+        if parsed.username or parsed.password:
+            continue
+        rtype = r.get("resource_type") or "other"
+        if not isinstance(rtype, str) or rtype not in _ALLOWED_RESOURCE_TYPES:
+            rtype = "other"
+        domain = _valid_beacon_domain(r.get("domain"))
+        if domain is None:
+            domain = _valid_beacon_domain(parsed.hostname)
         result.append(
             {
                 "url": url,
-                "resource_type": r.get("resource_type") or "other",
-                "domain": r.get("domain"),
+                "resource_type": rtype,
+                "domain": domain,
             }
         )
     return result
@@ -487,7 +565,7 @@ def parse_beacon_data(body: Any) -> list[dict[str, Any]]:
 def store_beacon_resources(db: Session, resources: list[dict[str, Any]]) -> int:
     """Upsert beacon resources into the script inventory with source='beacon'."""
     count = 0
-    for r in resources:
+    for r in resources[:_MAX_BEACON_RESOURCES]:
         upsert_script_inventory(db, r["url"], r["resource_type"], r.get("domain"), source="beacon")
         count += 1
     if count:
