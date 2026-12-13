@@ -930,11 +930,13 @@ fn enqueue_profiling_line(path: &str, max_bytes: u64, line: &str) -> std::io::Re
     };
     match tx.try_send(cmd) {
         Ok(()) => Ok(()),
-        // Prefer a synchronous append over dropping learning samples when
-        // the dedicated writer is briefly back-pressured.
-        Err(TrySendError::Full(Cmd::Line { path, max_bytes, line })) => {
-            append_rotated(&path, max_bytes, &line)
-        }
+        // Keep rotation/append on the dedicated writer only. A sync spill here
+        // races with the writer and can clobber `{path}.1` before the profiler
+        // reads unread samples. Blocking send back-pressures the request
+        // briefly instead of opening a second append path.
+        Err(TrySendError::Full(cmd)) => tx.send(cmd).map_err(|err| {
+            std::io::Error::new(std::io::ErrorKind::Other, err.to_string())
+        }),
         Err(TrySendError::Disconnected(_)) => Err(std::io::Error::new(
             std::io::ErrorKind::Other,
             "profiling log writer disconnected",
@@ -1452,5 +1454,22 @@ mod tests {
         let armor = Armor::load(&ApiArmorCfg { enabled: true, ..Default::default() });
         let res = armor.analyze(&req_with("GET", "/api/%2Fsecret", None, ""), None);
         assert!(res.path_rejected);
+    }
+
+    #[test]
+    fn append_rotated_archives_previous_file_before_overwrite() {
+        let dir = std::env::temp_dir().join(format!("armor-profile-rot-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("profiling.log");
+        let path_s = path.to_string_lossy().into_owned();
+        let max = 64u64;
+        append_rotated(&path_s, max, &"a".repeat(40)).unwrap();
+        append_rotated(&path_s, max, &"b".repeat(40)).unwrap();
+        let archived = std::fs::read_to_string(format!("{path_s}.1")).expect(".1 archive");
+        assert!(archived.contains('a'), "first record must survive in .1");
+        let active = std::fs::read_to_string(&path_s).unwrap();
+        assert!(active.contains('b'));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
