@@ -55,15 +55,25 @@ def _get_forwarded_client(request: Request) -> str | None:
     return None
 
 
-class ProxyHeadersMiddleware(BaseHTTPMiddleware):
-    """Rewrite request.client from X-Forwarded-For/X-Real-IP when behind a trusted reverse proxy."""
+class ProxyHeadersMiddleware:
+    """Rewrite request.client from X-Forwarded-For/X-Real-IP when behind a trusted reverse proxy.
 
-    async def dispatch(self, request: Request, call_next):
-        forwarded = _get_forwarded_client(request)
-        if forwarded:
-            port = request.scope["client"][1] if request.scope.get("client") else 0
-            request.scope["client"] = (forwarded, port)
-        return await call_next(request)
+    Plain ASGI (not BaseHTTPMiddleware) to avoid an extra task per request.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            # Build a temporary Request only to reuse header helpers.
+            request = Request(scope, receive)
+            forwarded = _get_forwarded_client(request)
+            if forwarded:
+                port = scope["client"][1] if scope.get("client") else 0
+                scope = dict(scope)
+                scope["client"] = (forwarded, port)
+        await self.app(scope, receive, send)
 
 
 async def _buffer_response_body(response: StreamingResponse) -> bytes:
@@ -161,7 +171,10 @@ class AuditEventMiddleware(BaseHTTPMiddleware):
             "config_change": config_change,
         }
         if not enqueue_audit_event(audit_data):
-            write_audit_event(audit_data)
+            # Offload sync DB/Valkey audit writes so the request path stays async.
+            import anyio
+
+            await anyio.to_thread.run_sync(write_audit_event, audit_data)
 
         if config_change:
             # Bust the cached /config/status flag so the next poll reflects

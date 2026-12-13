@@ -96,13 +96,12 @@ def _waf_profiles(db: Session) -> dict[str, Any]:
     # waf_directives groups rules into per-listener profiles; the SecLang is
     # byte-identical to what coraza-spoa consumed — the agent compiles each
     # into an independent zentinel-modsec engine.
-    for listener_id, directives in waf_directives.per_listener_directives(db):
+    for listener_id, directives, rules in waf_directives.per_listener_directives(db):
         name = f"listener_{listener_id}" if listener_id is not None else "default"
         profile: dict[str, Any] = {"directives": directives}
         # Per-profile WAF rate limiting: the first rate-enabled WafRule in
         # scope owns the counter — same "primary = rules[0]" pick the old
         # HAProxy emit made.
-        rules = waf_directives.rules_for_listener(db, listener_id)
         rate_rule = next((r for r in rules if getattr(r, "rate_enabled", False)), None)
         if rate_rule is not None:
             profile["rate_limit"] = {
@@ -911,13 +910,30 @@ def write_bundle(db: Session, restart: bool = True) -> str:
 
     Replaces ``waf_directives.write_bundle`` — same call contract
     (returns the rendered text), different artifact and reload mechanism.
+    Writes atomically (0600 temp → fsync → rename) so a crash mid-write
+    cannot leave a truncated bundle and so permissions stay tight.
     """
+    import os
+    import tempfile
     from pathlib import Path
 
     bundle = generate_bundle(db)
     path = Path(settings.POLICY_AGENT_CONFIG_PATH)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(bundle)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".")
+    try:
+        with os.fdopen(fd, "w") as fh:
+            fh.write(bundle)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
     # Page Protect beacon JS → the shared data volume; angie serves it
     # via `location = <script_path> { alias … }` (lf-file parity).
     try:
@@ -928,25 +944,18 @@ def write_bundle(db: Session, restart: bool = True) -> str:
         beacon_dest.write_text(BEACON_JS)
     except OSError as e:
         logger.warning("Failed to write beacon JS file: %s", e)
-    try:
-        # bundle can carry resolved JWT secrets — match the 0600 the old
-        # auth-policies.json got (and what haproxy.cfg setenv needed).
-        path.chmod(0o600)
-    except OSError:
-        pass
     if restart:
         trigger_reload()
     return bundle
 
 
 def trigger_reload() -> dict[str, Any]:
-    """SIGHUP the agent so it reloads its bundle — the agent's
-    equivalent of the coraza-spoa restart the backend never needed
-    (HAProxy SPOE had no such hook; we gain hot config for free)."""
+    """SIGHUP the agent so it reloads its bundle (content-hash skip when
+    unchanged). Does not use SIGUSR1 — that is reserved for log reopen."""
     try:
         from .runtime import get_runtime
 
-        ok = get_runtime().reopen_agent_log()
+        ok = get_runtime().reload_agent()
         return {"ok": bool(ok)}
     except Exception as e:
         return {"ok": False, "error": str(e)}

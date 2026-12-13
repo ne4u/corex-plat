@@ -1,34 +1,35 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, Suspense, lazy } from 'react'
 import { Routes, Route, Navigate } from 'react-router-dom'
 import { NotificationProvider } from './contexts/NotificationContext'
 import Layout from './components/Layout'
 import SessionManager from './components/SessionManager'
 import ForcePasswordChange, { type PasswordPolicy } from './components/ForcePasswordChange'
 import Login from './pages/Login'
-import Dashboard from './pages/Dashboard'
-import GlobalOptions from './pages/GlobalOptions'
-import LoadBalancing from './pages/LoadBalancing'
-import Caching from './pages/Caching'
-import Certificates from './pages/Certificates'
-import CertificateSslLabs from './pages/CertificateSslLabs'
-import SecurityLists from './pages/SecurityLists'
-import SecurityRules from './pages/SecurityRules'
-import RiskScoring from './pages/RiskScoring'
-import Waf from './pages/Waf'
-import Captcha from './pages/Captcha'
-import RateLimits from './pages/RateLimits'
-import Redirects from './pages/Redirects'
-import ResponseTransforms from './pages/ResponseTransforms'
-import Headers from './pages/Headers'
-import PageProtect from './pages/PageProtect'
-import ApiArmor from './pages/ApiArmor'
-import Logs from './pages/Logs'
-import AuditLogs from './pages/AuditLogs'
-import Metrics from './pages/Metrics'
-import System from './pages/System'
-import McpGateway from './pages/McpGateway'
 import { settings as settingsApi, auth } from './services/api'
 import { useTheme } from './themes/useTheme'
+
+const Dashboard = lazy(() => import('./pages/Dashboard'))
+const GlobalOptions = lazy(() => import('./pages/GlobalOptions'))
+const LoadBalancing = lazy(() => import('./pages/LoadBalancing'))
+const Caching = lazy(() => import('./pages/Caching'))
+const Certificates = lazy(() => import('./pages/Certificates'))
+const CertificateSslLabs = lazy(() => import('./pages/CertificateSslLabs'))
+const SecurityLists = lazy(() => import('./pages/SecurityLists'))
+const SecurityRules = lazy(() => import('./pages/SecurityRules'))
+const RiskScoring = lazy(() => import('./pages/RiskScoring'))
+const Waf = lazy(() => import('./pages/Waf'))
+const Captcha = lazy(() => import('./pages/Captcha'))
+const RateLimits = lazy(() => import('./pages/RateLimits'))
+const Redirects = lazy(() => import('./pages/Redirects'))
+const ResponseTransforms = lazy(() => import('./pages/ResponseTransforms'))
+const Headers = lazy(() => import('./pages/Headers'))
+const PageProtect = lazy(() => import('./pages/PageProtect'))
+const ApiArmor = lazy(() => import('./pages/ApiArmor'))
+const Logs = lazy(() => import('./pages/Logs'))
+const AuditLogs = lazy(() => import('./pages/AuditLogs'))
+const Metrics = lazy(() => import('./pages/Metrics'))
+const System = lazy(() => import('./pages/System'))
+const McpGateway = lazy(() => import('./pages/McpGateway'))
 
 function FeatureGate({ settingKey, children }: { settingKey: string; children: React.ReactNode }) {
   const [enabled, setEnabled] = useState<boolean | null>(null)
@@ -143,38 +144,40 @@ function App() {
         onSuccess={() => setPasswordExpired(false)}
       />
       <Layout>
-        <Routes>
-          <Route path="/" element={<Dashboard />} />
-          <Route path="/global-options" element={<GlobalOptions />} />
-          <Route path="/load-balancing" element={<LoadBalancing />} />
-        <Route path="/listeners" element={<Navigate to="/load-balancing" replace />} />
-        <Route path="/backends" element={<Navigate to="/load-balancing" replace />} />
-        <Route path="/caching" element={<Caching />} />
-        <Route path="/fastcgi" element={<Navigate to="/load-balancing" replace />} />
-        <Route path="/certificates" element={<Certificates />} />
-        <Route path="/certificates/:id/ssllabs" element={<CertificateSslLabs />} />
-        <Route path="/security-lists" element={<SecurityLists />} />
-        <Route path="/security-rules" element={<SecurityRules />} />
-        <Route path="/risk-scoring" element={<RiskScoring />} />
-        <Route path="/waf" element={<Waf />} />
-        <Route path="/captcha" element={<Captcha />} />
-        <Route path="/rate-limits" element={<RateLimits />} />
-        <Route path="/redirects" element={<Redirects />} />
-        <Route path="/response-transforms" element={<FeatureGate settingKey="resp_transform_enabled"><ResponseTransforms /></FeatureGate>} />
-        <Route path="/headers" element={<Headers />} />
-        <Route path="/page-armor" element={<PageProtect />} />
-        <Route path="/api-armor" element={<FeatureGate settingKey="api_armor_enabled"><ApiArmor /></FeatureGate>} />
-        <Route path="/logs" element={<Logs />} />
-        <Route path="/audit-logs" element={<RoleGate><AuditLogs /></RoleGate>} />
-        <Route path="/metrics" element={<Metrics />} />
-        <Route path="/system" element={<RoleGate><System /></RoleGate>} />
-        <Route path="/settings" element={<Navigate to="/system" replace />} />
-        <Route path="/users" element={<Navigate to="/system" replace />} />
-        <Route path="/snapshots" element={<Navigate to="/system" replace />} />
-        <Route path="/custom-response-pages" element={<Navigate to="/global-options" replace />} />
-        <Route path="/mcp-gateway" element={<FeatureGate settingKey="mcp_gateway_enabled"><McpGateway /></FeatureGate>} />
-        <Route path="*" element={<Navigate to="/" />} />
-      </Routes>
+        <Suspense fallback={null}>
+          <Routes>
+            <Route path="/" element={<Dashboard />} />
+            <Route path="/global-options" element={<GlobalOptions />} />
+            <Route path="/load-balancing" element={<LoadBalancing />} />
+            <Route path="/listeners" element={<Navigate to="/load-balancing" replace />} />
+            <Route path="/backends" element={<Navigate to="/load-balancing" replace />} />
+            <Route path="/caching" element={<Caching />} />
+            <Route path="/fastcgi" element={<Navigate to="/load-balancing" replace />} />
+            <Route path="/certificates" element={<Certificates />} />
+            <Route path="/certificates/:id/ssllabs" element={<CertificateSslLabs />} />
+            <Route path="/security-lists" element={<SecurityLists />} />
+            <Route path="/security-rules" element={<SecurityRules />} />
+            <Route path="/risk-scoring" element={<RiskScoring />} />
+            <Route path="/waf" element={<Waf />} />
+            <Route path="/captcha" element={<Captcha />} />
+            <Route path="/rate-limits" element={<RateLimits />} />
+            <Route path="/redirects" element={<Redirects />} />
+            <Route path="/response-transforms" element={<FeatureGate settingKey="resp_transform_enabled"><ResponseTransforms /></FeatureGate>} />
+            <Route path="/headers" element={<Headers />} />
+            <Route path="/page-armor" element={<PageProtect />} />
+            <Route path="/api-armor" element={<FeatureGate settingKey="api_armor_enabled"><ApiArmor /></FeatureGate>} />
+            <Route path="/logs" element={<Logs />} />
+            <Route path="/audit-logs" element={<RoleGate><AuditLogs /></RoleGate>} />
+            <Route path="/metrics" element={<Metrics />} />
+            <Route path="/system" element={<RoleGate><System /></RoleGate>} />
+            <Route path="/settings" element={<Navigate to="/system" replace />} />
+            <Route path="/users" element={<Navigate to="/system" replace />} />
+            <Route path="/snapshots" element={<Navigate to="/system" replace />} />
+            <Route path="/custom-response-pages" element={<Navigate to="/global-options" replace />} />
+            <Route path="/mcp-gateway" element={<FeatureGate settingKey="mcp_gateway_enabled"><McpGateway /></FeatureGate>} />
+            <Route path="*" element={<Navigate to="/" />} />
+          </Routes>
+        </Suspense>
       </Layout>
     </NotificationProvider>
   )

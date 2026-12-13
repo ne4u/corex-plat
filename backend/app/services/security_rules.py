@@ -739,6 +739,19 @@ def _split_or_groups(condition: str) -> list[str]:
 
 
 
+def expression_ast_is_response(node: Any) -> bool:
+    """True when any leaf resolves to an ``http.response.*`` field (agent response phase)."""
+    if not isinstance(node, dict):
+        return False
+    t = node.get("type")
+    if t in ("and", "or"):
+        return any(expression_ast_is_response(c) for c in node.get("children") or [])
+    if t == "not":
+        return expression_ast_is_response(node.get("child"))
+    field = node.get("field")
+    return isinstance(field, str) and field.startswith("http.response.")
+
+
 def rules_for_listener(db: Session, listener_id: int) -> list[Any]:
     """Return enabled SecurityRules matching the given listener, ordered by priority."""
     from ..models.models import SecurityRule

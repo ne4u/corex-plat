@@ -1,19 +1,137 @@
-//! Security lists — IP/CIDR (radix via ipnet), ASN, Geo country, JA4.
-//! The backend flattens list contents into the bundle (and refreshes
-//! dynamic feeds there); the agent keeps lookup tables and emits
-//! membership verdicts + edge ban pushes for hard-blocked lists.
+//! Security lists — IP/CIDR (merged sorted ranges + binary search), ASN,
+//! Geo country, JA4. The backend flattens list contents into the bundle
+//! (and refreshes dynamic feeds there); the agent keeps lookup tables and
+//! emits membership verdicts + edge ban pushes for hard-blocked lists.
 
 use std::collections::HashMap;
 use std::collections::HashSet;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
 
 use ipnet::IpNet;
 
 use crate::config::{ListKind, PolicyBundle};
 
+/// Inclusive IPv4 range stored as u32 host-order endpoints.
+#[derive(Clone, Copy, Debug)]
+struct V4Range {
+    start: u32,
+    end: u32,
+}
+
+/// Inclusive IPv6 range stored as u128 host-order endpoints.
+#[derive(Clone, Copy, Debug)]
+struct V6Range {
+    start: u128,
+    end: u128,
+}
+
+/// Compiled IP list — O(log n) membership via binary search on merged ranges.
+#[derive(Default, Clone, Debug)]
+struct IpSet {
+    v4: Vec<V4Range>,
+    v6: Vec<V6Range>,
+}
+
+impl IpSet {
+    fn from_nets(nets: impl IntoIterator<Item = IpNet>) -> Self {
+        let mut v4_raw: Vec<V4Range> = Vec::new();
+        let mut v6_raw: Vec<V6Range> = Vec::new();
+        for net in nets {
+            match net {
+                IpNet::V4(n) => {
+                    let start = u32::from(n.network());
+                    let end = u32::from(n.broadcast());
+                    v4_raw.push(V4Range { start, end });
+                }
+                IpNet::V6(n) => {
+                    let start = u128::from(n.network());
+                    // ipnet::Ipv6Net::broadcast is the last address in the prefix.
+                    let end = u128::from(n.broadcast());
+                    v6_raw.push(V6Range { start, end });
+                }
+            }
+        }
+        Self {
+            v4: merge_v4(v4_raw),
+            v6: merge_v6(v6_raw),
+        }
+    }
+
+    fn contains(&self, ip: &IpAddr) -> bool {
+        match ip {
+            IpAddr::V4(a) => {
+                let x = u32::from(*a);
+                self.v4
+                    .binary_search_by(|r| {
+                        if x < r.start {
+                            std::cmp::Ordering::Greater
+                        } else if x > r.end {
+                            std::cmp::Ordering::Less
+                        } else {
+                            std::cmp::Ordering::Equal
+                        }
+                    })
+                    .is_ok()
+            }
+            IpAddr::V6(a) => {
+                let x = u128::from(*a);
+                self.v6
+                    .binary_search_by(|r| {
+                        if x < r.start {
+                            std::cmp::Ordering::Greater
+                        } else if x > r.end {
+                            std::cmp::Ordering::Less
+                        } else {
+                            std::cmp::Ordering::Equal
+                        }
+                    })
+                    .is_ok()
+            }
+        }
+    }
+}
+
+fn merge_v4(mut ranges: Vec<V4Range>) -> Vec<V4Range> {
+    if ranges.is_empty() {
+        return ranges;
+    }
+    ranges.sort_by_key(|r| r.start);
+    let mut out = Vec::with_capacity(ranges.len());
+    let mut cur = ranges[0];
+    for r in ranges.into_iter().skip(1) {
+        if r.start <= cur.end.saturating_add(1) {
+            cur.end = cur.end.max(r.end);
+        } else {
+            out.push(cur);
+            cur = r;
+        }
+    }
+    out.push(cur);
+    out
+}
+
+fn merge_v6(mut ranges: Vec<V6Range>) -> Vec<V6Range> {
+    if ranges.is_empty() {
+        return ranges;
+    }
+    ranges.sort_by_key(|r| r.start);
+    let mut out = Vec::with_capacity(ranges.len());
+    let mut cur = ranges[0];
+    for r in ranges.into_iter().skip(1) {
+        if r.start <= cur.end.saturating_add(1) {
+            cur.end = cur.end.max(r.end);
+        } else {
+            out.push(cur);
+            cur = r;
+        }
+    }
+    out.push(cur);
+    out
+}
+
 pub struct Lists {
-    nets: HashMap<String, Vec<IpNet>>,
+    nets: HashMap<String, IpSet>,
     asns: HashMap<String, HashSet<u32>>,
     geos: HashMap<String, HashSet<String>>,
     ja4s: HashMap<String, HashSet<String>>,
@@ -30,16 +148,12 @@ impl Lists {
         for (name, cfg) in &bundle.lists {
             match cfg.kind {
                 ListKind::Network => {
-                    let nets: Vec<IpNet> = cfg
-                        .entries
-                        .iter()
-                        .filter_map(|e| {
-                            IpNet::from_str(e)
-                                .ok()
-                                .or_else(|| IpAddr::from_str(e).ok().map(IpNet::from))
-                        })
-                        .collect();
-                    out.nets.insert(name.clone(), nets);
+                    let nets = cfg.entries.iter().filter_map(|e| {
+                        IpNet::from_str(e)
+                            .ok()
+                            .or_else(|| IpAddr::from_str(e).ok().map(IpNet::from))
+                    });
+                    out.nets.insert(name.clone(), IpSet::from_nets(nets));
                 }
                 ListKind::Asn => {
                     let set: HashSet<u32> = cfg
@@ -65,9 +179,7 @@ impl Lists {
     }
 
     pub fn ip_in(&self, list: &str, ip: &IpAddr) -> bool {
-        self.nets
-            .get(list)
-            .is_some_and(|nets| nets.iter().any(|n| n.contains(ip)))
+        self.nets.get(list).is_some_and(|set| set.contains(ip))
     }
 
     pub fn asn_in(&self, list: &str, asn: u32) -> bool {
@@ -82,5 +194,24 @@ impl Lists {
 
     pub fn ja4_in(&self, list: &str, fp: &str) -> bool {
         self.ja4s.get(list).is_some_and(|s| s.contains(fp))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ipset_merges_and_looks_up() {
+        let set = IpSet::from_nets([
+            "10.0.0.0/8".parse().unwrap(),
+            "10.1.0.0/16".parse().unwrap(),
+            "192.168.1.1".parse::<IpAddr>().unwrap().into(),
+        ]);
+        assert!(set.contains(&"10.5.5.5".parse().unwrap()));
+        assert!(set.contains(&"192.168.1.1".parse().unwrap()));
+        assert!(!set.contains(&"192.168.1.2".parse().unwrap()));
+        assert!(!set.contains(&"11.0.0.1".parse().unwrap()));
+        let _ = (Ipv4Addr::LOCALHOST, Ipv6Addr::LOCALHOST);
     }
 }

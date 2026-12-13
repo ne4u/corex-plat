@@ -285,8 +285,8 @@ class KubernetesRuntime(RuntimeBackend):
             logger.error("Failed to delete pod for agent restart: %s", exc)
             return False
 
-    def _hup_agent(self) -> bool:
-        """SIGHUP PID 1 in the agent container (bundle reload + log reopen).
+    def _signal_agent(self, signal: str) -> bool:
+        """Signal PID 1 in the agent container (``-HUP`` / ``-USR1``).
 
         Unlike restart_agent there is no pod-deletion fallback — a failed
         reopen just means the agent keeps appending to the rotated file,
@@ -294,25 +294,38 @@ class KubernetesRuntime(RuntimeBackend):
         """
         if not self._ready():
             return False
+        # kill accepts -HUP / -USR1 (or -s SIGNAL); keep portable short form.
+        flag = {"SIGHUP": "-HUP", "SIGUSR1": "-USR1"}.get(signal, f"-{signal}")
         try:
             ec, output = self._exec_with_exit_code(
                 self._agent_container,
-                ["kill", "-HUP", "1"],
+                ["kill", flag, "1"],
                 timeout=10,
             )
             if ec == 0:
-                logger.info("policy-agent container signaled (SIGHUP to PID 1)")
+                logger.info(
+                    "policy-agent container signaled (%s to PID 1)", signal
+                )
                 return True
-            logger.warning("kill -HUP 1 in agent container failed (ec=%s): %s", ec, output)
+            logger.warning(
+                "kill %s 1 in agent container failed (ec=%s): %s",
+                flag,
+                ec,
+                output,
+            )
         except Exception as exc:
-            logger.warning("kill -HUP 1 in agent container failed: %s", exc)
+            logger.warning(
+                "kill %s 1 in agent container failed: %s", flag, exc
+            )
         return False
 
     def reload_agent(self) -> bool:
-        return self._hup_agent()
+        """SIGHUP — reload policy bundle (content-hash skip when unchanged)."""
+        return self._signal_agent("SIGHUP")
 
     def reopen_agent_log(self) -> bool:
-        return self._hup_agent()
+        """SIGUSR1 — reopen event log after rotation without CRS rebuild."""
+        return self._signal_agent("SIGUSR1")
 
     # ------------------------------------------------------------------
     # Vector operations

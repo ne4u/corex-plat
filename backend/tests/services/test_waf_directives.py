@@ -17,11 +17,11 @@ def _gen(db):
     agent bundle now carries ``per_listener_directives`` — the same SecLang
     bodies keyed by listener. Joining them reproduces the old haystack.
     """
-    return "\n".join(d for _, d in waf_directives.per_listener_directives(db))
+    return "\n".join(d for _, d, _ in waf_directives.per_listener_directives(db))
 
 
 def _listener_cfg(db, listener_id):
-    for lid, directives in waf_directives.per_listener_directives(db):
+    for lid, directives, _rules in waf_directives.per_listener_directives(db):
         if lid == listener_id:
             return directives
     return ""

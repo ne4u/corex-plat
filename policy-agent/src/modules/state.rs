@@ -751,12 +751,12 @@ impl SharedState {
     }
 
     fn cache_trust_miss(&self, ip: IpAddr) {
-        // A hostile scan can otherwise turn the negative cache into an
-        // unbounded per-IP memory structure. Clearing at the cap briefly
-        // increases cold lookups but keeps memory bounded and preserves
-        // positive replicated trust entries.
+        // Bound memory under scan load: CLOCK-style eviction of one slot
+        // instead of wiping the whole negative cache at the cap.
         if self.inner.trust_misses.len() >= TRUST_MISS_CACHE_MAX {
-            self.inner.trust_misses.clear();
+            if let Some(evict) = self.inner.trust_misses.iter().next().map(|e| *e.key()) {
+                self.inner.trust_misses.remove(&evict);
+            }
         }
         self.inner.trust_misses.insert(
             ip,

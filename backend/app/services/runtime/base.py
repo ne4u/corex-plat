@@ -86,10 +86,10 @@ class RuntimeBackend(ABC):
 
     @abstractmethod
     def reopen_agent_log(self) -> bool:
-        """Signal policy-agent to reopen its event log file (SIGHUP to PID 1).
+        """Signal policy-agent to reopen its event log file (SIGUSR1).
 
         Used by the WAF-metrics log rotator after renaming the event log —
-        same contract as the old coraza-spoa reopen path. Returns True on
+        must not trigger a full policy-bundle / CRS reload. Returns True on
         success.
         """
 

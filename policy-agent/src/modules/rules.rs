@@ -19,6 +19,9 @@
 //! any leaf touching an http.response.* field makes the whole rule run
 //! on `http-response` streams.
 
+use std::collections::HashMap;
+
+use ipnet::IpNet;
 use regex::Regex;
 use serde_json::Value as Json;
 use xngin_rs::{Request, Value, Verdict};
@@ -88,6 +91,181 @@ impl Val {
     }
 }
 
+/// Bundle-load compiled view of security rules: AST with embedded regex/CIDR,
+/// request/response split, and per-listener evaluation order.
+#[derive(Default)]
+pub struct Rules {
+    request: RulePhaseSet,
+    response: RulePhaseSet,
+}
+
+struct RulePhaseSet {
+    rules: Vec<CompiledSecurityRule>,
+    order: HashMap<Option<i64>, Vec<usize>>,
+}
+
+struct CompiledSecurityRule {
+    cfg: SecurityRuleCfg,
+    ast: CompiledAst,
+    is_response: bool,
+}
+
+#[derive(Clone)]
+enum CompiledAst {
+    And(Vec<CompiledAst>),
+    Or(Vec<CompiledAst>),
+    Not(Box<CompiledAst>),
+    Leaf(CompiledLeaf),
+}
+
+#[derive(Clone)]
+enum CompiledLeaf {
+    Literal(bool),
+    BoolField {
+        field: Box<str>,
+        negated: bool,
+    },
+    Exists {
+        field: Box<str>,
+        negated: bool,
+    },
+    Compare {
+        field: Box<str>,
+        op: CompareOp,
+        expected: CompareExpected,
+        negated: bool,
+    },
+    InLiterals {
+        field: Box<str>,
+        values: Vec<String>,
+        negated: bool,
+    },
+    InList {
+        field: Box<str>,
+        list_type: Box<str>,
+        list_name: Box<str>,
+        negated: bool,
+    },
+}
+
+#[derive(Clone, Copy)]
+enum CompareOp {
+    Eq,
+    Ne,
+    Gt,
+    Lt,
+    Ge,
+    Le,
+    Regex,
+    NotRegex,
+    Contains,
+    StartsWith,
+    EndsWith,
+    InNet,
+}
+
+#[derive(Clone)]
+enum CompareExpected {
+    Bool(bool),
+    Int(i64),
+    Str(String),
+    Regex(Regex),
+    IpNet(IpNet),
+}
+
+impl Rules {
+    pub fn load(rules: &[SecurityRuleCfg]) -> Self {
+        let mut request_rules = Vec::new();
+        let mut response_rules = Vec::new();
+        let mut sorted: Vec<&SecurityRuleCfg> = rules.iter().filter(|r| r.enabled).collect();
+        sorted.sort_by_key(|r| r.priority);
+        for rule in sorted {
+            let is_response = ast_is_response(&rule.expression_ast);
+            let Some(ast) = compile_ast(&rule.expression_ast) else {
+                continue;
+            };
+            let compiled = CompiledSecurityRule {
+                cfg: rule.clone(),
+                ast,
+                is_response,
+            };
+            if is_response {
+                response_rules.push(compiled);
+            } else {
+                request_rules.push(compiled);
+            }
+        }
+        Self {
+            request: RulePhaseSet::build(request_rules),
+            response: RulePhaseSet::build(response_rules),
+        }
+    }
+}
+
+impl RulePhaseSet {
+    fn build(rules: Vec<CompiledSecurityRule>) -> Self {
+        let mut listener_ids: HashMap<i64, ()> = HashMap::new();
+        for r in &rules {
+            for &id in &r.cfg.listener_ids {
+                listener_ids.insert(id, ());
+            }
+        }
+        let mut order = HashMap::new();
+        order.insert(None, Self::indices_for(&rules, None));
+        for &id in listener_ids.keys() {
+            order.insert(Some(id), Self::indices_for(&rules, Some(id)));
+        }
+        Self { rules, order }
+    }
+
+    fn indices_for(rules: &[CompiledSecurityRule], listener: Option<i64>) -> Vec<usize> {
+        let mut global = Vec::new();
+        let mut scoped = Vec::new();
+        for (i, r) in rules.iter().enumerate() {
+            if !in_scope(&r.cfg, listener) {
+                continue;
+            }
+            if r.cfg.listener_ids.is_empty() {
+                global.push(i);
+            } else {
+                scoped.push(i);
+            }
+        }
+        merge_priority_indices(rules, global, scoped)
+    }
+
+    fn indices(&self, listener: Option<i64>) -> &[usize] {
+        self.order
+            .get(&listener)
+            .map(|v| v.as_slice())
+            .unwrap_or(&[])
+    }
+}
+
+fn merge_priority_indices(
+    rules: &[CompiledSecurityRule],
+    mut global: Vec<usize>,
+    mut scoped: Vec<usize>,
+) -> Vec<usize> {
+    let mut out = Vec::with_capacity(global.len() + scoped.len());
+    let mut gi = 0;
+    let mut si = 0;
+    while gi < global.len() && si < scoped.len() {
+        let gp = rules[global[gi]].cfg.priority;
+        let sp = rules[scoped[si]].cfg.priority;
+        if gp <= sp {
+            out.push(global[gi]);
+            gi += 1;
+        } else {
+            out.push(scoped[si]);
+            si += 1;
+        }
+    }
+    out.extend_from_slice(&global[gi..]);
+    out.extend_from_slice(&scoped[si..]);
+    out
+}
+
 #[derive(Default)]
 pub struct RuleEngine;
 
@@ -115,8 +293,39 @@ impl RuleEngine {
         None
     }
 
+    /// Evaluate using a precompiled [`Rules`] snapshot (preferred hot path).
+    pub fn evaluate_compiled<'a>(
+        compiled: &'a Rules,
+        listener_id: Option<i64>,
+        req: &Request,
+        ctx: &RuleCtx<'_>,
+    ) -> Option<(&'a SecurityRuleCfg, RuleHit)> {
+        for &idx in compiled.request.indices(listener_id) {
+            let rule = &compiled.request.rules[idx];
+            if !eval_compiled(&rule.ast, req, ctx, false) {
+                continue;
+            }
+            return Some((&rule.cfg, hit_of(&rule.cfg)));
+        }
+        None
+    }
+
     /// Response-phase rules — evaluated on `http-response` streams.
-    /// Only terminal actions apply (block/allow/redirect).
+    /// True when any enabled response-phase rule in scope references
+    /// ``ip.beacon_trusted`` (avoids cold Valkey trust lookups otherwise).
+    pub fn response_rules_need_beacon_trusted(
+        rules: &[SecurityRuleCfg],
+        listener_id: Option<i64>,
+    ) -> bool {
+        rules.iter().any(|r| {
+            r.enabled
+                && in_scope(r, listener_id)
+                && ast_is_response(&r.expression_ast)
+                && ast_references_field(&r.expression_ast, "ip.beacon_trusted")
+        })
+    }
+
+    /// Response-phase rules — evaluated on `http-response` streams.
     pub fn evaluate_response<'a>(
         rules: &'a [SecurityRuleCfg],
         listener_id: Option<i64>,
@@ -130,6 +339,22 @@ impl RuleEngine {
                 continue;
             }
             return Some((rule, hit_of(rule)));
+        }
+        None
+    }
+
+    pub fn evaluate_response_compiled<'a>(
+        compiled: &'a Rules,
+        listener_id: Option<i64>,
+        req: &Request,
+        ctx: &RuleCtx<'_>,
+    ) -> Option<(&'a SecurityRuleCfg, RuleHit)> {
+        for &idx in compiled.response.indices(listener_id) {
+            let rule = &compiled.response.rules[idx];
+            if !eval_compiled(&rule.ast, req, ctx, true) {
+                continue;
+            }
+            return Some((&rule.cfg, hit_of(&rule.cfg)));
         }
         None
     }
@@ -183,7 +408,7 @@ fn hit_of(rule: &SecurityRuleCfg) -> RuleHit {
 
 /// A rule runs at response phase when any leaf resolves to a
 /// response-time field — same derivation as the backend's translate().
-fn ast_is_response(ast: &Json) -> bool {
+pub fn ast_is_response(ast: &Json) -> bool {
     let t = ast.get("type").and_then(Json::as_str).unwrap_or("");
     match t {
         "and" | "or" => ast
@@ -195,6 +420,36 @@ fn ast_is_response(ast: &Json) -> bool {
             .get("field")
             .and_then(Json::as_str)
             .is_some_and(|f| f.starts_with("http.response.")),
+    }
+}
+
+fn ast_references_field(ast: &Json, field: &str) -> bool {
+    let t = ast.get("type").and_then(Json::as_str).unwrap_or("");
+    match t {
+        "and" | "or" => ast
+            .get("children")
+            .and_then(Json::as_array)
+            .is_some_and(|c| c.iter().any(|n| ast_references_field(n, field))),
+        "not" => ast
+            .get("child")
+            .is_some_and(|c| ast_references_field(c, field)),
+        _ => ast.get("field").and_then(Json::as_str) == Some(field),
+    }
+}
+
+/// True when any leaf references ``ip.beacon_trusted``.
+pub fn ast_mentions_beacon(ast: &Json) -> bool {
+    let t = ast.get("type").and_then(Json::as_str).unwrap_or("");
+    match t {
+        "and" | "or" => ast
+            .get("children")
+            .and_then(Json::as_array)
+            .is_some_and(|c| c.iter().any(ast_mentions_beacon)),
+        "not" => ast.get("child").is_some_and(ast_mentions_beacon),
+        _ => ast
+            .get("field")
+            .and_then(Json::as_str)
+            .is_some_and(|f| f == "ip.beacon_trusted"),
     }
 }
 
@@ -322,6 +577,22 @@ fn cached_regex(pattern: &str) -> Option<Regex> {
     compiled
 }
 
+/// Cached CIDR parse for `in_net` so literals are not re-parsed per request.
+fn cached_ipnet(cidr: &str) -> Option<ipnet::IpNet> {
+    use std::sync::OnceLock;
+    static CACHE: OnceLock<dashmap::DashMap<String, Option<ipnet::IpNet>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(dashmap::DashMap::new);
+    if let Some(entry) = cache.get(cidr) {
+        return *entry;
+    }
+    let compiled = cidr.parse::<ipnet::IpNet>().ok();
+    if cache.len() >= 2048 {
+        cache.clear();
+    }
+    cache.insert(cidr.to_string(), compiled);
+    compiled
+}
+
 /// Compare semantics from evaluate_leaf: bool/int/string dispatch on the
 /// EXPECTED value's JSON type. `None` = incomparable (caller applies neg).
 fn compare(actual: &Val, op: &str, expected: &Json) -> Option<bool> {
@@ -358,7 +629,7 @@ fn compare(actual: &Val, op: &str, expected: &Json) -> Option<bool> {
                 // Network membership (haproxy `{ src <cidr> }` parity).
                 "in_net" => {
                     let ip: std::net::IpAddr = a.parse().ok()?;
-                    e.parse::<ipnet::IpNet>().ok()?.contains(&ip)
+                    cached_ipnet(e)?.contains(&ip)
                 }
                 _ => return None,
             })

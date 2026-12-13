@@ -9,7 +9,7 @@
 //!
 //! JSON-RPC error for deny: -32010 "policy denied".
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::Arc;
 
@@ -68,13 +68,70 @@ struct CompiledPolicy {
     no_log: bool,
 }
 
+/// Precompiled security-list entries for O(1)/O(log n) membership checks.
+#[derive(Clone, Default)]
+struct CompiledSecurityLists {
+    network: HashMap<String, Vec<IpNet>>,
+    asn: HashMap<String, HashSet<String>>,
+    geo: HashMap<String, HashSet<String>>,
+    ja4: HashMap<String, HashSet<String>>,
+    pattern: HashMap<String, Vec<regex::Regex>>,
+}
+
+impl CompiledSecurityLists {
+    fn from_config(lists: &SecurityListsConfig) -> Self {
+        let mut out = Self::default();
+        for (name, entries) in &lists.network {
+            out.network.insert(
+                name.clone(),
+                entries
+                    .iter()
+                    .filter_map(|e| {
+                        e.parse::<IpNet>()
+                            .ok()
+                            .or_else(|| e.parse::<IpAddr>().ok().map(IpNet::from))
+                    })
+                    .collect(),
+            );
+        }
+        for (name, entries) in &lists.asn {
+            out.asn.insert(
+                name.clone(),
+                entries.iter().map(|e| normalize_asn(e)).collect(),
+            );
+        }
+        for (name, entries) in &lists.geo {
+            out.geo.insert(
+                name.clone(),
+                entries.iter().map(|e| e.to_ascii_uppercase()).collect(),
+            );
+        }
+        for (name, entries) in &lists.ja4 {
+            out.ja4.insert(
+                name.clone(),
+                entries.iter().map(|e| e.to_ascii_lowercase()).collect(),
+            );
+        }
+        for (name, entries) in &lists.pattern {
+            out.pattern.insert(
+                name.clone(),
+                entries
+                    .iter()
+                    .filter_map(|e| regex::Regex::new(e).ok())
+                    .collect(),
+            );
+        }
+        out
+    }
+}
+
 /// The policy engine holds compiled policies. Cloneable so each request can
 /// use a snapshot; reload replaces the inner value atomically.
 #[derive(Clone, Default)]
 pub struct PolicyEngine {
     policies: Arc<Vec<CompiledPolicy>>,
     teams_with_policies: Arc<HashSet<i64>>,
-    security_lists: Arc<SecurityListsConfig>,
+    security_lists: Arc<CompiledSecurityLists>,
 }
 
 impl PolicyEngine {
@@ -112,7 +169,7 @@ impl PolicyEngine {
         Ok(Self {
             policies: Arc::new(compiled),
             teams_with_policies: Arc::new(teams_with_policies),
-            security_lists: Arc::new(security_lists.clone()),
+            security_lists: Arc::new(CompiledSecurityLists::from_config(security_lists)),
         })
     }
 
@@ -178,44 +235,35 @@ impl PolicyEngine {
 }
 
 fn resolve_security_list(
-    lists: &SecurityListsConfig,
+    lists: &CompiledSecurityLists,
     list_type: &str,
     list_name: &str,
     value: &str,
 ) -> Option<bool> {
-    let entries = match list_type {
-        "network" => lists.network.get(list_name),
-        "asn" => lists.asn.get(list_name),
-        "geo" => lists.geo.get(list_name),
-        "ja4" => lists.ja4.get(list_name),
-        "pattern" => lists.pattern.get(list_name),
-        _ => None,
-    }?;
-    Some(entries.iter().any(|entry| {
-        match list_type {
-            "network" => network_entry_matches(entry, value),
-            "asn" => normalize_asn(entry) == normalize_asn(value),
-            "geo" => entry.eq_ignore_ascii_case(value),
-            "ja4" => entry.eq_ignore_ascii_case(value),
-            "pattern" => regex::Regex::new(entry)
-                .map(|re| re.is_match(value))
-                .unwrap_or(false),
-            _ => false,
+    Some(match list_type {
+        "network" => {
+            let ip = value.parse::<IpAddr>().ok()?;
+            lists.network.get(list_name)?.iter().any(|n| n.contains(&ip))
         }
-    }))
-}
-
-fn network_entry_matches(entry: &str, value: &str) -> bool {
-    let Ok(ip) = value.parse::<IpAddr>() else {
-        return false;
-    };
-    if let Ok(network) = entry.parse::<IpNet>() {
-        return network.contains(&ip);
-    }
-    entry
-        .parse::<IpAddr>()
-        .map(|entry_ip| entry_ip == ip)
-        .unwrap_or(false)
+        "asn" => lists
+            .asn
+            .get(list_name)?
+            .contains(&normalize_asn(value)),
+        "geo" => lists
+            .geo
+            .get(list_name)?
+            .contains(&value.to_ascii_uppercase()),
+        "ja4" => lists
+            .ja4
+            .get(list_name)?
+            .contains(&value.to_ascii_lowercase()),
+        "pattern" => lists
+            .pattern
+            .get(list_name)?
+            .iter()
+            .any(|re| re.is_match(value)),
+        _ => return None,
+    })
 }
 
 fn normalize_asn(value: &str) -> String {

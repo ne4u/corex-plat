@@ -858,8 +858,11 @@ pub struct GeoIpDbs {
 
 impl PolicyBundle {
     pub fn load(path: &Path) -> anyhow::Result<Self> {
-        let raw = std::fs::read_to_string(path)?;
-        let bundle: PolicyBundle = serde_json::from_str(&raw)?;
-        Ok(bundle)
+        let raw = std::fs::read(path)?;
+        Self::from_slice(&raw)
+    }
+
+    pub fn from_slice(raw: &[u8]) -> anyhow::Result<Self> {
+        Ok(serde_json::from_slice(raw)?)
     }
 }

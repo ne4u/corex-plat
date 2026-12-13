@@ -1,9 +1,8 @@
-"""Page Protect sampler — reads HAProxy logs via the runtime backend and stores CSP reports.
+"""Page Protect sampler — stores CSP reports and asset beacons.
 
-Background thread that polls HAProxy container logs every
-PAGE_PROTECT_SAMPLER_INTERVAL_SECONDS, extracts lines with a non-empty
-csp_report field, parses the CSP violation report, stores it in the database,
-and upserts the script inventory.
+Prefer the Vector-filtered ``page_protect_events.jsonl`` sink (WAF-log style
+byte-offset tail). Fall back to Angie container stdout via the runtime
+backend only when that file is absent (legacy / Vector disabled).
 """
 
 import json
@@ -40,6 +39,19 @@ def _offset_path() -> str:
     return os.path.join(base, ".page_protect_sampler_offset")
 
 
+def _file_offset_path() -> str:
+    base = os.path.dirname(settings.ANGIE_CONFIG_PATH) or "."
+    return os.path.join(base, ".page_protect_events_offset")
+
+
+def _events_path() -> str:
+    return getattr(
+        settings,
+        "PAGE_PROTECT_EVENTS_PATH",
+        "/app/data/page_protect_events.jsonl",
+    )
+
+
 def _read_offset() -> float | None:
     """Read the last-seen Docker log timestamp (unix seconds) from disk."""
     try:
@@ -54,6 +66,22 @@ def _write_offset(ts: float | None) -> None:
     try:
         with open(_offset_path(), "w") as f:
             f.write(str(ts) if ts is not None else "")
+    except Exception:
+        pass
+
+
+def _read_file_offset() -> int:
+    try:
+        with open(_file_offset_path()) as f:
+            return int(f.read().strip() or "0")
+    except Exception:
+        return 0
+
+
+def _write_file_offset(offset: int) -> None:
+    try:
+        with open(_file_offset_path(), "w") as f:
+            f.write(str(offset))
     except Exception:
         pass
 
@@ -109,100 +137,122 @@ def _docker_ts_to_unix(ts_str: str) -> float | None:
         return None
 
 
+def _process_entries(db: Session, entries: list[dict]) -> int:
+    stored = 0
+    for entry in entries:
+        parsed_log = entry["parsed"]
+        client_ip = parsed_log.get("client")
+        backend_name = parsed_log.get("backend")
+        listener_name = parsed_log.get("frontend")
+
+        csp_body = entry.get("csp_report")
+        if csp_body:
+            if isinstance(csp_body, (dict, list)):
+                csp_body = json.dumps(csp_body)
+            report = parse_csp_report(csp_body)
+            if report:
+                store_csp_report(
+                    db,
+                    report,
+                    client_ip=client_ip,
+                    backend_name=backend_name,
+                    listener_name=listener_name,
+                )
+                stored += 1
+
+        beacon_body = entry.get("asset_beacon")
+        if beacon_body:
+            resources = parse_beacon_data(beacon_body)
+            if resources:
+                beacon_stored = store_beacon_resources(db, resources)
+                if beacon_stored:
+                    logger.info(
+                        "Stored %d resources from beacon (page=%s)",
+                        beacon_stored,
+                        parsed_log.get("path", "?"),
+                    )
+    return stored
+
+
+def _sample_from_events_file(db: Session, force_recent: bool = False) -> int | None:
+    """Tail Vector's page_protect_events.jsonl. Returns None if file absent."""
+    path = _events_path()
+    if not os.path.exists(path):
+        return None
+    offset = 0 if force_recent else _read_file_offset()
+    size = os.path.getsize(path)
+    if size < offset:
+        offset = 0
+    entries: list[dict] = []
+    with open(path, encoding="utf-8", errors="replace") as f:
+        f.seek(offset)
+        for line in f:
+            entry = _parse_log_line(line)
+            if entry:
+                entries.append(entry)
+        new_offset = f.tell()
+    stored = _process_entries(db, entries)
+    _write_file_offset(new_offset)
+    return stored
+
+
 def sample_csp_reports(force_recent: bool = False) -> int:
-    """One sampling cycle: read new HAProxy logs, extract CSP reports, store them.
+    """One sampling cycle: read CSP/beacon events, store them.
 
-    Returns the number of reports stored.
+    Prefers Vector's dedicated page_protect_events.jsonl sink. Falls back to
+    Docker/Angie stdout only when that file is missing.
 
-    If ``force_recent`` is True, ignore the saved offset and grab the last 10
-    minutes of logs. This is used by the manual "Sample Reports" button so the
-    user can re-process logs that were previously skipped (e.g. due to a log
-    format bug that has since been fixed).
+    If ``force_recent`` is True, ignore the saved offset (file: start of
+    file; Docker: last 10 minutes).
     """
-    runtime = get_runtime()
-    if not runtime.is_available():
-        logger.debug("Runtime backend not available; skipping CSP report sampling")
-        return 0
-
     db: Session | None = None
     try:
-        if force_recent:
-            # Manual trigger: grab last 10 minutes regardless of offset
-            cutoff = int(time.time()) - 600
-            raw = runtime.dataplane_logs(since=cutoff, timestamps=True)
-        else:
-            last_ts = _read_offset()
-            # Fetch logs since the last timestamp (or last 5 minutes if first run).
-            # The `since` parameter truncates to whole seconds, so we add 1
-            # to skip past the last seen second entirely. This prevents
-            # re-processing the same entry every cycle. Entries arriving in the
-            # same second as the last processed one are rare with a 10s poll
-            # interval and are recovered by the manual "Sample Reports" trigger.
-            if last_ts is not None:
-                raw = runtime.dataplane_logs(since=int(last_ts) + 1, timestamps=True)
-            else:
-                # First run: grab last 5 minutes
-                cutoff = int(time.time()) - 300
-                raw = runtime.dataplane_logs(since=cutoff, timestamps=True)
-
-        if isinstance(raw, bytes):
-            raw = raw.decode("utf-8", errors="replace")
-
         db = SessionLocal()
         pp_settings = get_page_protect_settings(db)
         retention_days = pp_settings.get("report_retention_days", 7)
 
-        stored = 0
-        max_ts: float | None = None
-        for line in raw.splitlines():
-            entry = _parse_log_line(line)
-            if not entry:
-                continue
+        file_result = _sample_from_events_file(db, force_recent=force_recent)
+        if file_result is not None:
+            stored = file_result
+            max_ts = None
+        else:
+            runtime = get_runtime()
+            if not runtime.is_available():
+                logger.debug(
+                    "Page Protect events file missing and runtime unavailable; skipping"
+                )
+                return 0
+            if force_recent:
+                cutoff = int(time.time()) - 600
+                raw = runtime.dataplane_logs(since=cutoff, timestamps=True)
+            else:
+                last_ts = _read_offset()
+                if last_ts is not None:
+                    raw = runtime.dataplane_logs(since=int(last_ts) + 1, timestamps=True)
+                else:
+                    cutoff = int(time.time()) - 300
+                    raw = runtime.dataplane_logs(since=cutoff, timestamps=True)
 
-            # Track the latest Docker timestamp for the next poll
-            if entry.get("docker_ts"):
-                ts_unix = _docker_ts_to_unix(entry["docker_ts"])
-                if ts_unix and (max_ts is None or ts_unix > max_ts):
-                    max_ts = ts_unix
+            if isinstance(raw, bytes):
+                raw = raw.decode("utf-8", errors="replace")
 
-            parsed_log = entry["parsed"]
-            client_ip = parsed_log.get("client")
-            backend_name = parsed_log.get("backend")
-            listener_name = parsed_log.get("frontend")
-
-            # Process CSP report if present
-            csp_body = entry.get("csp_report")
-            if csp_body:
-                # The csp_report field may be the raw JSON body or a string.
-                # parse_csp_report expects a JSON string.
-                if isinstance(csp_body, (dict, list)):
-                    csp_body = json.dumps(csp_body)
-
-                report = parse_csp_report(csp_body)
-                if report:
-                    store_csp_report(
-                        db,
-                        report,
-                        client_ip=client_ip,
-                        backend_name=backend_name,
-                        listener_name=listener_name,
-                    )
-                    stored += 1
-
-            # Process asset beacon if present
-            beacon_body = entry.get("asset_beacon")
-            if beacon_body:
-                resources = parse_beacon_data(beacon_body)
-                if resources:
-                    beacon_stored = store_beacon_resources(db, resources)
-                    if beacon_stored:
-                        logger.info(
-                            "Stored %d resources from beacon (page=%s)", beacon_stored, parsed_log.get("path", "?")
-                        )
+            stored = 0
+            max_ts: float | None = None
+            entries: list[dict] = []
+            for line in raw.splitlines():
+                entry = _parse_log_line(line)
+                if not entry:
+                    continue
+                if entry.get("docker_ts"):
+                    ts_unix = _docker_ts_to_unix(entry["docker_ts"])
+                    if ts_unix and (max_ts is None or ts_unix > max_ts):
+                        max_ts = ts_unix
+                entries.append(entry)
+            stored = _process_entries(db, entries)
 
         if stored:
             db.commit()
-            logger.info("Stored %d CSP reports from HAProxy logs", stored)
+            logger.info("Stored %d CSP reports from Page Protect events", stored)
 
         # Prune old reports (throttled to once per hour)
         global _last_prune_at

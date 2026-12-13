@@ -307,72 +307,88 @@ def preview_all_configs(db: Session) -> dict[str, str]:
 
 
 # ---------------------------------------------------------------------------
-# In-process cache for the /config/status "unapplied" boolean.
+# Lightweight /config/status via generation counters.
 #
-# _config_status_data() regenerates every config artifact (angie.conf,
-# policy-agent bundle, VCL, MCP bundle, vector.toml, all security-list and
-# resp-transform files) and reads every .applied file from disk — far too
-# expensive for the per-tab 10s polling loop. The bool is cached for a few
-# seconds and invalidated eagerly on config-changing requests (audit
-# middleware) and after write_config() applies.
+# Mutations bump ``_config_generation``. Successful Apply records
+# ``_applied_generation`` (also persisted under settings so a restart
+# does not falsely report unapplied). Status polls compare the two
+# integers — no angie.conf / policy-agent.json regeneration.
 #
-# Only the bool is cached — the current/generated dicts can be megabytes
-# (full .lst contents), so /config/diff and /config/preview stay on-demand.
-# Background writers (feed updater, rule-set downloader, cert renewals,
-# MCP catalog sync) bypass HTTP middleware entirely; the TTL bounds how
-# stale the flag can get for those paths.
+# Full ``_config_status_data`` remains for Diff / Preview / Apply.
 # ---------------------------------------------------------------------------
-_CONFIG_STATUS_TTL = 5.0  # seconds
-_config_status_lock = threading.Lock()
-_config_status_cache: tuple[float, bool] | None = None
-# Set by invalidate_config_status() while a regeneration is in flight: the
-# in-flight result may reflect pre-mutation state, so it must not be cached.
-_config_status_dirty = False
+_config_gen_lock = threading.Lock()
+_applied_generation: int | None = None
+_APPLIED_GENERATION_SETTING = "config_applied_generation"
+_generation_seeded = False
+
+
+def _generation_file_path() -> str:
+    base = get_settings().DATA_DIR or "/app/data"
+    return os.path.join(base, ".config_generation")
+
+
+def _read_generation() -> int:
+    path = _generation_file_path()
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return int((fh.read() or "0").strip() or 0)
+    except (OSError, ValueError):
+        return 0
+
+
+def _write_generation(value: int) -> None:
+    path = _generation_file_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(str(value))
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)
 
 
 def invalidate_config_status() -> None:
-    """Drop the cached unapplied flag so the next status check regenerates.
+    """Bump the config generation so status polls report unapplied."""
+    with _config_gen_lock:
+        n = _read_generation() + 1
+        _write_generation(n)
 
-    Never blocks: callers include async middleware where a blocking acquire
-    would stall the event loop while a regeneration holds the lock. If the
-    lock can't be taken immediately, a regeneration is in flight — the dirty
-    flag prevents its result from being cached.
-    """
-    global _config_status_cache, _config_status_dirty
-    _config_status_dirty = True
-    if _config_status_lock.acquire(blocking=False):
+
+def mark_config_applied(db: Session | None = None) -> None:
+    """Record that the current generation has been applied to disk."""
+    global _applied_generation
+    applied = _read_generation()
+    _applied_generation = applied
+    if db is not None:
         try:
-            _config_status_cache = None
-            _config_status_dirty = False
-        finally:
-            _config_status_lock.release()
+            set_setting(db, _APPLIED_GENERATION_SETTING, str(applied))
+        except Exception:
+            pass
+
+
+def _ensure_generation_seeded(db: Session) -> None:
+    """Initialize generation file + in-memory applied counter once per process."""
+    global _applied_generation, _generation_seeded
+    if _generation_seeded:
+        return
+    try:
+        applied = int(get_setting(db, _APPLIED_GENERATION_SETTING, "0") or 0)
+    except Exception:
+        applied = 0
+    path = _generation_file_path()
+    if not os.path.exists(path):
+        _write_generation(applied)
+    with _config_gen_lock:
+        _applied_generation = applied
+        _generation_seeded = True
 
 
 def get_config_status(db: Session) -> bool:
-    global _config_status_cache, _config_status_dirty
-    # Fast path without the lock: a fresh cached value that hasn't been
-    # dirtied by a mutation. Tuple reads/writes are atomic under the GIL.
-    cached = _config_status_cache
-    if cached is not None and not _config_status_dirty:
-        if time.monotonic() - cached[0] < _CONFIG_STATUS_TTL:
-            return cached[1]
-    with _config_status_lock:
-        # Regenerate while holding the lock (single-flight): concurrent
-        # status polls share one regeneration instead of stampeding.
-        cached = _config_status_cache
-        if cached is not None and not _config_status_dirty:
-            if time.monotonic() - cached[0] < _CONFIG_STATUS_TTL:
-                return cached[1]
-        _config_status_dirty = False
-        unapplied, _, _ = _config_status_data(db)
-        if _config_status_dirty:
-            # A mutation landed mid-regeneration — don't cache a result that
-            # may reflect pre-mutation state; the next call regenerates.
-            _config_status_dirty = False
-            _config_status_cache = None
-        else:
-            _config_status_cache = (time.monotonic(), unapplied)
-        return unapplied
+    _ensure_generation_seeded(db)
+    pending = _read_generation()
+    with _config_gen_lock:
+        applied = _applied_generation if _applied_generation is not None else 0
+    return pending != applied
 
 
 def get_config_diff(db: Session) -> dict:

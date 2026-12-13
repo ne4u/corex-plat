@@ -5,20 +5,29 @@
 //!   → api-armor → WAF (coraza profile) → risk score → allow
 //! Skip actions set the same stage gates today's txn.sec.* vars did.
 
-use std::sync::{Arc, RwLock};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use arc_swap::ArcSwap;
 use async_trait::async_trait;
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use tracing::debug;
 use xngin_rs::{AgentHandler, Request, Verdict};
 
 use crate::config::PolicyBundle;
 use crate::modules::armor::{Armor, ArmorData};
 use crate::modules::captcha::{Captcha, Challenge};
-use std::sync::Mutex;
 
 use xngin_rs::server::ControlSender;
+
+/// Outcome of a path-based reload (SIGHUP / mtime watcher).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReloadOutcome {
+    Reloaded { version: i64 },
+    Unchanged,
+}
 
 use crate::modules::bans::BanTables;
 use crate::modules::events::{Action as EvAction, EventLog};
@@ -26,7 +35,7 @@ use crate::modules::geoip::GeoIp;
 use crate::modules::lists::Lists;
 use crate::modules::page_protect::{PageProtect, PageProtectState};
 use crate::modules::ratelimit::{Ns, RateDecision, RateLimiter};
-use crate::modules::rules::{src_ip, RuleEngine, RuleHit};
+use crate::modules::rules::{src_ip, RuleEngine, RuleHit, Rules};
 use crate::modules::state::{SharedState, StateEvent};
 use crate::modules::transforms::{self, Transforms};
 use crate::modules::waf::Waf;
@@ -44,7 +53,11 @@ async fn tarpit_delay_if(action: &str) {
 }
 
 pub struct PolicyAgent {
-    bundle: RwLock<Arc<RuntimeBundle>>,
+    bundle: ArcSwap<RuntimeBundle>,
+    /// sha256 of the last successfully applied bundle bytes — SIGHUP /
+    /// mtime watcher skip a full CRS rebuild when Apply wrote identical
+    /// content (or when HUP races the watcher after the same write).
+    bundle_hash: Mutex<Option<[u8; 32]>>,
     pub events: EventLog,
     pub bans: Arc<BanTables>,
     pub limits: Arc<RateLimiter>,
@@ -73,6 +86,7 @@ pub(crate) struct RuntimeBundle {
     pub(crate) captcha: Captcha,
     pub(crate) transforms: Transforms,
     pub(crate) page_protect: PageProtect,
+    pub(crate) rules: Rules,
     pub(crate) shared: Option<SharedState>,
     pub(crate) has_waf_bypass_rules: bool,
     pub(crate) prober_handles: Mutex<Vec<tokio::task::JoinHandle<()>>>,
@@ -111,6 +125,7 @@ impl PolicyAgent {
             crate::modules::state::ValkeyClient::feature_client_from_state_cfg(&bundle.state_store)
         });
         let has_waf_bypass = has_waf_bypass_rules(&bundle);
+        let rules = Rules::load(&bundle.security_rules);
         let rt = Arc::new(RuntimeBundle {
             waf: Waf::load(&bundle)?,
             lists: Lists::load(&bundle),
@@ -127,6 +142,7 @@ impl PolicyAgent {
                 page_protect_state.clone(),
                 shared.clone(),
             ),
+            rules,
             shared,
             has_waf_bypass_rules: has_waf_bypass,
             prober_handles: Mutex::new(crate::modules::prober::spawn(
@@ -136,7 +152,8 @@ impl PolicyAgent {
             raw: Arc::new(bundle),
         });
         Ok(Self {
-            bundle: RwLock::new(rt),
+            bundle: ArcSwap::from(rt),
+            bundle_hash: Mutex::new(None),
             events: EventLog::open(events_path),
             bans,
             limits,
@@ -256,7 +273,38 @@ impl PolicyAgent {
     /// Current bundle snapshot — the debug API reads agent state through
     /// the same Arc in-flight requests use.
     pub(crate) fn snapshot(&self) -> Arc<RuntimeBundle> {
-        self.bundle.read().unwrap().clone()
+        self.bundle.load_full()
+    }
+
+    /// Reopen the event log after rotation without rebuilding CRS engines.
+    pub fn reopen_events(&self) {
+        self.events.reopen();
+    }
+
+    /// Record the on-disk bundle hash after bootstrap without recompiling.
+    pub fn seed_bundle_hash_from_path(&self, path: &Path) {
+        if let Ok(bytes) = std::fs::read(path) {
+            let hash: [u8; 32] = Sha256::digest(&bytes).into();
+            *self.bundle_hash.lock().unwrap() = Some(hash);
+        }
+    }
+
+    /// Load bundle bytes from `path`, skip reload when sha256 matches the
+    /// last applied content, otherwise swap the runtime bundle.
+    pub fn reload_from_path(&self, path: &Path) -> anyhow::Result<ReloadOutcome> {
+        let bytes = std::fs::read(path)?;
+        let hash: [u8; 32] = Sha256::digest(&bytes).into();
+        {
+            let guard = self.bundle_hash.lock().unwrap();
+            if guard.as_ref() == Some(&hash) {
+                return Ok(ReloadOutcome::Unchanged);
+            }
+        }
+        let bundle = PolicyBundle::from_slice(&bytes)?;
+        let version = bundle.version;
+        self.reload(bundle)?;
+        *self.bundle_hash.lock().unwrap() = Some(hash);
+        Ok(ReloadOutcome::Reloaded { version })
     }
 
     /// Swap in a new bundle (SIGHUP / apply) — old snapshot stays alive
@@ -268,7 +316,6 @@ impl PolicyAgent {
         {
             previous.shared.clone()
         } else {
-            drop(previous);
             Self::start_shared(
                 &bundle,
                 self.bans.clone(),
@@ -280,8 +327,9 @@ impl PolicyAgent {
         let feature_valkey = shared.as_ref().map(|s| s.client()).or_else(|| {
             crate::modules::state::ValkeyClient::feature_client_from_state_cfg(&bundle.state_store)
         });
+        let rules = Rules::load(&bundle.security_rules);
         let rt = Arc::new(RuntimeBundle {
-            waf: Waf::load(&bundle)?,
+            waf: Waf::load_reusing(&bundle, Some(&previous.waf))?,
             lists: Lists::load(&bundle),
             geoip: GeoIp::load(&bundle.geoip_dbs),
             armor: Armor::load(&bundle.api_armor),
@@ -296,6 +344,7 @@ impl PolicyAgent {
                 self.page_protect_state.clone(),
                 shared.clone(),
             ),
+            rules,
             shared,
             has_waf_bypass_rules: has_waf_bypass,
             prober_handles: Mutex::new(crate::modules::prober::spawn(
@@ -304,7 +353,8 @@ impl PolicyAgent {
             )),
             raw: Arc::new(bundle),
         });
-        let old = std::mem::replace(&mut *self.bundle.write().unwrap(), rt);
+        drop(previous);
+        let old = self.bundle.swap(rt);
         for h in old.prober_handles.lock().unwrap().iter() {
             h.abort(); // JoinHandle drop detaches — explicit abort required
         }
@@ -690,7 +740,9 @@ impl AgentHandler for PolicyAgent {
         }
         // Only short-circuit WAF phase 1 here when no security rules can
         // allow/skip WAF; otherwise defer to decide_request so rule ordering holds.
-        if !rt.has_waf_bypass_rules {
+        // Bodyless requests skip early(): handle() runs phase 1 immediately
+        // after, so this halves phase-1 CRS work on GET/HEAD traffic.
+        if !rt.has_waf_bypass_rules && (!req.body.is_empty() || req.body_truncated) {
             if let Some(v) = rt.waf.early(req) {
                 let rules = v
                     .vars
@@ -725,7 +777,7 @@ impl AgentHandler for PolicyAgent {
         if req.msg == "http-response" {
             let mut v = self.handle_response(req).await;
             crate::modules::error_pages::apply(
-                &self.bundle.read().unwrap().raw.error_pages,
+                &self.snapshot().raw.error_pages,
                 req,
                 &mut v,
                 &uid,
@@ -739,7 +791,7 @@ impl AgentHandler for PolicyAgent {
         // pre-detok values, same as the SPOE-vs-filter ordering in
         // the old stack.
         if v.action == "allow" {
-            let rt = self.bundle.read().unwrap().clone();
+            let rt = self.snapshot();
             if !v.body_stream && !req.body.is_empty() && rt.transforms.has_mask_rules() {
                 if let Some(b) = rt
                     .transforms
@@ -765,7 +817,7 @@ impl AgentHandler for PolicyAgent {
         // errorfile parity — a deny of status N renders the listener's
         // N-page (or the "*" global page) into the verdict body.
         crate::modules::error_pages::apply(
-            &self.bundle.read().unwrap().raw.error_pages,
+            &self.snapshot().raw.error_pages,
             req,
             &mut v,
             &uid,
@@ -802,7 +854,7 @@ fn tag_edge(mut v: Verdict, uid: &str) -> Verdict {
 
 impl PolicyAgent {
     async fn decide_request(&self, req: &Request) -> Verdict {
-        let rt = self.bundle.read().unwrap().clone();
+        let rt = self.snapshot();
         let bundle = &rt.raw;
         let listener = Self::listener_id(req);
         let mut skip_ratelimit = false;
@@ -1045,7 +1097,7 @@ impl PolicyAgent {
 
         // 2. security rules (first-match-wins, priority order) — emitted
         //    before rate limits today, so skip_* flags gate stage 3.
-        if let Some((rule, hit)) = RuleEngine::evaluate(&bundle.security_rules, listener, req, &ctx)
+        if let Some((rule, hit)) = RuleEngine::evaluate_compiled(&rt.rules, listener, req, &ctx)
         {
             let record = |module: &str, action: EvAction, detail: serde_json::Value| {
                 if rule.log {
@@ -1556,7 +1608,7 @@ impl PolicyAgent {
     /// phases 3+4 (CRS RESPONSE-9xx). An intervention discards the
     /// held response at the edge.
     async fn handle_response(&self, req: &Request) -> Verdict {
-        let rt = self.bundle.read().unwrap().clone();
+        let rt = self.snapshot();
         let bundle = &rt.raw;
         let listener = Self::listener_id(req);
 
@@ -1590,15 +1642,28 @@ impl PolicyAgent {
         }
 
         // Response-phase security rules (http.response.* fields).
+        // Skip Valkey beacon_trusted when no in-scope response rule needs it;
+        // prefer local page_protect trust, then the request-phase var.
+        let needs_beacon =
+            RuleEngine::response_rules_need_beacon_trusted(&bundle.security_rules, listener);
+        let beacon_trusted = if !needs_beacon {
+            false
+        } else if rt.page_protect.is_trusted(req) {
+            true
+        } else if let Some(v) = req.get("beacon_trusted") {
+            v == "1" || v.eq_ignore_ascii_case("true")
+        } else {
+            self.beacon_trusted(&rt, req).await
+        };
         let ctx = crate::modules::rules::RuleCtx {
             lists: &rt.lists,
             geoip: &rt.geoip,
             armor: None, // armor is request-phase (fingerprint-on-response gap: docs/parity.md)
             risk: None,
-            beacon_trusted: self.beacon_trusted(&rt, req).await,
+            beacon_trusted,
         };
         if let Some((rule, hit)) =
-            RuleEngine::evaluate_response(&bundle.security_rules, listener, req, &ctx)
+            RuleEngine::evaluate_response_compiled(&rt.rules, listener, req, &ctx)
         {
             let record = |action: EvAction, detail: serde_json::Value| {
                 if rule.log {

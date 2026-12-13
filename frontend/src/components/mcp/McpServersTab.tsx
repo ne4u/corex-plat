@@ -5,6 +5,7 @@ import { mcp } from '../../services/api'
 import Modal from '../Modal'
 import { IconButton, Badge, Button } from '../ui'
 import { useDateTime } from '../../contexts/DateTimeContext'
+import { usePollWhenVisible } from '../../hooks/usePollWhenVisible'
 
 interface OAuthStatus {
   enabled: boolean
@@ -179,12 +180,8 @@ export default function McpServersTab() {
   useEffect(() => { fetchServers() }, [fetchServers])
 
   // Poll while any enabled server is still waiting for its first catalog/health result.
-  useEffect(() => {
-    const pending = servers.some(s => s.enabled && !s.last_catalog_at && !s.last_error)
-    if (!pending) return
-    const timer = setInterval(fetchServers, 3000)
-    return () => clearInterval(timer)
-  }, [servers, fetchServers])
+  const pendingCatalog = servers.some(s => s.enabled && !s.last_catalog_at && !s.last_error)
+  usePollWhenVisible(fetchServers, 3000, pendingCatalog)
 
   const fetchReplicas = async (serverId: number) => {
     try {

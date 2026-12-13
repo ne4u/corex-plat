@@ -6,9 +6,15 @@
 //! action, unique_id (HAProxy format — minted in `unique_id.rs`),
 //! plus our extra fields (module, rule name, fingerprints) under
 //! names it ignores.
+//!
+//! Writes are batched on a dedicated writer thread; when the channel is
+//! full the emitter falls back to a direct append so decisions are not
+//! lost under burst.
 
 use std::io::Write;
+use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::Mutex;
+use std::thread;
 
 use serde_json::{json, Value};
 use tracing::warn;
@@ -16,10 +22,17 @@ use xngin_rs::Request;
 
 use crate::modules::unique_id::UniqueIds;
 
+enum WriterCmd {
+    Line(String),
+    Reopen,
+}
+
 pub struct EventLog {
     /// None disables file output (events still hit tracing logs).
     path: Option<std::path::PathBuf>,
-    writer: Mutex<Option<std::io::BufWriter<std::fs::File>>>,
+    tx: Option<SyncSender<WriterCmd>>,
+    /// Direct-write fallback when the channel is full.
+    direct: Mutex<Option<std::io::BufWriter<std::fs::File>>>,
     /// unique_id minter — the agent also reads it for the
     /// `$xngin_unique_id` verdict var, so both logs agree.
     pub uids: UniqueIds,
@@ -33,32 +46,93 @@ pub enum Action {
     Challenge,
 }
 
-impl EventLog {
-    /// Open (append) the event file — SIGHUP/reopen semantics: the
-    /// backend rotates the file then signals; `reopen()` re-creates it.
-    pub fn open(path: Option<&str>) -> Self {
-        let writer = path.and_then(|p| {
-            let file = std::fs::OpenOptions::new().create(true).append(true).open(p);
-            match file {
-                Ok(f) => Some(std::io::BufWriter::new(f)),
-                Err(e) => {
-                    warn!("events: cannot open {p}: {e} — event log disabled");
-                    None
+fn open_writer(path: &std::path::Path) -> Option<std::io::BufWriter<std::fs::File>> {
+    match std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        Ok(f) => Some(std::io::BufWriter::new(f)),
+        Err(e) => {
+            warn!("events: cannot open {}: {e} — event log disabled", path.display());
+            None
+        }
+    }
+}
+
+fn writer_loop(path: std::path::PathBuf, rx: mpsc::Receiver<WriterCmd>) {
+    let mut file = open_writer(&path);
+    while let Ok(cmd) = rx.recv() {
+        match cmd {
+            WriterCmd::Reopen => {
+                if let Some(mut f) = file.take() {
+                    let _ = f.flush();
+                }
+                file = open_writer(&path);
+            }
+            WriterCmd::Line(first) => {
+                let mut batch = vec![first];
+                let mut reopen = false;
+                loop {
+                    match rx.try_recv() {
+                        Ok(WriterCmd::Line(line)) => batch.push(line),
+                        Ok(WriterCmd::Reopen) => reopen = true,
+                        Err(_) => break,
+                    }
+                }
+                if reopen {
+                    if let Some(mut f) = file.take() {
+                        let _ = f.flush();
+                    }
+                    file = open_writer(&path);
+                }
+                if file.is_none() {
+                    file = open_writer(&path);
+                }
+                if let Some(f) = file.as_mut() {
+                    for line in &batch {
+                        let _ = writeln!(f, "{line}");
+                    }
+                    let _ = f.flush();
                 }
             }
-        });
+        }
+    }
+    if let Some(mut f) = file {
+        let _ = f.flush();
+    }
+}
+
+impl EventLog {
+    /// Open (append) the event file — SIGUSR1/reopen semantics: the
+    /// backend rotates the file then signals; `reopen()` re-creates it.
+    pub fn open(path: Option<&str>) -> Self {
+        let path = path.map(std::path::PathBuf::from);
+        let (tx, direct) = if let Some(ref p) = path {
+            let (tx, rx) = mpsc::sync_channel::<WriterCmd>(1024);
+            let path_clone = p.clone();
+            thread::Builder::new()
+                .name("policy-events".into())
+                .spawn(move || writer_loop(path_clone, rx))
+                .ok();
+            (Some(tx), Mutex::new(open_writer(p)))
+        } else {
+            (None, Mutex::new(None))
+        };
         Self {
-            path: path.map(Into::into),
-            writer: Mutex::new(writer),
+            path,
+            tx,
+            direct,
             uids: UniqueIds::default(),
         }
     }
 
     pub fn reopen(&self) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(WriterCmd::Reopen);
+        }
         if let Some(p) = &self.path {
-            if let Ok(f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
-                *self.writer.lock().unwrap() = Some(std::io::BufWriter::new(f));
-            }
+            *self.direct.lock().unwrap() = open_writer(p);
         }
     }
 
@@ -89,8 +163,18 @@ impl EventLog {
             "ja4": req.get("ja4").unwrap_or(""),
             "ja4h": req.get("ja4h").unwrap_or(""),
             "detail": detail,
-        });
-        if let Ok(mut guard) = self.writer.lock() {
+        })
+        .to_string();
+
+        if let Some(tx) = &self.tx {
+            match tx.try_send(WriterCmd::Line(line.clone())) {
+                Ok(()) => return,
+                Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {
+                    // Fall through to direct write.
+                }
+            }
+        }
+        if let Ok(mut guard) = self.direct.lock() {
             if let Some(w) = guard.as_mut() {
                 let _ = writeln!(w, "{line}");
                 let _ = w.flush();

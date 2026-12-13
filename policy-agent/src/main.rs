@@ -6,7 +6,8 @@
 //!                [--tls-cert P --tls-key P [--tls-client-ca P]]
 //!
 //! The control plane writes the bundle next to angie.conf on apply;
-//! SIGHUP reloads it (and reopens the event log after rotation).
+//! SIGHUP reloads it (content-hash skip when unchanged). SIGUSR1 reopens
+//! the event log after rotation without rebuilding CRS engines.
 
 use std::env;
 use std::path::{Path, PathBuf};
@@ -16,7 +17,7 @@ use std::sync::Arc;
 use tracing::info;
 use xngin_rs::Server;
 
-use policy_agent::agent::PolicyAgent;
+use policy_agent::agent::{PolicyAgent, ReloadOutcome};
 use policy_agent::config::PolicyBundle;
 use policy_agent::modules;
 
@@ -86,6 +87,9 @@ async fn main() -> anyhow::Result<()> {
     };
 
     let agent = Arc::new(PolicyAgent::new(bundle, events_path.as_deref())?);
+    // Seed hash from the on-disk bytes so the first SIGHUP / watcher tick
+    // after an identical Apply write skips a second CRS compile.
+    agent.seed_bundle_hash_from_path(Path::new(&config_path));
 
     // Bundle mtime watcher — remote pushes (receiver /bundle, swarm, k8s
     // configmap swaps) can't SIGHUP a container they don't share a
@@ -110,23 +114,26 @@ async fn main() -> anyhow::Result<()> {
                 last = now;
                 let a = Arc::clone(&agent);
                 let p = path.clone();
-                let res = tokio::task::spawn_blocking(move || {
-                    let b = PolicyBundle::load(&p)?;
-                    let v = b.version;
-                    a.reload(b)?;
-                    anyhow::Ok(v)
-                })
-                .await;
+                let res = tokio::task::spawn_blocking(move || a.reload_from_path(&p)).await;
                 match res {
-                    Ok(Ok(v)) => info!("reloaded policy bundle v{v} (file change)"),
-                    Ok(Err(e)) => tracing::error!("bundle reload failed ({}): {e}", path.display()),
+                    Ok(Ok(ReloadOutcome::Reloaded { version })) => {
+                        info!("reloaded policy bundle v{version} (file change)")
+                    }
+                    Ok(Ok(ReloadOutcome::Unchanged)) => {
+                        debug_reload_skip("file change");
+                    }
+                    Ok(Err(e)) => {
+                        tracing::error!("bundle reload failed ({}): {e}", path.display())
+                    }
                     Err(e) => tracing::error!("bundle reload task panicked: {e}"),
                 }
             }
         });
     }
 
-    // SIGHUP → reload bundle + reopen event log (post-rotation).
+    // SIGHUP → reload bundle when content changed (also reopens events
+    // inside reload). Hash-identical writes from Apply are skipped so the
+    // mtime watcher cannot double-compile CRS engines.
     #[cfg(unix)]
     {
         let agent = Arc::clone(&agent);
@@ -138,18 +145,35 @@ async fn main() -> anyhow::Result<()> {
             while sig.recv().await.is_some() {
                 let a = Arc::clone(&agent);
                 let p = path.clone();
-                let res = tokio::task::spawn_blocking(move || {
-                    let b = PolicyBundle::load(&p)?;
-                    let v = b.version;
-                    a.reload(b)?;
-                    anyhow::Ok(v)
-                })
-                .await;
+                let res = tokio::task::spawn_blocking(move || a.reload_from_path(&p)).await;
                 match res {
-                    Ok(Ok(v)) => info!("reloaded policy bundle v{v}"),
-                    Ok(Err(e)) => tracing::error!("bundle reload failed ({}): {e}", path.display()),
+                    Ok(Ok(ReloadOutcome::Reloaded { version })) => {
+                        info!("reloaded policy bundle v{version}")
+                    }
+                    Ok(Ok(ReloadOutcome::Unchanged)) => {
+                        debug_reload_skip("SIGHUP");
+                    }
+                    Ok(Err(e)) => {
+                        tracing::error!("bundle reload failed ({}): {e}", path.display())
+                    }
                     Err(e) => tracing::error!("bundle reload task panicked: {e}"),
                 }
+            }
+        });
+    }
+
+    // SIGUSR1 → reopen event log only (WAF log rotation).
+    #[cfg(unix)]
+    {
+        let agent = Arc::clone(&agent);
+        tokio::spawn(async move {
+            let mut sig = tokio::signal::unix::signal(
+                tokio::signal::unix::SignalKind::user_defined1(),
+            )
+            .expect("SIGUSR1 handler");
+            while sig.recv().await.is_some() {
+                agent.reopen_events();
+                info!("reopened policy-agent event log (SIGUSR1)");
             }
         });
     }
@@ -194,6 +218,10 @@ async fn main() -> anyhow::Result<()> {
     info!("policy-agent listening on {listen}");
     srv.listen(&listen).await?;
     Ok(())
+}
+
+fn debug_reload_skip(reason: &str) {
+    tracing::debug!("skipped policy bundle reload ({reason}): content unchanged");
 }
 
 /// The SDK takes `Server::new(handler)` by value; we keep the agent in an

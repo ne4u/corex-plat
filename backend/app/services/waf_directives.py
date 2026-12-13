@@ -1,5 +1,6 @@
 import os
 import re
+from dataclasses import dataclass
 
 from sqlalchemy.orm import Session
 
@@ -428,55 +429,106 @@ def _listener_default_backend_id(db: Session, listener_id: int | None) -> int | 
     return listener.default_backend_id if listener else None
 
 
-def _rules_for_listener(db: Session, listener_id: int | None) -> list[WafRule]:
+def _preload_waf_context(db: Session) -> tuple[list[WafRule], list[WafException], dict[int, int | None]]:
+    """One-shot load of WAF rules, exceptions, and listener→default backend."""
     all_rules = db.query(WafRule).order_by(WafRule.priority, WafRule.id).all()
-    enabled = _enabled_rules(all_rules)
-    default_backend_id = _listener_default_backend_id(db, listener_id)
+    all_exceptions = db.query(WafException).order_by(WafException.priority, WafException.id).all()
+    listeners = db.query(Listener).all()
+    defaults = {l.id: l.default_backend_id for l in listeners}
+    return all_rules, all_exceptions, defaults
 
-    # Rules tied to this listener (no backend, or matching default backend)
+
+def _rules_for_listener_cached(
+    enabled: list[WafRule],
+    listener_id: int | None,
+    defaults: dict[int, int | None],
+) -> list[WafRule]:
+    default_backend_id = defaults.get(listener_id) if listener_id is not None else None
+    if listener_id is None:
+        default_backend_id = None
+
     specific = [
         r
         for r in enabled
         if r.listener_id == listener_id and (r.backend_id is None or r.backend_id == default_backend_id)
     ]
     if specific:
-        # Include this listener's specific rules plus any global rules
         global_rules = [
             r for r in enabled if r.listener_id is None and (r.backend_id is None or r.backend_id == default_backend_id)
         ]
         return specific + global_rules
 
-    # Fallback to global rules matching the default backend
     return [
         r for r in enabled if r.listener_id is None and (r.backend_id is None or r.backend_id == default_backend_id)
     ]
 
 
-def _exceptions_for_rules(db: Session, rules: list[WafRule]) -> list[WafException]:
+def _rules_for_listener(db: Session, listener_id: int | None) -> list[WafRule]:
+    all_rules, _, defaults = _preload_waf_context(db)
+    return _rules_for_listener_cached(_enabled_rules(all_rules), listener_id, defaults)
+
+
+@dataclass
+class WafRuleIndex:
+    """Preloaded WAF rules, exceptions, and listener defaults for one generation."""
+
+    enabled_rules: list[WafRule]
+    defaults: dict[int, int | None]
+    all_exceptions: list[WafException]
+
+    def rules_for(self, listener_id: int | None) -> list[WafRule]:
+        return _rules_for_listener_cached(self.enabled_rules, listener_id, self.defaults)
+
+
+def waf_rule_index(db: Session) -> WafRuleIndex:
+    all_rules, all_exceptions, defaults = _preload_waf_context(db)
+    return WafRuleIndex(_enabled_rules(all_rules), defaults, all_exceptions)
+
+
+def _exceptions_for_rules(
+    rules: list[WafRule],
+    all_exceptions: list[WafException] | None = None,
+    db: Session | None = None,
+) -> list[WafException]:
     rule_ids = {r.id for r in rules}
     # Global exceptions (waf_rule_id is None) apply to every app block, matching
     # the nullable FK and the UI's "Global" option. Without this, a global
     # exception is silently dropped and never reaches the generated config, so
     # the on-disk file doesn't change and the "unapplied changes" banner never
     # appears after creating one.
+    if all_exceptions is None:
+        assert db is not None
+        all_exceptions = db.query(WafException).order_by(WafException.priority, WafException.id).all()
     return [
         e
-        for e in db.query(WafException).order_by(WafException.priority, WafException.id).all()
+        for e in all_exceptions
         if e.waf_rule_id is None or e.waf_rule_id in rule_ids
     ]
 
 
-def rules_for_listener(db: Session, listener_id: int | None) -> list[WafRule]:
+def rules_for_listener(
+    db: Session,
+    listener_id: int | None,
+    *,
+    index: WafRuleIndex | None = None,
+) -> list[WafRule]:
     """Return all enabled WAF rules that apply to a listener."""
+    if index is not None:
+        return index.rules_for(listener_id)
     return _rules_for_listener(db, listener_id)
 
 
-def has_waf_for_listener(db: Session, listener_id: int) -> bool:
+def has_waf_for_listener(
+    db: Session,
+    listener_id: int,
+    *,
+    index: WafRuleIndex | None = None,
+) -> bool:
     """Return True when at least one enabled WAF rule matches the listener."""
-    return bool(rules_for_listener(db, listener_id))
+    return bool(rules_for_listener(db, listener_id, index=index))
 
 
-def per_listener_directives(db: Session) -> list[tuple[int | None, str]]:
+def per_listener_directives(db: Session) -> list[tuple[int | None, str, list[WafRule]]]:
     """Return ``(listener_id, directives)`` pairs for the policy-agent bundle.
 
     One entry per enabled listener that has matching enabled WAF rules, plus a
@@ -489,26 +541,42 @@ def per_listener_directives(db: Session) -> list[tuple[int | None, str]]:
     ``policy-agent.json`` and selected via the ``xngin_var listener_id``
     metadata the dataplane attaches to each request.
     """
-    out: list[tuple[int | None, str]] = []
+    index = waf_rule_index(db)
+    listeners = db.query(Listener).all()
+
+    out: list[tuple[int | None, str, list[WafRule]]] = []
     seen: set[int] = set()
-    for listener in db.query(Listener).all():
+    for listener in listeners:
         if not listener.enabled or listener.id in seen:
             continue
-        rules = _rules_for_listener(db, listener.id)
+        rules = index.rules_for(listener.id)
         if not rules:
             continue
         seen.add(listener.id)
-        out.append((listener.id, _app_directives(db, rules, _exceptions_for_rules(db, rules))))
+        out.append((
+            listener.id,
+            _app_directives(db, rules, _exceptions_for_rules(rules, index.all_exceptions)),
+            rules,
+        ))
 
-    global_rules = _rules_for_listener(db, None)
+    global_rules = index.rules_for(None)
     if global_rules:
-        out.append((None, _app_directives(db, global_rules, _exceptions_for_rules(db, global_rules))))
+        out.append((
+            None,
+            _app_directives(db, global_rules, _exceptions_for_rules(global_rules, index.all_exceptions)),
+            global_rules,
+        ))
 
     return out
 
 
-def waf_profile_for_listener(listener_id: int | None, db: Session) -> str:
+def waf_profile_for_listener(
+    listener_id: int | None,
+    db: Session,
+    *,
+    index: WafRuleIndex | None = None,
+) -> str:
     """Profile name the dataplane/agent resolve for a given listener."""
-    if listener_id is not None and rules_for_listener(db, listener_id):
+    if listener_id is not None and rules_for_listener(db, listener_id, index=index):
         return f"listener_{listener_id}"
     return "default"

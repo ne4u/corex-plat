@@ -14,6 +14,7 @@ import Toaster from './Toaster'
 import Modal from './Modal'
 import ProfileDrawer from './ProfileDrawer'
 import { Logo } from './Logo'
+import { usePollWhenVisible } from '../hooks/usePollWhenVisible'
 
 interface NavItem {
   to: string
@@ -80,23 +81,18 @@ export default function Layout({ children }: { children: React.ReactNode }) {
       .catch(() => setIsAdmin(false))
   }, [])
 
-  useEffect(() => {
-    const check = async () => {
-      try {
-        const r = await getConfigStatus()
-        setUnapplied(r.data.unapplied)
-      } catch {
-        // If the status check fails (e.g. config generation error), assume
-        // there are unapplied changes so the revert button stays visible.
-        // Otherwise the user gets stuck: bad config → status check fails →
-        // revert button disappears → can't fix the problem.
-        setUnapplied(true)
-      }
+  usePollWhenVisible(async () => {
+    try {
+      const r = await getConfigStatus()
+      setUnapplied(r.data.unapplied)
+    } catch {
+      // If the status check fails (e.g. config generation error), assume
+      // there are unapplied changes so the revert button stays visible.
+      // Otherwise the user gets stuck: bad config → status check fails →
+      // revert button disappears → can't fix the problem.
+      setUnapplied(true)
     }
-    check()
-    const iv = setInterval(check, 10000)
-    return () => clearInterval(iv)
-  }, [])
+  }, 10000)
 
   useEffect(() => {
     const refreshStatus = async () => {
@@ -141,30 +137,25 @@ export default function Layout({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener('feature-flags-changed', fetchFlags)
   }, [])
 
-  useEffect(() => {
+  usePollWhenVisible(async () => {
     if (!applyTaskId) return
-    const iv = setInterval(async () => {
-      try {
-        const t = await getTask(applyTaskId)
-        if (t.data.status !== 'pending' && t.data.status !== 'running') {
-          clearInterval(iv)
-          setApplyTaskId(null)
-          setActiveAction(null)
-          try {
-            const s = await getConfigStatus()
-            setUnapplied(s.data.unapplied)
-          } catch {
-            setUnapplied(true)
-          }
-        }
-      } catch {
-        clearInterval(iv)
+    try {
+      const t = await getTask(applyTaskId)
+      if (t.data.status !== 'pending' && t.data.status !== 'running') {
         setApplyTaskId(null)
         setActiveAction(null)
+        try {
+          const s = await getConfigStatus()
+          setUnapplied(s.data.unapplied)
+        } catch {
+          setUnapplied(true)
+        }
       }
-    }, 1500)
-    return () => clearInterval(iv)
-  }, [applyTaskId])
+    } catch {
+      setApplyTaskId(null)
+      setActiveAction(null)
+    }
+  }, 1500, !!applyTaskId)
 
   const handleReview = async () => {
     setDiffLoading(true)
