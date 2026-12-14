@@ -49,7 +49,7 @@ class ImpactedImagesTests(unittest.TestCase):
             "frontend/package-lock.json",
             "frontend/src/App.tsx",
             "frontend/public/locales/en/pages.json",
-            "frontend/nginx.conf",
+            "frontend/angie.conf",
             "frontend/entrypoint.sh",
             "frontend/vite.config.ts",
         ]

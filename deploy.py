@@ -1168,7 +1168,7 @@ def _deploy_docker(args: argparse.Namespace) -> int:
         print(f"  HA Health API:    https://{host}:8000/api/v1/ha/health")
     print(f"\n  Note: The backend API now serves over HTTPS with a self-signed")
     print(f"  certificate. Direct API access requires -k (insecure) with curl.")
-    print(f"  The frontend nginx proxies API requests over HTTPS internally.")
+    print(f"  The frontend Angie server proxies API requests over HTTPS internally.")
     return 0
 
 

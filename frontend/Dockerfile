@@ -7,12 +7,13 @@ COPY . .
 RUN npm run build
 
 # Production stage
-FROM nginx:1.31-alpine
-RUN apk add --no-cache openssl && apk upgrade --no-cache
-COPY --from=builder /app/dist /usr/share/nginx/html
-COPY nginx.conf /etc/nginx/conf.d/default.conf
+FROM docker.angie.software/angie:1.12.6-minimal
+RUN apk add --no-cache openssl angie-module-headers-more && apk upgrade --no-cache \
+    && sed -i "1i load_module modules/ngx_http_headers_more_filter_module.so;" /etc/angie/angie.conf
+COPY --from=builder /app/dist /usr/share/angie/html
+COPY angie.conf /etc/angie/http.d/default.conf
 COPY entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 EXPOSE 80 443
 ENTRYPOINT ["/entrypoint.sh"]
-CMD ["nginx", "-g", "daemon off;"]
+CMD ["angie", "-g", "daemon off;"]

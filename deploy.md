@@ -364,7 +364,7 @@ The script only rebuilds/restarts services whose files changed. The mapping is:
 | `api` | `backend/Dockerfile`, `requirements.txt`, `backend/entrypoint.sh` | `backend/app/` (bind-mounted at runtime) |
 | `angie` | `angie/` (Dockerfile, entrypoint, receiver, keepalived) | — |
 | `policy-agent` | `policy-agent/` (Dockerfile, Rust src, vendored xngin-rs) | — |
-| `frontend` | `frontend/` (Dockerfile, src, nginx.conf, entrypoint) | — |
+| `frontend` | `frontend/` (Dockerfile, src, angie.conf, entrypoint) | — |
 | `valkey`, `vector` | — (prebuilt images, no project files) | — |
 
 ### Special cases

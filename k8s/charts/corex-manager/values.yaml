@@ -212,7 +212,7 @@ cap:
       cpu: 500m
       memory: 256Mi
 
-# -- Frontend (nginx + SPA)
+# -- Frontend (Angie + SPA)
 frontend:
   service:
     type: ClusterIP
@@ -277,7 +277,7 @@ ingress:
   enabled: false
   className: ""
   annotations: {}
-  # -- Target: "corex" (Angie) or "frontend" (nginx SPA)
+  # -- Target: "corex" (Angie) or "frontend" (SPA served by Angie)
   target: corex
   host: ""
   tls:

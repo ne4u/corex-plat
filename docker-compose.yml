@@ -10,7 +10,7 @@ services:
       context: .
       dockerfile: backend/Dockerfile
     # Backend serves HTTPS internally. For production, bind to 127.0.0.1
-    # and access via the frontend nginx reverse proxy. Kept public here
+    # and access via the frontend's Angie reverse proxy. Kept public here
     # for backward compatibility with existing deploy.py access patterns.
     ports:
       - "8000:8000"

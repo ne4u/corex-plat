@@ -1,10 +1,10 @@
 #!/bin/sh
 set -e
 
-# Generate a self-signed TLS certificate for the frontend nginx server if one
+# Generate a self-signed TLS certificate for the frontend Angie server if one
 # does not already exist. For production, mount your CA-signed certs at
-# /etc/nginx/tls/frontend.crt and /etc/nginx/tls/frontend.key.
-TLS_DIR=/etc/nginx/tls
+# /etc/angie/tls/frontend.crt and /etc/angie/tls/frontend.key.
+TLS_DIR=/etc/angie/tls
 CERT_FILE=$TLS_DIR/frontend.crt
 KEY_FILE=$TLS_DIR/frontend.key
 
@@ -21,15 +21,15 @@ if [ ! -f "$CERT_FILE" ] || [ ! -f "$KEY_FILE" ]; then
     chmod 600 "$KEY_FILE"
 fi
 
-# Point nginx at this container's resolver: 127.0.0.11 on Docker/Swarm,
+# Point Angie at this container's resolver: 127.0.0.11 on Docker/Swarm,
 # the kube-dns ClusterIP on Kubernetes. The api upstream uses
-# `server api:8000 resolve` so nginx re-looks up the service — without
-# this, nginx caches the container IP from startup and 502s after recreate.
-NGINX_CONF=/etc/nginx/conf.d/default.conf
+# `server api:8000 resolve` so Angie re-looks up the service — without
+# this, Angie caches the container IP from startup and 502s after recreate.
+ANGIE_CONF=/etc/angie/http.d/default.conf
 RESOLVER=$(awk '/^nameserver/{print $2}' /etc/resolv.conf | tr '\n' ' ' | sed 's/ *$//')
-if [ -n "$RESOLVER" ] && [ -f "$NGINX_CONF" ]; then
-    sed -i "s/^resolver .*/resolver $RESOLVER valid=5s ipv6=off;/" "$NGINX_CONF"
-    echo "nginx resolver set to: $RESOLVER"
+if [ -n "$RESOLVER" ] && [ -f "$ANGIE_CONF" ]; then
+    sed -i "s/^resolver .*/resolver $RESOLVER valid=5s ipv6=off;/" "$ANGIE_CONF"
+    echo "Angie resolver set to: $RESOLVER"
 fi
 
 exec "$@"

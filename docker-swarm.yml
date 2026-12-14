@@ -408,7 +408,7 @@ services:
       - corex-net
 
   # -------------------------------------------------------------------------
-  # frontend — nginx serving the React app + reverse proxy to API
+  # frontend — Angie serving the React app + reverse proxy to API
   # -------------------------------------------------------------------------
   frontend:
     image: ${SWARM_FRONTEND_IMAGE:-corex-plat-frontend:latest}

@@ -132,7 +132,7 @@ cd frontend && npm test        # frontend
 |---------|------|
 | `api` | FastAPI control plane: config generation, cert manager, metrics samplers, task queue |
 | `angie` | Angie data plane (nginx fork): TLS, HTTP/2+3, GeoIP, compression, WebP, caching |
-| `frontend` | React + Vite + TailwindCSS management GUI |
+| `frontend` | React + Vite + TailwindCSS management GUI served by Angie |
 | `policy-agent` | XNAP policy agent (Rust): security rules, WAF (OWASP CRS), rate limits, Page Protect |
 | `valkey` | Cache, rate limiting, sessions, task queue |
 | `postgres` | Primary database (SQLite also supported for development) |
