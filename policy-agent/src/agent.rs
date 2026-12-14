@@ -96,21 +96,29 @@ pub(crate) struct RuntimeBundle {
 }
 
 pub(crate) struct RuntimeRateLimit {
-    cfg: RateLimitCfg,
     advanced_gate: Option<PreparedAst>,
 }
 
 impl RuntimeRateLimit {
-    fn load(cfg: &RateLimitCfg) -> Self {
-        let advanced_gate = if cfg.limit_type == crate::config::LimitType::Advanced {
-            cfg.expression_ast.as_ref().map(PreparedAst::compile)
+    fn load(cfg: &RateLimitCfg) -> anyhow::Result<Self> {
+        let advanced_gate = if cfg.enabled && cfg.limit_type == crate::config::LimitType::Advanced {
+            cfg.expression_ast
+                .as_ref()
+                .map(|ast| {
+                    PreparedAst::compile(ast).map_err(|err| {
+                        anyhow::anyhow!(
+                            "invalid expression in advanced rate limit '{}' (id {}): {}",
+                            cfg.name,
+                            cfg.id,
+                            err
+                        )
+                    })
+                })
+                .transpose()?
         } else {
             None
         };
-        Self {
-            cfg: cfg.clone(),
-            advanced_gate,
-        }
+        Ok(Self { advanced_gate })
     }
 }
 
@@ -127,6 +135,13 @@ fn has_waf_bypass_rules(bundle: &PolicyBundle) -> bool {
 
 impl PolicyAgent {
     pub fn new(bundle: PolicyBundle, events_path: Option<&str>) -> anyhow::Result<Self> {
+        let rules = Rules::load(&bundle.security_rules)?;
+        let risk = CompiledRisk::load(&bundle.risk)?;
+        let rate_limits = bundle
+            .rate_limits
+            .iter()
+            .map(RuntimeRateLimit::load)
+            .collect::<anyhow::Result<Vec<_>>>()?;
         let health = Arc::new(crate::modules::prober::HealthRegistry::default());
         let page_protect_state = Arc::new(PageProtectState::default());
         let bans = Arc::new(BanTables::default());
@@ -147,9 +162,6 @@ impl PolicyAgent {
             crate::modules::state::ValkeyClient::feature_client_from_state_cfg(&bundle.state_store)
         });
         let has_waf_bypass = has_waf_bypass_rules(&bundle);
-        let rules = Rules::load(&bundle.security_rules);
-        let risk = CompiledRisk::load(&bundle.risk);
-        let rate_limits = bundle.rate_limits.iter().map(RuntimeRateLimit::load).collect();
         let rt = Arc::new(RuntimeBundle {
             waf: Waf::load(&bundle)?,
             lists: Lists::load(&bundle),
@@ -338,6 +350,13 @@ impl PolicyAgent {
     /// Swap in a new bundle (SIGHUP / apply) — old snapshot stays alive
     /// until in-flight requests drop it.
     pub fn reload(&self, bundle: PolicyBundle) -> anyhow::Result<()> {
+        let rules = Rules::load(&bundle.security_rules)?;
+        let risk = CompiledRisk::load(&bundle.risk)?;
+        let rate_limits = bundle
+            .rate_limits
+            .iter()
+            .map(RuntimeRateLimit::load)
+            .collect::<anyhow::Result<Vec<_>>>()?;
         let has_waf_bypass = has_waf_bypass_rules(&bundle);
         let previous = self.snapshot();
         let shared = if previous.shared.is_some() && previous.raw.state_store == bundle.state_store
@@ -355,9 +374,6 @@ impl PolicyAgent {
         let feature_valkey = shared.as_ref().map(|s| s.client()).or_else(|| {
             crate::modules::state::ValkeyClient::feature_client_from_state_cfg(&bundle.state_store)
         });
-        let rules = Rules::load(&bundle.security_rules);
-        let risk = CompiledRisk::load(&bundle.risk);
-        let rate_limits = bundle.rate_limits.iter().map(RuntimeRateLimit::load).collect();
         let rt = Arc::new(RuntimeBundle {
             waf: Waf::load_reusing(&bundle, Some(&previous.waf))?,
             lists: Lists::load(&bundle),
@@ -1088,8 +1104,8 @@ impl PolicyAgent {
             risk: None,
             beacon_trusted,
         };
-        let risk_outcome = if rt.raw.risk.enabled {
-            Some(rt.risk.compute(req, &ctx, listener))
+        let risk_outcome = if rt.risk.enabled() {
+            Some(rt.risk.compute(req, &ctx, &rt.raw.risk, listener))
         } else {
             None
         };
@@ -1216,8 +1232,7 @@ impl PolicyAgent {
         //    Strict Valkey checks stay sequential so earlier exemptions /
         //    bans / blocks do not charge later counters.
         if !skip_ratelimit {
-            'rl: for runtime_limit in &rt.rate_limits {
-                let cfg = &runtime_limit.cfg;
+            'rl: for (cfg, runtime_limit) in rt.raw.rate_limits.iter().zip(&rt.rate_limits) {
                 if !rl_in_scope(cfg, listener, req) {
                     continue;
                 }
@@ -1464,8 +1479,7 @@ impl PolicyAgent {
         listener: Option<i64>,
         armor: Option<&ArmorData>,
     ) {
-        for runtime_limit in &rt.rate_limits {
-            let cfg = &runtime_limit.cfg;
+        for cfg in &rt.raw.rate_limits {
             if cfg.limit_type != crate::config::LimitType::Waf || !rl_in_scope(cfg, listener, req) {
                 continue;
             }
@@ -1523,8 +1537,7 @@ impl PolicyAgent {
         listener: Option<i64>,
         armor: Option<&ArmorData>,
     ) -> Option<Verdict> {
-        for runtime_limit in &rt.rate_limits {
-            let cfg = &runtime_limit.cfg;
+        for cfg in &rt.raw.rate_limits {
             if cfg.limit_type != crate::config::LimitType::Waf || !rl_in_scope(cfg, listener, req) {
                 continue;
             }
@@ -1646,8 +1659,7 @@ impl PolicyAgent {
         // the request-time deny check trips on later requests.
         let status: Option<u32> = req.get("status").and_then(|s| s.parse().ok());
         if let Some(status) = status {
-            for runtime_limit in &rt.rate_limits {
-                let cfg = &runtime_limit.cfg;
+            for cfg in &rt.raw.rate_limits {
                 if cfg.limit_type != crate::config::LimitType::ResponseCode
                     || !rl_in_scope(cfg, listener, req)
                 {
@@ -2160,7 +2172,7 @@ mod tests {
                 limit_type: crate::config::LimitType::Advanced,
                 events: 0,
                 window_secs: 60,
-                action: "log".into(),
+                action: "block".into(),
                 expression_ast: Some(json!({
                     "type": "compare",
                     "field": "http.request.method",
@@ -2182,20 +2194,28 @@ mod tests {
         let agent = PolicyAgent::new(regex_gate_bundle(), None).unwrap();
         let after_new_risk = count(RISK_PATTERN);
         let after_new_rate = count(RATE_PATTERN);
-        assert!(after_new_risk.0 > 0 && after_new_risk.1 > 0);
-        assert!(after_new_rate.0 > 0 && after_new_rate.1 > 0);
+        assert!(after_new_risk > 0);
+        assert!(after_new_rate > 0);
 
         agent.reload(regex_gate_bundle()).unwrap();
         let after_reload_risk = count(RISK_PATTERN);
         let after_reload_rate = count(RATE_PATTERN);
-        assert!(after_reload_risk.0 > after_new_risk.0);
-        assert!(after_reload_risk.1 > after_new_risk.1);
-        assert!(after_reload_rate.0 > after_new_rate.0);
-        assert!(after_reload_rate.1 > after_new_rate.1);
+        assert!(after_reload_risk > after_new_risk);
+        assert!(after_reload_rate > after_new_rate);
 
         let req = http_request();
         for _ in 0..64 {
-            assert_eq!(agent.handle(&req).await.action, "allow");
+            let verdict = agent.handle(&req).await;
+            assert_eq!(verdict.action, "deny");
+            assert_eq!(verdict.status, Some(429));
+            assert!(
+                verdict
+                    .vars
+                    .iter()
+                    .any(|(k, v)| k == "risk.score" && v == "1"),
+                "risk rule did not score the request: {:?}",
+                verdict.vars
+            );
         }
         assert_eq!(after_reload_risk, count(RISK_PATTERN));
         assert_eq!(after_reload_rate, count(RATE_PATTERN));
@@ -2229,4 +2249,122 @@ mod tests {
         assert_eq!(verdict.action, "deny");
         assert_eq!(verdict.status, Some(429));
     }
+
+    #[tokio::test]
+    async fn disabled_risk_and_advanced_rate_expressions_are_not_compiled() {
+        const DISABLED_PATTERN: &str = "^(?:disabled-expression-compile-probe)$";
+        let count = crate::modules::rules::regex_compile_count_for;
+        let ast = json!({
+            "type": "compare",
+            "field": "http.request.method",
+            "op": "~",
+            "value": DISABLED_PATTERN,
+        });
+        let mut bundle = PolicyBundle::default();
+        bundle.risk.enabled = true;
+        bundle.risk.rulesets.push("default".into());
+        bundle.risk.rules.push(crate::config::RiskRuleCfg {
+            name: "disabled-risk".into(),
+            ruleset: "default".into(),
+            enabled: false,
+            expression_ast: ast.clone(),
+            ..Default::default()
+        });
+        bundle.rate_limits.push(RateLimitCfg {
+            name: "disabled-rate".into(),
+            enabled: false,
+            limit_type: crate::config::LimitType::Advanced,
+            expression_ast: Some(ast),
+            ..Default::default()
+        });
+
+        let before = count(DISABLED_PATTERN);
+        PolicyAgent::new(bundle, None).unwrap();
+        assert_eq!(before, count(DISABLED_PATTERN));
+    }
+
+    fn invalid_regex_ast() -> serde_json::Value {
+        json!({
+            "type": "compare",
+            "field": "http.request.method",
+            "op": "~",
+            "value": "(?=bad",
+        })
+    }
+
+    #[tokio::test]
+    async fn invalid_expressions_reject_bundle_and_reload_keeps_previous() {
+        let mut initial = PolicyBundle::default();
+        initial.security_rules.push(crate::config::SecurityRuleCfg {
+            name: "bad-security".into(),
+            enabled: true,
+            expression_ast: invalid_regex_ast(),
+            ..Default::default()
+        });
+        let err = PolicyAgent::new(initial, None).err().expect("invalid initial bundle");
+        assert!(err.to_string().contains("security rule 'bad-security'"));
+
+        let agent = PolicyAgent::new(PolicyBundle::default(), None).unwrap();
+        let mut bad_security = PolicyBundle::default();
+        bad_security.security_rules.push(crate::config::SecurityRuleCfg {
+            name: "bad-security".into(),
+            enabled: true,
+            expression_ast: invalid_regex_ast(),
+            ..Default::default()
+        });
+
+        let mut bad_risk = PolicyBundle::default();
+        bad_risk.risk.enabled = true;
+        bad_risk.risk.rulesets.push("default".into());
+        bad_risk.risk.rules.push(crate::config::RiskRuleCfg {
+            name: "bad-risk".into(),
+            ruleset: "default".into(),
+            enabled: true,
+            expression_ast: invalid_regex_ast(),
+            ..Default::default()
+        });
+
+        let mut bad_rate = PolicyBundle::default();
+        bad_rate.rate_limits.push(RateLimitCfg {
+            name: "bad-rate".into(),
+            enabled: true,
+            limit_type: crate::config::LimitType::Advanced,
+            expression_ast: Some(json!({
+                "type": "not",
+                "child": invalid_regex_ast(),
+            })),
+            ..Default::default()
+        });
+
+        let mut bad_cidr = PolicyBundle::default();
+        bad_cidr.security_rules.push(crate::config::SecurityRuleCfg {
+            name: "bad-cidr".into(),
+            enabled: true,
+            expression_ast: json!({
+                "type": "compare",
+                "field": "ip.src",
+                "op": "in_net",
+                "value": "10.0.0.0/33",
+            }),
+            ..Default::default()
+        });
+
+        for (bundle, expected) in [
+            (bad_security, "security rule 'bad-security'"),
+            (bad_risk, "risk rule 'bad-risk'"),
+            (bad_rate, "advanced rate limit 'bad-rate'"),
+            (bad_cidr, "security rule 'bad-cidr'"),
+        ] {
+            let err = agent.reload(bundle).expect_err("invalid bundle must reload-fail");
+            assert!(
+                err.to_string().contains(expected),
+                "expected '{expected}' in reload error: {err}"
+            );
+            let current = agent.snapshot();
+            assert!(current.raw.security_rules.is_empty());
+            assert!(current.raw.rate_limits.is_empty());
+            assert!(current.raw.risk.rules.is_empty());
+        }
+    }
+
 }

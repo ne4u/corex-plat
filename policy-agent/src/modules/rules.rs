@@ -177,16 +177,21 @@ enum CompareExpected {
 }
 
 impl Rules {
-    pub fn load(rules: &[SecurityRuleCfg]) -> Self {
+    pub fn load(rules: &[SecurityRuleCfg]) -> anyhow::Result<Self> {
         let mut request_rules = Vec::new();
         let mut response_rules = Vec::new();
         let mut sorted: Vec<&SecurityRuleCfg> = rules.iter().filter(|r| r.enabled).collect();
         sorted.sort_by_key(|r| r.priority);
         for rule in sorted {
             let is_response = ast_is_response(&rule.expression_ast);
-            let Some(ast) = compile_ast(&rule.expression_ast) else {
-                continue;
-            };
+            let ast = compile_ast(&rule.expression_ast).map_err(|err| {
+                anyhow::anyhow!(
+                    "invalid expression in security rule '{}' (id {}): {}",
+                    rule.name,
+                    rule.id,
+                    err
+                )
+            })?;
             let compiled = CompiledSecurityRule {
                 cfg: rule.clone(),
                 ast,
@@ -198,10 +203,10 @@ impl Rules {
                 request_rules.push(compiled);
             }
         }
-        Self {
+        Ok(Self {
             request: RulePhaseSet::build(request_rules),
             response: RulePhaseSet::build(response_rules),
-        }
+        })
     }
 }
 
@@ -277,29 +282,6 @@ fn merge_priority_indices(
 pub struct RuleEngine;
 
 impl RuleEngine {
-    /// Evaluate enabled request-phase rules for this listener in
-    /// priority order. `listener_id` comes from `xngin_var listener_id`.
-    /// Returns the first hit (including the rule when `log` is false —
-    /// callers gate event emission on `hit.log`).
-    /// Returns the matched rule and its hit so callers can honour
-    /// `rule.log`/`rule.no_log`/`rule.name`.
-    pub fn evaluate<'a>(
-        rules: &'a [SecurityRuleCfg],
-        listener_id: Option<i64>,
-        req: &Request,
-        ctx: &RuleCtx<'_>,
-    ) -> Option<(&'a SecurityRuleCfg, RuleHit)> {
-        for rule in rules.iter().filter(|r| {
-            r.enabled && in_scope(r, listener_id) && !ast_is_response(&r.expression_ast)
-        }) {
-            if !eval(&rule.expression_ast, req, ctx, false) {
-                continue;
-            }
-            return Some((rule, hit_of(rule)));
-        }
-        None
-    }
-
     /// Evaluate using a precompiled [`Rules`] snapshot (preferred hot path).
     pub fn evaluate_compiled<'a>(
         compiled: &'a Rules,
@@ -330,24 +312,6 @@ impl RuleEngine {
                 && ast_is_response(&r.expression_ast)
                 && ast_references_field(&r.expression_ast, "ip.beacon_trusted")
         })
-    }
-
-    /// Response-phase rules — evaluated on `http-response` streams.
-    pub fn evaluate_response<'a>(
-        rules: &'a [SecurityRuleCfg],
-        listener_id: Option<i64>,
-        req: &Request,
-        ctx: &RuleCtx<'_>,
-    ) -> Option<(&'a SecurityRuleCfg, RuleHit)> {
-        for rule in rules.iter().filter(|r| {
-            r.enabled && in_scope(r, listener_id) && ast_is_response(&r.expression_ast)
-        }) {
-            if !eval(&rule.expression_ast, req, ctx, true) {
-                continue;
-            }
-            return Some((rule, hit_of(rule)));
-        }
-        None
     }
 
     pub fn evaluate_response_compiled<'a>(
@@ -464,17 +428,11 @@ pub fn ast_mentions_beacon(ast: &Json) -> bool {
 // AST evaluation (evaluate / evaluate_leaf parity)
 // ------------------------------------------------------------------
 
-/// Evaluate a bare AST node by compiling it for this call. Hot-path callers
-/// use `PreparedAst` so regex/CIDR compilation happens at bundle load.
-pub fn eval_ast(node: &Json, req: &Request, ctx: &RuleCtx<'_>, response: bool) -> bool {
-    PreparedAst::compile(node).eval(req, ctx, response)
-}
-
 pub(crate) struct PreparedAst(CompiledAst);
 
 impl PreparedAst {
-    pub(crate) fn compile(node: &Json) -> Self {
-        Self(compile_ast_complete(node).ast)
+    pub(crate) fn compile(node: &Json) -> Result<Self, String> {
+        compile_ast(node).map(Self)
     }
 
     pub(crate) fn eval(&self, req: &Request, ctx: &RuleCtx<'_>, response: bool) -> bool {
@@ -484,23 +442,22 @@ impl PreparedAst {
 
 struct CompileOut {
     ast: CompiledAst,
-    valid: bool,
+    errors: Vec<String>,
 }
 
-fn compile_out(ast: CompiledAst, valid: bool) -> CompileOut {
-    CompileOut { ast, valid }
+fn compile_invalid(error: String) -> CompileOut {
+    CompileOut {
+        ast: CompiledAst::Leaf(CompiledLeaf::Literal(false)),
+        errors: vec![error],
+    }
 }
 
-fn compile_false(valid: bool) -> CompileOut {
-    compile_out(CompiledAst::Leaf(CompiledLeaf::Literal(false)), valid)
-}
-
-fn compile_ast(node: &Json) -> Option<CompiledAst> {
+fn compile_ast(node: &Json) -> Result<CompiledAst, String> {
     let out = compile_ast_complete(node);
-    if out.valid {
-        Some(out.ast)
+    if out.errors.is_empty() {
+        Ok(out.ast)
     } else {
-        None
+        Err(out.errors.join("; "))
     }
 }
 
@@ -509,13 +466,18 @@ fn compile_ast_complete(node: &Json) -> CompileOut {
     match t {
         "and" | "or" => {
             let Some(children) = node.get("children").and_then(Json::as_array) else {
-                return compile_false(false);
+                return compile_invalid(format!("'{t}' node is missing a children array"));
             };
             let mut out = Vec::with_capacity(children.len());
-            let mut valid = true;
-            for c in children {
-                let child = compile_ast_complete(c);
-                valid &= child.valid;
+            let mut errors = Vec::new();
+            for (idx, child_node) in children.iter().enumerate() {
+                let child = compile_ast_complete(child_node);
+                errors.extend(
+                    child
+                        .errors
+                        .into_iter()
+                        .map(|err| format!("children[{idx}]: {err}")),
+                );
                 out.push(child.ast);
             }
             let ast = if t == "and" {
@@ -523,51 +485,68 @@ fn compile_ast_complete(node: &Json) -> CompileOut {
             } else {
                 CompiledAst::Or(out)
             };
-            compile_out(ast, valid)
+            CompileOut { ast, errors }
         }
         "not" => {
-            let Some(child) = node.get("child") else {
-                return compile_false(false);
+            let Some(child_node) = node.get("child") else {
+                return compile_invalid("'not' node is missing a child".into());
             };
-            let child = compile_ast_complete(child);
-            compile_out(CompiledAst::Not(Box::new(child.ast)), child.valid)
+            let child = compile_ast_complete(child_node);
+            let errors = child
+                .errors
+                .into_iter()
+                .map(|err| format!("child: {err}"))
+                .collect();
+            CompileOut {
+                ast: CompiledAst::Not(Box::new(child.ast)),
+                errors,
+            }
         }
         _ => {
-            let (leaf, valid) = compile_leaf(node);
-            compile_out(CompiledAst::Leaf(leaf), valid)
+            let (leaf, errors) = compile_leaf(node);
+            CompileOut {
+                ast: CompiledAst::Leaf(leaf),
+                errors,
+            }
         }
     }
 }
 
-fn compile_leaf(node: &Json) -> (CompiledLeaf, bool) {
+fn compile_leaf(node: &Json) -> (CompiledLeaf, Vec<String>) {
     let t = node.get("type").and_then(Json::as_str).unwrap_or("");
     let negated = node.get("negated").and_then(Json::as_bool).unwrap_or(false);
     let field = node.get("field").and_then(Json::as_str).unwrap_or("");
     match t {
         "literal" => (
             CompiledLeaf::Literal(node.get("value").and_then(Json::as_bool).unwrap_or(false)),
-            true,
+            Vec::new(),
         ),
         "bool_field" => (
             CompiledLeaf::BoolField {
                 field: field.into(),
                 negated,
             },
-            true,
+            Vec::new(),
         ),
         "exists" => (
             CompiledLeaf::Exists {
                 field: field.into(),
                 negated,
             },
-            true,
+            Vec::new(),
         ),
         "compare" => {
-            let parsed_op = parse_compare_op(node.get("op").and_then(Json::as_str).unwrap_or(""));
-            let valid_op = parsed_op.is_some();
+            let op_text = node.get("op").and_then(Json::as_str).unwrap_or("");
+            let parsed_op = parse_compare_op(op_text);
             let op = parsed_op.unwrap_or(CompareOp::Invalid);
-            let (expected, valid_expected) =
+            let (expected, mut errors) =
                 compile_expected(op, node.get("value").cloned().unwrap_or(Json::Null));
+            if parsed_op.is_none() {
+                errors.insert(
+                    0,
+                    format!("compare field '{field}' has unknown operator '{op_text}'"),
+                );
+            }
             (
                 CompiledLeaf::Compare {
                     field: field.into(),
@@ -575,7 +554,7 @@ fn compile_leaf(node: &Json) -> (CompiledLeaf, bool) {
                     expected,
                     negated,
                 },
-                valid_op && valid_expected,
+                errors,
             )
         }
         "in_literals" => {
@@ -599,7 +578,7 @@ fn compile_leaf(node: &Json) -> (CompiledLeaf, bool) {
                     values,
                     negated,
                 },
-                true,
+                Vec::new(),
             )
         }
         "in_list" => (
@@ -617,9 +596,12 @@ fn compile_leaf(node: &Json) -> (CompiledLeaf, bool) {
                     .into(),
                 negated,
             },
-            true,
+            Vec::new(),
         ),
-        _ => (CompiledLeaf::Literal(false), true),
+        _ => (
+            CompiledLeaf::Literal(false),
+            vec![format!("unknown expression node type '{t}'")],
+        ),
     }
 }
 
@@ -641,71 +623,89 @@ fn parse_compare_op(op: &str) -> Option<CompareOp> {
     })
 }
 
-#[cfg(test)]
-type RegexCompileCounts = std::sync::Mutex<std::collections::HashMap<String, (usize, usize)>>;
-
-#[cfg(test)]
-fn regex_compile_counts() -> &'static RegexCompileCounts {
-    static COUNTS: std::sync::OnceLock<RegexCompileCounts> = std::sync::OnceLock::new();
-    COUNTS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+#[cfg(not(test))]
+fn regex_new(pattern: &str) -> Result<Regex, regex::Error> {
+    Regex::new(pattern)
 }
 
 #[cfg(test)]
-fn note_regex_ast_compile(pattern: &str) {
-    let mut counts = regex_compile_counts().lock().unwrap();
-    counts.entry(pattern.to_string()).or_default().0 += 1;
+fn regex_new(pattern: &str) -> Result<Regex, regex::Error> {
+    regex_probe::note_construction(pattern);
+    Regex::new(pattern)
 }
 
 #[cfg(test)]
-fn note_regex_construction(pattern: &str) {
-    let mut counts = regex_compile_counts().lock().unwrap();
-    counts.entry(pattern.to_string()).or_default().1 += 1;
+mod regex_probe {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+
+    type RegexCompileCounts = Mutex<HashMap<String, usize>>;
+
+    fn counts() -> &'static RegexCompileCounts {
+        static COUNTS: OnceLock<RegexCompileCounts> = OnceLock::new();
+        COUNTS.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
+    pub(super) fn note_construction(pattern: &str) {
+        let mut counts = counts().lock().unwrap();
+        *counts.entry(pattern.to_string()).or_default() += 1;
+    }
+
+    pub(super) fn count_for(pattern: &str) -> usize {
+        counts()
+            .lock()
+            .unwrap()
+            .get(pattern)
+            .copied()
+            .unwrap_or_default()
+    }
 }
 
 #[cfg(test)]
-pub(crate) fn regex_compile_count_for(pattern: &str) -> (usize, usize) {
-    regex_compile_counts()
-        .lock()
-        .unwrap()
-        .get(pattern)
-        .copied()
-        .unwrap_or_default()
+pub(crate) fn regex_compile_count_for(pattern: &str) -> usize {
+    regex_probe::count_for(pattern)
 }
 
-fn regex_new(pattern: &str) -> Option<Regex> {
-    #[cfg(test)]
-    note_regex_construction(pattern);
-    Regex::new(pattern).ok()
-}
-
-fn compile_expected(op: CompareOp, expected: Json) -> (CompareExpected, bool) {
+fn compile_expected(op: CompareOp, expected: Json) -> (CompareExpected, Vec<String>) {
     if matches!(op, CompareOp::Invalid) {
-        return (CompareExpected::Invalid, false);
+        return (CompareExpected::Invalid, Vec::new());
     }
     match expected {
-        Json::Bool(b) => (CompareExpected::Bool(b), !matches!(op, CompareOp::InNet)),
-        Json::Number(n) => {
-            let valid = !matches!(op, CompareOp::InNet);
-            if let Some(i) = n.as_i64() {
-                (CompareExpected::Int(i), valid)
+        Json::Bool(b) => {
+            let errors = if matches!(op, CompareOp::InNet) {
+                vec!["in_net expects a CIDR string, got boolean".to_string()]
             } else {
-                (CompareExpected::Invalid, valid)
+                Vec::new()
+            };
+            (CompareExpected::Bool(b), errors)
+        }
+        Json::Number(n) => {
+            let mut errors = Vec::new();
+            if matches!(op, CompareOp::InNet) {
+                errors.push("in_net expects a CIDR string, got number".to_string());
+            }
+            if let Some(i) = n.as_i64() {
+                (CompareExpected::Int(i), errors)
+            } else {
+                (CompareExpected::Invalid, errors)
             }
         }
         other => {
             let e = other.as_str().unwrap_or_default();
             match op {
-                CompareOp::Regex | CompareOp::NotRegex => {
-                    #[cfg(test)]
-                    note_regex_ast_compile(e);
-                    match regex_new(e) {
-                        Some(re) => (CompareExpected::Regex(re), true),
-                        None => (CompareExpected::Invalid, false),
-                    }
-                }
+                CompareOp::Regex | CompareOp::NotRegex => match regex_new(e) {
+                    Ok(re) => (CompareExpected::Regex(re), Vec::new()),
+                    Err(err) => (
+                        CompareExpected::Invalid,
+                        vec![format!("invalid regex pattern '{e}': {err}")],
+                    ),
+                },
                 CompareOp::InNet => match e.parse::<IpNet>() {
-                    Ok(net) => (CompareExpected::IpNet(net), true),
-                    Err(_) => (CompareExpected::Invalid, false),
+                    Ok(net) => (CompareExpected::IpNet(net), Vec::new()),
+                    Err(err) => (
+                        CompareExpected::Invalid,
+                        vec![format!("invalid CIDR '{e}': {err}")],
+                    ),
                 },
                 CompareOp::Eq
                 | CompareOp::Ne
@@ -715,7 +715,7 @@ fn compile_expected(op: CompareOp, expected: Json) -> (CompareExpected, bool) {
                 | CompareOp::Le
                 | CompareOp::Contains
                 | CompareOp::StartsWith
-                | CompareOp::EndsWith => (CompareExpected::Str(e.to_string()), true),
+                | CompareOp::EndsWith => (CompareExpected::Str(e.to_string()), Vec::new()),
                 CompareOp::Invalid => unreachable!(),
             }
         }
@@ -817,6 +817,7 @@ fn compare_compiled(actual: &Val, op: CompareOp, expected: &CompareExpected) -> 
     }
 }
 
+#[cfg(test)]
 fn eval(node: &Json, req: &Request, ctx: &RuleCtx<'_>, response: bool) -> bool {
     let t = node.get("type").and_then(Json::as_str).unwrap_or("");
     match t {
@@ -835,14 +836,17 @@ fn eval(node: &Json, req: &Request, ctx: &RuleCtx<'_>, response: bool) -> bool {
     }
 }
 
+#[cfg(test)]
 fn negated(node: &Json) -> bool {
     node.get("negated").and_then(Json::as_bool).unwrap_or(false)
 }
 
+#[cfg(test)]
 fn op_neg_op(node: &Json) -> &str {
     node.get("op").and_then(Json::as_str).unwrap_or("")
 }
 
+#[cfg(test)]
 fn eval_leaf(node: &Json, req: &Request, ctx: &RuleCtx<'_>, response: bool) -> bool {
     let t = node.get("type").and_then(Json::as_str).unwrap_or("");
     let neg = negated(node);
@@ -905,6 +909,7 @@ fn eval_leaf(node: &Json, req: &Request, ctx: &RuleCtx<'_>, response: bool) -> b
     }
 }
 
+#[cfg(test)]
 fn json_eq(actual: &str, expected: &Json) -> bool {
     match expected {
         Json::String(s) => actual == s,
@@ -916,6 +921,7 @@ fn json_eq(actual: &str, expected: &Json) -> bool {
 
 /// Cached regex compilation for rule `~` / `!~` operators so patterns are
 /// compiled once instead of per-request.
+#[cfg(test)]
 fn cached_regex(pattern: &str) -> Option<Regex> {
     use std::sync::OnceLock;
     static CACHE: OnceLock<dashmap::DashMap<String, Option<Regex>>> = OnceLock::new();
@@ -923,7 +929,7 @@ fn cached_regex(pattern: &str) -> Option<Regex> {
     if let Some(entry) = cache.get(pattern) {
         return entry.clone();
     }
-    let compiled = regex_new(pattern);
+    let compiled = regex_new(pattern).ok();
     if cache.len() >= 2048 {
         cache.clear();
     }
@@ -932,6 +938,7 @@ fn cached_regex(pattern: &str) -> Option<Regex> {
 }
 
 /// Cached CIDR parse for `in_net` so literals are not re-parsed per request.
+#[cfg(test)]
 fn cached_ipnet(cidr: &str) -> Option<ipnet::IpNet> {
     use std::sync::OnceLock;
     static CACHE: OnceLock<dashmap::DashMap<String, Option<ipnet::IpNet>>> = OnceLock::new();
@@ -949,6 +956,7 @@ fn cached_ipnet(cidr: &str) -> Option<ipnet::IpNet> {
 
 /// Compare semantics from evaluate_leaf: bool/int/string dispatch on the
 /// EXPECTED value's JSON type. `None` = incomparable (caller applies neg).
+#[cfg(test)]
 fn compare(actual: &Val, op: &str, expected: &Json) -> Option<bool> {
     match expected {
         Json::Bool(b) => match op {
@@ -1497,6 +1505,10 @@ mod tests {
         (Lists::load(&Default::default()), GeoIp::load(&Default::default()))
     }
 
+    fn eval_prepared(node: &Json, req: &Request, ctx: &RuleCtx<'_>, response: bool) -> bool {
+        PreparedAst(compile_ast_complete(node).ast).eval(req, ctx, response)
+    }
+
     #[test]
     fn compare_ops() {
         let (lists, geo) = ctx();
@@ -1509,7 +1521,7 @@ mod tests {
             ],
             &[("user-agent", "curl/8")],
         );
-        let t = |node| eval_ast(&node, &r, &c, false);
+        let t = |node| eval_prepared(&node, &r, &c, false);
         assert!(t(json!({"type":"compare","field":"http.request.method","op":"=","value":"POST"})));
         assert!(!t(json!({"type":"compare","field":"http.request.method","op":"=","value":"GET"})));
         assert!(t(json!({"type":"compare","field":"http.request.uri.path","op":"starts_with","value":"/api"})));
@@ -1525,7 +1537,7 @@ mod tests {
         let (lists, geo) = ctx();
         let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false };
         let r = req(&[], &[]);
-        let t = |node| eval_ast(&node, &r, &c, false);
+        let t = |node| eval_prepared(&node, &r, &c, false);
         // Python evaluate_leaf: missing field + `!=` → true, `=` → false.
         assert!(t(json!({"type":"compare","field":"http.request.ja4","op":"!=","value":"x"})));
         assert!(!t(json!({"type":"compare","field":"http.request.ja4","op":"=","value":"x"})));
@@ -1544,7 +1556,7 @@ mod tests {
             ("tls", Value::Bool(true)),
             ("http-version", Value::Str("1.1".into())),
         ], &[]);
-        let t = |node| eval_ast(&node, &r, &c, false);
+        let t = |node| eval_prepared(&node, &r, &c, false);
         assert!(t(json!({"type":"compare","field":"http.request.tls","op":"=","value":true})));
         assert!(t(json!({"type":"compare","field":"http.request.version_numeric","op":"<","value":30})));
         assert!(t(json!({"type":"compare","field":"ip.geoip.country","op":"!=","value":"US"})));
@@ -1555,7 +1567,7 @@ mod tests {
         let (lists, geo) = ctx();
         let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false };
         let r = req(&[("method", Value::Str("GET".into()))], &[]);
-        let t = |node| eval_ast(&node, &r, &c, false);
+        let t = |node| eval_prepared(&node, &r, &c, false);
         assert!(t(json!({"type":"and","children":[
             {"type":"compare","field":"http.request.method","op":"=","value":"GET"},
             {"type":"literal","value":true}]})));
@@ -1581,7 +1593,7 @@ mod tests {
         let (lists, geo) = ctx();
         let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false };
         let r = req(&[("src-ip", Value::Ipv4(Ipv4Addr::new(10, 1, 2, 3)))], &[]);
-        let t = |node| eval_ast(&node, &r, &c, false);
+        let t = |node| eval_prepared(&node, &r, &c, false);
         assert!(t(json!({"type":"compare","field":"ip.src","op":"in_net","value":"10.0.0.0/8"})));
         assert!(!t(json!({"type":"compare","field":"ip.src","op":"in_net","value":"192.168.0.0/16"})));
         assert!(t(json!({"type":"compare","field":"ip.src","op":"=","value":"10.1.2.3"})));
@@ -1610,7 +1622,7 @@ mod tests {
                 ..Default::default()
             },
         ];
-        let compiled = Rules::load(&rules);
+        let compiled = Rules::load(&rules).unwrap();
         let (rule, hit) = RuleEngine::evaluate_compiled(&compiled, Some(1), &r, &c).unwrap();
         assert_eq!(rule.name, "match");
         assert!(matches!(hit, RuleHit::Block(451, _)));
@@ -1621,7 +1633,7 @@ mod tests {
             expression_ast: json!({"type":"compare","field":"http.response.status_code","op":"=","value":404}),
             ..Default::default()
         }];
-        let compiled_resp = Rules::load(&resp_rules);
+        let compiled_resp = Rules::load(&resp_rules).unwrap();
         assert!(RuleEngine::evaluate_compiled(&compiled_resp, Some(1), &r, &c).is_none());
     }
 
@@ -1646,19 +1658,19 @@ mod tests {
 
         // Case-insensitive header lookup
         let ast_hdr = json!({"type":"compare","field":"http.request.headers[\"X-Custom\"]","op":"=","value":"val"});
-        assert!(eval_ast(&ast_hdr, &r, &c, false));
+        assert!(eval_prepared(&ast_hdr, &r, &c, false));
 
         // http.request.version_numeric for HTTP/2 is 20, not 21
         let ast_ver = json!({"type":"compare","field":"http.request.version_numeric","op":"=","value":20});
-        assert!(eval_ast(&ast_ver, &r, &c, false));
+        assert!(eval_prepared(&ast_ver, &r, &c, false));
 
         // Bool != comparison
         let ast_bool = json!({"type":"compare","field":"http.request.tls","op":"!=","value":true});
-        assert!(eval_ast(&ast_bool, &r, &c, false));
+        assert!(eval_prepared(&ast_bool, &r, &c, false));
 
         // url_decode does not panic on multi-byte UTF-8 after '%'
         let ast_q = json!({"type":"compare","field":"http.request.uri.query[\"k\"]","op":"=","value":"%é"});
-        assert!(eval_ast(&ast_q, &r, &c, false));
+        assert!(eval_prepared(&ast_q, &r, &c, false));
 
         // On http-response streams, http.request.headers reads req-headers, not response headers
         let mut resp_req = req(
@@ -1674,7 +1686,7 @@ mod tests {
         );
         resp_req.msg = "http-response".into();
         let ast_req_on_resp = json!({"type":"compare","field":"http.request.headers[\"X-Req-Only\"]","op":"=","value":"orig"});
-        assert!(eval_ast(&ast_req_on_resp, &resp_req, &c, true));
+        assert!(eval_prepared(&ast_req_on_resp, &resp_req, &c, true));
 
         // SkipRules sets all=false (only skips remaining rules, not ratelimit/waf)
         let skip_rule = SecurityRuleCfg {
@@ -1684,10 +1696,11 @@ mod tests {
             expression_ast: json!({"type":"literal","value":true}),
             ..Default::default()
         };
-        let compiled_skip = Rules::load(&[skip_rule]);
+        let compiled_skip = Rules::load(&[skip_rule]).unwrap();
         let (_, hit) = RuleEngine::evaluate_compiled(&compiled_skip, None, &r, &c).unwrap();
         assert!(matches!(hit, RuleHit::Skip { ratelimit: false, waf: false, all: false }));
     }
+
     #[test]
     fn prepared_eval_matches_raw_for_invalid_and_edge_case_expressions() {
         let (lists, geo) = ctx();
@@ -1712,6 +1725,8 @@ mod tests {
             json!({"type":"compare","field":"http.request.method","op":"~","value":true}),
             json!({"type":"compare","field":"http.request.version_numeric","op":">","value":1.5}),
             json!({"type":"compare","field":"src-ip","op":"in_net","value":true}),
+            json!({"type":"not","child":{"type":"compare","field":"http.request.method","op":"~","value":"(?=GET)"}}),
+            json!({"type":"mystery","negated":true}),
             json!({"type":"and"}),
             json!({"type":"or","children":null}),
             json!({"type":"not"}),
@@ -1719,17 +1734,56 @@ mod tests {
         for node in cases {
             assert_eq!(
                 eval(&node, &r, &c, false),
-                PreparedAst::compile(&node).eval(&r, &c, false),
+                eval_prepared(&node, &r, &c, false),
                 "{node}"
             );
         }
         assert!(compile_ast(
             &json!({"type":"compare","field":"http.request.method","op":"~","value":"(?=GET)"})
         )
-        .is_none());
+        .is_err());
         assert!(compile_ast(
             &json!({"type":"compare","field":"src-ip","op":"in_net","value":true})
         )
-        .is_none());
+        .is_err());
     }
+
+    #[test]
+    fn wrong_type_compare_values_are_incomparable_instead_of_matching_all() {
+        let (lists, geo) = ctx();
+        let c = RuleCtx {
+            lists: &lists,
+            geoip: &geo,
+            armor: None,
+            risk: None,
+            beacon_trusted: false,
+        };
+        let r = req(&[("method", Value::Str("GET".into()))], &[]);
+        for node in [
+            json!({"type":"compare","field":"http.request.method","op":"~","value":true}),
+            json!({"type":"compare","field":"http.request.method","op":"~","value":1}),
+            json!({"type":"compare","field":"http.request.method","op":"contains","value":1}),
+        ] {
+            assert!(compile_ast(&node).is_ok(), "{node}");
+            assert!(!eval_prepared(&node, &r, &c, false), "{node}");
+            let mut negated = node.clone();
+            negated["negated"] = Json::Bool(true);
+            assert!(eval_prepared(&negated, &r, &c, false), "{negated}");
+        }
+
+        let rule = SecurityRuleCfg {
+            name: "wrong-type-deny".into(),
+            enabled: true,
+            expression_ast: json!({
+                "type":"compare",
+                "field":"http.request.method",
+                "op":"contains",
+                "value":1,
+            }),
+            ..Default::default()
+        };
+        let compiled = Rules::load(&[rule]).unwrap();
+        assert!(RuleEngine::evaluate_compiled(&compiled, None, &r, &c).is_none());
+    }
+
 }

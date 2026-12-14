@@ -12,7 +12,8 @@
 //! summed per ruleset, clamped [0,99], hit_density =
 //! round(count/total_enabled*100).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use xngin_rs::Request;
 
@@ -24,13 +25,13 @@ use crate::modules::rules::{PreparedAst, RuleCtx};
 #[derive(Debug, Default)]
 pub struct RiskOutcome {
     /// slug → clamped score.
-    pub scores: HashMap<String, i64>,
+    pub scores: HashMap<Arc<str>, i64>,
     /// slug → comma-joined logged rule names.
-    pub hits: HashMap<String, String>,
+    pub hits: HashMap<Arc<str>, String>,
     /// slug → matched rule count.
-    pub counts: HashMap<String, i64>,
+    pub counts: HashMap<Arc<str>, i64>,
     /// slug → hit_density (count/total_enabled %).
-    pub density: HashMap<String, i64>,
+    pub density: HashMap<Arc<str>, i64>,
 }
 
 impl RiskOutcome {
@@ -76,43 +77,72 @@ impl RiskOutcome {
 
 /// Risk configuration with rule expressions compiled once at bundle load.
 pub(crate) struct CompiledRisk {
-    rulesets: Vec<String>,
-    rules: Vec<CompiledRiskRule>,
-    total_enabled: HashMap<String, i64>,
+    enabled: bool,
+    rulesets: Vec<Arc<str>>,
+    rules: Vec<Option<CompiledRiskRule>>,
+    total_enabled: HashMap<Arc<str>, i64>,
 }
 
 struct CompiledRiskRule {
-    cfg: RiskRuleCfg,
     expression: PreparedAst,
+    ruleset: Arc<str>,
 }
 
 impl CompiledRisk {
-    pub(crate) fn load(cfg: &RiskCfg) -> Self {
+    pub(crate) fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    pub(crate) fn load(cfg: &RiskCfg) -> anyhow::Result<Self> {
+        let mut interned: HashSet<Arc<str>> = HashSet::new();
+        fn intern(interned: &mut HashSet<Arc<str>>, slug: &str) -> Arc<str> {
+            if let Some(interned_slug) = interned.get(slug) {
+                interned_slug.clone()
+            } else {
+                let interned_slug: Arc<str> = Arc::from(slug);
+                interned.insert(interned_slug.clone());
+                interned_slug
+            }
+        }
+        let rulesets: Vec<Arc<str>> = cfg
+            .rulesets
+            .iter()
+            .map(|slug| intern(&mut interned, slug))
+            .collect();
+
         // total_enabled counts enabled rules across the WHOLE table — the
         // Lua did `rule.enabled ~= false` with no listener scoping, so a
         // rule scoped elsewhere still dilutes hit_density here (parity).
-        let mut total_enabled: HashMap<String, i64> = HashMap::new();
-        for slug in &cfg.rulesets {
+        let mut total_enabled: HashMap<Arc<str>, i64> = HashMap::new();
+        for slug in &rulesets {
             total_enabled.insert(slug.clone(), 0);
         }
+        let mut rules = Vec::with_capacity(cfg.rules.len());
         for rule in &cfg.rules {
+            let ruleset = intern(&mut interned, &rule.ruleset);
             if rule.enabled {
-                *total_enabled.entry(rule.ruleset.clone()).or_insert(0) += 1;
+                *total_enabled.entry(ruleset.clone()).or_insert(0) += 1;
             }
+            if !cfg.enabled || !rule.enabled {
+                rules.push(None);
+                continue;
+            }
+            let expression = PreparedAst::compile(&rule.expression_ast).map_err(|err| {
+                anyhow::anyhow!(
+                    "invalid expression in risk rule '{}' (id {}): {}",
+                    rule.name,
+                    rule.id,
+                    err
+                )
+            })?;
+            rules.push(Some(CompiledRiskRule { expression, ruleset }));
         }
-        let rules = cfg
-            .rules
-            .iter()
-            .map(|rule| CompiledRiskRule {
-                cfg: rule.clone(),
-                expression: PreparedAst::compile(&rule.expression_ast),
-            })
-            .collect();
-        Self {
-            rulesets: cfg.rulesets.clone(),
+        Ok(Self {
+            enabled: cfg.enabled,
+            rulesets,
             rules,
             total_enabled,
-        }
+        })
     }
 
     /// Evaluate every listener-scoped enabled rule's AST, sum points per
@@ -123,25 +153,40 @@ impl CompiledRisk {
         &self,
         req: &Request,
         ctx: &RuleCtx<'_>,
+        cfg: &RiskCfg,
         listener: Option<i64>,
     ) -> RiskOutcome {
         let mut out = RiskOutcome::default();
-        for rule in &self.rules {
-            if !matches(&rule.cfg, listener) {
+        for (rule, compiled) in cfg.rules.iter().zip(&self.rules) {
+            let Some(compiled) = compiled else {
+                continue;
+            };
+            if !matches(rule, listener) {
                 continue;
             }
-            if !rule.expression.eval(req, ctx, false) {
+            if !compiled.expression.eval(req, ctx, false) {
                 continue;
             }
-            let slug = rule.cfg.ruleset.clone();
-            *out.scores.entry(slug.clone()).or_insert(0) += rule.cfg.points;
-            *out.counts.entry(slug.clone()).or_insert(0) += 1;
-            if rule.cfg.log && !rule.cfg.name.is_empty() {
-                let h = out.hits.entry(slug).or_default();
-                if !h.is_empty() {
-                    h.push(',');
+            let slug = &compiled.ruleset;
+            if let Some(score) = out.scores.get_mut(slug) {
+                *score += rule.points;
+            } else {
+                out.scores.insert(Arc::clone(slug), rule.points);
+            }
+            if let Some(count) = out.counts.get_mut(slug) {
+                *count += 1;
+            } else {
+                out.counts.insert(Arc::clone(slug), 1);
+            }
+            if rule.log && !rule.name.is_empty() {
+                if let Some(h) = out.hits.get_mut(slug) {
+                    if !h.is_empty() {
+                        h.push(',');
+                    }
+                    h.push_str(&rule.name);
+                } else {
+                    out.hits.insert(Arc::clone(slug), rule.name.clone());
                 }
-                h.push_str(&rule.cfg.name);
             }
         }
 
@@ -156,10 +201,10 @@ impl CompiledRisk {
             } else {
                 0
             };
-            out.density.insert(slug.clone(), density);
-            out.scores.entry(slug.clone()).or_insert(0);
-            out.counts.entry(slug.clone()).or_insert(0);
-            out.hits.entry(slug.clone()).or_default();
+            out.density.insert(Arc::clone(slug), density);
+            out.scores.entry(Arc::clone(slug)).or_insert(0);
+            out.counts.entry(Arc::clone(slug)).or_insert(0);
+            out.hits.entry(Arc::clone(slug)).or_default();
         }
         out
     }
@@ -240,8 +285,8 @@ mod tests {
         let geo = GeoIp::load(&Default::default());
         let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false };
         let cfg = cfg();
-        let compiled = CompiledRisk::load(&cfg);
-        let out = compiled.compute(&req("POST"), &c, Some(1));
+        let compiled = CompiledRisk::load(&cfg).unwrap();
+        let out = compiled.compute(&req("POST"), &c, &cfg, Some(1));
         // default: h2 (15) hit; the disabled rule neither evaluates nor
         // counts in total_enabled → density 100. api: api-plus 40 hit,
         // other-listener skipped by scope yet still enabled → 1/2 → 50.
