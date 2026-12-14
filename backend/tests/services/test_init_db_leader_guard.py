@@ -5,6 +5,8 @@ preventing concurrent Alembic migrations on first boot with multiple workers.
 """
 
 import asyncio
+import threading
+import time
 from unittest.mock import MagicMock, patch
 
 
@@ -104,3 +106,50 @@ def test_init_db_not_called_when_non_leader():
         mocks["app.main.start_metrics_sampler"].assert_not_called()
         mocks["app.main.start_task_worker"].assert_not_called()
         mocks["app.services.api_armor_profiler.sync_api_armor_learners"].assert_not_called()
+
+
+def test_non_leader_acquires_leadership_after_stale_lock_expires(monkeypatch):
+    """A worker that starts while a stale leader lock exists must retry and
+    eventually start the singleton task/background workers."""
+    from app.main import app
+
+    real_wait = threading.Event.wait
+
+    def fast_wait(self, timeout=None):
+        if timeout is None:
+            return real_wait(self, timeout)
+        return real_wait(self, min(float(timeout), 0.01))
+
+    monkeypatch.setattr(threading.Event, "wait", fast_wait)
+
+    with patch("app.main.init_db"):
+        mocks, patchers = _patch_all(leader=False)
+        acquire_calls = []
+
+        def acquire(ttl):
+            acquire_calls.append(ttl)
+            # First call is the startup attempt (loses the stale lock). Every
+            # later retry succeeds, simulating lease expiry while this process
+            # is running.
+            return len(acquire_calls) > 1
+
+        mocks["app.main.acquire_leader_lock"].side_effect = acquire
+        try:
+            loop = asyncio.new_event_loop()
+            try:
+                async def _run():
+                    async with app.router.lifespan_context(app):
+                        deadline = time.monotonic() + 2
+                        while not mocks["app.main.start_task_worker"].called and time.monotonic() < deadline:
+                            await asyncio.sleep(0.01)
+                        assert mocks["app.main.start_task_worker"].called
+
+                loop.run_until_complete(_run())
+            finally:
+                loop.close()
+        finally:
+            for p in patchers:
+                p.stop()
+
+        assert len(acquire_calls) >= 2
+        mocks["app.main.start_metrics_sampler"].assert_called()

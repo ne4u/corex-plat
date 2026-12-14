@@ -102,6 +102,25 @@ def test_cache_delete_calls_client_delete(monkeypatch):
     client.delete.assert_called_once_with("the-key")
 
 
+
+
+def test_queued_task_ids_parses_valid_entries(monkeypatch):
+    client = MagicMock()
+    client.lrange.return_value = [
+        '{"task_id": 42, "task": "apply_config"}',
+        '{"task_id": "43", "task": "not-an-int"}',
+        'not-json',
+    ]
+    monkeypatch.setattr(valkey_client, "_get_client", lambda: client)
+
+    assert valkey_client.queued_task_ids("corex_tasks") == {42}
+    client.lrange.assert_called_once_with("queue:corex_tasks", 0, -1)
+
+
+def test_queued_task_ids_returns_empty_when_valkey_down(monkeypatch):
+    monkeypatch.setattr(valkey_client, "_get_client", lambda: None)
+    assert valkey_client.queued_task_ids("corex_tasks") == set()
+
 # ---------------------------------------------------------------------------
 # Leader election lock
 # ---------------------------------------------------------------------------

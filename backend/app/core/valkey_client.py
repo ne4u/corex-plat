@@ -432,6 +432,33 @@ def queue_length(queue_name: str) -> int:
         return 0
 
 
+def queued_task_ids(queue_name: str) -> set[int]:
+    """Return task IDs currently present in a task queue.
+
+    Used during startup reconciliation to distinguish a pending task whose
+    queue entry survived a process restart from one that was never enqueued.
+    """
+    client = _get_client()
+    if not client:
+        return set()
+    try:
+        entries = client.lrange(f"queue:{queue_name}", 0, -1)
+    except Exception:
+        _reset_client()
+        return set()
+
+    ids: set[int] = set()
+    for raw in entries:
+        try:
+            payload = json.loads(raw)
+            task_id = payload.get("task_id") if isinstance(payload, dict) else None
+            if isinstance(task_id, int):
+                ids.add(task_id)
+        except Exception:
+            continue
+    return ids
+
+
 # ---------------------------------------------------------------------------
 # JWT token revocation
 # ---------------------------------------------------------------------------

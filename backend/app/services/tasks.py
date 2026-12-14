@@ -17,6 +17,7 @@ from ..core.valkey_client import (
     enqueue,
     is_available,
     queue_length,
+    queued_task_ids,
 )
 from ..models.models import Certificate, Task
 from . import angie, certificates
@@ -162,6 +163,15 @@ def _dispatch_task(task: Task, db) -> None:
 
 def _run_task(task: Task, db) -> None:
     """Execute the task and update the DB record with the result."""
+    # Queue entries can outlive the process that created them. Startup
+    # reconciliation or a user cancellation may already have changed the DB
+    # state before the worker pops the entry; never execute such stale work.
+    if task.status != "pending":
+        if task.status == "cancelled":
+            _clear_cancelled(task.id)
+        logger.info("Skipping task %s because its status is %s", task.id, task.status)
+        return
+
     # Check if the task was cancelled before we started
     if _is_cancelled(task.id):
         _clear_cancelled(task.id)
@@ -335,18 +345,43 @@ def start_task_worker() -> None:
 def cleanup_stale_tasks() -> None:
     """Reconcile tasks left in 'running' or 'pending' state after a restart.
 
-    On process restart, any task that was mid-execution is orphaned — the
-    background thread that was running it is gone. For issue_certificate tasks,
-    check whether the cert was actually written to disk; if so, mark the task
-    as 'success' rather than 'failed'. For all other task types (and cert tasks
-    where the files are missing), mark as 'failed' so the user knows to retry.
+    Running tasks were interrupted with the process and are marked failed
+    (or successful when certificate output is already present). Pending tasks
+    are different: their Valkey queue entries usually survive an API restart,
+    so they remain pending and are consumed normally. If a pending row has no
+    queue entry — the process died in the small window between DB commit and
+    enqueue — reconstruct that entry so it cannot remain pending forever.
     """
     import os as _os
 
     db = SessionLocal()
     try:
-        stale = db.query(Task).filter(Task.status.in_(["running", "pending"])).all()
+        stale = db.query(Task).filter(Task.status.in_(["running", "pending"])).order_by(Task.id).all()
+        queue_available = settings.TASK_QUEUE_ENABLED and is_available()
+        queued_ids = queued_task_ids(QUEUE_NAME) if queue_available else set()
+        changed = 0
+        requeued = 0
+
         for task in stale:
+            if task.status == "pending":
+                # Pending tasks were not interrupted execution-wise: their
+                # queue entries commonly survive the API process in Valkey.
+                # Leave those queued. If the process died between writing the
+                # DB row and enqueueing it, reconstruct the missing entry.
+                if task.id in queued_ids:
+                    continue
+                if queue_available:
+                    item = {
+                        "task_id": task.id,
+                        "task": task.task_type,
+                        "payload": task.payload or {},
+                        "queued_at": _utcnow(),
+                    }
+                    if enqueue(QUEUE_NAME, item):
+                        queued_ids.add(task.id)
+                        requeued += 1
+                continue
+
             if task.task_type == "issue_certificate":
                 cert_id = (task.payload or {}).get("cert_id")
                 cert = db.query(Certificate).filter(Certificate.id == cert_id).first() if cert_id else None
@@ -361,6 +396,7 @@ def cleanup_stale_tasks() -> None:
                         "before the task record was updated).",
                     }
                     task.error = None
+                    changed += 1
                     continue
             task.status = "failed"
             task.result = {
@@ -369,9 +405,11 @@ def cleanup_stale_tasks() -> None:
                 "The operation may have partially completed — please retry.",
             }
             task.error = None
-        if stale:
+            changed += 1
+        if changed:
             db.commit()
-            logger.info("Reconciled %d stale task(s) on startup", len(stale))
+        if changed or requeued:
+            logger.info("Reconciled %d stale task(s) on startup; requeued %d pending task(s)", changed, requeued)
     finally:
         db.close()
 
