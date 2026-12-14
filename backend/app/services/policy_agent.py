@@ -670,7 +670,7 @@ BUNDLE_SECRET_KEYS = frozenset(
     {"password", "sentinel_password", "token", "signing_key", "jwt_secret"}
 )
 _URL_USERINFO_RE = re.compile(r"((?:valkey|redis)://)[^/@\s]+@")
-BUNDLE_REDACTED = "\u2022\u2022\u2022\u2022\u2022\u2022"
+BUNDLE_REDACTED = "********"
 
 
 def redact_bundle_text(text: str) -> str:

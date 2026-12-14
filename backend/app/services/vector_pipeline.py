@@ -38,7 +38,7 @@ DEFAULT_SOURCES = {"corex": False, "waf": False, "mcp": False}
 
 # Terminal transform per source — sinks consume these.
 TERMINAL_TRANSFORMS = {
-    "corex": "haproxy_finalize",
+    "corex": "corex_finalize",
     "waf": "waf_parse_json",
     "mcp": "mcp_parse_json",
 }
@@ -185,12 +185,10 @@ def get_vector_sources(db: Session) -> dict[str, bool]:
 
 
 def vector_syslog_target() -> str:
-    """HAProxy log target for the managed coreX source (e.g. vector:601).
+    """Syslog target for the managed coreX source (e.g. vector:601).
 
-    Uses plain UDP syslog (HAProxy's default) so Docker service names resolve
-    at runtime. HAProxy 3.4's tcp@ protocol prefix requires an IP address,
-    not a hostname — set VECTOR_SYSLOG_TARGET to tcp@<ip>:601 if you need TCP
-    transport and know the IP ahead of time.
+    nginx-family syslog is UDP-only, so this is always a UDP host:port —
+    Docker service names resolve at runtime.
     """
     return getattr(settings, "VECTOR_SYSLOG_TARGET", "vector:601")
 
@@ -271,40 +269,15 @@ def _opt_bool(options: dict[str, Any], key: str) -> bool | None:
 # VRL transforms (ported verbatim from the corex-logging reference vector.toml)
 # ---------------------------------------------------------------------------
 
-_HAPROXY_PARSE_JSON = r"""
-# The syslog source puts the HAProxy JSON log line in .message
+_COREX_PARSE_JSON = r"""
+# The syslog source puts the Angie JSON log line (corex_json format) in .message
 parsed, err = parse_json(.message)
 if err == null {
   . = merge!(., parsed)
 } else {
-  # Not JSON — likely an HAProxy internal log message (e.g. SSL handshake
-  # errors, connection errors). These have the format:
-  #   <client_ip>:<client_port> [<timestamp>] <backend>/<conn>: <message>
-  # Parse them into structured fields so they don't get dropped.
-  raw = to_string(.message) ?? ""
-  # Extract client_ip:client_port (before the first space)
-  ip_port_match, ip_port_err = parse_regex(raw, r'^(?P<client>[0-9a-fA-F:.]+):(?P<client_port>\d+)\s+')
-  if ip_port_err == null {
-    .client = ip_port_match.client
-    .client_port = to_int(ip_port_match.client_port) ?? null
-  }
-  # Extract [timestamp] (HAProxy's %t format: 13/Sep/2026:01:55:49.531)
-  ts_match, ts_err = parse_regex(raw, r'\[(?P<ts>[^\]]+)\]')
-  if ts_err == null {
-    ts_raw = to_string(ts_match.ts)
-    parsed_ts, pt_err = parse_timestamp(ts_raw, format: "%d/%b/%Y:%H:%M:%S%.3f")
-    if pt_err == null {
-      .@timestamp = parsed_ts
-    }
-  }
-  # Extract backend/conn and message (after the timestamp)
-  be_match, be_err = parse_regex(raw, r'\]\s+(?P<backend>[^\s]+):\s+(?P<message>.+)$')
-  if be_err == null {
-    .backend = be_match.backend
-    .message = to_string(be_match.message)
-  }
-  # Mark as an internal HAProxy log (not a request log)
-  .haproxy_internal = true
+  # Not JSON — unexpected for the corex_json access log; keep the raw line
+  # in .message rather than dropping it.
+  ._parse_error = to_string(err)
 }
 # Preserve syslog metadata under _syslog_ prefix for debugging
 ._syslog_facility = to_string(.facility) ?? ""
@@ -317,8 +290,8 @@ del(.severity)
 del(.hostname)
 del(.version)
 
-# HAProxy sends "-" for numeric fields when no value is available (e.g. WAF
-# fields when no WAF rules matched, timing fields for error responses).
+# Angie emits "-" for numeric fields when no value is available (e.g. WAF
+# fields when no WAF rules matched, upstream fields for error responses).
 # Structured sinks reject "-" for integer/long-mapped fields, so convert to null.
 if (to_string(.waf_anomaly_score) ?? "") == "-" { .waf_anomaly_score = null }
 if (to_string(.waf_rule_id) ?? "") == "-" { .waf_rule_id = null }
@@ -327,6 +300,8 @@ if (to_string(.risk_rules_hit_count) ?? "") == "-" { .risk_rules_hit_count = nul
 if (to_string(.be_response_time) ?? "") == "-" { .be_response_time = null }
 if (to_string(.be_connect_time) ?? "") == "-" { .be_connect_time = null }
 if (to_string(.total_time) ?? "") == "-" { .total_time = null }
+if (to_string(.upstream_time) ?? "") == "-" { .upstream_time = null }
+if (to_string(.upstream_status) ?? "") == "-" { .upstream_status = null }
 if (to_string(.bytes_out) ?? "") == "-" { .bytes_out = null }
 if (to_string(.status) ?? "") == "-" { .status = null }
 if (to_string(.client_port) ?? "") == "-" { .client_port = null }
@@ -346,25 +321,21 @@ if (to_string(.xff) ?? "") == "-" { .xff = null }
 if (to_string(.referer) ?? "") == "-" { .referer = null }
 
 # Common timestamp field for cross-index correlation (combined index pattern).
-# HAProxy's ts field is in format "03/Sep/2026:01:28:04.092" — parse to ISO 8601,
-# then drop the redundant source time fields.
-# Skip for internal logs (already parsed above) — only parse for request logs.
-if !exists(.haproxy_internal) || .haproxy_internal != true {
-  ts_raw = to_string(.ts) ?? ""
-  if ts_raw != "" {
-    parsed_ts, parse_err = parse_timestamp(ts_raw, format: "%d/%b/%Y:%H:%M:%S%.3f")
-    if parse_err == null {
-      .@timestamp = parsed_ts
-    } else {
-      .@timestamp = now()
-    }
+# Angie's ts field is $time_iso8601 — already ISO 8601/RFC 3339.
+ts_raw = to_string(.ts) ?? ""
+if ts_raw != "" {
+  parsed_ts, parse_err = parse_timestamp(ts_raw, format: "%+")
+  if parse_err == null {
+    .@timestamp = parsed_ts
   } else {
     .@timestamp = now()
   }
-  # Drop redundant source time fields; @timestamp is the canonical one.
-  del(.ts)
-  del(.timestamp)
+} else {
+  .@timestamp = now()
 }
+# Drop redundant source time fields; @timestamp is the canonical one.
+del(.ts)
+del(.timestamp)
 """
 
 _DECODE_JA4 = r"""
@@ -454,7 +425,7 @@ if !exists(.req_fp) || .req_fp == null || .req_fp == "" {
   if length(parts) >= 15 {
 
     # 1. path_b62 — kept as raw keyword for fingerprint matching/comparison.
-    #    Not decoded — the `path` field from HAProxy %HP already has the
+    #    Not decoded — the log's request-path field already has the
     #    human-readable request path.
     .req_fp_path_b62 = parts[0]
 
@@ -628,7 +599,7 @@ if exists(.unique_id) && .unique_id != null && .unique_id != "" {
 }
 """
 
-_HAPROXY_FINALIZE = r"""
+_COREX_FINALIZE = r"""
 if exists(.unique_id) && .unique_id != null && .unique_id != "" {
   ._doc_id = .unique_id
 } else {
@@ -643,7 +614,10 @@ if err == null {
   . = merge!(., parsed)
 }
 
-# Flatten match.* fields to top-level
+# Legacy coraza-spoa lines nest the event under "match" — flatten those to
+# top-level. The Rust policy-agent already emits flat fields (rule_id,
+# severity, msg, client_ip, uri, unique_id, action, module, detail), so for
+# current events this branch is skipped and they pass through as-is.
 if exists(.match) {
   m = .match
   .rule_id = to_string(m.rule_id) ?? ""
@@ -663,21 +637,23 @@ if is_string(.msg) {
   .msg = replace!(.msg, r'^Inbound Anomaly Score Exceeded \(Total Score: [0-9]+\)$', "Inbound Anomaly Score Exceeded")
 }
 
-# Common timestamp field for cross-index correlation. The agent emits the
-# event time as either "time" or "timestamp" at the top level (different
-# versions / log formats). Prefer "time", fall back to "timestamp", and
-# finally use the Vector ingestion time as a last resort.
-ts_str = to_string(.time) ?? ""
-if ts_str == "" {
-  ts_str = to_string(.timestamp) ?? ""
-}
-if ts_str != "" {
-  parsed_ts, pt_err = parse_timestamp(ts_str, format: "%+")
-  if pt_err == null {
-    .@timestamp = parsed_ts
-  } else {
-    .@timestamp = now()
+# Common timestamp field for cross-index correlation. The policy-agent emits
+# "time" as a unix epoch integer (seconds); legacy coraza lines carry
+# ISO-8601 strings under "time"/"timestamp". Fall back to ingestion time.
+parsed_ts = null
+if is_integer(.time) || is_float(.time) {
+  parsed_ts = parse_timestamp(to_string(.time) ?? "", format: "%s") ?? null
+} else {
+  ts_str = to_string(.time) ?? ""
+  if ts_str == "" {
+    ts_str = to_string(.timestamp) ?? ""
   }
+  if ts_str != "" {
+    parsed_ts = parse_timestamp(ts_str, format: "%+") ?? null
+  }
+}
+if !is_null(parsed_ts) {
+  .@timestamp = parsed_ts
 } else {
   .@timestamp = now()
 }
@@ -772,17 +748,17 @@ def _transform_blocks(sources: dict[str, bool]) -> str:
         # Single remap: parse JSON + JA4 + req_fp + finalize (was four chained
         # transforms; one hop cuts Vector remap overhead per access log line).
         merged = (
-            _HAPROXY_PARSE_JSON.strip()
+            _COREX_PARSE_JSON.strip()
             + "\n"
             + _DECODE_JA4.strip()
             + "\n"
             + _DECODE_REQ_FP.strip()
             + "\n"
-            + _HAPROXY_FINALIZE.strip()
+            + _COREX_FINALIZE.strip()
             + "\n"
         )
         parts.append(
-            "[transforms.haproxy_finalize]\n"
+            "[transforms.corex_finalize]\n"
             'type = "remap"\n'
             'inputs = ["corex_syslog"]\n'
             f"source = '''{merged}'''\n"
@@ -807,7 +783,7 @@ def _transform_blocks(sources: dict[str, bool]) -> str:
         parts.append(
             "[transforms.page_protect_filter]\n"
             'type = "filter"\n'
-            'inputs = ["haproxy_finalize"]\n'
+            'inputs = ["corex_finalize"]\n'
             "condition = '''\n"
             '!(is_null(.csp_report) || .csp_report == "-" || .csp_report == "") '
             '|| !(is_null(.asset_beacon) || .asset_beacon == "-" || .asset_beacon == "")\n'
@@ -963,8 +939,9 @@ def _render_sink_block(
 
     # Disk buffer on every sink — Vector's default is a small memory buffer
     # that applies backpressure to the source as soon as the downstream is
-    # slow (e.g. an OpenSearch blip fills the HAProxy log ring and forces
-    # dropped lines). A disk buffer + when_full=block lets Vector wait out
+    # slow (e.g. an OpenSearch blip — with a memory buffer Vector stops
+    # draining the UDP syslog socket and the kernel starts dropping
+    # datagrams). A disk buffer + when_full=block lets Vector wait out
     # the blip instead. Buffers live under data_dir (/vector-data volume).
     buffer_type = str(_opt(options, f"buffer_type_{source}", "buffer_type", default="disk")).lower()
     buf = [f"[sinks.{block}.buffer]", f"type = {_toml_str(buffer_type)}"]
@@ -991,7 +968,7 @@ def generate_vector_toml(db: Session) -> tuple[str, list[str]]:
     secrets: list[str] = []
     parts = [
         "# Generated by coreX Manager — do not edit",
-        "# Vector log pipeline (sources: coreX/HAProxy, WAF/policy-agent, MCP Gateway)",
+        "# Vector log pipeline (sources: coreX/Angie, WAF/policy-agent, MCP Gateway)",
         'data_dir = "/vector-data"',
         "",
     ]

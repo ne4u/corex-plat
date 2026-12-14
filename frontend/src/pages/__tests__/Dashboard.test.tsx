@@ -15,7 +15,12 @@ vi.mock('../../services/api', () => ({
     valkey: { available: true },
     docker: { available: true, error: null },
     geoip: { country_db_exists: true, city_db_exists: false, asn_db_exists: true },
+    vector: { available: true, running: true },
     policy_agent: { enabled: true, available: true, bundle_version: null },
+    mcp: {
+      gateway: { available: true, error: null },
+      servers: { total: 1, healthy: 1, unhealthy: 0, unknown: 0 },
+    },
   } })),
   cache: {
     metrics: vi.fn(() => Promise.resolve({ data: { summary: { total_bandwidth_saved: 0 } } })),
@@ -43,5 +48,17 @@ describe('Dashboard', () => {
   test('renders dashboard title and stat cards', async () => {
     renderDashboard()
     await waitFor(() => expect(screen.getByText('Dashboard')).toBeInTheDocument())
+  })
+
+  test('system health rows use standardized Available status', async () => {
+    renderDashboard()
+    await waitFor(() => expect(screen.getByText('Vector')).toBeInTheDocument())
+    // Every service row — including Vector and the MCP Servers aggregate —
+    // uses the same Available terminology, never Running/healthy.
+    expect(screen.queryByText('Running')).not.toBeInTheDocument()
+    expect(screen.queryByText(/healthy/)).not.toBeInTheDocument()
+    expect(screen.getByText('1/1 Available')).toBeInTheDocument()
+    const vectorRow = screen.getByText('Vector').parentElement
+    expect(vectorRow).toHaveTextContent('Available')
   })
 })

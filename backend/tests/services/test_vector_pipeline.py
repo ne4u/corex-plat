@@ -115,16 +115,17 @@ def test_corex_source_and_transforms(db):
     assert "[sources.corex_syslog]" in toml_text
     assert 'mode = "udp"' in toml_text
     assert 'address = "0.0.0.0:601"' in toml_text
-    assert "[transforms.haproxy_finalize]" in toml_text
-    assert "[transforms.haproxy_parse_json]" not in toml_text
+    assert "[transforms.corex_finalize]" in toml_text
+    assert "[transforms.corex_parse_json]" not in toml_text
     assert "[transforms.decode_ja4]" not in toml_text
     assert "[transforms.decode_req_fp]" not in toml_text
     # VRL content is preserved inside the merged remap
     assert "parse_json(.message)" in toml_text
     assert '.corex_source = "corex"' in toml_text
-    # Internal HAProxy log fallback parsing (SSL handshake errors, etc.)
-    assert "haproxy_internal" in toml_text
-    assert "parse_regex(raw" in toml_text
+    # Angie's ts is ISO-8601 ($time_iso8601) — must parse with %+, not the
+    # legacy HAProxy %d/%b/%Y format.
+    assert 'parse_timestamp(ts_raw, format: "%+")' in toml_text
+    assert "haproxy" not in toml_text.lower()
 
 
 def test_unique_id_ipv6_decode_present(db):
@@ -162,7 +163,7 @@ def test_multiple_sinks_same_source(db):
     toml_text, _ = vp.generate_vector_toml(db)
     assert "[sinks.s3_corex]" in toml_text
     assert "[sinks.dd_corex]" in toml_text
-    assert 'inputs = ["haproxy_finalize"]' in toml_text
+    assert 'inputs = ["corex_finalize"]' in toml_text
 
 
 def test_disabled_sink_excluded(db):
@@ -285,7 +286,7 @@ def test_staging_uses_enabled_transform(db):
     _make_sink(db, options={"bucket": "b", "region": "r"})
     toml_text, _ = vp.generate_staging_sink_toml(db, "aws_s3", "corex", {"bucket": "b", "region": "r"}, False)
     assert "[sources.corex_syslog]" in toml_text
-    assert 'inputs = ["haproxy_finalize"]' in toml_text
+    assert 'inputs = ["corex_finalize"]' in toml_text
     assert "demo_logs" not in toml_text
 
 

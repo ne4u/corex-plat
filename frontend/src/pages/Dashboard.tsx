@@ -274,8 +274,8 @@ export default function Dashboard() {
               <HealthRow
                 label={t('pages:dashboard.healthChecks.vector')}
                 ok={health.vector?.running}
-                okText={t('pages:dashboard.healthChecks.running')}
-                failText={health.vector?.error || t('pages:dashboard.healthChecks.notRunning')}
+                okText={t('pages:dashboard.healthChecks.available')}
+                failText={health.vector?.error || t('pages:dashboard.healthChecks.notAvailable')}
                 onRestart={() => restartSvc('vector', t('pages:dashboard.healthChecks.vector'))}
                 restarting={restarting['vector']}
                 restartLabel={t('pages:dashboard.healthChecks.restart')}
@@ -308,11 +308,11 @@ export default function Dashboard() {
                   ) : (
                     <span className={`flex items-center gap-1.5 text-xs font-medium ${health.mcp.servers.unhealthy > 0 ? 'text-red-400' : 'text-emerald-400'}`}>
                       {health.mcp.servers.unhealthy > 0 ? <XCircle className="w-4 h-4" /> : <CheckCircle className="w-4 h-4" />}
-                      {t('pages:dashboard.healthChecks.mcpHealthyOfTotal', {
+                      {t('pages:dashboard.healthChecks.mcpAvailableOfTotal', {
                         healthy: health.mcp.servers.healthy,
                         total: health.mcp.servers.total,
                       })}
-                      {health.mcp.servers.unhealthy > 0 && ` · ${t('pages:dashboard.healthChecks.mcpUnhealthyCount', { count: health.mcp.servers.unhealthy })}`}
+                      {health.mcp.servers.unhealthy > 0 && ` · ${t('pages:dashboard.healthChecks.mcpUnavailableCount', { count: health.mcp.servers.unhealthy })}`}
                     </span>
                   )}
                   <span className="w-6 h-6" aria-hidden="true" />
