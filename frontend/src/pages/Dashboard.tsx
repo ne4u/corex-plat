@@ -300,45 +300,54 @@ export default function Dashboard() {
               />
               <div className="flex items-center justify-between py-1">
                 <span className="text-sm text-secondary-foreground">{t('pages:dashboard.healthChecks.mcpServers')}</span>
-                {!health.mcp?.servers || health.mcp.servers.total === 0 ? (
-                  <span className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-                    {t('pages:dashboard.healthChecks.mcpNoServers')}
-                  </span>
-                ) : (
-                  <span className={`flex items-center gap-1.5 text-xs font-medium ${health.mcp.servers.unhealthy > 0 ? 'text-red-400' : 'text-emerald-400'}`}>
-                    {health.mcp.servers.unhealthy > 0 ? <XCircle className="w-4 h-4" /> : <CheckCircle className="w-4 h-4" />}
-                    {t('pages:dashboard.healthChecks.mcpHealthyOfTotal', {
-                      healthy: health.mcp.servers.healthy,
-                      total: health.mcp.servers.total,
-                    })}
-                    {health.mcp.servers.unhealthy > 0 && ` · ${t('pages:dashboard.healthChecks.mcpUnhealthyCount', { count: health.mcp.servers.unhealthy })}`}
-                  </span>
-                )}
+                <span className="flex items-center gap-2">
+                  {!health.mcp?.servers || health.mcp.servers.total === 0 ? (
+                    <span className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                      {t('pages:dashboard.healthChecks.mcpNoServers')}
+                    </span>
+                  ) : (
+                    <span className={`flex items-center gap-1.5 text-xs font-medium ${health.mcp.servers.unhealthy > 0 ? 'text-red-400' : 'text-emerald-400'}`}>
+                      {health.mcp.servers.unhealthy > 0 ? <XCircle className="w-4 h-4" /> : <CheckCircle className="w-4 h-4" />}
+                      {t('pages:dashboard.healthChecks.mcpHealthyOfTotal', {
+                        healthy: health.mcp.servers.healthy,
+                        total: health.mcp.servers.total,
+                      })}
+                      {health.mcp.servers.unhealthy > 0 && ` · ${t('pages:dashboard.healthChecks.mcpUnhealthyCount', { count: health.mcp.servers.unhealthy })}`}
+                    </span>
+                  )}
+                  <span className="w-6 h-6" aria-hidden="true" />
+                </span>
               </div>
               <div className="pt-2 border-t border-border">
                 <p className="text-xs text-muted-foreground mb-2">{t('pages:dashboard.healthChecks.geoipDatabases')}</p>
-                <div className="grid grid-cols-3 gap-2">
-                  <HealthRow
-                    label={t('pages:dashboard.healthChecks.countryDb')}
-                    ok={health.geoip?.country_db_exists}
-                    okText={t('pages:dashboard.healthChecks.available')}
-                    failText={t('pages:dashboard.healthChecks.notAvailable')}
-                    compact
-                  />
-                  <HealthRow
-                    label={t('pages:dashboard.healthChecks.cityDb')}
-                    ok={health.geoip?.city_db_exists}
-                    okText={t('pages:dashboard.healthChecks.available')}
-                    failText={t('pages:dashboard.healthChecks.notAvailable')}
-                    compact
-                  />
-                  <HealthRow
-                    label={t('pages:dashboard.healthChecks.asnDb')}
-                    ok={health.geoip?.asn_db_exists}
-                    okText={t('pages:dashboard.healthChecks.available')}
-                    failText={t('pages:dashboard.healthChecks.notAvailable')}
-                    compact
-                  />
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div className="rounded-md border border-border bg-muted/30 px-3 py-2">
+                    <HealthRow
+                      label={t('pages:dashboard.healthChecks.countryDb')}
+                      ok={health.geoip?.country_db_exists}
+                      okText={t('pages:dashboard.healthChecks.available')}
+                      failText={t('pages:dashboard.healthChecks.notAvailable')}
+                      compact
+                    />
+                  </div>
+                  <div className="rounded-md border border-border bg-muted/30 px-3 py-2">
+                    <HealthRow
+                      label={t('pages:dashboard.healthChecks.cityDb')}
+                      ok={health.geoip?.city_db_exists}
+                      okText={t('pages:dashboard.healthChecks.available')}
+                      failText={t('pages:dashboard.healthChecks.notAvailable')}
+                      compact
+                    />
+                  </div>
+                  <div className="rounded-md border border-border bg-muted/30 px-3 py-2">
+                    <HealthRow
+                      label={t('pages:dashboard.healthChecks.asnDb')}
+                      ok={health.geoip?.asn_db_exists}
+                      okText={t('pages:dashboard.healthChecks.available')}
+                      failText={t('pages:dashboard.healthChecks.notAvailable')}
+                      compact
+                    />
+                  </div>
                 </div>
               </div>
             </div>
@@ -440,13 +449,13 @@ function HealthRow({
     <div className={`flex items-center justify-between ${compact ? '' : 'py-1'}`}>
       <span className="text-sm text-secondary-foreground">{label}</span>
       <span className="flex items-center gap-2">
-        <span className={`flex items-center gap-1.5 text-xs font-medium ${isOk ? 'text-emerald-400' : 'text-red-400'}`}>
+        <span className={`flex items-center gap-1.5 text-xs font-medium ${compact ? '' : 'min-w-28 whitespace-nowrap'} ${isOk ? 'text-emerald-400' : 'text-red-400'}`}>
           {isOk ? <CheckCircle className="w-4 h-4" /> : <XCircle className="w-4 h-4" />}
           {isOk ? okText : failText}
         </span>
-        {onRestart && (
+        {onRestart ? (
           <button
-            className={`p-1 rounded hover:bg-primary/10 ${isOk ? 'text-muted-foreground' : 'text-red-400'} disabled:opacity-50`}
+            className={`w-6 h-6 flex items-center justify-center rounded hover:bg-primary/10 ${isOk ? 'text-muted-foreground' : 'text-red-400'} disabled:opacity-50`}
             onClick={onRestart}
             disabled={restarting}
             title={restartLabel}
@@ -454,6 +463,8 @@ function HealthRow({
           >
             <RotateCw className={`w-3.5 h-3.5 ${restarting ? 'animate-spin' : ''}`} />
           </button>
+        ) : (
+          !compact && <span className="w-6 h-6" aria-hidden="true" />
         )}
       </span>
     </div>
