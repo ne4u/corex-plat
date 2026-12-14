@@ -623,11 +623,17 @@ def _req_fp(db: Session) -> dict[str, Any]:
     }
 
 
+def _absolute_fs_path(value: str | None) -> str | None:
+    if not value:
+        return None
+    return value if os.path.isabs(value) else os.path.abspath(value)
+
+
 def _geoip_dbs() -> dict[str, Any]:
     return {
-        "country": getattr(settings, "GEOIP_DB_PATH", None),
-        "city": getattr(settings, "GEOIP_CITY_DB_PATH", None),
-        "asn": getattr(settings, "ASN_DB_PATH", None),
+        "country": _absolute_fs_path(getattr(settings, "GEOIP_DB_PATH", None)),
+        "city": _absolute_fs_path(getattr(settings, "GEOIP_CITY_DB_PATH", None)),
+        "asn": _absolute_fs_path(getattr(settings, "ASN_DB_PATH", None)),
     }
 
 
