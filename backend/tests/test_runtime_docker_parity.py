@@ -173,6 +173,48 @@ class TestDockerRuntimeAgentRestart:
         assert result is False
 
 
+class TestDockerRuntimeStoppedContainerRestart:
+    """Stopped containers must remain visible to service restart lookups."""
+
+    def test_restart_service_restarts_stopped_policy_agent(self, mock_docker_sdk):
+        mock_docker, mock_client, mock_container = mock_docker_sdk
+
+        stopped_container = MagicMock()
+        stopped_container.name = "corex_policy-agent_1"
+        stopped_container.labels = {"com.docker.compose.service": "policy-agent"}
+        stopped_container.status = "exited"
+        mock_client.containers.list.return_value = [stopped_container]
+
+        from app.services.runtime.docker_runtime import DockerRuntime
+
+        rt = DockerRuntime()
+        ok, message = rt.restart_service("policy-agent")
+
+        assert ok is True
+        assert message == ""
+        mock_client.containers.list.assert_called_with(all=True)
+        stopped_container.restart.assert_called_once_with(timeout=10)
+
+    def test_restart_service_restarts_stopped_vector(self, mock_docker_sdk):
+        mock_docker, mock_client, mock_container = mock_docker_sdk
+
+        stopped_container = MagicMock()
+        stopped_container.name = "corex_vector_1"
+        stopped_container.labels = {"com.docker.compose.service": "vector"}
+        stopped_container.status = "exited"
+        mock_client.containers.list.return_value = [stopped_container]
+
+        from app.services.runtime.docker_runtime import DockerRuntime
+
+        rt = DockerRuntime()
+        ok, message = rt.restart_service("vector")
+
+        assert ok is True
+        assert message == ""
+        mock_client.containers.list.assert_called_with(all=True)
+        stopped_container.restart.assert_called_once_with(timeout=10)
+
+
 class TestDockerRuntimeHealth:
     """Verify DockerRuntime health/describe methods."""
 

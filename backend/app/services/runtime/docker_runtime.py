@@ -186,7 +186,7 @@ class DockerRuntime(RuntimeBackend):
         """Locate the policy-agent container by compose service label or name."""
         name = _agent_container_name()
         try:
-            for container in client.containers.list():
+            for container in client.containers.list(all=True):
                 labels = container.labels or {}
                 if labels.get("com.docker.compose.service") == "policy-agent":
                     return container
@@ -205,7 +205,7 @@ class DockerRuntime(RuntimeBackend):
         """Locate the vector container by compose service label or name."""
         name = os.environ.get("VECTOR_CONTAINER_NAME", getattr(settings, "VECTOR_CONTAINER_NAME", "vector"))
         try:
-            for container in client.containers.list():
+            for container in client.containers.list(all=True):
                 labels = container.labels or {}
                 if labels.get("com.docker.compose.service") == "vector":
                     return container
