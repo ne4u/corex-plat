@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use tracing::debug;
 use xngin_rs::{AgentHandler, Request, Verdict};
 
-use crate::config::PolicyBundle;
+use crate::config::{PolicyBundle, RateLimitCfg};
 use crate::modules::armor::{Armor, ArmorData};
 use crate::modules::captcha::{Captcha, Challenge};
 
@@ -35,7 +35,8 @@ use crate::modules::geoip::GeoIp;
 use crate::modules::lists::Lists;
 use crate::modules::page_protect::{PageProtect, PageProtectState};
 use crate::modules::ratelimit::{Ns, RateDecision, RateLimiter};
-use crate::modules::rules::{src_ip, RuleEngine, RuleHit, Rules};
+use crate::modules::risk::CompiledRisk;
+use crate::modules::rules::{src_ip, PreparedAst, RuleEngine, RuleHit, Rules};
 use crate::modules::state::{SharedState, StateEvent};
 use crate::modules::transforms::{self, Transforms};
 use crate::modules::waf::Waf;
@@ -87,9 +88,30 @@ pub(crate) struct RuntimeBundle {
     pub(crate) transforms: Transforms,
     pub(crate) page_protect: PageProtect,
     pub(crate) rules: Rules,
+    pub(crate) risk: CompiledRisk,
+    pub(crate) rate_limits: Vec<RuntimeRateLimit>,
     pub(crate) shared: Option<SharedState>,
     pub(crate) has_waf_bypass_rules: bool,
     pub(crate) prober_handles: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+}
+
+pub(crate) struct RuntimeRateLimit {
+    cfg: RateLimitCfg,
+    advanced_gate: Option<PreparedAst>,
+}
+
+impl RuntimeRateLimit {
+    fn load(cfg: &RateLimitCfg) -> Self {
+        let advanced_gate = if cfg.limit_type == crate::config::LimitType::Advanced {
+            cfg.expression_ast.as_ref().map(PreparedAst::compile)
+        } else {
+            None
+        };
+        Self {
+            cfg: cfg.clone(),
+            advanced_gate,
+        }
+    }
 }
 
 fn has_waf_bypass_rules(bundle: &PolicyBundle) -> bool {
@@ -126,6 +148,8 @@ impl PolicyAgent {
         });
         let has_waf_bypass = has_waf_bypass_rules(&bundle);
         let rules = Rules::load(&bundle.security_rules);
+        let risk = CompiledRisk::load(&bundle.risk);
+        let rate_limits = bundle.rate_limits.iter().map(RuntimeRateLimit::load).collect();
         let rt = Arc::new(RuntimeBundle {
             waf: Waf::load(&bundle)?,
             lists: Lists::load(&bundle),
@@ -143,6 +167,8 @@ impl PolicyAgent {
                 shared.clone(),
             ),
             rules,
+            risk,
+            rate_limits,
             shared,
             has_waf_bypass_rules: has_waf_bypass,
             prober_handles: Mutex::new(crate::modules::prober::spawn(
@@ -330,6 +356,8 @@ impl PolicyAgent {
             crate::modules::state::ValkeyClient::feature_client_from_state_cfg(&bundle.state_store)
         });
         let rules = Rules::load(&bundle.security_rules);
+        let risk = CompiledRisk::load(&bundle.risk);
+        let rate_limits = bundle.rate_limits.iter().map(RuntimeRateLimit::load).collect();
         let rt = Arc::new(RuntimeBundle {
             waf: Waf::load_reusing(&bundle, Some(&previous.waf))?,
             lists: Lists::load(&bundle),
@@ -347,6 +375,8 @@ impl PolicyAgent {
                 shared.clone(),
             ),
             rules,
+            risk,
+            rate_limits,
             shared,
             has_waf_bypass_rules: has_waf_bypass,
             prober_handles: Mutex::new(crate::modules::prober::spawn(
@@ -857,7 +887,6 @@ fn tag_edge(mut v: Verdict, uid: &str) -> Verdict {
 impl PolicyAgent {
     async fn decide_request(&self, req: &Request) -> Verdict {
         let rt = self.snapshot();
-        let bundle = &rt.raw;
         let listener = Self::listener_id(req);
         let mut skip_ratelimit = false;
         let mut skip_waf = false;
@@ -1060,12 +1089,7 @@ impl PolicyAgent {
             beacon_trusted,
         };
         let risk_outcome = if rt.raw.risk.enabled {
-            Some(crate::modules::risk::compute(
-                req,
-                &ctx,
-                &rt.raw.risk,
-                listener,
-            ))
+            Some(rt.risk.compute(req, &ctx, listener))
         } else {
             None
         };
@@ -1192,7 +1216,8 @@ impl PolicyAgent {
         //    Strict Valkey checks stay sequential so earlier exemptions /
         //    bans / blocks do not charge later counters.
         if !skip_ratelimit {
-            'rl: for cfg in &bundle.rate_limits {
+            'rl: for runtime_limit in &rt.rate_limits {
+                let cfg = &runtime_limit.cfg;
                 if !rl_in_scope(cfg, listener, req) {
                     continue;
                 }
@@ -1200,11 +1225,9 @@ impl PolicyAgent {
                 if key.is_empty() {
                     continue;
                 }
-                if cfg.limit_type == crate::config::LimitType::Advanced {
-                    if let Some(ast) = &cfg.expression_ast {
-                        if !crate::modules::rules::eval_ast(ast, req, &ctx, false) {
-                            continue;
-                        }
+                if let Some(gate) = &runtime_limit.advanced_gate {
+                    if !gate.eval(req, &ctx, false) {
+                        continue;
                     }
                 }
                 let ban_key = format!("rlb:{}:{key}", cfg.name);
@@ -1441,7 +1464,8 @@ impl PolicyAgent {
         listener: Option<i64>,
         armor: Option<&ArmorData>,
     ) {
-        for cfg in &rt.raw.rate_limits {
+        for runtime_limit in &rt.rate_limits {
+            let cfg = &runtime_limit.cfg;
             if cfg.limit_type != crate::config::LimitType::Waf || !rl_in_scope(cfg, listener, req) {
                 continue;
             }
@@ -1499,7 +1523,8 @@ impl PolicyAgent {
         listener: Option<i64>,
         armor: Option<&ArmorData>,
     ) -> Option<Verdict> {
-        for cfg in &rt.raw.rate_limits {
+        for runtime_limit in &rt.rate_limits {
+            let cfg = &runtime_limit.cfg;
             if cfg.limit_type != crate::config::LimitType::Waf || !rl_in_scope(cfg, listener, req) {
                 continue;
             }
@@ -1621,7 +1646,8 @@ impl PolicyAgent {
         // the request-time deny check trips on later requests.
         let status: Option<u32> = req.get("status").and_then(|s| s.parse().ok());
         if let Some(status) = status {
-            for cfg in &bundle.rate_limits {
+            for runtime_limit in &rt.rate_limits {
+                let cfg = &runtime_limit.cfg;
                 if cfg.limit_type != crate::config::LimitType::ResponseCode
                     || !rl_in_scope(cfg, listener, req)
                 {
@@ -2105,5 +2131,102 @@ mod tests {
         let b = Arc::new(PolicyAgent::new(local_b, None).expect("agent b"));
         assert_eq!(a.handle(&http_request()).await.action, "allow");
         assert_eq!(b.handle(&http_request()).await.action, "allow");
+    }
+
+    fn regex_gate_bundle() -> PolicyBundle {
+        const RISK_PATTERN: &str = "^(?:GET|precompile-risk-counter-probe)$";
+        const RATE_PATTERN: &str = "^(?:GET|precompile-rate-counter-probe)$";
+        PolicyBundle {
+            risk: crate::config::RiskCfg {
+                enabled: true,
+                rulesets: vec!["default".into()],
+                rules: vec![crate::config::RiskRuleCfg {
+                    name: "regex-risk".into(),
+                    ruleset: "default".into(),
+                    points: 1,
+                    enabled: true,
+                    expression_ast: json!({
+                        "type": "compare",
+                        "field": "http.request.method",
+                        "op": "~",
+                        "value": RISK_PATTERN,
+                    }),
+                    ..Default::default()
+                }],
+            },
+            rate_limits: vec![RateLimitCfg {
+                enabled: true,
+                name: "advanced-regex".into(),
+                limit_type: crate::config::LimitType::Advanced,
+                events: 0,
+                window_secs: 60,
+                action: "log".into(),
+                expression_ast: Some(json!({
+                    "type": "compare",
+                    "field": "http.request.method",
+                    "op": "~",
+                    "value": RATE_PATTERN,
+                })),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn risk_and_advanced_rate_regexes_compile_only_on_bundle_load() {
+        const RISK_PATTERN: &str = "^(?:GET|precompile-risk-counter-probe)$";
+        const RATE_PATTERN: &str = "^(?:GET|precompile-rate-counter-probe)$";
+        let count = crate::modules::rules::regex_compile_count_for;
+
+        let agent = PolicyAgent::new(regex_gate_bundle(), None).unwrap();
+        let after_new_risk = count(RISK_PATTERN);
+        let after_new_rate = count(RATE_PATTERN);
+        assert!(after_new_risk.0 > 0 && after_new_risk.1 > 0);
+        assert!(after_new_rate.0 > 0 && after_new_rate.1 > 0);
+
+        agent.reload(regex_gate_bundle()).unwrap();
+        let after_reload_risk = count(RISK_PATTERN);
+        let after_reload_rate = count(RATE_PATTERN);
+        assert!(after_reload_risk.0 > after_new_risk.0);
+        assert!(after_reload_risk.1 > after_new_risk.1);
+        assert!(after_reload_rate.0 > after_new_rate.0);
+        assert!(after_reload_rate.1 > after_new_rate.1);
+
+        let req = http_request();
+        for _ in 0..64 {
+            assert_eq!(agent.handle(&req).await.action, "allow");
+        }
+        assert_eq!(after_reload_risk, count(RISK_PATTERN));
+        assert_eq!(after_reload_rate, count(RATE_PATTERN));
+    }
+
+    #[tokio::test]
+    async fn advanced_rate_limit_gate_controls_whether_counter_fires() {
+        let mut bundle = PolicyBundle::default();
+        bundle.rate_limits.push(RateLimitCfg {
+            enabled: true,
+            name: "advanced-post-only".into(),
+            limit_type: crate::config::LimitType::Advanced,
+            events: 0,
+            window_secs: 60,
+            action: "block".into(),
+            expression_ast: Some(json!({
+                "type": "compare",
+                "field": "http.request.method",
+                "op": "=",
+                "value": "POST",
+            })),
+            ..Default::default()
+        });
+        let agent = PolicyAgent::new(bundle, None).unwrap();
+
+        assert_eq!(agent.handle(&http_request()).await.action, "allow");
+        let mut post = http_request();
+        post.fields
+            .insert("method".into(), Value::Str("POST".into()));
+        let verdict = agent.handle(&post).await;
+        assert_eq!(verdict.action, "deny");
+        assert_eq!(verdict.status, Some(429));
     }
 }

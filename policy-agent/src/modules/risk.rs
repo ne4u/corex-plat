@@ -6,7 +6,7 @@
 //! `http.request.param_count`, `http.request.user_agent_length` arms in
 //! rules.rs) — same inputs, no separate capture pass needed.
 //!
-//! `risk_compute` becomes `compute()`: each rule's expression_ast is
+//! `risk_compute` becomes `CompiledRisk::compute()`: each rule's expression_ast is
 //! evaluated through the SAME engine security rules use (the old emit ran
 //! `security_rules.translate` on risk expressions — one language), points
 //! summed per ruleset, clamped [0,99], hit_density =
@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use xngin_rs::Request;
 
 use crate::config::{RiskCfg, RiskRuleCfg};
-use crate::modules::rules::RuleCtx;
+use crate::modules::rules::{PreparedAst, RuleCtx};
 
 /// Per-request computed scores — read back by the rules evaluator as
 /// `risk.score` / `risk.<slug>.*` fields and surfaced as verdict vars.
@@ -74,61 +74,95 @@ impl RiskOutcome {
     }
 }
 
-/// Evaluate every listener-scoped enabled rule's AST, sum points per
-/// ruleset. `ctx` must carry armor + geoip (risk expressions reference
-/// fingerprint/geoip fields; `ctx.risk` stays None — rules can't
-/// reference their own score).
-pub fn compute(req: &Request, ctx: &RuleCtx<'_>, cfg: &RiskCfg, listener: Option<i64>) -> RiskOutcome {
-    let mut out = RiskOutcome::default();
-    // total_enabled counts enabled rules across the WHOLE table — the
-    // Lua did `rule.enabled ~= false` with no listener scoping, so a
-    // rule scoped elsewhere still dilutes hit_density here (parity).
-    let mut total_enabled: HashMap<String, i64> = HashMap::new();
-    for slug in &cfg.rulesets {
-        total_enabled.insert(slug.clone(), 0);
-    }
-    for rule in &cfg.rules {
-        if rule.enabled {
-            *total_enabled.entry(rule.ruleset.clone()).or_insert(0) += 1;
-        }
-    }
+/// Risk configuration with rule expressions compiled once at bundle load.
+pub(crate) struct CompiledRisk {
+    rulesets: Vec<String>,
+    rules: Vec<CompiledRiskRule>,
+    total_enabled: HashMap<String, i64>,
+}
 
-    for rule in &cfg.rules {
-        if !matches(rule, listener) {
-            continue;
+struct CompiledRiskRule {
+    cfg: RiskRuleCfg,
+    expression: PreparedAst,
+}
+
+impl CompiledRisk {
+    pub(crate) fn load(cfg: &RiskCfg) -> Self {
+        // total_enabled counts enabled rules across the WHOLE table — the
+        // Lua did `rule.enabled ~= false` with no listener scoping, so a
+        // rule scoped elsewhere still dilutes hit_density here (parity).
+        let mut total_enabled: HashMap<String, i64> = HashMap::new();
+        for slug in &cfg.rulesets {
+            total_enabled.insert(slug.clone(), 0);
         }
-        if !crate::modules::rules::eval_ast(&rule.expression_ast, req, ctx, false) {
-            continue;
-        }
-        let slug = rule.ruleset.clone();
-        *out.scores.entry(slug.clone()).or_insert(0) += rule.points;
-        *out.counts.entry(slug.clone()).or_insert(0) += 1;
-        if rule.log && !rule.name.is_empty() {
-            let h = out.hits.entry(slug).or_default();
-            if !h.is_empty() {
-                h.push(',');
+        for rule in &cfg.rules {
+            if rule.enabled {
+                *total_enabled.entry(rule.ruleset.clone()).or_insert(0) += 1;
             }
-            h.push_str(&rule.name);
+        }
+        let rules = cfg
+            .rules
+            .iter()
+            .map(|rule| CompiledRiskRule {
+                cfg: rule.clone(),
+                expression: PreparedAst::compile(&rule.expression_ast),
+            })
+            .collect();
+        Self {
+            rulesets: cfg.rulesets.clone(),
+            rules,
+            total_enabled,
         }
     }
 
-    for score in out.scores.values_mut() {
-        *score = (*score).clamp(0, 99);
+    /// Evaluate every listener-scoped enabled rule's AST, sum points per
+    /// ruleset. `ctx` must carry armor + geoip (risk expressions reference
+    /// fingerprint/geoip fields; `ctx.risk` stays None — rules can't
+    /// reference their own score).
+    pub(crate) fn compute(
+        &self,
+        req: &Request,
+        ctx: &RuleCtx<'_>,
+        listener: Option<i64>,
+    ) -> RiskOutcome {
+        let mut out = RiskOutcome::default();
+        for rule in &self.rules {
+            if !matches(&rule.cfg, listener) {
+                continue;
+            }
+            if !rule.expression.eval(req, ctx, false) {
+                continue;
+            }
+            let slug = rule.cfg.ruleset.clone();
+            *out.scores.entry(slug.clone()).or_insert(0) += rule.cfg.points;
+            *out.counts.entry(slug.clone()).or_insert(0) += 1;
+            if rule.cfg.log && !rule.cfg.name.is_empty() {
+                let h = out.hits.entry(slug).or_default();
+                if !h.is_empty() {
+                    h.push(',');
+                }
+                h.push_str(&rule.cfg.name);
+            }
+        }
+
+        for score in out.scores.values_mut() {
+            *score = (*score).clamp(0, 99);
+        }
+        for slug in &self.rulesets {
+            let count = out.counts.get(slug).copied().unwrap_or(0);
+            let total = self.total_enabled.get(slug).copied().unwrap_or(0);
+            let density = if total > 0 {
+                ((count as f64 / total as f64) * 100.0 + 0.5).floor() as i64
+            } else {
+                0
+            };
+            out.density.insert(slug.clone(), density);
+            out.scores.entry(slug.clone()).or_insert(0);
+            out.counts.entry(slug.clone()).or_insert(0);
+            out.hits.entry(slug.clone()).or_default();
+        }
+        out
     }
-    for slug in &cfg.rulesets {
-        let count = out.counts.get(slug).copied().unwrap_or(0);
-        let total = total_enabled.get(slug).copied().unwrap_or(0);
-        let density = if total > 0 {
-            ((count as f64 / total as f64) * 100.0 + 0.5).floor() as i64
-        } else {
-            0
-        };
-        out.density.insert(slug.clone(), density);
-        out.scores.entry(slug.clone()).or_insert(0);
-        out.counts.entry(slug.clone()).or_insert(0);
-        out.hits.entry(slug.clone()).or_default();
-    }
-    out
 }
 
 /// emit_risk_scoring phase-2 parity — the flag line was only emitted
@@ -205,7 +239,9 @@ mod tests {
         let lists = Lists::load(&Default::default());
         let geo = GeoIp::load(&Default::default());
         let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false };
-        let out = compute(&req("POST"), &c, &cfg(), Some(1));
+        let cfg = cfg();
+        let compiled = CompiledRisk::load(&cfg);
+        let out = compiled.compute(&req("POST"), &c, Some(1));
         // default: h2 (15) hit; the disabled rule neither evaluates nor
         // counts in total_enabled → density 100. api: api-plus 40 hit,
         // other-listener skipped by scope yet still enabled → 1/2 → 50.
