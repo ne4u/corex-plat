@@ -433,10 +433,10 @@ impl Default for RiskRuleCfg {
 }
 
 /// Request fingerprint — the old is_req_fp_body / is_req_fp_body_oversize
-/// ACL parity. The engine always captures request bodies (xngin_body_inspect
-/// is needed by the WAF, detokenization, and CSP report capture anyway);
-/// these flags only gate the fingerprint's body-param extraction step.
-/// Field names match backend/app/services/policy_agent.py::_req_fp.
+/// ACL parity. Request-body capture can be enabled by req_fp parsing or
+/// other consumers; these flags only gate the fingerprint's body-param
+/// extraction step. Field names match
+/// backend/app/services/policy_agent.py::_req_fp.
 #[derive(Debug, Deserialize)]
 #[serde(default)]
 pub struct ReqFpCfg {

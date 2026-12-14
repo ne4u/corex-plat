@@ -10,6 +10,7 @@ from ..schemas.backends import (
     ServerCreate,
     ServerUpdate,
 )
+from .sticky_affinity import validate_sticky_affinity
 
 
 def list_backends(db: Session):
@@ -31,11 +32,12 @@ def _validate_backend(backend: dict) -> None:
     stick_table_type = backend.get("stick_table_type") or "ip"
     cookie_name = backend.get("cookie_name")
 
-    if sticky_sessions:
-        if not cookie_name:
-            raise ValueError("cookie_name is required when sticky_sessions is enabled")
-        if protocol == "tcp":
-            raise ValueError("sticky_sessions is only supported for HTTP-based protocols")
+    validate_sticky_affinity(
+        enabled=sticky_sessions,
+        protocol=protocol,
+        cookie_name=cookie_name,
+        options=backend.get("options") or {},
+    )
 
     if stick_table and stick_table_type == "cookie":
         if not cookie_name:

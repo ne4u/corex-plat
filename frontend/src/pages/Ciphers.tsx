@@ -1,10 +1,11 @@
 import React, { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Pencil, Trash2 } from 'lucide-react'
-import { ciphers } from '../services/api'
+import { ciphers, getErrorDetail } from '../services/api'
 import useApiList from '../hooks/useApiList'
 import Modal from '../components/Modal'
 import { IconButton } from '../components/ui'
+import { isValidCipherList } from './cipherValidation'
 
 const CIPHER_BASELINES: Record<string, string> = {
   modern: 'ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:DHE-RSA-AES128-GCM-SHA256:DHE-RSA-AES256-GCM-SHA384:DHE-RSA-CHACHA20-POLY1305',
@@ -27,18 +28,28 @@ export default function Ciphers() {
   const [editing, setEditing] = useState<number | null>(null)
   const initialForm = { name: '', baseline: 'modern', ciphers: defaultCiphers('modern'), min_tls_version: 'TLSv1.2', quantum_safe: false, hsts_enabled: true, hsts_max_age: 31536000, hsts_include_subdomains: true, hsts_preload: false }
   const [form, setForm] = useState<any>(initialForm)
+  const [formError, setFormError] = useState('')
 
-  const openAdd = () => { setEditing(null); setForm(initialForm); setOpen(true) }
-  const openEdit = (c: any) => { setEditing(c.id); setForm({ ...c }); setOpen(true) }
+  const openAdd = () => { setEditing(null); setForm(initialForm); setFormError(''); setOpen(true) }
+  const openEdit = (c: any) => { setEditing(c.id); setForm({ ...c }); setFormError(''); setOpen(true) }
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (editing) await ciphers.update(editing, form)
-    else await ciphers.create(form)
-    setForm(initialForm)
-    setEditing(null)
-    setOpen(false)
-    reload()
+    if (!isValidCipherList(form.ciphers || '')) {
+      setFormError(t('pages:ciphers.modal.ciphersInvalid'))
+      return
+    }
+    setFormError('')
+    try {
+      if (editing) await ciphers.update(editing, form)
+      else await ciphers.create(form)
+      setForm(initialForm)
+      setEditing(null)
+      setOpen(false)
+      reload()
+    } catch (err) {
+      setFormError(getErrorDetail(err, t('pages:ciphers.modal.saveFailed')))
+    }
   }
 
   return (
@@ -79,6 +90,7 @@ export default function Ciphers() {
             <label className="label">{t('pages:ciphers.modal.ciphers')}</label>
             <textarea className="input" rows={2} value={form.ciphers} onChange={e => setForm({ ...form, ciphers: e.target.value })} />
             <p className="text-xs text-muted-foreground mt-1">{t('pages:ciphers.modal.ciphersHint')}</p>
+            {formError && <p className="text-xs text-red-400 mt-1">{formError}</p>}
           </div>
           <div className="flex gap-4">
             <label className="flex items-center gap-2"><input type="checkbox" checked={form.quantum_safe} onChange={e => setForm({ ...form, quantum_safe: e.target.checked })} /> {t('pages:ciphers.modal.quantumSafe')}</label>

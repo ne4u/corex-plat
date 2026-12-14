@@ -30,7 +30,12 @@ export default function Backends() {
   const [serverPoolId, setServerPoolId] = useState<number | null>(null)
 
   const isTcp = form.protocol === 'tcp'
-  const cookieNameRequired = form.sticky_sessions || (form.stick_table && form.stick_table_type === 'cookie')
+  const stickyMode = form.options?.sticky_mode || 'cookie'
+  const cookieNameRequired = form.sticky_sessions && stickyMode === 'cookie'
+  const setBackendOption = (key: string, value: any) => setForm({ ...form, options: { ...(form.options || {}), [key]: value } })
+  const optionText = (key: string) => Array.isArray(form.options?.[key]) ? form.options[key].join('\n') : (form.options?.[key] || '')
+  const serverPool = activeBackend || items.find((b: any) => b.id === serverPoolId) || items.find((b: any) => b.id === serverForm.backend_id)
+  const serverPoolIsTcp = (serverPool?.protocol || serverPool?.mode) === 'tcp'
 
 
   // Cache configs (for the read-only cache badge column)
@@ -49,7 +54,7 @@ export default function Backends() {
     if (!activeBackend) return
     const updated = items.find((b: any) => b.id === activeBackend.id)
     if (updated) setActiveBackend(updated)
-  }, [items])
+  }, [items, activeBackend])
 
   const resetBackend = () => setForm(initialBackend)
   const resetServer = () => setServerForm(initialServer)
@@ -59,20 +64,12 @@ export default function Backends() {
 
   const submitBackend = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (form.sticky_sessions && !form.cookie_name) {
+    if (cookieNameRequired && !form.cookie_name) {
       alert(t('pages:backends.errors.cookieNameRequiredSticky'))
-      return
-    }
-    if (form.stick_table && form.stick_table_type === 'cookie' && !form.cookie_name) {
-      alert(t('pages:backends.errors.cookieNameRequiredStickTable'))
       return
     }
     if (form.protocol === 'tcp' && form.sticky_sessions) {
       alert(t('pages:backends.errors.stickyNotSupportedTcp'))
-      return
-    }
-    if (form.protocol === 'tcp' && form.stick_table && form.stick_table_type === 'cookie') {
-      alert(t('pages:backends.errors.cookieStickTableNotSupportedTcp'))
       return
     }
     const payload = { ...form, mode: form.protocol === 'tcp' ? 'tcp' : 'http' } as any
@@ -198,24 +195,15 @@ export default function Backends() {
               setForm({ ...form, ...updates })
             }}><option value="http">HTTP</option><option value="tcp">TCP</option><option value="grpc">gRPC</option><option value="jsonrpc">JSON-RPC</option><option value="fastcgi">FastCGI</option></select></div>
             <div><LabelWithTooltip tooltip={t('pages:backends.tooltips.fcgiApp')}>{t('pages:backends.modal.fcgiApp')}</LabelWithTooltip><select className="input" value={form.fcgi_app_id || ''} onChange={e => setForm({ ...form, fcgi_app_id: e.target.value ? Number(e.target.value) : null })}><option value="">{t('pages:backends.serverManager.none')}</option>{fcgiAppList.map((f: any) => <option key={f.id} value={f.id}>{f.name}</option>)}</select></div>
-            <div><LabelWithTooltip tooltip={t('pages:backends.tooltips.algorithm')}>{t('pages:backends.modal.algorithm')}</LabelWithTooltip><select className="input" value={form.algorithm} onChange={e => setForm({ ...form, algorithm: e.target.value })}><option>roundrobin</option><option>leastconn</option><option>source</option><option>uri</option><option>static-rr</option><option>random</option><option>first</option><option>hdr</option><option>url_param</option><option>rdp-cookie</option></select></div>
-            <div><LabelWithTooltip tooltip={t('pages:backends.tooltips.balanceArgs')}>{t('pages:backends.modal.balanceArgs')}</LabelWithTooltip><input className="input" placeholder={t('pages:backends.modal.balanceArgsPlaceholder')} value={form.balance_args || ''} onChange={e => setForm({ ...form, balance_args: e.target.value })} /></div>
+            <div><LabelWithTooltip tooltip={t('pages:backends.tooltips.algorithm')}>{t('pages:backends.modal.algorithm')}</LabelWithTooltip><select className="input" value={form.algorithm} onChange={e => setForm({ ...form, algorithm: e.target.value })}><option>roundrobin</option><option>leastconn</option><option>source</option><option>uri</option><option>static-rr</option><option>random</option></select></div>
             <div><LabelWithTooltip tooltip={t('pages:backends.tooltips.healthCheckMethod')}>{t('pages:backends.modal.healthCheckMethod')}</LabelWithTooltip><select className="input" value={form.health_check_method} onChange={e => setForm({ ...form, health_check_method: e.target.value })}><option>GET</option><option>POST</option><option>HEAD</option><option>PUT</option><option>DELETE</option></select></div>
             <div><LabelWithTooltip tooltip={t('pages:backends.tooltips.healthCheckUri')}>{t('pages:backends.modal.healthCheckUri')}</LabelWithTooltip><input className="input" value={form.health_check_uri} onChange={e => setForm({ ...form, health_check_uri: e.target.value })} /></div>
             <div><LabelWithTooltip tooltip={t('pages:backends.tooltips.expectStatus')}>{t('pages:backends.modal.expectStatus')}</LabelWithTooltip><input className="input" value={form.health_check_expect_status || ''} onChange={e => setForm({ ...form, health_check_expect_status: e.target.value })} /></div>
             <div><LabelWithTooltip tooltip={t('pages:backends.tooltips.expectBody')}>{t('pages:backends.modal.expectBody')}</LabelWithTooltip><input className="input" value={form.health_check_expect_body || ''} onChange={e => setForm({ ...form, health_check_expect_body: e.target.value })} /></div>
             <div><LabelWithTooltip tooltip={t('pages:backends.tooltips.cookieName')}>{cookieNameRequired ? t('pages:backends.modal.cookieNameRequired') : t('pages:backends.modal.cookieName')}</LabelWithTooltip><input className={`input ${cookieNameRequired && !form.cookie_name ? 'border-red-500' : ''}`} value={form.cookie_name} onChange={e => setForm({ ...form, cookie_name: e.target.value })} /></div>
             <div><LabelWithTooltip tooltip={t('pages:backends.tooltips.healthInterval')}>{t('pages:backends.modal.healthInterval')}</LabelWithTooltip><input type="number" className="input" value={form.health_check_interval} onChange={e => setForm({ ...form, health_check_interval: Number(e.target.value) })} /></div>
-            <div><LabelWithTooltip tooltip={t('pages:backends.tooltips.retries')}>{t('pages:backends.modal.retries')}</LabelWithTooltip><input type="number" className="input" value={form.retries} onChange={e => setForm({ ...form, retries: Number(e.target.value) })} /></div>
-            <div><LabelWithTooltip tooltip={t('pages:backends.tooltips.timeoutQueue')}>{t('pages:backends.modal.timeoutQueue')}</LabelWithTooltip><input type="number" className="input" value={form.timeout_queue || ''} onChange={e => setForm({ ...form, timeout_queue: e.target.value ? Number(e.target.value) : null })} /></div>
             <div><LabelWithTooltip tooltip={t('pages:backends.tooltips.timeoutCheck')}>{t('pages:backends.modal.timeoutCheck')}</LabelWithTooltip><input type="number" className="input" value={form.timeout_check || ''} onChange={e => setForm({ ...form, timeout_check: e.target.value ? Number(e.target.value) : null })} /></div>
-            <div><LabelWithTooltip tooltip={t('pages:backends.tooltips.timeoutTunnel')}>{t('pages:backends.modal.timeoutTunnel')}</LabelWithTooltip><input type="number" className="input" value={form.timeout_tunnel || ''} onChange={e => setForm({ ...form, timeout_tunnel: e.target.value ? Number(e.target.value) : null })} /></div>
             <div><LabelWithTooltip tooltip={t('pages:backends.tooltips.httpReuse')}>{t('pages:backends.modal.httpReuse')}</LabelWithTooltip><select className="input" value={form.http_reuse || ''} onChange={e => setForm({ ...form, http_reuse: e.target.value })}><option value="">default</option><option value="aggressive">aggressive</option><option value="safe">safe</option><option value="never">never</option></select></div>
-            <div><LabelWithTooltip tooltip={t('pages:backends.tooltips.fullconn')}>{t('pages:backends.modal.fullconn')}</LabelWithTooltip><input type="number" className="input" value={form.fullconn || ''} onChange={e => setForm({ ...form, fullconn: e.target.value ? Number(e.target.value) : null })} /></div>
-            <div><LabelWithTooltip tooltip={t('pages:backends.tooltips.stickTableSize')}>{t('pages:backends.modal.stickTableSize')}</LabelWithTooltip><input className="input" disabled={!form.stick_table} value={form.stick_table_size || ''} onChange={e => setForm({ ...form, stick_table_size: e.target.value })} /></div>
-            <div><LabelWithTooltip tooltip={t('pages:backends.tooltips.stickTableExpire')}>{t('pages:backends.modal.stickTableExpire')}</LabelWithTooltip><input className="input" disabled={!form.stick_table} value={form.stick_table_expire || ''} onChange={e => setForm({ ...form, stick_table_expire: e.target.value })} /></div>
-            <div><LabelWithTooltip tooltip={t('pages:backends.tooltips.stickTableType')}>{t('pages:backends.modal.stickTableType')}</LabelWithTooltip><select className="input" disabled={!form.stick_table} value={form.stick_table_type || ''} onChange={e => setForm({ ...form, stick_table_type: e.target.value })}><option>ip</option><option disabled={isTcp}>cookie</option><option>binary</option><option>integer</option><option>string</option></select></div>
-            <div><LabelWithTooltip tooltip={t('pages:backends.tooltips.resolvers')}>{t('pages:backends.modal.resolvers')}</LabelWithTooltip><input className="input" value={form.resolvers || ''} onChange={e => setForm({ ...form, resolvers: e.target.value })} /></div>
             <div><LabelWithTooltip tooltip={t('pages:backends.tooltips.hostHeader')}>{t('pages:backends.modal.hostHeader')}</LabelWithTooltip><input className="input" placeholder={t('pages:backends.modal.hostHeaderPlaceholder')} value={form.host_header || ''} onChange={e => setForm({ ...form, host_header: e.target.value })} /></div>
             {!isTcp && (
               <div><LabelWithTooltip tooltip={t('pages:backends.tooltips.clientIpHeader')}>{t('pages:backends.modal.clientIpHeader')}</LabelWithTooltip><input className="input" disabled={!form.restore_client_ip} placeholder={t('pages:backends.modal.clientIpHeaderPlaceholder')} value={form.client_ip_header || ''} onChange={e => setForm({ ...form, client_ip_header: e.target.value })} /></div>
@@ -223,20 +211,106 @@ export default function Backends() {
           </div>
           <div className="flex gap-4 flex-wrap">
             <label className={`flex items-center gap-2 ${isTcp && !form.sticky_sessions ? 'text-muted-foreground' : ''}`}><input type="checkbox" disabled={isTcp && !form.sticky_sessions} checked={form.sticky_sessions} onChange={e => setForm({ ...form, sticky_sessions: e.target.checked })} /> {t('pages:backends.modal.stickySessions')}<InfoTooltip content={t('pages:backends.tooltips.stickySessions')} /></label>
-            <label className="flex items-center gap-2"><input type="checkbox" checked={form.redispatch} onChange={e => setForm({ ...form, redispatch: e.target.checked })} /> {t('pages:backends.modal.redispatch')}<InfoTooltip content={t('pages:backends.tooltips.redispatch')} /></label>
-            <label className="flex items-center gap-2"><input type="checkbox" checked={form.stick_table} onChange={e => setForm({ ...form, stick_table: e.target.checked })} /> {t('pages:backends.modal.stickTable')}<InfoTooltip content={t('pages:backends.tooltips.stickTable')} /></label>
             {!isTcp && (
               <label className="flex items-center gap-2"><input type="checkbox" checked={form.restore_client_ip} onChange={e => setForm({ ...form, restore_client_ip: e.target.checked })} /> {t('pages:backends.modal.restoreClientIp')}<InfoTooltip content={t('pages:backends.tooltips.restoreClientIp')} /></label>
             )}
           </div>
+          {form.sticky_sessions && !isTcp && (
+            <div className="border-t border-border pt-3 space-y-3">
+              <h3 className="text-sm font-semibold text-secondary-foreground">{t('pages:backends.affinity.title')}</h3>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <LabelWithTooltip tooltip={t('pages:backends.affinity.modeHelp')}>{t('pages:backends.affinity.mode')}</LabelWithTooltip>
+                  <select className="input" value={stickyMode} onChange={e => setBackendOption('sticky_mode', e.target.value)}>
+                    <option value="cookie">{t('pages:backends.affinity.modeCookie')}</option>
+                    <option value="route">{t('pages:backends.affinity.modeRoute')}</option>
+                    <option value="learn">{t('pages:backends.affinity.modeLearn')}</option>
+                  </select>
+                </div>
+                {stickyMode !== 'learn' && (
+                  <div>
+                    <LabelWithTooltip tooltip={t('pages:backends.affinity.secretHelp')}>{t('pages:backends.affinity.secret')}</LabelWithTooltip>
+                    <input className="input" value={form.options?.sticky_secret || ''} onChange={e => setBackendOption('sticky_secret', e.target.value)} />
+                  </div>
+                )}
+              </div>
+              <label className="flex items-center gap-2">
+                <input type="checkbox" checked={!!form.options?.sticky_strict} onChange={e => setBackendOption('sticky_strict', e.target.checked)} />
+                <span className="text-sm">{t('pages:backends.affinity.strict')}</span>
+                <InfoTooltip content={t('pages:backends.affinity.strictHelp')} />
+              </label>
+
+              {stickyMode === 'cookie' && (
+                <>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <LabelWithTooltip tooltip={t('pages:backends.affinity.cookiePathHelp')}>{t('pages:backends.affinity.cookiePath')}</LabelWithTooltip>
+                      <input className="input" placeholder="/" value={form.options?.sticky_cookie_path || ''} onChange={e => setBackendOption('sticky_cookie_path', e.target.value)} />
+                    </div>
+                    <div>
+                      <LabelWithTooltip tooltip={t('pages:backends.affinity.cookieDomainHelp')}>{t('pages:backends.affinity.cookieDomain')}</LabelWithTooltip>
+                      <input className="input" placeholder=".example.com" value={form.options?.sticky_cookie_domain || ''} onChange={e => setBackendOption('sticky_cookie_domain', e.target.value)} />
+                    </div>
+                    <div>
+                      <LabelWithTooltip tooltip={t('pages:backends.affinity.cookieMaxAgeHelp')}>{t('pages:backends.affinity.cookieMaxAge')}</LabelWithTooltip>
+                      <input type="number" min={0} className="input" value={form.options?.sticky_cookie_max_age ?? ''} onChange={e => setBackendOption('sticky_cookie_max_age', e.target.value ? Number(e.target.value) : null)} />
+                    </div>
+                    <div>
+                      <LabelWithTooltip tooltip={t('pages:backends.affinity.cookieSameSiteHelp')}>{t('pages:backends.affinity.cookieSameSite')}</LabelWithTooltip>
+                      <select className="input" value={form.options?.sticky_cookie_samesite || ''} onChange={e => setBackendOption('sticky_cookie_samesite', e.target.value)}>
+                        <option value="">{t('pages:backends.affinity.sameSiteDefault')}</option>
+                        <option value="lax">Lax</option>
+                        <option value="strict">Strict</option>
+                        <option value="none">None</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div className="flex gap-4 flex-wrap">
+                    <label className="flex items-center gap-2"><input type="checkbox" checked={!!form.options?.sticky_cookie_secure} onChange={e => setBackendOption('sticky_cookie_secure', e.target.checked)} /> <span className="text-sm">{t('pages:backends.affinity.cookieSecure')}</span></label>
+                    <label className="flex items-center gap-2"><input type="checkbox" checked={!!form.options?.sticky_cookie_httponly} onChange={e => setBackendOption('sticky_cookie_httponly', e.target.checked)} /> <span className="text-sm">{t('pages:backends.affinity.cookieHttpOnly')}</span></label>
+                  </div>
+                </>
+              )}
+
+              {stickyMode === 'route' && (
+                <div>
+                  <LabelWithTooltip tooltip={t('pages:backends.affinity.routeSourcesHelp')}>{t('pages:backends.affinity.routeSources')}</LabelWithTooltip>
+                  <textarea className="input" rows={2} placeholder="$cookie_route&#10;$arg_route" value={optionText('sticky_route_sources')} onChange={e => setBackendOption('sticky_route_sources', e.target.value)} />
+                  <p className="text-xs text-muted-foreground mt-1">{t('pages:backends.affinity.routeSourcesHint')}</p>
+                </div>
+              )}
+
+              {stickyMode === 'learn' && (
+                <>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <LabelWithTooltip tooltip={t('pages:backends.affinity.learnCreateHelp')}>{t('pages:backends.affinity.learnCreate')}</LabelWithTooltip>
+                      <textarea className="input" rows={2} placeholder="$upstream_cookie_session" value={optionText('sticky_learn_create')} onChange={e => setBackendOption('sticky_learn_create', e.target.value)} />
+                    </div>
+                    <div>
+                      <LabelWithTooltip tooltip={t('pages:backends.affinity.learnLookupHelp')}>{t('pages:backends.affinity.learnLookup')}</LabelWithTooltip>
+                      <textarea className="input" rows={2} placeholder="$cookie_session" value={optionText('sticky_learn_lookup')} onChange={e => setBackendOption('sticky_learn_lookup', e.target.value)} />
+                    </div>
+                    <div>
+                      <LabelWithTooltip tooltip={t('pages:backends.affinity.learnTimeoutHelp')}>{t('pages:backends.affinity.learnTimeout')}</LabelWithTooltip>
+                      <input className="input" placeholder="1h" value={form.options?.sticky_learn_timeout || ''} onChange={e => setBackendOption('sticky_learn_timeout', e.target.value)} />
+                    </div>
+                    <div>
+                      <LabelWithTooltip tooltip={t('pages:backends.affinity.learnZoneSizeHelp')}>{t('pages:backends.affinity.learnZoneSize')}</LabelWithTooltip>
+                      <input className="input" placeholder="1m" value={form.options?.sticky_learn_zone_size || ''} onChange={e => setBackendOption('sticky_learn_zone_size', e.target.value)} />
+                    </div>
+                  </div>
+                  <div className="flex gap-4 flex-wrap">
+                    <label className="flex items-center gap-2"><input type="checkbox" checked={!!form.options?.sticky_learn_header} onChange={e => setBackendOption('sticky_learn_header', e.target.checked)} /> <span className="text-sm">{t('pages:backends.affinity.learnHeader')}</span><InfoTooltip content={t('pages:backends.affinity.learnHeaderHelp')} /></label>
+                    <label className="flex items-center gap-2"><input type="checkbox" checked={!!form.options?.sticky_learn_norefresh} onChange={e => setBackendOption('sticky_learn_norefresh', e.target.checked)} /> <span className="text-sm">{t('pages:backends.affinity.learnNoRefresh')}</span><InfoTooltip content={t('pages:backends.affinity.learnNoRefreshHelp')} /></label>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+          <p className="text-xs text-amber-400">{t('pages:backends.modal.unsupportedLegacyNotice')}</p>
           {form.restore_client_ip && !isTcp && (
             <p className="text-xs text-amber-400">{t('pages:backends.modal.restoreClientIpWarning')}</p>
-          )}
-          {(form.algorithm === 'source' && form.stick_table && form.stick_table_type === 'ip') && (
-            <p className="text-xs text-amber-400">{t('pages:backends.modal.sourceStickTableRedundant')}</p>
-          )}
-          {(form.sticky_sessions && form.stick_table && form.stick_table_type === 'cookie') && (
-            <p className="text-xs text-amber-400">{t('pages:backends.modal.stickyCookieRedundant')}</p>
           )}
           {form.protocol === 'http' && (
             <div className="border-t border-border pt-3 space-y-3">
@@ -334,26 +408,7 @@ export default function Backends() {
                       onChange={e => setForm({ ...form, options: { ...form.options, img_2_webp_quality: Number(e.target.value) } })}
                     />
                   </div>
-                  <div>
-                    <LabelWithTooltip tooltip={t('pages:backends.imageConversion.maxDimensionHelp')}>{t('pages:backends.imageConversion.maxDimension')}</LabelWithTooltip>
-                    <input
-                      type="number"
-                      className="input"
-                      min={1}
-                      value={form.options?.img_2_webp_max_dim ?? 4096}
-                      onChange={e => setForm({ ...form, options: { ...form.options, img_2_webp_max_dim: Number(e.target.value) } })}
-                    />
-                  </div>
-                  <div>
-                    <LabelWithTooltip tooltip={t('pages:backends.imageConversion.minFileSizeHelp')}>{t('pages:backends.imageConversion.minFileSize')}</LabelWithTooltip>
-                    <input
-                      type="number"
-                      className="input"
-                      min={0}
-                      value={form.options?.img_2_webp_min_size ?? 1024}
-                      onChange={e => setForm({ ...form, options: { ...form.options, img_2_webp_min_size: Number(e.target.value) } })}
-                    />
-                  </div>
+                  <p className="col-span-2 text-xs text-amber-400">{t('pages:backends.imageConversion.unsupportedOptionsNotice')}</p>
                   <div>
                     <LabelWithTooltip tooltip={t('pages:backends.imageConversion.maxFileSizeHelp')}>{t('pages:backends.imageConversion.maxFileSize')}</LabelWithTooltip>
                     <input
@@ -362,15 +417,6 @@ export default function Backends() {
                       min={1}
                       value={form.options?.img_2_webp_max_size ?? 10000000}
                       onChange={e => setForm({ ...form, options: { ...form.options, img_2_webp_max_size: Number(e.target.value) } })}
-                    />
-                  </div>
-                  <div>
-                    <LabelWithTooltip tooltip={t('pages:backends.imageConversion.sourceTypesHelp')}>{t('pages:backends.imageConversion.sourceTypes')}</LabelWithTooltip>
-                    <input
-                      className="input"
-                      placeholder={t('pages:backends.imageConversion.sourceTypesPlaceholder')}
-                      value={form.options?.img_2_webp_source_types || ''}
-                      onChange={e => setForm({ ...form, options: { ...form.options, img_2_webp_source_types: e.target.value } })}
                     />
                   </div>
                 </div>
@@ -444,16 +490,6 @@ export default function Backends() {
               <LabelWithTooltip tooltip={t('pages:backends.tooltips.serverMaxconn')}>{t('pages:backends.serverManager.maxconn')}</LabelWithTooltip>
               <input type="number" className="input" value={serverForm.maxconn} onChange={e => setServerForm({ ...serverForm, maxconn: Number(e.target.value) })} />
             </div>
-            <div>
-              <LabelWithTooltip tooltip={t('pages:backends.tooltips.serverProtocol')}>{t('pages:backends.serverManager.protocol')}</LabelWithTooltip>
-              <select className="input" value={serverForm.protocol} onChange={e => setServerForm({ ...serverForm, protocol: e.target.value })}>
-                <option value="http">HTTP</option>
-                <option value="tcp">TCP</option>
-                <option value="grpc">gRPC</option>
-                <option value="jsonrpc">JSON-RPC</option>
-                <option value="fastcgi">FastCGI</option>
-              </select>
-            </div>
           </div>
           <div className="flex gap-4 flex-wrap">
             <label className="flex items-center gap-2">
@@ -492,6 +528,7 @@ export default function Backends() {
 
             {serverAdvancedOpen && (
               <>
+                <p className="text-xs text-amber-400">{t('pages:backends.serverManager.unsupportedLegacyNotice')}</p>
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <LabelWithTooltip tooltip={t('pages:backends.tooltips.serverInter')}>{t('pages:backends.serverManager.interMs')}</LabelWithTooltip>
@@ -510,20 +547,11 @@ export default function Backends() {
                     <input type="number" className="input" value={serverForm.slowstart || ''} onChange={e => setServerForm({ ...serverForm, slowstart: e.target.value ? Number(e.target.value) : null })} />
                   </div>
                   <div>
-                    <LabelWithTooltip tooltip={t('pages:backends.tooltips.serverMaxqueue')}>{t('pages:backends.serverManager.maxqueue')}</LabelWithTooltip>
-                    <input type="number" className="input" value={serverForm.maxqueue || ''} onChange={e => setServerForm({ ...serverForm, maxqueue: e.target.value ? Number(e.target.value) : null })} />
-                  </div>
-                  <div>
                     <LabelWithTooltip tooltip={t('pages:backends.tooltips.serverVerify')}>{t('pages:backends.serverManager.verify')}</LabelWithTooltip>
                     <select className="input" value={serverForm.verify} onChange={e => setServerForm({ ...serverForm, verify: e.target.value })}>
                       <option value="none">none</option>
                       <option value="required">required</option>
-                      <option value="optional">optional</option>
                     </select>
-                  </div>
-                  <div>
-                    <LabelWithTooltip tooltip={t('pages:backends.tooltips.serverVerifyhost')}>{t('pages:backends.serverManager.verifyHost')}</LabelWithTooltip>
-                    <input className="input" value={serverForm.verifyhost || ''} onChange={e => setServerForm({ ...serverForm, verifyhost: e.target.value })} />
                   </div>
                   <div>
                     <LabelWithTooltip tooltip={t('pages:backends.tooltips.serverCa_certificate')}>{t('pages:backends.serverManager.caFile')}</LabelWithTooltip>
@@ -540,28 +568,6 @@ export default function Backends() {
                     </select>
                   </div>
                   <div>
-                    <LabelWithTooltip tooltip={t('pages:backends.tooltips.serverClient_certificate')}>{t('pages:backends.serverManager.clientCert')}</LabelWithTooltip>
-                    <select
-                      className="input"
-                      value={serverForm.client_certificate_id ? String(serverForm.client_certificate_id) : ''}
-                      onChange={e => {
-                        const v = e.target.value
-                        setServerForm({ ...serverForm, client_certificate_id: v ? Number(v) : null })
-                      }}
-                    >
-                      <option value="">{t('pages:backends.serverManager.none')}</option>
-                      {certsLoading ? <option value="" disabled>{t('pages:backends.serverManager.loadingEllipsis')}</option> : certList.filter((c: any) => c.kind === 'client').map((c: any) => <option key={c.id} value={String(c.id)}>{c.name}</option>)}
-                    </select>
-                  </div>
-                  <div>
-                    <LabelWithTooltip tooltip={t('pages:backends.tooltips.serverCiphers')}>{t('pages:backends.serverManager.ciphers')}</LabelWithTooltip>
-                    <input className="input" value={serverForm.ciphers || ''} onChange={e => setServerForm({ ...serverForm, ciphers: e.target.value })} />
-                  </div>
-                  <div>
-                    <LabelWithTooltip tooltip={t('pages:backends.tooltips.serverAlpn')}>{t('pages:backends.serverManager.alpn')}</LabelWithTooltip>
-                    <input className="input" value={serverForm.alpn || ''} onChange={e => setServerForm({ ...serverForm, alpn: e.target.value })} />
-                  </div>
-                  <div>
                     <LabelWithTooltip tooltip={t('pages:backends.tooltips.serverSni')}>{t('pages:backends.serverManager.sni')}</LabelWithTooltip>
                     <input className="input" value={serverForm.sni || ''} onChange={e => setServerForm({ ...serverForm, sni: e.target.value })} />
                   </div>
@@ -573,18 +579,6 @@ export default function Backends() {
                     <LabelWithTooltip tooltip={t('pages:backends.tooltips.serverCheck_port')}>{t('pages:backends.serverManager.checkPort')}</LabelWithTooltip>
                     <input type="number" className="input" value={serverForm.check_port || ''} onChange={e => setServerForm({ ...serverForm, check_port: e.target.value ? Number(e.target.value) : null })} />
                   </div>
-                  <div>
-                    <LabelWithTooltip tooltip={t('pages:backends.tooltips.serverAgent_port')}>{t('pages:backends.serverManager.agentPort')}</LabelWithTooltip>
-                    <input type="number" className="input" value={serverForm.agent_port || ''} onChange={e => setServerForm({ ...serverForm, agent_port: e.target.value ? Number(e.target.value) : null })} />
-                  </div>
-                  <div>
-                    <LabelWithTooltip tooltip={t('pages:backends.tooltips.serverInit_addr')}>{t('pages:backends.serverManager.initAddr')}</LabelWithTooltip>
-                    <input className="input" value={serverForm.init_addr || ''} onChange={e => setServerForm({ ...serverForm, init_addr: e.target.value })} />
-                  </div>
-                  <div>
-                    <LabelWithTooltip tooltip={t('pages:backends.tooltips.serverTrack')}>{t('pages:backends.serverManager.track')}</LabelWithTooltip>
-                    <input className="input" value={serverForm.track || ''} onChange={e => setServerForm({ ...serverForm, track: e.target.value })} />
-                  </div>
                 </div>
                 <div className="flex gap-4 flex-wrap">
                   <label className="flex items-center gap-2">
@@ -592,25 +586,24 @@ export default function Backends() {
                     <span>{t('pages:backends.serverManager.checkSsl')}</span>
                     <InfoTooltip content={t('pages:backends.tooltips.serverCheck_ssl')} />
                   </label>
-                  <label className="flex items-center gap-2">
-                    <input type="checkbox" checked={serverForm.send_proxy} onChange={e => setServerForm({ ...serverForm, send_proxy: e.target.checked })} />
-                    <span>{t('pages:backends.serverManager.sendProxyV1')}</span>
-                    <InfoTooltip content={t('pages:backends.tooltips.serverSend_proxy')} />
-                  </label>
-                  <label className="flex items-center gap-2">
-                    <input type="checkbox" checked={serverForm.send_proxy_v2} onChange={e => setServerForm({ ...serverForm, send_proxy_v2: e.target.checked })} />
-                    <span>{t('pages:backends.serverManager.sendProxyV2')}</span>
-                    <InfoTooltip content={t('pages:backends.tooltips.serverSend_proxy_v2')} />
-                  </label>
+                  {serverPoolIsTcp && (
+                    <>
+                      <label className="flex items-center gap-2">
+                        <input type="checkbox" checked={serverForm.send_proxy} onChange={e => setServerForm({ ...serverForm, send_proxy: e.target.checked })} />
+                        <span>{t('pages:backends.serverManager.sendProxyV1')}</span>
+                        <InfoTooltip content={t('pages:backends.tooltips.serverSend_proxy')} />
+                      </label>
+                      <label className="flex items-center gap-2">
+                        <input type="checkbox" checked={serverForm.send_proxy_v2} onChange={e => setServerForm({ ...serverForm, send_proxy_v2: e.target.checked })} />
+                        <span>{t('pages:backends.serverManager.sendProxyV2')}</span>
+                        <InfoTooltip content={t('pages:backends.tooltips.serverSend_proxy_v2')} />
+                      </label>
+                    </>
+                  )}
                   <label className="flex items-center gap-2">
                     <input type="checkbox" checked={serverForm.resolve} onChange={e => setServerForm({ ...serverForm, resolve: e.target.checked })} />
                     <span>{t('pages:backends.serverManager.resolve')}</span>
                     <InfoTooltip content={t('pages:backends.tooltips.serverResolve')} />
-                  </label>
-                  <label className="flex items-center gap-2">
-                    <input type="checkbox" checked={serverForm.agent_check} onChange={e => setServerForm({ ...serverForm, agent_check: e.target.checked })} />
-                    <span>{t('pages:backends.serverManager.agentCheck')}</span>
-                    <InfoTooltip content={t('pages:backends.tooltips.serverAgent_check')} />
                   </label>
                 </div>
               </>

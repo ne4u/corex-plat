@@ -100,3 +100,23 @@ def test_quantum_safe_curves(db):
     cfg = angie.generate_config(db)
     assert "ssl_ecdh_curve" in cfg
     assert "X25519MLKEM768" in cfg
+
+
+def test_invalid_stored_cipher_list_is_not_emitted(db):
+    # Legacy rows predate API validation; rendering must still be fail-closed.
+    suite = _suite(db)
+    suite.ciphers = 'ECDHE-RSA-AES128-GCM-SHA256";\nreset_timedout_connection on;#'
+    db.flush()
+    _tls_listener(db, "modern")
+    cfg = angie.generate_config(db)
+    assert "reset_timedout_connection on" not in cfg
+    assert "invalid or unsupported cipher list" in cfg
+
+
+def test_openssl_cipher_list_operators_are_preserved(db):
+    suite = _suite(db)
+    suite.ciphers = "DEFAULT:!aNULL:ECDHE-RSA-AES128-GCM-SHA256:@STRENGTH"
+    db.flush()
+    _tls_listener(db, "modern")
+    cfg = angie.generate_config(db)
+    assert 'ssl_ciphers  "DEFAULT:!aNULL:ECDHE-RSA-AES128-GCM-SHA256:@STRENGTH";' in cfg

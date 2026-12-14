@@ -1,9 +1,10 @@
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from ..services.cipher_validation import validate_openssl_cipher_list
 from ._base import _optional_update
 
 
-class CipherSuiteBase(BaseModel):
+class CipherSuiteFields(BaseModel):
     name: str
     baseline: str = Field(..., pattern="^(fips|fedramp|pci|modern|custom)$")
     ciphers: str | None = None
@@ -16,6 +17,13 @@ class CipherSuiteBase(BaseModel):
     hsts_preload: bool | None = False
 
 
+class CipherSuiteBase(CipherSuiteFields):
+    @field_validator("ciphers")
+    @classmethod
+    def _validate_ciphers(cls, v: str | None) -> str | None:
+        return validate_openssl_cipher_list(v)
+
+
 class CipherSuiteCreate(CipherSuiteBase):
     pass
 
@@ -23,10 +31,10 @@ class CipherSuiteCreate(CipherSuiteBase):
 CipherSuiteUpdate = _optional_update(CipherSuiteBase)
 
 
-class CipherSuiteResponse(CipherSuiteBase):
+class CipherSuiteResponse(CipherSuiteFields):
     id: int
 
     model_config = ConfigDict(from_attributes=True)
 
 
-__all__ = ["CipherSuiteBase", "CipherSuiteCreate", "CipherSuiteResponse", "CipherSuiteUpdate"]
+__all__ = ["CipherSuiteBase", "CipherSuiteCreate", "CipherSuiteFields", "CipherSuiteResponse", "CipherSuiteUpdate"]

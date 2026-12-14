@@ -91,8 +91,17 @@ export const wafMetrics = {
 }
 
 export const getErrorDetail = (err: unknown, fallback = 'Request failed'): string => {
-  if (axios.isAxiosError<{ detail?: string }>(err) && err.response?.data?.detail) {
-    return err.response.data.detail
+  if (axios.isAxiosError<{ detail?: unknown }>(err) && err.response?.data?.detail) {
+    const detail = err.response.data.detail
+    if (typeof detail === 'string') return detail
+    if (Array.isArray(detail)) {
+      return detail.map((item) => {
+        if (typeof item === 'string') return item
+        if (item && typeof item === 'object' && 'msg' in item) return String((item as { msg: unknown }).msg).replace(/^Value error,\s*/, '')
+        return JSON.stringify(item)
+      }).join('; ')
+    }
+    return JSON.stringify(detail)
   }
   if (err instanceof Error) return err.message
   return fallback

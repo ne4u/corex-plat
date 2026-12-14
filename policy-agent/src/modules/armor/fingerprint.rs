@@ -490,13 +490,6 @@ fn get_cookie_fields(hdrs: &HashMap<&str, &str>) -> String {
     chars.into_iter().collect()
 }
 
-/// Case-insensitive substring check without lowercasing the haystack.
-fn contains_ci(hay: &str, needle: &str) -> bool {
-    hay.as_bytes()
-        .windows(needle.len())
-        .any(|w| w.eq_ignore_ascii_case(needle.as_bytes()))
-}
-
 /// is_req_fp_body parity — true when the content type is one the
 /// fingerprint body parser handles (json/form; graphql belongs to
 /// API Armor's own body parser).
@@ -511,13 +504,19 @@ pub fn is_fp_body(req: &Request) -> bool {
 
 pub fn detect_body_ctype(hdrs: &HashMap<&str, &str>) -> Option<&'static str> {
     let ct = hdrs.get("content-type")?;
-    if contains_ci(ct, "application/json") || contains_ci(ct, "application/+json") {
+    let essence = ct.split(';').next()?.trim();
+    let (typ, subtype) = essence.split_once('/')?;
+    if !typ.trim().eq_ignore_ascii_case("application") {
+        return None;
+    }
+    let subtype = subtype.trim().to_ascii_lowercase();
+    if subtype == "json" || subtype.ends_with("+json") {
         return Some("json");
     }
-    if contains_ci(ct, "application/x-www-form-urlencoded") {
+    if subtype == "x-www-form-urlencoded" {
         return Some("form");
     }
-    if contains_ci(ct, "application/graphql") {
+    if subtype == "graphql" {
         return Some("graphql");
     }
     None
@@ -598,12 +597,36 @@ mod tests {
         // API Armor's own body parser.
         assert!(is_fp_body(&req_with_body(Some("application/json"), b"{}")));
         assert!(is_fp_body(&req_with_body(
+            Some("application/vnd.api+json; charset=utf-8"),
+            b"{}"
+        )));
+        assert!(is_fp_body(&req_with_body(
             Some("application/x-www-form-urlencoded"),
             b"a=1"
         )));
-        assert!(!is_fp_body(&req_with_body(Some("application/graphql"), b"{q}")));
+        assert!(!is_fp_body(&req_with_body(
+            Some("application/graphql"),
+            b"{q}"
+        )));
         assert!(!is_fp_body(&req_with_body(Some("text/plain"), b"hi")));
+        assert!(!is_fp_body(&req_with_body(
+            Some("text/application/json"),
+            b"{}"
+        )));
         assert!(!is_fp_body(&req_with_body(None, b"")));
+    }
+
+    #[test]
+    fn vendor_json_suffix_extracts_body_params() {
+        let r = req_with_body(
+            Some("application/vnd.api+json; charset=utf-8"),
+            br#"{"user":"alice","id":42}"#,
+        );
+        let fp = compute(&r, true);
+        assert_eq!(fp.param_keys, "iu");
+        assert_eq!(fp.param_types, "is");
+        assert_eq!(fp.param_lens, "2-5");
+        assert_eq!(fp.body_depth, 1);
     }
 
     #[test]

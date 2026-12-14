@@ -117,3 +117,88 @@ def test_http_syslog_access_log_uses_valid_severity_parameter():
     assert "syslog:server=vector:601,severity=info" in out
     assert "facility=info" not in out
 
+
+
+def test_sticky_cookie_richer_controls_emitted(db):
+    backend = make_backend(db, name="sticky_cookie_rich")
+    backend.sticky_sessions = True
+    backend.cookie_name = "SERVERID"
+    backend.options = {
+        "sticky_mode": "cookie",
+        "sticky_cookie_path": "/",
+        "sticky_cookie_domain": ".example.com",
+        "sticky_cookie_max_age": 3600,
+        "sticky_cookie_samesite": "lax",
+        "sticky_cookie_httponly": True,
+        "sticky_cookie_secure": True,
+        "sticky_strict": True,
+        "sticky_secret": "static.$remote_addr",
+    }
+    make_server(db, backend.id)
+    db.flush()
+
+    out = angie.generate_upstream(backend)
+
+    assert "sticky cookie SERVERID path=/ domain=.example.com max-age=3600 samesite=lax httponly secure;" in out
+    assert "sticky_strict on;" in out
+    assert "sticky_secret static.$remote_addr;" in out
+
+
+def test_sticky_route_mode_emitted(db):
+    backend = make_backend(db, name="sticky_route_be")
+    backend.sticky_sessions = True
+    backend.options = {
+        "sticky_mode": "route",
+        "sticky_route_sources": "$cookie_route\n$arg_route",
+        "sticky_strict": True,
+    }
+    make_server(db, backend.id, name="app_one")
+    db.flush()
+
+    out = angie.generate_upstream(backend)
+
+    assert "sticky route $cookie_route $arg_route;" in out
+    assert "sticky_strict on;" in out
+    assert " sid=app_one" in out
+
+
+def test_sticky_learn_mode_emitted(db):
+    backend = make_backend(db, name="sticky_learn_be")
+    backend.sticky_sessions = True
+    backend.options = {
+        "sticky_mode": "learn",
+        "sticky_learn_create": ["$upstream_cookie_session", "$upstream_cookie_fallback"],
+        "sticky_learn_lookup": ["$cookie_session", "$arg_session"],
+        "sticky_learn_zone_size": "2m",
+        "sticky_learn_timeout": "30m",
+        "sticky_learn_header": True,
+        "sticky_learn_norefresh": True,
+    }
+    make_server(db, backend.id)
+    db.flush()
+
+    out = angie.generate_upstream(backend)
+
+    assert (
+        "sticky learn zone=sticky_learn_be_sticky:2m "
+        "create=$upstream_cookie_session create=$upstream_cookie_fallback "
+        "lookup=$cookie_session lookup=$arg_session header norefresh timeout=30m;"
+    ) in out
+
+
+def test_invalid_legacy_sticky_options_fail_closed(db):
+    backend = make_backend(db, name="bad_sticky")
+    backend.sticky_sessions = True
+    backend.options = {
+        "sticky_mode": "learn",
+        "sticky_learn_create": "$upstream_cookie_session;reset_timedout_connection on",
+        "sticky_learn_lookup": "$cookie_session",
+    }
+    make_server(db, backend.id)
+    db.flush()
+
+    out = angie.generate_upstream(backend)
+
+    assert "sticky learn" not in out
+    assert "reset_timedout_connection" not in out
+    assert "sticky affinity ignored" in out

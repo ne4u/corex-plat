@@ -131,6 +131,14 @@ def update_setting_endpoint(
             set_setting(db, "ja4_risk_auto_disabled_rule_ids", json.dumps(risk_ids))
             db.commit()
 
+    if key == "req_fp_max_body_bytes":
+        try:
+            val = int(s_in.value)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="req_fp_max_body_bytes must be an integer")
+        if val < 0 or val > 18_446_744_073_709_551_615:
+            raise HTTPException(status_code=400, detail="req_fp_max_body_bytes must be between 0 and 2^64-1")
+
     if key == "req_fp_enabled":
         enabling = (s_in.value or "").lower() in ("true", "1", "yes")
         if not enabling:

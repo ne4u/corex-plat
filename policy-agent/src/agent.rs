@@ -1067,13 +1067,14 @@ impl PolicyAgent {
             // even without the api_armor gate (independent feature flag).
             // is_req_fp_body_oversize parity: bodies over the cap skip
             // param extraction; enforce_max_body upgrades that to a 413.
+            // Both child settings are inert unless the parent fingerprint
+            // and body-parsing toggles are enabled — stale DB values must
+            // not keep rejecting requests after parsing is turned off.
             use crate::modules::armor::fingerprint as fp;
             let cfg = &rt.raw.req_fp;
-            let body_len = req
-                .get("body-len")
-                .and_then(|s| s.parse::<u64>().ok())
-                .unwrap_or(req.body.len() as u64);
-            let oversize = cfg.max_body_bytes > 0 && body_len > cfg.max_body_bytes;
+            let inspect_body = cfg.enabled && cfg.parse_body;
+            let body_len = crate::modules::request_body_len(req);
+            let oversize = inspect_body && cfg.max_body_bytes > 0 && body_len > cfg.max_body_bytes;
             if oversize && cfg.enforce_max_body && fp::is_fp_body(req) {
                 self.events.record(
                     req,
@@ -1088,7 +1089,7 @@ impl PolicyAgent {
             }
             Some(ArmorData::fp_only(fp::compute(
                 req,
-                cfg.parse_body && !oversize,
+                inspect_body && !oversize && !req.body_truncated,
             )))
         } else {
             None
@@ -1876,6 +1877,86 @@ mod tests {
             fields,
             ..Default::default()
         }
+    }
+
+    fn json_body_request() -> Request {
+        let mut req = http_request();
+        req.fields
+            .insert("method".into(), Value::Str("POST".into()));
+        req.fields.insert("body-len".into(), Value::Uint(64));
+        req.headers.insert(
+            "content-type".into(),
+            vec!["application/vnd.api+json; charset=utf-8".into()],
+        );
+        req.body = br#"{"token":"1234567890"}"#.to_vec();
+        req
+    }
+
+    fn req_fp_agent(parse_body: bool, max_body_bytes: u64) -> Arc<PolicyAgent> {
+        let mut bundle = PolicyBundle::default();
+        bundle.req_fp = crate::config::ReqFpCfg {
+            enabled: true,
+            parse_body,
+            max_body_bytes,
+            enforce_max_body: true,
+        };
+        Arc::new(PolicyAgent::new(bundle, None).expect("agent"))
+    }
+
+    #[tokio::test]
+    async fn req_fp_enforcement_is_inert_when_fingerprinting_is_disabled() {
+        let mut bundle = PolicyBundle::default();
+        bundle.req_fp = crate::config::ReqFpCfg {
+            enabled: false,
+            parse_body: true,
+            max_body_bytes: 8,
+            enforce_max_body: true,
+        };
+        // API Armor can make the fp-only branch reachable even when the
+        // standalone fingerprint flag is off; stale child settings still
+        // must not reject traffic outside the Armor gate.
+        bundle.api_armor.enabled = true;
+        let agent = PolicyAgent::new(bundle, None).expect("agent");
+        let v = agent.handle(&json_body_request()).await;
+        assert_eq!(v.action, "allow");
+    }
+
+    #[tokio::test]
+    async fn req_fp_enforcement_denies_oversize_json_when_parsing_is_enabled() {
+        let agent = req_fp_agent(true, 8);
+        let v = agent.handle(&json_body_request()).await;
+        assert_eq!(v.action, "deny");
+        assert_eq!(v.status, Some(413));
+    }
+
+    #[tokio::test]
+    async fn req_fp_enforcement_is_inert_when_body_parsing_is_disabled() {
+        let agent = req_fp_agent(false, 8);
+        let v = agent.handle(&json_body_request()).await;
+        assert_eq!(v.action, "allow");
+    }
+
+    #[tokio::test]
+    async fn req_fp_zero_max_body_size_means_unlimited() {
+        let agent = req_fp_agent(true, 0);
+        let v = agent.handle(&json_body_request()).await;
+        assert_eq!(v.action, "allow");
+    }
+
+    #[tokio::test]
+    async fn req_fp_does_not_parse_truncated_body_prefixes() {
+        let agent = req_fp_agent(true, 1024);
+        let mut req = json_body_request();
+        req.body_truncated = true;
+        let v = agent.handle(&req).await;
+        assert_eq!(v.action, "allow");
+        let fp = v
+            .vars
+            .iter()
+            .find(|(k, _)| k == "req_fp")
+            .map(|(_, fp)| fp.as_str());
+        let expected = crate::modules::armor::fingerprint::compute(&req, false);
+        assert_eq!(fp, Some(expected.partial.as_str()));
     }
 
     #[tokio::test(start_paused = true)]

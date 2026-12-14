@@ -246,10 +246,7 @@ impl Armor {
     /// Body cap parity — `deny 413 if req.body_len gt max_body_bytes`.
     /// Callers deny when the wire body exceeds the cap.
     pub fn body_oversize(&self, req: &Request) -> bool {
-        let len = req
-            .get("body-len")
-            .and_then(|s| s.parse::<u64>().ok())
-            .unwrap_or(req.body.len() as u64);
+        let len = crate::modules::request_body_len(req);
         self.max_body_bytes > 0 && len > self.max_body_bytes
     }
 

@@ -81,7 +81,7 @@ export default function FastCGI() {
       {loading ? <p>{t('pages:fastcgi.loading')}</p> : (
         <div className="rounded-lg border border-border bg-card p-6 shadow-sm overflow-x-auto">
           <table className="w-full text-sm text-start">
-            <thead className="text-muted-foreground border-b border-border"><tr><th>{t('pages:fastcgi.tableHeaders.name')}</th><th>{t('pages:fastcgi.tableHeaders.docroot')}</th><th>{t('pages:fastcgi.tableHeaders.index')}</th><th>{t('pages:fastcgi.tableHeaders.keepConn')}</th><th>{t('pages:fastcgi.tableHeaders.multiplex')}</th><th>{t('pages:fastcgi.tableHeaders.maxReqs')}</th><th></th></tr></thead>
+            <thead className="text-muted-foreground border-b border-border"><tr><th>{t('pages:fastcgi.tableHeaders.name')}</th><th>{t('pages:fastcgi.tableHeaders.docroot')}</th><th>{t('pages:fastcgi.tableHeaders.index')}</th><th>{t('pages:fastcgi.tableHeaders.keepConn')}</th><th></th></tr></thead>
             <tbody>
               {items.map((f: any) => (
                 <tr key={f.id} className="border-b border-border last:border-0">
@@ -89,8 +89,6 @@ export default function FastCGI() {
                   <td>{f.docroot || '-'}</td>
                   <td>{f.index || '-'}</td>
                   <td>{f.keep_conn ? t('common:actions.yes') : t('common:actions.no')}</td>
-                  <td>{f.mpxs_conns ? t('common:actions.yes') : t('common:actions.no')}</td>
-                  <td>{f.max_reqs}</td>
                   <td className="space-x-1">
                     <IconButton icon={Pencil} aria-label={t('common:actions.edit')} onClick={() => openEdit(f)} />
                     <IconButton icon={Trash2} variant="danger" aria-label={t('common:actions.delete')} onClick={() => fcgiApps.remove(f.id).then(reload)} />
@@ -110,18 +108,11 @@ export default function FastCGI() {
             <div className="col-span-2"><LabelWithTooltip tooltip={t('pages:fastcgi.tooltips.description')} className="label">{t('pages:fastcgi.modal.description')}</LabelWithTooltip><input className="input" value={form.description} onChange={e => setForm({ ...form, description: e.target.value })} /></div>
             <div className="col-span-2"><LabelWithTooltip tooltip={t('pages:fastcgi.tooltips.docroot')} className="label">{t('pages:fastcgi.modal.docroot')}</LabelWithTooltip><input className="input" placeholder={t('pages:fastcgi.modal.docrootPlaceholder')} value={form.docroot} onChange={e => setForm({ ...form, docroot: e.target.value })} /></div>
             <div className="col-span-2"><LabelWithTooltip tooltip={t('pages:fastcgi.tooltips.pathInfoRegex')} className="label">{t('pages:fastcgi.modal.pathInfoRegex')}</LabelWithTooltip><input className="input" placeholder={t('pages:fastcgi.modal.pathInfoRegexPlaceholder')} value={form.path_info} onChange={e => setForm({ ...form, path_info: e.target.value })} /></div>
-            <div className="col-span-2">
-              <LabelWithTooltip tooltip={t('pages:fastcgi.tooltips.maxConcurrentRequests')} className="label">{t('pages:fastcgi.modal.maxConcurrentRequests')}</LabelWithTooltip>
-              <input type="number" min={1} className="input disabled:opacity-50" disabled={!form.mpxs_conns} value={form.max_reqs} onChange={e => setForm({ ...form, max_reqs: Number(e.target.value) })} />
-              {!form.mpxs_conns && <p className="text-xs text-muted-foreground mt-1">{t('pages:fastcgi.modal.maxReqsHint')}</p>}
-            </div>
-            <div className="col-span-2"><LabelWithTooltip tooltip={t('pages:fastcgi.tooltips.stderrLogTarget')} className="label">{t('pages:fastcgi.modal.stderrLogTarget')}</LabelWithTooltip><input className="input" placeholder={t('pages:fastcgi.modal.stderrLogTargetPlaceholder')} value={form.log_stderr_target} onChange={e => setForm({ ...form, log_stderr_target: e.target.value })} /></div>
           </div>
           <div className="flex gap-4 flex-wrap">
-            <label className="flex items-center gap-2"><input type="checkbox" checked={form.log_stderr_enabled} onChange={e => setForm({ ...form, log_stderr_enabled: e.target.checked })} /> <span>{t('pages:fastcgi.modal.logStderr')}</span><InfoTooltip content={t('pages:fastcgi.tooltips.logStderr')} /></label>
             <label className="flex items-center gap-2"><input type="checkbox" checked={form.keep_conn} onChange={e => setForm({ ...form, keep_conn: e.target.checked })} /> <span>{t('pages:fastcgi.modal.keepConnectionOpen')}</span><InfoTooltip content={t('pages:fastcgi.tooltips.keepConnectionOpen')} /></label>
-            <label className="flex items-center gap-2"><input type="checkbox" checked={form.mpxs_conns} onChange={e => setForm({ ...form, mpxs_conns: e.target.checked })} /> <span>{t('pages:fastcgi.modal.connectionMultiplexing')}</span><InfoTooltip content={t('pages:fastcgi.tooltips.connectionMultiplexing')} /></label>
           </div>
+          <p className="text-xs text-amber-400">{t('pages:fastcgi.modal.unsupportedLegacyNotice')}</p>
 
           <div>
             <div className="flex items-center justify-between mb-2"><h4 className="font-semibold">{t('pages:fastcgi.params.title')}</h4><button type="button" onClick={addParam} className="text-sm text-primary hover:underline">{t('pages:fastcgi.params.addParam')}</button></div>

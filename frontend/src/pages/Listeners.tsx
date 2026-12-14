@@ -83,23 +83,6 @@ export default function Listeners() {
     setRuleModal(true)
   }
 
-  const addCondition = () => {
-    if (ruleForm.conditions.length >= 4) return
-    setRuleForm({ ...ruleForm, conditions: [...ruleForm.conditions, { condition_type: 'path', condition_name: '', operator: 'beg', value: '', join: 'and' }] })
-  }
-
-  const removeCondition = (idx: number) => {
-    const next = [...ruleForm.conditions]
-    next.splice(idx, 1)
-    setRuleForm({ ...ruleForm, conditions: next })
-  }
-
-  const updateCondition = (idx: number, key: string, value: any) => {
-    const next = [...ruleForm.conditions]
-    next[idx] = { ...next[idx], [key]: value }
-    setRuleForm({ ...ruleForm, conditions: next })
-  }
-
   const submitRule = async (e: React.FormEvent) => {
     e.preventDefault()
     const listenerId = Number(ruleForm.listener_id)
@@ -247,7 +230,7 @@ export default function Listeners() {
                         {groupRules.map((r: any) => (
                           <tr key={r.id} className={`border-b border-border last:border-0 ${dragOverId === r.id ? 'bg-muted' : ''}`} draggable onDragStart={(e: any) => { e.dataTransfer.setData('text/plain', String(r.id)); e.dataTransfer.effectAllowed = 'move' }} onDragOver={(e: any) => { e.preventDefault(); setDragOverId(r.id) }} onDrop={(e: any) => { e.preventDefault(); const dragged = Number(e.dataTransfer.getData('text/plain')); if (dragged !== r.id) { setDragOverId(null); reorderRules(dragged, r.id) } }} onDragEnd={() => setDragOverId(null)}>
                             <td className="py-2 w-8 cursor-grab"><GripVertical className="w-4 h-4 text-muted-foreground" /></td>
-                            <td>{r.condition_type} {r.condition_name} {r.operator} {r.value} {(r.conditions || []).map((c: any) => <span key={c.condition_type + c.operator} className="ms-2 text-muted-foreground">{c.join} {c.condition_type} {c.condition_name} {c.operator} {c.value}</span>)}</td>
+                            <td>{r.condition_type} {r.condition_name} {r.operator} {r.value}</td>
                             <td>{backendList.find((b: any) => b.id === r.backend_id)?.name || 'None'}</td>
                             <td>{r.enabled ? t('common:actions.yes') : t('common:actions.no')}</td>
                             <td className="text-end whitespace-nowrap">
@@ -299,7 +282,9 @@ export default function Listeners() {
                 <span>{c.name} <span className="text-muted-foreground">({c.subject_cn || '-'})</span></span>
               </label>
             ))}{certList.filter((c: any) => !c.kind || c.kind === 'server').length === 0 && <p className="text-sm text-muted-foreground">{t('pages:listeners.noCertificates')}</p>}</div></div>
-            <div><LabelWithTooltip tooltip={t('pages:listeners.tooltips.cipherSuite')} className="label">{t('pages:listeners.modal.cipherSuite')}</LabelWithTooltip><select className="input" value={form.options?.cipher_suite || ''} onChange={e => setForm({ ...form, options: { ...(form.options || {}), cipher_suite: e.target.value } })}><option value="">{t('pages:listeners.modal.cipherSuiteDefault')}</option>{cipherList.map((c: any) => <option key={c.id} value={c.name}>{c.name}</option>)}</select></div>
+            {form.protocol !== 'tcp' && form.mode !== 'tcp' && (
+              <div><LabelWithTooltip tooltip={t('pages:listeners.tooltips.cipherSuite')} className="label">{t('pages:listeners.modal.cipherSuite')}</LabelWithTooltip><select className="input" value={form.options?.cipher_suite || ''} onChange={e => setForm({ ...form, options: { ...(form.options || {}), cipher_suite: e.target.value } })}><option value="">{t('pages:listeners.modal.cipherSuiteDefault')}</option>{cipherList.map((c: any) => <option key={c.id} value={c.name}>{c.name}</option>)}</select></div>
+            )}
           </div>
           <div className="grid grid-cols-4 gap-3">
             <label className="flex items-center gap-2"><input type="checkbox" checked={form.ssl_enabled} onChange={e => setForm({ ...form, ssl_enabled: e.target.checked })} /><span>{t('pages:listeners.modal.ssl')}</span><InfoTooltip content={t('pages:listeners.tooltips.ssl')} /></label>
@@ -308,14 +293,8 @@ export default function Listeners() {
             <label className="flex items-center gap-2"><input type="checkbox" checked={form.proxy_protocol} onChange={e => setForm({ ...form, proxy_protocol: e.target.checked })} /><span>{t('pages:listeners.modal.proxyProtocol')}</span><InfoTooltip content={t('pages:listeners.tooltips.proxyProtocol')} /></label>
             <label className={`flex items-center gap-2 ${(form.ssl_enabled || form.proxy_protocol || form.http2 || form.quic) ? 'text-muted-foreground cursor-not-allowed' : ''}`}><input type="checkbox" checked={form.force_https} disabled={form.ssl_enabled || form.proxy_protocol || form.http2 || form.quic} onChange={e => setForm({ ...form, force_https: e.target.checked })} /><span>{t('pages:listeners.modal.forceHttps')}</span><InfoTooltip content={t('pages:listeners.tooltips.forceHttps')} /></label>
           </div>
-          {form.ssl_enabled && (
-            <div><LabelWithTooltip tooltip={t('pages:listeners.tooltips.alpn')} className="label">{t('pages:listeners.modal.alpn')}</LabelWithTooltip><input className="input" placeholder={t('pages:listeners.modal.alpnPlaceholder')} value={form.alpn || ''} onChange={e => setForm({ ...form, alpn: e.target.value })} /></div>
-          )}
-          {form.quic && (
-            <>
-              <div><LabelWithTooltip tooltip={t('pages:listeners.tooltips.altSvcHeader')} className="label">{t('pages:listeners.modal.altSvcHeader')}</LabelWithTooltip><input className="input" placeholder={t('pages:listeners.modal.altSvcPlaceholder')} value={form.options?.alt_svc || ''} onChange={e => setForm({ ...form, options: { ...form.options, alt_svc: e.target.value } })} /></div>
-              <label className="flex items-center gap-2"><input type="checkbox" checked={form.options?.allow_0rtt || false} onChange={e => setForm({ ...form, options: { ...form.options, allow_0rtt: e.target.checked } })} /><span>{t('pages:listeners.modal.allow0rtt')}</span><InfoTooltip content={t('pages:listeners.tooltips.allow0rtt')} /></label>
-            </>
+          {(form.protocol === 'tcp' || form.mode === 'tcp' || form.ssl_enabled || form.quic) && (
+            <p className="text-xs text-amber-400">{t('pages:listeners.modal.unsupportedLegacyNotice')}</p>
           )}
           <OptionsEditor
             scope="listener"
@@ -331,31 +310,17 @@ export default function Listeners() {
           <div className="space-y-3">
             <div className="grid grid-cols-2 gap-3">
               <div><LabelWithTooltip tooltip={t('pages:listeners.tooltips.conditionType')} className="label">{t('pages:listeners.rules.listener')}</LabelWithTooltip><select className="input" value={ruleForm.listener_id} onChange={e => setRuleForm({ ...ruleForm, listener_id: e.target.value })}>{items.map((l: any) => <option key={l.id} value={l.id}>{l.name}</option>)}</select></div>
-              <div><LabelWithTooltip tooltip={t('pages:listeners.tooltips.conditionType')} className="label">{t('pages:listeners.rules.conditionType')}</LabelWithTooltip><select className="input" value={ruleForm.condition_type} onChange={e => setRuleForm({ ...ruleForm, condition_type: e.target.value })}><option value="path">Path</option><option value="host">Host</option><option value="hdr">Header</option><option value="cookie">Cookie</option><option value="url_param">URL Param</option><option value="src">Source IP</option></select></div>
-                <div><LabelWithTooltip tooltip={t('pages:listeners.tooltips.operator')} className="label">{t('pages:listeners.rules.operator')}</LabelWithTooltip><select className="input" value={ruleForm.operator} onChange={e => setRuleForm({ ...ruleForm, operator: e.target.value })}><option value="beg">beg</option><option value="end">end</option><option value="sub">sub</option><option value="dir">dir</option><option value="eq">eq</option><option value="found">found</option><option value="reg">reg</option><option value="len">len</option></select></div>
+              <div><LabelWithTooltip tooltip={t('pages:listeners.tooltips.conditionType')} className="label">{t('pages:listeners.rules.conditionType')}</LabelWithTooltip><select className="input" value={ruleForm.condition_type} onChange={e => setRuleForm({ ...ruleForm, condition_type: e.target.value })}><option value="path">Path</option></select></div>
+                <div><LabelWithTooltip tooltip={t('pages:listeners.tooltips.operator')} className="label">{t('pages:listeners.rules.operator')}</LabelWithTooltip><select className="input" value={ruleForm.operator} onChange={e => setRuleForm({ ...ruleForm, operator: e.target.value })}><option value="beg">beg</option><option value="end">end</option><option value="sub">sub</option><option value="reg">reg</option></select></div>
                 {['hdr', 'cookie', 'url_param'].includes(ruleForm.condition_type) && (
                   <div><LabelWithTooltip tooltip={t('pages:listeners.tooltips.conditionName')} className="label">{t('pages:listeners.rules.conditionName')}</LabelWithTooltip><input className="input" value={ruleForm.condition_name} onChange={e => setRuleForm({ ...ruleForm, condition_name: e.target.value })} /></div>
                 )}
                 <div><LabelWithTooltip tooltip={t('pages:listeners.tooltips.ruleValue')} className="label">{t('pages:listeners.rules.value')}</LabelWithTooltip><input className="input" value={ruleForm.value} onChange={e => setRuleForm({ ...ruleForm, value: e.target.value })} /></div>
               </div>
-              {ruleForm.conditions.map((c: any, idx: number) => (
-                <div key={idx} className="grid grid-cols-12 gap-3 items-end border-t border-border pt-3">
-                  <div className="col-span-2"><LabelWithTooltip tooltip={t('pages:listeners.tooltips.join')} className="label">{t('pages:listeners.rules.join')}</LabelWithTooltip><select className="input" value={c.join} onChange={e => updateCondition(idx, 'join', e.target.value)}><option value="and">and</option><option value="or">or</option></select></div>
-                  <div className="col-span-2"><LabelWithTooltip tooltip={t('pages:listeners.tooltips.additionalConditionType')} className="label">{t('pages:listeners.rules.type')}</LabelWithTooltip><select className="input" value={c.condition_type} onChange={e => updateCondition(idx, 'condition_type', e.target.value)}><option value="path">Path</option><option value="host">Host</option><option value="hdr">Header</option><option value="cookie">Cookie</option><option value="url_param">URL Param</option><option value="src">Source IP</option></select></div>
-                  <div className="col-span-2"><LabelWithTooltip tooltip={t('pages:listeners.tooltips.operator')} className="label">{t('pages:listeners.rules.operator')}</LabelWithTooltip><select className="input" value={c.operator} onChange={e => updateCondition(idx, 'operator', e.target.value)}><option value="beg">beg</option><option value="end">end</option><option value="sub">sub</option><option value="dir">dir</option><option value="eq">eq</option><option value="found">found</option><option value="reg">reg</option><option value="len">len</option></select></div>
-                  {['hdr', 'cookie', 'url_param'].includes(c.condition_type) && (
-                    <div className="col-span-2"><LabelWithTooltip tooltip={t('pages:listeners.tooltips.additionalConditionName')} className="label">{t('pages:listeners.rules.name')}</LabelWithTooltip><input className="input" value={c.condition_name} onChange={e => updateCondition(idx, 'condition_name', e.target.value)} /></div>
-                  )}
-                  <div className="col-span-2"><LabelWithTooltip tooltip={t('pages:listeners.tooltips.additionalValue')} className="label">{t('pages:listeners.rules.value')}</LabelWithTooltip><input className="input" value={c.value} onChange={e => updateCondition(idx, 'value', e.target.value)} /></div>
-                  <div className="col-span-2"><button type="button" onClick={() => removeCondition(idx)} className="text-red-400 hover:underline">{t('pages:listeners.rules.remove')}</button></div>
-                </div>
-              ))}
-              {ruleForm.conditions.length < 4 && (
-                <button type="button" onClick={addCondition} className="btn-primary">{t('pages:listeners.rules.addCondition')}</button>
-              )}
               <div className="grid grid-cols-2 gap-3">
                 <div><LabelWithTooltip tooltip={t('pages:listeners.tooltips.ruleBackend')} className="label">{t('pages:listeners.rules.backend')}</LabelWithTooltip><select className="input" value={ruleForm.backend_id || ''} onChange={e => setRuleForm({ ...ruleForm, backend_id: e.target.value })}><option value="">{t('pages:listeners.modal.none')}</option>{backendList.map((b: any) => <option key={b.id} value={b.id}>{b.name}</option>)}</select></div>
               </div>
+              <p className="text-xs text-amber-400">{t('pages:listeners.rules.pathOnlyNotice')}</p>
             </div>
             <label className="flex items-center gap-2"><input type="checkbox" checked={ruleForm.enabled} onChange={e => setRuleForm({ ...ruleForm, enabled: e.target.checked })} /><span>{t('pages:listeners.rules.enabled')}</span><InfoTooltip content={t('pages:listeners.tooltips.ruleEnabled')} /></label>
             <button className="btn-primary w-full">{ruleEditing ? t('pages:listeners.rules.updateRule') : t('pages:listeners.rules.addRule')}</button>

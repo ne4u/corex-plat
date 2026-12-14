@@ -39,8 +39,6 @@ import json
 import logging
 import os
 import re
-import shutil
-import socket
 import subprocess
 import tempfile
 import time
@@ -53,8 +51,10 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.models.cache import CacheConfig
 from app.models.proxy import Backend, BackendRule, Listener, Server
-from app.services.emit_helpers import _safe_token, _matches_listener
+from app.services.cipher_validation import validate_openssl_cipher_list
+from app.services.emit_helpers import _matches_listener, _safe_token
 from app.services.haproxy_expr import haproxy_acl_to_ast
+from app.services.sticky_affinity import sticky_mode, token_list, validate_sticky_affinity
 from app.services.waf_directives import waf_profile_for_listener
 
 logger = logging.getLogger(__name__)
@@ -398,6 +398,78 @@ def _server_params(srv: Server, backend_name: str = "", sticky_sid: bool = False
     return " ".join(parts)
 
 
+def _sticky_upstream_lines(backend: Backend) -> list[str]:
+    """Render the backend's sticky affinity mode inside an HTTP upstream.
+
+    Values originate in backend.options JSON. Service-layer validation rejects
+    invalid new writes; this renderer also validates so pre-existing/legacy rows
+    fail closed into a comment rather than emitting malformed Angie syntax.
+    """
+    opts = backend.options or {}
+    try:
+        validate_sticky_affinity(
+            enabled=True,
+            protocol=backend.protocol,
+            cookie_name=backend.cookie_name,
+            options=opts,
+        )
+    except ValueError as exc:
+        return [f"# sticky affinity ignored: {_safe_token(str(exc))}"]
+
+    mode = sticky_mode(opts) or "cookie"
+    lines: list[str] = []
+
+    if mode == "cookie":
+        cookie = _safe_name(backend.cookie_name or "SERVERID")
+        attrs: list[str] = []
+        path = str(opts.get("sticky_cookie_path") or "").strip()
+        domain = str(opts.get("sticky_cookie_domain") or "").strip()
+        max_age = opts.get("sticky_cookie_max_age")
+        samesite = str(opts.get("sticky_cookie_samesite") or "").strip().lower()
+        if path:
+            attrs.append(f"path={path}")
+        if domain:
+            attrs.append(f"domain={domain}")
+        if max_age not in (None, ""):
+            attrs.append(f"max-age={int(max_age)}")
+        if samesite:
+            attrs.append(f"samesite={samesite}")
+        if _truthy(opts.get("sticky_cookie_httponly")):
+            attrs.append("httponly")
+        if _truthy(opts.get("sticky_cookie_secure")):
+            attrs.append("secure")
+        suffix = " " + " ".join(attrs) if attrs else ""
+        lines.append(f"sticky cookie {cookie}{suffix};")
+
+    elif mode == "route":
+        sources = token_list(opts.get("sticky_route_sources"))
+        lines.append("sticky route " + " ".join(sources) + ";")
+
+    elif mode == "learn":
+        zone = f"{_safe_name(backend.name)}_sticky"
+        zone_size = str(opts.get("sticky_learn_zone_size") or "1m").strip()
+        create = token_list(opts.get("sticky_learn_create"))
+        lookup = token_list(opts.get("sticky_learn_lookup"))
+        parts = [f"zone={zone}:{zone_size}"]
+        parts += [f"create={token}" for token in create]
+        parts += [f"lookup={token}" for token in lookup]
+        if _truthy(opts.get("sticky_learn_header")):
+            parts.append("header")
+        if _truthy(opts.get("sticky_learn_norefresh")):
+            parts.append("norefresh")
+        timeout = str(opts.get("sticky_learn_timeout") or "").strip()
+        if timeout:
+            parts.append(f"timeout={timeout}")
+        lines.append("sticky learn " + " ".join(parts) + ";")
+
+    if _truthy(opts.get("sticky_strict")):
+        lines.append("sticky_strict on;")
+    secret = str(opts.get("sticky_secret") or "").strip()
+    if secret:
+        lines.append(f"sticky_secret {secret};")
+    return lines
+
+
 def generate_upstream(backend: Backend) -> str:
     name = _safe_name(backend.name)
     lines: list[str] = []
@@ -405,12 +477,10 @@ def generate_upstream(backend: Backend) -> str:
     if lb:
         lines.append(f"{lb};")
     if backend.sticky_sessions:
-        # HAProxy `cookie <name> insert` + per-server `cookie <srv>`
-        # parity: Angie picks an unaffiliated peer with the configured
-        # balancer, then emits Set-Cookie carrying that peer's sid.
-        # `sticky` must follow the balancing-method directive.
-        cookie = _safe_name(backend.cookie_name or "SERVERID")
-        lines.append(f"sticky cookie {cookie};")
+        # HAProxy `cookie <name> insert` + per-server `cookie <srv>` parity,
+        # extended to Angie's cookie/route/learn affinity modes. `sticky` must
+        # follow the balancing-method directive.
+        lines += _sticky_upstream_lines(backend)
     # Shared zone — required for the upstream to appear under
     # /status/http/upstreams (peer state, responses, health timers).
     lines.append(f"zone {name} 1m;")
@@ -526,7 +596,7 @@ def generate_mcp_gateway_upstream(db: Session) -> str:
     )
 
 
-def _mcp_gateway_proxy_body(ctx: "_GenCtx") -> str:
+def _mcp_gateway_proxy_body(ctx: _GenCtx) -> str:
     """Location body for /mcp + OAuth discovery → mcp-gateway-rs.
 
     Streamable-HTTP + SSE need HTTP/1.1, no response buffering, and a
@@ -561,7 +631,7 @@ _OP_TO_LOCATION = {
 }
 
 
-def _rule_to_location(rule: BackendRule, backend: Backend, ctx: "_GenCtx", db: Session) -> str | None:
+def _rule_to_location(rule: BackendRule, backend: Backend, ctx: _GenCtx, db: Session) -> str | None:
     """Emit a location block for path-class conditions; other condition
     types are handled by the map/location-`if` path in generate_server."""
     if rule.condition_type != "path" or not rule.value:
@@ -577,7 +647,7 @@ def _rule_to_location(rule: BackendRule, backend: Backend, ctx: "_GenCtx", db: S
     return _block(loc, _location_proxy_body(backend, ctx, db))
 
 
-def _location_proxy_body(backend: Backend, ctx: "_GenCtx", db: Session) -> str:
+def _location_proxy_body(backend: Backend, ctx: _GenCtx, db: Session) -> str:
     # FastCGI app — use-fcgi-app parity: fastcgi_pass + the app's
     # docroot/index/params. A backend is FastCGI when fcgi_app_id is
     # set (haproxy emitted use-fcgi-app on the same flag).
@@ -863,11 +933,7 @@ class _GenCtx:
                 if armor_scope in ("backend", "path") or (listener.options or {}).get("api_armor"):
                     body_ids.add(lid)
 
-            if (
-                req_fp_on
-                and req_fp_parse
-                and not (listener.options or {}).get("api_armor")
-            ):
+            if req_fp_on and req_fp_parse:
                 body_ids.add(lid)
 
             if resp_tx_on and (bids & mask_backends or query_detok):
@@ -964,7 +1030,7 @@ def _cache_resp_regex(rule) -> str | None:
     return None
 
 
-def generate_cache_http(db: Session, ctx: "_GenCtx") -> list[str]:
+def generate_cache_http(db: Session, ctx: _GenCtx) -> list[str]:
     """http{}-level cache emit: proxy_cache_path zones, ordered rule maps,
     RFC7234 bypass maps, and the global $webp_ok Accept map."""
     lines: list[str] = []
@@ -1040,7 +1106,7 @@ def generate_cache_http(db: Session, ctx: "_GenCtx") -> list[str]:
     return lines
 
 
-def _emit_cache_location(backend: Backend, ctx: "_GenCtx") -> list[str]:
+def _emit_cache_location(backend: Backend, ctx: _GenCtx) -> list[str]:
     cc = ctx.cache_configs.get(backend.id)
     if not cc:
         return []
@@ -1072,7 +1138,7 @@ def _emit_cache_location(backend: Backend, ctx: "_GenCtx") -> list[str]:
     ]
 
 
-def generate_purge_locations(db: Session, ctx: "_GenCtx") -> list[str]:
+def generate_purge_locations(db: Session, ctx: _GenCtx) -> list[str]:
     """`PURGE /_purge/<zone>` locations in the status server — the
     cache_purge zone/key form needs no proxy_pass."""
     locs: list[str] = []
@@ -1180,7 +1246,7 @@ def _emit_webp_location(backend: Backend) -> list[str]:
     return lines
 
 
-def _webp_fallback_location(backend: Backend) -> str:
+def _webp_fallback_location(backend: Backend, ctx: _GenCtx) -> str:
     """Named location serving the unconverted body when image_filter
     415s on a non-image response."""
     name = _safe_name(backend.name)
@@ -1380,7 +1446,7 @@ def _resp_header_value(value: str) -> str:
     return value.replace("lua.ja4_fp", "")
 
 
-def _emit_response_headers(listener: Listener, db: Session, ctx: "_GenCtx") -> list[str]:
+def _emit_response_headers(listener: Listener, db: Session, ctx: _GenCtx) -> list[str]:
     """ResponseHeader → proxy_hide_header + add_header over map vars.
 
     Semantics per action (HAProxy http-response rules apply to every
@@ -1435,7 +1501,7 @@ def _emit_response_headers(listener: Listener, db: Session, ctx: "_GenCtx") -> l
     return out
 
 
-def _emit_request_headers(backend: Backend, db: Session, ctx: "_GenCtx") -> list[str]:
+def _emit_request_headers(backend: Backend, db: Session, ctx: _GenCtx) -> list[str]:
     """RequestHeader (backend-scoped) → proxy_set_header over map vars.
 
     ``proxy_set_header X ""`` drops the header — the idiomatic nginx
@@ -1492,7 +1558,7 @@ def _emit_request_headers(backend: Backend, db: Session, ctx: "_GenCtx") -> list
     return out
 
 
-def _emit_server_timing(listener: Listener, db: Session, ctx: "_GenCtx") -> list[str]:
+def _emit_server_timing(listener: Listener, db: Session, ctx: _GenCtx) -> list[str]:
     """Server-Timing response header — cxid (beacon trust, HTML only)
     and/or total/connect/response timings on every response.
 
@@ -1550,7 +1616,7 @@ def _format_condition_source(raw: str | None) -> str | None:
 # ordering exactly (nginx `if` in server context allows return/set,
 # and `return` triggers error_page for error-page redirects).
 
-def _emit_redirects(listener: Listener, db: Session, ctx: "_GenCtx") -> list[str]:
+def _emit_redirects(listener: Listener, db: Session, ctx: _GenCtx) -> list[str]:
     from app.models.routing import Redirect
 
     out: list[str] = []
@@ -1618,7 +1684,7 @@ def _emit_redirects(listener: Listener, db: Session, ctx: "_GenCtx") -> list[str
 # `$args` map with capture substitution, applied under the same path
 # guard.
 
-def _emit_rewrites(listener: Listener, db: Session, ctx: "_GenCtx") -> list[str]:
+def _emit_rewrites(listener: Listener, db: Session, ctx: _GenCtx) -> list[str]:
     from app.models.routing import Rewrite
 
     out: list[str] = []
@@ -1699,7 +1765,7 @@ def _ep_uri(listener: Listener, ep, prefix: str = "") -> str:
     return f"/_cx_ep/{_safe_name(listener.name)}/{prefix}{ep.code}-{ep.id}.html"
 
 
-def _write_error_page(listener: Listener, ep, ctx: "_GenCtx", prefix: str = "") -> str:
+def _write_error_page(listener: Listener, ep, ctx: _GenCtx, prefix: str = "") -> str:
     """Render `{{var}}` → SSI echo and write the page file."""
     content = (ep.content or "").replace("\r", "")
     lname = _safe_name(listener.name)
@@ -1719,7 +1785,7 @@ def _write_error_page(listener: Listener, ep, ctx: "_GenCtx", prefix: str = "") 
     return str(d / fname)
 
 
-def _emit_error_pages(listener: Listener, db: Session, ctx: "_GenCtx") -> list[str]:
+def _emit_error_pages(listener: Listener, db: Session, ctx: _GenCtx) -> list[str]:
     from app.models.logging import CustomErrorPage
 
     out: list[str] = []
@@ -1803,6 +1869,10 @@ def _emit_cipher_directives(listener: Listener, db: Session) -> list[str]:
         return [f"# cipher_suite '{cname}' not found"]
     out: list[str] = []
     raw = cipher.ciphers or CIPHER_BASELINES.get(cipher.baseline, "")
+    try:
+        raw = validate_openssl_cipher_list(raw) or ""
+    except ValueError:
+        return [f"# cipher_suite '{cname}' ignored: invalid or unsupported cipher list"]
     suites = [c for c in (raw or "").split(":") if c.strip()]
     v12 = [s for s in suites if not s.startswith("TLS_")]
     v13 = [s for s in suites if s.startswith("TLS_")]
@@ -2079,7 +2149,7 @@ def _emit_page_protect_locations(listener: Listener, db: Session) -> list[str]:
     return out
 
 
-def generate_server_block(listener: Listener, db: Session, ctx: "_GenCtx") -> str:
+def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
     if not listener.enabled:
         return ""
     name = _safe_name(listener.name)
@@ -2255,7 +2325,7 @@ def generate_server_block(listener: Listener, db: Session, ctx: "_GenCtx") -> st
         lines += _emit_acme_locations()
     lines += locations
     for be in webp_fallbacks.values():
-        lines.append(_webp_fallback_location(be))
+        lines.append(_webp_fallback_location(be, ctx))
     lines += listener_section_opts
 
     # force_https: companion :80 redirect server is emitted once per
@@ -2350,7 +2420,7 @@ def generate_xngin_group() -> str:
     ]))
 
 
-def generate_status_server(ctx: "_GenCtx", db: Session) -> str:
+def generate_status_server(ctx: _GenCtx, db: Session) -> str:
     """Status/api endpoint on :8404 — parity with the HAProxy stats
     listener + prometheus exporter. The /_purge/<zone> locations serve
     the cache_purge module (PURGE method only, loopback/nets ACL)."""
@@ -2409,7 +2479,7 @@ def _stream_upstream(backend: Backend) -> str:
     return _block(f"upstream {name}", "\n".join(lines))
 
 
-def _stream_server_block(listener: Listener, db: Session, ctx: "_GenCtx") -> str:
+def _stream_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
     name = _safe_name(listener.name)
     addr = listener.bind_address or "0.0.0.0"
     opts: list[str] = []

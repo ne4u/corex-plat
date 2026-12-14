@@ -1,0 +1,293 @@
+{
+  "version": 1,
+  "description": "Machine-readable contract for UI fields that are rendered by Angie, consumed by policy-agent, partially supported, or intentionally hidden as unsupported legacy HAProxy inputs.",
+  "statuses": {
+    "implemented": "The field has a runtime consumer and expected semantics are represented.",
+    "partial": "Some values or scopes have a runtime consumer; unsupported values must be hidden or rejected.",
+    "policy-agent": "The field is intentionally consumed by the policy-agent rather than rendered into angie.conf.",
+    "unsupported": "The field currently has no Angie/policy-agent consumer and is hidden in the UI.",
+    "deferred": "The field is known unsupported and scheduled for a later implementation phase."
+  },
+  "fields": [
+    {
+      "surface": "listener",
+      "field": "options.cipher_suite",
+      "status": "partial",
+      "consumer": "angie",
+      "ui": "visible for HTTP listeners; hidden for TCP listeners",
+      "notes": "HTTP server blocks render ssl_ciphers; stream/TCP cipher rendering is deferred."
+    },
+    {
+      "surface": "listener",
+      "field": "alpn",
+      "status": "unsupported",
+      "consumer": null,
+      "ui": "hidden",
+      "notes": "No Angie directive is generated from this field."
+    },
+    {
+      "surface": "listener",
+      "field": "options.alt_svc",
+      "status": "unsupported",
+      "consumer": null,
+      "ui": "hidden",
+      "notes": "No Alt-Svc header is generated."
+    },
+    {
+      "surface": "listener",
+      "field": "options.allow_0rtt",
+      "status": "unsupported",
+      "consumer": null,
+      "ui": "hidden",
+      "notes": "No ssl_early_data or equivalent directive is generated."
+    },
+    {
+      "surface": "listener",
+      "field": "force_https",
+      "status": "partial",
+      "consumer": "angie",
+      "ui": "visible",
+      "notes": "Angie emits a redirect companion, but plaintext-listener ownership and port semantics differ from the UI model; correction is deferred to the force-HTTPS phase."
+    },
+    {
+      "surface": "listener.backend_rule",
+      "field": "condition_type=path",
+      "status": "partial",
+      "consumer": "angie",
+      "ui": "visible",
+      "notes": "Only beg/end/sub/reg operators are exposed because they have generated Angie location semantics."
+    },
+    {
+      "surface": "listener.backend_rule",
+      "field": "condition_type=host,hdr,cookie,url_param,src",
+      "status": "deferred",
+      "consumer": null,
+      "ui": "hidden",
+      "notes": "Non-path rules currently compile to no Angie config."
+    },
+    {
+      "surface": "listener.backend_rule",
+      "field": "conditions",
+      "status": "deferred",
+      "consumer": null,
+      "ui": "hidden",
+      "notes": "Additional compound conditions are stored but the current Angie path-location compiler only consumes the primary condition."
+    },
+    {
+      "surface": "listener.backend_rule",
+      "field": "operator=dir,eq,found,len",
+      "status": "unsupported",
+      "consumer": null,
+      "ui": "hidden",
+      "notes": "These operators are absent from or incorrectly handled by the Angie path-operator mapping."
+    },
+    {
+      "surface": "cipher_suite",
+      "field": "ciphers",
+      "status": "partial",
+      "consumer": "angie",
+      "ui": "visible",
+      "notes": "Validated colon-separated OpenSSL TLS 1.2-or-lower lists render in HTTP server blocks. TLS 1.3/IANA/GnuTLS names are rejected and TCP rendering is deferred."
+    },
+    {
+      "surface": "backend",
+      "field": "balance_args",
+      "status": "unsupported",
+      "consumer": null,
+      "ui": "hidden",
+      "notes": "HAProxy algorithm arguments have no current Angie consumer."
+    },
+    {
+      "surface": "backend",
+      "field": "algorithm=first,hdr,url_param,rdp-cookie",
+      "status": "unsupported",
+      "consumer": null,
+      "ui": "hidden",
+      "notes": "These algorithms are not present in the Angie load-balancer mapping or silently collapse to default behavior."
+    },
+    {
+      "surface": "backend",
+      "field": "retries",
+      "status": "deferred",
+      "consumer": null,
+      "ui": "hidden",
+      "notes": "Potential later mapping to proxy_next_upstream_tries."
+    },
+    {
+      "surface": "backend",
+      "field": "redispatch",
+      "status": "deferred",
+      "consumer": null,
+      "ui": "hidden",
+      "notes": "HAProxy redispatch semantics do not map directly to Angie."
+    },
+    {
+      "surface": "backend",
+      "field": "timeout_queue,timeout_tunnel",
+      "status": "unsupported",
+      "consumer": null,
+      "ui": "hidden",
+      "notes": "No current Angie/policy-agent consumer."
+    },
+    {
+      "surface": "backend",
+      "field": "fullconn",
+      "status": "unsupported",
+      "consumer": null,
+      "ui": "hidden",
+      "notes": "No OSS-Angie equivalent."
+    },
+    {
+      "surface": "backend",
+      "field": "sticky_sessions,cookie_name",
+      "status": "implemented",
+      "consumer": "angie",
+      "ui": "visible",
+      "notes": "HTTP upstreams render Angie sticky affinity after the load-balancing directive and per-server sid values. Cookie, route, and learn modes plus strict/secret, cookie attributes, and learn timeout/header/norefresh controls are exposed. PRO remote_action is not exposed."
+    },
+    {
+      "surface": "backend",
+      "field": "options.sticky_mode,options.sticky_strict,options.sticky_secret,options.sticky_cookie_*,options.sticky_route_sources,options.sticky_learn_*",
+      "status": "implemented",
+      "consumer": "angie",
+      "ui": "visible when sticky sessions are enabled",
+      "notes": "Validated and rendered as Angie sticky cookie/route/learn, sticky_strict, and sticky_secret directives. PRO remote_action is intentionally not exposed."
+    },
+    {
+      "surface": "backend",
+      "field": "stick_table,stick_table_size,stick_table_expire,stick_table_type",
+      "status": "unsupported",
+      "consumer": null,
+      "ui": "hidden",
+      "notes": "Generic HAProxy stick-table settings have no direct generated Angie equivalent in the current UI model; cookie/route/learn session affinity is separately implemented through Angie sticky directives."
+    },
+    {
+      "surface": "backend",
+      "field": "resolvers",
+      "status": "unsupported",
+      "consumer": null,
+      "ui": "hidden",
+      "notes": "Runtime DNS uses the deployment resolver rather than a named HAProxy resolver section."
+    },
+    {
+      "surface": "backend",
+      "field": "health_check_enabled,health_check_interval,health_check_uri,health_check_method,health_check_expect_status,health_check_expect_body,timeout_check",
+      "status": "policy-agent",
+      "consumer": "policy-agent",
+      "ui": "visible",
+      "notes": "Active health checks are intentionally consumed by the policy-agent prober; Angie receives only passive-check approximations."
+    },
+    {
+      "surface": "backend",
+      "field": "options.compression_algorithm,options.compression_quality,options.compression_level,options.compression_content_types,options.compression_window,options.compression_offload",
+      "status": "partial",
+      "consumer": "angie",
+      "ui": "visible",
+      "notes": "gzip/brotli/zstd render with semantic differences; deflate and raw-deflate currently collapse to gzip output, and gzip quality controls are not all consumed."
+    },
+    {
+      "surface": "backend.server",
+      "field": "protocol",
+      "status": "unsupported",
+      "consumer": null,
+      "ui": "hidden",
+      "notes": "Angie selects HTTP versus stream upstreams from the backend pool protocol; the per-server protocol value is stored but not consumed."
+    },
+    {
+      "surface": "backend.server",
+      "field": "maxqueue",
+      "status": "unsupported",
+      "consumer": null,
+      "ui": "hidden",
+      "notes": "No OSS-Angie equivalent."
+    },
+    {
+      "surface": "backend.server",
+      "field": "verifyhost",
+      "status": "deferred",
+      "consumer": null,
+      "ui": "hidden",
+      "notes": "Upstream hostname verification semantics require a later proxy_ssl_name/verification design."
+    },
+    {
+      "surface": "backend.server",
+      "field": "client_certificate_id",
+      "status": "deferred",
+      "consumer": null,
+      "ui": "hidden",
+      "notes": "No proxy_ssl_certificate/proxy_ssl_certificate_key generation yet."
+    },
+    {
+      "surface": "backend.server",
+      "field": "ciphers,alpn",
+      "status": "deferred",
+      "consumer": null,
+      "ui": "hidden",
+      "notes": "No proxy_ssl_ciphers or upstream ALPN generation yet."
+    },
+    {
+      "surface": "backend.server",
+      "field": "verify=optional",
+      "status": "unsupported",
+      "consumer": null,
+      "ui": "hidden",
+      "notes": "Only none/required are exposed because optional has no meaningful generated behavior."
+    },
+    {
+      "surface": "backend.server",
+      "field": "agent_check,agent_port",
+      "status": "unsupported",
+      "consumer": null,
+      "ui": "hidden",
+      "notes": "HAProxy agent checks have no OSS-Angie/policy-agent consumer."
+    },
+    {
+      "surface": "backend.server",
+      "field": "init_addr,track",
+      "status": "unsupported",
+      "consumer": null,
+      "ui": "hidden",
+      "notes": "No distinct generated Angie behavior."
+    },
+    {
+      "surface": "backend.server",
+      "field": "send_proxy,send_proxy_v2",
+      "status": "partial",
+      "consumer": "angie",
+      "ui": "visible only for TCP servers",
+      "notes": "Stream upstreams render proxy_protocol; HTTP upstreams have no equivalent."
+    },
+    {
+      "surface": "backend.imageConversion",
+      "field": "img_2_webp_quality,img_2_webp_max_size",
+      "status": "implemented",
+      "consumer": "angie",
+      "ui": "visible",
+      "notes": "These values are consumed by image-to-WebP generation."
+    },
+    {
+      "surface": "backend.imageConversion",
+      "field": "img_2_webp_max_dim,img_2_webp_min_size,img_2_webp_source_types",
+      "status": "deferred",
+      "consumer": null,
+      "ui": "hidden",
+      "notes": "The controls are stored but not consumed by generation."
+    },
+    {
+      "surface": "fastcgi",
+      "field": "keep_conn,params,docroot,index,path_info",
+      "status": "implemented",
+      "consumer": "angie",
+      "ui": "visible",
+      "notes": "Rendered as FastCGI directives/params."
+    },
+    {
+      "surface": "fastcgi",
+      "field": "log_stderr_enabled,log_stderr_target,mpxs_conns,max_reqs",
+      "status": "unsupported",
+      "consumer": null,
+      "ui": "hidden",
+      "notes": "No generated Angie equivalent."
+    }
+  ]
+}

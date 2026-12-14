@@ -153,3 +153,29 @@ def test_set_password_rotation_months_negative(client, db):
 def test_set_password_rotation_months_non_integer(client, db):
     r = client.put("/api/v1/settings/password_rotation_months", json={"value": "abc"})
     assert r.status_code == 400
+
+
+# ---------------------------------------------------------------------------
+# Request-fingerprint body-size validation
+# ---------------------------------------------------------------------------
+
+
+def test_set_req_fp_max_body_bytes_zero_is_allowed(client, db):
+    r = client.put("/api/v1/settings/req_fp_max_body_bytes", json={"value": "0"})
+    assert r.status_code == 200
+    assert r.json()["value"] == "0"
+
+
+def test_set_req_fp_max_body_bytes_rejects_negative(client, db):
+    r = client.put("/api/v1/settings/req_fp_max_body_bytes", json={"value": "-1"})
+    assert r.status_code == 400
+
+
+def test_set_req_fp_max_body_bytes_rejects_non_integer(client, db):
+    r = client.put("/api/v1/settings/req_fp_max_body_bytes", json={"value": "abc"})
+    assert r.status_code == 400
+
+
+def test_set_req_fp_max_body_bytes_rejects_values_above_u64(client, db):
+    r = client.put("/api/v1/settings/req_fp_max_body_bytes", json={"value": str(2**64)})
+    assert r.status_code == 400

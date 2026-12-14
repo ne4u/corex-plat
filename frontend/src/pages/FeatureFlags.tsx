@@ -74,7 +74,10 @@ export default function FeatureFlags() {
       .then((r) => setReqFpParseBody((r.data.value || 'false').toLowerCase() === 'true'))
       .catch(() => setReqFpParseBody(false))
     settings.get('req_fp_max_body_bytes')
-      .then((r) => setReqFpMaxBodyBytes(Number(r.data.value) || 1048576))
+      .then((r) => {
+        const parsed = Number(r.data.value)
+        setReqFpMaxBodyBytes(Number.isFinite(parsed) ? Math.max(0, Math.floor(parsed)) : 1048576)
+      })
       .catch(() => setReqFpMaxBodyBytes(1048576))
     settings.get('req_fp_enforce_max_body')
       .then((r) => setReqFpEnforceMaxBody((r.data.value || 'false').toLowerCase() === 'true'))
@@ -145,6 +148,7 @@ export default function FeatureFlags() {
   }
 
   const saveReqFpMaxBodyBytes = async () => {
+    if (!Number.isFinite(reqFpMaxBodyBytes)) return
     setReqFpMaxBodyBytesSaving(true)
     setReqFpMaxBodyBytesMessage('')
     try {
@@ -327,26 +331,27 @@ export default function FeatureFlags() {
           )}
         </div>
         <div className="border-t border-border pt-4 space-y-3">
-          <label className="flex items-center gap-2">
-            <span className="text-sm">{t('pages:globalOptions.reqFp.maxBodyBytes.label')}</span>
+          <div className="flex items-center gap-2">
+            <label htmlFor="req-fp-max-body-bytes" className="text-sm">{t('pages:globalOptions.reqFp.maxBodyBytes.label')}</label>
             <input
+              id="req-fp-max-body-bytes"
               type="number"
               min={0}
               step={1024}
-              value={reqFpMaxBodyBytes}
-              onChange={(e) => setReqFpMaxBodyBytes(Number(e.target.value))}
+              value={Number.isFinite(reqFpMaxBodyBytes) ? reqFpMaxBodyBytes : ''}
+              onChange={(e) => setReqFpMaxBodyBytes(e.target.value === '' ? NaN : Number(e.target.value))}
               disabled={!reqFpEnabled || !reqFpParseBody}
               className="input w-40"
             />
             <span className="text-xs text-muted-foreground">bytes</span>
-          </label>
+          </div>
           <p className="text-xs text-muted-foreground">
             {t('pages:globalOptions.reqFp.maxBodyBytes.description')}
           </p>
           <button
             className="btn-primary"
             onClick={saveReqFpMaxBodyBytes}
-            disabled={reqFpMaxBodyBytesSaving || !reqFpEnabled || !reqFpParseBody}
+            disabled={reqFpMaxBodyBytesSaving || !reqFpEnabled || !reqFpParseBody || !Number.isFinite(reqFpMaxBodyBytes)}
           >
             {reqFpMaxBodyBytesSaving ? t('common:actions.saving') : t('pages:globalOptions.reqFp.maxBodyBytes.save')}
           </button>

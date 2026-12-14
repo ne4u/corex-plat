@@ -331,6 +331,17 @@ def _truthy(v: Any) -> bool:
     return str(v).lower() in ("true", "1", "yes")
 
 
+def _nonnegative_u64(v: Any, default: int) -> int:
+    """Parse a u64-sized byte cap; invalid legacy settings fall back safely."""
+    try:
+        n = int(v)
+    except (TypeError, ValueError):
+        return default
+    if 0 <= n <= 18_446_744_073_709_551_615:
+        return n
+    return default
+
+
 def _valkey_url() -> str:
     """valkey://[:password@]host:port/db — captcha_ctx.lua VK_* params."""
     host, port, db, password, username = valkey_connection_params(settings)
@@ -591,19 +602,24 @@ def _api_armor(db: Session) -> dict[str, Any]:
 def _req_fp(db: Session) -> dict[str, Any]:
     """Request-fingerprint toggles — is_req_fp_body/oversize ACL parity.
 
-    The engine always captures request bodies (xngin_body_inspect is needed
-    by the WAF, detokenization, and CSP report capture anyway), so these
-    settings only gate the fingerprint's body-param extraction step:
-    parse_body toggles it, max_body_bytes skips parsing over the cap
-    (body params come back nil), enforce_max_body upgrades the skip to a
-    413 deny. API Armor does its own body parsing when gated — these flags
-    have no effect on armor-gated listeners.
+    Request-body capture can be enabled by req_fp parsing itself or by
+    other consumers (WAF, detokenization, CSP report capture). These
+    settings only gate the fingerprint's body-param extraction step;
+    max_body_bytes is not the engine's body-capture cap. parse_body
+    toggles extraction, max_body_bytes skips parsing over the cap
+    (body params come back nil), and enforce_max_body upgrades the skip
+    to a 413 deny while parsing is enabled. API Armor does its own body
+    parsing when gated — these flags have no effect on armor-gated
+    listeners.
     """
     return {
         "enabled": _truthy(_get_setting(db, "req_fp_enabled", str(settings.REQ_FP_ENABLED))),
-        "parse_body": _truthy(_get_setting(db, "req_fp_parse_body", "false")),
-        "max_body_bytes": int(_get_setting(db, "req_fp_max_body_bytes", settings.REQ_FP_MAX_BODY_BYTES)),
-        "enforce_max_body": _truthy(_get_setting(db, "req_fp_enforce_max_body", "false")),
+        "parse_body": _truthy(_get_setting(db, "req_fp_parse_body", str(settings.REQ_FP_PARSE_BODY))),
+        "max_body_bytes": _nonnegative_u64(
+            _get_setting(db, "req_fp_max_body_bytes", settings.REQ_FP_MAX_BODY_BYTES),
+            settings.REQ_FP_MAX_BODY_BYTES,
+        ),
+        "enforce_max_body": _truthy(_get_setting(db, "req_fp_enforce_max_body", str(settings.REQ_FP_ENFORCE_MAX_BODY))),
     }
 
 
