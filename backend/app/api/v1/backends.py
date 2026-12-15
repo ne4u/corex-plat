@@ -153,7 +153,10 @@ def create_backend_rule_endpoint(
     user=Depends(require_write),
     _=Depends(rate_limit),
 ):
-    return create_backend_rule(db, r)
+    try:
+        return create_backend_rule(db, r)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @router.get("/backend-rules/{rid}", response_model=BackendRuleResponse)
@@ -177,7 +180,10 @@ def update_backend_rule_endpoint(
     user=Depends(require_write),
     _=Depends(rate_limit),
 ):
-    obj = update_backend_rule(db, rid, r_in)
+    try:
+        obj = update_backend_rule(db, rid, r_in)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     if not obj:
         raise HTTPException(status_code=404, detail="Rule not found")
     return obj

@@ -62,7 +62,7 @@ def test_acme_emitted_on_force_https_companion(db):
     """force-https listeners get a :80 companion that still serves the
     challenge (the 301 skips it)."""
     backend = make_backend(db)
-    listener = make_listener(db, backend=backend, ssl_enabled=True)
+    listener = make_listener(db, backend=backend, ssl_enabled=True, bind_port=443)
     listener.force_https = True
     make_server(db, backend.id)
     cfg = angie.generate_config(db)

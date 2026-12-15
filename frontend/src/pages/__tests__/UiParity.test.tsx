@@ -131,15 +131,64 @@ describe('UI parity guards', () => {
   })
 
 
-  it('restricts routing rules to the implemented single-path subset', async () => {
+  it('exposes the full backend-rule condition and operator matrix', async () => {
     apiMocks.listenersList.mockResolvedValue({ data: [{ id: 1, name: 'http_in', bind_address: '0.0.0.0', bind_port: 80, protocol: 'http', mode: 'http', options: {} }] })
     render(<MemoryRouter><Listeners /></MemoryRouter>)
     await userEvent.click(await screen.findByRole('button', { name: 'Add Rule' }))
 
-    expect(screen.getByText(/Only single path rules/)).toBeInTheDocument()
-    expect(screen.queryByRole('option', { name: 'Host' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('option', { name: 'found' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: '+ Add condition' })).not.toBeInTheDocument()
+    for (const label of ['Path', 'Host', 'Header', 'Cookie', 'URL Param', 'Source IP']) {
+      expect(screen.getByRole('option', { name: label })).toBeInTheDocument()
+    }
+    for (const op of ['beg', 'end', 'sub', 'dir', 'eq', 'found', 'reg', 'len']) {
+      expect(screen.getAllByRole('option', { name: op }).length).toBeGreaterThan(0)
+    }
+    expect(screen.queryByText(/Only single path rules/)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '+ Add condition' })).toBeInTheDocument()
+  })
+
+  it('adds compound rule conditions with joins and found-value disabling', async () => {
+    apiMocks.listenersList.mockResolvedValue({ data: [{ id: 1, name: 'http_in', bind_address: '0.0.0.0', bind_port: 80, protocol: 'http', mode: 'http', options: {} }] })
+    const { container } = render(<MemoryRouter><Listeners /></MemoryRouter>)
+    await userEvent.click(await screen.findByRole('button', { name: 'Add Rule' }))
+    await userEvent.click(screen.getByRole('button', { name: '+ Add condition' }))
+
+    expect(screen.getByText('Join')).toBeInTheDocument()
+    expect(screen.getAllByRole('option', { name: 'and' }).length).toBeGreaterThan(0)
+    expect(screen.getAllByRole('option', { name: 'or' }).length).toBeGreaterThan(0)
+
+    const operatorSelects = Array.from(container.querySelectorAll('select')).filter((select) => select.value === 'beg')
+    fireEvent.change(operatorSelects[0], { target: { value: 'found' } })
+    const disabledInputs = Array.from(container.querySelectorAll('input[disabled]'))
+    expect(disabledInputs.length).toBeGreaterThan(0)
+  })
+
+  it('offers canonical force-HTTPS on TLS listeners with a source-port input', async () => {
+    const { container } = render(<MemoryRouter><Listeners /></MemoryRouter>)
+    await userEvent.click(await screen.findByRole('button', { name: 'Add Listener' }))
+
+    expect(screen.queryByText('HTTP source port')).not.toBeInTheDocument()
+    const checkboxes = Array.from(container.querySelectorAll('input[type="checkbox"]')) as HTMLInputElement[]
+    fireEvent.click(checkboxes[0]) // SSL
+    fireEvent.click(checkboxes[1]) // HTTP/2 must not disable force-HTTPS
+    fireEvent.click(checkboxes[2]) // QUIC must not disable force-HTTPS
+    fireEvent.click(checkboxes[3]) // PROXY protocol must not disable force-HTTPS
+
+    const forceLabel = screen.getByText('Force HTTPS', { selector: 'span' }).closest('label')!
+    const forceCheckbox = forceLabel.querySelector('input')!
+    expect(forceCheckbox).not.toBeDisabled()
+    fireEvent.click(forceCheckbox)
+    expect(screen.getByText('HTTP source port')).toBeInTheDocument()
+    expect(screen.getByPlaceholderText('80')).toBeInTheDocument()
+  })
+
+  it('keeps existing plaintext force-HTTPS rows editable with a legacy hint', async () => {
+    apiMocks.listenersList.mockResolvedValue({ data: [{ id: 1, name: 'legacy', bind_address: '0.0.0.0', bind_port: 80, protocol: 'http', mode: 'http', ssl_enabled: false, force_https: true, certificate_ids: [], options: {} }] })
+    render(<MemoryRouter><Listeners /></MemoryRouter>)
+    await userEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+
+    expect(screen.getByText('Force HTTPS', { selector: 'span' })).toBeInTheDocument()
+    expect(screen.getByText(/Legacy plaintext force-HTTPS listener/)).toBeInTheDocument()
+    expect(screen.queryByText('HTTP source port')).not.toBeInTheDocument()
   })
 
   it('does not reveal ALPN when SSL is enabled', async () => {

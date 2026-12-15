@@ -210,8 +210,6 @@ class BackendRuleBase(BaseModel):
     def _normalize_conditions(cls, v):
         if v is None:
             return []
-        if not isinstance(v, list):
-            return []
         return v
 
 

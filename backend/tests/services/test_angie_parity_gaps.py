@@ -12,7 +12,6 @@ from app.services import angie
 from tests.factories import make_backend, make_listener, make_server
 
 
-@pytest.mark.xfail(strict=True, reason="phase 2: non-path backend routing conditions are not compiled")
 def test_host_backend_rule_generates_routing_config(db):
     backend = make_backend(db, name="host_routed")
     make_server(db, backend.id)
@@ -34,7 +33,6 @@ def test_host_backend_rule_generates_routing_config(db):
     assert "proxy_pass  http://host_routed;" in cfg
 
 
-@pytest.mark.xfail(strict=True, reason="phase 2: plaintext force-HTTPS listeners still proxy traffic")
 def test_plaintext_force_https_listener_does_not_proxy_backend(db):
     backend = make_backend(db, name="plain_force_backend")
     make_server(db, backend.id)

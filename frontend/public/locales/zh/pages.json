@@ -622,7 +622,9 @@
       "mcpGatewayBuiltin": "mcp_gateway (内置)",
       "mcpRouteEnabled": "+ /mcp → gateway",
       "apiArmor": "启用 API Armor",
-      "apiArmorHelp": "在此监听器上运行 API Armor 正文解析、模式验证和身份验证检查。需要启用 HTTP 请求指纹识别和全局 API Armor 模块。"
+      "apiArmorHelp": "在此监听器上运行 API Armor 正文解析、模式验证和身份验证检查。需要启用 HTTP 请求指纹识别和全局 API Armor 模块。",
+      "forceHttpsSourcePort": "HTTP 源端口",
+      "legacyForceHttpsHint": "旧式明文 force-HTTPS 监听器。现有配置仍仅执行重定向，但新的重定向应在 TLS 监听器上配置。"
     },
     "rules": {
       "title": "路由规则",
@@ -644,7 +646,6 @@
       "enabled": "已启用",
       "addCondition": "+ 添加条件",
       "remove": "移除",
-      "pathOnlyNotice": "目前 Angie 只会生成使用 beg/end/sub/reg 运算符的单一路径规则。host、header、cookie、URL 参数、源 IP、复合条件及其他运算符在实现前会被隐藏；已保存的隐藏值不会生效。",
       "listener": "监听器"
     },
     "certModal": {
@@ -668,7 +669,7 @@
       "http2": "允许客户端通过 ALPN 协商 HTTP/2。",
       "quic": "在此监听器上启用 QUIC/HTTP3。",
       "proxyProtocol": "接受来自上游代理的 PROXY 协议头。",
-      "forceHttps": "将未加密的 HTTP 请求重定向到 HTTPS。当 SSL、HTTP/2、QUIC 或代理协议开启时禁用，因为流量已经安全或已代理。",
+      "forceHttps": "在 TLS 监听器上生成一个明文 HTTP 伴随服务器，重定向到此监听器的 HTTPS 端口。现有明文行仍可编辑，以保留旧式仅重定向行为。",
       "conditionType": "用于匹配请求的采样获取方式（路径、主机、头、cookie 等）。",
       "operator": "如何将采样与值进行比较（`beg`、`eq`、`reg` 等）。",
       "conditionName": "适用时的头、cookie 或 URL 参数名称。",
@@ -678,7 +679,8 @@
       "additionalConditionName": "附加条件的头/cookie/参数名称。",
       "additionalValue": "附加条件的匹配值。",
       "ruleBackend": "规则匹配时路由到的后端。",
-      "ruleEnabled": "此规则是否在配置中处于活动状态。"
+      "ruleEnabled": "此规则是否在配置中处于活动状态。",
+      "forceHttpsSourcePort": "生成的重定向伴随服务器使用的明文端口。留空表示 80。"
     },
     "routingRules": "路由规则",
     "routingRulesAdd": "添加规则",

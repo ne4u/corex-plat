@@ -35,6 +35,7 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import ipaddress
+import itertools
 import json
 import logging
 import os
@@ -54,6 +55,15 @@ from app.models.proxy import Backend, BackendRule, Listener, Server
 from app.services.cipher_validation import validate_openssl_cipher_list
 from app.services.emit_helpers import _matches_listener, _safe_token
 from app.services.haproxy_expr import haproxy_acl_to_ast
+from app.services.listener_validation import (
+    force_https_source_port,
+    inferred_legacy_target_port,
+    is_canonical_force_https,
+    is_legacy_force_https,
+    normalize_bind_address,
+    redirect_target,
+    validate_listeners_in_db,
+)
 from app.services.sticky_affinity import sticky_mode, token_list, validate_sticky_affinity
 from app.services.waf_directives import waf_profile_for_listener
 
@@ -618,33 +628,235 @@ def _mcp_gateway_proxy_body(ctx: _GenCtx) -> str:
 
 
 # ------------------------------------------------------------------
-# Backend rules → location blocks / map-selected proxy targets
+# Backend rules → priority-ordered rewrite-phase routing
 # ------------------------------------------------------------------
 
-_OP_TO_LOCATION = {
-    "beg": None,        # location <value>  (prefix)
-    "dir": None,        # prefix too (path prefix semantics)
-    "eq": "= ",         # location = <value>
-    "end": "~*",        # regex suffix match
-    "sub": "~*",        # regex substring
-    "reg": "~*",
-}
+_RULE_CI_TYPES = {"path", "host", "hdr", "cookie", "url_param"}
 
 
-def _rule_to_location(rule: BackendRule, backend: Backend, ctx: _GenCtx, db: Session) -> str | None:
-    """Emit a location block for path-class conditions; other condition
-    types are handled by the map/location-`if` path in generate_server."""
-    if rule.condition_type != "path" or not rule.value:
+def _if_regex(pattern: str) -> str:
+    """Quote a regex for Angie's rewrite `if`; quoted regexes may contain
+    whitespace, semicolons and braces. Newlines are rejected rather than
+    allowed to alter the config shape."""
+    if re.search(r"[\r\n]", pattern):
+        raise ValueError("backend-rule regex must not contain newlines")
+    return _nginx_string(pattern)
+
+
+def _rule_condition_dicts(rule: BackendRule) -> list[dict]:
+    """Primary + additional conditions as dicts, validated fail-closed."""
+    from app.services.backends import validate_backend_rule_data
+
+    data = {
+        "condition_type": rule.condition_type,
+        "condition_name": rule.condition_name,
+        "operator": rule.operator,
+        "value": rule.value,
+        "conditions": rule.conditions or [],
+    }
+    try:
+        validate_backend_rule_data(data)
+    except ValueError as exc:
+        raise ValueError(f"backend rule {rule.id} ({rule.name or 'unnamed'}): {exc}") from None
+    primary = {k: data[k] for k in ("condition_type", "condition_name", "operator", "value")}
+    return [primary] + [dict(c) for c in (rule.conditions or [])]
+
+
+def _operator_regex(cond: dict) -> str | None:
+    """Compile one non-found operator to an unanchored nginx regex."""
+    op = cond.get("operator") or "beg"
+    raw = str(cond.get("value") or "")
+    lit = re.escape(raw)
+    if op == "beg":
+        return "^" + lit
+    if op == "end":
+        return lit + "$"
+    if op == "sub":
+        return lit
+    if op == "eq":
+        return "^" + lit + "$"
+    if op == "dir":
+        # HAProxy subdir matching: a slash-delimited component sequence may
+        # occur anywhere in the sample. Users commonly include the boundary
+        # slashes in the value; they are match delimiters here, not literals.
+        component = raw.strip("/")
+        if not component:
+            raise ValueError("dir requires a non-empty path component value")
+        lit = re.escape(component)
+        return f"(^|/){lit}(/|$)"
+    if op == "reg":
+        return raw
+    if op == "len":
+        return "^.{" + str(int(raw)) + "}$"
+    if op == "found":
         return None
-    op = _OP_TO_LOCATION.get(rule.operator or "beg")
-    if op is None:
-        loc = f"location {rule.value}"
+    raise ValueError(f"unsupported backend-rule operator '{op}'")
+
+
+def _set_if_positive(lines: list[str], var: str, pattern: str, bit_var: str,
+                     case_insensitive: bool) -> None:
+    op = "~*" if case_insensitive else "~"
+    lines.append(_block(
+        f"if ({var} {op} {_if_regex(pattern)})",
+        f"set  {bit_var} 1;",
+    ))
+
+
+def _emit_condition_bit(cond: dict, bit_var: str, value_var: str,
+                        presence_var: str) -> list[str]:
+    """Emit rewrite-phase instructions that reduce one condition to 0/1."""
+    ctype = cond.get("condition_type") or "path"
+    op = cond.get("operator") or "beg"
+    ci = ctype in _RULE_CI_TYPES
+    lines = [f"set  {bit_var} 0;"]
+
+    if ctype in {"cookie", "url_param"}:
+        name = re.escape(str(cond.get("condition_name") or ""))
+        if ctype == "cookie":
+            source = "$http_cookie"
+            extract = rf"(?:^|;\s*){name}(?:=([^;]*)|(?=;|$))"
+        else:
+            source = "$args"
+            # HAProxy urlp accepts both '&' and ';' separators; a bare key is
+            # a present parameter whose value is the empty string.
+            extract = rf"(?:^|[&;]){name}(?:=([^&;]*)|(?=[&;]|$))"
+        lines.append(f"set  {presence_var} 0;")
+        lines.append(f'set  {value_var} "";')
+        lines.append(_block(
+            f"if ({source} ~ {_if_regex(extract)})",
+            f"set  {presence_var} 1;\nset  {value_var} $1;",
+        ))
+        if op == "found":
+            lines.append(_block(
+                f"if ({presence_var} = 1)",
+                f"set  {bit_var} 1;",
+            ))
+            return lines
+        sample = value_var
     else:
-        val = rule.value if rule.operator == "eq" else _nginx_regex(
-            (re.escape(rule.value) + "$") if rule.operator == "end" else re.escape(rule.value)
+        sample = {
+            "path": "$uri",
+            "host": "$http_host",
+            "src": "$remote_addr",
+        }.get(ctype)
+        if sample is None:  # hdr
+            hdr = str(cond.get("condition_name") or "").lower().replace("-", "_")
+            hdr = re.sub(r"[^a-z0-9_]", "_", hdr)
+            sample = "$http_" + hdr
+        if op == "found":
+            if ctype in {"path", "src"}:
+                # These samples exist for every HTTP request Angie routes.
+                lines.append(f"set  {bit_var} 1;")
+            else:
+                # nginx collapses absent and empty headers before the rewrite
+                # module can inspect them. Match non-empty exactly and document
+                # the residual empty-present edge in the parity contract.
+                _set_if_positive(lines, sample, "^.", bit_var, False)
+            return lines
+
+    pattern = _operator_regex(cond)
+    if pattern is None:
+        raise ValueError(f"unsupported backend-rule operator '{op}'")
+    _set_if_positive(lines, sample, pattern, bit_var, ci)
+    return lines
+
+
+def _truth_table_regex(joins: list[str], count: int, prefix: str = "") -> str:
+    """Fixed-width bit assignments satisfying HAProxy condition precedence.
+
+    HAProxy treats juxtaposition/AND as binding tighter than OR. The UI stores
+    joins between adjacent atoms, so A and B or C means (A and B) or C.
+    """
+    matches: list[str] = []
+    for bits in itertools.product("01", repeat=count):
+        values = [bit == "1" for bit in bits]
+        terms = [values[0]]
+        for join, value in zip(joins, values[1:]):
+            if join == "or":
+                terms.append(value)
+            else:
+                terms[-1] = terms[-1] and value
+        if any(terms):
+            matches.append("".join(bits))
+    return "^(?:" + "|".join(prefix + bits for bits in matches) + ")$"
+
+
+def _emit_backend_rule_route(rule: BackendRule, internal_guard: bool = False) -> list[str]:
+    """Server rewrite-phase lines for one first-match-wins backend rule."""
+    conds = _rule_condition_dicts(rule)
+    rid = int(rule.id)
+    lines: list[str] = [f"# backend rule {rid}: {_safe_token(rule.name or 'unnamed')}"]
+    bit_vars: list[str] = []
+    for idx, cond in enumerate(conds):
+        bit = f"$cx_br{rid}_c{idx}"
+        val = f"$cx_br{rid}_v{idx}"
+        present = f"$cx_br{rid}_p{idx}"
+        lines += _emit_condition_bit(cond, bit, val, present)
+        bit_vars.append(bit)
+    concat = "".join("${" + var[1:] + "}" for var in bit_vars)
+    if internal_guard:
+        # Leading zero means this is not one of the proxy's own endpoints
+        # (ACME/CAPTCHA/Page Protect/MCP). Those endpoints retain their
+        # HAProxy ordering and fall through to normal location selection.
+        concat = "${cx_internal_path}" + concat
+    bits = f"$cx_br{rid}_bits"
+    lines.append(f'set  {bits}  "{concat}";')
+    joins = [str(c.get("join") or "and") for c in conds[1:]]
+    pattern = _truth_table_regex(joins, len(conds), prefix="0" if internal_guard else "")
+    lines.append(_block(
+        f"if ({bits} ~ {_if_regex(pattern)})",
+        f"goto  @cx_br_{rid};",
+    ))
+    return lines
+
+
+def _backend_rule_named_location(rule: BackendRule, backend: Backend, ctx: _GenCtx, db: Session) -> str:
+    return _block(f"location @cx_br_{int(rule.id)}", _location_proxy_body(backend, ctx, db))
+
+
+def _routing_has_src_condition(rules: list[BackendRule]) -> bool:
+    for rule in rules:
+        if (rule.condition_type or "path") == "src":
+            return True
+        if any((c or {}).get("condition_type") == "src" for c in (rule.conditions or [])):
+            return True
+    return False
+
+
+def _emit_uniform_real_ip_for_routing(
+    listener: Listener,
+    rules: list[BackendRule],
+    ctx: _GenCtx,
+    db: Session,
+) -> list[str]:
+    """Move one uniform restore_client_ip config to server level when src
+    routing depends on it. Mixed per-backend settings cannot be represented
+    before route selection and are rejected rather than silently wrong."""
+    ctx.server_realip_active = False
+    if not _routing_has_src_condition(rules):
+        return []
+    backend_ids = {r.backend_id for r in rules if r.backend_id}
+    if listener.default_backend_id:
+        backend_ids.add(listener.default_backend_id)
+    backends = [ctx.backends[bid] for bid in backend_ids if bid in ctx.backends]
+    if not backends:
+        return []
+    restoring = [b for b in backends if getattr(b, "restore_client_ip", False)]
+    if not restoring:
+        return []
+    if len(restoring) != len(backends):
+        raise ValueError(
+            f"listener '{listener.name}': src routing rules cannot be combined with mixed "
+            "restore_client_ip backends because Angie applies real_ip before backend selection"
         )
-        loc = f"location {op} {val}"
-    return _block(loc, _location_proxy_body(backend, ctx, db))
+    headers = {(b.client_ip_header or "X-Forwarded-For").lower() for b in restoring}
+    if len(headers) != 1:
+        raise ValueError(
+            f"listener '{listener.name}': src routing rules require all restore_client_ip "
+            "backends to use the same client_ip_header"
+        )
+    ctx.server_realip_active = True
+    return ["# restore_client_ip must precede rewrite-phase src routing"] + _emit_real_ip(restoring[0], db)
 
 
 def _location_proxy_body(backend: Backend, ctx: _GenCtx, db: Session) -> str:
@@ -657,8 +869,9 @@ def _location_proxy_body(backend: Backend, ctx: _GenCtx, db: Session) -> str:
 
         fcgi = db.get(FcgiApp, backend.fcgi_app_id)
     if fcgi:
+        realip = [] if ctx.server_realip_active else _emit_real_ip(backend, db)
         return _fcgi_location_body(backend, fcgi) + "\n" + "\n".join(
-            ctx.cur_listener_vars + _emit_real_ip(backend, db))
+            ctx.cur_listener_vars + realip)
 
     # Upstream TLS — `proxy_ssl` doesn't exist in the http module;
     # https:// on proxy_pass selects it, proxy_ssl_* tune it. nginx
@@ -701,7 +914,8 @@ def _location_proxy_body(backend: Backend, ctx: _GenCtx, db: Session) -> str:
         # rates) — surfaces in every NOTIFY's vars KVL.
         f'xngin_var  backend_id  "{backend.id}";',
     ] + ctx.cur_listener_vars
-    lines += _emit_real_ip(backend, db)
+    if not ctx.server_realip_active:
+        lines += _emit_real_ip(backend, db)
     lines += _emit_cache_location(backend, ctx)
     lines += _emit_compression_location(backend)
     lines += _emit_webp_location(backend)
@@ -757,8 +971,8 @@ def _emit_real_ip(backend: Backend, db: Session) -> list[str]:
     once the trusted lists cover the CDN edges (the only sane config
     for either). Trusted networks come from the same
     ``restore_client_ip_trusted_network_list`` Security Lists the
-    HAProxy ACL read; ungated (no lists) → real_ip_header alone, which
-    trusts any sender — same exposure as the ungated set-src."""
+    HAProxy ACL read; ungated (no lists) → wildcard trusted sources,
+    matching the ungated set-src exposure documented in the UI."""
     if not getattr(backend, "restore_client_ip", False):
         return []
     hdr = _safe_token(getattr(backend, "client_ip_header", None) or "X-Forwarded-For")
@@ -783,6 +997,16 @@ def _emit_real_ip(backend: Backend, db: Session) -> list[str]:
                 out.append(f"# trusted list file missing: {path}")
     except Exception:
         out.append("# trusted lists unreadable — real_ip_header ungated")
+    if not any(line.startswith("set_real_ip_from") for line in out):
+        # nginx's real_ip module changes nothing until at least one trusted
+        # source exists. HAProxy's ungated set-src trusted every sender, so
+        # preserve that explicit compatibility contract instead of silently
+        # disabling restoration when no trusted network list is configured.
+        out += [
+            "# no trusted network list configured — matching HAProxy's ungated set-src",
+            "set_real_ip_from  0.0.0.0/0;",
+            "set_real_ip_from  ::/0;",
+        ]
     return out
 
 
@@ -821,6 +1045,11 @@ class _GenCtx:
         # Every proxy location therefore re-emits this list (filled
         # per listener by generate_server_block) alongside backend_id.
         self.cur_listener_vars: list[str] = []
+        # When restore_client_ip is uniform across every backend reachable
+        # from a listener that has src rules, it is emitted once at server
+        # level so it runs before rewrite-phase routing. Location bodies then
+        # suppress their per-backend duplicate.
+        self.server_realip_active = False
         self.beacon_trust = False
         try:
             from app.services.page_protect import get_beacon_settings, is_page_protect_enabled
@@ -1711,7 +1940,10 @@ def _emit_rewrites(listener: Listener, db: Session, ctx: _GenCtx) -> list[str]:
         else:
             guard = f'if ($uri ~ {_map_quote(src)})'
         if rw.type in ("path", "both"):
-            out.append(f'{guard} {{ rewrite ^ {_map_quote(target)} break; }}')
+            # No `break` here: at server scope it terminates all later
+            # rewrite-phase directives, which would skip backend-rule bit
+            # evaluation. HAProxy ordering is rewrite first, then route.
+            out.append(f'{guard} {{ rewrite ^ {_map_quote(target)}; }}')
         if rw.type in ("query", "both"):
             qvar = f"cx_rwq_{rw.id}"
             qtarget = re.sub(r"\\(\d+)", r"$\1", target)
@@ -1934,6 +2166,78 @@ def _cert_paths(listener: Listener, db: Session) -> list[tuple[str, str]]:
 
 
 # ------------------------------------------------------------------
+# Proxy-owned endpoint guard for rewrite-phase backend routing
+# ------------------------------------------------------------------
+
+def _regex_alternation_exact(values: list[str]) -> str:
+    return "^(?:" + "|".join(re.escape(v) for v in sorted(set(values))) + ")$"
+
+
+def _page_protect_endpoint_paths(db: Session) -> list[str]:
+    """Exact paths answered by Page Protect locations (empty when disabled)."""
+    from app.models.page_protect import PageProtectPolicy
+    from app.services.page_protect import (
+        get_beacon_settings,
+        get_report_path,
+        is_page_protect_enabled,
+    )
+
+    if not is_page_protect_enabled(db):
+        return []
+    paths = {get_report_path(db)}
+    paths.update(
+        p for (p,) in db.query(PageProtectPolicy.report_path).distinct()
+        if p
+    )
+    out = [_safe_token(p) for p in sorted(paths)]
+    beacon = get_beacon_settings(db)
+    if beacon.get("enabled") or beacon.get("trust_enabled"):
+        out += [
+            _safe_token(beacon["beacon_path"]),
+            _safe_token(beacon["beacon_script_path"]),
+        ]
+    return out
+
+
+def _internal_route_patterns(listener: Listener, db: Session) -> list[str]:
+    """Regexes for endpoints that must beat user backend rules.
+
+    HAProxy emitted ACME, CAPTCHA, MCP, and inline Page Protect handling before
+    listener `use_backend` rules. rewrite-phase `goto` otherwise runs before
+    nginx location selection, so these paths need an explicit guard bit.
+    """
+    patterns: list[str] = []
+    if not listener.ssl_enabled:
+        patterns.append(r"^/\.well-known/acme-challenge/")
+    if _listener_has_challenge_action(db, listener):
+        cap = re.escape(_captcha_proxy_path())
+        # The exact challenge/verify endpoints and the service proxy all live
+        # below this trailing-slash prefix (`path_beg <cap>/` parity).
+        patterns.append(f"^{cap}/")
+    if (listener.protocol or "http") != "mcp" \
+            and (listener.options or {}).get("mcp_route_enabled") \
+            and _mcp_gateway_enabled(db):
+        patterns.append("^/mcp")
+        patterns.append("^" + re.escape("/.well-known/oauth-protected-resource"))
+    pp_paths = _page_protect_endpoint_paths(db)
+    if pp_paths:
+        patterns.append(_regex_alternation_exact(pp_paths))
+    return patterns
+
+
+def _emit_internal_path_guard(patterns: list[str]) -> list[str]:
+    if not patterns:
+        return []
+    lines = ["set  $cx_internal_path 0;"]
+    for pattern in patterns:
+        lines.append(_block(
+            f"if ($uri ~ {_if_regex(pattern)})",
+            "set  $cx_internal_path 1;",
+        ))
+    return lines
+
+
+# ------------------------------------------------------------------
 # CAPTCHA data-plane routing — cap_api_proxy / cap_service_proxy parity
 # ------------------------------------------------------------------
 
@@ -2113,24 +2417,20 @@ def _emit_page_protect_locations(listener: Listener, db: Session) -> list[str]:
     captured their bodies into $xngin_csp_report / $xngin_asset_beacon
     for the JSON log); the beacon script aliases the JS on the shared
     data volume (lf-file parity)."""
-    from app.models.page_protect import PageProtectPolicy
-    from app.services.page_protect import (
-        get_beacon_settings,
-        get_report_path,
-        is_page_protect_enabled,
-    )
+    from app.services.page_protect import get_beacon_settings, is_page_protect_enabled
 
     if not is_page_protect_enabled(db):
         return []
     # each policy may carry its own report_path — cover all + default.
-    paths = {get_report_path(db)}
-    paths.update(
-        p for (p,) in db.query(PageProtectPolicy.report_path).distinct()
-        if p
-    )
-    out = [_block(f"location = {_safe_token(p)}", "return  204;")
-           for p in sorted(paths)]
+    endpoint_paths = _page_protect_endpoint_paths(db)
     beacon = get_beacon_settings(db)
+    beacon_paths = {
+        _safe_token(beacon["beacon_path"]),
+        _safe_token(beacon["beacon_script_path"]),
+    } if beacon.get("enabled") or beacon.get("trust_enabled") else set()
+    report_paths = [p for p in endpoint_paths if p not in beacon_paths]
+    out = [_block(f"location = {p}", "return  204;")
+           for p in report_paths]
     if beacon.get("enabled") or beacon.get("trust_enabled"):
         # Beacon POST only — cap body to PAGE_PROTECT_REPORT_BODY_MAX_BYTES
         # so unauthenticated callers cannot dump 100m bodies into access logs.
@@ -2150,6 +2450,7 @@ def _emit_page_protect_locations(listener: Listener, db: Session) -> list[str]:
 
 
 def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
+    ctx.server_realip_active = False
     if not listener.enabled:
         return ""
     name = _safe_name(listener.name)
@@ -2259,34 +2560,48 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
     lines += _emit_response_headers(listener, db, ctx)
     lines += _emit_server_timing(listener, db, ctx)
 
+    # Legacy ownership model: plaintext force-HTTPS rows are redirect-only.
+    # They never proxy their default backend or evaluate routing rules; ACME
+    # remains available so HTTP-01 validation can complete over plaintext.
+    if is_legacy_force_https(listener):
+        all_listeners = db.query(Listener).filter(Listener.enabled.is_(True)).all()
+        target = redirect_target("$host", inferred_legacy_target_port(listener, all_listeners))
+        lines += _force_https_redirect_locations(target)
+        lines += listener_section_opts
+        return _block("server", "\n".join(lines))
+
     # Redirects + rewrites run in server context before location
     # selection — the same ordering HAProxy's request-phase emit had
-    # (redirect → rewrite → route).
-    lines += _emit_redirects(listener, db, ctx)
-    lines += _emit_rewrites(listener, db, ctx)
-
-    # Routing: path rules → locations; other conditions → later phases'
-    # map/if machinery. Default backend → `location /`.
+    # (redirect → rewrite → route). Rules are compiled uniformly into
+    # server rewrite-phase bits + first-match `goto` targets; `goto` does
+    # not alter $uri, so the named target preserves normal proxy behavior.
     rules = (
         db.query(BackendRule)
         .filter(BackendRule.listener_id == listener.id, BackendRule.enabled.is_(True))
-        .order_by(BackendRule.priority)
+        .order_by(BackendRule.priority, BackendRule.id)
         .all()
     )
+    lines += _emit_uniform_real_ip_for_routing(listener, rules, ctx, db)
+    lines += _emit_redirects(listener, db, ctx)
+    lines += _emit_rewrites(listener, db, ctx)
+    internal_patterns = _internal_route_patterns(listener, db) if rules else []
+    internal_guard = bool(internal_patterns)
+    lines += _emit_internal_path_guard(internal_patterns)
+
     backends_by_id = ctx.backends
     locations: list[str] = []
     webp_fallbacks: dict[int, Backend] = {}
     for rule in rules:
+        # Compile/validate before consulting the target so malformed direct-DB
+        # rows fail closed even when their backend reference is also stale.
+        route_lines = _emit_backend_rule_route(rule, internal_guard=internal_guard)
         backend = backends_by_id.get(rule.backend_id)
         if not backend:
             continue
-        block = _rule_to_location(rule, backend, ctx, db)
-        if block:
-            locations.append(block)
-            if (backend.options or {}).get("img_2_webp_enabled"):
-                webp_fallbacks[backend.id] = backend
-        # TODO(phase-4): non-path conditions (host/hdr/cookie/src) →
-        # `if` blocks inside `location /` or a `map` to $upstream.
+        lines += route_lines
+        locations.append(_backend_rule_named_location(rule, backend, ctx, db))
+        if (backend.options or {}).get("img_2_webp_enabled"):
+            webp_fallbacks[backend.id] = backend
     mcp_on = _mcp_gateway_enabled(db)
     if mcp_on and (listener.protocol or "http") == "mcp":
         # protocol=mcp listener → `default_backend mcp_gateway` parity:
@@ -2366,31 +2681,47 @@ def _emit_acme_locations() -> list[str]:
     ]
 
 
+def _force_https_redirect_locations(target: str) -> list[str]:
+    """ACME-exempt redirect locations shared by canonical companions and
+    legacy plaintext force-HTTPS listeners."""
+    return _emit_acme_locations() + [
+        _block("location /", f"return  301 {target};")
+    ]
+
+
 def generate_force_https_servers(db: Session) -> str:
-    """Companion :80 servers emitting 301 → https for force_https
-    listeners (HAProxy's `redirect scheme https` parity)."""
+    """Canonical plaintext companions for TLS listeners with force_https.
+
+    Legacy plaintext force-HTTPS rows render themselves redirect-only in
+    generate_server_block. When such a row already occupies the companion's
+    source bind, suppress the canonical companion rather than emitting two
+    competing catch-all servers on the same socket.
+    """
     listeners = (
         db.query(Listener)
         .filter(Listener.enabled.is_(True), Listener.force_https.is_(True))
         .all()
     )
+    legacy_binds = {
+        (normalize_bind_address(l.bind_address), int(l.bind_port))
+        for l in listeners if is_legacy_force_https(l)
+    }
     out: list[str] = []
     for lsn in listeners:
-        addr = lsn.bind_address or "0.0.0.0"
-        # ACME challenges stay HTTP — the redirect skipped
-        # is_acme_challenge so validators reach the webroot/fallback.
-        locations = "\n\n".join(_emit_acme_locations())
-        body = (
-            f"listen  {addr}:80;\n"
-            "server_name  _;\n"
-            f"{locations}\n"
-            "location / {\n"
-            "    return  301 https://$host$request_uri;\n"
-            "}"
-        )
+        if not is_canonical_force_https(lsn):
+            continue
+        addr = normalize_bind_address(lsn.bind_address)
+        port = force_https_source_port(lsn)
+        if (addr, port) in legacy_binds:
+            continue
+        target = redirect_target("$host", int(lsn.bind_port))
+        body = "\n".join([
+            f"listen  {addr}:{port};",
+            "server_name  _;",
+            *_force_https_redirect_locations(target),
+        ])
         out.append(_block("server", body))
     return "\n\n".join(out)
-
 
 # ------------------------------------------------------------------
 # xngin agent group + status api server
@@ -2641,6 +2972,7 @@ def generate_http_section(db: Session) -> str:
 
 
 def generate_config(db: Session) -> str:
+    validate_listeners_in_db(db)
     return "\n\n".join([
         generate_main_section(db),
         generate_http_section(db),

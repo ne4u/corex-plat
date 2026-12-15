@@ -622,7 +622,9 @@
       "mcpGatewayBuiltin": "mcp_gateway (अंतर्निहित)",
       "mcpRouteEnabled": "+ /mcp → gateway",
       "apiArmor": "API Armor सक्षम करें",
-      "apiArmorHelp": "इस listener पर API Armor body parsing, schema validation और auth checks चलाएँ। इसके लिए HTTP Request Fingerprinting और global API Armor module सक्षम हों आवश्यक हैं।"
+      "apiArmorHelp": "इस listener पर API Armor body parsing, schema validation और auth checks चलाएँ। इसके लिए HTTP Request Fingerprinting और global API Armor module सक्षम हों आवश्यक हैं।",
+      "forceHttpsSourcePort": "HTTP स्रोत पोर्ट",
+      "legacyForceHttpsHint": "लेगेसी सादा-टेक्स्ट force-HTTPS श्रोता। मौजूदा कॉन्फ़िगरेशन केवल रीडायरेक्ट रहते हैं, लेकिन नए रीडायरेक्ट TLS श्रोता पर कॉन्फ़िगर करने चाहिए।"
     },
     "rules": {
       "title": "रूटिंग नियम",
@@ -644,7 +646,6 @@
       "enabled": "सक्षम",
       "addCondition": "+ शर्त जोड़ें",
       "remove": "हटाएं",
-      "pathOnlyNotice": "वर्तमान में Angie केवल beg/end/sub/reg ऑपरेटर वाले एकल पथ नियम ही उत्पन्न करता है। host, header, cookie, URL पैरामीटर, स्रोत IP, compound conditions और अन्य ऑपरेटर लागू होने तक छिपाए गए हैं; सहेजे गए छिपाए मानों का कोई प्रभाव नहीं है।",
       "listener": "श्रोता"
     },
     "certModal": {
@@ -668,7 +669,7 @@
       "http2": "क्लाइंट को ALPN के माध्यम से HTTP/2 पर बातचीत करने की अनुमति दें।",
       "quic": "इस लिसनर पर QUIC/HTTP3 सक्षम करें।",
       "proxyProtocol": "अपस्ट्रीम प्रॉक्सी से PROXY प्रोटोकॉल हेडर स्वीकार करें।",
-      "forceHttps": "अनएन्क्रिप्टेड HTTP अनुरोधों को HTTPS पर रीडायरेक्ट करें। SSL, HTTP/2, QUIC, या प्रॉक्सी प्रोटोकॉल चालू होने पर अक्षम क्योंकि ट्रैफ़िक पहले से सुरक्षित या प्रॉक्सी किया गया है।",
+      "forceHttps": "TLS श्रोता पर एक सादा HTTP companion बनाता है जो इस श्रोता के HTTPS पोर्ट पर रीडायरेक्ट करता है। मौजूदा सादा पंक्तियाँ लेगेसी केवल-रीडायरेक्ट व्यवहार के लिए संपादित रहती हैं।",
       "conditionType": "अनुरोध को मैच करने के लिए उपयोग किया जाने वाला सैंपल फ़ेच (path, host, header, cookie, आदि)।",
       "operator": "सैंपल की मान से तुलना कैसे करें (`beg`, `eq`, `reg`, आदि)।",
       "conditionName": "हेडर, कुकी, या URL पैरामीटर का नाम जब लागू हो।",
@@ -678,7 +679,8 @@
       "additionalConditionName": "अतिरिक्त शर्त के लिए हेडर/कुकी/पैरामीटर नाम।",
       "additionalValue": "अतिरिक्त शर्त के लिए मैच मान।",
       "ruleBackend": "बैकएंड जिस पर भेजा जाता है जब नियम मेल खाता है।",
-      "ruleEnabled": "क्या यह नियम कॉन्फ़िगरेशन में सक्रिय है।"
+      "ruleEnabled": "क्या यह नियम कॉन्फ़िगरेशन में सक्रिय है।",
+      "forceHttpsSourcePort": "उत्पन्न रीडायरेक्ट companion द्वारा उपयोग किया गया सादा पोर्ट। 80 के लिए खाली छोड़ें।"
     },
     "routingRules": "रूटिंग नियम",
     "routingRulesAdd": "नियम जोड़ें",

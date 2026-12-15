@@ -622,7 +622,9 @@
       "mcpGatewayBuiltin": "mcp_gateway (組み込み)",
       "mcpRouteEnabled": "+ /mcp → gateway",
       "apiArmor": "API Armor を有効にする",
-      "apiArmorHelp": "このリスナーで API Armor のボディ解析、スキーマ検証、認証チェックを実行します。HTTP リクエストフィンガープリントとグローバル API Armor モジュールの有効化が必要です。"
+      "apiArmorHelp": "このリスナーで API Armor のボディ解析、スキーマ検証、認証チェックを実行します。HTTP リクエストフィンガープリントとグローバル API Armor モジュールの有効化が必要です。",
+      "forceHttpsSourcePort": "HTTP 送信元ポート",
+      "legacyForceHttpsHint": "従来の平文 force-HTTPS リスナーです。既存の設定はリダイレクト専用のままですが、新しいリダイレクトは TLS リスナーで設定してください。"
     },
     "rules": {
       "title": "ルーティングルール",
@@ -644,7 +646,6 @@
       "enabled": "有効",
       "addCondition": "+ 条件を追加",
       "remove": "削除",
-      "pathOnlyNotice": "現在 Angie が生成するのは beg/end/sub/reg 演算子を持つ単一のパスルールのみです。host、header、cookie、URL パラメータ、送信元 IP、複合条件、その他の演算子は実装されるまで非表示になります。保存済みの非表示値は効果がありません。",
       "listener": "リスナー"
     },
     "certModal": {
@@ -668,7 +669,7 @@
       "http2": "ALPN経由でクライアントがHTTP/2をネゴシエートできるようにする。",
       "quic": "このリスナーでQUIC/HTTP3を有効にする。",
       "proxyProtocol": "上流プロキシからのPROXY protocolヘッダーを受け取る。",
-      "forceHttps": "暗号化されていないHTTPリクエストをHTTPSにリダイレクト。SSL、HTTP/2、QUIC、またはProxy Protocolが有効な場合は、トラフィックが既にセキュアまたはプロキシされているため無効になります。",
+      "forceHttps": "TLS リスナーで、このリスナーの HTTPS ポートへリダイレクトする平文 HTTP コンパニオンを生成します。既存の平文行は従来のリダイレクト専用動作用に編集可能です。",
       "conditionType": "リクエストを一致させるために使用するサンプルフェッチ（path、host、header、cookieなど）。",
       "operator": "サンプルと値の比較方法（`beg`、`eq`、`reg`など）。",
       "conditionName": "該当する場合のヘッダー、cookie、またはURLパラメータの名前。",
@@ -678,7 +679,8 @@
       "additionalConditionName": "追加条件のヘッダー/cookie/パラメータ名。",
       "additionalValue": "追加条件の一致値。",
       "ruleBackend": "ルールが一致した場合の転送先バックエンド。",
-      "ruleEnabled": "このルールが設定でアクティブかどうか。"
+      "ruleEnabled": "このルールが設定でアクティブかどうか。",
+      "forceHttpsSourcePort": "生成されるリダイレクトコンパニオンが使用する平文ポート。空白の場合は 80 です。"
     },
     "routingRules": "ルーティングルール",
     "routingRulesAdd": "ルールを追加",

@@ -51,7 +51,7 @@ def test_mcp_route_requires_feature_flag(db):
 def test_mcp_route_opt_in_is_per_listener(db):
     set_setting(db, "mcp_gateway_enabled", "true")
     _web_listener(db, name="in-no")
-    _web_listener(db, name="in-yes", options={"mcp_route_enabled": True})
+    _web_listener(db, name="in-yes", bind_port=8081, options={"mcp_route_enabled": True})
     cfg = angie.generate_config(db)
     assert cfg.count("location ^~ /mcp") == 1
     no_section = cfg.split("server_name  in-no;", 1)[1].split("server_name  in-yes;", 1)[0]

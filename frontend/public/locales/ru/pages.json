@@ -622,7 +622,9 @@
       "mcpGatewayBuiltin": "mcp_gateway (встроенный)",
       "mcpRouteEnabled": "+ /mcp → gateway",
       "apiArmor": "Включить API Armor",
-      "apiArmorHelp": "Выполнять разбор тела, проверку схемы и аутентификации API Armor на этом listener. Требуется HTTP Request Fingerprinting и включенный глобальный модуль API Armor."
+      "apiArmorHelp": "Выполнять разбор тела, проверку схемы и аутентификации API Armor на этом listener. Требуется HTTP Request Fingerprinting и включенный глобальный модуль API Armor.",
+      "forceHttpsSourcePort": "Исходный HTTP-порт",
+      "legacyForceHttpsHint": "Устаревший открытый force-HTTPS listener. Существующие конфигурации остаются только перенаправляющими, но новые перенаправления следует настраивать на TLS-listener."
     },
     "rules": {
       "title": "Правила маршрутизации",
@@ -644,7 +646,6 @@
       "enabled": "Включено",
       "addCondition": "+ Добавить условие",
       "remove": "Удалить",
-      "pathOnlyNotice": "В настоящее время Angie генерирует только одиночные правила пути с операторами beg/end/sub/reg. Условия host, header, cookie, URL-параметра, исходного IP, составные условия и другие операторы скрыты до их реализации; сохранённые скрытые значения не действуют.",
       "listener": "Слушатель"
     },
     "certModal": {
@@ -668,7 +669,7 @@
       "http2": "Разрешить клиентам согласование HTTP/2 через ALPN.",
       "quic": "Включить QUIC/HTTP3 на этом слушателе.",
       "proxyProtocol": "Принимать заголовок PROXY protocol от вышестоящего прокси.",
-      "forceHttps": "Перенаправлять незашифрованные HTTP-запросы на HTTPS. Отключается при включённых SSL, HTTP/2, QUIC или Proxy Protocol, так как трафик уже защищён или проксируется.",
+      "forceHttps": "На TLS-listener создает открытый HTTP-companion, перенаправляющий на HTTPS-порт этого listener. Существующие открытые строки остаются редактируемыми для устаревшего поведения только перенаправления.",
       "conditionType": "Выборка, используемая для сопоставления запроса (path, host, header, cookie и т.д.).",
       "operator": "Способ сравнения выборки со значением (`beg`, `eq`, `reg` и т.д.).",
       "conditionName": "Имя заголовка, cookie или параметра URL, если применимо.",
@@ -678,7 +679,8 @@
       "additionalConditionName": "Имя заголовка/cookie/параметра для дополнительного условия.",
       "additionalValue": "Значение сопоставления для дополнительного условия.",
       "ruleBackend": "Бэкенд для маршрутизации при совпадении правила.",
-      "ruleEnabled": "Активно ли это правило в конфигурации."
+      "ruleEnabled": "Активно ли это правило в конфигурации.",
+      "forceHttpsSourcePort": "Открытый порт, используемый созданным companion перенаправления. Оставьте пустым для 80."
     },
     "routingRules": "Правила маршрутизации",
     "routingRulesAdd": "Добавить правило",

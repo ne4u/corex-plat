@@ -2,6 +2,7 @@ from sqlalchemy.orm import Session
 
 from ..models.proxy import BackendRule, Listener
 from ..schemas.listeners import ListenerCreate, ListenerUpdate
+from .listener_validation import validate_prospective_listener
 
 
 def list_listeners(db: Session):
@@ -13,7 +14,9 @@ def get_listener(db: Session, lid: int):
 
 
 def create_listener(db: Session, l_in: ListenerCreate):
-    obj = Listener(**l_in.model_dump())
+    data = l_in.model_dump()
+    validate_prospective_listener(db, data)
+    obj = Listener(**data)
     db.add(obj)
     db.commit()
     db.refresh(obj)
@@ -24,7 +27,9 @@ def update_listener(db: Session, lid: int, l_in: ListenerUpdate):
     obj = get_listener(db, lid)
     if not obj:
         return None
-    for k, v in l_in.model_dump(exclude_unset=True).items():
+    data = l_in.model_dump(exclude_unset=True)
+    validate_prospective_listener(db, data, listener_id=lid)
+    for k, v in data.items():
         setattr(obj, k, v)
     db.commit()
     db.refresh(obj)

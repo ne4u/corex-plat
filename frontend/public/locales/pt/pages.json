@@ -622,7 +622,9 @@
       "mcpGatewayBuiltin": "mcp_gateway (integrado)",
       "mcpRouteEnabled": "+ /mcp → gateway",
       "apiArmor": "Ativar API Armor",
-      "apiArmorHelp": "Executar a análise de corpo, validação de esquema e verificações de autenticação do API Armor neste listener. Requer HTTP Request Fingerprinting e o módulo global API Armor ativado."
+      "apiArmorHelp": "Executar a análise de corpo, validação de esquema e verificações de autenticação do API Armor neste listener. Requer HTTP Request Fingerprinting e o módulo global API Armor ativado.",
+      "forceHttpsSourcePort": "Porta HTTP de origem",
+      "legacyForceHttpsHint": "Listener force-HTTPS legado em texto simples. Configurações existentes continuam apenas como redirecionamento, mas novos redirecionamentos devem ser configurados no listener TLS."
     },
     "rules": {
       "title": "Regras de Roteamento",
@@ -644,7 +646,6 @@
       "enabled": "Ativado",
       "addCondition": "+ Adicionar condição",
       "remove": "Remover",
-      "pathOnlyNotice": "Atualmente, o Angie só gera regras de caminho individuais com os operadores beg/end/sub/reg. Condições de host, cabeçalho, cookie, parâmetro de URL, IP de origem, condições compostas e outros operadores estão ocultos até serem implementados; valores ocultos armazenados não têm efeito.",
       "listener": "Listener"
     },
     "certModal": {
@@ -668,7 +669,7 @@
       "http2": "Permitir que clientes negociem HTTP/2 via ALPN.",
       "quic": "Ativar QUIC/HTTP3 neste listener.",
       "proxyProtocol": "Aceitar um header PROXY protocol de um proxy upstream.",
-      "forceHttps": "Redirecionar requisições HTTP não criptografadas para HTTPS. Desativado quando SSL, HTTP/2, QUIC ou Proxy Protocol estão ativados porque o tráfego já está seguro ou sendo proxied.",
+      "forceHttps": "Em um listener TLS, gera um companheiro HTTP em texto simples que redireciona para a porta HTTPS deste listener. Linhas em texto simples existentes continuam editáveis para o comportamento legado de apenas redirecionamento.",
       "conditionType": "Sample fetch usado para corresponder a requisição (path, host, header, cookie, etc.).",
       "operator": "Como comparar o sample com o valor (`beg`, `eq`, `reg`, etc.).",
       "conditionName": "Nome do header, cookie ou parâmetro de URL quando aplicável.",
@@ -678,7 +679,8 @@
       "additionalConditionName": "Nome de header/cookie/parâmetro para uma condição adicional.",
       "additionalValue": "Valor de correspondência para uma condição adicional.",
       "ruleBackend": "Backend para o qual rotear quando a regra corresponder.",
-      "ruleEnabled": "Se esta regra está ativa na configuração."
+      "ruleEnabled": "Se esta regra está ativa na configuração.",
+      "forceHttpsSourcePort": "Porta em texto simples usada pelo companheiro de redirecionamento gerado. Deixe em branco para 80."
     },
     "routingRules": "Regras de Roteamento",
     "routingRulesAdd": "Adicionar Regra",

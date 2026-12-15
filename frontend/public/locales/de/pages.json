@@ -622,7 +622,9 @@
       "mcpGatewayBuiltin": "mcp_gateway (eingebaut)",
       "mcpRouteEnabled": "+ /mcp → gateway",
       "apiArmor": "API Armor aktivieren",
-      "apiArmorHelp": "Führe API Armor Body-Parsing, Schema-Validierung und Authentifizierungsprüfungen auf diesem Listener aus. Erfordert HTTP Request Fingerprinting und das globale API Armor-Modul."
+      "apiArmorHelp": "Führe API Armor Body-Parsing, Schema-Validierung und Authentifizierungsprüfungen auf diesem Listener aus. Erfordert HTTP Request Fingerprinting und das globale API Armor-Modul.",
+      "forceHttpsSourcePort": "HTTP-Quellport",
+      "legacyForceHttpsHint": "Veralteter Force-HTTPS-Listener für Klartext. Bestehende Konfigurationen bleiben nur weiterleitend, neue Weiterleitungen sollten jedoch am TLS-Listener konfiguriert werden."
     },
     "rules": {
       "title": "Routing-Regeln",
@@ -644,7 +646,6 @@
       "enabled": "Aktiviert",
       "addCondition": "+ Bedingung hinzufügen",
       "remove": "Entfernen",
-      "pathOnlyNotice": "Derzeit werden nur einzelne Pfadregeln mit den Operatoren beg/end/sub/reg von Angie gerendert. Host-, Header-, Cookie-, URL-Parameter-, Quell-IP-, zusammengesetzte Bedingungen und andere Operatoren sind bis zur Implementierung ausgeblendet; gespeicherte ausgeblendete Werte haben keine Wirkung.",
       "listener": "Listener"
     },
     "certModal": {
@@ -668,7 +669,7 @@
       "http2": "Clients erlauben, HTTP/2 über ALPN auszuhandeln.",
       "quic": "QUIC/HTTP3 auf diesem Listener aktivieren.",
       "proxyProtocol": "PROXY-Protokoll-Header von einem Upstream-Proxy akzeptieren.",
-      "forceHttps": "Unverschlüsselte HTTP-Anfragen an HTTPS weiterleiten. Deaktiviert, wenn SSL, HTTP/2, QUIC oder Proxy-Protokoll aktiv sind, da der Datenverkehr bereits sicher oder proxiert ist.",
+      "forceHttps": "Erzeugt auf einem TLS-Listener einen Klartext-HTTP-Begleitserver, der zum HTTPS-Port dieses Listeners weiterleitet. Vorhandene Klartext-Zeilen bleiben für das alte Nur-Weiterleitungsverhalten bearbeitbar.",
       "conditionType": "Sample-Fetch, das zum Abgleich der Anfrage verwendet wird (Pfad, Host, Header, Cookie usw.).",
       "operator": "Wie der Sample mit dem Wert verglichen wird (`beg`, `eq`, `reg` usw.).",
       "conditionName": "Name des Headers, Cookies oder URL-Parameters, falls zutreffend.",
@@ -678,7 +679,8 @@
       "additionalConditionName": "Header-/Cookie-/Parametername für eine zusätzliche Bedingung.",
       "additionalValue": "Abgleichswert für eine zusätzliche Bedingung.",
       "ruleBackend": "Backend, an das weitergeleitet wird, wenn die Regel zutrifft.",
-      "ruleEnabled": "Ob diese Regel in der Konfiguration aktiv ist."
+      "ruleEnabled": "Ob diese Regel in der Konfiguration aktiv ist.",
+      "forceHttpsSourcePort": "Klartext-Port des erzeugten Weiterleitungs-Begleitservers. Leer lassen für 80."
     },
     "routingRules": "Routing-Regeln",
     "routingRulesAdd": "Regel hinzufügen",

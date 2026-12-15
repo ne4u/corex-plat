@@ -192,7 +192,7 @@ class BackendRule(Base):
     priority = Column(Integer, default=100)
     condition_type = Column(String, default="path")  # path, host, hdr, cookie, url_param, src
     condition_name = Column(String, nullable=True)  # header name, cookie name, url param name
-    operator = Column(String, default="beg")  # beg, end, sub, dir, eq, found
+    operator = Column(String, default="beg")  # beg, end, sub, dir, eq, found, len, reg
     value = Column(String, nullable=True)
     enabled = Column(Boolean, default=True)
     conditions = Column(JSON, default=list, nullable=True)  # chained conditions (2nd-5th)

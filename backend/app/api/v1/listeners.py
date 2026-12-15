@@ -30,7 +30,10 @@ def create_listener_endpoint(
     user=Depends(require_write),
     _=Depends(rate_limit),
 ):
-    return create_listener(db, l_in)
+    try:
+        return create_listener(db, l_in)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @router.get("/listeners/{lid}", response_model=ListenerResponse)
@@ -54,7 +57,10 @@ def update_listener_endpoint(
     user=Depends(require_write),
     _=Depends(rate_limit),
 ):
-    obj = update_listener(db, lid, l_in)
+    try:
+        obj = update_listener(db, lid, l_in)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     if not obj:
         raise HTTPException(status_code=404, detail="Listener not found")
     return obj

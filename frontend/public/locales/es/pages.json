@@ -622,7 +622,9 @@
       "mcpGatewayBuiltin": "mcp_gateway (integrado)",
       "mcpRouteEnabled": "+ /mcp → gateway",
       "apiArmor": "Habilitar API Armor",
-      "apiArmorHelp": "Ejecutar el análisis de cuerpo, validación de esquema y comprobaciones de autenticación de API Armor en este listener. Requiere HTTP Request Fingerprinting y el módulo global API Armor habilitado."
+      "apiArmorHelp": "Ejecutar el análisis de cuerpo, validación de esquema y comprobaciones de autenticación de API Armor en este listener. Requiere HTTP Request Fingerprinting y el módulo global API Armor habilitado.",
+      "forceHttpsSourcePort": "Puerto HTTP de origen",
+      "legacyForceHttpsHint": "Listener force-HTTPS heredado en texto plano. Las configuraciones existentes siguen siendo solo de redirección, pero las nuevas redirecciones deben configurarse en el listener TLS."
     },
     "rules": {
       "title": "Reglas de Enrutamiento",
@@ -644,7 +646,6 @@
       "enabled": "Habilitado",
       "addCondition": "+ Añadir condición",
       "remove": "Eliminar",
-      "pathOnlyNotice": "Actualmente Angie solo genera reglas de ruta individuales con los operadores beg/end/sub/reg. Las condiciones de host, encabezado, cookie, parámetro URL, IP de origen, condiciones compuestas y otros operadores permanecen ocultas hasta implementarse; los valores ocultos guardados no tienen efecto.",
       "listener": "Listener"
     },
     "certModal": {
@@ -668,7 +669,7 @@
       "http2": "Permitir a los clientes negociar HTTP/2 mediante ALPN.",
       "quic": "Habilitar QUIC/HTTP3 en este listener.",
       "proxyProtocol": "Aceptar una cabecera de protocolo PROXY de un proxy aguas arriba.",
-      "forceHttps": "Redirigir las solicitudes HTTP no cifradas a HTTPS. Se deshabilita cuando SSL, HTTP/2, QUIC o el Protocolo Proxy están activos porque el tráfico ya es seguro o está proxyado.",
+      "forceHttps": "En un listener TLS, genera un compañero HTTP en texto plano que redirige al puerto HTTPS de este listener. Las filas de texto plano existentes siguen editables para el comportamiento heredado de solo redirección.",
       "conditionType": "Sample fetch utilizado para coincidir con la solicitud (path, host, header, cookie, etc.).",
       "operator": "Cómo comparar la muestra con el valor (`beg`, `eq`, `reg`, etc.).",
       "conditionName": "Nombre del header, cookie o parámetro de URL cuando corresponda.",
@@ -678,7 +679,8 @@
       "additionalConditionName": "Nombre de header/cookie/parámetro para una condición adicional.",
       "additionalValue": "Valor de coincidencia para una condición adicional.",
       "ruleBackend": "Backend al que enrutar cuando la regla coincide.",
-      "ruleEnabled": "Si esta regla está activa en la configuración."
+      "ruleEnabled": "Si esta regla está activa en la configuración.",
+      "forceHttpsSourcePort": "Puerto de texto plano usado por el compañero de redirección generado. Déjelo vacío para 80."
     },
     "routingRules": "Reglas de Enrutamiento",
     "routingRulesAdd": "Añadir Regla",

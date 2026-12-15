@@ -85,6 +85,7 @@ def test_force_https_ssl_listener_still_gets_locations(db):
     listener = _web_listener(db)
     listener.force_https = True
     listener.ssl_enabled = True
+    listener.bind_port = 443
     db.flush()
     make_waf_rule(db, listener_id=listener.id, action="challenge")
     cfg = angie.generate_config(db)
@@ -105,7 +106,7 @@ def test_plain_only_force_https_listener_emits_nothing(db):
 
 def test_locations_scoped_to_challenge_listener_only(db):
     first = _web_listener(db, name="in-a")
-    _web_listener(db, name="in-b")
+    _web_listener(db, name="in-b", bind_port=8081)
     make_waf_rule(db, listener_id=first.id, action="challenge")
     cfg = angie.generate_config(db)
 

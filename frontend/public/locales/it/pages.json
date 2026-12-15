@@ -622,7 +622,9 @@
       "mcpGatewayBuiltin": "mcp_gateway (integrato)",
       "mcpRouteEnabled": "+ /mcp → gateway",
       "apiArmor": "Abilita API Armor",
-      "apiArmorHelp": "Esegui l'analisi del body, la validazione dello schema e i controlli di autenticazione di API Armor su questo listener. Richiede HTTP Request Fingerprinting e il modulo API Armor globale abilitato."
+      "apiArmorHelp": "Esegui l'analisi del body, la validazione dello schema e i controlli di autenticazione di API Armor su questo listener. Richiede HTTP Request Fingerprinting e il modulo API Armor globale abilitato.",
+      "forceHttpsSourcePort": "Porta HTTP sorgente",
+      "legacyForceHttpsHint": "Listener force-HTTPS legacy in chiaro. Le configurazioni esistenti restano solo redirect, ma i nuovi redirect devono essere configurati sul listener TLS."
     },
     "rules": {
       "title": "Regole di Routing",
@@ -644,7 +646,6 @@
       "enabled": "Abilitato",
       "addCondition": "+ Aggiungi condizione",
       "remove": "Rimuovi",
-      "pathOnlyNotice": "Attualmente Angie genera solo regole di percorso singole con gli operatori beg/end/sub/reg. Le condizioni host, header, cookie, parametro URL, IP sorgente, le condizioni composte e gli altri operatori sono nascosti finché non saranno implementati; i valori nascosti salvati non hanno effetto.",
       "listener": "Listener"
     },
     "certModal": {
@@ -668,7 +669,7 @@
       "http2": "Consenti ai client di negoziare HTTP/2 tramite ALPN.",
       "quic": "Abilita QUIC/HTTP3 su questo listener.",
       "proxyProtocol": "Accetta un header PROXY protocol da un proxy upstream.",
-      "forceHttps": "Reindirizza le richieste HTTP non crittografate a HTTPS. Disabilitato quando SSL, HTTP/2, QUIC o Proxy Protocol sono attivi perché il traffico è già sicuro o proxato.",
+      "forceHttps": "Su un listener TLS, genera un companion HTTP in chiaro che reindirizza alla porta HTTPS di questo listener. Le righe in chiaro esistenti restano modificabili per il comportamento legacy di solo redirect.",
       "conditionType": "Sample fetch usato per corrispondere alla richiesta (path, host, header, cookie, ecc.).",
       "operator": "Come confrontare il sample con il valore (`beg`, `eq`, `reg`, ecc.).",
       "conditionName": "Nome dell'header, cookie o parametro URL quando applicabile.",
@@ -678,7 +679,8 @@
       "additionalConditionName": "Nome header/cookie/parametro per una condizione aggiuntiva.",
       "additionalValue": "Valore di corrispondenza per una condizione aggiuntiva.",
       "ruleBackend": "Backend a cui instradare quando la regola corrisponde.",
-      "ruleEnabled": "Se questa regola è attiva nella configurazione."
+      "ruleEnabled": "Se questa regola è attiva nella configurazione.",
+      "forceHttpsSourcePort": "Porta in chiaro usata dal companion di redirect generato. Lasciare vuoto per 80."
     },
     "routingRules": "Regole di Routing",
     "routingRulesAdd": "Aggiungi Regola",

@@ -44,42 +44,50 @@
     {
       "surface": "listener",
       "field": "force_https",
-      "status": "partial",
+      "status": "implemented",
       "consumer": "angie",
-      "ui": "visible",
-      "notes": "Angie emits a redirect companion, but plaintext-listener ownership and port semantics differ from the UI model; correction is deferred to the force-HTTPS phase."
+      "ui": "visible on TLS listeners; legacy plaintext rows remain editable",
+      "notes": "TLS listeners generate ACME-exempt plaintext redirect companions. Legacy plaintext force-HTTPS rows render redirect-only, companion binds are deduplicated, and nonstandard source/target ports are preserved."
+    },
+    {
+      "surface": "listener",
+      "field": "options.force_https_source_port",
+      "status": "implemented",
+      "consumer": "angie",
+      "ui": "visible for TLS listeners with force_https enabled",
+      "notes": "Controls the plaintext companion bind port; blank/default is 80, valid range 1-65535."
     },
     {
       "surface": "listener.backend_rule",
       "field": "condition_type=path",
-      "status": "partial",
+      "status": "implemented",
       "consumer": "angie",
       "ui": "visible",
-      "notes": "Only beg/end/sub/reg operators are exposed because they have generated Angie location semantics."
+      "notes": "Path samples compile into rewrite-phase condition bits with all operators. nginx evaluates normalized/decoded $uri rather than HAProxy raw path."
     },
     {
       "surface": "listener.backend_rule",
       "field": "condition_type=host,hdr,cookie,url_param,src",
-      "status": "deferred",
-      "consumer": null,
-      "ui": "hidden",
-      "notes": "Non-path rules currently compile to no Angie config."
+      "status": "implemented",
+      "consumer": "angie",
+      "ui": "visible",
+      "notes": "All non-path samples compile into rewrite-phase condition bits and first-match goto routing. Header/host presence cannot distinguish absent from present-but-empty in nginx rewrite variables."
     },
     {
       "surface": "listener.backend_rule",
       "field": "conditions",
-      "status": "deferred",
-      "consumer": null,
-      "ui": "hidden",
-      "notes": "Additional compound conditions are stored but the current Angie path-location compiler only consumes the primary condition."
+      "status": "implemented",
+      "consumer": "angie",
+      "ui": "visible",
+      "notes": "Up to four additional conditions are compiled with HAProxy-compatible precedence: AND binds tighter than OR; rules remain first-match in priority order."
     },
     {
       "surface": "listener.backend_rule",
       "field": "operator=dir,eq,found,len",
-      "status": "unsupported",
-      "consumer": null,
-      "ui": "hidden",
-      "notes": "These operators are absent from or incorrectly handled by the Angie path-operator mapping."
+      "status": "implemented",
+      "consumer": "angie",
+      "ui": "visible",
+      "notes": "dir, exact eq, presence found, exact len, and reg compile explicitly; unknown operators fail validation rather than falling back to prefix matching."
     },
     {
       "surface": "cipher_suite",

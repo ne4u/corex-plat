@@ -24,6 +24,10 @@ export default function Listeners() {
   const [apiArmorEnabled, setApiArmorEnabled] = useState(false)
   const initialForm = { name: '', bind_address: '0.0.0.0', bind_port: 80, mode: 'http', protocol: 'http', ssl_enabled: false, http2: false, quic: false, proxy_protocol: false, force_https: false, default_backend_id: null as number | null, certificate_id: null as number | null, certificate_ids: [] as number[], alpn: '', options: { cipher_suite: '', mcp_route_enabled: false, allow_0rtt: false, api_armor: false } as any, haproxy_options: [] as CorexOption[] }
   const [form, setForm] = useState<any>(initialForm)
+  const editingLegacyForceHttps = editing !== null && Boolean(
+    items.find((l: any) => l.id === editing)?.force_https
+    && !items.find((l: any) => l.id === editing)?.ssl_enabled,
+  )
 
   useEffect(() => {
     settings.get('mcp_gateway_enabled')
@@ -62,12 +66,6 @@ export default function Listeners() {
   const [certModal, setCertModal] = useState(false)
   const [certModalListener, setCertModalListener] = useState<any>(null)
 
-  useEffect(() => {
-    if ((form.ssl_enabled || form.proxy_protocol || form.http2 || form.quic) && form.force_https) {
-      setForm((prev: any) => ({ ...prev, force_https: false }))
-    }
-  }, [form.ssl_enabled, form.proxy_protocol, form.http2, form.quic, form.force_https])
-
   const openAdd = () => { setEditing(null); setForm(initialForm); setOpen(true) }
   const openEdit = (l: any) => { setEditing(l.id); setForm({ ...l, options: { ...(l.options || {}), cipher_suite: l.options?.cipher_suite || '', compression_algorithm: l.options?.compression_algorithm || 'none', mcp_route_enabled: l.options?.mcp_route_enabled || false, api_armor: l.options?.api_armor || false }, haproxy_options: l.haproxy_options || [], certificate_ids: l.certificate_ids || (l.certificate_id ? [l.certificate_id] : []) }); setOpen(true) }
 
@@ -83,13 +81,66 @@ export default function Listeners() {
     setRuleModal(true)
   }
 
+  const conditionTypes = [
+    ['path', 'Path'], ['host', 'Host'], ['hdr', 'Header'],
+    ['cookie', 'Cookie'], ['url_param', 'URL Param'], ['src', 'Source IP'],
+  ] as const
+  const operators = ['beg', 'end', 'sub', 'dir', 'eq', 'found', 'reg', 'len'] as const
+  const namedCondition = (type: string) => ['hdr', 'cookie', 'url_param'].includes(type)
+
+  const normalizeRuleCondition = (condition: any) => ({
+    ...condition,
+    condition_name: namedCondition(condition.condition_type) ? (condition.condition_name || '') : '',
+    value: condition.operator === 'found' ? '' : (condition.value ?? ''),
+  })
+
+  const addCondition = () => {
+    if ((ruleForm.conditions || []).length >= 4) return
+    setRuleForm({
+      ...ruleForm,
+      conditions: [...(ruleForm.conditions || []), { condition_type: 'path', condition_name: '', operator: 'beg', value: '', join: 'and' }],
+    })
+  }
+
+  const updateCondition = (idx: number, field: string, value: any) => {
+    const next = [...(ruleForm.conditions || [])]
+    next[idx] = { ...next[idx], [field]: value }
+    if (field === 'condition_type' && !namedCondition(value)) next[idx].condition_name = ''
+    if (field === 'operator' && value === 'found') next[idx].value = ''
+    setRuleForm({ ...ruleForm, conditions: next })
+  }
+
+  const removeCondition = (idx: number) => {
+    const next = [...(ruleForm.conditions || [])]
+    next.splice(idx, 1)
+    setRuleForm({ ...ruleForm, conditions: next })
+  }
+
+  const setPrimaryConditionType = (value: string) => setRuleForm({
+    ...ruleForm,
+    condition_type: value,
+    condition_name: namedCondition(value) ? ruleForm.condition_name : '',
+  })
+
+  const setPrimaryOperator = (value: string) => setRuleForm({
+    ...ruleForm,
+    operator: value,
+    value: value === 'found' ? '' : ruleForm.value,
+  })
+
   const submitRule = async (e: React.FormEvent) => {
     e.preventDefault()
     const listenerId = Number(ruleForm.listener_id)
     if (!listenerId) return
     const sameListenerRules = ruleList.filter((r: any) => r.listener_id === listenerId)
     const priority = ruleEditing ? ruleForm.priority : (sameListenerRules.length > 0 ? Math.max(...sameListenerRules.map((r: any) => r.priority || 0)) + 1 : 1)
-    const payload = { ...ruleForm, listener_id: listenerId, backend_id: ruleForm.backend_id ? Number(ruleForm.backend_id) : null, priority }
+    const payload = {
+      ...normalizeRuleCondition(ruleForm),
+      conditions: (ruleForm.conditions || []).map(normalizeRuleCondition),
+      listener_id: listenerId,
+      backend_id: ruleForm.backend_id ? Number(ruleForm.backend_id) : null,
+      priority,
+    }
     if (ruleEditing) await backendRules.update(ruleEditing, payload)
     else await backendRules.create(payload)
     setRuleEditing(null)
@@ -230,7 +281,7 @@ export default function Listeners() {
                         {groupRules.map((r: any) => (
                           <tr key={r.id} className={`border-b border-border last:border-0 ${dragOverId === r.id ? 'bg-muted' : ''}`} draggable onDragStart={(e: any) => { e.dataTransfer.setData('text/plain', String(r.id)); e.dataTransfer.effectAllowed = 'move' }} onDragOver={(e: any) => { e.preventDefault(); setDragOverId(r.id) }} onDrop={(e: any) => { e.preventDefault(); const dragged = Number(e.dataTransfer.getData('text/plain')); if (dragged !== r.id) { setDragOverId(null); reorderRules(dragged, r.id) } }} onDragEnd={() => setDragOverId(null)}>
                             <td className="py-2 w-8 cursor-grab"><GripVertical className="w-4 h-4 text-muted-foreground" /></td>
-                            <td>{r.condition_type} {r.condition_name} {r.operator} {r.value}</td>
+                            <td>{r.condition_type} {r.condition_name} {r.operator} {r.value} {(r.conditions || []).map((c: any, idx: number) => <span key={`${r.id}-${idx}`} className="ms-2 text-muted-foreground">{c.join} {c.condition_type} {c.condition_name} {c.operator} {c.value}</span>)}</td>
                             <td>{backendList.find((b: any) => b.id === r.backend_id)?.name || 'None'}</td>
                             <td>{r.enabled ? t('common:actions.yes') : t('common:actions.no')}</td>
                             <td className="text-end whitespace-nowrap">
@@ -287,12 +338,30 @@ export default function Listeners() {
             )}
           </div>
           <div className="grid grid-cols-4 gap-3">
-            <label className="flex items-center gap-2"><input type="checkbox" checked={form.ssl_enabled} onChange={e => setForm({ ...form, ssl_enabled: e.target.checked })} /><span>{t('pages:listeners.modal.ssl')}</span><InfoTooltip content={t('pages:listeners.tooltips.ssl')} /></label>
+            <label className="flex items-center gap-2"><input type="checkbox" checked={form.ssl_enabled} onChange={e => setForm({ ...form, ssl_enabled: e.target.checked, force_https: e.target.checked || editingLegacyForceHttps ? form.force_https : false })} /><span>{t('pages:listeners.modal.ssl')}</span><InfoTooltip content={t('pages:listeners.tooltips.ssl')} /></label>
             <label className="flex items-center gap-2"><input type="checkbox" checked={form.http2} onChange={e => setForm({ ...form, http2: e.target.checked })} /><span>{t('pages:listeners.modal.http2')}</span><InfoTooltip content={t('pages:listeners.tooltips.http2')} /></label>
             <label className="flex items-center gap-2"><input type="checkbox" checked={form.quic} onChange={e => setForm({ ...form, quic: e.target.checked })} /><span>{t('pages:listeners.modal.quic')}</span><InfoTooltip content={t('pages:listeners.tooltips.quic')} /></label>
             <label className="flex items-center gap-2"><input type="checkbox" checked={form.proxy_protocol} onChange={e => setForm({ ...form, proxy_protocol: e.target.checked })} /><span>{t('pages:listeners.modal.proxyProtocol')}</span><InfoTooltip content={t('pages:listeners.tooltips.proxyProtocol')} /></label>
-            <label className={`flex items-center gap-2 ${(form.ssl_enabled || form.proxy_protocol || form.http2 || form.quic) ? 'text-muted-foreground cursor-not-allowed' : ''}`}><input type="checkbox" checked={form.force_https} disabled={form.ssl_enabled || form.proxy_protocol || form.http2 || form.quic} onChange={e => setForm({ ...form, force_https: e.target.checked })} /><span>{t('pages:listeners.modal.forceHttps')}</span><InfoTooltip content={t('pages:listeners.tooltips.forceHttps')} /></label>
+            {(form.ssl_enabled || editingLegacyForceHttps) && form.protocol !== 'tcp' && form.mode !== 'tcp' && (
+              <label className="flex items-center gap-2"><input type="checkbox" checked={form.force_https} onChange={e => setForm({ ...form, force_https: e.target.checked })} /><span>{t('pages:listeners.modal.forceHttps')}</span><InfoTooltip content={t('pages:listeners.tooltips.forceHttps')} /></label>
+            )}
           </div>
+          {form.ssl_enabled && form.force_https && (
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <LabelWithTooltip tooltip={t('pages:listeners.tooltips.forceHttpsSourcePort')} className="label">{t('pages:listeners.modal.forceHttpsSourcePort')}</LabelWithTooltip>
+                <input type="number" min="1" max="65535" className="input" placeholder="80" value={form.options?.force_https_source_port ?? ''} onChange={e => {
+                  const options = { ...(form.options || {}) }
+                  if (e.target.value === '') delete options.force_https_source_port
+                  else options.force_https_source_port = Number(e.target.value)
+                  setForm({ ...form, options })
+                }} />
+              </div>
+            </div>
+          )}
+          {!form.ssl_enabled && form.force_https && (
+            <p className="text-xs text-amber-400">{t('pages:listeners.modal.legacyForceHttpsHint')}</p>
+          )}
           {(form.protocol === 'tcp' || form.mode === 'tcp' || form.ssl_enabled || form.quic) && (
             <p className="text-xs text-amber-400">{t('pages:listeners.modal.unsupportedLegacyNotice')}</p>
           )}
@@ -310,17 +379,31 @@ export default function Listeners() {
           <div className="space-y-3">
             <div className="grid grid-cols-2 gap-3">
               <div><LabelWithTooltip tooltip={t('pages:listeners.tooltips.conditionType')} className="label">{t('pages:listeners.rules.listener')}</LabelWithTooltip><select className="input" value={ruleForm.listener_id} onChange={e => setRuleForm({ ...ruleForm, listener_id: e.target.value })}>{items.map((l: any) => <option key={l.id} value={l.id}>{l.name}</option>)}</select></div>
-              <div><LabelWithTooltip tooltip={t('pages:listeners.tooltips.conditionType')} className="label">{t('pages:listeners.rules.conditionType')}</LabelWithTooltip><select className="input" value={ruleForm.condition_type} onChange={e => setRuleForm({ ...ruleForm, condition_type: e.target.value })}><option value="path">Path</option></select></div>
-                <div><LabelWithTooltip tooltip={t('pages:listeners.tooltips.operator')} className="label">{t('pages:listeners.rules.operator')}</LabelWithTooltip><select className="input" value={ruleForm.operator} onChange={e => setRuleForm({ ...ruleForm, operator: e.target.value })}><option value="beg">beg</option><option value="end">end</option><option value="sub">sub</option><option value="reg">reg</option></select></div>
-                {['hdr', 'cookie', 'url_param'].includes(ruleForm.condition_type) && (
-                  <div><LabelWithTooltip tooltip={t('pages:listeners.tooltips.conditionName')} className="label">{t('pages:listeners.rules.conditionName')}</LabelWithTooltip><input className="input" value={ruleForm.condition_name} onChange={e => setRuleForm({ ...ruleForm, condition_name: e.target.value })} /></div>
+              <div><LabelWithTooltip tooltip={t('pages:listeners.tooltips.conditionType')} className="label">{t('pages:listeners.rules.conditionType')}</LabelWithTooltip><select className="input" value={ruleForm.condition_type} onChange={e => setPrimaryConditionType(e.target.value)}>{conditionTypes.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></div>
+                <div><LabelWithTooltip tooltip={t('pages:listeners.tooltips.operator')} className="label">{t('pages:listeners.rules.operator')}</LabelWithTooltip><select className="input" value={ruleForm.operator} onChange={e => setPrimaryOperator(e.target.value)}>{operators.map((op) => <option key={op} value={op}>{op}</option>)}</select></div>
+                {namedCondition(ruleForm.condition_type) && (
+                  <div><LabelWithTooltip tooltip={t('pages:listeners.tooltips.conditionName')} className="label">{t('pages:listeners.rules.conditionName')}</LabelWithTooltip><input className="input" required value={ruleForm.condition_name || ''} onChange={e => setRuleForm({ ...ruleForm, condition_name: e.target.value })} /></div>
                 )}
-                <div><LabelWithTooltip tooltip={t('pages:listeners.tooltips.ruleValue')} className="label">{t('pages:listeners.rules.value')}</LabelWithTooltip><input className="input" value={ruleForm.value} onChange={e => setRuleForm({ ...ruleForm, value: e.target.value })} /></div>
+                <div><LabelWithTooltip tooltip={t('pages:listeners.tooltips.ruleValue')} className="label">{t('pages:listeners.rules.value')}</LabelWithTooltip><input type={ruleForm.operator === 'len' ? 'number' : 'text'} min={ruleForm.operator === 'len' ? 0 : undefined} max={ruleForm.operator === 'len' ? 65535 : undefined} required={ruleForm.operator !== 'found'} disabled={ruleForm.operator === 'found'} className="input" value={ruleForm.value || ''} onChange={e => setRuleForm({ ...ruleForm, value: e.target.value })} /></div>
               </div>
+              {(ruleForm.conditions || []).map((c: any, idx: number) => (
+                <div key={idx} className="grid grid-cols-12 gap-3 items-end border-t border-border pt-3">
+                  <div className="col-span-2"><LabelWithTooltip tooltip={t('pages:listeners.tooltips.join')} className="label">{t('pages:listeners.rules.join')}</LabelWithTooltip><select className="input" value={c.join || 'and'} onChange={e => updateCondition(idx, 'join', e.target.value)}><option value="and">and</option><option value="or">or</option></select></div>
+                  <div className="col-span-2"><LabelWithTooltip tooltip={t('pages:listeners.tooltips.additionalConditionType')} className="label">{t('pages:listeners.rules.type')}</LabelWithTooltip><select className="input" value={c.condition_type || 'path'} onChange={e => updateCondition(idx, 'condition_type', e.target.value)}>{conditionTypes.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></div>
+                  <div className="col-span-2"><LabelWithTooltip tooltip={t('pages:listeners.tooltips.operator')} className="label">{t('pages:listeners.rules.operator')}</LabelWithTooltip><select className="input" value={c.operator || 'beg'} onChange={e => updateCondition(idx, 'operator', e.target.value)}>{operators.map((op) => <option key={op} value={op}>{op}</option>)}</select></div>
+                  {namedCondition(c.condition_type) && (
+                    <div className="col-span-2"><LabelWithTooltip tooltip={t('pages:listeners.tooltips.additionalConditionName')} className="label">{t('pages:listeners.rules.name')}</LabelWithTooltip><input className="input" required value={c.condition_name || ''} onChange={e => updateCondition(idx, 'condition_name', e.target.value)} /></div>
+                  )}
+                  <div className="col-span-2"><LabelWithTooltip tooltip={t('pages:listeners.tooltips.additionalValue')} className="label">{t('pages:listeners.rules.value')}</LabelWithTooltip><input type={c.operator === 'len' ? 'number' : 'text'} min={c.operator === 'len' ? 0 : undefined} max={c.operator === 'len' ? 65535 : undefined} required={(c.operator || 'beg') !== 'found'} disabled={(c.operator || 'beg') === 'found'} className="input" value={c.value || ''} onChange={e => updateCondition(idx, 'value', e.target.value)} /></div>
+                  <div className="col-span-2"><button type="button" onClick={() => removeCondition(idx)} className="text-red-400 hover:underline">{t('pages:listeners.rules.remove')}</button></div>
+                </div>
+              ))}
+              {(ruleForm.conditions || []).length < 4 && (
+                <button type="button" onClick={addCondition} className="btn-primary">{t('pages:listeners.rules.addCondition')}</button>
+              )}
               <div className="grid grid-cols-2 gap-3">
                 <div><LabelWithTooltip tooltip={t('pages:listeners.tooltips.ruleBackend')} className="label">{t('pages:listeners.rules.backend')}</LabelWithTooltip><select className="input" value={ruleForm.backend_id || ''} onChange={e => setRuleForm({ ...ruleForm, backend_id: e.target.value })}><option value="">{t('pages:listeners.modal.none')}</option>{backendList.map((b: any) => <option key={b.id} value={b.id}>{b.name}</option>)}</select></div>
               </div>
-              <p className="text-xs text-amber-400">{t('pages:listeners.rules.pathOnlyNotice')}</p>
             </div>
             <label className="flex items-center gap-2"><input type="checkbox" checked={ruleForm.enabled} onChange={e => setRuleForm({ ...ruleForm, enabled: e.target.checked })} /><span>{t('pages:listeners.rules.enabled')}</span><InfoTooltip content={t('pages:listeners.tooltips.ruleEnabled')} /></label>
             <button className="btn-primary w-full">{ruleEditing ? t('pages:listeners.rules.updateRule') : t('pages:listeners.rules.addRule')}</button>

@@ -622,7 +622,9 @@
       "apiArmor": "Enable API Armor",
       "apiArmorHelp": "Run API Armor body parsing, schema validation, and auth checks on this listener. Requires HTTP request fingerprinting and the global API Armor module to be enabled.",
       "mcpGatewayBuiltin": "mcp_gateway (built-in)",
-      "mcpRouteEnabled": "+ /mcp → gateway"
+      "mcpRouteEnabled": "+ /mcp → gateway",
+      "forceHttpsSourcePort": "HTTP source port",
+      "legacyForceHttpsHint": "Legacy plaintext force-HTTPS listener. Existing configurations remain redirect-only, but new redirects should be configured on the TLS listener."
     },
     "rules": {
       "title": "Routing Rules",
@@ -644,7 +646,6 @@
       "enabled": "Enabled",
       "addCondition": "+ Add condition",
       "remove": "Remove",
-      "pathOnlyNotice": "Only single path rules with beg/end/sub/reg operators are currently rendered by Angie. Host, header, cookie, URL-parameter, source-IP, compound conditions, and other operators are hidden until implemented; stored hidden values have no effect.",
       "listener": "Listener"
     },
     "certModal": {
@@ -668,7 +669,7 @@
       "http2": "Allow clients to negotiate HTTP/2 via ALPN.",
       "quic": "Enable QUIC/HTTP3 on this listener.",
       "proxyProtocol": "Accept a PROXY protocol header from an upstream proxy.",
-      "forceHttps": "Redirect unencrypted HTTP requests to HTTPS. Disabled when SSL, HTTP/2, QUIC, or Proxy Protocol are on because the traffic is already secure or proxied.",
+      "forceHttps": "On a TLS listener, generate a plaintext HTTP companion that redirects to this listener's HTTPS port. Existing plaintext rows remain editable for legacy redirect-only behavior.",
       "conditionType": "Sample fetch used to match the request (path, host, header, cookie, etc.).",
       "operator": "How to compare the sample to the value (`beg`, `eq`, `reg`, etc.).",
       "conditionName": "Name of the header, cookie, or URL parameter when applicable.",
@@ -678,7 +679,8 @@
       "additionalConditionName": "Header/cookie/parameter name for an additional condition.",
       "additionalValue": "Match value for an additional condition.",
       "ruleBackend": "Backend to route to when the rule matches.",
-      "ruleEnabled": "Whether this rule is active in the configuration."
+      "ruleEnabled": "Whether this rule is active in the configuration.",
+      "forceHttpsSourcePort": "Plaintext port used by the generated redirect companion. Leave blank for 80."
     },
     "routingRules": "Routing Rules",
     "routingRulesAdd": "Add Rule",

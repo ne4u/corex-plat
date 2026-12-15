@@ -1,3 +1,5 @@
+import re
+
 from sqlalchemy.orm import Session, selectinload
 
 from ..models.models import Backend, BackendRule, Server
@@ -134,8 +136,72 @@ def get_backend_rule(db: Session, rid: int):
     return db.query(BackendRule).filter(BackendRule.id == rid).first()
 
 
+
+_RULE_CONDITION_TYPES = {"path", "host", "hdr", "cookie", "url_param", "src"}
+_RULE_OPERATORS = {"beg", "end", "sub", "dir", "eq", "found", "len", "reg"}
+_RULE_NAMED_TYPES = {"hdr", "cookie", "url_param"}
+
+
+def validate_backend_rule_condition(cond: dict, label: str = "condition") -> None:
+    """Validate one routing-rule condition without silently changing semantics."""
+    if not isinstance(cond, dict):
+        raise ValueError(f"{label}: condition must be an object")
+    ctype = cond.get("condition_type") or "path"
+    op = cond.get("operator") or "beg"
+    if ctype not in _RULE_CONDITION_TYPES:
+        raise ValueError(f"{label}: unsupported condition_type '{ctype}'")
+    if op not in _RULE_OPERATORS:
+        raise ValueError(f"{label}: unsupported operator '{op}'")
+
+    name = cond.get("condition_name")
+    if ctype in _RULE_NAMED_TYPES and not (name or "").strip():
+        raise ValueError(f"{label}: condition_name is required for {ctype} conditions")
+    if ctype not in _RULE_NAMED_TYPES and name:
+        raise ValueError(f"{label}: condition_name is only valid for hdr, cookie, and url_param conditions")
+    if name and re.search(r"[\x00-\x20\x7f]", str(name)):
+        raise ValueError(f"{label}: condition_name must not contain whitespace or control characters")
+    if ctype == "hdr" and name and not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", str(name)):
+        raise ValueError(f"{label}: condition_name is not a valid HTTP header name")
+
+    value = cond.get("value")
+    if op != "found" and value is None:
+        raise ValueError(f"{label}: value is required for operator '{op}'")
+    if value is not None and re.search(r"[\r\n]", str(value)):
+        raise ValueError(f"{label}: value must not contain newlines")
+    if op == "len":
+        try:
+            length = int(str(value))
+        except (TypeError, ValueError):
+            raise ValueError(f"{label}: len requires a numeric value") from None
+        if not 0 <= length <= 65535:
+            raise ValueError(f"{label}: len must be between 0 and 65535")
+    if op == "dir" and not str(value or "").strip("/"):
+        raise ValueError(f"{label}: dir requires a non-empty path component value")
+    if op == "reg":
+        try:
+            re.compile(str(value or ""))
+        except re.error as exc:
+            raise ValueError(f"{label}: invalid regular expression: {exc}") from None
+
+
+def validate_backend_rule_data(data: dict) -> None:
+    """Validate the primary condition plus compound backend-rule conditions."""
+    validate_backend_rule_condition(data, "primary condition")
+    conditions = data.get("conditions") or []
+    if not isinstance(conditions, list):
+        raise ValueError("conditions must be a list")
+    if len(conditions) > 4:
+        raise ValueError("at most 4 additional conditions are supported")
+    for idx, cond in enumerate(conditions, start=1):
+        if (cond.get("join") or "and") not in {"and", "or"}:
+            raise ValueError(f"additional condition {idx}: join must be 'and' or 'or'")
+        validate_backend_rule_condition(cond, f"additional condition {idx}")
+
+
 def create_backend_rule(db: Session, r_in: BackendRuleCreate):
-    obj = BackendRule(**r_in.model_dump())
+    data = r_in.model_dump()
+    validate_backend_rule_data(data)
+    obj = BackendRule(**data)
     obj.name = _rule_name(obj)
     db.add(obj)
     db.commit()
@@ -147,7 +213,17 @@ def update_backend_rule(db: Session, rid: int, r_in: BackendRuleUpdate):
     obj = get_backend_rule(db, rid)
     if not obj:
         return None
-    for k, v in r_in.model_dump(exclude_unset=True).items():
+    data = r_in.model_dump(exclude_unset=True)
+    merged = {
+        "condition_type": obj.condition_type,
+        "condition_name": obj.condition_name,
+        "operator": obj.operator,
+        "value": obj.value,
+        "conditions": obj.conditions or [],
+    }
+    merged.update(data)
+    validate_backend_rule_data(merged)
+    for k, v in data.items():
         setattr(obj, k, v)
     if not obj.name:
         obj.name = _rule_name(obj)

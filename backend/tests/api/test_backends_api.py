@@ -177,3 +177,94 @@ def test_create_backend_rejects_sticky_secret_for_learn_mode(client, db):
     )
     assert r.status_code == 400
     assert "cookie and route" in r.json()["detail"]
+
+
+def _rule_setup(db):
+    from tests.factories import make_listener
+
+    backend = make_backend(db, name="rule_target")
+    make_server(db, backend.id)
+    listener = make_listener(db, backend=backend, bind_port=8090)
+    return backend, listener
+
+
+def _rule_payload(backend, listener, **kw):
+    data = {
+        "listener_id": listener.id,
+        "backend_id": backend.id,
+        "priority": 1,
+        "condition_type": "path",
+        "operator": "beg",
+        "value": "/",
+        "enabled": True,
+    }
+    data.update(kw)
+    return data
+
+
+def test_create_backend_rule_rejects_invalid_len_value(client, db):
+    backend, listener = _rule_setup(db)
+
+    r = client.post("/api/v1/backend-rules", json=_rule_payload(
+        backend, listener, operator="len", value="not-a-number",
+    ))
+
+    assert r.status_code == 400
+    assert "len requires a numeric value" in r.json()["detail"]
+
+
+def test_create_backend_rule_rejects_invalid_regex(client, db):
+    backend, listener = _rule_setup(db)
+
+    r = client.post("/api/v1/backend-rules", json=_rule_payload(
+        backend, listener, operator="reg", value="(",
+    ))
+
+    assert r.status_code == 400
+    assert "invalid regular expression" in r.json()["detail"]
+
+
+def test_create_backend_rule_rejects_condition_name_on_path(client, db):
+    backend, listener = _rule_setup(db)
+
+    r = client.post("/api/v1/backend-rules", json=_rule_payload(
+        backend, listener, condition_name="X-Test",
+    ))
+
+    assert r.status_code == 400
+    assert "condition_name is only valid" in r.json()["detail"]
+
+
+def test_update_backend_rule_merges_existing_fields_before_validation(client, db):
+    backend, listener = _rule_setup(db)
+    created = client.post("/api/v1/backend-rules", json=_rule_payload(backend, listener))
+    assert created.status_code == 200
+
+    # The update alone omits condition_name, but validation must evaluate the
+    # merged rule and therefore reject the incomplete hdr condition.
+    r = client.put(
+        f"/api/v1/backend-rules/{created.json()['id']}",
+        json={"condition_type": "hdr"},
+    )
+
+    assert r.status_code == 400
+    assert "condition_name is required" in r.json()["detail"]
+
+
+def test_create_backend_rule_accepts_compound_matrix(client, db):
+    backend, listener = _rule_setup(db)
+
+    r = client.post("/api/v1/backend-rules", json=_rule_payload(
+        backend,
+        listener,
+        condition_type="host",
+        operator="eq",
+        value="example.com",
+        conditions=[
+            {"condition_type": "cookie", "condition_name": "sess", "operator": "beg", "value": "abc", "join": "and"},
+            {"condition_type": "url_param", "condition_name": "debug", "operator": "found", "join": "or"},
+        ],
+    ))
+
+    assert r.status_code == 200
+    assert len(r.json()["conditions"]) == 2
