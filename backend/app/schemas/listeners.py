@@ -16,6 +16,7 @@ class ListenerBase(BaseModel):
     ssl_enabled: bool = False
     certificate_id: int | None = None
     certificate_ids: list[int] | None = []
+    cipher_suite_id: int | None = None
     http2: bool = False
     quic: bool = False
     alpn: str | None = None
@@ -40,6 +41,7 @@ class ListenerUpdate(BaseModel):
     ssl_enabled: bool | None = None
     certificate_id: int | None = None
     certificate_ids: list[int] | None = None
+    cipher_suite_id: int | None = None
     http2: bool | None = None
     quic: bool | None = None
     alpn: str | None = None

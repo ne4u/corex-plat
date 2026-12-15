@@ -609,7 +609,6 @@
       "quic": "QUIC",
       "proxyProtocol": "Proxy Protocol",
       "forceHttps": "Forçar HTTPS",
-      "unsupportedLegacyNotice": "A seleção de ciphers TCP, ALPN personalizado, Alt-Svc e 0-RTT está oculta porque o Angie atualmente não os gera. Valores já armazenados não têm efeito.",
       "alpn": "ALPN",
       "alpnPlaceholder": "h2,http/1.1",
       "altSvcHeader": "Header Alt-Svc",
@@ -664,7 +663,7 @@
       "cipherSuite": "Configuração nomeada de cipher suite OpenSSL/TLS.",
       "alpn": "String de Application-Layer Protocol Negotiation, ex. `h2,http/1.1`.",
       "altSvcHeader": "Header Alt-Svc anunciado aos clientes quando QUIC está ativado.",
-      "allow0rtt": "Ativar TLS 1.3 0-RTT (early data) para reconexão mais rápida. Isso introduz um risco de ataque de replay (RFC 9001 §9.2): um atacante que captura pacotes 0-RTT pode reproduzi-los. Solicitações não idempotentes (POST/PUT/DELETE/PATCH) são automaticamente rejeitadas com HTTP 425 (Too Early) quando enviadas via early data, forçando o cliente a tentar novamente após a conclusão do handshake. Ativar apenas se compreender o compromisso entre latência e risco de replay.",
+      "allow0rtt": "Ativar TLS 1.3 0-RTT (early data) para reconexão mais rápida. Isso introduz um risco de ataque de replay (RFC 9001 §9.2): um atacante que capture pacotes 0-RTT pode reproduzi-los. Em listeners HTTP, solicitações não idempotentes (POST/PUT/DELETE/PATCH) são automaticamente rejeitadas com HTTP 425 (Too Early) quando enviadas como early data, forçando o cliente a tentar novamente após a conclusão do handshake. Listeners TCP não têm proteção contra replay na camada de aplicação. Ative apenas se compreender o compromisso entre latência e risco de replay.",
       "ssl": "Finalizar TLS neste listener.",
       "http2": "Permitir que clientes negociem HTTP/2 via ALPN.",
       "quic": "Ativar QUIC/HTTP3 neste listener.",
@@ -776,7 +775,8 @@
       "cookieNameRequiredStickTable": "O Nome do Cookie é obrigatório quando o Tipo da Stick Table é cookie",
       "stickyNotSupportedTcp": "Sessões Sticky não são suportadas para backends TCP",
       "cookieStickTableNotSupportedTcp": "Stick tables baseadas em cookie não são suportadas para backends TCP",
-      "failedToSaveBackend": "Falha ao salvar backend"
+      "failedToSaveBackend": "Falha ao salvar backend",
+      "upstreamTlsVerificationRequired": "Required upstream verification needs both a CA certificate and an SNI/verification hostname."
     },
     "serverManager": {
       "title": "Gerenciar Servidores - {{name}}",
@@ -793,14 +793,14 @@
         "inter": "Inter",
         "rise": "Rise",
         "fall": "Fall",
-        "ssl": "SSL",
+        "ssl": "Upstream TLS",
         "proxy": "Proxy"
       },
       "editTitle": "Editar Servidor",
       "addTitle": "Adicionar Servidor",
       "advanced": "Avançado",
       "advancedDescription": "Ajustes opcionais de SSL, proxy e health-check.",
-      "unsupportedLegacyNotice": "Campos legados de servidor que o Angie não gera (protocolo, maxqueue, verifyhost, certificado de cliente, ciphers/ALPN de upstream, verificações de agente, init-addr e track) estão ocultos. Valores já armazenados não têm efeito.",
+      "unsupportedLegacyNotice": "Legacy per-server upstream TLS fields are migration-only and hidden. Configure upstream TLS on the backend pool instead. Other legacy server fields that Angie does not render (protocol, maxqueue, agent checks, init-addr, and track) remain hidden.",
       "show": "Mostrar",
       "hide": "Ocultar",
       "interMs": "Inter (ms)",
@@ -916,7 +916,7 @@
       "maxconn": "MaxConn",
       "check": "Verificação",
       "backup": "Backup",
-      "ssl": "SSL",
+      "ssl": "Upstream TLS",
       "proxy": "Proxy"
     },
     "noServers": "Nenhum servidor backend configurado.",
@@ -973,6 +973,26 @@
       "learnHeaderHelp": "Criar a sessão ao receber os cabeçalhos de resposta em vez de aguardar a resposta completa.",
       "learnNoRefresh": "Não renovar TTL",
       "learnNoRefreshHelp": "Não estender a vida útil da sessão a cada uso."
+    },
+    "upstreamTls": {
+      "title": "Upstream TLS",
+      "titleHelp": "TLS settings for connections from CoreX to the upstream servers in this backend. These settings apply pool-wide.",
+      "enabled": "Enable TLS to upstream servers",
+      "enabledHelp": "Use HTTPS/TLS when connecting to this backend's servers.",
+      "verify": "Certificate verification",
+      "verifyHelp": "When required, Angie verifies the upstream certificate chain and hostname. Angie has no optional verification mode.",
+      "caCertificate": "CA certificate",
+      "caCertificateHelp": "Uploaded CA certificate used to verify the upstream server. Required when verification is required.",
+      "sni": "SNI / verification hostname",
+      "sniHelp": "Hostname sent in upstream TLS SNI and used for certificate hostname verification.",
+      "clientCertificate": "Client certificate",
+      "clientCertificateHelp": "Optional client certificate presented to upstream servers for mutual TLS.",
+      "ciphers": "Upstream ciphers",
+      "ciphersHelp": "OpenSSL cipher list for TLS 1.2 and below. TLS 1.3 cipher suites are not configurable on this Angie/AWS-LC build.",
+      "alpn": "Upstream ALPN",
+      "alpnHelp": "Space or comma-separated ALPN protocols for TCP upstream TLS. HTTP upstream ALPN is not configurable in Angie.",
+      "requiredHint": "Required verification needs both a CA certificate and an SNI/verification hostname.",
+      "optionalUnsupported": "optional (unsupported migrated value)"
     }
   },
   "caching": {

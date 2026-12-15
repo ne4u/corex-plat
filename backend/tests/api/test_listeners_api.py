@@ -54,3 +54,98 @@ def test_create_tls_force_https_custom_source_port_succeeds(client):
     ))
     assert r.status_code == 200
     assert r.json()["force_https"] is True
+
+
+def test_listener_legacy_cipher_name_resolves_to_immutable_id(client, db):
+    from app.models.proxy import CipherSuite
+
+    suite = CipherSuite(name="api-modern", baseline="custom", ciphers="ECDHE-RSA-AES128-GCM-SHA256")
+    db.add(suite)
+    db.flush()
+
+    r = client.post("/api/v1/listeners", json=_payload(
+        "cipher_by_name", 8094, options={"cipher_suite": "api-modern"},
+    ))
+
+    assert r.status_code == 200
+    assert r.json()["cipher_suite_id"] == suite.id
+    assert r.json()["options"]["cipher_suite"] == "api-modern"
+
+
+def test_listener_cipher_rejects_conflicting_name_and_id(client, db):
+    from app.models.proxy import CipherSuite
+
+    first = CipherSuite(name="api-first", baseline="custom", ciphers="ECDHE-RSA-AES128-GCM-SHA256")
+    second = CipherSuite(name="api-second", baseline="custom", ciphers="ECDHE-RSA-AES256-GCM-SHA384")
+    db.add_all([first, second])
+    db.flush()
+
+    r = client.post("/api/v1/listeners", json=_payload(
+        "cipher_conflict",
+        8095,
+        cipher_suite_id=first.id,
+        options={"cipher_suite": "api-second"},
+    ))
+
+    assert r.status_code == 400
+    assert "conflicts" in r.json()["detail"]
+
+
+def test_listener_cipher_id_can_be_selected_directly(client, db):
+    from app.models.proxy import CipherSuite
+
+    suite = CipherSuite(name="api-direct", baseline="custom", ciphers="ECDHE-RSA-AES128-GCM-SHA256")
+    db.add(suite)
+    db.flush()
+
+    r = client.post("/api/v1/listeners", json=_payload(
+        "cipher_by_id", 8096, cipher_suite_id=suite.id,
+    ))
+
+    assert r.status_code == 200
+    assert r.json()["cipher_suite_id"] == suite.id
+    assert r.json()["options"]["cipher_suite"] == "api-direct"
+
+
+def test_listener_cipher_echo_survives_suite_rename(client, db):
+    from app.models.proxy import CipherSuite
+
+    suite = CipherSuite(name="api-renamed-before", baseline="custom", ciphers="ECDHE-RSA-AES128-GCM-SHA256")
+    db.add(suite)
+    db.flush()
+
+    created = client.post("/api/v1/listeners", json=_payload(
+        "cipher_rename_echo", 8097, cipher_suite_id=suite.id,
+    ))
+    assert created.status_code == 200
+    listener = created.json()
+
+    suite.name = "api-renamed-after"
+    db.commit()
+
+    r = client.put(f"/api/v1/listeners/{listener['id']}", json={
+        "cipher_suite_id": listener["cipher_suite_id"],
+        "options": listener["options"],
+    })
+
+    assert r.status_code == 200
+    assert r.json()["cipher_suite_id"] == suite.id
+    assert r.json()["options"]["cipher_suite"] == "api-renamed-after"
+
+
+def test_listener_rejects_invalid_alpn_token(client):
+    r = client.post("/api/v1/listeners", json=_payload(
+        "bad_alpn", 8098, ssl_enabled=True, protocol="tcp", mode="tcp", alpn="h2;rm",
+    ))
+
+    assert r.status_code == 400
+    assert "invalid ALPN" in r.json()["detail"]
+
+
+def test_listener_rejects_control_characters_in_alt_svc(client):
+    r = client.post("/api/v1/listeners", json=_payload(
+        "bad_alt_svc", 8099, ssl_enabled=True, quic=True, options={"alt_svc": "h3=\":443\"\r\nx-bad: 1"},
+    ))
+
+    assert r.status_code == 400
+    assert "alt_svc" in r.json()["detail"]

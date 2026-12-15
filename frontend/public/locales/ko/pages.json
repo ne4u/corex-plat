@@ -609,7 +609,6 @@
       "quic": "QUIC",
       "proxyProtocol": "프록시 프로토콜",
       "forceHttps": "HTTPS 강제",
-      "unsupportedLegacyNotice": "TCP cipher 선택, 사용자 정의 ALPN, Alt-Svc, 0-RTT는 Angie가 현재 생성하지 않으므로 숨겨집니다. 이미 저장된 값은 효과가 없습니다.",
       "alpn": "ALPN",
       "alpnPlaceholder": "h2,http/1.1",
       "altSvcHeader": "Alt-Svc 헤더",
@@ -664,7 +663,7 @@
       "cipherSuite": "명명된 OpenSSL/TLS 암호화 제품군 구성입니다.",
       "alpn": "응용 프로그램 계층 프로토콜 협상 문자열, 예: `h2,http/1.1`.",
       "altSvcHeader": "QUIC이 활성화되었을 때 클라이언트에게 알리는 Alt-Svc 헤더입니다.",
-      "allow0rtt": "더 빠른 재연결을 위해 TLS 1.3 0-RTT(early data)를 활성화합니다. 이는 리플레이 공격 위험(RFC 9001 §9.2)을 도입합니다: 0-RTT 패킷을 캡처한 공격자가 재생할 수 있습니다. 비멱등 요청(POST/PUT/DELETE/PATCH)은 early data를 통해 전송될 때 HTTP 425(Too Early)로 자동 거부되어 클라이언트가 핸드셰이크 완료 후 재시도하도록 강제합니다. 지연과 리플레이 위험 간의 트레이드오프를 이해하는 경우에만 활성화하세요.",
+      "allow0rtt": "TLS 1.3 0-RTT(early data)를 활성화하여 재연결을 빠르게 합니다. 이는 리플레이 공격 위험(RFC 9001 §9.2)을 도입합니다. 0-RTT 패킷을 캡처한 공격자는 이를 재생할 수 있습니다. HTTP 리스너에서는 비멱등 요청(POST/PUT/DELETE/PATCH)이 early data로 전송되면 HTTP 425(Too Early)로 자동 거부되어 클라이언트가 핸드셰이크 완료 후 재시도해야 합니다. TCP 리스너에는 애플리케이션 계층 리플레이 보호가 없습니다. 지연 시간과 리플레이 위험 간의 트레이드오프를 이해하는 경우에만 활성화하세요.",
       "ssl": "이 리스너에서 TLS를 종료합니다.",
       "http2": "클라이언트가 ALPN을 통해 HTTP/2를 협상하도록 허용합니다.",
       "quic": "이 리스너에서 QUIC/HTTP3을 활성화합니다.",
@@ -776,7 +775,8 @@
       "cookieNameRequiredStickTable": "스틱 테이블 유형이 cookie인 경우 쿠키 이름이 필요합니다",
       "stickyNotSupportedTcp": "TCP 백엔드에는 스티키 세션이 지원되지 않습니다",
       "cookieStickTableNotSupportedTcp": "TCP 백엔드에는 쿠키 기반 스틱 테이블이 지원되지 않습니다",
-      "failedToSaveBackend": "백엔드 저장 실패"
+      "failedToSaveBackend": "백엔드 저장 실패",
+      "upstreamTlsVerificationRequired": "Required upstream verification needs both a CA certificate and an SNI/verification hostname."
     },
     "serverManager": {
       "title": "서버 관리 - {{name}}",
@@ -793,14 +793,14 @@
         "inter": "간격",
         "rise": "상승",
         "fall": "하락",
-        "ssl": "SSL",
+        "ssl": "Upstream TLS",
         "proxy": "프록시"
       },
       "editTitle": "서버 편집",
       "addTitle": "서버 추가",
       "advanced": "고급",
       "advancedDescription": "선택적 튜닝, SSL, 프록시 및 헬스 체크 설정입니다.",
-      "unsupportedLegacyNotice": "Angie가 생성하지 않는 서버 레거시 필드(protocol, maxqueue, verifyhost, 클라이언트 인증서, 업스트림 cipher/ALPN, agent check, init-addr, track)는 숨겨집니다. 이미 저장된 값은 효과가 없습니다.",
+      "unsupportedLegacyNotice": "Legacy per-server upstream TLS fields are migration-only and hidden. Configure upstream TLS on the backend pool instead. Other legacy server fields that Angie does not render (protocol, maxqueue, agent checks, init-addr, and track) remain hidden.",
       "show": "표시",
       "hide": "숨기기",
       "interMs": "간격 (ms)",
@@ -916,7 +916,7 @@
       "maxconn": "MaxConn",
       "check": "확인",
       "backup": "백업",
-      "ssl": "SSL",
+      "ssl": "Upstream TLS",
       "proxy": "프록시"
     },
     "noServers": "백엔드 서버가 구성되지 않았습니다.",
@@ -973,6 +973,26 @@
       "learnHeaderHelp": "전체 응답 후가 아니라 응답 헤더를 받을 때 세션을 생성합니다.",
       "learnNoRefresh": "TTL 갱신 안 함",
       "learnNoRefreshHelp": "사용할 때마다 세션 수명을 연장하지 않습니다."
+    },
+    "upstreamTls": {
+      "title": "Upstream TLS",
+      "titleHelp": "TLS settings for connections from CoreX to the upstream servers in this backend. These settings apply pool-wide.",
+      "enabled": "Enable TLS to upstream servers",
+      "enabledHelp": "Use HTTPS/TLS when connecting to this backend's servers.",
+      "verify": "Certificate verification",
+      "verifyHelp": "When required, Angie verifies the upstream certificate chain and hostname. Angie has no optional verification mode.",
+      "caCertificate": "CA certificate",
+      "caCertificateHelp": "Uploaded CA certificate used to verify the upstream server. Required when verification is required.",
+      "sni": "SNI / verification hostname",
+      "sniHelp": "Hostname sent in upstream TLS SNI and used for certificate hostname verification.",
+      "clientCertificate": "Client certificate",
+      "clientCertificateHelp": "Optional client certificate presented to upstream servers for mutual TLS.",
+      "ciphers": "Upstream ciphers",
+      "ciphersHelp": "OpenSSL cipher list for TLS 1.2 and below. TLS 1.3 cipher suites are not configurable on this Angie/AWS-LC build.",
+      "alpn": "Upstream ALPN",
+      "alpnHelp": "Space or comma-separated ALPN protocols for TCP upstream TLS. HTTP upstream ALPN is not configurable in Angie.",
+      "requiredHint": "Required verification needs both a CA certificate and an SNI/verification hostname.",
+      "optionalUnsupported": "optional (unsupported migrated value)"
     }
   },
   "caching": {

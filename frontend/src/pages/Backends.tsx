@@ -9,7 +9,7 @@ import { IconButton } from '../components/ui'
 import LabelWithTooltip from '../components/LabelWithTooltip'
 import OptionsEditor, { CorexOption } from '../components/OptionsEditor'
 
-const initialBackend = { name: '', mode: 'http', protocol: 'http', algorithm: 'roundrobin', sticky_sessions: false, cookie_name: '', balance_args: '', health_check_enabled: true, health_check_interval: 2000, health_check_uri: '/', health_check_method: 'GET', health_check_expect_status: '', health_check_expect_body: '', retries: 3, redispatch: false, timeout_queue: null, timeout_check: null, timeout_tunnel: null, http_reuse: null as any, fullconn: null, stick_table: false, stick_table_size: '1m', stick_table_expire: '30m', stick_table_type: 'ip', resolvers: '', host_header: '', restore_client_ip: false, client_ip_header: 'X-Forwarded-For', fcgi_app_id: null as number | null, options: { compression_algorithm: 'none' } as any, haproxy_options: [] as CorexOption[] }
+const initialBackend = { name: '', mode: 'http', protocol: 'http', algorithm: 'roundrobin', sticky_sessions: false, cookie_name: '', balance_args: '', health_check_enabled: true, health_check_interval: 2000, health_check_uri: '/', health_check_method: 'GET', health_check_expect_status: '', health_check_expect_body: '', retries: 3, redispatch: false, timeout_queue: null, timeout_check: null, timeout_tunnel: null, http_reuse: null as any, fullconn: null, stick_table: false, stick_table_size: '1m', stick_table_expire: '30m', stick_table_type: 'ip', resolvers: '', host_header: '', restore_client_ip: false, client_ip_header: 'X-Forwarded-For', upstream_tls_enabled: false, upstream_tls_verify: 'none', upstream_tls_ca_certificate_id: null as number | null, upstream_tls_sni: '', upstream_tls_client_certificate_id: null as number | null, upstream_tls_ciphers: '', upstream_tls_alpn: '', fcgi_app_id: null as number | null, options: { compression_algorithm: 'none' } as any, haproxy_options: [] as CorexOption[] }
 const initialServer = { name: '', address: '127.0.0.1', port: 80, weight: 100, maxconn: 1000, check: true, backup: false, inter: null, rise: null, fall: null, slowstart: null, maxqueue: null, ssl: false, verify: 'none', verifyhost: '', ca_certificate_id: null as number | null, client_certificate_id: null as number | null, ciphers: '', alpn: '', sni: '', check_ssl: false, check_sni: '', check_port: null, send_proxy: false, send_proxy_v2: false, resolve: false, init_addr: '', agent_check: false, agent_port: null, track: '', protocol: 'http' }
 
 export default function Backends() {
@@ -30,6 +30,7 @@ export default function Backends() {
   const [serverPoolId, setServerPoolId] = useState<number | null>(null)
 
   const isTcp = form.protocol === 'tcp'
+  const upstreamTlsUnavailable = form.protocol === 'fastcgi' || Boolean(form.fcgi_app_id)
   const stickyMode = form.options?.sticky_mode || 'cookie'
   const cookieNameRequired = form.sticky_sessions && stickyMode === 'cookie'
   const setBackendOption = (key: string, value: any) => setForm({ ...form, options: { ...(form.options || {}), [key]: value } })
@@ -72,7 +73,21 @@ export default function Backends() {
       alert(t('pages:backends.errors.stickyNotSupportedTcp'))
       return
     }
+    if (!upstreamTlsUnavailable && form.upstream_tls_enabled && form.upstream_tls_verify === 'required' && (!form.upstream_tls_ca_certificate_id || !form.upstream_tls_sni)) {
+      alert(t('pages:backends.errors.upstreamTlsVerificationRequired'))
+      return
+    }
     const payload = { ...form, mode: form.protocol === 'tcp' ? 'tcp' : 'http' } as any
+    if (upstreamTlsUnavailable) {
+      payload.upstream_tls_enabled = false
+      payload.upstream_tls_verify = 'none'
+      payload.upstream_tls_ca_certificate_id = null
+      payload.upstream_tls_sni = null
+      payload.upstream_tls_client_certificate_id = null
+      payload.upstream_tls_ciphers = null
+      payload.upstream_tls_alpn = null
+    }
+    if (payload.protocol !== 'tcp') payload.upstream_tls_alpn = null
     if (!payload.http_reuse) payload.http_reuse = null
     try {
       if (editing) await backends.update(editing, payload)
@@ -92,10 +107,14 @@ export default function Backends() {
 
   const submitServer = async (e: React.FormEvent) => {
     e.preventDefault()
+    const serverPayload = { ...serverForm }
+    for (const key of ['ssl', 'verify', 'verifyhost', 'ciphers', 'alpn', 'sni', 'ca_certificate_id', 'client_certificate_id']) {
+      delete serverPayload[key]
+    }
     try {
-      if (serverEditing) await backends.updateServer(serverEditing, serverForm)
-      else if (activeBackend) await backends.addServer(activeBackend.id, serverForm)
-      else if (serverPoolId) await backends.addServer(serverPoolId, serverForm)
+      if (serverEditing) await backends.updateServer(serverEditing, serverPayload)
+      else if (activeBackend) await backends.addServer(activeBackend.id, serverPayload)
+      else if (serverPoolId) await backends.addServer(serverPoolId, serverPayload)
       setServerFormOpen(false)
       resetServer()
       setServerEditing(null)
@@ -158,13 +177,13 @@ export default function Backends() {
           <table className="w-full text-sm text-start">
             <thead className="text-muted-foreground border-b border-border"><tr><th>{t('pages:backends.serverTableHeaders.pool')}</th><th>{t('pages:backends.serverTableHeaders.name')}</th><th>{t('pages:backends.serverTableHeaders.address')}</th><th>{t('pages:backends.serverTableHeaders.port')}</th><th>{t('pages:backends.serverTableHeaders.protocol')}</th><th>{t('pages:backends.serverTableHeaders.weight')}</th><th>{t('pages:backends.serverTableHeaders.maxconn')}</th><th>{t('pages:backends.serverTableHeaders.check')}</th><th>{t('pages:backends.serverTableHeaders.backup')}</th><th>{t('pages:backends.serverTableHeaders.ssl')}</th><th>{t('pages:backends.serverTableHeaders.proxy')}</th><th></th></tr></thead>
             <tbody>
-              {items.flatMap((b: any) => (b.servers || []).map((s: any) => ({ ...s, poolName: b.name }))).sort((a: any, b: any) => {
+              {items.flatMap((b: any) => (b.servers || []).map((s: any) => ({ ...s, poolName: b.name, poolTls: b.upstream_tls_enabled }))).sort((a: any, b: any) => {
                 const pc = (a.poolName || '').localeCompare(b.poolName || '')
                 return pc !== 0 ? pc : (a.name || '').localeCompare(b.name || '')
               }).map((s: any) => (
                 <tr key={s.id} className="border-b border-border last:border-0">
                   <td className="py-2">{s.poolName}</td>
-                  <td>{s.name}</td><td>{s.address}</td><td>{s.port}</td><td>{s.protocol}</td><td>{s.weight}</td><td>{s.maxconn}</td><td>{s.check ? t('common:actions.yes') : t('common:actions.no')}</td><td>{s.backup ? t('common:actions.yes') : t('common:actions.no')}</td><td>{s.ssl ? t('common:actions.yes') : t('common:actions.no')}</td><td>{s.send_proxy ? 'v1' : s.send_proxy_v2 ? 'v2' : '-'}</td>
+                  <td>{s.name}</td><td>{s.address}</td><td>{s.port}</td><td>{s.protocol}</td><td>{s.weight}</td><td>{s.maxconn}</td><td>{s.check ? t('common:actions.yes') : t('common:actions.no')}</td><td>{s.backup ? t('common:actions.yes') : t('common:actions.no')}</td><td>{s.poolTls ? t('common:actions.yes') : t('common:actions.no')}</td><td>{s.send_proxy ? 'v1' : s.send_proxy_v2 ? 'v2' : '-'}</td>
                   <td>
                     <div className="flex gap-1">
                       <IconButton icon={Pencil} aria-label={t('common:actions.edit')} onClick={() => openEditServer(s)} />
@@ -308,6 +327,64 @@ export default function Backends() {
               )}
             </div>
           )}
+          {!upstreamTlsUnavailable && (
+            <div className="border-t border-border pt-3 space-y-3">
+              <div className="flex items-center gap-2">
+                <h3 className="text-sm font-semibold text-secondary-foreground">{t('pages:backends.upstreamTls.title')}</h3>
+                <InfoTooltip content={t('pages:backends.upstreamTls.titleHelp')} />
+              </div>
+              <label className="flex items-center gap-2">
+                <input type="checkbox" checked={!!form.upstream_tls_enabled} onChange={e => setForm({ ...form, upstream_tls_enabled: e.target.checked })} />
+                <span className="text-sm">{t('pages:backends.upstreamTls.enabled')}</span>
+                <InfoTooltip content={t('pages:backends.upstreamTls.enabledHelp')} />
+              </label>
+              {form.upstream_tls_enabled && (
+                <>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <LabelWithTooltip tooltip={t('pages:backends.upstreamTls.verifyHelp')}>{t('pages:backends.upstreamTls.verify')}</LabelWithTooltip>
+                      <select className="input" value={form.upstream_tls_verify || 'none'} onChange={e => setForm({ ...form, upstream_tls_verify: e.target.value })}>
+                        <option value="none">none</option>
+                        <option value="required">required</option>
+                        {form.upstream_tls_verify === 'optional' && <option value="optional" disabled>{t('pages:backends.upstreamTls.optionalUnsupported')}</option>}
+                      </select>
+                    </div>
+                    <div>
+                      <LabelWithTooltip tooltip={t('pages:backends.upstreamTls.caCertificateHelp')}>{t('pages:backends.upstreamTls.caCertificate')}</LabelWithTooltip>
+                      <select className="input" value={form.upstream_tls_ca_certificate_id || ''} onChange={e => setForm({ ...form, upstream_tls_ca_certificate_id: e.target.value ? Number(e.target.value) : null })}>
+                        <option value="">{t('pages:backends.serverManager.none')}</option>
+                        {certsLoading ? <option value="" disabled>{t('pages:backends.serverManager.loadingEllipsis')}</option> : certList.filter((c: any) => c.kind === 'ca').map((c: any) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                      </select>
+                    </div>
+                    <div>
+                      <LabelWithTooltip tooltip={t('pages:backends.upstreamTls.sniHelp')}>{t('pages:backends.upstreamTls.sni')}</LabelWithTooltip>
+                      <input className="input" placeholder="backend.example.com" value={form.upstream_tls_sni || ''} onChange={e => setForm({ ...form, upstream_tls_sni: e.target.value })} />
+                    </div>
+                    <div>
+                      <LabelWithTooltip tooltip={t('pages:backends.upstreamTls.clientCertificateHelp')}>{t('pages:backends.upstreamTls.clientCertificate')}</LabelWithTooltip>
+                      <select className="input" value={form.upstream_tls_client_certificate_id || ''} onChange={e => setForm({ ...form, upstream_tls_client_certificate_id: e.target.value ? Number(e.target.value) : null })}>
+                        <option value="">{t('pages:backends.serverManager.none')}</option>
+                        {certList.filter((c: any) => c.kind === 'client').map((c: any) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                      </select>
+                    </div>
+                    <div>
+                      <LabelWithTooltip tooltip={t('pages:backends.upstreamTls.ciphersHelp')}>{t('pages:backends.upstreamTls.ciphers')}</LabelWithTooltip>
+                      <input className="input" placeholder="ECDHE-RSA-AES128-GCM-SHA256" value={form.upstream_tls_ciphers || ''} onChange={e => setForm({ ...form, upstream_tls_ciphers: e.target.value })} />
+                    </div>
+                    {isTcp && (
+                      <div>
+                        <LabelWithTooltip tooltip={t('pages:backends.upstreamTls.alpnHelp')}>{t('pages:backends.upstreamTls.alpn')}</LabelWithTooltip>
+                        <input className="input" placeholder="h2,http/1.1" value={form.upstream_tls_alpn || ''} onChange={e => setForm({ ...form, upstream_tls_alpn: e.target.value })} />
+                      </div>
+                    )}
+                  </div>
+                  {form.upstream_tls_verify === 'required' && (
+                    <p className="text-xs text-muted-foreground">{t('pages:backends.upstreamTls.requiredHint')}</p>
+                  )}
+                </>
+              )}
+            </div>
+          )}
           <p className="text-xs text-amber-400">{t('pages:backends.modal.unsupportedLegacyNotice')}</p>
           {form.restore_client_ip && !isTcp && (
             <p className="text-xs text-amber-400">{t('pages:backends.modal.restoreClientIpWarning')}</p>
@@ -442,7 +519,7 @@ export default function Backends() {
                 <tbody>
                   {(activeBackend.servers || []).map((s: any) => (
                     <tr key={s.id} className="border-b border-border last:border-0">
-                      <td className="py-2">{s.name}</td><td>{s.address}</td><td>{s.port}</td><td>{s.protocol}</td><td>{s.weight}</td><td>{s.maxconn}</td><td>{s.check ? t('common:actions.yes') : t('common:actions.no')}</td><td>{s.backup ? t('common:actions.yes') : t('common:actions.no')}</td><td>{s.inter}</td><td>{s.rise}</td><td>{s.fall}</td><td>{s.ssl ? t('common:actions.yes') : t('common:actions.no')}</td><td>{s.send_proxy ? 'v1' : s.send_proxy_v2 ? 'v2' : '-'}</td>
+                      <td className="py-2">{s.name}</td><td>{s.address}</td><td>{s.port}</td><td>{s.protocol}</td><td>{s.weight}</td><td>{s.maxconn}</td><td>{s.check ? t('common:actions.yes') : t('common:actions.no')}</td><td>{s.backup ? t('common:actions.yes') : t('common:actions.no')}</td><td>{s.inter}</td><td>{s.rise}</td><td>{s.fall}</td><td>{activeBackend.upstream_tls_enabled ? t('common:actions.yes') : t('common:actions.no')}</td><td>{s.send_proxy ? 'v1' : s.send_proxy_v2 ? 'v2' : '-'}</td>
                       <td>
                         <div className="flex gap-1">
                           <IconButton icon={Pencil} aria-label={t('common:actions.edit')} onClick={() => openEditServer(s)} />
@@ -502,11 +579,6 @@ export default function Backends() {
               <span>{t('pages:backends.serverManager.backup')}</span>
               <InfoTooltip content={t('pages:backends.tooltips.serverBackup')} />
             </label>
-            <label className="flex items-center gap-2">
-              <input type="checkbox" checked={serverForm.ssl} onChange={e => setServerForm({ ...serverForm, ssl: e.target.checked })} />
-              <span>{t('pages:backends.serverManager.ssl')}</span>
-              <InfoTooltip content={t('pages:backends.tooltips.serverSsl')} />
-            </label>
           </div>
 
           <div className="border border-subtle rounded p-4 space-y-3">
@@ -545,31 +617,6 @@ export default function Backends() {
                   <div>
                     <LabelWithTooltip tooltip={t('pages:backends.tooltips.serverSlowstart')}>{t('pages:backends.serverManager.slowstartS')}</LabelWithTooltip>
                     <input type="number" className="input" value={serverForm.slowstart || ''} onChange={e => setServerForm({ ...serverForm, slowstart: e.target.value ? Number(e.target.value) : null })} />
-                  </div>
-                  <div>
-                    <LabelWithTooltip tooltip={t('pages:backends.tooltips.serverVerify')}>{t('pages:backends.serverManager.verify')}</LabelWithTooltip>
-                    <select className="input" value={serverForm.verify} onChange={e => setServerForm({ ...serverForm, verify: e.target.value })}>
-                      <option value="none">none</option>
-                      <option value="required">required</option>
-                    </select>
-                  </div>
-                  <div>
-                    <LabelWithTooltip tooltip={t('pages:backends.tooltips.serverCa_certificate')}>{t('pages:backends.serverManager.caFile')}</LabelWithTooltip>
-                    <select
-                      className="input"
-                      value={serverForm.ca_certificate_id ? String(serverForm.ca_certificate_id) : ''}
-                      onChange={e => {
-                        const v = e.target.value
-                        setServerForm({ ...serverForm, ca_certificate_id: v ? Number(v) : null })
-                      }}
-                    >
-                      <option value="">{t('pages:backends.serverManager.none')}</option>
-                      {certsLoading ? <option value="" disabled>{t('pages:backends.serverManager.loadingEllipsis')}</option> : certList.filter((c: any) => c.kind === 'ca').map((c: any) => <option key={c.id} value={String(c.id)}>{c.name}</option>)}
-                    </select>
-                  </div>
-                  <div>
-                    <LabelWithTooltip tooltip={t('pages:backends.tooltips.serverSni')}>{t('pages:backends.serverManager.sni')}</LabelWithTooltip>
-                    <input className="input" value={serverForm.sni || ''} onChange={e => setServerForm({ ...serverForm, sni: e.target.value })} />
                   </div>
                   <div>
                     <LabelWithTooltip tooltip={t('pages:backends.tooltips.serverCheck_sni')}>{t('pages:backends.serverManager.checkSni')}</LabelWithTooltip>

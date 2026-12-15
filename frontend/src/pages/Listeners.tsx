@@ -22,7 +22,7 @@ export default function Listeners() {
   const [editing, setEditing] = useState<number | null>(null)
   const [mcpGatewayEnabled, setMcpGatewayEnabled] = useState(false)
   const [apiArmorEnabled, setApiArmorEnabled] = useState(false)
-  const initialForm = { name: '', bind_address: '0.0.0.0', bind_port: 80, mode: 'http', protocol: 'http', ssl_enabled: false, http2: false, quic: false, proxy_protocol: false, force_https: false, default_backend_id: null as number | null, certificate_id: null as number | null, certificate_ids: [] as number[], alpn: '', options: { cipher_suite: '', mcp_route_enabled: false, allow_0rtt: false, api_armor: false } as any, haproxy_options: [] as CorexOption[] }
+  const initialForm = { name: '', bind_address: '0.0.0.0', bind_port: 80, mode: 'http', protocol: 'http', ssl_enabled: false, http2: false, quic: false, proxy_protocol: false, force_https: false, default_backend_id: null as number | null, certificate_id: null as number | null, certificate_ids: [] as number[], cipher_suite_id: null as number | null, alpn: '', options: { cipher_suite: '', mcp_route_enabled: false, allow_0rtt: false, api_armor: false, alt_svc: '' } as any, haproxy_options: [] as CorexOption[] }
   const [form, setForm] = useState<any>(initialForm)
   const editingLegacyForceHttps = editing !== null && Boolean(
     items.find((l: any) => l.id === editing)?.force_https
@@ -67,7 +67,7 @@ export default function Listeners() {
   const [certModalListener, setCertModalListener] = useState<any>(null)
 
   const openAdd = () => { setEditing(null); setForm(initialForm); setOpen(true) }
-  const openEdit = (l: any) => { setEditing(l.id); setForm({ ...l, options: { ...(l.options || {}), cipher_suite: l.options?.cipher_suite || '', compression_algorithm: l.options?.compression_algorithm || 'none', mcp_route_enabled: l.options?.mcp_route_enabled || false, api_armor: l.options?.api_armor || false }, haproxy_options: l.haproxy_options || [], certificate_ids: l.certificate_ids || (l.certificate_id ? [l.certificate_id] : []) }); setOpen(true) }
+  const openEdit = (l: any) => { setEditing(l.id); setForm({ ...l, cipher_suite_id: l.cipher_suite_id || null, options: { ...(l.options || {}), cipher_suite: l.options?.cipher_suite || '', compression_algorithm: l.options?.compression_algorithm || 'none', mcp_route_enabled: l.options?.mcp_route_enabled || false, api_armor: l.options?.api_armor || false, alt_svc: l.options?.alt_svc || '' }, haproxy_options: l.haproxy_options || [], certificate_ids: l.certificate_ids || (l.certificate_id ? [l.certificate_id] : []) }); setOpen(true) }
 
   const openAddRule = () => {
     setRuleEditing(null)
@@ -175,6 +175,16 @@ export default function Listeners() {
     await reloadAllRules()
   }
 
+
+  const selectedCipherSuiteId = form.cipher_suite_id || cipherList.find((c: any) => c.name === form.options?.cipher_suite)?.id || ''
+  const setCipherSuite = (value: string) => {
+    const suite = cipherList.find((c: any) => String(c.id) === value)
+    setForm({
+      ...form,
+      cipher_suite_id: suite ? suite.id : null,
+      options: { ...(form.options || {}), cipher_suite: suite ? suite.name : '' },
+    })
+  }
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -333,8 +343,12 @@ export default function Listeners() {
                 <span>{c.name} <span className="text-muted-foreground">({c.subject_cn || '-'})</span></span>
               </label>
             ))}{certList.filter((c: any) => !c.kind || c.kind === 'server').length === 0 && <p className="text-sm text-muted-foreground">{t('pages:listeners.noCertificates')}</p>}</div></div>
-            {form.protocol !== 'tcp' && form.mode !== 'tcp' && (
-              <div><LabelWithTooltip tooltip={t('pages:listeners.tooltips.cipherSuite')} className="label">{t('pages:listeners.modal.cipherSuite')}</LabelWithTooltip><select className="input" value={form.options?.cipher_suite || ''} onChange={e => setForm({ ...form, options: { ...(form.options || {}), cipher_suite: e.target.value } })}><option value="">{t('pages:listeners.modal.cipherSuiteDefault')}</option>{cipherList.map((c: any) => <option key={c.id} value={c.name}>{c.name}</option>)}</select></div>
+            <div><LabelWithTooltip tooltip={t('pages:listeners.tooltips.cipherSuite')} className="label">{t('pages:listeners.modal.cipherSuite')}</LabelWithTooltip><select className="input" value={selectedCipherSuiteId} onChange={e => setCipherSuite(e.target.value)}><option value="">{t('pages:listeners.modal.cipherSuiteDefault')}</option>{cipherList.map((c: any) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></div>
+            {form.quic && form.protocol !== 'tcp' && form.mode !== 'tcp' && (
+              <div><LabelWithTooltip tooltip={t('pages:listeners.tooltips.altSvcHeader')} className="label">{t('pages:listeners.modal.altSvcHeader')}</LabelWithTooltip><input className="input" placeholder={t('pages:listeners.modal.altSvcPlaceholder')} value={form.options?.alt_svc || ''} onChange={e => setForm({ ...form, options: { ...(form.options || {}), alt_svc: e.target.value } })} /></div>
+            )}
+            {form.ssl_enabled && (form.protocol === 'tcp' || form.mode === 'tcp') && (
+              <div><LabelWithTooltip tooltip={t('pages:listeners.tooltips.alpn')} className="label">{t('pages:listeners.modal.alpn')}</LabelWithTooltip><input className="input" placeholder={t('pages:listeners.modal.alpnPlaceholder')} value={form.alpn || ''} onChange={e => setForm({ ...form, alpn: e.target.value })} /></div>
             )}
           </div>
           <div className="grid grid-cols-4 gap-3">
@@ -344,6 +358,9 @@ export default function Listeners() {
             <label className="flex items-center gap-2"><input type="checkbox" checked={form.proxy_protocol} onChange={e => setForm({ ...form, proxy_protocol: e.target.checked })} /><span>{t('pages:listeners.modal.proxyProtocol')}</span><InfoTooltip content={t('pages:listeners.tooltips.proxyProtocol')} /></label>
             {(form.ssl_enabled || editingLegacyForceHttps) && form.protocol !== 'tcp' && form.mode !== 'tcp' && (
               <label className="flex items-center gap-2"><input type="checkbox" checked={form.force_https} onChange={e => setForm({ ...form, force_https: e.target.checked })} /><span>{t('pages:listeners.modal.forceHttps')}</span><InfoTooltip content={t('pages:listeners.tooltips.forceHttps')} /></label>
+            )}
+            {form.ssl_enabled && (
+              <label className="flex items-center gap-2"><input type="checkbox" checked={form.options?.allow_0rtt || false} onChange={e => setForm({ ...form, options: { ...(form.options || {}), allow_0rtt: e.target.checked } })} /><span>{t('pages:listeners.modal.allow0rtt')}</span><InfoTooltip content={t('pages:listeners.tooltips.allow0rtt')} /></label>
             )}
           </div>
           {form.ssl_enabled && form.force_https && (
@@ -361,9 +378,6 @@ export default function Listeners() {
           )}
           {!form.ssl_enabled && form.force_https && (
             <p className="text-xs text-amber-400">{t('pages:listeners.modal.legacyForceHttpsHint')}</p>
-          )}
-          {(form.protocol === 'tcp' || form.mode === 'tcp' || form.ssl_enabled || form.quic) && (
-            <p className="text-xs text-amber-400">{t('pages:listeners.modal.unsupportedLegacyNotice')}</p>
           )}
           <OptionsEditor
             scope="listener"

@@ -6,7 +6,6 @@ also remove/adjust the xfail marker instead of leaving the characterization
 test silently stale.
 """
 
-import pytest
 from app.models.proxy import BackendRule, Certificate, CipherSuite
 from app.services import angie
 from tests.factories import make_backend, make_listener, make_server
@@ -46,7 +45,6 @@ def test_plaintext_force_https_listener_does_not_proxy_backend(db):
     assert "return  301 https://$host$request_uri;" in cfg
 
 
-@pytest.mark.xfail(strict=True, reason="phase 3: TCP listeners ignore the selected cipher suite")
 def test_tcp_listener_emits_selected_cipher_suite(db, tmp_path):
     cert_path = tmp_path / "fullchain.pem"
     key_path = tmp_path / "key.pem"
@@ -69,22 +67,27 @@ def test_tcp_listener_emits_selected_cipher_suite(db, tmp_path):
         protocol="tcp",
         mode="tcp",
         ssl_enabled=True,
-        options={"cipher_suite": "tcp-modern"},
+        options={"allow_0rtt": True},
     )
     listener.certificate_ids = [cert.id]
+    listener.cipher_suite_id = suite.id
+    listener.alpn = "h2,http/1.1"
     db.flush()
 
     cfg = angie.generate_config(db)
 
     assert 'ssl_ciphers  "ECDHE-RSA-AES128-GCM-SHA256";' in cfg
+    assert "ssl_alpn  h2 http/1.1;" in cfg
+    assert "ssl_early_data  on;" in cfg
+    assert "ssl_session_tickets  on;" in cfg
+    assert "Strict-Transport-Security" not in cfg
 
 
-@pytest.mark.xfail(strict=True, reason="phase 3: upstream server ciphers are not rendered")
 def test_upstream_server_ciphers_emit_proxy_ssl_ciphers(db):
     backend = make_backend(db, name="tls_upstream")
-    server = make_server(db, backend.id)
-    server.ssl = True
-    server.ciphers = "ECDHE-RSA-AES128-GCM-SHA256"
+    make_server(db, backend.id)
+    backend.upstream_tls_enabled = True
+    backend.upstream_tls_ciphers = "ECDHE-RSA-AES128-GCM-SHA256"
     make_listener(db, backend=backend, name="tls_upstream_in")
     db.flush()
 

@@ -79,6 +79,7 @@ class Listener(Base):
     ssl_enabled = Column(Boolean, default=False)
     certificate_id = Column(Integer, ForeignKey("certificates.id"), nullable=True)
     certificate_ids = Column(JSON, default=list, nullable=True)
+    cipher_suite_id = Column(Integer, ForeignKey("cipher_suites.id", ondelete="SET NULL"), nullable=True)
     http2 = Column(Boolean, default=False)
     quic = Column(Boolean, default=False)
     alpn = Column(String, nullable=True)  # h2,http/1.1 or h3
@@ -91,6 +92,7 @@ class Listener(Base):
     updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
 
     certificate = relationship("Certificate")
+    cipher_suite = relationship("CipherSuite")
 
 
 class Backend(Base):
@@ -128,6 +130,13 @@ class Backend(Base):
     # frontend so logging %ci and all src-based rules see the real client IP.
     restore_client_ip = Column(Boolean, default=False)
     client_ip_header = Column(String, default="X-Forwarded-For")
+    upstream_tls_enabled = Column(Boolean, default=False, nullable=False)
+    upstream_tls_verify = Column(String, default="none", nullable=False)  # none, required
+    upstream_tls_ca_certificate_id = Column(Integer, ForeignKey("certificates.id", ondelete="SET NULL"), nullable=True)
+    upstream_tls_sni = Column(String, nullable=True)
+    upstream_tls_client_certificate_id = Column(Integer, ForeignKey("certificates.id", ondelete="SET NULL"), nullable=True)
+    upstream_tls_ciphers = Column(String, nullable=True)
+    upstream_tls_alpn = Column(String, nullable=True)
     fcgi_app_id = Column(Integer, ForeignKey("fcgi_apps.id", ondelete="SET NULL"), nullable=True)
     options = Column(JSON, default=dict)
     haproxy_options = Column(JSON, default=list)
@@ -135,6 +144,8 @@ class Backend(Base):
     updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
 
     fcgi_app = relationship("FcgiApp")
+    upstream_tls_ca_certificate = relationship("Certificate", foreign_keys=[upstream_tls_ca_certificate_id])
+    upstream_tls_client_certificate = relationship("Certificate", foreign_keys=[upstream_tls_client_certificate_id])
     servers = relationship("Server", back_populates="backend", cascade="all, delete-orphan")
     cache_config = relationship("CacheConfig", uselist=False, back_populates="backend", cascade="all, delete-orphan")
 

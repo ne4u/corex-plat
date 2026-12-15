@@ -120,6 +120,13 @@ class BackendBase(BaseModel):
     host_header: str | None = None
     restore_client_ip: bool = False
     client_ip_header: str = "X-Forwarded-For"
+    upstream_tls_enabled: bool = False
+    upstream_tls_verify: str = Field(default="none", pattern="^(none|required)$")
+    upstream_tls_ca_certificate_id: int | None = None
+    upstream_tls_sni: str | None = None
+    upstream_tls_client_certificate_id: int | None = None
+    upstream_tls_ciphers: str | None = None
+    upstream_tls_alpn: str | None = None
     fcgi_app_id: int | None = None
     options: dict[str, Any] | None = {}
     haproxy_options: list[HaproxyOption] | None = []
@@ -177,6 +184,7 @@ BackendUpdate = _optional_update(BackendBase)
 
 
 class BackendResponse(BackendBase):
+    upstream_tls_verify: str = Field(default="none", pattern="^(none|required|optional)$")
     id: int
     servers: list[ServerResponse] = []
     created_at: datetime

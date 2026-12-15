@@ -104,7 +104,10 @@ def add_server_endpoint(
     user=Depends(require_write),
     _=Depends(rate_limit),
 ):
-    server = add_server(db, bid, s)
+    try:
+        server = add_server(db, bid, s)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     if not server:
         raise HTTPException(status_code=404, detail="Backend not found")
     return server
@@ -118,7 +121,10 @@ def update_server_endpoint(
     user=Depends(require_write),
     _=Depends(rate_limit),
 ):
-    s = update_server(db, sid, s_in)
+    try:
+        s = update_server(db, sid, s_in)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     if not s:
         raise HTTPException(status_code=404, detail="Server not found")
     return s

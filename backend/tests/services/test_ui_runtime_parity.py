@@ -25,9 +25,6 @@ def test_confirmed_dead_controls_are_marked_hidden():
     matrix = _matrix()
     fields = {entry["field"]: entry for entry in matrix["fields"]}
     for field in [
-        "alpn",
-        "options.alt_svc",
-        "options.allow_0rtt",
         "balance_args",
         "protocol",
         "maxqueue",
@@ -38,3 +35,17 @@ def test_confirmed_dead_controls_are_marked_hidden():
     ]:
         assert field in fields
         assert "hidden" in fields[field]["ui"]
+
+
+def test_phase3_tls_controls_are_no_longer_marked_hidden():
+    matrix = _matrix()
+    fields = {entry["field"]: entry for entry in matrix["fields"]}
+
+    assert fields["cipher_suite_id (legacy options.cipher_suite name fallback)"]["status"] == "implemented"
+    assert fields["alpn"]["ui"] == "visible only for TCP TLS listeners"
+    assert fields["options.alt_svc"]["status"] == "implemented"
+    assert fields["options.allow_0rtt"]["status"] == "implemented"
+    assert any(
+        entry["surface"] == "backend" and entry["field"].startswith("upstream_tls_enabled")
+        for entry in matrix["fields"]
+    )

@@ -859,6 +859,48 @@ def _emit_uniform_real_ip_for_routing(
     return ["# restore_client_ip must precede rewrite-phase src routing"] + _emit_real_ip(restoring[0], db)
 
 
+def _emit_upstream_tls_profile(backend: Backend, db: Session, context: str) -> list[str]:
+    """Backend-canonical upstream TLS → proxy_ssl_* directives.
+
+    context is "http" or "stream". HTTP selects TLS through the https://
+    proxy_pass scheme; stream needs the explicit proxy_ssl directive.
+    """
+    from app.models.proxy import Certificate
+    from app.services.upstream_tls import (
+        normalize_alpn,
+        upstream_client_certificate_paths,
+        validate_upstream_tls_profile,
+    )
+
+    validate_upstream_tls_profile(db, backend)
+    if not backend.upstream_tls_enabled:
+        return []
+
+    lines: list[str] = []
+    if context == "stream":
+        lines.append("proxy_ssl  on;")
+    sni = (backend.upstream_tls_sni or "").strip()
+    if sni:
+        lines.append("proxy_ssl_server_name  on;")
+        lines.append(f"proxy_ssl_name  {_safe_token(sni)};")
+    if (backend.upstream_tls_verify or "none") == "required":
+        ca = db.get(Certificate, backend.upstream_tls_ca_certificate_id)
+        lines.append("proxy_ssl_verify  on;")
+        lines.append(f"proxy_ssl_trusted_certificate  {ca.cert_path};")
+    if backend.upstream_tls_ciphers:
+        ciphers = validate_openssl_cipher_list(backend.upstream_tls_ciphers)
+        lines.append(f'proxy_ssl_ciphers  "{ciphers}";')
+    if backend.upstream_tls_client_certificate_id:
+        client = db.get(Certificate, backend.upstream_tls_client_certificate_id)
+        cert_path, key_path = upstream_client_certificate_paths(client)
+        lines.append(f"proxy_ssl_certificate  {cert_path};")
+        lines.append(f"proxy_ssl_certificate_key  {key_path};")
+    alpn = normalize_alpn(backend.upstream_tls_alpn)
+    if alpn and context == "stream":
+        lines.append(f"proxy_ssl_alpn  {alpn};")
+    return lines
+
+
 def _location_proxy_body(backend: Backend, ctx: _GenCtx, db: Session) -> str:
     # FastCGI app — use-fcgi-app parity: fastcgi_pass + the app's
     # docroot/index/params. A backend is FastCGI when fcgi_app_id is
@@ -873,32 +915,15 @@ def _location_proxy_body(backend: Backend, ctx: _GenCtx, db: Session) -> str:
         return _fcgi_location_body(backend, fcgi) + "\n" + "\n".join(
             ctx.cur_listener_vars + realip)
 
-    # Upstream TLS — `proxy_ssl` doesn't exist in the http module;
-    # https:// on proxy_pass selects it, proxy_ssl_* tune it. nginx
-    # can't mix ssl/plain servers in one pool the way HAProxy could.
-    ssl_servers = [s for s in backend.servers if s.ssl]
-    scheme = "https" if ssl_servers else "http"
+    # Upstream TLS is backend-canonical. `proxy_ssl` doesn't exist in
+    # the http module; https:// on proxy_pass selects it and proxy_ssl_*
+    # directives tune the upstream handshake.
+    scheme = "https" if backend.upstream_tls_enabled else "http"
     lines = [
         f"proxy_pass  {scheme}://{_safe_name(backend.name)};",
         "proxy_http_version  1.1;",
     ]
-    if ssl_servers:
-        lines.append("proxy_ssl_server_name  on;")
-        sni = next((s.sni for s in ssl_servers if s.sni), None)
-        if sni:
-            lines.append(f'proxy_ssl_name  {_safe_token(sni)};')
-        if any(s.verify == "required" for s in ssl_servers):
-            lines.append("proxy_ssl_verify  on;")
-            ca = next((s.ca_certificate_id for s in ssl_servers
-                       if s.verify == "required" and s.ca_certificate_id), None)
-            if ca:
-                from app.models.proxy import Certificate
-
-                cert = db.get(Certificate, ca)
-                if cert and cert.cert_path and os.path.exists(cert.cert_path):
-                    lines.append(f"proxy_ssl_trusted_certificate  {cert.cert_path};")
-        if any(s.ssl is False for s in backend.servers):
-            lines.append("# mixed ssl/plain servers — proxy_ssl applies to the whole pool")
+    lines += _emit_upstream_tls_profile(backend, db, "http")
     if backend.host_header:
         lines.append(f'proxy_set_header  Host  {_map_quote(backend.host_header)};')
     else:
@@ -2082,23 +2107,38 @@ _TLS_MIN_TO_PROTOCOLS = {
 }
 
 
-def _emit_cipher_directives(listener: Listener, db: Session) -> list[str]:
-    """CipherSuite (listener.options.cipher_suite) → ssl_* directives.
-
-    HAProxy: `ciphers` / `ciphersuites` / `curves` / `ssl-min-ver` /
-    `no-tls-tickets`; hsts_* → more_set_headers. AWS-LC gaps on this
-    build: `ssl_conf_command` unsupported → TLS 1.3 suites aren't
-    configurable (comment); curve names need OpenSSL→AWS-LC
-    translation."""
+def _resolve_listener_cipher_suite(listener: Listener, db: Session):
+    """Resolve a listener cipher suite by immutable id, with legacy name fallback."""
     from app.models.proxy import CipherSuite
 
     opts = listener.options or {}
-    cname = _safe_token(opts.get("cipher_suite", ""))
-    if not cname:
-        return []
-    cipher = db.query(CipherSuite).filter(CipherSuite.name == cname).first()
+    legacy_name = str(opts.get("cipher_suite") or "").strip()
+    cipher = db.get(CipherSuite, listener.cipher_suite_id) if listener.cipher_suite_id else None
+    if cipher:
+        return cipher, None
+    if listener.cipher_suite_id:
+        return None, f"# cipher_suite id {listener.cipher_suite_id} not found"
+    if not legacy_name:
+        return None, None
+    cipher = db.query(CipherSuite).filter(CipherSuite.name == legacy_name).first()
     if not cipher:
-        return [f"# cipher_suite '{cname}' not found"]
+        return None, f"# cipher_suite '{legacy_name}' not found"
+    return cipher, None
+
+
+def _emit_cipher_directives(listener: Listener, db: Session, include_hsts: bool = True) -> list[str]:
+    """CipherSuite → ssl_* directives.
+
+    TLS 1.2-and-below ciphers are configurable on this AWS-LC build; TLS 1.3
+    suite names remain informational comments because ssl_conf_command is
+    unsupported. HSTS is HTTP-only and can be disabled by include_hsts=False.
+    """
+    cipher, warning = _resolve_listener_cipher_suite(listener, db)
+    if warning:
+        return [warning]
+    if not cipher:
+        return []
+    cname = cipher.name
     out: list[str] = []
     raw = cipher.ciphers or CIPHER_BASELINES.get(cipher.baseline, "")
     try:
@@ -2120,7 +2160,7 @@ def _emit_cipher_directives(listener: Listener, db: Session) -> list[str]:
     protos = _TLS_MIN_TO_PROTOCOLS.get(cipher.min_tls_version or "")
     if protos:
         out.append(f"ssl_protocols  {protos};")
-    if cipher.hsts_enabled:
+    if include_hsts and cipher.hsts_enabled:
         # headers_more, not add_header: a location that sets its own
         # add_header (cache X-Cache-Status, webp Vary) drops every
         # inherited one — more_set_headers applies to all responses
@@ -2163,6 +2203,50 @@ def _cert_paths(listener: Listener, db: Session) -> list[tuple[str, str]]:
             key = cert.key_path if cert.key_path and os.path.exists(cert.key_path) else cert.cert_path
             paths.append((cert.cert_path, key))
     return paths
+
+
+def _listener_allow_0rtt(listener: Listener) -> bool:
+    return bool((listener.options or {}).get("allow_0rtt"))
+
+
+def _emit_early_data_guard(listener: Listener) -> list[str]:
+    """Reject replayable non-idempotent HTTP requests carried in TLS early data."""
+    if not _listener_allow_0rtt(listener):
+        return []
+    return [
+        "# TLS early data: reject replayable non-idempotent requests (425 Too Early)",
+        "set  $cx_early_unsafe  0;",
+        'if ($ssl_early_data = "1") { set  $cx_early_unsafe  1; }',
+        "if ($request_method ~ ^(GET|HEAD)$) { set  $cx_early_unsafe  0; }",
+        "if ($cx_early_unsafe = 1) { return  425; }",
+    ]
+
+
+def _emit_alt_svc(listener: Listener, db: Session, ctx: _GenCtx, has_tls: bool) -> list[str]:
+    """Advertise QUIC to non-HTTP/3 clients through a conditional Alt-Svc header."""
+    if not (listener.quic and has_tls):
+        return []
+    opts = listener.options or {}
+    alt_svc = str(opts.get("alt_svc") or f'h3=":{listener.bind_port}"; ma=86400')
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in alt_svc):
+        raise ValueError(f"listener '{listener.name}': options.alt_svc must not contain control characters")
+
+    from app.models.routing import ResponseHeader
+
+    if any(
+        _matches_listener(h, listener) and (h.header or "").lower() == "alt-svc"
+        for h in db.query(ResponseHeader).all()
+    ):
+        return ["# Alt-Svc supplied by a response-header rule — automatic QUIC advertisement skipped"]
+
+    var = f"$cx_alt_svc_{listener.id}"
+    ctx.http_maps.append(
+        _block(
+            f"map $http3 {var}",
+            f"default {_map_quote(alt_svc)};\nh3 \"\";",
+        )
+    )
+    return [f'more_set_headers  {_nginx_string("Alt-Svc: " + var)};']
 
 
 # ------------------------------------------------------------------
@@ -2539,13 +2623,15 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
             (l for l in cipher_lines if l.startswith("ssl_protocols")), None)
         if cipher_protos:
             lines.append(cipher_protos)
-            cipher_lines = [l for l in cipher_lines if l is not cipher_protos]
+            cipher_lines = [l for l in cipher_lines if l != cipher_protos]
         else:
             proto = listener.options.get("ssl_protocols") if listener.options else None
             lines.append(f"ssl_protocols  {proto or 'TLSv1.2 TLSv1.3'};")
         lines += cipher_lines
-        # global no-tls-tickets parity (haproxy ssl-default-bind-options)
-        lines.append("ssl_session_tickets  off;")
+        allow_0rtt = _listener_allow_0rtt(listener)
+        lines.append(f"ssl_session_tickets  {'on' if allow_0rtt else 'off'};")
+        if allow_0rtt:
+            lines.append("ssl_early_data  on;")
         # NOTIFY carries no cipher field — ship the nginx var so rules
         # evaluating http.request.tls.cipher resolve it.
         lines.append('xngin_var     ssl_cipher   "$ssl_cipher";')
@@ -2558,6 +2644,7 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
     # Response headers (server level — apply to every response on the
     # listener, incl. upstream and local errors via `always`).
     lines += _emit_response_headers(listener, db, ctx)
+    lines += _emit_alt_svc(listener, db, ctx, has_tls)
     lines += _emit_server_timing(listener, db, ctx)
 
     # Legacy ownership model: plaintext force-HTTPS rows are redirect-only.
@@ -2582,6 +2669,7 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
         .all()
     )
     lines += _emit_uniform_real_ip_for_routing(listener, rules, ctx, db)
+    lines += _emit_early_data_guard(listener)
     lines += _emit_redirects(listener, db, ctx)
     lines += _emit_rewrites(listener, db, ctx)
     internal_patterns = _internal_route_patterns(listener, db) if rules else []
@@ -2825,8 +2913,26 @@ def _stream_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
         for pem, key in certs:
             lines.append(f"ssl_certificate      {pem};")
             lines.append(f"ssl_certificate_key  {key};")
-        proto = (listener.options or {}).get("ssl_protocols")
-        lines.append(f"ssl_protocols  {proto or 'TLSv1.2 TLSv1.3'};")
+        cipher_lines = _emit_cipher_directives(listener, db, include_hsts=False)
+        cipher_protos = next(
+            (l for l in cipher_lines if l.startswith("ssl_protocols")), None)
+        if cipher_protos:
+            lines.append(cipher_protos)
+            cipher_lines = [l for l in cipher_lines if l is not cipher_protos]
+        else:
+            proto = (listener.options or {}).get("ssl_protocols")
+            lines.append(f"ssl_protocols  {proto or 'TLSv1.2 TLSv1.3'};")
+        lines += cipher_lines
+        allow_0rtt = bool((listener.options or {}).get("allow_0rtt"))
+        lines.append(f"ssl_session_tickets  {'on' if allow_0rtt else 'off'};")
+        if listener.alpn:
+            from app.services.upstream_tls import normalize_alpn
+
+            alpn = normalize_alpn(listener.alpn)
+            if alpn:
+                lines.append(f"ssl_alpn  {alpn};")
+        if allow_0rtt:
+            lines.append("ssl_early_data  on;")
     elif listener.ssl_enabled:
         lines.append("# ssl_enabled but no cert files — plain TCP")
     be = ctx.backends.get(listener.default_backend_id or -1)
@@ -2844,9 +2950,7 @@ def _stream_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
         lines.append("proxy_protocol  on;")
         if any(s.send_proxy_v2 for s in be.servers):
             lines.append("proxy_protocol_version  2;")
-    if any(s.ssl for s in be.servers):
-        lines.append("proxy_ssl  on;")
-        lines.append("proxy_ssl_server_name  on;")
+    lines += _emit_upstream_tls_profile(be, db, "stream")
     lines.append("access_log  syslog:server=vector:601,severity=info corex_tcp;")
     return _block("server", "\n".join(lines))
 

@@ -13,6 +13,7 @@ from ..schemas.backends import (
     ServerUpdate,
 )
 from .sticky_affinity import validate_sticky_affinity
+from .upstream_tls import validate_legacy_server_tls_write, validate_upstream_tls_profile
 
 
 def list_backends(db: Session):
@@ -26,7 +27,7 @@ def get_backend(db: Session, bid: int):
     return db.query(Backend).filter(Backend.id == bid).first()
 
 
-def _validate_backend(backend: dict) -> None:
+def _validate_backend(db: Session, backend: dict) -> None:
     """Validate that persistence-related fields are internally consistent."""
     protocol = backend.get("protocol") or "http"
     sticky_sessions = backend.get("sticky_sessions") or False
@@ -47,10 +48,14 @@ def _validate_backend(backend: dict) -> None:
         if protocol == "tcp":
             raise ValueError("stick_table_type 'cookie' is only supported for HTTP-based protocols")
 
+    validate_upstream_tls_profile(db, backend)
+
 
 def create_backend(db: Session, b_in: BackendCreate):
     servers = b_in.servers or []
-    _validate_backend(b_in.model_dump(exclude={"servers"}))
+    _validate_backend(db, b_in.model_dump(exclude={"servers"}))
+    for server in servers:
+        validate_legacy_server_tls_write(server.model_dump())
     backend = Backend(**b_in.model_dump(exclude={"servers"}))
     db.add(backend)
     db.commit()
@@ -69,7 +74,7 @@ def update_backend(db: Session, bid: int, b_in: BackendUpdate):
         return None
     data = b_in.model_dump(exclude_unset=True, exclude={"servers"})
     current = {k: getattr(b, k, None) for k in BackendBase.model_fields.keys()}
-    _validate_backend({**current, **data})
+    _validate_backend(db, {**current, **data})
     for k, v in data.items():
         setattr(b, k, v)
     db.commit()
@@ -94,6 +99,7 @@ def add_server(db: Session, bid: int, s_in: ServerCreate):
     backend = get_backend(db, bid)
     if not backend:
         return None
+    validate_legacy_server_tls_write(s_in.model_dump())
     server = Server(backend_id=bid, **s_in.model_dump())
     db.add(server)
     db.commit()
@@ -105,7 +111,9 @@ def update_server(db: Session, sid: int, s_in: ServerUpdate):
     s = get_server(db, sid)
     if not s:
         return None
-    for k, v in s_in.model_dump(exclude_unset=True).items():
+    data = s_in.model_dump(exclude_unset=True)
+    validate_legacy_server_tls_write(data)
+    for k, v in data.items():
         setattr(s, k, v)
     db.commit()
     db.refresh(s)

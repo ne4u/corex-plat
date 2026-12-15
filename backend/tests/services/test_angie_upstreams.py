@@ -2,8 +2,11 @@
 
 import json
 
+import pytest
+from app.models.proxy import Certificate
 from app.models.routing import RateLimit
 from app.services import angie, policy_agent
+from app.services.upstream_tls import collapse_legacy_server_tls
 from tests.factories import make_backend, make_listener, make_server
 
 
@@ -202,3 +205,117 @@ def test_invalid_legacy_sticky_options_fail_closed(db):
     assert "sticky learn" not in out
     assert "reset_timedout_connection" not in out
     assert "sticky affinity ignored" in out
+
+
+def _write_upstream_certificates(db, tmp_path):
+    ca_path = tmp_path / "ca.pem"
+    ca_path.write_text("ca")
+    client_cert_path = tmp_path / "fullchain.pem"
+    client_key_path = tmp_path / "privkey.pem"
+    client_cert_path.write_text("client-cert")
+    client_key_path.write_text("client-key")
+    ca = Certificate(name="upstream-ca", kind="ca", cert_path=str(ca_path), key_path=None)
+    client = Certificate(
+        name="upstream-client",
+        kind="client",
+        cert_path=str(client_cert_path),
+        key_path=str(client_key_path),
+    )
+    db.add_all([ca, client])
+    db.flush()
+    return ca, client
+
+
+def test_http_upstream_tls_profile_emitted(db, tmp_path):
+    ca, client = _write_upstream_certificates(db, tmp_path)
+    backend = make_backend(db, name="canonical_tls_http")
+    make_server(db, backend.id)
+    backend.upstream_tls_enabled = True
+    backend.upstream_tls_verify = "required"
+    backend.upstream_tls_ca_certificate_id = ca.id
+    backend.upstream_tls_sni = "backend.example.com"
+    backend.upstream_tls_client_certificate_id = client.id
+    backend.upstream_tls_ciphers = "ECDHE-RSA-AES128-GCM-SHA256"
+    make_listener(db, backend=backend, name="canonical_tls_http_in")
+    db.flush()
+
+    cfg = angie.generate_config(db)
+
+    assert "proxy_pass  https://canonical_tls_http;" in cfg
+    assert "proxy_ssl_server_name  on;" in cfg
+    assert "proxy_ssl_name  backend.example.com;" in cfg
+    assert "proxy_ssl_verify  on;" in cfg
+    assert f"proxy_ssl_trusted_certificate  {ca.cert_path};" in cfg
+    assert 'proxy_ssl_ciphers  "ECDHE-RSA-AES128-GCM-SHA256";' in cfg
+    assert f"proxy_ssl_certificate  {client.cert_path};" in cfg
+    assert f"proxy_ssl_certificate_key  {client.key_path};" in cfg
+    assert "proxy_ssl_alpn" not in cfg
+
+
+def test_stream_upstream_tls_profile_and_alpn_emitted(db):
+    backend = make_backend(db, name="canonical_tls_tcp", protocol="tcp", mode="tcp")
+    make_server(db, backend.id, port=5432)
+    backend.upstream_tls_enabled = True
+    backend.upstream_tls_sni = "db.example.com"
+    backend.upstream_tls_ciphers = "ECDHE-RSA-AES128-GCM-SHA256"
+    backend.upstream_tls_alpn = "h2,http/1.1"
+    make_listener(db, backend=backend, name="canonical_tls_tcp_in", protocol="tcp", mode="tcp", bind_port=5432)
+    db.flush()
+
+    out = angie.generate_stream_section(db)
+
+    assert "proxy_ssl  on;" in out
+    assert "proxy_ssl_server_name  on;" in out
+    assert "proxy_ssl_name  db.example.com;" in out
+    assert 'proxy_ssl_ciphers  "ECDHE-RSA-AES128-GCM-SHA256";' in out
+    assert "proxy_ssl_alpn  h2 http/1.1;" in out
+
+
+def test_upstream_verify_required_needs_ca_and_hostname(db):
+    backend = make_backend(db, name="invalid_verify")
+    make_server(db, backend.id)
+    backend.upstream_tls_enabled = True
+    backend.upstream_tls_verify = "required"
+    make_listener(db, backend=backend, name="invalid_verify_in")
+    db.flush()
+
+    with pytest.raises(ValueError, match="requires a CA certificate"):
+        angie.generate_config(db)
+
+
+def test_upstream_verify_optional_fails_validation(db):
+    backend = make_backend(db, name="optional_verify")
+    make_server(db, backend.id)
+    backend.upstream_tls_enabled = True
+    backend.upstream_tls_verify = "optional"
+    make_listener(db, backend=backend, name="optional_verify_in")
+    db.flush()
+
+    with pytest.raises(ValueError, match="unsupported"):
+        angie.generate_config(db)
+
+
+def test_legacy_server_tls_collapse_is_best_effort():
+    rows = [
+        {"id": 2, "ssl": True, "verify": "none", "sni": None, "verifyhost": "first.example.com", "ciphers": "AES128", "alpn": "h2", "ca_certificate_id": 3, "client_certificate_id": 4},
+        {"id": 3, "ssl": True, "verify": "required", "sni": "second.example.com", "ciphers": "AES256", "alpn": "h3"},
+        {"id": 4, "ssl": False, "verify": "required"},
+    ]
+
+    profile = collapse_legacy_server_tls(rows, "tcp")
+
+    assert profile["upstream_tls_enabled"] is True
+    assert profile["upstream_tls_verify"] == "required"
+    assert profile["upstream_tls_sni"] == "first.example.com"
+    assert profile["upstream_tls_ca_certificate_id"] == 3
+    assert profile["upstream_tls_client_certificate_id"] == 4
+    assert profile["upstream_tls_ciphers"] == "AES128"
+    assert profile["upstream_tls_alpn"] == "h2"
+
+
+def test_legacy_server_tls_collapse_preserves_optional_for_validation_failure():
+    rows = [{"id": 1, "ssl": True, "verify": "optional"}]
+
+    profile = collapse_legacy_server_tls(rows, "http")
+
+    assert profile["upstream_tls_verify"] == "optional"

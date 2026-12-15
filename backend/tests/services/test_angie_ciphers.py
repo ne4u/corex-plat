@@ -120,3 +120,100 @@ def test_openssl_cipher_list_operators_are_preserved(db):
     _tls_listener(db, "modern")
     cfg = angie.generate_config(db)
     assert 'ssl_ciphers  "DEFAULT:!aNULL:ECDHE-RSA-AES128-GCM-SHA256:@STRENGTH";' in cfg
+
+
+def _fake_listener_cert(db, tmp_path, name="listener-cert"):
+    from app.models.proxy import Certificate
+
+    cert_path = tmp_path / f"{name}-fullchain.pem"
+    key_path = tmp_path / f"{name}-key.pem"
+    cert_path.write_text("cert")
+    key_path.write_text("key")
+    cert = Certificate(name=name, cert_path=str(cert_path), key_path=str(key_path))
+    db.add(cert)
+    db.flush()
+    return cert
+
+
+def test_cipher_suite_id_survives_suite_rename(db):
+    suite = _suite(db)
+    listener = _tls_listener(db, "")
+    listener.cipher_suite_id = suite.id
+    suite.name = "renamed-modern"
+    db.flush()
+
+    cfg = angie.generate_config(db)
+
+    assert 'ssl_ciphers  "ECDHE-RSA-AES128-GCM-SHA256";' in cfg
+    assert "not found" not in cfg
+
+
+def test_legacy_cipher_suite_name_remains_transitional_fallback(db):
+    _suite(db)
+    _tls_listener(db, "modern")
+
+    cfg = angie.generate_config(db)
+
+    assert 'ssl_ciphers  "ECDHE-RSA-AES128-GCM-SHA256";' in cfg
+
+
+def test_quic_alt_svc_is_advertised_only_to_non_h3_clients(db, tmp_path):
+    cert = _fake_listener_cert(db, tmp_path)
+    backend = make_backend(db)
+    make_server(db, backend.id)
+    listener = make_listener(db, backend=backend, ssl_enabled=True, bind_port=443)
+    listener.quic = True
+    listener.certificate_ids = [cert.id]
+    db.flush()
+
+    cfg = angie.generate_config(db)
+
+    assert f"map $http3 $cx_alt_svc_{listener.id}" in cfg
+    assert 'default "h3=\\":443\\"; ma=86400";' in cfg
+    assert 'h3 "";' in cfg
+    assert f'more_set_headers  "Alt-Svc: $cx_alt_svc_{listener.id}";' in cfg
+
+
+def test_custom_alt_svc_value_and_response_header_override(db, tmp_path):
+    cert = _fake_listener_cert(db, tmp_path)
+    backend = make_backend(db)
+    make_server(db, backend.id)
+    listener = make_listener(
+        db,
+        backend=backend,
+        ssl_enabled=True,
+        bind_port=8443,
+        options={"alt_svc": 'h3=":8443"; ma=60'},
+    )
+    listener.quic = True
+    listener.certificate_ids = [cert.id]
+    db.flush()
+
+    cfg = angie.generate_config(db)
+    assert 'default "h3=\\":8443\\"; ma=60";' in cfg
+
+    db.add(ResponseHeader(name="alt", listener_id=listener.id, header="Alt-Svc", value="custom"))
+    db.flush()
+    cfg = angie.generate_config(db)
+    assert "automatic QUIC advertisement skipped" in cfg
+
+
+def test_http_zero_rtt_enables_tickets_and_replay_guard(db, tmp_path):
+    cert = _fake_listener_cert(db, tmp_path)
+    backend = make_backend(db)
+    make_server(db, backend.id)
+    listener = make_listener(
+        db,
+        backend=backend,
+        ssl_enabled=True,
+        options={"allow_0rtt": True},
+    )
+    listener.certificate_ids = [cert.id]
+    db.flush()
+
+    cfg = angie.generate_config(db)
+
+    assert "ssl_early_data  on;" in cfg
+    assert "ssl_session_tickets  on;" in cfg
+    assert 'if ($ssl_early_data = "1") { set  $cx_early_unsafe  1; }' in cfg
+    assert "if ($cx_early_unsafe = 1) { return  425; }" in cfg

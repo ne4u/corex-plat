@@ -11,35 +11,35 @@
   "fields": [
     {
       "surface": "listener",
-      "field": "options.cipher_suite",
-      "status": "partial",
+      "field": "cipher_suite_id (legacy options.cipher_suite name fallback)",
+      "status": "implemented",
       "consumer": "angie",
-      "ui": "visible for HTTP listeners; hidden for TCP listeners",
-      "notes": "HTTP server blocks render ssl_ciphers; stream/TCP cipher rendering is deferred."
+      "ui": "visible for TLS listeners in both HTTP and TCP modes",
+      "notes": "HTTP and stream server blocks render ssl_ciphers, ssl_ecdh_curve, and ssl_protocols. Immutable cipher_suite_id is canonical; exact legacy options.cipher_suite names remain only as a transitional fallback."
     },
     {
       "surface": "listener",
       "field": "alpn",
-      "status": "unsupported",
-      "consumer": null,
-      "ui": "hidden",
-      "notes": "No Angie directive is generated from this field."
+      "status": "partial",
+      "consumer": "angie",
+      "ui": "visible only for TCP TLS listeners",
+      "notes": "TCP stream listeners render custom ssl_alpn. HTTP listener ALPN is automatic from enabled HTTP/2/QUIC protocol support and is intentionally not configurable."
     },
     {
       "surface": "listener",
       "field": "options.alt_svc",
-      "status": "unsupported",
-      "consumer": null,
-      "ui": "hidden",
-      "notes": "No Alt-Svc header is generated."
+      "status": "implemented",
+      "consumer": "angie",
+      "ui": "visible for QUIC listeners",
+      "notes": "QUIC listeners render a per-listener Alt-Svc map for non-HTTP/3 clients. A custom value can override the default; an explicit Alt-Svc response header suppresses automatic emission."
     },
     {
       "surface": "listener",
       "field": "options.allow_0rtt",
-      "status": "unsupported",
-      "consumer": null,
-      "ui": "hidden",
-      "notes": "No ssl_early_data or equivalent directive is generated."
+      "status": "implemented",
+      "consumer": "angie",
+      "ui": "visible for TLS listeners",
+      "notes": "TLS 1.3 0-RTT renders ssl_early_data and enables session tickets for that listener. Generated HTTP replay protection rejects unsafe early-data methods with 425."
     },
     {
       "surface": "listener",
@@ -95,7 +95,7 @@
       "status": "partial",
       "consumer": "angie",
       "ui": "visible",
-      "notes": "Validated colon-separated OpenSSL TLS 1.2-or-lower lists render in HTTP server blocks. TLS 1.3/IANA/GnuTLS names are rejected and TCP rendering is deferred."
+      "notes": "Validated colon-separated OpenSSL TLS 1.2-or-lower lists render in HTTP and stream/TCP server blocks. TLS 1.3/IANA/GnuTLS names are rejected because TLS 1.3 suites are not configurable on this Angie/AWS-LC build."
     },
     {
       "surface": "backend",
@@ -194,6 +194,22 @@
       "notes": "gzip/brotli/zstd render with semantic differences; deflate and raw-deflate currently collapse to gzip output, and gzip quality controls are not all consumed."
     },
     {
+      "surface": "backend",
+      "field": "upstream_tls_enabled,upstream_tls_verify,upstream_tls_sni,upstream_tls_ca_certificate_id",
+      "status": "partial",
+      "consumer": "angie",
+      "ui": "visible on backend pools",
+      "notes": "Backend-level upstream TLS is canonical and applies pool-wide. HTTP upstreams use proxy_pass https:// plus proxy_ssl_* directives; stream upstreams use proxy_ssl on. Required verification needs an uploaded CA certificate and SNI/verification hostname; optional verification is rejected because Angie cannot represent it."
+    },
+    {
+      "surface": "backend",
+      "field": "upstream_tls_client_certificate_id,upstream_tls_ciphers,upstream_tls_alpn",
+      "status": "partial",
+      "consumer": "angie",
+      "ui": "visible on backend pools; ALPN only for TCP backends",
+      "notes": "Client certificates render through proxy_ssl_certificate/proxy_ssl_certificate_key when uploaded certificate files are available. proxy_ssl_ciphers supports OpenSSL TLS 1.2-or-lower lists. proxy_ssl_alpn is stream-only and is hidden/rejected for HTTP backends."
+    },
+    {
       "surface": "backend.server",
       "field": "protocol",
       "status": "unsupported",
@@ -211,27 +227,35 @@
     },
     {
       "surface": "backend.server",
-      "field": "verifyhost",
-      "status": "deferred",
+      "field": "ssl,verify,sni,ca_certificate_id",
+      "status": "unsupported",
       "consumer": null,
       "ui": "hidden",
-      "notes": "Upstream hostname verification semantics require a later proxy_ssl_name/verification design."
+      "notes": "Legacy per-server upstream TLS enablement, verification, SNI, and CA settings are migration-only. Use the canonical backend-level upstream_tls_* profile; non-default writes are rejected."
+    },
+    {
+      "surface": "backend.server",
+      "field": "verifyhost",
+      "status": "unsupported",
+      "consumer": null,
+      "ui": "hidden",
+      "notes": "Superseded by backend-level upstream_tls_sni. Legacy per-server verifyhost is migration-only, hidden, and non-default writes are rejected."
     },
     {
       "surface": "backend.server",
       "field": "client_certificate_id",
-      "status": "deferred",
+      "status": "unsupported",
       "consumer": null,
       "ui": "hidden",
-      "notes": "No proxy_ssl_certificate/proxy_ssl_certificate_key generation yet."
+      "notes": "Superseded by backend-level upstream_tls_client_certificate_id. Legacy per-server client certificates are migration-only, hidden, and non-default writes are rejected."
     },
     {
       "surface": "backend.server",
       "field": "ciphers,alpn",
-      "status": "deferred",
+      "status": "unsupported",
       "consumer": null,
       "ui": "hidden",
-      "notes": "No proxy_ssl_ciphers or upstream ALPN generation yet."
+      "notes": "Superseded by backend-level upstream_tls_ciphers and upstream_tls_alpn. Legacy per-server values are migration-only, hidden, and non-default writes are rejected."
     },
     {
       "surface": "backend.server",
@@ -239,7 +263,7 @@
       "status": "unsupported",
       "consumer": null,
       "ui": "hidden",
-      "notes": "Only none/required are exposed because optional has no meaningful generated behavior."
+      "notes": "Only none/required are exposed. Angie cannot represent optional upstream certificate verification, so it is rejected as unsupported."
     },
     {
       "surface": "backend.server",

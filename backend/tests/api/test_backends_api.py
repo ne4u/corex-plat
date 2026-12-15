@@ -268,3 +268,104 @@ def test_create_backend_rule_accepts_compound_matrix(client, db):
 
     assert r.status_code == 200
     assert len(r.json()["conditions"]) == 2
+
+
+def test_create_backend_canonical_upstream_tls_fields(client, db):
+    r = client.post(
+        "/api/v1/backends",
+        json={
+            "name": "upstream_tls_pool",
+            "protocol": "http",
+            "upstream_tls_enabled": True,
+            "upstream_tls_verify": "none",
+            "upstream_tls_sni": "origin.example.com",
+            "upstream_tls_ciphers": "ECDHE-RSA-AES128-GCM-SHA256",
+        },
+    )
+
+    assert r.status_code == 200
+    data = r.json()
+    assert data["upstream_tls_enabled"] is True
+    assert data["upstream_tls_verify"] == "none"
+    assert data["upstream_tls_sni"] == "origin.example.com"
+    assert data["upstream_tls_ciphers"] == "ECDHE-RSA-AES128-GCM-SHA256"
+
+
+def test_create_backend_rejects_legacy_server_tls_write(client, db):
+    r = client.post(
+        "/api/v1/backends",
+        json={
+            "name": "legacy_server_tls",
+            "servers": [{"name": "srv1", "address": "10.0.0.1", "port": 443, "ssl": True}],
+        },
+    )
+
+    assert r.status_code == 400
+    assert "backend-level upstream_tls_*" in r.json()["detail"]
+
+
+def test_add_server_rejects_legacy_server_tls_write(client, db):
+    backend = make_backend(db, name="server_tls_target")
+
+    r = client.post(
+        f"/api/v1/backends/{backend.id}/servers",
+        json={"name": "srv1", "address": "10.0.0.1", "port": 443, "verify": "required"},
+    )
+
+    assert r.status_code == 400
+    assert "backend-level upstream_tls_*" in r.json()["detail"]
+
+
+def test_backend_required_upstream_verification_requires_ca(client, db):
+    r = client.post(
+        "/api/v1/backends",
+        json={
+            "name": "verify_without_ca",
+            "upstream_tls_enabled": True,
+            "upstream_tls_verify": "required",
+            "upstream_tls_sni": "origin.example.com",
+        },
+    )
+
+    assert r.status_code == 400
+    assert "requires a CA certificate" in r.json()["detail"]
+
+
+def test_backend_optional_upstream_verification_is_invalid(client, db):
+    r = client.post(
+        "/api/v1/backends",
+        json={
+            "name": "verify_optional",
+            "upstream_tls_enabled": True,
+            "upstream_tls_verify": "optional",
+        },
+    )
+
+    assert r.status_code == 422
+
+
+def test_migrated_optional_upstream_verification_remains_readable(client, db):
+    backend = make_backend(db, name="migrated_optional_verify")
+    backend.upstream_tls_enabled = True
+    backend.upstream_tls_verify = "optional"
+    db.commit()
+
+    r = client.get("/api/v1/backends")
+
+    assert r.status_code == 200
+    row = next(b for b in r.json() if b["name"] == "migrated_optional_verify")
+    assert row["upstream_tls_verify"] == "optional"
+
+
+def test_backend_upstream_tls_rejects_fastcgi_protocol(client):
+    r = client.post(
+        "/api/v1/backends",
+        json={
+            "name": "fastcgi_tls",
+            "protocol": "fastcgi",
+            "upstream_tls_enabled": True,
+        },
+    )
+
+    assert r.status_code == 400
+    assert "FastCGI" in r.json()["detail"]

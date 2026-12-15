@@ -609,7 +609,6 @@
       "quic": "QUIC",
       "proxyProtocol": "代理协议",
       "forceHttps": "强制 HTTPS",
-      "unsupportedLegacyNotice": "TCP cipher 选择、自定义 ALPN、Alt-Svc 和 0-RTT 目前已隐藏，因为 Angie 不会生成它们。已保存的值不会生效。",
       "alpn": "ALPN",
       "alpnPlaceholder": "h2,http/1.1",
       "altSvcHeader": "Alt-Svc 头",
@@ -664,7 +663,7 @@
       "cipherSuite": "命名的 OpenSSL/TLS 密码套件配置。",
       "alpn": "应用层协议协商字符串，例如 `h2,http/1.1`。",
       "altSvcHeader": "启用 QUIC 时向客户端通告的 Alt-Svc 头。",
-      "allow0rtt": "启用 TLS 1.3 0-RTT（早期数据）以加快重连速度。这会引入重放攻击风险（RFC 9001 §9.2）：捕获 0-RTT 数据包的攻击者可以重放它们。非幂等请求（POST/PUT/DELETE/PATCH）在通过早期数据发送时会自动被 HTTP 425（Too Early）拒绝，强制客户端在握手完成后重试。仅在了解延迟与重放风险之间的权衡时启用。",
+      "allow0rtt": "Enable TLS 1.3 0-RTT (early data) for faster connection resumption. This introduces a replay attack risk (RFC 9001 §9.2): an attacker who captures 0-RTT packets can replay them. On HTTP listeners, non-idempotent requests (POST/PUT/DELETE/PATCH) are automatically rejected with HTTP 425 (Too Early) when sent via early data, forcing the client to retry after the handshake completes. TCP listeners have no application-layer replay guard. Only enable if you understand the tradeoff between latency and replay risk.",
       "ssl": "在此监听器上终止 TLS。",
       "http2": "允许客户端通过 ALPN 协商 HTTP/2。",
       "quic": "在此监听器上启用 QUIC/HTTP3。",
@@ -776,7 +775,8 @@
       "cookieNameRequiredStickTable": "粘性表类型为 cookie 时必须填写 Cookie 名称",
       "stickyNotSupportedTcp": "TCP 后端不支持粘性会话",
       "cookieStickTableNotSupportedTcp": "TCP 后端不支持基于 cookie 的粘性表",
-      "failedToSaveBackend": "保存后端失败"
+      "failedToSaveBackend": "保存后端失败",
+      "upstreamTlsVerificationRequired": "Required upstream verification needs both a CA certificate and an SNI/verification hostname."
     },
     "serverManager": {
       "title": "管理服务器 - {{name}}",
@@ -793,14 +793,14 @@
         "inter": "间隔",
         "rise": "上升",
         "fall": "下降",
-        "ssl": "SSL",
+        "ssl": "Upstream TLS",
         "proxy": "代理"
       },
       "editTitle": "编辑服务器",
       "addTitle": "添加服务器",
       "advanced": "高级",
       "advancedDescription": "可选的调优、SSL、代理和健康检查设置。",
-      "unsupportedLegacyNotice": "Angie 不会生成的服务器旧字段（protocol、maxqueue、verifyhost、客户端证书、上游 cipher/ALPN、agent check、init-addr 和 track）已隐藏。已保存的值不会生效。",
+      "unsupportedLegacyNotice": "Legacy per-server upstream TLS fields are migration-only and hidden. Configure upstream TLS on the backend pool instead. Other legacy server fields that Angie does not render (protocol, maxqueue, agent checks, init-addr, and track) remain hidden.",
       "show": "显示",
       "hide": "隐藏",
       "interMs": "间隔（毫秒）",
@@ -916,7 +916,7 @@
       "maxconn": "MaxConn",
       "check": "检查",
       "backup": "备用",
-      "ssl": "SSL",
+      "ssl": "Upstream TLS",
       "proxy": "代理"
     },
     "noServers": "未配置后端服务器。",
@@ -973,6 +973,26 @@
       "learnHeaderHelp": "在收到响应头时创建会话，而不是等待完整响应。",
       "learnNoRefresh": "不刷新 TTL",
       "learnNoRefreshHelp": "每次使用时不要延长会话生命周期。"
+    },
+    "upstreamTls": {
+      "title": "Upstream TLS",
+      "titleHelp": "TLS settings for connections from CoreX to the upstream servers in this backend. These settings apply pool-wide.",
+      "enabled": "Enable TLS to upstream servers",
+      "enabledHelp": "Use HTTPS/TLS when connecting to this backend's servers.",
+      "verify": "Certificate verification",
+      "verifyHelp": "When required, Angie verifies the upstream certificate chain and hostname. Angie has no optional verification mode.",
+      "caCertificate": "CA certificate",
+      "caCertificateHelp": "Uploaded CA certificate used to verify the upstream server. Required when verification is required.",
+      "sni": "SNI / verification hostname",
+      "sniHelp": "Hostname sent in upstream TLS SNI and used for certificate hostname verification.",
+      "clientCertificate": "Client certificate",
+      "clientCertificateHelp": "Optional client certificate presented to upstream servers for mutual TLS.",
+      "ciphers": "Upstream ciphers",
+      "ciphersHelp": "OpenSSL cipher list for TLS 1.2 and below. TLS 1.3 cipher suites are not configurable on this Angie/AWS-LC build.",
+      "alpn": "Upstream ALPN",
+      "alpnHelp": "Space or comma-separated ALPN protocols for TCP upstream TLS. HTTP upstream ALPN is not configurable in Angie.",
+      "requiredHint": "Required verification needs both a CA certificate and an SNI/verification hostname.",
+      "optionalUnsupported": "optional (unsupported migrated value)"
     }
   },
   "caching": {

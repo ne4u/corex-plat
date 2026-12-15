@@ -99,8 +99,8 @@ describe('UI parity guards', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Add Server' }))
     await userEvent.click(screen.getByRole('button', { name: 'Show' }))
 
-    expect(screen.getByText(/Legacy server fields that Angie does not render/)).toBeInTheDocument()
-    for (const label of ['MaxQueue', 'Verify Host', 'Client Cert', 'Ciphers', 'ALPN', 'Agent Port', 'Init Addr', 'Track', 'Agent Check', 'Send Proxy v1', 'Send Proxy v2']) {
+    expect(screen.getByText(/Legacy per-server upstream TLS fields are migration-only/)).toBeInTheDocument()
+    for (const label of ['Verify', 'CA File', 'SNI', 'MaxQueue', 'Verify Host', 'Client Cert', 'Ciphers', 'ALPN', 'Agent Port', 'Init Addr', 'Track', 'Agent Check', 'Send Proxy v1', 'Send Proxy v2']) {
       expect(screen.queryByText(label)).not.toBeInTheDocument()
     }
     expect(screen.queryByRole('option', { name: 'optional' })).not.toBeInTheDocument()
@@ -118,7 +118,7 @@ describe('UI parity guards', () => {
     expect(screen.getByText('Send Proxy v2')).toBeInTheDocument()
   })
 
-  it('hides the cipher selector for TCP listeners and shows the localized unsupported notice', async () => {
+  it('keeps the cipher selector visible for TCP listeners without the legacy unsupported notice', async () => {
     const { container } = render(<MemoryRouter><Listeners /></MemoryRouter>)
     await userEvent.click(await screen.findByRole('button', { name: 'Add Listener' }))
 
@@ -126,8 +126,8 @@ describe('UI parity guards', () => {
     const protocolSelect = container.querySelector('select')!
     fireEvent.change(protocolSelect, { target: { value: 'tcp' } })
 
-    expect(screen.queryByText('Cipher Suite')).not.toBeInTheDocument()
-    expect(screen.getByText(/TCP cipher selection, custom ALPN/)).toBeInTheDocument()
+    expect(screen.getByText('Cipher Suite')).toBeInTheDocument()
+    expect(screen.queryByText(/TCP cipher selection, custom ALPN/)).not.toBeInTheDocument()
   })
 
 
@@ -191,7 +191,7 @@ describe('UI parity guards', () => {
     expect(screen.queryByText('HTTP source port')).not.toBeInTheDocument()
   })
 
-  it('does not reveal ALPN when SSL is enabled', async () => {
+  it('keeps HTTP ALPN automatic but exposes custom ALPN for TCP TLS listeners', async () => {
     const { container } = render(<MemoryRouter><Listeners /></MemoryRouter>)
     await userEvent.click(await screen.findByRole('button', { name: 'Add Listener' }))
 
@@ -199,6 +199,26 @@ describe('UI parity guards', () => {
     fireEvent.click(sslCheckbox)
 
     expect(screen.queryByText('ALPN')).not.toBeInTheDocument()
-    expect(screen.getByText(/TCP cipher selection, custom ALPN/)).toBeInTheDocument()
+    expect(screen.queryByText(/TCP cipher selection, custom ALPN/)).not.toBeInTheDocument()
+
+    const protocolSelect = container.querySelector('select')!
+    fireEvent.change(protocolSelect, { target: { value: 'tcp' } })
+    expect(screen.getByText('ALPN')).toBeInTheDocument()
+  })
+
+  it('exposes backend-level upstream TLS controls and TCP-only upstream ALPN', async () => {
+    const { container } = render(<MemoryRouter><Backends /></MemoryRouter>)
+    await userEvent.click(await screen.findByRole('button', { name: 'Add Backend' }))
+
+    expect(screen.getByText('Upstream TLS')).toBeInTheDocument()
+    const enableLabel = screen.getByText('Enable TLS to upstream servers').closest('label')!
+    fireEvent.click(enableLabel.querySelector('input')!)
+    expect(screen.getByText('Certificate verification')).toBeInTheDocument()
+    expect(screen.getByText('SNI / verification hostname')).toBeInTheDocument()
+    expect(screen.queryByText('Upstream ALPN')).not.toBeInTheDocument()
+
+    const protocolSelect = Array.from(container.querySelectorAll('select')).find((select) => select.value === 'http')!
+    fireEvent.change(protocolSelect, { target: { value: 'tcp' } })
+    expect(screen.getByText('Upstream ALPN')).toBeInTheDocument()
   })
 })
