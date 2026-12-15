@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ShieldCheck, Settings, FileText, Key, Users, Activity, AlertTriangle, Upload, Trash2, Check, Pencil, Plus, X } from 'lucide-react'
 import { apiArmor, settings as settingsApi, listeners, backends } from '../services/api'
@@ -259,12 +259,12 @@ function SpecsTab() {
   const [viewing, setViewing] = useState<number | null>(null)
   const [viewSchemas, setViewSchemas] = useState<any[]>([])
 
-  const load = () => {
+  const load = useCallback(() => {
     setMsg(null)
     apiArmor.specs.list().then((r) => setSpecs(r.data)).catch(() => { setMsg({ text: t('pages:apiArmor.specs.failedToLoadSpecs'), isError: true }) })
-  }
+  }, [t])
 
-  useEffect(() => { load() }, [])
+  useEffect(() => { load() }, [load])
 
   const upload = async () => {
     setMsg(null)
@@ -354,12 +354,12 @@ function SchemasTab() {
   const [learn, setLearn] = useState<any | null>(null)
   const [confirmDelete, setConfirmDelete] = useState<any | 'all' | null>(null)
 
-  const load = (keepMessage = false) => {
+  const load = useCallback((keepMessage = false) => {
     if (!keepMessage) setMsg(null)
     apiArmor.schemas.list().then((r) => setSchemas(r.data)).catch(() => setMsg({ text: t('pages:apiArmor.schemas.failedToLoadSchemas'), isError: true }))
-  }
+  }, [t])
 
-  useEffect(() => { load() }, [])
+  useEffect(() => { load() }, [load])
 
   const save = async () => {
     if (!editing) return
@@ -552,14 +552,14 @@ function AuthTab() {
   const [editing, setEditing] = useState<any | null>(null)
   const [confirmDelete, setConfirmDelete] = useState<any | null>(null)
 
-  const load = () => {
+  const load = useCallback(() => {
     setMsg(null)
     apiArmor.authPolicies.list().then((r) => setPolicies(r.data)).catch(() => setMsg({ text: t('pages:apiArmor.auth.failedToLoadPolicies'), isError: true }))
     apiArmor.apiKeyLists.list().then((r) => setKeyLists(r.data)).catch(() => {})
     listeners.list().then((r) => setListenerOptions(r.data)).catch(() => {})
-  }
+  }, [t])
 
-  useEffect(() => { load() }, [])
+  useEffect(() => { load() }, [load])
 
   const startNew = () => {
     setEditing({ ...defaultAuth })
@@ -735,12 +735,12 @@ function KeysTab() {
   const [newEntry, setNewEntry] = useState('')
   const [confirmDelete, setConfirmDelete] = useState<any | null>(null)
 
-  const load = () => {
+  const load = useCallback(() => {
     setMsg(null)
     apiArmor.apiKeyLists.list().then((r) => setLists(r.data)).catch(() => setMsg({ text: t('pages:apiArmor.keys.failedToLoadLists'), isError: true }))
-  }
+  }, [t])
 
-  useEffect(() => { load() }, [])
+  useEffect(() => { load() }, [load])
 
   const startNew = () => {
     setEditing({ name: '', description: '', entries: [] })
@@ -874,12 +874,12 @@ function ProfilesTab() {
   const [msg, setMsg] = useState<Msg | null>(null)
   const [confirmDelete, setConfirmDelete] = useState<any | null>(null)
 
-  const load = () => {
+  const load = useCallback(() => {
     setMsg(null)
     apiArmor.profiles.list().then((r) => setProfiles(r.data)).catch(() => setMsg({ text: t('pages:apiArmor.profiles.failedToLoadProfiles'), isError: true }))
-  }
+  }, [t])
 
-  useEffect(() => { load() }, [])
+  useEffect(() => { load() }, [load])
 
   const finalize = async (p: any) => {
     try {
@@ -953,12 +953,12 @@ function AnomaliesTab() {
   const [msg, setMsg] = useState<Msg | null>(null)
   const [filters, setFilters] = useState({ method: '', path: '', dimension: '' })
 
-  const load = () => {
+  const load = useCallback((activeFilters: typeof filters) => {
     setMsg(null)
-    apiArmor.anomalies.list({ limit: 100, ...filters }).then((r) => setAnomalies(r.data)).catch(() => setMsg({ text: t('pages:apiArmor.anomalies.failedToLoadAnomalies'), isError: true }))
-  }
+    apiArmor.anomalies.list({ limit: 100, ...activeFilters }).then((r) => setAnomalies(r.data)).catch(() => setMsg({ text: t('pages:apiArmor.anomalies.failedToLoadAnomalies'), isError: true }))
+  }, [t])
 
-  useEffect(() => { load() }, [])
+  useEffect(() => { load({ method: '', path: '', dimension: '' }) }, [load])
 
   const clear = async () => {
     try { await apiArmor.anomalies.clear(filters); setAnomalies([]) } catch { /* ignore */ }
@@ -976,7 +976,7 @@ function AnomaliesTab() {
         <input className="input" placeholder="Method" value={filters.method} onChange={(e) => setFilters({ ...filters, method: e.target.value })} />
         <input className="input" placeholder="Path" value={filters.path} onChange={(e) => setFilters({ ...filters, path: e.target.value })} />
         <input className="input" placeholder="Dimension" value={filters.dimension} onChange={(e) => setFilters({ ...filters, dimension: e.target.value })} />
-        <button className="btn-primary" onClick={load}>{t('common:filter', 'Filter')}</button>
+        <button className="btn-primary" onClick={() => load(filters)}>{t('common:filter', 'Filter')}</button>
       </div>
       {msg && <p className={`text-sm ${msg.isError ? 'text-red-400' : 'text-green-400'}`}>{msg.text}</p>}
       <div className="space-y-2">

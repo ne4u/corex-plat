@@ -1,40 +1,11 @@
-import { createContext, useCallback, useEffect, useRef, useState, ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, ReactNode } from 'react'
 import { defaultTheme, themes as builtinThemes, Theme, ThemeColors } from './themeDefinitions'
 import { auth } from '../services/api'
+import { ThemeContext } from './themeContext'
 
 const CUSTOM_THEMES_KEY = 'custom-themes'
 const ACTIVE_THEME_KEY = 'theme'
 const THEME_STYLE_ID = 'theme-styles'
-
-interface ThemeContextType {
-  theme: string
-  setTheme: (theme: string) => void
-  /** All themes: built-in + custom. */
-  allThemes: Record<string, Theme>
-  /** Custom themes only (user-created). */
-  customThemes: Record<string, Theme>
-  /** Save or update a custom theme.  Also sets it as active. */
-  saveCustomTheme: (theme: Theme) => void
-  /** Delete a custom theme by name.  Falls back to default if it was active. */
-  deleteCustomTheme: (name: string) => void
-  /** Check whether a theme name is a built-in (non-deletable) theme. */
-  isBuiltinTheme: (name: string) => boolean
-  /** Re-fetch theme + custom themes from the backend.  Called on mount and
-   *  after login, since the initial mount may run before a token exists
-   *  (e.g. Safari/ITP evicts localStorage, so the first load 401s silently). */
-  refreshPreferences: () => void
-}
-
-export const ThemeContext = createContext<ThemeContextType>({
-  theme: defaultTheme,
-  setTheme: () => {},
-  allThemes: builtinThemes,
-  customThemes: {},
-  saveCustomTheme: () => {},
-  deleteCustomTheme: () => {},
-  isBuiltinTheme: () => true,
-  refreshPreferences: () => {},
-})
 
 interface ThemeProviderProps {
   children: ReactNode
@@ -206,7 +177,7 @@ export function ThemeProvider({ children }: ThemeProviderProps) {
   }, [customThemes])
 
   // Merge built-in and custom themes
-  const allThemes: Record<string, Theme> = { ...builtinThemes, ...customThemes }
+  const allThemes: Record<string, Theme> = useMemo(() => ({ ...builtinThemes, ...customThemes }), [customThemes])
 
   // Re-inject all theme CSS whenever custom themes change (e.g. loaded from backend)
   useEffect(() => {

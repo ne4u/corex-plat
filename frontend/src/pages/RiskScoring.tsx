@@ -297,7 +297,7 @@ export default function RiskScoring() {
 
   useEffect(() => { refreshConfigStatus() }, [refreshConfigStatus])
   // Re-check config status after any rule/ruleset save
-  useEffect(() => { refreshConfigStatus() }, [allRules, rulesets])
+  useEffect(() => { refreshConfigStatus() }, [allRules, rulesets, refreshConfigStatus])
 
   const handleApply = async () => {
     setApplying(true)

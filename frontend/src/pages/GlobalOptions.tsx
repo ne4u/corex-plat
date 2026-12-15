@@ -44,7 +44,7 @@ export default function GlobalOptions() {
     settings.get('server_timing_metrics_enabled')
       .then((r) => setServerTimingMetricsEnabled((r.data.value || 'false').toLowerCase() === 'true'))
       .catch(() => setServerTimingMetricsEnabled(false))
-  }, [])
+  }, [t])
 
   const save = async () => {
     setSaving(true)

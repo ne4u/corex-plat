@@ -148,7 +148,7 @@ export default function Caching() {
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [t])
 
   const loadMetrics = useCallback(async () => {
     setMetricsLoading(true)

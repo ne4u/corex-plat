@@ -1,6 +1,6 @@
 import { useState, useEffect, Suspense, lazy } from 'react'
 import { Routes, Route, Navigate } from 'react-router-dom'
-import { NotificationProvider } from './contexts/NotificationContext'
+import { NotificationProvider } from './contexts/NotificationProvider'
 import Layout from './components/Layout'
 import SessionManager from './components/SessionManager'
 import ForcePasswordChange, { type PasswordPolicy } from './components/ForcePasswordChange'

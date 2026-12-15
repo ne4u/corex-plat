@@ -2,7 +2,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { renderHook, act } from '@testing-library/react'
 import { ReactNode } from 'react'
-import { LanguageProvider, useLanguage } from '../LanguageContext'
+import { LanguageProvider } from '../LanguageProvider'
+import { useLanguage } from '../LanguageContext'
 
 // Mock the API
 vi.mock('../../services/api', () => ({

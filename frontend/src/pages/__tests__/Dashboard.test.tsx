@@ -3,7 +3,7 @@
 import { render, screen, waitFor } from '@testing-library/react'
 import { vi } from 'vitest'
 import Dashboard from '../Dashboard'
-import { NotificationProvider } from '../../contexts/NotificationContext'
+import { NotificationProvider } from '../../contexts/NotificationProvider'
 
 vi.mock('../../services/api', () => ({
   getStats: vi.fn(() => Promise.resolve({ data: {} })),

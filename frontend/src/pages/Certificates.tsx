@@ -126,9 +126,10 @@ export default function Certificates() {
   }
 
   useEffect(() => {
+    const timers = pollTimers.current
     fetchIssueStatuses()
     return () => {
-      Object.values(pollTimers.current).forEach(clearTimeout)
+      Object.values(timers).forEach(clearTimeout)
     }
   }, [])
 

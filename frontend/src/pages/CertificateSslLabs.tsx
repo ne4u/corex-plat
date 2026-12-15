@@ -78,6 +78,7 @@ export default function CertificateSslLabs() {
   const contactIncomplete = user && (user.role === 'admin' || user.role === 'operator') && !canScan
 
   useEffect(() => {
+    const timers = pollTimers.current
     const load = async () => {
       setLoading(true)
       try {
@@ -111,9 +112,9 @@ export default function CertificateSslLabs() {
     }
     load()
     return () => {
-      Object.values(pollTimers.current).forEach(clearTimeout)
+      Object.values(timers).forEach(clearTimeout)
     }
-  }, [certId])
+  }, [certId, t])
 
   const handleScan = async (host: string) => {
     setError('')

@@ -229,7 +229,7 @@ export default function Metrics() {
     load()
     const id = setInterval(load, 30000)
     return () => clearInterval(id)
-  }, [range, tab])
+  }, [range, tab, t])
 
   useEffect(() => {
     if (tab !== 'waf') return

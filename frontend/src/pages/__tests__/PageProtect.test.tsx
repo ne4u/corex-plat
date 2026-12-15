@@ -4,7 +4,7 @@ import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { vi } from 'vitest'
 import PageProtect from '../PageProtect'
-import { NotificationProvider } from '../../contexts/NotificationContext'
+import { NotificationProvider } from '../../contexts/NotificationProvider'
 
 vi.mock('../../services/api', () => ({
   pageProtect: {

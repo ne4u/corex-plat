@@ -181,7 +181,7 @@ export default function Waf() {
         setSearchParams({})
       }
     }
-  }, [rules, listenerList, searchParams])
+  }, [rules, listenerList, searchParams, setSearchParams])
 
   const openAdd = () => { setEditing(null); setForm(emptyRule()); setOpen(true) }
   const openEdit = (r: any) => {

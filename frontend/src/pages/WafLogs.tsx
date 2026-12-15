@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { waf, geoip } from '../services/api'
 import { decodeUniqueId } from '../lib/uniqueId'
@@ -102,7 +102,7 @@ export default function WafLogs({ onCreateException }: WafLogsProps = {}) {
     return () => document.removeEventListener('mousedown', handler)
   }, [asnPopover, uidPopover])
 
-  const load = async () => {
+  const load = useCallback(async () => {
     setLoading(true)
     setError(null)
     try {
@@ -112,13 +112,13 @@ export default function WafLogs({ onCreateException }: WafLogsProps = {}) {
       setError(err?.response?.data?.detail || t('pages:wafLogs.failedToLoadWafLogs'))
     }
     setLoading(false)
-  }
+  }, [limit, t])
 
   useEffect(() => {
     load()
     const id = setInterval(load, 10000)
     return () => clearInterval(id)
-  }, [limit])
+  }, [load])
 
   const parsed = useMemo(() => {
     const sorted = [...events].sort(

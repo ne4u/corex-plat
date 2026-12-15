@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { History, RotateCcw, Eye } from 'lucide-react'
 import { snapshots, getErrorDetail } from '../services/api'
@@ -39,7 +39,7 @@ export default function SystemSnapshots() {
   const [maxSaving, setMaxSaving] = useState(false)
   const [snapshotMessage, setSnapshotMessage] = useState('')
 
-  const load = async () => {
+  const load = useCallback(async () => {
     setLoading(true)
     try {
       const r = await snapshots.list()
@@ -49,11 +49,11 @@ export default function SystemSnapshots() {
     } finally {
       setLoading(false)
     }
-  }
+  }, [addNotification, t])
 
   useEffect(() => {
     load()
-  }, [])
+  }, [load])
 
   useEffect(() => {
     api.get('/config/snapshots/max')

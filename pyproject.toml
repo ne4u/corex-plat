@@ -7,3 +7,6 @@ select = ["I", "F401", "UP"]
 
 [tool.pytest.ini_options]
 filterwarnings = []
+markers = [
+    "real_hasher_ssrf: run Page Protect hasher SSRF tests without the autouse network-safety mocks",
+]
