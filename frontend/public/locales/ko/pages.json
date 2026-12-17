@@ -2618,6 +2618,7 @@
       "features": "기능",
       "snapshots": "스냅샷",
       "tables": "스틱 테이블",
+      "policyAgent": "Policy Agent",
       "valkey": "Valkey",
       "ha": "고가용성"
     }

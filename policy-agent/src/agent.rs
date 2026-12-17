@@ -5,15 +5,17 @@
 //!   → api-armor → WAF (coraza profile) → risk score → allow
 //! Skip actions set the same stage gates today's txn.sec.* vars did.
 
+use std::net::IpAddr;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
 use async_trait::async_trait;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use tracing::debug;
+use xngin_rs::server::ServerStats;
 use xngin_rs::{AgentHandler, Request, Verdict};
 
 use crate::config::{PolicyBundle, RateLimitCfg};
@@ -47,10 +49,115 @@ use crate::modules::waf::Waf;
 /// sleeping holds only this request open while other streams continue.
 const TARPIT_DELAY: Duration = Duration::from_secs(5);
 
+/// Soft ceiling for engine-side verdict-cache TTLs. Longer agent-side
+/// bans still apply on the next miss; this only bounds how long a
+/// cached deny can short-circuit the agent without a recheck.
+const VERDICT_CACHE_TTL_CAP_SECS: u32 = 300;
+
+/// Replacement bodies larger than this leave the VERDICT inline path
+/// (`body_stream`) so they don't trip the negotiated max-frame-size
+/// (~16 KiB) and get degraded to deny 500. Deny pages stream on their
+/// own when oversize — the SDK handles that without the flag.
+const BODY_STREAM_THRESHOLD: usize = 8 * 1024;
+
 async fn tarpit_delay_if(action: &str) {
     if action == "tarpit" {
         tokio::time::sleep(TARPIT_DELAY).await;
     }
+}
+
+/// Raw bytes for nginx `$binary_remote_addr` — the `xngin_cache_key` we
+/// emit, and therefore the `cache-drop` CONTROL key.
+fn binary_remote_addr(ip: IpAddr) -> Vec<u8> {
+    match ip {
+        IpAddr::V4(v) => v.octets().to_vec(),
+        IpAddr::V6(v) => v.octets().to_vec(),
+    }
+}
+
+/// Strip side-effect fields and set `cache_ttl` so the engine can store
+/// the verdict. Vars / hdr-set make a verdict mutable and uncacheable
+/// (engine treats them as lost on a cache hit).
+fn make_cacheable(mut v: Verdict, ttl_secs: u32) -> Verdict {
+    let ttl = ttl_secs.clamp(1, VERDICT_CACHE_TTL_CAP_SECS);
+    v.vars.clear();
+    v.set_headers.clear();
+    v.unset_headers.clear();
+    v.req_body = None;
+    v.req_uri = None;
+    v.req_args = None;
+    v.res_set_headers.clear();
+    v.res_unset_headers.clear();
+    v.res_body = None;
+    v.body_stream = false;
+    v.cache_ttl = Some(ttl);
+    v
+}
+
+/// True when the rate-limit track key is the client IP — the only case
+/// where an IP-scoped `xngin_cache_key` can safely store the deny.
+fn rate_limit_is_ip_keyed(cfg: &RateLimitCfg) -> bool {
+    matches!(
+        cfg.rate_key.as_str(),
+        "" | "src" | "ip" | "src_ip" | "src-ip"
+    )
+}
+
+fn rate_limit_cache_ttl(cfg: &RateLimitCfg) -> u32 {
+    let secs = match cfg.limit_type {
+        crate::config::LimitType::Waf => {
+            if cfg.waf_block_secs > 0 {
+                cfg.waf_block_secs
+            } else {
+                cfg.waf_window_secs.max(1)
+            }
+        }
+        _ => {
+            if cfg.duration_secs > 0 {
+                cfg.duration_secs
+            } else {
+                cfg.window_secs.max(1)
+            }
+        }
+    };
+    (secs as u32).clamp(1, VERDICT_CACHE_TTL_CAP_SECS)
+}
+
+/// Cache IP-keyed rate-limit denies; leave header/JA4/path keys alone
+/// so one client can't poison the IP's verdict cache.
+fn maybe_cache_rate_deny(v: Verdict, cfg: &RateLimitCfg) -> Verdict {
+    if rate_limit_is_ip_keyed(cfg) {
+        make_cacheable(v, rate_limit_cache_ttl(cfg))
+    } else {
+        v
+    }
+}
+
+/// Opt large allow replacements into BODY-frame streaming.
+fn maybe_stream_replacement(v: &mut Verdict) {
+    if v.action != "allow" || v.body_stream {
+        return;
+    }
+    let req_len = v.req_body.as_ref().map(|b| b.len()).unwrap_or(0);
+    let res_len = v.res_body.as_ref().map(|b| b.len()).unwrap_or(0);
+    if req_len > BODY_STREAM_THRESHOLD || res_len > BODY_STREAM_THRESHOLD {
+        v.body_stream = true;
+    }
+}
+
+/// Soft body-inspect ceiling used by early_verdict — prefer API Armor /
+/// req_fp caps when configured (0 = unlimited on those knobs), else a
+/// 1 MiB default matching angie's `xngin_body_max` for inspected listeners.
+fn early_body_max_bytes(rt: &RuntimeBundle) -> Option<u64> {
+    let armor = rt.raw.api_armor.max_body_bytes;
+    if rt.raw.api_armor.enabled && armor > 0 {
+        return Some(armor);
+    }
+    let fp = rt.raw.req_fp.max_body_bytes;
+    if rt.raw.req_fp.enabled && rt.raw.req_fp.enforce_max_body && fp > 0 {
+        return Some(fp);
+    }
+    Some(1024 * 1024)
 }
 
 pub struct PolicyAgent {
@@ -74,6 +181,11 @@ pub struct PolicyAgent {
     /// Process-local identity — changes every agent start so the control
     /// plane can detect restarts and re-seed beacon trust.
     boot_id: String,
+    /// Wall-clock process start — debug `/debug/stats` uptime.
+    started_at: Instant,
+    /// XNAP listener counters — set once from `Server::stats()` before
+    /// `listen`. Absent until the socket is up.
+    xnap_stats: Mutex<Option<Arc<ServerStats>>>,
 }
 
 /// Everything derived from one PolicyBundle — swapped atomically on
@@ -199,11 +311,50 @@ impl PolicyAgent {
             health,
             page_protect_state,
             boot_id: format!("{:016x}{:016x}", rand::random::<u64>(), rand::random::<u64>()),
+            started_at: Instant::now(),
+            xnap_stats: Mutex::new(None),
         })
     }
 
     pub fn boot_id(&self) -> &str {
         &self.boot_id
+    }
+
+    /// Attach the XNAP server's stats handle (call once before `listen`).
+    pub fn set_xnap_stats(&self, stats: Arc<ServerStats>) {
+        *self.xnap_stats.lock().unwrap() = Some(stats);
+    }
+
+    pub fn uptime_secs(&self) -> u64 {
+        self.started_at.elapsed().as_secs()
+    }
+
+    /// Live CONTROL push channels still registered (pruned on send).
+    pub fn control_pushers(&self) -> usize {
+        let mut pushers = self.pushers.lock().unwrap();
+        pushers.retain(|p| !p.is_closed());
+        pushers.len()
+    }
+
+    pub fn xnap_stats_json(&self) -> serde_json::Value {
+        let guard = self.xnap_stats.lock().unwrap();
+        let Some(s) = guard.as_ref() else {
+            return serde_json::Value::Null;
+        };
+        json!({
+            "conns_accepted": s.conns_accepted(),
+            "conns_open": s.conns_open(),
+            "accept_errors": s.accept_errors(),
+            "tls_errors": s.tls_errors(),
+            "protocol_errors": s.protocol_errors(),
+            "notify_errors": s.notify_errors(),
+            "requests": s.requests(),
+            "requests_open": s.requests_open(),
+            "taps": s.taps(),
+            "taps_open": s.taps_open(),
+            "taps_skipped": s.taps_skipped(),
+            "oversize_verdicts": s.oversize_verdicts(),
+        })
     }
 
     fn start_shared(
@@ -230,6 +381,11 @@ impl PolicyAgent {
                         ("ip", xngin_rs::Value::Str(ip.to_string())),
                         ("ttl", xngin_rs::Value::Uint((*ttl_secs).min(86400))),
                     ],
+                );
+                Self::push_control_to(
+                    &hook_pushers,
+                    "cache-drop",
+                    &[("key", xngin_rs::Value::Bin(binary_remote_addr(*ip)))],
                 );
             }
             StateEvent::BanJa4 {
@@ -275,7 +431,7 @@ impl PolicyAgent {
     }
 
     /// Agent-side + engine-side ban (CONTROL ban-ip/ban-ja4).
-    pub fn ban_ip(&self, ip: std::net::IpAddr, ttl: Duration) {
+    pub fn ban_ip(&self, ip: IpAddr, ttl: Duration) {
         self.bans.ban_ip(ip, ttl);
         if let Some(shared) = self.snapshot().shared.clone() {
             tokio::spawn(async move {
@@ -288,6 +444,13 @@ impl PolicyAgent {
                 ("ip", xngin_rs::Value::Str(ip.to_string())),
                 ("ttl", xngin_rs::Value::Uint(ttl.as_secs().min(86400))),
             ],
+        );
+        // Evict any IP-keyed verdict-cache entry (cached allows would
+        // otherwise keep passing until TTL). Key matches angie's
+        // `xngin_cache_key $binary_remote_addr`.
+        self.push_control(
+            "cache-drop",
+            &[("key", xngin_rs::Value::Bin(binary_remote_addr(ip)))],
         );
     }
 
@@ -764,6 +927,21 @@ impl AgentHandler for PolicyAgent {
             );
             return Some(finalize(Verdict::deny(403, "policy: body truncated")));
         }
+        // Declared Content-Length over the inspect cap — deny before the
+        // engine streams the body into the agent (BodySink can't run the
+        // async pipeline; this is the sync early gate for that case).
+        if let Some(max) = early_body_max_bytes(&rt) {
+            let declared = crate::modules::request_body_len(req);
+            if declared > max {
+                self.events.record(
+                    req,
+                    "policy",
+                    EvAction::Deny(413),
+                    json!({"msg": "body over inspect cap", "body_len": declared, "max": max}),
+                );
+                return Some(finalize(Verdict::deny(413, "policy: request body too large")));
+            }
+        }
         if let Some(ip) = req.get_ip("src-ip") {
             if self.bans.is_banned_ip(&ip) {
                 self.events.record(
@@ -893,6 +1071,13 @@ fn apply_claim_headers(v: &mut Verdict, set: &[(String, String)], unset: &[Strin
 }
 
 fn tag_edge(mut v: Verdict, uid: &str) -> Verdict {
+    maybe_stream_replacement(&mut v);
+    // Vars make a verdict mutable — the engine will not store cache-ttl
+    // when any are present. Cacheable denies keep a bare action/status/
+    // reason/body (see make_cacheable) so subsequent hits skip the agent.
+    if v.cache_ttl.is_some() {
+        return v;
+    }
     v.vars.push(("unique_id".into(), uid.into()));
     if v.action != "allow" && !v.vars.iter().any(|(k, _)| k == "status_source") {
         v.vars.push(("status_source".into(), "edge".into()));
@@ -1260,13 +1445,10 @@ impl PolicyAgent {
                             json!({"msg": format!("rate limit '{}' ban", cfg.name)}),
                         );
                     }
-                    let mut v =
+                    let v =
                         Verdict::deny(status as i32, &format!("policy: rate limit {}", cfg.name));
-                    if cfg.no_log {
-                        v.vars.push(("no_log".into(), "1".into()));
-                    }
                     tarpit_delay_if(&cfg.action).await;
-                    return attach_risk(v);
+                    return maybe_cache_rate_deny(v, cfg);
                 }
 
                 match cfg.limit_type {
@@ -1345,25 +1527,18 @@ impl PolicyAgent {
                                         if cfg.log {
                                             self.events.record(req, "ratelimit",
                                                 EvAction::Deny(status),
-                                                json!({"msg": format!("rate limit '{}' tripped", cfg.name)}));
+                                                json!({
+                                                    "msg": format!("rate limit '{}' tripped", cfg.name),
+                                                    "window_secs": cfg.window_secs,
+                                                    "retry_after_secs": retry_after_secs,
+                                                }));
                                         }
-                                        let mut v = Verdict::deny(
+                                        let v = Verdict::deny(
                                             status as i32,
                                             &format!("policy: rate limit {}", cfg.name),
                                         );
-                                        v.vars.push((
-                                            "rate_limit_window".into(),
-                                            cfg.window_secs.to_string(),
-                                        ));
-                                        v.vars.push((
-                                            "rate_limit_duration".into(),
-                                            retry_after_secs.to_string(),
-                                        ));
-                                        if cfg.no_log {
-                                            v.vars.push(("no_log".into(), "1".into()));
-                                        }
                                         tarpit_delay_if(&cfg.action).await;
-                                        return attach_risk(v);
+                                        return maybe_cache_rate_deny(v, cfg);
                                     }
                                 }
                             }
@@ -1396,21 +1571,18 @@ impl PolicyAgent {
                             }
                             if cfg.log {
                                 self.events.record(req, "ratelimit", EvAction::Deny(status),
-                                    json!({"msg": format!("response-code rate limit '{}' tripped", cfg.name)}));
+                                    json!({
+                                        "msg": format!("response-code rate limit '{}' tripped", cfg.name),
+                                        "window_secs": cfg.window_secs,
+                                        "retry_after_secs": retry,
+                                    }));
                             }
-                            let mut v = Verdict::deny(
+                            let v = Verdict::deny(
                                 status as i32,
                                 &format!("policy: rate limit {}", cfg.name),
                             );
-                            v.vars
-                                .push(("rate_limit_window".into(), cfg.window_secs.to_string()));
-                            v.vars
-                                .push(("rate_limit_duration".into(), retry.to_string()));
-                            if cfg.no_log {
-                                v.vars.push(("no_log".into(), "1".into()));
-                            }
                             tarpit_delay_if(&cfg.action).await;
-                            return attach_risk(v);
+                            return maybe_cache_rate_deny(v, cfg);
                         }
                     }
                     crate::config::LimitType::Waf => {
@@ -1576,12 +1748,9 @@ impl PolicyAgent {
                         json!({"msg": format!("waf-event rate limit '{}' tripped", cfg.name)}),
                     );
                 }
-                let mut v = Verdict::deny(403, &format!("policy: waf rate limit {}", cfg.name));
-                if cfg.no_log {
-                    v.vars.push(("no_log".into(), "1".into()));
-                }
+                let v = Verdict::deny(403, &format!("policy: waf rate limit {}", cfg.name));
                 tarpit_delay_if(&cfg.action).await;
-                return Some(v);
+                return Some(maybe_cache_rate_deny(v, cfg));
             }
         }
         // Profile-level WafRule rate (deny_status 429 when
@@ -1636,10 +1805,21 @@ impl PolicyAgent {
                             EvAction::Deny(status as u16),
                             json!({"msg": format!("waf rule rate limit '{profile}' tripped")}),
                         );
-                        return Some(Verdict::deny(
-                            status,
-                            &format!("policy: waf rule rate {profile}"),
-                        ));
+                        // Profile WAF rates often key off headers — only
+                        // cache when the profile key is IP-scoped.
+                        let v = Verdict::deny(status, &format!("policy: waf rule rate {profile}"));
+                        if matches!(wr.key.as_str(), "" | "src" | "ip" | "src_ip" | "src-ip") {
+                            let ttl = if wr.duration_secs > 0 {
+                                wr.duration_secs
+                            } else {
+                                wr.window_secs.max(1)
+                            };
+                            return Some(make_cacheable(
+                                v,
+                                (ttl as u32).clamp(1, VERDICT_CACHE_TTL_CAP_SECS),
+                            ));
+                        }
+                        return Some(v);
                     }
                 }
             }
@@ -1995,6 +2175,8 @@ mod tests {
         let verdict = task.await.expect("verdict task");
         assert_eq!(verdict.action, "deny");
         assert_eq!(verdict.status, Some(429));
+        assert_eq!(verdict.cache_ttl, Some(60));
+        assert!(verdict.vars.is_empty(), "cacheable denies must not carry vars");
     }
 
     #[tokio::test(start_paused = true)]
@@ -2008,6 +2190,51 @@ mod tests {
         let verdict = task.await.expect("verdict task");
         assert_eq!(verdict.action, "deny");
         assert_eq!(verdict.status, Some(429));
+        assert_eq!(verdict.cache_ttl, Some(60));
+        assert!(verdict.vars.is_empty(), "cacheable denies must not carry vars");
+    }
+
+    #[test]
+    fn make_cacheable_strips_mutable_fields_and_caps_ttl() {
+        let mut v = Verdict::deny(429, "policy: rate limit x");
+        v.vars.push(("unique_id".into(), "abc".into()));
+        v.set_headers.push(("x-a".into(), "1".into()));
+        v.req_body = Some(b"x".to_vec());
+        let out = make_cacheable(v, 10_000);
+        assert_eq!(out.cache_ttl, Some(VERDICT_CACHE_TTL_CAP_SECS));
+        assert!(out.vars.is_empty());
+        assert!(out.set_headers.is_empty());
+        assert!(out.req_body.is_none());
+        assert_eq!(out.action, "deny");
+        assert_eq!(out.status, Some(429));
+    }
+
+    #[test]
+    fn maybe_stream_replacement_flags_large_allow_bodies() {
+        let mut small = Verdict::allow();
+        small.req_body = Some(vec![0u8; BODY_STREAM_THRESHOLD]);
+        maybe_stream_replacement(&mut small);
+        assert!(!small.body_stream);
+
+        let mut large = Verdict::allow();
+        large.res_body = Some(vec![0u8; BODY_STREAM_THRESHOLD + 1]);
+        maybe_stream_replacement(&mut large);
+        assert!(large.body_stream);
+
+        let mut deny = Verdict::deny(403, "x");
+        deny.body = Some(vec![0u8; BODY_STREAM_THRESHOLD + 1]);
+        maybe_stream_replacement(&mut deny);
+        assert!(!deny.body_stream, "deny pages stream via the SDK frame path");
+    }
+
+    #[test]
+    fn binary_remote_addr_matches_nginx_shapes() {
+        assert_eq!(
+            binary_remote_addr(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1))),
+            vec![192, 0, 2, 1]
+        );
+        let v6: IpAddr = "2001:db8::1".parse().unwrap();
+        assert_eq!(binary_remote_addr(v6).len(), 16);
     }
 
     #[tokio::test]

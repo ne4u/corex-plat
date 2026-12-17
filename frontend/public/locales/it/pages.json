@@ -2618,6 +2618,7 @@
       "features": "Funzionalità",
       "snapshots": "Snapshot",
       "tables": "Tabelle Stick",
+      "policyAgent": "Policy Agent",
       "valkey": "Valkey",
       "ha": "Alta Disponibilità"
     }

@@ -546,7 +546,8 @@ Operational caveats:
 - Clearing agent bans clears local and central state, but already-pushed
   xngin CONTROL fast-path bans cannot be retracted because the engine
   protocol exposes ban operations but no unban operation; they age out at
-  their pushed TTL.
+  their pushed TTL. New ban-ip pushes also send `cache-drop` for the
+  client's `$binary_remote_addr` so a cached allow cannot outlive the ban.
 - The single-host Compose HA override uses one Sentinel/quorum 1 for local
   bring-up. Production Sentinel deployments should use three independent
   Sentinel instances and quorum 2.

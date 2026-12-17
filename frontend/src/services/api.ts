@@ -795,6 +795,10 @@ export const stickTables = {
     api.delete(`/haproxy/tables/${encodeURIComponent(name)}/entries/${encodeURIComponent(key)}`),
 }
 
+export const policyAgentDebug = {
+  overview: () => api.get('/system/policy-agent'),
+}
+
 export const valkey = {
   info: () => api.get('/valkey/info'),
   namespaces: () => api.get('/valkey/namespaces'),

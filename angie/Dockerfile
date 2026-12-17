@@ -20,7 +20,8 @@
 
 ARG ANGIE_VERSION=1.12.6
 ARG AWSLC_TAG=v1.58.0
-ARG XNGIN_REF=main
+# Same commit as policy-agent/vendor/xngin-rs (see UPSTREAM.md there).
+ARG XNGIN_REF=4a1f7090f0a558d029f4f5d3dcc55da3dac9a432
 
 # ----------------------------------------------------------------- AWS-LC --
 FROM golang:1.25-bookworm AS awslc

@@ -206,8 +206,11 @@ async fn main() -> anyhow::Result<()> {
         }
     }
 
-    let mut srv = Server::new(AgentHandlerAdapter(agent));
+    let mut srv = Server::new(AgentHandlerAdapter(Arc::clone(&agent)));
     srv.agent_id = "corex-plat-policy/0.1".into();
+    // Hand the XNAP counters to the debug API before the accept loop
+    // starts so /debug/stats can report them as soon as the first conn lands.
+    agent.set_xnap_stats(srv.stats());
     if let Some(c) = cert {
         srv.tls = Some(xngin_rs::tls::server_config(
             Path::new(&c),
@@ -240,6 +243,11 @@ impl xngin_rs::AgentHandler for AgentHandlerAdapter {
     async fn handle(&self, req: &xngin_rs::Request) -> xngin_rs::Verdict {
         AgentHandlerTrait::handle(&*self.0, req).await
     }
+    // body_sink intentionally unset: sink finish() is sync, but the
+    // policy pipeline is async (Valkey rate limits, captcha, shared
+    // state). Declared oversize is denied in early_verdict instead;
+    // mid-upload streaming WAF is a follow-up once we have a sync
+    // path or an async-capable sink API.
 }
 
 use xngin_rs::AgentHandler as AgentHandlerTrait;

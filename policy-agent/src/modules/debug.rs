@@ -217,17 +217,39 @@ async fn route(
         ("GET", "/debug/stats") => {
             let rt = a.snapshot();
             let (ips, ja4s, keys) = a.bans.snapshot();
+            let b = &rt.raw;
+            let health = a.health.snapshot();
+            let health_up = health.values().filter(|v| v.up).count();
+            let health_down = health.len().saturating_sub(health_up);
             (
                 200,
                 json!({
-                    "bundle_version": rt.raw.version,
+                    "agent": "corex-plat-policy",
+                    "agent_id": "corex-plat-policy/0.1",
+                    "bundle_version": b.version,
                     // Process-local boot id so the control plane can detect
                     // agent restarts and re-seed beacon trust.
                     "boot_id": a.boot_id(),
+                    "uptime_secs": a.uptime_secs(),
+                    "control_pushers": a.control_pushers(),
                     "bans": {"ips": ips, "ja4s": ja4s, "keys": keys},
                     "rate_limit_keys": a.limits.tracked_keys(),
                     "shared_state": rt.shared.as_ref().map(|s| s.stats_json()),
-                    "agent": "corex-plat-policy",
+                    "xnap": a.xnap_stats_json(),
+                    "bundle": {
+                        "version": b.version,
+                        "security_rules": b.security_rules.len(),
+                        "rate_limits": b.rate_limits.len(),
+                        "waf_profiles": b.waf_profiles.len(),
+                        "lists": b.lists.len(),
+                        "health_checks": b.health_checks.len(),
+                        "csp_policies": b.page_protect.policies.len(),
+                    },
+                    "health_checks": {
+                        "total": health.len(),
+                        "up": health_up,
+                        "down": health_down,
+                    },
                 }),
             )
         }
