@@ -758,15 +758,17 @@
       "algorithmNone": "无",
       "algorithmZstd": "Zstd（推荐）",
       "algorithmGzip": "Gzip（原生）",
-      "algorithmDeflate": "Deflate（原生）",
-      "algorithmRawDeflate": "Raw Deflate（原生）",
+      "algorithmDeflate": "Deflate（按 gzip 渲染）",
+      "algorithmRawDeflate": "Raw Deflate（按 gzip 渲染）",
       "algorithmBrotli": "Brotli",
-      "levelQuality": "级别（1-22）",
+      "levelQuality": "级别（1-19）",
       "quality": "质量（0-11）",
       "contentTypes": "内容类型（逗号分隔的前缀，留空 = 全部）",
       "contentTypesPlaceholder": "text/,application/json",
       "window": "窗口（10-24）",
-      "offload": "卸载（从后端请求中移除 Accept-Encoding）"
+      "offload": "卸载（从后端请求中移除 Accept-Encoding）",
+      "levelGzip": "级别（1-9）",
+      "deflateCollapseNotice": "Deflate 与 Raw Deflate 在 Angie 中没有独立输出过滤器；两者当前都会发出 gzip 压缩。"
     },
     "warnings": {
       "sourceRedundant": "算法 'source' 已提供源 IP 亲和性；'ip' 粘性表是冗余的。",
@@ -868,7 +870,7 @@
       "stickTableType": "粘性表中存储的键类型（IP、cookie、binary 等）。",
       "resolvers": "用于动态服务器解析的 DNS 解析器部分。",
       "hostHeader": "发送到后端的 Host 头，覆盖原始请求。",
-      "compressionAlgorithm": "应用于符合条件的响应的压缩算法。",
+      "compressionAlgorithm": "应用于符合条件的响应的压缩算法。Deflate 与 Raw Deflate 目前在 Angie 中折叠为 gzip（没有独立的 deflate 输出过滤器）。如果后端已提供预压缩内容（Content-Encoding 头），请将其设为“无”——Angie 将原样传递后端压缩。",
       "compressionLevelQuality": "压缩级别；越高输出越小但 CPU 占用越多。",
       "compressionContentTypes": "逗号分隔的符合压缩条件的内容类型前缀；留空表示全部。",
       "compressionWindow": "Brotli 压缩窗口大小（10-24）。",
@@ -938,7 +940,7 @@
       "minFileSizeHelp": "最小响应体大小 (字节)，低于此值不转换。0 表示禁用。",
       "sourceTypes": "源类型",
       "sourceTypesHelp": "逗号分隔的 MIME 类型前缀。",
-      "unsupportedOptionsNotice": "目前 Angie 只会生成质量和最大文件大小。尺寸、最小大小和源类型控件在实现前会被隐藏。",
+      "unsupportedOptionsNotice": "Angie 仅渲染质量和最大文件大小。尺寸、最小大小和源类型控件没有 Angie 等效项，将保持隐藏。",
       "sourceTypesPlaceholder": "image/jpeg,image/png,image/gif"
     },
     "affinity": {
@@ -1777,7 +1779,7 @@
       "logStderr": "记录STDERR",
       "keepConnectionOpen": "保持连接打开",
       "connectionMultiplexing": "连接多路复用",
-      "unsupportedLegacyNotice": "FastCGI stderr 日志、连接复用和最大请求数在 Angie 中没有对应能力，因此已隐藏。已保存的值不会生效。",
+      "unsupportedLegacyNotice": "FastCGI stderr 日志、连接多路复用和最大请求数没有 Angie 等效项，并已隐藏。新的非默认写入会被拒绝；未更改的旧值仍可读但无效。",
       "save": "保存"
     },
     "params": {

@@ -758,15 +758,17 @@
       "algorithmNone": "Keine",
       "algorithmZstd": "Zstd (empfohlen)",
       "algorithmGzip": "Gzip (nativ)",
-      "algorithmDeflate": "Deflate (nativ)",
-      "algorithmRawDeflate": "Raw Deflate (nativ)",
+      "algorithmDeflate": "Deflate (wird als gzip ausgegeben)",
+      "algorithmRawDeflate": "Raw Deflate (wird als gzip ausgegeben)",
       "algorithmBrotli": "Brotli",
-      "levelQuality": "Level (1-22)",
+      "levelQuality": "Level (1-19)",
       "quality": "Qualität (0-11)",
       "contentTypes": "Content-Types (kommagetrennte Präfixe, leer = alle)",
       "contentTypesPlaceholder": "text/,application/json",
       "window": "Fenster (10-24)",
-      "offload": "Offload (Accept-Encoding aus Backend-Anfrage entfernen)"
+      "offload": "Offload (Accept-Encoding aus Backend-Anfrage entfernen)",
+      "levelGzip": "Level (1-9)",
+      "deflateCollapseNotice": "Deflate und Raw Deflate haben in Angie keinen eigenen Ausgabefilter; beide erzeugen derzeit gzip-Komprimierung."
     },
     "warnings": {
       "sourceRedundant": "Der Algorithmus 'source' bietet bereits Source-IP-Affinität; eine 'ip' Stick-Table ist redundant.",
@@ -868,7 +870,7 @@
       "stickTableType": "Schlüsseltyp, der in der Stick-Table gespeichert wird (IP, Cookie, Binary usw.).",
       "resolvers": "DNS-Resolver-Abschnitt, der für die dynamische Server-Auflösung verwendet wird.",
       "hostHeader": "Host-Header, der an das Backend gesendet wird, und die ursprüngliche Anfrage überschreibt.",
-      "compressionAlgorithm": "Komprimierungsalgorithmus, der auf geeignete Antworten angewendet wird.",
+      "compressionAlgorithm": "Komprimierungsalgorithmus für geeignete Antworten. Deflate und Raw Deflate fallen in Angie derzeit auf gzip zurück (kein eigener Deflate-Ausgabefilter). Wenn das Backend bereits vorkomprimierte Inhalte liefert (Content-Encoding-Header), auf „Keine“ setzen — Angie gibt die Backend-Komprimierung unverändert weiter.",
       "compressionLevelQuality": "Komprimierungslevel; höher bedeutet kleinere Ausgabe, aber mehr CPU.",
       "compressionContentTypes": "Kommagetrennte Content-Type-Präfixe, die für Komprimierung geeignet sind; leer bedeutet alle.",
       "compressionWindow": "Brotli-Komprimierungsfenstergröße (10-24).",
@@ -938,7 +940,7 @@
       "minFileSizeHelp": "Minimale Antwortkörpergröße in Bytes für Konvertierung. Kleinere Körper werden unverändert durchgelassen. 0 deaktiviert die Grenze.",
       "sourceTypes": "Quelltypen",
       "sourceTypesHelp": "Kommagetrennte MIME-Typ-Präfixe für Konvertierung. Standard: image/jpeg,image/png,image/gif",
-      "unsupportedOptionsNotice": "Derzeit werden nur Qualität und maximale Dateigröße von Angie gerendert. Steuerelemente für Abmessungen, Mindestgröße und Quelltypen sind ausgeblendet, bis sie implementiert sind.",
+      "unsupportedOptionsNotice": "Angie rendert nur Qualität und maximale Dateigröße. Steuerelemente für Abmessungen, Mindestgröße und Quelltypen haben kein Angie-Äquivalent und bleiben ausgeblendet.",
       "sourceTypesPlaceholder": "image/jpeg,image/png,image/gif"
     },
     "affinity": {
@@ -1777,7 +1779,7 @@
       "logStderr": "STDERR protokollieren",
       "keepConnectionOpen": "Verbindung offen halten",
       "connectionMultiplexing": "Verbindungs-Multiplexing",
-      "unsupportedLegacyNotice": "FastCGI-Stderr-Logging, Verbindungsmultiplexing und Max Requests haben keine Angie-Entsprechung und sind ausgeblendet. Bereits gespeicherte Werte haben keine Wirkung.",
+      "unsupportedLegacyNotice": "FastCGI-stderr-Protokollierung, Verbindungsmultiplexing und max requests haben kein Angie-Äquivalent und sind ausgeblendet. Neue Nicht-Standard-Schreibvorgänge werden abgelehnt; unveränderte Legacy-Werte bleiben lesbar, haben aber keine Wirkung.",
       "save": "Speichern"
     },
     "params": {

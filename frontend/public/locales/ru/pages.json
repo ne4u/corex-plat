@@ -758,15 +758,17 @@
       "algorithmNone": "Нет",
       "algorithmZstd": "Zstd (рекомендуется)",
       "algorithmGzip": "Gzip (нативный)",
-      "algorithmDeflate": "Deflate (нативный)",
-      "algorithmRawDeflate": "Raw Deflate (нативный)",
+      "algorithmDeflate": "Deflate (рендерится как gzip)",
+      "algorithmRawDeflate": "Raw Deflate (рендерится как gzip)",
       "algorithmBrotli": "Brotli",
-      "levelQuality": "Уровень (1-22)",
+      "levelQuality": "Уровень (1-19)",
       "quality": "Качество (0-11)",
       "contentTypes": "Типы содержимого (префиксы через запятую, пусто = все)",
       "contentTypesPlaceholder": "text/,application/json",
       "window": "Окно (10-24)",
-      "offload": "Разгрузка (удалить Accept-Encoding из запроса к бэкенду)"
+      "offload": "Разгрузка (удалить Accept-Encoding из запроса к бэкенду)",
+      "levelGzip": "Уровень (1-9)",
+      "deflateCollapseNotice": "У Deflate и Raw Deflate нет отдельного выходного фильтра Angie; оба сейчас выдают сжатие gzip."
     },
     "warnings": {
       "sourceRedundant": "Алгоритм 'source' уже обеспечивает привязку по IP-адресу источника; stick-таблица 'ip' избыточна.",
@@ -868,7 +870,7 @@
       "stickTableType": "Тип ключа, хранимого в stick-таблице (IP, cookie, binary и т.д.).",
       "resolvers": "Секция DNS-резолвера, используемая для динамического разрешения серверов.",
       "hostHeader": "Заголовок Host, отправляемый бэкенду, переопределяющий исходный запрос.",
-      "compressionAlgorithm": "Алгоритм сжатия, применяемый к подходящим ответам.",
+      "compressionAlgorithm": "Алгоритм сжатия для подходящих ответов. Deflate и Raw Deflate сейчас сворачиваются в gzip в Angie (нет отдельного фильтра deflate). Если бэкенд уже отдаёт предварительно сжатый контент (заголовок Content-Encoding), выберите «Нет» — Angie передаст сжатие бэкенда без изменений.",
       "compressionLevelQuality": "Уровень сжатия; выше означает меньший объём, но больше нагрузка на CPU.",
       "compressionContentTypes": "Префиксы типов содержимого через запятую, подходящие для сжатия; пусто означает все.",
       "compressionWindow": "Размер окна сжатия Brotli (10-24).",
@@ -938,7 +940,7 @@
       "minFileSizeHelp": "Минимальный размер в байтах для конвертации. 0 отключает ограничение.",
       "sourceTypes": "Типы источника",
       "sourceTypesHelp": "Префиксы MIME через запятую.",
-      "unsupportedOptionsNotice": "В настоящее время Angie генерирует только качество и максимальный размер файла. Элементы управления размерами, минимальным размером и типами источника скрыты до их реализации.",
+      "unsupportedOptionsNotice": "Angie генерирует только качество и максимальный размер файла. Элементы управления размерами, минимальным размером и типами источника не имеют эквивалента в Angie и остаются скрытыми.",
       "sourceTypesPlaceholder": "image/jpeg,image/png,image/gif"
     },
     "affinity": {
@@ -1777,7 +1779,7 @@
       "logStderr": "Журналировать STDERR",
       "keepConnectionOpen": "Держать соединение открытым",
       "connectionMultiplexing": "Мультиплексация соединений",
-      "unsupportedLegacyNotice": "Журналирование stderr FastCGI, мультиплексирование соединений и максимальное число запросов не имеют эквивалента в Angie и скрыты. Ранее сохранённые значения не действуют.",
+      "unsupportedLegacyNotice": "Логирование stderr FastCGI, мультиплексирование соединений и max requests не имеют эквивалента в Angie и скрыты. Новые записи с нестандартными значениями отклоняются; неизменённые устаревшие значения остаются читаемыми, но не действуют.",
       "save": "Сохранить"
     },
     "params": {

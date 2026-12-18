@@ -758,15 +758,17 @@
       "algorithmNone": "なし",
       "algorithmZstd": "Zstd（推奨）",
       "algorithmGzip": "Gzip（ネイティブ）",
-      "algorithmDeflate": "Deflate（ネイティブ）",
-      "algorithmRawDeflate": "Raw Deflate（ネイティブ）",
+      "algorithmDeflate": "Deflate（gzip として出力）",
+      "algorithmRawDeflate": "Raw Deflate（gzip として出力）",
       "algorithmBrotli": "Brotli",
-      "levelQuality": "レベル (1-22)",
+      "levelQuality": "レベル (1-19)",
       "quality": "品質 (0-11)",
       "contentTypes": "Content Types（カンマ区切りプレフィックス、空 = すべて）",
       "contentTypesPlaceholder": "text/,application/json",
       "window": "ウィンドウ (10-24)",
-      "offload": "オフロード（バックエンドリクエストからAccept-Encodingを削除）"
+      "offload": "オフロード（バックエンドリクエストからAccept-Encodingを削除）",
+      "levelGzip": "レベル (1-9)",
+      "deflateCollapseNotice": "Deflate と Raw Deflate には Angie の個別出力フィルタがなく、現在はどちらも gzip 圧縮を出力します。"
     },
     "warnings": {
       "sourceRedundant": "アルゴリズム'source'は既にソースIPアフィニティを提供しています。'ip'スティックテーブルは冗長です。",
@@ -868,7 +870,7 @@
       "stickTableType": "スティックテーブルに格納されるキータイプ（IP、cookie、binaryなど）。",
       "resolvers": "動的サーバー解決に使用されるDNSリゾルバセクション。",
       "hostHeader": "バックエンドに送信されるHostヘッダー。元のリクエストを上書き。",
-      "compressionAlgorithm": "対象レスポンスに適用する圧縮アルゴリズム。",
+      "compressionAlgorithm": "対象レスポンスに適用する圧縮アルゴリズム。Deflate と Raw Deflate は現在 Angie で gzip に折りたたまれます（個別の deflate 出力フィルタなし）。バックエンドが既に事前圧縮コンテンツ（Content-Encoding ヘッダー）を返す場合は「なし」にしてください — Angie はバックエンドの圧縮をそのまま通します。",
       "compressionLevelQuality": "圧縮レベル。高いほど出力が小さくなりますがCPU使用量が増加。",
       "compressionContentTypes": "圧縮対象のコンテンツタイププレフィックス（カンマ区切り）。空はすべてを意味します。",
       "compressionWindow": "Brotli圧縮ウィンドウサイズ (10-24)。",
@@ -938,7 +940,7 @@
       "minFileSizeHelp": "Minimum response body size in bytes to attempt converting. Smaller bodies pass through unchanged. Set to 0 to disable.",
       "sourceTypes": "ソースタイプ",
       "sourceTypesHelp": "Comma-separated source MIME-type prefixes eligible for conversion. Default: image/jpeg,image/png,image/gif",
-      "unsupportedOptionsNotice": "現在 Angie が生成するのは品質と最大ファイルサイズのみです。寸法、最小サイズ、ソースタイプの設定は実装されるまで非表示になります。",
+      "unsupportedOptionsNotice": "Angie が生成するのは品質と最大ファイルサイズのみです。寸法、最小サイズ、ソースタイプの設定には Angie の同等機能がなく、非表示のままです。",
       "sourceTypesPlaceholder": "image/jpeg,image/png,image/gif"
     },
     "affinity": {
@@ -1777,7 +1779,7 @@
       "logStderr": "STDERRを記録",
       "keepConnectionOpen": "接続を開いたままにする",
       "connectionMultiplexing": "接続マルチプレクシング",
-      "unsupportedLegacyNotice": "FastCGI の stderr ログ、接続多重化、最大リクエスト数には Angie の対応機能がないため非表示になりました。保存済みの値は効果がありません。",
+      "unsupportedLegacyNotice": "FastCGI の stderr ログ、接続多重化、max requests には Angie の同等機能がなく非表示です。新しい非デフォルト書き込みは拒否され、変更されていないレガシー値は読み取り可能ですが効果はありません。",
       "save": "保存"
     },
     "params": {

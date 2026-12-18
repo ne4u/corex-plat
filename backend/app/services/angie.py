@@ -916,19 +916,24 @@ def _emit_upstream_tls_profile(backend: Backend, db: Session, context: str) -> l
     return lines
 
 
-def _location_proxy_body(backend: Backend, ctx: _GenCtx, db: Session) -> str:
+def _upstream_pass_body(backend: Backend, ctx: _GenCtx, db: Session) -> str:
+    """Shared upstream pass body for proxy locations and WebP fallbacks.
+
+    Includes FastCGI/proxy_pass, TLS profile, host/Connection headers,
+    real-IP, and listener vars. Omits cache, compression, WebP, and
+    request-header emitters — those belong only on the primary location.
+    """
     # FastCGI app — use-fcgi-app parity: fastcgi_pass + the app's
     # docroot/index/params. A backend is FastCGI when fcgi_app_id is
     # set (haproxy emitted use-fcgi-app on the same flag).
-    fcgi = None
     if backend.fcgi_app_id:
         from app.models.proxy import FcgiApp
 
         fcgi = db.get(FcgiApp, backend.fcgi_app_id)
-    if fcgi:
-        realip = [] if ctx.server_realip_active else _emit_real_ip(backend, db)
-        return _fcgi_location_body(backend, fcgi) + "\n" + "\n".join(
-            ctx.cur_listener_vars + realip)
+        if fcgi:
+            realip = [] if ctx.server_realip_active else _emit_real_ip(backend, db)
+            return _fcgi_location_body(backend, fcgi) + "\n" + "\n".join(
+                ctx.cur_listener_vars + realip)
 
     # Upstream TLS is backend-canonical. `proxy_ssl` doesn't exist in
     # the http module; https:// on proxy_pass selects it and proxy_ssl_*
@@ -957,6 +962,18 @@ def _location_proxy_body(backend: Backend, ctx: _GenCtx, db: Session) -> str:
     ] + ctx.cur_listener_vars
     if not ctx.server_realip_active:
         lines += _emit_real_ip(backend, db)
+    return "\n".join(lines)
+
+
+def _location_proxy_body(backend: Backend, ctx: _GenCtx, db: Session) -> str:
+    lines = _upstream_pass_body(backend, ctx, db).splitlines()
+    # FastCGI backends return early from _upstream_pass_body without
+    # HTTP-only edge filters; skip them when the primary pass is FastCGI.
+    if backend.fcgi_app_id:
+        from app.models.proxy import FcgiApp
+
+        if db.get(FcgiApp, backend.fcgi_app_id):
+            return "\n".join(lines)
     lines += _emit_cache_location(backend, ctx)
     lines += _emit_compression_location(backend)
     lines += _emit_webp_location(backend)
@@ -971,7 +988,7 @@ def _fcgi_location_body(backend: Backend, app) -> str:
     nginx maps: DOCUMENT_ROOT + SCRIPT_FILENAME, fastcgi_index,
     fastcgi_split_path_info for PATH_INFO, then user params.
     keep_conn → fastcgi_keep_conn; mpxs/max_reqs have no nginx
-    equivalent (documented gap)."""
+    equivalent and are not emitted."""
     lines = [
         f"fastcgi_pass  {_safe_name(backend.name)};",
         f"fastcgi_next_upstream_tries  {_upstream_attempt_limit(backend)};",
@@ -992,8 +1009,6 @@ def _fcgi_location_body(backend: Backend, app) -> str:
         lines.append('fastcgi_param  PATH_TRANSLATED  $document_root$fastcgi_path_info;')
     if app.keep_conn:
         lines.append("fastcgi_keep_conn  on;")
-    if app.mpxs_conns:
-        lines.append("# mpxs-conns/max-reqs: no nginx fastcgi equivalent")
     for p in app.params or []:
         if not p.get("enabled", True):
             continue
@@ -1517,20 +1532,17 @@ def _emit_webp_location(backend: Backend) -> list[str]:
     return lines
 
 
-def _webp_fallback_location(backend: Backend, ctx: _GenCtx) -> str:
+def _webp_fallback_location(backend: Backend, ctx: _GenCtx, db: Session) -> str:
     """Named location serving the unconverted body when image_filter
-    415s on a non-image response."""
+    415s on a non-image response.
+
+    Reuses the same upstream pass path as the primary location (scheme,
+    TLS profile, host header, Connection, real-IP, FastCGI) but omits
+    cache/compression/webp/request-header emitters so the fallback does
+    not re-enter image conversion.
+    """
     name = _safe_name(backend.name)
-    return _block(f"location @webp_raw_{name}", "\n".join([
-        f"proxy_pass  http://{name}$request_uri;",
-        "proxy_http_version  1.1;",
-        f"proxy_next_upstream_tries  {_upstream_attempt_limit(backend)};",
-        'proxy_set_header  Host  $host;',
-        'proxy_set_header  X-Real-IP  $remote_addr;',
-        'proxy_set_header  X-Forwarded-For  $proxy_add_x_forwarded_for;',
-        'proxy_set_header  X-Forwarded-Proto  $scheme;',
-        f'xngin_var  backend_id  "{backend.id}";',
-    ] + ctx.cur_listener_vars))
+    return _block(f"location @webp_raw_{name}", _upstream_pass_body(backend, ctx, db))
 
 
 # ------------------------------------------------------------------
@@ -2755,7 +2767,7 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
         lines += _emit_acme_locations()
     lines += locations
     for be in webp_fallbacks.values():
-        lines.append(_webp_fallback_location(be, ctx))
+        lines.append(_webp_fallback_location(be, ctx, db))
     lines += listener_section_opts
 
     # force_https: companion :80 redirect server is emitted once per

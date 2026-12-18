@@ -191,7 +191,7 @@
       "status": "partial",
       "consumer": "angie",
       "ui": "visible",
-      "notes": "gzip/brotli/zstd render with semantic differences; deflate and raw-deflate currently collapse to gzip output, and gzip quality controls are not all consumed."
+      "notes": "gzip/brotli/zstd render with semantic differences; deflate and raw-deflate intentionally collapse to gzip on (Angie has no raw-deflate output filter). UI compression_level drives gzip/zstd; compression_quality drives brotli."
     },
     {
       "surface": "backend",
@@ -324,10 +324,10 @@
     {
       "surface": "backend.imageConversion",
       "field": "img_2_webp_max_dim,img_2_webp_min_size,img_2_webp_source_types",
-      "status": "deferred",
+      "status": "unsupported",
       "consumer": null,
       "ui": "hidden",
-      "notes": "The controls are stored but not consumed by generation."
+      "notes": "Unsupported by decision. Angie image_filter has no max-dimension, min-file-size, or source-type gates; controls stay hidden and are not consumed by generation. Legacy option values remain readable."
     },
     {
       "surface": "fastcgi",
@@ -343,7 +343,7 @@
       "status": "unsupported",
       "consumer": null,
       "ui": "hidden",
-      "notes": "No generated Angie equivalent."
+      "notes": "No generated Angie equivalent. FastCGI stderr has no per-app target (only global error_log); multiplexing and max-requests are not representable. Hidden and new non-default writes are rejected while unchanged legacy values remain readable."
     }
   ]
 }

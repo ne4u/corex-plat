@@ -758,15 +758,17 @@
       "algorithmNone": "لا شيء",
       "algorithmZstd": "Zstd (موصى به)",
       "algorithmGzip": "Gzip (أصلي)",
-      "algorithmDeflate": "Deflate (أصلي)",
-      "algorithmRawDeflate": "Raw Deflate (أصلي)",
+      "algorithmDeflate": "Deflate (يُعرض كـ gzip)",
+      "algorithmRawDeflate": "Raw Deflate (يُعرض كـ gzip)",
       "algorithmBrotli": "Brotli",
-      "levelQuality": "المستوى (1-22)",
+      "levelQuality": "المستوى (1-19)",
       "quality": "الجودة (0-11)",
       "contentTypes": "أنواع المحتوى (بادئات مفصولة بفواصل، فارغ = الكل)",
       "contentTypesPlaceholder": "text/,application/json",
       "window": "النافذة (10-24)",
-      "offload": "تفريغ (إزالة Accept-Encoding من طلب الخادم الخلفي)"
+      "offload": "تفريغ (إزالة Accept-Encoding من طلب الخادم الخلفي)",
+      "levelGzip": "المستوى (1-9)",
+      "deflateCollapseNotice": "لا يوجد لـ Deflate و Raw Deflate مرشح إخراج مميز في Angie؛ وكلاهما يُصدر حالياً ضغط gzip."
     },
     "warnings": {
       "sourceRedundant": "خوارزمية 'source' توفر بالفعل تقارب عنوان IP المصدر؛ جدول التصاق 'ip' زائد عن الحاجة.",
@@ -868,7 +870,7 @@
       "stickTableType": "نوع المفتاح المخزّن في جدول الالتصاق (IP، كوكي، ثنائي، إلخ).",
       "resolvers": "قسم محلّل DNS المستخدم لتحليل الخادم الديناميكي.",
       "hostHeader": "ترويسة المضيف المُرسلة إلى الخادم الخلفي، تتجاوز الطلب الأصلي.",
-      "compressionAlgorithm": "خوارزمية الضغط لتطبيقها على الاستجابات المؤهلة.",
+      "compressionAlgorithm": "خوارزمية الضغط لتطبيقها على الاستجابات المؤهلة. ينهار Deflate و Raw Deflate حالياً إلى gzip في Angie (لا مرشح إخراج deflate مميز). إذا كان الخلفية تقدّم محتوى مضغوطاً مسبقاً (رأس Content-Encoding)، فعيّن هذا إلى «لا شيء» — سيمرّر Angie ضغط الخلفية دون تغيير.",
       "compressionLevelQuality": "مستوى الضغط؛ الأعلى يعني مخرجات أصغر لكن استهلاك معالج أكبر.",
       "compressionContentTypes": "بادئات أنواع المحتوى المفصولة بفواصل المؤهلة للضغط؛ فارغ يعني الكل.",
       "compressionWindow": "حجم نافذة ضغط Brotli (10-24).",
@@ -938,7 +940,7 @@
       "minFileSizeHelp": "Minimum response body size in bytes to attempt converting. Smaller bodies pass through unchanged. Set to 0 to disable.",
       "sourceTypes": "أنواع المصدر",
       "sourceTypesHelp": "Comma-separated source MIME-type prefixes eligible for conversion. Default: image/jpeg,image/png,image/gif",
-      "unsupportedOptionsNotice": "يعمل Angie حاليًا على توليد الجودة والحد الأقصى لحجم الملف فقط. تُخفى عناصر الأبعاد والحد الأدنى للحجم وأنواع المصدر حتى يتم تنفيذها.",
+      "unsupportedOptionsNotice": "يعرض Angie الجودة والحد الأقصى لحجم الملف فقط. عناصر الأبعاد والحد الأدنى للحجم وأنواع المصدر ليس لها مكافئ في Angie وتبقى مخفية.",
       "sourceTypesPlaceholder": "image/jpeg,image/png,image/gif"
     },
     "affinity": {
@@ -1777,7 +1779,7 @@
       "logStderr": "تسجيل STDERR",
       "keepConnectionOpen": "إبقاء الاتصال مفتوحًا",
       "connectionMultiplexing": "تعدد إرسال الاتصال",
-      "unsupportedLegacyNotice": "لا يوجد في Angie ما يعادل تسجيل stderr في FastCGI أو multiplexing للاتصالات أو الحد الأقصى للطلبات، لذلك أُخفيت. القيم المخزنة حاليًا لا أثر لها.",
+      "unsupportedLegacyNotice": "تسجيل stderr لـ FastCGI وتعدد الاتصالات و max requests ليس لها مكافئ في Angie وهي مخفية. تُرفض الكتابات الجديدة غير الافتراضية؛ وتبقى القيم القديمة دون تغيير قابلة للقراءة لكن بلا تأثير.",
       "save": "حفظ"
     },
     "params": {

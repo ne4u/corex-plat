@@ -415,6 +415,57 @@ class TestFKResolution:
         # Verify no circular dependency: routing should NOT reference module.traffic
         assert "module.traffic" not in routing_tf
 
+    def test_legacy_fcgi_apps_export_supported_defaults(self, db, client):
+        """Legacy mpxs/max_reqs values must export as create-safe defaults.
+
+        validate_fcgi_advanced_write rejects new non-default writes, so a
+        Terraform re-create of an exported legacy app would 400 unless the
+        export normalizes those fields. Stored DB values remain unchanged.
+        """
+        fcgi = FcgiApp(
+            name="legacy_php",
+            docroot="/var/www",
+            index="index.php",
+            keep_conn=True,
+            mpxs_conns=True,
+            max_reqs=5,
+            log_stderr_enabled=True,
+            log_stderr_target="/tmp/fcgi.err",
+        )
+        db.add(fcgi)
+        db.commit()
+
+        zf = _export(db)
+        tv = _tfvars(zf)
+        m = re.search(r'^fcgi_apps = \{(.*?)\n\}', tv, re.MULTILINE | re.DOTALL)
+        assert m is not None, "fcgi_apps collection missing from tfvars"
+        entry = m.group(1)
+        assert '"legacy_php"' in entry
+        assert '"mpxs_conns" = false' in entry
+        assert '"max_reqs" = 1' in entry
+        assert "log_stderr" not in entry
+
+        # DB row still holds the legacy values.
+        db.refresh(fcgi)
+        assert fcgi.mpxs_conns is True
+        assert fcgi.max_reqs == 5
+
+        # Exported defaults must be acceptable on create (fresh-instance recreate).
+        r = client.post(
+            "/api/v1/fcgi-apps",
+            json={
+                "name": "legacy_php_recreate",
+                "docroot": "/var/www",
+                "index": "index.php",
+                "keep_conn": True,
+                "mpxs_conns": False,
+                "max_reqs": 1,
+            },
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["mpxs_conns"] is False
+        assert r.json()["max_reqs"] == 1
+
     def test_same_module_fk_in_module_main_tf(self, db):
         """Module main.tf should reference same-module FKs via corex_xxx.this[...].id.
 

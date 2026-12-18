@@ -758,15 +758,17 @@
       "algorithmNone": "Aucun",
       "algorithmZstd": "Zstd (recommandé)",
       "algorithmGzip": "Gzip (natif)",
-      "algorithmDeflate": "Deflate (natif)",
-      "algorithmRawDeflate": "Raw Deflate (natif)",
+      "algorithmDeflate": "Deflate (rendu en gzip)",
+      "algorithmRawDeflate": "Raw Deflate (rendu en gzip)",
       "algorithmBrotli": "Brotli",
-      "levelQuality": "Niveau (1-22)",
+      "levelQuality": "Niveau (1-19)",
       "quality": "Qualité (0-11)",
       "contentTypes": "Content Types (préfixes séparés par virgules, vide = tous)",
       "contentTypesPlaceholder": "text/,application/json",
       "window": "Fenêtre (10-24)",
-      "offload": "Offload (supprimer Accept-Encoding de la requête backend)"
+      "offload": "Offload (supprimer Accept-Encoding de la requête backend)",
+      "levelGzip": "Niveau (1-9)",
+      "deflateCollapseNotice": "Deflate et Raw Deflate n’ont pas de filtre de sortie distinct dans Angie ; les deux émettent actuellement une compression gzip."
     },
     "warnings": {
       "sourceRedundant": "L'algorithme 'source' fournit déjà une affinité par IP source ; une stick table 'ip' est redondante.",
@@ -868,7 +870,7 @@
       "stickTableType": "Type de clé stocké dans la stick table (IP, cookie, binaire, etc.).",
       "resolvers": "Section de résolveur DNS utilisée pour la résolution dynamique des serveurs.",
       "hostHeader": "En-tête Host envoyé au backend, remplaçant la requête originale.",
-      "compressionAlgorithm": "Algorithme de compression à appliquer aux réponses éligibles.",
+      "compressionAlgorithm": "Algorithme de compression à appliquer aux réponses éligibles. Deflate et Raw Deflate se replient actuellement sur gzip dans Angie (pas de filtre de sortie deflate distinct). Si le backend sert déjà du contenu précompressé (en-tête Content-Encoding), choisissez « Aucun » — Angie laissera passer la compression du backend intacte.",
       "compressionLevelQuality": "Niveau de compression ; plus élevé signifie une sortie plus petite mais plus de CPU.",
       "compressionContentTypes": "Préfixes de content-type séparés par virgules éligibles pour la compression ; vide signifie tous.",
       "compressionWindow": "Taille de fenêtre de compression Brotli (10-24).",
@@ -938,7 +940,7 @@
       "minFileSizeHelp": "Taille min en octets pour convertir. 0 désactive la limite.",
       "sourceTypes": "Types source",
       "sourceTypesHelp": "Préfixes MIME séparés par virgules.",
-      "unsupportedOptionsNotice": "Angie ne génère actuellement que la qualité et la taille maximale de fichier. Les contrôles de dimension, de taille minimale et de types source sont masqués jusqu’à leur implémentation.",
+      "unsupportedOptionsNotice": "Angie ne génère que la qualité et la taille maximale de fichier. Les contrôles de dimension, de taille minimale et de types source n’ont pas d’équivalent Angie et restent masqués.",
       "sourceTypesPlaceholder": "image/jpeg,image/png,image/gif"
     },
     "affinity": {
@@ -1777,7 +1779,7 @@
       "logStderr": "Journaliser STDERR",
       "keepConnectionOpen": "Maintenir la connexion ouverte",
       "connectionMultiplexing": "Multiplexage de connexion",
-      "unsupportedLegacyNotice": "La journalisation stderr FastCGI, le multiplexage de connexions et le nombre maximal de requêtes n’ont pas d’équivalent Angie et sont masqués. Les valeurs déjà enregistrées sont sans effet.",
+      "unsupportedLegacyNotice": "La journalisation stderr FastCGI, le multiplexage de connexions et max requests n’ont pas d’équivalent Angie et sont masqués. Les nouvelles écritures non par défaut sont rejetées ; les valeurs héritées inchangées restent lisibles mais sans effet.",
       "save": "Enregistrer"
     },
     "params": {

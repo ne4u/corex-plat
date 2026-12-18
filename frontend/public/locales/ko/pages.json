@@ -758,15 +758,17 @@
       "algorithmNone": "없음",
       "algorithmZstd": "Zstd (권장)",
       "algorithmGzip": "Gzip (네이티브)",
-      "algorithmDeflate": "Deflate (네이티브)",
-      "algorithmRawDeflate": "Raw Deflate (네이티브)",
+      "algorithmDeflate": "Deflate (gzip으로 렌더링)",
+      "algorithmRawDeflate": "Raw Deflate (gzip으로 렌더링)",
       "algorithmBrotli": "Brotli",
-      "levelQuality": "레벨 (1-22)",
+      "levelQuality": "레벨 (1-19)",
       "quality": "품질 (0-11)",
       "contentTypes": "콘텐츠 유형 (쉼표로 구분된 접두사, 비어 있음 = 모두)",
       "contentTypesPlaceholder": "text/,application/json",
       "window": "윈도우 (10-24)",
-      "offload": "오프로드 (백엔드 요청에서 Accept-Encoding 제거)"
+      "offload": "오프로드 (백엔드 요청에서 Accept-Encoding 제거)",
+      "levelGzip": "레벨 (1-9)",
+      "deflateCollapseNotice": "Deflate와 Raw Deflate는 Angie에 별도 출력 필터가 없으며 현재 모두 gzip 압축을 내보냅니다."
     },
     "warnings": {
       "sourceRedundant": "알고리즘 'source'가 이미 소스 IP 선호도를 제공하므로 'ip' 스틱 테이블은 중복됩니다.",
@@ -868,7 +870,7 @@
       "stickTableType": "스틱 테이블에 저장된 키 유형 (IP, cookie, binary 등).",
       "resolvers": "동적 서버 해석에 사용되는 DNS 리졸버 섹션입니다.",
       "hostHeader": "백엔드로 전송되는 호스트 헤더, 원래 요청을 재정의합니다.",
-      "compressionAlgorithm": "적격 응답에 적용할 압축 알고리즘입니다.",
+      "compressionAlgorithm": "적격 응답에 적용할 압축 알고리즘입니다. Deflate와 Raw Deflate는 현재 Angie에서 gzip으로 접힙니다(별도 deflate 출력 필터 없음). 백엔드가 이미 사전 압축 콘텐츠(Content-Encoding 헤더)를 제공하면 \"없음\"으로 설정하세요 — Angie가 백엔드 압축을 그대로 전달합니다.",
       "compressionLevelQuality": "압축 레벨; 높을수록 출력이 작지만 CPU 사용량이 많습니다.",
       "compressionContentTypes": "압축에 적합한 쉼표로 구분된 콘텐츠 유형 접두사; 비어 있으면 모두.",
       "compressionWindow": "Brotli 압축 윈도우 크기 (10-24).",
@@ -938,7 +940,7 @@
       "minFileSizeHelp": "Minimum response body size in bytes to attempt converting. Smaller bodies pass through unchanged. Set to 0 to disable.",
       "sourceTypes": "소스 유형",
       "sourceTypesHelp": "Comma-separated source MIME-type prefixes eligible for conversion. Default: image/jpeg,image/png,image/gif",
-      "unsupportedOptionsNotice": "현재 Angie는 품질과 최대 파일 크기만 생성합니다. 크기, 최소 파일 크기, 소스 유형 컨트롤은 구현될 때까지 숨겨집니다.",
+      "unsupportedOptionsNotice": "Angie는 품질과 최대 파일 크기만 렌더링합니다. 크기, 최소 파일 크기, 소스 유형 컨트롤은 Angie 등가가 없어 계속 숨겨집니다.",
       "sourceTypesPlaceholder": "image/jpeg,image/png,image/gif"
     },
     "affinity": {
@@ -1777,7 +1779,7 @@
       "logStderr": "STDERR 로그",
       "keepConnectionOpen": "연결 열어두기",
       "connectionMultiplexing": "연결 멀티플렉싱",
-      "unsupportedLegacyNotice": "FastCGI stderr 로깅, 연결 멀티플렉싱, 최대 요청 수는 Angie에 해당 기능이 없어 숨겨집니다. 이미 저장된 값은 효과가 없습니다.",
+      "unsupportedLegacyNotice": "FastCGI stderr 로깅, 연결 멀티플렉싱, max requests는 Angie 등가가 없어 숨겨집니다. 새 비기본값 쓰기는 거부되며, 변경되지 않은 레거시 값은 읽을 수 있지만 효과가 없습니다.",
       "save": "저장"
     },
     "params": {

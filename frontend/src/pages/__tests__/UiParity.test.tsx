@@ -248,6 +248,59 @@ describe('UI parity guards', () => {
     expect(screen.getByText('ALPN')).toBeInTheDocument()
   })
 
+  it('clamps inherited compression levels when switching algorithms and editing legacy backends', async () => {
+    apiMocks.backendsList.mockResolvedValue({
+      data: [{
+        id: 1,
+        name: 'zstd_be',
+        mode: 'http',
+        protocol: 'http',
+        algorithm: 'roundrobin',
+        options: { compression_algorithm: 'zstd', compression_level: 22 },
+        servers: [],
+      }],
+    })
+    render(<MemoryRouter><Backends /></MemoryRouter>)
+    await userEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+
+    const modal = screen.getByRole('heading', { name: 'Edit Backend' }).closest('.fixed') as HTMLElement
+    const levelInput = within(modal).getByDisplayValue('19') as HTMLInputElement
+    expect(levelInput.max).toBe('19')
+
+    const algoSelect = Array.from(modal.querySelectorAll('select')).find((select) => select.value === 'zstd')!
+    fireEvent.change(algoSelect, { target: { value: 'gzip' } })
+    const gzipLevel = within(modal).getByDisplayValue('9') as HTMLInputElement
+    expect(gzipLevel.max).toBe('9')
+
+    await userEvent.click(within(modal).getByRole('button', { name: 'Save' }))
+    expect(apiMocks.backendsUpdate).toHaveBeenCalled()
+    const payload = apiMocks.backendsUpdate.mock.calls[0][1]
+    expect(payload.options.compression_algorithm).toBe('gzip')
+    expect(payload.options.compression_level).toBe(9)
+  })
+
+  it('defaults gzip compression_level to 3 to match the Angie emitter', async () => {
+    render(<MemoryRouter><Backends /></MemoryRouter>)
+    await userEvent.click(await screen.findByRole('button', { name: 'Add Backend' }))
+    const modal = screen.getByRole('heading', { name: 'Add Backend' }).closest('.fixed') as HTMLElement
+    fireEvent.change(modal.querySelector('form input')!, { target: { value: 'gzip_be' } })
+
+    const algoSelect = Array.from(modal.querySelectorAll('select')).find((select) =>
+      Array.from(select.options).some((opt) => opt.value === 'gzip')
+    )!
+    fireEvent.change(algoSelect, { target: { value: 'gzip' } })
+    const levelInput = Array.from(modal.querySelectorAll('input[type="number"]')).find(
+      (input) => (input as HTMLInputElement).max === '9'
+    ) as HTMLInputElement
+    expect(levelInput.value).toBe('3')
+
+    await userEvent.click(within(modal).getByRole('button', { name: 'Save' }))
+    expect(apiMocks.backendsCreate).toHaveBeenCalled()
+    const payload = apiMocks.backendsCreate.mock.calls[0][0]
+    expect(payload.options.compression_algorithm).toBe('gzip')
+    expect(payload.options.compression_level).toBe(3)
+  })
+
   it('exposes backend-level upstream TLS controls and TCP-only upstream ALPN', async () => {
     const { container } = render(<MemoryRouter><Backends /></MemoryRouter>)
     await userEvent.click(await screen.findByRole('button', { name: 'Add Backend' }))
