@@ -214,6 +214,10 @@ def is_rust_workspace_input(path: str, workspace: str) -> bool:
         return False
     if is_under(path, workspace):
         return True
+    if workspace == "policy-agent":
+        # tests/vpatch_packs.rs compiles and replays the bundled virtual-patch
+        # packs with the agent's WAF engine.
+        return is_under(path, "backend/app/threat_intel/vpatch")
     if workspace == "mcp-gateway-rs":
         # crates/core/tests/cross_compat.rs shells out to the Python backend's
         # `app.services.mcp_secrets` (and the Settings it imports), and the

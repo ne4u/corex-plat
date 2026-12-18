@@ -745,3 +745,82 @@ def test_exception_ids_are_unique_per_expanded_rule(db):
 
     ids = re.findall(r'"id:(\d+),phase:1', cfg)
     assert len(ids) == len(set(ids)), f"duplicate SecRule ids emitted: {ids}"
+
+
+# --- CVE virtual patches --------------------------------------------------------
+
+
+def _enable_vpatch(db, mode="block", excluded=None):
+    from app.models.waf import WafVpatchState
+    from app.services import vpatch
+
+    pack = vpatch.load_packs()[0]
+    db.add(WafVpatchState(pack_id=pack.id, enabled=True, mode=mode, excluded_listener_ids=excluded or []))
+    db.commit()
+    return pack
+
+
+def test_vpatches_absent_until_enabled(db):
+    listener = make_listener(db, backend=make_backend(db))
+    make_waf_rule(db, name="waf", listener_id=listener.id)
+    assert "coreX virtual patches" not in _gen(db)
+
+
+def test_vpatch_after_conditional_exceptions_and_before_crs(db, tmp_path, monkeypatch):
+    _use_downloaded_crs(db, tmp_path, monkeypatch)
+    listener = make_listener(db, backend=make_backend(db))
+    make_waf_rule(db, name="waf", listener_id=listener.id, rule_set="owasp-crs")
+    make_waf_exception(
+        db,
+        waf_rule_id=None,
+        rule_tag="OWASP_CRS",
+        action="remove",
+        condition_variable="REQUEST_URI",
+        condition_operator="regex",
+        condition_value=r"^\/upload$",
+    )
+    pack = _enable_vpatch(db)
+    cfg = _listener_cfg(db, listener.id)
+    ctl_pos = cfg.find("ctl:ruleRemoveByTag=OWASP_CRS")
+    vp_pos = cfg.find(f"id:{pack.rule_ids[0]}")
+    include_pos = cfg.find("Include /app/data/crs/4.0.0/crs-setup.conf.example")
+    assert -1 not in (ctl_pos, vp_pos, include_pos)
+    assert ctl_pos < vp_pos < include_pos
+    assert cfg.rstrip().endswith("SecRuleEngine On")
+
+
+def test_vpatch_rules_are_emitted_verbatim(db):
+    listener = make_listener(db, backend=make_backend(db))
+    make_waf_rule(db, name="waf", listener_id=listener.id)
+    pack = _enable_vpatch(db)
+    cfg = _listener_cfg(db, listener.id)
+    for line in pack.rules_text.strip().splitlines():
+        assert line in cfg
+
+
+def test_vpatch_detect_mode_output(db):
+    listener = make_listener(db, backend=make_backend(db))
+    make_waf_rule(db, name="waf", listener_id=listener.id)
+    pack = _enable_vpatch(db, mode="detect")
+    cfg = _listener_cfg(db, listener.id)
+    for rid in pack.rule_ids:
+        assert f'SecRuleUpdateActionById {rid} "pass"' in cfg
+    assert "(detect)" in cfg
+
+
+def test_vpatch_skipped_when_engine_off(db):
+    listener = make_listener(db, backend=make_backend(db))
+    make_waf_rule(db, name="waf", listener_id=listener.id, engine="Off")
+    _enable_vpatch(db)
+    assert "coreX virtual patches" not in _listener_cfg(db, listener.id)
+
+
+def test_vpatch_excluded_listener(db):
+    backend = make_backend(db)
+    l1 = make_listener(db, backend=backend, name="a", bind_port=80)
+    l2 = make_listener(db, backend=backend, name="b", bind_port=81)
+    make_waf_rule(db, name="w1", listener_id=l1.id)
+    make_waf_rule(db, name="w2", listener_id=l2.id)
+    _enable_vpatch(db, excluded=[l1.id])
+    assert "coreX virtual patches" not in _listener_cfg(db, l1.id)
+    assert "coreX virtual patches" in _listener_cfg(db, l2.id)

@@ -1613,6 +1613,35 @@ mod tests {
     }
 
     #[test]
+    fn in_list_asn_and_ja4() {
+        let bundle: crate::config::PolicyBundle = serde_json::from_value(json!({"lists": {
+            "asn:cloud": {"kind": "asn", "name": "cloud", "entries": ["AS16509", "AS15169"]},
+            "ja4:bad": {"kind": "ja4", "name": "bad", "entries": ["t13d190900_9dc949149365_97f8aa674fd9"]},
+            "network:cloud": {"kind": "network", "name": "cloud", "entries": ["3.5.140.0/22"]},
+        }}))
+        .unwrap();
+        let lists = Lists::load(&bundle);
+        let geo = GeoIp::load(&Default::default());
+        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None };
+        let r = req(
+            &[
+                ("ja4", Value::Str("t13d190900_9dc949149365_97f8aa674fd9".into())),
+                ("src-ip", Value::Ipv4(Ipv4Addr::new(3, 5, 141, 7))),
+            ],
+            &[],
+        );
+        assert!(in_list("asn", "cloud", &Val::I(16509), &r, &c));
+        assert!(in_list("asn", "cloud", &Val::S("AS15169".into()), &r, &c));
+        assert!(!in_list("asn", "cloud", &Val::I(14061), &r, &c));
+        assert!(!in_list("asn", "missing", &Val::I(16509), &r, &c));
+        assert!(in_list("network", "cloud", &Val::S("3.5.141.7".into()), &r, &c));
+        let t = |node| eval_prepared(&node, &r, &c, false);
+        assert!(t(json!({"type":"in_list","field":"http.request.ja4","list_type":"ja4","list_name":"bad"})));
+        assert!(!t(json!({"type":"in_list","field":"http.request.ja4","list_type":"ja4","list_name":"bad","negated":true})));
+        assert!(t(json!({"type":"in_list","field":"ip.src","list_type":"network","list_name":"cloud"})));
+    }
+
+    #[test]
     fn in_net_and_src() {
         let (lists, geo) = ctx();
         let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None };

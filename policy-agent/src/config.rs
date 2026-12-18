@@ -191,6 +191,10 @@ pub enum RuleAction {
 #[serde(default)]
 pub struct ListCfg {
     pub kind: ListKind,
+    /// List name as referenced by `$kind:name` in rules. Bundles key lists by
+    /// `kind:name` so same-named lists of different kinds don't collide;
+    /// older bundles omit this and use the bare map key as the name.
+    pub name: Option<String>,
     /// Entries as written to the .lst files today ("10.0.0.0/8", "AS1234",
     /// "US", "t13d1516h2_8af36bd11f42_ab1cd2ef3").
     pub entries: Vec<String>,

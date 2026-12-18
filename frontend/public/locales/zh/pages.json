@@ -1463,7 +1463,8 @@
       "versions": "版本",
       "crs": "CRS",
       "logs": "日志",
-      "health": "健康状态"
+      "health": "健康状态",
+      "vpatches": "虚拟补丁"
     },
     "export": "导出",
     "import": "导入",
@@ -1732,6 +1733,55 @@
     "errors": {
       "exportFailed": "导出WAF规则失败",
       "importFailed": "导入WAF规则失败"
+    },
+    "vpatches": {
+      "loading": "正在加载虚拟补丁...",
+      "title": "CVE 虚拟补丁",
+      "newCount": "{{n}} 个新补丁",
+      "intro": "已启用 {{enabled}}/{{total}}。补丁包随 coreX 版本发布，在每个 WAF 配置文件中先于 CRS 运行，应用配置后生效。",
+      "markAllSeen": "全部标记为已查看",
+      "enableCriticalDetect": "启用所有严重级别补丁（检测模式）",
+      "bulkConfirm": "以检测模式启用所有严重级别的虚拟补丁？匹配会被记录但不会被阻止。",
+      "listenersWithoutWaf": "以下监听器没有 WAF 配置文件，因此不受虚拟补丁保护：{{names}}",
+      "columns": {
+        "cve": "CVE",
+        "product": "产品",
+        "severity": "严重性",
+        "published": "发布日期",
+        "revision": "修订版",
+        "enabled": "已启用",
+        "mode": "模式",
+        "hits": "命中（24 小时）"
+      },
+      "severity": {
+        "critical": "严重",
+        "high": "高",
+        "medium": "中",
+        "low": "低"
+      },
+      "new": "新",
+      "toggleAria": "启用 {{name}}",
+      "modeAria": "{{name}} 的模式",
+      "modes": {
+        "block": "阻止",
+        "detect": "仅检测"
+      },
+      "details": "详情",
+      "footnote": "虚拟补丁规则使用 ID {{min}} 至 {{max}}。命中数统计最近 24 小时的 WAF 日志事件。",
+      "ruleIds": "规则 {{ids}}",
+      "products": "受影响的产品",
+      "falsePositives": "误报说明",
+      "references": "参考资料",
+      "excludedListeners": "排除的监听器",
+      "excludedHelp": "这些监听器的 WAF 配置文件将跳过此补丁。",
+      "rules": "规则",
+      "tests": "测试用例",
+      "expect": {
+        "block": "阻止",
+        "pass": "放行"
+      },
+      "logBadge": "虚拟补丁",
+      "logBadgeTitle": "命中了 coreX CVE 虚拟补丁"
     }
   },
   "wafLogs": {
@@ -2139,7 +2189,8 @@
       "geo": "GeoIP",
       "ja4": "JA4",
       "pattern": "模式",
-      "feeds": "动态源"
+      "feeds": "动态源",
+      "catalog": "订阅源目录"
     },
     "addList": "添加列表",
     "addEntry": "添加条目",
@@ -2206,6 +2257,50 @@
       "entriesTitle": "条目：{{name}}",
       "entriesTitleDefault": "条目",
       "confirmDeleteFeed": "删除源\"{{name}}\"？\n\n点击确定也将删除目标列表及其条目，或点击取消以保留列表。"
+    },
+    "catalog": {
+      "managed": "托管",
+      "lastAttempt": "上次尝试",
+      "nextAttempt": "下次尝试",
+      "failures": "连续失败 {{n}} 次",
+      "readOnlySource": "该来源由订阅源目录维护。如需自定义，请删除此订阅源并自行创建。",
+      "actions": {
+        "none": "不创建规则",
+        "score": "风险评分",
+        "challenge": "质询",
+        "block": "阻止",
+        "allow": "允许"
+      },
+      "refreshFailed": "已订阅，但首次刷新失败：{{error}}",
+      "starterFailed": "未创建初始规则：{{error}}",
+      "subscribed": "已订阅 {{name}}（{{n}} 条）。",
+      "intro": "随 coreX 提供的精选威胁情报订阅源。订阅后会创建一个自动刷新的托管列表。在您添加初始规则或在安全/风险规则中引用该列表之前，不会执行任何操作。",
+      "orphaned": "这些订阅源来自已不再提供的目录条目：{{names}}。它们保留最后的来源；如不再需要请删除。",
+      "categories": {
+        "anonymizers": "匿名网络（Tor、VPN）",
+        "reputation": "IP 信誉",
+        "cloud": "云与托管",
+        "trusted": "可信爬虫与 CDN",
+        "ja4": "TLS 指纹（JA4）"
+      },
+      "manage": "管理",
+      "subscribe": "订阅",
+      "bundled": "内置",
+      "recommended": "推荐",
+      "recommendedShort": "推荐",
+      "subscribedBadge": "已订阅 · {{n}} 条",
+      "updatePending": "来源更新待处理",
+      "interval": "每 {{hours}} 小时",
+      "subscribeTitle": "订阅：{{name}}",
+      "subscribeHelp": "创建列表 {{list}} 并按以下间隔刷新。",
+      "starterRule": "初始规则",
+      "actionHelp": {
+        "none": "仅维护列表。请自行在安全或风险规则中引用。",
+        "score": "在 Default 规则集中添加一条风险规则，提高请求风险评分但不阻止。",
+        "challenge": "添加一条对匹配客户端进行质询的安全规则。",
+        "block": "添加一条阻止匹配客户端的安全规则。",
+        "allow": "添加一条允许匹配客户端并跳过后续规则的安全规则。"
+      }
     }
   },
   "apiArmor": {

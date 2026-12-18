@@ -121,4 +121,17 @@ class ChallengeEvent(Base):
     request_id = Column(String, nullable=True, index=True)  # HAProxy unique-id for cross-system correlation
 
 
-__all__ = ["ChallengeEvent", "WafException", "WafMetric", "WafRule", "WafRuleVersion"]
+class WafVpatchState(Base):
+    """Admin opt-in state for a bundled CVE virtual-patch pack (threat_intel/vpatch)."""
+
+    __tablename__ = "waf_vpatch_states"
+
+    pack_id = Column(String, primary_key=True)
+    enabled = Column(Boolean, default=False, nullable=False)
+    mode = Column(String, default="block", nullable=False)  # block, detect
+    excluded_listener_ids = Column(JSON, default=list)
+    seen_revision = Column(Integer, nullable=True)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
+
+
+__all__ = ["ChallengeEvent", "WafException", "WafMetric", "WafRule", "WafRuleVersion", "WafVpatchState"]

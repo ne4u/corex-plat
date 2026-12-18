@@ -1463,7 +1463,8 @@
       "versions": "버전",
       "crs": "CRS",
       "logs": "로그",
-      "health": "헬스"
+      "health": "헬스",
+      "vpatches": "가상 패치"
     },
     "export": "내보내기",
     "import": "가져오기",
@@ -1732,6 +1733,55 @@
     "errors": {
       "exportFailed": "WAF 규칙 내보내기 실패",
       "importFailed": "WAF 규칙 가져오기 실패"
+    },
+    "vpatches": {
+      "loading": "가상 패치를 불러오는 중...",
+      "title": "CVE 가상 패치",
+      "newCount": "새 패치 {{n}}개",
+      "intro": "{{total}}개 중 {{enabled}}개 활성화됨. 패치 팩은 coreX 릴리스와 함께 제공되며 모든 WAF 프로필에서 CRS보다 먼저 실행되고, 구성을 적용하면 적용됩니다.",
+      "markAllSeen": "모두 확인함으로 표시",
+      "enableCriticalDetect": "모든 심각 패치 활성화(탐지 모드)",
+      "bulkConfirm": "모든 심각 등급 가상 패치를 탐지 모드로 활성화하시겠습니까? 일치 항목은 기록되지만 차단되지 않습니다.",
+      "listenersWithoutWaf": "다음 리스너에는 WAF 프로필이 없어 가상 패치로 보호되지 않습니다: {{names}}",
+      "columns": {
+        "cve": "CVE",
+        "product": "제품",
+        "severity": "심각도",
+        "published": "게시일",
+        "revision": "리비전",
+        "enabled": "활성화",
+        "mode": "모드",
+        "hits": "적중(24시간)"
+      },
+      "severity": {
+        "critical": "심각",
+        "high": "높음",
+        "medium": "중간",
+        "low": "낮음"
+      },
+      "new": "새로움",
+      "toggleAria": "{{name}} 활성화",
+      "modeAria": "{{name}} 모드",
+      "modes": {
+        "block": "차단",
+        "detect": "탐지만"
+      },
+      "details": "세부 정보",
+      "footnote": "가상 패치 규칙은 ID {{min}}~{{max}}를 사용합니다. 적중 수는 최근 24시간의 WAF 로그 이벤트를 집계합니다.",
+      "ruleIds": "규칙 {{ids}}",
+      "products": "영향받는 제품",
+      "falsePositives": "오탐 참고 사항",
+      "references": "참고 자료",
+      "excludedListeners": "제외된 리스너",
+      "excludedHelp": "이 리스너의 WAF 프로필에서는 패치를 건너뜁니다.",
+      "rules": "규칙",
+      "tests": "테스트 케이스",
+      "expect": {
+        "block": "차단",
+        "pass": "통과"
+      },
+      "logBadge": "가상 패치",
+      "logBadgeTitle": "coreX CVE 가상 패치와 일치함"
     }
   },
   "wafLogs": {
@@ -2139,7 +2189,8 @@
       "geo": "GeoIP",
       "ja4": "JA4",
       "pattern": "패턴",
-      "feeds": "동적 피드"
+      "feeds": "동적 피드",
+      "catalog": "피드 카탈로그"
     },
     "addList": "목록 추가",
     "addEntry": "항목 추가",
@@ -2206,6 +2257,50 @@
       "entriesTitle": "항목: {{name}}",
       "entriesTitleDefault": "항목",
       "confirmDeleteFeed": "피드 \"{{name}}\"을(를) 삭제하시겠습니까?\n\n대상 목록과 해당 항목도 삭제하려면 확인을 클릭하거나, 목록을 유지하려면 취소를 클릭하세요."
+    },
+    "catalog": {
+      "managed": "관리됨",
+      "lastAttempt": "마지막 시도",
+      "nextAttempt": "다음 시도",
+      "failures": "연속 {{n}}회 실패",
+      "readOnlySource": "소스는 피드 카탈로그에서 관리됩니다. 사용자 지정하려면 이 피드를 삭제하고 직접 만드세요.",
+      "actions": {
+        "none": "규칙 없음",
+        "score": "위험 점수",
+        "challenge": "챌린지",
+        "block": "차단",
+        "allow": "허용"
+      },
+      "refreshFailed": "구독했지만 첫 새로 고침에 실패했습니다: {{error}}",
+      "starterFailed": "시작 규칙이 생성되지 않았습니다: {{error}}",
+      "subscribed": "{{name}} 구독 완료({{n}}개 항목).",
+      "intro": "coreX와 함께 제공되는 엄선된 위협 인텔리전스 피드입니다. 구독하면 자동으로 새로 고쳐지는 관리형 목록이 생성됩니다. 시작 규칙을 추가하거나 보안/위험 규칙에서 목록을 참조하기 전에는 아무것도 적용되지 않습니다.",
+      "orphaned": "다음 피드는 더 이상 제공되지 않는 카탈로그 항목에서 생성되었습니다: {{names}}. 마지막 소스를 유지하며, 필요 없으면 삭제하세요.",
+      "categories": {
+        "anonymizers": "익명화 (Tor, VPN)",
+        "reputation": "IP 평판",
+        "cloud": "클라우드 및 호스팅",
+        "trusted": "신뢰할 수 있는 크롤러 및 CDN",
+        "ja4": "TLS 지문 (JA4)"
+      },
+      "manage": "관리",
+      "subscribe": "구독",
+      "bundled": "번들",
+      "recommended": "권장",
+      "recommendedShort": "권장",
+      "subscribedBadge": "구독 중 · {{n}}개 항목",
+      "updatePending": "소스 업데이트 대기 중",
+      "interval": "{{hours}}시간마다",
+      "subscribeTitle": "구독: {{name}}",
+      "subscribeHelp": "목록 {{list}}을(를) 만들고 아래 간격으로 새로 고칩니다.",
+      "starterRule": "시작 규칙",
+      "actionHelp": {
+        "none": "목록만 유지합니다. 보안 또는 위험 규칙에서 직접 참조하세요.",
+        "score": "차단하지 않고 위험 점수를 높이는 위험 규칙을 Default 규칙 세트에 추가합니다.",
+        "challenge": "일치하는 클라이언트에 챌린지를 요구하는 보안 규칙을 추가합니다.",
+        "block": "일치하는 클라이언트를 차단하는 보안 규칙을 추가합니다.",
+        "allow": "일치하는 클라이언트를 허용하고 이후 규칙을 건너뛰는 보안 규칙을 추가합니다."
+      }
     }
   },
   "apiArmor": {

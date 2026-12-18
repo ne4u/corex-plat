@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { Shield, FileText, Ban, GitBranch, Download, Upload, Heart, Pencil, Trash2, RefreshCw, Camera, RotateCcw, FileCode, GripVertical } from 'lucide-react'
+import { Shield, FileText, Ban, GitBranch, Download, Upload, Heart, Pencil, Trash2, RefreshCw, Camera, RotateCcw, FileCode, GripVertical, ShieldAlert } from 'lucide-react'
 import { wafRules, wafExceptions, listeners, waf, backends, settings, getErrorDetail } from '../services/api'
 import useApiList from '../hooks/useApiList'
 import Modal from '../components/Modal'
@@ -11,6 +11,7 @@ import MultiValueInput, { MultiValueOption } from '../components/MultiValueInput
 import { Tabs, IconButton } from '../components/ui'
 import { useDateTime } from '../contexts/DateTimeContext'
 import WafLogs from './WafLogs'
+import WafVirtualPatches from './WafVirtualPatches'
 
 const actionOptions = ['block', 'allow', 'log', 'redirect', 'challenge']
 
@@ -401,6 +402,7 @@ export default function Waf() {
           { id: 'exceptions', label: t('waf.tabs.exceptions'), icon: Ban },
           { id: 'versions', label: t('waf.tabs.versions'), icon: GitBranch },
           { id: 'crs', label: t('waf.tabs.crs'), icon: Download },
+          { id: 'vpatches', label: t('waf.tabs.vpatches'), icon: ShieldAlert },
           { id: 'logs', label: t('waf.tabs.logs'), icon: FileCode },
           { id: 'health', label: t('waf.tabs.health'), icon: Heart },
         ]}
@@ -647,6 +649,8 @@ export default function Waf() {
           </div>
         </div>
       )}
+
+      {tab === 'vpatches' && <WafVirtualPatches />}
 
       {tab === 'logs' && <WafLogs onCreateException={openExFromLog} />}
 

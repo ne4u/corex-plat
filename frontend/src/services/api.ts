@@ -262,6 +262,10 @@ export const securityLists = {
     remove: (id: number, deleteList = false) => api.delete(`/security-lists/feeds/${id}`, { params: { delete_list: deleteList } }),
     refresh: (id: number) => api.post(`/security-lists/feeds/${id}/refresh`),
   },
+  catalog: {
+    list: () => api.get('/security-lists/catalog'),
+    subscribe: (id: string, data: Record<string, unknown>) => api.post(`/security-lists/catalog/${id}/subscribe`, data),
+  },
 }
 
 export const securityRules = {
@@ -329,6 +333,15 @@ export const waf = {
     rollback: (snapshotId: number) => api.post(`/waf/crs/rollback/${snapshotId}`),
     deleteSnapshot: (snapshotId: number) => api.delete(`/waf/crs/snapshots/${snapshotId}`),
     setPinnedVersion: (version: string) => api.put('/waf/crs/pinned-version', { value: version }),
+  },
+  vpatches: {
+    list: () => api.get('/waf/vpatches'),
+    get: (id: string) => api.get(`/waf/vpatches/${encodeURIComponent(id)}`),
+    update: (id: string, data: { enabled?: boolean; mode?: 'block' | 'detect'; excluded_listener_ids?: number[] }) =>
+      api.put(`/waf/vpatches/${encodeURIComponent(id)}`, data),
+    bulk: (data: { pack_ids?: string[]; severities?: string[]; only_new?: boolean; enabled?: boolean; mode?: 'block' | 'detect' }) =>
+      api.post('/waf/vpatches/bulk', data),
+    seen: (packIds?: string[]) => api.post('/waf/vpatches/seen', packIds ? { pack_ids: packIds } : {}),
   },
 }
 

@@ -1,0 +1,42 @@
+# coreX curated cloud / hosting provider ASNs.
+# Maintained in-repo; ships with coreX releases (threat_feed_catalog: cloud_asns).
+# Traffic from these networks is usually automated (scrapers, bots, scanners),
+# but also includes legitimate API clients, monitoring, and VPN/relay egress.
+# Prefer risk scoring or challenge over hard blocks.
+# Format: ASN,provider
+16509,Amazon AWS
+14618,Amazon AWS
+8987,Amazon AWS (EU)
+15169,Google
+396982,Google Cloud
+19527,Google
+8075,Microsoft Azure
+31898,Oracle Cloud
+36351,IBM Cloud (SoftLayer)
+14061,DigitalOcean
+63949,Akamai Connected Cloud (Linode)
+16276,OVHcloud
+24940,Hetzner Online
+213230,Hetzner Cloud
+20473,Vultr (Choopa)
+12876,Scaleway
+51167,Contabo
+60781,Leaseweb NL
+28753,Leaseweb DE
+45102,Alibaba Cloud
+37963,Alibaba Cloud (CN)
+132203,Tencent Cloud
+45090,Tencent Cloud (CN)
+55990,Huawei Cloud
+136907,Huawei Cloud
+49505,Selectel
+36352,ColoCrossing
+9009,M247
+62240,Clouvider
+8100,QuadraNet
+53667,FranTech (BuyVM)
+60068,Datacamp (CDN77)
+212238,Datacamp (CDN77)
+22612,Namecheap
+26496,GoDaddy
+13335,Cloudflare (WARP / Workers egress)

@@ -4,6 +4,7 @@ import os
 
 import pytest
 from app.services import security_lists
+from app.services.feed_fetch import FeedFetchResult
 from app.services.security_lists import (
     COUNTRY_NAMES,
     get_country_options,
@@ -658,7 +659,7 @@ def test_refresh_feed_same_values_reordered_does_not_create_diff(db, tmp_path, m
         def raise_for_status(self):
             pass
 
-    monkeypatch.setattr("app.services.security_list_feeds.requests.get", lambda *a, **k: FakeResp())
+    monkeypatch.setattr("app.services.security_list_feeds.fetch_feed_url", lambda *a, **k: FeedFetchResult(text=FakeResp.text))
     result = refresh_feed(db, feed)
 
     assert result["ok"] is True
@@ -708,7 +709,7 @@ def test_refresh_feed_auto_apply_false_does_not_queue_apply(db, tmp_path, monkey
 
     calls = []
     monkeypatch.setattr("app.services.tasks.queue_task", lambda *a, **k: calls.append((a, k)) or 1)
-    monkeypatch.setattr("app.services.security_list_feeds.requests.get", lambda *a, **k: FakeResp())
+    monkeypatch.setattr("app.services.security_list_feeds.fetch_feed_url", lambda *a, **k: FeedFetchResult(text=FakeResp.text))
     result = refresh_feed(db, feed)
 
     assert result["ok"] is True
@@ -752,7 +753,7 @@ def test_refresh_feed_auto_apply_true_queues_apply(db, tmp_path, monkeypatch):
 
     calls = []
     monkeypatch.setattr("app.services.tasks.queue_task", lambda *a, **k: calls.append((a, k)) or 1)
-    monkeypatch.setattr("app.services.security_list_feeds.requests.get", lambda *a, **k: FakeResp())
+    monkeypatch.setattr("app.services.security_list_feeds.fetch_feed_url", lambda *a, **k: FeedFetchResult(text=FakeResp.text))
     result = refresh_feed(db, feed)
 
     assert result["ok"] is True

@@ -2,7 +2,7 @@
 
 from unittest.mock import patch
 
-import requests
+from app.services.feed_fetch import FeedFetchError, FeedFetchResult
 
 # --- Network lists ----------------------------------------------------------
 
@@ -284,10 +284,9 @@ def test_delete_ja4_entry(client, db):
 
 
 def test_create_feed_creates_target_list(client, db):
-    with patch("app.services.security_list_feeds.requests.get") as mock_get:
-        mock_get.return_value.status_code = 200
+    with patch("app.services.security_list_feeds.fetch_feed_url") as mock_get:
+        mock_get.return_value = FeedFetchResult(text="")
         mock_get.return_value.text = "10.0.0.1\n10.0.0.2\n"
-        mock_get.return_value.raise_for_status = lambda: None
         res = client.post(
             "/api/v1/security-lists/feeds",
             json={
@@ -312,10 +311,9 @@ def test_create_feed_creates_target_list(client, db):
 def test_create_feed_with_existing_target_list(client, db):
     lr = client.post("/api/v1/security-lists/network", json={"name": "existing"})
     lid = lr.json()["id"]
-    with patch("app.services.security_list_feeds.requests.get") as mock_get:
-        mock_get.return_value.status_code = 200
+    with patch("app.services.security_list_feeds.fetch_feed_url") as mock_get:
+        mock_get.return_value = FeedFetchResult(text="")
         mock_get.return_value.text = "10.0.0.0/24\n"
-        mock_get.return_value.raise_for_status = lambda: None
         res = client.post(
             "/api/v1/security-lists/feeds",
             json={
@@ -347,30 +345,27 @@ def test_create_feed_target_list_not_found(client, db):
 
 
 def test_refresh_feed_now(client, db):
-    with patch("app.services.security_list_feeds.requests.get") as mock_get:
-        mock_get.return_value.status_code = 200
+    with patch("app.services.security_list_feeds.fetch_feed_url") as mock_get:
+        mock_get.return_value = FeedFetchResult(text="")
         mock_get.return_value.text = "10.0.0.1\n"
-        mock_get.return_value.raise_for_status = lambda: None
         cr = client.post(
             "/api/v1/security-lists/feeds",
             json={"name": "feed1", "list_type": "network", "url": "http://x"},
         )
     fid = cr.json()["id"]
 
-    with patch("app.services.security_list_feeds.requests.get") as mock_get2:
-        mock_get2.return_value.status_code = 200
+    with patch("app.services.security_list_feeds.fetch_feed_url") as mock_get2:
+        mock_get2.return_value = FeedFetchResult(text="")
         mock_get2.return_value.text = "10.0.0.1\n10.0.0.2\n10.0.0.3\n"
-        mock_get2.return_value.raise_for_status = lambda: None
         res = client.post(f"/api/v1/security-lists/feeds/{fid}/refresh")
     assert res.status_code == 200
     assert res.json()["entry_count"] == 3
 
 
 def test_delete_feed_keeps_list_by_default(client, db):
-    with patch("app.services.security_list_feeds.requests.get") as mock_get:
-        mock_get.return_value.status_code = 200
+    with patch("app.services.security_list_feeds.fetch_feed_url") as mock_get:
+        mock_get.return_value = FeedFetchResult(text="")
         mock_get.return_value.text = "10.0.0.1\n"
-        mock_get.return_value.raise_for_status = lambda: None
         cr = client.post(
             "/api/v1/security-lists/feeds",
             json={"name": "feed1", "list_type": "network", "url": "http://x"},
@@ -389,10 +384,9 @@ def test_delete_feed_keeps_list_by_default(client, db):
 
 
 def test_delete_feed_with_delete_list(client, db):
-    with patch("app.services.security_list_feeds.requests.get") as mock_get:
-        mock_get.return_value.status_code = 200
+    with patch("app.services.security_list_feeds.fetch_feed_url") as mock_get:
+        mock_get.return_value = FeedFetchResult(text="")
         mock_get.return_value.text = "10.0.0.1\n"
-        mock_get.return_value.raise_for_status = lambda: None
         cr = client.post(
             "/api/v1/security-lists/feeds",
             json={"name": "feed1", "list_type": "network", "url": "http://x"},
@@ -407,10 +401,9 @@ def test_delete_feed_with_delete_list(client, db):
 
 
 def test_delete_list_blocked_by_feed(client, db):
-    with patch("app.services.security_list_feeds.requests.get") as mock_get:
-        mock_get.return_value.status_code = 200
+    with patch("app.services.security_list_feeds.fetch_feed_url") as mock_get:
+        mock_get.return_value = FeedFetchResult(text="")
         mock_get.return_value.text = "10.0.0.1\n"
-        mock_get.return_value.raise_for_status = lambda: None
         cr = client.post(
             "/api/v1/security-lists/feeds",
             json={"name": "feed1", "list_type": "network", "url": "http://x"},
@@ -421,10 +414,9 @@ def test_delete_list_blocked_by_feed(client, db):
 
 
 def test_delete_list_force_with_feed(client, db):
-    with patch("app.services.security_list_feeds.requests.get") as mock_get:
-        mock_get.return_value.status_code = 200
+    with patch("app.services.security_list_feeds.fetch_feed_url") as mock_get:
+        mock_get.return_value = FeedFetchResult(text="")
         mock_get.return_value.text = "10.0.0.1\n"
-        mock_get.return_value.raise_for_status = lambda: None
         cr = client.post(
             "/api/v1/security-lists/feeds",
             json={"name": "feed1", "list_type": "network", "url": "http://x"},
@@ -438,10 +430,9 @@ def test_delete_list_force_with_feed(client, db):
 
 
 def test_create_ja4_feed_creates_target_list(client, db):
-    with patch("app.services.security_list_feeds.requests.get") as mock_get:
-        mock_get.return_value.status_code = 200
+    with patch("app.services.security_list_feeds.fetch_feed_url") as mock_get:
+        mock_get.return_value = FeedFetchResult(text="")
         mock_get.return_value.text = "t13d1516h2_8daaf6152771_b186095e22b6\nq13d0312h3_55b375c5d22e_06cda9e17597\n"
-        mock_get.return_value.raise_for_status = lambda: None
         res = client.post(
             "/api/v1/security-lists/feeds",
             json={
@@ -464,10 +455,9 @@ def test_create_ja4_feed_creates_target_list(client, db):
 def test_create_ja4_feed_with_existing_target_list(client, db):
     lr = client.post("/api/v1/security-lists/ja4", json={"name": "existing"})
     lid = lr.json()["id"]
-    with patch("app.services.security_list_feeds.requests.get") as mock_get:
-        mock_get.return_value.status_code = 200
+    with patch("app.services.security_list_feeds.fetch_feed_url") as mock_get:
+        mock_get.return_value = FeedFetchResult(text="")
         mock_get.return_value.text = "t13d1516h2_8daaf6152771_b186095e22b6\n"
-        mock_get.return_value.raise_for_status = lambda: None
         res = client.post(
             "/api/v1/security-lists/feeds",
             json={"name": "ja4_feed", "list_type": "ja4", "url": "http://x", "target_list_id": lid},
@@ -478,12 +468,11 @@ def test_create_ja4_feed_with_existing_target_list(client, db):
 
 
 def test_ja4_feed_skips_invalid_entries(client, db):
-    with patch("app.services.security_list_feeds.requests.get") as mock_get:
-        mock_get.return_value.status_code = 200
+    with patch("app.services.security_list_feeds.fetch_feed_url") as mock_get:
+        mock_get.return_value = FeedFetchResult(text="")
         mock_get.return_value.text = (
             "t13d1516h2_8daaf6152771_b186095e22b6\nnot-a-ja4\nx13d1516h2_8daaf6152771_b186095e22b6\n"
         )
-        mock_get.return_value.raise_for_status = lambda: None
         res = client.post(
             "/api/v1/security-lists/feeds",
             json={"name": "ja4_feed", "list_type": "ja4", "url": "http://x"},
@@ -493,10 +482,9 @@ def test_ja4_feed_skips_invalid_entries(client, db):
 
 
 def test_create_network_feed_csv_with_notes(client, db):
-    with patch("app.services.security_list_feeds.requests.get") as mock_get:
-        mock_get.return_value.status_code = 200
+    with patch("app.services.security_list_feeds.fetch_feed_url") as mock_get:
+        mock_get.return_value = FeedFetchResult(text="")
         mock_get.return_value.text = "ip,note\n10.0.0.1,scanner\n10.0.0.2,bad actor\n"
-        mock_get.return_value.raise_for_status = lambda: None
         res = client.post(
             "/api/v1/security-lists/feeds",
             json={"name": "csv_feed", "list_type": "network", "url": "http://x"},
@@ -510,10 +498,9 @@ def test_create_network_feed_csv_with_notes(client, db):
 
 
 def test_create_asn_feed_csv_prepends_as(client, db):
-    with patch("app.services.security_list_feeds.requests.get") as mock_get:
-        mock_get.return_value.status_code = 200
+    with patch("app.services.security_list_feeds.fetch_feed_url") as mock_get:
+        mock_get.return_value = FeedFetchResult(text="")
         mock_get.return_value.text = "asn,note\n12345,evil\nAS67890,also evil\n"
-        mock_get.return_value.raise_for_status = lambda: None
         res = client.post(
             "/api/v1/security-lists/feeds",
             json={"name": "asn_csv_feed", "list_type": "asn", "url": "http://x"},
@@ -570,10 +557,9 @@ def test_entry_delete_bumps_list_updated_at(client, db):
 
 
 def test_feed_refresh_bumps_list_updated_at(client, db):
-    with patch("app.services.security_list_feeds.requests.get") as mock_get:
-        mock_get.return_value.status_code = 200
+    with patch("app.services.security_list_feeds.fetch_feed_url") as mock_get:
+        mock_get.return_value = FeedFetchResult(text="")
         mock_get.return_value.text = "10.0.0.1\n"
-        mock_get.return_value.raise_for_status = lambda: None
         cr = client.post(
             "/api/v1/security-lists/feeds",
             json={"name": "feed1", "list_type": "network", "url": "http://x"},
@@ -586,10 +572,9 @@ def test_feed_refresh_bumps_list_updated_at(client, db):
     import time
 
     time.sleep(0.01)
-    with patch("app.services.security_list_feeds.requests.get") as mock_get2:
-        mock_get2.return_value.status_code = 200
+    with patch("app.services.security_list_feeds.fetch_feed_url") as mock_get2:
+        mock_get2.return_value = FeedFetchResult(text="")
         mock_get2.return_value.text = "10.0.0.2\n"
-        mock_get2.return_value.raise_for_status = lambda: None
         client.post(f"/api/v1/security-lists/feeds/{cr.json()['id']}/refresh")
 
     lists = client.get("/api/v1/security-lists/network").json()
@@ -598,10 +583,9 @@ def test_feed_refresh_bumps_list_updated_at(client, db):
 
 
 def test_feed_refresh_failure_does_not_update_last_updated_at(client, db):
-    with patch("app.services.security_list_feeds.requests.get") as mock_get:
-        mock_get.return_value.status_code = 200
+    with patch("app.services.security_list_feeds.fetch_feed_url") as mock_get:
+        mock_get.return_value = FeedFetchResult(text="")
         mock_get.return_value.text = "10.0.0.1\n"
-        mock_get.return_value.raise_for_status = lambda: None
         cr = client.post(
             "/api/v1/security-lists/feeds",
             json={"name": "feed1", "list_type": "network", "url": "http://x"},
@@ -613,8 +597,8 @@ def test_feed_refresh_failure_does_not_update_last_updated_at(client, db):
     import time
 
     time.sleep(0.01)
-    with patch("app.services.security_list_feeds.requests.get") as mock_get2:
-        mock_get2.side_effect = requests.RequestException("network error")
+    with patch("app.services.security_list_feeds.fetch_feed_url") as mock_get2:
+        mock_get2.side_effect = FeedFetchError("network error")
         res = client.post(f"/api/v1/security-lists/feeds/{fid}/refresh")
 
     # The feed's last_updated_at should NOT change on failure.

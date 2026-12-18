@@ -1,11 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ListFilter, Pencil, Trash2, RefreshCw, Eye, Network, Hash, Globe2, Fingerprint, FileCode, Rss } from 'lucide-react'
+import { ListFilter, Pencil, Trash2, RefreshCw, Eye, Network, Hash, Globe2, Fingerprint, FileCode, Rss, Library, AlertTriangle, ExternalLink } from 'lucide-react'
 import { securityLists, getErrorDetail } from '../services/api'
 import useApiList from '../hooks/useApiList'
 import Modal from '../components/Modal'
 import CountrySelect from '../components/CountrySelect'
-import { IconButton, Tabs } from '../components/ui'
+import { Badge, IconButton, Tabs } from '../components/ui'
 import { useDateTime } from '../contexts/DateTimeContext'
 
 type ListKind = 'network' | 'asn' | 'geo' | 'ja4' | 'pattern'
@@ -40,15 +40,66 @@ interface FeedRow {
   last_updated_at?: string | null
   last_error?: string | null
   last_entry_count?: number | null
+  catalog_id?: string | null
+  last_attempt_at?: string | null
+  next_attempt_at?: string | null
+  consecutive_failures?: number
   created_at: string
   updated_at: string
 }
 
+type StarterAction = 'none' | 'score' | 'challenge' | 'block' | 'allow'
+
+interface CatalogEntry {
+  id: string
+  name: string
+  category: string
+  description: string
+  list_type: 'network' | 'asn' | 'ja4'
+  source: 'url' | 'builtin'
+  urls: string[]
+  default_interval_hours: number
+  license: string
+  terms_url?: string | null
+  attribution: string
+  recommended_use: StarterAction
+  allowed_actions: StarterAction[]
+  caution?: string | null
+  list_name: string
+  starter_expression: string
+  subscription: {
+    feed_id: number
+    enabled: boolean
+    target_list_id: number
+    last_updated_at?: string | null
+    last_entry_count?: number | null
+    last_error?: string | null
+    outdated: boolean
+  } | null
+}
+
+interface CatalogResponse {
+  version: number
+  categories: Record<string, string>
+  entries: CatalogEntry[]
+  orphaned: { feed_id: number; catalog_id: string; name: string }[]
+}
+
+type TabId = ListKind | 'feeds' | 'catalog'
+
 const apiFor = (kind: ListKind) => securityLists[kind]
+
+const actionBadgeVariant: Record<StarterAction, 'default' | 'success' | 'warning' | 'error' | 'info'> = {
+  none: 'default',
+  score: 'info',
+  challenge: 'warning',
+  block: 'error',
+  allow: 'success',
+}
 
 export default function SecurityLists() {
   const { t } = useTranslation(['pages', 'common'])
-  const [tab, setTab] = useState<ListKind | 'feeds'>('network')
+  const [tab, setTab] = useState<TabId>('network')
   const { items: networkLists, reload: rNet } = useApiList<ListRow>(securityLists.network.list)
   const { items: asnLists, reload: rAsn } = useApiList<ListRow>(securityLists.asn.list)
   const { items: geoLists, reload: rGeo } = useApiList<ListRow>(securityLists.geo.list)
@@ -73,15 +124,18 @@ export default function SecurityLists() {
           { id: 'ja4', label: t('pages:securityLists.tabs.ja4'), icon: Fingerprint },
           { id: 'pattern', label: t('pages:securityLists.tabs.pattern'), icon: FileCode },
           { id: 'feeds', label: t('pages:securityLists.tabs.feeds'), icon: Rss },
+          { id: 'catalog', label: t('pages:securityLists.tabs.catalog'), icon: Library },
         ]}
         active={tab}
-        onChange={(id) => setTab(id as ListKind | 'feeds')}
+        onChange={(id) => setTab(id as TabId)}
       />
 
-      {tab !== 'feeds' ? (
-        <ListTab key={tab} kind={tab as ListKind} lists={tab === 'network' ? networkLists : tab === 'asn' ? asnLists : tab === 'geo' ? geoLists : tab === 'ja4' ? ja4Lists : patternLists} reload={reloadLists} />
-      ) : (
+      {tab === 'catalog' ? (
+        <CatalogTab onChanged={() => { rFeeds(); reloadLists() }} onManage={() => setTab('feeds')} />
+      ) : tab === 'feeds' ? (
         <FeedsTab feeds={feeds} reload={rFeeds} networkLists={networkLists} asnLists={asnLists} ja4Lists={ja4Lists} reloadLists={reloadLists} />
+      ) : (
+        <ListTab key={tab} kind={tab as ListKind} lists={tab === 'network' ? networkLists : tab === 'asn' ? asnLists : tab === 'geo' ? geoLists : tab === 'ja4' ? ja4Lists : patternLists} reload={reloadLists} />
       )}
     </div>
   )
@@ -322,7 +376,7 @@ function FeedsTab({ feeds, reload, networkLists, asnLists, ja4Lists, reloadLists
   const [viewLoading, setViewLoading] = useState(false)
   const initialForm = {
     name: '',
-    list_type: 'network' as 'network' | 'asn',
+    list_type: 'network' as 'network' | 'asn' | 'ja4',
     url: '',
     update_interval_hours: 24,
     description: '',
@@ -344,6 +398,7 @@ function FeedsTab({ feeds, reload, networkLists, asnLists, ja4Lists, reloadLists
       enabled: f.enabled,
       auto_apply: f.auto_apply,
       target_list_id: f.target_list_id,
+      catalog_id: f.catalog_id || null,
     })
     setOpen(true)
   }
@@ -434,15 +489,33 @@ function FeedsTab({ feeds, reload, networkLists, asnLists, ja4Lists, reloadLists
         <tbody>
           {feeds.map(f => (
             <tr key={f.id} className="border-b border-border last:border-0">
-              <td className="p-2">{f.name}</td>
+              <td className="p-2">
+                <div className="flex items-center gap-2">
+                  <span>{f.name}</span>
+                  {f.catalog_id && <Badge size="sm" variant="info">{t('pages:securityLists.catalog.managed')}</Badge>}
+                </div>
+              </td>
               <td className="p-2">{f.list_type}</td>
               <td className="p-2 max-w-xs truncate font-mono text-xs" title={f.url}>{f.url}</td>
               <td className="p-2">{f.update_interval_hours}</td>
               <td className="p-2">{f.enabled ? 'yes' : 'no'}</td>
               <td className="p-2">{f.auto_apply ? 'yes' : 'no'}</td>
-              <td className="p-2 text-xs text-muted-foreground">{f.last_updated_at ? formatDateTime(f.last_updated_at) : '-'}</td>
+              <td className="p-2 text-xs text-muted-foreground">
+                {f.last_updated_at ? formatDateTime(f.last_updated_at) : '-'}
+                {f.last_attempt_at && f.last_attempt_at !== f.last_updated_at && (
+                  <div title={t('pages:securityLists.catalog.lastAttempt')}>{t('pages:securityLists.catalog.lastAttempt')}: {formatDateTime(f.last_attempt_at)}</div>
+                )}
+              </td>
               <td className="p-2">{f.last_entry_count ?? '-'}</td>
-              <td className="p-2 max-w-xs truncate text-xs text-red-400" title={f.last_error || ''}>{f.last_error || '-'}</td>
+              <td className="p-2 max-w-xs text-xs text-red-400" title={f.last_error || ''}>
+                <div className="truncate">{f.last_error || '-'}</div>
+                {!!f.consecutive_failures && (
+                  <div className="text-muted-foreground">
+                    {t('pages:securityLists.catalog.failures', { n: f.consecutive_failures })}
+                    {f.next_attempt_at && <> · {t('pages:securityLists.catalog.nextAttempt')}: {formatDateTime(f.next_attempt_at)}</>}
+                  </div>
+                )}
+              </td>
               <td className="p-2 space-x-1 whitespace-nowrap">
                 <IconButton icon={Eye} aria-label="View" onClick={() => openView(f)} />
                 <IconButton icon={RefreshCw} aria-label="Refresh" onClick={() => refreshNow(f)} disabled={refreshing === f.id} />
@@ -468,7 +541,11 @@ function FeedsTab({ feeds, reload, networkLists, asnLists, ja4Lists, reloadLists
                 <option value="ja4">JA4</option>
               </select>
             </div>
-            <div className="col-span-2"><label className="label">URL</label><input className="input font-mono text-xs" value={form.url} onChange={e => setForm({ ...form, url: e.target.value })} required /></div>
+            <div className="col-span-2">
+              <label className="label">URL</label>
+              <input className="input font-mono text-xs" value={form.url} onChange={e => setForm({ ...form, url: e.target.value })} required readOnly={!!form.catalog_id} />
+              {form.catalog_id && <p className="text-xs text-muted-foreground mt-1">{t('pages:securityLists.catalog.readOnlySource')}</p>}
+            </div>
             <div><label className="label">Update Interval (hours)</label><input type="number" min="1" className="input" value={form.update_interval_hours} onChange={e => setForm({ ...form, update_interval_hours: e.target.value })} required /></div>
             <div>
               <label className="label">Target List</label>
@@ -510,6 +587,189 @@ function FeedsTab({ feeds, reload, networkLists, asnLists, ja4Lists, reloadLists
               ))}
             </tbody>
           </table>
+        )}
+      </Modal>
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Curated threat feed catalog tab
+// ---------------------------------------------------------------------------
+
+function CatalogTab({ onChanged, onManage }: { onChanged: () => void; onManage: () => void }) {
+  const { t } = useTranslation(['pages', 'common'])
+  const { formatDateTime } = useDateTime()
+  const [data, setData] = useState<CatalogResponse | null>(null)
+  const [loadError, setLoadError] = useState('')
+  const [subscribing, setSubscribing] = useState<CatalogEntry | null>(null)
+  const [form, setForm] = useState<{ interval_hours: number; auto_apply: boolean; starter_rule: StarterAction }>({
+    interval_hours: 24,
+    auto_apply: true,
+    starter_rule: 'none',
+  })
+  const [submitting, setSubmitting] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState<{ kind: 'success' | 'warning'; text: string } | null>(null)
+
+  const load = () => {
+    securityLists.catalog.list()
+      .then(r => { setData(r.data); setLoadError('') })
+      .catch(err => setLoadError(getErrorDetail(err)))
+  }
+  useEffect(load, [])
+
+  const grouped = useMemo(() => {
+    const out: [string, CatalogEntry[]][] = []
+    if (!data) return out
+    for (const cat of Object.keys(data.categories)) {
+      const items = data.entries.filter(e => e.category === cat)
+      if (items.length) out.push([cat, items])
+    }
+    return out
+  }, [data])
+
+  const actionLabel = (a: StarterAction) => t(`pages:securityLists.catalog.actions.${a}`)
+
+  const openSubscribe = (e: CatalogEntry) => {
+    setError('')
+    setForm({ interval_hours: e.default_interval_hours, auto_apply: true, starter_rule: 'none' })
+    setSubscribing(e)
+  }
+
+  const submit = async (ev: React.FormEvent) => {
+    ev.preventDefault()
+    if (!subscribing) return
+    setSubmitting(true)
+    setError('')
+    try {
+      const r = await securityLists.catalog.subscribe(subscribing.id, {
+        interval_hours: Number(form.interval_hours),
+        auto_apply: form.auto_apply,
+        starter_rule: form.starter_rule,
+      })
+      const { feed, refresh, starter_rule: starter } = r.data
+      const warnings: string[] = []
+      if (refresh && refresh.ok === false) warnings.push(t('pages:securityLists.catalog.refreshFailed', { error: refresh.error }))
+      if (starter && starter.ok === false) warnings.push(t('pages:securityLists.catalog.starterFailed', { error: starter.error }))
+      setNotice(warnings.length
+        ? { kind: 'warning', text: warnings.join(' ') }
+        : { kind: 'success', text: t('pages:securityLists.catalog.subscribed', { name: subscribing.name, n: feed.last_entry_count ?? 0 }) })
+      setSubscribing(null)
+      load()
+      onChanged()
+    } catch (err) {
+      setError(getErrorDetail(err))
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  if (loadError) return <div className="rounded-lg border border-border bg-card p-6 text-red-400">{loadError}</div>
+  if (!data) return <div className="rounded-lg border border-border bg-card p-6 text-muted-foreground">{t('pages:securityLists.loading')}</div>
+
+  return (
+    <div className="space-y-4">
+      <div className="rounded-lg border border-border bg-card p-4 text-sm text-muted-foreground">
+        {t('pages:securityLists.catalog.intro')}
+      </div>
+      {notice && (
+        <div className={`rounded-lg border p-3 text-sm ${notice.kind === 'success' ? 'border-green-700/50 text-green-400' : 'border-amber-700/50 text-amber-400'}`}>
+          {notice.text}
+        </div>
+      )}
+      {data.orphaned.length > 0 && (
+        <div className="rounded-lg border border-amber-700/50 p-3 text-sm text-amber-400">
+          {t('pages:securityLists.catalog.orphaned', { names: data.orphaned.map(o => o.name).join(', ') })}
+        </div>
+      )}
+      {grouped.map(([cat, items]) => (
+        <section key={cat} className="space-y-2">
+          <h3 className="font-semibold">{t(`pages:securityLists.catalog.categories.${cat}`, { defaultValue: data.categories[cat] })}</h3>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+            {items.map(e => (
+              <div key={e.id} data-testid={`catalog-entry-${e.id}`} className="rounded-lg border border-border bg-card p-4 shadow-sm flex flex-col gap-2">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="font-medium">{e.name}</div>
+                    <div className="text-xs text-muted-foreground">{e.description}</div>
+                  </div>
+                  {e.subscription ? (
+                    <button type="button" className="btn-secondary whitespace-nowrap" onClick={onManage}>{t('pages:securityLists.catalog.manage')}</button>
+                  ) : (
+                    <button type="button" className="btn-primary whitespace-nowrap" onClick={() => openSubscribe(e)}>{t('pages:securityLists.catalog.subscribe')}</button>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  <Badge size="sm">{t(`pages:securityLists.valueLabels.${e.list_type}`)}</Badge>
+                  {e.source === 'builtin' && <Badge size="sm" variant="info">{t('pages:securityLists.catalog.bundled')}</Badge>}
+                  <Badge size="sm" variant={actionBadgeVariant[e.recommended_use]}>
+                    {t('pages:securityLists.catalog.recommended')}: {actionLabel(e.recommended_use)}
+                  </Badge>
+                  <Badge size="sm">{e.license}</Badge>
+                  {e.subscription && (
+                    <Badge size="sm" variant={e.subscription.last_error ? 'error' : 'success'}>
+                      {t('pages:securityLists.catalog.subscribedBadge', { n: e.subscription.last_entry_count ?? 0 })}
+                    </Badge>
+                  )}
+                  {e.subscription?.outdated && <Badge size="sm" variant="warning">{t('pages:securityLists.catalog.updatePending')}</Badge>}
+                </div>
+                {e.caution && (
+                  <div className="flex items-start gap-1 text-xs text-amber-400">
+                    <AlertTriangle className="h-3.5 w-3.5 mt-0.5 shrink-0" /> <span>{e.caution}</span>
+                  </div>
+                )}
+                {e.subscription?.last_error && <div className="text-xs text-red-400 break-words">{e.subscription.last_error}</div>}
+                <div className="text-xs text-muted-foreground flex flex-wrap gap-x-3 gap-y-1">
+                  <span>{t('pages:securityLists.catalog.interval', { hours: e.default_interval_hours })}</span>
+                  <span className="font-mono">{e.list_name}</span>
+                  {e.subscription?.last_updated_at && <span>{t('pages:securityLists.tableHeaders.lastUpdated')}: {formatDateTime(e.subscription.last_updated_at)}</span>}
+                  {e.terms_url ? (
+                    <a href={e.terms_url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 hover:underline">
+                      {e.attribution} <ExternalLink className="h-3 w-3" />
+                    </a>
+                  ) : <span>{e.attribution}</span>}
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      ))}
+
+      <Modal open={!!subscribing} onClose={() => setSubscribing(null)} title={subscribing ? t('pages:securityLists.catalog.subscribeTitle', { name: subscribing.name }) : ''}>
+        {subscribing && (
+          <form onSubmit={submit} className="space-y-3">
+            {error && <div className="text-red-400 text-sm">{error}</div>}
+            <p className="text-sm text-muted-foreground">{t('pages:securityLists.catalog.subscribeHelp', { list: subscribing.list_name })}</p>
+            <div>
+              <label className="label" htmlFor="catalog-interval">{t('pages:securityLists.feeds.updateInterval')}</label>
+              <input id="catalog-interval" type="number" min={1} max={720} className="input" value={form.interval_hours}
+                onChange={ev => setForm({ ...form, interval_hours: Number(ev.target.value) })} required />
+            </div>
+            <div className="flex items-center gap-2">
+              <input type="checkbox" id="catalog-auto-apply" checked={form.auto_apply} onChange={ev => setForm({ ...form, auto_apply: ev.target.checked })} />
+              <label htmlFor="catalog-auto-apply">{t('pages:securityLists.feeds.autoApply')}</label>
+            </div>
+            <div>
+              <label className="label" htmlFor="catalog-starter">{t('pages:securityLists.catalog.starterRule')}</label>
+              <select id="catalog-starter" className="input" value={form.starter_rule}
+                onChange={ev => setForm({ ...form, starter_rule: ev.target.value as StarterAction })}>
+                {subscribing.allowed_actions.map(a => (
+                  <option key={a} value={a}>
+                    {actionLabel(a)}{a === subscribing.recommended_use ? ` (${t('pages:securityLists.catalog.recommendedShort')})` : ''}
+                  </option>
+                ))}
+              </select>
+              <p className="text-xs text-muted-foreground mt-1">{t(`pages:securityLists.catalog.actionHelp.${form.starter_rule}`)}</p>
+              {form.starter_rule !== 'none' && <code className="block mt-1 text-xs font-mono break-all">{subscribing.starter_expression}</code>}
+            </div>
+            {subscribing.caution && (
+              <div className="flex items-start gap-1 text-xs text-amber-400">
+                <AlertTriangle className="h-3.5 w-3.5 mt-0.5 shrink-0" /> <span>{subscribing.caution}</span>
+              </div>
+            )}
+            <button className="btn-primary w-full" disabled={submitting}>{t('pages:securityLists.catalog.subscribe')}</button>
+          </form>
         )}
       </Modal>
     </div>

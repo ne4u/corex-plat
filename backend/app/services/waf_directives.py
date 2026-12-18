@@ -10,6 +10,7 @@ from ..models.models import (
     WafException,
     WafRule,
 )
+from . import vpatch
 
 settings = get_settings()
 
@@ -298,6 +299,9 @@ def _app_directives(
     db: Session,
     rules: list[WafRule],
     exceptions: list[WafException],
+    *,
+    listener_id: int | None = None,
+    vpatch_states: dict | None = None,
 ) -> str:
     """Build SecLang directives for one application as a multi-line string."""
     if not rules:
@@ -363,6 +367,11 @@ def _app_directives(
     if conditional_exceptions:
         lines.append("# Conditional exceptions (must precede rule set includes)")
         lines.extend(conditional_exceptions)
+
+    if engine != "Off":
+        if vpatch_states is None:
+            vpatch_states = vpatch.load_states(db)
+        lines.extend(vpatch.directive_lines(vpatch_states, listener_id))
 
     # CRS lives on the shared volume once downloaded (WAF > Signatures).
     # zentinel-modsec has no @-prefixed embedded aliases like coraza-spoa's
@@ -543,6 +552,7 @@ def per_listener_directives(db: Session) -> list[tuple[int | None, str, list[Waf
     """
     index = waf_rule_index(db)
     listeners = db.query(Listener).all()
+    vpatch_states = vpatch.load_states(db)
 
     out: list[tuple[int | None, str, list[WafRule]]] = []
     seen: set[int] = set()
@@ -555,7 +565,10 @@ def per_listener_directives(db: Session) -> list[tuple[int | None, str, list[Waf
         seen.add(listener.id)
         out.append((
             listener.id,
-            _app_directives(db, rules, _exceptions_for_rules(rules, index.all_exceptions)),
+            _app_directives(
+                db, rules, _exceptions_for_rules(rules, index.all_exceptions),
+                listener_id=listener.id, vpatch_states=vpatch_states,
+            ),
             rules,
         ))
 
@@ -563,7 +576,10 @@ def per_listener_directives(db: Session) -> list[tuple[int | None, str, list[Waf
     if global_rules:
         out.append((
             None,
-            _app_directives(db, global_rules, _exceptions_for_rules(global_rules, index.all_exceptions)),
+            _app_directives(
+                db, global_rules, _exceptions_for_rules(global_rules, index.all_exceptions),
+                vpatch_states=vpatch_states,
+            ),
             global_rules,
         ))
 

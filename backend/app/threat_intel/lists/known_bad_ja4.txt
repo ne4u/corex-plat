@@ -1,0 +1,14 @@
+# coreX offline snapshot of malware / C2 JA4 TLS client fingerprints.
+# Source: FoxIO ja4plus-mapping.csv (https://github.com/FoxIO-LLC/ja4), JA4 is BSD-3-Clause.
+# Ships with coreX releases (threat_feed_catalog: known_bad_ja4); subscribe to the
+# "FoxIO JA4 malware fingerprints" feed for the live upstream list.
+# Caution: implants built on stock Go/WinHTTP TLS stacks share fingerprints with
+# benign clients on the same stack. Use for scoring, not hard blocks.
+# Format: ja4,application
+t13d190900_9dc949149365_97f8aa674fd9,Sliver Agent (GoLang)
+t13i190800_9dc949149365_97f8aa674fd9,Sliver Agent (GoLang)
+t13d201100_2b729b4bf6f3_9e7b989ebec8,IcedID
+t12i190700_d83cc789557e_16bbda4055b2,Cobalt Strike v4.9.1 beacon (wininet)
+t12i210700_76e208dd3e22_16bbda4055b2,Cobalt Strike v4.9.1 beacon (winhttp)
+t12d190800_d83cc789557e_16bbda4055b2,Cobalt Strike v4.9.1 beacon (wininet)
+t12d210800_76e208dd3e22_16bbda4055b2,Cobalt Strike v4.9.1 beacon (winhttp)

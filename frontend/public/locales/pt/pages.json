@@ -1463,7 +1463,8 @@
       "versions": "Versões",
       "crs": "CRS",
       "logs": "Registros",
-      "health": "Saúde"
+      "health": "Saúde",
+      "vpatches": "Patches virtuais"
     },
     "export": "Exportar",
     "import": "Importar",
@@ -1732,6 +1733,55 @@
     "errors": {
       "exportFailed": "Falha ao exportar regras WAF",
       "importFailed": "Falha ao importar regras WAF"
+    },
+    "vpatches": {
+      "loading": "Carregando patches virtuais...",
+      "title": "Patches virtuais de CVE",
+      "newCount": "{{n}} novos",
+      "intro": "{{enabled}} de {{total}} ativados. Os pacotes acompanham as versões do coreX, são executados antes do CRS em cada perfil WAF e entram em vigor após aplicar a configuração.",
+      "markAllSeen": "Marcar todos como vistos",
+      "enableCriticalDetect": "Ativar todos os críticos (modo detecção)",
+      "bulkConfirm": "Ativar todos os patches virtuais críticos em modo detecção? As correspondências são registradas, mas não bloqueadas.",
+      "listenersWithoutWaf": "Estes listeners não têm perfil WAF, portanto os patches virtuais não os protegem: {{names}}",
+      "columns": {
+        "cve": "CVE",
+        "product": "Produto",
+        "severity": "Gravidade",
+        "published": "Publicado",
+        "revision": "Revisão",
+        "enabled": "Ativado",
+        "mode": "Modo",
+        "hits": "Ocorrências (24 h)"
+      },
+      "severity": {
+        "critical": "Crítica",
+        "high": "Alta",
+        "medium": "Média",
+        "low": "Baixa"
+      },
+      "new": "Novo",
+      "toggleAria": "Ativar {{name}}",
+      "modeAria": "Modo de {{name}}",
+      "modes": {
+        "block": "Bloquear",
+        "detect": "Somente detectar"
+      },
+      "details": "Detalhes",
+      "footnote": "As regras de patches virtuais usam os IDs {{min}} a {{max}}. As ocorrências contam eventos do log do WAF nas últimas 24 horas.",
+      "ruleIds": "Regras {{ids}}",
+      "products": "Produtos afetados",
+      "falsePositives": "Notas sobre falsos positivos",
+      "references": "Referências",
+      "excludedListeners": "Listeners excluídos",
+      "excludedHelp": "O patch é ignorado nos perfis WAF destes listeners.",
+      "rules": "Regras",
+      "tests": "Casos de teste",
+      "expect": {
+        "block": "Bloqueia",
+        "pass": "Permite"
+      },
+      "logBadge": "Patch virtual",
+      "logBadgeTitle": "Correspondeu a um patch virtual de CVE do coreX"
     }
   },
   "wafLogs": {
@@ -2139,7 +2189,8 @@
       "geo": "GeoIP",
       "ja4": "JA4",
       "pattern": "Padrão",
-      "feeds": "Feeds dinâmicos"
+      "feeds": "Feeds dinâmicos",
+      "catalog": "Catálogo de feeds"
     },
     "addList": "Adicionar Lista",
     "addEntry": "Adicionar Entrada",
@@ -2206,6 +2257,50 @@
       "entriesTitle": "Entradas: {{name}}",
       "entriesTitleDefault": "Entradas",
       "confirmDeleteFeed": "Excluir feed \"{{name}}\"?\n\nClique em OK para também excluir a lista de destino e suas entradas, ou Cancelar para manter a lista."
+    },
+    "catalog": {
+      "managed": "Gerenciado",
+      "lastAttempt": "Última tentativa",
+      "nextAttempt": "Próxima tentativa",
+      "failures": "{{n}} falhas consecutivas",
+      "readOnlySource": "A origem é mantida pelo catálogo de feeds. Exclua o feed e crie o seu próprio para personalizá-lo.",
+      "actions": {
+        "none": "Sem regra",
+        "score": "Pontuação de risco",
+        "challenge": "Desafio",
+        "block": "Bloquear",
+        "allow": "Permitir"
+      },
+      "refreshFailed": "Inscrito, mas a primeira atualização falhou: {{error}}",
+      "starterFailed": "A regra inicial não foi criada: {{error}}",
+      "subscribed": "Inscrito em {{name}} ({{n}} entradas).",
+      "intro": "Feeds de inteligência de ameaças selecionados, incluídos no coreX. A inscrição cria uma lista gerenciada atualizada automaticamente. Nada é aplicado até que você adicione uma regra inicial ou use a lista em uma regra de segurança ou de risco.",
+      "orphaned": "Estes feeds vieram de entradas do catálogo que não são mais incluídas: {{names}}. Eles mantêm a última origem; exclua-os se não forem mais necessários.",
+      "categories": {
+        "anonymizers": "Anonimizadores (Tor, VPN)",
+        "reputation": "Reputação de IP",
+        "cloud": "Nuvem e hospedagem",
+        "trusted": "Rastreadores e CDNs confiáveis",
+        "ja4": "Impressões TLS (JA4)"
+      },
+      "manage": "Gerenciar",
+      "subscribe": "Inscrever-se",
+      "bundled": "Incluído",
+      "recommended": "Recomendado",
+      "recommendedShort": "recomendado",
+      "subscribedBadge": "Inscrito · {{n}} entradas",
+      "updatePending": "Atualização de origem pendente",
+      "interval": "A cada {{hours}} h",
+      "subscribeTitle": "Inscrever-se: {{name}}",
+      "subscribeHelp": "Cria a lista {{list}} e a atualiza no intervalo abaixo.",
+      "starterRule": "Regra inicial",
+      "actionHelp": {
+        "none": "Apenas manter a lista. Use-a você mesmo em regras de segurança ou de risco.",
+        "score": "Adiciona ao conjunto Default uma regra de risco que aumenta a pontuação de risco sem bloquear.",
+        "challenge": "Adiciona uma regra de segurança que desafia os clientes correspondentes.",
+        "block": "Adiciona uma regra de segurança que bloqueia os clientes correspondentes.",
+        "allow": "Adiciona uma regra de segurança que permite os clientes correspondentes e ignora as regras seguintes."
+      }
     }
   },
   "apiArmor": {

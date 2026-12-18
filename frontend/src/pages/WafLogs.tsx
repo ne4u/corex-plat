@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { waf, geoip } from '../services/api'
 import { decodeUniqueId } from '../lib/uniqueId'
 import { computePopoverPosition } from '../lib/popover'
+import { cveFromText, isVpatchRuleId } from '../lib/vpatch'
 import { Ban, ChevronRight, Search } from 'lucide-react'
 import { useDateTime } from '../contexts/DateTimeContext'
 
@@ -207,7 +208,19 @@ export default function WafLogs({ onCreateException }: WafLogsProps = {}) {
                       ) : '-'}
                     </td>
                     <td className="px-4 py-2">{row.action || '-'}</td>
-                    <td className="px-4 py-2">{row.rule_id || row.id || '-'}</td>
+                    <td className="px-4 py-2">
+                      <div className="flex items-center gap-1.5">
+                        <span>{row.rule_id || row.id || '-'}</span>
+                        {isVpatchRuleId(row.rule_id || row.id) && (
+                          <span
+                            className="inline-flex items-center rounded border border-purple-700/50 bg-purple-900/30 px-1.5 py-0.5 text-[10px] font-medium text-purple-300 whitespace-nowrap"
+                            title={t('pages:waf.vpatches.logBadgeTitle')}
+                          >
+                            {cveFromText(row.msg || row.message || row.raw) || t('pages:waf.vpatches.logBadge')}
+                          </span>
+                        )}
+                      </div>
+                    </td>
                     <td className="px-4 py-2">{row.severity || '-'}</td>
                     <td className="px-4 py-2">
                       {(row.client || row.client_ip) ? (

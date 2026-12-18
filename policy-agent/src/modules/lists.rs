@@ -145,7 +145,8 @@ impl Lists {
             geos: HashMap::new(),
             ja4s: HashMap::new(),
         };
-        for (name, cfg) in &bundle.lists {
+        for (key, cfg) in &bundle.lists {
+            let name = cfg.name.as_ref().unwrap_or(key);
             match cfg.kind {
                 ListKind::Network => {
                     let nets = cfg.entries.iter().filter_map(|e| {
@@ -213,5 +214,36 @@ mod tests {
         assert!(!set.contains(&"192.168.1.2".parse().unwrap()));
         assert!(!set.contains(&"11.0.0.1".parse().unwrap()));
         let _ = (Ipv4Addr::LOCALHOST, Ipv6Addr::LOCALHOST);
+    }
+
+    fn bundle(lists: serde_json::Value) -> PolicyBundle {
+        serde_json::from_value(serde_json::json!({ "lists": lists })).unwrap()
+    }
+
+    #[test]
+    fn same_name_different_kinds_do_not_collide() {
+        let lists = Lists::load(&bundle(serde_json::json!({
+            "network:corex": {"kind": "network", "name": "corex", "entries": ["10.0.0.0/8"]},
+            "asn:corex": {"kind": "asn", "name": "corex", "entries": ["AS16509"]},
+            "ja4:corex": {"kind": "ja4", "name": "corex",
+                "entries": ["t13d190900_9dc949149365_97f8aa674fd9"]},
+            "geo:corex": {"kind": "geo", "name": "corex", "entries": ["de"]},
+        })));
+        assert!(lists.ip_in("corex", &"10.1.2.3".parse().unwrap()));
+        assert!(lists.asn_in("corex", 16509));
+        assert!(!lists.asn_in("corex", 15169));
+        assert!(lists.ja4_in("corex", "t13d190900_9dc949149365_97f8aa674fd9"));
+        assert!(!lists.ja4_in("corex", "t13d1516h2_8daaf6152771_02713d6af862"));
+        assert!(lists.geo_in("corex", "DE"));
+        assert!(!lists.ip_in("network:corex", &"10.1.2.3".parse().unwrap()));
+    }
+
+    #[test]
+    fn legacy_bundles_use_map_key_as_name() {
+        let lists = Lists::load(&bundle(serde_json::json!({
+            "dc": {"kind": "asn", "entries": ["AS14061", "15169"]},
+        })));
+        assert!(lists.asn_in("dc", 14061));
+        assert!(lists.asn_in("dc", 15169));
     }
 }

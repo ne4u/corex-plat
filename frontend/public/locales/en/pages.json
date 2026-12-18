@@ -1644,7 +1644,8 @@
       "versions": "Versions",
       "crs": "CRS",
       "logs": "Logs",
-      "health": "Health"
+      "health": "Health",
+      "vpatches": "Virtual Patches"
     },
     "export": "Export",
     "import": "Import",
@@ -1913,6 +1914,55 @@
     "errors": {
       "exportFailed": "Failed to export WAF rules",
       "importFailed": "Failed to import WAF rules"
+    },
+    "vpatches": {
+      "loading": "Loading virtual patches...",
+      "title": "CVE virtual patches",
+      "newCount": "{{n}} new",
+      "intro": "{{enabled}} of {{total}} enabled. Packs ship with coreX releases, run before CRS on every WAF profile, and take effect after you apply the configuration.",
+      "markAllSeen": "Mark all as seen",
+      "enableCriticalDetect": "Enable all critical (detect mode)",
+      "bulkConfirm": "Enable every critical virtual patch in detect mode? Matches are logged but not blocked.",
+      "listenersWithoutWaf": "These listeners have no WAF profile, so virtual patches do not protect them: {{names}}",
+      "columns": {
+        "cve": "CVE",
+        "product": "Product",
+        "severity": "Severity",
+        "published": "Published",
+        "revision": "Revision",
+        "enabled": "Enabled",
+        "mode": "Mode",
+        "hits": "Hits (24h)"
+      },
+      "severity": {
+        "critical": "Critical",
+        "high": "High",
+        "medium": "Medium",
+        "low": "Low"
+      },
+      "new": "New",
+      "toggleAria": "Enable {{name}}",
+      "modeAria": "Mode for {{name}}",
+      "modes": {
+        "block": "Block",
+        "detect": "Detect only"
+      },
+      "details": "Details",
+      "footnote": "Virtual-patch rules use IDs {{min}} to {{max}}. Hits count WAF log events from the last 24 hours.",
+      "ruleIds": "Rules {{ids}}",
+      "products": "Affected products",
+      "falsePositives": "False-positive notes",
+      "references": "References",
+      "excludedListeners": "Excluded listeners",
+      "excludedHelp": "The patch is skipped on these listeners' WAF profiles.",
+      "rules": "Rules",
+      "tests": "Test cases",
+      "expect": {
+        "block": "Blocks",
+        "pass": "Passes"
+      },
+      "logBadge": "Virtual patch",
+      "logBadgeTitle": "Matched a coreX CVE virtual patch"
     }
   },
   "wafLogs": {
@@ -2323,7 +2373,8 @@
       "geo": "GeoIP",
       "ja4": "JA4",
       "pattern": "Pattern",
-      "feeds": "Dynamic Feeds"
+      "feeds": "Dynamic Feeds",
+      "catalog": "Feed Catalog"
     },
     "addList": "Add List",
     "addEntry": "Add Entry",
@@ -2390,6 +2441,50 @@
       "entriesTitle": "Entries: {{name}}",
       "entriesTitleDefault": "Entries",
       "confirmDeleteFeed": "Delete feed \"{{name}}\"?\n\nClick OK to also delete the target list and its entries, or Cancel to keep the list."
+    },
+    "catalog": {
+      "managed": "Managed",
+      "lastAttempt": "Last attempt",
+      "nextAttempt": "Next attempt",
+      "failures": "{{n}} consecutive failures",
+      "readOnlySource": "The source is maintained by the feed catalog. Delete the feed and create your own to customize it.",
+      "actions": {
+        "none": "No rule",
+        "score": "Risk score",
+        "challenge": "Challenge",
+        "block": "Block",
+        "allow": "Allow"
+      },
+      "refreshFailed": "Subscribed, but the first refresh failed: {{error}}",
+      "starterFailed": "The starter rule was not created: {{error}}",
+      "subscribed": "Subscribed to {{name}} ({{n}} entries).",
+      "intro": "Curated threat-intelligence feeds that ship with coreX. Subscribing creates a managed list that refreshes automatically. Nothing is enforced unless you add a starter rule or reference the list from a security or risk rule.",
+      "orphaned": "These feeds came from catalog entries that are no longer shipped: {{names}}. They keep their last source; delete them if they are no longer needed.",
+      "categories": {
+        "anonymizers": "Anonymizers (Tor, VPN)",
+        "reputation": "IP reputation",
+        "cloud": "Cloud & hosting",
+        "trusted": "Trusted crawlers & CDNs",
+        "ja4": "TLS fingerprints (JA4)"
+      },
+      "manage": "Manage",
+      "subscribe": "Subscribe",
+      "bundled": "Bundled",
+      "recommended": "Recommended",
+      "recommendedShort": "recommended",
+      "subscribedBadge": "Subscribed · {{n}} entries",
+      "updatePending": "Source update pending",
+      "interval": "Every {{hours}} h",
+      "subscribeTitle": "Subscribe: {{name}}",
+      "subscribeHelp": "Creates the list {{list}} and refreshes it on the interval below.",
+      "starterRule": "Starter rule",
+      "actionHelp": {
+        "none": "Only maintain the list. Reference it from security or risk rules yourself.",
+        "score": "Adds a risk rule to the Default ruleset that raises the request risk score without blocking.",
+        "challenge": "Adds a security rule that challenges matching clients.",
+        "block": "Adds a security rule that blocks matching clients.",
+        "allow": "Adds a security rule that allows matching clients and skips later rules."
+      }
     }
   },
   "apiArmor": {

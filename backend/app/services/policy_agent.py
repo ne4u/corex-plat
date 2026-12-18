@@ -194,7 +194,7 @@ def _lists(db: Session) -> dict[str, Any]:
                         or getattr(e, "asn", None) or getattr(e, "ja4", None)
                     if val:
                         entries.append(str(val))
-                out[lst.name] = {"kind": kind, "entries": entries}
+                out[f"{kind}:{lst.name}"] = {"kind": kind, "name": lst.name, "entries": entries}
     except ImportError:
         pass
     return out

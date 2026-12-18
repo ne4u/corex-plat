@@ -43,6 +43,9 @@ vi.mock('../../services/api', () => ({
     list: vi.fn(() => Promise.resolve({ data: [] })),
   },
   waf: {
+    vpatches: {
+      list: vi.fn(() => Promise.resolve({ data: { packs: [], listeners_without_waf: [], rule_id_range: [9800000, 9849999] } })),
+    },
     health: vi.fn(() => Promise.resolve({ data: { status: 'ok', agent_reachable: true, config_present: true } })),
     logs: vi.fn(() => Promise.resolve({ data: [] })),
     ruleVersions: {
@@ -145,5 +148,13 @@ describe('Waf page', () => {
     await waitFor(() => expect(screen.getByText('Rule Snapshots')).toBeInTheDocument())
     await waitFor(() => expect(screen.getByPlaceholderText('10')).toBeInTheDocument())
     expect(screen.getByText(/0 = unlimited/)).toBeInTheDocument()
+  })
+
+  test('renders the Virtual Patches tab', async () => {
+    renderWaf()
+    await waitFor(() => expect(screen.getByText('WAF Signatures')).toBeInTheDocument())
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: /Virtual Patches/i }))
+    await waitFor(() => expect(screen.getByText('CVE virtual patches')).toBeInTheDocument())
   })
 })

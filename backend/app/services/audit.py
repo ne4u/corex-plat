@@ -70,6 +70,11 @@ _SPECIAL_CASES = [
     (r"^/waf/verify-captcha$", "POST", "verify_captcha", None, None),
     # Security list feed refresh
     (r"^/security-lists/feeds/(\d+)/refresh$", "POST", "refresh_feed", "dynamic_feed", 1),
+    (r"^/security-lists/catalog/([\w-]+)/subscribe$", "POST", "subscribe_feed_catalog", "dynamic_feed", 1),
+    # WAF virtual patches
+    (r"^/waf/vpatches/bulk$", "POST", "bulk_update_vpatches", "waf_vpatch", None),
+    (r"^/waf/vpatches/seen$", "POST", "mark_vpatches_seen", "waf_vpatch", None),
+    (r"^/waf/vpatches/([\w.-]+)$", "PUT", "update_vpatch", "waf_vpatch", 1),
     # Security rules
     (r"^/security-rules/reorder$", "PUT", "reorder_security_rules", "security_rule", None),
     (r"^/security-rules/validate$", "POST", "validate_security_rule", None, None),
@@ -155,6 +160,8 @@ _NON_CONFIG_PATHS: list[tuple[str, str]] = [
     ("POST", r"^/waf/rules/\d+/snapshot$"),
     ("PUT", r"^/waf/rule-versions/max$"),
     ("DELETE", r"^/waf/rule-versions/\d+$"),
+    # "New in this release" acknowledgement only
+    ("POST", r"^/waf/vpatches/seen$"),
     # --- Vector operational endpoints (no DB write) ---
     ("POST", r"^/vector/sinks/test$"),
     ("POST", r"^/vector/validate$"),

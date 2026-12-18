@@ -1463,7 +1463,8 @@
       "versions": "Versionen",
       "crs": "CRS",
       "logs": "Protokolle",
-      "health": "Integrität"
+      "health": "Integrität",
+      "vpatches": "Virtuelle Patches"
     },
     "export": "Exportieren",
     "import": "Importieren",
@@ -1732,6 +1733,55 @@
     "errors": {
       "exportFailed": "WAF-Regeln konnten nicht exportiert werden",
       "importFailed": "WAF-Regeln konnten nicht importiert werden"
+    },
+    "vpatches": {
+      "loading": "Virtuelle Patches werden geladen...",
+      "title": "CVE-Virtual-Patches",
+      "newCount": "{{n}} neu",
+      "intro": "{{enabled}} von {{total}} aktiviert. Pakete werden mit coreX-Releases ausgeliefert, laufen in jedem WAF-Profil vor CRS und wirken, sobald Sie die Konfiguration anwenden.",
+      "markAllSeen": "Alle als gesehen markieren",
+      "enableCriticalDetect": "Alle kritischen aktivieren (Erkennungsmodus)",
+      "bulkConfirm": "Alle kritischen virtuellen Patches im Erkennungsmodus aktivieren? Treffer werden protokolliert, aber nicht blockiert.",
+      "listenersWithoutWaf": "Diese Listener haben kein WAF-Profil und sind daher nicht durch virtuelle Patches geschützt: {{names}}",
+      "columns": {
+        "cve": "CVE",
+        "product": "Produkt",
+        "severity": "Schweregrad",
+        "published": "Veröffentlicht",
+        "revision": "Revision",
+        "enabled": "Aktiviert",
+        "mode": "Modus",
+        "hits": "Treffer (24 h)"
+      },
+      "severity": {
+        "critical": "Kritisch",
+        "high": "Hoch",
+        "medium": "Mittel",
+        "low": "Niedrig"
+      },
+      "new": "Neu",
+      "toggleAria": "{{name}} aktivieren",
+      "modeAria": "Modus für {{name}}",
+      "modes": {
+        "block": "Blockieren",
+        "detect": "Nur erkennen"
+      },
+      "details": "Details",
+      "footnote": "Regeln virtueller Patches verwenden die IDs {{min}} bis {{max}}. Treffer zählen WAF-Logereignisse der letzten 24 Stunden.",
+      "ruleIds": "Regeln {{ids}}",
+      "products": "Betroffene Produkte",
+      "falsePositives": "Hinweise zu Fehlalarmen",
+      "references": "Referenzen",
+      "excludedListeners": "Ausgeschlossene Listener",
+      "excludedHelp": "Der Patch wird in den WAF-Profilen dieser Listener übersprungen.",
+      "rules": "Regeln",
+      "tests": "Testfälle",
+      "expect": {
+        "block": "Blockiert",
+        "pass": "Erlaubt"
+      },
+      "logBadge": "Virtueller Patch",
+      "logBadgeTitle": "Hat einen coreX-CVE-Virtual-Patch ausgelöst"
     }
   },
   "wafLogs": {
@@ -2139,7 +2189,8 @@
       "geo": "GeoIP",
       "ja4": "JA4",
       "pattern": "Muster",
-      "feeds": "Dynamische Feeds"
+      "feeds": "Dynamische Feeds",
+      "catalog": "Feed-Katalog"
     },
     "addList": "Liste hinzufügen",
     "addEntry": "Eintrag hinzufügen",
@@ -2206,6 +2257,50 @@
       "entriesTitle": "Einträge: {{name}}",
       "entriesTitleDefault": "Einträge",
       "confirmDeleteFeed": "Feed \"{{name}}\" löschen?\n\nKlicken Sie OK, um auch die Zielliste und deren Einträge zu löschen, oder Abbrechen, um die Liste zu behalten."
+    },
+    "catalog": {
+      "managed": "Verwaltet",
+      "lastAttempt": "Letzter Versuch",
+      "nextAttempt": "Nächster Versuch",
+      "failures": "{{n}} aufeinanderfolgende Fehler",
+      "readOnlySource": "Die Quelle wird vom Feed-Katalog gepflegt. Löschen Sie den Feed und erstellen Sie einen eigenen, um ihn anzupassen.",
+      "actions": {
+        "none": "Keine Regel",
+        "score": "Risikobewertung",
+        "challenge": "Challenge",
+        "block": "Blockieren",
+        "allow": "Erlauben"
+      },
+      "refreshFailed": "Abonniert, aber die erste Aktualisierung ist fehlgeschlagen: {{error}}",
+      "starterFailed": "Die Startregel wurde nicht erstellt: {{error}}",
+      "subscribed": "{{name}} abonniert ({{n}} Einträge).",
+      "intro": "Kuratierte Threat-Intelligence-Feeds, die mit coreX ausgeliefert werden. Ein Abonnement erstellt eine verwaltete Liste, die automatisch aktualisiert wird. Es wird nichts durchgesetzt, bis Sie eine Startregel hinzufügen oder die Liste in einer Sicherheits- oder Risikoregel verwenden.",
+      "orphaned": "Diese Feeds stammen aus Katalogeinträgen, die nicht mehr ausgeliefert werden: {{names}}. Sie behalten ihre letzte Quelle; löschen Sie sie, wenn sie nicht mehr benötigt werden.",
+      "categories": {
+        "anonymizers": "Anonymisierer (Tor, VPN)",
+        "reputation": "IP-Reputation",
+        "cloud": "Cloud & Hosting",
+        "trusted": "Vertrauenswürdige Crawler & CDNs",
+        "ja4": "TLS-Fingerprints (JA4)"
+      },
+      "manage": "Verwalten",
+      "subscribe": "Abonnieren",
+      "bundled": "Mitgeliefert",
+      "recommended": "Empfohlen",
+      "recommendedShort": "empfohlen",
+      "subscribedBadge": "Abonniert · {{n}} Einträge",
+      "updatePending": "Quellaktualisierung ausstehend",
+      "interval": "Alle {{hours}} h",
+      "subscribeTitle": "Abonnieren: {{name}}",
+      "subscribeHelp": "Erstellt die Liste {{list}} und aktualisiert sie im unten angegebenen Intervall.",
+      "starterRule": "Startregel",
+      "actionHelp": {
+        "none": "Nur die Liste pflegen. Verwenden Sie sie selbst in Sicherheits- oder Risikoregeln.",
+        "score": "Fügt dem Default-Regelsatz eine Risikoregel hinzu, die den Risikowert erhöht, ohne zu blockieren.",
+        "challenge": "Fügt eine Sicherheitsregel hinzu, die passende Clients herausfordert.",
+        "block": "Fügt eine Sicherheitsregel hinzu, die passende Clients blockiert.",
+        "allow": "Fügt eine Sicherheitsregel hinzu, die passende Clients erlaubt und spätere Regeln überspringt."
+      }
     }
   },
   "apiArmor": {

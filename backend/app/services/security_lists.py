@@ -7,6 +7,7 @@ Dynamic feeds auto-populate Network or ASN lists from a remote URL.
 import csv
 import io
 import ipaddress
+import json
 import os
 import re
 import threading
@@ -528,8 +529,150 @@ def _is_valid_for_list_type(value: str, list_type: str | None) -> bool:
         return False
 
 
-def parse_feed_text(text: str, list_type: str | None = None) -> list[tuple[str, str | None]]:
+def _record_note(record: dict, note_fields: list[str] | None) -> str | None:
+    if not note_fields:
+        return None
+    parts = []
+    for f in note_fields:
+        v = record.get(f)
+        if v is None or v == "":
+            continue
+        parts.append(", ".join(str(x) for x in v) if isinstance(v, list) else str(v))
+    return " | ".join(parts) or None
+
+
+def _record_passes(record: dict, row_filter: dict | None) -> bool:
+    if not row_filter:
+        return True
+    v = record.get(row_filter.get("column", ""))
+    if v is None:
+        return False
+    return re.search(row_filter.get("regex", ""), str(v)) is not None
+
+
+def _split_json_path(path: str) -> list[tuple[str, bool]]:
+    segs = []
+    for raw in path.split("."):
+        raw = raw.strip()
+        if not raw:
+            continue
+        if raw.endswith("[]"):
+            segs.append((raw[:-2], True))
+        else:
+            segs.append((raw, False))
+    return segs
+
+
+def _walk_json_path(doc: Any, path: str) -> list[tuple[Any, dict]]:
+    """Resolve ``a[].b[].c`` style paths. Returns ``(value, parent_record)`` pairs.
+
+    ``[]`` flattens a list at that segment. A trailing ``[]`` on the leaf
+    yields every item of a list of scalars.
+    """
+    segs = _split_json_path(path)
+    if not segs:
+        return []
+    nodes: list[Any] = [doc]
+    for name, is_list in segs[:-1]:
+        nxt: list[Any] = []
+        for node in nodes:
+            child = node.get(name) if isinstance(node, dict) and name else node
+            if is_list:
+                if isinstance(child, list):
+                    nxt.extend(child)
+            elif child is not None:
+                nxt.append(child)
+        nodes = nxt
+    leaf, leaf_is_list = segs[-1]
+    out: list[tuple[Any, dict]] = []
+    for node in nodes:
+        if not isinstance(node, dict):
+            continue
+        v = node.get(leaf)
+        if v is None:
+            continue
+        if leaf_is_list and isinstance(v, list):
+            out.extend((item, node) for item in v)
+        elif not isinstance(v, (dict, list)):
+            out.append((v, node))
+    return out
+
+
+def _parse_structured_feed(text: str, parser: dict) -> list[tuple[str, str | None]]:
+    fmt = parser.get("format") or "text"
+    note_fields = parser.get("note_fields")
+    row_filter = parser.get("row_filter")
+    rows: list[tuple[str, str | None]] = []
+
+    if fmt == "jsonl":
+        field = parser.get("field") or "value"
+        for raw_line in text.splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(record, dict) or record.get(field) is None:
+                continue
+            if not _record_passes(record, row_filter):
+                continue
+            rows.append((str(record[field]).strip(), _record_note(record, note_fields)))
+        return rows
+
+    if fmt == "json":
+        try:
+            doc = json.loads(text)
+        except ValueError as exc:
+            raise ValueError(f"Feed is not valid JSON: {exc}") from exc
+        paths = parser.get("json_paths") or ([parser["field"]] if parser.get("field") else [])
+        for path in paths:
+            for value, record in _walk_json_path(doc, path):
+                if not _record_passes(record, row_filter):
+                    continue
+                rows.append((str(value).strip(), _record_note(record, note_fields)))
+        return rows
+
+    # csv with a header row
+    lines = [ln for ln in text.splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
+    reader = csv.DictReader(io.StringIO("\n".join(lines)), skipinitialspace=True)
+    column = parser.get("csv_column")
+    for record in reader:
+        record = {(k or "").strip(): (v or "").strip() if isinstance(v, str) else v for k, v in record.items()}
+        if not _record_passes(record, row_filter):
+            continue
+        if column:
+            value = record.get(column)
+        else:
+            value = next(iter(record.values()), None)
+        if not value:
+            continue
+        rows.append((str(value), _record_note(record, note_fields)))
+    return rows
+
+
+def _uses_structured_parser(parser: dict | None) -> bool:
+    if not parser:
+        return False
+    fmt = parser.get("format") or "text"
+    if fmt in ("jsonl", "json"):
+        return True
+    return fmt == "csv" and bool(parser.get("csv_column") or parser.get("row_filter") or parser.get("note_fields"))
+
+
+def parse_feed_text(
+    text: str,
+    list_type: str | None = None,
+    parser: dict | None = None,
+) -> list[tuple[str, str | None]]:
     """Parse dynamic-feed text into (value, optional note) rows.
+
+    ``parser`` (see ``FeedParserConfig``) selects structured extraction:
+    ``jsonl`` reads ``field`` from each JSON object per line, ``json`` walks
+    ``json_paths``, and ``csv`` with ``csv_column``/``row_filter`` reads a
+    headered CSV. Without a structured parser the line-oriented rules below
+    apply.
 
     Splits on newlines. Blank lines and lines starting with '#' are ignored.
 
@@ -546,6 +689,8 @@ def parse_feed_text(text: str, list_type: str | None = None) -> list[tuple[str, 
     """
     if not text:
         return []
+    if _uses_structured_parser(parser):
+        return _parse_structured_feed(text, parser)
     rows: list[tuple[str, str | None]] = []
     first_line = True
     for raw_line in text.splitlines():

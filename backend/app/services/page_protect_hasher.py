@@ -8,10 +8,8 @@ persisted so an AI agent or user can later inspect the actual content.
 
 import hashlib
 import logging
-import socket
 import threading
 import time
-from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from urllib.parse import urljoin, urlparse
@@ -31,6 +29,7 @@ from .page_protect_fetch import (
     managed_listener_hosts,
     pinned_connect_host,
 )
+from .page_protect_fetch import dns_pin as _dns_pin
 
 logger = logging.getLogger(__name__)
 
@@ -114,39 +113,6 @@ def _hasher_headers(*, include_bypass: bool = False) -> dict:
             settings.PAGE_PROTECT_HASHER_BYPASS_TOKEN
         )
     return headers
-
-
-_pin_tls = threading.local()
-_orig_getaddrinfo = socket.getaddrinfo
-
-
-def _pinned_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
-    """Resolve ``host`` to a pre-validated IP when a pin is active for this thread."""
-    pin = getattr(_pin_tls, "map", None)
-    if pin and host in pin:
-        host = pin[host]
-    return _orig_getaddrinfo(host, port, family, type, proto, flags)
-
-
-@contextmanager
-def _dns_pin(hostname: str, ip: str):
-    """Force subsequent DNS lookups for ``hostname`` onto ``ip`` in this thread."""
-    prev = getattr(_pin_tls, "map", None)
-    mapping = dict(prev or {})
-    mapping[hostname] = ip
-    # Also pin bare/bracketed IPv6 forms used by some resolvers.
-    mapping[hostname.strip("[]")] = ip
-    _pin_tls.map = mapping
-    socket.getaddrinfo = _pinned_getaddrinfo
-    try:
-        yield
-    finally:
-        if prev is None:
-            if hasattr(_pin_tls, "map"):
-                del _pin_tls.map
-            socket.getaddrinfo = _orig_getaddrinfo
-        else:
-            _pin_tls.map = prev
 
 
 def _prepare_fetch_url(url: str) -> tuple[bool, str, tuple[str, str] | None]:
