@@ -48,7 +48,9 @@
       "confirmRestartService": "Restart {{service}}? The service will be briefly interrupted.",
       "confirmRestartUnhealthy": "Restart all unhealthy services ({{services}})?",
       "serviceRestarted": "{{service}} restarted",
-      "serviceRestartFailed": "Failed to restart {{service}}"
+      "serviceRestartFailed": "Failed to restart {{service}}",
+      "xdpGuard": "XDP Guard",
+      "xdpGuardMode": "{{mode}} mode"
     },
     "serverTableHeaders": {
       "backend": "Backend",

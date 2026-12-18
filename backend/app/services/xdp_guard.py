@@ -314,6 +314,21 @@ def preflight(agent: dict[str, Any] | None) -> dict[str, Any]:
     return {"ready": ready, "checks": checks}
 
 
+def health_summary(db: Session) -> dict[str, Any]:
+    """Compact status for the Dashboard health panel.
+
+    ``enabled`` False means the feature is off and the panel hides the row.
+    When enabled, ``ok`` is the preflight verdict (sidecar attached, maps
+    reachable) and ``error`` names the first failing check.
+    """
+    settings = get_xdp_settings(db)
+    if not settings["enabled"]:
+        return {"enabled": False, "ok": False, "mode": settings["mode"], "error": None}
+    pre = preflight(fetch_agent_status())
+    failing = next((c["message"] for c in pre["checks"] if not c["ok"] and c["level"] == "error"), None)
+    return {"enabled": True, "ok": bool(pre["ready"]), "mode": settings["mode"], "error": failing}
+
+
 def get_xdp_status(db: Session) -> dict[str, Any]:
     """Settings + live status + preflight for the UI."""
     agent = fetch_agent_status()

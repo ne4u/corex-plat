@@ -84,3 +84,27 @@ def test_restart_service_runtime_failure(client, monkeypatch):
     resp = client.post("/api/v1/system/services/vector/restart")
     assert resp.status_code == 503
     assert "container not found" in resp.json()["detail"]
+
+
+def test_system_health_xdp_hidden_until_enabled(client, monkeypatch):
+    data = client.get("/api/v1/system/health").json()
+    assert data["xdp"]["enabled"] is False
+
+    from app.services import xdp_guard
+
+    monkeypatch.setattr(xdp_guard, "fetch_agent_status", lambda: None)
+    assert client.put("/api/v1/xdp/settings", json={"enabled": True}).status_code == 200
+    xdp = client.get("/api/v1/system/health").json()["xdp"]
+    assert xdp["enabled"] is True and xdp["ok"] is False and xdp["error"]
+
+    monkeypatch.setattr(
+        xdp_guard,
+        "fetch_agent_status",
+        lambda: {
+            "platform_supported": True,
+            "available": True,
+            "sidecar": {"kernel": "6.1.0", "ifaces": [{"name": "eth0", "mode": "native", "error": None}]},
+        },
+    )
+    xdp = client.get("/api/v1/system/health").json()["xdp"]
+    assert xdp["ok"] is True and xdp["error"] is None and xdp["mode"] == "monitor"

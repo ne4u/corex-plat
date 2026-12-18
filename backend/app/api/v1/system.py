@@ -117,6 +117,13 @@ def system_health(
     except Exception:
         agent_stats = None
 
+    try:
+        from ...services.xdp_guard import health_summary as xdp_health
+
+        xdp = xdp_health(db)
+    except Exception as exc:
+        xdp = {"enabled": False, "ok": False, "mode": None, "error": str(exc)}
+
     return {
         "angie_api": {"available": angie_ok, "url": settings.ANGIE_API_URL},
         "valkey": valkey,
@@ -135,6 +142,7 @@ def system_health(
             "uptime_secs": (agent_stats or {}).get("uptime_secs") if isinstance(agent_stats, dict) else None,
         },
         "mcp": _mcp_health(db),
+        "xdp": xdp,
     }
 
 
