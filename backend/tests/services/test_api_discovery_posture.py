@@ -377,3 +377,11 @@ def test_discovery_routes(client, db):
     assert client.get("/api/v1/api-armor/discovery/diff").json()["shadow"] == []
     assert client.post("/api/v1/api-armor/discovery/reset").json() == {"status": "ok"}
     assert client.get("/api/v1/api-armor/discovery/endpoints").json()["total"] == 0
+
+
+def test_bundle_log_path_is_the_absolute_path_the_ingest_worker_tails(db):
+    import os
+
+    path = disc.discovery_bundle(db)["log_path"]
+    assert os.path.isabs(path)
+    assert path == disc.discovery_log_path()

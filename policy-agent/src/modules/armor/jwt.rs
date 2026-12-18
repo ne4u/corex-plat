@@ -229,6 +229,9 @@ pub fn validate_policy_jwt_jwks(
         allowed_algs: &[alg],
         issuer: None,
         audience: None,
+        // `apply_claim_checks` enforces issuer/audience with the same
+        // semantics as the HMAC path.
+        skip_audience: true,
         require_exp,
         leeway_secs: JWKS_LEEWAY_SECS,
     };

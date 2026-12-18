@@ -46,9 +46,16 @@ def test_unsupported_algorithms_rejected(client, alg):
 
 @pytest.mark.parametrize(
     "url",
-    ["ftp://idp/jwks", "https://user:pw@idp/jwks", "https://idp/jwks#frag", "not a url", "https:///jwks"],
+    [
+        "http://idp/jwks",
+        "ftp://idp/jwks",
+        "https://user:pw@idp/jwks",
+        "https://idp/jwks#frag",
+        "not a url",
+        "https:///jwks",
+    ],
 )
-def test_jwks_url_must_be_plain_http_url(client, url):
+def test_jwks_url_must_be_plain_https_url(client, url):
     resp = client.post(
         "/api/v1/api-armor/auth-policies",
         json={"name": "badurl", "auth_type": "jwt", "jwt_algorithm": "rs256", "jwt_jwks_url": url},
@@ -121,7 +128,7 @@ def test_oidc_discover_prefers_advertised_algorithm_without_rs256(client, monkey
 
 @pytest.mark.parametrize(
     "body",
-    ["not json", "[]", '{"issuer":"x"}', '{"jwks_uri":"file:///etc/passwd"}'],
+    ["not json", "[]", '{"issuer":"x"}', '{"jwks_uri":"file:///etc/passwd"}', '{"jwks_uri":"http://i/k"}'],
 )
 def test_oidc_discover_rejects_bad_documents(client, monkeypatch, body):
     monkeypatch.setattr(api_armor_oidc, "fetch_feed_url", _fake_fetch(body))
@@ -138,3 +145,9 @@ def test_oidc_discover_surfaces_fetch_errors_and_bad_issuers(client, monkeypatch
     assert resp.status_code == 422
     assert "private address" in resp.text
     assert client.post("/api/v1/api-armor/auth-policies/oidc-discover", json={"issuer": "javascript:1"}).status_code == 422
+
+
+def test_oidc_discover_refuses_cleartext_issuer(client, monkeypatch):
+    monkeypatch.setattr(api_armor_oidc, "fetch_feed_url", _fake_fetch('{"jwks_uri":"https://i/k"}'))
+    resp = client.post("/api/v1/api-armor/auth-policies/oidc-discover", json={"issuer": "http://i"})
+    assert resp.status_code == 422

@@ -41,12 +41,16 @@ def is_asymmetric(algorithm: str | None) -> bool:
     return (algorithm or "").strip().lower() in ASYMMETRIC_ALGORITHMS
 
 
-def normalize_http_url(value: str, *, field: str = "url") -> str:
-    """Validate an operator-supplied http(s) URL (no credentials/fragment)."""
+def normalize_https_url(value: str, *, field: str = "url") -> str:
+    """Validate an operator-supplied https URL (no credentials/fragment).
+
+    JWKS and OIDC discovery documents decide which signing keys are trusted,
+    so cleartext http (replaceable by anyone on path) is refused.
+    """
     url = (value or "").strip()
     parts = urlsplit(url)
-    if parts.scheme not in ("http", "https") or not parts.hostname:
-        raise ValueError(f"{field} must be an http(s) URL")
+    if parts.scheme != "https" or not parts.hostname:
+        raise ValueError(f"{field} must be an https URL")
     if parts.username or parts.password:
         raise ValueError(f"{field} must not contain credentials")
     if parts.fragment:
@@ -55,7 +59,7 @@ def normalize_http_url(value: str, *, field: str = "url") -> str:
 
 
 def discovery_url(issuer: str) -> str:
-    base = normalize_http_url(issuer, field="issuer").rstrip("/")
+    base = normalize_https_url(issuer, field="issuer").rstrip("/")
     return f"{base}/.well-known/openid-configuration"
 
 
@@ -79,7 +83,7 @@ def discover(issuer: str) -> dict[str, Any]:
     if not isinstance(jwks_uri, str) or not jwks_uri:
         raise OidcDiscoveryError("OIDC discovery document has no jwks_uri")
     try:
-        jwks_uri = normalize_http_url(jwks_uri, field="jwks_uri")
+        jwks_uri = normalize_https_url(jwks_uri, field="jwks_uri")
     except ValueError as exc:
         raise OidcDiscoveryError(str(exc)) from exc
     advertised = [

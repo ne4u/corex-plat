@@ -8,6 +8,7 @@ Prime Directive: Docker Compose Must Not Break.
 """
 
 import inspect
+import sys
 from pathlib import Path
 
 import pytest
@@ -173,3 +174,38 @@ class TestDeployOptInServices:
     def test_shared_crates_rebuild_every_rust_consumer(self, deploy_module):
         rebuild, _ = deploy_module._map_files_to_services({"crates/corex-xdp/src/lib.rs"})
         assert {"policy-agent", "mcp-gateway-rs", "xdp-guard"} <= rebuild
+
+
+class TestSwarmBuildContexts:
+    """Both Swarm build entry points must use the same contexts as CI."""
+
+    @staticmethod
+    def _ci_images():
+        import importlib.util
+
+        repo_root = Path(__file__).resolve().parents[2]
+        spec = importlib.util.spec_from_file_location(
+            "container_image_matrix", repo_root / "scripts" / "container_image_matrix.py"
+        )
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules.setdefault(spec.name, mod)
+        spec.loader.exec_module(mod)
+        return {img.key: (img.context, img.dockerfile) for img in mod.IMAGES}
+
+    def test_deploy_swarm_specs_match_ci(self, deploy_module):
+        ci = self._ci_images()
+        for service, (ctx, df) in deploy_module.SWARM_BUILD_SPECS.items():
+            ci_ctx, ci_file = ci[service]
+            assert ctx == ci_ctx, service
+            assert (df if ctx == "." else f"{ctx}/{df}") == ci_file, service
+
+    def test_installer_swarm_build_matches_ci(self):
+        import re
+
+        repo_root = Path(__file__).resolve().parents[2]
+        text = (repo_root / "install.sh").read_text()
+        rows = re.findall(r"^\s*build_one_swarm_image corex-plat-(\S+) (\S+) (\S+)\s*$", text, re.M)
+        assert rows
+        ci = self._ci_images()
+        for key, dockerfile, ctx in rows:
+            assert (ctx, dockerfile) == ci[key], key

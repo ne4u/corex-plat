@@ -598,11 +598,11 @@ class AuthPolicyCreate(BaseModel):
     @field_validator("jwt_jwks_url")
     @classmethod
     def _jwt_jwks_url(cls, value: str | None) -> str | None:
-        from ...services.api_armor_oidc import normalize_http_url
+        from ...services.api_armor_oidc import normalize_https_url
 
         if value is None or not value.strip():
             return None
-        return normalize_http_url(value, field="jwt_jwks_url")
+        return normalize_https_url(value, field="jwt_jwks_url")
 
     @model_validator(mode="after")
     def _asymmetric_needs_jwks(self) -> AuthPolicyCreate:

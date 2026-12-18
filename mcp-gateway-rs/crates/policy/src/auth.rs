@@ -510,6 +510,7 @@ async fn verify_jwt(
         allowed_algs: &[],
         issuer: expected_issuer.as_deref(),
         audience: expected_audience.as_deref(),
+        skip_audience: false,
         require_exp: true,
         leeway_secs: 60,
     };
@@ -863,6 +864,20 @@ KBEggClIBu+BmSjSnh43699a
             verify_jwt(&token, &[identity], None, None, None, &seeded_jwks())
                 .await
                 .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn jwt_for_another_audience_is_rejected_when_none_configured() {
+        let mut identity = jwt_identity(1, "subject");
+        identity.jwt_audience = None;
+        // The token is minted for audience "aud" (another service): with no
+        // audience configured anywhere it must not be accepted.
+        let token = signed_jwt("subject", Some("test-key"), 300);
+        assert!(
+            verify_jwt(&token, &[identity], None, None, None, &seeded_jwks())
+                .await
+                .is_none()
         );
     }
 

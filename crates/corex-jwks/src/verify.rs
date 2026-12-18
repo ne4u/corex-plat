@@ -111,7 +111,12 @@ pub struct VerifyOpts<'a> {
     /// Algorithms the policy allows. Empty means every [`Alg`].
     pub allowed_algs: &'a [Alg],
     pub issuer: Option<&'a str>,
+    /// Required `aud`. `None` rejects any token that carries an `aud` claim
+    /// (a token minted for another service must not be accepted here).
     pub audience: Option<&'a str>,
+    /// Skip the `aud` check entirely; only for callers that validate the
+    /// audience themselves after `verify` returns the claims.
+    pub skip_audience: bool,
     /// Missing `exp` fails verification when true; when false `exp` is still
     /// enforced if present.
     pub require_exp: bool,
@@ -124,6 +129,7 @@ impl Default for VerifyOpts<'_> {
             allowed_algs: &[],
             issuer: None,
             audience: None,
+            skip_audience: false,
             require_exp: true,
             leeway_secs: 30,
         }
@@ -218,9 +224,10 @@ pub fn verify(
     if let Some(iss) = opts.issuer {
         validation.set_issuer(&[iss]);
     }
-    match opts.audience {
-        Some(aud) => validation.set_audience(&[aud]),
-        None => validation.validate_aud = false,
+    if opts.skip_audience {
+        validation.validate_aud = false;
+    } else if let Some(aud) = opts.audience {
+        validation.set_audience(&[aud]);
     }
 
     decode::<serde_json::Value>(token, &decoding_key, &validation)

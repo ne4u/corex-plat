@@ -20,6 +20,14 @@ fn claims() -> serde_json::Value {
     json!({"sub": "u1", "iss": "https://idp", "aud": "api", "exp": now() + 300})
 }
 
+/// Options matching `claims()` (whose tokens carry `aud: "api"`).
+fn api_opts() -> VerifyOpts<'static> {
+    VerifyOpts {
+        audience: Some("api"),
+        ..Default::default()
+    }
+}
+
 fn sign(alg: Algorithm, pem: &str, kid: Option<&str>, claims: &serde_json::Value) -> String {
     let mut h = Header::new(alg);
     h.kid = kid.map(str::to_string);
@@ -60,7 +68,7 @@ fn verifies_every_supported_algorithm() {
     ];
     for (alg, pem, kid) in cases {
         let tok = sign(alg, pem, Some(kid), &claims());
-        let out = verify(&tok, &keys, &VerifyOpts::default());
+        let out = verify(&tok, &keys, &api_opts());
         assert!(out.is_ok(), "{alg:?}: {out:?}");
         assert_eq!(out.unwrap()["sub"], "u1");
     }
@@ -95,7 +103,7 @@ fn hmac_with_public_key_material_is_rejected() {
     )
     .unwrap();
     assert!(matches!(
-        verify(&tok, &[jwk], &VerifyOpts::default()),
+        verify(&tok, &[jwk], &api_opts()),
         Err(VerifyError::AlgorithmNotAllowed(_))
     ));
 }
@@ -109,7 +117,7 @@ fn none_algorithm_is_rejected() {
         b64(r#"{"alg":"none","typ":"JWT"}"#),
         b64(&claims().to_string())
     );
-    assert!(verify(&tok, &all_keys(), &VerifyOpts::default()).is_err());
+    assert!(verify(&tok, &all_keys(), &api_opts()).is_err());
 }
 
 #[test]
@@ -117,16 +125,16 @@ fn key_selection_rules() {
     let keys = all_keys();
     let tok_unknown = sign(Algorithm::RS256, RSA_PRIVATE_PEM, Some("nope"), &claims());
     assert_eq!(
-        verify(&tok_unknown, &keys, &VerifyOpts::default()),
+        verify(&tok_unknown, &keys, &api_opts()),
         Err(VerifyError::KeyNotFound)
     );
     let tok_nokid = sign(Algorithm::RS256, RSA_PRIVATE_PEM, None, &claims());
     assert_eq!(
-        verify(&tok_nokid, &keys, &VerifyOpts::default()),
+        verify(&tok_nokid, &keys, &api_opts()),
         Err(VerifyError::KeyNotFound)
     );
     let single = vec![Jwk::from_json(RSA_JWK).unwrap()];
-    assert!(verify(&tok_nokid, &single, &VerifyOpts::default()).is_ok());
+    assert!(verify(&tok_nokid, &single, &api_opts()).is_ok());
 }
 
 #[test]
@@ -135,7 +143,7 @@ fn key_type_and_restrictions_must_match_algorithm() {
     // RS256 token claiming the EC key's kid.
     let tok = sign(Algorithm::RS256, RSA_PRIVATE_PEM, Some("p256-1"), &claims());
     assert!(matches!(
-        verify(&tok, &keys, &VerifyOpts::default()),
+        verify(&tok, &keys, &api_opts()),
         Err(VerifyError::KeyMismatch(_))
     ));
     // ES256 token against the P-384 key.
@@ -146,7 +154,7 @@ fn key_type_and_restrictions_must_match_algorithm() {
         &claims(),
     );
     assert!(matches!(
-        verify(&tok, &keys, &VerifyOpts::default()),
+        verify(&tok, &keys, &api_opts()),
         Err(VerifyError::KeyMismatch(_))
     ));
     // JWK restricted to RS256 must not verify PS256.
@@ -154,7 +162,7 @@ fn key_type_and_restrictions_must_match_algorithm() {
     restricted.alg = Some("RS256".into());
     let tok = sign(Algorithm::PS256, RSA_PRIVATE_PEM, Some("rsa-1"), &claims());
     assert!(matches!(
-        verify(&tok, &[restricted], &VerifyOpts::default()),
+        verify(&tok, &[restricted], &api_opts()),
         Err(VerifyError::KeyMismatch(_))
     ));
     // Encryption keys are not signing keys.
@@ -162,7 +170,7 @@ fn key_type_and_restrictions_must_match_algorithm() {
     enc.use_ = Some("enc".into());
     let tok = sign(Algorithm::RS256, RSA_PRIVATE_PEM, Some("rsa-1"), &claims());
     assert!(matches!(
-        verify(&tok, &[enc], &VerifyOpts::default()),
+        verify(&tok, &[enc], &api_opts()),
         Err(VerifyError::KeyMismatch(_))
     ));
 }
@@ -179,14 +187,36 @@ fn tampered_signature_and_wrong_key_fail() {
     let mut bad = tok.clone();
     bad.pop();
     bad.push(if tok.ends_with('A') { 'B' } else { 'A' });
-    assert!(verify(&bad, &keys, &VerifyOpts::default()).is_err());
+    assert!(verify(&bad, &keys, &api_opts()).is_err());
     // Signed by the P-256 key but labelled with another key of the same family.
     let other = {
         let mut k = Jwk::from_json(P256_JWK).unwrap();
         k.x = Jwk::from_json(P256_JWK).unwrap().y; // swap -> not the signer
         k
     };
-    assert!(verify(&tok, &[other], &VerifyOpts::default()).is_err());
+    assert!(verify(&tok, &[other], &api_opts()).is_err());
+}
+
+#[test]
+fn audience_is_strict_unless_explicitly_skipped() {
+    let keys = all_keys();
+    let tok = sign(Algorithm::RS256, RSA_PRIVATE_PEM, Some("rsa-1"), &claims());
+    // No configured audience: a token minted for some audience is refused.
+    assert!(verify(&tok, &keys, &VerifyOpts::default()).is_err());
+    // A token without `aud` is still fine when none is configured.
+    let no_aud = sign(
+        Algorithm::RS256,
+        RSA_PRIVATE_PEM,
+        Some("rsa-1"),
+        &json!({"sub": "u1", "exp": now() + 300}),
+    );
+    assert!(verify(&no_aud, &keys, &VerifyOpts::default()).is_ok());
+    // Callers that check `aud` themselves can opt out.
+    let skip = VerifyOpts {
+        skip_audience: true,
+        ..Default::default()
+    };
+    assert!(verify(&tok, &keys, &skip).is_ok());
 }
 
 #[test]
@@ -220,14 +250,14 @@ fn claim_validation() {
         Some("rsa-1"),
         &json!({"exp": now() - 3600}),
     );
-    assert!(verify(&expired, &keys, &VerifyOpts::default()).is_err());
+    assert!(verify(&expired, &keys, &api_opts()).is_err());
     let future_nbf = sign(
         Algorithm::RS256,
         RSA_PRIVATE_PEM,
         Some("rsa-1"),
         &json!({"nbf": now() + 3600, "exp": now() + 7200}),
     );
-    assert!(verify(&future_nbf, &keys, &VerifyOpts::default()).is_err());
+    assert!(verify(&future_nbf, &keys, &api_opts()).is_err());
 
     let no_exp = sign(
         Algorithm::RS256,
@@ -236,12 +266,12 @@ fn claim_validation() {
         &json!({"sub": "u"}),
     );
     assert!(
-        verify(&no_exp, &keys, &VerifyOpts::default()).is_err(),
+        verify(&no_exp, &keys, &api_opts()).is_err(),
         "exp required by default"
     );
     let lax = VerifyOpts {
         require_exp: false,
-        ..Default::default()
+        ..api_opts()
     };
     assert!(verify(&no_exp, &keys, &lax).is_ok());
     // exp is still enforced when present and not required.

@@ -131,7 +131,9 @@ def discovery_bundle(db: Session) -> dict[str, Any]:
         "max_endpoints": s["max_endpoints"],
         "flush_secs": s["flush_secs"],
         "cardinality_threshold": s["cardinality_threshold"],
-        "log_path": settings.API_ARMOR_DISCOVERY_LOG_PATH,
+        # Absolute: the agent's working directory differs from the API's, and
+        # both must land on the shared data volume the ingest worker tails.
+        "log_path": discovery_log_path(),
         "log_max_bytes": int(settings.API_ARMOR_PROFILE_LOG_MAX_SIZE_MB) * 1024 * 1024,
         "pii": {
             "request": s["pii_request"],

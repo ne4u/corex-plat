@@ -208,6 +208,17 @@ SERVICE_PATHS: dict[str, dict[str, list[str]]] = {
 # Services that have a Dockerfile (can be rebuilt)
 BUILDABLE_SERVICES = {"api", "angie", "policy-agent", "frontend", "mcp-gateway-rs"}
 
+# Swarm image build (context relative to the release root, Dockerfile path
+# relative to the context). Rust images build from the repo root because they
+# path-depend on crates/; must match scripts/container_image_matrix.py.
+SWARM_BUILD_SPECS = {
+    "api": (".", "backend/Dockerfile"),
+    "angie": (".", "angie/Dockerfile"),
+    "policy-agent": (".", "policy-agent/Dockerfile"),
+    "frontend": ("frontend", "Dockerfile"),
+    "mcp-gateway-rs": (".", "mcp-gateway-rs/Dockerfile"),
+}
+
 # Services behind an opt-in compose profile. They are never built implicitly
 # (a BPF + aya build is minutes of work nobody wants when XDP is unused);
 # `--force-rebuild xdp-guard` builds one, and the deploy plan warns when its
@@ -1399,23 +1410,11 @@ def _deploy_swarm(args: argparse.Namespace) -> int:
             if registry:
                 full_name = f"{registry}/{full_name}"
 
-            if service == "api":
-                ctx = str(remote_path)
-                df = "backend/Dockerfile"
-            elif service == "angie":
-                ctx = str(remote_path)
-                df = "angie/Dockerfile"
-            elif service == "policy-agent":
-                ctx = f"{remote_path}/policy-agent"
-                df = "Dockerfile"
-            elif service == "frontend":
-                ctx = f"{remote_path}/frontend"
-                df = "Dockerfile"
-            elif service == "mcp-gateway-rs":
-                ctx = f"{remote_path}/mcp-gateway-rs"
-                df = "Dockerfile"
-            else:
+            spec = SWARM_BUILD_SPECS.get(service)
+            if spec is None:
                 continue
+            rel_ctx, df = spec
+            ctx = str(remote_path) if rel_ctx == "." else f"{remote_path}/{rel_ctx}"
 
             print(f"\n  Building {full_name}...")
             build_cmd = f"docker build -t {shlex.quote(full_name)} -f {shlex.quote(df)} {shlex.quote(ctx)}"
