@@ -2,6 +2,7 @@
 /// <reference types="@testing-library/jest-dom/vitest" />
 import { render, screen, waitFor } from '@testing-library/react'
 import { vi } from 'vitest'
+import * as api from '../../services/api'
 import Dashboard from '../Dashboard'
 import { NotificationProvider } from '../../contexts/NotificationProvider'
 
@@ -60,5 +61,31 @@ describe('Dashboard', () => {
     expect(screen.getByText('1/1 Available')).toBeInTheDocument()
     const vectorRow = screen.getByText('Vector').parentElement
     expect(vectorRow).toHaveTextContent('Available')
+  })
+
+  test('XDP Guard row is hidden unless XDP is enabled', async () => {
+    renderDashboard()
+    await waitFor(() => expect(screen.getByText('Vector')).toBeInTheDocument())
+    expect(screen.queryByText('XDP Guard')).not.toBeInTheDocument()
+  })
+
+  test('XDP Guard row shows mode when healthy and the failing check when not', async () => {
+    const base = (await (api.getSystemHealth as any)()).data
+    ;(api.getSystemHealth as any).mockImplementationOnce(() =>
+      Promise.resolve({ data: { ...base, xdp: { enabled: true, ok: true, mode: 'monitor', error: null } } }),
+    )
+    const first = renderDashboard()
+    await waitFor(() => expect(screen.getByText('XDP Guard')).toBeInTheDocument())
+    expect(screen.getByText('XDP Guard').parentElement).toHaveTextContent('monitor mode')
+    first.unmount()
+
+    ;(api.getSystemHealth as any).mockImplementationOnce(() =>
+      Promise.resolve({
+        data: { ...base, xdp: { enabled: true, ok: false, mode: 'enforce', error: 'No xdp-guard status.' } },
+      }),
+    )
+    renderDashboard()
+    await waitFor(() => expect(screen.getByText('XDP Guard')).toBeInTheDocument())
+    expect(screen.getByText('XDP Guard').parentElement).toHaveTextContent('No xdp-guard status.')
   })
 })

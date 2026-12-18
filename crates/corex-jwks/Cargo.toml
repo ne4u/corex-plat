@@ -1,0 +1,29 @@
+[package]
+name = "corex-jwks"
+description = "JWKS fetching/caching and asymmetric JWT verification shared by the MCP gateway and the policy agent"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+default = ["aws-lc"]
+# jsonwebtoken needs exactly one crypto backend per final binary.
+aws-lc = ["jsonwebtoken/aws_lc_rs"]
+# Test-only signing keys/JWKS for consumers' unit tests.
+test-util = []
+
+[dependencies]
+corex-ssrf = { path = "../corex-ssrf" }
+jsonwebtoken = { version = "10", default-features = false }
+parking_lot = "0.12"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "sync", "time"] }
+tracing = "0.1"
+
+[dev-dependencies]
+base64 = "0.22"
+jsonwebtoken = { version = "10", default-features = false, features = ["aws_lc_rs", "use_pem"] }
+tokio = { version = "1", features = ["rt", "sync", "time", "macros", "rt-multi-thread", "net", "io-util"] }

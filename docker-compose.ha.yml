@@ -116,19 +116,27 @@ services:
     container_name: policy-agent2
     image: ${COREX_IMAGE_REGISTRY:-ghcr.io/ne4u}/corex-plat-policy-agent:${COREX_IMAGE_TAG:-main}
     build:
-      context: ./policy-agent
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: policy-agent/Dockerfile
       args:
         XNGIN_REF: ${XNGIN_REF:-4a1f7090f0a558d029f4f5d3dcc55da3dac9a432}
     user: "0:0"
     volumes:
       - ${DATA_DIR:-./data}/angie2:/app/data
       - xngin2-run:/run/xngin
+      # XDP host defense (opt-in, see the xdp-guard service in docker-compose.yml):
+      # both agents program the same host-wide maps from shared ban state.
+      - ${XDP_BPFFS_HOST_DIR:-./data/xdp-bpffs-disabled}:/sys/fs/bpf
+      - ${DATA_DIR:-./data}/xdp:/run/xdp-guard:ro
     environment:
       # Debug API is bearer-token gated (fail-closed). Prefer
       # SWARM_AGENT_REPLICAS=1 unless POLICY_STATE_SHARED is active — signed
       # cxids are replica-safe, but legacy in-memory trust still is not.
       - POLICY_AGENT_DEBUG_LISTEN=tcp:0.0.0.0:9200
+      - POLICY_AGENT_XDP_PIN_DIR=/sys/fs/bpf/corex-xdp
+      - POLICY_AGENT_XDP_STATUS_FILE=/run/xdp-guard/status.json
+    cap_add:
+      - ${POLICY_AGENT_XDP_CAP:-CHOWN}
     restart: unless-stopped
     networks:
       corex-net:

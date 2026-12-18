@@ -81,3 +81,7 @@ Thumbs.db
 .auth0-mcp-state.json
 
 .auth0-mcp-writes.log
+
+# Shared Rust crates build output
+/crates/target/
+/xdp-guard/target/

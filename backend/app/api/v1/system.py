@@ -117,6 +117,13 @@ def system_health(
     except Exception:
         agent_stats = None
 
+    try:
+        from ...services.xdp_guard import health_summary as xdp_health
+
+        xdp = xdp_health(db)
+    except Exception as exc:
+        xdp = {"enabled": False, "ok": False, "mode": None, "error": str(exc)}
+
     return {
         "angie_api": {"available": angie_ok, "url": settings.ANGIE_API_URL},
         "valkey": valkey,
@@ -135,6 +142,7 @@ def system_health(
             "uptime_secs": (agent_stats or {}).get("uptime_secs") if isinstance(agent_stats, dict) else None,
         },
         "mcp": _mcp_health(db),
+        "xdp": xdp,
     }
 
 
@@ -191,7 +199,7 @@ def _mcp_health(db: Session) -> dict[str, Any]:
 # Platform services an admin may restart from the dashboard. The backend api
 # container itself is deliberately excluded — restarting it mid-request would
 # kill the process serving the request. Keys match the compose/k8s service names.
-RESTARTABLE_SERVICES = frozenset({"angie", "vector", "policy-agent", "valkey", "mcp-gateway-rs", "mcp-server", "cap"})
+RESTARTABLE_SERVICES = frozenset({"angie", "vector", "policy-agent", "valkey", "mcp-gateway-rs", "mcp-server", "cap", "xdp-guard"})
 
 
 @router.post("/system/services/{service}/restart")

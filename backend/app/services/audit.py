@@ -134,6 +134,11 @@ _NON_CONFIG_PATHS: list[tuple[str, str]] = [
     ("POST", r"^/auth/change-password$"),
     # User preferences (theme / custom themes / language) — UI-only
     ("PUT", r"^/auth/preferences$"),
+    # --- API discovery triage (no config impact) ---
+    ("POST", r"^/api-armor/discovery/findings/\d+/ack$"),
+    ("POST", r"^/api-armor/discovery/analyze$"),
+    ("POST", r"^/api-armor/discovery/reset$"),
+    ("PUT", r"^/api-armor/discovery/endpoints/\d+/state$"),
     # --- User management (no config impact) ---
     ("POST", r"^/users$"),
     ("PUT", r"^/users/\d+$"),

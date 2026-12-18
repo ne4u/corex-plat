@@ -6,17 +6,40 @@
 //! enforced at the edge even if the agent restarts.
 
 use std::net::IpAddr;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use dashmap::DashMap;
 
+/// Receives every ban-table mutation that has an edge (kernel) counterpart.
+/// Implementations must be cheap and non-blocking: callers are request
+/// paths and the shared-state apply loop.
+pub trait BanObserver: Send + Sync {
+    fn ip_banned(&self, ip: IpAddr, ttl: Duration);
+    fn ip_unbanned(&self, ip: IpAddr);
+    fn ja4t_banned(&self, fingerprint: &str, ttl: Duration);
+    fn cleared(&self);
+}
+
 /// Active IP and JA4 ban snapshots with remaining TTL in seconds.
 pub type ActiveBans = (Vec<(IpAddr, u32)>, Vec<(String, u32)>);
+
+/// Cap on edge-only source bans held for the XDP mirror.
+const EDGE_IPS_MAX: usize = 200_000;
 
 #[derive(Default)]
 pub struct BanTables {
     ips: DashMap<IpAddr, Instant>,
     ja4s: DashMap<String, Instant>,
+    /// TCP-SYN fingerprints (canonical JA4T strings). Not matched by the
+    /// agent itself unless the engine reports `ja4t` on the NOTIFY; they
+    /// exist so the XDP guard can drop the handshake before TLS.
+    ja4ts: DashMap<String, Instant>,
+    /// Source addresses banned only at the edge (IP-keyed rate-limit trips).
+    /// The agent keeps answering those with its own per-rule verdict, so
+    /// they never feed `is_banned_ip`; the XDP mirror reads them.
+    edge_ips: DashMap<IpAddr, Instant>,
+    observer: OnceLock<Arc<dyn BanObserver>>,
     /// String rate-keys (user_id/header/path/asn/graphql/api_key) —
     /// the sc2 string block table the old emit used for non-src keys.
     keys: DashMap<String, Instant>,
@@ -24,17 +47,73 @@ pub struct BanTables {
 }
 
 impl BanTables {
+    /// Register the edge observer (once; later calls are ignored).
+    pub fn set_observer(&self, observer: Arc<dyn BanObserver>) {
+        let _ = self.observer.set(observer);
+    }
+
     /// Insert a timed ban; `ttl` of zero means "until evicted by reload".
     pub fn ban_ip(&self, ip: IpAddr, ttl: Duration) {
         self.ips.insert(ip, Instant::now() + ttl);
+        if let Some(o) = self.observer.get() {
+            o.ip_banned(ip, ttl);
+        }
     }
 
     pub fn ban_ja4(&self, fp: impl Into<String>, ttl: Duration) {
         self.ja4s.insert(fp.into(), Instant::now() + ttl);
     }
 
+    /// Record a JA4T ban. The fingerprint is canonicalised so every spelling
+    /// of the same SYN shape lands on one entry; unparsable input is refused.
+    pub fn ban_ja4t(&self, fp: impl AsRef<str>, ttl: Duration) -> bool {
+        let Ok(canon) = corex_xdp::ja4t::canonical(fp.as_ref().trim()) else {
+            return false;
+        };
+        self.ja4ts.insert(canon.clone(), Instant::now() + ttl);
+        if let Some(o) = self.observer.get() {
+            o.ja4t_banned(&canon, ttl);
+        }
+        true
+    }
+
+    pub fn is_banned_ja4t(&self, fp: &str) -> bool {
+        let Ok(canon) = corex_xdp::ja4t::canonical(fp.trim()) else {
+            return false;
+        };
+        let expired = match self.ja4ts.get(&canon) {
+            Some(d) => *d <= Instant::now(),
+            None => return false,
+        };
+        if expired {
+            self.ja4ts.remove(&canon);
+            return false;
+        }
+        true
+    }
+
+    /// Edge-only source ban (see [`Self::edge_ips`]).
+    pub fn ban_edge_ip(&self, ip: IpAddr, ttl: Duration) {
+        // Bounded: a spoofed-source flood must not grow memory without limit.
+        // Refusals are healed by the next trip of the same rate limit.
+        if self.edge_ips.len() >= EDGE_IPS_MAX && !self.edge_ips.contains_key(&ip) {
+            return;
+        }
+        self.edge_ips.insert(ip, Instant::now() + ttl);
+        if let Some(o) = self.observer.get() {
+            o.ip_banned(ip, ttl);
+        }
+    }
+
     pub fn unban_ip(&self, ip: &IpAddr) -> bool {
-        self.ips.remove(ip).is_some()
+        let removed_edge = self.edge_ips.remove(ip).is_some();
+        let removed = self.ips.remove(ip).is_some();
+        if removed || removed_edge {
+            if let Some(o) = self.observer.get() {
+                o.ip_unbanned(*ip);
+            }
+        }
+        removed
     }
 
     pub fn is_banned_ip(&self, ip: &IpAddr) -> bool {
@@ -119,6 +198,45 @@ impl BanTables {
         (ips, ja4s)
     }
 
+    /// Live JA4T bans with remaining TTL (secs, capped like the others).
+    pub fn active_ja4ts(&self) -> Vec<(String, u32)> {
+        let now = Instant::now();
+        self.ja4ts
+            .iter()
+            .map(|e| {
+                (
+                    e.key().clone(),
+                    e.value().saturating_duration_since(now).as_secs().min(86400) as u32,
+                )
+            })
+            .filter(|(_, t)| *t > 0)
+            .collect()
+    }
+
+    /// Everything the XDP guard should hold for source addresses: agent IP
+    /// bans plus edge-only bans, longest remaining TTL winning per address.
+    pub fn active_edge_ips(&self) -> Vec<(IpAddr, Duration)> {
+        let now = Instant::now();
+        let mut out: std::collections::HashMap<IpAddr, Duration> = std::collections::HashMap::new();
+        let mut add = |ip: IpAddr, d: Instant| {
+            let left = d.saturating_duration_since(now);
+            if left.as_secs() == 0 {
+                return;
+            }
+            let e = out.entry(ip).or_default();
+            if left > *e {
+                *e = left;
+            }
+        };
+        for e in self.ips.iter() {
+            add(*e.key(), *e.value());
+        }
+        for e in self.edge_ips.iter() {
+            add(*e.key(), *e.value());
+        }
+        out.into_iter().collect()
+    }
+
     /// String-key bans (non-src rate keys) with remaining TTL — debug
     /// API entries for the Zones viewer.
     pub fn key_entries(&self) -> Vec<(String, u32)> {
@@ -139,7 +257,12 @@ impl BanTables {
     pub fn clear_all(&self) {
         self.ips.clear();
         self.ja4s.clear();
+        self.ja4ts.clear();
+        self.edge_ips.clear();
         self.keys.clear();
+        if let Some(o) = self.observer.get() {
+            o.cleared();
+        }
     }
 
     pub fn snapshot(&self) -> (usize, usize, usize) {
@@ -152,6 +275,8 @@ impl BanTables {
         let now = Instant::now();
         self.ips.retain(|_, d| *d > now);
         self.ja4s.retain(|_, d| *d > now);
+        self.ja4ts.retain(|_, d| *d > now);
+        self.edge_ips.retain(|_, d| *d > now);
         self.keys.retain(|_, d| *d > now);
     }
 }

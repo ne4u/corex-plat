@@ -108,6 +108,34 @@ class ImpactedImagesTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(self.impacted([path]), {"policy-agent"})
 
+    def test_shared_crates_impact_every_rust_image(self):
+        for path in ["crates/corex-jwks/src/lib.rs", "crates/corex-ssrf/Cargo.toml", "crates/Cargo.toml"]:
+            with self.subTest(path=path):
+                self.assertEqual(self.impacted([path]), {"policy-agent", "mcp-gateway-rs", "xdp-guard"})
+        for path in ["crates/corex-jwks/README.md", "crates/target/debug/x", "crates/corex-jwks/target/x"]:
+            with self.subTest(path=path):
+                self.assertEqual(self.impacted([path]), set())
+
+    def test_xdp_guard_inputs_impact_sidecar_only(self):
+        cases = [
+            "xdp-guard/Dockerfile",
+            "xdp-guard/Cargo.toml",
+            "xdp-guard/Cargo.lock",
+            "xdp-guard/build.rs",
+            "xdp-guard/src/main.rs",
+            "xdp-guard/bpf/xdp_guard.bpf.c",
+        ]
+        for path in cases:
+            with self.subTest(path=path):
+                self.assertEqual(self.impacted([path]), {"xdp-guard"})
+        # The backend image ships shared/ too.
+        self.assertEqual(self.impacted(["shared/ja4t-golden.json"]), {"api", "xdp-guard"})
+
+    def test_xdp_guard_non_image_files_impact_nothing(self):
+        for path in ["xdp-guard/README.md", "xdp-guard/target/release/xdp-guard", "xdp-guard/tests/prog_test_run.rs"]:
+            with self.subTest(path=path):
+                self.assertEqual(self.impacted([path]), set())
+
     def test_policy_agent_non_image_files_impact_nothing(self):
         cases = [
             "policy-agent/README.md",
@@ -140,7 +168,10 @@ class ImpactedImagesTests(unittest.TestCase):
         self.assertEqual(self.impacted(["mcp-server/requirements.txt"]), {"mcp-server"})
 
     def test_root_dockerignore_impacts_root_context_images(self):
-        self.assertEqual(self.impacted([".dockerignore"]), {"api", "angie", "mcp-server"})
+        self.assertEqual(
+            self.impacted([".dockerignore"]),
+            {"api", "angie", "mcp-server", "policy-agent", "mcp-gateway-rs", "xdp-guard"},
+        )
 
     def test_multiple_impacts_are_union(self):
         self.assertEqual(
@@ -199,8 +230,21 @@ class RustWorkspaceTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(self.rust([path]), {"mcp-gateway-rs"})
 
+    def test_shared_crates_run_consumers_and_own_workspace(self):
+        self.assertEqual(
+            self.rust(["crates/corex-jwks/src/verify.rs"]),
+            {"policy-agent", "mcp-gateway-rs", "crates", "xdp-guard"},
+        )
+
+    def test_xdp_guard_workspace_inputs(self):
+        for path in ["xdp-guard/src/runtime.rs", "xdp-guard/bpf/xdp_guard.bpf.c", "xdp-guard/tests/prog_test_run.rs"]:
+            with self.subTest(path=path):
+                self.assertEqual(self.rust([path]), {"xdp-guard"})
+        self.assertEqual(self.rust(["shared/ja4t-golden.json"]), {"crates", "xdp-guard", "mcp-gateway-rs"})
+        self.assertEqual(self.rust(["xdp-guard/target/x"]), set())
+
     def test_pipeline_and_fail_closed_run_all(self):
-        both = {"policy-agent", "mcp-gateway-rs"}
+        both = {"policy-agent", "mcp-gateway-rs", "crates", "xdp-guard"}
         self.assertEqual(self.rust(None), both)
         self.assertEqual(self.rust([".github/workflows/ci.yml"]), both)
         self.assertEqual(self.rust(["scripts/container_image_matrix.py"], "publish"), both)
@@ -224,6 +268,7 @@ class MatrixRowsTests(unittest.TestCase):
         self.assertEqual(actions["policy-agent"], "copy")
         self.assertEqual(actions["mcp-gateway-rs"], "copy")
         self.assertEqual(actions["mcp-server"], "copy")
+        self.assertEqual(actions["xdp-guard"], "copy")
 
     def test_matrix_rows_contain_build_metadata(self):
         build_rows, publish_rows = matrix.matrix_rows(["frontend"])
@@ -234,11 +279,23 @@ class MatrixRowsTests(unittest.TestCase):
         self.assertIn("context", publish_rows[1])
         self.assertIn("file", publish_rows[1])
 
+    def test_rust_images_use_repo_root_context(self):
+        build_rows, _ = matrix.matrix_rows(["policy-agent", "mcp-gateway-rs"])
+        self.assertEqual([r["context"] for r in build_rows], [".", "."])
+        self.assertEqual(build_rows[1]["file"], "mcp-gateway-rs/Dockerfile")
+
+    def test_xdp_guard_row_uses_repo_root_context(self):
+        build_rows, _ = matrix.matrix_rows(["xdp-guard"])
+        row = build_rows[0]
+        self.assertEqual(row["image"], "corex-plat-xdp-guard")
+        self.assertEqual(row["context"], ".")
+        self.assertEqual(row["file"], "xdp-guard/Dockerfile")
+
     def test_policy_agent_row_uses_own_context(self):
         build_rows, _ = matrix.matrix_rows(["policy-agent"])
         row = build_rows[0]
         self.assertEqual(row["image"], "corex-plat-policy-agent")
-        self.assertEqual(row["context"], "policy-agent")
+        self.assertEqual(row["context"], ".")
         self.assertEqual(row["file"], "policy-agent/Dockerfile")
 
 

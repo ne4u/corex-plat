@@ -1,14 +1,17 @@
 //! API Armor JWT validator — JWT and API key validation at the proxy layer.
 //!
-//! Validates JWT tokens (HS256, HS384, HS512) and API keys. The validator is
-//! called from body_parser's api_body_parse function. RS256/ES256 validation
-//! requires JWKS URL support (Phase 4b).
+//! Validates JWT tokens and API keys. HMAC (HS256/384/512) tokens are checked
+//! here against a shared secret; asymmetric tokens (RS*/PS*/ES*/EdDSA) are
+//! verified against a JWKS key set by the shared `corex-jwks` crate (see
+//! [`validate_policy_jwt_jwks`]). The validator is called from the armor
+//! analyze pass.
 //!
 //! JWT format: header.payload.signature
 //! - header: JSON with alg + typ
 //! - payload: JSON with claims (sub, iss, aud, exp, iat, etc.)
 //! - signature: HMAC-SHA256(header.payload, secret) base64url-encoded
 
+use corex_jwks::{Alg, Jwk, VerifyOpts};
 use hmac::{Hmac, Mac};
 use sha2::{Sha256, Sha384, Sha512};
 use base64::{Engine as _, engine::general_purpose};
@@ -103,7 +106,7 @@ pub fn validate_jwt_with_options(token: &str, secret: &str, opts: JwtOptions<'_>
             return JwtResult::invalid("none algorithm not allowed");
         }
         return JwtResult::invalid(format!(
-            "asymmetric JWT algorithm {alg} is not supported; configure hs256, hs384, or hs512"
+            "asymmetric JWT algorithm {alg} requires a JWKS key set; the shared-secret path only accepts hs256, hs384, or hs512"
         ));
     }
     if let Some(expected) = opts.expected_alg {
@@ -200,6 +203,48 @@ pub fn validate_jwt_with_options(token: &str, secret: &str, opts: JwtOptions<'_>
     JwtResult::valid(claims)
 }
 
+/// Clock-skew allowance for IdP-issued (JWKS) tokens.
+const JWKS_LEEWAY_SECS: u64 = 30;
+
+/// True for policy algorithms that verify against a JWKS key set.
+pub fn is_asymmetric_alg(algorithm: &str) -> bool {
+    Alg::parse(algorithm).is_some()
+        || matches!(algorithm.trim().to_ascii_lowercase().as_str(), "es512")
+}
+
+/// Validate a JWT against a JWKS key set with the policy's pinned algorithm,
+/// then apply the issuer / audience checks.
+pub fn validate_policy_jwt_jwks(
+    token: &str,
+    algorithm: &str,
+    keys: &[Jwk],
+    require_exp: bool,
+    expected_issuer: Option<&str>,
+    expected_audience: Option<&str>,
+) -> JwtResult {
+    let Some(alg) = Alg::parse(algorithm) else {
+        return JwtResult::invalid(format!("unsupported JWT algorithm {algorithm}"));
+    };
+    let opts = VerifyOpts {
+        allowed_algs: &[alg],
+        issuer: None,
+        audience: None,
+        // `apply_claim_checks` enforces issuer/audience with the same
+        // semantics as the HMAC path.
+        skip_audience: true,
+        require_exp,
+        leeway_secs: JWKS_LEEWAY_SECS,
+    };
+    match corex_jwks::verify(token, keys, &opts) {
+        Ok(claims) => {
+            let mut result = JwtResult::valid(claims);
+            apply_claim_checks(&mut result, expected_issuer, expected_audience);
+            result
+        }
+        Err(e) => JwtResult::invalid(e.to_string()),
+    }
+}
+
 /// Validate a JWT token with additional claim checks (issuer, audience).
 pub fn validate_policy_jwt(
     token: &str,
@@ -212,7 +257,7 @@ pub fn validate_policy_jwt(
     let alg = algorithm.trim().to_ascii_lowercase();
     if matches!(alg.as_str(), "rs256" | "rs384" | "rs512" | "es256" | "es384" | "es512" | "ps256") {
         return JwtResult::invalid(format!(
-            "asymmetric JWT algorithm {alg} is not supported; configure hs256, hs384, or hs512"
+            "asymmetric JWT algorithm {alg} requires a JWKS key set; the shared-secret path only accepts hs256, hs384, or hs512"
         ));
     }
     let mut result = validate_jwt_with_options(
@@ -326,6 +371,15 @@ pub fn extract_bearer_token(auth_header: &str) -> Option<&str> {
     } else {
         Some(token)
     }
+}
+
+/// `kid` from the (unverified) JOSE header, used only to decide whether the
+/// JWKS cache needs a refresh.
+pub fn token_kid(token: &str) -> Option<String> {
+    let header_b64 = token.split('.').next()?;
+    let header = decode_base64url(header_b64).ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&header).ok()?;
+    value.get("kid")?.as_str().map(str::to_string)
 }
 
 /// Detect the auth type from an Authorization header.

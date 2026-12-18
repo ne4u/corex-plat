@@ -136,10 +136,19 @@ def _agent_zones() -> dict[str, dict[str, Any]]:
     bans = _agent_get("/debug/bans")
     if bans is not None:
         counters: dict[str, str] = {}
+        xdp_ips = set(bans.get("xdp_ips") or [])
+
+        def _edge(ip: str) -> str:
+            return " xdp=mirrored" if ip in xdp_ips else ""
+
         for ip, ttl in bans.get("ips") or []:
-            counters[f"ip:{ip}"] = f"expires_in={ttl}s"
+            counters[f"ip:{ip}"] = f"expires_in={ttl}s{_edge(ip)}"
+        for ip, ttl in bans.get("edge_ips") or []:
+            counters[f"edge-ip:{ip}"] = f"expires_in={ttl}s xdp-only{_edge(ip)}"
         for fp, ttl in bans.get("ja4s") or []:
             counters[f"ja4:{fp}"] = f"expires_in={ttl}s"
+        for fp, ttl in bans.get("ja4ts") or []:
+            counters[f"ja4t:{fp}"] = f"expires_in={ttl}s"
         for key, ttl in bans.get("keys") or []:
             counters[f"key:{key}"] = f"expires_in={ttl}s"
         zones["agent:bans"] = {

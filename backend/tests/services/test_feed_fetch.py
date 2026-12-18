@@ -92,6 +92,19 @@ def test_fetch_too_many_redirects(monkeypatch):
         fetch_feed_url(PUBLIC)
 
 
+def test_fetch_rejects_https_to_http_redirect_downgrade(monkeypatch):
+    origin = "https://93.184.216.34/feed.txt"
+    calls = _route(
+        monkeypatch,
+        {origin: FakeResp(302, headers={"Location": "http://93.184.216.35/feed.txt"})},
+    )
+    with pytest.raises(FeedFetchError, match="HTTPS is required"):
+        fetch_feed_url(origin)
+    assert [c[0] for c in calls] == [origin]
+    with pytest.raises(FeedFetchError, match="HTTPS is required"):
+        fetch_feed_url(PUBLIC, require_https=True)
+
+
 # --- limits / conditional -----------------------------------------------------
 
 

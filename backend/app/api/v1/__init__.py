@@ -1,6 +1,7 @@
 from fastapi import APIRouter
 
 from .api_armor import router as api_armor_router
+from .api_armor_discovery import router as api_armor_discovery_router
 from .audit import router as audit_router
 from .auth import router as auth_router
 from .backends import router as backends_router
@@ -31,12 +32,14 @@ from .tasks import router as tasks_router
 from .users import router as users_router
 from .vector import router as vector_router
 from .waf import router as waf_router
+from .xdp import router as xdp_router
 
 
 def build_v1_router() -> APIRouter:
     """Assemble the /api/v1 router from all domain routers."""
     router = APIRouter()
     router.include_router(api_armor_router)
+    router.include_router(api_armor_discovery_router)
     router.include_router(audit_router)
     router.include_router(auth_router)
     router.include_router(backends_router)
@@ -46,6 +49,7 @@ def build_v1_router() -> APIRouter:
     router.include_router(ciphers_router)
     router.include_router(config_router)
     router.include_router(crowdsec_router)
+    router.include_router(xdp_router)
     router.include_router(error_pages_router)
     router.include_router(fcgi_router)
     router.include_router(ha_router)

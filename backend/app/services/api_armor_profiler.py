@@ -163,7 +163,7 @@ class ApiArmorProfiler:
                 data = json.load(handle)
             self._offset = int(data.get("offset", 0))
             self._inode = int(data.get("inode", 0))
-        except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        except OSError, ValueError, TypeError, json.JSONDecodeError:
             self._offset = 0
             self._inode = 0
 
@@ -264,7 +264,7 @@ def read_rotated_tail(log_path: str, inode: int, offset: int) -> list[dict]:
                     continue
                 try:
                     rows.append(json.loads(line))
-                except (json.JSONDecodeError, KeyError):
+                except json.JSONDecodeError, KeyError:
                     continue
     except OSError:
         return rows
@@ -493,6 +493,13 @@ def sync_api_armor_learners(db: Session | None = None) -> None:
     try:
         profiling_on = api_armor_learning_on(db, "api_armor_profiling_learning_enabled")
         schema_on = api_armor_learning_on(db, "api_armor_schema_learning_enabled")
+        try:
+            from .api_discovery import discovery_enabled
+
+            discovery_on = discovery_enabled(db)
+        except Exception as exc:  # never break learner sync
+            logger.warning("API discovery setting read failed: %s", exc)
+            discovery_on = False
     finally:
         if owns_session and db is not None:
             db.close()
@@ -509,3 +516,15 @@ def sync_api_armor_learners(db: Session | None = None) -> None:
         start_schema_learner()
     else:
         stop_schema_learner()
+
+    # API discovery ingest follows its own setting (lazy import: the
+    # posture module imports this one).
+    try:
+        from .api_discovery_posture import start_ingest, stop_ingest
+
+        if discovery_on:
+            start_ingest()
+        else:
+            stop_ingest()
+    except Exception as exc:  # never break learner sync
+        logger.warning("API discovery ingest sync failed: %s", exc)

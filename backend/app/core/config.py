@@ -404,6 +404,9 @@ class Settings(BaseSettings):
     API_ARMOR_PROFILE_LOG_PATH: str = "data/api-armor/profiling.log"
     API_ARMOR_PROFILE_LOG_MAX_BODY_BYTES: int = 4096  # truncate bodies in profiling log
     API_ARMOR_PROFILE_LOG_MAX_SIZE_MB: int = 100  # prune file when it exceeds this
+    # API discovery inventory — aggregated NDJSON deltas written by the
+    # policy-agent, tailed by the ApiDiscoveryIngest thread.
+    API_ARMOR_DISCOVERY_LOG_PATH: str = "data/api-armor/api-discovery.ndjson"
     # Schema learning (infers JSON Schemas from observed traffic)
     API_ARMOR_SCHEMA_LEARN_INTERVAL_SECONDS: int = 30
     API_ARMOR_SCHEMA_LEARN_MIN_SAMPLES: int = 100

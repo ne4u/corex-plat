@@ -3,23 +3,27 @@
 # vendor/xngin-rs/UPSTREAM.md so the XNAP protocol stays in lockstep.
 ARG XNGIN_REF=4a1f7090f0a558d029f4f5d3dcc55da3dac9a432
 
+# Build context is the REPOSITORY ROOT (docker-compose / CI set
+# `context: .` + `dockerfile: policy-agent/Dockerfile`) because the agent
+# depends on the shared in-repo crates under crates/ (corex-jwks, corex-ssrf, corex-xdp).
 FROM rust:1.94-bookworm AS build
 ARG XNGIN_REF
-WORKDIR /build
+WORKDIR /build/policy-agent
 # The vendored SDK is a PATH dependency carrying coreX-local extensions
 # (ControlSender ban pushes, on_connect) — it must come from the build
 # context, not a fresh clone of upstream (upstream lacks the patches).
-COPY vendor ./vendor
-COPY Cargo.toml ./
-COPY Cargo.loc[k] ./
-COPY src ./src
+COPY crates /build/crates
+COPY policy-agent/vendor ./vendor
+COPY policy-agent/Cargo.toml ./
+COPY policy-agent/Cargo.loc[k] ./
+COPY policy-agent/src ./src
 RUN cargo build --release
 
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates curl && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /run/xngin /app/data
-COPY --from=build /build/target/release/policy-agent /usr/local/bin/policy-agent
+COPY --from=build /build/policy-agent/target/release/policy-agent /usr/local/bin/policy-agent
 ENTRYPOINT ["policy-agent"]
 CMD ["--config", "/app/data/policy-agent.json", \
      "--events", "/app/data/policy-agent.log"]

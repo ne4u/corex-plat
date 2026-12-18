@@ -57,6 +57,83 @@ pub struct PolicyBundle {
     /// CrowdSec LAPI decision stream + optional CTI reputation.
     /// Decisions are signals for risk/security rules — never auto-ban.
     pub crowdsec: CrowdsecCfg,
+    /// XDP host defense (`xdp-guard` sidecar): which bans the agent mirrors
+    /// into the pinned kernel maps, and the kernel-side modes/ports it owns.
+    pub xdp: XdpCfg,
+}
+
+/// Per-class XDP action. `Off` makes the class pass untouched, `Monitor`
+/// counts what would drop, `Enforce` drops.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum XdpMode {
+    Off,
+    #[default]
+    Monitor,
+    Enforce,
+}
+
+impl XdpMode {
+    pub fn kernel(self) -> u32 {
+        match self {
+            XdpMode::Off => corex_xdp::MODE_OFF,
+            XdpMode::Monitor => corex_xdp::MODE_MONITOR,
+            XdpMode::Enforce => corex_xdp::MODE_ENFORCE,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct XdpCfg {
+    /// Master switch. While false the agent never touches the pinned maps
+    /// (a sidecar configured from its own env keeps working); on a
+    /// true -> false transition it removes everything it mirrored.
+    pub enabled: bool,
+    /// IP-ban and CIDR-feed class.
+    pub mode: XdpMode,
+    /// JA4T class (coarse fingerprints — start in monitor).
+    pub ja4t_mode: XdpMode,
+    /// Destination ports the XDP program guards (22 is always excluded).
+    pub ports: Vec<u16>,
+    /// Upper bound applied to every mirrored TTL.
+    pub max_ttl_secs: u64,
+    /// Sample one in N drops into the ring buffer (0 = off).
+    pub sample_rate: u32,
+    /// Mirror IP bans. The backend turns this off when `restore_client_ip`
+    /// is active anywhere, because `src-ip` is then a header-derived address,
+    /// not the L3 peer the kernel sees.
+    pub mirror_ip_bans: bool,
+    /// Mirror IP-keyed rate-limit bans (action `block` only).
+    pub mirror_rate_bans: bool,
+    /// Network-kind list names pushed as CIDR denies.
+    pub cidr_lists: Vec<String>,
+    /// JA4T-kind list names pushed as fingerprint denies.
+    pub ja4t_lists: Vec<String>,
+    /// Entry budget for list-derived entries, so a huge feed can never
+    /// starve the ban maps (excess is dropped and counted).
+    pub max_list_entries: usize,
+    /// Full reconcile cadence against the in-memory ban tables.
+    pub reconcile_secs: u64,
+}
+
+impl Default for XdpCfg {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            mode: XdpMode::Monitor,
+            ja4t_mode: XdpMode::Monitor,
+            ports: vec![80, 443],
+            max_ttl_secs: 86400,
+            sample_rate: 0,
+            mirror_ip_bans: true,
+            mirror_rate_bans: true,
+            cidr_lists: Vec::new(),
+            ja4t_lists: Vec::new(),
+            max_list_entries: 50_000,
+            reconcile_secs: 30,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -208,6 +285,8 @@ pub enum ListKind {
     Asn,
     Geo,
     Ja4,
+    /// TCP-SYN fingerprints (`window_options_mss_wscale`).
+    Ja4t,
 }
 
 /// Full parity with backend RateLimit — see
@@ -537,6 +616,68 @@ pub struct ApiArmorCfg {
     /// API_ARMOR_PROFILE_LOG_MAX_SIZE_MB, in bytes. 0 uses 100 MiB.
     #[serde(default)]
     pub profile_log_max_bytes: u64,
+    /// API discovery / posture inventory (aggregated, bounded NDJSON).
+    #[serde(default)]
+    pub api_discovery: ApiDiscoveryCfg,
+}
+
+/// `api_armor.api_discovery` — see `modules/armor/discovery.rs`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct ApiDiscoveryCfg {
+    pub enabled: bool,
+    /// `armor` (requests API Armor is gated on) | `all` (every HTTP request).
+    pub scope: String,
+    /// Distinct endpoints kept per flush window; the rest fold into one
+    /// overflow bucket.
+    pub max_endpoints: usize,
+    pub flush_secs: u64,
+    /// Distinct literal values under one path prefix before the segment
+    /// collapses to `:param`.
+    pub cardinality_threshold: usize,
+    pub log_path: String,
+    /// 0 uses 100 MiB (same rotation as the profiling log).
+    pub log_max_bytes: u64,
+    pub pii: ApiDiscoveryPiiCfg,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct ApiDiscoveryPiiCfg {
+    /// Scan query strings and JSON request bodies.
+    pub request: bool,
+    /// Scan JSON response bodies (opt-in; needs the response hook).
+    pub response: bool,
+    /// Fraction of requests scanned (0.0–1.0).
+    pub sample_rate: f64,
+    /// Skip bodies larger than this.
+    pub max_bytes: usize,
+}
+
+impl Default for ApiDiscoveryPiiCfg {
+    fn default() -> Self {
+        Self {
+            request: true,
+            response: false,
+            sample_rate: 0.25,
+            max_bytes: 65_536,
+        }
+    }
+}
+
+impl Default for ApiDiscoveryCfg {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            scope: "armor".into(),
+            max_endpoints: 5000,
+            flush_secs: 60,
+            cardinality_threshold: 100,
+            log_path: "/var/log/api-armor/api-discovery.ndjson".into(),
+            log_max_bytes: 0,
+            pii: ApiDiscoveryPiiCfg::default(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -585,9 +726,14 @@ pub struct AuthPolicyCfg {
     pub backend_ids: Vec<i64>,
     /// jwt | api_key | both. Any other value is not treated as `both`.
     pub auth_type: String,
-    /// hs256 | hs384 | hs512. rs256/es256 are rejected at request time.
+    /// hs256|hs384|hs512 (shared secret) or rs256|rs384|rs512|ps256|ps384|
+    /// ps512|es256|es384|eddsa (verified against `jwt_jwks_url`).
     #[serde(default = "default_hs256")]
     pub jwt_algorithm: String,
+    /// JWKS endpoint for asymmetric algorithms (fetched by the agent through
+    /// the SSRF-guarded shared `corex-jwks` client).
+    #[serde(default)]
+    pub jwt_jwks_url: Option<String>,
     /// Missing `exp` fails validation unless this is explicitly false.
     #[serde(default = "default_true")]
     pub jwt_require_exp: bool,
@@ -617,6 +763,7 @@ impl Default for AuthPolicyCfg {
             backend_ids: Vec::new(),
             auth_type: "jwt".into(),
             jwt_algorithm: "hs256".into(),
+            jwt_jwks_url: None,
             jwt_require_exp: true,
             jwt_secret_env: None,
             jwt_secret: None,
@@ -694,6 +841,7 @@ impl std::fmt::Debug for AuthPolicyCfg {
             .field("enabled", &self.enabled)
             .field("auth_type", &self.auth_type)
             .field("jwt_algorithm", &self.jwt_algorithm)
+            .field("jwt_jwks_url", &self.jwt_jwks_url)
             .field("jwt_secret_env", &self.jwt_secret_env)
             .field("jwt_secret", &self.jwt_secret.as_ref().map(|_| "<redacted>"))
             .field("jwt_issuer", &self.jwt_issuer)

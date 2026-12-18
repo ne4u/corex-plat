@@ -1,0 +1,22 @@
+[
+  {"path": "/", "template": "/"},
+  {"path": "", "template": "/"},
+  {"path": "/health", "template": "/health"},
+  {"path": "/api/v1/users", "template": "/api/v1/users"},
+  {"path": "/api/v1/users/42", "template": "/api/v1/users/:id"},
+  {"path": "/api/v1/users/42/", "template": "/api/v1/users/:id"},
+  {"path": "/api/v1/users/42?expand=orders", "template": "/api/v1/users/:id"},
+  {"path": "/api/v1/users/42#frag", "template": "/api/v1/users/:id"},
+  {"path": "//api//v1///users", "template": "/api/v1/users"},
+  {"path": "/orders/123e4567-e89b-12d3-a456-426614174000", "template": "/orders/:uuid"},
+  {"path": "/orders/123E4567-E89B-12D3-A456-426614174000/items/7", "template": "/orders/:uuid/items/:id"},
+  {"path": "/objects/507f1f77bcf86cd799439011", "template": "/objects/:hash"},
+  {"path": "/blobs/d41d8cd98f00b204e9800998ecf8427e", "template": "/blobs/:hash"},
+  {"path": "/blobs/abcdef", "template": "/blobs/abcdef"},
+  {"path": "/reports/2024-01-31", "template": "/reports/:date"},
+  {"path": "/reports/2024-1-31", "template": "/reports/2024-1-31"},
+  {"path": "/v2/items/007", "template": "/v2/items/:id"},
+  {"path": "/Users/Alice", "template": "/Users/Alice"},
+  {"path": "/files/report.v2.pdf", "template": "/files/report.v2.pdf"},
+  {"path": "/a/b/c/d/e/f/g/h/i/j/k/l/m/n/o/p/q/r", "template": "/a/b/c/d/e/f/g/h/i/j/k/l/m/n/o/p/*"}
+]

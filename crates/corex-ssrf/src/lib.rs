@@ -55,11 +55,27 @@ fn env_flag(name: &str, default: bool) -> bool {
 }
 
 impl SsrfPolicy {
+    /// MCP gateway defaults: `MCP_SSRF_PROTECTION`, `MCP_SSRF_BLOCK_PRIVATE`,
+    /// `MCP_UPSTREAM_ALLOWLIST`.
     pub fn from_env() -> Self {
-        let policy = Self::default();
-        // Parse MCP_UPSTREAM_ALLOWLIST=ip,host,...
-        if let Ok(env) = std::env::var("MCP_UPSTREAM_ALLOWLIST") {
-            let mut state = (**policy.inner.read()).clone();
+        Self::from_env_vars(
+            "MCP_SSRF_PROTECTION",
+            "MCP_SSRF_BLOCK_PRIVATE",
+            "MCP_UPSTREAM_ALLOWLIST",
+        )
+    }
+
+    /// Build a policy from caller-chosen environment variable names so other
+    /// binaries (the policy agent) can keep their own namespace.
+    pub fn from_env_vars(protection: &str, block_private: &str, allowlist: &str) -> Self {
+        let mut state = SsrfState {
+            enabled: env_flag(protection, true),
+            block_private: env_flag(block_private, false),
+            allowed_ips: Vec::new(),
+            allowed_hosts: Vec::new(),
+        };
+        // Parse <allowlist>=ip,host,...
+        if let Ok(env) = std::env::var(allowlist) {
             for entry in env.split(',') {
                 let entry = entry.trim().trim_matches(['[', ']']).to_lowercase();
                 if entry.is_empty() {
@@ -71,9 +87,10 @@ impl SsrfPolicy {
                     state.allowed_hosts.push(entry);
                 }
             }
-            *policy.inner.write() = Arc::new(state);
         }
-        policy
+        Self {
+            inner: Arc::new(RwLock::new(Arc::new(state))),
+        }
     }
 
     /// Validate a URL. Returns `(safe, reason)`.

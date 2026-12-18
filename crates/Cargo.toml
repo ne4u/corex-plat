@@ -1,0 +1,14 @@
+# Shared in-repo crates consumed by both `mcp-gateway-rs` and `policy-agent`
+# through path dependencies. Neither consumer workspace lists these as
+# members; this manifest exists so the crates build and test on their own
+# (`cd crates && cargo test --workspace`).
+[workspace]
+resolver = "2"
+members = ["corex-ssrf", "corex-jwks", "corex-xdp"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+# Must not exceed policy-agent's rust-version.
+rust-version = "1.94"
+license = "Apache-2.0"

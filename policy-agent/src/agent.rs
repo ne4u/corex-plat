@@ -180,10 +180,18 @@ pub struct PolicyAgent {
     bundle_hash: Mutex<Option<[u8; 32]>>,
     pub events: EventLog,
     pub bans: Arc<BanTables>,
+    /// XDP host-defense mirror: pushes bans/JA4T/CIDR denies into the
+    /// `xdp-guard` sidecar's pinned maps (inert unless enabled in the bundle).
+    pub xdp: Arc<crate::modules::xdp::XdpMirror>,
     pub limits: Arc<RateLimiter>,
     /// CrowdSec LAPI/CTI signal engine — agent-owned so reloads reconfigure
     /// without dropping the stream mid-request.
     pub crowdsec: Arc<CrowdsecEngine>,
+    /// JWKS key sets for asymmetric API Armor JWT policies — agent-owned so a
+    /// bundle reload keeps the warm cache (like `crowdsec`/`health`).
+    pub jwks: Arc<corex_jwks::JwksCache>,
+    /// API discovery aggregate — agent-owned so reloads keep the inventory.
+    pub discovery_core: Arc<crate::modules::armor::discovery::DiscoveryCore>,
     /// Live CONTROL channels — one per engine conn (several workers).
     /// Bans in the engine's shared zone need one successful push; extra
     /// sends are idempotent, dead senders get pruned on send.
@@ -211,6 +219,7 @@ pub(crate) struct RuntimeBundle {
     pub(crate) lists: Lists,
     pub(crate) geoip: GeoIp,
     pub(crate) armor: Armor,
+    pub(crate) discovery: crate::modules::armor::discovery::Discovery,
     pub(crate) captcha: Captcha,
     pub(crate) transforms: Transforms,
     pub(crate) page_protect: PageProtect,
@@ -272,6 +281,8 @@ impl PolicyAgent {
         let health = Arc::new(crate::modules::prober::HealthRegistry::default());
         let page_protect_state = Arc::new(PageProtectState::default());
         let bans = Arc::new(BanTables::default());
+        let xdp = crate::modules::xdp::XdpMirror::from_env(&bans);
+        xdp.apply(crate::modules::xdp::Applied::from_bundle(&bundle));
         let pushers = Arc::new(Mutex::new(Vec::new()));
         let limits = Arc::new(RateLimiter::default());
         let shared = Self::start_shared(
@@ -291,11 +302,17 @@ impl PolicyAgent {
         let has_waf_bypass = has_waf_bypass_rules(&bundle);
         let crowdsec = Arc::new(CrowdsecEngine::new());
         crowdsec.reconfigure(&bundle.crowdsec);
+        let jwks = crate::modules::armor::new_jwks_cache();
+        let discovery_core = crate::modules::armor::discovery::new_core();
         let rt = Arc::new(RuntimeBundle {
             waf: Waf::load(&bundle)?,
             lists: Lists::load(&bundle),
             geoip: GeoIp::load(&bundle.geoip_dbs),
-            armor: Armor::load(&bundle.api_armor),
+            armor: Armor::load_with_jwks(&bundle.api_armor, jwks.clone()),
+            discovery: crate::modules::armor::discovery::Discovery::load(
+                &bundle.api_armor.api_discovery,
+                discovery_core.clone(),
+            ),
             captcha: Captcha::load(
                 &bundle.captcha,
                 bundle.captcha.ja4_enabled,
@@ -318,13 +335,17 @@ impl PolicyAgent {
             )),
             raw: Arc::new(bundle),
         });
+        rt.armor.spawn_jwks_warmup();
         Ok(Self {
             bundle: ArcSwap::from(rt),
             bundle_hash: Mutex::new(None),
             events: EventLog::open(events_path),
             bans,
+            xdp,
             limits,
             crowdsec,
+            jwks,
+            discovery_core,
             pushers,
             health,
             page_protect_state,
@@ -429,6 +450,7 @@ impl PolicyAgent {
     /// request UIDs, and Page Protect tables.
     pub fn sweep(&self) {
         self.bans.sweep();
+        self.xdp.sweep();
         self.limits.sweep(Duration::from_secs(600));
         self.events.uids.sweep(Duration::from_secs(600));
         self.snapshot().page_protect.sweep();
@@ -489,6 +511,40 @@ impl PolicyAgent {
         );
     }
 
+    /// TCP-SYN fingerprint ban: agent-side + shared state; the XDP mirror
+    /// picks it up through the ban-table observer.
+    pub fn ban_ja4t(&self, fp: &str, ttl: Duration) {
+        if !self.bans.ban_ja4t(fp, ttl) {
+            return;
+        }
+        if let Some(shared) = self.snapshot().shared.clone() {
+            let fp = fp.trim().to_string();
+            tokio::spawn(async move {
+                shared.publish_ban_ja4t(&fp, ttl).await;
+            });
+        }
+    }
+
+    /// Mirror a tripped rate limit at the edge. Only `block` actions, and only
+    /// for keys whose identity the kernel can see: the source address
+    /// (never a header-derived key) or the JA4T of the TCP handshake.
+    fn mirror_rate_ban(&self, rate_key: &str, action: &str, req: &Request, ttl: Duration) {
+        if action != "block" || ttl.is_zero() {
+            return;
+        }
+        if matches!(rate_key, "" | "src" | "ip" | "src_ip" | "src-ip") {
+            if self.xdp.wants_rate_ip_bans() {
+                if let Some(ip) = src_ip(req) {
+                    self.bans.ban_edge_ip(ip, ttl);
+                }
+            }
+        } else if rate_key == "ja4t" && self.xdp.wants_ja4t_bans() {
+            if let Some(fp) = req.get("ja4t").filter(|v| !v.is_empty()) {
+                self.ban_ja4t(fp, ttl);
+            }
+        }
+    }
+
     /// Current bundle snapshot — the debug API reads agent state through
     /// the same Arc in-flight requests use.
     pub(crate) fn snapshot(&self) -> Arc<RuntimeBundle> {
@@ -539,6 +595,7 @@ impl PolicyAgent {
             .map(RuntimeRateLimit::load)
             .collect::<anyhow::Result<Vec<_>>>()?;
         let has_waf_bypass = has_waf_bypass_rules(&bundle);
+        let xdp_applied = crate::modules::xdp::Applied::from_bundle(&bundle);
         let previous = self.snapshot();
         let shared = if previous.shared.is_some() && previous.raw.state_store == bundle.state_store
         {
@@ -559,7 +616,11 @@ impl PolicyAgent {
             waf: Waf::load_reusing(&bundle, Some(&previous.waf))?,
             lists: Lists::load(&bundle),
             geoip: GeoIp::load(&bundle.geoip_dbs),
-            armor: Armor::load(&bundle.api_armor),
+            armor: Armor::load_with_jwks(&bundle.api_armor, self.jwks.clone()),
+            discovery: crate::modules::armor::discovery::Discovery::load(
+                &bundle.api_armor.api_discovery,
+                self.discovery_core.clone(),
+            ),
             captcha: Captcha::load(
                 &bundle.captcha,
                 bundle.captcha.ja4_enabled,
@@ -583,8 +644,10 @@ impl PolicyAgent {
             raw: Arc::new(bundle),
         });
         self.crowdsec.reconfigure(&rt.raw.crowdsec);
+        rt.armor.spawn_jwks_warmup();
         drop(previous);
         let old = self.bundle.swap(rt);
+        self.xdp.apply(xdp_applied);
         for h in old.prober_handles.lock().unwrap().iter() {
             h.abort(); // JoinHandle drop detaches — explicit abort required
         }
@@ -829,6 +892,11 @@ impl PolicyAgent {
                 .filter(|v| !v.is_empty())
                 .map(|v| format!("ja4:{v}"))
                 .unwrap_or_else(ip_fallback),
+            "ja4t" => req
+                .get("ja4t")
+                .filter(|v| !v.is_empty())
+                .map(|v| format!("ja4t:{v}"))
+                .unwrap_or_else(ip_fallback),
             _ => src_fallback(),
         }
     }
@@ -894,6 +962,11 @@ impl PolicyAgent {
                 .filter(|v| !v.is_empty())
                 .map(|v| format!("ja4:{v}"))
                 .unwrap_or_else(ip_fallback),
+            "ja4t" => req
+                .get("ja4t")
+                .filter(|v| !v.is_empty())
+                .map(|v| format!("ja4t:{v}"))
+                .unwrap_or_else(ip_fallback),
             _ => src_fallback(),
         }
     }
@@ -921,9 +994,14 @@ impl AgentHandler for PolicyAgent {
     /// as soon as this returns a verdict. WAF phase-1 (protocol/header
     /// rules) can also answer here, cutting phase-2 body inspection short.
     async fn early_verdict(&self, req: &Request) -> Option<Verdict> {
-        // Response taps are evaluated in handle_response; never fail-close
-        // them at NOTIFY time on body_truncated or request-side checks.
+        // Response streams are never fail-closed at NOTIFY time on
+        // body_truncated or request-side checks. For async response taps
+        // (`xngin_response async`), let discovery record the status and stop
+        // body copying immediately unless response-body JSON PII is needed.
         if req.msg == "http-response" {
+            if req.async_mode && self.snapshot().discovery.on_response_early(req) {
+                return Some(Verdict::allow());
+            }
             return None;
         }
         let rt = self.snapshot();
@@ -979,6 +1057,17 @@ impl AgentHandler for PolicyAgent {
                 return Some(finalize(Verdict::deny(403, "policy: banned ja4")));
             }
         }
+        if let Some(fp) = req.get("ja4t") {
+            if !fp.is_empty() && self.bans.is_banned_ja4t(fp) {
+                self.events.record(
+                    req,
+                    "bans",
+                    EvAction::Deny(403),
+                    json!({"msg": "banned ja4t"}),
+                );
+                return Some(finalize(Verdict::deny(403, "policy: banned ja4t")));
+            }
+        }
         // Only short-circuit WAF phase 1 here when no security rules can
         // allow/skip WAF; otherwise defer to decide_request so rule ordering holds.
         // Bodyless requests skip early(): handle() runs phase 1 immediately
@@ -1016,6 +1105,12 @@ impl AgentHandler for PolicyAgent {
         // modules, just response-phase rules, WAF phases 3+4, then
         // response transforms on the held body.
         if req.msg == "http-response" {
+            self.snapshot().discovery.on_response(req);
+            // Async response taps (`xngin_response async`) cannot block or
+            // rewrite responses; skip CRS phases 3+4 replay and transforms.
+            if req.async_mode {
+                return Verdict::allow();
+            }
             let mut v = self.handle_response(req).await;
             crate::modules::error_pages::apply(
                 &self.snapshot().raw.error_pages,
@@ -1026,7 +1121,33 @@ impl AgentHandler for PolicyAgent {
             return tag_edge(v, &uid);
         }
 
-        let mut v = self.decide_request(req).await;
+        // API discovery: record every in-scope request (denied and
+        // unauthenticated included) once the verdict is known.
+        let rt0 = self.snapshot();
+        let mut disc = if rt0.discovery.enabled() {
+            let opted = var_of(req, "api_armor").is_some_and(|v| v == "1" || v == "true");
+            if rt0.discovery.scope_all() || rt0.armor.gated(req, opted) {
+                rt0.discovery.begin(
+                    req,
+                    Self::listener_id(req),
+                    crate::modules::armor::request_backend_id(req),
+                )
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let mut v = self.decide_request(req, &mut disc).await;
+        if let Some(rec) = disc.take() {
+            use crate::modules::armor::discovery::Outcome;
+            let outcome = if v.action == "allow" {
+                Outcome::Forwarded
+            } else {
+                Outcome::Replied(v.status.unwrap_or(403).clamp(0, 599) as u16)
+            };
+            rt0.discovery.finish(rec, req, outcome);
+        }
         // Mask detokenization rides `req-body`/`req-args` on allows
         // only — a deny never reaches upstream. WAF scanned the
         // pre-detok values, same as the SPOE-vs-filter ordering in
@@ -1108,7 +1229,11 @@ fn tag_edge(mut v: Verdict, uid: &str) -> Verdict {
 }
 
 impl PolicyAgent {
-    async fn decide_request(&self, req: &Request) -> Verdict {
+    async fn decide_request(
+        &self,
+        req: &Request,
+        disc: &mut Option<crate::modules::armor::discovery::DiscRecord>,
+    ) -> Verdict {
         let rt = self.snapshot();
         let listener = Self::listener_id(req);
         let mut skip_ratelimit = false;
@@ -1168,7 +1293,13 @@ impl PolicyAgent {
                 ));
                 return v;
             }
+            // `analyze` is synchronous: make sure the JWKS keys for an
+            // asymmetric JWT policy are cached before it runs.
+            rt.armor.prefetch_jwks(req, listener).await;
             let mut data = rt.armor.analyze(req, listener);
+            if let Some(rec) = disc.as_mut() {
+                rt.discovery.observe_armor(rec, &data);
+            }
             // Auth runs before schema so an unauthenticated client cannot
             // probe endpoint shape from a 400 vs 401 difference.
             if data.policy_matched && !data.auth_valid {
@@ -1554,6 +1685,12 @@ impl PolicyAgent {
                                                 ban_key,
                                                 Duration::from_secs(cfg.duration_secs.max(1)),
                                             );
+                                            self.mirror_rate_ban(
+                                                &cfg.rate_key,
+                                                &cfg.action,
+                                                req,
+                                                Duration::from_secs(cfg.duration_secs),
+                                            );
                                         }
                                         if cfg.log {
                                             self.events.record(req, "ratelimit",
@@ -1598,6 +1735,12 @@ impl PolicyAgent {
                                 self.ban_rate_key(
                                     &rt,
                                     ban_key,
+                                    Duration::from_secs(cfg.duration_secs),
+                                );
+                                self.mirror_rate_ban(
+                                    &cfg.rate_key,
+                                    &cfg.action,
+                                    req,
                                     Duration::from_secs(cfg.duration_secs),
                                 );
                             }
@@ -1772,6 +1915,12 @@ impl PolicyAgent {
                         ban_key.clone(),
                         Duration::from_secs(cfg.waf_block_secs),
                     );
+                    self.mirror_rate_ban(
+                        &cfg.rate_key,
+                        &cfg.action,
+                        req,
+                        Duration::from_secs(cfg.waf_block_secs),
+                    );
                 }
                 if cfg.log {
                     self.events.record(
@@ -1830,6 +1979,12 @@ impl PolicyAgent {
                             self.ban_rate_key(
                                 rt,
                                 ban_key.clone(),
+                                Duration::from_secs(wr.duration_secs),
+                            );
+                            self.mirror_rate_ban(
+                                &wr.key,
+                                &wr.action,
+                                req,
                                 Duration::from_secs(wr.duration_secs),
                             );
                         }
@@ -2350,6 +2505,97 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn async_response_tap_records_discovery_without_running_response_pipeline() {
+        let mut bundle = PolicyBundle::default();
+        bundle.api_armor.api_discovery = crate::config::ApiDiscoveryCfg {
+            enabled: true,
+            scope: "all".into(),
+            max_endpoints: 100,
+            flush_secs: 3600,
+            pii: crate::config::ApiDiscoveryPiiCfg {
+                request: false,
+                response: true,
+                sample_rate: 1.0,
+                max_bytes: 4096,
+            },
+            ..Default::default()
+        };
+        // A response-phase rule (`http.response.status_code == 200`) that
+        // blocks held responses with 451, proving async taps skip handle_response.
+        bundle.security_rules.push(crate::config::SecurityRuleCfg {
+            id: 1,
+            name: "block-resp".into(),
+            enabled: true,
+            action: crate::config::RuleAction::Block,
+            status: 451,
+            expression_ast: serde_json::json!({
+                "type": "compare",
+                "field": "http.response.status_code",
+                "op": "=",
+                "value": 200
+            }),
+            ..Default::default()
+        });
+        let agent = PolicyAgent::new(bundle, None).unwrap();
+
+        // Non-JSON response tap: early_verdict records status and answers allow
+        // to stop body copying.
+        let mut req1 = http_request();
+        req1.fields
+            .insert("request-id".into(), xngin_rs::Value::Str("tap-1".into()));
+        let _ = agent.handle(&req1).await;
+
+        let mut html_tap = http_request();
+        html_tap.msg = "http-response".into();
+        html_tap.async_mode = true;
+        html_tap
+            .fields
+            .insert("request-id".into(), xngin_rs::Value::Str("tap-1".into()));
+        html_tap
+            .fields
+            .insert("status".into(), xngin_rs::Value::Str("200".into()));
+        html_tap
+            .headers
+            .insert("content-type".into(), vec!["text/html".into()]);
+        let early = agent.early_verdict(&html_tap).await.unwrap();
+        assert_eq!(early.action, "allow");
+
+        // JSON response tap: early_verdict keeps body open, and handle() scans
+        // PII then returns plain allow without running response-phase rules.
+        let mut req2 = http_request();
+        req2.fields
+            .insert("request-id".into(), xngin_rs::Value::Str("tap-2".into()));
+        let _ = agent.handle(&req2).await;
+
+        let mut json_tap = http_request();
+        json_tap.msg = "http-response".into();
+        json_tap.async_mode = true;
+        json_tap
+            .fields
+            .insert("request-id".into(), xngin_rs::Value::Str("tap-2".into()));
+        json_tap
+            .fields
+            .insert("status".into(), xngin_rs::Value::Str("200".into()));
+        json_tap
+            .headers
+            .insert("content-type".into(), vec!["application/json".into()]);
+        assert!(agent.early_verdict(&json_tap).await.is_none());
+        json_tap.body = br#"{"email":"alice@example.com"}"#.to_vec();
+        let v = agent.handle(&json_tap).await;
+        assert_eq!(v.action, "allow");
+        assert_eq!(agent.discovery_core.stats_json()["responses"], 2);
+
+        // Contrast: a held response (`async_mode = false`) DOES run the 451 rule.
+        let mut held = http_request();
+        held.msg = "http-response".into();
+        held.fields
+            .insert("status".into(), xngin_rs::Value::Str("200".into()));
+        let hv = agent.handle(&held).await;
+        assert_eq!(hv.action, "deny");
+        assert_eq!(hv.status, Some(451));
+    }
+
+    #[tokio::test]
     async fn rate_limit_bans_are_rule_scoped_and_missing_header_falls_back_to_ip() {
         let bundle = PolicyBundle {
             rate_limits: vec![
@@ -2395,6 +2641,87 @@ mod tests {
         assert!(!agent.bans.is_banned_key("rlb:rl-a:ip:192.0.2.2"));
         assert!(!agent.bans.is_banned_key("rlb:rl-a:h:192.0.2.1"));
         assert!(agent.bans.is_banned_key("rlb:rl-a:ip:192.0.2.1"));
+    }
+
+    fn xdp_bundle(rate_key: &str, action: &str, mirror_ip_bans: bool) -> PolicyBundle {
+        PolicyBundle {
+            rate_limits: vec![RateLimitCfg {
+                enabled: true,
+                name: "rl-flood".into(),
+                rate_key: rate_key.into(),
+                events: 0,
+                window_secs: 60,
+                action: action.into(),
+                duration_secs: 120,
+                ..Default::default()
+            }],
+            xdp: crate::config::XdpCfg {
+                enabled: true,
+                mirror_ip_bans,
+                // keep the writer away from any real bpffs on a dev host
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn ip_keyed_block_trip_is_mirrored_as_an_edge_only_ban() {
+        let agent = PolicyAgent::new(xdp_bundle("src", "block", true), None).unwrap();
+        assert_eq!(agent.handle(&http_request()).await.action, "deny");
+        let ip = std::net::IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1));
+        let edge = agent.bans.active_edge_ips();
+        assert!(edge.iter().any(|(i, ttl)| *i == ip && ttl.as_secs() > 60));
+        // The agent keeps its own per-rule verdict; no blanket 403 ban.
+        assert!(!agent.bans.is_banned_ip(&ip));
+    }
+
+    #[tokio::test]
+    async fn header_keyed_trip_is_never_mirrored_even_if_the_value_is_an_ip() {
+        let agent = PolicyAgent::new(xdp_bundle("header", "block", true), None).unwrap();
+        let mut req = http_request();
+        req.headers.insert("x-api-key".into(), vec!["203.0.113.50".into()]);
+        assert_eq!(agent.handle(&req).await.action, "deny");
+        assert!(agent.bans.active_edge_ips().is_empty());
+    }
+
+    #[tokio::test]
+    async fn realip_deployments_and_disabled_xdp_do_not_collect_edge_bans() {
+        let agent = PolicyAgent::new(xdp_bundle("src", "block", false), None).unwrap();
+        assert_eq!(agent.handle(&http_request()).await.action, "deny");
+        assert!(agent.bans.active_edge_ips().is_empty());
+
+        let mut off = xdp_bundle("src", "block", true);
+        off.xdp.enabled = false;
+        let agent = PolicyAgent::new(off, None).unwrap();
+        assert_eq!(agent.handle(&http_request()).await.action, "deny");
+        assert!(agent.bans.active_edge_ips().is_empty());
+    }
+
+    #[tokio::test]
+    async fn non_block_actions_are_not_mirrored() {
+        let agent = PolicyAgent::new(xdp_bundle("src", "log", true), None).unwrap();
+        let _ = agent.handle(&http_request()).await;
+        assert!(agent.bans.active_edge_ips().is_empty());
+    }
+
+    #[tokio::test]
+    async fn ja4t_ban_denies_at_early_verdict_and_ja4t_rate_key_resolves() {
+        let agent = PolicyAgent::new(PolicyBundle::default(), None).unwrap();
+        let fp = "64240_2-4-8-1-3_1460_7";
+        let mut req = http_request();
+        req.fields.insert("ja4t".into(), Value::Str(fp.into()));
+        assert!(agent.early_verdict(&req).await.is_none());
+        agent.ban_ja4t(fp, Duration::from_secs(60));
+        let v = agent.early_verdict(&req).await.unwrap();
+        assert_eq!(v.status, Some(403));
+        // junk is refused rather than stored
+        agent.ban_ja4t("nonsense", Duration::from_secs(60));
+        assert_eq!(agent.bans.active_ja4ts().len(), 1);
+
+        let cfg = RateLimitCfg { rate_key: "ja4t".into(), ..Default::default() };
+        let rt = agent.snapshot();
+        assert_eq!(PolicyAgent::rate_key(&cfg, &req, &rt, None), format!("ja4t:{fp}"));
     }
 
     #[tokio::test]

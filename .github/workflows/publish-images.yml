@@ -189,7 +189,7 @@ jobs:
         run: |
           set -euo pipefail
           for pkg in corex-plat-api corex-plat-angie corex-plat-policy-agent corex-plat-frontend \
-              corex-plat-mcp-gateway-rs corex-plat-mcp-server; do
+              corex-plat-mcp-gateway-rs corex-plat-mcp-server corex-plat-xdp-guard; do
             echo "== $pkg =="
             ids=$(
               gh api --paginate "/user/packages/container/$pkg/versions" 2>/dev/null |

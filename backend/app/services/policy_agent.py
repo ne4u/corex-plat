@@ -194,6 +194,16 @@ def _lists(db: Session) -> dict[str, Any]:
                         or getattr(e, "asn", None) or getattr(e, "ja4", None)
                     if val:
                         entries.append(str(val))
+                if kind == "ja4":
+                    # A JA4 list may also carry JA4T (TCP SYN) fingerprints;
+                    # they never match a TLS JA4, so ship them as their own
+                    # kind (used by the XDP guard and `ja4t` list lookups).
+                    from app.services.security_lists import is_ja4t_value
+
+                    ja4t = [v for v in entries if is_ja4t_value(v)]
+                    entries = [v for v in entries if not is_ja4t_value(v)]
+                    if ja4t:
+                        out[f"ja4t:{lst.name}"] = {"kind": "ja4t", "name": lst.name, "entries": ja4t}
                 out[f"{kind}:{lst.name}"] = {"kind": kind, "name": lst.name, "entries": entries}
     except ImportError:
         pass
@@ -507,7 +517,9 @@ def _api_armor(db: Session) -> dict[str, Any]:
         path_patterns = []
 
     from .api_armor_keys import jwt_secret_env_ok, stored_key_hash
+    from .api_armor_oidc import is_asymmetric
     from .api_armor_paths import canonicalize_path
+    from .api_discovery import discovery_bundle
 
     schema_rows = db.query(ApiSchema).filter(ApiSchema.enabled.is_(True)).all()
 
@@ -540,7 +552,9 @@ def _api_armor(db: Session) -> dict[str, Any]:
         )
     policies: list[dict[str, Any]] = []
     for p in db.query(AuthPolicy).filter(AuthPolicy.enabled.is_(True)).all():
-        env_name = p.jwt_secret_env if jwt_secret_env_ok(p.jwt_secret_env) else None
+        asymmetric = is_asymmetric(p.jwt_algorithm)
+        # Asymmetric policies verify against the JWKS; never ship an HMAC secret.
+        env_name = p.jwt_secret_env if jwt_secret_env_ok(p.jwt_secret_env) and not asymmetric else None
         secret = os.environ.get(env_name, "") if env_name else ""
         policies.append(
             {
@@ -554,6 +568,7 @@ def _api_armor(db: Session) -> dict[str, Any]:
                 "jwt_require_exp": True,
                 "jwt_secret_env": env_name,
                 "jwt_secret": secret or None,
+                "jwt_jwks_url": (p.jwt_jwks_url or None) if asymmetric else None,
                 "jwt_issuer": p.jwt_issuer,
                 "jwt_audience": p.jwt_audience,
                 "jwt_claim_headers": p.jwt_claim_headers or [],
@@ -596,6 +611,7 @@ def _api_armor(db: Session) -> dict[str, Any]:
         "profiling_log_path": settings.API_ARMOR_PROFILE_LOG_PATH,
         "profile_log_max_body_bytes": settings.API_ARMOR_PROFILE_LOG_MAX_BODY_BYTES,
         "profile_log_max_bytes": int(settings.API_ARMOR_PROFILE_LOG_MAX_SIZE_MB) * 1024 * 1024,
+        "api_discovery": discovery_bundle(db),
     }
 
 
@@ -772,8 +788,15 @@ def generate_bundle(db: Session, version: int | None = None) -> str:
         # powers on every replica.
         "debug_api": {"token": resolve_debug_token(db)},
         "crowdsec": _crowdsec(db),
+        "xdp": _xdp(db),
     }
     return json.dumps(bundle, indent=2, sort_keys=True)
+
+
+def _xdp(db: Session) -> dict[str, Any]:
+    from app.services.xdp_guard import bundle_xdp
+
+    return bundle_xdp(db)
 
 
 def _crowdsec(db: Session) -> dict[str, Any]:

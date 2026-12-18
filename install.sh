@@ -837,9 +837,9 @@ swarm_build_images() {
 
     build_one_swarm_image corex-plat-api backend/Dockerfile .
     build_one_swarm_image corex-plat-angie angie/Dockerfile .
-    build_one_swarm_image corex-plat-policy-agent policy-agent/Dockerfile policy-agent
+    build_one_swarm_image corex-plat-policy-agent policy-agent/Dockerfile .
     build_one_swarm_image corex-plat-frontend frontend/Dockerfile frontend
-    build_one_swarm_image corex-plat-mcp-gateway-rs mcp-gateway-rs/Dockerfile mcp-gateway-rs
+    build_one_swarm_image corex-plat-mcp-gateway-rs mcp-gateway-rs/Dockerfile .
     build_one_swarm_image corex-plat-mcp-server mcp-server/Dockerfile .
 }
 

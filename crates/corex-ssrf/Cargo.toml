@@ -1,0 +1,16 @@
+[package]
+name = "corex-ssrf"
+description = "SSRF policy + connect-time DNS filtering shared by the MCP gateway and the policy agent"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+parking_lot = "0.12"
+reqwest = { version = "0.12", default-features = false }
+tokio = { version = "1", features = ["rt", "net"] }
+url = "2"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "net", "macros", "rt-multi-thread"] }

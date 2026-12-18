@@ -11,12 +11,19 @@ import {
 
 // Platform services that can be restarted from the System Health panel,
 // mapped to their health-check state. Keys match backend service names.
-const RESTARTABLE_ROWS: { service: string; labelKey: string; isOk: (h: any) => boolean }[] = [
+const RESTARTABLE_ROWS: { service: string; labelKey: string; isOk: (h: any) => boolean; visible?: (h: any) => boolean }[] = [
   { service: 'angie', labelKey: 'pages:dashboard.healthChecks.angieApi', isOk: (h) => !!h.angie_api?.available },
   { service: 'valkey', labelKey: 'pages:dashboard.healthChecks.valkeyRedis', isOk: (h) => !!h.valkey?.available },
   { service: 'vector', labelKey: 'pages:dashboard.healthChecks.vector', isOk: (h) => !!h.vector?.running },
   { service: 'policy-agent', labelKey: 'pages:dashboard.healthChecks.policyAgent', isOk: (h) => !!h.policy_agent?.available },
   { service: 'mcp-gateway-rs', labelKey: 'pages:dashboard.healthChecks.mcpGateway', isOk: (h) => !!h.mcp?.gateway?.available },
+  // Opt-in sidecar: only shown (and only restarted in bulk) once XDP is enabled.
+  {
+    service: 'xdp-guard',
+    labelKey: 'pages:dashboard.healthChecks.xdpGuard',
+    isOk: (h) => !!h.xdp?.ok,
+    visible: (h) => !!h.xdp?.enabled,
+  },
 ]
 import { Tabs } from '../components/ui'
 
@@ -138,7 +145,7 @@ export default function Dashboard() {
   }
 
   const unhealthyServices = health
-    ? RESTARTABLE_ROWS.filter((row) => !row.isOk(health))
+    ? RESTARTABLE_ROWS.filter((row) => (row.visible ? row.visible(health) : true) && !row.isOk(health))
     : []
 
   const restartAllUnhealthy = async () => {
@@ -298,6 +305,17 @@ export default function Dashboard() {
                 restarting={restarting['mcp-gateway-rs']}
                 restartLabel={t('pages:dashboard.healthChecks.restart')}
               />
+              {health.xdp?.enabled && (
+                <HealthRow
+                  label={t('pages:dashboard.healthChecks.xdpGuard')}
+                  ok={health.xdp.ok}
+                  okText={t('pages:dashboard.healthChecks.xdpGuardMode', { mode: health.xdp.mode })}
+                  failText={health.xdp.error || t('pages:dashboard.healthChecks.notAvailable')}
+                  onRestart={() => restartSvc('xdp-guard', t('pages:dashboard.healthChecks.xdpGuard'))}
+                  restarting={restarting['xdp-guard']}
+                  restartLabel={t('pages:dashboard.healthChecks.restart')}
+                />
+              )}
               <div className="flex items-center justify-between py-1">
                 <span className="text-sm text-secondary-foreground">{t('pages:dashboard.healthChecks.mcpServers')}</span>
                 <span className="flex items-center gap-2">

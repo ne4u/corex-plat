@@ -183,8 +183,9 @@ SERVICE_PATHS: dict[str, dict[str, list[str]]] = {
         "restart": [],
     },
     "policy-agent": {
-        # policy-agent/ is its own build context (src + vendored xngin-rs)
-        "rebuild": ["policy-agent/"],
+        # Build context is the repo root: policy-agent/ (src + vendored
+        # xngin-rs) plus the shared in-repo crates under crates/.
+        "rebuild": ["policy-agent/", "crates/"],
         "restart": [],
     },
     "frontend": {
@@ -193,14 +194,36 @@ SERVICE_PATHS: dict[str, dict[str, list[str]]] = {
         "restart": [],
     },
     "mcp-gateway-rs": {
-        # Entire mcp-gateway-rs/ dir is COPYed into the image (Cargo workspace)
-        "rebuild": ["mcp-gateway-rs/"],
+        # mcp-gateway-rs/ (Cargo workspace) plus the shared crates/ it path-depends on
+        "rebuild": ["mcp-gateway-rs/", "crates/"],
+        "restart": [],
+    },
+    # Opt-in (compose profile `xdp`): see OPT_IN_SERVICES.
+    "xdp-guard": {
+        "rebuild": ["xdp-guard/", "crates/"],
         "restart": [],
     },
 }
 
 # Services that have a Dockerfile (can be rebuilt)
 BUILDABLE_SERVICES = {"api", "angie", "policy-agent", "frontend", "mcp-gateway-rs"}
+
+# Swarm image build (context relative to the release root, Dockerfile path
+# relative to the context). Rust images build from the repo root because they
+# path-depend on crates/; must match scripts/container_image_matrix.py.
+SWARM_BUILD_SPECS = {
+    "api": (".", "backend/Dockerfile"),
+    "angie": (".", "angie/Dockerfile"),
+    "policy-agent": (".", "policy-agent/Dockerfile"),
+    "frontend": ("frontend", "Dockerfile"),
+    "mcp-gateway-rs": (".", "mcp-gateway-rs/Dockerfile"),
+}
+
+# Services behind an opt-in compose profile. They are never built implicitly
+# (a BPF + aya build is minutes of work nobody wants when XDP is unused);
+# `--force-rebuild xdp-guard` builds one, and the deploy plan warns when its
+# sources changed.
+OPT_IN_SERVICES = {"xdp-guard"}
 
 # Files that trigger a full redeploy (all services) when changed.
 # `.env` is deliberately absent: it is in RSYNC_EXCLUDES (so it is never hashed
@@ -999,6 +1022,13 @@ def _deploy_docker(args: argparse.Namespace) -> int:
             services_to_restart = set()
         else:
             services_to_rebuild, services_to_restart = _map_files_to_services(all_changes)
+            skipped_opt_in = services_to_rebuild & OPT_IN_SERVICES
+            if skipped_opt_in:
+                services_to_rebuild -= OPT_IN_SERVICES
+                print(
+                    f"  Note: {', '.join(sorted(skipped_opt_in))} sources changed. It is opt-in; run with "
+                    "`--force-rebuild xdp-guard` if the `xdp` compose profile is in use."
+                )
 
     # Apply --force-rebuild overrides
     if args.force_rebuild:
@@ -1007,7 +1037,7 @@ def _deploy_docker(args: argparse.Namespace) -> int:
             print("\n  --force-rebuild all: forcing rebuild of all buildable services.")
         else:
             for svc in args.force_rebuild:
-                if svc in BUILDABLE_SERVICES:
+                if svc in BUILDABLE_SERVICES or svc in OPT_IN_SERVICES:
                     services_to_rebuild.add(svc)
                     print(f"\n  --force-rebuild {svc}: forcing rebuild.")
                 else:
@@ -1380,23 +1410,11 @@ def _deploy_swarm(args: argparse.Namespace) -> int:
             if registry:
                 full_name = f"{registry}/{full_name}"
 
-            if service == "api":
-                ctx = str(remote_path)
-                df = "backend/Dockerfile"
-            elif service == "angie":
-                ctx = str(remote_path)
-                df = "angie/Dockerfile"
-            elif service == "policy-agent":
-                ctx = f"{remote_path}/policy-agent"
-                df = "Dockerfile"
-            elif service == "frontend":
-                ctx = f"{remote_path}/frontend"
-                df = "Dockerfile"
-            elif service == "mcp-gateway-rs":
-                ctx = f"{remote_path}/mcp-gateway-rs"
-                df = "Dockerfile"
-            else:
+            spec = SWARM_BUILD_SPECS.get(service)
+            if spec is None:
                 continue
+            rel_ctx, df = spec
+            ctx = str(remote_path) if rel_ctx == "." else f"{remote_path}/{rel_ctx}"
 
             print(f"\n  Building {full_name}...")
             build_cmd = f"docker build -t {shlex.quote(full_name)} -f {shlex.quote(df)} {shlex.quote(ctx)}"

@@ -1,0 +1,1228 @@
+//! XDP host-defense mirror.
+//!
+//! The `xdp-guard` sidecar loads and pins the XDP program; this module is the
+//! *only* policy-agent code that touches the pinned maps. It mirrors three
+//! things into them:
+//!
+//! * IP bans (agent bans, shared-state bans, IP-keyed rate-limit trips),
+//! * JA4T bans (shared-state bans, JA4T-keyed rate limits, JA4T lists),
+//! * static CIDR denies from Network lists.
+//!
+//! Design rules:
+//!
+//! * **One writer.** A dedicated thread owns the [`XdpMaps`] handle. Request
+//!   paths only `try_send` into a bounded queue; a full queue bumps an
+//!   overflow counter and schedules a full reconcile, so a ban flood never
+//!   blocks a request and never loses a ban for long.
+//! * **State, not events, is the truth.** Every mutation is also applied
+//!   incrementally, but a periodic reconcile rebuilds the desired set from
+//!   [`BanTables`] and converges the kernel maps to it. That heals dropped
+//!   queue items, sidecar restarts (changed map identity) and map recreation.
+//! * **Fail open.** Missing sidecar, missing bpffs or any map error only
+//!   produces status — requests are unaffected.
+//! * **Dynamic entries only.** Everything written carries `FLAG_DYNAMIC`;
+//!   baseline (allowlist) entries owned by the loader are never touched.
+//! * **Direct peers only.** IP bans are mirrored only when the bundle says
+//!   `mirror_ip_bans` (the backend clears it when `restore_client_ip` makes
+//!   `src-ip` a header-derived address), and never for loopback, link-local,
+//!   multicast or unspecified addresses.
+
+use std::collections::HashMap;
+use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{sync_channel, RecvTimeoutError, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use arc_swap::ArcSwap;
+use corex_xdp::{
+    ip_key, ja4t, Config, Ja4tKey, MapSource, XdpMaps, MAP_BAN_V4, MAP_BAN_V6, REASON_FEED,
+    STAT_NAMES,
+};
+use corex_xdp::{NetSet, Val};
+use dashmap::DashMap;
+use ipnet::IpNet;
+use serde_json::{json, Value};
+use tracing::{info, warn};
+
+use crate::config::{ListKind, PolicyBundle, XdpCfg, XdpMode};
+use crate::modules::bans::{BanObserver, BanTables};
+
+/// Bounded work queue between request paths and the writer thread.
+pub const QUEUE_CAP: usize = 4096;
+/// Idle wake-up of the writer (timers, availability probe).
+const TICK: Duration = Duration::from_secs(1);
+/// How often to probe for a sidecar that is not there yet / went away.
+const PROBE_EVERY: Duration = Duration::from_secs(10);
+const PRUNE_EVERY: Duration = Duration::from_secs(60);
+/// Minimum spacing between overflow-triggered full reconciles.
+const OVERFLOW_RECONCILE_GAP: Duration = Duration::from_secs(2);
+
+type SourceFactory = Box<dyn Fn() -> Option<Box<dyn MapSource>> + Send + Sync>;
+
+// ---------------------------------------------------------------------------
+// Desired static state derived from a bundle
+// ---------------------------------------------------------------------------
+
+/// The static (bundle-derived) half of the desired kernel state.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Applied {
+    pub cfg: XdpCfg,
+    /// Deny CIDRs from `cfg.cidr_lists`.
+    pub nets: Vec<IpNet>,
+    /// Deny fingerprints from `cfg.ja4t_lists`.
+    pub ja4ts: Vec<Ja4tKey>,
+    /// List rows refused (unparsable, too broad, or over the entry budget).
+    pub skipped: usize,
+}
+
+/// A deny prefix this short would black-hole a large part of the internet;
+/// feeds that contain one are almost certainly wrong, so the row is skipped.
+fn too_broad(net: &IpNet) -> bool {
+    match net {
+        IpNet::V4(n) => n.prefix_len() < 8,
+        IpNet::V6(n) => n.prefix_len() < 16,
+    }
+}
+
+/// Addresses that must never be mirrored as source bans.
+pub fn edge_safe_ip(ip: IpAddr) -> bool {
+    let ip = match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4),
+        v4 => v4,
+    };
+    if ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() {
+        return false;
+    }
+    match ip {
+        IpAddr::V4(a) => !(a.is_link_local() || a.is_broadcast()),
+        IpAddr::V6(a) => (a.segments()[0] & 0xffc0) != 0xfe80,
+    }
+}
+
+impl Applied {
+    pub fn from_bundle(bundle: &PolicyBundle) -> Self {
+        let cfg = bundle.xdp.clone();
+        let mut out = Applied {
+            cfg: cfg.clone(),
+            ..Default::default()
+        };
+        if !cfg.enabled {
+            return out;
+        }
+        let budget = cfg.max_list_entries;
+        let mut seen_nets = std::collections::HashSet::new();
+        let mut seen_ja4t = std::collections::HashSet::new();
+        for (key, list) in &bundle.lists {
+            let name = list.name.as_ref().unwrap_or(key);
+            match list.kind {
+                ListKind::Network if cfg.cidr_lists.iter().any(|n| n == name) => {
+                    for e in &list.entries {
+                        let e = e.trim();
+                        let net = e
+                            .parse::<IpNet>()
+                            .ok()
+                            .or_else(|| e.parse::<IpAddr>().ok().map(IpNet::from))
+                            .map(|n| n.trunc());
+                        match net {
+                            Some(n) if !too_broad(&n) && edge_safe_net(&n) => {
+                                if seen_nets.len() >= budget && !seen_nets.contains(&n) {
+                                    out.skipped += 1;
+                                } else {
+                                    seen_nets.insert(n);
+                                }
+                            }
+                            _ => out.skipped += 1,
+                        }
+                    }
+                }
+                ListKind::Ja4t if cfg.ja4t_lists.iter().any(|n| n == name) => {
+                    for e in &list.entries {
+                        match ja4t::parse(e.trim()) {
+                            Ok(k) => {
+                                if seen_ja4t.len() >= budget && !seen_ja4t.contains(&k) {
+                                    out.skipped += 1;
+                                } else {
+                                    seen_ja4t.insert(k);
+                                }
+                            }
+                            Err(_) => out.skipped += 1,
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        out.nets = seen_nets.into_iter().collect();
+        out.nets.sort();
+        out.ja4ts = seen_ja4t.into_iter().collect();
+        out.ja4ts.sort();
+        out
+    }
+}
+
+fn edge_safe_net(n: &IpNet) -> bool {
+    // A deny prefix that covers loopback/link-local/multicast is a mistake.
+    let net_ip = n.network();
+    edge_safe_ip(net_ip)
+}
+
+// ---------------------------------------------------------------------------
+// Shared status / counters
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct Counters {
+    queued: AtomicU64,
+    overflow: AtomicU64,
+    applied: AtomicU64,
+    errors: AtomicU64,
+    reconciles: AtomicU64,
+    deduped: AtomicU64,
+}
+
+#[derive(Debug, Clone, Default)]
+struct Snapshot {
+    /// Maps reachable at the last probe.
+    available: bool,
+    /// Writer has applied a config with `enabled`.
+    active: bool,
+    last_error: Option<String>,
+    last_reconcile_unix: u64,
+    last_report: Option<Value>,
+    stats: Vec<(String, u64, u64)>,
+    occupancy: Vec<(String, u32, u32)>,
+    mirrored_ips: usize,
+    mirrored_ja4t: usize,
+    mirrored_nets: usize,
+    skipped_list_rows: usize,
+}
+
+struct Shared {
+    counters: Counters,
+    snap: Mutex<Snapshot>,
+    /// Set by request paths when the queue overflowed.
+    dirty: AtomicBool,
+}
+
+enum Op {
+    BanIp(IpAddr, Duration),
+    UnbanIp(IpAddr),
+    BanJa4t(Ja4tKey, Duration),
+    /// Rebuild from `BanTables` (clear-all, unban storms).
+    Reconcile,
+    Configure(Box<Applied>),
+}
+
+// ---------------------------------------------------------------------------
+// Mirror (request-path facade)
+// ---------------------------------------------------------------------------
+
+pub struct XdpMirror {
+    cfg: ArcSwap<XdpCfg>,
+    shared: Arc<Shared>,
+    tx: OnceLock<SyncSender<Op>>,
+    factory: SourceFactory,
+    bans: Weak<BanTables>,
+    /// Last fan-out deadline per banned address: hydration re-applies central
+    /// records constantly, which must not become a map write per record.
+    seen: DashMap<String, Instant>,
+    status_file: Option<String>,
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+impl XdpMirror {
+    /// Production wiring: pinned maps under `POLICY_AGENT_XDP_PIN_DIR`
+    /// (default `/sys/fs/bpf/corex-xdp`; `off` disables), sidecar status from
+    /// `POLICY_AGENT_XDP_STATUS_FILE`.
+    pub fn from_env(bans: &Arc<BanTables>) -> Arc<Self> {
+        let dir =
+            std::env::var("POLICY_AGENT_XDP_PIN_DIR").unwrap_or_else(|_| corex_xdp::PIN_DIR.into());
+        let status_file = std::env::var("POLICY_AGENT_XDP_STATUS_FILE")
+            .ok()
+            .filter(|s| !s.is_empty());
+        let factory: SourceFactory = if dir == "off" {
+            Box::new(|| None)
+        } else {
+            linux_factory(dir)
+        };
+        Self::with_factory(bans, factory, status_file)
+    }
+
+    /// Tests inject an in-memory source.
+    pub fn with_source(
+        bans: &Arc<BanTables>,
+        make: impl Fn() -> Box<dyn MapSource> + Send + Sync + 'static,
+    ) -> Arc<Self> {
+        Self::with_factory(bans, Box::new(move || Some(make())), None)
+    }
+
+    fn with_factory(
+        bans: &Arc<BanTables>,
+        factory: SourceFactory,
+        status_file: Option<String>,
+    ) -> Arc<Self> {
+        let me = Arc::new(Self {
+            cfg: ArcSwap::from_pointee(XdpCfg::default()),
+            shared: Arc::new(Shared {
+                counters: Counters::default(),
+                snap: Mutex::new(Snapshot::default()),
+                dirty: AtomicBool::new(false),
+            }),
+            tx: OnceLock::new(),
+            factory,
+            bans: Arc::downgrade(bans),
+            seen: DashMap::new(),
+            status_file,
+        });
+        bans.set_observer(me.clone());
+        me
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.cfg.load().enabled
+    }
+
+    /// True when an IP-keyed rate-limit trip should be mirrored at the edge.
+    pub fn wants_rate_ip_bans(&self) -> bool {
+        let c = self.cfg.load();
+        c.enabled && c.mirror_ip_bans && c.mirror_rate_bans
+    }
+
+    /// True when a JA4T-keyed trip should be mirrored.
+    pub fn wants_ja4t_bans(&self) -> bool {
+        let c = self.cfg.load();
+        c.enabled && c.ja4t_mode != XdpMode::Off && c.mirror_rate_bans
+    }
+
+    /// Install a new bundle-derived desired state (start/SIGHUP).
+    pub fn apply(self: &Arc<Self>, applied: Applied) {
+        let was = self.cfg.load().enabled;
+        self.cfg.store(Arc::new(applied.cfg.clone()));
+        if !applied.cfg.enabled && !was {
+            return; // never started, nothing to undo
+        }
+        if let Some(tx) = self.ensure_worker() {
+            // Configure must not be dropped: block briefly if the queue is
+            // momentarily full (the writer drains it quickly).
+            if tx.send(Op::Configure(Box::new(applied))).is_err() {
+                warn!("xdp writer is gone; configuration not applied");
+            }
+        }
+    }
+
+    fn ensure_worker(self: &Arc<Self>) -> Option<&SyncSender<Op>> {
+        if let Some(tx) = self.tx.get() {
+            return Some(tx);
+        }
+        let (tx, rx) = sync_channel::<Op>(QUEUE_CAP);
+        if self.tx.set(tx).is_err() {
+            return self.tx.get();
+        }
+        let shared = self.shared.clone();
+        let bans = self.bans.clone();
+        let factory_src = (self.factory)();
+        let spawned = std::thread::Builder::new()
+            .name("xdp-mirror".into())
+            .spawn(move || {
+                let mut w = Worker::new(factory_src, shared, bans);
+                w.run(rx);
+            });
+        if let Err(e) = spawned {
+            warn!("cannot start xdp writer thread: {e}");
+        }
+        self.tx.get()
+    }
+
+    fn send(&self, op: Op) {
+        let Some(tx) = self.tx.get() else { return };
+        match tx.try_send(op) {
+            Ok(()) => {
+                self.shared.counters.queued.fetch_add(1, Ordering::Relaxed);
+            }
+            Err(TrySendError::Full(_)) => {
+                self.shared
+                    .counters
+                    .overflow
+                    .fetch_add(1, Ordering::Relaxed);
+                self.shared.dirty.store(true, Ordering::Relaxed);
+            }
+            Err(TrySendError::Disconnected(_)) => {}
+        }
+    }
+
+    /// True when `key` was already fanned out with an equal or later deadline.
+    fn recently_sent(&self, key: String, ttl: Duration) -> bool {
+        let deadline = Instant::now() + ttl;
+        if let Some(old) = self.seen.get(&key) {
+            if *old > Instant::now() && deadline <= *old + Duration::from_secs(1) {
+                self.shared.counters.deduped.fetch_add(1, Ordering::Relaxed);
+                return true;
+            }
+        }
+        self.seen.insert(key, deadline);
+        false
+    }
+
+    /// Housekeeping (called from the agent's periodic sweep).
+    pub fn sweep(&self) {
+        let now = Instant::now();
+        self.seen.retain(|_, d| *d > now);
+    }
+
+    /// Status document for `/debug/xdp`.
+    pub fn status_json(&self) -> Value {
+        let cfg = self.cfg.load_full();
+        let snap = self
+            .shared
+            .snap
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_default();
+        let c = &self.shared.counters;
+        let sidecar = self
+            .status_file
+            .as_deref()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok());
+        let stats: Value = snap
+            .stats
+            .iter()
+            .map(|(n, p, b)| (n.clone(), json!({"packets": p, "bytes": b})))
+            .collect::<serde_json::Map<_, _>>()
+            .into();
+        json!({
+            "enabled": cfg.enabled,
+            "active": snap.active,
+            "available": snap.available,
+            "platform_supported": cfg!(target_os = "linux"),
+            "mode": mode_name(cfg.mode),
+            "ja4t_mode": mode_name(cfg.ja4t_mode),
+            "ports": cfg.ports,
+            "mirror_ip_bans": cfg.mirror_ip_bans,
+            "mirror_rate_bans": cfg.mirror_rate_bans,
+            "max_ttl_secs": cfg.max_ttl_secs,
+            "last_error": snap.last_error,
+            "last_reconcile_unix": snap.last_reconcile_unix,
+            "last_report": snap.last_report,
+            "mirrored": {
+                "ips": snap.mirrored_ips,
+                "ja4t": snap.mirrored_ja4t,
+                "cidrs": snap.mirrored_nets,
+                "skipped_list_rows": snap.skipped_list_rows,
+            },
+            "queue": {
+                "capacity": QUEUE_CAP,
+                "queued": c.queued.load(Ordering::Relaxed),
+                "overflow": c.overflow.load(Ordering::Relaxed),
+                "applied": c.applied.load(Ordering::Relaxed),
+                "errors": c.errors.load(Ordering::Relaxed),
+                "reconciles": c.reconciles.load(Ordering::Relaxed),
+                "deduped": c.deduped.load(Ordering::Relaxed),
+            },
+            "stats": stats,
+            "occupancy": snap.occupancy.iter()
+                .map(|(n, u, m)| json!({"map": n, "used": u, "capacity": m}))
+                .collect::<Vec<_>>(),
+            "sidecar": sidecar,
+        })
+    }
+
+    /// Whether `ip` is currently held in the kernel ban maps (Zones viewer).
+    /// Cheap approximation from the mirror's fan-out table; the authoritative
+    /// answer is the kernel map, reported by `/debug/xdp`.
+    pub fn is_mirrored_ip(&self, ip: &IpAddr) -> bool {
+        let c = self.cfg.load();
+        c.enabled
+            && c.mirror_ip_bans
+            && edge_safe_ip(*ip)
+            && self
+                .seen
+                .get(&format!("ip:{ip}"))
+                .is_some_and(|d| *d > Instant::now())
+    }
+}
+
+fn mode_name(m: XdpMode) -> &'static str {
+    match m {
+        XdpMode::Off => "off",
+        XdpMode::Monitor => "monitor",
+        XdpMode::Enforce => "enforce",
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_factory(dir: String) -> SourceFactory {
+    Box::new(move || {
+        Some(Box::new(corex_xdp::bpf::PinnedSource::new(dir.clone())) as Box<dyn MapSource>)
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn linux_factory(_dir: String) -> SourceFactory {
+    Box::new(|| None)
+}
+
+impl BanObserver for XdpMirror {
+    fn ip_banned(&self, ip: IpAddr, ttl: Duration) {
+        let c = self.cfg.load();
+        if !c.enabled || !c.mirror_ip_bans || !edge_safe_ip(ip) {
+            return;
+        }
+        let ttl = ttl.min(Duration::from_secs(c.max_ttl_secs.max(1)));
+        if ttl.is_zero() || self.recently_sent(format!("ip:{ip}"), ttl) {
+            return;
+        }
+        self.send(Op::BanIp(ip, ttl));
+    }
+
+    fn ip_unbanned(&self, ip: IpAddr) {
+        self.seen.remove(&format!("ip:{ip}"));
+        if self.cfg.load().enabled {
+            self.send(Op::UnbanIp(ip));
+        }
+    }
+
+    fn ja4t_banned(&self, fingerprint: &str, ttl: Duration) {
+        let c = self.cfg.load();
+        if !c.enabled || c.ja4t_mode == XdpMode::Off {
+            return;
+        }
+        let Ok(key) = ja4t::parse(fingerprint) else {
+            return;
+        };
+        let ttl = ttl.min(Duration::from_secs(c.max_ttl_secs.max(1)));
+        if ttl.is_zero() || self.recently_sent(format!("ja4t:{fingerprint}"), ttl) {
+            return;
+        }
+        self.send(Op::BanJa4t(key, ttl));
+    }
+
+    fn cleared(&self) {
+        self.seen.clear();
+        if self.cfg.load().enabled {
+            self.send(Op::Reconcile);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Writer thread
+// ---------------------------------------------------------------------------
+
+struct Worker {
+    maps: Option<XdpMaps>,
+    shared: Arc<Shared>,
+    bans: Weak<BanTables>,
+    applied: Applied,
+    active: bool,
+    available: bool,
+    last_reconcile: Option<Instant>,
+    last_probe: Instant,
+    last_prune: Instant,
+}
+
+impl Worker {
+    fn new(src: Option<Box<dyn MapSource>>, shared: Arc<Shared>, bans: Weak<BanTables>) -> Self {
+        let maps = src.map(|s| XdpMaps::new(s, Duration::from_secs(86400)));
+        if maps.is_none() {
+            if let Ok(mut s) = shared.snap.lock() {
+                s.last_error =
+                    Some("XDP map access is not supported on this platform or is disabled".into());
+            }
+        }
+        Self {
+            maps,
+            shared,
+            bans,
+            applied: Applied::default(),
+            active: false,
+            available: false,
+            last_reconcile: None,
+            last_probe: Instant::now(),
+            last_prune: Instant::now(),
+        }
+    }
+
+    fn run(&mut self, rx: std::sync::mpsc::Receiver<Op>) {
+        loop {
+            match rx.recv_timeout(TICK) {
+                Ok(op) => self.handle(op),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+            self.tick();
+        }
+        info!("xdp mirror writer stopped");
+    }
+
+    fn set_error(&self, e: Option<String>) {
+        if let Ok(mut s) = self.shared.snap.lock() {
+            s.last_error = e;
+        }
+    }
+
+    fn fail(&mut self, ctx: &str, e: &std::io::Error) {
+        self.shared.counters.errors.fetch_add(1, Ordering::Relaxed);
+        self.set_error(Some(format!("{ctx}: {e}")));
+        if let Some(m) = self.maps.as_mut() {
+            m.invalidate();
+        }
+    }
+
+    fn handle(&mut self, op: Op) {
+        match op {
+            Op::Configure(applied) => {
+                self.configure(*applied);
+            }
+            Op::Reconcile => {
+                if self.active {
+                    self.reconcile();
+                }
+            }
+            _ if !self.active => {}
+            Op::BanIp(ip, ttl) => {
+                let Some(m) = self.maps.as_mut() else { return };
+                match m.ban_ip(ip, ttl, corex_xdp::REASON_BAN) {
+                    Ok(()) => {
+                        self.shared.counters.applied.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Err(e) => self.fail("ban_ip", &e),
+                }
+            }
+            Op::UnbanIp(ip) => self.unban_ip(ip),
+            Op::BanJa4t(key, ttl) => {
+                let monitor = self.applied.cfg.ja4t_mode != XdpMode::Enforce;
+                let Some(m) = self.maps.as_mut() else { return };
+                match m.ban_ja4t(&key, ttl, monitor) {
+                    Ok(()) => {
+                        self.shared.counters.applied.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Err(e) => self.fail("ban_ja4t", &e),
+                }
+            }
+        }
+    }
+
+    /// Remove one address, but only if the mirror wrote it (dynamic flag).
+    fn unban_ip(&mut self, ip: IpAddr) {
+        let Some(m) = self.maps.as_mut() else { return };
+        let name = if ip.is_ipv4() { MAP_BAN_V4 } else { MAP_BAN_V6 };
+        let key = ip_key(ip);
+        let res = m.raw_map(name).and_then(|map| match map.lookup(&key)? {
+            Some(v) if Val::from_bytes(&v).is_some_and(|v| v.is_dynamic()) => {
+                map.delete(&key).map(|_| ())
+            }
+            _ => Ok(()),
+        });
+        match res {
+            Ok(()) => {
+                self.shared.counters.applied.fetch_add(1, Ordering::Relaxed);
+            }
+            Err(e) => self.fail("unban_ip", &e),
+        }
+    }
+
+    fn configure(&mut self, applied: Applied) {
+        let was_active = self.active;
+        let enabled = applied.cfg.enabled;
+        self.applied = applied;
+        if let Some(m) = self.maps.as_mut() {
+            m.set_max_ttl(Duration::from_secs(self.applied.cfg.max_ttl_secs.max(1)));
+        }
+        if !enabled {
+            self.active = false;
+            if was_active {
+                self.teardown();
+            }
+            if let Ok(mut s) = self.shared.snap.lock() {
+                s.active = false;
+            }
+            return;
+        }
+        self.active = true;
+        if let Ok(mut s) = self.shared.snap.lock() {
+            s.active = true;
+        }
+        self.reconcile();
+    }
+
+    /// Master switch turned off: remove what we mirrored and stand the
+    /// program down (it keeps running; it just passes everything).
+    fn teardown(&mut self) {
+        let Some(m) = self.maps.as_mut() else { return };
+        let res = (|| -> std::io::Result<()> {
+            m.clear_dynamic()?;
+            if let Some(mut cfg) = m.read_config()? {
+                cfg.enabled = false;
+                m.write_config(cfg)?;
+            }
+            Ok(())
+        })();
+        if let Err(e) = res {
+            self.fail("teardown", &e);
+        }
+    }
+
+    fn tick(&mut self) {
+        if !self.active {
+            return;
+        }
+        let now = Instant::now();
+        let overflowed = self.shared.dirty.swap(false, Ordering::Relaxed);
+        let interval = Duration::from_secs(self.applied.cfg.reconcile_secs.max(5));
+        let due = self
+            .last_reconcile
+            .is_none_or(|t| now.duration_since(t) >= interval);
+        let gap_ok = self
+            .last_reconcile
+            .is_none_or(|t| now.duration_since(t) >= OVERFLOW_RECONCILE_GAP);
+        // Cheap liveness probe (two stat calls): notices the sidecar going
+        // away, coming back, or re-creating a map (new identity).
+        let mut changed = false;
+        if now.duration_since(self.last_probe) >= PROBE_EVERY || self.available {
+            self.last_probe = now;
+            if let Some(m) = self.maps.as_mut() {
+                let up = m.available();
+                changed = up != self.available || m.take_reopened();
+            }
+        }
+        if due || changed || (overflowed && gap_ok) {
+            self.reconcile();
+        } else if overflowed {
+            self.shared.dirty.store(true, Ordering::Relaxed);
+        }
+        if now.duration_since(self.last_prune) >= PRUNE_EVERY {
+            self.last_prune = now;
+            if let Some(m) = self.maps.as_mut() {
+                if let Err(e) = m.prune_expired() {
+                    self.fail("prune", &e);
+                }
+            }
+        }
+    }
+
+    /// Converge the kernel maps to the desired state.
+    fn reconcile(&mut self) {
+        self.last_reconcile = Some(Instant::now());
+        self.last_probe = Instant::now();
+        self.shared
+            .counters
+            .reconciles
+            .fetch_add(1, Ordering::Relaxed);
+        let cfg = self.applied.cfg.clone();
+        let bans = self.bans.upgrade();
+        let Some(m) = self.maps.as_mut() else {
+            return;
+        };
+        if !m.available() {
+            self.available = false;
+            if let Ok(mut s) = self.shared.snap.lock() {
+                s.available = false;
+                s.last_error = Some("xdp-guard maps are not pinned (sidecar not running?)".into());
+            }
+            return;
+        }
+        let was_unavailable = !self.available;
+        self.available = true;
+        let mut report = json!({});
+        let mut first_err: Option<String> = None;
+
+        // Kernel-side config is owned by the agent once it is enabled.
+        let want = Config {
+            enabled: true,
+            ip_mode: cfg.mode.kernel(),
+            cidr_mode: cfg.mode.kernel(),
+            ja4t_mode: cfg.ja4t_mode.kernel(),
+            sample_rate: cfg.sample_rate,
+            initialized: true,
+        };
+        match m.read_config() {
+            Ok(cur) if cur == Some(want) => {}
+            Ok(_) => {
+                if let Err(e) = m.write_config(want) {
+                    report["config"] = json!({"error": e.to_string()});
+                    first_err.get_or_insert(format!("config: {e}"));
+                }
+            }
+            Err(e) => {
+                first_err.get_or_insert(format!("config: {e}"));
+            }
+        }
+        note(
+            "ports",
+            m.sync_ports(&cfg.ports),
+            &mut report,
+            &mut first_err,
+        );
+
+        // IP bans.
+        let ips: Vec<(IpAddr, Duration)> = if cfg.mirror_ip_bans {
+            bans.as_ref()
+                .map(|b| b.active_edge_ips())
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|(ip, _)| edge_safe_ip(*ip))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let mirrored_ips = ips.len();
+        note("ip_bans", m.sync_ip_bans(&ips), &mut report, &mut first_err);
+
+        // JA4T: dynamic bans + list entries.
+        let monitor = cfg.ja4t_mode != XdpMode::Enforce;
+        let mut ja4: HashMap<Ja4tKey, Duration> = HashMap::new();
+        if cfg.ja4t_mode != XdpMode::Off {
+            if let Some(b) = bans.as_ref() {
+                for (fp, secs) in b.active_ja4ts() {
+                    if let Ok(k) = ja4t::parse(&fp) {
+                        ja4.insert(k, Duration::from_secs(u64::from(secs)));
+                    }
+                }
+            }
+            let list_ttl = Duration::from_secs(cfg.max_ttl_secs.max(1));
+            for k in &self.applied.ja4ts {
+                let e = ja4.entry(*k).or_default();
+                *e = (*e).max(list_ttl);
+            }
+        }
+        let desired: Vec<(Ja4tKey, Duration, bool)> =
+            ja4.into_iter().map(|(k, t)| (k, t, monitor)).collect();
+        let mirrored_ja4t = desired.len();
+        note(
+            "ja4t",
+            m.sync_ja4t_bans(&desired),
+            &mut report,
+            &mut first_err,
+        );
+
+        // CIDR denies.
+        let nets: &[IpNet] = if cfg.mode == XdpMode::Off {
+            &[]
+        } else {
+            &self.applied.nets
+        };
+        let mirrored_nets = nets.len();
+        note(
+            "cidr",
+            m.sync_nets(NetSet::Cidr, nets, 0, REASON_FEED),
+            &mut report,
+            &mut first_err,
+        );
+
+        let stats = m.read_stats().ok().map(|s| {
+            s.iter()
+                .enumerate()
+                .map(|(i, v)| (STAT_NAMES[i].to_string(), v.packets, v.bytes))
+                .collect::<Vec<_>>()
+        });
+        let occupancy = m.occupancy().ok().map(|o| {
+            o.into_iter()
+                .map(|(n, u, c)| (n.to_string(), u, c))
+                .collect::<Vec<_>>()
+        });
+
+        if let Ok(mut s) = self.shared.snap.lock() {
+            s.available = true;
+            s.active = true;
+            s.last_reconcile_unix = unix_now();
+            s.last_report = Some(report);
+            s.mirrored_ips = mirrored_ips;
+            s.mirrored_ja4t = mirrored_ja4t;
+            s.mirrored_nets = mirrored_nets;
+            s.skipped_list_rows = self.applied.skipped;
+            if let Some(st) = stats {
+                s.stats = st;
+            }
+            if let Some(o) = occupancy {
+                s.occupancy = o;
+            }
+            s.last_error = first_err.clone();
+        }
+        if first_err.is_some() {
+            self.shared.counters.errors.fetch_add(1, Ordering::Relaxed);
+        }
+        if was_unavailable {
+            info!("xdp-guard maps reachable; mirrored {mirrored_ips} ip / {mirrored_ja4t} ja4t / {mirrored_nets} cidr entries");
+        }
+    }
+}
+
+fn note(
+    what: &str,
+    r: std::io::Result<corex_xdp::SyncReport>,
+    report: &mut Value,
+    first_err: &mut Option<String>,
+) {
+    match r {
+        Ok(r) => {
+            report[what] = json!({"added": r.added, "updated": r.updated, "removed": r.removed, "errors": r.errors});
+            if r.errors > 0 && first_err.is_none() {
+                *first_err = Some(format!("{what}: {}", r.last_error.unwrap_or_default()));
+            }
+        }
+        Err(e) => {
+            report[what] = json!({"error": e.to_string()});
+            if first_err.is_none() {
+                *first_err = Some(format!("{what}: {e}"));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use corex_xdp::mem::MemSource;
+    use corex_xdp::{MODE_ENFORCE, MODE_MONITOR};
+    use std::net::Ipv4Addr;
+
+    const GOLDEN: &str = "64240_2-4-8-1-3_1460_7";
+
+    fn cfg_on() -> XdpCfg {
+        XdpCfg {
+            enabled: true,
+            mode: XdpMode::Enforce,
+            ja4t_mode: XdpMode::Monitor,
+            ports: vec![80, 443, 22],
+            reconcile_secs: 5,
+            ..XdpCfg::default()
+        }
+    }
+
+    fn setup(cfg: XdpCfg) -> (Arc<BanTables>, Arc<XdpMirror>, MemSource) {
+        let bans = Arc::new(BanTables::default());
+        let mem = MemSource::new();
+        let m2 = mem.clone();
+        let mirror = XdpMirror::with_source(&bans, move || Box::new(m2.clone()));
+        mirror.apply(Applied {
+            cfg,
+            ..Default::default()
+        });
+        (bans, mirror, mem)
+    }
+
+    /// Poll until `f` is true (the writer is a thread).
+    fn wait_for(mut f: impl FnMut() -> bool) {
+        for _ in 0..400 {
+            if f() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("condition not reached in time");
+    }
+
+    fn count(mem: &MemSource, name: &str) -> usize {
+        mem.dump(name).len()
+    }
+
+    fn ip(a: u8, b: u8, c: u8, d: u8) -> IpAddr {
+        IpAddr::V4(Ipv4Addr::new(a, b, c, d))
+    }
+
+    #[test]
+    fn edge_safe_ip_rejects_special_addresses() {
+        assert!(!edge_safe_ip(ip(127, 0, 0, 1)));
+        assert!(!edge_safe_ip(ip(0, 0, 0, 0)));
+        assert!(!edge_safe_ip(ip(169, 254, 1, 1)));
+        assert!(!edge_safe_ip(ip(224, 0, 0, 1)));
+        assert!(!edge_safe_ip("::1".parse().unwrap()));
+        assert!(!edge_safe_ip("fe80::1".parse().unwrap()));
+        assert!(!edge_safe_ip("::ffff:127.0.0.1".parse().unwrap()));
+        assert!(edge_safe_ip(ip(203, 0, 113, 9)));
+        assert!(edge_safe_ip("2001:db8::1".parse().unwrap()));
+    }
+
+    #[test]
+    fn config_and_ports_are_written_on_configure() {
+        let (_bans, mirror, mem) = setup(cfg_on());
+        wait_for(|| count(&mem, corex_xdp::MAP_GUARD_PORTS) == 2);
+        let cfgb = mem.dump(corex_xdp::MAP_CONFIG);
+        let c = Config::from_bytes(&cfgb[0].1).unwrap();
+        assert!(c.enabled && c.initialized);
+        assert_eq!(c.ip_mode, MODE_ENFORCE);
+        assert_eq!(c.ja4t_mode, MODE_MONITOR);
+        // port 22 is never guarded
+        let ports = mem.dump(corex_xdp::MAP_GUARD_PORTS);
+        assert!(ports
+            .iter()
+            .all(|(k, _)| u16::from_ne_bytes([k[0], k[1]]) != 22));
+        assert!(mirror.status_json()["enabled"].as_bool().unwrap());
+    }
+
+    #[test]
+    fn ip_ban_is_mirrored_and_unban_removes_it() {
+        let (bans, _mirror, mem) = setup(cfg_on());
+        bans.ban_ip(ip(198, 51, 100, 7), Duration::from_secs(600));
+        wait_for(|| count(&mem, MAP_BAN_V4) == 1);
+        bans.unban_ip(&ip(198, 51, 100, 7));
+        wait_for(|| count(&mem, MAP_BAN_V4) == 0);
+    }
+
+    #[test]
+    fn special_addresses_are_never_mirrored() {
+        let (bans, _mirror, mem) = setup(cfg_on());
+        bans.ban_ip(ip(127, 0, 0, 1), Duration::from_secs(600));
+        bans.ban_ip("fe80::1".parse().unwrap(), Duration::from_secs(600));
+        bans.ban_ip(ip(198, 51, 100, 8), Duration::from_secs(600));
+        wait_for(|| count(&mem, MAP_BAN_V4) == 1);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(count(&mem, MAP_BAN_V4), 1);
+        assert_eq!(count(&mem, MAP_BAN_V6), 0);
+    }
+
+    #[test]
+    fn realip_deployments_do_not_mirror_ip_bans() {
+        let (bans, mirror, mem) = setup(XdpCfg {
+            mirror_ip_bans: false,
+            ..cfg_on()
+        });
+        bans.ban_ip(ip(198, 51, 100, 9), Duration::from_secs(600));
+        bans.ban_edge_ip(ip(198, 51, 100, 10), Duration::from_secs(600));
+        assert!(!mirror.wants_rate_ip_bans());
+        wait_for(|| count(&mem, corex_xdp::MAP_GUARD_PORTS) > 0);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(count(&mem, MAP_BAN_V4), 0);
+    }
+
+    #[test]
+    fn edge_only_bans_mirror_without_agent_level_enforcement() {
+        let (bans, mirror, mem) = setup(cfg_on());
+        assert!(mirror.wants_rate_ip_bans());
+        bans.ban_edge_ip(ip(198, 51, 100, 11), Duration::from_secs(600));
+        wait_for(|| count(&mem, MAP_BAN_V4) == 1);
+        assert!(
+            !bans.is_banned_ip(&ip(198, 51, 100, 11)),
+            "edge bans must not become 403s"
+        );
+    }
+
+    #[test]
+    fn ttl_is_clamped_to_max() {
+        let (bans, _mirror, mem) = setup(XdpCfg {
+            max_ttl_secs: 60,
+            ..cfg_on()
+        });
+        bans.ban_ip(ip(198, 51, 100, 12), Duration::from_secs(86400));
+        wait_for(|| count(&mem, MAP_BAN_V4) == 1);
+        let (_, v) = &mem.dump(MAP_BAN_V4)[0];
+        let val = Val::from_bytes(v).unwrap();
+        // expiry is now_ns + at most 60s (+ slack for the test clock)
+        assert!(
+            val.expires_ns <= 1_000_000_000 + 61_000_000_000,
+            "{}",
+            val.expires_ns
+        );
+        assert!(val.is_dynamic());
+    }
+
+    #[test]
+    fn ja4t_ban_is_mirrored_with_monitor_flag_until_enforced() {
+        let (bans, _m, mem) = setup(cfg_on());
+        assert!(bans.ban_ja4t(GOLDEN, Duration::from_secs(300)));
+        wait_for(|| count(&mem, corex_xdp::MAP_JA4T_BAN) == 1);
+        let (_, v) = &mem.dump(corex_xdp::MAP_JA4T_BAN)[0];
+        let val = Val::from_bytes(v).unwrap();
+        assert!(val.flags & corex_xdp::FLAG_MONITOR != 0);
+        assert!(bans.is_banned_ja4t(GOLDEN));
+        assert!(!bans.ban_ja4t("not-a-fingerprint", Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn ja4t_enforce_mode_clears_monitor_flag() {
+        let (bans, _m, mem) = setup(XdpCfg {
+            ja4t_mode: XdpMode::Enforce,
+            ..cfg_on()
+        });
+        bans.ban_ja4t(GOLDEN, Duration::from_secs(300));
+        wait_for(|| count(&mem, corex_xdp::MAP_JA4T_BAN) == 1);
+        let (_, v) = &mem.dump(corex_xdp::MAP_JA4T_BAN)[0];
+        assert_eq!(
+            Val::from_bytes(v).unwrap().flags & corex_xdp::FLAG_MONITOR,
+            0
+        );
+    }
+
+    #[test]
+    fn clear_all_empties_kernel_bans_but_keeps_list_entries() {
+        let bans = Arc::new(BanTables::default());
+        let mem = MemSource::new();
+        let m2 = mem.clone();
+        let mirror = XdpMirror::with_source(&bans, move || Box::new(m2.clone()));
+        let key = ja4t::parse(GOLDEN).unwrap();
+        mirror.apply(Applied {
+            cfg: cfg_on(),
+            ja4ts: vec![key],
+            ..Default::default()
+        });
+        bans.ban_ip(ip(198, 51, 100, 13), Duration::from_secs(600));
+        wait_for(|| count(&mem, MAP_BAN_V4) == 1 && count(&mem, corex_xdp::MAP_JA4T_BAN) == 1);
+        bans.clear_all();
+        wait_for(|| count(&mem, MAP_BAN_V4) == 0);
+        assert_eq!(
+            count(&mem, corex_xdp::MAP_JA4T_BAN),
+            1,
+            "list-derived entry survives a ban clear"
+        );
+    }
+
+    #[test]
+    fn reconcile_heals_sidecar_restart_and_baseline_entries_survive() {
+        let (bans, _m, mem) = setup(cfg_on());
+        // A baseline (non-dynamic) allow entry owned by the loader.
+        let net: IpNet = "10.0.0.0/8".parse().unwrap();
+        mem.put_raw(
+            corex_xdp::MAP_ALLOW_V4,
+            &corex_xdp::lpm_key(net),
+            &Val {
+                expires_ns: 0,
+                flags: 0,
+                reason: corex_xdp::REASON_BASELINE,
+            }
+            .to_bytes(),
+        );
+        bans.ban_ip(ip(198, 51, 100, 14), Duration::from_secs(600));
+        wait_for(|| count(&mem, MAP_BAN_V4) == 1);
+        // Sidecar restarts: maps are recreated empty (new identity).
+        mem.recreate(MAP_BAN_V4);
+        assert_eq!(count(&mem, MAP_BAN_V4), 0);
+        wait_for(|| count(&mem, MAP_BAN_V4) == 1);
+        assert_eq!(count(&mem, corex_xdp::MAP_ALLOW_V4), 1);
+    }
+
+    #[test]
+    fn cidr_list_is_pushed_and_overbroad_rows_are_skipped() {
+        let mut lists = HashMap::new();
+        lists.insert(
+            "network:feed".to_string(),
+            crate::config::ListCfg {
+                kind: ListKind::Network,
+                name: Some("feed".into()),
+                entries: vec![
+                    "203.0.113.0/24".into(),
+                    "0.0.0.0/0".into(),
+                    "198.51.100.5".into(),
+                    "garbage".into(),
+                    "127.0.0.0/8".into(),
+                ],
+            },
+        );
+        let bundle = PolicyBundle {
+            lists,
+            xdp: XdpCfg {
+                cidr_lists: vec!["feed".into()],
+                ..cfg_on()
+            },
+            ..Default::default()
+        };
+        let applied = Applied::from_bundle(&bundle);
+        assert_eq!(applied.nets.len(), 2);
+        assert_eq!(applied.skipped, 3);
+
+        let bans = Arc::new(BanTables::default());
+        let mem = MemSource::new();
+        let m2 = mem.clone();
+        let mirror = XdpMirror::with_source(&bans, move || Box::new(m2.clone()));
+        mirror.apply(applied);
+        wait_for(|| count(&mem, corex_xdp::MAP_CIDR_V4) == 2);
+        // Dropping the list from the bundle removes the entries again.
+        mirror.apply(Applied {
+            cfg: cfg_on(),
+            ..Default::default()
+        });
+        wait_for(|| count(&mem, corex_xdp::MAP_CIDR_V4) == 0);
+    }
+
+    #[test]
+    fn disabling_removes_mirrored_state_and_stands_the_program_down() {
+        let (bans, mirror, mem) = setup(cfg_on());
+        bans.ban_ip(ip(198, 51, 100, 15), Duration::from_secs(600));
+        wait_for(|| count(&mem, MAP_BAN_V4) == 1);
+        mirror.apply(Applied {
+            cfg: XdpCfg {
+                enabled: false,
+                ..cfg_on()
+            },
+            ..Default::default()
+        });
+        wait_for(|| count(&mem, MAP_BAN_V4) == 0);
+        wait_for(|| {
+            let b = mem.dump(corex_xdp::MAP_CONFIG);
+            b.first()
+                .is_some_and(|(_, v)| !Config::from_bytes(v).unwrap().enabled)
+        });
+        // Further bans are ignored while disabled.
+        bans.ban_ip(ip(198, 51, 100, 16), Duration::from_secs(600));
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(count(&mem, MAP_BAN_V4), 0);
+    }
+
+    #[test]
+    fn disabled_from_the_start_never_touches_maps() {
+        let bans = Arc::new(BanTables::default());
+        let mem = MemSource::new();
+        let m2 = mem.clone();
+        let mirror = XdpMirror::with_source(&bans, move || Box::new(m2.clone()));
+        mirror.apply(Applied {
+            cfg: XdpCfg::default(),
+            ..Default::default()
+        });
+        bans.ban_ip(ip(198, 51, 100, 17), Duration::from_secs(600));
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(count(&mem, MAP_BAN_V4), 0);
+        assert_eq!(count(&mem, corex_xdp::MAP_CONFIG), 0);
+        assert!(mirror.tx.get().is_none(), "no writer thread until enabled");
+    }
+
+    #[test]
+    fn unavailable_sidecar_reports_and_recovers() {
+        let (bans, mirror, mem) = setup(cfg_on());
+        wait_for(|| mirror.status_json()["available"].as_bool().unwrap());
+        mem.set_missing(true);
+        bans.ban_ip(ip(198, 51, 100, 18), Duration::from_secs(600));
+        mirror.send(Op::Reconcile);
+        wait_for(|| {
+            let st = mirror.status_json();
+            !st["available"].as_bool().unwrap() && st["last_error"].is_string()
+        });
+        mem.set_missing(false);
+        mirror.send(Op::Reconcile);
+        wait_for(|| count(&mem, MAP_BAN_V4) == 1 && mirror.status_json()["available"].as_bool().unwrap());
+    }
+
+    #[test]
+    fn queue_overflow_is_counted_and_heals_by_reconcile() {
+        let (bans, mirror, mem) = setup(cfg_on());
+        wait_for(|| mirror.status_json()["available"].as_bool().unwrap());
+        // Simulate overflow by marking dirty and putting the ban only in state.
+        bans.ban_ip(ip(198, 51, 100, 19), Duration::from_secs(600));
+        wait_for(|| count(&mem, MAP_BAN_V4) == 1);
+        mem.recreate(MAP_BAN_V4);
+        mirror
+            .shared
+            .counters
+            .overflow
+            .fetch_add(1, Ordering::Relaxed);
+        mirror.shared.dirty.store(true, Ordering::Relaxed);
+        wait_for(|| count(&mem, MAP_BAN_V4) == 1);
+        assert!(mirror.status_json()["queue"]["overflow"].as_u64().unwrap() >= 1);
+    }
+
+    #[test]
+    fn repeated_hydration_of_the_same_ban_is_deduplicated() {
+        let (bans, mirror, mem) = setup(cfg_on());
+        for _ in 0..50 {
+            bans.ban_ip(ip(198, 51, 100, 20), Duration::from_secs(600));
+        }
+        wait_for(|| count(&mem, MAP_BAN_V4) == 1);
+        let c = &mirror.shared.counters;
+        assert!(c.deduped.load(Ordering::Relaxed) >= 49);
+    }
+}

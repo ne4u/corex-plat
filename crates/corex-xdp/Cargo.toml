@@ -1,0 +1,17 @@
+[package]
+name = "corex-xdp"
+description = "Shared XDP map layout, JA4T key encoding and pinned-map access for xdp-guard and the policy agent"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+ipnet = "2"
+serde = { version = "1", features = ["derive"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+serde_json = "1"
