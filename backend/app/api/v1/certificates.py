@@ -13,16 +13,43 @@ from ...schemas.certificates import (
 )
 from ...services.acme_cas import list_acme_cas
 from ...services.certificates import (
+    RETIRED_KEY_TYPES,
     _clean_acme_output,
+    certificate_storage_conflict,
+    certificate_storage_names,
     delete_cert_files,
     generate_certificate,
     upload_custom_certificate,
+    validate_acme_settings,
+    validate_storage_name,
 )
-from ...services.dns_providers import get_active_acme_client, list_dns_providers
+from ...services.dns_providers import get_active_acme_client, list_dns_providers, validate_dns_credentials
 from ...services.tasks import cancel_task, queue_task
 from ..deps import get_current_user, get_db, rate_limit, require_write
 
 router = APIRouter()
+
+
+def _check_cert_settings(
+    cert: Certificate, db: Session, dns_credentials_changed: bool, previous_key_type: str | None = None
+) -> None:
+    """Raise 400/409 for settings that would fail at issue time or clobber another cert's files."""
+    if cert.key_type in RETIRED_KEY_TYPES and cert.key_type != previous_key_type:
+        replacement = RETIRED_KEY_TYPES[cert.key_type]
+        raise HTTPException(
+            status_code=400, detail=f"Key type {cert.key_type} is no longer supported; use {replacement}"
+        )
+    error = validate_storage_name(cert)
+    if error:
+        raise HTTPException(status_code=400, detail=error)
+    conflict = certificate_storage_conflict(cert, db)
+    if conflict:
+        raise HTTPException(status_code=409, detail=conflict)
+    error = validate_acme_settings(cert)
+    if not error and dns_credentials_changed and cert.provider == "letsencrypt" and cert.dns_provider:
+        error = validate_dns_credentials(cert.dns_provider, cert.dns_credentials or {})
+    if error:
+        raise HTTPException(status_code=400, detail=error)
 
 
 @router.get("/certificates/dns-providers", response_model=DnsProviderResponse)
@@ -108,6 +135,7 @@ def create_cert(
     cert = Certificate(**cert_in.model_dump(exclude={"fullchain", "key", "chain"}))
     if cert.provider == "custom" and not cert.domain:
         cert.domain = cert.name
+    _check_cert_settings(cert, db, dns_credentials_changed=bool(cert_in.dns_credentials))
     db.add(cert)
     db.flush()
     db.refresh(cert)
@@ -139,6 +167,9 @@ def issue_cert(
     cert = db.get(Certificate, cert_id)
     if not cert:
         raise HTTPException(status_code=404, detail="Certificate not found")
+    error = validate_acme_settings(cert, for_issue=True)
+    if error:
+        raise HTTPException(status_code=400, detail=error)
     task_id = queue_task("issue_certificate", {"cert_id": cert_id})
     return {"status": "ok", "message": "Queued for background processing", "task_id": task_id}
 
@@ -182,11 +213,20 @@ def update_cert(
         raise HTTPException(status_code=404, detail="Certificate not found")
     data = c_in.model_dump(exclude_unset=True)
     upload_fields = {"fullchain", "key", "chain"}
-    for k, v in data.items():
-        if k not in upload_fields:
-            setattr(cert, k, v)
-    if cert.provider == "custom" and not cert.domain:
-        cert.domain = cert.name
+    previous_key_type = cert.key_type
+    with db.no_autoflush:
+        for k, v in data.items():
+            if k not in upload_fields:
+                setattr(cert, k, v)
+        if cert.provider == "custom" and not cert.domain:
+            cert.domain = cert.name
+        try:
+            _check_cert_settings(
+                cert, db, dns_credentials_changed="dns_credentials" in data, previous_key_type=previous_key_type
+            )
+        except HTTPException:
+            db.rollback()
+            raise
     if cert.provider == "custom" and (c_in.fullchain or c_in.chain):
         if cert.kind == "ca" and not (c_in.fullchain or c_in.chain):
             raise HTTPException(status_code=400, detail="Custom CA certificate requires a certificate chain")
@@ -208,7 +248,7 @@ def delete_cert(
     cert = db.get(Certificate, cert_id)
     if not cert:
         raise HTTPException(status_code=404, detail="Certificate not found")
-    domain_or_name = cert.domain or cert.name
+    storage_names = certificate_storage_names(cert, db)
     cert_tasks = db.query(Task).filter(Task.task_type == "issue_certificate").all()
     for t in cert_tasks:
         if (t.payload or {}).get("cert_id") == cert_id:
@@ -217,5 +257,6 @@ def delete_cert(
             db.delete(t)
     db.delete(cert)
     db.commit()
-    delete_cert_files(domain_or_name)
+    for name in storage_names:
+        delete_cert_files(name)
     return {"status": "ok"}

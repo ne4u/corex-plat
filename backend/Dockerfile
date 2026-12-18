@@ -2,13 +2,14 @@ FROM python:3.14-alpine
 
 WORKDIR /app
 
-# Pin acme.sh to a specific release (3.1.4) and verify the download instead of
-# piping an unversioned install script directly to a shell.
+# Pin acme.sh to a tagged release (ACME_SH_VERSION, bumped by Renovate) instead
+# of piping an unversioned install script directly to a shell. The tarball is
+# fetched over TLS from GitHub; there is no checksum pin.
 # certbot comes from requirements.txt (pinned + DNS plugins); Alpine's certbot
 # apk would pull in a second system Python. cron is unused — renewals are
 # driven by the app's task loop, and busybox crond is built in if ever needed.
 # tzdata is required for zoneinfo.available_timezones() (Alpine ships none).
-ARG ACME_SH_VERSION=3.1.7
+ARG ACME_SH_VERSION=3.1.8
 RUN apk add --no-cache \
     curl \
     netcat-openbsd \

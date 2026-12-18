@@ -200,6 +200,55 @@ def impacted_images(changed_files: list[str] | None, workflow: str) -> list[str]
     return [image.key for image in IMAGES if image.key in impacted]
 
 
+RUST_WORKSPACES = ("policy-agent", "mcp-gateway-rs")
+
+
+def is_rust_workspace_input(path: str, workspace: str) -> bool:
+    """Inputs to the cargo checks/tests for a Rust workspace.
+
+    Broader than the image-input classifiers: tests, docs-adjacent sources and
+    anything else under the workspace can affect `cargo check`/`cargo test`,
+    so only build output and VCS metadata are ignored.
+    """
+    if is_under(path, f"{workspace}/target") or is_under(path, f"{workspace}/.git"):
+        return False
+    if is_under(path, workspace):
+        return True
+    if workspace == "mcp-gateway-rs":
+        # crates/core/tests/cross_compat.rs shells out to the Python backend's
+        # `app.services.mcp_secrets` (and the Settings it imports), and the
+        # scan crate ports `shared/*_core.py`.
+        return (
+            is_under(path, "backend/app/core")
+            or path == "backend/app/services/mcp_secrets.py"
+            or is_under(path, "shared")
+            or path == "requirements.txt"
+        )
+    return False
+
+
+def impacted_rust_workspaces(changed_files: list[str] | None, workflow: str) -> list[str]:
+    """Return Rust workspaces whose CI checks must run, in stable order.
+
+    changed_files=None fails closed to every workspace.
+    """
+    if changed_files is None:
+        return list(RUST_WORKSPACES)
+
+    impacted: set[str] = set()
+    for raw_path in changed_files:
+        path = raw_path.removeprefix("./")
+        if not path:
+            continue
+        if is_pipeline_input(path, workflow):
+            impacted.update(RUST_WORKSPACES)
+            continue
+        for workspace in RUST_WORKSPACES:
+            if is_rust_workspace_input(path, workspace):
+                impacted.add(workspace)
+    return [ws for ws in RUST_WORKSPACES if ws in impacted]
+
+
 def matrix_rows(impacted_keys: list[str]) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
     impacted = set(impacted_keys)
     build_rows = [image.matrix_entry() for image in IMAGES if image.key in impacted]
@@ -284,10 +333,14 @@ def write_outputs(
     publish_rows: list[dict[str, str]],
     head_sha: str,
     previous_sha: str | None,
+    rust_rows: list[dict[str, str]] | None = None,
 ) -> None:
+    rust_rows = rust_rows or []
     lines = [
         f"any={'true' if impacted_keys else 'false'}",
         f"build_matrix={compact_json(build_rows)}",
+        f"rust_matrix={compact_json(rust_rows)}",
+        f"any_rust={'true' if rust_rows else 'false'}",
         f"publish_matrix={compact_json(publish_rows)}",
         f"short_sha={head_sha[:12] if valid_sha(head_sha) else ''}",
         f"previous_short_sha={previous_sha[:12] if valid_sha(previous_sha) else ''}",
@@ -311,7 +364,9 @@ def main() -> int:
     changed_files = changed_files_from_git(event_name, payload, head_sha)
     impacted_keys = impacted_images(changed_files, args.workflow)
     build_rows, publish_rows = matrix_rows(impacted_keys)
+    rust_rows = [{"workspace": ws} for ws in impacted_rust_workspaces(changed_files, args.workflow)]
 
+    print(f"Impacted Rust workspaces: {', '.join(r['workspace'] for r in rust_rows) if rust_rows else 'none'}")
     copied_keys = [row["name"] for row in publish_rows if row["action"] == "copy"]
     print(f"Impacted container images: {', '.join(impacted_keys) if impacted_keys else 'none'}")
     print(f"Copy-forward container images: {', '.join(copied_keys) if copied_keys else 'none'}")
@@ -322,6 +377,7 @@ def main() -> int:
         publish_rows,
         head_sha,
         comparison_base(event_name, payload),
+        rust_rows,
     )
     return 0
 

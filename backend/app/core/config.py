@@ -80,6 +80,18 @@ class Settings(BaseSettings):
     # replicates slowly and LE secondary validation reports NXDOMAIN even
     # though public resolvers already see the record.
     ACME_SH_DNS_SLEEP: int = 0
+    # Upper bound (seconds) for a single acme.sh/certbot run, on top of
+    # ACME_SH_DNS_SLEEP. A hung DNS API or CA call is killed after this.
+    ACME_SH_TIMEOUT_SECONDS: int = 1800
+    # ACME account contact used when a certificate has no email of its own.
+    # Empty = register without a contact (ZeroSSL still requires one).
+    ACME_ACCOUNT_EMAIL: str = ""
+    # External Account Binding per CA, keyed by CA short name or directory URL.
+    # EAB is only used when the account for that CA is first registered.
+    # e.g. ACME_EAB='{"google": {"kid": "...", "hmac_key": "..."}}'
+    ACME_EAB: dict[str, dict[str, str]] = {}
+    # certbot account/lineage state. Empty = <CERT_DIR>/.certbot.
+    CERTBOT_CONFIG_DIR: str = ""
 
     # ACME HTTP-01 challenge — HAProxy serves challenge files directly from the
     # shared webroot volume (primary method). The API container fallback is only

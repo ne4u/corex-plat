@@ -161,6 +161,108 @@ def _dispatch_task(task: Task, db) -> None:
         _run_task(task, db)
 
 
+_DROP = object()
+
+
+def _json_safe(value: Any) -> Any:
+    """Task results go into a JSON column: keep JSON values, drop the rest (e.g. ORM objects)."""
+    if isinstance(value, dict):
+        out = {}
+        for k, v in value.items():
+            v = _json_safe(v)
+            if v is not _DROP:
+                out[str(k)] = v
+        return out
+    if isinstance(value, (list, tuple)):
+        return [v for v in (_json_safe(item) for item in value) if v is not _DROP]
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, datetime):
+        return value.isoformat()
+    return _DROP
+
+
+def _renew_and_reload(db) -> dict[str, Any]:
+    """Renew due certificates and activate replacements in Angie.
+
+    In-place renewals keep their paths, so an Angie reload activates them
+    without touching unrelated staged config edits. When a certificate's
+    domain was edited before renewal and its directory changed, we auto-apply
+    ``angie.conf`` if and only if no unrelated config changes are staged;
+    otherwise we report that applying configuration is required.
+    """
+    from .config import cert_path_changes_state, invalidate_config_status
+
+    renew_result = certificates.renew_certificates(db)
+    if renew_result.get("status") != "ok":
+        return renew_result
+    results = renew_result.get("results", [])
+    renewed = [r for r in results if r.get("result", {}).get("status") == "ok"]
+    errors = [r for r in results if r.get("result", {}).get("status") == "error"]
+    skipped = [r for r in results if r.get("result", {}).get("status") == "skipped"]
+    summary = {
+        "renewed": [r["cert"] for r in renewed],
+        "errors": [{"cert": r["cert"], "message": r["result"].get("message")} for r in errors],
+        "skipped": [r["cert"] for r in skipped],
+    }
+    if renewed:
+        path_changed_entries = [r for r in renewed if r["result"].get("path_changed")]
+        dir_swaps = [
+            (r["result"].get("previous_cert_dir"), r["result"].get("cert_dir"))
+            for r in path_changed_entries
+            if r["result"].get("previous_cert_dir") and r["result"].get("cert_dir")
+        ]
+        needs_apply = False
+        can_auto_apply = False
+        if path_changed_entries:
+            invalidate_config_status()
+            if dir_swaps:
+                needs_apply, can_auto_apply = cert_path_changes_state(db, dir_swaps)
+
+        if needs_apply and can_auto_apply:
+            angie.write_config(db, created_by="system", comment="Auto-apply: renewed certificate path update")
+            reload_result = angie.reload_angie()
+            message = (
+                f"Renewed {len(renewed)} certificate(s); applied updated certificate path(s); "
+                f"reload: {reload_result.get('message')}"
+            )
+            if errors:
+                message += f"; failed to renew {len(errors)} certificate(s)"
+            status = "ok" if reload_result.get("status") == "ok" and not errors else "error"
+            return {"status": status, "message": message, "reload_result": reload_result, **summary}
+
+        if needs_apply and not can_auto_apply:
+            pending_apply = [r["cert"] for r in path_changed_entries]
+            reload_result = None
+            if any(r["result"].get("in_place") for r in renewed):
+                reload_result = angie.reload_angie()
+            message = (
+                f"Renewed {len(renewed)} certificate(s), but {', '.join(pending_apply)} changed path while "
+                "other unapplied config changes exist — apply configuration to activate"
+            )
+            if errors:
+                message += f"; failed to renew {len(errors)} certificate(s)"
+            out: dict[str, Any] = {
+                "status": "error",
+                "message": message,
+                "pending_apply": pending_apply,
+                **summary,
+            }
+            if reload_result is not None:
+                out["reload_result"] = reload_result
+            return out
+
+        reload_result = angie.reload_angie()
+        message = f"Renewed {len(renewed)} certificate(s); reload: {reload_result.get('message')}"
+        if errors:
+            message += f"; failed to renew {len(errors)} certificate(s)"
+        status = "ok" if reload_result.get("status") == "ok" and not errors else "error"
+        return {"status": status, "message": message, "reload_result": reload_result, **summary}
+    if errors:
+        return {"status": "error", "message": f"Failed to renew {len(errors)} certificate(s)", **summary}
+    return {"status": "ok", "message": "No certificates due for renewal", **summary}
+
+
 def _run_task(task: Task, db) -> None:
     """Execute the task and update the DB record with the result."""
     # Queue entries can outlive the process that created them. Startup
@@ -202,34 +304,8 @@ def _run_task(task: Task, db) -> None:
                 task.payload.get("snapshot_id"),
                 created_by=task.payload.get("created_by"),
             )
-        elif task.task_type == "renew_certificates":
-            result = certificates.renew_certificates(db)
-        elif task.task_type == "auto_renew":
-            renew_result = certificates.renew_certificates(db)
-            if renew_result.get("status") == "ok":
-                results = renew_result.get("results", [])
-                renewed = [r for r in results if r.get("result", {}).get("status") == "ok"]
-                errors = [r for r in results if r.get("result", {}).get("status") != "ok"]
-                if renewed:
-                    angie.write_config(db)
-                    reload_result = angie.reload_angie()
-                    result = {
-                        "status": reload_result.get("status", "error"),
-                        "message": f"Renewed {len(renewed)} certificate(s); reload: {reload_result.get('message')}",
-                        "renewed": [r["cert"] for r in renewed],
-                        "errors": [r["cert"] for r in errors],
-                        "reload_result": reload_result,
-                    }
-                elif errors:
-                    result = {
-                        "status": "error",
-                        "message": f"Failed to renew {len(errors)} certificate(s)",
-                        "errors": errors,
-                    }
-                else:
-                    result = {"status": "ok", "message": "No certificates due for renewal"}
-            else:
-                result = renew_result
+        elif task.task_type in ("renew_certificates", "auto_renew"):
+            result = _renew_and_reload(db)
         elif task.task_type == "issue_certificate":
             cert_id = (task.payload or {}).get("cert_id")
             # Check if the cert was deleted (cancelled) before we start
@@ -242,14 +318,32 @@ def _run_task(task: Task, db) -> None:
                 return
             cert = db.query(Certificate).filter(Certificate.id == cert_id).first()
             if cert:
+                had_files = certificates.certificate_files_exist(cert)
                 result = certificates.generate_certificate(cert, db)
+                if result.get("status") == "ok" and not _is_cancelled(task.id):
+                    if result.get("path_changed"):
+                        from .config import invalidate_config_status
+
+                        invalidate_config_status()
+                        if had_files:
+                            result["message"] = (
+                                f"{result.get('message')}; apply configuration to activate new certificate path"
+                            )
+                    elif result.get("in_place"):
+                        # The rendered config already points at these paths;
+                        # a reload makes Angie pick up the new files. A first
+                        # issue shows up as an unapplied config change instead.
+                        reload_result = angie.reload_angie()
+                        if reload_result.get("status") != "ok":
+                            result["message"] = (
+                                f"{result.get('message')}; Angie reload failed: {reload_result.get('message')}"
+                            )
                 # Check if the cert was deleted while acme.sh was running
                 if _is_cancelled(task.id):
                     _clear_cancelled(task.id)
-                    # Cert was deleted during issue — clean up orphaned files
-                    from ..services.certificates import delete_cert_files
-
-                    delete_cert_files(cert.domain or cert.name)
+                    # Cert was deleted during issue — clean up only unshared directories
+                    for storage_name in certificates.certificate_storage_names(cert, db):
+                        certificates.delete_cert_files(storage_name)
                     logger.info("Cert %s was deleted during issue; cleaned up orphaned files", cert_id)
                     return
             else:
@@ -258,7 +352,7 @@ def _run_task(task: Task, db) -> None:
             result = {"status": "error", "message": f"Unknown task type {task.task_type}"}
 
         task.status = "success" if result.get("status") == "ok" else "failed"
-        task.result = result
+        task.result = _json_safe(result)
     except Exception as e:
         logger.error("Task %s failed: %s", task.task_type, e, exc_info=True)
         # On PostgreSQL, a failed DB operation (e.g. FK violation) puts the
@@ -421,7 +515,8 @@ class AutoRenewScheduler(PeriodicTask):
     ``AUTO_RENEW_INTERVAL_SECONDS``), the scheduler sleeps for the remaining
     time instead of resetting the interval. The actual renewal work runs
     asynchronously through the task queue; ``renew_certificates`` has its own
-    per-cert 30-day expiry check that prevents redundant ACME calls.
+    per-cert expiry check (a third of the lifetime, at most 30 days) that
+    prevents redundant ACME calls.
     """
 
     def __init__(self):
