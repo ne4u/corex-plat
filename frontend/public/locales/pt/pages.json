@@ -443,7 +443,8 @@
       "features": "Sinalizadores de recursos",
       "advanced": "Opções avançadas do coreX",
       "ciphers": "Suítes de criptografia",
-      "customPages": "Páginas Personalizadas"
+      "customPages": "Páginas Personalizadas",
+      "performance": "Desempenho e limites"
     },
     "saveSettings": "Salvar Configurações",
     "settingsSaved": "Configurações salvas.",
@@ -557,6 +558,69 @@
       "enabledMsg": "Métricas de Server-Timing ativadas.",
       "disabledMsg": "Métricas de Server-Timing desativadas.",
       "saveFailed": "Falha ao salvar a configuração de métricas de Server-Timing."
+    },
+    "performance": {
+      "title": "Desempenho e limites",
+      "description": "Ajuste do Angie para toda a implantação: tempos limite, novas tentativas, buffers e sockets. Os valores padrão são seguros; altere um valor apenas se tiver medido um problema. As alterações salvas entram em vigor depois que você aplicar a configuração.",
+      "saved": "Salvo. Aplique a configuração para ativar as alterações.",
+      "saveFailed": "Falha ao salvar as configurações.",
+      "loadFailed": "Não foi possível carregar as configurações de desempenho.",
+      "save": "Salvar",
+      "resetToDefaults": "Restaurar padrões",
+      "noDefault": "Não definido",
+      "defaultHint": "Padrão: {{value}}.",
+      "optInDescription": "Estes recursos vêm desativados por padrão. Exigem suporte do kernel ou do contêiner, portanto teste-os antes de ativar.",
+      "sections": {
+        "upstream": "Conexões upstream",
+        "retries": "Novas tentativas",
+        "clientLimits": "Limites do cliente",
+        "buffers": "Buffers do proxy",
+        "sockets": "Sockets e logs",
+        "optIn": "Recursos opcionais"
+      },
+      "fields": {
+        "proxyConnectTimeout": "Tempo limite de conexão",
+        "proxyReadTimeout": "Tempo limite de leitura",
+        "proxySendTimeout": "Tempo limite de envio",
+        "nextUpstream": "Tentar em outro servidor quando",
+        "nextUpstreamTimeout": "Limite total de tempo de novas tentativas",
+        "clientHeaderTimeout": "Tempo limite do cabeçalho do cliente",
+        "clientBodyTimeout": "Tempo limite do corpo do cliente",
+        "sendTimeout": "Tempo limite de envio ao cliente",
+        "keepaliveRequests": "Requisições por conexão keepalive",
+        "largeClientHeaderBuffers": "Buffers de cabeçalhos grandes",
+        "proxyBufferSize": "Tamanho do buffer de cabeçalho da resposta",
+        "proxyBuffers": "Buffers de resposta",
+        "proxyBusyBuffersSize": "Tamanho dos buffers ocupados",
+        "listenBacklog": "Backlog de escuta",
+        "accessLogBuffer": "Buffer do log de acesso (stdout)",
+        "quicBpf": "Direcionamento de conexões QUIC (quic_bpf)",
+        "quicGso": "Offload de envio QUIC (quic_gso)",
+        "aioThreads": "E/S de arquivos de cache com threads (aio threads)"
+      },
+      "help": {
+        "nextUpstream": "Condições que enviam a requisição a outro servidor. Se nenhuma for selecionada, vale o padrão do Angie (error, timeout).",
+        "nonIdempotent": "Repetir POST e outras requisições não idempotentes pode duplicar efeitos colaterais. Ative apenas se seus backends toleram isso.",
+        "nextUpstreamTimeout": "Tempo total máximo gasto em novas tentativas. Vazio significa sem limite.",
+        "proxyBufferSize": "Aumente se cookies ou cabeçalhos grandes do backend causarem erros 502.",
+        "listenBacklog": "0 omite o parâmetro (padrão do Angie: 511). O kernel limita o valor a net.core.somaxconn.",
+        "accessLogBuffer": "Vazio desativa o buffer. Se definido (por exemplo 64k), as linhas de log em stdout podem atrasar até um segundo.",
+        "quicBpf": "Mantém todos os pacotes de uma conexão QUIC em um único worker. Requer CAP_BPF ou CAP_SYS_ADMIN no contêiner.",
+        "quicGso": "Envios UDP mais rápidos para HTTP/3. Requer suporte do kernel e da placa de rede.",
+        "aioThreads": "Lê arquivos de cache em um pool de threads em vez de bloquear um worker. Útil apenas para caches em disco grandes.",
+        "proxyBusyBuffersSize": "Deixe vazio para calcular um valor válido a partir das duas configurações acima.",
+        "omitted": "Esta diretiva está omitida no momento (salva em branco). Informe um valor ou use Restaurar padrões para recuperá-la."
+      },
+      "errors": {
+        "invalidDuration": "Informe uma duração como 500ms, 30s ou 5m.",
+        "invalidSize": "Informe um tamanho como 16k ou 1m.",
+        "invalidBuffers": "Informe uma quantidade e um tamanho, por exemplo 8 16k.",
+        "invalidInt": "Informe um número inteiro maior que 0.",
+        "invalidBacklog": "Informe um número inteiro de 0 a 1048576.",
+        "bufferCount": "Os buffers de resposta precisam de pelo menos 2 buffers.",
+        "buffersTooSmall": "Os buffers de resposta são pequenos demais: (quantidade - 1) x tamanho deve ser pelo menos {{min}}. Adicione buffers ou aumente o tamanho.",
+        "busyRange": "O tamanho dos buffers ocupados deve ficar entre {{min}} e {{max}} com essas configurações de buffer."
+      }
     }
   },
   "loadBalancing": {

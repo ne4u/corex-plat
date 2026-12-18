@@ -6,7 +6,8 @@ from sqlalchemy.orm import Session
 
 from ...models.models import NetworkList, Setting
 from ...models.security import SecurityRule
-from ...schemas.settings import SettingCreate, SettingResponse
+from ...schemas.settings import AngieTuningState, AngieTuningUpdate, SettingCreate, SettingResponse
+from ...services import angie_tuning
 from ...services.security_rules import rules_referencing_ja4
 from ...services.settings import get_setting, list_settings, set_setting
 from ..deps import get_db, rate_limit, require_admin
@@ -22,6 +23,43 @@ def list_settings_endpoint(
     _=Depends(rate_limit),
 ):
     return list_settings(db)
+
+
+@router.get("/settings/angie/tuning", response_model=AngieTuningState)
+def get_angie_tuning(
+    db: Session = Depends(get_db),
+    user=Depends(require_admin),
+    _=Depends(rate_limit),
+):
+    return angie_tuning.tuning_state(db)
+
+
+@router.put("/settings/angie/tuning", response_model=AngieTuningState)
+def update_angie_tuning(
+    body: AngieTuningUpdate,
+    db: Session = Depends(get_db),
+    user=Depends(require_admin),
+    _=Depends(rate_limit),
+):
+    """Validate and write several tuning keys at once.
+
+    The proxy buffer settings constrain each other, so they are checked as
+    a group against the final state rather than one key at a time.
+    """
+    err = angie_tuning.validate_pending(db, body.values)
+    if err:
+        raise HTTPException(status_code=400, detail=err)
+    for key, value in body.values.items():
+        row = db.query(Setting).filter(Setting.key == key).first()
+        if value is None:
+            if row is not None:
+                db.delete(row)
+        elif row is None:
+            db.add(Setting(key=key, value=value.strip()))
+        else:
+            row.value = value.strip()
+    db.commit()
+    return angie_tuning.tuning_state(db)
 
 
 @router.get("/settings/{key}", response_model=SettingResponse)
@@ -196,6 +234,11 @@ def update_setting_endpoint(
                         status_code=400,
                         detail=f"trusted network list not found: {n}",
                     )
+
+    if key in angie_tuning.ENV_KEYS:
+        err = angie_tuning.validate_pending(db, {key: s_in.value})
+        if err:
+            raise HTTPException(status_code=400, detail=err)
 
     row = set_setting(db, key, s_in.value)
 

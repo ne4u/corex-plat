@@ -344,6 +344,14 @@
       "consumer": null,
       "ui": "hidden",
       "notes": "No generated Angie equivalent. FastCGI stderr has no per-app target (only global error_log); multiplexing and max-requests are not representable. Hidden and new non-default writes are rejected while unchanged legacy values remain readable."
+    },
+    {
+      "surface": "settings",
+      "field": "angie_<directive> tuning keys (proxy_connect/read/send_timeout, proxy_next_upstream, proxy_buffer*, client_*_timeout, send_timeout, large_client_header_buffers, keepalive_requests, open_file_cache*, proxy_cache_revalidate/lock_timeout/min_uses, http3_*, worker_shutdown_timeout, ssl_certificate_cache, access_log_buffer/flush, quic_gso, quic_bpf, aio_threads, listen_backlog)",
+      "status": "implemented",
+      "consumer": "angie",
+      "ui": "visible (Global Options > Performance & limits, admin only)",
+      "notes": "Deployment-global defaults emitted at http/main/stream scope and inherited by every proxy location; there are no per-backend timeout_connect/timeout_server columns. Lookup order: settings row, then the upper-cased env var (ANGIE_PROXY_CONNECT_TIMEOUT), then the built-in default. Values are validated before emit (invalid falls back to the default, empty omits the directive); the proxy buffer trio is validated as a group and proxy_busy_buffers_size is derived when unset. Enabling quic_bpf makes config apply check the Angie container for CAP_BPF/CAP_SYS_ADMIN. quic_gso, quic_bpf, aio_threads, ssl_certificate_cache, http3_*, worker_shutdown_timeout and access_log_buffer are opt-in. The UI form covers the common keys and the opt-in toggles (GET/PUT /settings/angie/tuning returns stored overrides plus deployment defaults; frontend/src/pages/angieTuning.ts mirrors the built-in defaults); http3_*, ssl_certificate_cache, worker_shutdown_timeout and the remaining knobs stay settings API / env only. See backend/app/services/angie_tuning.py."
     }
   ]
 }

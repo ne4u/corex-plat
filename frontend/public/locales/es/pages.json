@@ -443,7 +443,8 @@
       "features": "Funciones opcionales",
       "advanced": "Opciones avanzadas de coreX",
       "ciphers": "Cifrados",
-      "customPages": "Páginas Personalizadas"
+      "customPages": "Páginas Personalizadas",
+      "performance": "Rendimiento y límites"
     },
     "saveSettings": "Guardar ajustes",
     "settingsSaved": "Ajustes guardados.",
@@ -557,6 +558,69 @@
       "enabledMsg": "Métricas de Server-Timing habilitadas.",
       "disabledMsg": "Métricas de Server-Timing deshabilitadas.",
       "saveFailed": "Error al guardar la configuración de métricas de Server-Timing."
+    },
+    "performance": {
+      "title": "Rendimiento y límites",
+      "description": "Ajuste de Angie para toda la instalación: tiempos de espera, reintentos, búferes y sockets. Los valores predeterminados son seguros; cambie un valor solo si ha medido un problema. Los cambios guardados se activan al aplicar la configuración.",
+      "saved": "Guardado. Aplique la configuración para activar los cambios.",
+      "saveFailed": "No se pudieron guardar los ajustes.",
+      "loadFailed": "No se pudieron cargar los ajustes de rendimiento.",
+      "save": "Guardar",
+      "resetToDefaults": "Restablecer valores predeterminados",
+      "noDefault": "Sin definir",
+      "defaultHint": "Predeterminado: {{value}}.",
+      "optInDescription": "Estas funciones están desactivadas de forma predeterminada. Requieren compatibilidad del kernel o del contenedor, así que pruébelas antes de activarlas.",
+      "sections": {
+        "upstream": "Conexiones upstream",
+        "retries": "Reintentos",
+        "clientLimits": "Límites de cliente",
+        "buffers": "Búferes de proxy",
+        "sockets": "Sockets y registros",
+        "optIn": "Funciones opcionales"
+      },
+      "fields": {
+        "proxyConnectTimeout": "Tiempo de espera de conexión",
+        "proxyReadTimeout": "Tiempo de espera de lectura",
+        "proxySendTimeout": "Tiempo de espera de envío",
+        "nextUpstream": "Reintentar en otro servidor cuando",
+        "nextUpstreamTimeout": "Límite total de tiempo de reintentos",
+        "clientHeaderTimeout": "Tiempo de espera de cabecera del cliente",
+        "clientBodyTimeout": "Tiempo de espera del cuerpo del cliente",
+        "sendTimeout": "Tiempo de espera de envío al cliente",
+        "keepaliveRequests": "Solicitudes por conexión keepalive",
+        "largeClientHeaderBuffers": "Búferes de cabeceras grandes",
+        "proxyBufferSize": "Tamaño del búfer de cabecera de respuesta",
+        "proxyBuffers": "Búferes de respuesta",
+        "proxyBusyBuffersSize": "Tamaño de búferes ocupados",
+        "listenBacklog": "Backlog de escucha",
+        "accessLogBuffer": "Búfer del registro de acceso (stdout)",
+        "quicBpf": "Dirección de conexiones QUIC (quic_bpf)",
+        "quicGso": "Descarga de envío QUIC (quic_gso)",
+        "aioThreads": "E/S de archivos de caché con hilos (aio threads)"
+      },
+      "help": {
+        "nextUpstream": "Condiciones que envían la solicitud a otro servidor. Si no se selecciona ninguna, se aplica el valor predeterminado de Angie (error, timeout).",
+        "nonIdempotent": "Reintentar POST y otras solicitudes no idempotentes puede duplicar efectos secundarios. Actívelo solo si sus backends lo toleran.",
+        "nextUpstreamTimeout": "Tiempo total máximo dedicado a reintentos. Vacío significa sin límite.",
+        "proxyBufferSize": "Auméntelo si cookies o cabeceras grandes del backend provocan errores 502.",
+        "listenBacklog": "0 omite el parámetro (valor predeterminado de Angie: 511). El kernel limita el valor a net.core.somaxconn.",
+        "accessLogBuffer": "Vacío desactiva el búfer. Si se define (por ejemplo 64k), las líneas de registro en stdout pueden retrasarse hasta un segundo.",
+        "quicBpf": "Mantiene todos los paquetes de una conexión QUIC en un mismo worker. Requiere CAP_BPF o CAP_SYS_ADMIN en el contenedor.",
+        "quicGso": "Envíos UDP más rápidos para HTTP/3. Requiere compatibilidad del kernel y de la tarjeta de red.",
+        "aioThreads": "Lee archivos de caché en un pool de hilos en lugar de bloquear un worker. Solo útil con cachés de disco grandes.",
+        "proxyBusyBuffersSize": "Déjelo vacío para calcular un valor válido a partir de los dos ajustes anteriores.",
+        "omitted": "Esta directiva se omite actualmente (guardada en blanco). Introduzca un valor o use Restablecer valores predeterminados para recuperarla."
+      },
+      "errors": {
+        "invalidDuration": "Introduzca una duración como 500ms, 30s o 5m.",
+        "invalidSize": "Introduzca un tamaño como 16k o 1m.",
+        "invalidBuffers": "Introduzca una cantidad y un tamaño, por ejemplo 8 16k.",
+        "invalidInt": "Introduzca un número entero mayor que 0.",
+        "invalidBacklog": "Introduzca un número entero de 0 a 1048576.",
+        "bufferCount": "Los búferes de respuesta necesitan al menos 2 búferes.",
+        "buffersTooSmall": "Los búferes de respuesta son demasiado pequeños: (cantidad - 1) x tamaño debe ser al menos {{min}}. Añada búferes o aumente su tamaño.",
+        "busyRange": "El tamaño de búferes ocupados debe estar entre {{min}} y {{max}} con esta configuración de búferes."
+      }
     }
   },
   "loadBalancing": {

@@ -19,7 +19,7 @@ def test_tls_force_https_emits_default_port80_companion(db):
 
     cfg = angie.generate_config(db)
 
-    assert "listen  0.0.0.0:80;" in cfg
+    assert "listen  0.0.0.0:80 backlog=4096;" in cfg
     assert "return  301 https://$host$request_uri;" in cfg
     assert "location ~ ^/\\.well-known/acme-challenge/[A-Za-z0-9_-]+$" in cfg
     assert "proxy_pass  http://be;" in cfg  # TLS listener still proxies normally
@@ -36,7 +36,7 @@ def test_tls_force_https_custom_source_port(db):
 
     cfg = angie.generate_config(db)
 
-    assert "listen  0.0.0.0:8080;" in cfg
+    assert "listen  0.0.0.0:8080 backlog=4096;" in cfg
     assert "listen  0.0.0.0:80;" not in cfg
 
 

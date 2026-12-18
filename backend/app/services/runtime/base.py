@@ -33,6 +33,14 @@ class RuntimeBackend(ABC):
         so the caller can fall back to a local angie binary.
         """
 
+    def dataplane_exec(self, command: list[str], timeout: int = 15) -> tuple[int, str]:
+        """Run a short command in the angie container/pod.
+
+        Returns (exit_code, output); exit_code -1 means the runtime could not
+        run it at all. Backends without exec support inherit this default.
+        """
+        return -1, f"{type(self).__name__} cannot exec in the dataplane"
+
     @abstractmethod
     def reload_dataplane(self) -> bool:
         """Graceful reload of the running data plane (SIGHUP to the master).

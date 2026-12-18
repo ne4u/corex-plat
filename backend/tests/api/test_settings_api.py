@@ -179,3 +179,70 @@ def test_set_req_fp_max_body_bytes_rejects_non_integer(client, db):
 def test_set_req_fp_max_body_bytes_rejects_values_above_u64(client, db):
     r = client.put("/api/v1/settings/req_fp_max_body_bytes", json={"value": str(2**64)})
     assert r.status_code == 400
+
+
+# ---------------------------------------------------------- angie tuning --
+
+
+def test_angie_tuning_state_lists_stored_and_defaults(client, db):
+    from app.services.settings import set_setting
+
+    set_setting(db, "angie_proxy_read_timeout", "")
+
+    r = client.get("/api/v1/settings/angie/tuning")
+
+    assert r.status_code == 200
+    body = r.json()
+    assert body["stored"]["angie_proxy_read_timeout"] == ""
+    assert body["stored"]["angie_proxy_connect_timeout"] is None
+    assert body["defaults"]["angie_proxy_connect_timeout"] == "5s"
+    assert body["defaults"]["angie_listen_backlog"].isdigit()
+
+
+def test_angie_tuning_batch_update_writes_and_deletes(client, db):
+    from app.models.models import Setting
+    from app.services.settings import set_setting
+
+    set_setting(db, "angie_listen_backlog", "1024")
+
+    r = client.put(
+        "/api/v1/settings/angie/tuning",
+        json={"values": {"angie_listen_backlog": None, "angie_send_timeout": " 90s "}},
+    )
+
+    assert r.status_code == 200
+    assert r.json()["stored"]["angie_listen_backlog"] is None
+    assert r.json()["stored"]["angie_send_timeout"] == "90s"
+    assert db.query(Setting).filter(Setting.key == "angie_listen_backlog").first() is None
+
+
+def test_angie_tuning_batch_update_rejects_invalid_buffer_group(client, db):
+    from app.models.models import Setting
+
+    r = client.put(
+        "/api/v1/settings/angie/tuning",
+        json={"values": {"angie_proxy_buffer_size": "256k", "angie_send_timeout": "90s"}},
+    )
+
+    assert r.status_code == 400
+    assert "too small" in r.json()["detail"]
+    # nothing from the rejected batch is written
+    assert db.query(Setting).filter(Setting.key == "angie_send_timeout").first() is None
+
+
+def test_angie_tuning_batch_update_rejects_unknown_key(client):
+    r = client.put("/api/v1/settings/angie/tuning", json={"values": {"haproxy_global_options": "[]"}})
+
+    assert r.status_code == 400
+
+
+def test_single_key_put_validates_angie_tuning_values(client):
+    r = client.put("/api/v1/settings/angie_proxy_busy_buffers_size", json={"value": "512k"})
+    assert r.status_code == 400
+    assert "at most" in r.json()["detail"]
+
+    r = client.put("/api/v1/settings/angie_send_timeout", json={"value": "5s; x"})
+    assert r.status_code == 400
+
+    r = client.put("/api/v1/settings/angie_send_timeout", json={"value": "45s"})
+    assert r.status_code == 200

@@ -443,7 +443,8 @@
       "features": "功能开关",
       "advanced": "高级 coreX 选项",
       "ciphers": "密码套件",
-      "customPages": "自定义页面"
+      "customPages": "自定义页面",
+      "performance": "性能与限制"
     },
     "saveSettings": "保存设置",
     "settingsSaved": "设置已保存。",
@@ -557,6 +558,69 @@
       "enabledMsg": "Server-Timing 指标已启用。",
       "disabledMsg": "Server-Timing 指标已禁用。",
       "saveFailed": "保存 Server-Timing 指标设置失败。"
+    },
+    "performance": {
+      "title": "性能与限制",
+      "description": "针对整个部署的 Angie 调优：超时、重试、缓冲区和套接字。默认值是安全的；只有在测得问题时才修改。保存的更改在应用配置后生效。",
+      "saved": "已保存。请应用配置以使更改生效。",
+      "saveFailed": "保存设置失败。",
+      "loadFailed": "无法加载性能设置。",
+      "save": "保存",
+      "resetToDefaults": "恢复默认值",
+      "noDefault": "未设置",
+      "defaultHint": "默认值：{{value}}。",
+      "optInDescription": "这些功能默认关闭。它们需要内核或容器支持，请在启用前先测试。",
+      "sections": {
+        "upstream": "上游连接",
+        "retries": "重试",
+        "clientLimits": "客户端限制",
+        "buffers": "代理缓冲区",
+        "sockets": "套接字与日志",
+        "optIn": "可选功能"
+      },
+      "fields": {
+        "proxyConnectTimeout": "连接超时",
+        "proxyReadTimeout": "读取超时",
+        "proxySendTimeout": "发送超时",
+        "nextUpstream": "在以下情况下改用其他服务器重试",
+        "nextUpstreamTimeout": "重试总时间限制",
+        "clientHeaderTimeout": "客户端请求头超时",
+        "clientBodyTimeout": "客户端请求体超时",
+        "sendTimeout": "客户端发送超时",
+        "keepaliveRequests": "每个 keepalive 连接的请求数",
+        "largeClientHeaderBuffers": "大请求头缓冲区",
+        "proxyBufferSize": "响应头缓冲区大小",
+        "proxyBuffers": "响应缓冲区",
+        "proxyBusyBuffersSize": "繁忙缓冲区大小",
+        "listenBacklog": "监听 backlog",
+        "accessLogBuffer": "访问日志缓冲区 (stdout)",
+        "quicBpf": "QUIC 连接导向 (quic_bpf)",
+        "quicGso": "QUIC 发送卸载 (quic_gso)",
+        "aioThreads": "线程化缓存文件 I/O (aio threads)"
+      },
+      "help": {
+        "nextUpstream": "将请求发送到其他服务器的条件。如果未选择任何条件，则使用 Angie 默认值（error、timeout）。",
+        "nonIdempotent": "重试 POST 和其他非幂等请求可能重复产生副作用。仅在后端能够容忍时才启用。",
+        "nextUpstreamTimeout": "重试所花费的最长总时间。留空表示不限制。",
+        "proxyBufferSize": "如果后端返回的大 Cookie 或请求头导致 502 错误，请调大该值。",
+        "listenBacklog": "0 表示省略该参数（Angie 默认值为 511）。内核会将该值限制为 net.core.somaxconn。",
+        "accessLogBuffer": "留空表示禁用缓冲。设置后（例如 64k），stdout 日志行最多可能延迟一秒。",
+        "quicBpf": "将同一 QUIC 连接的所有数据包保持在同一个 worker 上。需要容器具备 CAP_BPF 或 CAP_SYS_ADMIN。",
+        "quicGso": "加快 HTTP/3 的 UDP 发送。需要内核和网卡支持。",
+        "aioThreads": "在线程池中读取缓存文件，而不是阻塞 worker。仅对大型磁盘缓存有用。",
+        "proxyBusyBuffersSize": "留空则根据上面两项设置自动推算有效值。",
+        "omitted": "该指令当前被省略（以空值保存）。请输入一个值，或使用“恢复默认值”将其恢复。"
+      },
+      "errors": {
+        "invalidDuration": "请输入时长，例如 500ms、30s 或 5m。",
+        "invalidSize": "请输入大小，例如 16k 或 1m。",
+        "invalidBuffers": "请输入数量和大小，例如 8 16k。",
+        "invalidInt": "请输入大于 0 的整数。",
+        "invalidBacklog": "请输入 0 到 1048576 之间的整数。",
+        "bufferCount": "响应缓冲区至少需要 2 个。",
+        "buffersTooSmall": "响应缓冲区太小：(数量 - 1) x 大小必须至少为 {{min}}。请增加缓冲区数量或调大其大小。",
+        "busyRange": "在当前缓冲区设置下，繁忙缓冲区大小必须介于 {{min}} 和 {{max}} 之间。"
+      }
     }
   },
   "loadBalancing": {

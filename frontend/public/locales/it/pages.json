@@ -443,7 +443,8 @@
       "features": "Flag delle funzionalità",
       "advanced": "Opzioni coreX avanzate",
       "ciphers": "Suite di cifratura",
-      "customPages": "Pagine Personalizzate"
+      "customPages": "Pagine Personalizzate",
+      "performance": "Prestazioni e limiti"
     },
     "saveSettings": "Salva Impostazioni",
     "settingsSaved": "Impostazioni salvate.",
@@ -557,6 +558,69 @@
       "enabledMsg": "Metriche Server-Timing abilitate.",
       "disabledMsg": "Metriche Server-Timing disabilitate.",
       "saveFailed": "Impossibile salvare l'impostazione delle metriche Server-Timing."
+    },
+    "performance": {
+      "title": "Prestazioni e limiti",
+      "description": "Ottimizzazione di Angie a livello di installazione: timeout, nuovi tentativi, buffer e socket. I valori predefiniti sono sicuri; modifica un valore solo se hai misurato un problema. Le modifiche salvate hanno effetto dopo l'applicazione della configurazione.",
+      "saved": "Salvato. Applica la configurazione per attivare le modifiche.",
+      "saveFailed": "Impossibile salvare le impostazioni.",
+      "loadFailed": "Impossibile caricare le impostazioni delle prestazioni.",
+      "save": "Salva",
+      "resetToDefaults": "Ripristina i valori predefiniti",
+      "noDefault": "Non impostato",
+      "defaultHint": "Predefinito: {{value}}.",
+      "optInDescription": "Queste funzioni sono disattivate per impostazione predefinita. Richiedono il supporto del kernel o del container, quindi provale prima di attivarle.",
+      "sections": {
+        "upstream": "Connessioni upstream",
+        "retries": "Nuovi tentativi",
+        "clientLimits": "Limiti del client",
+        "buffers": "Buffer del proxy",
+        "sockets": "Socket e log",
+        "optIn": "Funzioni opzionali"
+      },
+      "fields": {
+        "proxyConnectTimeout": "Timeout di connessione",
+        "proxyReadTimeout": "Timeout di lettura",
+        "proxySendTimeout": "Timeout di invio",
+        "nextUpstream": "Riprova su un altro server quando",
+        "nextUpstreamTimeout": "Limite di tempo totale per i tentativi",
+        "clientHeaderTimeout": "Timeout intestazione client",
+        "clientBodyTimeout": "Timeout corpo client",
+        "sendTimeout": "Timeout di invio al client",
+        "keepaliveRequests": "Richieste per connessione keepalive",
+        "largeClientHeaderBuffers": "Buffer per intestazioni grandi",
+        "proxyBufferSize": "Dimensione buffer intestazione risposta",
+        "proxyBuffers": "Buffer di risposta",
+        "proxyBusyBuffersSize": "Dimensione buffer occupati",
+        "listenBacklog": "Backlog di ascolto",
+        "accessLogBuffer": "Buffer del log di accesso (stdout)",
+        "quicBpf": "Instradamento connessioni QUIC (quic_bpf)",
+        "quicGso": "Offload invio QUIC (quic_gso)",
+        "aioThreads": "I/O file di cache con thread (aio threads)"
+      },
+      "help": {
+        "nextUpstream": "Condizioni che inviano la richiesta a un altro server. Se non ne selezioni nessuna, si applica il valore predefinito di Angie (error, timeout).",
+        "nonIdempotent": "Ripetere POST e altre richieste non idempotenti può duplicare gli effetti collaterali. Attivalo solo se i tuoi backend lo tollerano.",
+        "nextUpstreamTimeout": "Tempo totale massimo dedicato ai nuovi tentativi. Vuoto significa nessun limite.",
+        "proxyBufferSize": "Aumentalo se cookie o intestazioni grandi dal backend causano errori 502.",
+        "listenBacklog": "0 omette il parametro (predefinito di Angie: 511). Il kernel limita il valore a net.core.somaxconn.",
+        "accessLogBuffer": "Vuoto disattiva il buffering. Se impostato (ad esempio 64k), le righe di log su stdout possono arrivare con un ritardo fino a un secondo.",
+        "quicBpf": "Mantiene tutti i pacchetti di una connessione QUIC su un unico worker. Richiede CAP_BPF o CAP_SYS_ADMIN sul container.",
+        "quicGso": "Invii UDP più veloci per HTTP/3. Richiede il supporto di kernel e scheda di rete.",
+        "aioThreads": "Legge i file di cache in un pool di thread invece di bloccare un worker. Utile solo con cache su disco grandi.",
+        "proxyBusyBuffersSize": "Lascia vuoto per ricavare un valore valido dalle due impostazioni sopra.",
+        "omitted": "Questa direttiva è attualmente omessa (salvata vuota). Inserisci un valore oppure usa Ripristina i valori predefiniti per ripristinarla."
+      },
+      "errors": {
+        "invalidDuration": "Inserisci una durata come 500ms, 30s o 5m.",
+        "invalidSize": "Inserisci una dimensione come 16k o 1m.",
+        "invalidBuffers": "Inserisci un numero e una dimensione, ad esempio 8 16k.",
+        "invalidInt": "Inserisci un numero intero maggiore di 0.",
+        "invalidBacklog": "Inserisci un numero intero da 0 a 1048576.",
+        "bufferCount": "I buffer di risposta richiedono almeno 2 buffer.",
+        "buffersTooSmall": "I buffer di risposta sono troppo piccoli: (numero - 1) x dimensione deve essere almeno {{min}}. Aggiungi buffer o aumentane la dimensione.",
+        "busyRange": "La dimensione dei buffer occupati deve essere compresa tra {{min}} e {{max}} con queste impostazioni dei buffer."
+      }
     }
   },
   "loadBalancing": {
