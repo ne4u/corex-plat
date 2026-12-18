@@ -758,15 +758,17 @@
       "algorithmNone": "None",
       "algorithmZstd": "Zstd (recommended)",
       "algorithmGzip": "Gzip (native)",
-      "algorithmDeflate": "Deflate (native)",
-      "algorithmRawDeflate": "Raw Deflate (native)",
+      "algorithmDeflate": "Deflate (renders as gzip)",
+      "algorithmRawDeflate": "Raw Deflate (renders as gzip)",
       "algorithmBrotli": "Brotli",
-      "levelQuality": "Level (1-22)",
+      "levelQuality": "Level (1-19)",
+      "levelGzip": "Level (1-9)",
       "quality": "Quality (0-11)",
       "contentTypes": "Content Types (comma-separated prefixes, empty = all)",
       "contentTypesPlaceholder": "text/,application/json",
       "window": "Window (10-24)",
-      "offload": "Offload (strip Accept-Encoding from backend request)"
+      "offload": "Offload (strip Accept-Encoding from backend request)",
+      "deflateCollapseNotice": "Deflate and Raw Deflate have no distinct Angie output filter; both currently emit gzip compression."
     },
     "warnings": {
       "sourceRedundant": "Algorithm 'source' already provides source-IP affinity; an 'ip' stick table is redundant.",
@@ -868,7 +870,7 @@
       "stickTableType": "Key type stored in the stick table (IP, cookie, binary, etc.).",
       "resolvers": "DNS resolver section used for dynamic server resolution.",
       "hostHeader": "Host header sent to the backend, overriding the original request.",
-      "compressionAlgorithm": "Compression algorithm to apply to eligible responses. If the backend already serves pre-compressed content (Content-Encoding header), set this to 'None' — Angie will pass through the backend's compression untouched.",
+      "compressionAlgorithm": "Compression algorithm to apply to eligible responses. Deflate and Raw Deflate currently collapse to gzip in Angie (no distinct deflate output filter). If the backend already serves pre-compressed content (Content-Encoding header), set this to 'None' — Angie will pass through the backend's compression untouched.",
       "compressionLevelQuality": "Compression level; higher means smaller output but more CPU.",
       "compressionContentTypes": "Comma-separated content-type prefixes eligible for compression; empty means all.",
       "compressionWindow": "Brotli compression window size (10-24).",
@@ -938,7 +940,7 @@
       "minFileSizeHelp": "Minimum response body size in bytes to attempt converting. Smaller bodies pass through unchanged — WebP overhead rarely pays off below ~1KB. Set to 0 to disable.",
       "sourceTypes": "Source Types",
       "sourceTypesHelp": "Comma-separated source MIME-type prefixes eligible for conversion. Default: image/jpeg,image/png,image/gif",
-      "unsupportedOptionsNotice": "Only quality and maximum file size are currently rendered by Angie. Dimension, minimum-size, and source-type controls are hidden until implemented.",
+      "unsupportedOptionsNotice": "Only quality and maximum file size are rendered by Angie. Dimension, minimum-size, and source-type controls have no Angie equivalent and remain hidden.",
       "sourceTypesPlaceholder": "image/jpeg,image/png,image/gif"
     },
     "affinity": {
@@ -1959,7 +1961,7 @@
       "logStderr": "Log STDERR",
       "keepConnectionOpen": "Keep Connection Open",
       "connectionMultiplexing": "Connection Multiplexing",
-      "unsupportedLegacyNotice": "FastCGI stderr logging, connection multiplexing, and max requests have no Angie equivalent and are hidden. Existing stored values have no effect.",
+      "unsupportedLegacyNotice": "FastCGI stderr logging, connection multiplexing, and max requests have no Angie equivalent and are hidden. New non-default writes are rejected; unchanged legacy values remain readable but have no effect.",
       "save": "Save"
     },
     "params": {

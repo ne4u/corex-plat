@@ -758,15 +758,17 @@
       "algorithmNone": "कोई नहीं",
       "algorithmZstd": "Zstd (अनुशंसित)",
       "algorithmGzip": "Gzip (नेटिव)",
-      "algorithmDeflate": "Deflate (नेटिव)",
-      "algorithmRawDeflate": "Raw Deflate (नेटिव)",
+      "algorithmDeflate": "Deflate (gzip के रूप में)",
+      "algorithmRawDeflate": "Raw Deflate (gzip के रूप में)",
       "algorithmBrotli": "Brotli",
-      "levelQuality": "स्तर (1-22)",
+      "levelQuality": "स्तर (1-19)",
       "quality": "गुणवत्ता (0-11)",
       "contentTypes": "कंटेंट प्रकार (अल्पविराम से अलग उपसर्ग, रिक्त = सभी)",
       "contentTypesPlaceholder": "text/,application/json",
       "window": "विंडो (10-24)",
-      "offload": "ऑफलोड (बैकएंड अनुरोध से Accept-Encoding हटाएं)"
+      "offload": "ऑफलोड (बैकएंड अनुरोध से Accept-Encoding हटाएं)",
+      "levelGzip": "स्तर (1-9)",
+      "deflateCollapseNotice": "Deflate और Raw Deflate के लिए Angie में अलग आउटपुट फ़िल्टर नहीं है; दोनों वर्तमान में gzip संपीड़न उत्सर्जित करते हैं।"
     },
     "warnings": {
       "sourceRedundant": "एल्गोरिथम 'source' पहले से स्रोत-IP आत्मीयता प्रदान करता है; एक 'ip' स्टिक टेबल अनावश्यक है।",
@@ -868,7 +870,7 @@
       "stickTableType": "स्टिक टेबल में संग्रहीत कुंजी प्रकार (IP, cookie, binary, आदि)।",
       "resolvers": "DNS रिज़ॉल्वर सेक्शन जो डायनामिक सर्वर रिज़ॉल्यूशन के लिए उपयोग होता है।",
       "hostHeader": "बैकएंड को भेजा गया होस्ट हेडर, मूल अनुरोध को ओवरराइड करते हुए।",
-      "compressionAlgorithm": "पात्र प्रतिक्रियाओं पर लागू करने के लिए संपीड़न एल्गोरिथम।",
+      "compressionAlgorithm": "पात्र प्रतिक्रियाओं पर लागू करने के लिए संपीड़न एल्गोरिथम। Deflate और Raw Deflate वर्तमान में Angie में gzip में सिमट जाते हैं (अलग deflate आउटपुट फ़िल्टर नहीं)। यदि बैकएंड पहले से पूर्व-संपीड़ित सामग्री (Content-Encoding हेडर) देता है, तो इसे \"कोई नहीं\" पर सेट करें — Angie बैकएंड संपीड़न को ज्यों का त्यों पास करेगा।",
       "compressionLevelQuality": "संपीड़न स्तर; अधिक का अर्थ छोटा आउटपुट लेकिन अधिक CPU।",
       "compressionContentTypes": "अल्पविराम से अलग कंटेंट-टाइप उपसर्ग जो संपीड़न के लिए पात्र हैं; रिक्त का अर्थ सभी।",
       "compressionWindow": "Brotli संपीड़न विंडो आकार (10-24)।",
@@ -938,7 +940,7 @@
       "minFileSizeHelp": "Minimum response body size in bytes to attempt converting. Smaller bodies pass through unchanged. Set to 0 to disable.",
       "sourceTypes": "स्रोत प्रकार",
       "sourceTypesHelp": "Comma-separated source MIME-type prefixes eligible for conversion. Default: image/jpeg,image/png,image/gif",
-      "unsupportedOptionsNotice": "वर्तमान में Angie केवल गुणवत्ता और अधिकतम फ़ाइल आकार ही उत्पन्न करता है। आयाम, न्यूनतम आकार और स्रोत प्रकार नियंत्रण लागू होने तक छिपाए गए हैं।",
+      "unsupportedOptionsNotice": "Angie केवल गुणवत्ता और अधिकतम फ़ाइल आकार ही रेंडर करता है। आयाम, न्यूनतम आकार और स्रोत प्रकार नियंत्रणों का Angie समकक्ष नहीं है और वे छिपे रहेंगे।",
       "sourceTypesPlaceholder": "image/jpeg,image/png,image/gif"
     },
     "affinity": {
@@ -1777,7 +1779,7 @@
       "logStderr": "STDERR लॉग करें",
       "keepConnectionOpen": "कनेक्शन खुला रखें",
       "connectionMultiplexing": "कनेक्शन मल्टीप्लेक्सिंग",
-      "unsupportedLegacyNotice": "FastCGI stderr लॉगिंग, कनेक्शन मल्टीप्लेक्सिंग और अधिकतम अनुरोधों का Angie में कोई समकक्ष नहीं है, इसलिए वे छिपाए गए हैं। पहले से सहेजे गए मानों का कोई प्रभाव नहीं है।",
+      "unsupportedLegacyNotice": "FastCGI stderr लॉगिंग, कनेक्शन मल्टीप्लेक्सिंग और max requests का Angie समकक्ष नहीं है और वे छिपे हैं। नए गैर-डिफ़ॉल्ट लेखन अस्वीकृत होते हैं; अपरिवर्तित लीगेसी मान पठनीय रहते हैं लेकिन प्रभावी नहीं।",
       "save": "सहेजें"
     },
     "params": {

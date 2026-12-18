@@ -30,7 +30,10 @@ def create_fcgi_app_endpoint(
     user=Depends(require_write),
     _=Depends(rate_limit),
 ):
-    return create_fcgi_app(db, f_in)
+    try:
+        return create_fcgi_app(db, f_in)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @router.get("/fcgi-apps/{fid}", response_model=FcgiAppResponse)
@@ -54,7 +57,10 @@ def update_fcgi_app_endpoint(
     user=Depends(require_write),
     _=Depends(rate_limit),
 ):
-    obj = update_fcgi_app(db, fid, f_in)
+    try:
+        obj = update_fcgi_app(db, fid, f_in)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     if not obj:
         raise HTTPException(status_code=404, detail="FCGI application not found")
     return obj

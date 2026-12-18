@@ -14,11 +14,7 @@ const initialForm = {
   docroot: '',
   index: '',
   path_info: '',
-  log_stderr_enabled: false,
-  log_stderr_target: '',
   keep_conn: true,
-  mpxs_conns: false,
-  max_reqs: 1,
   params: [] as any[],
 }
 
@@ -36,12 +32,12 @@ export default function FastCGI() {
     setEditing(f.id)
     setForm({
       ...initialForm,
-      ...f,
-      log_stderr_enabled: f.log_stderr_enabled ?? false,
-      log_stderr_target: f.log_stderr_target || '',
+      name: f.name || '',
+      description: f.description || '',
+      docroot: f.docroot || '',
+      index: f.index || '',
+      path_info: f.path_info || '',
       keep_conn: f.keep_conn ?? true,
-      mpxs_conns: f.mpxs_conns ?? false,
-      max_reqs: f.max_reqs ?? 1,
       params: f.params || [],
     })
     setOpen(true)
@@ -57,9 +53,16 @@ export default function FastCGI() {
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
+    // Omit unsupported HAProxy-only fields (log_stderr_*, mpxs_conns, max_reqs)
+    // so create/update never write new non-default values for them.
     const payload = {
-      ...form,
-      max_reqs: Number(form.max_reqs),
+      name: form.name,
+      description: form.description,
+      docroot: form.docroot,
+      index: form.index,
+      path_info: form.path_info,
+      keep_conn: form.keep_conn,
+      params: form.params,
     }
     try {
       if (editing) await fcgiApps.update(editing, payload)

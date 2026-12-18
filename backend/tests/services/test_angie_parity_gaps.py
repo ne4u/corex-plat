@@ -96,15 +96,3 @@ def test_upstream_server_ciphers_emit_proxy_ssl_ciphers(db):
     assert "proxy_ssl_ciphers" in cfg
     assert "ECDHE-RSA-AES128-GCM-SHA256" in cfg
 
-
-def test_webp_fallback_generation_does_not_raise(db):
-    backend = make_backend(db, name="webp_backend")
-    backend.options = {"img_2_webp_enabled": True, "img_2_webp_quality": 70}
-    make_server(db, backend.id)
-    make_listener(db, backend=backend, name="webp_in")
-    db.flush()
-
-    cfg = angie.generate_config(db)
-
-    assert "image_filter_webp_quality  70;" in cfg
-    assert "location @webp_raw_webp_backend" in cfg

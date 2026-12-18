@@ -420,19 +420,33 @@ export default function Backends() {
                 </div>
                 <div>
                   <LabelWithTooltip tooltip={t('pages:backends.tooltips.compressionLevelQuality')}>
-                    {form.options?.compression_algorithm === 'zstd' ? t('pages:backends.compression.levelQuality') : t('pages:backends.compression.quality')}
+                    {(['zstd', 'gzip', 'deflate', 'raw-deflate'].includes(form.options?.compression_algorithm || '')
+                      ? (form.options?.compression_algorithm === 'zstd'
+                        ? t('pages:backends.compression.levelQuality')
+                        : t('pages:backends.compression.levelGzip'))
+                      : t('pages:backends.compression.quality'))}
                   </LabelWithTooltip>
                   <input
                     type="number"
                     className="input"
-                    min={form.options?.compression_algorithm === 'zstd' ? 1 : 0}
-                    max={form.options?.compression_algorithm === 'zstd' ? 22 : 11}
-                    value={form.options?.compression_quality ?? (form.options?.compression_algorithm === 'zstd' ? 3 : 5)}
+                    min={(['zstd', 'gzip', 'deflate', 'raw-deflate'].includes(form.options?.compression_algorithm || '') ? 1 : 0)}
+                    max={
+                      form.options?.compression_algorithm === 'zstd' ? 19
+                        : ['gzip', 'deflate', 'raw-deflate'].includes(form.options?.compression_algorithm || '') ? 9
+                          : 11
+                    }
+                    value={
+                      ['zstd', 'gzip', 'deflate', 'raw-deflate'].includes(form.options?.compression_algorithm || '')
+                        ? (form.options?.compression_level ?? (form.options?.compression_algorithm === 'zstd' ? 3 : 5))
+                        : (form.options?.compression_quality ?? 5)
+                    }
                     onChange={e => {
-                      const key = form.options?.compression_algorithm === 'zstd' ? 'compression_level' : 'compression_quality'
+                      const key = ['zstd', 'gzip', 'deflate', 'raw-deflate'].includes(form.options?.compression_algorithm || '')
+                        ? 'compression_level'
+                        : 'compression_quality'
                       setForm({ ...form, options: { ...form.options, [key]: Number(e.target.value) } })
                     }}
-                    disabled={['none', 'gzip', 'deflate', 'raw-deflate'].includes(form.options?.compression_algorithm || 'none')}
+                    disabled={!form.options?.compression_algorithm || form.options?.compression_algorithm === 'none'}
                   />
                 </div>
                 <div className="col-span-2">
@@ -468,6 +482,9 @@ export default function Backends() {
                   <span className="text-sm">{t('pages:backends.compression.offload')}</span>
                   <InfoTooltip content={t('pages:backends.tooltips.compressionOffload')} />
                 </label>
+                {['deflate', 'raw-deflate'].includes(form.options?.compression_algorithm || '') && (
+                  <p className="col-span-2 text-xs text-amber-400">{t('pages:backends.compression.deflateCollapseNotice')}</p>
+                )}
               </div>
             </div>
           )}

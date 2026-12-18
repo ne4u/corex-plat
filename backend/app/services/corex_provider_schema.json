@@ -1317,13 +1317,13 @@
        },
        "max_reqs": {
         "type": "number",
-        "description": "Maximum requests per connection.",
+        "description": "Deprecated. Maximum requests per connection — no Angie equivalent; new non-default writes are rejected.",
         "description_kind": "plain",
         "optional": true
        },
        "mpxs_conns": {
         "type": "bool",
-        "description": "Enable multiplexed connections.",
+        "description": "Deprecated. Enable multiplexed connections — no Angie equivalent; new non-default writes are rejected.",
         "description_kind": "plain",
         "optional": true
        },
