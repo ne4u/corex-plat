@@ -288,7 +288,9 @@ ingress:
 env:
   REMOTE_NODE_API_ENABLED: "true"
   ACME_SH_ENABLED: "true"
+  # Legacy/unused: Angie resolvers are unnamed and deployment-global.
   HAPROXY_RESOLVER_NAME: "kube-dns"
+  # Cluster DNS nameserver used by server resolve entries.
   HAPROXY_RESOLVER_NAMESERVER: "169.254.25.10:53"
   ANGIE_MAXCONN: "100000"
   METRICS_SAMPLE_INTERVAL_SECONDS: "30"

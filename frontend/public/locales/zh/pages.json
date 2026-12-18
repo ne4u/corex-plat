@@ -746,9 +746,11 @@
       "clientIpHeaderPlaceholder": "X-Forwarded-For",
       "restoreClientIp": "恢复客户端IP",
       "restoreClientIpWarning": "仅对通过可信 CDN 的流量启用。",
-      "unsupportedLegacyNotice": "Angie 不会生成的 HAProxy 专用旧字段（retries、redispatch、队列/隧道超时、fullconn、通用 stick table 设置、resolver 名称、balance args 以及 first/hdr/url_param/rdp-cookie 算法）已隐藏。基于 cookie 的粘性会话仍然受支持，并会使用 Angie 的 sticky cookie 指令生成。已隐藏字段中保存的值不会生效。",
+      "unsupportedLegacyNotice": "Angie 不会生成的 HAProxy 专用旧字段（redispatch、queue/tunnel 超时、fullconn、通用 stick table 设置、resolver 名称、balance args 以及 first/hdr/url_param/rdp-cookie 算法）已隐藏。Retries 作为 Angie upstream 尝试次数上限受到支持。基于 cookie 的粘性会话仍然受支持，并会使用 Angie 的 sticky cookie 指令生成。已隐藏字段的现有保存值不会生效。",
       "sourceStickTableRedundant": "算法 'source' 已提供 IP 亲和性；'ip' stick table 是多余的。",
-      "stickyCookieRedundant": "Sticky Sessions 和 'cookie' stick table 是多余的。"
+      "stickyCookieRedundant": "Sticky Sessions 和 'cookie' stick table 是多余的。",
+      "healthCheckOwnershipNote": "主动健康检查由 policy agent 执行。Angie 只接收被动失败处理（max_fails/fail_timeout）；探测方法、URI、期望值、间隔和超时都是 policy agent 设置。",
+      "healthCheckEnabled": "启用健康检查"
     },
     "compression": {
       "title": "响应压缩",
@@ -839,7 +841,9 @@
       "protocol": "协议",
       "check": "检查",
       "backup": "备用",
-      "ssl": "SSL"
+      "ssl": "SSL",
+      "healthCheckOwnershipNote": "服务器健康检查的时间和阈值由 policy agent 的主动 prober 使用；Angie 自身只进行被动失败统计。",
+      "proxyProtocolPoolNotice": "PROXY protocol 仅适用于 TCP。Angie 在 TCP 代理上下文中对整个池应用它，因此混合的 v1/v2 服务器行会合并为一个版本；只要有任何 v2 服务器，整个池都会升级为 v2。"
     },
     "tooltips": {
       "name": "此后端池在 Angie 配置中的唯一标识符。",
@@ -853,7 +857,7 @@
       "expectBody": "健康检查响应正文中预期的子字符串。",
       "cookieName": "为粘性会话插入的持久性 cookie 名称。",
       "healthInterval": "每次健康检查探测之间的毫秒数。",
-      "retries": "连接被认为失败前的重试次数。",
+      "retries": "初始 upstream 失败后的重试次数。Angie 会为 HTTP、TCP 和 FastCGI 将其渲染为 upstream 总尝试次数上限（retries + 1）。响应字节到达客户端后无法重试，也不能重试同一台服务器。",
       "timeoutQueue": "请求在后端队列中等待的最长时间。",
       "timeoutCheck": "健康检查探测完成超时时间。",
       "timeoutTunnel": "隧道/长连接超时时间。",
@@ -896,15 +900,16 @@
       "serverCheckSsl": "健康检查探测使用 SSL。",
       "serverCheckSni": "SSL 健康检查期间发送的 SNI 值。",
       "serverCheckPort": "用于健康检查的端口，如果与服务器端口不同。",
-      "serverSendProxy": "向服务器发送 PROXY 协议 v1 头。",
-      "serverSendProxyV2": "向服务器发送 PROXY 协议 v2 头（仅限 TCP 监听器）。",
-      "serverResolve": "在运行时使用配置的 DNS 解析器解析服务器地址。",
+      "serverSendProxy": "向服务器发送 PROXY protocol v1 标头（仅限 TCP 后端池；对整个池生效）。",
+      "serverSendProxyV2": "向服务器发送 PROXY protocol v2 标头（仅限 TCP 后端池；任何 v2 服务器都会将整个池升级为 v2）。",
+      "serverResolve": "使用由 HAPROXY_RESOLVER_NAMESERVER 配置的部署级全局 Angie resolver 在运行时解析服务器地址。",
       "serverInitAddr": "首次 DNS 解析之前使用的初始地址列表。",
       "serverAgentCheck": "在服务器上启用代理检查以决定上/下线。",
       "serverAgentPort": "代理检查监听的端口。",
       "serverTrack": "继承另一台服务器的健康状态而不是运行单独的检查。",
       "clientIpHeader": "从头部恢复真实客户端 IP。",
-      "restoreClientIp": "从头部恢复真实客户端 IP。"
+      "restoreClientIp": "从头部恢复真实客户端 IP。",
+      "healthCheckEnabled": "为此后端启用 policy agent 主动健康探测。Angie 仍独立使用被动 max_fails/fail_timeout 处理。"
     },
     "serverTableHeaders": {
       "pool": "池",

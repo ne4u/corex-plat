@@ -7,7 +7,7 @@ from app.models.proxy import Certificate
 from app.models.routing import RateLimit
 from app.services import angie, policy_agent
 from app.services.upstream_tls import collapse_legacy_server_tls
-from tests.factories import make_backend, make_listener, make_server
+from tests.factories import make_backend, make_fcgi_app, make_listener, make_server
 
 
 def _server_line(block: str, address: str) -> str:
@@ -319,3 +319,91 @@ def test_legacy_server_tls_collapse_preserves_optional_for_validation_failure():
     profile = collapse_legacy_server_tls(rows, "http")
 
     assert profile["upstream_tls_verify"] == "optional"
+
+
+def test_http_retries_emit_next_upstream_try_budget(db):
+    backend = make_backend(db, name="retry_http")
+    backend.retries = 3
+    make_server(db, backend.id)
+    make_listener(db, backend=backend, name="retry_http_in")
+    db.flush()
+
+    cfg = angie.generate_config(db)
+
+    assert "proxy_pass  http://retry_http;" in cfg
+    assert "proxy_next_upstream_tries  4;" in cfg
+
+
+def test_webp_fallback_retries_emit_next_upstream_try_budget(db):
+    backend = make_backend(db, name="retry_webp")
+    backend.retries = 3
+    backend.options = {"img_2_webp_enabled": True}
+    make_server(db, backend.id)
+    make_listener(db, backend=backend, name="retry_webp_in")
+    db.flush()
+
+    cfg = angie.generate_config(db)
+
+    assert "location @webp_raw_retry_webp" in cfg
+    fallback = cfg[cfg.index("location @webp_raw_retry_webp"):]
+    assert "proxy_next_upstream_tries  4;" in fallback
+
+
+def test_fastcgi_retries_emit_next_upstream_try_budget(db):
+    app = make_fcgi_app(db, name="retry_php")
+    backend = make_backend(db, name="retry_fcgi", protocol="fastcgi", fcgi_app_id=app.id)
+    backend.retries = 3
+    make_server(db, backend.id, port=9000)
+    make_listener(db, backend=backend, name="retry_fcgi_in")
+    db.flush()
+
+    cfg = angie.generate_config(db)
+
+    assert "fastcgi_pass  retry_fcgi;" in cfg
+    assert "fastcgi_next_upstream_tries  4;" in cfg
+
+
+def test_stream_retries_emit_next_upstream_try_budget(db):
+    backend = make_backend(db, name="retry_tcp", protocol="tcp", mode="tcp")
+    backend.retries = 3
+    make_server(db, backend.id, port=5432)
+    make_listener(db, backend=backend, name="retry_tcp_in", protocol="tcp", mode="tcp", bind_port=5432)
+    db.flush()
+
+    out = angie.generate_stream_section(db)
+
+    assert "proxy_pass  retry_tcp;" in out
+    assert "proxy_next_upstream_tries  4;" in out
+
+
+def test_invalid_legacy_negative_retries_fail_closed_to_one_attempt(db):
+    backend = make_backend(db, name="bad_retry_tcp", protocol="tcp", mode="tcp")
+    backend.retries = -2  # legacy direct-DB row; schema rejects new negative writes
+    make_server(db, backend.id, port=5432)
+    make_listener(db, backend=backend, name="bad_retry_tcp_in", protocol="tcp", mode="tcp", bind_port=5432)
+    db.flush()
+
+    out = angie.generate_stream_section(db)
+
+    assert "proxy_next_upstream_tries  1;" in out
+    assert "proxy_next_upstream_tries  -1;" not in out
+
+
+def test_legacy_advanced_fields_do_not_emit_upstream_output(db):
+    backend = make_backend(db, name="legacy_advanced")
+    backend.redispatch = True
+    backend.timeout_queue = 100
+    backend.timeout_tunnel = 100
+    backend.fullconn = 10
+    server = make_server(db, backend.id)
+    server.maxqueue = 5
+    server.agent_check = True
+    server.agent_port = 5555
+    server.track = "other/server"
+    server.init_addr = "10.0.0.1"
+    db.flush()
+
+    out = angie.generate_upstream(backend)
+
+    for token in ["redispatch", "timeout_queue", "timeout_tunnel", "fullconn", "maxqueue", "agent", "track", "init_addr"]:
+        assert token not in out

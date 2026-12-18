@@ -42,17 +42,18 @@ backend will detect the K8s service account token automatically.
 
 ### Angie DNS Resolver
 
-The Angie config's `resolver` directive is parameterized via:
+The Angie config's runtime-DNS `resolver` directive is deployment-global and
+unnamed (Angie does not have HAProxy-style named resolver sections). It is
+parameterized via:
 
-- `HAPROXY_RESOLVER_NAME` (default: `docker`)
 - `HAPROXY_RESOLVER_NAMESERVER` (default: `127.0.0.11:53`)
 
-For Kubernetes, the Helm chart sets these to `kube-dns` and the cluster's
-CoreDNS IP (default: `169.254.25.10:53`). Override via `values.yaml`:
+`HAPROXY_RESOLVER_NAME` is legacy/unused and is retained only for environment
+compatibility. For Kubernetes, set the nameserver to the cluster's CoreDNS IP
+(default in the chart: `169.254.25.10:53`). Override via `values.yaml`:
 
 ```yaml
 env:
-  HAPROXY_RESOLVER_NAME: "kube-dns"
   HAPROXY_RESOLVER_NAMESERVER: "10.96.0.10:53"  # your cluster's DNS IP
 ```
 

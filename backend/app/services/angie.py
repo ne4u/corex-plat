@@ -480,6 +480,21 @@ def _sticky_upstream_lines(backend: Backend) -> list[str]:
     return lines
 
 
+def _upstream_attempt_limit(backend: Backend) -> int:
+    """Total upstream attempts represented by HAProxy's post-failure retries.
+
+    HAProxy `retries=N` permits N retries after the initial attempt; Angie's
+    `*_next_upstream_tries` caps total upstream tries including the first one.
+    Invalid legacy values fail closed to one attempt rather than emitting an
+    invalid directive.
+    """
+    try:
+        retries = int(backend.retries if backend.retries is not None else 3)
+    except (TypeError, ValueError):
+        retries = 0
+    return max(0, retries) + 1
+
+
 def generate_upstream(backend: Backend) -> str:
     name = _safe_name(backend.name)
     lines: list[str] = []
@@ -922,6 +937,7 @@ def _location_proxy_body(backend: Backend, ctx: _GenCtx, db: Session) -> str:
     lines = [
         f"proxy_pass  {scheme}://{_safe_name(backend.name)};",
         "proxy_http_version  1.1;",
+        f"proxy_next_upstream_tries  {_upstream_attempt_limit(backend)};",
     ]
     lines += _emit_upstream_tls_profile(backend, db, "http")
     if backend.host_header:
@@ -958,6 +974,7 @@ def _fcgi_location_body(backend: Backend, app) -> str:
     equivalent (documented gap)."""
     lines = [
         f"fastcgi_pass  {_safe_name(backend.name)};",
+        f"fastcgi_next_upstream_tries  {_upstream_attempt_limit(backend)};",
         "include       /etc/angie/fastcgi_params;",
         'fastcgi_param  SCRIPT_FILENAME  $document_root$fastcgi_script_name;',
         'fastcgi_param  SCRIPT_NAME  $fastcgi_script_name;',
@@ -1507,6 +1524,7 @@ def _webp_fallback_location(backend: Backend, ctx: _GenCtx) -> str:
     return _block(f"location @webp_raw_{name}", "\n".join([
         f"proxy_pass  http://{name}$request_uri;",
         "proxy_http_version  1.1;",
+        f"proxy_next_upstream_tries  {_upstream_attempt_limit(backend)};",
         'proxy_set_header  Host  $host;',
         'proxy_set_header  X-Real-IP  $remote_addr;',
         'proxy_set_header  X-Forwarded-For  $proxy_add_x_forwarded_for;',
@@ -2964,6 +2982,7 @@ def _stream_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
         lines.append('return  "no backend configured\\n";')
         return _block("server", "\n".join(lines))
     lines.append(f"proxy_pass  {_safe_name(be.name)};")
+    lines.append(f"proxy_next_upstream_tries  {_upstream_attempt_limit(be)};")
     # send-proxy → stream proxy_protocol. Angie applies the version at
     # the proxying server context rather than per upstream server, so
     # any v2-capable server upgrades the pool-wide header to v2 — the

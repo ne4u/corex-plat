@@ -1758,8 +1758,9 @@ class TestFieldPreservation:
     def test_backend_all_fields_preserved(self, db):
         """Backend model fields should be preserved in the export.
 
-        Only fields in the provider schema are exported; fields like
-        timeout_queue, http_reuse, fullconn are skipped (not in provider).
+        Only provider-supported, runtime-supported fields are exported; legacy
+        HAProxy-only advanced fields are skipped even when the external
+        provider schema still accepts them.
         """
         be = Backend(
             name="web",
@@ -1774,6 +1775,12 @@ class TestFieldPreservation:
             timeout_tunnel=60000,
             http_reuse="safe",
             fullconn=1000,
+            balance_args="hdr(host)",
+            stick_table=True,
+            stick_table_size="2m",
+            stick_table_expire="1h",
+            stick_table_type="string",
+            resolvers="dns1",
             host_header="example.com",
             restore_client_ip=True,
             client_ip_header="X-Forwarded-For",
@@ -1790,16 +1797,28 @@ class TestFieldPreservation:
             "algorithm",
             "health_check_enabled",
             "retries",
-            "redispatch",
             "host_header",
             "restore_client_ip",
             "client_ip_header",
         ]:
             assert expected_field in fields, f"Backend field '{expected_field}' missing from tfvars"
-        # Fields not in the provider schema should be skipped
-        for skipped_field in ["timeout_queue", "timeout_check", "timeout_tunnel", "http_reuse", "fullconn"]:
+        # Unsupported or provider-absent fields should be skipped
+        for skipped_field in [
+            "timeout_queue",
+            "timeout_check",
+            "timeout_tunnel",
+            "http_reuse",
+            "fullconn",
+            "redispatch",
+            "balance_args",
+            "stick_table",
+            "stick_table_size",
+            "stick_table_expire",
+            "stick_table_type",
+            "resolvers",
+        ]:
             assert skipped_field not in fields, (
-                f"Backend field '{skipped_field}' should be skipped (not in provider schema)"
+                f"Backend field '{skipped_field}' should be skipped"
             )
 
     def test_waf_rule_all_fields_preserved(self, db):
@@ -3799,7 +3818,18 @@ class TestProviderSchemaCompatibility2:
         db.flush()
         from app.models.models import Server
 
-        srv = Server(name="srv1", address="10.0.0.1", port=80, backend_id=be.id)
+        srv = Server(
+            name="srv1",
+            address="10.0.0.1",
+            port=80,
+            backend_id=be.id,
+            maxqueue=5,
+            init_addr="10.0.0.1",
+            agent_check=True,
+            agent_port=5555,
+            track="other/server",
+            protocol="tcp",
+        )
         db.add(srv)
         db.commit()
         zf = _export(db)
@@ -3808,6 +3838,8 @@ class TestProviderSchemaCompatibility2:
         assert "options" not in fields, "server should not have options (not in provider)"
         assert "ca_certificate_id" not in fields
         assert "client_certificate_id" not in fields
+        for skipped in ["maxqueue", "init_addr", "agent_check", "agent_port", "track", "protocol"]:
+            assert skipped not in fields, f"deprecated server field '{skipped}' should be skipped"
 
     def test_mcp_server_renamed_fields(self, db):
         """MCP server should use provider field names (auth_secret, args, env_vars).

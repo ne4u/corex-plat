@@ -89,6 +89,9 @@ export default function Backends() {
     }
     if (payload.protocol !== 'tcp') payload.upstream_tls_alpn = null
     if (!payload.http_reuse) payload.http_reuse = null
+    for (const key of ['balance_args', 'redispatch', 'timeout_queue', 'timeout_tunnel', 'fullconn', 'stick_table', 'stick_table_size', 'stick_table_expire', 'stick_table_type', 'resolvers']) {
+      delete payload[key]
+    }
     try {
       if (editing) await backends.update(editing, payload)
       else await backends.create(payload)
@@ -108,8 +111,12 @@ export default function Backends() {
   const submitServer = async (e: React.FormEvent) => {
     e.preventDefault()
     const serverPayload = { ...serverForm }
-    for (const key of ['ssl', 'verify', 'verifyhost', 'ciphers', 'alpn', 'sni', 'ca_certificate_id', 'client_certificate_id']) {
+    for (const key of ['ssl', 'verify', 'verifyhost', 'ciphers', 'alpn', 'sni', 'ca_certificate_id', 'client_certificate_id', 'maxqueue', 'init_addr', 'agent_check', 'agent_port', 'track', 'protocol']) {
       delete serverPayload[key]
+    }
+    if (!serverPoolIsTcp) {
+      delete serverPayload.send_proxy
+      delete serverPayload.send_proxy_v2
     }
     try {
       if (serverEditing) await backends.updateServer(serverEditing, serverPayload)
@@ -222,13 +229,16 @@ export default function Backends() {
             <div><LabelWithTooltip tooltip={t('pages:backends.tooltips.cookieName')}>{cookieNameRequired ? t('pages:backends.modal.cookieNameRequired') : t('pages:backends.modal.cookieName')}</LabelWithTooltip><input className={`input ${cookieNameRequired && !form.cookie_name ? 'border-red-500' : ''}`} value={form.cookie_name} onChange={e => setForm({ ...form, cookie_name: e.target.value })} /></div>
             <div><LabelWithTooltip tooltip={t('pages:backends.tooltips.healthInterval')}>{t('pages:backends.modal.healthInterval')}</LabelWithTooltip><input type="number" className="input" value={form.health_check_interval} onChange={e => setForm({ ...form, health_check_interval: Number(e.target.value) })} /></div>
             <div><LabelWithTooltip tooltip={t('pages:backends.tooltips.timeoutCheck')}>{t('pages:backends.modal.timeoutCheck')}</LabelWithTooltip><input type="number" className="input" value={form.timeout_check || ''} onChange={e => setForm({ ...form, timeout_check: e.target.value ? Number(e.target.value) : null })} /></div>
+            <div><LabelWithTooltip tooltip={t('pages:backends.tooltips.retries')}>{t('pages:backends.modal.retries')}</LabelWithTooltip><input type="number" min={0} className="input" value={form.retries ?? 0} onChange={e => setForm({ ...form, retries: Number(e.target.value) })} /></div>
             <div><LabelWithTooltip tooltip={t('pages:backends.tooltips.httpReuse')}>{t('pages:backends.modal.httpReuse')}</LabelWithTooltip><select className="input" value={form.http_reuse || ''} onChange={e => setForm({ ...form, http_reuse: e.target.value })}><option value="">default</option><option value="aggressive">aggressive</option><option value="safe">safe</option><option value="never">never</option></select></div>
             <div><LabelWithTooltip tooltip={t('pages:backends.tooltips.hostHeader')}>{t('pages:backends.modal.hostHeader')}</LabelWithTooltip><input className="input" placeholder={t('pages:backends.modal.hostHeaderPlaceholder')} value={form.host_header || ''} onChange={e => setForm({ ...form, host_header: e.target.value })} /></div>
             {!isTcp && (
               <div><LabelWithTooltip tooltip={t('pages:backends.tooltips.clientIpHeader')}>{t('pages:backends.modal.clientIpHeader')}</LabelWithTooltip><input className="input" disabled={!form.restore_client_ip} placeholder={t('pages:backends.modal.clientIpHeaderPlaceholder')} value={form.client_ip_header || ''} onChange={e => setForm({ ...form, client_ip_header: e.target.value })} /></div>
             )}
           </div>
+          <p className="text-xs text-muted-foreground">{t('pages:backends.modal.healthCheckOwnershipNote')}</p>
           <div className="flex gap-4 flex-wrap">
+            <label className="flex items-center gap-2"><input type="checkbox" checked={form.health_check_enabled} onChange={e => setForm({ ...form, health_check_enabled: e.target.checked })} /> {t('pages:backends.modal.healthCheckEnabled')}<InfoTooltip content={t('pages:backends.tooltips.healthCheckEnabled')} /></label>
             <label className={`flex items-center gap-2 ${isTcp && !form.sticky_sessions ? 'text-muted-foreground' : ''}`}><input type="checkbox" disabled={isTcp && !form.sticky_sessions} checked={form.sticky_sessions} onChange={e => setForm({ ...form, sticky_sessions: e.target.checked })} /> {t('pages:backends.modal.stickySessions')}<InfoTooltip content={t('pages:backends.tooltips.stickySessions')} /></label>
             {!isTcp && (
               <label className="flex items-center gap-2"><input type="checkbox" checked={form.restore_client_ip} onChange={e => setForm({ ...form, restore_client_ip: e.target.checked })} /> {t('pages:backends.modal.restoreClientIp')}<InfoTooltip content={t('pages:backends.tooltips.restoreClientIp')} /></label>
@@ -601,6 +611,10 @@ export default function Backends() {
             {serverAdvancedOpen && (
               <>
                 <p className="text-xs text-amber-400">{t('pages:backends.serverManager.unsupportedLegacyNotice')}</p>
+                <p className="text-xs text-muted-foreground">{t('pages:backends.serverManager.healthCheckOwnershipNote')}</p>
+                {serverPoolIsTcp && (
+                  <p className="text-xs text-muted-foreground">{t('pages:backends.serverManager.proxyProtocolPoolNotice')}</p>
+                )}
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <LabelWithTooltip tooltip={t('pages:backends.tooltips.serverInter')}>{t('pages:backends.serverManager.interMs')}</LabelWithTooltip>
@@ -619,11 +633,11 @@ export default function Backends() {
                     <input type="number" className="input" value={serverForm.slowstart || ''} onChange={e => setServerForm({ ...serverForm, slowstart: e.target.value ? Number(e.target.value) : null })} />
                   </div>
                   <div>
-                    <LabelWithTooltip tooltip={t('pages:backends.tooltips.serverCheck_sni')}>{t('pages:backends.serverManager.checkSni')}</LabelWithTooltip>
+                    <LabelWithTooltip tooltip={t('pages:backends.tooltips.serverCheckSni')}>{t('pages:backends.serverManager.checkSni')}</LabelWithTooltip>
                     <input className="input" value={serverForm.check_sni || ''} onChange={e => setServerForm({ ...serverForm, check_sni: e.target.value })} />
                   </div>
                   <div>
-                    <LabelWithTooltip tooltip={t('pages:backends.tooltips.serverCheck_port')}>{t('pages:backends.serverManager.checkPort')}</LabelWithTooltip>
+                    <LabelWithTooltip tooltip={t('pages:backends.tooltips.serverCheckPort')}>{t('pages:backends.serverManager.checkPort')}</LabelWithTooltip>
                     <input type="number" className="input" value={serverForm.check_port || ''} onChange={e => setServerForm({ ...serverForm, check_port: e.target.value ? Number(e.target.value) : null })} />
                   </div>
                 </div>
@@ -631,19 +645,19 @@ export default function Backends() {
                   <label className="flex items-center gap-2">
                     <input type="checkbox" checked={serverForm.check_ssl} onChange={e => setServerForm({ ...serverForm, check_ssl: e.target.checked })} />
                     <span>{t('pages:backends.serverManager.checkSsl')}</span>
-                    <InfoTooltip content={t('pages:backends.tooltips.serverCheck_ssl')} />
+                    <InfoTooltip content={t('pages:backends.tooltips.serverCheckSsl')} />
                   </label>
                   {serverPoolIsTcp && (
                     <>
                       <label className="flex items-center gap-2">
                         <input type="checkbox" checked={serverForm.send_proxy} onChange={e => setServerForm({ ...serverForm, send_proxy: e.target.checked })} />
                         <span>{t('pages:backends.serverManager.sendProxyV1')}</span>
-                        <InfoTooltip content={t('pages:backends.tooltips.serverSend_proxy')} />
+                        <InfoTooltip content={t('pages:backends.tooltips.serverSendProxy')} />
                       </label>
                       <label className="flex items-center gap-2">
                         <input type="checkbox" checked={serverForm.send_proxy_v2} onChange={e => setServerForm({ ...serverForm, send_proxy_v2: e.target.checked })} />
                         <span>{t('pages:backends.serverManager.sendProxyV2')}</span>
-                        <InfoTooltip content={t('pages:backends.tooltips.serverSend_proxy_v2')} />
+                        <InfoTooltip content={t('pages:backends.tooltips.serverSendProxyV2')} />
                       </label>
                     </>
                   )}

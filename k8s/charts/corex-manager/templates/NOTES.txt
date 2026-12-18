@@ -29,7 +29,7 @@ coreX Manager has been deployed!
 == Configuration ==
 
 - Backend runtime: Kubernetes (in-cluster API)
-- Angie resolver: {{ .Values.env.HAPROXY_RESOLVER_NAME }} ({{ .Values.env.HAPROXY_RESOLVER_NAMESERVER }})
+- Angie resolver: {{ .Values.env.HAPROXY_RESOLVER_NAMESERVER }} (deployment-global; HAPROXY_RESOLVER_NAME is legacy/unused)
 - Database: {{ if .Values.postgres.enabled }}in-cluster PostgreSQL{{ else }}external ({{ .Values.postgres.external.host }}){{ end }}
 - Valkey: {{ if .Values.valkey.enabled }}in-cluster{{ else }}external ({{ .Values.valkey.external.host }}){{ end }}
 - MCP Gateway: {{ if .Values.mcpGateway.enabled }}enabled{{ else }}disabled{{ end }}

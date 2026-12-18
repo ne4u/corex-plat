@@ -152,6 +152,17 @@ PROVIDER_FIELD_OVERRIDES: dict[str, dict[str, Any]] = {
             "timeout_tunnel",
             "http_reuse",
             "fullconn",
+            # Legacy HAProxy-only advanced fields with no OSS-Angie/policy-agent
+            # consumer. Keep them out of exports even if the external provider
+            # schema still accepts them; `retries` remains exported because it
+            # is implemented as Angie's upstream-attempt budget.
+            "redispatch",
+            "balance_args",
+            "stick_table",
+            "stick_table_size",
+            "stick_table_expire",
+            "stick_table_type",
+            "resolvers",
             "fcgi_app_id",
             "options",
             "http2_enabled",
@@ -178,7 +189,18 @@ PROVIDER_FIELD_OVERRIDES: dict[str, dict[str, Any]] = {
         "skip": {"options", "haproxy_options"},
     },
     "server": {
-        "skip": {"options", "ca_certificate_id", "client_certificate_id"},
+        "skip": {
+            "options",
+            "ca_certificate_id",
+            "client_certificate_id",
+            # Hidden legacy server controls with no Angie/policy-agent consumer.
+            "maxqueue",
+            "init_addr",
+            "agent_check",
+            "agent_port",
+            "track",
+            "protocol",
+        },
     },
     "mcp_server": {
         "skip": {
