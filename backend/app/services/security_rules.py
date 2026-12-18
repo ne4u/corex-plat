@@ -858,22 +858,23 @@ def rules_referencing_ja4(db: Session) -> list[Any]:
     return rules_referencing_fields(db, FINGERPRINT_TOGGLE_FIELDS["ja4_enabled"])
 
 
+def rule_references_fields(rule: Any, fields: tuple[str, ...]) -> bool:
+    """Whether a SecurityRule's expression references any of `fields`."""
+    ast = rule.expression_ast
+    if isinstance(ast, dict) and any(_ast_references_field(ast, f) for f in fields):
+        return True
+    # Fall back to scanning the raw expression text if AST is missing/stale.
+    return isinstance(rule.expression, str) and any(
+        expression_mentions_field(rule.expression, f) for f in fields
+    )
+
+
 def rules_referencing_fields(db: Session, fields: tuple[str, ...]) -> list[Any]:
     """Return enabled SecurityRules whose expression references any of `fields`."""
     from ..models.models import SecurityRule
 
-    matches: list[SecurityRule] = []
-    for rule in db.query(SecurityRule).filter(SecurityRule.enabled == True).all():
-        ast = rule.expression_ast
-        if isinstance(ast, dict) and any(_ast_references_field(ast, f) for f in fields):
-            matches.append(rule)
-            continue
-        # Fall back to scanning the raw expression text if AST is missing/stale.
-        if isinstance(rule.expression, str) and any(
-            expression_mentions_field(rule.expression, f) for f in fields
-        ):
-            matches.append(rule)
-    return matches
+    rules = db.query(SecurityRule).filter(SecurityRule.enabled == True).all()
+    return [r for r in rules if rule_references_fields(r, fields)]
 
 
 def _ast_references_list(node: dict[str, Any], list_type: str, list_name: str) -> bool:

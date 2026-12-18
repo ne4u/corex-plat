@@ -110,12 +110,20 @@ allowlist. Candidates are verified in cost order:
 
 1. IP feed — the client IP is in one of the bot's network lists.
 2. rDNS — PTR under an allowed suffix, forward-confirmed (A/AAAA contains
-   the client IP); 200ms budget, cached 1h positive / 5min negative.
+   the client IP); 200ms lookup timeout, cached 1h positive / 5min
+   negative per client IP and suffix set (editing a bot's suffixes drops
+   trust cached under the old ones).
 3. Web Bot Auth — only with `Signature` + `Signature-Input` headers;
    strict `web-bot-auth` verification against
    `{origin}/.well-known/http-message-signatures-directory`, fetched only
    for allowlisted origins through the `corex-ssrf` policy (no redirects,
-   64 KiB cap, 1h cache, 5min negative cache).
+   64 KiB cap, 1h cache, 5min negative cache). When a refresh fails the
+   last good keys keep verifying for at most 24h after they were fetched.
+
+DNS and key-directory lookups run as shared background cache fills. A
+request waits on them for at most 15ms in total (xngin's default verdict
+deadline is 50ms); if the cache is still cold it is scored as
+"unverified" and a later request picks up the filled cache.
 
 Every failure path means "unverified", never an error, and verification
 never allows on its own. Results surface as `bot.matched`, `bot.verified`,

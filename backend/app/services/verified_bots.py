@@ -13,21 +13,26 @@ from __future__ import annotations
 
 import concurrent.futures
 import ipaddress
+import json
 import logging
 import re
 import socket
+import subprocess
+import sys
 from typing import Any
 from urllib.parse import urlparse
 
 from sqlalchemy.orm import Session
 
 from ..models.models import DynamicFeed, NetworkList, VerifiedBot
+from .mcp_regex import validate_rust_compatible_regex
 
 logger = logging.getLogger(__name__)
 
 CATEGORIES = ("search", "ai_crawler", "ai_agent", "monitoring", "custom")
 CORE_EDITABLE_FIELDS = frozenset({"enabled", "notes"})
 RDNS_TIMEOUT_SECONDS = 0.2
+UA_MATCH_TIMEOUT_SECONDS = 1.0
 
 _GOOGLE_RDNS = [".googlebot.com", ".google.com"]
 
@@ -91,11 +96,18 @@ def validate_ua_pattern(pattern: str) -> str:
         raise VerifiedBotError("User-Agent patterns must be 1-256 characters")
     if _RUST_UNSUPPORTED.search(pattern):
         raise VerifiedBotError(f"Pattern {pattern!r} uses lookaround, backreferences or possessive quantifiers")
-    try:
-        re.compile(pattern)
-    except re.error as exc:
-        raise VerifiedBotError(f"Invalid regex {pattern!r}: {exc}") from exc
+    err, _ = validate_rust_compatible_regex(pattern)
+    if err:
+        raise VerifiedBotError(f"Pattern {pattern!r}: {err}")
     return pattern
+
+
+def _portable(pattern: str) -> bool:
+    try:
+        validate_ua_pattern(pattern)
+    except VerifiedBotError:
+        return False
+    return True
 
 
 def validate_rdns_suffix(suffix: str) -> str:
@@ -281,31 +293,76 @@ def _ip_in_lists(db: Session, ip, list_names: list[str]) -> str | None:
 
 
 def select_candidate(bots: list[VerifiedBot], user_agent: str, signature_agent: str) -> VerifiedBot | None:
-    """First bot whose UA pattern matches; else a UA-less bot whose
-    signature agent equals the ``Signature-Agent`` header (agent parity)."""
+    """First bot whose UA pattern matches; else a UA-less bot listing one of
+    the ``Signature-Agent`` origins (agent parity, including skipping a bot
+    whose UA patterns all fail to compile in the agent)."""
+    usable: list[tuple[VerifiedBot, list[str]]] = []
     for b in bots:
-        for p in b.user_agent_patterns or []:
-            try:
-                if re.search(p, user_agent or ""):
-                    return b
-            except re.error:
-                continue
-    sig = _normalize_signature_agent(signature_agent)
-    if sig:
-        for b in bots:
-            if not (b.user_agent_patterns or []) and sig in (b.signature_agents or []):
-                return b
+        patterns = [p for p in (b.user_agent_patterns or []) if _portable(p)]
+        if b.user_agent_patterns and not patterns:
+            continue
+        usable.append((b, patterns))
+    idx = _first_ua_match([ps for _, ps in usable], user_agent)
+    if idx is not None:
+        return usable[idx][0]
+    agents = signature_agent_origins(signature_agent)
+    for b, patterns in usable:
+        if not patterns and any(o in (b.signature_agents or []) for o in agents):
+            return b
     return None
 
 
-def _normalize_signature_agent(raw: str) -> str | None:
-    v = (raw or "").strip().strip('"')
-    if not v:
+_UA_MATCH_SCRIPT = """
+import json, re, sys
+req = json.load(sys.stdin)
+print(next((i for i, ps in enumerate(req["bots"]) if any(re.search(p, req["ua"]) for p in ps)), -1))
+"""
+
+
+def _first_ua_match(pattern_sets: list[list[str]], user_agent: str) -> int | None:
+    """Index of the first pattern set matching ``user_agent``.
+
+    Runs in a child process: Python's backtracking matcher can take
+    exponential time on ambiguous repetition, and only a process can be
+    stopped at the timeout.
+    """
+    if not user_agent or not any(pattern_sets):
         return None
     try:
-        return validate_signature_agent(v)
-    except VerifiedBotError:
+        proc = subprocess.run(
+            [sys.executable, "-I", "-S", "-c", _UA_MATCH_SCRIPT],
+            input=json.dumps({"ua": user_agent, "bots": pattern_sets}),
+            capture_output=True, text=True, timeout=UA_MATCH_TIMEOUT_SECONDS, check=True,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise VerifiedBotError("User-Agent pattern matching timed out; simplify the bot's patterns") from exc
+    except (OSError, subprocess.CalledProcessError) as exc:
+        logger.warning("Verified bot UA matching failed: %s", exc)
+        raise VerifiedBotError("User-Agent pattern matching failed") from exc
+    idx = int(proc.stdout.strip() or "-1")
+    return idx if idx >= 0 else None
+
+
+def _origin_of(raw: str) -> str | None:
+    s = raw.strip().strip('"').strip()
+    if s[:8].lower() != "https://":
         return None
+    authority = re.split(r"[/?#]", s[8:], maxsplit=1)[0]
+    if not authority or "@" in authority or any(c.isspace() for c in authority):
+        return None
+    return f"https://{authority.lower()}"
+
+
+def signature_agent_origins(raw: str) -> list[str]:
+    """Origins named by a ``Signature-Agent`` header — the dictionary form
+    (``sig1="https://…"``) and the legacy string form (``"https://…"``)."""
+    out: list[str] = []
+    for member in (raw or "").split(","):
+        label, sep, item = member.partition("=")
+        origin = _origin_of(item if sep and '"' not in label else member)
+        if origin and origin not in out:
+            out.append(origin)
+    return out
 
 
 def check_request(db: Session, user_agent: str, ip: str, headers: dict[str, str], include_disabled: bool) -> dict[str, Any]:

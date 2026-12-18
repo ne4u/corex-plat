@@ -180,12 +180,14 @@ def _lists(db: Session) -> dict[str, Any]:
             GeoList,
             Ja4List,
             NetworkList,
+            PatternList,
         )
         kinds = (
             (NetworkList, "network", "entries"),
             (AsnList, "asn", "entries"),
             (GeoList, "geo", "entries"),
             (Ja4List, "ja4", "entries"),
+            (PatternList, "pattern", "entries"),
         )
         for model, kind, rel in kinds:
             for lst in db.query(model).all():

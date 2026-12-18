@@ -111,4 +111,7 @@ def test_verified_bot(
 ):
     """Which bot would a request match, and does it pass the IP-feed / rDNS
     checks? Web Bot Auth signatures are only verified by the policy agent."""
-    return vb.check_request(db, body.user_agent, body.ip, body.headers, body.include_disabled)
+    try:
+        return vb.check_request(db, body.user_agent, body.ip, body.headers, body.include_disabled)
+    except vb.VerifiedBotError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc

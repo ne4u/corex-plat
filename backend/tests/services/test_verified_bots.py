@@ -88,7 +88,7 @@ def test_ensure_feeds_reports_conflicts_without_raising(db):
     assert out[0]["ok"] is False and "already exists" in out[0]["error"]
 
 
-@pytest.mark.parametrize("bad", ["(?=x)", "(?<!a)b", r"(a)\1", "a++", "(?P=n)", "(", ""])
+@pytest.mark.parametrize("bad", ["(?=x)", "(?<!a)b", r"(a)\1", "a++", "(?P=n)", "(", "", r"^UptimeProbe/1\.0\Z"])
 def test_ua_pattern_rejects_non_portable_regex(bad):
     with pytest.raises(vb.VerifiedBotError):
         vb.validate_ua_pattern(bad)
@@ -123,6 +123,41 @@ def test_candidate_selection_ua_then_signature_agent(db):
     # browser UA + Signature-Agent → the UA-less WBA-only entry
     assert vb.select_candidate(bots, "Mozilla/5.0 Chrome/131", '"https://chatgpt.com"').slug == "chatgpt-agent"
     assert vb.select_candidate(bots, "Mozilla/5.0 Chrome/131", "") is None
+
+
+@pytest.mark.parametrize("header", [
+    'sig1="https://chatgpt.com"',
+    '"https://chatgpt.com"',
+    'a="https://evil.example", b="https://ChatGPT.com/.well-known/http-message-signatures-directory"',
+])
+def test_candidate_selection_signature_agent_forms(db, header):
+    assert vb.select_candidate(_bots(db), "Mozilla/5.0 Chrome/131", header).slug == "chatgpt-agent"
+
+
+def test_signature_agent_origins_rejects_non_https():
+    assert vb.signature_agent_origins('sig1="http://chatgpt.com", "https://u@x.example"') == []
+
+
+def test_candidate_skips_patterns_the_agent_cannot_compile(db):
+    legacy = VerifiedBot(slug="legacy", name="Legacy", category="custom", source="custom",
+                         user_agent_patterns=[r"^UptimeProbe/1\.0\Z"], rdns_suffixes=[".probe.example"],
+                         feed_catalog_ids=[], signature_agents=[])
+    db.add(legacy)
+    db.commit()
+    assert vb.select_candidate([legacy], "UptimeProbe/1.0", "") is None
+
+
+def test_snapshot_without_bots_restores_core_pack(db, tmp_path):
+    from app.services.snapshots import load_config_snapshot
+
+    vb.seed_core_pack(db)
+    db.query(VerifiedBot).filter_by(slug="googlebot").one().enabled = True
+    db.commit()
+    old = tmp_path / "snap.json"
+    old.write_text("{}")
+    load_config_snapshot(db, str(old))
+    rows = db.query(VerifiedBot).all()
+    assert len(rows) == len(vb.CORE_BOTS) and not any(r.enabled for r in rows)
 
 
 def test_check_request_spoofed_ua_vs_feed_ip(db, monkeypatch):

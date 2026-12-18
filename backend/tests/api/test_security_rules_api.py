@@ -1,5 +1,6 @@
 """Tests for the /security-rules API endpoints."""
 
+import pytest
 from app.models.models import NetworkList, NetworkListEntry, PatternList, SecurityRule
 
 
@@ -409,6 +410,50 @@ class TestFingerprintToggles:
         db.expire_all()
         rule = db.query(SecurityRule).filter(SecurityRule.name == "ja4t-rule").first()
         assert rule.enabled is True
+
+    @pytest.mark.parametrize("first_back", ["ja4h", "h2fp"])
+    def test_rule_reading_two_captures_waits_for_both(self, client, db, first_back):
+        from app.models.models import RiskRule
+
+        expr = 'http.request.ja4h = "ge11cn04enus_abc" and not http.request.h2fp ~ "m,a,s,p$"'
+        self._rule(client, "both-rule", expr)
+        risk = RiskRule(name="both-risk", expression=expr, points=10, enabled=True, priority=0, ruleset_id=1)
+        db.add(risk)
+        db.commit()
+        rule_id, risk_id = db.query(SecurityRule).filter_by(name="both-rule").one().id, risk.id
+
+        def state():
+            db.expire_all()
+            return db.get(SecurityRule, rule_id).enabled, db.get(RiskRule, risk_id).enabled
+
+        for key in ("ja4h", "h2fp"):
+            assert client.put(f"/api/v1/settings/{key}_enabled", json={"value": "false"}).status_code == 200
+        assert state() == (False, False)
+
+        second_back = "h2fp" if first_back == "ja4h" else "ja4h"
+        client.put(f"/api/v1/settings/{first_back}_enabled", json={"value": "true"})
+        assert state() == (False, False), "the other capture is still off"
+        client.put(f"/api/v1/settings/{second_back}_enabled", json={"value": "true"})
+        assert state() == (True, True)
+
+    def test_req_fp_and_fingerprint_gate_the_same_risk_rule(self, client, db):
+        from app.models.models import RiskRule
+
+        risk = RiskRule(
+            name="fp-and-ja4t", points=5, enabled=True, priority=0, ruleset_id=1,
+            expression='http.request.fingerprint.path_depth > 30 and http.request.ja4t = "64240_2-4-8-1-3_1460_7"',
+        )
+        db.add(risk)
+        db.commit()
+        client.put("/api/v1/settings/ja4t_enabled", json={"value": "false"})
+        client.put("/api/v1/settings/api_armor_enabled", json={"value": "false"})
+        assert client.put("/api/v1/settings/req_fp_enabled", json={"value": "false"}).status_code == 200
+        client.put("/api/v1/settings/ja4t_enabled", json={"value": "true"})
+        db.expire_all()
+        assert db.get(RiskRule, risk.id).enabled is False
+        client.put("/api/v1/settings/req_fp_enabled", json={"value": "true"})
+        db.expire_all()
+        assert db.get(RiskRule, risk.id).enabled is True
 
     def test_bot_fields_validate(self, client):
         self._rule(client, "bot-rule", 'bot.matched and not bot.verified and bot.category = "search"')

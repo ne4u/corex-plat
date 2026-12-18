@@ -3,6 +3,8 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from ._base import _optional_update
+
 _CATEGORY = "^(search|ai_crawler|ai_agent|monitoring|custom)$"
 
 
@@ -21,15 +23,8 @@ class VerifiedBotCreate(VerifiedBotBase):
     slug: str = Field(min_length=1, max_length=64, pattern=r"^[a-z0-9][a-z0-9-]*$")
 
 
-class VerifiedBotUpdate(BaseModel):
-    name: str | None = Field(default=None, min_length=1, max_length=128)
-    category: str | None = Field(default=None, pattern=_CATEGORY)
-    enabled: bool | None = None
-    user_agent_patterns: list[str] | None = Field(default=None, max_length=32)
-    rdns_suffixes: list[str] | None = Field(default=None, max_length=32)
-    feed_catalog_ids: list[str] | None = Field(default=None, max_length=16)
-    signature_agents: list[str] | None = Field(default=None, max_length=8)
-    notes: str | None = Field(default=None, max_length=2000)
+# Every field omittable; only `notes` accepts an explicit null.
+VerifiedBotUpdate = _optional_update(VerifiedBotBase)
 
 
 class VerifiedBotResponse(VerifiedBotBase):

@@ -308,6 +308,8 @@ pub enum ListKind {
     Ja4,
     /// TCP-SYN fingerprints (`window_options_mss_wscale`).
     Ja4t,
+    /// Regexes; a value is a member when any entry matches (unanchored).
+    Pattern,
 }
 
 /// Full parity with backend RateLimit — see

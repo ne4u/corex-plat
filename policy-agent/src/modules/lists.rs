@@ -1,7 +1,8 @@
 //! Security lists — IP/CIDR (merged sorted ranges + binary search), ASN,
-//! Geo country, JA4. The backend flattens list contents into the bundle
-//! (and refreshes dynamic feeds there); the agent keeps lookup tables and
-//! emits membership verdicts + edge ban pushes for hard-blocked lists.
+//! Geo country, JA4, regex patterns. The backend flattens list contents into
+//! the bundle (and refreshes dynamic feeds there); the agent keeps lookup
+//! tables and emits membership verdicts + edge ban pushes for hard-blocked
+//! lists.
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -9,6 +10,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
 
 use ipnet::IpNet;
+use regex::RegexSet;
 
 use crate::config::{ListKind, PolicyBundle};
 
@@ -136,6 +138,7 @@ pub struct Lists {
     geos: HashMap<String, HashSet<String>>,
     ja4s: HashMap<String, HashSet<String>>,
     ja4ts: HashMap<String, HashSet<String>>,
+    patterns: HashMap<String, RegexSet>,
 }
 
 impl Lists {
@@ -146,6 +149,7 @@ impl Lists {
             geos: HashMap::new(),
             ja4s: HashMap::new(),
             ja4ts: HashMap::new(),
+            patterns: HashMap::new(),
         };
         for (key, cfg) in &bundle.lists {
             let name = cfg.name.as_ref().unwrap_or(key);
@@ -187,6 +191,23 @@ impl Lists {
                             .collect(),
                     );
                 }
+                ListKind::Pattern => {
+                    // Entries are saved for PCRE; one Rust `regex` can't
+                    // compile only drops itself, not the whole list.
+                    let valid = cfg.entries.iter().filter(|e| match regex::Regex::new(e) {
+                        Ok(_) => true,
+                        Err(err) => {
+                            tracing::warn!(list = %name, "pattern list entry skipped: {err}");
+                            false
+                        }
+                    });
+                    match RegexSet::new(valid) {
+                        Ok(set) => {
+                            out.patterns.insert(name.clone(), set);
+                        }
+                        Err(err) => tracing::warn!(list = %name, "pattern list disabled: {err}"),
+                    }
+                }
             }
         }
         out
@@ -215,6 +236,10 @@ impl Lists {
             return false;
         };
         corex_xdp::ja4t::canonical(fp.trim()).is_ok_and(|c| set.contains(&c))
+    }
+
+    pub fn pattern_in(&self, list: &str, value: &str) -> bool {
+        self.patterns.get(list).is_some_and(|set| set.is_match(value))
     }
 }
 

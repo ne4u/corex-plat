@@ -111,3 +111,35 @@ def test_bundle_carries_enabled_bots(client, db):
     assert [b["slug"] for b in bundle["verified_bots"]] == ["googlebot"]
     assert bundle["verified_bots"][0]["list_names"] == ["corex_googlebot"]
     assert "network:corex_googlebot" in bundle["lists"]
+
+
+def test_explicit_null_list_is_rejected_and_listing_survives(client, db):
+    body = {"slug": "probe", "name": "Probe", "user_agent_patterns": ["Probe/1"],
+            "rdns_suffixes": [".probe.example"], "signature_agents": ["https://probe.example"]}
+    bot_id = client.post("/api/v1/verified-bots", json=body).json()["id"]
+    res = client.put(f"/api/v1/verified-bots/{bot_id}", json={"rdns_suffixes": None})
+    assert res.status_code == 422
+    assert client.put(f"/api/v1/verified-bots/{bot_id}", json={"notes": None}).status_code == 200
+    listing = client.get("/api/v1/verified-bots")
+    assert listing.status_code == 200
+    assert next(b for b in listing.json() if b["id"] == bot_id)["rdns_suffixes"] == [".probe.example"]
+
+
+def test_test_endpoint_accepts_dictionary_signature_agent(client, db):
+    vb.seed_core_pack(db)
+    res = client.post(
+        "/api/v1/verified-bots/test",
+        json={"user_agent": "Mozilla/5.0 Chrome/131", "ip": "1.2.3.4", "include_disabled": True,
+              "headers": {"Signature-Agent": 'sig1="https://chatgpt.com"'}},
+    )
+    assert res.status_code == 200 and res.json()["slug"] == "chatgpt-agent"
+
+
+def test_test_endpoint_times_out_on_catastrophic_pattern(client, db, monkeypatch):
+    db.add(VerifiedBot(slug="slow", name="Slow", category="custom", source="custom", enabled=True,
+                       user_agent_patterns=["^(a+)+$"], rdns_suffixes=[".slow.example"],
+                       feed_catalog_ids=[], signature_agents=[]))
+    db.commit()
+    monkeypatch.setattr(vb, "UA_MATCH_TIMEOUT_SECONDS", 0.3)
+    res = client.post("/api/v1/verified-bots/test", json={"user_agent": "a" * 40 + "!", "ip": "1.2.3.4"})
+    assert res.status_code == 422 and "timed out" in res.json()["detail"]

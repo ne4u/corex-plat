@@ -1023,6 +1023,7 @@ fn in_list(list_type: &str, list_name: &str, actual: &Val, req: &Request, ctx: &
         // the same name, so `http.request.ja4t in $ja4:x` checks both.
         "ja4" => ctx.lists.ja4_in(list_name, &s) || ctx.lists.ja4t_in(list_name, &s),
         "ja4t" => ctx.lists.ja4t_in(list_name, &s),
+        "pattern" => ctx.lists.pattern_in(list_name, &s),
         _ => false,
     }
 }
@@ -1695,6 +1696,7 @@ mod tests {
             "ja4:bad": {"kind": "ja4", "name": "bad", "entries": ["t13d190900_9dc949149365_97f8aa674fd9"]},
             "ja4t:bad": {"kind": "ja4t", "name": "bad", "entries": ["64240_2-4-8-1-3_1460_7"]},
             "network:cloud": {"kind": "network", "name": "cloud", "entries": ["3.5.140.0/22"]},
+            "pattern:h2": {"kind": "pattern", "name": "h2", "entries": ["(?<=x)bad", "^1:65536;"]},
         }}))
         .unwrap();
         let lists = Lists::load(&bundle);
@@ -1705,6 +1707,7 @@ mod tests {
                 ("ja4", Value::Str("t13d190900_9dc949149365_97f8aa674fd9".into())),
                 ("ja4t", Value::Str("64240_2-4-8-1-3_1460_7".into())),
                 ("src-ip", Value::Ipv4(Ipv4Addr::new(3, 5, 141, 7))),
+                ("h2-fp", Value::Str("1:65536;2:0;4:6291456|15663105|0|m,a,s,p".into())),
             ],
             &[],
         );
@@ -1719,6 +1722,11 @@ mod tests {
         assert!(t(json!({"type":"in_list","field":"http.request.ja4","list_type":"ja4","list_name":"bad"})));
         assert!(!t(json!({"type":"in_list","field":"http.request.ja4","list_type":"ja4","list_name":"bad","negated":true})));
         assert!(t(json!({"type":"in_list","field":"ip.src","list_type":"network","list_name":"cloud"})));
+        // An entry Rust's regex can't compile drops itself; the rest still match.
+        assert!(in_list("pattern", "h2", &Val::S("1:65536;2:0".into()), &r, &c));
+        assert!(!in_list("pattern", "h2", &Val::S("2:0;1:65536;".into()), &r, &c));
+        assert!(t(json!({"type":"in_list","field":"http.request.h2fp","list_type":"pattern","list_name":"h2"})));
+        assert!(!t(json!({"type":"in_list","field":"http.request.h2fp","list_type":"pattern","list_name":"h2","negated":true})));
     }
 
     #[test]

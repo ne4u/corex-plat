@@ -468,19 +468,16 @@ def rules_referencing_req_fp(db: Session) -> list[Any]:
     """
     from ..models.models import RiskRule
 
-    matches: list[Any] = []
-    for rule in db.query(RiskRule).filter(RiskRule.enabled == True).all():
-        ast = rule.expression_ast
-        if isinstance(ast, dict) and _ast_references_any_field(ast, _REQ_FP_RISK_FIELDS):
-            matches.append(rule)
-            continue
-        # Fall back to scanning the raw expression text
-        if isinstance(rule.expression, str):
-            for field in _REQ_FP_RISK_FIELDS:
-                if field in rule.expression:
-                    matches.append(rule)
-                    break
-    return matches
+    rules = db.query(RiskRule).filter(RiskRule.enabled == True).all()
+    return [r for r in rules if risk_rule_references_req_fp(r)]
+
+
+def risk_rule_references_req_fp(rule: Any) -> bool:
+    ast = rule.expression_ast
+    if isinstance(ast, dict) and _ast_references_any_field(ast, _REQ_FP_RISK_FIELDS):
+        return True
+    # Fall back to scanning the raw expression text
+    return isinstance(rule.expression, str) and any(f in rule.expression for f in _REQ_FP_RISK_FIELDS)
 
 
 def rules_referencing_ja4_fields(db: Session) -> list[Any]:
@@ -495,19 +492,18 @@ def rules_referencing_ja4_fields(db: Session) -> list[Any]:
 def rules_referencing_risk_fields(db: Session, fields: set[str]) -> list[Any]:
     """Return enabled RiskRules referencing any of `fields`."""
     from ..models.models import RiskRule
+
+    rules = db.query(RiskRule).filter(RiskRule.enabled == True).all()
+    return [r for r in rules if risk_rule_references_fields(r, fields)]
+
+
+def risk_rule_references_fields(rule: Any, fields: set[str]) -> bool:
     from .security_rules import expression_mentions_field
 
-    matches: list[Any] = []
-    for rule in db.query(RiskRule).filter(RiskRule.enabled == True).all():
-        ast = rule.expression_ast
-        if isinstance(ast, dict) and _ast_references_any_field(ast, fields):
-            matches.append(rule)
-            continue
-        if isinstance(rule.expression, str) and any(
-            expression_mentions_field(rule.expression, f) for f in fields
-        ):
-            matches.append(rule)
-    return matches
+    ast = rule.expression_ast
+    if isinstance(ast, dict) and _ast_references_any_field(ast, fields):
+        return True
+    return isinstance(rule.expression, str) and any(expression_mentions_field(rule.expression, f) for f in fields)
 
 
 # ---------------------------------------------------------------------------
@@ -793,13 +789,16 @@ def _park_rules_behind_off_toggles(db: Session, rules: list[Any]) -> None:
 
     from .settings import get_setting, set_setting
 
+    # Snapshot first: a rule parked by one toggle must still be recorded by
+    # every other off toggle it reads, or it is restored too early.
+    seeded_on = [r for r in rules if r.enabled]
     for key, fields in RISK_FINGERPRINT_TOGGLE_FIELDS.items():
         if str(get_setting(db, key, "true")).lower() in ("true", "1", "yes"):
             continue
         parked = [
             r.id
-            for r in rules
-            if r.enabled and isinstance(r.expression_ast, dict) and _ast_references_any_field(r.expression_ast, fields)
+            for r in seeded_on
+            if isinstance(r.expression_ast, dict) and _ast_references_any_field(r.expression_ast, fields)
         ]
         if not parked:
             continue

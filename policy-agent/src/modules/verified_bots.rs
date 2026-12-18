@@ -5,15 +5,23 @@
 //! which runs in cost order — IP feed, forward-confirmed rDNS, Web Bot Auth
 //! — and fails open to "unverified". Verification never allows by itself:
 //! rules and risk decide what a verified (or spoofed) bot gets.
+//!
+//! DNS and key-directory lookups run as background cache fills; a request
+//! waits on them for at most `VERIFY_BUDGET` in total, so a cold cache
+//! scores the request "unverified" instead of overrunning the proxy's
+//! verdict deadline.
 
+use std::hash::Hash;
 use std::net::IpAddr;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use corex_ssrf::{normalize_ip, SsrfPolicy, SsrfResolver};
+use dashmap::mapref::entry::Entry;
 use dashmap::DashMap;
 use regex::RegexSet;
+use tokio::sync::watch;
 use web_bot_auth::components::{
     CoveredComponent, DerivedComponent, HTTPField, HTTPFieldParameters,
 };
@@ -26,6 +34,9 @@ use crate::config::VerifiedBotCfg;
 use crate::modules::lists::Lists;
 use crate::modules::rules::src_ip;
 
+/// Total time one request may wait on cold verification caches. xngin's
+/// default verdict deadline is 50 ms and the rest of evaluation must fit too.
+const VERIFY_BUDGET: Duration = Duration::from_millis(15);
 const RDNS_TIMEOUT: Duration = Duration::from_millis(200);
 const RDNS_POSITIVE_TTL: Duration = Duration::from_secs(3600);
 const RDNS_NEGATIVE_TTL: Duration = Duration::from_secs(300);
@@ -34,6 +45,9 @@ const RDNS_MAX_NAMES: usize = 3;
 const DIR_PATH: &str = "/.well-known/http-message-signatures-directory";
 const DIR_TTL: Duration = Duration::from_secs(3600);
 const DIR_NEGATIVE_TTL: Duration = Duration::from_secs(300);
+/// Last good keys keep verifying through failed refreshes only this long
+/// after they were fetched.
+const DIR_MAX_STALE: Duration = Duration::from_secs(24 * 3600);
 const DIR_FETCH_TIMEOUT: Duration = Duration::from_secs(2);
 const DIR_CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
 const DIR_MAX_BYTES: usize = 64 * 1024;
@@ -93,6 +107,9 @@ struct BotEntry {
     category: String,
     has_ua: bool,
     rdns_suffixes: Vec<String>,
+    /// rDNS cache key — the suffix set, so editing a bot's suffixes drops
+    /// trust cached under the old ones.
+    rdns_key: Arc<str>,
     list_names: Vec<String>,
     signature_agents: Vec<String>,
 }
@@ -130,20 +147,24 @@ impl CompiledBots {
                 // into a Signature-Agent-only one.
                 continue;
             }
+            let mut rdns_suffixes: Vec<String> = cfg
+                .rdns_suffixes
+                .iter()
+                .map(|s| {
+                    let s = s.trim().trim_end_matches('.').to_ascii_lowercase();
+                    if s.starts_with('.') { s } else { format!(".{s}") }
+                })
+                .filter(|s| s.len() > 1)
+                .collect();
+            rdns_suffixes.sort();
+            rdns_suffixes.dedup();
             entries.push(BotEntry {
                 slug: Arc::from(cfg.slug.as_str()),
                 name: cfg.name.clone(),
                 category: cfg.category.clone(),
                 has_ua,
-                rdns_suffixes: cfg
-                    .rdns_suffixes
-                    .iter()
-                    .map(|s| {
-                        let s = s.trim().trim_end_matches('.').to_ascii_lowercase();
-                        if s.starts_with('.') { s } else { format!(".{s}") }
-                    })
-                    .filter(|s| s.len() > 1)
-                    .collect(),
+                rdns_key: Arc::from(rdns_suffixes.join(",")),
+                rdns_suffixes,
                 list_names: cfg.list_names.clone(),
                 signature_agents: cfg
                     .signature_agents
@@ -403,27 +424,27 @@ fn parse_keyring(body: &[u8]) -> Option<KeyRing> {
     (imported > 0).then_some(ring)
 }
 
+/// Last good keyring and when it was fetched.
+type GoodKeys = Option<(Arc<KeyRing>, Instant)>;
+type Inflight<K, T> = DashMap<K, watch::Receiver<Option<T>>>;
+
 /// Agent-owned verifier — the rDNS and key-directory caches survive
 /// bundle reloads (like the JWKS cache).
 pub struct BotVerifier {
     dns: OnceLock<Option<Arc<dyn DnsLookup>>>,
     keys: Arc<dyn KeyDirectory>,
     rdns_timeout: Duration,
+    verify_budget: Duration,
+    dir_max_stale: Duration,
     rdns_cache: DashMap<(IpAddr, Arc<str>), (bool, Instant)>,
-    dir_cache: DashMap<String, (Option<Arc<KeyRing>>, Instant)>,
-    dir_locks: DashMap<String, Arc<tokio::sync::Mutex<()>>>,
+    rdns_inflight: Inflight<(IpAddr, Arc<str>), bool>,
+    dir_cache: DashMap<String, (GoodKeys, Instant)>,
+    dir_inflight: Inflight<String, Option<Arc<KeyRing>>>,
 }
 
 impl BotVerifier {
     pub fn from_env() -> Self {
-        Self {
-            dns: OnceLock::new(),
-            keys: Arc::new(HttpKeyDirectory::new(SsrfPolicy::from_env())),
-            rdns_timeout: RDNS_TIMEOUT,
-            rdns_cache: DashMap::new(),
-            dir_cache: DashMap::new(),
-            dir_locks: DashMap::new(),
-        }
+        Self::new(OnceLock::new(), Arc::new(HttpKeyDirectory::new(SsrfPolicy::from_env())), RDNS_TIMEOUT)
     }
 
     pub fn with_backends(
@@ -433,13 +454,24 @@ impl BotVerifier {
     ) -> Self {
         let cell = OnceLock::new();
         let _ = cell.set(dns);
+        Self::new(cell, keys, rdns_timeout)
+    }
+
+    fn new(
+        dns: OnceLock<Option<Arc<dyn DnsLookup>>>,
+        keys: Arc<dyn KeyDirectory>,
+        rdns_timeout: Duration,
+    ) -> Self {
         Self {
-            dns: cell,
+            dns,
             keys,
             rdns_timeout,
+            verify_budget: VERIFY_BUDGET,
+            dir_max_stale: DIR_MAX_STALE,
             rdns_cache: DashMap::new(),
+            rdns_inflight: DashMap::new(),
             dir_cache: DashMap::new(),
-            dir_locks: DashMap::new(),
+            dir_inflight: DashMap::new(),
         }
     }
 
@@ -468,7 +500,7 @@ impl BotVerifier {
     }
 
     pub async fn evaluate(
-        &self,
+        self: &Arc<Self>,
         bots: &CompiledBots,
         lists: &Lists,
         req: &Request,
@@ -484,12 +516,13 @@ impl BotVerifier {
             category: entry.category.clone(),
             method: None,
         };
+        let deadline = tokio::time::Instant::now() + self.verify_budget;
         if let Some(ip) = src_ip(req).map(normalize_ip) {
             if entry.list_names.iter().any(|l| lists.ip_in(l, &ip)) {
                 out.method = Some(VerifyMethod::IpFeed);
                 return Some(out);
             }
-            if !entry.rdns_suffixes.is_empty() && self.rdns_confirmed(ip, entry).await {
+            if !entry.rdns_suffixes.is_empty() && self.rdns_confirmed(ip, entry, deadline).await {
                 out.method = Some(VerifyMethod::Rdns);
                 return Some(out);
             }
@@ -497,37 +530,54 @@ impl BotVerifier {
         if !entry.signature_agents.is_empty()
             && req.headers.contains_key("signature")
             && req.headers.contains_key("signature-input")
-            && self.wba_verified(req, entry).await
+            && self.wba_verified(req, entry, deadline).await
         {
             out.method = Some(VerifyMethod::WebBotAuth);
         }
         Some(out)
     }
 
-    async fn rdns_confirmed(&self, ip: IpAddr, entry: &BotEntry) -> bool {
-        let key = (ip, entry.slug.clone());
-        let now = Instant::now();
+    async fn rdns_confirmed(
+        self: &Arc<Self>,
+        ip: IpAddr,
+        entry: &BotEntry,
+        deadline: tokio::time::Instant,
+    ) -> bool {
+        let key = (ip, entry.rdns_key.clone());
         if let Some(hit) = self.rdns_cache.get(&key) {
-            if hit.1 > now {
+            if hit.1 > Instant::now() {
                 return hit.0;
             }
         }
-        let Some(dns) = self.dns() else {
+        let Some(dns) = self.dns().cloned() else {
             return false;
         };
-        let ok = tokio::time::timeout(
-            self.rdns_timeout,
-            rdns_lookup(dns.as_ref(), ip, &entry.rdns_suffixes),
-        )
-        .await
-        .unwrap_or(false);
-        let ttl = if ok { RDNS_POSITIVE_TTL } else { RDNS_NEGATIVE_TTL };
-        bound(&self.rdns_cache);
-        self.rdns_cache.insert(key, (ok, Instant::now() + ttl));
-        ok
+        let this = self.clone();
+        let suffixes = entry.rdns_suffixes.clone();
+        let rx = inflight_rx(&self.rdns_inflight, key.clone(), move |tx| {
+            tokio::spawn(async move {
+                let ok = tokio::time::timeout(
+                    this.rdns_timeout,
+                    rdns_lookup(dns.as_ref(), ip, &suffixes),
+                )
+                .await
+                .unwrap_or(false);
+                let ttl = if ok { RDNS_POSITIVE_TTL } else { RDNS_NEGATIVE_TTL };
+                bound(&this.rdns_cache);
+                this.rdns_cache.insert(key.clone(), (ok, Instant::now() + ttl));
+                this.rdns_inflight.remove(&key);
+                let _ = tx.send(Some(ok));
+            });
+        });
+        await_fill(rx, Some(deadline)).await.unwrap_or(false)
     }
 
-    async fn wba_verified(&self, req: &Request, entry: &BotEntry) -> bool {
+    async fn wba_verified(
+        self: &Arc<Self>,
+        req: &Request,
+        entry: &BotEntry,
+        deadline: tokio::time::Instant,
+    ) -> bool {
         let origins: Vec<String> = {
             let Ok(verifier) = WebBotAuthVerifier::parse(&RequestMessage(req)) else {
                 return false;
@@ -547,7 +597,7 @@ impl BotVerifier {
             }
         };
         for origin in origins {
-            let Some(ring) = self.keyring(&origin).await else {
+            let Some(ring) = self.keyring_by(&origin, Some(deadline)).await else {
                 continue;
             };
             let verified = WebBotAuthVerifier::parse(&RequestMessage(req))
@@ -560,42 +610,109 @@ impl BotVerifier {
         false
     }
 
-    async fn keyring(&self, origin: &str) -> Option<Arc<KeyRing>> {
-        if let Some(hit) = self.fresh_keyring(origin) {
-            return hit;
-        }
-        let lock = self.dir_locks.entry(origin.to_string()).or_default().clone();
-        let _guard = lock.lock().await;
-        if let Some(hit) = self.fresh_keyring(origin) {
-            return hit;
-        }
-        let stale = self.dir_cache.get(origin).and_then(|h| h.0.clone());
-        let fetched = match tokio::time::timeout(DIR_FETCH_TIMEOUT, self.keys.fetch(origin)).await
-        {
-            Ok(Ok(body)) => parse_keyring(&body).map(Arc::new),
-            Ok(Err(err)) => {
-                tracing::warn!(%origin, "verified bots: key directory fetch failed: {err}");
-                None
-            }
-            Err(_) => {
-                tracing::warn!(%origin, "verified bots: key directory fetch timed out");
-                None
-            }
-        };
-        // A failed refresh keeps serving the last good keys for a while.
-        let (ring, ttl) = match fetched {
-            Some(ring) => (Some(ring), DIR_TTL),
-            None => (stale, DIR_NEGATIVE_TTL),
-        };
-        bound(&self.dir_cache);
-        self.dir_cache
-            .insert(origin.to_string(), (ring.clone(), Instant::now() + ttl));
-        ring
+    /// Keyring for `origin`, waiting for a fetch if none is cached.
+    async fn keyring(self: &Arc<Self>, origin: &str) -> Option<Arc<KeyRing>> {
+        self.keyring_by(origin, None).await
     }
 
-    fn fresh_keyring(&self, origin: &str) -> Option<Option<Arc<KeyRing>>> {
-        let hit = self.dir_cache.get(origin)?;
-        (hit.1 > Instant::now()).then(|| hit.0.clone())
+    /// With a deadline (request path), expired-but-usable keys are served
+    /// while a background refresh runs.
+    async fn keyring_by(
+        self: &Arc<Self>,
+        origin: &str,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Option<Arc<KeyRing>> {
+        let now = Instant::now();
+        let stale = match self.dir_cache.get(origin) {
+            Some(hit) if hit.1 > now => return self.usable(&hit.0, now),
+            Some(hit) => self.usable(&hit.0, now),
+            None => None,
+        };
+        let rx = self.refresh_keyring(origin);
+        if deadline.is_some() && stale.is_some() {
+            return stale;
+        }
+        await_fill(rx, deadline).await.flatten()
+    }
+
+    fn usable(&self, good: &GoodKeys, now: Instant) -> Option<Arc<KeyRing>> {
+        good.as_ref()
+            .filter(|(_, fetched)| now.saturating_duration_since(*fetched) < self.dir_max_stale)
+            .map(|(ring, _)| ring.clone())
+    }
+
+    fn refresh_keyring(self: &Arc<Self>, origin: &str) -> watch::Receiver<Option<Option<Arc<KeyRing>>>> {
+        let this = self.clone();
+        let origin = origin.to_string();
+        inflight_rx(&self.dir_inflight, origin.clone(), move |tx| {
+            tokio::spawn(async move {
+                let fetched =
+                    match tokio::time::timeout(DIR_FETCH_TIMEOUT, this.keys.fetch(&origin)).await {
+                        Ok(Ok(body)) => parse_keyring(&body).map(Arc::new),
+                        Ok(Err(err)) => {
+                            tracing::warn!(%origin, "verified bots: key directory fetch failed: {err}");
+                            None
+                        }
+                        Err(_) => {
+                            tracing::warn!(%origin, "verified bots: key directory fetch timed out");
+                            None
+                        }
+                    };
+                let now = Instant::now();
+                // A failed refresh keeps the last good keys until they age out.
+                let (good, ttl) = match fetched {
+                    Some(ring) => (Some((ring, now)), DIR_TTL),
+                    None => {
+                        let prior = this.dir_cache.get(&origin).and_then(|h| h.0.clone());
+                        let fresh_enough = |(_, fetched): &(Arc<KeyRing>, Instant)| {
+                            now.saturating_duration_since(*fetched) < this.dir_max_stale
+                        };
+                        (prior.filter(fresh_enough), DIR_NEGATIVE_TTL)
+                    }
+                };
+                let ring = good.as_ref().map(|(r, _)| r.clone());
+                bound(&this.dir_cache);
+                this.dir_cache.insert(origin.clone(), (good, now + ttl));
+                this.dir_inflight.remove(&origin);
+                let _ = tx.send(Some(ring));
+            });
+        })
+    }
+}
+
+/// Receiver for the in-flight fill of `key`, starting one (via `start`,
+/// which must eventually send) when none is running.
+fn inflight_rx<K, T>(
+    inflight: &Inflight<K, T>,
+    key: K,
+    start: impl FnOnce(watch::Sender<Option<T>>),
+) -> watch::Receiver<Option<T>>
+where
+    K: Hash + Eq,
+{
+    let (rx, tx) = match inflight.entry(key) {
+        // A closed channel means the fill task died without sending.
+        Entry::Occupied(o) if o.get().has_changed().is_ok() => (o.get().clone(), None),
+        e => {
+            let (tx, rx) = watch::channel(None);
+            e.insert(rx.clone());
+            (rx, Some(tx))
+        }
+    };
+    if let Some(tx) = tx {
+        start(tx);
+    }
+    rx
+}
+
+async fn await_fill<T: Clone>(
+    mut rx: watch::Receiver<Option<T>>,
+    deadline: Option<tokio::time::Instant>,
+) -> Option<T> {
+    let wait = async move { rx.wait_for(Option::is_some).await.ok().and_then(|v| v.clone()) };
+    match deadline {
+        Some(d) => tokio::time::timeout_at(d, wait).await.ok().flatten(),
+        None => wait.await,
     }
 }
 
@@ -681,12 +798,16 @@ mod tests {
     struct MockDir {
         bodies: HashMap<String, String>,
         fetched: std::sync::Mutex<Vec<String>>,
+        down: std::sync::atomic::AtomicBool,
     }
 
     #[async_trait]
     impl KeyDirectory for MockDir {
         async fn fetch(&self, origin: &str) -> anyhow::Result<Vec<u8>> {
             self.fetched.lock().unwrap().push(origin.to_string());
+            if self.down.load(Ordering::SeqCst) {
+                anyhow::bail!("503");
+            }
             self.bodies
                 .get(origin)
                 .map(|b| b.clone().into_bytes())
@@ -753,14 +874,17 @@ mod tests {
         }
     }
 
-    fn verifier(dns: MockDns, dir: MockDir) -> (BotVerifier, Arc<MockDir>) {
+    /// Generous budget so wall-clock scheduling can't flake the
+    /// non-budget tests.
+    fn verifier(dns: MockDns, dir: MockDir) -> (Arc<BotVerifier>, Arc<MockDir>) {
         let dir = Arc::new(dir);
-        let v = BotVerifier::with_backends(
+        let mut v = BotVerifier::with_backends(
             Some(Arc::new(dns)),
             dir.clone(),
             Duration::from_millis(200),
         );
-        (v, dir)
+        v.verify_budget = Duration::from_secs(5);
+        (Arc::new(v), dir)
     }
 
     /// Signs `@authority` + `signature-agent` the way a WBA client does.
@@ -863,11 +987,13 @@ mod tests {
         dns.ptr.insert(liar, vec!["fake.googlebot.com.".into()]);
         dns.addrs.insert("fake.googlebot.com".into(), vec!["198.51.100.1".parse().unwrap()]);
         let dns = Arc::new(dns);
-        let v = BotVerifier::with_backends(
+        let mut v = BotVerifier::with_backends(
             Some(dns.clone()),
             Arc::new(MockDir::default()),
             Duration::from_millis(200),
         );
+        v.verify_budget = Duration::from_secs(5);
+        let v = Arc::new(v);
         let bots = pack();
         let lists = lists();
         let ua = [("user-agent", "Googlebot/2.1")];
@@ -960,6 +1086,67 @@ mod tests {
         assert!(v.keyring("https://chatgpt.com").await.is_none());
         assert!(v.keyring("https://chatgpt.com").await.is_none());
         assert_eq!(dir.fetched.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn slow_rdns_returns_within_budget_and_fills_in_background() {
+        let ip: IpAddr = "203.0.113.7".parse().unwrap();
+        let mut dns = MockDns::default();
+        dns.ptr.insert(ip, vec!["crawl-203-0-113-7.googlebot.com.".into()]);
+        dns.addrs.insert("crawl-203-0-113-7.googlebot.com".into(), vec![ip]);
+        dns.delay = Some(Duration::from_millis(80));
+        let dns = Arc::new(dns);
+        let v = Arc::new(BotVerifier::with_backends(
+            Some(dns.clone()),
+            Arc::new(MockDir::default()),
+            Duration::from_millis(200),
+        ));
+        let (bots, lists) = (pack(), lists());
+        let r = req("203.0.113.7", &[("user-agent", "Googlebot/2.1")]);
+        let started = tokio::time::Instant::now();
+        let (a, b) = tokio::join!(v.evaluate(&bots, &lists, &r), v.evaluate(&bots, &lists, &r));
+        assert!(started.elapsed() <= VERIFY_BUDGET);
+        assert!(a.unwrap().matched_unverified() && b.unwrap().matched_unverified());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let warm = v.evaluate(&bots, &lists, &r).await.unwrap();
+        assert_eq!(warm.method, Some(VerifyMethod::Rdns));
+        assert_eq!(dns.calls.load(Ordering::SeqCst), 1, "one shared lookup");
+    }
+
+    #[tokio::test]
+    async fn rdns_trust_is_dropped_when_suffixes_change() {
+        let ip: IpAddr = "203.0.113.7".parse().unwrap();
+        let mut dns = MockDns::default();
+        dns.ptr.insert(ip, vec!["crawl.googlebot.com.".into()]);
+        dns.addrs.insert("crawl.googlebot.com".into(), vec![ip]);
+        let (v, _) = verifier(dns, MockDir::default());
+        let lists = lists();
+        let r = req("203.0.113.7", &[("user-agent", "Googlebot/2.1")]);
+        let before = pack();
+        assert_eq!(v.evaluate(&before, &lists, &r).await.unwrap().method, Some(VerifyMethod::Rdns));
+        let after = CompiledBots::load(&[bot("googlebot", &["Googlebot"], &[".google.com"], &[], &[])]);
+        assert!(!v.evaluate(&after, &lists, &r).await.unwrap().verified());
+    }
+
+    #[tokio::test]
+    async fn stale_keys_served_only_up_to_max_age() {
+        let mut dir = MockDir::default();
+        dir.bodies.insert("https://chatgpt.com".into(), jwks());
+        let (v, dir) = verifier(MockDns::default(), dir);
+        let origin = "https://chatgpt.com";
+        assert!(v.keyring(origin).await.is_some());
+        dir.down.store(true, Ordering::SeqCst);
+        let expire = || v.dir_cache.get_mut(origin).unwrap().1 = Instant::now();
+        expire();
+        assert!(v.keyring(origin).await.is_some(), "last good keys survive a failed refresh");
+        let mut aged = BotVerifier::with_backends(None, dir.clone(), Duration::from_millis(200));
+        aged.dir_max_stale = Duration::ZERO;
+        let aged = Arc::new(aged);
+        dir.down.store(false, Ordering::SeqCst);
+        assert!(aged.keyring(origin).await.is_some());
+        dir.down.store(true, Ordering::SeqCst);
+        aged.dir_cache.get_mut(origin).unwrap().1 = Instant::now();
+        assert!(aged.keyring(origin).await.is_none(), "keys past max age are dropped");
     }
 
     impl BotOutcome {

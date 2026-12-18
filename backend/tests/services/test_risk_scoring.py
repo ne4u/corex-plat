@@ -266,6 +266,24 @@ class TestBaselineSeeding:
         assert sorted(parked) == sorted(r.id for r in mismatch)
         assert db.query(RiskRule).filter(RiskRule.name == "Verified bot").one().enabled is True
 
+    def test_parking_records_rule_under_every_off_toggle(self, db):
+        import json
+
+        from app.services.security_rules import parse_expression
+        from app.services.settings import get_setting, set_setting
+
+        set_setting(db, "ja4h_enabled", "false")
+        set_setting(db, "h2fp_enabled", "false")
+        expr = 'http.request.ja4h = "x" and http.request.h2fp ~ "m,a,s,p$"'
+        rule = RiskRule(name="both", expression=expr, expression_ast=parse_expression(expr),
+                        points=5, enabled=True, priority=0, ruleset_id=1)
+        db.add(rule)
+        db.flush()
+        risk_scoring._park_rules_behind_off_toggles(db, [rule])
+        assert rule.enabled is False
+        for store in ("ja4h_risk_auto_disabled_rule_ids", "h2fp_risk_auto_disabled_rule_ids"):
+            assert json.loads(get_setting(db, store, "[]")) == [rule.id]
+
     def test_seed_rules_have_ruleset_id(self, db):
         risk_scoring.seed_baseline_rules(db)
         rules = db.query(RiskRule).all()
