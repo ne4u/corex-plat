@@ -1016,7 +1016,9 @@ fn in_list(list_type: &str, list_name: &str, actual: &Val, req: &Request, ctx: &
             .ok()
             .is_some_and(|n| ctx.lists.asn_in(list_name, n)),
         "geo" | "country" => ctx.lists.geo_in(list_name, &s),
-        "ja4" => ctx.lists.ja4_in(list_name, &s),
+        // JA4 lists ship their JA4T rows as a separate `ja4t` kind under
+        // the same name, so `http.request.ja4t in $ja4:x` checks both.
+        "ja4" => ctx.lists.ja4_in(list_name, &s) || ctx.lists.ja4t_in(list_name, &s),
         "ja4t" => ctx.lists.ja4t_in(list_name, &s),
         _ => false,
     }
@@ -1074,6 +1076,9 @@ fn resolve(field: &str, req: &Request, ctx: &RuleCtx<'_>, response: bool) -> Opt
         "http.request.alpn" => req.get("alpn").map(|s| Val::S(s.into())),
         "http.request.ja4" => req.get("ja4").map(|s| Val::S(s.into())),
         "http.request.ja4t" => req.get("ja4t").map(|s| Val::S(s.into())),
+        "http.request.ja4h" => req.get("ja4h").map(|s| Val::S(s.into())),
+        "http.request.h2fp" => req.get("h2-fp").map(|s| Val::S(s.into())),
+        "http.request.h3fp" => req.get("h3-fp").map(|s| Val::S(s.into())),
 
         // Connection metadata derivable without the risk module
         "http.request.hour" => Some(Val::I(
@@ -1571,6 +1576,62 @@ mod tests {
         assert!(t(json!({"type":"compare","field":"http.request.ja4","op":"=","value":"x","negated":true})));
         assert!(!t(json!({"type":"exists","field":"http.request.ja4"})));
         assert!(t(json!({"type":"exists","field":"http.request.ja4","negated":true})));
+        for f in ["http.request.ja4h", "http.request.ja4t", "http.request.h2fp", "http.request.h3fp"] {
+            assert!(!t(json!({"type":"exists","field":f})));
+            assert!(t(json!({"type":"compare","field":f,"op":"!=","value":"x"})));
+        }
+    }
+
+    /// Seeded UA vs pseudo-header-order risk rules — same ASTs and cases the
+    /// backend asserts in test_pseudo_order_rules.py.
+    #[test]
+    fn pseudo_order_golden_parity() {
+        let golden: Json =
+            serde_json::from_str(include_str!("../../../shared/pseudo-order-golden.json")).unwrap();
+        let (lists, geo) = ctx();
+        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None };
+        let rules = golden["rules"].as_object().unwrap();
+        for case in golden["cases"].as_array().unwrap() {
+            let mut fields = Vec::new();
+            for (key, notify) in [("h2fp", "h2-fp"), ("h3fp", "h3-fp")] {
+                let v = case[key].as_str().unwrap();
+                if !v.is_empty() {
+                    fields.push((notify, Value::Str(v.into())));
+                }
+            }
+            let r = req(&fields, &[("user-agent", case["user_agent"].as_str().unwrap())]);
+            let mut hits: Vec<&str> = rules
+                .iter()
+                .filter(|(_, ast)| eval_prepared(ast, &r, &c, false))
+                .map(|(name, _)| name.as_str())
+                .collect();
+            hits.sort_unstable();
+            let mut want: Vec<&str> =
+                case["matches"].as_array().unwrap().iter().map(|m| m.as_str().unwrap()).collect();
+            want.sort_unstable();
+            assert_eq!(hits, want, "case {}", case["name"]);
+        }
+    }
+
+    #[test]
+    fn xngin_fingerprint_fields_read_notify_keys() {
+        let (lists, geo) = ctx();
+        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None };
+        let r = req(
+            &[
+                ("ja4h", Value::Str("ge11cn04enus_abc".into())),
+                ("ja4t", Value::Str("64240_2-4-8-1-3_1460_7".into())),
+                ("h2-fp", Value::Str("1:65536;4:6291456|15663105|0|m,a,s,p".into())),
+                ("h3-fp", Value::Str("1:65536|4|0,2,3|0:0:0:1:2:3:0:0|m,s,p,a|all".into())),
+            ],
+            &[],
+        );
+        let t = |node| eval_prepared(&node, &r, &c, false);
+        assert!(t(json!({"type":"compare","field":"http.request.ja4h","op":"starts_with","value":"ge11"})));
+        assert!(t(json!({"type":"compare","field":"http.request.ja4t","op":"=","value":"64240_2-4-8-1-3_1460_7"})));
+        assert!(t(json!({"type":"compare","field":"http.request.h2fp","op":"~","value":"\\|m,a,s,p$"})));
+        assert!(t(json!({"type":"compare","field":"http.request.h3fp","op":"~","value":"\\|m,s,p,a\\|[^|]*$"})));
+        assert!(!t(json!({"type":"compare","field":"http.request.h3fp","op":"~","value":"\\|m,a,s,p\\|[^|]*$"})));
     }
 
     #[test]
@@ -1619,6 +1680,7 @@ mod tests {
         let bundle: crate::config::PolicyBundle = serde_json::from_value(json!({"lists": {
             "asn:cloud": {"kind": "asn", "name": "cloud", "entries": ["AS16509", "AS15169"]},
             "ja4:bad": {"kind": "ja4", "name": "bad", "entries": ["t13d190900_9dc949149365_97f8aa674fd9"]},
+            "ja4t:bad": {"kind": "ja4t", "name": "bad", "entries": ["64240_2-4-8-1-3_1460_7"]},
             "network:cloud": {"kind": "network", "name": "cloud", "entries": ["3.5.140.0/22"]},
         }}))
         .unwrap();
@@ -1628,10 +1690,13 @@ mod tests {
         let r = req(
             &[
                 ("ja4", Value::Str("t13d190900_9dc949149365_97f8aa674fd9".into())),
+                ("ja4t", Value::Str("64240_2-4-8-1-3_1460_7".into())),
                 ("src-ip", Value::Ipv4(Ipv4Addr::new(3, 5, 141, 7))),
             ],
             &[],
         );
+        // JA4T rows of a `$ja4:` list ship as the `ja4t` kind under the same name.
+        assert!(in_list("ja4", "bad", &Val::S("64240_2-4-8-1-3_1460_7".into()), &r, &c));
         assert!(in_list("asn", "cloud", &Val::I(16509), &r, &c));
         assert!(in_list("asn", "cloud", &Val::S("AS15169".into()), &r, &c));
         assert!(!in_list("asn", "cloud", &Val::I(14061), &r, &c));

@@ -491,6 +491,25 @@
       "disabled": "JA4 fingerprinting disabled.",
       "failedToSave": "Failed to save JA4 setting."
     },
+    "fingerprints": {
+      "title": "Client Fingerprints",
+      "description": "Additional client fingerprints captured by the data plane and exposed to Security Rules and Risk Scoring. Each adds per-connection or per-request parsing; disabling one automatically disables rules that reference its fields, and re-enabling turns them back on.",
+      "save": "Save",
+      "saved": "Saved.",
+      "failedToSave": "Failed to save fingerprint setting.",
+      "ja4h": {
+        "label": "JA4H HTTP request fingerprints",
+        "hint": "Per-request fingerprint of method, version, headers and cookies — <code>http.request.ja4h</code>."
+      },
+      "ja4t": {
+        "label": "JA4T TCP SYN fingerprints",
+        "hint": "Client TCP stack fingerprint from the saved SYN (Linux) — <code>http.request.ja4t</code>."
+      },
+      "h2fp": {
+        "label": "HTTP/2 and HTTP/3 fingerprints",
+        "hint": "Akamai-format h2 and five-part h3 fingerprints, including pseudo-header order — <code>http.request.h2fp</code>, <code>http.request.h3fp</code>. Required by the UA/pseudo-header-order mismatch risk rules."
+      }
+    },
     "reqFp": {
       "title": "HTTP Request Fingerprinting",
       "description": "Computes a 15-field HTTP request fingerprint exposed as the <code>$xngin_req_fp</code> variable for use in custom log formats and headers.",
@@ -1449,12 +1468,21 @@
       "requestHeadersCookies": "Request Headers/Cookies",
       "ipGeoip": "IP / GeoIP",
       "tls": "TLS",
+      "clientFingerprints": "Client Fingerprints",
+      "verifiedBots": "Verified Bots",
       "requestFingerprint": "Request Fingerprint",
       "graphql": "GraphQL",
       "apiSchema": "API Schema",
       "auth": "Auth",
       "profiling": "Profiling",
       "response": "Response"
+    },
+    "fieldHints": {
+      "ja4": "Requires JA4 TLS Fingerprinting (Feature Flags).",
+      "ja4h": "Requires JA4H HTTP request fingerprints (Feature Flags > Client Fingerprints).",
+      "ja4t": "Requires JA4T TCP SYN fingerprints (Feature Flags > Client Fingerprints). Linux only; absent behind an L4 proxy.",
+      "h2fp": "Requires HTTP/2 and HTTP/3 fingerprints (Feature Flags > Client Fingerprints). Empty for HTTP/1.x clients.",
+      "bot": "Set by Verified Bots — only enabled bot entries are evaluated."
     }
   },
   "riskScoring": {
@@ -1630,6 +1658,8 @@
       "requestHeadersCookies": "Request Headers/Cookies",
       "ipGeoip": "IP / GeoIP",
       "tls": "TLS",
+      "clientFingerprints": "Client Fingerprints",
+      "verifiedBots": "Verified Bots",
       "requestFingerprint": "Request Fingerprint",
       "graphql": "GraphQL",
       "apiSchema": "API Schema",

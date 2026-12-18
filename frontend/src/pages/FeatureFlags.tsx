@@ -17,6 +17,68 @@ async function notifyConfigChanged() {
   window.dispatchEvent(new CustomEvent('config-status-changed', { detail: { unapplied } }))
 }
 
+const FINGERPRINT_TOGGLES = ['ja4h', 'ja4t', 'h2fp'] as const
+type FingerprintToggle = typeof FINGERPRINT_TOGGLES[number]
+
+function FingerprintToggles() {
+  const { t } = useTranslation(['pages', 'common'])
+  const [values, setValues] = useState<Record<FingerprintToggle, boolean>>({ ja4h: true, ja4t: true, h2fp: true })
+  const [saving, setSaving] = useState(false)
+  const [message, setMessage] = useState('')
+
+  useEffect(() => {
+    for (const key of FINGERPRINT_TOGGLES) {
+      settings.get(`${key}_enabled`)
+        .then((r) => setValues((v) => ({ ...v, [key]: (r.data.value || 'true').toLowerCase() === 'true' })))
+        .catch(() => {})
+    }
+  }, [])
+
+  const save = async () => {
+    setSaving(true)
+    setMessage('')
+    try {
+      for (const key of FINGERPRINT_TOGGLES) {
+        await settings.update(`${key}_enabled`, { value: String(values[key]) })
+      }
+      setMessage(t('pages:globalOptions.fingerprints.saved'))
+      void notifyConfigChanged()
+    } catch (err: any) {
+      setMessage(err?.response?.data?.detail || t('pages:globalOptions.fingerprints.failedToSave'))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4 max-w-3xl">
+      <h2 className="text-lg font-semibold flex items-center gap-2"><Fingerprint className="h-5 w-5 text-primary" /> {t('pages:globalOptions.fingerprints.title')}</h2>
+      <p className="text-sm text-muted-foreground">{t('pages:globalOptions.fingerprints.description')}</p>
+      {FINGERPRINT_TOGGLES.map((key) => (
+        <div key={key} className="space-y-1">
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              checked={values[key]}
+              onChange={(e) => setValues((v) => ({ ...v, [key]: e.target.checked }))}
+            />
+            <span className="text-sm">{t(`pages:globalOptions.fingerprints.${key}.label`)}</span>
+          </label>
+          <p className="text-xs text-muted-foreground ml-6" dangerouslySetInnerHTML={{ __html: t(`pages:globalOptions.fingerprints.${key}.hint`) }} />
+        </div>
+      ))}
+      <button className="btn-primary" onClick={save} disabled={saving}>
+        {saving ? t('common:actions.saving') : t('pages:globalOptions.fingerprints.save')}
+      </button>
+      {message && (
+        <p className={`text-sm ${message === t('pages:globalOptions.fingerprints.saved') ? 'text-green-400' : 'text-red-400'}`}>
+          {message}
+        </p>
+      )}
+    </div>
+  )
+}
+
 export default function FeatureFlags() {
   const { t } = useTranslation(['pages', 'common'])
 
@@ -305,6 +367,8 @@ export default function FeatureFlags() {
           </p>
         )}
       </div>
+
+      <FingerprintToggles />
 
       <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4 max-w-3xl">
         <h2 className="text-lg font-semibold flex items-center gap-2"><FileText className="h-5 w-5 text-primary" /> {t('pages:globalOptions.reqFp.title')}</h2>

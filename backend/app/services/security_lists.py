@@ -448,6 +448,10 @@ def validate_country_code(value: str) -> str:
 # Example: t13d1516h2_8daaf6152771_b186095e22b6
 _JA4_RE = re.compile(r"^[tqd][a-z0-9]{2}[di]\d{2}\d{2}[a-z0-9]{2}_[a-f0-9]{12}_[a-f0-9]{12}$")
 
+# JA4H: method(2) version(2) cookie(c|n) referer(r|n) header-count(2)
+# accept-language(4) then three 12-hex hashes (headers, cookie names, pairs).
+_JA4H_RE = re.compile(r"^[a-z]{2}\d{2}[cn][rn]\d{2}[a-z0-9]{4}_[a-f0-9]{12}_[a-f0-9]{12}_[a-f0-9]{12}$")
+
 
 # JA4T (TCP SYN fingerprint): ``window_options_mss_wscale``, e.g.
 # ``64240_2-4-8-1-3_1460_7``. The kernel-side XDP key keeps at most 16 option
@@ -501,11 +505,12 @@ def validate_ja4_value(value: str) -> str:
     v = value.strip().lower()
     if is_ja4t_value(v):
         return validate_ja4t_value(v)
-    if not _JA4_RE.match(v):
+    if not (_JA4_RE.match(v) or _JA4H_RE.match(v)):
         raise ValueError(
             f"Invalid JA4 fingerprint format: {value}. "
             "Expected format: {proto}{version}{sni}{ciphers}{exts}{alpn}_{hash1}_{hash2} "
-            "(e.g. t13d1516h2_8daaf6152771_b186095e22b6)"
+            "(e.g. t13d1516h2_8daaf6152771_b186095e22b6), JA4H "
+            "(e.g. ge11cn04enus_4da5efaf0cbd_000000000000_000000000000) or JA4T"
         )
     return v
 

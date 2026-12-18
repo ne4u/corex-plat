@@ -158,6 +158,13 @@ def test_get_country_options_from_maxmind(monkeypatch, tmp_path):
 # --- JA4 fingerprint validation ---------------------------------------------
 
 
+def test_validate_ja4_value_accepts_ja4h():
+    fp = "ge11cn04enus_4da5efaf0cbd_000000000000_000000000000"
+    assert validate_ja4_value(fp.upper()) == fp
+    with pytest.raises(ValueError):
+        validate_ja4_value("ge11cn04enus_4da5efaf0cbd_000000000000")
+
+
 def test_validate_ja4_value_valid_tcp():
     fp = "t13d1516h2_8daaf6152771_b186095e22b6"
     assert validate_ja4_value(fp) == fp

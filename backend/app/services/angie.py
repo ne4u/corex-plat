@@ -231,7 +231,7 @@ def generate_main_section(db: Session | None = None) -> str:
 # ------------------------------------------------------------------
 
 def _json_log_fields(db: Session | None = None) -> dict:
-    ja4 = bool(_get_setting(db, "ja4_enabled", True))
+    ja4 = _truthy(_get_setting(db, "ja4_enabled", True))
     fields = {
         "ts": "$time_iso8601",
         "request_id": "$request_id",
@@ -260,10 +260,16 @@ def _json_log_fields(db: Session | None = None) -> dict:
     if ja4:
         fields.update({
             "ja4": "$xngin_ja4",
-            "ja4h": "$xngin_ja4h",
-            "ja4t": "$xngin_ja4t",
             "ja4l": "$xngin_ja4l",
+        })
+    if _truthy(_get_setting(db, "ja4h_enabled", True)):
+        fields["ja4h"] = "$xngin_ja4h"
+    if _truthy(_get_setting(db, "ja4t_enabled", True)):
+        fields["ja4t"] = "$xngin_ja4t"
+    if _truthy(_get_setting(db, "h2fp_enabled", True)):
+        fields.update({
             "h2fp": "$xngin_h2fp",
+            "h3fp": "$xngin_h3fp",
         })
     fields.update({
         "waf_action": "$xngin_waf_action",
@@ -2649,6 +2655,26 @@ def _emit_page_protect_locations(listener: Listener, db: Session) -> list[str]:
     return out
 
 
+def _fingerprint_inspect_lines(db: Session, has_tls: bool, listen_line: str) -> list[str]:
+    """xngin fingerprint capture — every inspect directive defaults off.
+
+    TLS and h2-over-TLS capture act only through the `listen` address's
+    default server; listener validation keeps one listener per addr:port,
+    so each listener block is that default server.
+    """
+    out: list[str] = []
+    if has_tls and _truthy(_get_setting(db, "ja4_enabled", True)):
+        out.append("xngin_tls_inspect  on;")
+    if _truthy(_get_setting(db, "h2fp_enabled", True)):
+        out.append("xngin_h2_inspect  on;")
+    # MPTCP listeners take no TCP_SAVE_SYN.
+    if _truthy(_get_setting(db, "ja4t_enabled", True)) and " multipath" not in listen_line:
+        out.append("xngin_tcp_inspect  on;")
+    if _truthy(_get_setting(db, "ja4h_enabled", True)):
+        out.append("xngin_ja4h_inspect  on;")
+    return out
+
+
 def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
     ctx.server_realip_active = False
     if not listener.enabled:
@@ -2717,6 +2743,7 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
         # via Verdict.cache_ttl; allows with vars stay uncached.
         "xngin_cache_key  $binary_remote_addr;",
     ]
+    lines += _fingerprint_inspect_lines(db, has_tls, listen_line)
     if _tarpit_rate_limits_enabled(db, listener.id):
         # xngin's 50ms default would fail the stream long before the
         # policy agent's 5s tarpit hold finishes. Only opt into the

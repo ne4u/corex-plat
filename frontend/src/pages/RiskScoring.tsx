@@ -127,6 +127,19 @@ const FIELD_GROUPS = [
     ],
   },
   {
+    labelKey: 'riskScoring.fieldGroups.clientFingerprints',
+    fields: [
+      'http.request.ja4h', 'http.request.ja4t', 'http.request.h2fp', 'http.request.h3fp',
+    ],
+  },
+  {
+    labelKey: 'riskScoring.fieldGroups.verifiedBots',
+    fields: [
+      'bot.verified', 'bot.matched', 'bot.slug', 'bot.name', 'bot.category',
+      'bot.verification_method',
+    ],
+  },
+  {
     labelKey: 'riskScoring.fieldGroups.requestFingerprint',
     fields: [
       'http.request.fingerprint', 'http.request.fingerprint.content_type',
@@ -184,7 +197,19 @@ const BOOL_FIELDS = new Set([
   'http.request.geo_lang_mismatch', 'http.request.geoip.timezone_mismatch',
   'graphql.valid', 'api.schema_valid', 'auth.valid', 'api.profile_anomaly',
   'crowdsec.matched',
+  'bot.verified', 'bot.matched',
 ])
+
+// Fields that stay empty unless a Feature Flags fingerprint toggle is on.
+const FIELD_HINT_KEYS: Record<string, string> = {
+  'http.request.ja4': 'securityRules.fieldHints.ja4',
+  'http.request.ja4h': 'securityRules.fieldHints.ja4h',
+  'http.request.ja4t': 'securityRules.fieldHints.ja4t',
+  'http.request.h2fp': 'securityRules.fieldHints.h2fp',
+  'http.request.h3fp': 'securityRules.fieldHints.h2fp',
+  'bot.verified': 'securityRules.fieldHints.bot',
+  'bot.matched': 'securityRules.fieldHints.bot',
+}
 
 const NUMERIC_FIELDS = new Set([
   'risk.score',
@@ -211,6 +236,10 @@ const LIST_FIELD_MAP: Record<string, { type: string; fetch: () => Promise<{ data
   'ip.geoip.asnum': { type: 'asn', fetch: securityLists.asn.list },
   'ip.geoip.country': { type: 'geo', fetch: securityLists.geo.list },
   'http.request.ja4': { type: 'ja4', fetch: securityLists.ja4.list },
+  'http.request.ja4h': { type: 'ja4', fetch: securityLists.ja4.list },
+  'http.request.ja4t': { type: 'pattern', fetch: securityLists.pattern.list },
+  'http.request.h2fp': { type: 'pattern', fetch: securityLists.pattern.list },
+  'http.request.h3fp': { type: 'pattern', fetch: securityLists.pattern.list },
   // Pattern lists — usable by any string-typed field
   'http.request.method': { type: 'pattern', fetch: securityLists.pattern.list },
   'http.request.uri.path': { type: 'pattern', fetch: securityLists.pattern.list },
@@ -1185,7 +1214,7 @@ function ExpressionBuilder({ value, onChange }: { value: string; onChange: (v: s
               >
                 {FIELD_GROUPS.map(fg => (
                   <optgroup key={fg.labelKey} label={t(fg.labelKey)}>
-                    {fg.fields.map(f => <option key={f} value={f}>{f}</option>)}
+                    {fg.fields.map(f => <option key={f} value={f} title={FIELD_HINT_KEYS[f] ? t(FIELD_HINT_KEYS[f]) : undefined}>{f}</option>)}
                   </optgroup>
                 ))}
               </select>

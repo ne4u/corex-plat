@@ -8,12 +8,56 @@ from ...models.models import NetworkList, Setting
 from ...models.security import SecurityRule
 from ...schemas.settings import AngieTuningState, AngieTuningUpdate, SettingCreate, SettingResponse
 from ...services import angie_tuning
-from ...services.security_rules import rules_referencing_ja4
+from ...services.security_rules import FINGERPRINT_TOGGLE_FIELDS, rules_referencing_fields
 from ...services.settings import get_setting, list_settings, set_setting
 from ..deps import get_db, rate_limit, require_admin
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+
+
+def _stored_ids(db: Session, key: str) -> list[int]:
+    stored = get_setting(db, key, "[]") or "[]"
+    try:
+        ids = json.loads(stored) if isinstance(stored, str) else []
+    except (json.JSONDecodeError, TypeError):
+        ids = []
+    return [i for i in ids if isinstance(i, int)]
+
+
+def _apply_fingerprint_toggle(db: Session, key: str, enabling: bool) -> None:
+    """Disable rules that read a fingerprint field while its capture is off;
+    re-enable exactly those rules when it comes back on."""
+    from ...models.models import RiskRule
+    from ...services.risk_scoring import RISK_FINGERPRINT_TOGGLE_FIELDS, rules_referencing_risk_fields
+
+    prefix = key.removesuffix("_enabled")
+    rule_key = f"{prefix}_auto_disabled_rule_ids"
+    risk_key = f"{prefix}_risk_auto_disabled_rule_ids"
+    if enabling:
+        for rid in _stored_ids(db, rule_key):
+            rule = db.get(SecurityRule, rid)
+            if rule:
+                rule.enabled = True
+        for rid in _stored_ids(db, risk_key):
+            rule = db.get(RiskRule, rid)
+            if rule:
+                rule.enabled = True
+        set_setting(db, risk_key, "[]")
+        set_setting(db, rule_key, "[]")
+    else:
+        ids = []
+        for rule in rules_referencing_fields(db, FINGERPRINT_TOGGLE_FIELDS[key]):
+            rule.enabled = False
+            ids.append(rule.id)
+        # A repeated "off" finds nothing enabled — keep the earlier record.
+        set_setting(db, rule_key, json.dumps(sorted(set(_stored_ids(db, rule_key)) | set(ids))))
+        risk_ids = []
+        for rule in rules_referencing_risk_fields(db, RISK_FINGERPRINT_TOGGLE_FIELDS[key]):
+            rule.enabled = False
+            risk_ids.append(rule.id)
+        set_setting(db, risk_key, json.dumps(sorted(set(_stored_ids(db, risk_key)) | set(risk_ids))))
+    db.commit()
 
 
 @router.get("/settings", response_model=list[SettingResponse])
@@ -124,50 +168,8 @@ def update_setting_endpoint(
                 status_code=400, detail="password_rotation_months must be between 0 and 24 (0 = disabled)"
             )
 
-    if key == "ja4_enabled":
-        enabling = (s_in.value or "").lower() in ("true", "1", "yes")
-        if enabling:
-            stored = get_setting(db, "ja4_auto_disabled_rule_ids", "[]") or "[]"
-            try:
-                ids = json.loads(stored) if isinstance(stored, str) else []
-            except (json.JSONDecodeError, TypeError):
-                ids = []
-            for rid in ids:
-                rule = db.get(SecurityRule, rid)
-                if rule:
-                    rule.enabled = True
-            # Re-enable risk rules that were auto-disabled when ja4 was turned off.
-            risk_stored = get_setting(db, "ja4_risk_auto_disabled_rule_ids", "[]") or "[]"
-            try:
-                risk_ids = json.loads(risk_stored) if isinstance(risk_stored, str) else []
-            except (json.JSONDecodeError, TypeError):
-                risk_ids = []
-            from ...models.models import RiskRule
-
-            for rid in risk_ids:
-                rule = db.get(RiskRule, rid)
-                if rule:
-                    rule.enabled = True
-            set_setting(db, "ja4_risk_auto_disabled_rule_ids", "[]")
-            set_setting(db, "ja4_auto_disabled_rule_ids", "[]")
-            db.commit()
-        else:
-            rules = rules_referencing_ja4(db)
-            ids = []
-            for rule in rules:
-                rule.enabled = False
-                ids.append(rule.id)
-            set_setting(db, "ja4_auto_disabled_rule_ids", json.dumps(ids))
-            # Also auto-disable risk rules referencing JA4-derived fields.
-            from ...services.risk_scoring import rules_referencing_ja4_fields
-
-            risk_rules = rules_referencing_ja4_fields(db)
-            risk_ids = []
-            for rule in risk_rules:
-                rule.enabled = False
-                risk_ids.append(rule.id)
-            set_setting(db, "ja4_risk_auto_disabled_rule_ids", json.dumps(risk_ids))
-            db.commit()
+    if key in FINGERPRINT_TOGGLE_FIELDS:
+        _apply_fingerprint_toggle(db, key, (s_in.value or "").lower() in ("true", "1", "yes"))
 
     if key == "req_fp_max_body_bytes":
         try:

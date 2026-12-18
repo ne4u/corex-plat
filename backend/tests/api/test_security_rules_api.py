@@ -359,3 +359,56 @@ class TestJa4Toggle:
         stored = get_setting(db, "ja4_auto_disabled_rule_ids", "[]") or "[]"
         ids = json.loads(stored)
         assert ids == []
+
+
+class TestFingerprintToggles:
+    def _rule(self, client, name, expression):
+        resp = client.post(
+            "/api/v1/security-rules",
+            json={"name": name, "expression": expression, "action": "block"},
+        )
+        assert resp.status_code in (200, 201), resp.text
+
+    def test_each_toggle_only_disables_its_fields(self, client, db):
+        self._rule(client, "ja4-rule", 'http.request.ja4 = "t13d1516h2_abc"')
+        self._rule(client, "ja4h-rule", 'http.request.ja4h = "ge11cn04enus_abc"')
+        self._rule(client, "h2-rule", 'http.request.h2fp ~ "m,a,s,p$"')
+        self._rule(client, "h3-rule", 'http.request.h3fp ~ "m,a,s,p"')
+
+        # ja4 off must not catch ja4h via the raw-expression fallback.
+        assert client.put("/api/v1/settings/ja4_enabled", json={"value": "false"}).status_code == 200
+        by_name = {r.name: r for r in db.query(SecurityRule).all()}
+        assert by_name["ja4-rule"].enabled is False
+        assert by_name["ja4h-rule"].enabled is True
+
+        assert client.put("/api/v1/settings/h2fp_enabled", json={"value": "false"}).status_code == 200
+        db.expire_all()
+        by_name = {r.name: r for r in db.query(SecurityRule).all()}
+        assert by_name["h2-rule"].enabled is False
+        assert by_name["h3-rule"].enabled is False
+        assert by_name["ja4h-rule"].enabled is True
+
+        assert client.put("/api/v1/settings/h2fp_enabled", json={"value": "true"}).status_code == 200
+        db.expire_all()
+        by_name = {r.name: r for r in db.query(SecurityRule).all()}
+        assert by_name["h2-rule"].enabled is True
+        assert by_name["h3-rule"].enabled is True
+        assert by_name["ja4-rule"].enabled is False
+
+    def test_repeated_off_keeps_restore_list(self, client, db):
+        import json
+
+        from app.services.settings import get_setting
+
+        self._rule(client, "ja4t-rule", 'http.request.ja4t = "64240_2-4-8-1-3_1460_7"')
+        client.put("/api/v1/settings/ja4t_enabled", json={"value": "false"})
+        client.put("/api/v1/settings/ja4t_enabled", json={"value": "false"})
+        ids = json.loads(get_setting(db, "ja4t_auto_disabled_rule_ids", "[]") or "[]")
+        assert len(ids) == 1
+        client.put("/api/v1/settings/ja4t_enabled", json={"value": "true"})
+        db.expire_all()
+        rule = db.query(SecurityRule).filter(SecurityRule.name == "ja4t-rule").first()
+        assert rule.enabled is True
+
+    def test_bot_fields_validate(self, client):
+        self._rule(client, "bot-rule", 'bot.matched and not bot.verified and bot.category = "search"')
