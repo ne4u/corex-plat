@@ -116,18 +116,18 @@
     {
       "surface": "backend",
       "field": "retries",
-      "status": "deferred",
-      "consumer": null,
-      "ui": "hidden",
-      "notes": "Potential later mapping to proxy_next_upstream_tries."
+      "status": "partial",
+      "consumer": "angie",
+      "ui": "visible",
+      "notes": "HAProxy retries count retries after the initial failure; Angie renders retries=N as proxy_next_upstream_tries/fastcgi_next_upstream_tries N+1 for HTTP/TCP/FastCGI. Angie counts total attempts across distinct upstream peers, cannot retry the same server, cannot retry after response bytes reach the client, and retains non-idempotent-request protections."
     },
     {
       "surface": "backend",
       "field": "redispatch",
-      "status": "deferred",
+      "status": "unsupported",
       "consumer": null,
       "ui": "hidden",
-      "notes": "HAProxy redispatch semantics do not map directly to Angie."
+      "notes": "Unsupported by decision. Angie cannot reproduce HAProxy same-server retry or redispatch timing; the field is hidden and new true writes are rejected while unchanged legacy values remain readable."
     },
     {
       "surface": "backend",
@@ -135,7 +135,7 @@
       "status": "unsupported",
       "consumer": null,
       "ui": "hidden",
-      "notes": "No current Angie/policy-agent consumer."
+      "notes": "No OSS-Angie/policy-agent consumer. Angie upstream queue is PRO-only, so timeout_queue/maxqueue cannot be represented; timeout_tunnel has no tunnel-specific proxy timeout equivalent. New non-default writes are rejected."
     },
     {
       "surface": "backend",
@@ -143,7 +143,7 @@
       "status": "unsupported",
       "consumer": null,
       "ui": "hidden",
-      "notes": "No OSS-Angie equivalent."
+      "notes": "No OSS-Angie equivalent. Hidden and new non-null writes are rejected."
     },
     {
       "surface": "backend",
@@ -167,7 +167,7 @@
       "status": "unsupported",
       "consumer": null,
       "ui": "hidden",
-      "notes": "Generic HAProxy stick-table settings have no direct generated Angie equivalent in the current UI model; cookie/route/learn session affinity is separately implemented through Angie sticky directives."
+      "notes": "Generic HAProxy stick-table settings have no generated Angie equivalent; cookie/route/learn session affinity is separately implemented through Angie sticky directives. Hidden and new non-default writes are rejected."
     },
     {
       "surface": "backend",
@@ -175,7 +175,7 @@
       "status": "unsupported",
       "consumer": null,
       "ui": "hidden",
-      "notes": "Runtime DNS uses the deployment resolver rather than a named HAProxy resolver section."
+      "notes": "HAProxy named resolver sections do not exist in Angie. Runtime DNS uses the deployment-global unnamed Angie resolver configured by HAPROXY_RESOLVER_NAMESERVER; backend resolver names are hidden and new non-empty writes are rejected."
     },
     {
       "surface": "backend",
@@ -183,7 +183,7 @@
       "status": "policy-agent",
       "consumer": "policy-agent",
       "ui": "visible",
-      "notes": "Active health checks are intentionally consumed by the policy-agent prober; Angie receives only passive-check approximations."
+      "notes": "Active health checks are intentionally consumed by the policy-agent prober. Angie receives only passive failure handling through server check/fall mapped to max_fails and a fixed fail_timeout approximation."
     },
     {
       "surface": "backend",
@@ -215,7 +215,7 @@
       "status": "unsupported",
       "consumer": null,
       "ui": "hidden",
-      "notes": "Angie selects HTTP versus stream upstreams from the backend pool protocol; the per-server protocol value is stored but not consumed."
+      "notes": "Angie selects HTTP versus stream upstreams from the backend pool protocol; per-server protocol is stored for compatibility, hidden, not consumed, and new non-default writes are rejected."
     },
     {
       "surface": "backend.server",
@@ -223,7 +223,7 @@
       "status": "unsupported",
       "consumer": null,
       "ui": "hidden",
-      "notes": "No OSS-Angie equivalent."
+      "notes": "No OSS-Angie equivalent because upstream queue is Angie PRO-only. Hidden and new non-null writes are rejected."
     },
     {
       "surface": "backend.server",
@@ -271,7 +271,7 @@
       "status": "unsupported",
       "consumer": null,
       "ui": "hidden",
-      "notes": "HAProxy agent checks have no OSS-Angie/policy-agent consumer."
+      "notes": "HAProxy agent checks have no OSS-Angie/policy-agent consumer. Hidden and new non-default writes are rejected."
     },
     {
       "surface": "backend.server",
@@ -279,15 +279,39 @@
       "status": "unsupported",
       "consumer": null,
       "ui": "hidden",
-      "notes": "No distinct generated Angie behavior."
+      "notes": "No distinct generated Angie behavior: static names resolve at config load and resolve enables runtime DNS; track has no consumer. Hidden and new non-default writes are rejected."
     },
     {
       "surface": "backend.server",
       "field": "send_proxy,send_proxy_v2",
       "status": "partial",
       "consumer": "angie",
-      "ui": "visible only for TCP servers",
-      "notes": "Stream upstreams render proxy_protocol; HTTP upstreams have no equivalent."
+      "ui": "visible only for TCP backend pools",
+      "notes": "Stream proxying renders proxy_protocol and proxy_protocol_version 2. HTTP upstreams have no equivalent and true writes outside TCP pools are rejected. Angie applies PROXY protocol pool-wide, so mixed v1/v2 rows collapse to one version and any v2 server upgrades the pool to v2."
+    },
+    {
+      "surface": "backend.server",
+      "field": "check,inter,rise,fall,check_ssl,check_sni,check_port",
+      "status": "policy-agent",
+      "consumer": "policy-agent",
+      "ui": "visible in server advanced settings",
+      "notes": "Active server health-check timing, thresholds, SSL/SNI, and probe port are consumed by the policy-agent prober. Server check/fall also feed Angie's passive approximation as max_fails with a fixed fail_timeout; rise is active-prober-only."
+    },
+    {
+      "surface": "backend.server",
+      "field": "slowstart",
+      "status": "implemented",
+      "consumer": "angie",
+      "ui": "visible in server advanced settings",
+      "notes": "Server slowstart renders as Angie slow_start in seconds for HTTP and stream upstream servers."
+    },
+    {
+      "surface": "backend.server",
+      "field": "resolve",
+      "status": "implemented",
+      "consumer": "angie",
+      "ui": "visible in server advanced settings",
+      "notes": "Server resolve renders Angie's runtime-DNS server parameter in HTTP and stream upstreams using the deployment-global unnamed resolver configured by HAPROXY_RESOLVER_NAMESERVER; HAProxy named resolver sections do not map."
     },
     {
       "surface": "backend.imageConversion",

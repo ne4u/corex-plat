@@ -746,9 +746,11 @@
       "clientIpHeaderPlaceholder": "X-Forwarded-For",
       "restoreClientIp": "Restore Client IP",
       "restoreClientIpWarning": "Only enable for pools whose traffic genuinely arrives via a trusted CDN/proxy; otherwise a direct client could spoof the header to bypass source-IP rules. Set a trusted CDN/proxy Network list in Global Options to gate this.",
-      "unsupportedLegacyNotice": "Legacy HAProxy-only fields that Angie does not render (retries, redispatch, queue/tunnel timeouts, fullconn, generic stick-table settings, resolver names, balance args, and the first/hdr/url_param/rdp-cookie algorithms) are hidden. Cookie-based sticky sessions remain supported and are rendered with Angie's sticky cookie directive. Existing stored values for hidden fields have no effect.",
+      "unsupportedLegacyNotice": "Legacy HAProxy-only fields that Angie does not render (redispatch, queue/tunnel timeouts, fullconn, generic stick-table settings, resolver names, balance args, and the first/hdr/url_param/rdp-cookie algorithms) are hidden. Retries are supported as an Angie upstream-attempt limit. Cookie-based sticky sessions remain supported and are rendered with Angie's sticky cookie directive. Existing stored values for hidden fields have no effect.",
       "sourceStickTableRedundant": "Algorithm 'source' already provides source-IP affinity; an 'ip' stick table is redundant.",
-      "stickyCookieRedundant": "Sticky Sessions and a 'cookie' stick table both do cookie-based persistence; this is usually redundant."
+      "stickyCookieRedundant": "Sticky Sessions and a 'cookie' stick table both do cookie-based persistence; this is usually redundant.",
+      "healthCheckOwnershipNote": "Active health checks are executed by the policy agent. Angie receives only passive failure handling (max_fails/fail_timeout); probe method, URI, expectations, interval, and timeout are policy-agent settings.",
+      "healthCheckEnabled": "Health Checks Enabled"
     },
     "compression": {
       "title": "Response Compression",
@@ -839,7 +841,9 @@
       "protocol": "Protocol",
       "check": "Check",
       "backup": "Backup",
-      "ssl": "SSL"
+      "ssl": "SSL",
+      "healthCheckOwnershipNote": "Server health-check timing and thresholds are consumed by the policy agent's active prober; Angie itself only performs passive failure accounting.",
+      "proxyProtocolPoolNotice": "PROXY protocol is TCP-only. Angie applies it pool-wide on the TCP proxying context, so mixed v1/v2 server rows collapse to one version; any v2 server upgrades the pool to v2."
     },
     "tooltips": {
       "name": "Unique identifier for this backend pool in the Angie configuration.",
@@ -853,7 +857,7 @@
       "expectBody": "Expected substring in the health check response body.",
       "cookieName": "Name of the persistence cookie inserted for sticky sessions.",
       "healthInterval": "Milliseconds between each health check probe.",
-      "retries": "Number of retries before a connection is considered failed.",
+      "retries": "Number of retries after the initial upstream failure. Angie renders this as a total upstream-attempt limit (retries + 1) for HTTP, TCP, and FastCGI. It cannot retry after response bytes reach the client or retry the same server.",
       "timeoutQueue": "Maximum time a request waits in the backend queue.",
       "timeoutCheck": "Timeout for a health check probe to complete.",
       "timeoutTunnel": "Timeout for tunnelled / long-lived connections.",
@@ -896,15 +900,16 @@
       "serverCheckSsl": "Use SSL for health check probes.",
       "serverCheckSni": "SNI value to send during SSL health checks.",
       "serverCheckPort": "Port used for health checks, if different from the server port.",
-      "serverSendProxy": "Send a PROXY protocol v1 header to the server.",
-      "serverSendProxyV2": "Send a PROXY protocol v2 header to the server (TCP listeners only).",
-      "serverResolve": "Resolve the server address at runtime using a configured DNS resolver.",
+      "serverSendProxy": "Send a PROXY protocol v1 header to the server (TCP backend pools only; applied pool-wide).",
+      "serverSendProxyV2": "Send a PROXY protocol v2 header to the server (TCP backend pools only; any v2 server upgrades the whole pool to v2).",
+      "serverResolve": "Resolve the server address at runtime using the deployment-global Angie resolver configured by HAPROXY_RESOLVER_NAMESERVER.",
       "serverInitAddr": "Initial address list used before the first DNS resolution.",
       "serverAgentCheck": "Enable an agent check on the server for up/down decisions.",
       "serverAgentPort": "Port on which the agent check is listening.",
       "serverTrack": "Inherit the health state of another server instead of running separate checks.",
       "clientIpHeader": "Traffic to this pool arrives via a CDN. Restore the real client IP from the header (first IP of X-Forwarded-For by default) so logs and all source-IP-based rules use the real client, not the CDN edge. Configure the trusted CDN/proxy edge list under Global Options.",
-      "restoreClientIp": "Traffic to this pool arrives via a CDN. Restore the real client IP from the header (first IP of X-Forwarded-For by default) so logs and all source-IP-based rules use the real client, not the CDN edge. Configure the trusted CDN/proxy edge list under Global Options."
+      "restoreClientIp": "Traffic to this pool arrives via a CDN. Restore the real client IP from the header (first IP of X-Forwarded-For by default) so logs and all source-IP-based rules use the real client, not the CDN edge. Configure the trusted CDN/proxy edge list under Global Options.",
+      "healthCheckEnabled": "Enable policy-agent active health probes for this backend. Angie still uses passive max_fails/fail_timeout handling independently."
     },
     "serverTableHeaders": {
       "pool": "Pool",

@@ -421,13 +421,14 @@ class Settings(BaseSettings):
     K8S_AGENT_CONTAINER: str = "policy-agent"
     K8S_VECTOR_CONTAINER: str = "vector"
 
-    # HAProxy DNS resolver — emitted in generated haproxy.cfg as
-    #   resolvers <name>
-    #       nameserver <name> <nameserver>
-    # Defaults match Docker's embedded DNS (127.0.0.11:53) so Docker
-    # deployments generate byte-identical configs. The Helm chart sets
-    # these to the cluster's CoreDNS IP (e.g. kube-dns / 169.254.25.10:53).
-    HAPROXY_RESOLVER_NAME: str = "docker"
+    # Angie runtime DNS resolver. OSS Angie has one unnamed resolver per
+    # http/stream context rather than HAProxy-style named resolver sections,
+    # so HAPROXY_RESOLVER_NAMESERVER is the deployment-global nameserver used
+    # by server `resolve` entries. HAPROXY_RESOLVER_NAME is legacy/unused and
+    # retained only for environment compatibility.
+    # Defaults match Docker's embedded DNS (127.0.0.11:53); the Helm chart
+    # points at cluster DNS (for example 169.254.25.10:53 or CoreDNS).
+    HAPROXY_RESOLVER_NAME: str = "docker"  # legacy/unused: Angie resolvers are unnamed
     HAPROXY_RESOLVER_NAMESERVER: str = "127.0.0.11:53"
 
     # GUI session configuration

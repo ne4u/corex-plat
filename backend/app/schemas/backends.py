@@ -19,7 +19,7 @@ class ServerBase(BaseModel):
     rise: int | None = None
     fall: int | None = None
     slowstart: int | None = None
-    maxqueue: int | None = None
+    maxqueue: int | None = Field(default=None, deprecated=True)
     ssl: bool = False
     verify: str | None = "none"
     verifyhost: str | None = None
@@ -32,11 +32,11 @@ class ServerBase(BaseModel):
     send_proxy: bool = False
     send_proxy_v2: bool = False
     resolve: bool = False
-    init_addr: str | None = None
-    agent_check: bool = False
-    agent_port: int | None = Field(default=None, ge=1, le=65535)
-    track: str | None = None
-    protocol: str = Field(default="http", pattern="^(http|tcp|grpc|jsonrpc|fastcgi)$")
+    init_addr: str | None = Field(default=None, deprecated=True)
+    agent_check: bool = Field(default=False, deprecated=True)
+    agent_port: int | None = Field(default=None, ge=1, le=65535, deprecated=True)
+    track: str | None = Field(default=None, deprecated=True)
+    protocol: str = Field(default="http", pattern="^(http|tcp|grpc|jsonrpc|fastcgi)$", deprecated=True)
     options: dict[str, Any] | None = {}
     ca_certificate_id: int | None = None
     client_certificate_id: int | None = None
@@ -65,7 +65,7 @@ class ServerUpdate(BaseModel):
     rise: int | None = None
     fall: int | None = None
     slowstart: int | None = None
-    maxqueue: int | None = None
+    maxqueue: int | None = Field(default=None, deprecated=True)
     ssl: bool | None = None
     verify: str | None = None
     verifyhost: str | None = None
@@ -78,11 +78,11 @@ class ServerUpdate(BaseModel):
     send_proxy: bool | None = None
     send_proxy_v2: bool | None = None
     resolve: bool | None = None
-    init_addr: str | None = None
-    agent_check: bool | None = None
-    agent_port: int | None = Field(default=None, ge=1, le=65535)
-    track: str | None = None
-    protocol: str | None = Field(default=None, pattern="^(http|tcp|grpc|jsonrpc|fastcgi)$")
+    init_addr: str | None = Field(default=None, deprecated=True)
+    agent_check: bool | None = Field(default=None, deprecated=True)
+    agent_port: int | None = Field(default=None, ge=1, le=65535, deprecated=True)
+    track: str | None = Field(default=None, deprecated=True)
+    protocol: str | None = Field(default=None, pattern="^(http|tcp|grpc|jsonrpc|fastcgi)$", deprecated=True)
     options: dict[str, Any] | None = None
     ca_certificate_id: int | None = None
     client_certificate_id: int | None = None
@@ -98,25 +98,25 @@ class BackendBase(BaseModel):
     )
     sticky_sessions: bool = False
     cookie_name: str | None = None
-    balance_args: str | None = None
+    balance_args: str | None = Field(default=None, deprecated=True)
     health_check_enabled: bool = True
     health_check_interval: int = 2000
     health_check_uri: str = "/"
     health_check_method: str = "GET"
     health_check_expect_status: str | None = None
     health_check_expect_body: str | None = None
-    retries: int = 3
-    redispatch: bool = False
-    timeout_queue: int | None = None
+    retries: int = Field(default=3, ge=0)
+    redispatch: bool = Field(default=False, deprecated=True)
+    timeout_queue: int | None = Field(default=None, deprecated=True)
     timeout_check: int | None = None
-    timeout_tunnel: int | None = None
+    timeout_tunnel: int | None = Field(default=None, deprecated=True)
     http_reuse: str | None = Field(default=None, pattern="^(aggressive|safe|never)$")
-    fullconn: int | None = None
-    stick_table: bool = False
-    stick_table_size: str = "1m"
-    stick_table_expire: str = "30m"
-    stick_table_type: str = Field(default="ip", pattern="^(ip|cookie|binary|integer|string)$")
-    resolvers: str | None = None
+    fullconn: int | None = Field(default=None, deprecated=True)
+    stick_table: bool = Field(default=False, deprecated=True)
+    stick_table_size: str = Field(default="1m", deprecated=True)
+    stick_table_expire: str = Field(default="30m", deprecated=True)
+    stick_table_type: str = Field(default="ip", pattern="^(ip|cookie|binary|integer|string)$", deprecated=True)
+    resolvers: str | None = Field(default=None, deprecated=True)
     host_header: str | None = None
     restore_client_ip: bool = False
     client_ip_header: str = "X-Forwarded-For"

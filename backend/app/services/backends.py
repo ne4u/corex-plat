@@ -12,6 +12,7 @@ from ..schemas.backends import (
     ServerCreate,
     ServerUpdate,
 )
+from .advanced_fields import validate_backend_advanced_write, validate_server_advanced_write
 from .sticky_affinity import validate_sticky_affinity
 from .upstream_tls import validate_legacy_server_tls_write, validate_upstream_tls_profile
 
@@ -31,8 +32,6 @@ def _validate_backend(db: Session, backend: dict) -> None:
     """Validate that persistence-related fields are internally consistent."""
     protocol = backend.get("protocol") or "http"
     sticky_sessions = backend.get("sticky_sessions") or False
-    stick_table = backend.get("stick_table") or False
-    stick_table_type = backend.get("stick_table_type") or "ip"
     cookie_name = backend.get("cookie_name")
 
     validate_sticky_affinity(
@@ -42,21 +41,20 @@ def _validate_backend(db: Session, backend: dict) -> None:
         options=backend.get("options") or {},
     )
 
-    if stick_table and stick_table_type == "cookie":
-        if not cookie_name:
-            raise ValueError("cookie_name is required when stick_table_type is 'cookie'")
-        if protocol == "tcp":
-            raise ValueError("stick_table_type 'cookie' is only supported for HTTP-based protocols")
-
     validate_upstream_tls_profile(db, backend)
 
 
 def create_backend(db: Session, b_in: BackendCreate):
     servers = b_in.servers or []
-    _validate_backend(db, b_in.model_dump(exclude={"servers"}))
+    backend_data = b_in.model_dump(exclude={"servers"})
+    validate_backend_advanced_write(backend_data)
+    _validate_backend(db, backend_data)
+    backend_protocol = backend_data.get("protocol") or "http"
     for server in servers:
-        validate_legacy_server_tls_write(server.model_dump())
-    backend = Backend(**b_in.model_dump(exclude={"servers"}))
+        server_data = server.model_dump()
+        validate_legacy_server_tls_write(server_data)
+        validate_server_advanced_write(server_data, backend_protocol=backend_protocol)
+    backend = Backend(**backend_data)
     db.add(backend)
     db.commit()
     db.refresh(backend)
@@ -74,6 +72,7 @@ def update_backend(db: Session, bid: int, b_in: BackendUpdate):
         return None
     data = b_in.model_dump(exclude_unset=True, exclude={"servers"})
     current = {k: getattr(b, k, None) for k in BackendBase.model_fields.keys()}
+    validate_backend_advanced_write(data, current)
     _validate_backend(db, {**current, **data})
     for k, v in data.items():
         setattr(b, k, v)
@@ -99,8 +98,10 @@ def add_server(db: Session, bid: int, s_in: ServerCreate):
     backend = get_backend(db, bid)
     if not backend:
         return None
-    validate_legacy_server_tls_write(s_in.model_dump())
-    server = Server(backend_id=bid, **s_in.model_dump())
+    server_data = s_in.model_dump()
+    validate_legacy_server_tls_write(server_data)
+    validate_server_advanced_write(server_data, backend_protocol=backend.protocol or "http")
+    server = Server(backend_id=bid, **server_data)
     db.add(server)
     db.commit()
     db.refresh(server)
@@ -113,6 +114,8 @@ def update_server(db: Session, sid: int, s_in: ServerUpdate):
         return None
     data = s_in.model_dump(exclude_unset=True)
     validate_legacy_server_tls_write(data)
+    backend = get_backend(db, s.backend_id)
+    validate_server_advanced_write(data, backend_protocol=(backend.protocol if backend else "http") or "http", current=s)
     for k, v in data.items():
         setattr(s, k, v)
     db.commit()

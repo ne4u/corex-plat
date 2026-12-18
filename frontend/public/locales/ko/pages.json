@@ -746,9 +746,11 @@
       "clientIpHeaderPlaceholder": "X-Forwarded-For",
       "restoreClientIp": "클라이언트 IP 복원",
       "restoreClientIpWarning": "Only enable for pools whose traffic genuinely arrives via a trusted CDN/proxy; otherwise a direct client could spoof the header to bypass source-IP rules. Set a trusted CDN/proxy Network list in Global Options to gate this.",
-      "unsupportedLegacyNotice": "Angie가 생성하지 않는 HAProxy 전용 레거시 필드(retries, redispatch, 큐/터널 타임아웃, fullconn, 범용 stick table 설정, resolver 이름, balance args, first/hdr/url_param/rdp-cookie 알고리즘)는 숨겨집니다. 쿠키 기반 스티키 세션은 계속 지원되며 Angie의 sticky cookie 지시어로 생성됩니다. 숨겨진 필드에 이미 저장된 값은 효과가 없습니다.",
+      "unsupportedLegacyNotice": "Angie가 생성하지 않는 HAProxy 전용 레거시 필드(redispatch, queue/tunnel 타임아웃, fullconn, 일반 stick-table 설정, resolver 이름, balance args, first/hdr/url_param/rdp-cookie 알고리즘)는 숨겨집니다. retries는 Angie upstream 시도 제한으로 지원됩니다. 쿠키 기반 스티키 세션은 계속 지원되며 Angie의 sticky cookie 지시문으로 생성됩니다. 숨겨진 필드의 기존 저장 값은 효과가 없습니다.",
       "sourceStickTableRedundant": "Algorithm 'source' already provides source-IP affinity; an 'ip' stick table is redundant.",
-      "stickyCookieRedundant": "Sticky Sessions and a 'cookie' stick table both do cookie-based persistence; this is usually redundant."
+      "stickyCookieRedundant": "Sticky Sessions and a 'cookie' stick table both do cookie-based persistence; this is usually redundant.",
+      "healthCheckOwnershipNote": "액티브 헬스 체크는 policy agent가 실행합니다. Angie는 패시브 실패 처리(max_fails/fail_timeout)만 받으며, probe 메서드, URI, 기대값, 간격, 타임아웃은 policy agent 설정입니다.",
+      "healthCheckEnabled": "헬스 체크 활성화"
     },
     "compression": {
       "title": "응답 압축",
@@ -839,7 +841,9 @@
       "protocol": "프로토콜",
       "check": "확인",
       "backup": "백업",
-      "ssl": "SSL"
+      "ssl": "SSL",
+      "healthCheckOwnershipNote": "서버 헬스 체크 타이밍과 임계값은 policy agent의 액티브 prober가 사용하며, Angie 자체는 패시브 실패 집계만 수행합니다.",
+      "proxyProtocolPoolNotice": "PROXY protocol은 TCP 전용입니다. Angie는 TCP 프록시 컨텍스트에서 풀 전체에 적용하므로 v1/v2 서버 행이 섞여 있으면 하나의 버전으로 통합되며, v2 서버가 하나라도 있으면 풀이 v2로 승격됩니다."
     },
     "tooltips": {
       "name": "Angie 구성에서 이 백엔드 풀의 고유 식별자입니다.",
@@ -853,7 +857,7 @@
       "expectBody": "헬스 체크 응답 본문에서 예상되는 부분 문자열입니다.",
       "cookieName": "스티키 세션을 위해 삽입된 지속성 쿠키의 이름입니다.",
       "healthInterval": "각 헬스 체크 프로브 사이의 밀리초입니다.",
-      "retries": "연결이 실패로 간주되기 전의 재시도 횟수입니다.",
+      "retries": "최초 upstream 실패 후 재시도 횟수입니다. Angie는 HTTP, TCP, FastCGI에 대해 총 upstream 시도 제한(retries + 1)으로 렌더링합니다. 응답 바이트가 클라이언트에 도달한 후나 같은 서버로는 재시도할 수 없습니다.",
       "timeoutQueue": "요청이 백엔드 대기열에서 대기하는 최대 시간입니다.",
       "timeoutCheck": "헬스 체크 프로브가 완료되기 위한 타임아웃입니다.",
       "timeoutTunnel": "터널링된 / 장기 연결의 타임아웃입니다.",
@@ -896,15 +900,16 @@
       "serverCheckSsl": "헬스 체크 프로브에 SSL을 사용합니다.",
       "serverCheckSni": "SSL 헬스 체크 중 전송할 SNI 값입니다.",
       "serverCheckPort": "서버 포트와 다른 경우 헬스 체크에 사용되는 포트입니다.",
-      "serverSendProxy": "서버에 PROXY 프로토콜 v1 헤더를 전송합니다.",
-      "serverSendProxyV2": "서버에 PROXY 프로토콜 v2 헤더를 전송합니다 (TCP 리스너만).",
-      "serverResolve": "구성된 DNS 리졸버를 사용하여 런타임에 서버 주소를 해석합니다.",
+      "serverSendProxy": "서버에 PROXY protocol v1 헤더를 보냅니다(TCP 백엔드 풀만, 풀 전체에 적용).",
+      "serverSendProxyV2": "서버에 PROXY protocol v2 헤더를 보냅니다(TCP 백엔드 풀만, v2 서버가 하나라도 있으면 전체 풀이 v2가 됨).",
+      "serverResolve": "HAPROXY_RESOLVER_NAMESERVER로 구성된 배포 전역 Angie resolver를 사용해 런타임에 서버 주소를 확인합니다.",
       "serverInitAddr": "첫 번째 DNS 해석 전에 사용되는 초기 주소 목록입니다.",
       "serverAgentCheck": "서버에서 업/다운 결정을 위한 에이전트 체크를 활성화합니다.",
       "serverAgentPort": "에이전트 체크가 수신 중인 포트입니다.",
       "serverTrack": "별도의 체크를 실행하는 대신 다른 서버의 헬스 상태를 상속받습니다.",
       "clientIpHeader": "Traffic to this pool arrives via a CDN. Restore the real client IP from the header (first IP of X-Forwarded-For by default) so logs and all source-IP-based rules use the real client, not the CDN edge. Configure the trusted CDN/proxy edge list under Global Options.",
-      "restoreClientIp": "Traffic to this pool arrives via a CDN. Restore the real client IP from the header (first IP of X-Forwarded-For by default) so logs and all source-IP-based rules use the real client, not the CDN edge. Configure the trusted CDN/proxy edge list under Global Options."
+      "restoreClientIp": "Traffic to this pool arrives via a CDN. Restore the real client IP from the header (first IP of X-Forwarded-For by default) so logs and all source-IP-based rules use the real client, not the CDN edge. Configure the trusted CDN/proxy edge list under Global Options.",
+      "healthCheckEnabled": "이 백엔드에 대해 policy agent 액티브 헬스 probe를 활성화합니다. Angie는 이와 별개로 패시브 max_fails/fail_timeout 처리를 사용합니다."
     },
     "serverTableHeaders": {
       "pool": "풀",

@@ -1,3 +1,5 @@
+import pytest
+
 """Tests for backend API persistence of restore_client_ip fields."""
 
 from tests.factories import make_backend, make_server
@@ -369,3 +371,143 @@ def test_backend_upstream_tls_rejects_fastcgi_protocol(client):
 
     assert r.status_code == 400
     assert "FastCGI" in r.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("redispatch", True),
+        ("timeout_queue", 100),
+        ("timeout_tunnel", 100),
+        ("fullconn", 10),
+        ("stick_table", True),
+        ("stick_table_size", "2m"),
+        ("stick_table_expire", "1h"),
+        ("stick_table_type", "string"),
+        ("resolvers", "dns1"),
+        ("balance_args", "hdr(host)"),
+        ("algorithm", "first"),
+    ],
+)
+def test_create_backend_rejects_deprecated_advanced_writes(client, field, value):
+    r = client.post(
+        "/api/v1/backends",
+        json={"name": f"legacy_{field}", "protocol": "http", field: value},
+    )
+
+    assert r.status_code == 400
+    assert "deprecated" in r.json()["detail"] or "unsupported" in r.json()["detail"]
+
+
+def test_backend_retries_bounds_and_round_trip(client):
+    bad = client.post("/api/v1/backends", json={"name": "bad_retries", "retries": -1})
+    assert bad.status_code == 422
+
+    good = client.post("/api/v1/backends", json={"name": "good_retries", "retries": 5})
+    assert good.status_code == 200
+    assert good.json()["retries"] == 5
+
+    zero = client.post("/api/v1/backends", json={"name": "zero_retries", "retries": 0})
+    assert zero.status_code == 200
+    assert zero.json()["retries"] == 0
+
+
+def test_update_backend_tolerates_unchanged_legacy_value_and_allows_clearing(client, db):
+    backend = make_backend(db, name="legacy_redispatch")
+    backend.redispatch = True
+    db.commit()
+
+    unchanged = client.put(f"/api/v1/backends/{backend.id}", json={"redispatch": True})
+    assert unchanged.status_code == 200
+    assert unchanged.json()["redispatch"] is True
+
+    changed = client.put(f"/api/v1/backends/{backend.id}", json={"redispatch": False})
+    assert changed.status_code == 200
+    assert changed.json()["redispatch"] is False
+
+    new_write = client.put(f"/api/v1/backends/{backend.id}", json={"redispatch": True})
+    assert new_write.status_code == 400
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("maxqueue", 1),
+        ("init_addr", "10.0.0.1"),
+        ("agent_check", True),
+        ("agent_port", 5555),
+        ("track", "other/server"),
+        ("protocol", "tcp"),
+    ],
+)
+def test_add_server_rejects_deprecated_advanced_writes(client, db, field, value):
+    backend = make_backend(db, name=f"server_legacy_{field}")
+    payload = {"name": "srv1", "address": "10.0.0.1", "port": 80, field: value}
+
+    r = client.post(f"/api/v1/backends/{backend.id}/servers", json=payload)
+
+    assert r.status_code == 400
+    assert "deprecated" in r.json()["detail"] or "unsupported" in r.json()["detail"]
+
+
+def test_create_backend_validates_nested_deprecated_server_write(client):
+    r = client.post(
+        "/api/v1/backends",
+        json={
+            "name": "nested_legacy_server",
+            "servers": [{"name": "srv1", "address": "10.0.0.1", "port": 80, "maxqueue": 1}],
+        },
+    )
+
+    assert r.status_code == 400
+    assert "maxqueue" in r.json()["detail"]
+
+
+def test_update_server_tolerates_unchanged_legacy_value_and_allows_clearing(client, db):
+    backend = make_backend(db, name="server_legacy_update")
+    server = make_server(db, backend.id)
+    server.maxqueue = 3
+    db.commit()
+
+    unchanged = client.put(f"/api/v1/servers/{server.id}", json={"maxqueue": 3})
+    assert unchanged.status_code == 200
+    assert unchanged.json()["maxqueue"] == 3
+
+    cleared = client.put(f"/api/v1/servers/{server.id}", json={"maxqueue": None})
+    assert cleared.status_code == 200
+    assert cleared.json()["maxqueue"] is None
+
+    new_write = client.put(f"/api/v1/servers/{server.id}", json={"maxqueue": 3})
+    assert new_write.status_code == 400
+
+
+def test_send_proxy_true_is_tcp_only(client, db):
+    http_backend = make_backend(db, name="http_pp", protocol="http", mode="http")
+    tcp_backend = make_backend(db, name="tcp_pp", protocol="tcp", mode="tcp")
+
+    http_v1 = client.post(
+        f"/api/v1/backends/{http_backend.id}/servers",
+        json={"name": "http1", "address": "10.0.0.1", "port": 80, "send_proxy": True},
+    )
+    assert http_v1.status_code == 400
+    assert "TCP backend pools" in http_v1.json()["detail"]
+
+    http_v2 = client.post(
+        f"/api/v1/backends/{http_backend.id}/servers",
+        json={"name": "http2", "address": "10.0.0.1", "port": 80, "send_proxy_v2": True},
+    )
+    assert http_v2.status_code == 400
+
+    tcp_v1 = client.post(
+        f"/api/v1/backends/{tcp_backend.id}/servers",
+        json={"name": "tcp1", "address": "10.0.0.1", "port": 3306, "send_proxy": True},
+    )
+    assert tcp_v1.status_code == 200
+    assert tcp_v1.json()["send_proxy"] is True
+
+    tcp_v2 = client.post(
+        f"/api/v1/backends/{tcp_backend.id}/servers",
+        json={"name": "tcp2", "address": "10.0.0.2", "port": 3306, "send_proxy_v2": True},
+    )
+    assert tcp_v2.status_code == 200
+    assert tcp_v2.json()["send_proxy_v2"] is True

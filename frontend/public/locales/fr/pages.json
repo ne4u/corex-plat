@@ -746,9 +746,11 @@
       "clientIpHeaderPlaceholder": "X-Forwarded-For",
       "restoreClientIp": "Restaurer l'IP client",
       "restoreClientIpWarning": "Activer seulement pour les pools via CDN de confiance.",
-      "unsupportedLegacyNotice": "Les champs hérités propres à HAProxy qu’Angie ne génère pas (retries, redispatch, timeouts de file/tunnel, fullconn, stick tables génériques, noms de resolvers, arguments de répartition et les algorithmes first/hdr/url_param/rdp-cookie) sont masqués. Les sessions persistantes basées sur les cookies restent prises en charge et sont générées avec la directive sticky cookie d’Angie. Les valeurs déjà enregistrées pour les champs masqués sont sans effet.",
+      "unsupportedLegacyNotice": "Les champs hérités propres à HAProxy qu’Angie ne génère pas (redispatch, timeouts de file/tunnel, fullconn, stick tables génériques, noms de resolvers, arguments de répartition et algorithmes first/hdr/url_param/rdp-cookie) sont masqués. Les retries sont pris en charge comme limite de tentatives upstream Angie. Les sessions persistantes par cookie restent prises en charge et sont générées avec la directive sticky cookie d’Angie. Les valeurs existantes des champs masqués sont sans effet.",
       "sourceStickTableRedundant": "L'algorithme 'source' fournit déjà l'affinité IP ; une stick table 'ip' est redondante.",
-      "stickyCookieRedundant": "Sessions persistantes et stick table 'cookie' sont redondants."
+      "stickyCookieRedundant": "Sessions persistantes et stick table 'cookie' sont redondants.",
+      "healthCheckOwnershipNote": "Les health checks actifs sont exécutés par le policy agent. Angie ne reçoit que la gestion passive des échecs (max_fails/fail_timeout) ; la méthode, l’URI, les attentes, l’intervalle et le timeout des sondes sont des paramètres du policy agent.",
+      "healthCheckEnabled": "Health checks activés"
     },
     "compression": {
       "title": "Compression des réponses",
@@ -839,7 +841,9 @@
       "protocol": "Protocole",
       "check": "Vérification",
       "backup": "Secours",
-      "ssl": "SSL"
+      "ssl": "SSL",
+      "healthCheckOwnershipNote": "Les temporisations et seuils de health check des serveurs sont consommés par le prober actif du policy agent ; Angie ne fait que comptabiliser passivement les échecs.",
+      "proxyProtocolPoolNotice": "PROXY protocol est réservé à TCP. Angie l’applique à tout le pool dans le contexte de proxying TCP, donc les lignes de serveurs mixtes v1/v2 sont fusionnées en une seule version ; tout serveur v2 fait passer le pool en v2."
     },
     "tooltips": {
       "name": "Identifiant unique pour ce pool de backend dans la configuration Angie.",
@@ -853,7 +857,7 @@
       "expectBody": "Sous-chaîne attendue dans le body de la réponse du health check.",
       "cookieName": "Nom du cookie de persistance inséré pour les sessions sticky.",
       "healthInterval": "Millisecondes entre chaque sonde de health check.",
-      "retries": "Nombre de tentatives avant qu'une connexion soit considérée comme échouée.",
+      "retries": "Nombre de retries après l’échec upstream initial. Angie le traduit en limite totale de tentatives upstream (retries + 1) pour HTTP, TCP et FastCGI. Il ne peut pas réessayer après l’envoi d’octets de réponse au client ni réessayer le même serveur.",
       "timeoutQueue": "Temps maximum pendant lequel une requête attend dans la file d'attente du backend.",
       "timeoutCheck": "Timeout pour qu'une sonde de health check se termine.",
       "timeoutTunnel": "Timeout pour les connexions tunnellisées / longues durée.",
@@ -896,15 +900,16 @@
       "serverCheckSsl": "Utiliser SSL pour les sondes de health check.",
       "serverCheckSni": "Valeur SNI à envoyer pendant les health checks SSL.",
       "serverCheckPort": "Port utilisé pour les health checks, s'il diffère du port du serveur.",
-      "serverSendProxy": "Envoyer un en-tête de protocole PROXY v1 au serveur.",
-      "serverSendProxyV2": "Envoyer un en-tête de protocole PROXY v2 au serveur (listeners TCP uniquement).",
-      "serverResolve": "Résoudre l'adresse du serveur à l'exécution en utilisant un résolveur DNS configuré.",
+      "serverSendProxy": "Envoie un en-tête PROXY protocol v1 au serveur (pools backend TCP uniquement ; appliqué à tout le pool).",
+      "serverSendProxyV2": "Envoie un en-tête PROXY protocol v2 au serveur (pools backend TCP uniquement ; tout serveur v2 fait passer tout le pool en v2).",
+      "serverResolve": "Résout l’adresse du serveur à l’exécution avec le resolver Angie global au déploiement configuré par HAPROXY_RESOLVER_NAMESERVER.",
       "serverInitAddr": "Liste d'adresses initiale utilisée avant la première résolution DNS.",
       "serverAgentCheck": "Activer un agent check sur le serveur pour les décisions up/down.",
       "serverAgentPort": "Port sur lequel l'agent check écoute.",
       "serverTrack": "Hériter de l'état de santé d'un autre serveur au lieu d'exécuter des checks séparés.",
       "clientIpHeader": "Restaurer l'IP réelle du client depuis l'en-tête.",
-      "restoreClientIp": "Restaurer l'IP réelle du client depuis l'en-tête."
+      "restoreClientIp": "Restaurer l'IP réelle du client depuis l'en-tête.",
+      "healthCheckEnabled": "Active les sondes de santé actives du policy agent pour ce backend. Angie utilise indépendamment la gestion passive max_fails/fail_timeout."
     },
     "serverTableHeaders": {
       "pool": "Pool",

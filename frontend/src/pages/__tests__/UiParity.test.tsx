@@ -9,6 +9,10 @@ import Listeners from '../Listeners'
 
 const apiMocks = vi.hoisted(() => ({
   backendsList: vi.fn(),
+  backendsCreate: vi.fn(),
+  backendsUpdate: vi.fn(),
+  backendsAddServer: vi.fn(),
+  backendsUpdateServer: vi.fn(),
   fcgiAppsList: vi.fn(),
   certificatesList: vi.fn(),
   ciphersList: vi.fn(),
@@ -21,7 +25,7 @@ const apiMocks = vi.hoisted(() => ({
 }))
 
 vi.mock('../../services/api', () => ({
-  backends: { list: apiMocks.backendsList, create: vi.fn(), update: vi.fn(), remove: vi.fn(), createServer: vi.fn(), updateServer: vi.fn(), removeServer: vi.fn() },
+  backends: { list: apiMocks.backendsList, create: apiMocks.backendsCreate, update: apiMocks.backendsUpdate, remove: vi.fn(), addServer: apiMocks.backendsAddServer, updateServer: apiMocks.backendsUpdateServer, removeServer: vi.fn() },
   fcgiApps: { list: apiMocks.fcgiAppsList },
   certificates: { list: apiMocks.certificatesList },
   ciphers: { list: apiMocks.ciphersList },
@@ -49,6 +53,10 @@ describe('UI parity guards', () => {
     apiMocks.settingsGet.mockResolvedValue({ data: { value: 'false' } })
     apiMocks.apiArmorSettingsGet.mockResolvedValue({ data: { api_armor_enabled: false } })
     apiMocks.cacheListConfigs.mockResolvedValue({ data: [] })
+    apiMocks.backendsCreate.mockResolvedValue({ data: {} })
+    apiMocks.backendsUpdate.mockResolvedValue({ data: {} })
+    apiMocks.backendsAddServer.mockResolvedValue({ data: {} })
+    apiMocks.backendsUpdateServer.mockResolvedValue({ data: {} })
   })
 
   it('hides unsupported legacy backend controls and unsupported load-balancing algorithms', async () => {
@@ -59,7 +67,10 @@ describe('UI parity guards', () => {
     expect(screen.getByText('Sticky Sessions')).toBeInTheDocument()
     expect(screen.getByText('Cookie Name')).toBeInTheDocument()
     expect(screen.getByText(/sticky cookie directive/)).toBeInTheDocument()
-    for (const label of ['Balance Args', 'Retries', 'Timeout Queue', 'Timeout Tunnel', 'Fullconn', 'Stick Table', 'Resolvers']) {
+    expect(screen.getByText('Retries')).toBeInTheDocument()
+    expect(screen.getByText('Health Checks Enabled')).toBeInTheDocument()
+    expect(screen.getByText(/Active health checks are executed by the policy agent/)).toBeInTheDocument()
+    for (const label of ['Balance Args', 'Redispatch', 'Timeout Queue', 'Timeout Tunnel', 'Fullconn', 'Stick Table', 'Resolvers']) {
       expect(screen.queryByText(label)).not.toBeInTheDocument()
     }
     for (const algorithm of ['first', 'hdr', 'url_param', 'rdp-cookie']) {
@@ -67,6 +78,36 @@ describe('UI parity guards', () => {
     }
   })
 
+
+
+  it('strips deprecated advanced fields from backend and server write payloads', async () => {
+    apiMocks.backendsList.mockResolvedValue({ data: [{ id: 1, name: 'be', mode: 'http', protocol: 'http', algorithm: 'roundrobin', servers: [] }] })
+    const { container } = render(<MemoryRouter><Backends /></MemoryRouter>)
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Add Backend' }))
+    fireEvent.change(container.querySelector('form input')!, { target: { value: 'new-be' } })
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    expect(apiMocks.backendsCreate).toHaveBeenCalled()
+    const backendPayload = apiMocks.backendsCreate.mock.calls[0][0]
+    expect(backendPayload.retries).toBe(3)
+    expect(backendPayload.health_check_enabled).toBe(true)
+    for (const key of ['balance_args', 'redispatch', 'timeout_queue', 'timeout_tunnel', 'fullconn', 'stick_table', 'stick_table_size', 'stick_table_expire', 'stick_table_type', 'resolvers']) {
+      expect(backendPayload).not.toHaveProperty(key)
+    }
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Add Server' }))
+    fireEvent.change(container.querySelector('select')!, { target: { value: '1' } })
+    const serverNameInput = Array.from(container.querySelectorAll('input')).find((input) => input.value === '')!
+    fireEvent.change(serverNameInput, { target: { value: 'srv1' } })
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    expect(apiMocks.backendsAddServer).toHaveBeenCalled()
+    const serverPayload = apiMocks.backendsAddServer.mock.calls[0][1]
+    for (const key of ['maxqueue', 'init_addr', 'agent_check', 'agent_port', 'track', 'protocol', 'send_proxy', 'send_proxy_v2']) {
+      expect(serverPayload).not.toHaveProperty(key)
+    }
+  })
 
   it('exposes Angie sticky affinity controls for cookie, route, and learn modes', async () => {
     const { container } = render(<MemoryRouter><Backends /></MemoryRouter>)
@@ -116,6 +157,7 @@ describe('UI parity guards', () => {
 
     expect(screen.getByText('Send Proxy v1')).toBeInTheDocument()
     expect(screen.getByText('Send Proxy v2')).toBeInTheDocument()
+    expect(screen.getByText(/mixed v1\/v2 server rows collapse/)).toBeInTheDocument()
   })
 
   it('keeps the cipher selector visible for TCP listeners without the legacy unsupported notice', async () => {
@@ -210,7 +252,7 @@ describe('UI parity guards', () => {
     const { container } = render(<MemoryRouter><Backends /></MemoryRouter>)
     await userEvent.click(await screen.findByRole('button', { name: 'Add Backend' }))
 
-    expect(screen.getByText('Upstream TLS')).toBeInTheDocument()
+    expect(screen.getAllByText('Upstream TLS').length).toBeGreaterThan(0)
     const enableLabel = screen.getByText('Enable TLS to upstream servers').closest('label')!
     fireEvent.click(enableLabel.querySelector('input')!)
     expect(screen.getByText('Certificate verification')).toBeInTheDocument()
