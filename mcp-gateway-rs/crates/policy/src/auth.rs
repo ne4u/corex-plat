@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use corex_jwks::{verify as verify_jwks_token, VerifyOpts};
+use corex_jwks::{verify as verify_jwks_token, Alg, VerifyOpts};
 use parking_lot::{Mutex, RwLock};
 use sha2::{Digest, Sha256};
 
@@ -507,7 +507,7 @@ async fn verify_jwt(
     // shared verifier enforces kid/kty/alg binding and rejects HS*/none.
     let keys = jwks.keys_for_kid(&jwks_url, kid.as_deref()).await.ok()?;
     let opts = VerifyOpts {
-        allowed_algs: &[],
+        allowed_algs: &[Alg::Rs256, Alg::Es256],
         issuer: expected_issuer.as_deref(),
         audience: expected_audience.as_deref(),
         skip_audience: false,
@@ -879,6 +879,53 @@ KBEggClIBu+BmSjSnh43699a
                 .await
                 .is_none()
         );
+    }
+
+    #[tokio::test]
+    async fn jwt_disallowed_algorithms_are_rejected() {
+        // Seed an RSA key with no `alg` pin so only the gateway's allowed_algs
+        // list (RS256/ES256) prevents RS384/PS256 acceptance.
+        let jwks = JwksCache::new();
+        let unpinned = TEST_JWK_JSON.replace(r#""alg":"RS256","#, "");
+        let key: corex_jwks::Jwk = corex_jwks::Jwk::from_json(&unpinned).unwrap();
+        jwks.seed("https://jwks.example.test/keys", vec![key]);
+
+        let identity = jwt_identity(1, "subject");
+        let enc = jsonwebtoken::EncodingKey::from_rsa_pem(TEST_PRIVATE_KEY.as_bytes()).unwrap();
+        let claims = serde_json::json!({
+            "sub": "subject",
+            "iss": "issuer",
+            "aud": "aud",
+            "exp": now_secs() as i64 + 300,
+        });
+
+        for disallowed in [
+            jsonwebtoken::Algorithm::RS384,
+            jsonwebtoken::Algorithm::RS512,
+            jsonwebtoken::Algorithm::PS256,
+        ] {
+            let mut header = jsonwebtoken::Header::new(disallowed);
+            header.kid = Some("test-key".into());
+            let token = jsonwebtoken::encode(&header, &claims, &enc).unwrap();
+            assert!(
+                verify_jwt(
+                    &token,
+                    std::slice::from_ref(&identity),
+                    None,
+                    None,
+                    None,
+                    &jwks
+                )
+                .await
+                .is_none(),
+                "{disallowed:?} must be rejected by MCP gateway"
+            );
+        }
+
+        let rs256 = signed_jwt("subject", Some("test-key"), 300);
+        assert!(verify_jwt(&rs256, &[identity], None, None, None, &jwks)
+            .await
+            .is_some());
     }
 
     #[test]

@@ -527,3 +527,43 @@ async fn peek_drops_expired_keys_until_refresh_and_refresh_now_renews_early() {
     );
     assert!(cache.peek(&srv.url).is_some());
 }
+
+#[tokio::test]
+async fn stale_keys_survive_outage_longer_than_failure_ttl_until_stale_max_age() {
+    let srv = serve((200, jwks_body(&[RSA_JWK]))).await;
+    let cfg = JwksConfig {
+        ttl: Duration::from_millis(30),
+        failure_ttl: Duration::from_millis(30),
+        stale_max_age: Duration::from_millis(180),
+        ..cfg()
+    };
+    let cache = JwksCache::with_policy(policy("k"), cfg);
+    cache.keys(&srv.url).await.unwrap();
+
+    // IdP goes down and stays down well past `failure_ttl`.
+    *srv.body.lock() = (503, String::new());
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    assert!(cache.refresh_now(&srv.url).await.is_err());
+    assert!(cache.peek(&srv.url).is_some());
+
+    // Past `failure_ttl` (even before the next retry finishes), `peek` and
+    // `keys` must keep serving stale keys while within `stale_max_age`.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(
+        cache.peek(&srv.url).is_some(),
+        "stale keys must not expire at failure_ttl while within stale_max_age"
+    );
+    assert_eq!(cache.keys(&srv.url).await.unwrap().len(), 1);
+
+    // Once `ttl + stale_max_age` elapses, stale keys are dropped.
+    tokio::time::sleep(Duration::from_millis(160)).await;
+    assert!(cache.peek(&srv.url).is_none());
+    assert!(cache.keys(&srv.url).await.is_err());
+
+    // When the IdP recovers, a refresh after `failure_ttl` restores service.
+    *srv.body.lock() = (200, jwks_body(&[P256_JWK]));
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    let recovered = cache.refresh_now(&srv.url).await.unwrap();
+    assert_eq!(recovered[0].kid.as_deref(), Some("p256-1"));
+    assert!(cache.peek(&srv.url).is_some());
+}

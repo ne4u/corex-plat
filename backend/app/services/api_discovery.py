@@ -145,11 +145,15 @@ def discovery_bundle(db: Session) -> dict[str, Any]:
 
 
 def listener_wants_discovery_response(db: Session, listener: Any, armor_enabled: bool) -> bool:
-    """Should ``xngin_response on`` be emitted for this listener?
+    """Should a response stream be enabled on this listener for API discovery?
 
-    Discovery needs response statuses (and optional response-body PII). With
-    scope=armor only API-Armor-gated traffic is recorded, so we only hook
-    listeners Armor can gate; scope=all hooks every HTTP listener.
+    Discovery needs upstream status classes (and optional response-body PII).
+    Listeners without a blocking response consumer use ``xngin_response async``
+    (a non-blocking XNAP tap that skips client hold and CRS response-phase
+    replay, stopping body copy at NOTIFY unless sampled unencoded JSON PII
+    scanning applies), though each in-scope response still opens an async tap
+    NOTIFY stream. With ``scope=armor`` only API-Armor-gated listeners are
+    tapped; ``scope=all`` taps every HTTP listener.
     """
     s = get_discovery_settings(db)
     if not s["enabled"]:

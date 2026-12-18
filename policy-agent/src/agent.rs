@@ -994,9 +994,14 @@ impl AgentHandler for PolicyAgent {
     /// as soon as this returns a verdict. WAF phase-1 (protocol/header
     /// rules) can also answer here, cutting phase-2 body inspection short.
     async fn early_verdict(&self, req: &Request) -> Option<Verdict> {
-        // Response taps are evaluated in handle_response; never fail-close
-        // them at NOTIFY time on body_truncated or request-side checks.
+        // Response streams are never fail-closed at NOTIFY time on
+        // body_truncated or request-side checks. For async response taps
+        // (`xngin_response async`), let discovery record the status and stop
+        // body copying immediately unless response-body JSON PII is needed.
         if req.msg == "http-response" {
+            if req.async_mode && self.snapshot().discovery.on_response_early(req) {
+                return Some(Verdict::allow());
+            }
             return None;
         }
         let rt = self.snapshot();
@@ -1101,6 +1106,11 @@ impl AgentHandler for PolicyAgent {
         // response transforms on the held body.
         if req.msg == "http-response" {
             self.snapshot().discovery.on_response(req);
+            // Async response taps (`xngin_response async`) cannot block or
+            // rewrite responses; skip CRS phases 3+4 replay and transforms.
+            if req.async_mode {
+                return Verdict::allow();
+            }
             let mut v = self.handle_response(req).await;
             crate::modules::error_pages::apply(
                 &self.snapshot().raw.error_pages,
@@ -2492,6 +2502,97 @@ mod tests {
             String::from_utf8(v.body.unwrap()).unwrap(),
             "<h1>Denied 192.0.2.1</h1>"
         );
+    }
+
+    #[tokio::test]
+    async fn async_response_tap_records_discovery_without_running_response_pipeline() {
+        let mut bundle = PolicyBundle::default();
+        bundle.api_armor.api_discovery = crate::config::ApiDiscoveryCfg {
+            enabled: true,
+            scope: "all".into(),
+            max_endpoints: 100,
+            flush_secs: 3600,
+            pii: crate::config::ApiDiscoveryPiiCfg {
+                request: false,
+                response: true,
+                sample_rate: 1.0,
+                max_bytes: 4096,
+            },
+            ..Default::default()
+        };
+        // A response-phase rule (`http.response.status_code == 200`) that
+        // blocks held responses with 451, proving async taps skip handle_response.
+        bundle.security_rules.push(crate::config::SecurityRuleCfg {
+            id: 1,
+            name: "block-resp".into(),
+            enabled: true,
+            action: crate::config::RuleAction::Block,
+            status: 451,
+            expression_ast: serde_json::json!({
+                "type": "compare",
+                "field": "http.response.status_code",
+                "op": "=",
+                "value": 200
+            }),
+            ..Default::default()
+        });
+        let agent = PolicyAgent::new(bundle, None).unwrap();
+
+        // Non-JSON response tap: early_verdict records status and answers allow
+        // to stop body copying.
+        let mut req1 = http_request();
+        req1.fields
+            .insert("request-id".into(), xngin_rs::Value::Str("tap-1".into()));
+        let _ = agent.handle(&req1).await;
+
+        let mut html_tap = http_request();
+        html_tap.msg = "http-response".into();
+        html_tap.async_mode = true;
+        html_tap
+            .fields
+            .insert("request-id".into(), xngin_rs::Value::Str("tap-1".into()));
+        html_tap
+            .fields
+            .insert("status".into(), xngin_rs::Value::Str("200".into()));
+        html_tap
+            .headers
+            .insert("content-type".into(), vec!["text/html".into()]);
+        let early = agent.early_verdict(&html_tap).await.unwrap();
+        assert_eq!(early.action, "allow");
+
+        // JSON response tap: early_verdict keeps body open, and handle() scans
+        // PII then returns plain allow without running response-phase rules.
+        let mut req2 = http_request();
+        req2.fields
+            .insert("request-id".into(), xngin_rs::Value::Str("tap-2".into()));
+        let _ = agent.handle(&req2).await;
+
+        let mut json_tap = http_request();
+        json_tap.msg = "http-response".into();
+        json_tap.async_mode = true;
+        json_tap
+            .fields
+            .insert("request-id".into(), xngin_rs::Value::Str("tap-2".into()));
+        json_tap
+            .fields
+            .insert("status".into(), xngin_rs::Value::Str("200".into()));
+        json_tap
+            .headers
+            .insert("content-type".into(), vec!["application/json".into()]);
+        assert!(agent.early_verdict(&json_tap).await.is_none());
+        json_tap.body = br#"{"email":"alice@example.com"}"#.to_vec();
+        let v = agent.handle(&json_tap).await;
+        assert_eq!(v.action, "allow");
+        assert_eq!(agent.discovery_core.stats_json()["responses"], 2);
+
+        // Contrast: a held response (`async_mode = false`) DOES run the 451 rule.
+        let mut held = http_request();
+        held.msg = "http-response".into();
+        held.fields
+            .insert("status".into(), xngin_rs::Value::Str("200".into()));
+        let hv = agent.handle(&held).await;
+        assert_eq!(hv.action, "deny");
+        assert_eq!(hv.status, Some(451));
     }
 
     #[tokio::test]

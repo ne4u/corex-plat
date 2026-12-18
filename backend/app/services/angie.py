@@ -1166,6 +1166,8 @@ class _GenCtx:
             self.waf_index = waf_rule_index(db)
         except Exception:
             self.waf_index = None
+        self._xngin_tap_ids: set[int] = set()
+        self._xngin_tap_body_max: str = "4k"
         self._xngin_gates = self._build_xngin_gates(db)
 
     def _build_xngin_gates(self, db: Session) -> tuple[set[int], set[int]]:
@@ -1180,6 +1182,7 @@ class _GenCtx:
 
         body_ids: set[int] = set()
         resp_ids: set[int] = set()
+        tap_ids: set[int] = set()
 
         listener_backends: dict[int, set[int]] = {}
         for listener in db.query(Listener).filter(Listener.enabled.is_(True)).all():
@@ -1191,7 +1194,10 @@ class _GenCtx:
             if br.listener_id in listener_backends:
                 listener_backends[br.listener_id].add(br.backend_id)
 
-        from app.services.api_discovery import listener_wants_discovery_response
+        from app.services.api_discovery import (
+            get_discovery_settings,
+            listener_wants_discovery_response,
+        )
 
         waf_ix = self.waf_index
         api_armor_on = _truthy(
@@ -1203,10 +1209,25 @@ class _GenCtx:
             _get_setting(db, "resp_transform_enabled", str(settings.RESP_TRANSFORM_ENABLED)),
         )
 
+        try:
+            disc_cfg = get_discovery_settings(db)
+            if disc_cfg.get("pii_response"):
+                self._xngin_tap_body_max = str(int(disc_cfg.get("pii_max_bytes", 65536)))
+            else:
+                self._xngin_tap_body_max = "4k"
+        except Exception:
+            logger.warning("Failed to read API discovery tap settings", exc_info=True)
+            self._xngin_tap_body_max = "4k"
+
         def discovery_resp(listener) -> bool:
             try:
                 return listener_wants_discovery_response(db, listener, api_armor_on)
             except Exception:
+                logger.warning(
+                    "Failed to evaluate API discovery response gate for listener %s",
+                    getattr(listener, "id", None),
+                    exc_info=True,
+                )
                 return False
 
         mask_backends: set[int] = set()
@@ -1275,10 +1296,12 @@ class _GenCtx:
             if req_fp_on and req_fp_parse:
                 body_ids.add(lid)
 
-            # API discovery records upstream status classes (and optional
-            # response-body PII) via the response hook.
+            # API discovery is passive telemetry: use an async response tap
+            # (`xngin_response async`) rather than `xngin_response on` unless
+            # another consumer already holds the response, avoiding client
+            # buffering latency and CRS phases 3+4 replay cost.
             if discovery_resp(listener):
-                resp_ids.add(lid)
+                tap_ids.add(lid)
 
             if resp_tx_on and (bids & mask_backends or query_detok):
                 body_ids.add(lid)
@@ -1302,6 +1325,7 @@ class _GenCtx:
             if pp_enabled and pp_policies:
                 resp_ids.add(lid)
 
+        self._xngin_tap_ids = tap_ids - resp_ids
         return body_ids, resp_ids
 
     def listener_needs_body_inspect(self, listener: Listener) -> bool:
@@ -1311,6 +1335,9 @@ class _GenCtx:
     def listener_needs_response_hook(self, listener: Listener) -> bool:
         _, resp_ids = self._xngin_gates
         return listener.id in resp_ids
+
+    def listener_needs_response_tap(self, listener: Listener) -> bool:
+        return listener.id in self._xngin_tap_ids
 
 
 def _cache_zone(backend_name: str) -> str:
@@ -2708,6 +2735,12 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
     if ctx.listener_needs_response_hook(listener):
         lines.append("xngin_response  on;")
         lines.append("xngin_res_body_max  1m;")
+    elif ctx.listener_needs_response_tap(listener):
+        # Passive async tap for API discovery: does not hold client responses
+        # or replay WAF response phases; the agent stops body copy at NOTIFY
+        # unless response PII sampling matches an unencoded JSON body.
+        lines.append("xngin_response  async;")
+        lines.append(f"xngin_res_body_max  {ctx._xngin_tap_body_max};")
 
     # TLS
     if listener.ssl_enabled:

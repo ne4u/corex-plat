@@ -143,7 +143,9 @@ static __always_inline void sample_drop(const struct xg_config *cfg, const __u8 
 }
 
 /* Record the outcome of a matched entry and return the XDP verdict, or -1 to
- * keep evaluating (expired / mode off). */
+ * keep evaluating (expired / mode off / monitor). Monitor matches count the
+ * hit and continue so a later enforced class (e.g. JA4T enforce under IP/CIDR
+ * monitor) still drops the packet. */
 static __always_inline int apply(enum xg_act act, __u32 drop_idx, __u32 mon_idx, __u64 bytes,
 				 const struct xg_config *cfg, const __u8 *src, __u8 family, __u8 proto,
 				 __u16 dport)
@@ -154,7 +156,7 @@ static __always_inline int apply(enum xg_act act, __u32 drop_idx, __u32 mon_idx,
 		return -1;
 	case XG_ACT_MONITOR:
 		stat_add(mon_idx, bytes);
-		return XDP_PASS;
+		return -1;
 	case XG_ACT_DROP:
 		stat_add(drop_idx, bytes);
 		sample_drop(cfg, src, family, drop_idx, proto, dport);

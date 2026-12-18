@@ -601,7 +601,7 @@ pub struct DiscRecord {
     policy_matched: bool,
     policy_id: i64,
     on_failure: String,
-    body_json: Option<Json>,
+    body_json: Option<Arc<Json>>,
     scan_req: bool,
     scan_resp: bool,
 }
@@ -732,7 +732,7 @@ impl Discovery {
                     && !req.body.is_empty()
                     && req.body.len() <= cfg.pii.max_bytes
                     && !req.body_truncated)
-                    .then(|| serde_json::from_slice::<Json>(&req.body).ok())
+                    .then(|| serde_json::from_slice::<Json>(&req.body).ok().map(Arc::new))
                     .flatten()
             });
             if let Some(json) = body {
@@ -808,6 +808,44 @@ impl Discovery {
         }
     }
 
+    /// Early check on an async response tap (`xngin_response async`): when
+    /// response-body PII scanning does not apply to this stream (not in
+    /// discovery scope, not sampled, non-body status, non-JSON `Content-Type`,
+    /// or compressed `Content-Encoding`), record the upstream status class at
+    /// NOTIFY time and return `true` so `early_verdict` answers `allow` and
+    /// stops Angie from copying the response body over XNAP.
+    pub fn on_response_early(&self, req: &Request) -> bool {
+        if !self.cfg.enabled {
+            return true;
+        }
+        let rid = req.get("request-id").unwrap_or("");
+        if rid.is_empty() {
+            return true;
+        }
+        let Some(status) = req.get("status").and_then(|s| s.parse::<u16>().ok()) else {
+            return true;
+        };
+        let ct = media_type(req.header("content-type").unwrap_or(""));
+        let encoded = req
+            .header("content-encoding")
+            .is_some_and(|e| !e.trim().is_empty() && !e.eq_ignore_ascii_case("identity"));
+        let bodyless_status = matches!(status, 100..=199 | 204 | 304);
+        let json_eligible = !bodyless_status && ct.ends_with("json") && !encoded;
+
+        let pending_entry = {
+            let mut pending = self.core.pending.lock().unwrap();
+            match pending.map.get(rid) {
+                None => return true,
+                Some(p) if p.scan_resp && json_eligible => return false,
+                Some(_) => pending.map.remove(rid),
+            }
+        };
+        if let Some(p) = pending_entry {
+            self.record_response(p, status, &PiiAcc::default());
+        }
+        true
+    }
+
     /// Response-phase NOTIFY: attach the upstream status (and optionally
     /// response-body PII) to the request recorded earlier.
     pub fn on_response(&self, req: &Request) {
@@ -824,9 +862,8 @@ impl Discovery {
         let Some(status) = req.get("status").and_then(|s| s.parse::<u16>().ok()) else {
             return;
         };
-        let class = status_class(status);
         let mut acc = PiiAcc::default();
-        if p.scan_resp {
+        if p.scan_resp && !matches!(status, 100..=199 | 204 | 304) {
             let ct = media_type(req.header("content-type").unwrap_or(""));
             let encoded = req
                 .header("content-encoding")
@@ -842,13 +879,18 @@ impl Discovery {
                 }
             }
         }
+        self.record_response(p, status, &acc);
+    }
+
+    fn record_response(&self, p: PendingReq, status: u16, acc: &PiiAcc) {
+        let class = status_class(status);
         self.core.stats.responses.fetch_add(1, Ordering::Relaxed);
         let mut agg = self.core.agg.lock().unwrap();
         let (e, _) = self.core.entry(&mut agg, p.key, self.cfg.max_endpoints);
         e.touch(now_secs());
         bump(&mut e.status, class, 1, 16);
         bump(&mut e.auth_status, &format!("{}:{class}", p.auth), 1, 64);
-        e.add_pii(&acc, p.auth == "ok");
+        e.add_pii(acc, p.auth == "ok");
     }
 }
 
@@ -1046,6 +1088,62 @@ mod tests {
         assert!(off
             .begin(&mk_req("http-request", "GET", "/x", "r", &[]), None, None)
             .is_none());
+    }
+
+    #[test]
+    fn early_response_tap_stops_body_copy_unless_sampled_unencoded_json() {
+        let d = Discovery::load(&cfg(), new_core());
+
+        // HTML response: status recorded at NOTIFY time and body copy stopped.
+        let req1 = mk_req("http-request", "GET", "/page", "r-html", &[]);
+        let rec1 = d.begin(&req1, None, None).unwrap();
+        d.finish(rec1, &req1, Outcome::Forwarded);
+        let mut html = mk_req(
+            "http-response",
+            "GET",
+            "/page",
+            "r-html",
+            &[("content-type", "text/html")],
+        );
+        html.fields.insert("status".into(), Value::Str("200".into()));
+        assert!(d.on_response_early(&html));
+
+        // 204 JSON response: no body to scan, stopped early with 2xx recorded.
+        let req2 = mk_req("http-request", "DELETE", "/item", "r-204", &[]);
+        let rec2 = d.begin(&req2, None, None).unwrap();
+        d.finish(rec2, &req2, Outcome::Forwarded);
+        let mut empty = mk_req(
+            "http-response",
+            "DELETE",
+            "/item",
+            "r-204",
+            &[("content-type", "application/json")],
+        );
+        empty.fields.insert("status".into(), Value::Str("204".into()));
+        assert!(d.on_response_early(&empty));
+
+        // Sampled unencoded JSON 200: kept open so `on_response` scans the body.
+        let req3 = mk_req("http-request", "GET", "/data", "r-json", &[]);
+        let rec3 = d.begin(&req3, None, None).unwrap();
+        d.finish(rec3, &req3, Outcome::Forwarded);
+        let mut json_resp = mk_req(
+            "http-response",
+            "GET",
+            "/data",
+            "r-json",
+            &[("content-type", "application/json")],
+        );
+        json_resp.fields.insert("status".into(), Value::Str("200".into()));
+        assert!(!d.on_response_early(&json_resp));
+        json_resp.body = br#"{"email":"bob@example.com"}"#.to_vec();
+        d.on_response(&json_resp);
+
+        let out = lines(&d);
+        assert_eq!(out.len(), 3);
+        let by_path = |p: &str| out.iter().find(|l| l["path"] == p).unwrap();
+        assert_eq!(by_path("/page")["status"]["2xx"], 1);
+        assert_eq!(by_path("/item")["status"]["2xx"], 1);
+        assert_eq!(by_path("/data")["pii"][0]["class"], "email");
     }
 
     #[test]

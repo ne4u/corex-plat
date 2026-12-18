@@ -136,10 +136,11 @@ impl JwksCache {
     }
 
     /// Synchronous lookup: returns the cached key set while it is inside `ttl`,
-    /// or inside the stale-if-error window (`failure_ttl` and `stale_max_age`)
-    /// *after* a refresh attempt since `fetched_at` has failed. Never returns
-    /// an expired key set while a refresh is pending or in flight, so keys
-    /// removed by a reachable issuer stop authorizing once `ttl` elapses.
+    /// or inside the stale-if-error window (`stale_max_age`) while refreshes
+    /// since `fetched_at` are failing. Never returns an expired key set when no
+    /// refresh has failed, so keys removed by a reachable issuer stop
+    /// authorizing once `ttl` elapses even while a refresh is pending or in
+    /// flight.
     pub fn peek(&self, url: &str) -> Option<Arc<Vec<Jwk>>> {
         let inner = self.inner.lock();
         let e = inner.get(url)?;
@@ -150,13 +151,48 @@ impl JwksCache {
             return Some(keys.clone());
         }
         if e.last_error.is_some()
-            && e.last_attempt
-                .is_some_and(|t| t >= fetched_at && t.elapsed() < self.cfg.failure_ttl)
+            && e.last_attempt.is_some_and(|t| t >= fetched_at)
             && age < self.cfg.ttl + self.cfg.stale_max_age
         {
             return Some(keys.clone());
         }
         None
+    }
+
+    /// Remaining backoff until a failed URL may be retried (`None` when the
+    /// last attempt succeeded or no entry exists).
+    pub fn retry_delay(&self, url: &str) -> Option<Duration> {
+        let inner = self.inner.lock();
+        let e = inner.get(url)?;
+        e.last_error.as_ref()?;
+        Some(match e.last_attempt {
+            Some(t) => self.cfg.failure_ttl.saturating_sub(t.elapsed()),
+            None => self.cfg.failure_ttl,
+        })
+    }
+
+    /// When `url` is fresh, lacks `kid`, and is currently throttled by
+    /// `refresh_cooldown` (or `failure_ttl`), returns how long until the next
+    /// refresh attempt is allowed. `None` when no refresh is needed or one is
+    /// already allowed now.
+    pub fn cooldown_remaining(&self, url: &str, kid: Option<&str>) -> Option<Duration> {
+        let kid = kid?;
+        let inner = self.inner.lock();
+        let e = inner.get(url)?;
+        let fresh = e.fetched_at.is_some_and(|t| t.elapsed() < self.cfg.ttl);
+        if !fresh {
+            return None;
+        }
+        let keys = e.keys.as_ref()?;
+        if keys.iter().any(|k| k.kid.as_deref() == Some(kid)) {
+            return None;
+        }
+        if e.last_error.is_some() {
+            let elapsed = e.last_attempt?.elapsed();
+            return (elapsed < self.cfg.failure_ttl).then(|| self.cfg.failure_ttl - elapsed);
+        }
+        let elapsed = e.last_kid_refresh?.elapsed();
+        (elapsed < self.cfg.refresh_cooldown).then(|| self.cfg.refresh_cooldown - elapsed)
     }
 
     /// True when the cached set is missing, past its TTL, or lacks `kid` and a
@@ -287,7 +323,7 @@ impl JwksCache {
                         return self.fallback(e);
                     }
                 } else if e.last_error.is_some() && !self.attempt_allowed(e, false) {
-                    return self.fallback(e);
+                    return Err(JwksError::CachedFailure);
                 }
             }
         }
@@ -323,6 +359,9 @@ impl JwksCache {
                     e.last_kid_refresh = e.last_attempt;
                 }
                 e.last_error = Some(err.to_string());
+                if force {
+                    return Err(err);
+                }
                 match self.fallback(e) {
                     Ok(keys) => {
                         tracing::warn!("JWKS refresh failed for {url} ({err}); serving stale keys");

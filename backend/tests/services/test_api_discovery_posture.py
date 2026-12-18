@@ -385,3 +385,64 @@ def test_bundle_log_path_is_the_absolute_path_the_ingest_worker_tails(db):
     path = disc.discovery_bundle(db)["log_path"]
     assert os.path.isabs(path)
     assert path == disc.discovery_log_path()
+
+
+def test_angie_uses_async_tap_for_discovery_unless_held_response_needed(db, monkeypatch, caplog):
+    import logging
+
+    from app.models.routing import RateLimit
+    from app.services import angie
+    from tests.factories import make_backend, make_listener, make_server
+
+    backend = make_backend(db)
+    make_server(db, backend.id)
+    listener = make_listener(db, backend=backend)
+
+    # Discovery off -> no response directive at all.
+    cfg = angie.generate_config(db)
+    assert "xngin_response" not in cfg
+
+    # Discovery on, PII response off -> non-blocking async tap with minimal 4k cap,
+    # NOT `xngin_response on;`!
+    disc.update_discovery_settings(db, {"enabled": True, "scope": "all", "pii_response": False})
+    cfg = angie.generate_config(db)
+    assert "xngin_response  async;" in cfg
+    assert "xngin_res_body_max  4k;" in cfg
+    assert "xngin_response  on;" not in cfg
+
+    # Discovery on, PII response on -> async tap capped to pii_max_bytes.
+    disc.update_discovery_settings(db, {"pii_response": True, "pii_max_bytes": 32768})
+    cfg = angie.generate_config(db)
+    assert "xngin_response  async;" in cfg
+    assert "xngin_res_body_max  32768;" in cfg
+    assert "xngin_response  on;" not in cfg
+
+    # Adding a held-response consumer (`response_code` rate limit) upgrades to `on`.
+    db.add(
+        RateLimit(
+            name="resp-404",
+            enabled=True,
+            limit_type="response_code",
+            match_status_code=404,
+            events=10,
+            window_seconds=60,
+            listener_id=listener.id,
+        )
+    )
+    db.commit()
+    cfg = angie.generate_config(db)
+    assert "xngin_response  on;" in cfg
+    assert "xngin_response  async;" not in cfg
+
+    # Exceptions inside listener_wants_discovery_response are logged, not silent.
+    db.query(RateLimit).delete()
+    db.commit()
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("db glitch")
+
+    monkeypatch.setattr(disc, "listener_wants_discovery_response", boom)
+    with caplog.at_level(logging.WARNING, logger="app.services.angie"):
+        cfg = angie.generate_config(db)
+    assert "xngin_response" not in cfg
+    assert any("Failed to evaluate API discovery response gate" in r.message for r in caplog.records)

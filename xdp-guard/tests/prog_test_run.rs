@@ -291,6 +291,87 @@ kernel_test!(per_entry_monitor_flag_overrides_enforce, |fx| {
     assert_eq!(fx.stat(STAT_MON_CIDR), before + 1);
 });
 
+kernel_test!(monitor_match_does_not_bypass_later_enforced_checks, |fx| {
+    let key = ja4t::parse("64240_2-4-8-1-3_1460_7").unwrap();
+    let opts = golden().into_iter().find(|g| g.0 == "linux").unwrap().3;
+
+    // IP and CIDR in monitor mode, JA4T in enforce mode: a SYN matching all
+    // three must record both monitor hits and still be dropped by JA4T.
+    fx.reset(corex_xdp::types::Config {
+        ip_mode: MODE_MONITOR,
+        cidr_mode: MODE_MONITOR,
+        ja4t_mode: MODE_ENFORCE,
+        ..enforce()
+    });
+    fx.maps
+        .ban_ip(ip("198.51.100.42"), Duration::from_secs(60), REASON_BAN)
+        .unwrap();
+    fx.maps
+        .put_net(
+            NetSet::Cidr,
+            "198.51.100.0/24".parse().unwrap(),
+            None,
+            FLAG_DYNAMIC,
+            REASON_FEED,
+        )
+        .unwrap();
+    fx.maps
+        .ban_ja4t(&key, Duration::from_secs(60), false)
+        .unwrap();
+
+    let mon_ban = fx.stat(STAT_MON_BAN);
+    let mon_cidr = fx.stat(STAT_MON_CIDR);
+    let drop_ja4t = fx.stat(STAT_DROP_JA4T);
+    assert_eq!(
+        fx.run(&Frame::syn("198.51.100.42", 443, 64240, &opts)),
+        XDP_DROP,
+        "monitored IP/CIDR match must not skip JA4T enforcement"
+    );
+    assert_eq!(fx.stat(STAT_MON_BAN), mon_ban + 1);
+    assert_eq!(fx.stat(STAT_MON_CIDR), mon_cidr + 1);
+    assert_eq!(fx.stat(STAT_DROP_JA4T), drop_ja4t + 1);
+
+    // IP monitor + CIDR enforce: monitored IP ban still falls through to CIDR drop.
+    fx.maps
+        .write_config(corex_xdp::types::Config {
+            ip_mode: MODE_MONITOR,
+            cidr_mode: MODE_ENFORCE,
+            ja4t_mode: MODE_OFF,
+            ..enforce()
+        })
+        .unwrap();
+    let mon_ban = fx.stat(STAT_MON_BAN);
+    let drop_cidr = fx.stat(STAT_DROP_CIDR);
+    assert_eq!(
+        fx.run(&Frame::syn("198.51.100.42", 443, 64240, &opts)),
+        XDP_DROP,
+        "monitored IP ban must not skip enforced CIDR deny"
+    );
+    assert_eq!(fx.stat(STAT_MON_BAN), mon_ban + 1);
+    assert_eq!(fx.stat(STAT_DROP_CIDR), drop_cidr + 1);
+
+    // Per-entry FLAG_MONITOR on CIDR still falls through to enforced JA4T.
+    fx.maps.unban_ip(ip("198.51.100.42")).unwrap();
+    fx.maps
+        .put_net(
+            NetSet::Cidr,
+            "198.51.100.0/24".parse().unwrap(),
+            None,
+            FLAG_DYNAMIC | FLAG_MONITOR,
+            REASON_FEED,
+        )
+        .unwrap();
+    fx.maps.write_config(enforce()).unwrap();
+    let mon_cidr = fx.stat(STAT_MON_CIDR);
+    let drop_ja4t = fx.stat(STAT_DROP_JA4T);
+    assert_eq!(
+        fx.run(&Frame::syn("198.51.100.42", 443, 64240, &opts)),
+        XDP_DROP
+    );
+    assert_eq!(fx.stat(STAT_MON_CIDR), mon_cidr + 1);
+    assert_eq!(fx.stat(STAT_DROP_JA4T), drop_ja4t + 1);
+});
+
 kernel_test!(ja4t_matches_every_golden_vector, |fx| {
     fx.reset(enforce());
     for (name, s, window, opts) in golden() {
