@@ -1,6 +1,17 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Shield, RefreshCw, Activity, Box, HeartPulse, Database, type LucideIcon } from 'lucide-react'
+import {
+  Shield,
+  RefreshCw,
+  Activity,
+  Box,
+  HeartPulse,
+  Database,
+  FileCheck,
+  ScrollText,
+  ScanSearch,
+  type LucideIcon,
+} from 'lucide-react'
 import { policyAgentDebug, getErrorDetail } from '../services/api'
 import { useNotifications } from '../contexts/NotificationContext'
 import { Badge } from '../components/ui'
@@ -23,7 +34,39 @@ interface XnapStats {
   oversize_verdicts?: number
 }
 
+interface ReloadStats {
+  reloads?: number
+  errors?: number
+  running_sha256?: string | null
+  pending_bad_sha256?: string | null
+  last_error?: string | null
+  last_error_at?: number | null
+}
+
+interface EventStats {
+  enabled?: boolean
+  written?: number
+  dropped?: number
+  write_errors?: number
+}
+
+interface TapStats {
+  sinks?: number
+  ended?: number
+  aborted?: number
+  truncated?: number
+  unsupported?: number
+  decode_errors?: number
+  pii_scanned?: number
+  leak_hits?: number
+  held_leak_hits?: number
+  held_leak_denies?: number
+}
+
 interface AgentStats {
+  reloads?: ReloadStats
+  events?: EventStats
+  response_taps?: TapStats
   agent?: string
   agent_id?: string
   bundle_version?: number | null
@@ -56,6 +99,10 @@ function formatUptime(seconds: number | undefined): string {
   if (h > 0) return `${h}h ${String(m).padStart(2, '0')}m`
   if (m > 0) return `${m}m ${s}s`
   return `${s}s`
+}
+
+function shortSha(sha: string | null | undefined): string {
+  return sha ? `${sha.slice(0, 12)}…` : '-'
 }
 
 function StatGrid({ items }: { items: Array<{ label: string; value: string | number; warn?: boolean }> }) {
@@ -136,6 +183,9 @@ export default function SystemPolicyAgent() {
   const stats = data?.stats
   const xnap = stats?.xnap
   const bans = stats?.bans
+  const reloads = stats?.reloads
+  const events = stats?.events
+  const taps = stats?.response_taps
 
   return (
     <div className="space-y-6">
@@ -246,6 +296,97 @@ export default function SystemPolicyAgent() {
               />
             )}
           </Card>
+
+          {reloads && (
+            <Card
+              title={t('pages:systemPolicyAgent.reloads')}
+              icon={FileCheck}
+              badge={
+                reloads.pending_bad_sha256 ? (
+                  <Badge variant="error">{t('pages:systemPolicyAgent.reloadErrors')}</Badge>
+                ) : undefined
+              }
+            >
+              <StatGrid
+                items={[
+                  { label: t('pages:systemPolicyAgent.reloadsOk'), value: reloads.reloads ?? 0 },
+                  {
+                    label: t('pages:systemPolicyAgent.reloadErrors'),
+                    value: reloads.errors ?? 0,
+                    warn: (reloads.errors ?? 0) > 0,
+                  },
+                  { label: t('pages:systemPolicyAgent.runningSha'), value: shortSha(reloads.running_sha256) },
+                  {
+                    label: t('pages:systemPolicyAgent.pendingBadSha'),
+                    value: shortSha(reloads.pending_bad_sha256),
+                    warn: !!reloads.pending_bad_sha256,
+                  },
+                ]}
+              />
+              {reloads.pending_bad_sha256 && (
+                <p className="text-sm text-amber-300">{t('pages:systemPolicyAgent.reloadFailedHint')}</p>
+              )}
+              {reloads.last_error && (
+                <p className="text-xs font-mono text-muted-foreground break-all">
+                  {t('pages:systemPolicyAgent.lastReloadError')}: {reloads.last_error}
+                </p>
+              )}
+            </Card>
+          )}
+
+          {(events || taps) && (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              {events && (
+                <Card title={t('pages:systemPolicyAgent.events')} icon={ScrollText}>
+                  {events.enabled === false ? (
+                    <p className="text-sm text-muted-foreground">{t('pages:systemPolicyAgent.eventsDisabled')}</p>
+                  ) : (
+                    <StatGrid
+                      items={[
+                        { label: t('pages:systemPolicyAgent.eventsWritten'), value: events.written ?? 0 },
+                        {
+                          label: t('pages:systemPolicyAgent.eventsDropped'),
+                          value: events.dropped ?? 0,
+                          warn: (events.dropped ?? 0) > 0,
+                        },
+                        {
+                          label: t('pages:systemPolicyAgent.eventsWriteErrors'),
+                          value: events.write_errors ?? 0,
+                          warn: (events.write_errors ?? 0) > 0,
+                        },
+                      ]}
+                    />
+                  )}
+                </Card>
+              )}
+              {taps && (
+                <Card title={t('pages:systemPolicyAgent.responseTaps')} icon={ScanSearch}>
+                  <StatGrid
+                    items={[
+                      { label: t('pages:systemPolicyAgent.tapSinks'), value: taps.sinks ?? 0 },
+                      { label: t('pages:systemPolicyAgent.tapEnded'), value: taps.ended ?? 0 },
+                      { label: t('pages:systemPolicyAgent.tapAborted'), value: taps.aborted ?? 0 },
+                      { label: t('pages:systemPolicyAgent.tapTruncated'), value: taps.truncated ?? 0 },
+                      {
+                        label: t('pages:systemPolicyAgent.tapUnsupported'),
+                        value: taps.unsupported ?? 0,
+                        warn: (taps.unsupported ?? 0) > 0,
+                      },
+                      {
+                        label: t('pages:systemPolicyAgent.tapDecodeErrors'),
+                        value: taps.decode_errors ?? 0,
+                        warn: (taps.decode_errors ?? 0) > 0,
+                      },
+                      { label: t('pages:systemPolicyAgent.tapPiiScanned'), value: taps.pii_scanned ?? 0 },
+                      { label: t('pages:systemPolicyAgent.tapLeakHits'), value: taps.leak_hits ?? 0 },
+                      { label: t('pages:systemPolicyAgent.heldLeakHits'), value: taps.held_leak_hits ?? 0 },
+                      { label: t('pages:systemPolicyAgent.heldLeakDenies'), value: taps.held_leak_denies ?? 0 },
+                    ]}
+                  />
+                </Card>
+              )}
+            </div>
+          )}
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             <Card title={t('pages:systemPolicyAgent.bundle')} icon={Box}>

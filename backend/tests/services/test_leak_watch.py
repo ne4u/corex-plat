@@ -71,3 +71,46 @@ def test_angie_taps_in_scope_listeners_unless_held(db):
     cfg = angie.generate_config(db)
     assert "xngin_response  on;" in cfg
     assert "xngin_response  async;" not in cfg
+
+
+def test_settings_routes_validate_and_round_trip(client, db):
+    r = client.get("/api/v1/leak-watch/settings")
+    assert r.status_code == 200
+    body = r.json()
+    assert (body["enabled"], body["active"]) == (False, False)
+    assert "aws_key" in body["available_detectors"]
+
+    # enabling needs something to match
+    assert client.put("/api/v1/leak-watch/settings", json={"enabled": True}).status_code == 400
+    for bad in (
+        {"detectors": ["nope"]},
+        {"action": "block"},
+        {"deny_status": 302},
+        {"context_bytes": 99999},
+        {"max_decoded": 10},
+        {"phrases": ["x" * 600]},
+    ):
+        assert client.put("/api/v1/leak-watch/settings", json=bad).status_code == 400, bad
+
+    r = client.put(
+        "/api/v1/leak-watch/settings",
+        json={
+            "enabled": True,
+            "phrases": [" Traceback ", "ORA-00933", "Traceback"],
+            "detectors": ["jwt", "aws_key"],
+            "listener_ids": [5, 3],
+            "action": "deny",
+            "deny_status": 502,
+        },
+    )
+    assert r.status_code == 200, r.text
+    s = r.json()
+    assert (s["enabled"], s["active"], s["action"], s["deny_status"]) == (True, True, "deny", 502)
+    assert s["phrases"] == ["ORA-00933", "Traceback"]
+    assert s["detectors"] == ["aws_key", "jwt"]
+    assert s["listener_ids"] == [3, 5]
+    assert json.loads(generate_bundle(db))["leak_watch"]["action"] == "deny"
+
+    # a failed update changes nothing
+    assert client.put("/api/v1/leak-watch/settings", json={"phrases": [], "detectors": []}).status_code == 400
+    assert client.get("/api/v1/leak-watch/settings").json()["phrases"] == ["ORA-00933", "Traceback"]

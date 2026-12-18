@@ -826,6 +826,89 @@ def _int_in(v: Any, default: int, lo: int, hi: int) -> int:
     return n if lo <= n <= hi else default
 
 
+LEAK_WATCH_MAX_PHRASES = 500
+LEAK_WATCH_MAX_PHRASE_LEN = 512
+
+
+def get_leak_watch_settings(db: Session) -> dict[str, Any]:
+    """Effective leak-watch settings for the UI. ``enabled`` is the stored
+    toggle; ``active`` is whether the bundle will actually carry it (the
+    toggle on, with at least one phrase or detector)."""
+    section = leak_watch_section(db)
+    enabled = _truthy(_get_setting(db, "leak_watch_enabled", False))
+    return {**section, "enabled": enabled, "active": section["enabled"]}
+
+
+def update_leak_watch_settings(db: Session, updates: dict[str, Any]) -> dict[str, Any]:
+    """Validate and persist leak-watch settings. Unlike the bundle
+    sanitizer, which silently drops bad values, this rejects them.
+    Raises ValueError."""
+    from app.services.settings import set_setting
+
+    clean: dict[str, str] = {}
+    for key, value in updates.items():
+        if value is None:
+            continue
+        if key in ("enabled", "phrases_icase"):
+            clean[f"leak_watch_{key}"] = "true" if _truthy(value) else "false"
+        elif key == "phrases":
+            if not isinstance(value, list):
+                raise ValueError("phrases must be a list")
+            phrases = sorted({str(p).strip() for p in value if str(p).strip()})
+            if len(phrases) > LEAK_WATCH_MAX_PHRASES:
+                raise ValueError(f"at most {LEAK_WATCH_MAX_PHRASES} phrases")
+            if any(len(p.encode()) > LEAK_WATCH_MAX_PHRASE_LEN for p in phrases):
+                raise ValueError(f"a phrase is longer than {LEAK_WATCH_MAX_PHRASE_LEN} bytes")
+            clean["leak_watch_phrases"] = json.dumps(phrases)
+        elif key == "detectors":
+            if not isinstance(value, list):
+                raise ValueError("detectors must be a list")
+            names = {str(d).strip() for d in value if str(d).strip()}
+            unknown = sorted(names - set(LEAK_WATCH_DETECTORS))
+            if unknown:
+                raise ValueError(f"unknown detector {unknown[0]!r} (one of {', '.join(LEAK_WATCH_DETECTORS)})")
+            clean["leak_watch_detectors"] = json.dumps([d for d in LEAK_WATCH_DETECTORS if d in names])
+        elif key == "listener_ids":
+            if not isinstance(value, list):
+                raise ValueError("listener_ids must be a list")
+            try:
+                ids = sorted({int(x) for x in value})
+            except (TypeError, ValueError) as exc:
+                raise ValueError("listener_ids must be integers") from exc
+            clean["leak_watch_listener_ids"] = json.dumps(ids)
+        elif key == "action":
+            if str(value).lower() not in ("log", "deny"):
+                raise ValueError("action must be log or deny")
+            clean["leak_watch_action"] = str(value).lower()
+        elif key in ("deny_status", "max_decoded", "context_bytes"):
+            lo, hi = {
+                "deny_status": (400, 599),
+                "max_decoded": (1024, 16 * 1024 * 1024),
+                "context_bytes": (0, _LEAK_WATCH_CONTEXT_MAX),
+            }[key]
+            try:
+                n = int(value)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"{key} must be an integer") from exc
+            if not lo <= n <= hi:
+                raise ValueError(f"{key} must be between {lo} and {hi}")
+            clean[f"leak_watch_{key}"] = str(n)
+
+    # the merged result must be coherent: enabling needs something to match
+    def after(k: str) -> Any:
+        return clean[k] if k in clean else _get_setting(db, k)
+
+    if _truthy(after("leak_watch_enabled")) and not (
+        _json_list(after("leak_watch_phrases")) or _json_list(after("leak_watch_detectors"))
+    ):
+        raise ValueError("enable leak-watch with at least one phrase or detector")
+
+    for k, v in clean.items():
+        set_setting(db, k, v)
+    db.commit()
+    return get_leak_watch_settings(db)
+
+
 def leak_watch_section(db: Session | None) -> dict[str, Any]:
     """Response leak-watch: a phrase list plus PII/secret detectors run
     over decoded response bodies (async taps log; held responses may

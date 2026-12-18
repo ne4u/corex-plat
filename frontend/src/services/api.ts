@@ -845,6 +845,11 @@ export const stickTables = {
     api.delete(`/haproxy/tables/${encodeURIComponent(name)}/entries/${encodeURIComponent(key)}`),
 }
 
+export const leakWatch = {
+  settings: () => api.get('/leak-watch/settings'),
+  updateSettings: (data: Record<string, unknown>) => api.put('/leak-watch/settings', data),
+}
+
 export const policyAgentDebug = {
   overview: () => api.get('/system/policy-agent'),
 }
