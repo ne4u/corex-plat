@@ -82,6 +82,7 @@ _SPECIAL_CASES = [
     (r"^/risk-rules/reorder$", "PUT", "reorder_risk_rules", "risk_rule", None),
     (r"^/risk-rules/validate$", "POST", "validate_risk_rule", None, None),
     (r"^/risk-rules/seed-baseline$", "POST", "seed_baseline_risk_rules", "risk_rule", None),
+    (r"^/verified-bots/test$", "POST", "test_verified_bot", None, None),
     # Risk rulesets
     # Response transforms
     (r"^/resp-transforms/reorder$", "PUT", "reorder_response_transforms", "response_transform", None),
@@ -174,6 +175,7 @@ _NON_CONFIG_PATHS: list[tuple[str, str]] = [
     # --- Validation-only endpoints (no DB write) ---
     ("POST", r"^/security-rules/validate$"),
     ("POST", r"^/risk-rules/validate$"),
+    ("POST", r"^/verified-bots/test$"),
     ("POST", r"^/resp-transforms/validate$"),
     ("POST", r"^/mcp/policies/validate$"),
     ("POST", r"^/mcp/validate-regex$"),
@@ -261,6 +263,7 @@ _SINGULAR_OVERRIDES = {
     "security-rules": "security_rule",
     "risk-rules": "risk_rule",
     "risk-rulesets": "risk_ruleset",
+    "verified-bots": "verified_bot",
     "cipher-suites": "cipher_suite",
     "ciphers": "cipher",
     "certificates": "certificate",

@@ -791,8 +791,15 @@ def generate_bundle(db: Session, version: int | None = None) -> str:
         "debug_api": {"token": resolve_debug_token(db)},
         "crowdsec": _crowdsec(db),
         "xdp": _xdp(db),
+        "verified_bots": _verified_bots(db),
     }
     return json.dumps(bundle, indent=2, sort_keys=True)
+
+
+def _verified_bots(db: Session) -> list[dict[str, Any]]:
+    from app.services.verified_bots import bundle_section
+
+    return bundle_section(db)
 
 
 def _xdp(db: Session) -> dict[str, Any]:

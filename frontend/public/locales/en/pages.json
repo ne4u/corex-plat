@@ -4080,5 +4080,69 @@
       "ttl": "TTL",
       "empty": "No decisions cached yet."
     }
+  },
+  "verifiedBots": {
+    "title": "Verified Bots",
+    "addBot": "Add Custom Bot",
+    "description": "Bots that claim an identity by User-Agent or Web Bot Auth Signature-Agent, and how the policy agent proves the claim: published IP-range feeds, forward-confirmed reverse DNS, or Web Bot Auth signatures. Every entry is off until you enable it. Enabling a bot subscribes to its IP feeds.",
+    "ruleHint": "Use bot.verified, bot.matched, bot.slug, bot.category and bot.verification_method in security and risk rules. For example, `bot.matched and not bot.verified` catches impostors.",
+    "signatureOnly": "(Signature-Agent only)",
+    "toggleLabel": "Enable {{name}}",
+    "confirmDelete": "Delete verified bot {{name}}?",
+    "feedsSubscribed": "Subscribed {{name}}'s IP-range feeds. Apply the configuration to start verifying.",
+    "feedProblems": "{{name}} is enabled, but some IP feeds are not ready: {{feeds}}. Until they load, this bot can only be verified by its other methods.",
+    "table": {
+      "enabled": "On",
+      "name": "Bot",
+      "category": "Category",
+      "userAgent": "User-Agent patterns",
+      "methods": "Verification",
+      "source": "Source"
+    },
+    "categories": {
+      "search": "Search",
+      "ai_crawler": "AI crawler",
+      "ai_agent": "AI agent",
+      "monitoring": "Monitoring",
+      "custom": "Custom"
+    },
+    "sources": {
+      "core": "Core",
+      "custom": "Custom"
+    },
+    "methods": {
+      "ipFeed": "IP feed",
+      "rdns": "rDNS",
+      "webBotAuth": "Web Bot Auth"
+    },
+    "modal": {
+      "addTitle": "Add Custom Bot",
+      "editTitle": "Edit {{name}}",
+      "coreLocked": "Core bots ship with coreX. Only Enabled and Notes can change; definitions update with releases.",
+      "slug": "Slug",
+      "name": "Name",
+      "category": "Category",
+      "enabled": "Enabled",
+      "userAgentPatterns": "User-Agent patterns (one regex per line)",
+      "userAgentHint": "A request is a candidate when any pattern matches its User-Agent. Leave empty to match on Signature-Agent alone. Lookaround and backreferences are not supported.",
+      "feeds": "IP-range feeds",
+      "feedsHint": "Trusted network feeds from the Security Lists catalog. A client IP inside any of them verifies the bot.",
+      "rdnsSuffixes": "rDNS suffixes (one per line)",
+      "signatureAgents": "Web Bot Auth signature agents (https origins)",
+      "notes": "Notes"
+    },
+    "test": {
+      "title": "Test a request",
+      "description": "Shows which bot a request would match and runs the IP-feed and rDNS checks from the manager. Web Bot Auth signatures are checked only by the policy agent at request time.",
+      "userAgent": "User-Agent",
+      "ip": "Client IP",
+      "headers": "Extra headers (Name: value, one per line)",
+      "includeDisabled": "Include disabled bots",
+      "run": "Test",
+      "noMatch": "No verified bot matches this request.",
+      "verified": "Verified ({{method}})",
+      "unverified": "Claimed, not verified",
+      "disabledNote": "This bot is disabled, so the policy agent ignores it."
+    }
   }
 }

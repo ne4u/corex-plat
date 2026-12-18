@@ -8,6 +8,7 @@
     "caching": "Caching",
     "securityLists": "Security Lists",
     "securityRules": "Security Rules",
+    "verifiedBots": "Verified Bots",
     "riskScoring": "Risk Scoring",
     "rateLimits": "Rate Limits",
     "wafSignatures": "WAF Signatures",
