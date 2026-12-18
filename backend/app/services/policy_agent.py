@@ -150,6 +150,8 @@ def _security_rules(db: Session) -> list[dict[str, Any]]:
             if page:
                 params["body"] = page.content or ""
                 params["content_type"] = page.content_type or "text/html"
+        if r.action == "challenge" and getattr(r, "challenge_mode", None) == "pow":
+            params["mode"] = "pow"
         out.append({
             "id": r.id,
             "name": r.name,

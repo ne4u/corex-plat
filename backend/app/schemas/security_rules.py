@@ -21,6 +21,7 @@ class SecurityRuleBase(BaseModel):
     redirect_url: str | None = None
     redirect_code: int | None = Field(default=None, ge=300, le=399)
     error_page_id: int | None = None
+    challenge_mode: str = Field(default="captcha", pattern="^(captcha|pow)$")
 
 
 class SecurityRuleCreate(SecurityRuleBase):

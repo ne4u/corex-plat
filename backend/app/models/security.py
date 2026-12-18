@@ -176,6 +176,8 @@ class SecurityRule(Base):
     redirect_url = Column(String, nullable=True)  # URL for redirect action
     redirect_code = Column(Integer, nullable=True)  # HTTP status code for redirect (default 302)
     error_page_id = Column(Integer, nullable=True)  # FK to custom_error_pages for custom_response action
+    # challenge action page: "captcha" (configured provider) | "pow" (invisible Cap proof-of-work)
+    challenge_mode = Column(String, nullable=False, default="captcha", server_default="captcha")
     created_at = Column(DateTime, default=utcnow)
     updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
 

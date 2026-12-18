@@ -20,7 +20,7 @@ use xngin_rs::{AgentHandler, Request, Verdict};
 
 use crate::config::{PolicyBundle, RateLimitCfg};
 use crate::modules::armor::{Armor, ArmorData};
-use crate::modules::captcha::{Captcha, Challenge};
+use crate::modules::captcha::{Captcha, Challenge, ChallengeMode};
 
 use xngin_rs::server::ControlSender;
 
@@ -1531,9 +1531,12 @@ impl PolicyAgent {
                     record("rules", EvAction::Challenge, json!({"msg": "challenge"}));
                     // rule.redirect_url backs both redirect+challenge.
                     let url_override = rule.action_params.get("url").and_then(|v| v.as_str());
+                    let mode = ChallengeMode::from_param(
+                        rule.action_params.get("mode").and_then(|v| v.as_str()),
+                    );
                     match rt
                         .captcha
-                        .challenge_verdict(req, rule.id, "security", &rule.name, url_override)
+                        .challenge_verdict_mode(req, rule.id, "security", &rule.name, url_override, mode)
                         .await
                     {
                         Challenge::Solved => {

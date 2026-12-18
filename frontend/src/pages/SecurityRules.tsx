@@ -26,6 +26,7 @@ interface SecurityRule {
   redirect_url: string | null
   redirect_code: number | null
   error_page_id: number | null
+  challenge_mode?: 'captcha' | 'pow'
   created_at: string
   updated_at: string
 }
@@ -277,6 +278,7 @@ export default function SecurityRules() {
       expression: '', action: 'block', log: true, no_log: false, status_code: null as number | null,
       redirect_url: '' as string, redirect_code: null as number | null,
       error_page_id: null as number | null,
+      challenge_mode: 'captcha' as 'captcha' | 'pow',
     }
   }
 
@@ -295,6 +297,7 @@ export default function SecurityRules() {
       status_code: r.status_code,
       redirect_url: r.redirect_url || '', redirect_code: r.redirect_code,
       error_page_id: r.error_page_id,
+      challenge_mode: r.challenge_mode ?? 'captcha',
     })
     setError('')
     setModalOpen(true)
@@ -488,6 +491,11 @@ export default function SecurityRules() {
                         r.action === 'challenge' ? 'bg-cyan-500/20 text-cyan-400' :
                         'bg-blue-500/20 text-blue-400'
                       }`}>{actionLabel(r.action)}</span>
+                      {r.action === 'challenge' && r.challenge_mode === 'pow' && (
+                        <span className="ml-1 px-1.5 py-0.5 rounded text-[10px] bg-cyan-500/10 text-cyan-300">
+                          {t('securityRules.challengeModes.powShort')}
+                        </span>
+                      )}
                     </td>
                     <td className="p-2 text-xs text-muted-foreground max-w-xs truncate" title={r.expression}>
                       <code className="text-secondary-foreground">{r.expression}</code>
@@ -627,6 +635,22 @@ export default function SecurityRules() {
           )}
 
           {/* Challenge action note */}
+          {form.action === 'challenge' && (
+            <div>
+              <label className="block text-sm text-muted-foreground mb-1">{t('securityRules.modal.challengeMode')}</label>
+              <select
+                className="input w-full"
+                value={form.challenge_mode}
+                onChange={e => setForm({ ...form, challenge_mode: e.target.value as 'captcha' | 'pow' })}
+              >
+                <option value="captcha">{t('securityRules.challengeModes.captcha')}</option>
+                <option value="pow">{t('securityRules.challengeModes.pow')}</option>
+              </select>
+              {form.challenge_mode === 'pow' && (
+                <p className="text-xs text-muted-foreground mt-1">{t('securityRules.challengeModes.powHint')}</p>
+              )}
+            </div>
+          )}
           {form.action === 'challenge' && (
             <div className="text-xs text-muted-foreground">
               <span dangerouslySetInnerHTML={{ __html: t('securityRules.challengeNote') }} />

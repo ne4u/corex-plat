@@ -1428,6 +1428,7 @@
       "redirectUrl": "Redirect URL",
       "redirectCode": "Redirect Code",
       "customResponsePage": "Custom Response Page",
+      "challengeMode": "Challenge Type",
       "selectPage": "— Select a page —",
       "listenerScope": "Listener Scope",
       "allListeners": "All listeners",
@@ -1439,6 +1440,12 @@
     },
     "challengeNote": "Matching requests are redirected to a CAPTCHA challenge page. The challenge valid duration is configured globally on the <a href=\"/captcha\">CAPTCHA page</a>.",
     "challengeCustomUrl": "Using custom challenge URL: {{url}}",
+    "challengeModes": {
+      "captcha": "CAPTCHA (active provider)",
+      "pow": "Invisible proof-of-work",
+      "powShort": "PoW",
+      "powHint": "Browsers solve a Native (Cap) proof-of-work in the background and continue automatically, with no user interaction. Uses the Native site key even if another CAPTCHA provider is active. Difficulty comes from that site key's settings in Cap. Clients without JavaScript cannot pass."
+    },
     "captchaPage": "CAPTCHA page",
     "confirmDelete": "Delete rule \"{{name}}\"?",
     "noRules": "No security rules yet.",

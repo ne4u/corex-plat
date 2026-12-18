@@ -2527,6 +2527,32 @@ def _captcha_provider(db: Session) -> str:
     return str(_get_setting(db, "captcha_provider", "cap") or "cap")
 
 
+def _listener_has_pow_challenge(db: Session, listener: Listener) -> bool:
+    """True when a security rule on the listener issues invisible-PoW challenges
+    — those always solve against Cap, whatever the active provider is."""
+    try:
+        from app.services.security_rules import rules_for_listener as sec_rules_for_listener
+        return any(
+            (r.action or "") == "challenge" and getattr(r, "challenge_mode", None) == "pow"
+            for r in sec_rules_for_listener(db, listener.id)
+        )
+    except Exception:
+        return False
+
+
+def _needs_cap_service(db: Session, listener: Listener | None = None) -> bool:
+    """Cap service proxy is needed when Cap is the active provider or (for the
+    given listener, or any enabled HTTP listener) a PoW challenge rule exists."""
+    if _captcha_provider(db) == "cap":
+        return True
+    if listener is not None:
+        return _listener_has_pow_challenge(db, listener)
+    return any(
+        (lst.mode or "http") == "http" and _listener_has_pow_challenge(db, lst)
+        for lst in db.query(Listener).filter(Listener.enabled.is_(True)).all()
+    )
+
+
 def _captcha_api_proxy_body(db: Session, target_path: str) -> str:
     """Shared body of the challenge/verify exact-match locations.
 
@@ -2563,8 +2589,8 @@ def _emit_captcha_locations(listener: Listener, db: Session) -> list[str]:
     API's challenge page + verify endpoint; everything else under the
     prefix (Cap widget API calls `/{siteKey}/challenge|redeem`, self-hosted
     widget assets) strips the prefix and proxies to the Cap service — only
-    when the active provider is cap (reCAPTCHA/Turnstile talk directly to
-    Google/Cloudflare)."""
+    when the active provider is cap or the listener has invisible-PoW rules
+    (reCAPTCHA/Turnstile talk directly to Google/Cloudflare)."""
     if not _listener_has_challenge_action(db, listener):
         return []
     cap = _captcha_proxy_path()
@@ -2574,7 +2600,7 @@ def _emit_captcha_locations(listener: Listener, db: Session) -> list[str]:
         _block(f"location = {cap}/verify",
                _captcha_api_proxy_body(db, "/api/v1/waf/verify-captcha")),
     ]
-    if _captcha_provider(db) == "cap":
+    if _needs_cap_service(db, listener):
         _, https = _captcha_service_hostport()
         scheme = "https" if https else "http"
         out.append(_block(
@@ -2607,7 +2633,7 @@ def generate_captcha_upstreams(db: Session) -> str:
         f"server  {api_host}:{api_port};\n"
         "zone  cap_api_proxy 1m;\n"
         "keepalive  8;")]
-    if _captcha_provider(db) == "cap":
+    if _needs_cap_service(db):
         hostport, _ = _captcha_service_hostport()
         parts.append(_block(
             "upstream cap_service_proxy",

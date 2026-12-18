@@ -288,6 +288,74 @@ class CapProvider(CaptchaProvider):
         return success
 
 
+class CapInvisibleProvider(CapProvider):
+    """Cap solved headless for the invisible proof-of-work challenge mode.
+
+    Not a selectable provider: security rules with ``challenge_mode="pow"``
+    always use it regardless of ``captcha_provider``. The browser solves
+    Cap's proof-of-work via the programmatic API (no widget interaction) and
+    the shared page auto-submits the token; Cap's service verifies it, and
+    difficulty comes from the Cap site key's settings.
+    """
+
+    display_name = "Invisible PoW"
+
+    def render_widget_html(self, site_key: str, proxy_path: str) -> str:
+        api_endpoint = f"{proxy_path}/{site_key}/"
+        return (
+            f'<p id="pow-status" class="subtitle" data-cap-api-endpoint="{_html.escape(api_endpoint)}">'
+            "Checking your browser&hellip;</p>"
+            '<noscript><p class="subtitle">JavaScript is required to complete this check.</p></noscript>'
+            '<input type="hidden" name="cap_token" />'
+        )
+
+    def render_script_html(self, cfg: Any, db: Any = None) -> str:
+        widget_url, wasm_url = resolve_cap_widget_assets(cfg, db)
+        wasm_line = (
+            f'<script>window.CAP_CUSTOM_WASM_URL = "{_html.escape(wasm_url)}";</script>\n  '
+            if wasm_url
+            else ""
+        )
+        return (
+            wasm_line + "<script>\n"
+            "  (function() {\n"
+            '    var status = document.getElementById("pow-status");\n'
+            "    var tokenInput = document.querySelector('#captcha-form input[name=\"cap_token\"]');\n"
+            "    if (!status || !tokenInput) return;\n"
+            '    var endpoint = status.getAttribute("data-cap-api-endpoint");\n'
+            "    var fail = function() {\n"
+            '      status.textContent = "Verification could not complete. Reload the page to try again.";\n'
+            "    };\n"
+            "    var done = function(s) {\n"
+            "      if (s && s.token) { tokenInput.value = s.token; } else { fail(); }\n"
+            "    };\n"
+            "    var run = function() {\n"
+            "      try {\n"
+            "        if (window.Cap) {\n"
+            "          new window.Cap({ apiEndpoint: endpoint }).solve().then(done, fail);\n"
+            "          return;\n"
+            "        }\n"
+            '        var w = document.createElement("cap-widget");\n'
+            '        w.setAttribute("data-cap-api-endpoint", endpoint);\n'
+            '        w.style.display = "none";\n'
+            "        document.body.appendChild(w);\n"
+            '        w.addEventListener("solve", function(e) { done(e.detail); });\n'
+            '        if (typeof w.solve === "function") { w.solve(); } else { fail(); }\n'
+            "      } catch (e) { fail(); }\n"
+            "    };\n"
+            '    var s = document.createElement("script");\n'
+            f'    s.src = "{_html.escape(widget_url)}";\n'
+            "    s.onload = run;\n"
+            "    s.onerror = fail;\n"
+            "    document.head.appendChild(s);\n"
+            "  })();\n"
+            "  </script>"
+        )
+
+    def is_invisible(self) -> bool:
+        return True
+
+
 # ---------------------------------------------------------------------------
 # reCAPTCHA provider
 # ---------------------------------------------------------------------------
@@ -437,6 +505,7 @@ def render_challenge_page(
     hidden_fields: dict[str, str],
     request_id: str,
     is_invisible: bool,
+    subtitle: str = "Please complete the verification below to continue.",
 ) -> str:
     """Render the shared dark-themed challenge page.
 
@@ -540,7 +609,7 @@ def render_challenge_page(
       <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
     </svg>
     <h2>Security Check</h2>
-    <p class="subtitle">Please complete the verification below to continue.</p>
+    <p class="subtitle">{_html.escape(subtitle)}</p>
     <form id="captcha-form" method="post" action="{_html.escape(form_action)}">
 {hidden_inputs}
       <div class="widget-container">
