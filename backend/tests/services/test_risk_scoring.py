@@ -247,11 +247,23 @@ class TestBaselineSeeding:
         by_name = {r.name: r for r in db.query(RiskRule).all()}
         assert by_name["Verified bot"].points == -60
         assert by_name["Verified bot"].enabled is True
-        assert by_name["Claimed bot failed verification"].points == 30
+        spoof = by_name["Claimed bot failed verification"]
+        assert spoof.points == 30
+        assert "not bot.verification_pending" in spoof.expression
         assert by_name["Known automation JA4H"].enabled is False
         mismatch = [r for n, r in by_name.items() if n.startswith("UA/pseudo-header order mismatch: ")]
         assert len(mismatch) == 5
-        assert all(r.points == 35 and r.enabled and r.expression_ast for r in mismatch)
+        assert all(r.points == 35 and r.expression_ast for r in mismatch)
+        # h2fp capture is opt-in, so its rules wait for it.
+        assert not any(r.enabled for r in mismatch)
+
+    def test_seed_enables_rules_when_capture_is_on(self, db):
+        from app.services.settings import set_setting
+
+        set_setting(db, "h2fp_enabled", "true")
+        risk_scoring.seed_baseline_rules(db)
+        mismatch = db.query(RiskRule).filter(RiskRule.name.like("UA/pseudo-header order mismatch:%")).all()
+        assert mismatch and all(r.enabled for r in mismatch)
 
     def test_seed_parks_rules_behind_off_toggle(self, db):
         import json

@@ -2101,6 +2101,11 @@ impl PolicyAgent {
             self.beacon_trusted(&rt, req).await
         };
         let crowdsec_hit = src_ip(req).map(|ip| self.crowdsec.lookup(ip));
+        let bot_outcome = if RuleEngine::response_rules_need_bot(&bundle.security_rules, listener) {
+            self.bot_verifier.evaluate_response(&rt.bots, &rt.lists, req).await
+        } else {
+            None
+        };
         let ctx = crate::modules::rules::RuleCtx {
             lists: &rt.lists,
             geoip: &rt.geoip,
@@ -2108,7 +2113,7 @@ impl PolicyAgent {
             risk: None,
             beacon_trusted,
             crowdsec: crowdsec_hit.as_ref(),
-            bot: None, // bot.* is request-phase (DNS/signature work stays off the response path)
+            bot: bot_outcome.as_ref(),
         };
         if let Some((rule, hit)) =
             RuleEngine::evaluate_response_compiled(&rt.rules, listener, req, &ctx)
@@ -2354,6 +2359,42 @@ mod tests {
         let v = agent.handle(&http_request()).await;
         assert_eq!(v.action, "allow");
         assert_eq!(var(&v, "bot_slug"), None);
+    }
+
+    #[tokio::test]
+    async fn response_rules_see_bot_fields() {
+        let mut bundle: PolicyBundle = serde_json::from_value(json!({
+            "lists": {"network:corex_googlebot": {"name": "corex_googlebot", "kind": "network",
+                                                  "entries": ["66.249.64.0/19"]}},
+            "verified_bots": [{"slug": "googlebot", "name": "Googlebot", "category": "search",
+                               "ua_patterns": ["Googlebot"], "list_names": ["corex_googlebot"]}]
+        }))
+        .unwrap();
+        bundle.security_rules.push(crate::config::SecurityRuleCfg {
+            name: "verified-bot-404".into(),
+            enabled: true,
+            expression_ast: json!({"type":"and","children":[
+                {"type":"bool_field","field":"bot.verified"},
+                {"type":"compare","field":"http.response.status_code","op":"=","value":404}]}),
+            action: crate::config::RuleAction::Block,
+            status: 410,
+            ..Default::default()
+        });
+        let agent = PolicyAgent::new(bundle, None).expect("agent");
+        let response = |ua: &str| {
+            let mut r = http_request();
+            r.msg = "http-response".into();
+            r.fields.insert("src-ip".into(), Value::Ipv4(Ipv4Addr::new(66, 249, 66, 1)));
+            r.fields.insert("status".into(), Value::Str("404".into()));
+            r.fields.insert(
+                "req-headers".into(),
+                Value::Kvl(vec![("User-Agent".into(), Value::Str(ua.into()))]),
+            );
+            r
+        };
+        let v = agent.handle(&response("Googlebot/2.1")).await;
+        assert_eq!((v.action.as_str(), v.status), ("deny", Some(410)));
+        assert_eq!(agent.handle(&response("Mozilla/5.0")).await.action, "allow");
     }
 
     #[tokio::test]

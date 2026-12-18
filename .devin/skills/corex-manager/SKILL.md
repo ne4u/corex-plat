@@ -301,6 +301,8 @@ families:
   `update_verified_bot`, `delete_verified_bot`, `test_verified_bot`. Core entries ship
   disabled and only `enabled`/`notes` can change; enabling one subscribes its IP feeds.
   Verification only sets `bot.*` rule fields — it never allows traffic by itself.
+  `bot.verification_pending` is true while a first lookup is still running; spoof rules
+  should use `bot.matched and not bot.verified and not bot.verification_pending`.
 
 ### Logging pipeline (Vector)
 

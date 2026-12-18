@@ -493,7 +493,7 @@
     },
     "fingerprints": {
       "title": "Client Fingerprints",
-      "description": "Additional client fingerprints captured by the data plane and exposed to Security Rules and Risk Scoring. Each adds per-connection or per-request parsing; disabling one automatically disables rules that reference its fields, and re-enabling turns them back on.",
+      "description": "Additional client fingerprints captured by the data plane and exposed to Security Rules and Risk Scoring. Each is off until enabled here, because it adds per-connection or per-request parsing on every listener. Rules that reference a disabled fingerprint are disabled automatically, and enabling it turns them back on.",
       "save": "Save",
       "saved": "Saved.",
       "failedToSave": "Failed to save fingerprint setting.",
@@ -1489,7 +1489,8 @@
       "ja4h": "Requires JA4H HTTP request fingerprints (Feature Flags > Client Fingerprints).",
       "ja4t": "Requires JA4T TCP SYN fingerprints (Feature Flags > Client Fingerprints). Linux only; absent behind an L4 proxy.",
       "h2fp": "Requires HTTP/2 and HTTP/3 fingerprints (Feature Flags > Client Fingerprints). Empty for HTTP/1.x clients.",
-      "bot": "Set by Verified Bots — only enabled bot entries are evaluated."
+      "bot": "Set by Verified Bots — only enabled bot entries are evaluated.",
+      "botPending": "True while a first-time rDNS or key-directory lookup for a claimed bot is still running. The request is not verified yet, but the claim has not failed either."
     }
   },
   "riskScoring": {
@@ -4085,7 +4086,7 @@
     "title": "Verified Bots",
     "addBot": "Add Custom Bot",
     "description": "Bots that claim an identity by User-Agent or Web Bot Auth Signature-Agent, and how the policy agent proves the claim: published IP-range feeds, forward-confirmed reverse DNS, or Web Bot Auth signatures. Every entry is off until you enable it. Enabling a bot subscribes to its IP feeds.",
-    "ruleHint": "Use bot.verified, bot.matched, bot.slug, bot.category and bot.verification_method in security and risk rules. For example, `bot.matched and not bot.verified` catches impostors.",
+    "ruleHint": "Use bot.verified, bot.matched, bot.verification_pending, bot.slug, bot.category and bot.verification_method in security and risk rules. bot.verification_pending is true while a first-time DNS or key lookup is still running, so `bot.matched and not bot.verified and not bot.verification_pending` catches impostors without penalizing genuine crawlers on a cold cache.",
     "signatureOnly": "(Signature-Agent only)",
     "toggleLabel": "Enable {{name}}",
     "confirmDelete": "Delete verified bot {{name}}?",

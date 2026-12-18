@@ -201,6 +201,13 @@ def _get_setting(db: Session | None, key: str, default: Any = None) -> Any:
         return default
 
 
+def _capture_on(db: Session | None, key: str) -> bool:
+    """Fingerprint capture toggle (`ja4h_enabled`, ...) with its config default."""
+    from app.services.security_rules import fingerprint_toggle_default
+
+    return _truthy(_get_setting(db, key, fingerprint_toggle_default(key)))
+
+
 def generate_main_section(db: Session | None = None) -> str:
     lines = [
         f"user  angie;",
@@ -262,11 +269,11 @@ def _json_log_fields(db: Session | None = None) -> dict:
             "ja4": "$xngin_ja4",
             "ja4l": "$xngin_ja4l",
         })
-    if _truthy(_get_setting(db, "ja4h_enabled", True)):
+    if _capture_on(db, "ja4h_enabled"):
         fields["ja4h"] = "$xngin_ja4h"
-    if _truthy(_get_setting(db, "ja4t_enabled", True)):
+    if _capture_on(db, "ja4t_enabled"):
         fields["ja4t"] = "$xngin_ja4t"
-    if _truthy(_get_setting(db, "h2fp_enabled", True)):
+    if _capture_on(db, "h2fp_enabled"):
         fields.update({
             "h2fp": "$xngin_h2fp",
             "h3fp": "$xngin_h3fp",
@@ -2685,21 +2692,21 @@ def _emit_page_protect_locations(listener: Listener, db: Session) -> list[str]:
 
 
 def _fingerprint_inspect_lines(db: Session, has_tls: bool, listen_line: str) -> list[str]:
-    """xngin fingerprint capture — every inspect directive defaults off.
+    """xngin fingerprint capture — one inspect directive per capture toggle.
 
     TLS and h2-over-TLS capture act only through the `listen` address's
     default server; listener validation keeps one listener per addr:port,
     so each listener block is that default server.
     """
     out: list[str] = []
-    if has_tls and _truthy(_get_setting(db, "ja4_enabled", True)):
+    if has_tls and _capture_on(db, "ja4_enabled"):
         out.append("xngin_tls_inspect  on;")
-    if _truthy(_get_setting(db, "h2fp_enabled", True)):
+    if _capture_on(db, "h2fp_enabled"):
         out.append("xngin_h2_inspect  on;")
     # MPTCP listeners take no TCP_SAVE_SYN.
-    if _truthy(_get_setting(db, "ja4t_enabled", True)) and " multipath" not in listen_line:
+    if _capture_on(db, "ja4t_enabled") and " multipath" not in listen_line:
         out.append("xngin_tcp_inspect  on;")
-    if _truthy(_get_setting(db, "ja4h_enabled", True)):
+    if _capture_on(db, "ja4h_enabled"):
         out.append("xngin_ja4h_inspect  on;")
     return out
 

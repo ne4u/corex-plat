@@ -10,7 +10,11 @@ from ...models.models import NetworkList, Setting
 from ...models.security import SecurityRule
 from ...schemas.settings import AngieTuningState, AngieTuningUpdate, SettingCreate, SettingResponse
 from ...services import angie_tuning
-from ...services.security_rules import FINGERPRINT_TOGGLE_FIELDS, rule_references_fields
+from ...services.security_rules import (
+    FINGERPRINT_TOGGLE_FIELDS,
+    fingerprint_toggle_default,
+    rule_references_fields,
+)
 from ...services.settings import get_setting, list_settings, set_setting
 from ..deps import get_db, rate_limit, require_admin
 
@@ -33,7 +37,7 @@ _Gates = dict[str, tuple[str, str, Callable[[Any], bool]]]
 
 def _rule_gates() -> _Gates:
     return {
-        key: ("true", f"{key.removesuffix('_enabled')}_auto_disabled_rule_ids",
+        key: (fingerprint_toggle_default(key), f"{key.removesuffix('_enabled')}_auto_disabled_rule_ids",
               lambda rule, f=fields: rule_references_fields(rule, f))
         for key, fields in FINGERPRINT_TOGGLE_FIELDS.items()
     }
@@ -48,7 +52,7 @@ def _risk_gates() -> _Gates:
     )
 
     gates: _Gates = {
-        key: ("true", f"{key.removesuffix('_enabled')}_risk_auto_disabled_rule_ids",
+        key: (fingerprint_toggle_default(key), f"{key.removesuffix('_enabled')}_risk_auto_disabled_rule_ids",
               lambda rule, f=fields: risk_rule_references_fields(rule, f))
         for key, fields in RISK_FINGERPRINT_TOGGLE_FIELDS.items()
     }

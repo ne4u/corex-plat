@@ -93,6 +93,7 @@ _FIELD_MAP: dict[str, tuple[str, str, str]] = {
     # --- Verified bots (set by policy-agent verified_bots module) ---
     "bot.verified": ("var(txn.bot.verified)", "request", "bool"),
     "bot.matched": ("var(txn.bot.matched)", "request", "bool"),
+    "bot.verification_pending": ("var(txn.bot.pending)", "request", "bool"),
     "bot.slug": ("var(txn.bot.slug)", "request", "string"),
     "bot.name": ("var(txn.bot.name)", "request", "string"),
     "bot.category": ("var(txn.bot.category)", "request", "string"),
@@ -827,6 +828,17 @@ FINGERPRINT_TOGGLE_FIELDS: dict[str, tuple[str, ...]] = {
     "ja4t_enabled": ("http.request.ja4t",),
     "h2fp_enabled": ("http.request.h2fp", "http.request.h3fp"),
 }
+
+def fingerprint_toggle_default(key: str) -> str:
+    """Capture state while the setting is unset (`JA4H_ENABLED`, ...)."""
+    return str(getattr(get_settings(), key.upper(), False))
+
+
+def fingerprint_capture_on(db: Session, key: str) -> bool:
+    from .settings import get_setting
+
+    value = get_setting(db, key, fingerprint_toggle_default(key))
+    return str(value).strip().lower() in ("true", "1", "yes")
 
 
 def expression_mentions_field(expression: str, field: str) -> bool:

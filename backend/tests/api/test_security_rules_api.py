@@ -457,3 +457,11 @@ class TestFingerprintToggles:
 
     def test_bot_fields_validate(self, client):
         self._rule(client, "bot-rule", 'bot.matched and not bot.verified and bot.category = "search"')
+        self._rule(client, "bot-pending", "bot.matched and not bot.verified and not bot.verification_pending")
+
+    def test_bot_fields_allowed_in_response_rules(self, client, db):
+        from app.services.security_rules import expression_ast_is_response
+
+        self._rule(client, "bot-404", "bot.verified and http.response.status_code = 404")
+        rule = db.query(SecurityRule).filter_by(name="bot-404").one()
+        assert expression_ast_is_response(rule.expression_ast)

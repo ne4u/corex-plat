@@ -319,6 +319,17 @@ impl RuleEngine {
         })
     }
 
+    /// Response-phase rules that read `bot.*` — bot verification is
+    /// re-read from the caches only when one is in scope.
+    pub fn response_rules_need_bot(rules: &[SecurityRuleCfg], listener_id: Option<i64>) -> bool {
+        rules.iter().any(|r| {
+            r.enabled
+                && in_scope(r, listener_id)
+                && ast_is_response(&r.expression_ast)
+                && ast_any_field(&r.expression_ast, &|f| f.starts_with("bot."))
+        })
+    }
+
     pub fn evaluate_response_compiled<'a>(
         compiled: &'a Rules,
         listener_id: Option<i64>,
@@ -400,16 +411,18 @@ pub fn ast_is_response(ast: &Json) -> bool {
 }
 
 fn ast_references_field(ast: &Json, field: &str) -> bool {
+    ast_any_field(ast, &|f| f == field)
+}
+
+fn ast_any_field(ast: &Json, pred: &dyn Fn(&str) -> bool) -> bool {
     let t = ast.get("type").and_then(Json::as_str).unwrap_or("");
     match t {
         "and" | "or" => ast
             .get("children")
             .and_then(Json::as_array)
-            .is_some_and(|c| c.iter().any(|n| ast_references_field(n, field))),
-        "not" => ast
-            .get("child")
-            .is_some_and(|c| ast_references_field(c, field)),
-        _ => ast.get("field").and_then(Json::as_str) == Some(field),
+            .is_some_and(|c| c.iter().any(|n| ast_any_field(n, pred))),
+        "not" => ast.get("child").is_some_and(|c| ast_any_field(c, pred)),
+        _ => ast.get("field").and_then(Json::as_str).is_some_and(pred),
     }
 }
 
@@ -1169,6 +1182,7 @@ fn resolve(field: &str, req: &Request, ctx: &RuleCtx<'_>, response: bool) -> Opt
         )),
         "bot.matched" => Some(Val::B(ctx.bot.is_some())),
         "bot.verified" => Some(Val::B(ctx.bot.is_some_and(|b| b.verified()))),
+        "bot.verification_pending" => Some(Val::B(ctx.bot.is_some_and(|b| b.pending))),
         "bot.slug" => Some(Val::S(ctx.bot.map(|b| b.slug.clone()).unwrap_or_default())),
         "bot.name" => Some(Val::S(ctx.bot.map(|b| b.name.clone()).unwrap_or_default())),
         "bot.category" => Some(Val::S(
@@ -1748,11 +1762,17 @@ mod tests {
         let none = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None, bot: None };
         assert!(!eval_prepared(&json!({"type":"bool_field","field":"bot.matched"}), &r, &none, false));
         assert!(!eval_prepared(&json!({"type":"bool_field","field":"bot.verified"}), &r, &none, false));
-        let spoof = BotOutcome { slug: "googlebot".into(), name: "Googlebot".into(), category: "search".into(), method: None };
+        let spoof = BotOutcome { slug: "googlebot".into(), name: "Googlebot".into(), category: "search".into(), method: None, pending: false };
         let c = RuleCtx { bot: Some(&spoof), ..none };
-        assert!(eval_prepared(&json!({"type":"and","children":[
+        let failed = json!({"type":"and","children":[
             {"type":"bool_field","field":"bot.matched"},
-            {"type":"not","child":{"type":"bool_field","field":"bot.verified"}}]}), &r, &c, false));
+            {"type":"not","child":{"type":"bool_field","field":"bot.verified"}},
+            {"type":"not","child":{"type":"bool_field","field":"bot.verification_pending"}}]});
+        assert!(eval_prepared(&failed, &r, &c, false));
+        let pending = BotOutcome { pending: true, ..spoof.clone() };
+        let p = RuleCtx { bot: Some(&pending), ..c };
+        assert!(!eval_prepared(&failed, &r, &p, false));
+        assert!(eval_prepared(&json!({"type":"bool_field","field":"bot.verification_pending"}), &r, &p, false));
         let real = BotOutcome { method: Some(VerifyMethod::Rdns), ..spoof.clone() };
         let c = RuleCtx { bot: Some(&real), ..c };
         assert!(eval_prepared(&json!({"type":"bool_field","field":"bot.verified"}), &r, &c, false));

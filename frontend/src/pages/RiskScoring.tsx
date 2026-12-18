@@ -135,8 +135,8 @@ const FIELD_GROUPS = [
   {
     labelKey: 'riskScoring.fieldGroups.verifiedBots',
     fields: [
-      'bot.verified', 'bot.matched', 'bot.slug', 'bot.name', 'bot.category',
-      'bot.verification_method',
+      'bot.verified', 'bot.matched', 'bot.verification_pending', 'bot.slug', 'bot.name',
+      'bot.category', 'bot.verification_method',
     ],
   },
   {
@@ -197,7 +197,7 @@ const BOOL_FIELDS = new Set([
   'http.request.geo_lang_mismatch', 'http.request.geoip.timezone_mismatch',
   'graphql.valid', 'api.schema_valid', 'auth.valid', 'api.profile_anomaly',
   'crowdsec.matched',
-  'bot.verified', 'bot.matched',
+  'bot.verified', 'bot.matched', 'bot.verification_pending',
 ])
 
 // Fields that stay empty unless a Feature Flags fingerprint toggle is on.
@@ -209,6 +209,7 @@ const FIELD_HINT_KEYS: Record<string, string> = {
   'http.request.h3fp': 'securityRules.fieldHints.h2fp',
   'bot.verified': 'securityRules.fieldHints.bot',
   'bot.matched': 'securityRules.fieldHints.bot',
+  'bot.verification_pending': 'securityRules.fieldHints.botPending',
 }
 
 const NUMERIC_FIELDS = new Set([

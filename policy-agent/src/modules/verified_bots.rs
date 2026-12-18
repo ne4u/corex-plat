@@ -8,8 +8,8 @@
 //!
 //! DNS and key-directory lookups run as background cache fills; a request
 //! waits on them for at most `VERIFY_BUDGET` in total, so a cold cache
-//! scores the request "unverified" instead of overrunning the proxy's
-//! verdict deadline.
+//! scores the request "pending" (unverified, not failed) instead of
+//! overrunning the proxy's verdict deadline.
 
 use std::hash::Hash;
 use std::net::IpAddr;
@@ -40,6 +40,9 @@ const VERIFY_BUDGET: Duration = Duration::from_millis(15);
 const RDNS_TIMEOUT: Duration = Duration::from_millis(200);
 const RDNS_POSITIVE_TTL: Duration = Duration::from_secs(3600);
 const RDNS_NEGATIVE_TTL: Duration = Duration::from_secs(300);
+/// Timeouts and resolver errors prove nothing about the client, so they are
+/// retried soon rather than held as a failure for `RDNS_NEGATIVE_TTL`.
+const RDNS_INCONCLUSIVE_TTL: Duration = Duration::from_secs(30);
 /// PTR names forward-confirmed per lookup — bounds work for hostile PTRs.
 const RDNS_MAX_NAMES: usize = 3;
 const DIR_PATH: &str = "/.well-known/http-message-signatures-directory";
@@ -77,6 +80,9 @@ pub struct BotOutcome {
     pub name: String,
     pub category: String,
     pub method: Option<VerifyMethod>,
+    /// Unverified only because a lookup was still running when the budget
+    /// ran out — the claim is not yet known to be false.
+    pub pending: bool,
 }
 
 impl BotOutcome {
@@ -90,15 +96,25 @@ impl BotOutcome {
 
     /// `$xngin_bot_*` log vars.
     pub fn verdict_vars(&self) -> Vec<(String, String)> {
+        let method = if self.pending { "pending" } else { self.method_str() };
         vec![
             ("bot_slug".into(), self.slug.clone()),
             (
                 "bot_verified".into(),
                 if self.verified() { "1" } else { "0" }.into(),
             ),
-            ("bot_method".into(), self.method_str().into()),
+            ("bot_method".into(), method.into()),
         ]
     }
+}
+
+/// One verification step on the request path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Check {
+    Pass,
+    Fail,
+    /// The cache fill outlived the request's budget.
+    Pending,
 }
 
 struct BotEntry {
@@ -318,6 +334,8 @@ fn dictionary_member(dict: &str, key: &str) -> Option<String> {
     })
 }
 
+/// A missing name or record is an empty answer; `Err` means the lookup
+/// itself failed (timeout, SERVFAIL) and proves nothing.
 #[async_trait]
 pub trait DnsLookup: Send + Sync {
     async fn ptr(&self, ip: IpAddr) -> anyhow::Result<Vec<String>>;
@@ -346,7 +364,11 @@ impl HickoryDns {
 impl DnsLookup for HickoryDns {
     async fn ptr(&self, ip: IpAddr) -> anyhow::Result<Vec<String>> {
         use hickory_resolver::proto::rr::RData;
-        let lookup = self.0.reverse_lookup(ip).await?;
+        let lookup = match self.0.reverse_lookup(ip).await {
+            Ok(lookup) => lookup,
+            Err(err) if err.is_no_records_found() => return Ok(Vec::new()),
+            Err(err) => return Err(err.into()),
+        };
         Ok(lookup
             .answers()
             .iter()
@@ -359,8 +381,11 @@ impl DnsLookup for HickoryDns {
 
     async fn addrs(&self, host: &str) -> anyhow::Result<Vec<IpAddr>> {
         // Trailing dot: absolute name, no resolv.conf search-domain expansion.
-        let lookup = self.0.lookup_ip(format!("{host}.")).await?;
-        Ok(lookup.iter().collect())
+        match self.0.lookup_ip(format!("{host}.")).await {
+            Ok(lookup) => Ok(lookup.iter().collect()),
+            Err(err) if err.is_no_records_found() => Ok(Vec::new()),
+            Err(err) => Err(err.into()),
+        }
     }
 }
 
@@ -505,6 +530,32 @@ impl BotVerifier {
         lists: &Lists,
         req: &Request,
     ) -> Option<BotOutcome> {
+        self.evaluate_within(bots, lists, req, self.verify_budget).await
+    }
+
+    /// Response-phase `bot.*`: the request headers come from `req-headers`
+    /// and only cached results count — lookups the request phase started
+    /// are not waited on.
+    pub async fn evaluate_response(
+        self: &Arc<Self>,
+        bots: &CompiledBots,
+        lists: &Lists,
+        resp: &Request,
+    ) -> Option<BotOutcome> {
+        if bots.is_empty() {
+            return None;
+        }
+        let view = request_view(resp);
+        self.evaluate_within(bots, lists, &view, Duration::ZERO).await
+    }
+
+    async fn evaluate_within(
+        self: &Arc<Self>,
+        bots: &CompiledBots,
+        lists: &Lists,
+        req: &Request,
+        budget: Duration,
+    ) -> Option<BotOutcome> {
         if bots.is_empty() {
             return None;
         }
@@ -515,25 +566,40 @@ impl BotVerifier {
             name: entry.name.clone(),
             category: entry.category.clone(),
             method: None,
+            pending: false,
         };
-        let deadline = tokio::time::Instant::now() + self.verify_budget;
+        let deadline = tokio::time::Instant::now() + budget;
+        let mut pending = false;
         if let Some(ip) = src_ip(req).map(normalize_ip) {
             if entry.list_names.iter().any(|l| lists.ip_in(l, &ip)) {
                 out.method = Some(VerifyMethod::IpFeed);
                 return Some(out);
             }
-            if !entry.rdns_suffixes.is_empty() && self.rdns_confirmed(ip, entry, deadline).await {
-                out.method = Some(VerifyMethod::Rdns);
-                return Some(out);
+            if !entry.rdns_suffixes.is_empty() {
+                match self.rdns_confirmed(ip, entry, deadline).await {
+                    Check::Pass => {
+                        out.method = Some(VerifyMethod::Rdns);
+                        return Some(out);
+                    }
+                    Check::Pending => pending = true,
+                    Check::Fail => {}
+                }
             }
         }
         if !entry.signature_agents.is_empty()
             && req.headers.contains_key("signature")
             && req.headers.contains_key("signature-input")
-            && self.wba_verified(req, entry, deadline).await
         {
-            out.method = Some(VerifyMethod::WebBotAuth);
+            match self.wba_verified(req, entry, deadline).await {
+                Check::Pass => {
+                    out.method = Some(VerifyMethod::WebBotAuth);
+                    return Some(out);
+                }
+                Check::Pending => pending = true,
+                Check::Fail => {}
+            }
         }
+        out.pending = pending;
         Some(out)
     }
 
@@ -542,34 +608,44 @@ impl BotVerifier {
         ip: IpAddr,
         entry: &BotEntry,
         deadline: tokio::time::Instant,
-    ) -> bool {
+    ) -> Check {
         let key = (ip, entry.rdns_key.clone());
         if let Some(hit) = self.rdns_cache.get(&key) {
             if hit.1 > Instant::now() {
-                return hit.0;
+                return if hit.0 { Check::Pass } else { Check::Fail };
             }
         }
         let Some(dns) = self.dns().cloned() else {
-            return false;
+            return Check::Fail;
         };
         let this = self.clone();
         let suffixes = entry.rdns_suffixes.clone();
         let rx = inflight_rx(&self.rdns_inflight, key.clone(), move |tx| {
             tokio::spawn(async move {
-                let ok = tokio::time::timeout(
+                let result = tokio::time::timeout(
                     this.rdns_timeout,
                     rdns_lookup(dns.as_ref(), ip, &suffixes),
                 )
                 .await
-                .unwrap_or(false);
-                let ttl = if ok { RDNS_POSITIVE_TTL } else { RDNS_NEGATIVE_TTL };
+                .ok()
+                .flatten();
+                let ttl = match result {
+                    Some(true) => RDNS_POSITIVE_TTL,
+                    Some(false) => RDNS_NEGATIVE_TTL,
+                    None => RDNS_INCONCLUSIVE_TTL,
+                };
+                let ok = result == Some(true);
                 bound(&this.rdns_cache);
                 this.rdns_cache.insert(key.clone(), (ok, Instant::now() + ttl));
                 this.rdns_inflight.remove(&key);
                 let _ = tx.send(Some(ok));
             });
         });
-        await_fill(rx, Some(deadline)).await.unwrap_or(false)
+        match await_fill(rx, Some(deadline)).await {
+            Some(true) => Check::Pass,
+            Some(false) => Check::Fail,
+            None => Check::Pending,
+        }
     }
 
     async fn wba_verified(
@@ -577,10 +653,10 @@ impl BotVerifier {
         req: &Request,
         entry: &BotEntry,
         deadline: tokio::time::Instant,
-    ) -> bool {
+    ) -> Check {
         let origins: Vec<String> = {
             let Ok(verifier) = WebBotAuthVerifier::parse(&RequestMessage(req)) else {
-                return false;
+                return Check::Fail;
             };
             let linked: Vec<String> = verifier
                 .get_signature_agents()
@@ -596,43 +672,50 @@ impl BotVerifier {
                     .collect()
             }
         };
+        let mut pending = false;
         for origin in origins {
-            let Some(ring) = self.keyring_by(&origin, Some(deadline)).await else {
-                continue;
+            let ring = match self.keyring_by(&origin, Some(deadline)).await {
+                Some(Some(ring)) => ring,
+                Some(None) => continue,
+                None => {
+                    pending = true;
+                    continue;
+                }
             };
             let verified = WebBotAuthVerifier::parse(&RequestMessage(req))
                 .and_then(|v| v.verify(&ring, None))
                 .is_ok();
             if verified {
-                return true;
+                return Check::Pass;
             }
         }
-        false
+        if pending { Check::Pending } else { Check::Fail }
     }
 
     /// Keyring for `origin`, waiting for a fetch if none is cached.
     async fn keyring(self: &Arc<Self>, origin: &str) -> Option<Arc<KeyRing>> {
-        self.keyring_by(origin, None).await
+        self.keyring_by(origin, None).await.flatten()
     }
 
-    /// With a deadline (request path), expired-but-usable keys are served
-    /// while a background refresh runs.
+    /// `None` when the fetch is still running at `deadline`. With a
+    /// deadline (request path), expired-but-usable keys are served while a
+    /// background refresh runs.
     async fn keyring_by(
         self: &Arc<Self>,
         origin: &str,
         deadline: Option<tokio::time::Instant>,
-    ) -> Option<Arc<KeyRing>> {
+    ) -> Option<Option<Arc<KeyRing>>> {
         let now = Instant::now();
         let stale = match self.dir_cache.get(origin) {
-            Some(hit) if hit.1 > now => return self.usable(&hit.0, now),
+            Some(hit) if hit.1 > now => return Some(self.usable(&hit.0, now)),
             Some(hit) => self.usable(&hit.0, now),
             None => None,
         };
         let rx = self.refresh_keyring(origin);
         if deadline.is_some() && stale.is_some() {
-            return stale;
+            return Some(stale);
         }
-        await_fill(rx, deadline).await.flatten()
+        await_fill(rx, deadline).await
     }
 
     fn usable(&self, good: &GoodKeys, now: Instant) -> Option<Arc<KeyRing>> {
@@ -717,24 +800,42 @@ async fn await_fill<T: Clone>(
 }
 
 /// PTR → names under an allowed suffix → forward-confirm (A/AAAA must
-/// contain the client IP).
-async fn rdns_lookup(dns: &dyn DnsLookup, ip: IpAddr, suffixes: &[String]) -> bool {
-    let Ok(names) = dns.ptr(ip).await else {
-        return false;
-    };
+/// contain the client IP). `None` when a lookup error left it undecided.
+async fn rdns_lookup(dns: &dyn DnsLookup, ip: IpAddr, suffixes: &[String]) -> Option<bool> {
+    let names = dns.ptr(ip).await.ok()?;
     let names = names
         .iter()
         .map(|n| n.trim_end_matches('.').to_ascii_lowercase())
         .filter(|n| suffixes.iter().any(|s| n.ends_with(s.as_str())))
         .take(RDNS_MAX_NAMES);
+    let mut undecided = false;
     for name in names {
-        if let Ok(addrs) = dns.addrs(&name).await {
-            if addrs.into_iter().any(|a| normalize_ip(a) == ip) {
-                return true;
+        match dns.addrs(&name).await {
+            Ok(addrs) if addrs.iter().any(|a| normalize_ip(*a) == ip) => return Some(true),
+            Ok(_) => {}
+            Err(_) => undecided = true,
+        }
+    }
+    (!undecided).then_some(false)
+}
+
+/// The request as the request phase saw it, rebuilt from an
+/// `http-response` NOTIFY (whose `headers` are the response's).
+fn request_view(resp: &Request) -> Request {
+    let mut headers: std::collections::HashMap<String, Vec<String>> = Default::default();
+    if let Some(xngin_rs::Value::Kvl(pairs)) = resp.fields.get("req-headers") {
+        for (k, v) in pairs {
+            if let xngin_rs::Value::Str(s) = v {
+                headers.entry(k.to_ascii_lowercase()).or_default().push(s.clone());
             }
         }
     }
-    false
+    Request {
+        msg: "http-request".into(),
+        fields: resp.fields.clone(),
+        headers,
+        ..Default::default()
+    }
 }
 
 fn bound<K: std::hash::Hash + Eq, V>(map: &DashMap<K, (V, Instant)>) {
@@ -787,10 +888,10 @@ mod tests {
             if let Some(d) = self.delay {
                 tokio::time::sleep(d).await;
             }
-            self.ptr.get(&ip).cloned().ok_or_else(|| anyhow::anyhow!("NXDOMAIN"))
+            Ok(self.ptr.get(&ip).cloned().unwrap_or_default())
         }
         async fn addrs(&self, host: &str) -> anyhow::Result<Vec<IpAddr>> {
-            self.addrs.get(host).cloned().ok_or_else(|| anyhow::anyhow!("NXDOMAIN"))
+            Ok(self.addrs.get(host).cloned().unwrap_or_default())
         }
     }
 
@@ -799,12 +900,16 @@ mod tests {
         bodies: HashMap<String, String>,
         fetched: std::sync::Mutex<Vec<String>>,
         down: std::sync::atomic::AtomicBool,
+        delay: Option<Duration>,
     }
 
     #[async_trait]
     impl KeyDirectory for MockDir {
         async fn fetch(&self, origin: &str) -> anyhow::Result<Vec<u8>> {
             self.fetched.lock().unwrap().push(origin.to_string());
+            if let Some(d) = self.delay {
+                tokio::time::sleep(d).await;
+            }
             if self.down.load(Ordering::SeqCst) {
                 anyhow::bail!("503");
             }
@@ -970,7 +1075,7 @@ mod tests {
         assert_eq!(real.method, Some(VerifyMethod::IpFeed));
         assert_eq!(real.slug, "googlebot");
         let spoof = v.evaluate(&bots, &lists, &req("203.0.113.9", &ua)).await.unwrap();
-        assert!(!spoof.verified());
+        assert!(!spoof.verified() && !spoof.pending);
         assert_eq!(spoof.verdict_vars()[1], ("bot_verified".into(), "0".into()));
         let browser = [("user-agent", "Mozilla/5.0 Chrome/120")];
         assert!(v.evaluate(&bots, &lists, &req("66.249.66.1", &browser)).await.is_none());
@@ -1019,6 +1124,57 @@ mod tests {
             .await
             .unwrap();
         assert!(out.matched_unverified());
+        assert!(!out.pending, "the lookup finished (timed out) inside the budget");
+        let key = (ip, pack().entries[0].rdns_key.clone());
+        let expires = v.rdns_cache.get(&key).unwrap().1;
+        assert!(expires <= Instant::now() + RDNS_INCONCLUSIVE_TTL, "timeouts retry soon");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pending_signature_keys_are_not_a_failure() {
+        let mut dir = MockDir::default();
+        dir.bodies.insert("https://chatgpt.com".into(), jwks());
+        dir.delay = Some(Duration::from_millis(80));
+        let v = Arc::new(BotVerifier::with_backends(None, Arc::new(dir), Duration::from_millis(200)));
+        let (agent, input, sig) = signed(r#""https://chatgpt.com""#);
+        let headers = [
+            ("user-agent", "Mozilla/5.0 ChatGPT-User/1.0"),
+            ("signature-agent", agent.as_str()),
+            ("signature-input", input.as_str()),
+            ("signature", sig.as_str()),
+        ];
+        let r = req("198.51.100.4", &headers);
+        let cold = v.evaluate(&pack(), &lists(), &r).await.unwrap();
+        assert!(cold.pending && !cold.verified());
+        assert_eq!(cold.verdict_vars()[2], ("bot_method".into(), "pending".into()));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let warm = v.evaluate(&pack(), &lists(), &r).await.unwrap();
+        assert_eq!(warm.method, Some(VerifyMethod::WebBotAuth));
+        assert!(!warm.pending);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn response_phase_reads_request_headers_from_cache_only() {
+        let ip: IpAddr = "203.0.113.7".parse().unwrap();
+        let mut dns = MockDns::default();
+        dns.ptr.insert(ip, vec!["crawl.googlebot.com.".into()]);
+        dns.addrs.insert("crawl.googlebot.com".into(), vec![ip]);
+        dns.delay = Some(Duration::from_millis(80));
+        let (v, _) = verifier(dns, MockDir::default());
+        let (bots, lists) = (pack(), lists());
+        let mut resp = req("203.0.113.7", &[("user-agent", "curl/8")]);
+        resp.msg = "http-response".into();
+        resp.fields.insert(
+            "req-headers".into(),
+            Value::Kvl(vec![("User-Agent".into(), Value::Str("Googlebot/2.1".into()))]),
+        );
+        let started = tokio::time::Instant::now();
+        let cold = v.evaluate_response(&bots, &lists, &resp).await.unwrap();
+        assert_eq!(started.elapsed(), Duration::ZERO, "never waits on a lookup");
+        assert!(cold.pending);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let warm = v.evaluate_response(&bots, &lists, &resp).await.unwrap();
+        assert_eq!(warm.method, Some(VerifyMethod::Rdns));
     }
 
     #[tokio::test]
@@ -1106,7 +1262,9 @@ mod tests {
         let started = tokio::time::Instant::now();
         let (a, b) = tokio::join!(v.evaluate(&bots, &lists, &r), v.evaluate(&bots, &lists, &r));
         assert!(started.elapsed() <= VERIFY_BUDGET);
-        assert!(a.unwrap().matched_unverified() && b.unwrap().matched_unverified());
+        let (a, b) = (a.unwrap(), b.unwrap());
+        assert!(a.matched_unverified() && b.matched_unverified());
+        assert!(a.pending && b.pending, "cut short by the budget, not failed");
         tokio::time::sleep(Duration::from_millis(100)).await;
         let warm = v.evaluate(&bots, &lists, &r).await.unwrap();
         assert_eq!(warm.method, Some(VerifyMethod::Rdns));

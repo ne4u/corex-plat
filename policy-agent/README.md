@@ -90,6 +90,19 @@ of the ruleset loads.
 listener `xngin_*_inspect` directive and the log field; turning one off
 auto-disables rules that reference it.
 
+These three are off until enabled (Feature Flags > Client Fingerprints,
+or `JA4H_ENABLED` / `JA4T_ENABLED` / `H2FP_ENABLED`), because each adds
+per-connection or per-request parsing on every listener. Seeded rules that
+read a disabled capture, such as the UA/pseudo-header mismatch rules,
+start disabled and turn on with it. `ja4_enabled` keeps its existing
+default of on, and it now also emits `xngin_tls_inspect` on TLS listeners.
+
+**Upgrading.** Earlier configs emitted no `xngin_*_inspect` directive, so
+after upgrading only TLS listeners change: they start parsing the
+ClientHello for JA4. Set `ja4_enabled` to false before applying if you
+don't use JA4. Enable the other captures one at a time and watch proxy
+CPU and latency when you do.
+
 **Bot risk.** The baseline seed adds UA vs pseudo-header-order mismatch
 rules per browser family (Chrome `m,a,s,p`, Firefox `m,p,a,s`, Safari
 `m,s,p,a`, curl `m,p,s,a`, iOS Chrome `m,s,a,p`), "Verified bot" (-60),
@@ -112,7 +125,8 @@ allowlist. Candidates are verified in cost order:
 2. rDNS — PTR under an allowed suffix, forward-confirmed (A/AAAA contains
    the client IP); 200ms lookup timeout, cached 1h positive / 5min
    negative per client IP and suffix set (editing a bot's suffixes drops
-   trust cached under the old ones).
+   trust cached under the old ones). A timeout or resolver error proves
+   nothing, so it counts as unverified for only 30s before it is retried.
 3. Web Bot Auth — only with `Signature` + `Signature-Input` headers;
    strict `web-bot-auth` verification against
    `{origin}/.well-known/http-message-signatures-directory`, fetched only
@@ -122,14 +136,23 @@ allowlist. Candidates are verified in cost order:
 
 DNS and key-directory lookups run as shared background cache fills. A
 request waits on them for at most 15ms in total (xngin's default verdict
-deadline is 50ms); if the cache is still cold it is scored as
-"unverified" and a later request picks up the filled cache.
+deadline is 50ms). If a lookup is still running at that point, the request
+is unverified with `bot.verification_pending` set, and a later request
+picks up the filled cache. Pending lasts at most one lookup timeout per
+client IP, so a client cannot stay pending by making its own DNS slow.
+Spoof rules should exclude pending requests, as the seeded "Claimed bot
+failed verification" rule does:
+`bot.matched and not bot.verified and not bot.verification_pending`.
 
 Every failure path means "unverified", never an error, and verification
 never allows on its own. Results surface as `bot.matched`, `bot.verified`,
-`bot.slug`, `bot.name`, `bot.category` and `bot.verification_method`
-(`ip_feed` / `rdns` / `web_bot_auth`) — request-phase only — and as the
-`bot_verified` / `bot_slug` / `bot_method` access-log fields.
+`bot.verification_pending`, `bot.slug`, `bot.name`, `bot.category` and
+`bot.verification_method` (`ip_feed` / `rdns` / `web_bot_auth`), and as
+the `bot_verified` / `bot_slug` / `bot_method` access-log fields
+(`bot_method` is `pending` while pending). Response-phase rules see the
+same fields: the agent rebuilds the request from the response NOTIFY's
+`req-headers` and reads the caches without waiting, and only when an
+in-scope response rule references `bot.*`.
 
 ## Wire format
 

@@ -102,6 +102,7 @@ _FIELD_CATEGORIES: dict[str, str] = {
     # Verified bots
     "bot.verified": "trust",
     "bot.matched": "headers",
+    "bot.verification_pending": "trust",
     "bot.slug": "headers",
     "bot.name": "headers",
     "bot.category": "headers",
@@ -540,7 +541,14 @@ _BASELINE_RULES_BY_RULESET: list[tuple[str, str, str, int, str, bool]] = [
     ("default", "Beacon-trusted IP", "ip.beacon_trusted > 0", -15, "trust", True),
     # Verified bots — inert until a Verified Bots entry is enabled.
     ("default", "Verified bot", "bot.verified", -60, "trust", True),
-    ("default", "Claimed bot failed verification", "bot.matched and not bot.verified", 30, "headers", True),
+    (
+        "default",
+        "Claimed bot failed verification",
+        "bot.matched and not bot.verified and not bot.verification_pending",
+        30,
+        "headers",
+        True,
+    ),
     # JA4H is new signal — seeded off until admins have observed real traffic.
     (
         "default",
@@ -787,13 +795,14 @@ def _park_rules_behind_off_toggles(db: Session, rules: list[Any]) -> None:
     after seeding."""
     import json
 
+    from .security_rules import fingerprint_capture_on
     from .settings import get_setting, set_setting
 
     # Snapshot first: a rule parked by one toggle must still be recorded by
     # every other off toggle it reads, or it is restored too early.
     seeded_on = [r for r in rules if r.enabled]
     for key, fields in RISK_FINGERPRINT_TOGGLE_FIELDS.items():
-        if str(get_setting(db, key, "true")).lower() in ("true", "1", "yes"):
+        if fingerprint_capture_on(db, key):
             continue
         parked = [
             r.id

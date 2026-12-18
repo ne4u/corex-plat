@@ -230,6 +230,10 @@ class Settings(BaseSettings):
 
     # Lua fingerprint scripts (toggled via Global Options GUI; stored in DB settings)
     JA4_ENABLED: bool = True
+    # xngin captures — per-request work on every listener, so opt-in.
+    JA4H_ENABLED: bool = False
+    JA4T_ENABLED: bool = False
+    H2FP_ENABLED: bool = False
     REQ_FP_ENABLED: bool = False
     REQ_FP_PARSE_BODY: bool = False  # parse form/JSON bodies into req_fp params (adds body buffering)
     REQ_FP_MAX_BODY_BYTES: int = 1048576  # 1MB max body size when req_fp_parse_body is on

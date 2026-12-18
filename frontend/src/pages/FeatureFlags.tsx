@@ -22,14 +22,14 @@ type FingerprintToggle = typeof FINGERPRINT_TOGGLES[number]
 
 function FingerprintToggles() {
   const { t } = useTranslation(['pages', 'common'])
-  const [values, setValues] = useState<Record<FingerprintToggle, boolean>>({ ja4h: true, ja4t: true, h2fp: true })
+  const [values, setValues] = useState<Record<FingerprintToggle, boolean>>({ ja4h: false, ja4t: false, h2fp: false })
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState('')
 
   useEffect(() => {
     for (const key of FINGERPRINT_TOGGLES) {
       settings.get(`${key}_enabled`)
-        .then((r) => setValues((v) => ({ ...v, [key]: (r.data.value || 'true').toLowerCase() === 'true' })))
+        .then((r) => setValues((v) => ({ ...v, [key]: (r.data.value || 'false').toLowerCase() === 'true' })))
         .catch(() => {})
     }
   }, [])

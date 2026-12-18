@@ -105,8 +105,8 @@ const FIELD_GROUPS = [
   {
     labelKey: 'securityRules.fieldGroups.verifiedBots',
     fields: [
-      'bot.verified', 'bot.matched', 'bot.slug', 'bot.name', 'bot.category',
-      'bot.verification_method',
+      'bot.verified', 'bot.matched', 'bot.verification_pending', 'bot.slug', 'bot.name',
+      'bot.category', 'bot.verification_method',
     ],
   },
   {
@@ -166,6 +166,7 @@ const FIELD_HINT_KEYS: Record<string, string> = {
   'http.request.h3fp': 'securityRules.fieldHints.h2fp',
   'bot.verified': 'securityRules.fieldHints.bot',
   'bot.matched': 'securityRules.fieldHints.bot',
+  'bot.verification_pending': 'securityRules.fieldHints.botPending',
 }
 
 const STRING_OPS = ['=', '!=', '~', '!~', 'contains', 'starts_with', 'ends_with', 'in', 'exists']
@@ -178,7 +179,7 @@ const BOOL_FIELDS = new Set([
   'http.request.keep_alive', 'http.request.geo_lang_mismatch',
   'http.request.geoip.timezone_mismatch',
   'crowdsec.matched',
-  'bot.verified', 'bot.matched',
+  'bot.verified', 'bot.matched', 'bot.verification_pending',
 ])
 
 const NUMERIC_FIELDS = new Set([
