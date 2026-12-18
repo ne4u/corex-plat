@@ -164,6 +164,40 @@ class ImpactedImagesTests(unittest.TestCase):
         self.assertEqual(self.impacted(["scripts/container_image_matrix.py"], "publish"), ALL_IMAGES)
 
 
+class RustWorkspaceTests(unittest.TestCase):
+    def rust(self, files, workflow="ci"):
+        return set(matrix.impacted_rust_workspaces(files, workflow))
+
+    def test_unrelated_changes_skip_rust(self):
+        self.assertEqual(self.rust(["frontend/src/App.tsx", "backend/app/api/v1/settings.py", "README.md"]), set())
+
+    def test_policy_agent_changes_only_policy_agent(self):
+        for path in ["policy-agent/src/main.rs", "policy-agent/tests/x.rs", "policy-agent/README.md"]:
+            with self.subTest(path=path):
+                self.assertEqual(self.rust([path]), {"policy-agent"})
+
+    def test_build_output_ignored(self):
+        self.assertEqual(self.rust(["policy-agent/target/x", "mcp-gateway-rs/target/x"]), set())
+
+    def test_gateway_inputs(self):
+        for path in [
+            "mcp-gateway-rs/crates/core/src/lib.rs",
+            "backend/app/services/mcp_secrets.py",
+            "backend/app/core/config.py",
+            "shared/dlp_core.py",
+            "requirements.txt",
+        ]:
+            with self.subTest(path=path):
+                self.assertEqual(self.rust([path]), {"mcp-gateway-rs"})
+
+    def test_pipeline_and_fail_closed_run_all(self):
+        both = {"policy-agent", "mcp-gateway-rs"}
+        self.assertEqual(self.rust(None), both)
+        self.assertEqual(self.rust([".github/workflows/ci.yml"]), both)
+        self.assertEqual(self.rust(["scripts/container_image_matrix.py"], "publish"), both)
+        self.assertEqual(self.rust([".github/workflows/ci.yml"], "publish"), set())
+
+
 class MatrixRowsTests(unittest.TestCase):
     def test_no_impacts_builds_nothing_and_copies_everything(self):
         build_rows, publish_rows = matrix.matrix_rows([])

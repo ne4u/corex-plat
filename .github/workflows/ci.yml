@@ -21,6 +21,8 @@ jobs:
     outputs:
       any: ${{ steps.detect.outputs.any }}
       build_matrix: ${{ steps.detect.outputs.build_matrix }}
+      rust_matrix: ${{ steps.detect.outputs.rust_matrix }}
+      any_rust: ${{ steps.detect.outputs.any_rust }}
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -95,12 +97,13 @@ jobs:
   rust:
     name: Rust check (${{ matrix.workspace }})
     runs-on: ubuntu-latest
+    needs: container-changes
+    # Only workspaces whose inputs changed (see scripts/container_image_matrix.py).
+    if: needs.container-changes.outputs.any_rust == 'true'
     strategy:
       fail-fast: false
       matrix:
-        workspace:
-          - policy-agent
-          - mcp-gateway-rs
+        include: ${{ fromJSON(needs.container-changes.outputs.rust_matrix) }}
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -406,14 +409,23 @@ jobs:
           needs = json.loads(os.environ["NEEDS_JSON"])
           container_outputs = needs.get("container-changes", {}).get("outputs", {})
           containers_impacted = container_outputs.get("any") == "true"
+          rust_impacted = container_outputs.get("any_rust") == "true"
           smoke_required = os.environ.get("SMOKE_REQUIRED", "").lower() == "true"
 
           failed = {
               name: data["result"]
               for name, data in sorted(needs.items())
-              if name not in ("docker-build", "compose-smoke")
+              if name not in ("docker-build", "compose-smoke", "rust")
               and data["result"] != "success"
           }
+
+          rust_result = needs.get("rust", {}).get("result", "missing")
+          if rust_result == "success":
+              pass
+          elif rust_result == "skipped" and not rust_impacted:
+              print("Rust checks intentionally skipped: no Rust workspace inputs changed.")
+          else:
+              failed["rust"] = rust_result
 
           docker_result = needs.get("docker-build", {}).get("result", "missing")
           if docker_result == "success":
