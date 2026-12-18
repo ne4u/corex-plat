@@ -161,7 +161,7 @@ function App() {
             <Route path="/risk-scoring" element={<RiskScoring />} />
             <Route path="/waf" element={<Waf />} />
             <Route path="/captcha" element={<Captcha />} />
-            <Route path="/crowdsec" element={<CrowdSec />} />
+            <Route path="/crowdsec" element={<FeatureGate settingKey="crowdsec_feature_enabled"><CrowdSec /></FeatureGate>} />
             <Route path="/rate-limits" element={<RateLimits />} />
             <Route path="/redirects" element={<Redirects />} />
             <Route path="/response-transforms" element={<FeatureGate settingKey="resp_transform_enabled"><ResponseTransforms /></FeatureGate>} />

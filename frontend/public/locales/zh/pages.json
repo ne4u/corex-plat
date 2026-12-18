@@ -1385,7 +1385,8 @@
       "auth": "认证",
       "profiling": "行为分析",
       "response": "响应",
-      "risk": "Risk"
+      "risk": "Risk",
+      "crowdsec": "CrowdSec"
     }
   },
   "waf": {
@@ -2623,7 +2624,7 @@
       "features": "功能标志",
       "snapshots": "快照",
       "tables": "粘性表",
-      "policyAgent": "Policy Agent",
+      "policyAgent": "策略代理",
       "valkey": "Valkey",
       "ha": "高可用"
     }
@@ -3198,6 +3199,15 @@
       "savedMsg": "可信来源列表已保存。",
       "clearedMsg": "可信来源列表已清除 — 恢复不受限制。",
       "saveFailed": "保存可信来源列表失败。"
+    },
+    "crowdsec": {
+      "title": "CrowdSec",
+      "description": "启用或禁用 CrowdSec 集成界面。启用后，导航菜单会出现 CrowdSec 页面，用于连接外部 LAPI/CTI，并在安全规则与风险评分中使用 crowdsec.* 信号。更改此开关后请应用配置。",
+      "enable": "启用 CrowdSec",
+      "save": "保存",
+      "enabledMsg": "已启用 CrowdSec 功能。",
+      "disabledMsg": "已禁用 CrowdSec 功能。",
+      "saveFailed": "保存 CrowdSec 功能设置失败。"
     }
   },
   "riskScoring": {
@@ -3215,6 +3225,9 @@
       "list": "List-based",
       "trust": "Trust",
       "custom": "Custom"
+    },
+    "fieldGroups": {
+      "crowdsec": "CrowdSec"
     }
   },
   "ssllabs": {
@@ -3395,5 +3408,109 @@
       "value": "指令的参数或值；对于布尔或仅默认选项留空。",
       "enabled": "在生成的配置中启用/禁用此选项。"
     }
+  },
+  "crowdsec": {
+    "title": "CrowdSec",
+    "subtitle": "将 CrowdSec 判定用作安全规则与风险评分的信号 — 而非自动封禁。",
+    "tabs": {
+      "settings": "设置",
+      "status": "状态",
+      "decisions": "判定"
+    },
+    "settings": {
+      "help": "连接到外部 CrowdSec LAPI。判定会填充规则使用的 crowdsec.* 字段。若配置了 CTI API 密钥，crowdsec.score 使用实时信誉；否则根据判定类型生成合成分数。",
+      "enabled": "启用 CrowdSec 集成",
+      "lapiUrl": "LAPI URL",
+      "apiKey": "LAPI 拦截器 API 密钥",
+      "tlsVerify": "验证 LAPI TLS 证书",
+      "scopes": "判定范围",
+      "secretConfigured": "已配置 — 输入新值以替换",
+      "secretPlaceholder": "拦截器 API 密钥",
+      "ctiTitle": "CrowdSec CTI（可选）",
+      "ctiHelp": "设置 CTI API 密钥后，crowdsec.score 来自 CTI 信誉（带缓存）。未设置时，分数由 LAPI 判定合成。",
+      "ctiEnabled": "对 crowdsec.score 使用 CTI 信誉",
+      "ctiApiKey": "CTI API 密钥",
+      "saved": "CrowdSec 设置已保存 — 请应用配置以推送到策略代理",
+      "testLapi": "测试 LAPI",
+      "testCti": "测试 CTI",
+      "testing": "测试中…",
+      "testOk": "LAPI 连接成功",
+      "testFailed": "LAPI 连接失败",
+      "testCtiOk": "CTI 连接成功（示例分数 {{score}}）",
+      "testCtiFailed": "CTI 连接失败"
+    },
+    "status": {
+      "help": "来自策略代理的实时同步状态。需要启用 CrowdSec 并已应用配置。",
+      "enabled": "已启用",
+      "poller": "LAPI 轮询器",
+      "running": "运行中",
+      "stopped": "已停止",
+      "lastSync": "上次成功同步",
+      "never": "从未",
+      "decisions": "活动判定",
+      "cti": "已启用 CTI",
+      "ctiCache": "CTI 缓存条目",
+      "lapiError": "LAPI 错误",
+      "ctiError": "CTI 错误"
+    },
+    "decisions": {
+      "help": "可作为 crowdsec.* 匹配字段的已缓存 LAPI 判定。",
+      "value": "值",
+      "scope": "范围",
+      "type": "类型",
+      "scenario": "场景",
+      "origin": "来源",
+      "ttl": "TTL",
+      "empty": "尚无缓存判定。"
+    }
+  },
+  "systemPolicyAgent": {
+    "title": "策略代理",
+    "description": "XNAP 策略代理的实时调试统计 — 包加载、封禁/速率表、主动检查与协议计数器。封禁与速率限制键详情见 Stick Tables（agent:*）。",
+    "autoRefresh": "自动刷新",
+    "unavailable": "无法访问策略代理调试 API",
+    "online": "在线",
+    "overview": "概览",
+    "bundleVersion": "包版本",
+    "uptime": "运行时间",
+    "controlPushers": "CONTROL 推送器",
+    "rateLimitKeys": "速率限制键",
+    "banIps": "已封禁 IP",
+    "banJa4s": "已封禁 JA4",
+    "banKeys": "封禁键",
+    "bootId": "Boot ID",
+    "xnapStats": "XNAP 监听器",
+    "xnapPending": "尚未附加 XNAP 统计（代理仍在启动）。",
+    "connsOpen": "打开的连接",
+    "connsAccepted": "已接受连接",
+    "requestsOpen": "打开的请求",
+    "requests": "请求",
+    "tapsOpen": "打开的 tap",
+    "taps": "Tap",
+    "tapsSkipped": "跳过的 tap",
+    "oversizeVerdicts": "过大的判定",
+    "acceptErrors": "Accept 错误",
+    "protocolErrors": "协议错误",
+    "notifyErrors": "NOTIFY 错误",
+    "tlsErrors": "TLS 错误",
+    "bundle": "已加载的包",
+    "securityRules": "安全规则",
+    "rateLimits": "速率限制",
+    "wafProfiles": "WAF 配置文件",
+    "lists": "列表",
+    "healthChecks": "健康检查",
+    "cspPolicies": "CSP 策略",
+    "activeChecks": "主动检查",
+    "checksTotal": "总计",
+    "checksUp": "Up",
+    "checksDown": "Down",
+    "server": "服务器",
+    "status": "状态",
+    "failStreak": "连续失败",
+    "lastError": "上次错误",
+    "up": "up",
+    "down": "down",
+    "sharedState": "共享状态",
+    "tablesHint": "在 系统 → Stick Tables（agent:bans、agent:rate_limits、agent:beacon_trust）中查看单个封禁、速率限制与信标信任条目。"
   }
 }

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Fingerprint, FileText, HardDrive, Wand2, ShieldCheck, Network } from 'lucide-react'
+import { Fingerprint, FileText, HardDrive, Wand2, ShieldCheck, ShieldAlert, Network } from 'lucide-react'
 import { settings, apiArmor, securityLists, getConfigStatus } from '../services/api'
 
 // Fetch config status immediately and pass the result to Layout via event
@@ -58,6 +58,10 @@ export default function FeatureFlags() {
   const [mcpGatewaySaving, setMcpGatewaySaving] = useState(false)
   const [mcpGatewayMessage, setMcpGatewayMessage] = useState('')
 
+  const [crowdsecFeatureEnabled, setCrowdsecFeatureEnabled] = useState(false)
+  const [crowdsecFeatureSaving, setCrowdsecFeatureSaving] = useState(false)
+  const [crowdsecFeatureMessage, setCrowdsecFeatureMessage] = useState('')
+
   const [trustedNetworkLists, setTrustedNetworkLists] = useState<string[]>([])
   const [networkLists, setNetworkLists] = useState<{ id: number; name: string }[]>([])
   const [trustedSaving, setTrustedSaving] = useState(false)
@@ -94,6 +98,9 @@ export default function FeatureFlags() {
     settings.get('mcp_gateway_enabled')
       .then((r) => setMcpGatewayEnabled((r.data.value || 'false').toLowerCase() === 'true'))
       .catch(() => setMcpGatewayEnabled(false))
+    settings.get('crowdsec_feature_enabled')
+      .then((r) => setCrowdsecFeatureEnabled((r.data.value || 'false').toLowerCase() === 'true'))
+      .catch(() => setCrowdsecFeatureEnabled(false))
     settings.get('restore_client_ip_trusted_network_list')
       .then((r) => {
         const raw = r.data.value || ''
@@ -235,6 +242,25 @@ export default function FeatureFlags() {
       setMcpGatewayMessage(err?.response?.data?.detail || t('pages:featureFlags.mcpGateway.saveFailed'))
     } finally {
       setMcpGatewaySaving(false)
+    }
+  }
+
+  const saveCrowdsecFeature = async () => {
+    setCrowdsecFeatureSaving(true)
+    setCrowdsecFeatureMessage('')
+    try {
+      await settings.update('crowdsec_feature_enabled', { value: String(crowdsecFeatureEnabled) })
+      setCrowdsecFeatureMessage(
+        crowdsecFeatureEnabled
+          ? t('pages:featureFlags.crowdsec.enabledMsg')
+          : t('pages:featureFlags.crowdsec.disabledMsg')
+      )
+      void notifyConfigChanged()
+      window.dispatchEvent(new Event('feature-flags-changed'))
+    } catch (err: any) {
+      setCrowdsecFeatureMessage(err?.response?.data?.detail || t('pages:featureFlags.crowdsec.saveFailed'))
+    } finally {
+      setCrowdsecFeatureSaving(false)
     }
   }
 
@@ -447,6 +473,33 @@ export default function FeatureFlags() {
         )}
       </div>
 
+
+      <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4 max-w-3xl">
+        <h2 className="text-lg font-semibold flex items-center gap-2"><ShieldAlert className="h-5 w-5 text-primary" /> {t('pages:featureFlags.crowdsec.title')}</h2>
+        <p className="text-sm text-muted-foreground">
+          {t('pages:featureFlags.crowdsec.description')}
+        </p>
+        <label className="flex items-center gap-2">
+          <input
+            type="checkbox"
+            checked={crowdsecFeatureEnabled}
+            onChange={(e) => setCrowdsecFeatureEnabled(e.target.checked)}
+          />
+          <span className="text-sm">{t('pages:featureFlags.crowdsec.enable')}</span>
+        </label>
+        <button
+          className="btn-primary"
+          onClick={saveCrowdsecFeature}
+          disabled={crowdsecFeatureSaving}
+        >
+          {crowdsecFeatureSaving ? t('common:actions.saving') : t('pages:featureFlags.crowdsec.save')}
+        </button>
+        {crowdsecFeatureMessage && (
+          <p className={`text-sm ${crowdsecFeatureMessage === t('pages:featureFlags.crowdsec.enabledMsg') || crowdsecFeatureMessage === t('pages:featureFlags.crowdsec.disabledMsg') ? 'text-green-400' : 'text-red-400'}`}>
+            {crowdsecFeatureMessage}
+          </p>
+        )}
+      </div>
 
       <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4 max-w-3xl">
         <h2 className="text-lg font-semibold flex items-center gap-2"><Network className="h-5 w-5 text-primary" /> {t('pages:featureFlags.mcpGateway.title')}</h2>

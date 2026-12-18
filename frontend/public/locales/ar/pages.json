@@ -1385,7 +1385,8 @@
       "auth": "المصادقة",
       "profiling": "التنميط",
       "response": "الاستجابة",
-      "risk": "Risk"
+      "risk": "Risk",
+      "crowdsec": "CrowdSec"
     }
   },
   "waf": {
@@ -2623,7 +2624,7 @@
       "features": "ميزات",
       "snapshots": "اللقطات",
       "tables": "جداول Stick",
-      "policyAgent": "Policy Agent",
+      "policyAgent": "وكيل السياسات",
       "valkey": "Valkey",
       "ha": "التوافر العالي"
     }
@@ -3198,6 +3199,15 @@
       "savedMsg": "تم حفظ القوائم الموثوقة.",
       "clearedMsg": "Trusted source lists cleared — restore is now ungated.",
       "saveFailed": "Failed to save trusted source lists."
+    },
+    "crowdsec": {
+      "title": "CrowdSec",
+      "description": "تمكين أو تعطيل واجهة تكامل CrowdSec. عند التمكين تظهر صفحة CrowdSec في قائمة التنقل للاتصال بـ LAPI/CTI خارجي واستخدام إشارات crowdsec.* في قواعد الأمان وتقييم المخاطر. طبّق التكوين بعد تغيير هذا العلم.",
+      "enable": "تمكين CrowdSec",
+      "save": "حفظ",
+      "enabledMsg": "تم تمكين ميزة CrowdSec.",
+      "disabledMsg": "تم تعطيل ميزة CrowdSec.",
+      "saveFailed": "فشل حفظ إعداد ميزة CrowdSec."
     }
   },
   "riskScoring": {
@@ -3215,6 +3225,9 @@
       "list": "List-based",
       "trust": "Trust",
       "custom": "Custom"
+    },
+    "fieldGroups": {
+      "crowdsec": "CrowdSec"
     }
   },
   "ssllabs": {
@@ -3395,5 +3408,109 @@
       "value": "الوسيطة أو القيمة للتوجيه؛ اتركها فارغة للخيارات المنطقية أو الافتراضية فقط.",
       "enabled": "Turn this advanced option on or off in the generated Angie configuration."
     }
+  },
+  "crowdsec": {
+    "title": "CrowdSec",
+    "subtitle": "استخدم قرارات CrowdSec كإشارات في قواعد الأمان وتقييم المخاطر — وليس كحظر تلقائي.",
+    "tabs": {
+      "settings": "الإعدادات",
+      "status": "الحالة",
+      "decisions": "القرارات"
+    },
+    "settings": {
+      "help": "اتصل بـ LAPI خارجي لـ CrowdSec. تملأ القرارات حقول crowdsec.* للقواعد. مع مفتاح CTI API يستخدم crowdsec.score السمعة المباشرة؛ وإلا يُشتق نتيجة اصطناعية من نوع القرار.",
+      "enabled": "تمكين تكامل CrowdSec",
+      "lapiUrl": "عنوان LAPI",
+      "apiKey": "مفتاح API لbouncer في LAPI",
+      "tlsVerify": "التحقق من شهادة TLS لـ LAPI",
+      "scopes": "نطاقات القرار",
+      "secretConfigured": "مُهيأ — أدخل قيمة جديدة للاستبدال",
+      "secretPlaceholder": "مفتاح API للـ bouncer",
+      "ctiTitle": "CrowdSec CTI (اختياري)",
+      "ctiHelp": "عند تعيين مفتاح CTI API، يأتي crowdsec.score من سمعة CTI (مخزّنة مؤقتًا). بدونها تكون النتيجة اصطناعية من قرارات LAPI.",
+      "ctiEnabled": "استخدام سمعة CTI لـ crowdsec.score",
+      "ctiApiKey": "مفتاح CTI API",
+      "saved": "تم حفظ إعدادات CrowdSec — طبّق التكوين لدفعها إلى وكيل السياسات",
+      "testLapi": "اختبار LAPI",
+      "testCti": "اختبار CTI",
+      "testing": "جارٍ الاختبار…",
+      "testOk": "نجح الاتصال بـ LAPI",
+      "testFailed": "فشل الاتصال بـ LAPI",
+      "testCtiOk": "نجح الاتصال بـ CTI (درجة عينة {{score}})",
+      "testCtiFailed": "فشل الاتصال بـ CTI"
+    },
+    "status": {
+      "help": "حالة المزامنة المباشرة من وكيل السياسات. يتطلب تفعيل CrowdSec وتطبيق التكوين.",
+      "enabled": "مُفعّل",
+      "poller": "مُستطلع LAPI",
+      "running": "قيد التشغيل",
+      "stopped": "متوقف",
+      "lastSync": "آخر مزامنة ناجحة",
+      "never": "أبدًا",
+      "decisions": "القرارات النشطة",
+      "cti": "CTI مُفعّل",
+      "ctiCache": "إدخالات ذاكرة CTI",
+      "lapiError": "خطأ LAPI",
+      "ctiError": "خطأ CTI"
+    },
+    "decisions": {
+      "help": "قرارات LAPI المخزّنة مؤقتًا والمتاحة كحقول مطابقة crowdsec.*.",
+      "value": "القيمة",
+      "scope": "النطاق",
+      "type": "النوع",
+      "scenario": "السيناريو",
+      "origin": "المصدر",
+      "ttl": "TTL",
+      "empty": "لا توجد قرارات مخزّنة بعد."
+    }
+  },
+  "systemPolicyAgent": {
+    "title": "وكيل السياسات",
+    "description": "إحصاءات تصحيح مباشرة من وكيل سياسات XNAP — تحميل الحزمة وجداول الحظر/المعدل والفحوصات النشطة وعدادات البروتوكول. تفاصيل مفاتيح الحظر وحد المعدل ضمن Stick Tables (agent:*).",
+    "autoRefresh": "تحديث تلقائي",
+    "unavailable": "واجهة تصحيح وكيل السياسات غير قابلة للوصول",
+    "online": "متصل",
+    "overview": "نظرة عامة",
+    "bundleVersion": "إصدار الحزمة",
+    "uptime": "مدة التشغيل",
+    "controlPushers": "دافعات CONTROL",
+    "rateLimitKeys": "مفاتيح حد المعدل",
+    "banIps": "عناوين IP المحظورة",
+    "banJa4s": "JA4 المحظورة",
+    "banKeys": "مفاتيح الحظر",
+    "bootId": "Boot ID",
+    "xnapStats": "مستمع XNAP",
+    "xnapPending": "إحصاءات XNAP غير مرفقة بعد (الوكيل ما زال يبدأ).",
+    "connsOpen": "اتصالات مفتوحة",
+    "connsAccepted": "اتصالات مقبولة",
+    "requestsOpen": "طلبات مفتوحة",
+    "requests": "الطلبات",
+    "tapsOpen": "Taps مفتوحة",
+    "taps": "Taps",
+    "tapsSkipped": "Taps متخطاة",
+    "oversizeVerdicts": "أحكام كبيرة جدًا",
+    "acceptErrors": "أخطاء Accept",
+    "protocolErrors": "أخطاء البروتوكول",
+    "notifyErrors": "أخطاء NOTIFY",
+    "tlsErrors": "أخطاء TLS",
+    "bundle": "الحزمة المحمّلة",
+    "securityRules": "قواعد الأمان",
+    "rateLimits": "حدود المعدل",
+    "wafProfiles": "ملفات WAF",
+    "lists": "القوائم",
+    "healthChecks": "فحوصات الصحة",
+    "cspPolicies": "سياسات CSP",
+    "activeChecks": "فحوصات نشطة",
+    "checksTotal": "الإجمالي",
+    "checksUp": "Up",
+    "checksDown": "Down",
+    "server": "الخادم",
+    "status": "الحالة",
+    "failStreak": "سلسلة الإخفاق",
+    "lastError": "آخر خطأ",
+    "up": "up",
+    "down": "down",
+    "sharedState": "الحالة المشتركة",
+    "tablesHint": "افحص إدخالات الحظر وحد المعدل وثقة الإشارات الفردية ضمن النظام → Stick Tables (agent:bans و agent:rate_limits و agent:beacon_trust)."
   }
 }

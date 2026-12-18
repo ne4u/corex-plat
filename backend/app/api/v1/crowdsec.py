@@ -18,6 +18,15 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 
+def _require_crowdsec_feature(db: Session = Depends(get_db)):
+    """Abort with 403 when Systems → Feature Flags has CrowdSec off."""
+    if not crowdsec_svc.feature_enabled(db):
+        raise HTTPException(
+            status_code=403,
+            detail="CrowdSec feature is not enabled. Enable it under System → Feature Flags.",
+        )
+
+
 class CrowdsecSettings(BaseModel):
     enabled: bool = False
     lapi_url: str = ""
@@ -54,6 +63,7 @@ def get_crowdsec_settings(
     db: Session = Depends(get_db),
     user=Depends(get_current_user),
     _=Depends(rate_limit),
+    __=Depends(_require_crowdsec_feature),
 ):
     return CrowdsecSettings(**crowdsec_svc.get_crowdsec_settings(db))
 
@@ -64,6 +74,7 @@ def update_crowdsec_settings(
     db: Session = Depends(get_db),
     user=Depends(require_write),
     _=Depends(rate_limit),
+    __=Depends(_require_crowdsec_feature),
 ):
     try:
         updated = crowdsec_svc.update_crowdsec_settings(
@@ -80,6 +91,7 @@ def test_crowdsec_lapi(
     db: Session = Depends(get_db),
     user=Depends(require_write),
     _=Depends(rate_limit),
+    __=Depends(_require_crowdsec_feature),
 ):
     payload = body or CrowdsecTestRequest()
     result = crowdsec_svc.test_lapi(
@@ -97,6 +109,7 @@ def test_crowdsec_cti(
     db: Session = Depends(get_db),
     user=Depends(require_write),
     _=Depends(rate_limit),
+    __=Depends(_require_crowdsec_feature),
 ):
     payload = body or CrowdsecCtiTestRequest()
     result = crowdsec_svc.test_cti(
@@ -109,8 +122,10 @@ def test_crowdsec_cti(
 
 @router.get("/crowdsec/status")
 def crowdsec_status(
+    db: Session = Depends(get_db),
     user=Depends(get_current_user),
     _=Depends(rate_limit),
+    __=Depends(_require_crowdsec_feature),
 ) -> dict[str, Any]:
     data = _agent_get("/debug/crowdsec")
     if data is None:
@@ -123,8 +138,10 @@ def crowdsec_status(
 
 @router.get("/crowdsec/decisions")
 def crowdsec_decisions(
+    db: Session = Depends(get_db),
     user=Depends(get_current_user),
     _=Depends(rate_limit),
+    __=Depends(_require_crowdsec_feature),
 ) -> dict[str, Any]:
     data = _agent_get("/debug/crowdsec")
     if data is None:

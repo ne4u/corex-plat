@@ -114,12 +114,16 @@ impl CrowdsecEngine {
             let enabled_changed = st.cfg.enabled != cfg.enabled
                 || st.cfg.lapi_url != cfg.lapi_url
                 || st.cfg.api_key != cfg.api_key;
+            let scopes_changed = st.cfg.scopes != cfg.scopes;
             st.cfg = cfg.clone();
             if !cfg.enabled {
                 st.decisions.clear();
                 st.startup_done = false;
                 st.last_error = None;
-            } else if enabled_changed {
+            } else if enabled_changed || scopes_changed {
+                // Scope changes need a full resync: incremental polls
+                // cannot resurrect decisions previously filtered out,
+                // and excluded scopes must leave the cache immediately.
                 st.decisions.clear();
                 st.startup_done = false;
             }
@@ -164,22 +168,21 @@ impl CrowdsecEngine {
     }
 
     async fn poll_once(&self) -> Result<(), String> {
-        let (url, key, verify, startup, scopes) = {
+        let (url, key, verify, scopes) = {
             let st = self.inner.read().unwrap();
             (
                 st.cfg.lapi_url.clone(),
                 st.cfg.api_key.clone(),
                 st.cfg.tls_verify,
-                !st.startup_done,
                 st.cfg.scopes.clone(),
             )
         };
         let base = url.trim_end_matches('/');
-        let endpoint = if startup {
-            format!("{base}/v1/decisions/stream?startup=true")
-        } else {
-            format!("{base}/v1/decisions/stream")
-        };
+        // Always request a full snapshot. CrowdSec advances one stream
+        // cursor per bouncer key; HA replicas sharing a key would each
+        // see different deltas and diverge. startup=true is idempotent
+        // and keeps every replica's map complete.
+        let endpoint = format!("{base}/v1/decisions/stream?startup=true");
 
         let client = if verify {
             self.http.clone()
@@ -202,9 +205,9 @@ impl CrowdsecEngine {
         }
         let body: StreamBody = resp.json().await.map_err(|e| e.to_string())?;
         let mut st = self.inner.write().unwrap();
-        for d in body.deleted.unwrap_or_default() {
-            st.decisions.remove(&d.id);
-        }
+        // Full snapshot replaces local state so filtered-out scopes and
+        // decisions deleted while we were mid-flight cannot linger.
+        let mut next = HashMap::new();
         for d in body.new.unwrap_or_default() {
             let scope = d.scope.to_lowercase();
             if !scopes.iter().any(|s| s == &scope) {
@@ -216,7 +219,7 @@ impl CrowdsecEngine {
             } else {
                 None
             };
-            st.decisions.insert(
+            next.insert(
                 d.id,
                 DecisionEntry {
                     id: d.id,
@@ -230,6 +233,7 @@ impl CrowdsecEngine {
                 },
             );
         }
+        st.decisions = next;
         st.startup_done = true;
         st.last_success_at = Some(unix_now());
         st.last_error = None;
@@ -482,6 +486,8 @@ fn parse_duration(s: &str) -> Option<Duration> {
 #[derive(Debug, Deserialize)]
 struct StreamBody {
     new: Option<Vec<StreamDecision>>,
+    /// Present on delta responses; ignored for full startup snapshots.
+    #[allow(dead_code)]
     deleted: Option<Vec<StreamDecision>>,
 }
 

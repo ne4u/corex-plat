@@ -3465,6 +3465,15 @@
     "tablesHint": "Inspect individual ban, rate-limit, and beacon-trust entries under System → Stick Tables (agent:bans, agent:rate_limits, agent:beacon_trust)."
   },
   "featureFlags": {
+    "crowdsec": {
+      "title": "CrowdSec",
+      "description": "Enable or disable the CrowdSec integration UI. When enabled, the CrowdSec page appears in the navigation menu for connecting to an external LAPI/CTI and using crowdsec.* signals in Security Rules and Risk Scoring. Apply configuration after changing this flag.",
+      "enable": "Enable CrowdSec",
+      "save": "Save",
+      "enabledMsg": "CrowdSec feature enabled.",
+      "disabledMsg": "CrowdSec feature disabled.",
+      "saveFailed": "Failed to save CrowdSec feature setting."
+    },
     "mcpGateway": {
       "title": "MCP Gateway",
       "description": "Enable or disable the MCP Gateway management UI. When enabled, the MCP Gateway page appears in the navigation menu for configuring server federation, identities, policies, DLP rules, guardrails, and skills.",

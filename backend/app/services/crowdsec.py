@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 from typing import Any
-from urllib.parse import urljoin
+from urllib.parse import urlparse
 
 import httpx
 from sqlalchemy.orm import Session
@@ -36,6 +37,17 @@ def _parse_scopes(raw: str | None) -> list[str]:
     except (TypeError, ValueError, json.JSONDecodeError):
         pass
     return list(DEFAULT_SCOPES)
+
+
+def _safe_load_secret(stored: str | None) -> str:
+    """Decrypt a stored secret; return empty string on missing/unreadable values."""
+    if not stored:
+        return ""
+    try:
+        return load_secret(stored) or ""
+    except (ValueError, RuntimeError) as exc:
+        logger.warning("CrowdSec secret unreadable; treating as unset: %s", exc)
+        return ""
 
 
 def get_crowdsec_settings(db: Session) -> dict[str, Any]:
@@ -86,16 +98,12 @@ def update_crowdsec_settings(db: Session, patch: dict[str, Any]) -> dict[str, An
     return get_crowdsec_settings(db)
 
 
-def _resolve_api_key(db: Session, override: str | None) -> str | None:
-    if override and override != SECRET_MASK:
-        return override
-    return load_secret(get_setting(db, "crowdsec_api_key", "") or "")
+def _normalize_lapi_url(url: str) -> str:
+    return url.rstrip("/")
 
 
-def _resolve_cti_key(db: Session, override: str | None) -> str | None:
-    if override and override != SECRET_MASK:
-        return override
-    return load_secret(get_setting(db, "crowdsec_cti_api_key", "") or "")
+def _urls_match(a: str, b: str) -> bool:
+    return _normalize_lapi_url(a) == _normalize_lapi_url(b)
 
 
 def test_lapi(
@@ -106,8 +114,8 @@ def test_lapi(
     tls_verify: bool | None = None,
 ) -> dict[str, Any]:
     """Handshake with CrowdSec LAPI (decisions endpoint)."""
-    url = (lapi_url if lapi_url is not None else get_setting(db, "crowdsec_lapi_url", "") or "").rstrip("/")
-    key = _resolve_api_key(db, api_key)
+    saved_url = _normalize_lapi_url(get_setting(db, "crowdsec_lapi_url", "") or "")
+    url = _normalize_lapi_url(lapi_url if lapi_url is not None else saved_url)
     verify = (
         tls_verify
         if tls_verify is not None
@@ -115,9 +123,25 @@ def test_lapi(
     )
     if not url:
         return {"ok": False, "error": "LAPI URL is required"}
+
+    # Never forward the saved bouncer key to a different server URL.
+    url_changed = lapi_url is not None and not _urls_match(url, saved_url)
+    if url_changed:
+        if not api_key or api_key == SECRET_MASK:
+            return {
+                "ok": False,
+                "error": "API key is required when testing a different LAPI URL",
+            }
+        key = api_key
+    else:
+        if api_key and api_key != SECRET_MASK:
+            key = api_key
+        else:
+            key = _safe_load_secret(get_setting(db, "crowdsec_api_key", "") or "")
     if not key:
         return {"ok": False, "error": "LAPI API key is required"}
-    endpoint = urljoin(url + "/", "v1/decisions?limit=1")
+
+    endpoint = f"{url}/v1/decisions?limit=1"
     try:
         with httpx.Client(timeout=8.0, verify=verify) as client:
             resp = client.get(endpoint, headers={"X-Api-Key": key})
@@ -133,19 +157,44 @@ def test_lapi(
         return {"ok": False, "error": str(exc)}
 
 
+def _validate_cti_sample_ip(sample_ip: str) -> str | None:
+    """Return a normalized IP, or None when the value is not a literal address."""
+    candidate = (sample_ip or "").strip()
+    if not candidate or any(ch in candidate for ch in "/\\?#@"):
+        return None
+    try:
+        return str(ipaddress.ip_address(candidate))
+    except ValueError:
+        return None
+
+
 def test_cti(db: Session, *, cti_api_key: str | None = None, sample_ip: str = "1.1.1.1") -> dict[str, Any]:
     """Handshake with CrowdSec CTI smoke API."""
-    key = _resolve_cti_key(db, cti_api_key)
+    ip = _validate_cti_sample_ip(sample_ip)
+    if ip is None:
+        return {"ok": False, "error": "sample_ip must be a valid IP address"}
+
+    if cti_api_key and cti_api_key != SECRET_MASK:
+        key = cti_api_key
+    else:
+        key = _safe_load_secret(get_setting(db, "crowdsec_cti_api_key", "") or "")
     if not key:
         return {"ok": False, "error": "CTI API key is required"}
-    endpoint = urljoin(CTI_SMOKE_URL, sample_ip)
+
+    # Build the URL from a fixed base + validated IP so path/host tricks
+    # cannot redirect the saved credential to an attacker-controlled host.
+    endpoint = f"{CTI_SMOKE_URL}{ip}"
+    parsed = urlparse(endpoint)
+    if parsed.scheme != "https" or parsed.netloc != "cti.api.crowdsec.net":
+        return {"ok": False, "error": "Refusing CTI request outside cti.api.crowdsec.net"}
+
     try:
         with httpx.Client(timeout=8.0) as client:
             resp = client.get(endpoint, headers={"x-api-key": key})
         if resp.status_code == 200:
             data = resp.json() if resp.content else {}
             score = _cti_score_from_payload(data)
-            return {"ok": True, "status_code": 200, "sample_ip": sample_ip, "score": score}
+            return {"ok": True, "status_code": 200, "sample_ip": ip, "score": score}
         return {
             "ok": False,
             "status_code": resp.status_code,
@@ -176,18 +225,36 @@ def _cti_score_from_payload(data: dict[str, Any]) -> int:
     return 0
 
 
+def feature_enabled(db: Session) -> bool:
+    """Systems → Feature Flags gate for the CrowdSec UI and agent module."""
+    return _truthy(get_setting(db, "crowdsec_feature_enabled", "false"))
+
+
 def bundle_crowdsec(db: Session) -> dict[str, Any]:
-    """Emit the ``crowdsec`` section for ``policy-agent.json``."""
-    enabled = _truthy(get_setting(db, "crowdsec_enabled", "false"))
-    api_key = load_secret(get_setting(db, "crowdsec_api_key", "") or "") or ""
-    cti_key = load_secret(get_setting(db, "crowdsec_cti_api_key", "") or "") or ""
+    """Emit the ``crowdsec`` section for ``policy-agent.json``.
+
+    Unreadable secrets (e.g. after restore onto different key material) are
+    treated as unset so unrelated configuration apply is not blocked.
+    The Systems feature flag must be on before the LAPI integration can run.
+    """
+    feature_on = feature_enabled(db)
+    enabled = feature_on and _truthy(get_setting(db, "crowdsec_enabled", "false"))
+    api_key_stored = get_setting(db, "crowdsec_api_key", "") or ""
+    cti_key_stored = get_setting(db, "crowdsec_cti_api_key", "") or ""
+    api_key = _safe_load_secret(api_key_stored) if feature_on else ""
+    cti_key = _safe_load_secret(cti_key_stored) if feature_on else ""
+    if enabled and api_key_stored and not api_key:
+        logger.warning(
+            "CrowdSec is enabled but the LAPI key is unreadable; emitting a disabled bundle section"
+        )
+        enabled = False
     cti_enabled_raw = get_setting(db, "crowdsec_cti_enabled", None)
     cti_enabled = bool(cti_key) and (
         _truthy(cti_enabled_raw, default=True) if cti_enabled_raw is not None else True
     )
     return {
         "enabled": enabled,
-        "lapi_url": (get_setting(db, "crowdsec_lapi_url", "") or "").rstrip("/"),
+        "lapi_url": (get_setting(db, "crowdsec_lapi_url", "") or "").rstrip("/") if feature_on else "",
         "api_key": api_key if enabled else "",
         "tls_verify": _truthy(get_setting(db, "crowdsec_tls_verify", "true"), default=True),
         "scopes": _parse_scopes(get_setting(db, "crowdsec_scopes", None)),

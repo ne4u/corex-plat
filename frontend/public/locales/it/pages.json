@@ -1385,7 +1385,8 @@
       "auth": "Auth",
       "profiling": "Profiling",
       "response": "Risposta",
-      "risk": "Risk"
+      "risk": "Risk",
+      "crowdsec": "CrowdSec"
     }
   },
   "waf": {
@@ -2623,7 +2624,7 @@
       "features": "Funzionalità",
       "snapshots": "Snapshot",
       "tables": "Tabelle Stick",
-      "policyAgent": "Policy Agent",
+      "policyAgent": "Agente policy",
       "valkey": "Valkey",
       "ha": "Alta Disponibilità"
     }
@@ -3198,6 +3199,15 @@
       "savedMsg": "Liste attendibili salvate.",
       "clearedMsg": "Liste attendibili cancellate — ripristino non protetto.",
       "saveFailed": "Salvataggio liste attendibili fallito."
+    },
+    "crowdsec": {
+      "title": "CrowdSec",
+      "description": "Abilita o disabilita l’interfaccia di integrazione CrowdSec. Quando è abilitata, la pagina CrowdSec compare nel menu di navigazione per collegare una LAPI/CTI esterna e usare i segnali crowdsec.* in Regole di sicurezza e Punteggio di rischio. Applica la configurazione dopo aver modificato questo flag.",
+      "enable": "Abilita CrowdSec",
+      "save": "Salva",
+      "enabledMsg": "Funzione CrowdSec abilitata.",
+      "disabledMsg": "Funzione CrowdSec disabilitata.",
+      "saveFailed": "Impossibile salvare l’impostazione della funzione CrowdSec."
     }
   },
   "riskScoring": {
@@ -3215,6 +3225,9 @@
       "list": "List-based",
       "trust": "Trust",
       "custom": "Custom"
+    },
+    "fieldGroups": {
+      "crowdsec": "CrowdSec"
     }
   },
   "ssllabs": {
@@ -3395,5 +3408,109 @@
       "value": "L'argomento o il valore per la direttiva; lascia vuoto per opzioni booleane o solo predefinite.",
       "enabled": "Attiva/disattiva questa opzione nella config."
     }
+  },
+  "crowdsec": {
+    "title": "CrowdSec",
+    "subtitle": "Usa le decisioni CrowdSec come segnali in Regole di sicurezza e Punteggio di rischio — non come ban automatici.",
+    "tabs": {
+      "settings": "Impostazioni",
+      "status": "Stato",
+      "decisions": "Decisioni"
+    },
+    "settings": {
+      "help": "Connettiti a una LAPI CrowdSec esterna. Le decisioni popolano i campi crowdsec.* per le regole. Con una chiave API CTI, crowdsec.score usa la reputazione live; altrimenti viene derivato un punteggio sintetico dal tipo di decisione.",
+      "enabled": "Abilita integrazione CrowdSec",
+      "lapiUrl": "URL LAPI",
+      "apiKey": "Chiave API bouncer LAPI",
+      "tlsVerify": "Verifica certificato TLS LAPI",
+      "scopes": "Ambiti di decisione",
+      "secretConfigured": "Configurato — inserisci un nuovo valore per sostituire",
+      "secretPlaceholder": "Chiave API bouncer",
+      "ctiTitle": "CrowdSec CTI (opzionale)",
+      "ctiHelp": "Con una chiave API CTI, crowdsec.score proviene dalla reputazione CTI (in cache). Senza di essa, il punteggio è sintetico dalle decisioni LAPI.",
+      "ctiEnabled": "Usa reputazione CTI per crowdsec.score",
+      "ctiApiKey": "Chiave API CTI",
+      "saved": "Impostazioni CrowdSec salvate — Applica la configurazione per inviarle all’agente di policy",
+      "testLapi": "Testa LAPI",
+      "testCti": "Testa CTI",
+      "testing": "Test in corso…",
+      "testOk": "Connessione LAPI riuscita",
+      "testFailed": "Connessione LAPI non riuscita",
+      "testCtiOk": "Connessione CTI riuscita (punteggio di esempio {{score}})",
+      "testCtiFailed": "Connessione CTI non riuscita"
+    },
+    "status": {
+      "help": "Stato di sincronizzazione live dall’agente di policy. Richiede CrowdSec abilitato e configurazione applicata.",
+      "enabled": "Abilitato",
+      "poller": "Poller LAPI",
+      "running": "In esecuzione",
+      "stopped": "Arrestato",
+      "lastSync": "Ultima sincronizzazione riuscita",
+      "never": "Mai",
+      "decisions": "Decisioni attive",
+      "cti": "CTI abilitato",
+      "ctiCache": "Voci cache CTI",
+      "lapiError": "Errore LAPI",
+      "ctiError": "Errore CTI"
+    },
+    "decisions": {
+      "help": "Decisioni LAPI in cache disponibili come campi crowdsec.*.",
+      "value": "Valore",
+      "scope": "Ambito",
+      "type": "Tipo",
+      "scenario": "Scenario",
+      "origin": "Origine",
+      "ttl": "TTL",
+      "empty": "Nessuna decisione ancora in cache."
+    }
+  },
+  "systemPolicyAgent": {
+    "title": "Agente policy",
+    "description": "Statistiche di debug live dall’agente policy XNAP — caricamento bundle, tabelle ban/rate, check attivi e contatori di protocollo. Dettagli delle chiavi ban e rate-limit in Stick Tables (agent:*).",
+    "autoRefresh": "Aggiornamento automatico",
+    "unavailable": "L’API di debug dell’agente policy non è raggiungibile",
+    "online": "Online",
+    "overview": "Panoramica",
+    "bundleVersion": "Versione bundle",
+    "uptime": "Uptime",
+    "controlPushers": "Pusher CONTROL",
+    "rateLimitKeys": "Chiavi rate-limit",
+    "banIps": "IP bannati",
+    "banJa4s": "JA4 bannati",
+    "banKeys": "Chiavi ban",
+    "bootId": "Boot ID",
+    "xnapStats": "Listener XNAP",
+    "xnapPending": "Statistiche XNAP non ancora allegate (l’agente sta ancora avviandosi).",
+    "connsOpen": "Connessioni aperte",
+    "connsAccepted": "Connessioni accettate",
+    "requestsOpen": "Richieste aperte",
+    "requests": "Richieste",
+    "tapsOpen": "Tap aperti",
+    "taps": "Tap",
+    "tapsSkipped": "Tap saltati",
+    "oversizeVerdicts": "Verdetti troppo grandi",
+    "acceptErrors": "Errori accept",
+    "protocolErrors": "Errori di protocollo",
+    "notifyErrors": "Errori NOTIFY",
+    "tlsErrors": "Errori TLS",
+    "bundle": "Bundle caricato",
+    "securityRules": "Regole di sicurezza",
+    "rateLimits": "Rate limit",
+    "wafProfiles": "Profili WAF",
+    "lists": "Elenchi",
+    "healthChecks": "Health check",
+    "cspPolicies": "Policy CSP",
+    "activeChecks": "Check attivi",
+    "checksTotal": "Totale",
+    "checksUp": "Up",
+    "checksDown": "Down",
+    "server": "Server",
+    "status": "Stato",
+    "failStreak": "Serie di errori",
+    "lastError": "Ultimo errore",
+    "up": "up",
+    "down": "down",
+    "sharedState": "Stato condiviso",
+    "tablesHint": "Ispeziona le singole voci ban, rate-limit e beacon-trust in Sistema → Stick Tables (agent:bans, agent:rate_limits, agent:beacon_trust)."
   }
 }
