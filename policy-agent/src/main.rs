@@ -38,6 +38,7 @@ async fn main() -> anyhow::Result<()> {
                 .unwrap_or_else(|_| "policy_agent=info,xngin_rs=info".into()),
         )
         .init();
+    xngin_rs::tls::ensure_aws_lc();
 
     let mut listen = "unix:/run/xngin/policy.sock".to_string();
     let mut config_path = "/app/data/policy-agent.json".to_string();
