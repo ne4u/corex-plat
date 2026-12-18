@@ -81,6 +81,10 @@ struct Entry {
     keys: Option<Arc<Vec<Jwk>>>,
     fetched_at: Option<Instant>,
     last_attempt: Option<Instant>,
+    /// Last fetch triggered by an unknown `kid`. Kept apart from
+    /// `last_attempt` so scheduled renewals do not start the rotation
+    /// cooldown and block the first fetch of a newly published key.
+    last_kid_refresh: Option<Instant>,
     last_error: Option<String>,
 }
 
@@ -125,6 +129,7 @@ impl JwksCache {
                 keys: Some(Arc::new(keys)),
                 fetched_at: Some(now),
                 last_attempt: Some(now),
+                last_kid_refresh: None,
                 last_error: None,
             },
         );
@@ -233,19 +238,21 @@ impl JwksCache {
             .flatten()
     }
 
-    /// Whether a new network attempt is allowed right now.
+    /// Whether a new network attempt is allowed right now: `failure_ttl` after
+    /// a failed fetch, `refresh_cooldown` between unknown-`kid` fetches, and
+    /// otherwise immediately.
     fn attempt_allowed(&self, e: &Entry, kid_driven: bool) -> bool {
-        let Some(last) = e.last_attempt else {
-            return true;
-        };
-        let min = if e.last_error.is_some() {
-            self.cfg.failure_ttl
-        } else if kid_driven {
-            self.cfg.refresh_cooldown
-        } else {
-            Duration::ZERO
-        };
-        last.elapsed() >= min
+        if e.last_error.is_some() {
+            return e
+                .last_attempt
+                .is_none_or(|t| t.elapsed() >= self.cfg.failure_ttl);
+        }
+        if kid_driven {
+            return e
+                .last_kid_refresh
+                .is_none_or(|t| t.elapsed() >= self.cfg.refresh_cooldown);
+        }
+        true
     }
 
     async fn refresh(
@@ -258,9 +265,12 @@ impl JwksCache {
         let _guard = lock.lock().await;
 
         // Re-check under the lock: another task may have just refreshed.
+        let mut kid_driven = false;
+        let mut prev_kid_refresh = None;
         {
             let inner = self.inner.lock();
             if let Some(e) = inner.get(url) {
+                prev_kid_refresh = e.last_kid_refresh;
                 if !force {
                     let fresh = e.fetched_at.is_some_and(|t| t.elapsed() < self.cfg.ttl);
                     let has_kid = match (kid, &e.keys) {
@@ -272,7 +282,8 @@ impl JwksCache {
                             return Ok(keys.clone());
                         }
                     }
-                    if !self.attempt_allowed(e, fresh) {
+                    kid_driven = fresh;
+                    if !self.attempt_allowed(e, kid_driven) {
                         return self.fallback(e);
                     }
                 } else if e.last_error.is_some() && !self.attempt_allowed(e, false) {
@@ -291,6 +302,11 @@ impl JwksCache {
                         keys: Some(keys.clone()),
                         fetched_at: Some(Instant::now()),
                         last_attempt: Some(started),
+                        last_kid_refresh: if kid_driven {
+                            Some(started)
+                        } else {
+                            prev_kid_refresh
+                        },
                         last_error: None,
                     },
                 );
@@ -303,6 +319,9 @@ impl JwksCache {
                 }
                 let e = inner.entry(url.to_string()).or_default();
                 e.last_attempt = Some(Instant::now());
+                if kid_driven {
+                    e.last_kid_refresh = e.last_attempt;
+                }
                 e.last_error = Some(err.to_string());
                 match self.fallback(e) {
                     Ok(keys) => {

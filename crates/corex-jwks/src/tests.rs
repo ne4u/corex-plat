@@ -384,11 +384,40 @@ async fn unknown_kid_refresh_respects_cooldown() {
             .unwrap();
         assert_eq!(keys.len(), 1);
     }
+    // The first unknown kid may refresh once; the rest wait for the cooldown.
     assert_eq!(
         srv.hits.load(Ordering::SeqCst),
-        1,
+        2,
         "kid spraying must not hammer the IdP"
     );
+}
+
+#[tokio::test]
+async fn scheduled_renewal_does_not_start_the_rotation_cooldown() {
+    let srv = serve((200, jwks_body(&[RSA_JWK]))).await;
+    let cfg = JwksConfig {
+        refresh_cooldown: Duration::from_secs(30),
+        ..Default::default()
+    };
+    let cache = JwksCache::with_policy(policy("j"), cfg);
+    cache.keys(&srv.url).await.unwrap();
+    cache.refresh_now(&srv.url).await.unwrap();
+    assert_eq!(srv.hits.load(Ordering::SeqCst), 2);
+
+    // The issuer rotates right after the scheduled renewal.
+    *srv.body.lock() = (200, jwks_body(&[RSA_JWK, P256_JWK]));
+    assert!(cache.needs_refresh(&srv.url, Some("p256-1")));
+    let keys = cache.keys_for_kid(&srv.url, Some("p256-1")).await.unwrap();
+    assert!(keys.iter().any(|k| k.kid.as_deref() == Some("p256-1")));
+    assert_eq!(srv.hits.load(Ordering::SeqCst), 3);
+
+    // The kid-driven fetch itself does start the cooldown.
+    assert!(!cache.needs_refresh(&srv.url, Some("attacker-kid")));
+    cache
+        .keys_for_kid(&srv.url, Some("attacker-kid"))
+        .await
+        .unwrap();
+    assert_eq!(srv.hits.load(Ordering::SeqCst), 3);
 }
 
 #[tokio::test]
