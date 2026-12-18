@@ -2309,6 +2309,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn verified_bot_vars_and_spoof_rule_follow_the_bundle() {
+        let mut bundle: PolicyBundle = serde_json::from_value(json!({
+            "lists": {"network:corex_googlebot": {"name": "corex_googlebot", "kind": "network",
+                                                  "entries": ["66.249.64.0/19"]}},
+            "verified_bots": [{"slug": "googlebot", "name": "Googlebot", "category": "search",
+                               "ua_patterns": ["Googlebot"], "list_names": ["corex_googlebot"]}]
+        }))
+        .unwrap();
+        bundle.security_rules.push(crate::config::SecurityRuleCfg {
+            name: "spoofed-bot".into(),
+            enabled: true,
+            expression_ast: json!({"type":"and","children":[
+                {"type":"bool_field","field":"bot.matched"},
+                {"type":"not","child":{"type":"bool_field","field":"bot.verified"}}]}),
+            action: crate::config::RuleAction::Block,
+            status: 403,
+            ..Default::default()
+        });
+        let agent = PolicyAgent::new(bundle, None).expect("agent");
+        let var = |v: &Verdict, k: &str| {
+            v.vars.iter().find(|(n, _)| n == k).map(|(_, val)| val.clone())
+        };
+
+        let mut real = http_request();
+        real.fields
+            .insert("src-ip".into(), Value::Ipv4(Ipv4Addr::new(66, 249, 66, 1)));
+        real.headers
+            .insert("user-agent".into(), vec!["Googlebot/2.1".into()]);
+        let v = agent.handle(&real).await;
+        assert_eq!(v.action, "allow");
+        assert_eq!(var(&v, "bot_verified").as_deref(), Some("1"));
+        assert_eq!(var(&v, "bot_method").as_deref(), Some("ip_feed"));
+        assert_eq!(var(&v, "bot_slug").as_deref(), Some("googlebot"));
+
+        let mut spoof = http_request();
+        spoof
+            .headers
+            .insert("user-agent".into(), vec!["Googlebot/2.1".into()]);
+        let v = agent.handle(&spoof).await;
+        assert_eq!(v.action, "deny");
+        assert_eq!(var(&v, "bot_verified").as_deref(), Some("0"));
+
+        let v = agent.handle(&http_request()).await;
+        assert_eq!(v.action, "allow");
+        assert_eq!(var(&v, "bot_slug"), None);
+    }
+
+    #[tokio::test]
     async fn req_fp_enforcement_is_inert_when_fingerprinting_is_disabled() {
         let mut bundle = PolicyBundle::default();
         bundle.req_fp = crate::config::ReqFpCfg {
