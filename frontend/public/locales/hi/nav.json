@@ -24,7 +24,8 @@
     "auditLogs": "ऑडिट लॉग",
     "system": "सिस्टम",
     "mcpGateway": "MCP गेटवे",
-    "riskScoring": "Risk Scoring"
+    "riskScoring": "Risk Scoring",
+    "crowdsec": "CrowdSec"
   },
   "unapplied": {
     "title": "अप्रयुक्त कॉन्फ़िगरेशन परिवर्तन",

@@ -6,7 +6,7 @@ import {
   Activity, ArrowLeftRight, Clock, AlignJustify, LogOut,
   Menu, X, ClipboardList, Settings as SettingsIcon, AlertTriangle,
   SlidersHorizontal, ListChecks, ScanEye, Database, Wand2,
-  Bot, Search, BrickWallShield, Logs, Network, Gauge
+  Bot, Search, BrickWallShield, Logs, Network, Gauge, ShieldAlert
 } from 'lucide-react'
 import { logout as logoutApi, getConfigStatus, getConfigDiff, applyConfig, revertConfig, getTask, settings as settingsApi, auth } from '../services/api'
 import { useNotifications } from '../contexts/NotificationContext'
@@ -46,6 +46,7 @@ const navItems: NavItem[] = [
   { to: '/rate-limits', icon: Clock, labelKey: 'nav:items.rateLimits' },
   { to: '/waf', icon: Shield, labelKey: 'nav:items.wafSignatures' },
   { to: '/captcha', icon: Bot, labelKey: 'nav:items.captcha' },
+  { to: '/crowdsec', icon: ShieldAlert, labelKey: 'nav:items.crowdsec', featureFlag: 'crowdsec_feature_enabled' },
   { to: '/page-armor', icon: ScanEye, labelKey: 'nav:items.pageArmor' },
   { to: '/api-armor', icon: ShieldCheck, labelKey: 'nav:items.apiArmor', featureFlag: 'api_armor_enabled' },
   // AI Gateway
@@ -120,7 +121,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     // Fetch feature flags that gate nav entry visibility.
     const fetchFlags = () => {
-      const flags = ['resp_transform_enabled', 'api_armor_enabled', 'mcp_gateway_enabled']
+      const flags = ['resp_transform_enabled', 'api_armor_enabled', 'mcp_gateway_enabled', 'crowdsec_feature_enabled']
       Promise.all(
         flags.map((key) =>
           settingsApi.get(key)

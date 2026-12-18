@@ -81,6 +81,20 @@ impl BanTables {
         true
     }
 
+    /// Remaining TTL for a string-key ban, if still active.
+    pub fn remaining_key_secs(&self, key: &str) -> Option<u32> {
+        let deadline = self.keys.get(key)?;
+        let secs = deadline
+            .saturating_duration_since(Instant::now())
+            .as_secs();
+        if secs == 0 {
+            self.keys.remove(key);
+            None
+        } else {
+            Some(secs.min(86400) as u32)
+        }
+    }
+
     /// Snapshot for the debug/status endpoint (System → Zones parity).
     /// Live ip/ja4 bans with remaining TTL (secs, capped at the engine's
     /// 86400 max) — replayed over CONTROL when an engine conn opens so

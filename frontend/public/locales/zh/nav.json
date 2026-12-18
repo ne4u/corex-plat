@@ -24,7 +24,8 @@
     "auditLogs": "审计日志",
     "system": "系统",
     "mcpGateway": "MCP 网关",
-    "riskScoring": "Risk Scoring"
+    "riskScoring": "Risk Scoring",
+    "crowdsec": "CrowdSec"
   },
   "unapplied": {
     "title": "未应用的配置变更",

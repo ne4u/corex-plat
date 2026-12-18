@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Settings as SettingsIcon, Users as UsersIcon, Flag, History, Table as TableIcon, Database, Activity } from 'lucide-react'
+import { Settings as SettingsIcon, Users as UsersIcon, Flag, History, Table as TableIcon, Database, Activity, Shield } from 'lucide-react'
 import { Tabs } from '../components/ui'
 import SystemSettings from './SystemSettings'
 import Users from './Users'
@@ -9,8 +9,9 @@ import SystemSnapshots from './SystemSnapshots'
 import SystemTables from './SystemTables'
 import SystemValkey from './SystemValkey'
 import SystemHa from './SystemHa'
+import SystemPolicyAgent from './SystemPolicyAgent'
 
-type SystemTab = 'settings' | 'users' | 'features' | 'snapshots' | 'tables' | 'valkey' | 'ha'
+type SystemTab = 'settings' | 'users' | 'features' | 'snapshots' | 'tables' | 'policyAgent' | 'valkey' | 'ha'
 
 export default function System() {
   const { t } = useTranslation(['pages', 'common'])
@@ -26,6 +27,7 @@ export default function System() {
           { id: 'features', label: t('pages:system.tabs.features'), icon: Flag },
           { id: 'snapshots', label: t('pages:system.tabs.snapshots'), icon: History },
           { id: 'tables', label: t('pages:system.tabs.tables'), icon: TableIcon },
+          { id: 'policyAgent', label: t('pages:system.tabs.policyAgent'), icon: Shield },
           { id: 'valkey', label: t('pages:system.tabs.valkey'), icon: Database },
           { id: 'ha', label: t('pages:system.tabs.ha'), icon: Activity },
         ]}
@@ -38,6 +40,7 @@ export default function System() {
       {tab === 'features' && <FeatureFlags />}
       {tab === 'snapshots' && <SystemSnapshots />}
       {tab === 'tables' && <SystemTables />}
+      {tab === 'policyAgent' && <SystemPolicyAgent />}
       {tab === 'valkey' && <SystemValkey />}
       {tab === 'ha' && <SystemHa />}
     </div>

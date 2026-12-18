@@ -13,6 +13,7 @@
     "wafSignatures": "WAF Signatures",
     "wafLogs": "WAF Logs",
     "captcha": "CAPTCHA",
+    "crowdsec": "CrowdSec",
     "pageArmor": "Page Protect",
     "apiArmor": "API Armor",
     "redirects": "Redirects & Rewrites",

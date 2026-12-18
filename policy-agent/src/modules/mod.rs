@@ -8,6 +8,7 @@
 pub mod armor;
 pub mod bans;
 pub mod captcha;
+pub mod crowdsec;
 pub mod debug;
 pub mod error_pages;
 pub mod events;

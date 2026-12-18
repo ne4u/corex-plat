@@ -87,6 +87,13 @@ const FIELD_GROUPS = [
     ],
   },
   {
+    labelKey: 'riskScoring.fieldGroups.crowdsec',
+    fields: [
+      'crowdsec.matched', 'crowdsec.decision', 'crowdsec.scenario',
+      'crowdsec.origin', 'crowdsec.score', 'crowdsec.score_source',
+    ],
+  },
+  {
     labelKey: 'riskScoring.fieldGroups.request',
     fields: [
       'http.request.method', 'http.request.uri.path', 'http.request.uri',
@@ -176,10 +183,12 @@ const BOOL_FIELDS = new Set([
   'http.request.keep_alive',
   'http.request.geo_lang_mismatch', 'http.request.geoip.timezone_mismatch',
   'graphql.valid', 'api.schema_valid', 'auth.valid', 'api.profile_anomaly',
+  'crowdsec.matched',
 ])
 
 const NUMERIC_FIELDS = new Set([
   'risk.score',
+  'crowdsec.score',
   'ip.geoip.latitude', 'ip.geoip.longitude',
   'ip.beacon_trusted',
   'http.response.status_code',

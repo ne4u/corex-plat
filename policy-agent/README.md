@@ -17,14 +17,18 @@ src/agent.rs     AgentHandler pipeline: bans → rules → rate limits → armor
 src/config.rs    PolicyBundle schema (written by backend services/policy_agent.py)
 src/modules/     bans, lists, geoip, rules, ratelimit, waf, events
 crates/          api-armor crates (Phase 2)
-vendor/xngin-rs  XNAP Rust SDK (Dockerfile clones ne4u/nginx-xngin here)
+vendor/xngin-rs  XNAP Rust SDK (vendored from ne4u/nginx-xngin agents/rust)
 ```
+
+The image build `COPY`s `vendor/` as-is — it does not re-clone upstream.
+`vendor/xngin-rs` carries a small coreX-local patch (`ControlSender` /
+`on_connect` for ban pushes); see `vendor/xngin-rs/UPSTREAM.md` for the
+pinned commit and how to refresh.
 
 ## Local dev
 
 ```sh
-git clone https://github.com/ne4u/nginx-xngin /tmp/xngin && \
-  mkdir -p vendor && cp -r /tmp/xngin/agents/rust vendor/xngin-rs
+# vendor/xngin-rs is already committed; only refresh when bumping XNGIN_REF
 cargo build
 cargo run -- --listen unix:/tmp/policy.sock --config /dev/null
 ```

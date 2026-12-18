@@ -6,6 +6,8 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 pub const VERSION: u32 = 2;
 /// Default `max-frame-size` (SPEC.md §3).
 pub const DEFAULT_MAX_FRAME: u32 = 16384;
+/// Smallest `max-frame-size` the engine negotiates (SPEC.md §5).
+pub(crate) const MIN_MAX_FRAME: u32 = 1024;
 /// Deepest KVL nesting a decoder accepts (SPEC.md §3.2); a payload's
 /// KVL value is level 1. Bounds the decoder's recursion.
 pub const MAX_KVL_DEPTH: usize = 32;
@@ -435,6 +437,13 @@ fn varint_len(mut v: u64) -> usize {
 /// Bytes of the longest varint (a `u64`).
 const MAX_VARINT_LEN: usize = 10;
 
+/// The `frame-len` of a frame with this sid, fid and payload length, as
+/// the engine measures it against `max-frame-size`: the bytes after the
+/// length varint (SPEC §3).
+pub(crate) fn frame_len(sid: u64, fid: u64, payload_len: usize) -> usize {
+    1 + 4 + varint_len(sid) + varint_len(fid) + payload_len
+}
+
 /// Append one marshaled frame to `out` in a single pass (the frame
 /// length is computed up front instead of encoding into a temp body).
 pub(crate) fn encode_frame_into(
@@ -445,7 +454,7 @@ pub(crate) fn encode_frame_into(
     fid: u64,
     payload: &[u8],
 ) {
-    let flen = 1 + 4 + varint_len(sid) + varint_len(fid) + payload.len();
+    let flen = frame_len(sid, fid, payload.len());
     // the length varint, then the frame
     out.reserve(MAX_VARINT_LEN + flen);
     enc_varint(out, flen as u64);

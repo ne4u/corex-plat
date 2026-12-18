@@ -2613,6 +2613,10 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
     lines += [
         "xngin_enable  on;",
         "xngin_group   policy;",
+        # IP-scoped verdict cache — matches policy-agent cache-drop keys
+        # (raw $binary_remote_addr). Rate-limit / reputation denies opt in
+        # via Verdict.cache_ttl; allows with vars stay uncached.
+        "xngin_cache_key  $binary_remote_addr;",
     ]
     if _tarpit_rate_limits_enabled(db, listener.id):
         # xngin's 50ms default would fail the stream long before the
@@ -2625,8 +2629,13 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
     # response-phase consumer / body inspector.
     if ctx.listener_needs_body_inspect(listener):
         lines.append("xngin_body_inspect  on;")
+        # Raise capture caps so streamed req-body replacements (mask
+        # detokenize) and held response transforms fit; SDK body_stream
+        # still chunks the XNAP frames. Defaults are 64k.
+        lines.append("xngin_body_max  1m;")
     if ctx.listener_needs_response_hook(listener):
         lines.append("xngin_response  on;")
+        lines.append("xngin_res_body_max  1m;")
 
     # TLS
     if listener.ssl_enabled:
@@ -2857,6 +2866,21 @@ def generate_xngin_group() -> str:
     ]))
 
 
+def generate_xngin_http() -> str:
+    """http-context xngin globals: verdict cache + shared ban stores.
+
+    `xngin_cache_zone` is required for agent `cache-ttl` verdicts to stick.
+    Cache keys are `$binary_remote_addr` (set per listener) so a ban-ip /
+    cache-drop can evict by the same raw bytes the agent pushes.
+    Shared ban zones keep CONTROL bans coherent across workers (Compose HA).
+    """
+    return "\n".join([
+        "xngin_cache_zone  policy_verdicts:8m;",
+        "xngin_ip_bans     shared:xngin_bans:1m;",
+        "xngin_ja4_bans    shared:xngin_bans:1m;",
+    ])
+
+
 def generate_status_server(ctx: _GenCtx, db: Session) -> str:
     """Status/api endpoint on :8404 — parity with the HAProxy stats
     listener + prometheus exporter. The /_purge/<zone> locations serve
@@ -3029,6 +3053,7 @@ def generate_http_section(db: Session) -> str:
         _resolver_directive(),
         "",
         generate_xngin_group(),
+        generate_xngin_http(),
         "",
         generate_upstreams(db),
         "",

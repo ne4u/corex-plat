@@ -8,8 +8,9 @@ license = "Apache-2.0"
 
 [dependencies]
 # XNAP agent SDK — vendored from ne4u/nginx-xngin agents/rust (the repo has
-# no root workspace, so a git dep can't point at the subdir; the Dockerfile
-# clones it into vendor/ and local dev should do the same).
+# no root workspace, so a git dep can't point at the subdir). Refresh from
+# upstream into vendor/xngin-rs and keep the coreX ControlSender patch;
+# see vendor/xngin-rs/UPSTREAM.md for the pinned commit.
 xngin-rs = { path = "vendor/xngin-rs" }
 
 # Pure-Rust ModSecurity/SecLang engine — runs the stock OWASP CRS, no FFI.
@@ -50,6 +51,9 @@ rustls = "0.23.48"
 # was introduced, and the exact pin prevents an accidental `cargo update`
 # from adopting it before that vetting window closes.
 redis = { version = "=1.8.3", default-features = false, features = ["tokio-comp", "sentinel", "script"] }
+
+# CrowdSec LAPI stream + CTI smoke lookups (rustls to match existing TLS stack).
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 
 # Phase 2+: valkey client (captcha ctx + shared rate state)
 

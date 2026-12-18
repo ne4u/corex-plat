@@ -1385,7 +1385,8 @@
       "auth": "प्रमाणीकरण",
       "profiling": "प्रोफाइलिंग",
       "response": "प्रतिक्रिया",
-      "risk": "Risk"
+      "risk": "Risk",
+      "crowdsec": "CrowdSec"
     }
   },
   "waf": {
@@ -2623,6 +2624,7 @@
       "features": "सुविधाएँ",
       "snapshots": "स्नैपशॉट",
       "tables": "स्टिक टेबल्स",
+      "policyAgent": "पॉलिसी एजेंट",
       "valkey": "Valkey",
       "ha": "उच्च उपलब्धता"
     }
@@ -3197,6 +3199,15 @@
       "savedMsg": "विश्वसनीय सूचियां सहेजी गईं।",
       "clearedMsg": "Trusted source lists cleared — restore is now ungated.",
       "saveFailed": "Failed to save trusted source lists."
+    },
+    "crowdsec": {
+      "title": "CrowdSec",
+      "description": "CrowdSec एकीकरण UI सक्षम या अक्षम करें। सक्षम होने पर नेविगेशन मेनू में CrowdSec पृष्ठ दिखता है ताकि बाहरी LAPI/CTI से जुड़ सकें और सुरक्षा नियमों व जोखिम स्कोरिंग में crowdsec.* सिग्नल उपयोग कर सकें। इस फ़्लैग को बदलने के बाद कॉन्फ़िगरेशन लागू करें।",
+      "enable": "CrowdSec सक्षम करें",
+      "save": "सहेजें",
+      "enabledMsg": "CrowdSec सुविधा सक्षम।",
+      "disabledMsg": "CrowdSec सुविधा अक्षम।",
+      "saveFailed": "CrowdSec सुविधा सेटिंग सहेजने में विफल।"
     }
   },
   "riskScoring": {
@@ -3214,6 +3225,9 @@
       "list": "List-based",
       "trust": "Trust",
       "custom": "Custom"
+    },
+    "fieldGroups": {
+      "crowdsec": "CrowdSec"
     }
   },
   "ssllabs": {
@@ -3394,5 +3408,109 @@
       "value": "निर्देश के लिए तर्क या मान; बूलियन या केवल-डिफ़ॉल्ट विकल्पों के लिए खाली छोड़ें।",
       "enabled": "Turn this advanced option on or off in the generated Angie configuration."
     }
+  },
+  "crowdsec": {
+    "title": "CrowdSec",
+    "subtitle": "CrowdSec निर्णयों को सुरक्षा नियमों और जोखिम स्कोरिंग में सिग्नल के रूप में उपयोग करें — स्वचालित प्रतिबंध के रूप में नहीं।",
+    "tabs": {
+      "settings": "सेटिंग्स",
+      "status": "स्थिति",
+      "decisions": "निर्णय"
+    },
+    "settings": {
+      "help": "बाहरी CrowdSec LAPI से कनेक्ट करें। निर्णय नियमों के लिए crowdsec.* फ़ील्ड भरते हैं। CTI API कुंजी होने पर crowdsec.score लाइव प्रतिष्ठा उपयोग करता है; अन्यथा निर्णय प्रकार से सिंथेटिक स्कोर निकलता है।",
+      "enabled": "CrowdSec एकीकरण सक्षम करें",
+      "lapiUrl": "LAPI URL",
+      "apiKey": "LAPI बाउंसर API कुंजी",
+      "tlsVerify": "LAPI TLS प्रमाणपत्र सत्यापित करें",
+      "scopes": "निर्णय स्कोप",
+      "secretConfigured": "कॉन्फ़िगर — बदलने के लिए नया मान दर्ज करें",
+      "secretPlaceholder": "बाउंसर API कुंजी",
+      "ctiTitle": "CrowdSec CTI (वैकल्पिक)",
+      "ctiHelp": "CTI API कुंजी सेट होने पर crowdsec.score CTI प्रतिष्ठा (कैश्ड) से आता है। बिना इसके स्कोर LAPI निर्णयों से सिंथेटिक होता है।",
+      "ctiEnabled": "crowdsec.score के लिए CTI प्रतिष्ठा उपयोग करें",
+      "ctiApiKey": "CTI API कुंजी",
+      "saved": "CrowdSec सेटिंग्स सहेजी गईं — पॉलिसी एजेंट पर भेजने के लिए कॉन्फ़िगरेशन लागू करें",
+      "testLapi": "LAPI परीक्षण",
+      "testCti": "CTI परीक्षण",
+      "testing": "परीक्षण हो रहा है…",
+      "testOk": "LAPI कनेक्शन सफल",
+      "testFailed": "LAPI कनेक्शन विफल",
+      "testCtiOk": "CTI कनेक्शन सफल (नमूना स्कोर {{score}})",
+      "testCtiFailed": "CTI कनेक्शन विफल"
+    },
+    "status": {
+      "help": "पॉलिसी एजेंट से लाइव सिंक स्थिति। CrowdSec सक्षम और कॉन्फ़िगरेशन लागू होना आवश्यक है।",
+      "enabled": "सक्षम",
+      "poller": "LAPI पोलर",
+      "running": "चल रहा है",
+      "stopped": "रुका हुआ",
+      "lastSync": "अंतिम सफल सिंक",
+      "never": "कभी नहीं",
+      "decisions": "सक्रिय निर्णय",
+      "cti": "CTI सक्षम",
+      "ctiCache": "CTI कैश प्रविष्टियाँ",
+      "lapiError": "LAPI त्रुटि",
+      "ctiError": "CTI त्रुटि"
+    },
+    "decisions": {
+      "help": "crowdsec.* मैच फ़ील्ड के रूप में उपलब्ध कैश्ड LAPI निर्णय।",
+      "value": "मान",
+      "scope": "स्कोप",
+      "type": "प्रकार",
+      "scenario": "परिदृश्य",
+      "origin": "मूल",
+      "ttl": "TTL",
+      "empty": "अभी तक कोई निर्णय कैश नहीं हुआ।"
+    }
+  },
+  "systemPolicyAgent": {
+    "title": "पॉलिसी एजेंट",
+    "description": "XNAP पॉलिसी एजेंट के लाइव डिबग आँकड़े — बंडल लोड, बैन/रेट टेबल, सक्रिय जाँच और प्रोटोकॉल काउंटर। बैन और रेट-लिमिट कुंजी विवरण Stick Tables (agent:*) में।",
+    "autoRefresh": "ऑटो-रिफ़्रेश",
+    "unavailable": "पॉलिसी एजेंट डिबग API पहुँच योग्य नहीं है",
+    "online": "ऑनलाइन",
+    "overview": "अवलोकन",
+    "bundleVersion": "बंडल संस्करण",
+    "uptime": "अपटाइम",
+    "controlPushers": "CONTROL पुशर",
+    "rateLimitKeys": "रेट-लिमिट कुंजियाँ",
+    "banIps": "प्रतिबंधित IP",
+    "banJa4s": "प्रतिबंधित JA4",
+    "banKeys": "बैन कुंजियाँ",
+    "bootId": "Boot ID",
+    "xnapStats": "XNAP लिसनर",
+    "xnapPending": "XNAP आँकड़े अभी संलग्न नहीं (एजेंट अभी शुरू हो रहा है)।",
+    "connsOpen": "खुले कनेक्शन",
+    "connsAccepted": "स्वीकृत कनेक्शन",
+    "requestsOpen": "खुले अनुरोध",
+    "requests": "अनुरोध",
+    "tapsOpen": "खुले टैप",
+    "taps": "टैप",
+    "tapsSkipped": "छोड़े गए टैप",
+    "oversizeVerdicts": "अत्यधिक बड़े वर्डिक्ट",
+    "acceptErrors": "Accept त्रुटियाँ",
+    "protocolErrors": "प्रोटोकॉल त्रुटियाँ",
+    "notifyErrors": "NOTIFY त्रुटियाँ",
+    "tlsErrors": "TLS त्रुटियाँ",
+    "bundle": "लोडेड बंडल",
+    "securityRules": "सुरक्षा नियम",
+    "rateLimits": "रेट लिमिट",
+    "wafProfiles": "WAF प्रोफ़ाइल",
+    "lists": "सूचियाँ",
+    "healthChecks": "हेल्थ चेक",
+    "cspPolicies": "CSP नीतियाँ",
+    "activeChecks": "सक्रिय जाँच",
+    "checksTotal": "कुल",
+    "checksUp": "Up",
+    "checksDown": "Down",
+    "server": "सर्वर",
+    "status": "स्थिति",
+    "failStreak": "असफलता श्रृंखला",
+    "lastError": "अंतिम त्रुटि",
+    "up": "up",
+    "down": "down",
+    "sharedState": "साझा स्थिति",
+    "tablesHint": "व्यक्तिगत बैन, रेट-लिमिट और बीकन-ट्रस्ट प्रविष्टियाँ सिस्टम → Stick Tables (agent:bans, agent:rate_limits, agent:beacon_trust) में देखें।"
   }
 }

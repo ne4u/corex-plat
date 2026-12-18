@@ -1,7 +1,7 @@
 # policy-agent image — unified XNAP decision agent (replaces coraza-spoa).
-# Must be pinned to the SAME XNGIN_REF as angie/Dockerfile so the XNAP
-# protocol version on both ends stays in lockstep.
-ARG XNGIN_REF=main
+# Keep XNGIN_REF on the same commit as angie/Dockerfile and
+# vendor/xngin-rs/UPSTREAM.md so the XNAP protocol stays in lockstep.
+ARG XNGIN_REF=4a1f7090f0a558d029f4f5d3dcc55da3dac9a432
 
 FROM rust:1.94-bookworm AS build
 ARG XNGIN_REF

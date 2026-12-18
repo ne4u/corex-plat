@@ -572,6 +572,17 @@ export const cache = {
   reorderRules: (backendId: number, ruleIds: number[]) => api.post(`/cache/configs/${backendId}/rules/reorder`, { rule_ids: ruleIds }),
 }
 
+export const crowdsec = {
+  settings: {
+    get: () => api.get('/crowdsec/settings'),
+    update: (data: Record<string, unknown>) => api.put('/crowdsec/settings', data),
+  },
+  test: (data?: Record<string, unknown>) => api.post('/crowdsec/test', data || {}),
+  testCti: (data?: Record<string, unknown>) => api.post('/crowdsec/test-cti', data || {}),
+  status: () => api.get('/crowdsec/status'),
+  decisions: () => api.get('/crowdsec/decisions'),
+}
+
 export const captcha = {
   settings: {
     get: () => api.get('/captcha/settings'),
@@ -793,6 +804,10 @@ export const stickTables = {
   clearAll: (name: string) => api.delete(`/haproxy/tables/${encodeURIComponent(name)}`),
   clearEntry: (name: string, key: string) =>
     api.delete(`/haproxy/tables/${encodeURIComponent(name)}/entries/${encodeURIComponent(key)}`),
+}
+
+export const policyAgentDebug = {
+  overview: () => api.get('/system/policy-agent'),
 }
 
 export const valkey = {

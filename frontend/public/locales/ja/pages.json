@@ -1385,7 +1385,8 @@
       "auth": "認証",
       "profiling": "プロファイリング",
       "response": "レスポンス",
-      "risk": "Risk"
+      "risk": "Risk",
+      "crowdsec": "CrowdSec"
     }
   },
   "waf": {
@@ -2623,6 +2624,7 @@
       "features": "機能フラグ",
       "snapshots": "スナップショット",
       "tables": "スティックテーブル",
+      "policyAgent": "ポリシーエージェント",
       "valkey": "Valkey",
       "ha": "高可用性"
     }
@@ -3197,6 +3199,15 @@
       "savedMsg": "信頼リストが保存されました。",
       "clearedMsg": "Trusted source lists cleared — restore is now ungated.",
       "saveFailed": "Failed to save trusted source lists."
+    },
+    "crowdsec": {
+      "title": "CrowdSec",
+      "description": "CrowdSec 連携 UI を有効または無効にします。有効にすると、外部 LAPI/CTI への接続とセキュリティルール／リスクスコアでの crowdsec.* シグナル利用のため、ナビゲーションに CrowdSec ページが表示されます。このフラグ変更後は設定を適用してください。",
+      "enable": "CrowdSec を有効化",
+      "save": "保存",
+      "enabledMsg": "CrowdSec 機能を有効にしました。",
+      "disabledMsg": "CrowdSec 機能を無効にしました。",
+      "saveFailed": "CrowdSec 機能設定の保存に失敗しました。"
     }
   },
   "riskScoring": {
@@ -3214,6 +3225,9 @@
       "list": "List-based",
       "trust": "Trust",
       "custom": "Custom"
+    },
+    "fieldGroups": {
+      "crowdsec": "CrowdSec"
     }
   },
   "ssllabs": {
@@ -3394,5 +3408,109 @@
       "value": "ディレクティブの引数または値; ブールまたはデフォルトのみのオプションの場合は空のままにします。",
       "enabled": "Turn this advanced option on or off in the generated Angie configuration."
     }
+  },
+  "crowdsec": {
+    "title": "CrowdSec",
+    "subtitle": "CrowdSec の判定をセキュリティルールとリスクスコアのシグナルとして使用します — 自動バンではありません。",
+    "tabs": {
+      "settings": "設定",
+      "status": "ステータス",
+      "decisions": "判定"
+    },
+    "settings": {
+      "help": "外部の CrowdSec LAPI に接続します。判定はルール用の crowdsec.* フィールドに反映されます。CTI API キーがある場合、crowdsec.score はライブレピュテーションを使用し、ない場合は判定タイプから合成スコアを導出します。",
+      "enabled": "CrowdSec 連携を有効化",
+      "lapiUrl": "LAPI URL",
+      "apiKey": "LAPI バウンサー API キー",
+      "tlsVerify": "LAPI TLS 証明書を検証",
+      "scopes": "判定スコープ",
+      "secretConfigured": "設定済み — 置き換えるには新しい値を入力",
+      "secretPlaceholder": "バウンサー API キー",
+      "ctiTitle": "CrowdSec CTI（任意）",
+      "ctiHelp": "CTI API キーを設定すると、crowdsec.score は CTI レピュテーション（キャッシュ）から取得されます。未設定の場合は LAPI 判定から合成されます。",
+      "ctiEnabled": "crowdsec.score に CTI レピュテーションを使用",
+      "ctiApiKey": "CTI API キー",
+      "saved": "CrowdSec 設定を保存しました — ポリシーエージェントへ反映するには設定を適用してください",
+      "testLapi": "LAPI をテスト",
+      "testCti": "CTI をテスト",
+      "testing": "テスト中…",
+      "testOk": "LAPI 接続に成功しました",
+      "testFailed": "LAPI 接続に失敗しました",
+      "testCtiOk": "CTI 接続に成功しました（サンプルスコア {{score}}）",
+      "testCtiFailed": "CTI 接続に失敗しました"
+    },
+    "status": {
+      "help": "ポリシーエージェントからのライブ同期状態です。CrowdSec の有効化と設定の適用が必要です。",
+      "enabled": "有効",
+      "poller": "LAPI ポーラー",
+      "running": "実行中",
+      "stopped": "停止",
+      "lastSync": "最後の成功同期",
+      "never": "なし",
+      "decisions": "アクティブな判定",
+      "cti": "CTI 有効",
+      "ctiCache": "CTI キャッシュ件数",
+      "lapiError": "LAPI エラー",
+      "ctiError": "CTI エラー"
+    },
+    "decisions": {
+      "help": "crowdsec.* マッチフィールドとして利用可能なキャッシュ済み LAPI 判定。",
+      "value": "値",
+      "scope": "スコープ",
+      "type": "タイプ",
+      "scenario": "シナリオ",
+      "origin": "オリジン",
+      "ttl": "TTL",
+      "empty": "まだキャッシュされた判定はありません。"
+    }
+  },
+  "systemPolicyAgent": {
+    "title": "ポリシーエージェント",
+    "description": "XNAP ポリシーエージェントのライブデバッグ統計 — バンドル読み込み、バン／レートテーブル、アクティブチェック、プロトコルカウンタ。バンとレート制限キーの詳細は Stick Tables（agent:*）にあります。",
+    "autoRefresh": "自動更新",
+    "unavailable": "ポリシーエージェントのデバッグ API に到達できません",
+    "online": "オンライン",
+    "overview": "概要",
+    "bundleVersion": "バンドルバージョン",
+    "uptime": "稼働時間",
+    "controlPushers": "CONTROL プッシャー",
+    "rateLimitKeys": "レート制限キー",
+    "banIps": "禁止 IP",
+    "banJa4s": "禁止 JA4",
+    "banKeys": "バンキー",
+    "bootId": "Boot ID",
+    "xnapStats": "XNAP リスナー",
+    "xnapPending": "XNAP 統計はまだ未接続です（エージェント起動中）。",
+    "connsOpen": "オープン接続",
+    "connsAccepted": "受付接続",
+    "requestsOpen": "オープンリクエスト",
+    "requests": "リクエスト",
+    "tapsOpen": "オープンタップ",
+    "taps": "タップ",
+    "tapsSkipped": "スキップしたタップ",
+    "oversizeVerdicts": "過大なバーディクト",
+    "acceptErrors": "Accept エラー",
+    "protocolErrors": "プロトコルエラー",
+    "notifyErrors": "NOTIFY エラー",
+    "tlsErrors": "TLS エラー",
+    "bundle": "読み込み済みバンドル",
+    "securityRules": "セキュリティルール",
+    "rateLimits": "レート制限",
+    "wafProfiles": "WAF プロファイル",
+    "lists": "リスト",
+    "healthChecks": "ヘルスチェック",
+    "cspPolicies": "CSP ポリシー",
+    "activeChecks": "アクティブチェック",
+    "checksTotal": "合計",
+    "checksUp": "Up",
+    "checksDown": "Down",
+    "server": "サーバー",
+    "status": "ステータス",
+    "failStreak": "連続失敗",
+    "lastError": "最後のエラー",
+    "up": "up",
+    "down": "down",
+    "sharedState": "共有状態",
+    "tablesHint": "個々のバン、レート制限、ビーコン信頼エントリは システム → Stick Tables（agent:bans、agent:rate_limits、agent:beacon_trust）で確認できます。"
   }
 }

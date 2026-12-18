@@ -1385,7 +1385,8 @@
       "auth": "Аутентификация",
       "profiling": "Профилирование",
       "response": "Ответ",
-      "risk": "Risk"
+      "risk": "Risk",
+      "crowdsec": "CrowdSec"
     }
   },
   "waf": {
@@ -2623,6 +2624,7 @@
       "features": "Функции",
       "snapshots": "Снимки",
       "tables": "Stick-таблицы",
+      "policyAgent": "Агент политик",
       "valkey": "Valkey",
       "ha": "Высокая доступность"
     }
@@ -3197,6 +3199,15 @@
       "savedMsg": "Доверенные списки сохранены.",
       "clearedMsg": "Доверенные списки очищены — восстановление без защиты.",
       "saveFailed": "Не удалось сохранить доверенные списки."
+    },
+    "crowdsec": {
+      "title": "CrowdSec",
+      "description": "Включите или отключите интерфейс интеграции CrowdSec. При включении страница CrowdSec появляется в меню навигации для подключения внешнего LAPI/CTI и использования сигналов crowdsec.* в правилах безопасности и оценке риска. Примените конфигурацию после изменения этого флага.",
+      "enable": "Включить CrowdSec",
+      "save": "Сохранить",
+      "enabledMsg": "Функция CrowdSec включена.",
+      "disabledMsg": "Функция CrowdSec отключена.",
+      "saveFailed": "Не удалось сохранить настройку функции CrowdSec."
     }
   },
   "riskScoring": {
@@ -3214,6 +3225,9 @@
       "list": "List-based",
       "trust": "Trust",
       "custom": "Custom"
+    },
+    "fieldGroups": {
+      "crowdsec": "CrowdSec"
     }
   },
   "ssllabs": {
@@ -3394,5 +3408,109 @@
       "value": "Аргумент или значение для директивы; оставьте пустым для булевых опций или опций только по умолчанию.",
       "enabled": "Включить/выключить эту опцию в конфигурации."
     }
+  },
+  "crowdsec": {
+    "title": "CrowdSec",
+    "subtitle": "Используйте решения CrowdSec как сигналы в правилах безопасности и оценке риска — не как автоматические блокировки.",
+    "tabs": {
+      "settings": "Настройки",
+      "status": "Состояние",
+      "decisions": "Решения"
+    },
+    "settings": {
+      "help": "Подключитесь к внешнему CrowdSec LAPI. Решения заполняют поля crowdsec.* для правил. С ключом CTI API crowdsec.score использует живую репутацию; иначе синтетический балл выводится из типа решения.",
+      "enabled": "Включить интеграцию CrowdSec",
+      "lapiUrl": "URL LAPI",
+      "apiKey": "API-ключ LAPI-баунсера",
+      "tlsVerify": "Проверять TLS-сертификат LAPI",
+      "scopes": "Области решений",
+      "secretConfigured": "Настроено — введите новое значение для замены",
+      "secretPlaceholder": "API-ключ баунсера",
+      "ctiTitle": "CrowdSec CTI (необязательно)",
+      "ctiHelp": "При наличии ключа CTI API crowdsec.score берётся из репутации CTI (с кэшем). Без него балл синтетический из решений LAPI.",
+      "ctiEnabled": "Использовать репутацию CTI для crowdsec.score",
+      "ctiApiKey": "API-ключ CTI",
+      "saved": "Настройки CrowdSec сохранены — примените конфигурацию, чтобы отправить их агенту политик",
+      "testLapi": "Проверить LAPI",
+      "testCti": "Проверить CTI",
+      "testing": "Проверка…",
+      "testOk": "Подключение к LAPI успешно",
+      "testFailed": "Не удалось подключиться к LAPI",
+      "testCtiOk": "Подключение к CTI успешно (примерный балл {{score}})",
+      "testCtiFailed": "Не удалось подключиться к CTI"
+    },
+    "status": {
+      "help": "Состояние синхронизации агента политик в реальном времени. Требуется включённый CrowdSec и применённая конфигурация.",
+      "enabled": "Включено",
+      "poller": "Опрос LAPI",
+      "running": "Работает",
+      "stopped": "Остановлен",
+      "lastSync": "Последняя успешная синхронизация",
+      "never": "Никогда",
+      "decisions": "Активные решения",
+      "cti": "CTI включён",
+      "ctiCache": "Записи кэша CTI",
+      "lapiError": "Ошибка LAPI",
+      "ctiError": "Ошибка CTI"
+    },
+    "decisions": {
+      "help": "Кэшированные решения LAPI, доступные как поля crowdsec.*.",
+      "value": "Значение",
+      "scope": "Область",
+      "type": "Тип",
+      "scenario": "Сценарий",
+      "origin": "Источник",
+      "ttl": "TTL",
+      "empty": "Решения пока не закэшированы."
+    }
+  },
+  "systemPolicyAgent": {
+    "title": "Агент политик",
+    "description": "Живая отладочная статистика агента политик XNAP — загрузка бандла, таблицы банов/лимитов, активные проверки и счётчики протокола. Подробности ключей банов и rate-limit — в Stick Tables (agent:*).",
+    "autoRefresh": "Автообновление",
+    "unavailable": "Отладочный API агента политик недоступен",
+    "online": "В сети",
+    "overview": "Обзор",
+    "bundleVersion": "Версия бандла",
+    "uptime": "Аптайм",
+    "controlPushers": "CONTROL-пушеры",
+    "rateLimitKeys": "Ключи rate-limit",
+    "banIps": "Заблокированные IP",
+    "banJa4s": "Заблокированные JA4",
+    "banKeys": "Ключи банов",
+    "bootId": "Boot ID",
+    "xnapStats": "XNAP-слушатель",
+    "xnapPending": "Статистика XNAP ещё не подключена (агент ещё запускается).",
+    "connsOpen": "Открытые соединения",
+    "connsAccepted": "Принятые соединения",
+    "requestsOpen": "Открытые запросы",
+    "requests": "Запросы",
+    "tapsOpen": "Открытые taps",
+    "taps": "Taps",
+    "tapsSkipped": "Пропущенные taps",
+    "oversizeVerdicts": "Слишком большие вердикты",
+    "acceptErrors": "Ошибки accept",
+    "protocolErrors": "Ошибки протокола",
+    "notifyErrors": "Ошибки NOTIFY",
+    "tlsErrors": "Ошибки TLS",
+    "bundle": "Загруженный бандл",
+    "securityRules": "Правила безопасности",
+    "rateLimits": "Лимиты скорости",
+    "wafProfiles": "Профили WAF",
+    "lists": "Списки",
+    "healthChecks": "Проверки работоспособности",
+    "cspPolicies": "Политики CSP",
+    "activeChecks": "Активные проверки",
+    "checksTotal": "Всего",
+    "checksUp": "Up",
+    "checksDown": "Down",
+    "server": "Сервер",
+    "status": "Состояние",
+    "failStreak": "Серия сбоев",
+    "lastError": "Последняя ошибка",
+    "up": "up",
+    "down": "down",
+    "sharedState": "Общее состояние",
+    "tablesHint": "Просматривайте отдельные записи банов, rate-limit и beacon-trust в Система → Stick Tables (agent:bans, agent:rate_limits, agent:beacon_trust)."
   }
 }

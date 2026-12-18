@@ -24,7 +24,8 @@
     "auditLogs": "سجلات التدقيق",
     "system": "النظام",
     "mcpGateway": "بوابة MCP",
-    "riskScoring": "Risk Scoring"
+    "riskScoring": "Risk Scoring",
+    "crowdsec": "CrowdSec"
   },
   "unapplied": {
     "title": "تغييرات التكوين غير المطبّقة",

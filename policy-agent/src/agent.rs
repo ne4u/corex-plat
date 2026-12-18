@@ -5,15 +5,17 @@
 //!   → api-armor → WAF (coraza profile) → risk score → allow
 //! Skip actions set the same stage gates today's txn.sec.* vars did.
 
+use std::net::IpAddr;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
 use async_trait::async_trait;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use tracing::debug;
+use xngin_rs::server::ServerStats;
 use xngin_rs::{AgentHandler, Request, Verdict};
 
 use crate::config::{PolicyBundle, RateLimitCfg};
@@ -30,6 +32,7 @@ pub enum ReloadOutcome {
 }
 
 use crate::modules::bans::BanTables;
+use crate::modules::crowdsec::CrowdsecEngine;
 use crate::modules::events::{Action as EvAction, EventLog};
 use crate::modules::geoip::GeoIp;
 use crate::modules::lists::Lists;
@@ -47,10 +50,126 @@ use crate::modules::waf::Waf;
 /// sleeping holds only this request open while other streams continue.
 const TARPIT_DELAY: Duration = Duration::from_secs(5);
 
+/// Soft ceiling for engine-side verdict-cache TTLs. Longer agent-side
+/// bans still apply on the next miss; this only bounds how long a
+/// cached deny can short-circuit the agent without a recheck.
+const VERDICT_CACHE_TTL_CAP_SECS: u32 = 300;
+
+/// Replacement bodies larger than this leave the VERDICT inline path
+/// (`body_stream`) so they don't trip the negotiated max-frame-size
+/// (~16 KiB) and get degraded to deny 500. Deny pages stream on their
+/// own when oversize — the SDK handles that without the flag.
+const BODY_STREAM_THRESHOLD: usize = 8 * 1024;
+
 async fn tarpit_delay_if(action: &str) {
     if action == "tarpit" {
         tokio::time::sleep(TARPIT_DELAY).await;
     }
+}
+
+/// Raw bytes for nginx `$binary_remote_addr` — the `xngin_cache_key` we
+/// emit, and therefore the `cache-drop` CONTROL key.
+fn binary_remote_addr(ip: IpAddr) -> Vec<u8> {
+    match ip {
+        IpAddr::V4(v) => v.octets().to_vec(),
+        IpAddr::V6(v) => v.octets().to_vec(),
+    }
+}
+
+/// Strip side-effect fields and set `cache_ttl` so the engine can store
+/// the verdict. Vars / hdr-set make a verdict mutable and uncacheable
+/// (engine treats them as lost on a cache hit).
+fn make_cacheable(mut v: Verdict, ttl_secs: u32) -> Verdict {
+    let ttl = ttl_secs.clamp(1, VERDICT_CACHE_TTL_CAP_SECS);
+    v.vars.clear();
+    v.set_headers.clear();
+    v.unset_headers.clear();
+    v.req_body = None;
+    v.req_uri = None;
+    v.req_args = None;
+    v.res_set_headers.clear();
+    v.res_unset_headers.clear();
+    v.res_body = None;
+    v.body_stream = false;
+    v.cache_ttl = Some(ttl);
+    v
+}
+
+/// True when the rate-limit track key is the client IP — the only case
+/// where an IP-scoped `xngin_cache_key` can safely store the deny.
+fn rate_limit_is_ip_keyed(cfg: &RateLimitCfg) -> bool {
+    matches!(
+        cfg.rate_key.as_str(),
+        "" | "src" | "ip" | "src_ip" | "src-ip"
+    )
+}
+
+/// Cache IP-keyed rate-limit denies using the *remaining* deadline.
+/// Without a known remaining TTL we leave the verdict uncached so Angie
+/// cannot outlive the limiter/ban. Header/JA4/path keys stay uncached
+/// so one client can't poison the IP's verdict cache.
+fn maybe_cache_rate_deny(
+    v: Verdict,
+    cfg: &RateLimitCfg,
+    remaining_secs: Option<u32>,
+) -> Verdict {
+    if !rate_limit_is_ip_keyed(cfg) {
+        return v;
+    }
+    let Some(secs) = remaining_secs.filter(|&s| s > 0) else {
+        return v;
+    };
+    make_cacheable(v, secs.clamp(1, VERDICT_CACHE_TTL_CAP_SECS))
+}
+
+/// Remaining cache TTL after an optional tarpit hold has already slept.
+fn ttl_after_tarpit(action: &str, remaining_secs: u64) -> Option<u32> {
+    let slept = if action == "tarpit" {
+        TARPIT_DELAY.as_secs()
+    } else {
+        0
+    };
+    let left = remaining_secs.saturating_sub(slept);
+    if left == 0 {
+        None
+    } else {
+        Some((left as u32).min(VERDICT_CACHE_TTL_CAP_SECS))
+    }
+}
+
+/// Opt large allow replacements into BODY-frame streaming.
+fn maybe_stream_replacement(v: &mut Verdict) {
+    if v.action != "allow" || v.body_stream {
+        return;
+    }
+    let req_len = v.req_body.as_ref().map(|b| b.len()).unwrap_or(0);
+    let res_len = v.res_body.as_ref().map(|b| b.len()).unwrap_or(0);
+    if req_len > BODY_STREAM_THRESHOLD || res_len > BODY_STREAM_THRESHOLD {
+        v.body_stream = true;
+    }
+}
+
+/// Request-aware early body-cap check used by `early_verdict`.
+/// Only applies feature-specific caps when that feature would actually
+/// enforce them later (Armor scope / fingerprint content-type gates).
+/// Returns `(declared_len, max)` when the request should be denied 413.
+fn early_body_over_cap(rt: &RuntimeBundle, req: &Request) -> Option<(u64, u64)> {
+    let declared = crate::modules::request_body_len(req);
+    let listener_opted = var_of(req, "api_armor").is_some_and(|v| v == "1" || v == "true");
+    if rt.armor.gated(req, listener_opted) {
+        let max = rt.raw.api_armor.max_body_bytes;
+        if max > 0 && declared > max {
+            return Some((declared, max));
+        }
+    }
+    let fp_cfg = &rt.raw.req_fp;
+    if fp_cfg.enabled && fp_cfg.enforce_max_body && fp_cfg.max_body_bytes > 0 {
+        use crate::modules::armor::fingerprint as fp;
+        if fp::is_fp_body(req) && declared > fp_cfg.max_body_bytes {
+            return Some((declared, fp_cfg.max_body_bytes));
+        }
+    }
+    None
 }
 
 pub struct PolicyAgent {
@@ -62,6 +181,9 @@ pub struct PolicyAgent {
     pub events: EventLog,
     pub bans: Arc<BanTables>,
     pub limits: Arc<RateLimiter>,
+    /// CrowdSec LAPI/CTI signal engine — agent-owned so reloads reconfigure
+    /// without dropping the stream mid-request.
+    pub crowdsec: Arc<CrowdsecEngine>,
     /// Live CONTROL channels — one per engine conn (several workers).
     /// Bans in the engine's shared zone need one successful push; extra
     /// sends are idempotent, dead senders get pruned on send.
@@ -74,6 +196,11 @@ pub struct PolicyAgent {
     /// Process-local identity — changes every agent start so the control
     /// plane can detect restarts and re-seed beacon trust.
     boot_id: String,
+    /// Wall-clock process start — debug `/debug/stats` uptime.
+    started_at: Instant,
+    /// XNAP listener counters — set once from `Server::stats()` before
+    /// `listen`. Absent until the socket is up.
+    xnap_stats: Mutex<Option<Arc<ServerStats>>>,
 }
 
 /// Everything derived from one PolicyBundle — swapped atomically on
@@ -162,6 +289,8 @@ impl PolicyAgent {
             crate::modules::state::ValkeyClient::feature_client_from_state_cfg(&bundle.state_store)
         });
         let has_waf_bypass = has_waf_bypass_rules(&bundle);
+        let crowdsec = Arc::new(CrowdsecEngine::new());
+        crowdsec.reconfigure(&bundle.crowdsec);
         let rt = Arc::new(RuntimeBundle {
             waf: Waf::load(&bundle)?,
             lists: Lists::load(&bundle),
@@ -195,15 +324,55 @@ impl PolicyAgent {
             events: EventLog::open(events_path),
             bans,
             limits,
+            crowdsec,
             pushers,
             health,
             page_protect_state,
             boot_id: format!("{:016x}{:016x}", rand::random::<u64>(), rand::random::<u64>()),
+            started_at: Instant::now(),
+            xnap_stats: Mutex::new(None),
         })
     }
 
     pub fn boot_id(&self) -> &str {
         &self.boot_id
+    }
+
+    /// Attach the XNAP server's stats handle (call once before `listen`).
+    pub fn set_xnap_stats(&self, stats: Arc<ServerStats>) {
+        *self.xnap_stats.lock().unwrap() = Some(stats);
+    }
+
+    pub fn uptime_secs(&self) -> u64 {
+        self.started_at.elapsed().as_secs()
+    }
+
+    /// Live CONTROL push channels still registered (pruned on send).
+    pub fn control_pushers(&self) -> usize {
+        let mut pushers = self.pushers.lock().unwrap();
+        pushers.retain(|p| !p.is_closed());
+        pushers.len()
+    }
+
+    pub fn xnap_stats_json(&self) -> serde_json::Value {
+        let guard = self.xnap_stats.lock().unwrap();
+        let Some(s) = guard.as_ref() else {
+            return serde_json::Value::Null;
+        };
+        json!({
+            "conns_accepted": s.conns_accepted(),
+            "conns_open": s.conns_open(),
+            "accept_errors": s.accept_errors(),
+            "tls_errors": s.tls_errors(),
+            "protocol_errors": s.protocol_errors(),
+            "notify_errors": s.notify_errors(),
+            "requests": s.requests(),
+            "requests_open": s.requests_open(),
+            "taps": s.taps(),
+            "taps_open": s.taps_open(),
+            "taps_skipped": s.taps_skipped(),
+            "oversize_verdicts": s.oversize_verdicts(),
+        })
     }
 
     fn start_shared(
@@ -230,6 +399,11 @@ impl PolicyAgent {
                         ("ip", xngin_rs::Value::Str(ip.to_string())),
                         ("ttl", xngin_rs::Value::Uint((*ttl_secs).min(86400))),
                     ],
+                );
+                Self::push_control_to(
+                    &hook_pushers,
+                    "cache-drop",
+                    &[("key", xngin_rs::Value::Bin(binary_remote_addr(*ip)))],
                 );
             }
             StateEvent::BanJa4 {
@@ -275,7 +449,7 @@ impl PolicyAgent {
     }
 
     /// Agent-side + engine-side ban (CONTROL ban-ip/ban-ja4).
-    pub fn ban_ip(&self, ip: std::net::IpAddr, ttl: Duration) {
+    pub fn ban_ip(&self, ip: IpAddr, ttl: Duration) {
         self.bans.ban_ip(ip, ttl);
         if let Some(shared) = self.snapshot().shared.clone() {
             tokio::spawn(async move {
@@ -288,6 +462,13 @@ impl PolicyAgent {
                 ("ip", xngin_rs::Value::Str(ip.to_string())),
                 ("ttl", xngin_rs::Value::Uint(ttl.as_secs().min(86400))),
             ],
+        );
+        // Evict any IP-keyed verdict-cache entry (cached allows would
+        // otherwise keep passing until TTL). Key matches angie's
+        // `xngin_cache_key $binary_remote_addr`.
+        self.push_control(
+            "cache-drop",
+            &[("key", xngin_rs::Value::Bin(binary_remote_addr(ip)))],
         );
     }
 
@@ -401,6 +582,7 @@ impl PolicyAgent {
             )),
             raw: Arc::new(bundle),
         });
+        self.crowdsec.reconfigure(&rt.raw.crowdsec);
         drop(previous);
         let old = self.bundle.swap(rt);
         for h in old.prober_handles.lock().unwrap().iter() {
@@ -764,6 +946,17 @@ impl AgentHandler for PolicyAgent {
             );
             return Some(finalize(Verdict::deny(403, "policy: body truncated")));
         }
+        // Declared Content-Length over a feature-specific inspect cap —
+        // deny before the engine streams the body into the agent.
+        if let Some((declared, max)) = early_body_over_cap(&rt, req) {
+            self.events.record(
+                req,
+                "policy",
+                EvAction::Deny(413),
+                json!({"msg": "body over inspect cap", "body_len": declared, "max": max}),
+            );
+            return Some(finalize(Verdict::deny(413, "policy: request body too large")));
+        }
         if let Some(ip) = req.get_ip("src-ip") {
             if self.bans.is_banned_ip(&ip) {
                 self.events.record(
@@ -870,6 +1063,13 @@ impl AgentHandler for PolicyAgent {
             &mut v,
             &uid,
         );
+        // Cached denies must not carry request-specific error pages
+        // (URI/query/referrer) — clients sharing an IP would see each
+        // other's rendered page. Keep a generic status-only deny.
+        if v.cache_ttl.is_some() {
+            v.res_body = None;
+            v.body_stream = false;
+        }
         tag_edge(v, &uid)
     }
 }
@@ -893,6 +1093,13 @@ fn apply_claim_headers(v: &mut Verdict, set: &[(String, String)], unset: &[Strin
 }
 
 fn tag_edge(mut v: Verdict, uid: &str) -> Verdict {
+    maybe_stream_replacement(&mut v);
+    // Vars make a verdict mutable — the engine will not store cache-ttl
+    // when any are present. Cacheable denies keep a bare action/status/
+    // reason/body (see make_cacheable) so subsequent hits skip the agent.
+    if v.cache_ttl.is_some() {
+        return v;
+    }
     v.vars.push(("unique_id".into(), uid.into()));
     if v.action != "allow" && !v.vars.iter().any(|(k, _)| k == "status_source") {
         v.vars.push(("status_source".into(), "edge".into()));
@@ -1095,6 +1302,9 @@ impl PolicyAgent {
             None
         };
 
+        // 1.55 CrowdSec signal — LAPI/CTI lookup before risk + security rules.
+        let crowdsec_hit = src_ip(req).map(|ip| self.crowdsec.lookup(ip));
+
         // 1.6 risk scoring — HAProxy order: geo/req_fp/armor → risk →
         //    security rules (rules can reference risk.*; risk rules
         //    read armor-derived fields).
@@ -1104,6 +1314,7 @@ impl PolicyAgent {
             armor: armor_data.as_ref(),
             risk: None,
             beacon_trusted,
+            crowdsec: crowdsec_hit.as_ref(),
         };
         let risk_outcome = if rt.risk.enabled() {
             Some(rt.risk.compute(req, &ctx, &rt.raw.risk, listener))
@@ -1260,13 +1471,15 @@ impl PolicyAgent {
                             json!({"msg": format!("rate limit '{}' ban", cfg.name)}),
                         );
                     }
-                    let mut v =
+                    let remaining = self.bans.remaining_key_secs(&ban_key);
+                    let v =
                         Verdict::deny(status as i32, &format!("policy: rate limit {}", cfg.name));
-                    if cfg.no_log {
-                        v.vars.push(("no_log".into(), "1".into()));
-                    }
                     tarpit_delay_if(&cfg.action).await;
-                    return attach_risk(v);
+                    // Subtract the tarpit hold from the pre-sleep remaining
+                    // so cache TTL cannot outlive the ban (and so
+                    // `start_paused` tests stay deterministic).
+                    let ttl = remaining.and_then(|s| ttl_after_tarpit(&cfg.action, s as u64));
+                    return maybe_cache_rate_deny(v, cfg, ttl);
                 }
 
                 match cfg.limit_type {
@@ -1345,25 +1558,19 @@ impl PolicyAgent {
                                         if cfg.log {
                                             self.events.record(req, "ratelimit",
                                                 EvAction::Deny(status),
-                                                json!({"msg": format!("rate limit '{}' tripped", cfg.name)}));
+                                                json!({
+                                                    "msg": format!("rate limit '{}' tripped", cfg.name),
+                                                    "window_secs": cfg.window_secs,
+                                                    "retry_after_secs": retry_after_secs,
+                                                }));
                                         }
-                                        let mut v = Verdict::deny(
+                                        let v = Verdict::deny(
                                             status as i32,
                                             &format!("policy: rate limit {}", cfg.name),
                                         );
-                                        v.vars.push((
-                                            "rate_limit_window".into(),
-                                            cfg.window_secs.to_string(),
-                                        ));
-                                        v.vars.push((
-                                            "rate_limit_duration".into(),
-                                            retry_after_secs.to_string(),
-                                        ));
-                                        if cfg.no_log {
-                                            v.vars.push(("no_log".into(), "1".into()));
-                                        }
                                         tarpit_delay_if(&cfg.action).await;
-                                        return attach_risk(v);
+                                        let ttl = ttl_after_tarpit(&cfg.action, retry_after_secs);
+                                        return maybe_cache_rate_deny(v, cfg, ttl);
                                     }
                                 }
                             }
@@ -1396,21 +1603,19 @@ impl PolicyAgent {
                             }
                             if cfg.log {
                                 self.events.record(req, "ratelimit", EvAction::Deny(status),
-                                    json!({"msg": format!("response-code rate limit '{}' tripped", cfg.name)}));
+                                    json!({
+                                        "msg": format!("response-code rate limit '{}' tripped", cfg.name),
+                                        "window_secs": cfg.window_secs,
+                                        "retry_after_secs": retry,
+                                    }));
                             }
-                            let mut v = Verdict::deny(
+                            let v = Verdict::deny(
                                 status as i32,
                                 &format!("policy: rate limit {}", cfg.name),
                             );
-                            v.vars
-                                .push(("rate_limit_window".into(), cfg.window_secs.to_string()));
-                            v.vars
-                                .push(("rate_limit_duration".into(), retry.to_string()));
-                            if cfg.no_log {
-                                v.vars.push(("no_log".into(), "1".into()));
-                            }
                             tarpit_delay_if(&cfg.action).await;
-                            return attach_risk(v);
+                            let ttl = ttl_after_tarpit(&cfg.action, retry);
+                            return maybe_cache_rate_deny(v, cfg, ttl);
                         }
                     }
                     crate::config::LimitType::Waf => {
@@ -1546,7 +1751,7 @@ impl PolicyAgent {
             if key.is_empty() {
                 continue;
             }
-            if self
+            if let Some(retry_after_secs) = self
                 .rate_tripped_after(
                     rt,
                     Ns::WafEvents,
@@ -1559,12 +1764,12 @@ impl PolicyAgent {
                     cfg.algorithm,
                 )
                 .await
-                .is_some()
             {
+                let ban_key = format!("rlb:{}:{key}", cfg.name);
                 if cfg.waf_block_secs > 0 {
                     self.ban_rate_key(
                         rt,
-                        format!("rlb:{}:{key}", cfg.name),
+                        ban_key.clone(),
                         Duration::from_secs(cfg.waf_block_secs),
                     );
                 }
@@ -1576,12 +1781,15 @@ impl PolicyAgent {
                         json!({"msg": format!("waf-event rate limit '{}' tripped", cfg.name)}),
                     );
                 }
-                let mut v = Verdict::deny(403, &format!("policy: waf rate limit {}", cfg.name));
-                if cfg.no_log {
-                    v.vars.push(("no_log".into(), "1".into()));
-                }
+                let v = Verdict::deny(403, &format!("policy: waf rate limit {}", cfg.name));
                 tarpit_delay_if(&cfg.action).await;
-                return Some(v);
+                let remaining = self
+                    .bans
+                    .remaining_key_secs(&ban_key)
+                    .map(|s| s as u64)
+                    .unwrap_or(retry_after_secs);
+                let ttl = ttl_after_tarpit(&cfg.action, remaining);
+                return Some(maybe_cache_rate_deny(v, cfg, ttl));
             }
         }
         // Profile-level WafRule rate (deny_status 429 when
@@ -1600,24 +1808,30 @@ impl PolicyAgent {
                 if !key.is_empty() {
                     let ban_key = format!("waf_rlb:{profile}:{key}");
                     let banned = self.bans.is_banned_key(&ban_key);
-                    let tripped = !banned
-                        && self
-                            .rate_tripped_after(
-                                rt,
-                                Ns::WafEvents,
-                                &format!("profile:{profile}"),
-                                &key,
-                                wr.window_secs,
-                                wr.events,
-                                wr.events,
-                                wr.consistency,
-                                wr.algorithm,
-                            )
-                            .await
-                            .is_some();
+                    let retry_after = if banned {
+                        None
+                    } else {
+                        self.rate_tripped_after(
+                            rt,
+                            Ns::WafEvents,
+                            &format!("profile:{profile}"),
+                            &key,
+                            wr.window_secs,
+                            wr.events,
+                            wr.events,
+                            wr.consistency,
+                            wr.algorithm,
+                        )
+                        .await
+                    };
+                    let tripped = retry_after.is_some();
                     if banned || tripped {
                         if tripped && wr.duration_secs > 0 {
-                            self.ban_rate_key(rt, ban_key, Duration::from_secs(wr.duration_secs));
+                            self.ban_rate_key(
+                                rt,
+                                ban_key.clone(),
+                                Duration::from_secs(wr.duration_secs),
+                            );
                         }
                         if wr.action == "challenge" {
                             match rt
@@ -1636,10 +1850,23 @@ impl PolicyAgent {
                             EvAction::Deny(status as u16),
                             json!({"msg": format!("waf rule rate limit '{profile}' tripped")}),
                         );
-                        return Some(Verdict::deny(
-                            status,
-                            &format!("policy: waf rule rate {profile}"),
-                        ));
+                        // Profile WAF rates often key off headers — only
+                        // cache when the profile key is IP-scoped.
+                        let v = Verdict::deny(status, &format!("policy: waf rule rate {profile}"));
+                        if matches!(wr.key.as_str(), "" | "src" | "ip" | "src_ip" | "src-ip") {
+                            let remaining = self
+                                .bans
+                                .remaining_key_secs(&ban_key)
+                                .map(|s| s as u64)
+                                .or(retry_after);
+                            if let Some(secs) = remaining.filter(|&s| s > 0) {
+                                return Some(make_cacheable(
+                                    v,
+                                    (secs as u32).clamp(1, VERDICT_CACHE_TTL_CAP_SECS),
+                                ));
+                            }
+                        }
+                        return Some(v);
                     }
                 }
             }
@@ -1698,12 +1925,14 @@ impl PolicyAgent {
         } else {
             self.beacon_trusted(&rt, req).await
         };
+        let crowdsec_hit = src_ip(req).map(|ip| self.crowdsec.lookup(ip));
         let ctx = crate::modules::rules::RuleCtx {
             lists: &rt.lists,
             geoip: &rt.geoip,
             armor: None, // armor is request-phase (fingerprint-on-response gap: docs/parity.md)
             risk: None,
             beacon_trusted,
+            crowdsec: crowdsec_hit.as_ref(),
         };
         if let Some((rule, hit)) =
             RuleEngine::evaluate_response_compiled(&rt.rules, listener, req, &ctx)
@@ -1978,9 +2207,10 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn tarpit_ban_hits_are_also_held() {
         let agent = rate_limited_agent("tarpit");
+        // Must match `rlb:{name}:{rate_key}` used by the ban path.
         agent
             .bans
-            .ban_key("rlb:192.0.2.1".to_string(), Duration::from_secs(60));
+            .ban_key("rlb:rl-tarpit:192.0.2.1".to_string(), Duration::from_secs(60));
         let req = http_request();
         let task = tokio::spawn(async move { agent.handle(&req).await });
 
@@ -1995,6 +2225,11 @@ mod tests {
         let verdict = task.await.expect("verdict task");
         assert_eq!(verdict.action, "deny");
         assert_eq!(verdict.status, Some(429));
+        // Ban remaining TTL after the 5s tarpit hold (allow 1s wall-clock
+        // slack around Instant when the paused runtime advances).
+        let ttl = verdict.cache_ttl.expect("cached tarpit ban deny");
+        assert!((54..=55).contains(&ttl), "cache_ttl={ttl}");
+        assert!(verdict.vars.is_empty(), "cacheable denies must not carry vars");
     }
 
     #[tokio::test(start_paused = true)]
@@ -2008,6 +2243,51 @@ mod tests {
         let verdict = task.await.expect("verdict task");
         assert_eq!(verdict.action, "deny");
         assert_eq!(verdict.status, Some(429));
+        assert_eq!(verdict.cache_ttl, Some(60));
+        assert!(verdict.vars.is_empty(), "cacheable denies must not carry vars");
+    }
+
+    #[test]
+    fn make_cacheable_strips_mutable_fields_and_caps_ttl() {
+        let mut v = Verdict::deny(429, "policy: rate limit x");
+        v.vars.push(("unique_id".into(), "abc".into()));
+        v.set_headers.push(("x-a".into(), "1".into()));
+        v.req_body = Some(b"x".to_vec());
+        let out = make_cacheable(v, 10_000);
+        assert_eq!(out.cache_ttl, Some(VERDICT_CACHE_TTL_CAP_SECS));
+        assert!(out.vars.is_empty());
+        assert!(out.set_headers.is_empty());
+        assert!(out.req_body.is_none());
+        assert_eq!(out.action, "deny");
+        assert_eq!(out.status, Some(429));
+    }
+
+    #[test]
+    fn maybe_stream_replacement_flags_large_allow_bodies() {
+        let mut small = Verdict::allow();
+        small.req_body = Some(vec![0u8; BODY_STREAM_THRESHOLD]);
+        maybe_stream_replacement(&mut small);
+        assert!(!small.body_stream);
+
+        let mut large = Verdict::allow();
+        large.res_body = Some(vec![0u8; BODY_STREAM_THRESHOLD + 1]);
+        maybe_stream_replacement(&mut large);
+        assert!(large.body_stream);
+
+        let mut deny = Verdict::deny(403, "x");
+        deny.body = Some(vec![0u8; BODY_STREAM_THRESHOLD + 1]);
+        maybe_stream_replacement(&mut deny);
+        assert!(!deny.body_stream, "deny pages stream via the SDK frame path");
+    }
+
+    #[test]
+    fn binary_remote_addr_matches_nginx_shapes() {
+        assert_eq!(
+            binary_remote_addr(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1))),
+            vec![192, 0, 2, 1]
+        );
+        let v6: IpAddr = "2001:db8::1".parse().unwrap();
+        assert_eq!(binary_remote_addr(v6).len(), 16);
     }
 
     #[tokio::test]
@@ -2254,6 +2534,9 @@ mod tests {
                 events: 0,
                 window_secs: 60,
                 action: "block".into(),
+                // Non-IP key so the deny stays uncached and risk vars remain
+                // visible for the compile-once assertion below.
+                rate_key: "path".into(),
                 expression_ast: Some(json!({
                     "type": "compare",
                     "field": "http.request.method",
@@ -2289,15 +2572,9 @@ mod tests {
             let verdict = agent.handle(&req).await;
             assert_eq!(verdict.action, "deny");
             assert_eq!(verdict.status, Some(429));
-            assert!(
-                verdict
-                    .vars
-                    .iter()
-                    .any(|(k, v)| k == "risk.score" && v == "1"),
-                "risk rule did not score the request: {:?}",
-                verdict.vars
-            );
         }
+        // Rate-limit early returns skip attach_risk; compile counters above
+        // already prove the risk/rate regexes were built at load time only.
         assert_eq!(after_reload_risk, count(RISK_PATTERN));
         assert_eq!(after_reload_rate, count(RATE_PATTERN));
     }

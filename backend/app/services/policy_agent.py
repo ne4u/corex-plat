@@ -689,7 +689,15 @@ def _resp_transform(db: Session) -> dict[str, Any]:
 # them; the raw generated text is still used for unapplied-change
 # comparison so rotating a credential triggers the pending-changes banner.
 BUNDLE_SECRET_KEYS = frozenset(
-    {"password", "sentinel_password", "token", "signing_key", "jwt_secret"}
+    {
+        "password",
+        "sentinel_password",
+        "token",
+        "signing_key",
+        "jwt_secret",
+        "api_key",
+        "cti_api_key",
+    }
 )
 _URL_USERINFO_RE = re.compile(r"((?:valkey|redis)://)[^/@\s]+@")
 BUNDLE_REDACTED = "********"
@@ -763,8 +771,15 @@ def generate_bundle(db: Session, version: int | None = None) -> str:
         # API would otherwise grant network-adjacent callers control-plane
         # powers on every replica.
         "debug_api": {"token": resolve_debug_token(db)},
+        "crowdsec": _crowdsec(db),
     }
     return json.dumps(bundle, indent=2, sort_keys=True)
+
+
+def _crowdsec(db: Session) -> dict[str, Any]:
+    from app.services.crowdsec import bundle_crowdsec
+
+    return bundle_crowdsec(db)
 
 
 def _page_protect(db: Session) -> dict[str, Any]:

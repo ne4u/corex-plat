@@ -56,6 +56,13 @@ const FIELD_GROUPS = [
     ],
   },
   {
+    labelKey: 'securityRules.fieldGroups.crowdsec',
+    fields: [
+      'crowdsec.matched', 'crowdsec.decision', 'crowdsec.scenario',
+      'crowdsec.origin', 'crowdsec.score', 'crowdsec.score_source',
+    ],
+  },
+  {
     labelKey: 'securityRules.fieldGroups.request',
     fields: [
       'http.request.method', 'http.request.uri.path', 'http.request.uri',
@@ -145,6 +152,7 @@ const BOOL_FIELDS = new Set([
   'graphql.valid', 'api.schema_valid', 'auth.valid', 'api.profile_anomaly',
   'http.request.keep_alive', 'http.request.geo_lang_mismatch',
   'http.request.geoip.timezone_mismatch',
+  'crowdsec.matched',
 ])
 
 const NUMERIC_FIELDS = new Set([
@@ -162,6 +170,7 @@ const NUMERIC_FIELDS = new Set([
   'risk.score',
   'risk.rules_hit_count',
   'risk.hit_density',
+  'crowdsec.score',
 ])
 
 // Fields whose `in` operator can reference a security list of the given type.

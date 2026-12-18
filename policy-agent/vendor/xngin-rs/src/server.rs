@@ -85,16 +85,38 @@ impl Request {
 }
 
 /// The decision returned for one stream.
+///
+/// A verdict goes out as one VERDICT frame, so its fields together
+/// (`body`, `req_body`, `res_body` above all) must fit the connection's
+/// negotiated `max-frame-size`: the smaller of the engine's and
+/// [`Server::max_frame`], 16384 by default. A deny whose `body` makes it
+/// too big goes out without `body`, flagged `body-stream`, and the
+/// `body` follows as BODY frames within the cap: a streamed deny page
+/// (SPEC §6), on a blocking stream only, with
+/// [`body_stream`](Self::body_stream) set or not. A deny that fits goes
+/// inline. Any other verdict over the cap, and a deny still over it
+/// without its `body`, is sent reduced instead, as
+/// [`ServerStats::oversize_verdicts`] describes.
+///
+/// The engine answers the deny once the page's `LAST` lands; its caps,
+/// caching and failures are the engine's (SPEC §6). An engine without
+/// deny pages answers the status alone. A large static page is better
+/// served from nginx: a deny without `body` and an `error_page` for its
+/// status.
 #[derive(Debug, Default)]
 pub struct Verdict {
     pub action: String, // "allow" | "deny" | "redirect"
     pub status: Option<i32>,
+    /// deny body (page); streamed when it does not fit the VERDICT
+    /// frame (see [`Verdict`])
     pub body: Option<Vec<u8>>,
     pub content_type: Option<String>,
     pub location: Option<String>,
     pub set_headers: Vec<(String, String)>,
     pub unset_headers: Vec<String>,
-    /// replace the request body forwarded upstream (needs body capture)
+    /// replace the request body forwarded upstream (needs body
+    /// capture); with [`body_stream`](Self::body_stream) on an
+    /// `http-request` stream it is streamed as BODY frames instead
     pub req_body: Option<Vec<u8>>,
     /// rewrite the request target forwarded upstream: `/path[?args]`,
     /// applied like nginx's `rewrite ... break` — escaped form, no '?'
@@ -108,12 +130,38 @@ pub struct Verdict {
     pub res_set_headers: Vec<(String, String)>,
     /// response headers removed toward the client
     pub res_unset_headers: Vec<String>,
-    /// replace the response body
+    /// replace the response body; with
+    /// [`body_stream`](Self::body_stream) on an `http-response` stream
+    /// it is streamed as BODY frames instead
     pub res_body: Option<Vec<u8>>,
     pub vars: Vec<(String, String)>,
     pub cache_ttl: Option<u32>,
-    /// keep the decision stream open: the agent streams a replacement
-    /// body back via BODY frames on the same sid (ended by BODY_LAST)
+    /// Send the replacement body as BODY frames after the VERDICT
+    /// instead of inline in it: the path for a replacement larger than
+    /// one frame. On an allow the SDK takes the body from
+    /// [`req_body`](Self::req_body) on an `http-request` stream and
+    /// from [`res_body`](Self::res_body) on an `http-response` stream,
+    /// leaves that field out of the VERDICT, and sends the bytes in
+    /// frames within the connection's negotiated `max-frame-size` (see
+    /// [`Verdict`]), `LAST` on the final one (an empty body is one empty
+    /// `LAST` frame). The body is copied once into the frames. With that field `None` the verdict is a handler bug: the
+    /// SDK answers deny 500 with reason "agent error". On an async step
+    /// or a response tap, and on a verdict other than allow, the SDK
+    /// drops the flag and that field: a deny's `body` streams by the
+    /// frame size alone (see [`Verdict`]), and the engine reads no BODY
+    /// frames for the rest. A [`BodySink`]'s verdict follows the same
+    /// rules.
+    ///
+    /// The engine applies the replacement only when it fits
+    /// `xngin_body_max` (request) or `xngin_res_body_max` (response),
+    /// 64 KiB by default (over it the engine sends ABORT and answers
+    /// 503), and on the request stream only under
+    /// `xngin_body_replace on` (the default; off passes the original).
+    /// The request stream needs `xngin_body_inspect on` and a request
+    /// with a body, otherwise the engine answers 503 (the verdict voided
+    /// the original); the response stream needs `xngin_response on`. An
+    /// ABORT from the engine mid-replacement needs nothing from the
+    /// handler: the engine drops the remaining frames.
     pub body_stream: bool,
     pub reason: Option<String>,
     pub score: Option<i64>,
@@ -280,6 +328,10 @@ pub trait AgentHandler: Send + Sync + 'static {
     /// where CONTROL pushes stop being ignored (SPEC §4.6). Use it to
     /// register the sender for later pushes and to replay state the
     /// engine lost on reconnect (e.g. re-push active bans).
+    ///
+    /// coreX local: upstream Rust SDK only exposes [`control_frame`];
+    /// Go has `Server.PushControl`. Keep this until Rust gains an
+    /// equivalent live push channel.
     fn on_connect(&self, _ctl: &ControlSender) {}
 
     /// Opt-in streaming path for streams with a body. Return a
@@ -301,6 +353,8 @@ pub trait AgentHandler: Send + Sync + 'static {
 /// flushed, so pushed ops can never overtake the hello (the engine
 /// ignores CONTROLs that arrive before it). `send` returns false once
 /// the conn is gone; drop stale senders on the next `on_connect`.
+///
+/// coreX local (see [`AgentHandler::on_connect`]).
 #[derive(Clone)]
 pub struct ControlSender {
     tx: mpsc::UnboundedSender<Vec<u8>>,
@@ -340,7 +394,25 @@ impl ControlSender {
 /// "ban-ip" / "ban-ja4" / "cache-drop", `fields` the op's KVs
 /// (e.g. `("ip", ip)` or `("ttl", secs)`). The frame goes out on
 /// agent-allocated even sid 2; the engine must have advertised
-/// [`CAP_PUSH`].
+/// [`CAP_PUSH`], which it leaves out when no op can take effect
+/// (both ban kinds off and no verdict cache).
+///
+/// `ip` is a `Value::Str` holding a bare IPv4 or IPv6 address (no
+/// brackets, port, prefix length, zone id or host name: the engine
+/// drops such a ban), or a `Value::Ipv4` / `Value::Ipv6`. The engine
+/// bans the address, so "::ffff:1.2.3.4" also bans a client at
+/// 1.2.3.4. `ttl` is a `Value::Uint` in seconds (absent: 300, capped
+/// at 86400); the engine drops a ban whose ttl has another type,
+/// `Value::Int` included. A ttl of 0 stores nothing and does not lift
+/// a ban; a re-ban never shortens a live one.
+///
+/// This only builds the bytes: whoever writes them to an engine
+/// connection must keep the frame within that connection's negotiated
+/// `max-frame-size` (the smaller of the engine's ENGINE_HELLO value,
+/// 16384 when absent, and the agent's own). Its `frame-len` is the
+/// frame's length less its leading length varint; over the cap the
+/// engine closes the connection, replaying its in-flight streams once
+/// on another connection or leaving them to `xngin_fail`.
 pub fn control_frame(op: &str, fields: &[(&str, Value)]) -> Vec<u8> {
     let mut payload = Vec::new();
     enc_kv(&mut payload, "op", &Value::Str(op.into()));
@@ -379,6 +451,9 @@ pub struct Server<H> {
     /// [`ServerStats::taps_skipped`]; raise the budget if that count
     /// grows. The engine never replays a tap.
     pub max_tap_streams: Option<u32>,
+    /// The AGENT_HELLO `max-frame-size`: the largest frame the agent
+    /// takes, and also a bound on what it sends, as a connection's send
+    /// cap is the smaller of this and the engine's ENGINE_HELLO value.
     pub max_frame: u32,
     /// TLS on the listener (engine connects as the TLS client).
     /// Build via [`crate::tls::server_config`]; with a client CA it
@@ -404,6 +479,9 @@ pub struct ServerStats {
     requests_open: AtomicU64,
     taps: AtomicU64,
     taps_open: AtomicU64,
+    oversize_verdicts: AtomicU64,
+    /// unix ns of the last oversize log line (0: none yet)
+    oversize_logged_at: AtomicU64,
 }
 
 impl ServerStats {
@@ -560,7 +638,46 @@ impl ServerStats {
     pub fn taps_open(&self) -> u64 {
         self.taps_open.load(Ordering::Relaxed)
     }
+
+    /// Verdicts sent in a degraded form because their frame exceeded
+    /// the connection's negotiated `max-frame-size`, a counter: a deny
+    /// cut to its action and status, a redirect to action, status and
+    /// location, an allow without its `reason` and `score`, and
+    /// anything else (or an allow still too big) replaced by a deny 500
+    /// with reason "agent error". None of them carries a `cache-ttl`.
+    /// A deny whose `body` went out as a streamed deny page instead
+    /// (see [`Verdict`]) is not counted. Counted before the verdict is
+    /// queued. The first one, and then at most one a minute, is also
+    /// written to stderr, after the verdict is queued and from a thread
+    /// of its own, so a stderr that blocks holds up no verdict.
+    pub fn oversize_verdicts(&self) -> u64 {
+        self.oversize_verdicts.load(Ordering::Relaxed)
+    }
+
+    /// Count a degraded verdict; the new total.
+    fn count_oversize(&self) -> u64 {
+        self.oversize_verdicts.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// Whether an oversize log line may be written now, claiming the
+    /// slot when it may: one per [`OVERSIZE_LOG_EVERY`].
+    pub(crate) fn oversize_log_due(&self) -> bool {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(1, |d| (d.as_nanos() as u64).max(1));
+        let last = self.oversize_logged_at.load(Ordering::Relaxed);
+        if last != 0 && now.saturating_sub(last) < OVERSIZE_LOG_EVERY.as_nanos() as u64 {
+            return false;
+        }
+        self.oversize_logged_at
+            .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+    }
 }
+
+/// Spacing of the stderr lines about degraded verdicts: an agent that
+/// echoes client data into its verdicts degrades on demand.
+const OVERSIZE_LOG_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Holds one count in a [`ServerStats`] gauge while it lives.
 struct Held {
@@ -651,6 +768,20 @@ pub(crate) struct ConnCfg {
     max_frame: u32,
     tls: Option<Arc<ServerConfig>>,
     stats: Arc<ServerStats>,
+    /// where a degraded verdict's log line goes: stderr, or a test's
+    /// probe
+    pub(crate) log: LogSink,
+}
+
+/// Writes one log line; called on a thread of its own (see
+/// [`VerdictTx::log`]).
+pub(crate) type LogSink = Arc<dyn Fn(String) + Send + Sync>;
+
+/// The default [`LogSink`]: the line on stderr, as accept errors are
+/// (not `eprintln!`, which panics if stderr is gone).
+fn stderr_line(line: String) {
+    use std::io::Write as _;
+    let _ = writeln!(std::io::stderr(), "{line}");
 }
 
 impl<H: AgentHandler> Server<H> {
@@ -682,6 +813,7 @@ impl<H: AgentHandler> Server<H> {
             max_frame: self.max_frame,
             tls: self.tls.clone(),
             stats: self.stats.clone(),
+            log: Arc::new(stderr_line),
         })
     }
 
@@ -715,6 +847,8 @@ impl<H: AgentHandler> Server<H> {
             let l = UnixListener::bind(path)?;
             // The engine's workers connect from an unprivileged user —
             // widen the socket so the group/user pair does not matter.
+            // Compose runs the agent as root while Angie workers are UID 101;
+            // a umask-022 socket (0755) is not writable and fails closed.
             if !path.starts_with('\0') {
                 use std::os::unix::fs::PermissionsExt;
                 let _ = std::fs::set_permissions(
@@ -902,16 +1036,26 @@ where
 pub trait Io: AsyncRead + AsyncWrite + Unpin + Send + 'static {}
 impl<T> Io for T where T: AsyncRead + AsyncWrite + Unpin + Send + 'static {}
 
+/// The capacity the writer's batch buffer keeps between batches.
+const WRITE_BATCH: usize = 64 * 1024;
+
 /// Conn write side: drains the marshal queue in batches so a burst of
 /// verdicts costs one write and one flush, not one syscall per frame.
-/// On write failure it signals `stop` so the read loop gives up too —
-/// a dead write side must not queue frames forever.
-async fn writer<W>(mut wr: W, mut rx: mpsc::UnboundedReceiver<Vec<u8>>,
-                   stop: oneshot::Sender<()>, mut close: oneshot::Receiver<()>)
-where
+/// A message that is alone in the queue is written as it is, without a
+/// copy into the batch buffer; after a batch the buffer shrinks back to
+/// [`WRITE_BATCH`], so a burst of large replacements does not pin its
+/// size for the conn's lifetime. On write failure it signals `stop` so
+/// the read loop gives up too — a dead write side must not queue frames
+/// forever.
+pub(crate) async fn writer<W>(
+    mut wr: W,
+    mut rx: mpsc::UnboundedReceiver<Vec<u8>>,
+    stop: oneshot::Sender<()>,
+    mut close: oneshot::Receiver<()>,
+) where
     W: AsyncWrite + Unpin,
 {
-    let mut out = Vec::with_capacity(64 * 1024);
+    let mut out = Vec::with_capacity(WRITE_BATCH);
     loop {
         let first = tokio::select! {
             biased;
@@ -919,6 +1063,8 @@ where
                 Some(m) => m,
                 None => return,
             },
+            // Read-loop exit drops `close_tx` even when an agent-held
+            // ControlSender still owns a marshal-queue clone.
             _ = &mut close => {
                 while let Ok(next) = rx.try_recv() {
                     out.extend_from_slice(&next);
@@ -930,28 +1076,283 @@ where
                 return;
             }
         };
-        out.extend_from_slice(&first);
-        while let Ok(next) = rx.try_recv() {
-            out.extend_from_slice(&next);
-        }
-        if wr.write_all(&out).await.is_err()
-            || wr.flush().await.is_err()
-        {
+        let res = match rx.try_recv() {
+            Err(_) => wr.write_all(&first).await,
+            Ok(next) => {
+                out.extend_from_slice(&first);
+                out.extend_from_slice(&next);
+                while let Ok(next) = rx.try_recv() {
+                    out.extend_from_slice(&next);
+                }
+                let res = wr.write_all(&out).await;
+                out.clear();
+                out.shrink_to(WRITE_BATCH);
+                res
+            }
+        };
+        if res.is_err() || wr.flush().await.is_err() {
             let _ = stop.send(());
             return;
         }
-        out.clear();
     }
 }
 
-/// Append `v` for `sid` to `out`: a bare allow from its pre-encoded
-/// payload, anything else marshalled.
-fn push_verdict(out: &mut Vec<u8>, sid: u64, v: &Verdict) {
-    if v.is_plain_allow() {
-        push_allow_verdict(out, sid);
-    } else {
-        encode_frame_into(out, FT_VERDICT, FL_FIN, sid, 0, &v.marshal());
+/// The stream a verdict answers, as the `body_stream` rules need it
+/// (see [`push_verdict`]).
+#[derive(Clone, Copy)]
+pub(crate) struct Answering {
+    /// An `http-response` stream: `res_body` is the streamed field,
+    /// else `req_body`.
+    pub(crate) resp: bool,
+    /// The engine reads BODY frames after the verdict: neither an async
+    /// step nor a response tap.
+    pub(crate) blocking: bool,
+}
+
+impl Answering {
+    pub(crate) fn of(req: &Request) -> Self {
+        Answering {
+            resp: req.msg == MSG_HTTP_RESPONSE,
+            blocking: !req.async_mode,
+        }
     }
+}
+
+/// Append `body` as BODY frames on `sid` to `out`: fid 1..n, each
+/// frame's `frame-len` within `limit`, the conn's negotiated
+/// `max-frame-size` (the length varint excluded, SPEC §3), the last one
+/// `LAST|FIN`. An empty body is one empty `LAST|FIN` frame.
+fn push_body(out: &mut Vec<u8>, sid: u64, mut body: &[u8], limit: usize) {
+    for fid in 1u64.. {
+        let n = limit - frame_len(sid, fid, 0);
+        if body.len() <= n {
+            encode_frame_into(out, FT_BODY, FL_BODY_LAST | FL_FIN, sid, fid, body);
+            return;
+        }
+        encode_frame_into(out, FT_BODY, 0, sid, fid, &body[..n]);
+        body = &body[n..];
+    }
+}
+
+/// A conn's send cap from its ENGINE_HELLO payload: the smaller of the
+/// engine's `max-frame-size` and the agent's own, which the engine
+/// enforces on what it receives. An absent, zero or unreadable value
+/// (anything but the UINT64 SPEC §4.4 gives it) means the SPEC default.
+pub(crate) fn send_cap(hello: &[u8], own: u32) -> u32 {
+    let engine = Reader::new(hello)
+        .kv_list()
+        .ok()
+        .and_then(|kvs| kvs.into_iter().find(|(k, _)| k == "max-frame-size"))
+        .and_then(|(_, v)| match v {
+            Value::Uint(n) if n != 0 => Some(n),
+            _ => None,
+        })
+        .unwrap_or(DEFAULT_MAX_FRAME as u64);
+    engine.min(own as u64) as u32
+}
+
+/// The verdict a stream whose verdict cannot be sent gets.
+pub(crate) fn agent_error() -> Verdict {
+    Verdict::deny(500, "agent error")
+}
+
+/// Replace `v`, whose frame at `sid` exceeds `max`, by a verdict whose
+/// frame fits, and return that one encoded. It always fails closed and
+/// never carries a cache-ttl, so nothing degraded is cached: a deny
+/// keeps only its action and status (a deny without body is answered
+/// by nginx's page or the location's `error_page`), a redirect with a
+/// usable location its action, status and location, and an allow drops
+/// only `reason` and `score`, which set nothing but log variables.
+/// Anything else, or a form that still does not fit, becomes the
+/// agent-error deny 500: an allow cut further would let the original
+/// request or response through unsanitised, an ABORT would be retried
+/// and then left to the engine's fail policy, and so would a redirect
+/// the engine rejects for its location.
+fn fit_verdict(v: &mut Verdict, sid: u64, max: u32) -> Vec<u8> {
+    let reduced = match v.action.as_str() {
+        "deny" => Some(Verdict {
+            action: "deny".into(),
+            status: v.status,
+            ..Default::default()
+        }),
+        "redirect" if usable_location(v.location.as_deref()) => Some(Verdict {
+            action: "redirect".into(),
+            status: v.status,
+            location: v.location.take(),
+            ..Default::default()
+        }),
+        "allow" => Some(Verdict {
+            reason: None,
+            score: None,
+            cache_ttl: None,
+            ..std::mem::take(v)
+        }),
+        _ => None,
+    };
+    if let Some(r) = reduced {
+        let p = r.marshal();
+        if frame_len(sid, 0, p.len()) <= max as usize {
+            *v = r;
+            return p;
+        }
+    }
+    *v = agent_error();
+    v.marshal()
+}
+
+/// Whether the engine accepts `loc` as a redirect's location: present,
+/// not empty and free of CR, LF and NUL. It rejects any other redirect,
+/// which leaves the stream to its fail policy.
+pub(crate) fn usable_location(loc: Option<&str>) -> bool {
+    loc.is_some_and(|l| !l.is_empty() && !l.contains(['\r', '\n', '\0']))
+}
+
+/// Bytes of an agent's text a log line keeps.
+const LOG_TEXT_MAX: usize = 1024;
+
+/// An agent's text as one bounded log line: cut to [`LOG_TEXT_MAX`]
+/// bytes (at a char boundary, "..." appended), then CR and LF escaped
+/// as `\r` and `\n`, so one message cannot pass for several. The Go
+/// SDK's `logText` makes the same line.
+pub(crate) fn log_text(text: &str) -> String {
+    let mut t = text;
+    let mut cut = false;
+    if t.len() > LOG_TEXT_MAX {
+        let mut i = LOG_TEXT_MAX;
+        while !t.is_char_boundary(i) {
+            i -= 1;
+        }
+        t = &t[..i];
+        cut = true;
+    }
+    let mut out = t.replace('\r', "\\r").replace('\n', "\\n");
+    if cut {
+        out.push_str("...");
+    }
+    out
+}
+
+/// A degraded verdict as a log line names it.
+pub(crate) fn sent_label(v: &Verdict) -> String {
+    match (v.action.as_str(), v.status) {
+        ("allow", _) => "allow without reason and score".into(),
+        (a, Some(s)) => format!("{a} {s}"),
+        (a, None) => format!("{a} (default status)"),
+    }
+}
+
+/// Append the answer `v` for `sid` to `out`: a bare allow from its
+/// pre-encoded payload (its frame is far below any cap), anything else
+/// marshalled. When its frame exceeds `max`, a deny on a blocking
+/// stream streams its `body` as the deny page ([`deny_page`]); anything
+/// else, or a deny that still does not fit without its `body`, is
+/// degraded by [`fit_verdict`] and counted in
+/// [`ServerStats::oversize_verdicts`].
+///
+/// A `body_stream` allow for a blocking stream goes out as the VERDICT
+/// without FIN and without the streamed field, then that field as BODY
+/// frames within the same `max` ([`push_body`]); `to` says which field
+/// and whether the engine reads BODY frames at all. Elsewhere, and on
+/// any other action, the flag and the field are dropped (whether a
+/// deny's `body` streams depends on the frame size alone), and an allow
+/// without the field becomes [`agent_error`]: the wire never carries
+/// `body-stream` without the BODY frames after it. A deny page goes out
+/// the same way. A degrade to anything but an allow drops the body
+/// too.
+///
+/// The first degrade, and then at most one a minute, returns its log
+/// line, which the caller hands to [`VerdictTx::log`] once `out` is
+/// queued: nothing is written before the verdict is on its way.
+#[must_use = "a degrade's log line is to be logged once the verdict is queued"]
+pub(crate) fn push_verdict(
+    out: &mut Vec<u8>,
+    sid: u64,
+    mut v: Verdict,
+    to: Answering,
+    max: u32,
+    stats: &ServerStats,
+) -> Option<String> {
+    let mut body = None;
+    if v.body_stream {
+        let field = if to.resp {
+            &mut v.res_body
+        } else {
+            &mut v.req_body
+        };
+        body = field.take();
+        if !to.blocking || v.action != "allow" {
+            // the engine reads no BODY frames here
+            v.body_stream = false;
+            body = None;
+        } else if body.is_none() {
+            v = agent_error();
+        }
+    }
+    if body.is_none() && v.is_plain_allow() {
+        push_allow_verdict(out, sid);
+        return None;
+    }
+    let mut payload = v.marshal();
+    let flen = frame_len(sid, 0, payload.len());
+    let mut line = None;
+    if flen > max as usize {
+        if let Some((p, b)) = deny_page(&mut v, sid, to, max) {
+            payload = p;
+            body = Some(b);
+        } else {
+            let n = stats.count_oversize();
+            let action = log_text(&v.action);
+            payload = fit_verdict(&mut v, sid, max);
+            if v.action != "allow" {
+                // only an allow keeps its `body_stream`
+                body = None;
+            }
+            line = stats.oversize_log_due().then(|| {
+                format!(
+                    "xngin: sid {sid}: {action} verdict frame of {flen} bytes exceeds \
+                     max-frame-size {max}, sent {} instead ({n} oversize verdicts so far)",
+                    sent_label(&v),
+                )
+            });
+        }
+    }
+    match body {
+        Some(b) => {
+            // BODY frames follow: FIN goes on the last of them
+            encode_frame_into(out, FT_VERDICT, 0, sid, 0, &payload);
+            // the floor only keeps the chunk budget positive on a conn
+            // whose cap is below the SPEC minimum, a handshake the
+            // engine fails, so no stream comes on it
+            push_body(out, sid, &b, max.max(MIN_MAX_FRAME) as usize);
+        }
+        None => encode_frame_into(out, FT_VERDICT, FL_FIN, sid, 0, &payload),
+    }
+    line
+}
+
+/// The VERDICT of a deny page for `v`, a deny whose inline frame at
+/// `sid` exceeds `max`: `v` without its `body`, flagged `body-stream`,
+/// encoded, and the `body` to stream after it as BODY frames (SPEC §6
+/// body-stream). `None`, with `v` unchanged, when `v` is not a deny with
+/// a non-empty `body` on a blocking stream (the engine reads no BODY
+/// frames on an async step or a response tap) or still does not fit
+/// without its `body`: [`fit_verdict`] degrades it then. A deny that
+/// fits goes inline, flag or not: an engine without deny pages drops a
+/// streamed one and answers the status alone.
+fn deny_page(v: &mut Verdict, sid: u64, to: Answering, max: u32) -> Option<(Vec<u8>, Vec<u8>)> {
+    if v.action != "deny" || !to.blocking {
+        return None;
+    }
+    // an empty or absent `body` stays where it is: no page to stream
+    let page = v.body.take_if(|b| !b.is_empty())?;
+    v.body_stream = true;
+    let p = v.marshal();
+    if frame_len(sid, 0, p.len()) > max as usize {
+        v.body = Some(page);
+        v.body_stream = false;
+        return None;
+    }
+    Some((p, page))
 }
 
 /// Append an agent ABORT for `sid` to `out`: the engine fails the
@@ -960,11 +1361,60 @@ fn push_abort(out: &mut Vec<u8>, sid: u64) {
     encode_frame_into(out, FT_ABORT, 0, sid, 0, &[]);
 }
 
-fn send_verdict(wtx: &mpsc::UnboundedSender<Vec<u8>>, sid: u64,
-                v: Verdict) {
-    let mut out = Vec::new();
-    push_verdict(&mut out, sid, &v);
-    let _ = wtx.send(out);
+/// Where a conn's verdicts go: its writer and its send cap, the
+/// negotiated `max-frame-size` no queued frame may exceed (the engine
+/// closes a conn that sends one). One per conn, shared by its stream
+/// tasks and reached by the read pass through [`Out`].
+pub(crate) struct VerdictTx {
+    wtx: mpsc::UnboundedSender<Vec<u8>>,
+    max: u32,
+    stats: Arc<ServerStats>,
+    log: LogSink,
+}
+
+impl VerdictTx {
+    /// [`push_verdict`] against this conn's cap and counters; the log
+    /// line it returns goes to [`log`](Self::log) once `out` is queued.
+    #[must_use = "a degrade's log line is to be logged once the verdict is queued"]
+    fn push(&self, out: &mut Vec<u8>, sid: u64, v: Verdict, to: Answering) -> Option<String> {
+        push_verdict(out, sid, v, to, self.max, &self.stats)
+    }
+
+    /// Queue the answer `v` to `req` on `sid`, then log its degrade, if
+    /// any. All its frames go as one message, so they reach the wire
+    /// back-to-back and in order.
+    fn send(&self, sid: u64, req: &Request, v: Verdict) {
+        let mut out = Vec::new();
+        let line = self.push(&mut out, sid, v, Answering::of(req));
+        let _ = self.wtx.send(out);
+        if let Some(line) = line {
+            self.log(line);
+        }
+    }
+
+    /// Write a degrade's log line on a thread of its own, called once
+    /// its verdict is queued: a stderr that blocks stalls neither the
+    /// conn's read loop nor a runtime worker, and holds up no verdict.
+    /// A detached thread, not the blocking pool, which a runtime's
+    /// shutdown waits for. The lines are throttled (one a minute), so
+    /// a stuck stderr strands at most one thread a minute. The line is
+    /// dropped when no thread can be started.
+    fn log(&self, line: String) {
+        let sink = self.log.clone();
+        let _ = std::thread::Builder::new()
+            .name("xngin-log".into())
+            .spawn(move || sink(line));
+    }
+}
+
+/// One read pass's frames, handed to the writer at once, the log lines
+/// of the degrades among them, written once the frames are queued, and
+/// the conn's [`VerdictTx`], whose cap the verdicts among them are
+/// checked against.
+struct Out {
+    frames: Vec<u8>,
+    logs: Vec<String>,
+    tx: Arc<VerdictTx>,
 }
 
 /// The request slot for one handler call: waited for on a request
@@ -986,7 +1436,7 @@ async fn request_slot(rs: Option<&ReqStream>) -> Option<SemaphorePermit<'_>> {
 /// brings its `rs` hold; a tap brings its `tap` slot.
 async fn decide_task<H>(
     handler: Arc<H>,
-    wtx: mpsc::UnboundedSender<Vec<u8>>,
+    tx: Arc<VerdictTx>,
     rs: Option<ReqStream>,
     tap: Option<TapSlot>,
     req: Request,
@@ -1002,7 +1452,7 @@ async fn decide_task<H>(
     // verdict finds it free. `rs` (requests_open) falls once the
     // verdict is queued
     drop(tap);
-    send_verdict(&wtx, sid, v);
+    tx.send(sid, &req, v);
 }
 
 /// End a body-carrying stream's Slot from its task. Closing the
@@ -1045,7 +1495,7 @@ impl Drop for UnwindSlot<'_> {
 async fn stream_task<H>(
     handler: Arc<H>,
     streams: Streams,
-    wtx: mpsc::UnboundedSender<Vec<u8>>,
+    tx: Arc<VerdictTx>,
     rs: Option<ReqStream>,
     mut req: Request,
     mut rx: oneshot::Receiver<Body>,
@@ -1084,7 +1534,7 @@ async fn stream_task<H>(
         remove_own_slot(&streams, sid, &mut rx);
         drop(rx);
         drop((tap, last));
-        send_verdict(&wtx, sid, v);
+        tx.send(sid, &req, v);
         return;
     }
     if let Some(slot) = tap {
@@ -1121,7 +1571,7 @@ async fn stream_task<H>(
     };
     // as in decide_task: the tap's slot first, `rs` after the queueing
     drop(b.tap);
-    send_verdict(&wtx, sid, v);
+    tx.send(sid, &req, v);
 }
 
 /// What kind of stream a sink serves; it decides what the stream's end
@@ -1134,9 +1584,9 @@ enum SinkKind {
     /// A response tap, holding its tap slot until the sink ends: no
     /// verdict is due; one before `LAST` only stops the engine's copy.
     Tap { _slot: TapSlot },
-    /// A blocking request or held response: the engine waits for the
-    /// verdict; a sink that fails ends it with ABORT.
-    Blocking(Held),
+    /// A blocking request or held response (`resp`): the engine waits
+    /// for the verdict; a sink that fails ends it with ABORT.
+    Blocking { open: Held, resp: bool },
     /// An async request step: a verdict releases the stream early and is
     /// logged; a sink that fails sends an allow with reason
     /// [`SINK_FAILED`], so the log tells it from a clean scan.
@@ -1144,6 +1594,24 @@ enum SinkKind {
 }
 
 impl SinkKind {
+    /// The stream this sink's verdict answers, for [`push_verdict`].
+    fn answering(&self) -> Answering {
+        match self {
+            SinkKind::Tap { .. } => Answering {
+                resp: true,
+                blocking: false,
+            },
+            SinkKind::Blocking { resp, .. } => Answering {
+                resp: *resp,
+                blocking: true,
+            },
+            SinkKind::AsyncStep(_) => Answering {
+                resp: false,
+                blocking: false,
+            },
+        }
+    }
+
     /// After the stream's end queued its frame in the read pass's
     /// output: a tap's slot is freed now (whoever reads the frame finds
     /// it free), a request stream's `requests_open` hold goes to
@@ -1153,7 +1621,7 @@ impl SinkKind {
     fn release(self, answered: &mut Vec<Held>) {
         match self {
             SinkKind::Tap { .. } => {}
-            SinkKind::Blocking(open) | SinkKind::AsyncStep(open) => answered.push(open),
+            SinkKind::Blocking { open, .. } | SinkKind::AsyncStep(open) => answered.push(open),
         }
     }
 }
@@ -1173,11 +1641,13 @@ struct OpenSink {
 /// A conn's open sinks. When the conn ends, each is dropped on its own
 /// (see [`end_sink`]): a `Drop` that panics leaves the others to drop.
 #[derive(Default)]
-struct Sinks(HashMap<u64, OpenSink>);
+struct Sinks {
+    open: HashMap<u64, OpenSink>,
+}
 
 impl Drop for Sinks {
     fn drop(&mut self) {
-        for (_, sink) in self.0.drain() {
+        for (_, sink) in self.open.drain() {
             end_sink(sink);
         }
     }
@@ -1207,7 +1677,7 @@ fn end_sink(sink: OpenSink) {
 /// sink is dropped, a buffered stream's task wakes to nothing. A tap
 /// slot either held is free when this returns. Sends nothing.
 fn end_stream(sinks: &mut Sinks, streams: &Streams, sid: u64) {
-    if let Some(old) = sinks.0.remove(&sid) {
+    if let Some(old) = sinks.open.remove(&sid) {
         end_sink(old);
     }
     streams.lock().unwrap().remove(&sid);
@@ -1222,32 +1692,34 @@ enum Outcome {
     Failed,
 }
 
-/// The one frame that ends a sink stream before its `LAST` (a tap) or
-/// at any point (a blocking stream or an async step); the rules are
-/// the [`crate::sink`] tables. A sink cannot send the BODY frames a
-/// `body_stream` verdict announces: on a blocking stream, which would
-/// wait for them, it fails; an async step's verdict goes out without
-/// the flag, as the engine reads none there.
-fn sink_answer(out: &mut Vec<u8>, sid: u64, kind: &SinkKind, o: Outcome) {
-    match (kind, o) {
+/// The frame that ends a sink stream before its `LAST` (a tap) or at
+/// any point (a blocking stream or an async step); the rules are the
+/// [`crate::sink`] tables. A verdict goes out as [`push_verdict`] says:
+/// a `body_stream` allow or a deny page on a blocking stream with its
+/// BODY frames after it, on an async step without the flag and
+/// `req_body`, as the engine reads no BODY frames there; it goes
+/// through [`push_verdict`]'s check against the conn's cap, and a
+/// degrade's log line waits in `out.logs` until the pass's frames are
+/// queued.
+fn sink_answer(out: &mut Out, sid: u64, kind: &SinkKind, o: Outcome) {
+    let v = match (kind, o) {
         // its fields ignored: the allow only stops the copy
-        (SinkKind::Tap { .. }, _) | (_, Outcome::Allow) => push_allow_verdict(out, sid),
-        (SinkKind::Blocking(_), Outcome::Verdict(v)) if !v.body_stream => {
-            push_verdict(out, sid, &v)
+        (SinkKind::Tap { .. }, _) | (_, Outcome::Allow) => {
+            push_allow_verdict(&mut out.frames, sid);
+            return;
         }
-        (SinkKind::Blocking(_), _) => push_abort(out, sid),
-        (SinkKind::AsyncStep(_), Outcome::Verdict(mut v)) => {
-            v.body_stream = false;
-            push_verdict(out, sid, &v)
+        (SinkKind::Blocking { .. }, Outcome::Failed) => {
+            push_abort(&mut out.frames, sid);
+            return;
         }
-        (SinkKind::AsyncStep(_), Outcome::Failed) => {
-            let v = Verdict {
-                reason: Some(SINK_FAILED.into()),
-                ..Verdict::allow()
-            };
-            push_verdict(out, sid, &v)
-        }
-    }
+        (_, Outcome::Verdict(v)) => *v,
+        (SinkKind::AsyncStep(_), Outcome::Failed) => Verdict {
+            reason: Some(SINK_FAILED.into()),
+            ..Verdict::allow()
+        },
+    };
+    let line = out.tx.push(&mut out.frames, sid, v, kind.answering());
+    out.logs.extend(line);
 }
 
 /// Feed one BODY frame to the sink of `sid`; false when the sid has no
@@ -1260,13 +1732,13 @@ fn sink_answer(out: &mut Vec<u8>, sid: u64, kind: &SinkKind, o: Outcome) {
 /// count is released as [`SinkKind::release`] says.
 fn feed_sink(
     sinks: &mut Sinks,
-    out: &mut Vec<u8>,
+    out: &mut Out,
     answered: &mut Vec<Held>,
     sid: u64,
     flags: u32,
     payload: &[u8],
 ) -> bool {
-    let Entry::Occupied(mut e) = sinks.0.entry(sid) else {
+    let Entry::Occupied(mut e) = sinks.open.entry(sid) else {
         return false;
     };
     let last = flags & FL_BODY_LAST != 0;
@@ -1362,7 +1834,7 @@ fn admit<H: AgentHandler>(
     handler: &H,
     taps: &TapBudget,
     sinks: &mut Sinks,
-    out: &mut Vec<u8>,
+    out: &mut Out,
     answered: &mut Vec<Held>,
     h: &FrameHdr,
     notify: Bytes,
@@ -1371,7 +1843,7 @@ fn admit<H: AgentHandler>(
     let tap = if is_tap(h.flags, &notify) {
         let Some(slot) = taps.take() else {
             stats.count_skipped_tap();
-            push_allow_verdict(out, h.sid);
+            push_allow_verdict(&mut out.frames, h.sid);
             return Admit::Done;
         };
         Some(slot)
@@ -1400,7 +1872,10 @@ fn admit<H: AgentHandler>(
             if view.is_async() {
                 SinkKind::AsyncStep(open)
             } else {
-                SinkKind::Blocking(open)
+                SinkKind::Blocking {
+                    open,
+                    resp: view.msg() == MSG_HTTP_RESPONSE,
+                }
             }
         }
     };
@@ -1411,7 +1886,7 @@ fn admit<H: AgentHandler>(
                 kind,
                 notify_truncated: notify_says_truncated(&view),
             };
-            sinks.0.insert(h.sid, open);
+            sinks.open.insert(h.sid, open);
         }
         // declined: the buffered path
         Some(None) => return Admit::Buffered(Pending::Counted(kind)),
@@ -1464,6 +1939,8 @@ pub(crate) async fn conn_with_streams<H>(
 
     let (wtx, wrx) = mpsc::unbounded_channel::<Vec<u8>>();
     let (stx, mut srx) = oneshot::channel::<()>();
+    // Dropping `close_tx` on read-loop exit shuts the writer down even
+    // when on_connect retained a ControlSender clone of `wtx`.
     let (_close_tx, close_rx) = oneshot::channel::<()>();
     tokio::spawn(writer(wr, wrx, stx, close_rx));
 
@@ -1472,8 +1949,22 @@ pub(crate) async fn conn_with_streams<H>(
     let sem = Arc::new(Semaphore::new(cfg.max_streams.max(1) as usize));
     let taps = TapBudget::new(tap_sem, cfg.stats.clone());
     let mut sinks = Sinks::default();
-    // frames produced by one read pass, handed to the writer at once
-    let mut out: Vec<u8> = Vec::new();
+    // frames produced by one read pass, handed to the writer at once;
+    // the cap is the SPEC default until the ENGINE_HELLO, which precedes
+    // every NOTIFY, gives the engine's
+    let conn_tx = |max| {
+        Arc::new(VerdictTx {
+            wtx: wtx.clone(),
+            max,
+            stats: cfg.stats.clone(),
+            log: cfg.log.clone(),
+        })
+    };
+    let mut out = Out {
+        frames: Vec::new(),
+        logs: Vec::new(),
+        tx: conn_tx(DEFAULT_MAX_FRAME.min(cfg.max_frame)),
+    };
     // `requests_open` holds of the sink streams `out` answers, dropped
     // once `out` went to the writer
     let mut answered: Vec<Held> = Vec::new();
@@ -1531,6 +2022,7 @@ pub(crate) async fn conn_with_streams<H>(
             match h.typ {
                 FT_ENGINE_HELLO => {
                     hello_answered = true;
+                    out.tx = conn_tx(send_cap(payload, cfg.max_frame));
                     let mut p = Vec::new();
                     enc_kv(&mut p, "version", &Value::Uint(VERSION as u64));
                     enc_kv(&mut p, "max-frame-size", &Value::Uint(cfg.max_frame as u64));
@@ -1543,10 +2035,10 @@ pub(crate) async fn conn_with_streams<H>(
                         ),
                     );
                     enc_kv(&mut p, "agent-id", &Value::Str(cfg.agent_id.clone()));
-                    encode_frame_into(&mut out, FT_AGENT_HELLO, 0, 0, 0, &p);
+                    encode_frame_into(&mut out.frames, FT_AGENT_HELLO, 0, 0, 0, &p);
                 }
                 FT_PING => {
-                    encode_frame_into(&mut out, FT_PONG, 0, h.sid, h.fid, payload);
+                    encode_frame_into(&mut out.frames, FT_PONG, 0, h.sid, h.fid, payload);
                 }
                 FT_ABORT => end_stream(&mut sinks, &streams, h.sid),
                 FT_BODY => {
@@ -1605,9 +2097,9 @@ pub(crate) async fn conn_with_streams<H>(
                             (None, Some(Held::new(&cfg.stats, |s| &s.requests_open)))
                         }
                         Pending::Counted(SinkKind::Tap { _slot }) => (Some(_slot), None),
-                        Pending::Counted(SinkKind::Blocking(open) | SinkKind::AsyncStep(open)) => {
-                            (None, Some(open))
-                        }
+                        Pending::Counted(
+                            SinkKind::Blocking { open, .. } | SinkKind::AsyncStep(open),
+                        ) => (None, Some(open)),
                     };
                     let rs = open.map(|_open| ReqStream {
                         sem: sem.clone(),
@@ -1626,7 +2118,7 @@ pub(crate) async fn conn_with_streams<H>(
                         tokio::spawn(stream_task(
                             handler.clone(),
                             streams.clone(),
-                            wtx.clone(),
+                            out.tx.clone(),
                             rs,
                             req,
                             rx,
@@ -1635,7 +2127,7 @@ pub(crate) async fn conn_with_streams<H>(
                     } else {
                         tokio::spawn(decide_task(
                             handler.clone(),
-                            wtx.clone(),
+                            out.tx.clone(),
                             rs,
                             tap,
                             req,
@@ -1650,8 +2142,12 @@ pub(crate) async fn conn_with_streams<H>(
                 _ => {}
             }
         }
-        if !out.is_empty() {
-            let _ = wtx.send(std::mem::take(&mut out));
+        if !out.frames.is_empty() {
+            let _ = wtx.send(std::mem::take(&mut out.frames));
+        }
+        // the degrades' lines after their verdicts were queued
+        for line in out.logs.drain(..) {
+            out.tx.log(line);
         }
         if hello_answered {
             handler.on_connect(&ControlSender { tx: wtx.clone() });

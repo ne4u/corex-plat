@@ -131,6 +131,8 @@ def system_health(
             "enabled": agent_enabled,
             "available": isinstance(agent_stats, dict),
             "bundle_version": (agent_stats or {}).get("bundle_version") if isinstance(agent_stats, dict) else None,
+            "boot_id": (agent_stats or {}).get("boot_id") if isinstance(agent_stats, dict) else None,
+            "uptime_secs": (agent_stats or {}).get("uptime_secs") if isinstance(agent_stats, dict) else None,
         },
         "mcp": _mcp_health(db),
     }
@@ -636,6 +638,22 @@ async def system_restore(
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Restore failed: {exc}")
+
+
+# ---------------------------------------------------------------------------
+# Policy-agent debug / XNAP stats (System → Policy Agent tab)
+# ---------------------------------------------------------------------------
+
+
+@router.get("/system/policy-agent")
+def get_policy_agent_debug(
+    user=Depends(get_current_user),
+    _=Depends(rate_limit),
+):
+    """Aggregated policy-agent debug stats for the System UI."""
+    from ...services.policy_agent_debug import get_policy_agent_overview
+
+    return get_policy_agent_overview()
 
 
 # ---------------------------------------------------------------------------
