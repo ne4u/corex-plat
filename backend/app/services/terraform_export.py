@@ -3572,7 +3572,20 @@ replace the `"change-me"` values with real secrets or secrets manager references
             tfvars["ssl_labs_settings"] = ssl_labs_data
 
         # Routing module
-        self._add_tfvars_collection(tfvars, "fcgi_apps", FcgiApp)
+        # Unsupported HAProxy-only FastCGI fields are rejected on create by
+        # validate_fcgi_advanced_write. Export supported defaults so Terraform
+        # can recreate apps on a fresh instance; stored legacy DB values stay
+        # untouched. resource_type skips schema-unknown attrs (log_stderr_*).
+        self._add_tfvars_collection(
+            tfvars,
+            "fcgi_apps",
+            FcgiApp,
+            resource_type="fcgi_app",
+            value_transforms={
+                "mpxs_conns": lambda _v: False,
+                "max_reqs": lambda _v: 1,
+            },
+        )
         self._add_tfvars_collection(
             tfvars, "backends", Backend, same_module_fk_maps={"fcgi_app_id": "fcgi_apps"}, resource_type="backend"
         )
