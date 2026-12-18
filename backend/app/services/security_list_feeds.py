@@ -84,20 +84,26 @@ def _record_success(feed: DynamicFeed) -> None:
     feed.next_attempt_at = None
 
 
-def _fetch_bodies(feed: DynamicFeed) -> tuple[list[str], bool]:
-    """Return ``(bodies, not_modified)``. Raises FeedFetchError/ValueError."""
+def _fetch_bodies(feed: DynamicFeed) -> tuple[list[str], bool, tuple[str | None, str | None]]:
+    """Return ``(bodies, not_modified, (etag, last_modified))``.
+
+    Does not mutate ``feed``: the validators describe a body the caller has
+    not accepted yet, so they are only stored once the refresh succeeds.
+    Raises FeedFetchError/ValueError.
+    """
     urls = feed_urls(feed)
     if not urls:
         raise FeedFetchError("Feed has no URL")
     if urls[0].startswith(BUILTIN_PREFIX):
         from .threat_feed_catalog import read_builtin_list
 
-        return [read_builtin_list(urls[0][len(BUILTIN_PREFIX) :])], False
+        return [read_builtin_list(urls[0][len(BUILTIN_PREFIX) :])], False, (None, None)
 
     # Conditional requests only make sense when one URL defines the content;
     # with several URLs any one of them changing needs every body re-read.
     single = len(urls) == 1
     bodies: list[str] = []
+    validators: tuple[str | None, str | None] = (None, None)
     for url in urls:
         result = fetch_feed_url(
             url,
@@ -105,12 +111,11 @@ def _fetch_bodies(feed: DynamicFeed) -> tuple[list[str], bool]:
             last_modified=feed.last_modified if single else None,
         )
         if result.not_modified:
-            return [], True
+            return [], True, (feed.etag, feed.last_modified)
         if single:
-            feed.etag = result.etag
-            feed.last_modified = result.last_modified
+            validators = (result.etag, result.last_modified)
         bodies.append(result.text or "")
-    return bodies, False
+    return bodies, False, validators
 
 
 def refresh_feed(db: Session, feed: DynamicFeed) -> dict[str, Any]:
@@ -119,7 +124,7 @@ def refresh_feed(db: Session, feed: DynamicFeed) -> dict[str, Any]:
     Returns a summary dict: {ok, entry_count, skipped, changed?, not_modified?, error?}.
     """
     try:
-        bodies, not_modified = _fetch_bodies(feed)
+        bodies, not_modified, (etag, last_modified) = _fetch_bodies(feed)
     except (FeedFetchError, ValueError, OSError) as exc:
         return _record_failure(db, feed, str(exc))
 
@@ -223,6 +228,8 @@ def refresh_feed(db: Session, feed: DynamicFeed) -> dict[str, Any]:
     changed = values_changed or notes_changed
 
     _record_success(feed)
+    feed.etag = etag
+    feed.last_modified = last_modified
     feed.last_entry_count = len(validated)
     if changed:
         target.updated_at = _utcnow()

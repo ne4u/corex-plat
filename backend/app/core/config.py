@@ -218,6 +218,9 @@ class Settings(BaseSettings):
     FEED_MAX_ENTRIES: int = 250_000
     FEED_FETCH_TIMEOUT_SECONDS: int = 60
     FEED_USER_AGENT: str = "coreX-ThreatFeeds/1.0"
+    # Feeds may not target private/CGNAT/ULA addresses unless this is set
+    # (for feeds hosted on an internal server).
+    FEED_ALLOW_PRIVATE_URLS: bool = False
 
     # Security Rules
     SECURITY_RULES_BLOCK_STATUS: int = 403

@@ -587,6 +587,29 @@ def _apply_entry_source(feed, entry: dict[str, Any]) -> None:
     feed.last_modified = None
 
 
+def _list_description(entry: dict[str, Any]) -> str:
+    return f"{entry['name']} (managed by threat feed catalog)"
+
+
+def risk_scoring_inactive_reason(db: Session) -> str | None:
+    """Why risk rules would not score right now, or None when scoring is live.
+
+    The policy agent only evaluates risk rules when request fingerprinting is
+    on (``req_fp_enabled``) and the rule's ruleset is enabled. Returns a code:
+    ``fingerprinting_off`` or ``ruleset_disabled``.
+    """
+    from ..core.config import get_settings
+    from ..models.models import RiskRuleset
+    from .policy_agent import _get_setting, _truthy
+
+    if not _truthy(_get_setting(db, "req_fp_enabled", str(get_settings().REQ_FP_ENABLED))):
+        return "fingerprinting_off"
+    ruleset = db.query(RiskRuleset).filter(RiskRuleset.slug == "default").first()
+    if ruleset is not None and not ruleset.enabled:
+        return "ruleset_disabled"
+    return None
+
+
 def subscribe(
     db: Session,
     entry_id: str,
@@ -619,8 +642,17 @@ def subscribe(
         )
         if other:
             raise CatalogError(f"List '{name}' is already the target of feed '{other.name}'", 409)
+        # Only adopt a list the catalog created for this entry (left behind by
+        # an earlier unsubscribe) or an empty one; the first refresh replaces
+        # every entry, which would destroy a hand-maintained list.
+        if lst.entries and lst.description != _list_description(entry):
+            raise CatalogError(
+                f"A list named '{name}' already exists with entries that were not created by the catalog; "
+                "rename or delete it before subscribing",
+                409,
+            )
     else:
-        lst = model(name=name, description=f"{entry['name']} (managed by threat feed catalog)")
+        lst = model(name=name, description=_list_description(entry))
         db.add(lst)
         db.flush()
 
@@ -673,6 +705,7 @@ def create_starter_rule(db: Session, entry: dict[str, Any], action: str, list_na
         return {"ok": False, "action": action, "expression": expression, "error": str(exc)}
 
     if action == "score":
+        scoring_inactive = risk_scoring_inactive_reason(db)
         ruleset = db.query(RiskRuleset).filter(RiskRuleset.slug == "default").first()
         if ruleset is None:
             ruleset = RiskRuleset(name="Default", slug="default", description="Default risk scoring ruleset")
@@ -681,7 +714,14 @@ def create_starter_rule(db: Session, entry: dict[str, Any], action: str, list_na
         name = f"Threat feed: {entry['name']}"
         existing = db.query(RiskRule).filter(RiskRule.name == name, RiskRule.ruleset_id == ruleset.id).first()
         if existing:
-            return {"ok": True, "action": action, "kind": "risk_rule", "id": existing.id, "existing": True}
+            return {
+                "ok": True,
+                "action": action,
+                "kind": "risk_rule",
+                "id": existing.id,
+                "existing": True,
+                "scoring_inactive": scoring_inactive,
+            }
         top = db.query(RiskRule).order_by(RiskRule.priority.desc()).first()
         rule = RiskRule(
             name=name,
@@ -696,7 +736,14 @@ def create_starter_rule(db: Session, entry: dict[str, Any], action: str, list_na
         )
         db.add(rule)
         db.commit()
-        return {"ok": True, "action": action, "kind": "risk_rule", "id": rule.id, "expression": expression}
+        return {
+            "ok": True,
+            "action": action,
+            "kind": "risk_rule",
+            "id": rule.id,
+            "expression": expression,
+            "scoring_inactive": scoring_inactive,
+        }
 
     name = f"Threat feed: {entry['name']} ({action})"
     existing = db.query(SecurityRule).filter(SecurityRule.name == name).first()

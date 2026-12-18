@@ -2300,6 +2300,10 @@
         "challenge": "Fügt eine Sicherheitsregel hinzu, die passende Clients herausfordert.",
         "block": "Fügt eine Sicherheitsregel hinzu, die passende Clients blockiert.",
         "allow": "Fügt eine Sicherheitsregel hinzu, die passende Clients erlaubt und spätere Regeln überspringt."
+      },
+      "scoringInactive": {
+        "fingerprinting_off": "Die Risikobewertung ist aus, weil das Request-Fingerprinting deaktiviert ist. Aktivieren Sie es in den globalen Optionen, damit diese Regel Punkte vergibt.",
+        "ruleset_disabled": "Die Risikobewertung ist aus, weil das Standard-Risikoregelwerk deaktiviert ist. Aktivieren Sie es, damit diese Regel Punkte vergibt."
       }
     }
   },

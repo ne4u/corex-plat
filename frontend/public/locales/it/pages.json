@@ -2300,6 +2300,10 @@
         "challenge": "Aggiunge una regola di sicurezza che sottopone a challenge i client corrispondenti.",
         "block": "Aggiunge una regola di sicurezza che blocca i client corrispondenti.",
         "allow": "Aggiunge una regola di sicurezza che consente i client corrispondenti e salta le regole successive."
+      },
+      "scoringInactive": {
+        "fingerprinting_off": "Il punteggio di rischio è inattivo perché il fingerprinting delle richieste è disabilitato. Abilitalo nelle Opzioni globali affinché questa regola aggiunga punti.",
+        "ruleset_disabled": "Il punteggio di rischio è inattivo perché il set di regole di rischio predefinito è disabilitato. Abilitalo affinché questa regola aggiunga punti."
       }
     }
   },

@@ -2300,6 +2300,10 @@
         "challenge": "Añade una regla de seguridad que desafía a los clientes coincidentes.",
         "block": "Añade una regla de seguridad que bloquea a los clientes coincidentes.",
         "allow": "Añade una regla de seguridad que permite a los clientes coincidentes y omite las reglas posteriores."
+      },
+      "scoringInactive": {
+        "fingerprinting_off": "La puntuación de riesgo está desactivada porque la huella de solicitudes está deshabilitada. Actívala en Opciones globales para que esta regla sume puntos.",
+        "ruleset_disabled": "La puntuación de riesgo está desactivada porque el conjunto de reglas de riesgo predeterminado está deshabilitado. Actívalo para que esta regla sume puntos."
       }
     }
   },

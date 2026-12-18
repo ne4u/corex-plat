@@ -236,7 +236,7 @@ def _feed(db, values, **kw):
         list_type="network",
         url=kw.pop("url", PUBLIC),
         target_list_id=lst.id,
-        update_interval_hours=24,
+        update_interval_hours=kw.pop("update_interval_hours", 24),
         enabled=True,
         auto_apply=False,
         **kw,
@@ -374,3 +374,127 @@ def test_feed_api_rejects_builtin_source_for_user_feed(client, db):
         json={"name": "bad", "list_type": "asn", "url": "builtin:cloud_asns"},
     )
     assert res.status_code == 400
+
+
+# --- private targets / charset / redirect bodies --------------------------------
+
+
+@pytest.mark.parametrize(
+    "url", ["http://10.0.0.5/feed", "http://192.168.1.10/feed", "http://100.64.1.1/feed", "http://[fd00::1]/feed"]
+)
+def test_fetch_rejects_private_targets_by_default(monkeypatch, url):
+    calls = _route(monkeypatch, {})
+    with pytest.raises(FeedFetchError, match="FEED_ALLOW_PRIVATE_URLS"):
+        fetch_feed_url(url)
+    assert calls == []
+
+
+def test_fetch_rejects_hostname_resolving_to_private(monkeypatch):
+    from app.services import page_protect_fetch
+
+    resolve = lambda host: ["93.184.216.34", "10.0.0.5"]  # noqa: E731
+    monkeypatch.setattr(page_protect_fetch, "_resolve_hostname", resolve)
+    monkeypatch.setattr(feed_fetch, "_resolve_hostname", resolve)
+    calls = _route(monkeypatch, {})
+    with pytest.raises(FeedFetchError, match="private address 10.0.0.5"):
+        fetch_feed_url("http://feeds.internal.example/list.txt")
+    assert calls == []
+
+
+def test_fetch_private_targets_allowed_when_opted_in(monkeypatch):
+    monkeypatch.setattr(feed_fetch.settings, "FEED_ALLOW_PRIVATE_URLS", True)
+    _route(monkeypatch, {"http://10.0.0.5/feed": FakeResp(200, b"1.2.3.4\n")})
+    assert fetch_feed_url("http://10.0.0.5/feed").text == "1.2.3.4\n"
+
+
+def test_fetch_honors_declared_charset(monkeypatch):
+    body = "1.2.3.4,Montréal\n".encode("windows-1252")
+    _route(monkeypatch, {PUBLIC: FakeResp(200, body, {"Content-Type": "text/csv; charset=windows-1252"})})
+    assert fetch_feed_url(PUBLIC).text == "1.2.3.4,Montréal\n"
+
+
+@pytest.mark.parametrize("content_type", [None, "text/plain", "text/plain; charset=bogus-charset"])
+def test_fetch_defaults_to_utf8(monkeypatch, content_type):
+    headers = {"Content-Type": content_type} if content_type else {}
+    _route(monkeypatch, {PUBLIC: FakeResp(200, "Zürich\n".encode(), headers)})
+    assert fetch_feed_url(PUBLIC).text == "Zürich\n"
+
+
+def test_fetch_never_reads_redirect_bodies(monkeypatch):
+    class HugeRedirect(FakeResp):
+        def iter_content(self, chunk_size=1024, decode_unicode=False):
+            raise AssertionError("redirect body must not be read")
+
+    target = "http://93.184.216.35/real.txt"
+    redirect = HugeRedirect(302, headers={"Location": target})
+    calls = _route(monkeypatch, {PUBLIC: redirect, target: FakeResp(200, b"10.0.0.1\n")})
+    assert fetch_feed_url(PUBLIC, max_bytes=100).text == "10.0.0.1\n"
+    assert redirect.closed
+    assert all(kw["stream"] is True and kw["allow_redirects"] is False for _, kw in calls)
+
+
+# --- conditional validators only follow accepted bodies ---------------------------
+
+
+def test_rejected_revision_does_not_become_conditional_validator(db, monkeypatch):
+    from app.services.security_list_feeds import refresh_feed
+
+    feed, lst = _feed(db, [f"10.0.0.{i}" for i in range(1, 21)], etag='"v1"')
+    seen = []
+
+    def shrunk(url, **kw):
+        seen.append(kw["etag"])
+        return FeedFetchResult(text="10.0.0.1\n", etag='"v2"', last_modified="Tue, 02 Jan 2026 00:00:00 GMT")
+
+    _patch_fetch(monkeypatch, shrunk)
+    assert refresh_feed(db, feed)["ok"] is False
+    db.refresh(feed)
+    assert feed.etag == '"v1"'
+    assert feed.last_modified is None
+    refresh_feed(db, feed)
+    assert seen == ['"v1"', '"v1"']
+
+    _patch_fetch(
+        monkeypatch, lambda *a, **k: FeedFetchResult(text="\n".join(f"10.0.0.{i}" for i in range(1, 22)), etag='"v3"')
+    )
+    assert refresh_feed(db, feed)["ok"] is True
+    assert feed.etag == '"v3"'
+    db.refresh(lst)
+    assert len(lst.entries) == 21
+
+
+def test_feed_update_of_source_fields_clears_validators(client, db):
+    from app.models.models import NetworkList
+
+    feed, _ = _feed(db, [], etag='"v1"', last_modified="Mon, 01 Jan 2026 00:00:00 GMT")
+    other = NetworkList(name="other")
+    db.add(other)
+    db.commit()
+
+    res = client.put(f"/api/v1/security-lists/feeds/{feed.id}", json={"description": "x"})
+    assert res.status_code == 200
+    db.refresh(feed)
+    assert feed.etag == '"v1"'
+
+    res = client.put(f"/api/v1/security-lists/feeds/{feed.id}", json={"target_list_id": other.id})
+    assert res.status_code == 200
+    db.refresh(feed)
+    assert feed.etag is None and feed.last_modified is None
+
+    feed.etag = '"v2"'
+    db.commit()
+    res = client.put(f"/api/v1/security-lists/feeds/{feed.id}", json={"parser": {"format": "csv", "csv_column": "ip"}})
+    assert res.status_code == 200
+    db.refresh(feed)
+    assert feed.etag is None
+
+
+def test_feed_list_tolerates_rows_outside_write_bounds(client, db):
+    _feed(db, [], name="legacy", update_interval_hours=1440, max_shrink_pct=None, extra_urls=[PUBLIC] * 9)
+    res = client.get("/api/v1/security-lists/feeds")
+    assert res.status_code == 200, res.text
+    legacy = next(f for f in res.json() if f["name"] == "legacy")
+    assert legacy["update_interval_hours"] == 1440
+    assert len(legacy["extra_urls"]) == 9
+    res = client.put(f"/api/v1/security-lists/feeds/{legacy['id']}", json={"update_interval_hours": 1440})
+    assert res.status_code == 422

@@ -337,6 +337,11 @@ DynamicFeedUpdate = _optional_update(DynamicFeedBase)
 class DynamicFeedResponse(DynamicFeedBase):
     id: int
     target_list_id: int
+    # Write-side bounds are not enforced on output: rows saved before they
+    # existed must still list.
+    update_interval_hours: int = 24
+    extra_urls: list[str] | None = None
+    max_shrink_pct: int | None = None
     last_updated_at: datetime | None = None
     last_error: str | None = None
     last_entry_count: int | None = None
@@ -354,6 +359,11 @@ class DynamicFeedResponse(DynamicFeedBase):
     @classmethod
     def _url(cls, v: str) -> str:
         # Responses echo stored values verbatim (rows predating validation).
+        return v
+
+    @field_validator("extra_urls", mode="before")
+    @classmethod
+    def _extra_urls(cls, v: list[str] | None) -> list[str] | None:
         return v
 
     @field_validator("consecutive_failures", mode="before")

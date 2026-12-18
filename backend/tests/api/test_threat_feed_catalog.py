@@ -226,3 +226,50 @@ def test_orphaned_catalog_subscription_reported(client, db):
     db.commit()
     data = client.get("/api/v1/security-lists/catalog").json()
     assert data["orphaned"] == [{"feed_id": data["orphaned"][0]["feed_id"], "catalog_id": "gone", "name": "legacy"}]
+
+
+def test_subscribe_refuses_to_overwrite_hand_maintained_list(client, db):
+    from app.models.models import NetworkList, NetworkListEntry
+
+    lst = NetworkList(name="corex_tor_exits", description="my own list")
+    db.add(lst)
+    db.flush()
+    db.add(NetworkListEntry(list_id=lst.id, value="10.9.9.9"))
+    db.commit()
+    with _fetch_returning("171.25.193.25\n"):
+        res = client.post("/api/v1/security-lists/catalog/tor_exits/subscribe", json={})
+    assert res.status_code == 409
+    assert "not created by the catalog" in res.json()["detail"]
+    db.refresh(lst)
+    assert [e.value for e in lst.entries] == ["10.9.9.9"]
+
+
+@pytest.mark.parametrize("catalog_created", [False, True])
+def test_subscribe_adopts_empty_or_catalog_created_list(client, db, catalog_created):
+    from app.models.models import NetworkList, NetworkListEntry
+
+    entry = catalog.get_entry("tor_exits")
+    description = f"{entry['name']} (managed by threat feed catalog)" if catalog_created else None
+    lst = NetworkList(name="corex_tor_exits", description=description)
+    db.add(lst)
+    db.flush()
+    if catalog_created:
+        db.add(NetworkListEntry(list_id=lst.id, value="10.9.9.9"))
+    db.commit()
+    with _fetch_returning("171.25.193.25\n"):
+        res = client.post("/api/v1/security-lists/catalog/tor_exits/subscribe", json={})
+    assert res.status_code == 200, res.text
+    assert res.json()["feed"]["target_list_id"] == lst.id
+
+
+def test_score_starter_reports_inactive_scoring(client, db):
+    from app.services.settings import set_setting
+
+    set_setting(db, "req_fp_enabled", "false")
+    assert client.get("/api/v1/security-lists/catalog").json()["risk_scoring_inactive_reason"] == "fingerprinting_off"
+    res = client.post("/api/v1/security-lists/catalog/cloud_asns/subscribe", json={"starter_rule": "score"})
+    assert res.status_code == 200, res.text
+    assert res.json()["starter_rule"]["scoring_inactive"] == "fingerprinting_off"
+
+    set_setting(db, "req_fp_enabled", "true")
+    assert client.get("/api/v1/security-lists/catalog").json()["risk_scoring_inactive_reason"] is None

@@ -13,6 +13,7 @@ Covers:
 """
 
 import io
+import json
 import re
 import zipfile
 
@@ -33,6 +34,7 @@ from app.models.mcp import (
 )
 from app.models.models import (
     AsnList,
+    AsnListEntry,
     Backend,
     BackendRule,
     CacheConfig,
@@ -2413,6 +2415,32 @@ class TestFeedManagedLists:
         # The owned list SHOULD have a JSON file
         owned_file = "environments/dev/files/security-lists/network_owned_list.json"
         assert owned_file in zf.namelist(), "Owned list should ship a snapshot file"
+
+    def test_catalog_subscription_exported_as_static_list(self, db):
+        """Catalog feeds have no provider resource: omit the feed, snapshot the list."""
+        al = AsnList(name="corex_cloud_asns", description="Cloud (managed by threat feed catalog)")
+        db.add(al)
+        db.flush()
+        db.add(AsnListEntry(list_id=al.id, value="AS16509"))
+        db.add(
+            DynamicFeed(
+                name="corex_cloud_asns",
+                list_type="asn",
+                target_list_id=al.id,
+                url="builtin:cloud_asns",
+                update_interval_hours=24,
+                catalog_id="cloud_asns",
+            )
+        )
+        db.commit()
+        zf = _export(db)
+        tv = _tfvars(zf)
+        assert "builtin:cloud_asns" not in tv
+        m = re.search(r'"corex_cloud_asns" = \{([^}]*)\}', tv)
+        assert m and '"feed_managed" = true' not in m.group(1)
+        snapshot = json.loads(_read(zf, "environments/dev/files/security-lists/asn_corex_cloud_asns.json"))
+        assert snapshot == [{"value": "AS16509", "note": None}]
+        assert "Threat feed catalog subscriptions" in _read(zf, "README.md")
 
     def test_feed_managed_list_has_ignore_changes(self, db):
         """Feed-managed lists should be in a separate block with ignore_changes."""

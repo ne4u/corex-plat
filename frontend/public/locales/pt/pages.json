@@ -2300,6 +2300,10 @@
         "challenge": "Adiciona uma regra de segurança que desafia os clientes correspondentes.",
         "block": "Adiciona uma regra de segurança que bloqueia os clientes correspondentes.",
         "allow": "Adiciona uma regra de segurança que permite os clientes correspondentes e ignora as regras seguintes."
+      },
+      "scoringInactive": {
+        "fingerprinting_off": "A pontuação de risco está inativa porque a impressão digital de requisições está desativada. Ative-a nas Opções globais para que esta regra some pontos.",
+        "ruleset_disabled": "A pontuação de risco está inativa porque o conjunto de regras de risco padrão está desativado. Ative-o para que esta regra some pontos."
       }
     }
   },

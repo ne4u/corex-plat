@@ -2484,6 +2484,10 @@
         "challenge": "Adds a security rule that challenges matching clients.",
         "block": "Adds a security rule that blocks matching clients.",
         "allow": "Adds a security rule that allows matching clients and skips later rules."
+      },
+      "scoringInactive": {
+        "fingerprinting_off": "Risk scoring is off because request fingerprinting is disabled. Enable it in Global Options for this rule to add points.",
+        "ruleset_disabled": "Risk scoring is off because the default risk ruleset is disabled. Enable it for this rule to add points."
       }
     }
   },

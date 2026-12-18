@@ -2300,6 +2300,10 @@
         "challenge": "Ajoute une règle de sécurité qui soumet les clients correspondants à un challenge.",
         "block": "Ajoute une règle de sécurité qui bloque les clients correspondants.",
         "allow": "Ajoute une règle de sécurité qui autorise les clients correspondants et ignore les règles suivantes."
+      },
+      "scoringInactive": {
+        "fingerprinting_off": "Le score de risque est inactif car l'empreinte des requêtes est désactivée. Activez-la dans les Options globales pour que cette règle ajoute des points.",
+        "ruleset_disabled": "Le score de risque est inactif car le jeu de règles de risque par défaut est désactivé. Activez-le pour que cette règle ajoute des points."
       }
     }
   },

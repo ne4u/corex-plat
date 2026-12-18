@@ -826,6 +826,7 @@ def get_feed_catalog(db: Session = Depends(get_db), user=Depends(get_current_use
         "categories": catalog.CATEGORIES,
         "entries": catalog.catalog_with_status(db),
         "orphaned": catalog.orphaned_subscriptions(db),
+        "risk_scoring_inactive_reason": catalog.risk_scoring_inactive_reason(db),
     }
 
 
@@ -940,7 +941,7 @@ def update_dynamic_feed(
             )
     elif any(u and u.startswith("builtin:") for u in [data.get("url"), *(data.get("extra_urls") or [])]):
         raise HTTPException(status_code=400, detail="builtin: sources are only available via the feed catalog")
-    if any(k in data and data[k] != getattr(obj, k) for k in ("url", "extra_urls")):
+    if any(k in data and data[k] != getattr(obj, k) for k in source_fields):
         obj.etag = None
         obj.last_modified = None
     for k, v in data.items():

@@ -269,12 +269,39 @@ describe('SecurityLists page', () => {
     expect(screen.queryByText('ip.src in $network:corex_tor_exits')).not.toBeInTheDocument()
     await user.selectOptions(screen.getByLabelText('Starter rule'), 'challenge')
     expect(screen.getByText('ip.src in $network:corex_tor_exits')).toBeInTheDocument()
-    const submit = screen.getAllByRole('button', { name: 'Subscribe' }).at(-1)!
+    const subscribeButtons = screen.getAllByRole('button', { name: 'Subscribe' })
+    const submit = subscribeButtons[subscribeButtons.length - 1]
     await user.click(submit)
     await waitFor(() => expect(securityLists.catalog.subscribe).toHaveBeenCalledWith('tor_exits', {
       interval_hours: 1, auto_apply: true, starter_rule: 'challenge',
     }))
     await waitFor(() => expect(screen.getByText(/The starter rule was not created: expression rejected/)).toBeInTheDocument())
+  })
+
+  test('score starter warns when risk scoring is inactive', async () => {
+    const base = (await securityLists.catalog.list()).data
+    vi.mocked(securityLists.catalog.list).mockImplementationOnce(() => Promise.resolve({
+      data: { ...base, risk_scoring_inactive_reason: 'fingerprinting_off' },
+    }) as never)
+    vi.mocked(securityLists.catalog.subscribe).mockImplementationOnce(() => Promise.resolve({ data: {
+      feed: { id: 10, last_entry_count: 5 },
+      refresh: { ok: true },
+      starter_rule: { ok: true, kind: 'risk_rule', scoring_inactive: 'fingerprinting_off' },
+    } }) as never)
+    renderPage()
+    await waitFor(() => expect(screen.getByText('blocklist')).toBeInTheDocument())
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: /Feed Catalog/i }))
+    await waitFor(() => expect(screen.getByText('Tor exit nodes')).toBeInTheDocument())
+    await user.click(screen.getByRole('button', { name: 'Subscribe' }))
+    const warning = /Risk scoring is off because request fingerprinting is disabled/
+    expect(screen.queryByText(warning)).not.toBeInTheDocument()
+    await user.selectOptions(screen.getByLabelText('Starter rule'), 'score')
+    expect(screen.getByText(warning)).toBeInTheDocument()
+    const subscribeButtons = screen.getAllByRole('button', { name: 'Subscribe' })
+    await user.click(subscribeButtons[subscribeButtons.length - 1])
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Subscribe: Tor exit nodes' })).not.toBeInTheDocument())
+    expect(screen.getByText(warning)).toBeInTheDocument()
   })
 
   test('catalog-managed feeds show a Managed badge and failure count', async () => {

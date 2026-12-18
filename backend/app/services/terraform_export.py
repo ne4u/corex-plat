@@ -1104,6 +1104,15 @@ class TerraformExporter:
     def _query_all(self, model_cls) -> list:
         return self.db.query(model_cls).order_by(model_cls.id).all()
 
+    def _exported_feeds(self) -> list:
+        """Dynamic feeds the provider can recreate.
+
+        Threat-feed catalog subscriptions (``builtin:`` sources, structured
+        parsers) have no provider resource, so they are omitted and their
+        target lists are exported as ordinary lists with entry snapshots.
+        """
+        return [f for f in self._query_all(DynamicFeed) if not f.catalog_id]
+
     @staticmethod
     def _get_model_fields(model_cls) -> list:
         """Get all exportable column names from a model class (excluding SKIP_FIELDS)."""
@@ -2072,7 +2081,7 @@ class TerraformExporter:
         # the feed. Instead, split them into a separate resource block with
         # lifecycle { ignore_changes = [entries] }.
         feed_managed_list_ids = set()
-        for feed in self._query_all(DynamicFeed):
+        for feed in self._exported_feeds():
             feed_managed_list_ids.add((feed.list_type, feed.target_list_id))
 
         for label, list_cls, type_key in list_types:
@@ -2275,6 +2284,7 @@ class TerraformExporter:
                 "target_list_id": all_list_types,
             },
             add_output=False,
+            filter_fn=lambda feed: not feed.catalog_id,
         )
 
         return mod
@@ -3664,7 +3674,7 @@ replace the `"change-me"` values with real secrets or secrets manager references
             "ja4_lists": "ja4",
             "pattern_lists": "pattern",
         }
-        for feed in self._query_all(DynamicFeed):
+        for feed in self._exported_feeds():
             lt = (feed.list_type or "").strip().lower()
             for var_name, type_key in feed_managed_map.items():
                 if lt == type_key and var_name in tfvars:
@@ -3691,7 +3701,7 @@ replace the `"change-me"` values with real secrets or secrets manager references
         # Dynamic feeds: target_list_id is polymorphic — use list_type to resolve
         # against the correct list type's name map. Without this, IDs from
         # different tables would collide (each table has its own auto-increment).
-        df_rows = self._query_all(DynamicFeed)
+        df_rows = self._exported_feeds()
         if df_rows:
             df_data = {}
             # Map list_type values to name map keys.
@@ -5268,6 +5278,13 @@ by the external Cap service (a separate HTTP API at `CAP_SERVICE_URL`), not by
 the coreX Manager backend database. There is no backend table or model
 representing Cap keys. To manage Cap keys, use the Cap service API directly or
 the coreX Manager UI (System → CAPTCHA → Cap Keys).
+
+### Threat feed catalog subscriptions (not exported)
+
+Subscriptions made from the Security Lists threat feed catalog have no provider
+resource, so they are omitted. Their target lists are exported as ordinary
+lists with a snapshot of their entries at export time, which stays static after
+restore. Re-subscribe from the catalog on the new instance to resume updates.
 
 ### Page protect settings (field name mapping)
 

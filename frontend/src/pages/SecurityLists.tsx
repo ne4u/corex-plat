@@ -83,6 +83,7 @@ interface CatalogResponse {
   categories: Record<string, string>
   entries: CatalogEntry[]
   orphaned: { feed_id: number; catalog_id: string; name: string }[]
+  risk_scoring_inactive_reason?: 'fingerprinting_off' | 'ruleset_disabled' | null
 }
 
 type TabId = ListKind | 'feeds' | 'catalog'
@@ -652,6 +653,7 @@ function CatalogTab({ onChanged, onManage }: { onChanged: () => void; onManage: 
       const warnings: string[] = []
       if (refresh && refresh.ok === false) warnings.push(t('pages:securityLists.catalog.refreshFailed', { error: refresh.error }))
       if (starter && starter.ok === false) warnings.push(t('pages:securityLists.catalog.starterFailed', { error: starter.error }))
+      if (starter?.scoring_inactive) warnings.push(t(`pages:securityLists.catalog.scoringInactive.${starter.scoring_inactive}`))
       setNotice(warnings.length
         ? { kind: 'warning', text: warnings.join(' ') }
         : { kind: 'success', text: t('pages:securityLists.catalog.subscribed', { name: subscribing.name, n: feed.last_entry_count ?? 0 }) })
@@ -762,6 +764,12 @@ function CatalogTab({ onChanged, onManage }: { onChanged: () => void; onManage: 
               </select>
               <p className="text-xs text-muted-foreground mt-1">{t(`pages:securityLists.catalog.actionHelp.${form.starter_rule}`)}</p>
               {form.starter_rule !== 'none' && <code className="block mt-1 text-xs font-mono break-all">{subscribing.starter_expression}</code>}
+              {form.starter_rule === 'score' && data.risk_scoring_inactive_reason && (
+                <div className="flex items-start gap-1 mt-1 text-xs text-amber-400">
+                  <AlertTriangle className="h-3.5 w-3.5 mt-0.5 shrink-0" />
+                  <span>{t(`pages:securityLists.catalog.scoringInactive.${data.risk_scoring_inactive_reason}`)}</span>
+                </div>
+              )}
             </div>
             {subscribing.caution && (
               <div className="flex items-start gap-1 text-xs text-amber-400">
