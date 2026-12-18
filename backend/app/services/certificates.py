@@ -1,21 +1,53 @@
+import contextlib
+import fcntl
+import logging
 import os
 import re
 import shutil
 import subprocess
 import tempfile
+import time
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy.orm import Session
 
 from ..core.config import get_settings
 from ..models.models import Certificate
-from .acme_cas import resolve_ca_server
+from .acme_cas import ca_is_insecure, ca_is_zerossl, eab_for_ca, resolve_ca_server, validate_ca_value
 from .dns_providers import (
+    dns_credential_values,
     get_provider_credentials_config,
     validate_dns_credentials,
 )
 
+logger = logging.getLogger(__name__)
 settings = get_settings()
+
+# acme.sh exit status when it decides there is nothing to do (RENEW_SKIP):
+# the cert is not yet due and the requested domain list is unchanged.
+_ACME_SH_RENEW_SKIP = 2
+
+# Directories under CERT_DIR that belong to the platform, not to a certificate.
+_RESERVED_CERT_DIRS = {"internal"}
+
+_DOMAIN_RE = re.compile(
+    r"^(?:\*\.)?(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$"
+)
+
+_KEY_LENGTHS = {
+    "rsa-2048": "2048",
+    "rsa-3072": "3072",
+    "rsa-4096": "4096",
+    "rsa-8192": "8192",
+    "ecdsa-p256": "ec-256",
+    "ecdsa-p384": "ec-384",
+    "ecdsa-p521": "ec-521",
+}
+
+# Key types no longer offered for new certificates, mapped to what existing
+# certificates move to at their next issue/renewal. acme.sh >= 3.1.8 refuses
+# ec-256 without --force; Let's Encrypt recommends P-384.
+RETIRED_KEY_TYPES = {"ecdsa-p256": "ecdsa-p384"}
 
 # acme.sh has a known bug where it emits hundreds of shell test-builtin
 # errors to stderr — e.g. "[: INFO: integer expression expected" (bash/dash)
@@ -105,10 +137,54 @@ def _sanitize_acme_account_conf() -> None:
     if not any(_bad_syslog(line) for line in lines):
         return
     try:
-        with open(conf, "w") as f:
-            f.writelines(line for line in lines if not _bad_syslog(line))
+        _write_private_file(conf, "".join(line for line in lines if not _bad_syslog(line)))
     except OSError:
         pass
+
+
+def _acme_timeout() -> int:
+    return max(settings.ACME_SH_TIMEOUT_SECONDS, 60) + max(settings.ACME_SH_DNS_SLEEP, 0)
+
+
+def _run_acme_client(cmd: list[str], extra_env: dict | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run(cmd, capture_output=True, text=True, env=_acme_env(extra_env), timeout=_acme_timeout())
+
+
+@contextlib.contextmanager
+def _client_lock(state_dir: str):
+    """Serialize ACME client runs that share account/domain state in ``state_dir``.
+
+    An flock on a file in the state directory also covers API replicas that
+    share the certs volume, not just threads in this process.
+    """
+    os.makedirs(state_dir, exist_ok=True)
+    deadline = time.monotonic() + _acme_timeout()
+    with open(os.path.join(state_dir, ".corex.lock"), "a") as fh:
+        while True:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("Timed out waiting for another certificate operation to finish")
+                time.sleep(1)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+def _write_private_file(path: str, data: str) -> None:
+    """Atomically replace ``path`` with ``data``, readable only by the owner."""
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".", prefix=".tmp-")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(data)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
 
 
 def _acme_sh_bin() -> str:
@@ -116,41 +192,117 @@ def _acme_sh_bin() -> str:
 
 
 def _acme_keylength(key_type: str | None) -> str:
-    mapping = {
-        "rsa-2048": "2048",
-        "rsa-3072": "3072",
-        "rsa-4096": "4096",
-        "rsa-8192": "8192",
-        "ecdsa-p256": "ec-256",
-        "ecdsa-p384": "ec-384",
-        "ecdsa-p521": "ec-521",
-    }
-    return mapping.get(key_type or "ecdsa-p384", "ec-384")
+    return _KEY_LENGTHS.get(key_type or "ecdsa-p384", "ec-384")
 
 
-def _acme_sh_base(ca: str | None = None, accountemail: str | None = None) -> list[str]:
-    server = resolve_ca_server(ca, "acme.sh") or settings.ACME_SH_CA
-    return [
-        _acme_sh_bin(),
-        "--home",
-        settings.ACME_SH_HOME,
-        "--cert-home",
-        settings.ACME_SH_HOME,
-        "--accountemail",
-        accountemail or "admin@example.com",
-        "--server",
-        server,
-    ]
+def _acme_sh_is_ecc(cert: Certificate) -> bool:
+    return _acme_keylength(cert.key_type).startswith("ec-")
+
+
+def _effective_ca(cert: Certificate) -> str | None:
+    return cert.acme_ca or settings.ACME_SH_CA or None
+
+
+def _account_email(cert: Certificate) -> str | None:
+    return (cert.email or "").strip() or (settings.ACME_ACCOUNT_EMAIL or "").strip() or None
+
+
+def _acme_sh_base(cert: Certificate) -> list[str]:
+    ca = _effective_ca(cert)
+    cmd = [_acme_sh_bin(), "--home", settings.ACME_SH_HOME, "--cert-home", settings.ACME_SH_HOME]
+    server = resolve_ca_server(ca, "acme.sh")
+    if server:
+        cmd.extend(["--server", server])
+    email = _account_email(cert)
+    if email:
+        cmd.extend(["--accountemail", email])
+    if ca_is_insecure(ca):
+        cmd.append("--insecure")
+    return cmd
+
+
+def validate_acme_settings(cert: Certificate, for_issue: bool = False) -> str | None:
+    """Return an error message when an ACME certificate's settings can't be issued.
+
+    ``for_issue`` adds checks that only matter once issuance is attempted
+    (a record may be saved before its DNS provider is configured).
+    """
+    if cert.provider != "letsencrypt":
+        return None
+    domain = cert.domain or ""
+    if len(domain) > 253 or not _DOMAIN_RE.match(domain):
+        return f"Invalid domain {domain!r}"
+    if cert.is_wildcard and domain.startswith("*."):
+        return "Enter the base domain (e.g. example.com) when Wildcard is enabled; *.domain is added automatically"
+    if cert.acme_challenge not in ("http", "dns"):
+        return "ACME challenge must be 'http' or 'dns'"
+    if (cert.is_wildcard or domain.startswith("*.")) and cert.acme_challenge != "dns":
+        return "Wildcard certificates require the DNS-01 challenge"
+    if cert.key_type and cert.key_type not in _KEY_LENGTHS:
+        return f"Unsupported key type {cert.key_type!r}"
+    ca_error = validate_ca_value(cert.acme_ca)
+    if ca_error:
+        return ca_error
+    if for_issue:
+        if cert.acme_challenge == "dns" and not cert.dns_provider:
+            return "Select a DNS provider for the DNS-01 challenge"
+        ca = _effective_ca(cert)
+        if ca_is_zerossl(ca) and not _account_email(cert) and not eab_for_ca(ca):
+            return "ZeroSSL requires an account email (set one on the certificate or ACME_ACCOUNT_EMAIL)"
+    return None
 
 
 def _safe_cert_name(value: str) -> str:
     """Sanitize a value used in a certificate directory/file path."""
     if not isinstance(value, str):
         value = str(value)
-    # Reject path traversal and absolute paths
-    if os.path.isabs(value) or ".." in value or "/" in value or "\\" in value or "\x00" in value:
+    # Reject path traversal, absolute paths, and hidden names (ACME client
+    # state lives in dot-directories under CERT_DIR).
+    if (
+        not value
+        or value.startswith(".")
+        or os.path.isabs(value)
+        or ".." in value
+        or "/" in value
+        or "\\" in value
+        or "\x00" in value
+    ):
         raise ValueError("Invalid certificate domain/name")
-    return re.sub(r"[^A-Za-z0-9_.-]", "_", value)
+    name = re.sub(r"[^A-Za-z0-9_.-]", "_", value)
+    if name in _RESERVED_CERT_DIRS:
+        raise ValueError(f"Certificate domain/name {value!r} is reserved")
+    return name
+
+
+def _storage_key(cert: Certificate) -> str | None:
+    try:
+        return _safe_cert_name(cert.domain or cert.name)
+    except ValueError:
+        return None
+
+
+def validate_storage_name(cert: Certificate) -> str | None:
+    """Error when ``cert``'s domain/name can't be used as its directory under CERT_DIR."""
+    try:
+        _safe_cert_name(cert.domain or cert.name)
+    except ValueError as exc:
+        return str(exc)
+    return None
+
+
+def certificate_storage_conflict(cert: Certificate, db: Session) -> str | None:
+    """Error when ``cert`` would share its on-disk directory with another certificate."""
+    key = _storage_key(cert)
+    if key is None:
+        return None
+    with db.no_autoflush:
+        others = (
+            db.query(Certificate).filter(Certificate.id != cert.id).all() if cert.id else db.query(Certificate).all()
+        )
+    for other in others:
+        if other is not cert and _storage_key(other) == key:
+            return f"Certificate {other.name!r} already uses {cert.domain or cert.name!r}"
+    return None
 
 
 def _cert_dir(cert: Certificate) -> str:
@@ -165,11 +317,83 @@ def _ca_bundle_path(cert: Certificate) -> str:
     return os.path.join(_cert_dir(cert), "ca.pem")
 
 
+def _assign_paths(cert: Certificate) -> None:
+    cert_dir = _cert_dir(cert)
+    if cert.kind == "ca":
+        cert.cert_path = _ca_bundle_path(cert)
+        cert.key_path = None
+        cert.chain_path = _ca_bundle_path(cert)
+    else:
+        cert.cert_path = _haproxy_bundle_path(cert)
+        cert.key_path = os.path.join(cert_dir, "privkey.pem")
+        cert.chain_path = os.path.join(cert_dir, "chain.pem")
+
+
+def certificate_files_exist(cert: Certificate) -> bool:
+    return bool(cert.cert_path and os.path.exists(cert.cert_path))
+
+
+def _certbot_config_dir() -> str:
+    return settings.CERTBOT_CONFIG_DIR or os.path.join(settings.CERT_DIR, ".certbot")
+
+
+def _delete_acme_client_state(domain: str) -> None:
+    """Remove acme.sh and certbot state (including saved DNS credentials) for ``domain``."""
+    if not _DOMAIN_RE.match(domain or ""):
+        return
+    for state_dir in (
+        os.path.join(settings.ACME_SH_HOME, domain),
+        os.path.join(settings.ACME_SH_HOME, f"{domain}_ecc"),
+    ):
+        if os.path.isdir(state_dir):
+            shutil.rmtree(state_dir, ignore_errors=True)
+    try:
+        lineage = _safe_cert_name(domain)
+    except ValueError:
+        return
+    certbot_dir = _certbot_config_dir()
+    for sub in ("live", "archive"):
+        path = os.path.join(certbot_dir, sub, lineage)
+        if os.path.isdir(path):
+            shutil.rmtree(path, ignore_errors=True)
+    with contextlib.suppress(OSError):
+        os.unlink(os.path.join(certbot_dir, "renewal", f"{lineage}.conf"))
+
+
 def delete_cert_files(domain_or_name: str) -> None:
-    """Remove a certificate's files from disk by domain or name."""
+    """Remove a certificate's files and ACME client state from disk by domain or name."""
     cert_dir = os.path.join(settings.CERT_DIR, _safe_cert_name(domain_or_name))
     if os.path.isdir(cert_dir):
         shutil.rmtree(cert_dir, ignore_errors=True)
+    _delete_acme_client_state(domain_or_name)
+
+
+def certificate_storage_names(cert: Certificate, db: Session) -> list[str]:
+    """Domains/names whose files belong only to ``cert`` (for ``delete_cert_files`` after deleting it).
+
+    Includes the directory the current files live in when the domain was
+    changed after the last issue.
+    """
+    candidates = [cert.domain or cert.name]
+    if cert.cert_path:
+        current_dir = os.path.dirname(cert.cert_path)
+        if os.path.dirname(os.path.abspath(current_dir)) == os.path.abspath(settings.CERT_DIR):
+            candidates.append(os.path.basename(current_dir))
+    others = db.query(Certificate).filter(Certificate.id != cert.id).all()
+    names: list[str] = []
+    seen: set[str] = set()
+    for candidate in candidates:
+        try:
+            key = _safe_cert_name(candidate)
+        except ValueError:
+            continue
+        if key in seen:
+            continue
+        seen.add(key)
+        if any(_storage_key(other) == key for other in others):
+            continue
+        names.append(candidate)
+    return names
 
 
 def _write_haproxy_bundle(cert: Certificate) -> None:
@@ -177,17 +401,17 @@ def _write_haproxy_bundle(cert: Certificate) -> None:
     cert_dir = _cert_dir(cert)
     key_path = os.path.join(cert_dir, "privkey.pem")
     fullchain_path = os.path.join(cert_dir, "fullchain.pem")
-    bundle_path = _haproxy_bundle_path(cert)
     if not os.path.exists(key_path):
         raise FileNotFoundError(f"Private key not found at {key_path}")
     if not os.path.exists(fullchain_path):
         raise FileNotFoundError(f"Fullchain not found at {fullchain_path}")
-    with open(bundle_path, "w") as f:
-        fullchain = open(fullchain_path).read()
-        f.write(fullchain)
-        if fullchain and not fullchain.endswith("\n"):
-            f.write("\n")
-        f.write(open(key_path).read())
+    with open(fullchain_path) as f:
+        fullchain = f.read()
+    with open(key_path) as f:
+        key = f.read()
+    if fullchain and not fullchain.endswith("\n"):
+        fullchain += "\n"
+    _write_private_file(_haproxy_bundle_path(cert), fullchain + key)
 
 
 def migrate_cert_bundles(db: Session) -> None:
@@ -238,7 +462,7 @@ def _sync_cert_metadata(cert: Certificate):
                 elif line.startswith("notAfter="):
                     cert.not_after = _parse_openssl_date(line.split("=", 1)[1])
         except Exception:
-            pass
+            logger.warning("Could not read validity dates from %s", fullchain, exc_info=True)
 
         try:
             subject = subprocess.check_output(
@@ -274,37 +498,62 @@ def _parse_openssl_date(s: str) -> datetime | None:
 
 
 def generate_certificate(cert: Certificate, db: Session, issue: bool = True) -> dict:
-    # Validate domain before any filesystem or certbot operation
+    # Validate domain before any filesystem or ACME client operation
     _safe_cert_name(cert.domain)
-    cert_dir = _cert_dir(cert)
-    os.makedirs(cert_dir, exist_ok=True)
-    if cert.kind == "ca":
-        cert.cert_path = _ca_bundle_path(cert)
-        cert.key_path = None
-        cert.chain_path = _ca_bundle_path(cert)
-    else:
-        cert.cert_path = _haproxy_bundle_path(cert)
-        cert.key_path = os.path.join(cert_dir, "privkey.pem")
-        cert.chain_path = os.path.join(cert_dir, "chain.pem")
-
-    if cert.provider == "custom":
-        return {"status": "ok", "message": "Custom certificate paths registered", "cert": cert}
 
     if cert.provider == "letsencrypt" and issue:
+        # Paths are (re)assigned only after a successful issue, so a failed
+        # issue after a domain change keeps serving the previous files.
         if settings.ACME_SH_ENABLED:
             return _run_acme_sh(cert, db)
         return _run_certbot(cert, db)
 
+    os.makedirs(_cert_dir(cert), exist_ok=True)
+    _assign_paths(cert)
+    if cert.provider == "custom":
+        return {"status": "ok", "message": "Custom certificate paths registered", "cert": cert}
     return {"status": "ok", "message": "Certificate paths registered", "cert": cert}
+
+
+def _read_acme_sh_domain_conf(cert: Certificate) -> dict[str, str]:
+    domain_dir = os.path.join(settings.ACME_SH_HOME, f"{cert.domain}_ecc" if _acme_sh_is_ecc(cert) else cert.domain)
+    conf: dict[str, str] = {}
+    try:
+        with open(os.path.join(domain_dir, f"{cert.domain}.conf")) as f:
+            for line in f:
+                m = re.match(r"^\s*([A-Za-z_][A-Za-z0-9_]*)=(.*)$", line.rstrip("\n"))
+                if m:
+                    conf[m.group(1)] = m.group(2).strip().strip("'\"")
+    except OSError:
+        pass
+    return conf
+
+
+def _acme_sh_settings_changed(cert: Certificate, server: str | None, keylength: str, mode: str) -> bool:
+    """Whether the previous acme.sh issue for this domain used another CA, key length, or challenge.
+
+    acme.sh only compares the domain list before skipping a not-yet-due
+    cert, so any of these changes needs ``--force`` to take effect.
+    """
+    conf = _read_acme_sh_domain_conf(cert)
+    if not conf:
+        return False
+    saved_api = conf.get("Le_API", "").rstrip("/").lower()
+    if saved_api and server and saved_api != server.rstrip("/").lower():
+        return True
+    saved_keylength = conf.get("Le_Keylength")
+    if saved_keylength and saved_keylength != keylength:
+        return True
+    saved_modes = {m for m in conf.get("Le_Webroot", "").split(",") if m}
+    return bool(saved_modes) and saved_modes != {mode}
 
 
 def _install_acme_sh_cert(cert: Certificate, cert_dir: str) -> dict:
     """Copy an acme.sh issued cert into the project cert directory."""
-    _sanitize_acme_account_conf()
-    install_cmd = _acme_sh_base(cert.acme_ca, cert.email) + [
-        "--install-cert",
-        "-d",
-        cert.domain,
+    install_cmd = _acme_sh_base(cert) + ["--install-cert", "-d", cert.domain]
+    if _acme_sh_is_ecc(cert):
+        install_cmd.append("--ecc")
+    install_cmd += [
         "--cert-file",
         os.path.join(cert_dir, "cert.pem"),
         "--key-file",
@@ -316,9 +565,11 @@ def _install_acme_sh_cert(cert: Certificate, cert_dir: str) -> dict:
         "--reloadcmd",
         "echo 'certificate installed'",
     ]
-    install = subprocess.run(install_cmd, capture_output=True, text=True, env=_acme_env())
+    install = _run_acme_client(install_cmd)
     if install.returncode != 0:
         return {"status": "error", "message": _acme_error_message(install)}
+    with contextlib.suppress(OSError):
+        os.chmod(os.path.join(cert_dir, "privkey.pem"), 0o600)
     try:
         _write_haproxy_bundle(cert)
     except Exception as exc:
@@ -326,36 +577,40 @@ def _install_acme_sh_cert(cert: Certificate, cert_dir: str) -> dict:
     return {"status": "ok"}
 
 
-def _run_acme_sh(cert: Certificate, db: Session) -> dict:
-    _safe_cert_name(cert.domain)
-    cert_dir = _cert_dir(cert)
-    os.makedirs(cert_dir, exist_ok=True)
-    os.makedirs(settings.ACME_SH_HOME, exist_ok=True)
-    _sanitize_acme_account_conf()
+def _upgrade_retired_key_type(cert: Certificate) -> None:
+    replacement = RETIRED_KEY_TYPES.get(cert.key_type or "")
+    if replacement:
+        logger.info("Certificate %s: moving key type %s to %s", cert.name, cert.key_type, replacement)
+        cert.key_type = replacement
 
-    domains = [cert.domain]
-    if cert.is_wildcard:
-        domains.append(f"*.{cert.domain}")
 
-    cmd = _acme_sh_base(cert.acme_ca, cert.email) + ["--issue"]
-    cmd.extend(["-d", cert.domain])
+def _run_acme_sh(cert: Certificate, db: Session, force: bool = False, action: str = "issued") -> dict:
+    error = validate_acme_settings(cert, for_issue=True)
+    if error:
+        return {"status": "error", "message": error}
+    _upgrade_retired_key_type(cert)
+
+    ca = _effective_ca(cert)
+    server = resolve_ca_server(ca, "acme.sh")
+    keylength = _acme_keylength(cert.key_type)
+    cmd = _acme_sh_base(cert) + ["--issue", "-d", cert.domain]
     if cert.is_wildcard:
         cmd.extend(["-d", f"*.{cert.domain}"])
-    cmd.extend(["--keylength", _acme_keylength(cert.key_type)])
+    cmd.extend(["--keylength", keylength])
+    eab = eab_for_ca(ca)
+    if eab:
+        cmd.extend(["--eab-kid", eab[0], "--eab-hmac-key", eab[1]])
 
     dns_env: dict = {}
     if cert.acme_challenge == "dns":
-        config = get_provider_credentials_config(cert.dns_provider, "acme.sh")
-        if not config:
-            return {"status": "error", "message": f"DNS provider {cert.dns_provider} not supported by acme.sh"}
         validation = validate_dns_credentials(cert.dns_provider, cert.dns_credentials, "acme.sh")
         if validation:
             return {"status": "error", "message": validation}
+        config = get_provider_credentials_config(cert.dns_provider, "acme.sh")
         code = config.get("code")
         if config.get("custom_code"):
-            code = (cert.dns_credentials or {}).get("_provider_code")
-            if not code:
-                return {"status": "error", "message": "Custom DNS provider code is required for acme.sh"}
+            code = cert.dns_credentials["_provider_code"]
+        mode = code
         cmd.extend(["--dns", code])
         if settings.ACME_SH_DNS_SLEEP > 0:
             # Replaces acme.sh's built-in DoH propagation check with a fixed
@@ -363,65 +618,100 @@ def _run_acme_sh(cert: Certificate, db: Session) -> dict:
             # replicate slowly and Let's Encrypt secondary validation sees
             # NXDOMAIN while public resolvers already have the record.
             cmd.extend(["--dnssleep", str(settings.ACME_SH_DNS_SLEEP)])
-        if cert.dns_credentials:
-            for k, v in cert.dns_credentials.items():
-                if not k.startswith("_"):
-                    dns_env[k] = v
+        dns_env = dns_credential_values(cert.dns_provider, cert.dns_credentials, "acme.sh")
     else:
         # Use webroot mode so acme.sh writes challenge files to the shared
         # volume that HAProxy serves directly — no port 80 listener needed in
         # the API container, eliminating the backend proxy security risk.
         webroot = settings.ACME_WEBROOT_PATH
         os.makedirs(webroot, exist_ok=True)
+        mode = webroot
         cmd.extend(["--webroot", webroot])
 
+    cert_dir = _cert_dir(cert)
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, env=_acme_env(dns_env))
-        if result.returncode != 0:
-            return {"status": "error", "message": _acme_error_message(result)}
-
-        install = _install_acme_sh_cert(cert, cert_dir)
-        if install.get("status") != "ok":
-            return install
-
-        _sync_cert_metadata(cert)
-        db.commit()
-        return {"status": "ok", "message": "Certificate issued via acme.sh", "cert": cert}
+        os.makedirs(cert_dir, exist_ok=True)
+        with _client_lock(settings.ACME_SH_HOME):
+            _sanitize_acme_account_conf()
+            if force or _acme_sh_settings_changed(cert, server, keylength, mode):
+                cmd.append("--force")
+            result = _run_acme_client(cmd, dns_env)
+            skipped = result.returncode == _ACME_SH_RENEW_SKIP
+            if result.returncode != 0 and not skipped:
+                return {"status": "error", "message": _acme_error_message(result)}
+            install = _install_acme_sh_cert(cert, cert_dir)
+            if install.get("status") != "ok":
+                return install
+    except subprocess.TimeoutExpired:
+        return {"status": "error", "message": f"acme.sh did not finish within {_acme_timeout()} seconds"}
     except Exception as e:
         return {"status": "error", "message": str(e)}
 
+    _assign_paths(cert)
+    _sync_cert_metadata(cert)
+    db.commit()
+    if skipped:
+        message = "Certificate is not yet due for renewal; reinstalled the existing certificate"
+    else:
+        message = f"Certificate {action} via acme.sh"
+    return {"status": "ok", "message": message, "cert": cert}
 
-def _run_certbot(cert: Certificate, db: Session) -> dict:
-    _safe_cert_name(cert.domain)
-    cert_dir = _cert_dir(cert)
-    acme_client = "certbot"
+
+def _run_certbot(cert: Certificate, db: Session, action: str = "issued") -> dict:
+    error = validate_acme_settings(cert, for_issue=True)
+    if error:
+        return {"status": "error", "message": error}
+    _upgrade_retired_key_type(cert)
+    # Credentials and logs go to a throwaway dir; account and lineage state
+    # persist in the config dir so renewals reuse one ACME account.
     work_dir = tempfile.mkdtemp(prefix="certbot-")
+    try:
+        return _run_certbot_in(cert, db, work_dir, action)
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
+
+
+def _run_certbot_in(cert: Certificate, db: Session, work_dir: str, action: str) -> dict:
+    cert_name = _safe_cert_name(cert.domain)
+    cert_dir = _cert_dir(cert)
+    config_dir = _certbot_config_dir()
     logs_dir = os.path.join(work_dir, "logs")
-    config_dir = os.path.join(work_dir, "config")
     os.makedirs(logs_dir, exist_ok=True)
-    os.makedirs(config_dir, exist_ok=True)
 
     domains = [cert.domain]
     if cert.is_wildcard:
         domains.append(f"*.{cert.domain}")
 
+    # Only explicit issues and due renewals reach certbot, so always reissue.
     cmd = [
         "certbot",
         "certonly",
         "--non-interactive",
         "--agree-tos",
-        "--email",
-        cert.email or "admin@example.com",
+        "--force-renewal",
+        "--cert-name",
+        cert_name,
         "--work-dir",
-        work_dir,
+        os.path.join(work_dir, "work"),
         "--logs-dir",
         logs_dir,
         "--config-dir",
         config_dir,
     ]
-    ca_server = resolve_ca_server(cert.acme_ca, acme_client)
+    email = _account_email(cert)
+    if email:
+        cmd.extend(["--email", email])
+    else:
+        cmd.append("--register-unsafely-without-email")
+    ca = _effective_ca(cert)
+    ca_server = resolve_ca_server(ca, "certbot")
     if ca_server:
         cmd.extend(["--server", ca_server])
+    if ca_is_insecure(ca):
+        cmd.append("--no-verify-ssl")
+    eab = eab_for_ca(ca)
+    if eab:
+        cmd.extend(["--eab-kid", eab[0], "--eab-hmac-key", eab[1]])
 
     key_type = cert.key_type or "ecdsa-p384"
     if key_type.startswith("rsa-"):
@@ -432,26 +722,22 @@ def _run_certbot(cert: Certificate, db: Session) -> dict:
         cmd.extend(["--key-type", "ecdsa", "--elliptic-curve", curve])
 
     if cert.acme_challenge == "dns":
-        config = get_provider_credentials_config(cert.dns_provider, "certbot")
-        if not config:
-            return {"status": "error", "message": f"DNS provider {cert.dns_provider} not supported by certbot"}
         validation = validate_dns_credentials(cert.dns_provider, cert.dns_credentials, "certbot")
         if validation:
             return {"status": "error", "message": validation}
+        config = get_provider_credentials_config(cert.dns_provider, "certbot")
         plugin = config.get("plugin")
         if config.get("custom_plugin"):
-            plugin = (cert.dns_credentials or {}).get("_plugin")
-            if not plugin:
-                return {"status": "error", "message": "Custom certbot DNS plugin name is required"}
+            plugin = cert.dns_credentials["_plugin"]
         plugin_flag = plugin.replace("_", "-")
         cmd.append(f"--dns-{plugin_flag}")
-        if cert.dns_credentials:
+        values = dns_credential_values(cert.dns_provider, cert.dns_credentials, "certbot")
+        if values:
             cred_path = os.path.join(work_dir, "credentials.ini")
-            with open(cred_path, "w") as f:
-                for k, v in cert.dns_credentials.items():
-                    if not k.startswith("_"):
-                        f.write(f"{k} = {v}\n")
-            os.chmod(cred_path, 0o600)
+            fd = os.open(cred_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w") as f:
+                for k, v in values.items():
+                    f.write(f"{k} = {v}\n")
             cmd.extend([f"--dns-{plugin_flag}-credentials", cred_path])
     else:
         # Use webroot mode so certbot writes challenge files to the shared
@@ -464,55 +750,54 @@ def _run_certbot(cert: Certificate, db: Session) -> dict:
         cmd.extend(["-d", d])
 
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True)
-        if result.returncode != 0:
-            return {"status": "error", "message": _acme_error_message(result)}
+        with _client_lock(config_dir):
+            result = _run_acme_client(cmd)
+            if result.returncode != 0:
+                return {"status": "error", "message": _acme_error_message(result)}
 
-        src_dir = os.path.join(config_dir, "live", domains[0])
-        for src_name, dst_name in [
-            ("fullchain.pem", "fullchain.pem"),
-            ("privkey.pem", "privkey.pem"),
-            ("chain.pem", "chain.pem"),
-        ]:
-            src = os.path.join(src_dir, src_name)
-            dst = os.path.join(cert_dir, dst_name)
-            if os.path.exists(src):
-                shutil.copy2(src, dst)
+            os.makedirs(cert_dir, exist_ok=True)
+            src_dir = os.path.join(config_dir, "live", cert_name)
+            for name in ("fullchain.pem", "privkey.pem", "chain.pem"):
+                src = os.path.join(src_dir, name)
+                if not os.path.exists(src):
+                    continue
+                with open(src) as f:
+                    data = f.read()
+                dst = os.path.join(cert_dir, name)
+                if name == "privkey.pem":
+                    _write_private_file(dst, data)
+                else:
+                    with open(dst, "w") as f:
+                        f.write(data)
 
-        try:
-            _write_haproxy_bundle(cert)
-        except Exception as exc:
-            return {"status": "error", "message": f"Failed to build HAProxy bundle: {exc}"}
-
-        _sync_cert_metadata(cert)
-        db.commit()
-        return {"status": "ok", "message": "Certificate issued", "cert": cert}
+            try:
+                _write_haproxy_bundle(cert)
+            except Exception as exc:
+                return {"status": "error", "message": f"Failed to build HAProxy bundle: {exc}"}
+    except subprocess.TimeoutExpired:
+        return {"status": "error", "message": f"certbot did not finish within {_acme_timeout()} seconds"}
     except Exception as e:
         return {"status": "error", "message": str(e)}
+
+    _assign_paths(cert)
+    _sync_cert_metadata(cert)
+    db.commit()
+    return {"status": "ok", "message": f"Certificate {action}", "cert": cert}
 
 
 def _renew_acme_sh(cert: Certificate, db: Session) -> dict:
-    cert_dir = _cert_dir(cert)
-    _sanitize_acme_account_conf()
-    cmd = _acme_sh_base(cert.acme_ca, cert.email) + ["--renew", "-d", cert.domain]
-    dns_env: dict = {}
-    if cert.acme_challenge == "dns" and cert.dns_credentials:
-        for k, v in cert.dns_credentials.items():
-            if not k.startswith("_"):
-                dns_env[k] = v
-    try:
-        result = subprocess.run(cmd, capture_output=True, text=True, env=_acme_env(dns_env))
-        if result.returncode != 0:
-            return {"status": "error", "message": _acme_error_message(result)}
-        # Re-install the renewed cert to the project cert directory and rebuild bundle
-        install = _install_acme_sh_cert(cert, cert_dir)
-        if install.get("status") != "ok":
-            return install
-        _sync_cert_metadata(cert)
-        db.commit()
-        return {"status": "ok", "message": "Certificate renewed via acme.sh", "cert": cert}
-    except Exception as e:
-        return {"status": "error", "message": str(e)}
+    # Reissue with the certificate's current settings rather than `--renew`,
+    # which replays whatever CA/key/challenge acme.sh saved at first issue.
+    # The caller has already decided the cert is due, hence --force.
+    return _run_acme_sh(cert, db, force=True, action="renewed")
+
+
+def _renewal_window(cert: Certificate) -> timedelta:
+    """Remaining validity at which a cert is renewed: a third of its lifetime, at most 30 days."""
+    window = timedelta(days=30)
+    if cert.not_before and cert.not_after and cert.not_after > cert.not_before:
+        window = min(window, (cert.not_after - cert.not_before) / 3)
+    return window
 
 
 def renew_certificates(db: Session) -> dict:
@@ -521,17 +806,24 @@ def renew_certificates(db: Session) -> dict:
     for cert in (
         db.query(Certificate).filter(Certificate.auto_renew == True, Certificate.provider == "letsencrypt").all()
     ):
-        if cert.not_after:
-            # not_after may be naive (SQLite strips tzinfo); treat it as UTC
-            not_after = cert.not_after
-            if not_after.tzinfo is None:
-                not_after = not_after.replace(tzinfo=UTC)
-            if not_after - now > timedelta(days=30):
-                continue
+        if not cert.not_after:
+            results.append(
+                {
+                    "cert": cert.name,
+                    "result": {"status": "skipped", "message": "Certificate has not been issued yet"},
+                }
+            )
+            continue
+        # not_after may be naive (SQLite strips tzinfo); treat it as UTC
+        not_after = cert.not_after
+        if not_after.tzinfo is None:
+            not_after = not_after.replace(tzinfo=UTC)
+        if not_after - now > _renewal_window(cert):
+            continue
         if settings.ACME_SH_ENABLED:
             results.append({"cert": cert.name, "result": _renew_acme_sh(cert, db)})
         else:
-            results.append({"cert": cert.name, "result": _run_certbot(cert, db)})
+            results.append({"cert": cert.name, "result": _run_certbot(cert, db, action="renewed")})
     return {"status": "ok", "results": results}
 
 
@@ -654,16 +946,13 @@ def upload_custom_certificate(cert: Certificate, key: str, chain: str, fullchain
 
     with open(os.path.join(cert_dir, "fullchain.pem"), "w") as f:
         f.write(fullchain)
-    with open(cert.key_path, "w") as f:
-        f.write(key)
+    _write_private_file(cert.key_path, key)
     with open(cert.chain_path, "w") as f:
         f.write(chain)
-    with open(cert.cert_path, "w") as f:
-        if fullchain and not fullchain.endswith("\n"):
-            f.write(fullchain + "\n")
-        else:
-            f.write(fullchain)
-        f.write(key)
+    if fullchain and not fullchain.endswith("\n"):
+        _write_private_file(cert.cert_path, fullchain + "\n" + key)
+    else:
+        _write_private_file(cert.cert_path, fullchain + key)
 
     _sync_cert_metadata(cert)
     db.commit()

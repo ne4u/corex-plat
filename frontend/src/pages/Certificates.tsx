@@ -694,7 +694,7 @@ export default function Certificates() {
                 >
                   {[
                     { value: 'ecdsa-p384', label: 'ECDSA P-384' },
-                    { value: 'ecdsa-p256', label: 'ECDSA P-256' },
+                    { value: 'ecdsa-p256', label: 'ECDSA P-256 (retired, moves to P-384 at next issue)' },
                     { value: 'ecdsa-p521', label: 'ECDSA P-521' },
                     { value: 'rsa-4096', label: 'RSA 4096' },
                     { value: 'rsa-3072', label: 'RSA 3072' },
@@ -702,6 +702,7 @@ export default function Certificates() {
                     { value: 'rsa-8192', label: 'RSA 8192' },
                   ]
                     .filter((o) => !isLetsEncrypt || o.value !== 'ecdsa-p521')
+                    .filter((o) => o.value !== 'ecdsa-p256' || form.key_type === 'ecdsa-p256')
                     .map((o) => (
                       <option key={o.value} value={o.value}>{o.label}</option>
                     ))}

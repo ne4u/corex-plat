@@ -161,6 +161,57 @@ def _dispatch_task(task: Task, db) -> None:
         _run_task(task, db)
 
 
+_DROP = object()
+
+
+def _json_safe(value: Any) -> Any:
+    """Task results go into a JSON column: keep JSON values, drop the rest (e.g. ORM objects)."""
+    if isinstance(value, dict):
+        out = {}
+        for k, v in value.items():
+            v = _json_safe(v)
+            if v is not _DROP:
+                out[str(k)] = v
+        return out
+    if isinstance(value, (list, tuple)):
+        return [v for v in (_json_safe(item) for item in value) if v is not _DROP]
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, datetime):
+        return value.isoformat()
+    return _DROP
+
+
+def _renew_and_reload(db) -> dict[str, Any]:
+    """Renew due certificates and reload Angie when any were replaced.
+
+    Renewed files keep their paths, so a reload is enough; regenerating the
+    config here would also apply unrelated staged edits unattended.
+    """
+    renew_result = certificates.renew_certificates(db)
+    if renew_result.get("status") != "ok":
+        return renew_result
+    results = renew_result.get("results", [])
+    renewed = [r for r in results if r.get("result", {}).get("status") == "ok"]
+    errors = [r for r in results if r.get("result", {}).get("status") == "error"]
+    skipped = [r for r in results if r.get("result", {}).get("status") == "skipped"]
+    summary = {
+        "renewed": [r["cert"] for r in renewed],
+        "errors": [{"cert": r["cert"], "message": r["result"].get("message")} for r in errors],
+        "skipped": [r["cert"] for r in skipped],
+    }
+    if renewed:
+        reload_result = angie.reload_angie()
+        message = f"Renewed {len(renewed)} certificate(s); reload: {reload_result.get('message')}"
+        if errors:
+            message += f"; failed to renew {len(errors)} certificate(s)"
+        status = "ok" if reload_result.get("status") == "ok" and not errors else "error"
+        return {"status": status, "message": message, "reload_result": reload_result, **summary}
+    if errors:
+        return {"status": "error", "message": f"Failed to renew {len(errors)} certificate(s)", **summary}
+    return {"status": "ok", "message": "No certificates due for renewal", **summary}
+
+
 def _run_task(task: Task, db) -> None:
     """Execute the task and update the DB record with the result."""
     # Queue entries can outlive the process that created them. Startup
@@ -202,34 +253,8 @@ def _run_task(task: Task, db) -> None:
                 task.payload.get("snapshot_id"),
                 created_by=task.payload.get("created_by"),
             )
-        elif task.task_type == "renew_certificates":
-            result = certificates.renew_certificates(db)
-        elif task.task_type == "auto_renew":
-            renew_result = certificates.renew_certificates(db)
-            if renew_result.get("status") == "ok":
-                results = renew_result.get("results", [])
-                renewed = [r for r in results if r.get("result", {}).get("status") == "ok"]
-                errors = [r for r in results if r.get("result", {}).get("status") != "ok"]
-                if renewed:
-                    angie.write_config(db)
-                    reload_result = angie.reload_angie()
-                    result = {
-                        "status": reload_result.get("status", "error"),
-                        "message": f"Renewed {len(renewed)} certificate(s); reload: {reload_result.get('message')}",
-                        "renewed": [r["cert"] for r in renewed],
-                        "errors": [r["cert"] for r in errors],
-                        "reload_result": reload_result,
-                    }
-                elif errors:
-                    result = {
-                        "status": "error",
-                        "message": f"Failed to renew {len(errors)} certificate(s)",
-                        "errors": errors,
-                    }
-                else:
-                    result = {"status": "ok", "message": "No certificates due for renewal"}
-            else:
-                result = renew_result
+        elif task.task_type in ("renew_certificates", "auto_renew"):
+            result = _renew_and_reload(db)
         elif task.task_type == "issue_certificate":
             cert_id = (task.payload or {}).get("cert_id")
             # Check if the cert was deleted (cancelled) before we start
@@ -242,7 +267,17 @@ def _run_task(task: Task, db) -> None:
                 return
             cert = db.query(Certificate).filter(Certificate.id == cert_id).first()
             if cert:
+                was_in_place = certificates.certificate_files_exist(cert)
                 result = certificates.generate_certificate(cert, db)
+                if result.get("status") == "ok" and was_in_place and not _is_cancelled(task.id):
+                    # The rendered config already points at these paths;
+                    # a reload makes Angie pick up the new files. A first
+                    # issue shows up as an unapplied config change instead.
+                    reload_result = angie.reload_angie()
+                    if reload_result.get("status") != "ok":
+                        result["message"] = (
+                            f"{result.get('message')}; Angie reload failed: {reload_result.get('message')}"
+                        )
                 # Check if the cert was deleted while acme.sh was running
                 if _is_cancelled(task.id):
                     _clear_cancelled(task.id)
@@ -258,7 +293,7 @@ def _run_task(task: Task, db) -> None:
             result = {"status": "error", "message": f"Unknown task type {task.task_type}"}
 
         task.status = "success" if result.get("status") == "ok" else "failed"
-        task.result = result
+        task.result = _json_safe(result)
     except Exception as e:
         logger.error("Task %s failed: %s", task.task_type, e, exc_info=True)
         # On PostgreSQL, a failed DB operation (e.g. FK violation) puts the
@@ -421,7 +456,8 @@ class AutoRenewScheduler(PeriodicTask):
     ``AUTO_RENEW_INTERVAL_SECONDS``), the scheduler sleeps for the remaining
     time instead of resetting the interval. The actual renewal work runs
     asynchronously through the task queue; ``renew_certificates`` has its own
-    per-cert 30-day expiry check that prevents redundant ACME calls.
+    per-cert expiry check (a third of the lifetime, at most 30 days) that
+    prevents redundant ACME calls.
     """
 
     def __init__(self):
