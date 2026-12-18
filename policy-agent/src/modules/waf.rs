@@ -137,6 +137,11 @@ impl Waf {
         Self::load_reusing(bundle, None)
     }
 
+    /// Profiles with a compiled engine.
+    pub fn profile_count(&self) -> usize {
+        self.engines.len()
+    }
+
     /// Like [`load`], but reuses unchanged `Arc<ModSecurity>` instances
     /// from `previous` when the directive/conf content hash matches.
     pub fn load_reusing(

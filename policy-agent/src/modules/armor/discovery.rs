@@ -614,6 +614,7 @@ pub enum Outcome {
 }
 
 /// Per-bundle view: config snapshot + the shared core.
+#[derive(Clone)]
 pub struct Discovery {
     core: Arc<DiscoveryCore>,
     cfg: Arc<ApiDiscoveryCfg>,
@@ -822,7 +823,7 @@ impl Discovery {
         if rid.is_empty() {
             return true;
         }
-        let Some(status) = req.get("status").and_then(|s| s.parse::<u16>().ok()) else {
+        let Some(status) = response_status(req) else {
             return true;
         };
         let ct = media_type(req.header("content-type").unwrap_or(""));
@@ -859,7 +860,7 @@ impl Discovery {
         let Some(p) = self.core.pending.lock().unwrap().map.remove(rid) else {
             return;
         };
-        let Some(status) = req.get("status").and_then(|s| s.parse::<u16>().ok()) else {
+        let Some(status) = response_status(req) else {
             return;
         };
         let mut acc = PiiAcc::default();
@@ -882,6 +883,38 @@ impl Discovery {
         self.record_response(p, status, &acc);
     }
 
+    /// Async response tap streamed through a body sink, at its NOTIFY.
+    /// `decodable`: the sink can decode the body's Content-Encoding.
+    /// `None` when the body need not be scanned (status already
+    /// recorded, or no request pending); otherwise the pending record,
+    /// ended by [`TapScan::finish`] with the decoded body.
+    pub fn tap_start(
+        &self,
+        rid: &str,
+        status: Option<u16>,
+        content_type: &str,
+        decodable: bool,
+    ) -> Option<TapScan> {
+        if !self.cfg.enabled || rid.is_empty() {
+            return None;
+        }
+        let status = status?;
+        let bodyless_status = matches!(status, 100..=199 | 204 | 304);
+        let json_eligible =
+            !bodyless_status && decodable && media_type(content_type).ends_with("json");
+        let p = self.core.pending.lock().unwrap().map.remove(rid)?;
+        if p.scan_resp && json_eligible {
+            return Some(TapScan {
+                d: self.clone(),
+                p: Some(p),
+                status,
+                max_bytes: self.cfg.pii.max_bytes,
+            });
+        }
+        self.record_response(p, status, &PiiAcc::default());
+        None
+    }
+
     fn record_response(&self, p: PendingReq, status: u16, acc: &PiiAcc) {
         let class = status_class(status);
         self.core.stats.responses.fetch_add(1, Ordering::Relaxed);
@@ -891,6 +924,47 @@ impl Discovery {
         bump(&mut e.status, class, 1, 16);
         bump(&mut e.auth_status, &format!("{}:{class}", p.auth), 1, 64);
         e.add_pii(acc, p.auth == "ok");
+    }
+}
+
+/// Response `status` — a UINT32 on the wire (SPEC §4.5); older producers
+/// and tests send a string.
+fn response_status(req: &Request) -> Option<u16> {
+    crate::modules::request_u64(req, "status").and_then(|s| u16::try_from(s).ok())
+}
+
+/// A tapped response whose decoded JSON body is to be PII-scanned (see
+/// [`Discovery::tap_start`]). Dropped without [`finish`](Self::finish)
+/// (an aborted tap), it still records the status, without PII.
+pub struct TapScan {
+    d: Discovery,
+    p: Option<PendingReq>,
+    status: u16,
+    /// Largest body scanned; the sink buffers no more.
+    pub max_bytes: usize,
+}
+
+impl TapScan {
+    /// Record the response; `body`: the whole decoded body, or None when
+    /// the sink did not get all of it (truncated, over `max_bytes`, a
+    /// decode error).
+    pub fn finish(mut self, body: Option<&[u8]>) {
+        let Some(p) = self.p.take() else { return };
+        let mut acc = PiiAcc::default();
+        if let Some(b) = body.filter(|b| !b.is_empty() && b.len() <= self.max_bytes) {
+            if let Ok(json) = serde_json::from_slice::<Json>(b) {
+                pii::scan_json(&json, "resp", &mut acc);
+            }
+        }
+        self.d.record_response(p, self.status, &acc);
+    }
+}
+
+impl Drop for TapScan {
+    fn drop(&mut self) {
+        if let Some(p) = self.p.take() {
+            self.d.record_response(p, self.status, &PiiAcc::default());
+        }
     }
 }
 

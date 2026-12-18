@@ -794,8 +794,70 @@ def generate_bundle(db: Session, version: int | None = None) -> str:
         "crowdsec": _crowdsec(db),
         "xdp": _xdp(db),
         "verified_bots": _verified_bots(db),
+        "leak_watch": leak_watch_section(db),
     }
     return json.dumps(bundle, indent=2, sort_keys=True)
+
+
+# Detector classes the agent knows (policy-agent modules/armor/pii.rs).
+LEAK_WATCH_DETECTORS = (
+    "email", "phone", "ssn", "aws_key", "private_key",
+    "github_token", "slack_token", "jwt", "card",
+)
+_LEAK_WATCH_MAX_DECODED = 256 * 1024
+_LEAK_WATCH_CONTEXT_MAX = 4096
+
+
+def _json_list(v: Any) -> list:
+    if isinstance(v, list):
+        return v
+    try:
+        out = json.loads(v or "[]")
+    except (json.JSONDecodeError, TypeError):
+        return []
+    return out if isinstance(out, list) else []
+
+
+def _int_in(v: Any, default: int, lo: int, hi: int) -> int:
+    try:
+        n = int(v)
+    except (TypeError, ValueError):
+        return default
+    return n if lo <= n <= hi else default
+
+
+def leak_watch_section(db: Session | None) -> dict[str, Any]:
+    """Response leak-watch: a phrase list plus PII/secret detectors run
+    over decoded response bodies (async taps log; held responses may
+    deny). Sanitized here because the agent rejects the whole bundle on
+    a bad section and keeps the previous one."""
+    phrases = sorted({str(p).strip() for p in _json_list(_get_setting(db, "leak_watch_phrases")) if str(p).strip()})
+    detectors = [
+        d for d in LEAK_WATCH_DETECTORS
+        if d in {str(x).strip() for x in _json_list(_get_setting(db, "leak_watch_detectors"))}
+    ]
+    listener_ids = sorted({
+        int(x) for x in _json_list(_get_setting(db, "leak_watch_listener_ids"))
+        if isinstance(x, (int, str)) and str(x).isdigit()
+    })
+    action = str(_get_setting(db, "leak_watch_action", "log") or "log").lower()
+    if action not in ("log", "deny"):
+        action = "log"
+    enabled = _truthy(_get_setting(db, "leak_watch_enabled", False)) and bool(phrases or detectors)
+    return {
+        "enabled": enabled,
+        "phrases": phrases,
+        "phrases_icase": _truthy(_get_setting(db, "leak_watch_phrases_icase", False)),
+        "detectors": detectors,
+        "listener_ids": listener_ids,
+        "action": action,
+        "deny_status": _int_in(_get_setting(db, "leak_watch_deny_status"), 403, 400, 599),
+        "max_decoded": _int_in(
+            _get_setting(db, "leak_watch_max_decoded"),
+            _LEAK_WATCH_MAX_DECODED, 1, 16 * 1024 * 1024,
+        ),
+        "context_bytes": _int_in(_get_setting(db, "leak_watch_context_bytes"), 0, 0, _LEAK_WATCH_CONTEXT_MAX),
+    }
 
 
 def _verified_bots(db: Session) -> list[dict[str, Any]]:

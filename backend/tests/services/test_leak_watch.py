@@ -1,0 +1,73 @@
+"""Response leak-watch: bundle section sanitizing and the angie tap gate."""
+
+import json
+
+from app.models.routing import RateLimit
+from app.services import angie
+from app.services.policy_agent import generate_bundle, leak_watch_section
+from app.services.settings import set_setting
+from tests.factories import make_backend, make_listener, make_server
+
+
+def test_section_defaults_off(db):
+    s = leak_watch_section(db)
+    assert s["enabled"] is False
+    assert (s["action"], s["deny_status"], s["max_decoded"], s["context_bytes"]) == ("log", 403, 262144, 0)
+    assert json.loads(generate_bundle(db))["leak_watch"] == s
+
+
+def test_section_drops_what_the_agent_would_reject(db):
+    set_setting(db, "leak_watch_enabled", "true")
+    set_setting(db, "leak_watch_phrases", json.dumps([" Traceback ", "", "ORA-00933", "Traceback"]))
+    set_setting(db, "leak_watch_detectors", json.dumps(["jwt", "nope", "aws_key"]))
+    set_setting(db, "leak_watch_listener_ids", json.dumps([3, "7", "x", -1]))
+    set_setting(db, "leak_watch_action", "BLOCK")
+    set_setting(db, "leak_watch_deny_status", "302")
+    set_setting(db, "leak_watch_max_decoded", "0")
+    set_setting(db, "leak_watch_context_bytes", "99999")
+    s = leak_watch_section(db)
+    assert s["enabled"] is True
+    assert s["phrases"] == ["ORA-00933", "Traceback"]
+    assert s["detectors"] == ["aws_key", "jwt"]
+    assert s["listener_ids"] == [3, 7]
+    assert (s["action"], s["deny_status"], s["max_decoded"], s["context_bytes"]) == ("log", 403, 262144, 0)
+
+
+def test_enabled_without_patterns_stays_off(db):
+    set_setting(db, "leak_watch_enabled", "true")
+    set_setting(db, "leak_watch_detectors", json.dumps(["nope"]))
+    assert leak_watch_section(db)["enabled"] is False
+
+
+def test_angie_taps_in_scope_listeners_unless_held(db):
+    backend = make_backend(db)
+    make_server(db, backend.id)
+    listener = make_listener(db, backend=backend)
+
+    set_setting(db, "leak_watch_enabled", "true")
+    set_setting(db, "leak_watch_phrases", json.dumps(["Traceback"]))
+    set_setting(db, "leak_watch_listener_ids", json.dumps([listener.id + 1000]))
+    assert "xngin_response" not in angie.generate_config(db)
+
+    set_setting(db, "leak_watch_listener_ids", "[]")
+    set_setting(db, "leak_watch_max_decoded", "65536")
+    cfg = angie.generate_config(db)
+    assert "xngin_response  async;" in cfg
+    assert "xngin_res_body_max  65536;" in cfg
+
+    # a held-response consumer wins; the agent scans the held body inline
+    db.add(
+        RateLimit(
+            name="resp-500",
+            enabled=True,
+            limit_type="response_code",
+            match_status_code=500,
+            events=10,
+            window_seconds=60,
+            listener_id=listener.id,
+        )
+    )
+    db.commit()
+    cfg = angie.generate_config(db)
+    assert "xngin_response  on;" in cfg
+    assert "xngin_response  async;" not in cfg

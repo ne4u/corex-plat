@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-use regex::Regex;
+use regex::{Regex, RegexSet};
 use serde_json::Value as Json;
 
 /// Per-string scan cap (chars) — bounds regex time on hostile payloads.
@@ -25,37 +25,62 @@ const MAX_FINDINGS: usize = 32;
 const MAX_LOC_LEN: usize = 128;
 const MAX_DEPTH: usize = 12;
 
-struct Detector {
-    class: &'static str,
-    re: Regex,
+/// Card candidates (13–19 digits with optional space/dash grouping) only
+/// count when they pass Luhn.
+const CARD: &str = "card";
+
+/// Detector classes and patterns. Word boundaries are ASCII (`(?-u:\b)`):
+/// a Unicode `\b` makes the regex engine leave its DFA on any non-ASCII
+/// string, which is most free text.
+const PATTERNS: &[(&str, &str)] = &[
+    (
+        "email",
+        r"(?-u:\b)[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?-u:\b)",
+    ),
+    (
+        "phone",
+        r"(?:\+?1[-.\s])?\(?[0-9]{3}\)?[-.\s][0-9]{3}[-.\s][0-9]{4}(?-u:\b)",
+    ),
+    ("ssn", r"(?-u:\b)[0-9]{3}-[0-9]{2}-[0-9]{4}(?-u:\b)"),
+    ("aws_key", r"(?-u:\b)AKIA[0-9A-Z]{16}(?-u:\b)"),
+    (
+        "private_key",
+        r"-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----",
+    ),
+    ("github_token", r"(?-u:\b)gh[pousr]_[A-Za-z0-9]{36}(?-u:\b)"),
+    ("slack_token", r"(?-u:\b)xox[baprs]-[A-Za-z0-9-]+(?-u:\b)"),
+    (
+        "jwt",
+        r"(?-u:\b)eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*",
+    ),
+    (CARD, r"(?-u:\b)[0-9](?:[ -]?[0-9]){12,18}(?-u:\b)"),
+];
+
+/// The pattern of detector `class`, for scanners that compile their own
+/// (`leak_watch`); a `card` match only counts when [`luhn_ok`].
+pub fn detector_pattern(class: &str) -> Option<(&'static str, &'static str)> {
+    PATTERNS.iter().find(|(c, _)| *c == class).copied()
 }
 
-static DETECTORS: LazyLock<Vec<Detector>> = LazyLock::new(|| {
-    let d = |class, pat: &str| Detector {
-        class,
-        re: Regex::new(pat).expect("pii detector regex"),
-    };
-    vec![
-        d("email", r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"),
-        d("phone", r"(?:\+?1[-.\s])?\(?\d{3}\)?[-.\s]\d{3}[-.\s]\d{4}\b"),
-        d("ssn", r"\b\d{3}-\d{2}-\d{4}\b"),
-        d("aws_key", r"\bAKIA[0-9A-Z]{16}\b"),
-        d(
-            "private_key",
-            r"-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----",
-        ),
-        d("github_token", r"\bgh[pousr]_[A-Za-z0-9]{36}\b"),
-        d("slack_token", r"\bxox[baprs]-[A-Za-z0-9-]+\b"),
-        d(
-            "jwt",
-            r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*",
-        ),
-    ]
-});
+/// Every detector class.
+pub fn detector_classes() -> impl Iterator<Item = &'static str> {
+    PATTERNS.iter().map(|(c, _)| *c)
+}
 
-/// Candidate card numbers: 13–19 digits with optional space/dash grouping.
-static CARD_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\b\d(?:[ -]?\d){12,18}\b").expect("card regex"));
+/// Every pattern in one set, searched once per string; a pattern's own
+/// regex runs only when the set says it matched, to count its hits.
+struct Detectors {
+    set: RegexSet,
+    each: Vec<(&'static str, Regex)>,
+}
+
+static DETECTORS: LazyLock<Detectors> = LazyLock::new(|| Detectors {
+    set: RegexSet::new(PATTERNS.iter().map(|(_, p)| p)).expect("pii detector set"),
+    each: PATTERNS
+        .iter()
+        .map(|(class, p)| (*class, Regex::new(p).expect("pii detector regex")))
+        .collect(),
+});
 
 /// Luhn mod-10 over the digits of `s` (non-digits ignored).
 pub fn luhn_ok(s: &str) -> bool {
@@ -182,18 +207,26 @@ pub fn scan_text(text: &str, loc: &str, acc: &mut PiiAcc) {
     if text.len() < 5 {
         return;
     }
-    for d in DETECTORS.iter() {
-        let n = d.re.find_iter(text).count();
-        if n > 0 {
-            acc.add(d.class, loc, n as u32);
-        }
+    for_each_class(text, |class, n| acc.add(class, loc, n));
+}
+
+/// Calls `f(class, count)` for each detector class found in `text`
+/// (unclipped: callers bound the text).
+pub fn for_each_class(text: &str, mut f: impl FnMut(&'static str, u32)) {
+    let d = &*DETECTORS;
+    if !d.set.is_match(text) {
+        return;
     }
-    let cards = CARD_RE
-        .find_iter(text)
-        .filter(|m| luhn_ok(m.as_str()))
-        .count();
-    if cards > 0 {
-        acc.add("card", loc, cards as u32);
+    for i in d.set.matches(text).iter() {
+        let (class, re) = &d.each[i];
+        let n = if *class == CARD {
+            re.find_iter(text).filter(|m| luhn_ok(m.as_str())).count()
+        } else {
+            re.find_iter(text).count()
+        };
+        if n > 0 {
+            f(class, n as u32);
+        }
     }
 }
 
@@ -328,6 +361,16 @@ mod tests {
             classes("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc"),
             ["jwt"]
         );
+    }
+
+    #[test]
+    fn detects_in_non_ascii_text() {
+        assert_eq!(classes("écrivez à jane.doe@example.com, merci"), ["email"]);
+        assert_eq!(classes("номер карты 4111 1111 1111 1111"), ["card"]);
+        let mut acc = PiiAcc::default();
+        scan_text("ssn 123-45-6789 et 987-65-4321 — 4111 1111 1111 1112", "t", &mut acc);
+        assert_eq!(acc.map.get(&("ssn".into(), "t".into())), Some(&2));
+        assert!(acc.classes() == ["ssn"], "non-Luhn card not counted");
     }
 
     #[test]

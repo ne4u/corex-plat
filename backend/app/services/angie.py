@@ -1235,6 +1235,18 @@ class _GenCtx:
             logger.warning("Failed to read API discovery tap settings", exc_info=True)
             self._xngin_tap_body_max = "4k"
 
+        from app.services.policy_agent import leak_watch_section
+
+        leak = leak_watch_section(db)
+        leak_lids: set[int] | None = None
+        if leak["enabled"]:
+            leak_lids = set(leak["listener_ids"])
+            # The tap cap counts wire bytes; a coded body decodes to at
+            # least as many, so max_decoded on the wire covers the scan.
+            cur = self._xngin_tap_body_max
+            cur_n = 4096 if cur == "4k" else int(cur)
+            self._xngin_tap_body_max = str(max(cur_n, int(leak["max_decoded"])))
+
         def discovery_resp(listener) -> bool:
             try:
                 return listener_wants_discovery_response(db, listener, api_armor_on)
@@ -1317,6 +1329,11 @@ class _GenCtx:
             # another consumer already holds the response, avoiding client
             # buffering latency and CRS phases 3+4 replay cost.
             if discovery_resp(listener):
+                tap_ids.add(lid)
+
+            # Leak-watch scans held responses inline (and can deny there);
+            # elsewhere a passive tap streams the body to the agent.
+            if leak_lids is not None and (not leak_lids or lid in leak_lids):
                 tap_ids.add(lid)
 
             if resp_tx_on and (bids & mask_backends or query_detok):
@@ -2799,9 +2816,10 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
         lines.append("xngin_response  on;")
         lines.append("xngin_res_body_max  1m;")
     elif ctx.listener_needs_response_tap(listener):
-        # Passive async tap for API discovery: does not hold client responses
-        # or replay WAF response phases; the agent stops body copy at NOTIFY
-        # unless response PII sampling matches an unencoded JSON body.
+        # Passive async tap for API discovery and leak-watch: does not hold
+        # client responses or replay WAF response phases; the agent stops
+        # the body copy at NOTIFY unless a PII sample or leak scan wants it
+        # (decoded per Content-Encoding as it streams).
         lines.append("xngin_response  async;")
         lines.append(f"xngin_res_body_max  {ctx._xngin_tap_body_max};")
 

@@ -4,6 +4,7 @@
 //!                --config /app/data/policy-agent.json \
 //!                [--events /app/data/policy-agent.log] \
 //!                [--tls-cert P --tls-key P [--tls-client-ca P]]
+//!   policy-agent --check-config PATH   # compile a bundle, exit 0/1/2
 //!
 //! The control plane writes the bundle next to angie.conf on apply;
 //! SIGHUP reloads it (content-hash skip when unchanged). SIGUSR1 reopens
@@ -25,7 +26,8 @@ fn usage() -> ! {
     eprintln!(
         "usage: policy-agent --listen ADDR --config PATH \\\n\
          \x20      [--events PATH] \\\n\
-         \x20      [--tls-cert P --tls-key P [--tls-client-ca P]]"
+         \x20      [--tls-cert P --tls-key P [--tls-client-ca P]]\n\
+         \x20      policy-agent --check-config PATH"
     );
     exit(2);
 }
@@ -68,6 +70,7 @@ async fn main() -> anyhow::Result<()> {
             "--tls-cert" => cert = Some(next_arg(&mut i)),
             "--tls-key" => key = Some(next_arg(&mut i)),
             "--tls-client-ca" => client_ca = Some(next_arg(&mut i)),
+            "--check-config" => check_config(&next_arg(&mut i)),
             _ => usage(),
         }
         i += 1;
@@ -123,6 +126,9 @@ async fn main() -> anyhow::Result<()> {
                     Ok(Ok(ReloadOutcome::Unchanged)) => {
                         debug_reload_skip("file change");
                     }
+                    Ok(Ok(ReloadOutcome::KnownBad)) => {
+                        debug_reload_known_bad("file change");
+                    }
                     Ok(Err(e)) => {
                         tracing::error!("bundle reload failed ({}): {e}", path.display())
                     }
@@ -153,6 +159,9 @@ async fn main() -> anyhow::Result<()> {
                     }
                     Ok(Ok(ReloadOutcome::Unchanged)) => {
                         debug_reload_skip("SIGHUP");
+                    }
+                    Ok(Ok(ReloadOutcome::KnownBad)) => {
+                        debug_reload_known_bad("SIGHUP");
                     }
                     Ok(Err(e)) => {
                         tracing::error!("bundle reload failed ({}): {e}", path.display())
@@ -228,6 +237,36 @@ fn debug_reload_skip(reason: &str) {
     tracing::debug!("skipped policy bundle reload ({reason}): content unchanged");
 }
 
+fn debug_reload_known_bad(reason: &str) {
+    tracing::debug!("skipped policy bundle reload ({reason}): same bytes already failed");
+}
+
+/// `--check-config PATH`: compile the bundle as a reload would, with no
+/// side effects (no listener, state store, event log or XDP). Exit 0
+/// valid, 1 unreadable or not JSON, 2 a section fails to compile.
+fn check_config(path: &str) -> ! {
+    let bundle = match PolicyBundle::load(Path::new(path)) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("{path}: {e:#}");
+            exit(1);
+        }
+    };
+    match policy_agent::agent::check_bundle(&bundle) {
+        Ok(c) => {
+            println!(
+                "{path}: ok v{} ({} security rules, {} rate limits, {} WAF profiles, {} leak-watch patterns)",
+                c.version, c.security_rules, c.rate_limits, c.waf_profiles, c.leak_watch_patterns
+            );
+            exit(0);
+        }
+        Err(e) => {
+            eprintln!("{path}: invalid: {e:#}");
+            exit(2);
+        }
+    }
+}
+
 /// The SDK takes `Server::new(handler)` by value; we keep the agent in an
 /// Arc so SIGHUP + sweep tasks share it. The handler handle is a thin
 /// forwarder — Request/Verdict are per-stream anyway.
@@ -244,11 +283,13 @@ impl xngin_rs::AgentHandler for AgentHandlerAdapter {
     async fn handle(&self, req: &xngin_rs::Request) -> xngin_rs::Verdict {
         AgentHandlerTrait::handle(&*self.0, req).await
     }
-    // body_sink intentionally unset: sink finish() is sync, but the
-    // policy pipeline is async (Valkey rate limits, captcha, shared
-    // state). Declared oversize is denied in early_verdict instead;
-    // mid-upload streaming WAF is a follow-up once we have a sync
-    // path or an async-capable sink API.
+    // Only async response taps get a sink (streamed decode + PII and
+    // leak-watch scans). Requests and held responses stay buffered: sink
+    // finish() is sync, but the policy pipeline is async (Valkey rate
+    // limits, captcha, shared state).
+    fn body_sink(&self, view: &xngin_rs::NotifyView) -> Option<Box<dyn xngin_rs::BodySink>> {
+        modules::tap::sink(&self.0, view)
+    }
 }
 
 use xngin_rs::AgentHandler as AgentHandlerTrait;

@@ -29,6 +29,56 @@ use xngin_rs::server::ControlSender;
 pub enum ReloadOutcome {
     Reloaded { version: i64 },
     Unchanged,
+    /// the bytes of the last bundle that failed to load: not compiled
+    /// again, the running bundle stays
+    KnownBad,
+}
+
+/// Bundle reload bookkeeping for `/debug/stats`.
+#[derive(Default)]
+struct ReloadStats {
+    reloads: std::sync::atomic::AtomicU64,
+    errors: std::sync::atomic::AtomicU64,
+    /// sha256 of the last bytes that failed to load; cleared by a good
+    /// load or by the file going back to the running bytes
+    bad_hash: Mutex<Option<[u8; 32]>>,
+    /// (unix secs, one-line error) of the last failure
+    last_error: Mutex<Option<(u64, String)>>,
+}
+
+fn hex32(h: &[u8; 32]) -> String {
+    h.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// What `--check-config` reports for a bundle that compiles.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BundleCheck {
+    pub version: i64,
+    pub security_rules: usize,
+    pub rate_limits: usize,
+    pub waf_profiles: usize,
+    pub leak_watch_patterns: usize,
+}
+
+/// Compile everything in `bundle` that a reload could fail on (security
+/// rules, risk, advanced rate-limit expressions, WAF/CRS profiles, the
+/// leak-watch list) without starting shared state, probers or anything
+/// else with side effects.
+pub fn check_bundle(bundle: &PolicyBundle) -> anyhow::Result<BundleCheck> {
+    Rules::load(&bundle.security_rules)?;
+    CompiledRisk::load(&bundle.risk)?;
+    for rl in &bundle.rate_limits {
+        RuntimeRateLimit::load(rl)?;
+    }
+    let waf = Waf::load(bundle)?;
+    let leak = crate::modules::leak_watch::LeakWatch::load(&bundle.leak_watch)?;
+    Ok(BundleCheck {
+        version: bundle.version as i64,
+        security_rules: bundle.security_rules.iter().filter(|r| r.enabled).count(),
+        rate_limits: bundle.rate_limits.iter().filter(|r| r.enabled).count(),
+        waf_profiles: waf.profile_count(),
+        leak_watch_patterns: leak.pattern_count(),
+    })
 }
 
 use crate::modules::bans::BanTables;
@@ -178,6 +228,9 @@ pub struct PolicyAgent {
     /// mtime watcher skip a full CRS rebuild when Apply wrote identical
     /// content (or when HUP races the watcher after the same write).
     bundle_hash: Mutex<Option<[u8; 32]>>,
+    reload_stats: ReloadStats,
+    /// Async response taps streamed through `body_sink`.
+    pub(crate) taps: Arc<crate::modules::tap::TapCounters>,
     pub events: EventLog,
     pub bans: Arc<BanTables>,
     /// XDP host-defense mirror: pushes bans/JA4T/CIDR denies into the
@@ -229,6 +282,7 @@ pub(crate) struct RuntimeBundle {
     pub(crate) rules: Rules,
     pub(crate) risk: CompiledRisk,
     pub(crate) bots: crate::modules::verified_bots::CompiledBots,
+    pub(crate) leak_watch: crate::modules::leak_watch::LeakWatch,
     pub(crate) rate_limits: Vec<RuntimeRateLimit>,
     pub(crate) shared: Option<SharedState>,
     pub(crate) has_waf_bypass_rules: bool,
@@ -311,6 +365,7 @@ impl PolicyAgent {
         let bot_verifier = Arc::new(crate::modules::verified_bots::BotVerifier::from_env());
         let rt = Arc::new(RuntimeBundle {
             bots: crate::modules::verified_bots::CompiledBots::load(&bundle.verified_bots),
+            leak_watch: crate::modules::leak_watch::LeakWatch::load(&bundle.leak_watch)?,
             waf: Waf::load(&bundle)?,
             lists: Lists::load(&bundle),
             geoip: GeoIp::load(&bundle.geoip_dbs),
@@ -346,6 +401,8 @@ impl PolicyAgent {
         Ok(Self {
             bundle: ArcSwap::from(rt),
             bundle_hash: Mutex::new(None),
+            reload_stats: ReloadStats::default(),
+            taps: Arc::default(),
             events: EventLog::open(events_path),
             bans,
             xdp,
@@ -574,22 +631,77 @@ impl PolicyAgent {
 
     /// Load bundle bytes from `path`, skip reload when sha256 matches the
     /// last applied content, otherwise swap the runtime bundle.
+    ///
+    /// A failure keeps the running bundle, counts in `reloads.errors` and
+    /// remembers the bytes: the same broken bundle is not compiled again
+    /// on every SIGHUP / mtime tick ([`ReloadOutcome::KnownBad`]).
     pub fn reload_from_path(&self, path: &Path) -> anyhow::Result<ReloadOutcome> {
-        let bytes = std::fs::read(path)?;
+        let bytes = match std::fs::read(path) {
+            Ok(b) => b,
+            Err(e) => {
+                let e = anyhow::Error::from(e);
+                self.reload_failed(&e);
+                return Err(e);
+            }
+        };
         let hash: [u8; 32] = Sha256::digest(&bytes).into();
-        {
-            let guard = self.bundle_hash.lock().unwrap();
-            if guard.as_ref() == Some(&hash) {
-                return Ok(ReloadOutcome::Unchanged);
+        let st = &self.reload_stats;
+        if self.bundle_hash.lock().unwrap().as_ref() == Some(&hash) {
+            st.bad_hash.lock().unwrap().take();
+            return Ok(ReloadOutcome::Unchanged);
+        }
+        if st.bad_hash.lock().unwrap().as_ref() == Some(&hash) {
+            return Ok(ReloadOutcome::KnownBad);
+        }
+        let loaded = PolicyBundle::from_slice(&bytes).and_then(|bundle| {
+            let version = bundle.version as i64;
+            self.reload(bundle).map(|()| version)
+        });
+        match loaded {
+            Ok(version) => {
+                *self.bundle_hash.lock().unwrap() = Some(hash);
+                st.bad_hash.lock().unwrap().take();
+                st.reloads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Ok(ReloadOutcome::Reloaded { version })
+            }
+            Err(e) => {
+                *st.bad_hash.lock().unwrap() = Some(hash);
+                self.reload_failed(&e);
+                Err(e)
             }
         }
-        let bundle = PolicyBundle::from_slice(&bytes)?;
-        let version = bundle.version;
-        self.reload(bundle)?;
-        *self.bundle_hash.lock().unwrap() = Some(hash);
-        Ok(ReloadOutcome::Reloaded {
-            version: version as i64,
+    }
+
+    fn reload_failed(&self, e: &anyhow::Error) {
+        let st = &self.reload_stats;
+        st.errors.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let msg = format!("{e:#}").replace(['\n', '\r'], " ");
+        *st.last_error.lock().unwrap() = Some((now, msg));
+    }
+
+    /// `/debug/stats` `reloads`: the control plane reads `errors` /
+    /// `last_error` and compares `running_sha256` with the bundle it
+    /// wrote to tell whether an apply took effect.
+    pub fn reload_stats_json(&self) -> serde_json::Value {
+        use std::sync::atomic::Ordering::Relaxed;
+        let st = &self.reload_stats;
+        let last = st.last_error.lock().unwrap().clone();
+        json!({
+            "reloads": st.reloads.load(Relaxed),
+            "errors": st.errors.load(Relaxed),
+            "running_sha256": self.bundle_hash.lock().unwrap().as_ref().map(hex32),
+            "pending_bad_sha256": st.bad_hash.lock().unwrap().as_ref().map(hex32),
+            "last_error": last.as_ref().map(|(_, m)| m.clone()),
+            "last_error_at": last.map(|(t, _)| t),
         })
+    }
+
+    /// `/debug/stats` `response_taps`.
+    pub fn tap_stats_json(&self) -> serde_json::Value {
+        self.taps.json()
     }
 
     /// Swap in a new bundle (SIGHUP / apply) — old snapshot stays alive
@@ -597,6 +709,7 @@ impl PolicyAgent {
     pub fn reload(&self, bundle: PolicyBundle) -> anyhow::Result<()> {
         let rules = Rules::load(&bundle.security_rules)?;
         let risk = CompiledRisk::load(&bundle.risk)?;
+        let leak_watch = crate::modules::leak_watch::LeakWatch::load(&bundle.leak_watch)?;
         let rate_limits = bundle
             .rate_limits
             .iter()
@@ -622,6 +735,7 @@ impl PolicyAgent {
         });
         let rt = Arc::new(RuntimeBundle {
             bots: crate::modules::verified_bots::CompiledBots::load(&bundle.verified_bots),
+            leak_watch,
             waf: Waf::load_reusing(&bundle, Some(&previous.waf))?,
             lists: Lists::load(&bundle),
             geoip: GeoIp::load(&bundle.geoip_dbs),
@@ -2052,6 +2166,48 @@ impl PolicyAgent {
     /// `http-response` pipeline — response-phase rules, then WAF
     /// phases 3+4 (CRS RESPONSE-9xx). An intervention discards the
     /// held response at the edge.
+    /// Leak-watch on a held response (`xngin_response on`): the decoded
+    /// body up to `max_decoded`. A hit is logged, and denied under
+    /// `action: deny`. A body the scan could not decode passes.
+    fn leak_watch_held(
+        &self,
+        rt: &RuntimeBundle,
+        req: &Request,
+        listener: Option<i64>,
+    ) -> Option<Verdict> {
+        let lw = &rt.leak_watch;
+        if !lw.in_scope(listener) || req.body.is_empty() {
+            return None;
+        }
+        let (body, capped) = req.decoded_prefix(lw.max_decoded).ok()?;
+        let inc = |c: &std::sync::atomic::AtomicU64| {
+            c.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        };
+        inc(&self.taps.held_scanned);
+        let (hit, scan) = lw.scan_all(&body);
+        let hit = hit?;
+        inc(&self.taps.held_leak_hits);
+        let status = crate::modules::request_u64(req, "status").and_then(|s| u16::try_from(s).ok());
+        let encoding = req
+            .headers
+            .get("content-encoding")
+            .map(|v| v.join(","))
+            .unwrap_or_default();
+        let truncated = capped || scan.cut || req.body_truncated;
+        let detail = crate::modules::tap::leak_detail(&hit, "held", status, &encoding, truncated);
+        match lw.action {
+            crate::modules::leak_watch::LeakAction::Log => {
+                self.events.record(req, "leak_watch", EvAction::Allow, detail);
+                None
+            }
+            crate::modules::leak_watch::LeakAction::Deny(code) => {
+                inc(&self.taps.held_leak_denies);
+                self.events.record(req, "leak_watch", EvAction::Deny(code), detail);
+                Some(Verdict::deny(code as i32, "policy: leak"))
+            }
+        }
+    }
+
     async fn handle_response(&self, req: &Request) -> Verdict {
         let rt = self.snapshot();
         let bundle = &rt.raw;
@@ -2159,6 +2315,9 @@ impl PolicyAgent {
                        "matched_rules": rules}),
             );
             return v;
+        }
+        if let Some(deny) = self.leak_watch_held(&rt, req, listener) {
+            return deny;
         }
 
         // CSP headers — `x-set-csp*` parity (per-backend + sampling).
