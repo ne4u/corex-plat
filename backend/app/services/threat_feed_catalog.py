@@ -36,6 +36,32 @@ STARTER_ACTIONS = ("none", "score", "challenge", "block", "allow")
 _ENFORCE = ("none", "score", "challenge", "block")
 _TRUST = ("none", "allow")
 
+def _bot_ranges(
+    entry_id: str, name: str, description: str, url: str, terms_url: str, vendor: str
+) -> dict[str, Any]:
+    """Trusted crawler range feed in the common ``prefixes[].ipv4Prefix`` JSON shape."""
+    return {
+        "id": entry_id,
+        "name": name,
+        "category": "trusted",
+        "description": description,
+        "list_type": "network",
+        "source": "url",
+        "urls": [url],
+        "parser": {"format": "json", "json_paths": ["prefixes[].ipv4Prefix", "prefixes[].ipv6Prefix"]},
+        "default_interval_hours": 24,
+        "license": f"Public data ({vendor})",
+        "terms_url": terms_url,
+        "attribution": vendor,
+        "recommended_use": "allow",
+        "allowed_actions": _TRUST,
+        "score_points": 0,
+        "caution": None,
+        "max_shrink_pct": 100,
+        "version": 1,
+    }
+
+
 _OXL = "https://raw.githubusercontent.com/O-X-L/risk-db-lists/refs/heads/main"
 _OXL_META = {
     "license": "BSD-3-Clause",
@@ -439,6 +465,62 @@ CATALOG: list[dict[str, Any]] = [
         "max_shrink_pct": 100,
         "version": 1,
     },
+    _bot_ranges(
+        "applebot",
+        "Applebot crawler ranges",
+        "IP ranges used by Apple's Applebot (Siri / Spotlight search).",
+        "https://search.developer.apple.com/applebot.json",
+        "https://support.apple.com/en-us/119829",
+        "Apple",
+    ),
+    _bot_ranges(
+        "openai_gptbot",
+        "OpenAI GPTBot ranges",
+        "IP ranges used by OpenAI's GPTBot training crawler.",
+        "https://openai.com/gptbot.json",
+        "https://platform.openai.com/docs/bots",
+        "OpenAI",
+    ),
+    _bot_ranges(
+        "openai_searchbot",
+        "OpenAI OAI-SearchBot ranges",
+        "IP ranges used by OpenAI's OAI-SearchBot (ChatGPT search results).",
+        "https://openai.com/searchbot.json",
+        "https://platform.openai.com/docs/bots",
+        "OpenAI",
+    ),
+    _bot_ranges(
+        "openai_chatgpt_user",
+        "OpenAI ChatGPT-User ranges",
+        "IP ranges used by ChatGPT-User for fetches a ChatGPT user asked for.",
+        "https://openai.com/chatgpt-user.json",
+        "https://platform.openai.com/docs/bots",
+        "OpenAI",
+    ),
+    _bot_ranges(
+        "anthropic",
+        "Anthropic crawler ranges",
+        "One shared list for ClaudeBot, Claude-User and Claude-SearchBot.",
+        "https://claude.com/crawling/bots.json",
+        "https://support.claude.com/en/articles/8896518-does-anthropic-crawl-data-from-the-web-and-how-can-site-owners-block-the-crawler",
+        "Anthropic",
+    ),
+    _bot_ranges(
+        "perplexitybot",
+        "PerplexityBot ranges",
+        "IP ranges used by Perplexity's PerplexityBot search crawler.",
+        "https://www.perplexity.com/perplexitybot.json",
+        "https://docs.perplexity.ai/guides/bots",
+        "Perplexity",
+    ),
+    _bot_ranges(
+        "google_user_triggered_agents",
+        "Google user-triggered agent ranges",
+        "IP ranges used by Google-Agent for browsing actions a user asked an agent to take.",
+        "https://developers.google.com/static/search/apis/ipranges/user-triggered-agents.json",
+        "https://developers.google.com/search/docs/crawling-indexing/google-user-triggered-fetchers",
+        "Google",
+    ),
     # --- JA4 ------------------------------------------------------------------
     {
         "id": "foxio_ja4_malware",

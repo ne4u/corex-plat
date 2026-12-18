@@ -1,0 +1,187 @@
+"""Verified bots — core pack seeding, feed wiring, validation, candidate
+selection, backend-side IP-feed/rDNS checks and the bundle section."""
+
+from unittest.mock import patch
+
+import pytest
+from app.models.models import DynamicFeed, NetworkList, NetworkListEntry, VerifiedBot
+from app.services import threat_feed_catalog as catalog
+from app.services import verified_bots as vb
+from app.services.feed_fetch import FeedFetchResult
+
+FETCH = "app.services.security_list_feeds.fetch_feed_url"
+_RANGES = '{"creationTime": "2026-12-01T00:00:00Z", "prefixes": [{"ipv4Prefix": "66.249.64.0/27"}, {"ipv6Prefix": "2001:4860:4801:10::/64"}]}'
+
+
+def _fetch_ok():
+    return patch(FETCH, side_effect=lambda url, **kw: FeedFetchResult(text=_RANGES))
+
+
+def test_core_pack_feeds_exist_in_catalog():
+    for spec in vb.CORE_BOTS:
+        assert spec["category"] in vb.CATEGORIES
+        for fid in spec["feed_catalog_ids"]:
+            entry = catalog.get_entry(fid)
+            assert entry and entry["list_type"] == "network", fid
+        for p in spec["user_agent_patterns"]:
+            vb.validate_ua_pattern(p)
+        for s in spec["rdns_suffixes"]:
+            assert vb.validate_rdns_suffix(s) == s
+        for o in spec["signature_agents"]:
+            assert vb.validate_signature_agent(o) == o
+
+
+def test_seed_is_idempotent_disabled_and_refreshes_definitions(db):
+    assert vb.seed_core_pack(db) == len(vb.CORE_BOTS)
+    assert vb.seed_core_pack(db) == 0
+    rows = db.query(VerifiedBot).all()
+    assert len(rows) == len(vb.CORE_BOTS)
+    assert all(r.source == "core" and not r.enabled for r in rows)
+
+    g = db.query(VerifiedBot).filter_by(slug="googlebot").one()
+    g.enabled = True
+    g.notes = "ours"
+    g.user_agent_patterns = ["stale"]
+    db.commit()
+    vb.seed_core_pack(db)
+    db.refresh(g)
+    assert g.enabled and g.notes == "ours"
+    assert g.user_agent_patterns == ["Googlebot"]
+
+
+def test_seed_leaves_custom_slug_collisions_alone(db):
+    db.add(VerifiedBot(slug="gptbot", name="Mine", category="custom", source="custom",
+                       user_agent_patterns=["X"], rdns_suffixes=[], feed_catalog_ids=[], signature_agents=[]))
+    db.commit()
+    vb.seed_core_pack(db)
+    row = db.query(VerifiedBot).filter_by(slug="gptbot").one()
+    assert row.name == "Mine" and row.user_agent_patterns == ["X"]
+
+
+def test_ensure_feeds_subscribes_then_reuses(db):
+    vb.seed_core_pack(db)
+    claude = db.query(VerifiedBot).filter_by(slug="claudebot").one()
+    with _fetch_ok():
+        first = vb.ensure_feeds(db, claude)
+    assert first[0]["catalog_id"] == "anthropic" and first[0]["created"] and first[0]["refresh_ok"]
+    feed = db.query(DynamicFeed).filter_by(catalog_id="anthropic").one()
+    assert feed.enabled
+
+    feed.enabled = False
+    db.commit()
+    user = db.query(VerifiedBot).filter_by(slug="claude-user").one()
+    second = vb.ensure_feeds(db, user)
+    assert second[0]["created"] is False
+    db.refresh(feed)
+    assert feed.enabled
+    assert db.query(DynamicFeed).filter_by(catalog_id="anthropic").count() == 1
+
+
+def test_ensure_feeds_reports_conflicts_without_raising(db):
+    vb.seed_core_pack(db)
+    lst = NetworkList(name="corex_googlebot", description="hand-made")
+    lst.entries.append(NetworkListEntry(value="10.0.0.0/8"))
+    db.add(lst)
+    db.commit()
+    g = db.query(VerifiedBot).filter_by(slug="googlebot").one()
+    out = vb.ensure_feeds(db, g)
+    assert out[0]["ok"] is False and "already exists" in out[0]["error"]
+
+
+@pytest.mark.parametrize("bad", ["(?=x)", "(?<!a)b", r"(a)\1", "a++", "(?P=n)", "(", ""])
+def test_ua_pattern_rejects_non_portable_regex(bad):
+    with pytest.raises(vb.VerifiedBotError):
+        vb.validate_ua_pattern(bad)
+
+
+def test_validators_normalize():
+    assert vb.validate_rdns_suffix("Search.MSN.com") == ".search.msn.com"
+    assert vb.validate_signature_agent("https://ChatGPT.com/") == "https://chatgpt.com"
+    for bad in ["http://chatgpt.com", "https://chatgpt.com/path", "https://u@chatgpt.com", "chatgpt.com"]:
+        with pytest.raises(vb.VerifiedBotError):
+            vb.validate_signature_agent(bad)
+    with pytest.raises(vb.VerifiedBotError):
+        vb.validate_rdns_suffix("..bad")
+    with pytest.raises(vb.VerifiedBotError):
+        vb.validate_feed_ids(["tor_exits_does_not_exist"])
+
+
+def _bots(db, enable=()):
+    vb.seed_core_pack(db)
+    for slug in enable:
+        db.query(VerifiedBot).filter_by(slug=slug).one().enabled = True
+    db.commit()
+    return db.query(VerifiedBot).order_by(VerifiedBot.id).all()
+
+
+def test_candidate_selection_ua_then_signature_agent(db):
+    bots = _bots(db)
+    ua = "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)"
+    assert vb.select_candidate(bots, ua, "").slug == "googlebot"
+    # UA-matching bot wins even when a Signature-Agent is present
+    assert vb.select_candidate(bots, "Mozilla/5.0 ChatGPT-User/1.0", '"https://chatgpt.com"').slug == "chatgpt-user"
+    # browser UA + Signature-Agent → the UA-less WBA-only entry
+    assert vb.select_candidate(bots, "Mozilla/5.0 Chrome/131", '"https://chatgpt.com"').slug == "chatgpt-agent"
+    assert vb.select_candidate(bots, "Mozilla/5.0 Chrome/131", "") is None
+
+
+def test_check_request_spoofed_ua_vs_feed_ip(db, monkeypatch):
+    _bots(db, enable=("googlebot",))
+    g = db.query(VerifiedBot).filter_by(slug="googlebot").one()
+    with _fetch_ok():
+        vb.ensure_feeds(db, g)
+    monkeypatch.setattr(vb, "_reverse_lookup", lambda ip: (_ for _ in ()).throw(OSError("nxdomain")))
+    ua = "Mozilla/5.0 (compatible; Googlebot/2.1)"
+
+    real = vb.check_request(db, ua, "66.249.64.5", {}, include_disabled=False)
+    assert real["verified"] and real["method"] == "ip_feed"
+    assert real["checks"]["ip_feed"]["matched_list"] == "corex_googlebot"
+
+    spoof = vb.check_request(db, ua, "203.0.113.9", {}, include_disabled=False)
+    assert spoof["matched"] and not spoof["verified"] and spoof["method"] is None
+    assert spoof["checks"]["rdns"]["confirmed"] is False
+
+    # disabled bots are invisible unless asked for
+    assert not vb.check_request(db, "GPTBot/1.1", "1.2.3.4", {}, include_disabled=False)["matched"]
+    assert vb.check_request(db, "GPTBot/1.1", "1.2.3.4", {}, include_disabled=True)["enabled"] is False
+
+
+def test_rdns_forward_confirm(monkeypatch):
+    monkeypatch.setattr(vb, "_reverse_lookup", lambda ip: "crawl-66-249-66-1.googlebot.com.")
+    monkeypatch.setattr(vb, "_forward_lookup", lambda host: {"66.249.66.1"})
+    assert vb.check_rdns("66.249.66.1", [".googlebot.com"]) == (True, "crawl-66-249-66-1.googlebot.com")
+    # PTR points at the right suffix but forward lookup doesn't come back
+    monkeypatch.setattr(vb, "_forward_lookup", lambda host: {"10.9.9.9"})
+    assert vb.check_rdns("66.249.66.1", [".googlebot.com"])[0] is False
+    # wrong suffix — attacker-controlled PTR
+    monkeypatch.setattr(vb, "_reverse_lookup", lambda ip: "googlebot.com.evil.example")
+    assert vb.check_rdns("66.249.66.1", [".googlebot.com"])[0] is False
+
+
+def test_rdns_timeout_fails_open(monkeypatch):
+    import time
+
+    monkeypatch.setattr(vb, "RDNS_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr(vb, "_reverse_lookup", lambda ip: time.sleep(1.0) or "x.googlebot.com")
+    start = time.monotonic()
+    assert vb.check_rdns("66.249.66.1", [".googlebot.com"]) == (False, None)
+    assert time.monotonic() - start < 0.5
+
+
+def test_bundle_section_enabled_only_with_list_names(db):
+    _bots(db, enable=("googlebot", "chatgpt-agent"))
+    g = db.query(VerifiedBot).filter_by(slug="googlebot").one()
+    with _fetch_ok():
+        vb.ensure_feeds(db, g)
+    section = {b["slug"]: b for b in vb.bundle_section(db)}
+    assert set(section) == {"googlebot", "chatgpt-agent"}
+    assert section["googlebot"]["list_names"] == ["corex_googlebot"]
+    assert section["googlebot"]["rdns_suffixes"] == [".googlebot.com", ".google.com"]
+    assert section["chatgpt-agent"] == {
+        "slug": "chatgpt-agent", "name": "ChatGPT agent", "category": "ai_agent",
+        "ua_patterns": [], "rdns_suffixes": [], "list_names": [], "signature_agents": ["https://chatgpt.com"],
+    }
+    # a disabled feed drops out of list_names
+    db.query(DynamicFeed).filter_by(catalog_id="googlebot").one().enabled = False
+    db.commit()
+    assert {b["slug"]: b for b in vb.bundle_section(db)}["googlebot"]["list_names"] == []

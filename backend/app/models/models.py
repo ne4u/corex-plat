@@ -63,6 +63,7 @@ __all__ = [
     "UserPreference",
     "UserTeam",
     "VectorSink",
+    "VerifiedBot",
     "WafException",
     "WafMetric",
     "WafRule",
