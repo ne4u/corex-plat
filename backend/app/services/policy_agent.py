@@ -875,6 +875,19 @@ def update_leak_watch_settings(db: Session, updates: dict[str, Any]) -> dict[str
                 ids = sorted({int(x) for x in value})
             except (TypeError, ValueError) as exc:
                 raise ValueError("listener_ids must be integers") from exc
+            if ids:
+                from app.models.proxy import Listener
+
+                modes = {
+                    lid: (mode or "http")
+                    for lid, mode in db.query(Listener.id, Listener.mode).filter(Listener.id.in_(ids)).all()
+                }
+                unknown = [i for i in ids if i not in modes]
+                if unknown:
+                    raise ValueError(f"unknown listener {unknown[0]}")
+                tcp = [i for i in ids if modes[i] != "http"]
+                if tcp:
+                    raise ValueError(f"listener {tcp[0]} is not an HTTP listener; leak-watch scans HTTP responses only")
             clean["leak_watch_listener_ids"] = json.dumps(ids)
         elif key == "action":
             if str(value).lower() not in ("log", "deny"):
@@ -919,14 +932,16 @@ def leak_watch_section(db: Session | None) -> dict[str, Any]:
         d for d in LEAK_WATCH_DETECTORS
         if d in {str(x).strip() for x in _json_list(_get_setting(db, "leak_watch_detectors"))}
     ]
-    listener_ids = sorted({
-        int(x) for x in _json_list(_get_setting(db, "leak_watch_listener_ids"))
-        if isinstance(x, (int, str)) and str(x).isdigit()
-    })
+    raw_ids = _json_list(_get_setting(db, "leak_watch_listener_ids"))
+    listener_ids = sorted({int(x) for x in raw_ids if isinstance(x, (int, str)) and str(x).isdigit()})
     action = str(_get_setting(db, "leak_watch_action", "log") or "log").lower()
     if action not in ("log", "deny"):
         action = "log"
     enabled = _truthy(_get_setting(db, "leak_watch_enabled", False)) and bool(phrases or detectors)
+    if raw_ids and not listener_ids:
+        # An explicit scope that sanitized to nothing must not widen to
+        # "every listener" (an empty list means that).
+        enabled = False
     return {
         "enabled": enabled,
         "phrases": phrases,

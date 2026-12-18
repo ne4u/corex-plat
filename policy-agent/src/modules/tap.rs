@@ -266,7 +266,9 @@ impl TapSink {
                 .record_from(&src, "leak_watch", EvAction::Allow, detail);
         }
         if let Some(scan) = self.pii.take() {
-            let complete = whole && !truncated && o == Outcome::Ok;
+            // Discovery's own cap is enforced by `pii_buf`; a cut in the
+            // leak-watch scan (its smaller cap) says nothing about it.
+            let complete = whole && !engine_cut && o == Outcome::Ok;
             let body = self.cons.pii_buf.take().filter(|_| complete);
             if body.is_some() {
                 inc(&c.pii_scanned);
@@ -429,6 +431,90 @@ mod tests {
         drop(s);
         let t = a.taps.json();
         assert_eq!((t["unsupported"].as_u64(), t["leak_hits"].as_u64()), (Some(1), Some(0)));
+    }
+
+    /// Discovery (PII on responses, 4 KiB cap) and leak-watch (`leak_max`).
+    fn agent_with_discovery_and_leak(leak_max: usize) -> Arc<PolicyAgent> {
+        let mut bundle = PolicyBundle {
+            leak_watch: LeakWatchCfg {
+                enabled: true,
+                phrases: vec!["never-in-the-body".into()],
+                max_decoded: leak_max,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        bundle.api_armor.api_discovery = crate::config::ApiDiscoveryCfg {
+            enabled: true,
+            pii: crate::config::ApiDiscoveryPiiCfg {
+                response: true,
+                sample_rate: 1.0,
+                max_bytes: 4096,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        Arc::new(PolicyAgent::new(bundle, None).unwrap())
+    }
+
+    /// Register the request `rid-1` that `tap_view` answers.
+    fn pending_request(a: &PolicyAgent) {
+        use crate::modules::armor::discovery::Outcome as DiscOutcome;
+        use xngin_rs::Request;
+        let mut fields = std::collections::HashMap::new();
+        fields.insert("method".into(), xngin_rs::Value::Str("GET".into()));
+        fields.insert("uri".into(), xngin_rs::Value::Str("/api/x".into()));
+        fields.insert("request-id".into(), xngin_rs::Value::Str("rid-1".into()));
+        let req = Request {
+            msg: "http-request".into(),
+            async_mode: false,
+            fields,
+            headers: Default::default(),
+            body: Vec::new(),
+            full_body: true,
+            body_truncated: false,
+        };
+        let d = &a.snapshot().discovery;
+        let rec = d.begin(&req, None, None).unwrap();
+        d.finish(rec, &req, DiscOutcome::Forwarded);
+    }
+
+    fn discovered_pii(a: &PolicyAgent) -> String {
+        a.discovery_core.drain_lines().join("\n")
+    }
+
+    #[test]
+    fn leak_cap_does_not_suppress_a_whole_discovery_sample() {
+        // leak-watch stops at 16 bytes; the 28-byte JSON body is within
+        // discovery's 4 KiB, so its email must still be found
+        let a = agent_with_discovery_and_leak(16);
+        pending_request(&a);
+        let v = tap_view(200, &[("content-type", "application/json")], "3");
+        let mut s = sink(&a, &v).expect("a sink");
+        let flow = s.chunk(br#"{"email":"jane@example.com"}"#);
+        if matches!(flow, Flow::Continue) {
+            assert!(s.finish(false).is_none());
+        } else {
+            drop(s);
+        }
+        let t = a.taps.json();
+        assert_eq!(t["pii_scanned"], 1, "{t}");
+        assert_eq!(t["truncated"], 1, "the leak scan was cut");
+        let out = discovered_pii(&a);
+        assert!(out.contains(r#""class":"email""#), "no email finding: {out}");
+        assert!(!out.contains("jane"), "a value leaked: {out}");
+    }
+
+    #[test]
+    fn engine_cut_still_suppresses_discovery_pii() {
+        let a = agent_with_discovery_and_leak(1024);
+        pending_request(&a);
+        let v = tap_view(200, &[("content-type", "application/json")], "3");
+        let mut s = sink(&a, &v).unwrap();
+        assert!(matches!(s.chunk(br#"{"email":"jane@exa"#), Flow::Continue));
+        assert!(s.finish(true).is_none());
+        assert_eq!(a.taps.json()["pii_scanned"], 0);
+        assert!(!discovered_pii(&a).contains(r#""class":"email""#));
     }
 
     #[test]

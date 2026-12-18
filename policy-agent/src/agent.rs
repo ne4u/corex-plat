@@ -70,7 +70,7 @@ pub fn check_bundle(bundle: &PolicyBundle) -> anyhow::Result<BundleCheck> {
     for rl in &bundle.rate_limits {
         RuntimeRateLimit::load(rl)?;
     }
-    let waf = Waf::load(bundle)?;
+    let waf = Waf::load_strict(bundle)?;
     let leak = crate::modules::leak_watch::LeakWatch::load(&bundle.leak_watch)?;
     Ok(BundleCheck {
         version: bundle.version as i64,
@@ -2418,6 +2418,33 @@ mod tests {
     use std::collections::HashMap;
     use std::net::Ipv4Addr;
     use xngin_rs::Value;
+
+    #[test]
+    fn check_bundle_rejects_waf_profiles_the_runtime_would_drop() {
+        use crate::config::WafProfile;
+        let profile = |directives: Option<&str>, conf_path: Option<&str>| WafProfile {
+            directives: directives.map(String::from),
+            conf_path: conf_path.map(String::from),
+            rate_limit: None,
+        };
+        let with = |name: &str, p: WafProfile| {
+            let mut b = PolicyBundle::default();
+            b.waf_profiles.insert(name.into(), p);
+            b
+        };
+
+        // runtime still loads (and skips) them; the offline check refuses
+        let missing = with("edge", profile(None, Some("/nonexistent/waf.conf")));
+        assert!(Waf::load(&missing).unwrap().profile_count() == 0);
+        let e = check_bundle(&missing).unwrap_err().to_string();
+        assert!(e.contains("profile 'edge'"), "{e}");
+
+        let no_source = with("bare", profile(None, None));
+        assert!(check_bundle(&no_source).unwrap_err().to_string().contains("profile 'bare'"));
+
+        let ok = with("ok", profile(Some("SecRuleEngine On"), None));
+        assert_eq!(check_bundle(&ok).unwrap().waf_profiles, 1);
+    }
 
     fn rate_limited_agent(action: &str) -> Arc<PolicyAgent> {
         let mut bundle = PolicyBundle::default();

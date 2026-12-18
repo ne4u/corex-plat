@@ -45,6 +45,15 @@ export function LeakWatchTab() {
     listeners.list().then((r) => setListenerOptions(r.data)).catch(() => setListenerOptions([]))
   }, [t])
 
+  // Leak watch scans HTTP responses; TCP listeners have none. A saved id
+  // that is no longer an HTTP listener stays listed so it can be
+  // deselected (dropping it silently could widen the scope to all).
+  const httpListeners = listenerOptions.filter((l) => (l.mode || 'http') === 'http')
+  const httpIds = new Set<number>(httpListeners.map((l) => l.id))
+  const staleIds = listenerOptions.length
+    ? (cfg?.listener_ids ?? []).filter((id) => !httpIds.has(id))
+    : []
+
   const set = <K extends keyof LeakWatchCfg>(key: K, value: LeakWatchCfg[K]) =>
     setCfg((c) => (c ? { ...c, [key]: value } : c))
 
@@ -129,8 +138,13 @@ export function LeakWatchTab() {
                 set('listener_ids', Array.from(e.target.selectedOptions).map((o) => parseInt(o.value, 10)))
               }
             >
-              {listenerOptions.map((l) => (
+              {httpListeners.map((l) => (
                 <option key={l.id} value={l.id}>{l.name} ({l.address}:{l.port})</option>
+              ))}
+              {staleIds.map((id) => (
+                <option key={`stale-${id}`} value={id}>
+                  {t('pages:apiArmor.leakWatch.listenerUnavailable', { id })}
+                </option>
               ))}
             </select>
             <p className="text-xs text-muted-foreground mt-1">{t('pages:apiArmor.leakWatch.listenersHint')}</p>

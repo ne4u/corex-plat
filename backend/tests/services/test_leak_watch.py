@@ -92,13 +92,16 @@ def test_settings_routes_validate_and_round_trip(client, db):
     ):
         assert client.put("/api/v1/leak-watch/settings", json=bad).status_code == 400, bad
 
+    l1 = make_listener(db, name="web1", bind_port=8081)
+    l2 = make_listener(db, name="web2", bind_port=8082)
+    db.commit()
     r = client.put(
         "/api/v1/leak-watch/settings",
         json={
             "enabled": True,
             "phrases": [" Traceback ", "ORA-00933", "Traceback"],
             "detectors": ["jwt", "aws_key"],
-            "listener_ids": [5, 3],
+            "listener_ids": [l2.id, l1.id],
             "action": "deny",
             "deny_status": 502,
         },
@@ -108,9 +111,74 @@ def test_settings_routes_validate_and_round_trip(client, db):
     assert (s["enabled"], s["active"], s["action"], s["deny_status"]) == (True, True, "deny", 502)
     assert s["phrases"] == ["ORA-00933", "Traceback"]
     assert s["detectors"] == ["aws_key", "jwt"]
-    assert s["listener_ids"] == [3, 5]
+    assert s["listener_ids"] == sorted([l1.id, l2.id])
     assert json.loads(generate_bundle(db))["leak_watch"]["action"] == "deny"
 
     # a failed update changes nothing
     assert client.put("/api/v1/leak-watch/settings", json={"phrases": [], "detectors": []}).status_code == 400
     assert client.get("/api/v1/leak-watch/settings").json()["phrases"] == ["ORA-00933", "Traceback"]
+
+
+def _held_listener(db, **kw):
+    backend = make_backend(db)
+    make_server(db, backend.id)
+    listener = make_listener(db, backend=backend, **kw)
+    db.add(
+        RateLimit(
+            name="resp-500",
+            enabled=True,
+            limit_type="response_code",
+            match_status_code=500,
+            events=10,
+            window_seconds=60,
+            listener_id=listener.id,
+        )
+    )
+    db.commit()
+    return listener
+
+
+def test_held_response_cap_follows_the_leak_scan_limit(db):
+    listener = _held_listener(db)
+    set_setting(db, "leak_watch_enabled", "true")
+    set_setting(db, "leak_watch_phrases", json.dumps(["Traceback"]))
+
+    # within the default 1 MiB hold cap: unchanged
+    set_setting(db, "leak_watch_max_decoded", "65536")
+    cfg = angie.generate_config(db)
+    assert "xngin_response  on;" in cfg
+    assert "xngin_res_body_max  1m;" in cfg
+
+    # a 2 MiB scan limit must not be defeated by the 1 MiB wire cap
+    set_setting(db, "leak_watch_max_decoded", str(2 * 1024 * 1024))
+    cfg = angie.generate_config(db)
+    assert "xngin_res_body_max  2097152;" in cfg
+    assert "xngin_res_body_max  1m;" not in cfg
+
+    # a listener outside the scope keeps the default cap
+    set_setting(db, "leak_watch_listener_ids", json.dumps([listener.id + 1000]))
+    cfg = angie.generate_config(db)
+    assert "xngin_res_body_max  1m;" in cfg
+    assert "2097152" not in cfg
+
+
+def test_settings_reject_tcp_and_unknown_listeners(client, db):
+    http = make_listener(db, name="web", bind_port=8080)
+    tcp = make_listener(db, name="passthru", bind_port=8443, mode="tcp")
+    db.commit()
+    put = lambda ids: client.put(  # noqa: E731
+        "/api/v1/leak-watch/settings", json={"phrases": ["x"], "listener_ids": ids}
+    )
+    assert put([tcp.id]).status_code == 400
+    assert "not an HTTP listener" in put([http.id, tcp.id]).json()["detail"]
+    assert put([http.id + 999]).status_code == 400
+    r = put([http.id])
+    assert r.status_code == 200 and r.json()["listener_ids"] == [http.id]
+
+
+def test_unusable_explicit_scope_never_widens_to_all_listeners(db):
+    set_setting(db, "leak_watch_enabled", "true")
+    set_setting(db, "leak_watch_phrases", json.dumps(["Traceback"]))
+    set_setting(db, "leak_watch_listener_ids", json.dumps(["x", -1]))
+    s = leak_watch_section(db)
+    assert s["listener_ids"] == [] and s["enabled"] is False

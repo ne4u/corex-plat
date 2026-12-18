@@ -28,7 +28,14 @@ const lw = vi.hoisted(() => ({
 
 vi.mock('../../services/api', () => ({
   leakWatch: lw,
-  listeners: { list: vi.fn(async () => ({ data: [{ id: 3, name: 'web', address: '0.0.0.0', port: 443 }] })) },
+  listeners: {
+    list: vi.fn(async () => ({
+      data: [
+        { id: 3, name: 'web', address: '0.0.0.0', port: 443, mode: 'http' },
+        { id: 4, name: 'passthrough', address: '0.0.0.0', port: 8443, mode: 'tcp' },
+      ],
+    })),
+  },
 }))
 
 describe('LeakWatchTab', () => {
@@ -59,5 +66,13 @@ describe('LeakWatchTab', () => {
     await user.clear(ctx)
     await user.type(ctx, '16')
     expect(screen.getByText(/can include the leaked value/i)).toBeInTheDocument()
+  })
+
+  it('offers HTTP listeners only', async () => {
+    render(<LeakWatchTab />)
+    const picker = await screen.findByLabelText(/listeners in scope/i)
+    await waitFor(() => expect(picker.querySelectorAll('option').length).toBe(1))
+    expect(screen.getByRole('option', { name: /web/ })).toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: /passthrough/ })).not.toBeInTheDocument()
   })
 })
