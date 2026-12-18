@@ -9,6 +9,7 @@ from .captcha import router as captcha_router
 from .certificates import router as certificates_router
 from .ciphers import router as ciphers_router
 from .config import router as config_router
+from .crowdsec import router as crowdsec_router
 from .error_pages import router as error_pages_router
 from .fcgi import router as fcgi_router
 from .ha import router as ha_router
@@ -44,6 +45,7 @@ def build_v1_router() -> APIRouter:
     router.include_router(captcha_router)
     router.include_router(ciphers_router)
     router.include_router(config_router)
+    router.include_router(crowdsec_router)
     router.include_router(error_pages_router)
     router.include_router(fcgi_router)
     router.include_router(ha_router)

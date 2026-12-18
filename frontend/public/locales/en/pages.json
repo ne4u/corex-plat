@@ -1371,6 +1371,7 @@
     },
     "fieldGroups": {
       "risk": "Risk",
+      "crowdsec": "CrowdSec",
       "request": "Request",
       "requestHeadersCookies": "Request Headers/Cookies",
       "ipGeoip": "IP / GeoIP",
@@ -1551,6 +1552,7 @@
     },
     "fieldGroups": {
       "risk": "Risk",
+      "crowdsec": "CrowdSec",
       "request": "Request",
       "requestHeadersCookies": "Request Headers/Cookies",
       "ipGeoip": "IP / GeoIP",
@@ -3656,6 +3658,61 @@
       "directive": "The Angie directive, e.g. client_max_body_size, keepalive, or hash.",
       "value": "The argument or value for the directive; leave empty for boolean or default-only options.",
       "enabled": "Turn this advanced option on or off in the generated Angie configuration."
+    }
+  },
+  "crowdsec": {
+    "title": "CrowdSec",
+    "subtitle": "Use CrowdSec decisions as signals in Security Rules and Risk Scoring — not as automatic bans.",
+    "tabs": {
+      "settings": "Settings",
+      "status": "Status",
+      "decisions": "Decisions"
+    },
+    "settings": {
+      "help": "Connect to an external CrowdSec LAPI. Decisions populate crowdsec.* fields for rules. With a CTI API key, crowdsec.score uses live reputation; otherwise a synthetic score is derived from the decision type.",
+      "enabled": "Enable CrowdSec integration",
+      "lapiUrl": "LAPI URL",
+      "apiKey": "LAPI bouncer API key",
+      "tlsVerify": "Verify LAPI TLS certificate",
+      "scopes": "Decision scopes",
+      "secretConfigured": "Configured — enter a new value to replace",
+      "secretPlaceholder": "Bouncer API key",
+      "ctiTitle": "CrowdSec CTI (optional)",
+      "ctiHelp": "When a CTI API key is set, crowdsec.score comes from CTI reputation (cached). Without it, score is synthetic from LAPI decisions.",
+      "ctiEnabled": "Use CTI reputation for crowdsec.score",
+      "ctiApiKey": "CTI API key",
+      "saved": "CrowdSec settings saved — Apply configuration to push to the policy agent",
+      "testLapi": "Test LAPI",
+      "testCti": "Test CTI",
+      "testing": "Testing...",
+      "testOk": "LAPI connection succeeded",
+      "testFailed": "LAPI connection failed",
+      "testCtiOk": "CTI connection succeeded (sample score {{score}})",
+      "testCtiFailed": "CTI connection failed"
+    },
+    "status": {
+      "help": "Live sync state from the policy agent. Requires CrowdSec enabled and configuration applied.",
+      "enabled": "Enabled",
+      "poller": "LAPI poller",
+      "running": "Running",
+      "stopped": "Stopped",
+      "lastSync": "Last successful sync",
+      "never": "Never",
+      "decisions": "Active decisions",
+      "cti": "CTI enabled",
+      "ctiCache": "CTI cache entries",
+      "lapiError": "LAPI error",
+      "ctiError": "CTI error"
+    },
+    "decisions": {
+      "help": "Cached LAPI decisions available as crowdsec.* match fields.",
+      "value": "Value",
+      "scope": "Scope",
+      "type": "Type",
+      "scenario": "Scenario",
+      "origin": "Origin",
+      "ttl": "TTL",
+      "empty": "No decisions cached yet."
     }
   }
 }

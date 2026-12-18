@@ -56,6 +56,8 @@ pub struct RuleCtx<'a> {
     /// `table_http_req_cnt(beacon_trust_table) gt 0` — sliding TTL,
     /// computed by the page_protect stage before rules.
     pub beacon_trusted: bool,
+    /// CrowdSec LAPI/CTI signal — annotated before risk/security rules.
+    pub crowdsec: Option<&'a crate::modules::crowdsec::CrowdsecHit>,
 }
 
 /// Resolved field value — typed to match the Python evaluator's
@@ -1132,6 +1134,28 @@ fn resolve(field: &str, req: &Request, ctx: &RuleCtx<'_>, response: bool) -> Opt
         // Page Protect beacon table — the ACL was always emitted so
         // risk rules referencing it match (false) rather than missing.
         "ip.beacon_trusted" => Some(Val::B(ctx.beacon_trusted)),
+        "crowdsec.matched" => Some(Val::B(ctx.crowdsec.map(|c| c.matched).unwrap_or(false))),
+        "crowdsec.decision" => Some(Val::S(
+            ctx.crowdsec
+                .map(|c| c.decision.clone())
+                .unwrap_or_default(),
+        )),
+        "crowdsec.scenario" => Some(Val::S(
+            ctx.crowdsec
+                .map(|c| c.scenario.clone())
+                .unwrap_or_default(),
+        )),
+        "crowdsec.origin" => Some(Val::S(
+            ctx.crowdsec
+                .map(|c| c.origin.clone())
+                .unwrap_or_default(),
+        )),
+        "crowdsec.score" => Some(Val::I(ctx.crowdsec.map(|c| c.score).unwrap_or(0))),
+        "crowdsec.score_source" => Some(Val::S(
+            ctx.crowdsec
+                .map(|c| c.score_source.clone())
+                .unwrap_or_else(|| "none".into()),
+        )),
 
         // risk.<slug>.<what> + default aliases — populated by the risk
         // stage between armor and rules (missing → unset-var semantics).
@@ -1512,7 +1536,7 @@ mod tests {
     #[test]
     fn compare_ops() {
         let (lists, geo) = ctx();
-        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false };
+        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None };
         let r = req(
             &[
                 ("method", Value::Str("POST".into())),
@@ -1535,7 +1559,7 @@ mod tests {
     #[test]
     fn missing_field_negation_semantics() {
         let (lists, geo) = ctx();
-        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false };
+        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None };
         let r = req(&[], &[]);
         let t = |node| eval_prepared(&node, &r, &c, false);
         // Python evaluate_leaf: missing field + `!=` → true, `=` → false.
@@ -1550,7 +1574,7 @@ mod tests {
     #[test]
     fn bool_and_int_expected() {
         let (lists, geo) = ctx();
-        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false };
+        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None };
         let r = req(&[
             ("scheme", Value::Str("https".into())),
             ("tls", Value::Bool(true)),
@@ -1565,7 +1589,7 @@ mod tests {
     #[test]
     fn composite_nodes() {
         let (lists, geo) = ctx();
-        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false };
+        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None };
         let r = req(&[("method", Value::Str("GET".into()))], &[]);
         let t = |node| eval_prepared(&node, &r, &c, false);
         assert!(t(json!({"type":"and","children":[
@@ -1591,7 +1615,7 @@ mod tests {
     #[test]
     fn in_net_and_src() {
         let (lists, geo) = ctx();
-        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false };
+        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None };
         let r = req(&[("src-ip", Value::Ipv4(Ipv4Addr::new(10, 1, 2, 3)))], &[]);
         let t = |node| eval_prepared(&node, &r, &c, false);
         assert!(t(json!({"type":"compare","field":"ip.src","op":"in_net","value":"10.0.0.0/8"})));
@@ -1602,7 +1626,7 @@ mod tests {
     #[test]
     fn rule_first_match_and_scope() {
         let (lists, geo) = ctx();
-        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false };
+        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None };
         let r = req(&[("method", Value::Str("POST".into()))], &[]);
         let rules = vec![
             SecurityRuleCfg {
@@ -1654,6 +1678,7 @@ mod tests {
             armor: None,
             risk: None,
             beacon_trusted: false,
+            crowdsec: None,
         };
 
         // Case-insensitive header lookup
@@ -1710,6 +1735,7 @@ mod tests {
             armor: None,
             risk: None,
             beacon_trusted: false,
+            crowdsec: None,
         };
         let r = req(
             &[
@@ -1757,6 +1783,7 @@ mod tests {
             armor: None,
             risk: None,
             beacon_trusted: false,
+            crowdsec: None,
         };
         let r = req(&[("method", Value::Str("GET".into()))], &[]);
         for node in [

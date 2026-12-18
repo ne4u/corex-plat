@@ -24,7 +24,8 @@
     "auditLogs": "Журнал аудита",
     "system": "Система",
     "mcpGateway": "Шлюз MCP",
-    "riskScoring": "Risk Scoring"
+    "riskScoring": "Risk Scoring",
+    "crowdsec": "CrowdSec"
   },
   "unapplied": {
     "title": "Неприменённые изменения конфигурации",

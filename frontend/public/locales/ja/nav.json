@@ -24,7 +24,8 @@
     "auditLogs": "監査ログ",
     "system": "システム",
     "mcpGateway": "MCPゲートウェイ",
-    "riskScoring": "Risk Scoring"
+    "riskScoring": "Risk Scoring",
+    "crowdsec": "CrowdSec"
   },
   "unapplied": {
     "title": "未適用の設定変更",

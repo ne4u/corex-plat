@@ -24,7 +24,8 @@
     "auditLogs": "Logs d'audit",
     "system": "Système",
     "mcpGateway": "Passerelle MCP",
-    "riskScoring": "Risk Scoring"
+    "riskScoring": "Risk Scoring",
+    "crowdsec": "CrowdSec"
   },
   "unapplied": {
     "title": "Modifications de configuration non appliquées",

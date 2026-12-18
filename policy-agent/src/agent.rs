@@ -32,6 +32,7 @@ pub enum ReloadOutcome {
 }
 
 use crate::modules::bans::BanTables;
+use crate::modules::crowdsec::CrowdsecEngine;
 use crate::modules::events::{Action as EvAction, EventLog};
 use crate::modules::geoip::GeoIp;
 use crate::modules::lists::Lists;
@@ -169,6 +170,9 @@ pub struct PolicyAgent {
     pub events: EventLog,
     pub bans: Arc<BanTables>,
     pub limits: Arc<RateLimiter>,
+    /// CrowdSec LAPI/CTI signal engine — agent-owned so reloads reconfigure
+    /// without dropping the stream mid-request.
+    pub crowdsec: Arc<CrowdsecEngine>,
     /// Live CONTROL channels — one per engine conn (several workers).
     /// Bans in the engine's shared zone need one successful push; extra
     /// sends are idempotent, dead senders get pruned on send.
@@ -274,6 +278,8 @@ impl PolicyAgent {
             crate::modules::state::ValkeyClient::feature_client_from_state_cfg(&bundle.state_store)
         });
         let has_waf_bypass = has_waf_bypass_rules(&bundle);
+        let crowdsec = Arc::new(CrowdsecEngine::new());
+        crowdsec.reconfigure(&bundle.crowdsec);
         let rt = Arc::new(RuntimeBundle {
             waf: Waf::load(&bundle)?,
             lists: Lists::load(&bundle),
@@ -307,6 +313,7 @@ impl PolicyAgent {
             events: EventLog::open(events_path),
             bans,
             limits,
+            crowdsec,
             pushers,
             health,
             page_protect_state,
@@ -564,6 +571,7 @@ impl PolicyAgent {
             )),
             raw: Arc::new(bundle),
         });
+        self.crowdsec.reconfigure(&rt.raw.crowdsec);
         drop(previous);
         let old = self.bundle.swap(rt);
         for h in old.prober_handles.lock().unwrap().iter() {
@@ -1280,6 +1288,9 @@ impl PolicyAgent {
             None
         };
 
+        // 1.55 CrowdSec signal — LAPI/CTI lookup before risk + security rules.
+        let crowdsec_hit = src_ip(req).map(|ip| self.crowdsec.lookup(ip));
+
         // 1.6 risk scoring — HAProxy order: geo/req_fp/armor → risk →
         //    security rules (rules can reference risk.*; risk rules
         //    read armor-derived fields).
@@ -1289,6 +1300,7 @@ impl PolicyAgent {
             armor: armor_data.as_ref(),
             risk: None,
             beacon_trusted,
+            crowdsec: crowdsec_hit.as_ref(),
         };
         let risk_outcome = if rt.risk.enabled() {
             Some(rt.risk.compute(req, &ctx, &rt.raw.risk, listener))
@@ -1878,12 +1890,14 @@ impl PolicyAgent {
         } else {
             self.beacon_trusted(&rt, req).await
         };
+        let crowdsec_hit = src_ip(req).map(|ip| self.crowdsec.lookup(ip));
         let ctx = crate::modules::rules::RuleCtx {
             lists: &rt.lists,
             geoip: &rt.geoip,
             armor: None, // armor is request-phase (fingerprint-on-response gap: docs/parity.md)
             risk: None,
             beacon_trusted,
+            crowdsec: crowdsec_hit.as_ref(),
         };
         if let Some((rule, hit)) =
             RuleEngine::evaluate_response_compiled(&rt.rules, listener, req, &ctx)

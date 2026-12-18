@@ -572,6 +572,17 @@ export const cache = {
   reorderRules: (backendId: number, ruleIds: number[]) => api.post(`/cache/configs/${backendId}/rules/reorder`, { rule_ids: ruleIds }),
 }
 
+export const crowdsec = {
+  settings: {
+    get: () => api.get('/crowdsec/settings'),
+    update: (data: Record<string, unknown>) => api.put('/crowdsec/settings', data),
+  },
+  test: (data?: Record<string, unknown>) => api.post('/crowdsec/test', data || {}),
+  testCti: (data?: Record<string, unknown>) => api.post('/crowdsec/test-cti', data || {}),
+  status: () => api.get('/crowdsec/status'),
+  decisions: () => api.get('/crowdsec/decisions'),
+}
+
 export const captcha = {
   settings: {
     get: () => api.get('/captcha/settings'),

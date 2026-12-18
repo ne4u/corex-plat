@@ -24,7 +24,8 @@
     "auditLogs": "Audit-Logs",
     "system": "System",
     "mcpGateway": "MCP-Gateway",
-    "riskScoring": "Risk Scoring"
+    "riskScoring": "Risk Scoring",
+    "crowdsec": "CrowdSec"
   },
   "unapplied": {
     "title": "Nicht angewendete Konfigurationsänderungen",

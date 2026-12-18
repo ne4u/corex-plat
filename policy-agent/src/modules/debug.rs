@@ -264,6 +264,7 @@ async fn route(
                 }),
             )
         }
+        ("GET", "/debug/crowdsec") => (200, a.crowdsec.status_json()),
         ("GET", "/debug/ratelimits") => {
             let entries: Vec<Value> = a
                 .limits

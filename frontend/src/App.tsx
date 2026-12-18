@@ -19,6 +19,7 @@ const SecurityRules = lazy(() => import('./pages/SecurityRules'))
 const RiskScoring = lazy(() => import('./pages/RiskScoring'))
 const Waf = lazy(() => import('./pages/Waf'))
 const Captcha = lazy(() => import('./pages/Captcha'))
+const CrowdSec = lazy(() => import('./pages/CrowdSec'))
 const RateLimits = lazy(() => import('./pages/RateLimits'))
 const Redirects = lazy(() => import('./pages/Redirects'))
 const ResponseTransforms = lazy(() => import('./pages/ResponseTransforms'))
@@ -160,6 +161,7 @@ function App() {
             <Route path="/risk-scoring" element={<RiskScoring />} />
             <Route path="/waf" element={<Waf />} />
             <Route path="/captcha" element={<Captcha />} />
+            <Route path="/crowdsec" element={<CrowdSec />} />
             <Route path="/rate-limits" element={<RateLimits />} />
             <Route path="/redirects" element={<Redirects />} />
             <Route path="/response-transforms" element={<FeatureGate settingKey="resp_transform_enabled"><ResponseTransforms /></FeatureGate>} />

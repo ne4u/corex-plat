@@ -54,6 +54,40 @@ pub struct PolicyBundle {
     /// Debug-API authentication. The control plane generates the token;
     /// when present every `/debug/*` request must carry it.
     pub debug_api: DebugApiCfg,
+    /// CrowdSec LAPI decision stream + optional CTI reputation.
+    /// Decisions are signals for risk/security rules — never auto-ban.
+    pub crowdsec: CrowdsecCfg,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct CrowdsecCfg {
+    pub enabled: bool,
+    pub lapi_url: String,
+    pub api_key: String,
+    pub tls_verify: bool,
+    /// Lowercase scopes to accept from LAPI (`ip`, `range`).
+    pub scopes: Vec<String>,
+    pub poll_interval_secs: u64,
+    pub cti_api_key: String,
+    pub cti_enabled: bool,
+    pub cti_cache_ttl_secs: u64,
+}
+
+impl Default for CrowdsecCfg {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            lapi_url: String::new(),
+            api_key: String::new(),
+            tls_verify: true,
+            scopes: vec!["ip".into(), "range".into()],
+            poll_interval_secs: 10,
+            cti_api_key: String::new(),
+            cti_enabled: false,
+            cti_cache_ttl_secs: 3600,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

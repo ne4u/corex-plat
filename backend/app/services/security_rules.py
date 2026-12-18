@@ -126,6 +126,13 @@ _FIELD_MAP: dict[str, tuple[str, str, str]] = {
     "risk.rules_hit": ("var(txn.risk.rules_hit)", "request", "string"),
     "risk.rules_hit_count": ("var(txn.risk.rules_hit_count)", "request", "int"),
     "risk.hit_density": ("var(txn.risk.hit_density)", "request", "int"),
+    # --- CrowdSec LAPI/CTI signals (set by policy-agent crowdsec module) ---
+    "crowdsec.matched": ("var(txn.crowdsec.matched)", "request", "bool"),
+    "crowdsec.decision": ("var(txn.crowdsec.decision)", "request", "string"),
+    "crowdsec.scenario": ("var(txn.crowdsec.scenario)", "request", "string"),
+    "crowdsec.origin": ("var(txn.crowdsec.origin)", "request", "string"),
+    "crowdsec.score": ("var(txn.crowdsec.score)", "request", "int"),
+    "crowdsec.score_source": ("var(txn.crowdsec.score_source)", "request", "string"),
     # --- Risk Scoring metadata fields (set by lua.risk_capture) ---
     "http.request.fingerprint.cipher_count": ("var(txn.risk_fp.cipher_count)", "request", "int"),
     "http.request.fingerprint.ext_count": ("var(txn.risk_fp.ext_count)", "request", "int"),
