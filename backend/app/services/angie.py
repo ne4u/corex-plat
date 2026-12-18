@@ -1184,6 +1184,9 @@ class _GenCtx:
             self.waf_index = None
         self._xngin_tap_ids: set[int] = set()
         self._xngin_tap_body_max: str = "4k"
+        # Leak-watch scope: None when off, empty set for every listener.
+        self._xngin_leak_ids: set[int] | None = None
+        self._xngin_leak_max: int = 0
         self._xngin_gates = self._build_xngin_gates(db)
 
     def _build_xngin_gates(self, db: Session) -> tuple[set[int], set[int]]:
@@ -1234,6 +1237,20 @@ class _GenCtx:
         except Exception:
             logger.warning("Failed to read API discovery tap settings", exc_info=True)
             self._xngin_tap_body_max = "4k"
+
+        from app.services.policy_agent import leak_watch_section
+
+        leak = leak_watch_section(db)
+        leak_lids: set[int] | None = None
+        if leak["enabled"]:
+            leak_lids = set(leak["listener_ids"])
+            self._xngin_leak_ids = leak_lids
+            self._xngin_leak_max = int(leak["max_decoded"])
+            # The tap cap counts wire bytes; a coded body decodes to at
+            # least as many, so max_decoded on the wire covers the scan.
+            cur = self._xngin_tap_body_max
+            cur_n = 4096 if cur == "4k" else int(cur)
+            self._xngin_tap_body_max = str(max(cur_n, int(leak["max_decoded"])))
 
         def discovery_resp(listener) -> bool:
             try:
@@ -1319,6 +1336,11 @@ class _GenCtx:
             if discovery_resp(listener):
                 tap_ids.add(lid)
 
+            # Leak-watch scans held responses inline (and can deny there);
+            # elsewhere a passive tap streams the body to the agent.
+            if leak_lids is not None and (not leak_lids or lid in leak_lids):
+                tap_ids.add(lid)
+
             if resp_tx_on and (bids & mask_backends or query_detok):
                 body_ids.add(lid)
 
@@ -1354,6 +1376,17 @@ class _GenCtx:
 
     def listener_needs_response_tap(self, listener: Listener) -> bool:
         return listener.id in self._xngin_tap_ids
+
+    def held_response_body_max(self, listener: Listener) -> str:
+        """Wire-byte cap for a held response (`xngin_response on`). A
+        response whose declared length exceeds it never reaches the
+        agent, so leak-watch listeners raise it to the decoded scan limit
+        (a coded body is no larger on the wire than decoded)."""
+        base = 1024 * 1024
+        ids = self._xngin_leak_ids
+        if ids is not None and (not ids or listener.id in ids) and self._xngin_leak_max > base:
+            return str(self._xngin_leak_max)
+        return "1m"
 
 
 def _cache_zone(backend_name: str) -> str:
@@ -2797,11 +2830,12 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
         lines.append("xngin_body_max  1m;")
     if ctx.listener_needs_response_hook(listener):
         lines.append("xngin_response  on;")
-        lines.append("xngin_res_body_max  1m;")
+        lines.append(f"xngin_res_body_max  {ctx.held_response_body_max(listener)};")
     elif ctx.listener_needs_response_tap(listener):
-        # Passive async tap for API discovery: does not hold client responses
-        # or replay WAF response phases; the agent stops body copy at NOTIFY
-        # unless response PII sampling matches an unencoded JSON body.
+        # Passive async tap for API discovery and leak-watch: does not hold
+        # client responses or replay WAF response phases; the agent stops
+        # the body copy at NOTIFY unless a PII sample or leak scan wants it
+        # (decoded per Content-Encoding as it streams).
         lines.append("xngin_response  async;")
         lines.append(f"xngin_res_body_max  {ctx._xngin_tap_body_max};")
 

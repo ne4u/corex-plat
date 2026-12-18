@@ -63,6 +63,54 @@ pub struct PolicyBundle {
     /// Enabled verified bots / AI crawlers (VerifiedBot rows). Verification
     /// results surface as `bot.*` rule fields — never an implicit allow.
     pub verified_bots: Vec<VerifiedBotCfg>,
+    /// Response-body data-leak scan (SQL errors, stack traces, keys) on
+    /// async taps and held responses.
+    pub leak_watch: LeakWatchCfg,
+}
+
+/// `leak_watch`: phrases and secret detectors searched in decoded
+/// response bodies. A tap only logs; a held response under `action:
+/// "deny"` is denied with `deny_status`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct LeakWatchCfg {
+    pub enabled: bool,
+    /// Literal phrases (`You have an error in your SQL syntax`,
+    /// `Traceback (most recent call last)`).
+    pub phrases: Vec<String>,
+    /// Phrases match in any ASCII case.
+    pub phrases_icase: bool,
+    /// Detector classes from the API discovery PII set (`aws_key`,
+    /// `private_key`, `github_token`, `slack_token`, `jwt`, `ssn`, `card`,
+    /// `email`, `phone`).
+    pub detectors: Vec<String>,
+    /// Listeners in scope; empty: every listener.
+    pub listener_ids: Vec<i64>,
+    /// `log` or `deny` (held responses only).
+    pub action: String,
+    pub deny_status: u16,
+    /// Decoded bytes scanned per response.
+    pub max_decoded: usize,
+    /// Decoded bytes an event keeps each side of the match; 0 keeps no
+    /// body byte (the default: events then name the entry, never the
+    /// leaked value).
+    pub context_bytes: usize,
+}
+
+impl Default for LeakWatchCfg {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            phrases: Vec::new(),
+            phrases_icase: false,
+            detectors: Vec::new(),
+            listener_ids: Vec::new(),
+            action: "log".into(),
+            deny_status: 403,
+            max_decoded: 256 * 1024,
+            context_bytes: 0,
+        }
+    }
 }
 
 /// One verified-bot definition. A request is a candidate when its UA

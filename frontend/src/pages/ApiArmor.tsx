@@ -4,8 +4,9 @@ import { ShieldCheck, Settings, FileText, Key, Users, Activity, AlertTriangle, U
 import { apiArmor, settings as settingsApi, listeners, backends } from '../services/api'
 import { Tabs } from '../components/ui'
 import { DiscoveryTab, PostureTab } from './ApiArmorDiscovery'
+import { LeakWatchTab } from './ApiArmorLeakWatch'
 
-type Tab = 'settings' | 'specs' | 'schemas' | 'auth' | 'keys' | 'profiles' | 'anomalies' | 'presets' | 'discovery' | 'posture'
+type Tab = 'settings' | 'specs' | 'schemas' | 'auth' | 'keys' | 'profiles' | 'anomalies' | 'presets' | 'discovery' | 'posture' | 'leakWatch'
 
 const TABS: { key: Tab; labelKey: string; icon: typeof Settings }[] = [
   { key: 'settings', labelKey: 'pages:apiArmor.tabs.settings', icon: Settings },
@@ -18,6 +19,7 @@ const TABS: { key: Tab; labelKey: string; icon: typeof Settings }[] = [
   { key: 'anomalies', labelKey: 'pages:apiArmor.tabs.anomalies', icon: AlertTriangle },
   { key: 'discovery', labelKey: 'pages:apiArmor.tabs.discovery', icon: Search },
   { key: 'posture', labelKey: 'pages:apiArmor.tabs.posture', icon: ShieldAlert },
+  { key: 'leakWatch', labelKey: 'pages:apiArmor.tabs.leakWatch', icon: AlertTriangle },
 ]
 
 export default function ApiArmor() {
@@ -49,6 +51,7 @@ export default function ApiArmor() {
       {tab === 'anomalies' && <AnomaliesTab />}
       {tab === 'discovery' && <DiscoveryTab />}
       {tab === 'posture' && <PostureTab />}
+      {tab === 'leakWatch' && <LeakWatchTab />}
     </div>
   )
 }

@@ -34,6 +34,8 @@ thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 regex = "1"
+# leak_watch phrase lists (already in the tree through `regex`).
+aho-corasick = "1"
 ipnet = "2"
 maxminddb = "0.26"
 

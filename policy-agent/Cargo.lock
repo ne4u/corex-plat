@@ -1724,6 +1724,7 @@ name = "policy-agent"
 version = "0.1.0"
 dependencies = [
  "aes-gcm",
+ "aho-corasick",
  "anyhow",
  "arc-swap",
  "async-trait",

@@ -15,6 +15,7 @@ from .error_pages import router as error_pages_router
 from .fcgi import router as fcgi_router
 from .ha import router as ha_router
 from .headers import router as headers_router
+from .leak_watch import router as leak_watch_router
 from .listeners import router as listeners_router
 from .mcp import router as mcp_router
 from .page_protect import router as page_protect_router
@@ -55,6 +56,7 @@ def build_v1_router() -> APIRouter:
     router.include_router(fcgi_router)
     router.include_router(ha_router)
     router.include_router(headers_router)
+    router.include_router(leak_watch_router)
     router.include_router(listeners_router)
     router.include_router(vector_router)
     router.include_router(verified_bots_router)

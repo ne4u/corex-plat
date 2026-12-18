@@ -159,3 +159,31 @@ in-scope response rule references `bot.*`.
 `policy-agent.json` schema lives in `src/config.rs` (`PolicyBundle`).
 The backend writes it in the same apply pass as `angie.conf`; SIGHUP
 reloads it atomically (in-flight requests finish on the old snapshot).
+
+A bundle that fails to compile leaves the running one in place; its
+hash is remembered so the mtime watcher and SIGHUP do not recompile
+the same bad bytes. `/debug/stats` `reloads` reports `errors`,
+`last_error`, `running_sha256` and `pending_bad_sha256`. To check a
+bundle offline (CI, before a push):
+
+```sh
+policy-agent --check-config policy-agent.json   # exit 0 ok, 1 unreadable, 2 invalid
+```
+
+## Response leak-watch
+
+`leak_watch` scans decoded response bodies (gzip, deflate, br, zstd) for
+a phrase list (Aho-Corasick: stack traces, SQL errors, internal
+hostnames) and for the API discovery detectors (`aws_key`, `jwt`,
+`private_key`, …). Listeners in scope get an async tap
+(`xngin_response async`) unless another consumer holds their responses.
+Taps stream through an SDK body sink, which decodes as frames arrive,
+stops the copy at the first hit, and logs a `leak_watch` event. Held
+responses are scanned inline and can be denied (`action: deny`).
+Events name the entry (`rule_id` `leak:phrase:N` / `leak:detector:CLASS`),
+never the value, unless `context_bytes` > 0. The same sink feeds API
+discovery's response PII scan, so compressed JSON is now sampled too.
+Counters: `/debug/stats` `response_taps`.
+
+The event log never blocks the decision path: a full queue drops the
+line and counts it (`/debug/stats` `events.dropped`, `write_errors`).

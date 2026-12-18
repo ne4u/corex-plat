@@ -30,14 +30,29 @@ impl UniqueIds {
     /// The uid for this request — stable for the whole request/response
     /// NOTIFY pair and every event record under the same request-id.
     pub fn for_request(&self, req: &Request) -> String {
-        let rid = req.get("request-id").unwrap_or("");
+        let port = match req.fields.get("src-port") {
+            Some(Value::Uint(p)) => *p,
+            Some(Value::Int(p)) => (*p).max(0) as u64,
+            _ => 0,
+        };
+        self.for_ids(
+            req.get("request-id").unwrap_or(""),
+            req.get_ip("src-ip"),
+            port,
+        )
+    }
+
+    /// [`for_request`](Self::for_request) from the NOTIFY's
+    /// `request-id`, `src-ip` and `src-port` (a body sink has no
+    /// `Request`).
+    pub fn for_ids(&self, rid: &str, ip: Option<IpAddr>, port: u64) -> String {
         if !rid.is_empty() {
             if let Some(mut e) = self.map.get_mut(rid) {
                 e.1 = Instant::now();
                 return e.0.clone();
             }
         }
-        let uid = self.mint(req);
+        let uid = self.mint(ip, port);
         if !rid.is_empty() {
             self.map
                 .insert(rid.to_string(), (uid.clone(), Instant::now()));
@@ -45,16 +60,11 @@ impl UniqueIds {
         uid
     }
 
-    fn mint(&self, req: &Request) -> String {
-        let ip = match req.get_ip("src-ip") {
+    fn mint(&self, ip: Option<IpAddr>, port: u64) -> String {
+        let ip = match ip {
             Some(IpAddr::V4(a)) => a.octets().map(|o| format!("{o:02X}")).concat(),
             Some(IpAddr::V6(a)) => a.octets().map(|o| format!("{o:02X}")).concat(),
             None => "00000000".into(),
-        };
-        let port = match req.fields.get("src-port") {
-            Some(Value::Uint(p)) => *p,
-            Some(Value::Int(p)) => (*p).max(0) as u64,
-            _ => 0,
         };
         let ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)

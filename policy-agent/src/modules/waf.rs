@@ -137,11 +137,37 @@ impl Waf {
         Self::load_reusing(bundle, None)
     }
 
+    /// Profiles with a compiled engine.
+    pub fn profile_count(&self) -> usize {
+        self.engines.len()
+    }
+
     /// Like [`load`], but reuses unchanged `Arc<ModSecurity>` instances
     /// from `previous` when the directive/conf content hash matches.
     pub fn load_reusing(
         bundle: &PolicyBundle,
         previous: Option<&Waf>,
+    ) -> anyhow::Result<Self> {
+        Self::build(bundle, previous, &mut Vec::new())
+    }
+
+    /// Like [`load`], but a profile the runtime would drop (no source,
+    /// unreadable file, rules that fail to compile) is an error. For
+    /// `--check-config`; the runtime loader keeps skipping such profiles.
+    pub fn load_strict(bundle: &PolicyBundle) -> anyhow::Result<Self> {
+        let mut problems = Vec::new();
+        let waf = Self::build(bundle, None, &mut problems)?;
+        if !problems.is_empty() {
+            problems.sort();
+            anyhow::bail!("waf: {}", problems.join("; "));
+        }
+        Ok(waf)
+    }
+
+    fn build(
+        bundle: &PolicyBundle,
+        previous: Option<&Waf>,
+        problems: &mut Vec<String>,
     ) -> anyhow::Result<Self> {
         let mut prev_by_hash: HashMap<[u8; 32], Arc<ModSecurity>> = HashMap::new();
         if let Some(prev) = previous {
@@ -160,6 +186,7 @@ impl Waf {
                 profile_content_hash(prof.directives.as_deref(), prof.conf_path.as_deref())
             else {
                 warn!("waf profile '{name}': no directives or conf_path");
+                problems.push(format!("profile '{name}': no directives or conf_path"));
                 continue;
             };
 
@@ -185,6 +212,7 @@ impl Waf {
                     }
                     Err(e) => {
                         warn!("waf profile '{name}' failed to load: {e}");
+                        problems.push(format!("profile '{name}' failed to load: {e}"));
                         continue;
                     }
                 }
