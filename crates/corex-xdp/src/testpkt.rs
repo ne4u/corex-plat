@@ -74,7 +74,7 @@ impl<'a> Frame<'a> {
         let proto = match self.l4 {
             L4::Tcp { flags, window } => {
                 let mut opts = self.tcp_options.to_vec();
-                while opts.len() % 4 != 0 {
+                while !opts.len().is_multiple_of(4) {
                     opts.push(0);
                 }
                 let doff = ((20 + opts.len()) / 4) as u8;
