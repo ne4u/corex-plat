@@ -176,6 +176,15 @@ class RustWorkspaceTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(self.rust([path]), {"policy-agent"})
 
+    def test_vpatch_packs_run_policy_agent_tests(self):
+        for path in [
+            "backend/app/threat_intel/vpatch/log4shell-obfuscation/rules.conf",
+            "backend/app/threat_intel/vpatch/nextjs-cve-2025-29927/tests.json",
+        ]:
+            with self.subTest(path=path):
+                self.assertEqual(self.rust([path]), {"policy-agent"})
+        self.assertEqual(self.rust(["backend/app/threat_intel/lists/cloud_asns.txt"]), set())
+
     def test_build_output_ignored(self):
         self.assertEqual(self.rust(["policy-agent/target/x", "mcp-gateway-rs/target/x"]), set())
 

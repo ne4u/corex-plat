@@ -1,0 +1,25 @@
+id: confluence-ognl
+title: Atlassian Confluence OGNL injection
+summary: >-
+  Blocks OGNL expressions in the request URI (CVE-2022-26134) and OGNL
+  payloads sent to the text-inline.vm template (CVE-2023-22527), both of which
+  give unauthenticated remote code execution on Confluence Server and Data
+  Center.
+cves: [CVE-2022-26134, CVE-2023-22527]
+products:
+  - Confluence Server and Data Center before 7.4.17, 7.13.7, 7.14.3, 7.15.2, 7.16.4, 7.17.4, 7.18.1 (CVE-2022-26134)
+  - Confluence Data Center and Server 8.0.x to 8.5.3 (CVE-2023-22527)
+severity: critical
+published: 2022-06-02
+revision: 1
+references:
+  - https://confluence.atlassian.com/doc/confluence-security-advisory-2022-06-02-1130377146.html
+  - https://confluence.atlassian.com/security/cve-2023-22527-rce-remote-code-execution-vulnerability-in-confluence-data-center-and-confluence-server-1333990257.html
+  - https://nvd.nist.gov/vuln/detail/CVE-2022-26134
+  - https://nvd.nist.gov/vuln/detail/CVE-2023-22527
+rule_ids: [9800060, 9800061]
+false_positive_notes: >-
+  The URI rule matches "${" followed by "#", "@", "new " or a function call
+  anywhere in the path or query. Applications that pass template expressions
+  such as "${fn(x)}" in URLs would be blocked; plain "${name}" placeholders are
+  not.

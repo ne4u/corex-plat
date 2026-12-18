@@ -18,6 +18,7 @@ import logging
 import socket
 import threading
 import time
+from contextlib import contextmanager
 from urllib.parse import urlparse
 
 from sqlalchemy.orm import Session
@@ -184,6 +185,39 @@ def host_is_managed(hostname: str | None, managed: set[str] | frozenset[str] | N
         if host.endswith(suffix) and host != suffix.lstrip("."):
             return True
     return False
+
+
+_pin_tls = threading.local()
+_orig_getaddrinfo = socket.getaddrinfo
+
+
+def _pinned_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
+    """Resolve ``host`` to a pre-validated IP when a pin is active for this thread."""
+    pin = getattr(_pin_tls, "map", None)
+    if pin and host in pin:
+        host = pin[host]
+    return _orig_getaddrinfo(host, port, family, type, proto, flags)
+
+
+@contextmanager
+def dns_pin(hostname: str, ip: str):
+    """Force subsequent DNS lookups for ``hostname`` onto ``ip`` in this thread."""
+    prev = getattr(_pin_tls, "map", None)
+    mapping = dict(prev or {})
+    mapping[hostname] = ip
+    # Also pin bare/bracketed IPv6 forms used by some resolvers.
+    mapping[hostname.strip("[]")] = ip
+    _pin_tls.map = mapping
+    socket.getaddrinfo = _pinned_getaddrinfo
+    try:
+        yield
+    finally:
+        if prev is None:
+            if hasattr(_pin_tls, "map"):
+                del _pin_tls.map
+            socket.getaddrinfo = _orig_getaddrinfo
+        else:
+            _pin_tls.map = prev
 
 
 def pinned_connect_host(url: str) -> tuple[str, str]:

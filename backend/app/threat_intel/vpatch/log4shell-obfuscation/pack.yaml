@@ -1,0 +1,23 @@
+id: log4shell-obfuscation
+title: Log4Shell obfuscated lookups
+summary: >-
+  Blocks Log4j lookup expressions that slip past a literal "${jndi:" match:
+  nested lookups that assemble "jndi" (${${lower:j}ndi:, ${${::-j}ndi:,
+  ${env:X:-j}), double URL encoding, JSON unicode escapes, and data-leaking
+  lookups such as ${java:version} or ${env:AWS_SECRET_ACCESS_KEY}.
+cves: [CVE-2021-44228]
+products:
+  - Apache Log4j 2.0-beta9 to 2.14.1 (and 2.15.0 for CVE-2021-45046 variants)
+severity: critical
+published: 2021-12-10
+revision: 1
+references:
+  - https://logging.apache.org/log4j/2.x/security.html
+  - https://nvd.nist.gov/vuln/detail/CVE-2021-44228
+  - https://github.com/coreruleset/coreruleset/blob/main/rules/REQUEST-944-APPLICATION-ATTACK-JAVA.conf
+rule_ids: [9800120, 9800121]
+false_positive_notes: >-
+  Shell-style defaults such as "${VAR:-default}" or nested template literals
+  in request bodies match the first rule. Listeners that accept shell scripts,
+  CI configuration or JavaScript source should run this pack in detect mode or
+  be excluded.

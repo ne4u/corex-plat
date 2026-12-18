@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -214,7 +214,42 @@ class WafRuleVersionResponse(WafRuleVersionBase):
     model_config = ConfigDict(from_attributes=True)
 
 
+VpatchMode = Literal["block", "detect"]
+VpatchSeverity = Literal["critical", "high", "medium", "low"]
+
+
+class VpatchStateUpdate(BaseModel):
+    enabled: bool | None = None
+    mode: VpatchMode | None = None
+    excluded_listener_ids: list[int] | None = Field(default=None, max_length=1000)
+
+
+class VpatchBulkRequest(BaseModel):
+    """Apply one change to many packs, e.g. "enable all critical in detect mode".
+
+    Packs are selected by ``pack_ids`` and/or ``severities``; with neither,
+    every pack is selected.
+    """
+
+    pack_ids: list[str] | None = Field(default=None, max_length=500)
+    severities: list[VpatchSeverity] | None = None
+    only_new: bool = False
+    enabled: bool | None = None
+    mode: VpatchMode | None = None
+
+
+class VpatchSeenRequest(BaseModel):
+    """Mark packs as seen at their current revision (all packs when omitted)."""
+
+    pack_ids: list[str] | None = Field(default=None, max_length=500)
+
+
 __all__ = [
+    "VpatchBulkRequest",
+    "VpatchMode",
+    "VpatchSeenRequest",
+    "VpatchSeverity",
+    "VpatchStateUpdate",
     "WafExceptionBase",
     "WafExceptionCreate",
     "WafExceptionMsgOption",

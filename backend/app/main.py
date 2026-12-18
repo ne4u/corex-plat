@@ -36,6 +36,7 @@ from .services.page_protect_sampler import start_page_protect_sampler
 from .services.rule_set_downloader import RuleSetUpdater
 from .services.security_list_feeds import DynamicFeedUpdater
 from .services.tasks import AutoRenewScheduler, start_task_worker
+from .services.threat_feed_catalog import run_catalog_sync
 from .services.waf_metrics import start_waf_sampler
 
 _geoip_downloader = GeoIpDownloader(interval_hours=_settings.GEOIP_DOWNLOAD_INTERVAL_HOURS)
@@ -59,6 +60,7 @@ def _start_leader_services() -> None:
     start_audit_worker()
     _auto_renew_scheduler.start()
     _geoip_downloader.start()
+    run_catalog_sync()
     _security_list_feed_updater.start()
     if getattr(_settings, "WAF_ENABLED", True):
         _rule_set_updater.start()

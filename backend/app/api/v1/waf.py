@@ -11,6 +11,7 @@ from ...core.config import get_settings
 from ...models.models import *
 from ...schemas.settings import SettingCreate, SettingResponse
 from ...schemas.waf import *
+from ...services import vpatch
 from ...services.waf_directives import *
 from ...services.settings import get_setting, set_setting
 from ..deps import get_current_user, get_db, rate_limit, rate_limit_by_ip, require_admin, require_write
@@ -847,3 +848,90 @@ def delete_waf_rule_version(
     db.delete(snap)
     db.commit()
     return {"status": "ok"}
+
+
+# CVE virtual patches
+def _vpatch_packs() -> tuple[vpatch.VpatchPack, ...]:
+    try:
+        return vpatch.load_packs()
+    except vpatch.VpatchManifestError as exc:
+        raise HTTPException(status_code=500, detail=f"Bundled virtual-patch packs failed validation: {exc}") from exc
+
+
+def _vpatch_or_404(pack_id: str) -> vpatch.VpatchPack:
+    pack = next((p for p in _vpatch_packs() if p.id == pack_id), None)
+    if pack is None:
+        raise HTTPException(status_code=404, detail="Virtual patch not found")
+    return pack
+
+
+@router.get("/waf/vpatches")
+def list_vpatches(db: Session = Depends(get_db), user=Depends(get_current_user), _=Depends(rate_limit)):
+    _vpatch_packs()
+    return vpatch.list_view(db)
+
+
+@router.get("/waf/vpatches/{pack_id}")
+def get_vpatch(pack_id: str, db: Session = Depends(get_db), user=Depends(get_current_user), _=Depends(rate_limit)):
+    pack = _vpatch_or_404(pack_id)
+    state = vpatch.load_states(db).get(pack.id)
+    return vpatch.pack_view(pack, state, vpatch.hits_by_rule(db), include_rules=True)
+
+
+@router.put("/waf/vpatches/{pack_id}")
+def update_vpatch(
+    pack_id: str,
+    body: VpatchStateUpdate,
+    db: Session = Depends(get_db),
+    user=Depends(require_write),
+    _=Depends(rate_limit),
+):
+    pack = _vpatch_or_404(pack_id)
+    state = vpatch.apply_update(
+        db, pack, enabled=body.enabled, mode=body.mode, excluded_listener_ids=body.excluded_listener_ids,
+    )
+    db.commit()
+    db.refresh(state)
+    return vpatch.pack_view(pack, state, vpatch.hits_by_rule(db))
+
+
+def _select_vpatches(pack_ids: list[str] | None, severities: list[str] | None = None) -> list[vpatch.VpatchPack]:
+    packs = list(_vpatch_packs())
+    if pack_ids is not None:
+        unknown = sorted(set(pack_ids) - {p.id for p in packs})
+        if unknown:
+            raise HTTPException(status_code=404, detail=f"Unknown virtual patches: {', '.join(unknown)}")
+        packs = [p for p in packs if p.id in set(pack_ids)]
+    if severities:
+        packs = [p for p in packs if p.severity in severities]
+    return packs
+
+
+@router.post("/waf/vpatches/bulk")
+def bulk_update_vpatches(
+    body: VpatchBulkRequest, db: Session = Depends(get_db), user=Depends(require_write), _=Depends(rate_limit)
+):
+    if body.enabled is None and body.mode is None:
+        raise HTTPException(status_code=400, detail="Nothing to change: set enabled and/or mode")
+    packs = _select_vpatches(body.pack_ids, body.severities)
+    if body.only_new:
+        states = vpatch.load_states(db)
+        packs = [
+            p for p in packs
+            if states.get(p.id) is None or (states[p.id].seen_revision or 0) < p.revision
+        ]
+    for pack in packs:
+        vpatch.apply_update(db, pack, enabled=body.enabled, mode=body.mode)
+    db.commit()
+    return {"updated": [p.id for p in packs], **vpatch.list_view(db)}
+
+
+@router.post("/waf/vpatches/seen")
+def mark_vpatches_seen(
+    body: VpatchSeenRequest, db: Session = Depends(get_db), user=Depends(require_write), _=Depends(rate_limit)
+):
+    packs = _select_vpatches(body.pack_ids)
+    for pack in packs:
+        vpatch.get_or_create_state(db, pack.id).seen_revision = pack.revision
+    db.commit()
+    return {"seen": [p.id for p in packs]}

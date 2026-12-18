@@ -212,6 +212,15 @@ class Settings(BaseSettings):
     # Security Lists
     SECURITY_LISTS_DIR: str = "data/lists"
     SECURITY_LISTS_FEED_POLL_INTERVAL_SECONDS: int = 300
+    # Dynamic feed fetch limits. FEED_MAX_BYTES caps the decoded body (so a
+    # gzip bomb cannot exceed it either); FEED_MAX_ENTRIES caps parsed rows.
+    FEED_MAX_BYTES: int = 25 * 1024 * 1024
+    FEED_MAX_ENTRIES: int = 250_000
+    FEED_FETCH_TIMEOUT_SECONDS: int = 60
+    FEED_USER_AGENT: str = "coreX-ThreatFeeds/1.0"
+    # Feeds may not target private/CGNAT/ULA addresses unless this is set
+    # (for feeds hosted on an internal server).
+    FEED_ALLOW_PRIVATE_URLS: bool = False
 
     # Security Rules
     SECURITY_RULES_BLOCK_STATUS: int = 403

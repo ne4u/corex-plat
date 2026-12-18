@@ -1463,7 +1463,8 @@
       "versions": "Versions",
       "crs": "CRS",
       "logs": "Journaux",
-      "health": "Santé"
+      "health": "Santé",
+      "vpatches": "Correctifs virtuels"
     },
     "export": "Exporter",
     "import": "Importer",
@@ -1732,6 +1733,55 @@
     "errors": {
       "exportFailed": "Échec de l'exportation des règles WAF",
       "importFailed": "Échec de l'importation des règles WAF"
+    },
+    "vpatches": {
+      "loading": "Chargement des correctifs virtuels...",
+      "title": "Correctifs virtuels CVE",
+      "newCount": "{{n}} nouveaux",
+      "intro": "{{enabled}} sur {{total}} activés. Les packs sont livrés avec les versions de coreX, s'exécutent avant CRS dans chaque profil WAF et prennent effet une fois la configuration appliquée.",
+      "markAllSeen": "Tout marquer comme vu",
+      "enableCriticalDetect": "Activer tous les critiques (mode détection)",
+      "bulkConfirm": "Activer tous les correctifs virtuels critiques en mode détection ? Les correspondances sont journalisées mais pas bloquées.",
+      "listenersWithoutWaf": "Ces listeners n'ont pas de profil WAF ; les correctifs virtuels ne les protègent donc pas : {{names}}",
+      "columns": {
+        "cve": "CVE",
+        "product": "Produit",
+        "severity": "Gravité",
+        "published": "Publié",
+        "revision": "Révision",
+        "enabled": "Activé",
+        "mode": "Mode",
+        "hits": "Correspondances (24 h)"
+      },
+      "severity": {
+        "critical": "Critique",
+        "high": "Élevée",
+        "medium": "Moyenne",
+        "low": "Faible"
+      },
+      "new": "Nouveau",
+      "toggleAria": "Activer {{name}}",
+      "modeAria": "Mode pour {{name}}",
+      "modes": {
+        "block": "Bloquer",
+        "detect": "Détecter uniquement"
+      },
+      "details": "Détails",
+      "footnote": "Les règles de correctifs virtuels utilisent les ID {{min}} à {{max}}. Les correspondances comptent les événements du journal WAF des dernières 24 heures.",
+      "ruleIds": "Règles {{ids}}",
+      "products": "Produits concernés",
+      "falsePositives": "Notes sur les faux positifs",
+      "references": "Références",
+      "excludedListeners": "Listeners exclus",
+      "excludedHelp": "Le correctif est ignoré dans les profils WAF de ces listeners.",
+      "rules": "Règles",
+      "tests": "Cas de test",
+      "expect": {
+        "block": "Bloque",
+        "pass": "Autorise"
+      },
+      "logBadge": "Correctif virtuel",
+      "logBadgeTitle": "A déclenché un correctif virtuel CVE de coreX"
     }
   },
   "wafLogs": {
@@ -2139,7 +2189,8 @@
       "geo": "GeoIP",
       "ja4": "JA4",
       "pattern": "Modèle",
-      "feeds": "Flux dynamiques"
+      "feeds": "Flux dynamiques",
+      "catalog": "Catalogue de flux"
     },
     "addList": "Ajouter une Liste",
     "addEntry": "Ajouter une Entrée",
@@ -2206,6 +2257,54 @@
       "entriesTitle": "Entrées : {{name}}",
       "entriesTitleDefault": "Entrées",
       "confirmDeleteFeed": "Supprimer le flux \"{{name}}\" ?\n\nCliquez sur OK pour supprimer également la liste cible et ses entrées, ou Annuler pour conserver la liste."
+    },
+    "catalog": {
+      "managed": "Géré",
+      "lastAttempt": "Dernière tentative",
+      "nextAttempt": "Prochaine tentative",
+      "failures": "{{n}} échecs consécutifs",
+      "readOnlySource": "La source est maintenue par le catalogue de flux. Supprimez le flux et créez le vôtre pour le personnaliser.",
+      "actions": {
+        "none": "Aucune règle",
+        "score": "Score de risque",
+        "challenge": "Challenge",
+        "block": "Bloquer",
+        "allow": "Autoriser"
+      },
+      "refreshFailed": "Abonné, mais la première actualisation a échoué : {{error}}",
+      "starterFailed": "La règle de départ n'a pas été créée : {{error}}",
+      "subscribed": "Abonné à {{name}} ({{n}} entrées).",
+      "intro": "Flux de renseignement sur les menaces sélectionnés, fournis avec coreX. L'abonnement crée une liste gérée actualisée automatiquement. Rien n'est appliqué tant que vous n'ajoutez pas une règle de départ ou n'utilisez pas la liste dans une règle de sécurité ou de risque.",
+      "orphaned": "Ces flux proviennent d'entrées du catalogue qui ne sont plus fournies : {{names}}. Ils conservent leur dernière source ; supprimez-les s'ils ne sont plus nécessaires.",
+      "categories": {
+        "anonymizers": "Anonymiseurs (Tor, VPN)",
+        "reputation": "Réputation IP",
+        "cloud": "Cloud et hébergement",
+        "trusted": "Robots et CDN de confiance",
+        "ja4": "Empreintes TLS (JA4)"
+      },
+      "manage": "Gérer",
+      "subscribe": "S'abonner",
+      "bundled": "Intégré",
+      "recommended": "Recommandé",
+      "recommendedShort": "recommandé",
+      "subscribedBadge": "Abonné · {{n}} entrées",
+      "updatePending": "Mise à jour de la source en attente",
+      "interval": "Toutes les {{hours}} h",
+      "subscribeTitle": "S'abonner : {{name}}",
+      "subscribeHelp": "Crée la liste {{list}} et l'actualise selon l'intervalle ci-dessous.",
+      "starterRule": "Règle de départ",
+      "actionHelp": {
+        "none": "Maintenir uniquement la liste. Utilisez-la vous-même dans des règles de sécurité ou de risque.",
+        "score": "Ajoute une règle de risque au jeu Default qui augmente le score de risque sans bloquer.",
+        "challenge": "Ajoute une règle de sécurité qui soumet les clients correspondants à un challenge.",
+        "block": "Ajoute une règle de sécurité qui bloque les clients correspondants.",
+        "allow": "Ajoute une règle de sécurité qui autorise les clients correspondants et ignore les règles suivantes."
+      },
+      "scoringInactive": {
+        "fingerprinting_off": "Le score de risque est inactif car l'empreinte des requêtes est désactivée. Activez-la dans les Options globales pour que cette règle ajoute des points.",
+        "ruleset_disabled": "Le score de risque est inactif car le jeu de règles de risque par défaut est désactivé. Activez-le pour que cette règle ajoute des points."
+      }
     }
   },
   "apiArmor": {

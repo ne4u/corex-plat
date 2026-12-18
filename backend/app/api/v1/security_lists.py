@@ -816,6 +816,47 @@ def delete_pattern_entry(
     return {"status": "ok"}
 
 
+# --- Threat feed catalog ---
+@router.get("/security-lists/catalog")
+def get_feed_catalog(db: Session = Depends(get_db), user=Depends(get_current_user), _=Depends(rate_limit)):
+    from ...services import threat_feed_catalog as catalog
+
+    return {
+        "version": catalog.CATALOG_VERSION,
+        "categories": catalog.CATEGORIES,
+        "entries": catalog.catalog_with_status(db),
+        "orphaned": catalog.orphaned_subscriptions(db),
+        "risk_scoring_inactive_reason": catalog.risk_scoring_inactive_reason(db),
+    }
+
+
+@router.post("/security-lists/catalog/{entry_id}/subscribe")
+def subscribe_feed_catalog_entry(
+    entry_id: str,
+    body: CatalogSubscribeRequest,
+    db: Session = Depends(get_db),
+    user=Depends(require_write),
+    _=Depends(rate_limit),
+):
+    from ...services import threat_feed_catalog as catalog
+
+    try:
+        result = catalog.subscribe(
+            db,
+            entry_id,
+            interval_hours=body.interval_hours,
+            auto_apply=body.auto_apply,
+            starter_rule=body.starter_rule,
+        )
+    except catalog.CatalogError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc))
+    return {
+        "feed": DynamicFeedResponse.model_validate(result["feed"]),
+        "refresh": result["refresh"],
+        "starter_rule": result["starter_rule"],
+    }
+
+
 # --- Dynamic feeds ---
 @router.get("/security-lists/feeds", response_model=list[DynamicFeedResponse])
 def list_dynamic_feeds(db: Session = Depends(get_db), user=Depends(get_current_user), _=Depends(rate_limit)):
@@ -826,6 +867,8 @@ def list_dynamic_feeds(db: Session = Depends(get_db), user=Depends(get_current_u
 def create_dynamic_feed(
     f: DynamicFeedCreate, db: Session = Depends(get_db), user=Depends(require_write), _=Depends(rate_limit)
 ):
+    if any(u.startswith("builtin:") for u in [f.url, *(f.extra_urls or [])]):
+        raise HTTPException(status_code=400, detail="builtin: sources are only available via the feed catalog")
     target_list_id = f.target_list_id
     if target_list_id is None:
         # Create a new empty list named after the feed.
@@ -862,6 +905,9 @@ def create_dynamic_feed(
         enabled=f.enabled,
         auto_apply=f.auto_apply,
         target_list_id=target_list_id,
+        parser=f.parser.model_dump(exclude_none=True) if f.parser else None,
+        extra_urls=f.extra_urls or None,
+        max_shrink_pct=f.max_shrink_pct,
     )
     db.add(obj)
     db.commit()
@@ -882,7 +928,23 @@ def update_dynamic_feed(
     obj = db.get(DynamicFeed, fid)
     if not obj:
         raise HTTPException(status_code=404, detail="Dynamic feed not found")
-    for k, v in f_in.model_dump(exclude_unset=True).items():
+    data = f_in.model_dump(exclude_unset=True)
+    if "parser" in data and data["parser"] is not None:
+        data["parser"] = {k: v for k, v in data["parser"].items() if v is not None}
+    source_fields = ("url", "extra_urls", "parser", "list_type", "target_list_id")
+    if obj.catalog_id:
+        changed = [k for k in source_fields if k in data and data[k] != getattr(obj, k)]
+        if changed:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Catalog-managed feed: {', '.join(changed)} cannot be edited (unsubscribe to customize)",
+            )
+    elif any(u and u.startswith("builtin:") for u in [data.get("url"), *(data.get("extra_urls") or [])]):
+        raise HTTPException(status_code=400, detail="builtin: sources are only available via the feed catalog")
+    if any(k in data and data[k] != getattr(obj, k) for k in source_fields):
+        obj.etag = None
+        obj.last_modified = None
+    for k, v in data.items():
         setattr(obj, k, v)
     db.commit()
     db.refresh(obj)
@@ -921,6 +983,10 @@ def refresh_feed_now(fid: int, db: Session = Depends(get_db), user=Depends(requi
     obj = db.get(DynamicFeed, fid)
     if not obj:
         raise HTTPException(status_code=404, detail="Dynamic feed not found")
+    # A manual refresh re-reads the full body so hand edits to the target
+    # list are overwritten even when the upstream is unchanged.
+    obj.etag = None
+    obj.last_modified = None
     result = refresh_dynamic_feed(db, obj)
     db.refresh(obj)
     return result

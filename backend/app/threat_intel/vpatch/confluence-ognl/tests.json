@@ -1,0 +1,36 @@
+[
+  {
+    "name": "OGNL in URI path",
+    "expect": "block",
+    "method": "GET",
+    "uri": "/%24%7B%28%23a%3D%40org.apache.commons.io.IOUtils%40toString%28%40java.lang.Runtime%40getRuntime%28%29.exec%28%22id%22%29.getInputStream%28%29%2C%22utf-8%22%29%29.%28%40com.opensymphony.webwork.ServletActionContext%40getResponse%28%29.setHeader%28%22X-Cmd-Response%22%2C%23a%29%29%7D/"
+  },
+  {
+    "name": "static-method OGNL",
+    "expect": "block",
+    "method": "GET",
+    "uri": "/%24%7B%40java.lang.Runtime%40getRuntime%28%29.exec%28%22id%22%29%7D/index.action"
+  },
+  {
+    "name": "text-inline.vm template injection",
+    "expect": "block",
+    "method": "POST",
+    "uri": "/template/aui/text-inline.vm",
+    "headers": {
+      "Content-Type": "application/x-www-form-urlencoded"
+    },
+    "body": "label=\\u0027%2b#request\\u005b\\u0027.KEY_velocity.struts2.context\\u0027\\u005d.internalGet(\\u0027ognl\\u0027).findValue(#parameters.x,{})%2b\\u0027&x=@org.apache.struts2.ServletActionContext@getResponse().getWriter().write(\\u0027pwned\\u0027)"
+  },
+  {
+    "name": "normal page view",
+    "expect": "pass",
+    "method": "GET",
+    "uri": "/pages/viewpage.action?pageId=12345"
+  },
+  {
+    "name": "placeholder in a CQL search",
+    "expect": "pass",
+    "method": "GET",
+    "uri": "/rest/api/search?cql=title~%22%24%7Bname%7D%22"
+  }
+]

@@ -1463,7 +1463,8 @@
       "versions": "バージョン",
       "crs": "CRS",
       "logs": "ログ",
-      "health": "ヘルス"
+      "health": "ヘルス",
+      "vpatches": "仮想パッチ"
     },
     "export": "エクスポート",
     "import": "インポート",
@@ -1732,6 +1733,55 @@
     "errors": {
       "exportFailed": "WAFルールのエクスポートに失敗しました",
       "importFailed": "WAFルールのインポートに失敗しました"
+    },
+    "vpatches": {
+      "loading": "仮想パッチを読み込み中...",
+      "title": "CVE 仮想パッチ",
+      "newCount": "新着 {{n}} 件",
+      "intro": "{{total}} 件中 {{enabled}} 件が有効です。パックは coreX のリリースに同梱され、すべての WAF プロファイルで CRS より先に実行され、設定を適用すると有効になります。",
+      "markAllSeen": "すべて既読にする",
+      "enableCriticalDetect": "重大をすべて有効化（検出モード）",
+      "bulkConfirm": "重大な仮想パッチをすべて検出モードで有効にしますか？一致はログに記録されますがブロックされません。",
+      "listenersWithoutWaf": "次のリスナーには WAF プロファイルがないため、仮想パッチで保護されません: {{names}}",
+      "columns": {
+        "cve": "CVE",
+        "product": "製品",
+        "severity": "重大度",
+        "published": "公開日",
+        "revision": "リビジョン",
+        "enabled": "有効",
+        "mode": "モード",
+        "hits": "ヒット数（24 時間）"
+      },
+      "severity": {
+        "critical": "重大",
+        "high": "高",
+        "medium": "中",
+        "low": "低"
+      },
+      "new": "新着",
+      "toggleAria": "{{name}} を有効化",
+      "modeAria": "{{name}} のモード",
+      "modes": {
+        "block": "ブロック",
+        "detect": "検出のみ"
+      },
+      "details": "詳細",
+      "footnote": "仮想パッチのルールは ID {{min}} から {{max}} を使用します。ヒット数は過去 24 時間の WAF ログイベントを数えます。",
+      "ruleIds": "ルール {{ids}}",
+      "products": "影響を受ける製品",
+      "falsePositives": "誤検知に関する注意",
+      "references": "参考資料",
+      "excludedListeners": "除外するリスナー",
+      "excludedHelp": "これらのリスナーの WAF プロファイルではこのパッチをスキップします。",
+      "rules": "ルール",
+      "tests": "テストケース",
+      "expect": {
+        "block": "ブロック",
+        "pass": "通過"
+      },
+      "logBadge": "仮想パッチ",
+      "logBadgeTitle": "coreX の CVE 仮想パッチに一致しました"
     }
   },
   "wafLogs": {
@@ -2139,7 +2189,8 @@
       "geo": "GeoIP",
       "ja4": "JA4",
       "pattern": "パターン",
-      "feeds": "動的フィード"
+      "feeds": "動的フィード",
+      "catalog": "フィードカタログ"
     },
     "addList": "リストを追加",
     "addEntry": "エントリを追加",
@@ -2206,6 +2257,54 @@
       "entriesTitle": "エントリ: {{name}}",
       "entriesTitleDefault": "エントリ",
       "confirmDeleteFeed": "フィード\"{{name}}\"を削除しますか？\n\nOKをクリックしてターゲットリストとそのエントリも削除するか、キャンセルしてリストを保持します。"
+    },
+    "catalog": {
+      "managed": "管理対象",
+      "lastAttempt": "最終試行",
+      "nextAttempt": "次回試行",
+      "failures": "{{n}} 回連続で失敗",
+      "readOnlySource": "ソースはフィードカタログで管理されています。カスタマイズするには、このフィードを削除して独自に作成してください。",
+      "actions": {
+        "none": "ルールなし",
+        "score": "リスクスコア",
+        "challenge": "チャレンジ",
+        "block": "ブロック",
+        "allow": "許可"
+      },
+      "refreshFailed": "購読しましたが、初回更新に失敗しました: {{error}}",
+      "starterFailed": "スタータールールは作成されませんでした: {{error}}",
+      "subscribed": "{{name}} を購読しました（{{n}} 件）。",
+      "intro": "coreX に同梱された厳選の脅威インテリジェンスフィードです。購読すると自動更新される管理対象リストが作成されます。スタータールールを追加するか、セキュリティ/リスクルールでリストを参照するまで、何も適用されません。",
+      "orphaned": "次のフィードは、現在は同梱されていないカタログ項目から作成されました: {{names}}。最後のソースが維持されます。不要な場合は削除してください。",
+      "categories": {
+        "anonymizers": "匿名化（Tor、VPN）",
+        "reputation": "IP レピュテーション",
+        "cloud": "クラウドとホスティング",
+        "trusted": "信頼できるクローラーと CDN",
+        "ja4": "TLS フィンガープリント（JA4）"
+      },
+      "manage": "管理",
+      "subscribe": "購読",
+      "bundled": "同梱",
+      "recommended": "推奨",
+      "recommendedShort": "推奨",
+      "subscribedBadge": "購読中 · {{n}} 件",
+      "updatePending": "ソース更新待ち",
+      "interval": "{{hours}} 時間ごと",
+      "subscribeTitle": "購読: {{name}}",
+      "subscribeHelp": "リスト {{list}} を作成し、以下の間隔で更新します。",
+      "starterRule": "スタータールール",
+      "actionHelp": {
+        "none": "リストの維持のみ行います。セキュリティ/リスクルールでご自身で参照してください。",
+        "score": "Default ルールセットに、ブロックせずにリスクスコアを上げるリスクルールを追加します。",
+        "challenge": "一致するクライアントにチャレンジを行うセキュリティルールを追加します。",
+        "block": "一致するクライアントをブロックするセキュリティルールを追加します。",
+        "allow": "一致するクライアントを許可し、以降のルールをスキップするセキュリティルールを追加します。"
+      },
+      "scoringInactive": {
+        "fingerprinting_off": "リクエストのフィンガープリントが無効なため、リスクスコアリングは停止しています。このルールでポイントを加算するには、グローバルオプションで有効にしてください。",
+        "ruleset_disabled": "デフォルトのリスクルールセットが無効なため、リスクスコアリングは停止しています。このルールでポイントを加算するには有効にしてください。"
+      }
     }
   },
   "apiArmor": {

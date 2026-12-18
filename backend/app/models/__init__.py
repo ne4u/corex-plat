@@ -80,4 +80,5 @@ __all__ = [
     "WafMetric",
     "WafRule",
     "WafRuleVersion",
+    "WafVpatchState",
 ]

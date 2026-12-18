@@ -142,6 +142,17 @@ class DynamicFeed(Base):
     last_updated_at = Column(DateTime, nullable=True)
     last_error = Column(Text, nullable=True)
     last_entry_count = Column(Integer, nullable=True)
+    # Curated catalog subscription (threat_feed_catalog.py); NULL for user feeds.
+    catalog_id = Column(String, nullable=True, index=True)
+    catalog_version = Column(Integer, nullable=True)
+    parser = Column(JSON, nullable=True)
+    extra_urls = Column(JSON, nullable=True)
+    etag = Column(String, nullable=True)
+    last_modified = Column(String, nullable=True)
+    last_attempt_at = Column(DateTime, nullable=True)
+    next_attempt_at = Column(DateTime, nullable=True)
+    consecutive_failures = Column(Integer, nullable=False, default=0, server_default=sa.text("0"))
+    max_shrink_pct = Column(Integer, nullable=True)
     created_at = Column(DateTime, default=utcnow)
     updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
 
