@@ -335,6 +335,7 @@ impl PolicyAgent {
             )),
             raw: Arc::new(bundle),
         });
+        rt.armor.spawn_jwks_warmup();
         Ok(Self {
             bundle: ArcSwap::from(rt),
             bundle_hash: Mutex::new(None),

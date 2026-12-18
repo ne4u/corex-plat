@@ -130,14 +130,28 @@ impl JwksCache {
         );
     }
 
-    /// Synchronous lookup: the cached key set while it is inside the freshness
-    /// window plus the stale-if-error allowance. Never touches the network.
+    /// Synchronous lookup: returns the cached key set while it is inside `ttl`,
+    /// or inside the stale-if-error window (`failure_ttl` and `stale_max_age`)
+    /// *after* a refresh attempt since `fetched_at` has failed. Never returns
+    /// an expired key set while a refresh is pending or in flight, so keys
+    /// removed by a reachable issuer stop authorizing once `ttl` elapses.
     pub fn peek(&self, url: &str) -> Option<Arc<Vec<Jwk>>> {
         let inner = self.inner.lock();
         let e = inner.get(url)?;
         let keys = e.keys.as_ref()?;
-        let age = e.fetched_at?.elapsed();
-        (age < self.cfg.ttl + self.cfg.stale_max_age).then(|| keys.clone())
+        let fetched_at = e.fetched_at?;
+        let age = fetched_at.elapsed();
+        if age < self.cfg.ttl {
+            return Some(keys.clone());
+        }
+        if e.last_error.is_some()
+            && e.last_attempt
+                .is_some_and(|t| t >= fetched_at && t.elapsed() < self.cfg.failure_ttl)
+            && age < self.cfg.ttl + self.cfg.stale_max_age
+        {
+            return Some(keys.clone());
+        }
+        None
     }
 
     /// True when the cached set is missing, past its TTL, or lacks `kid` and a
@@ -201,7 +215,14 @@ impl JwksCache {
                 return Ok(keys);
             }
         }
-        self.refresh(url, kid).await
+        self.refresh(url, kid, false).await
+    }
+
+    /// Proactively fetch `url` even when the cached key set has not reached
+    /// `ttl` yet (used by background refreshers so steady-state traffic never
+    /// hits an expired entry). Respects `failure_ttl` after recent errors.
+    pub async fn refresh_now(&self, url: &str) -> Result<Arc<Vec<Jwk>>, JwksError> {
+        self.refresh(url, None, true).await
     }
 
     fn fresh_keys(&self, url: &str) -> Option<Arc<Vec<Jwk>>> {
@@ -227,7 +248,12 @@ impl JwksCache {
         last.elapsed() >= min
     }
 
-    async fn refresh(&self, url: &str, kid: Option<&str>) -> Result<Arc<Vec<Jwk>>, JwksError> {
+    async fn refresh(
+        &self,
+        url: &str,
+        kid: Option<&str>,
+        force: bool,
+    ) -> Result<Arc<Vec<Jwk>>, JwksError> {
         let lock = self.url_lock(url);
         let _guard = lock.lock().await;
 
@@ -235,17 +261,21 @@ impl JwksCache {
         {
             let inner = self.inner.lock();
             if let Some(e) = inner.get(url) {
-                let fresh = e.fetched_at.is_some_and(|t| t.elapsed() < self.cfg.ttl);
-                let has_kid = match (kid, &e.keys) {
-                    (Some(k), Some(keys)) => keys.iter().any(|j| j.kid.as_deref() == Some(k)),
-                    _ => true,
-                };
-                if fresh && has_kid {
-                    if let Some(keys) = &e.keys {
-                        return Ok(keys.clone());
+                if !force {
+                    let fresh = e.fetched_at.is_some_and(|t| t.elapsed() < self.cfg.ttl);
+                    let has_kid = match (kid, &e.keys) {
+                        (Some(k), Some(keys)) => keys.iter().any(|j| j.kid.as_deref() == Some(k)),
+                        _ => true,
+                    };
+                    if fresh && has_kid {
+                        if let Some(keys) = &e.keys {
+                            return Ok(keys.clone());
+                        }
                     }
-                }
-                if !self.attempt_allowed(e, fresh) {
+                    if !self.attempt_allowed(e, fresh) {
+                        return self.fallback(e);
+                    }
+                } else if e.last_error.is_some() && !self.attempt_allowed(e, false) {
                     return self.fallback(e);
                 }
             }

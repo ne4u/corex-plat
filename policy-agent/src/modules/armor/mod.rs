@@ -238,10 +238,10 @@ impl Armor {
         }
     }
 
-    /// Warm the JWKS cache for every enabled asymmetric policy, then keep it
-    /// fresh every half TTL so the request path normally never waits on the
-    /// IdP. The loop ends when this `Armor` is dropped (bundle reload). No-op
-    /// outside a tokio runtime (sync unit tests).
+    /// Warm the JWKS cache for every enabled asymmetric policy, then renew
+    /// proactively every half TTL (`refresh_now`) so steady-state traffic never
+    /// hits an expired entry. The loop ends when this `Armor` is dropped
+    /// (bundle reload). No-op outside a tokio runtime (sync unit tests).
     pub fn spawn_jwks_warmup(&self) {
         let urls = self.jwks_urls();
         if urls.is_empty() {
@@ -252,14 +252,14 @@ impl Armor {
         };
         let jwks = self.jwks.clone();
         let alive = Arc::downgrade(&self.jwks_inflight);
-        let every = (jwks.config().ttl / 2).max(std::time::Duration::from_secs(5));
+        let every = (jwks.config().ttl / 2).max(std::time::Duration::from_millis(50));
         handle.spawn(async move {
             loop {
                 for url in &urls {
                     if alive.strong_count() == 0 {
                         return;
                     }
-                    if let Err(e) = jwks.keys(url).await {
+                    if let Err(e) = jwks.refresh_now(url).await {
                         tracing::warn!("API Armor JWKS refresh failed for {url}: {e}");
                     }
                 }
@@ -288,13 +288,13 @@ impl Armor {
         &self.jwks
     }
 
-    /// Make sure the signing key for this request's bearer token is cached
-    /// before the synchronous `analyze` pass. Refreshes run in the
-    /// background, one per URL: a past-TTL set that still holds the token's
-    /// `kid` is used as-is (stale-while-revalidate), and a cold cache or an
-    /// unknown `kid` (cooldown-limited) waits at most `JWKS_INLINE_BUDGET`.
-    /// Failures are not surfaced here — `analyze` then fails the request with
-    /// "JWKS unavailable".
+    /// Make sure a fresh signing key set for this request's bearer token is
+    /// cached before the synchronous `analyze` pass. Configured URLs are kept
+    /// warm in the background by `spawn_jwks_warmup`; when a request still hits
+    /// a cold/expired entry or an unknown `kid` (cooldown-limited), one
+    /// background refresh per URL runs and this request waits at most
+    /// `JWKS_INLINE_BUDGET` for it to finish. Expired key sets are never used
+    /// while that refresh is pending or in flight (`peek` returns `None`).
     pub async fn prefetch_jwks(&self, req: &Request, listener_id: Option<i64>) {
         if self.policies.is_empty() {
             return;
@@ -314,12 +314,6 @@ impl Armor {
         if !self.jwks.needs_refresh(url, kid.as_deref()) {
             return;
         }
-        let usable = |cache: &JwksCache| {
-            cache.peek(url).is_some_and(|keys| match kid.as_deref() {
-                Some(k) => keys.iter().any(|j| j.kid.as_deref() == Some(k)),
-                None => !keys.is_empty(),
-            })
-        };
 
         let (notify, leader) = {
             let mut inflight = self.jwks_inflight.lock().unwrap_or_else(|p| p.into_inner());
@@ -349,9 +343,6 @@ impl Armor {
             });
         }
 
-        if usable(&self.jwks) {
-            return;
-        }
         let _ = tokio::time::timeout(JWKS_INLINE_BUDGET, notified).await;
     }
 
@@ -1552,6 +1543,149 @@ mod tests {
         assert!(t.elapsed() < std::time::Duration::from_millis(10));
         let res = armor.analyze(&req, None);
         assert!(res.auth_valid, "{}", res.auth_error);
+    }
+
+    #[tokio::test]
+    async fn expired_key_set_never_authorizes_removed_key_while_refresh_runs() {
+        use corex_jwks::testkeys::{P256_JWK, RSA_JWK, RSA_PRIVATE_PEM};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let state = Arc::new(std::sync::Mutex::new((
+            std::time::Duration::ZERO,
+            format!(r#"{{"keys":[{RSA_JWK}]}}"#),
+        )));
+        let st = state.clone();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = listener.accept().await {
+                let st = st.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let _ = s.read(&mut buf).await;
+                    let (delay, body) = st.lock().unwrap().clone();
+                    tokio::time::sleep(delay).await;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = s.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        let url = format!("http://127.0.0.1:{port}/jwks.json");
+
+        std::env::set_var("CX_ARMOR_TEST_JWKS_ALLOW", "127.0.0.1");
+        let cache = Arc::new(JwksCache::with_policy(
+            corex_ssrf::SsrfPolicy::from_env_vars(
+                "CX_ARMOR_TEST_PROT",
+                "CX_ARMOR_TEST_PRIV",
+                "CX_ARMOR_TEST_JWKS_ALLOW",
+            ),
+            corex_jwks::JwksConfig {
+                ttl: std::time::Duration::from_millis(40),
+                refresh_cooldown: std::time::Duration::ZERO,
+                ..Default::default()
+            },
+        ));
+        let mut cfg = ApiArmorCfg {
+            enabled: true,
+            ..Default::default()
+        };
+        cfg.auth_policies = vec![AuthPolicyCfg {
+            id: 9,
+            name: "oidc".into(),
+            enabled: true,
+            auth_type: "jwt".into(),
+            jwt_algorithm: "rs256".into(),
+            jwt_jwks_url: Some(url.clone()),
+            jwt_issuer: Some("https://idp".into()),
+            jwt_audience: Some("api".into()),
+            on_failure: "block".into(),
+            ..Default::default()
+        }];
+        let armor = Armor::load_with_jwks(&cfg, cache);
+
+        let removed_req = bearer(&sign_jwt(
+            jsonwebtoken::Algorithm::RS256,
+            RSA_PRIVATE_PEM,
+            "rsa-1",
+            300,
+        ));
+        armor.prefetch_jwks(&removed_req, None).await;
+        assert!(armor.analyze(&removed_req, None).auth_valid);
+
+        // Issuer removes rsa-1 and takes longer than JWKS_INLINE_BUDGET to reply.
+        *state.lock().unwrap() = (
+            std::time::Duration::from_millis(120),
+            format!(r#"{{"keys":[{P256_JWK}]}}"#),
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+
+        // Past TTL while refresh is still in flight: removed key must NOT pass.
+        let t = std::time::Instant::now();
+        armor.prefetch_jwks(&removed_req, None).await;
+        assert!(t.elapsed() < std::time::Duration::from_millis(100));
+        assert!(
+            !armor.analyze(&removed_req, None).auth_valid,
+            "expired key set must not authorize while refresh is in flight"
+        );
+
+        // After the background refresh finishes, the removed key stays rejected.
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        assert!(!armor.analyze(&removed_req, None).auth_valid);
+    }
+
+    #[tokio::test]
+    async fn background_warmup_renews_before_ttl_so_slow_idp_never_stalls_requests() {
+        use corex_jwks::testkeys::RSA_PRIVATE_PEM;
+        let (url, hits) = slow_jwks_server(std::time::Duration::from_millis(60)).await;
+        std::env::set_var("CX_ARMOR_TEST_JWKS_ALLOW", "127.0.0.1");
+        let cache = Arc::new(JwksCache::with_policy(
+            corex_ssrf::SsrfPolicy::from_env_vars(
+                "CX_ARMOR_TEST_PROT",
+                "CX_ARMOR_TEST_PRIV",
+                "CX_ARMOR_TEST_JWKS_ALLOW",
+            ),
+            corex_jwks::JwksConfig {
+                ttl: std::time::Duration::from_millis(240),
+                ..Default::default()
+            },
+        ));
+        let mut cfg = ApiArmorCfg {
+            enabled: true,
+            ..Default::default()
+        };
+        cfg.auth_policies = vec![AuthPolicyCfg {
+            id: 9,
+            name: "oidc".into(),
+            enabled: true,
+            auth_type: "jwt".into(),
+            jwt_algorithm: "rs256".into(),
+            jwt_jwks_url: Some(url),
+            jwt_issuer: Some("https://idp".into()),
+            jwt_audience: Some("api".into()),
+            on_failure: "block".into(),
+            ..Default::default()
+        }];
+        let armor = Armor::load_with_jwks(&cfg, cache);
+        armor.spawn_jwks_warmup();
+
+        // Wait past the initial 240 ms TTL: warmup should have proactively
+        // refreshed at ~120 ms so the cache is still fresh.
+        tokio::time::sleep(std::time::Duration::from_millis(320)).await;
+        assert!(hits.load(std::sync::atomic::Ordering::SeqCst) >= 2);
+
+        let req = bearer(&sign_jwt(
+            jsonwebtoken::Algorithm::RS256,
+            RSA_PRIVATE_PEM,
+            "rsa-1",
+            300,
+        ));
+        let t = std::time::Instant::now();
+        armor.prefetch_jwks(&req, None).await;
+        assert!(t.elapsed() < std::time::Duration::from_millis(10));
+        assert!(armor.analyze(&req, None).auth_valid);
     }
 
     #[test]

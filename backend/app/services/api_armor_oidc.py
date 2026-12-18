@@ -70,7 +70,7 @@ def discover(issuer: str) -> dict[str, Any]:
     except ValueError as exc:
         raise OidcDiscoveryError(str(exc)) from exc
     try:
-        res = fetch_feed_url(url, max_bytes=_DISCOVERY_MAX_BYTES)
+        res = fetch_feed_url(url, max_bytes=_DISCOVERY_MAX_BYTES, require_https=True)
     except FeedFetchError as exc:
         raise OidcDiscoveryError(f"OIDC discovery failed: {exc}") from exc
     try:

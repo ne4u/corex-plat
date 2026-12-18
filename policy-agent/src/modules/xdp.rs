@@ -1184,15 +1184,17 @@ mod tests {
     #[test]
     fn unavailable_sidecar_reports_and_recovers() {
         let (bans, mirror, mem) = setup(cfg_on());
+        wait_for(|| mirror.status_json()["available"].as_bool().unwrap());
         mem.set_missing(true);
         bans.ban_ip(ip(198, 51, 100, 18), Duration::from_secs(600));
         mirror.send(Op::Reconcile);
-        wait_for(|| !mirror.status_json()["available"].as_bool().unwrap());
-        assert!(mirror.status_json()["last_error"].is_string());
+        wait_for(|| {
+            let st = mirror.status_json();
+            !st["available"].as_bool().unwrap() && st["last_error"].is_string()
+        });
         mem.set_missing(false);
         mirror.send(Op::Reconcile);
-        wait_for(|| count(&mem, MAP_BAN_V4) == 1);
-        assert!(mirror.status_json()["available"].as_bool().unwrap());
+        wait_for(|| count(&mem, MAP_BAN_V4) == 1 && mirror.status_json()["available"].as_bool().unwrap());
     }
 
     #[test]

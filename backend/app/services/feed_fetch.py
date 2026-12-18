@@ -13,7 +13,7 @@ import ipaddress
 import logging
 from dataclasses import dataclass
 from email.message import Message
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 import requests
 
@@ -116,15 +116,17 @@ def fetch_feed_url(
     last_modified: str | None = None,
     max_bytes: int | None = None,
     timeout: float | None = None,
+    require_https: bool = False,
 ) -> FeedFetchResult:
     """GET ``url`` with SSRF protection, a byte cap, and conditional headers.
 
     Returns ``FeedFetchResult(not_modified=True)`` on HTTP 304. Raises
     ``FeedFetchError`` for unsafe URLs, transport errors, non-2xx statuses,
-    and oversized bodies.
+    scheme downgrades on redirect, and oversized bodies.
     """
     max_bytes = max_bytes or settings.FEED_MAX_BYTES
     timeout = timeout or settings.FEED_FETCH_TIMEOUT_SECONDS
+    https_only = require_https or urlsplit(url).scheme.lower() == "https"
     headers = {
         "User-Agent": settings.FEED_USER_AGENT,
         "Accept": "text/plain, text/csv, application/json, */*;q=0.5",
@@ -137,6 +139,8 @@ def fetch_feed_url(
 
     current = url
     for hop in range(MAX_REDIRECTS + 1):
+        if https_only and urlsplit(current).scheme.lower() != "https":
+            raise FeedFetchError(f"Refusing feed URL {current}: HTTPS is required")
         hostname, ip = _check_url(current)
         try:
             with dns_pin(hostname, ip):

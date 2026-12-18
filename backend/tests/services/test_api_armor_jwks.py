@@ -151,3 +151,29 @@ def test_oidc_discover_refuses_cleartext_issuer(client, monkeypatch):
     monkeypatch.setattr(api_armor_oidc, "fetch_feed_url", _fake_fetch('{"jwks_uri":"https://i/k"}'))
     resp = client.post("/api/v1/api-armor/auth-policies/oidc-discover", json={"issuer": "http://i"})
     assert resp.status_code == 422
+
+
+def test_oidc_discover_refuses_https_to_http_redirect(client, monkeypatch):
+    from app.services import feed_fetch
+
+    calls = []
+
+    class _RedirectResp:
+        status_code = 302
+        headers = {"location": "http://93.184.216.35/.well-known/openid-configuration"}
+
+        def close(self):
+            pass
+
+    def fake_get(url, **_kw):
+        calls.append(url)
+        return _RedirectResp()
+
+    monkeypatch.setattr(feed_fetch.requests, "get", fake_get)
+    resp = client.post(
+        "/api/v1/api-armor/auth-policies/oidc-discover",
+        json={"issuer": "https://93.184.216.34"},
+    )
+    assert resp.status_code == 422
+    assert "HTTPS is required" in resp.text
+    assert calls == ["https://93.184.216.34/.well-known/openid-configuration"]

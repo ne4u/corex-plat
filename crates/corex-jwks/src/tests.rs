@@ -466,3 +466,35 @@ async fn concurrent_misses_share_one_fetch() {
     }
     assert_eq!(srv.hits.load(Ordering::SeqCst), 1);
 }
+
+#[tokio::test]
+async fn peek_drops_expired_keys_until_refresh_and_refresh_now_renews_early() {
+    let srv = serve((200, jwks_body(&[RSA_JWK]))).await;
+    let cfg = JwksConfig {
+        ttl: Duration::from_millis(40),
+        failure_ttl: Duration::from_millis(200),
+        ..cfg()
+    };
+    let cache = JwksCache::with_policy(policy("i"), cfg);
+    cache.keys(&srv.url).await.unwrap();
+    assert!(cache.peek(&srv.url).is_some());
+
+    // Proactive refresh renews a still-fresh entry before `ttl` elapses.
+    *srv.body.lock() = (200, jwks_body(&[P256_JWK]));
+    let renewed = cache.refresh_now(&srv.url).await.unwrap();
+    assert_eq!(renewed[0].kid.as_deref(), Some("p256-1"));
+    assert_eq!(srv.hits.load(Ordering::SeqCst), 2);
+
+    // Once `ttl` expires without a failed refresh, `peek` must not serve the
+    // expired key set.
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert!(cache.peek(&srv.url).is_none());
+
+    // A failed refresh opens the bounded stale-if-error window.
+    *srv.body.lock() = (500, String::new());
+    assert_eq!(
+        cache.keys(&srv.url).await.unwrap()[0].kid.as_deref(),
+        Some("p256-1")
+    );
+    assert!(cache.peek(&srv.url).is_some());
+}
