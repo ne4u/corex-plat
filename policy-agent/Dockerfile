@@ -6,7 +6,7 @@ ARG XNGIN_REF=4a1f7090f0a558d029f4f5d3dcc55da3dac9a432
 # Build context is the REPOSITORY ROOT (docker-compose / CI set
 # `context: .` + `dockerfile: policy-agent/Dockerfile`) because the agent
 # depends on the shared in-repo crates under crates/ (corex-jwks, corex-ssrf, corex-xdp).
-FROM rust:1.94-bookworm AS build
+FROM rust:1.98-bookworm AS build
 ARG XNGIN_REF
 WORKDIR /build/policy-agent
 # The vendored SDK is a PATH dependency carrying coreX-local extensions

@@ -283,7 +283,7 @@ mod tests {
     fn scores_clamp_and_scope() {
         let lists = Lists::load(&Default::default());
         let geo = GeoIp::load(&Default::default());
-        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None };
+        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None, bot: None };
         let cfg = cfg();
         let compiled = CompiledRisk::load(&cfg).unwrap();
         let out = compiled.compute(&req("POST"), &c, &cfg, Some(1));

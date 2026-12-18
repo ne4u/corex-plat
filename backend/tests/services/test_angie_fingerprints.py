@@ -70,6 +70,12 @@ def test_log_fields_follow_toggles(db):
     assert fields["ja4t"] == "$xngin_ja4t"
 
 
+def test_log_fields_carry_verified_bot_vars(db):
+    fields = angie._json_log_fields(db)
+    for key in ("bot_verified", "bot_slug", "bot_method"):
+        assert fields[key] == f"$xngin_{key}"
+
+
 def test_ja4_false_string_disables_ja4_log_field(db):
     set_setting(db, "ja4_enabled", "false")
     fields = angie._json_log_fields(db)

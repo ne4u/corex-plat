@@ -285,6 +285,9 @@ def _json_log_fields(db: Session | None = None) -> dict:
         "asset_beacon": "$xngin_asset_beacon",
         "cxid": "$xngin_cxid",
         "beacon_trusted": "$xngin_beacon_trusted",
+        "bot_verified": "$xngin_bot_verified",
+        "bot_slug": "$xngin_bot_slug",
+        "bot_method": "$xngin_bot_method",
     })
     return fields
 

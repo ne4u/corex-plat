@@ -62,6 +62,8 @@ redis = { version = "=1.8.3", default-features = false, features = ["tokio-comp"
 
 # CrowdSec LAPI stream + CTI smoke lookups (rustls to match existing TLS stack).
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+web-bot-auth = "=0.9.0"
+hickory-resolver = "0.26.4"
 
 # Phase 2+: valkey client (captcha ctx + shared rate state)
 
@@ -73,3 +75,4 @@ codegen-units = 1
 tokio = { version = "1", features = ["test-util"] }
 corex-jwks = { path = "../crates/corex-jwks", features = ["test-util"] }
 jsonwebtoken = { version = "10", default-features = false, features = ["aws_lc_rs", "use_pem"] }
+indexmap = "2"

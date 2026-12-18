@@ -190,6 +190,9 @@ pub struct PolicyAgent {
     /// JWKS key sets for asymmetric API Armor JWT policies — agent-owned so a
     /// bundle reload keeps the warm cache (like `crowdsec`/`health`).
     pub jwks: Arc<corex_jwks::JwksCache>,
+    /// Verified-bot rDNS + Web Bot Auth key-directory caches — agent-owned
+    /// so reloads keep them warm.
+    pub bot_verifier: Arc<crate::modules::verified_bots::BotVerifier>,
     /// API discovery aggregate — agent-owned so reloads keep the inventory.
     pub discovery_core: Arc<crate::modules::armor::discovery::DiscoveryCore>,
     /// Live CONTROL channels — one per engine conn (several workers).
@@ -225,6 +228,7 @@ pub(crate) struct RuntimeBundle {
     pub(crate) page_protect: PageProtect,
     pub(crate) rules: Rules,
     pub(crate) risk: CompiledRisk,
+    pub(crate) bots: crate::modules::verified_bots::CompiledBots,
     pub(crate) rate_limits: Vec<RuntimeRateLimit>,
     pub(crate) shared: Option<SharedState>,
     pub(crate) has_waf_bypass_rules: bool,
@@ -304,7 +308,9 @@ impl PolicyAgent {
         crowdsec.reconfigure(&bundle.crowdsec);
         let jwks = crate::modules::armor::new_jwks_cache();
         let discovery_core = crate::modules::armor::discovery::new_core();
+        let bot_verifier = Arc::new(crate::modules::verified_bots::BotVerifier::from_env());
         let rt = Arc::new(RuntimeBundle {
+            bots: crate::modules::verified_bots::CompiledBots::load(&bundle.verified_bots),
             waf: Waf::load(&bundle)?,
             lists: Lists::load(&bundle),
             geoip: GeoIp::load(&bundle.geoip_dbs),
@@ -336,6 +342,7 @@ impl PolicyAgent {
             raw: Arc::new(bundle),
         });
         rt.armor.spawn_jwks_warmup();
+        bot_verifier.spawn_warmup(&rt.bots);
         Ok(Self {
             bundle: ArcSwap::from(rt),
             bundle_hash: Mutex::new(None),
@@ -345,6 +352,7 @@ impl PolicyAgent {
             limits,
             crowdsec,
             jwks,
+            bot_verifier,
             discovery_core,
             pushers,
             health,
@@ -613,6 +621,7 @@ impl PolicyAgent {
             crate::modules::state::ValkeyClient::feature_client_from_state_cfg(&bundle.state_store)
         });
         let rt = Arc::new(RuntimeBundle {
+            bots: crate::modules::verified_bots::CompiledBots::load(&bundle.verified_bots),
             waf: Waf::load_reusing(&bundle, Some(&previous.waf))?,
             lists: Lists::load(&bundle),
             geoip: GeoIp::load(&bundle.geoip_dbs),
@@ -645,6 +654,7 @@ impl PolicyAgent {
         });
         self.crowdsec.reconfigure(&rt.raw.crowdsec);
         rt.armor.spawn_jwks_warmup();
+        self.bot_verifier.spawn_warmup(&rt.bots);
         drop(previous);
         let old = self.bundle.swap(rt);
         self.xdp.apply(xdp_applied);
@@ -1436,6 +1446,9 @@ impl PolicyAgent {
         // 1.55 CrowdSec signal — LAPI/CTI lookup before risk + security rules.
         let crowdsec_hit = src_ip(req).map(|ip| self.crowdsec.lookup(ip));
 
+        // 1.58 verified bots — risk and rules read bot.*.
+        let bot_outcome = self.bot_verifier.evaluate(&rt.bots, &rt.lists, req).await;
+
         // 1.6 risk scoring — HAProxy order: geo/req_fp/armor → risk →
         //    security rules (rules can reference risk.*; risk rules
         //    read armor-derived fields).
@@ -1446,6 +1459,7 @@ impl PolicyAgent {
             risk: None,
             beacon_trusted,
             crowdsec: crowdsec_hit.as_ref(),
+            bot: bot_outcome.as_ref(),
         };
         let risk_outcome = if rt.risk.enabled() {
             Some(rt.risk.compute(req, &ctx, &rt.raw.risk, listener))
@@ -1462,6 +1476,9 @@ impl PolicyAgent {
             }
             if let Some(r) = &risk_outcome {
                 v.vars.extend(r.verdict_vars(&rt.raw.risk));
+            }
+            if let Some(b) = &bot_outcome {
+                v.vars.extend(b.verdict_vars());
             }
             // req_fp → `$xngin_req_fp` log field. Emitted at request
             // phase — the fingerprint carries no response data, so the
@@ -2091,6 +2108,7 @@ impl PolicyAgent {
             risk: None,
             beacon_trusted,
             crowdsec: crowdsec_hit.as_ref(),
+            bot: None, // bot.* is request-phase (DNS/signature work stays off the response path)
         };
         if let Some((rule, hit)) =
             RuleEngine::evaluate_response_compiled(&rt.rules, listener, req, &ctx)
