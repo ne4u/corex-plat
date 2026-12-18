@@ -81,6 +81,48 @@ A couple of stock CRS rules carry PCRE-only regexes (`{{.*?}}`) the
 Rust engine rejects — they're logged as warnings and skipped; the rest
 of the ruleset loads.
 
+## Bot management
+
+**Fingerprint fields.** `http.request.ja4h`, `http.request.ja4t`,
+`http.request.h2fp` and `http.request.h3fp` read the xngin NOTIFY keys
+`ja4h` / `ja4t` / `h2-fp` / `h3-fp`. Each has a feature toggle
+(`ja4h_enabled`, `ja4t_enabled`, `h2fp_enabled`) that gates both the
+listener `xngin_*_inspect` directive and the log field; turning one off
+auto-disables rules that reference it.
+
+**Bot risk.** The baseline seed adds UA vs pseudo-header-order mismatch
+rules per browser family (Chrome `m,a,s,p`, Firefox `m,p,a,s`, Safari
+`m,s,p,a`, curl `m,p,s,a`, iOS Chrome `m,s,a,p`), "Verified bot" (-60),
+"Claimed bot failed verification" (+30) and a disabled "Known automation
+JA4H" rule. They are ordinary risk rules — tune or disable them per ruleset.
+
+**Invisible PoW.** A `challenge` security rule with `challenge_mode: "pow"`
+ships `mode=pow` in its action params; the agent stores `"m":"pow"` in the
+`cap:cid:<token>` context and the backend's `/_cap/challenge` page runs the
+Cap solver without a widget. The solve sets the same `_cv` cookie as a
+CAPTCHA, so later requests are exempt the same way.
+
+**Verified bots** (`src/modules/verified_bots.rs`). The bundle's
+`verified_bots` section lists enabled bots only. A request is a candidate
+when its User-Agent matches a bot's `ua_patterns` (a single `RegexSet`), or
+— for UA-less agents — when its `Signature-Agent` origin is on the bot's
+allowlist. Candidates are verified in cost order:
+
+1. IP feed — the client IP is in one of the bot's network lists.
+2. rDNS — PTR under an allowed suffix, forward-confirmed (A/AAAA contains
+   the client IP); 200ms budget, cached 1h positive / 5min negative.
+3. Web Bot Auth — only with `Signature` + `Signature-Input` headers;
+   strict `web-bot-auth` verification against
+   `{origin}/.well-known/http-message-signatures-directory`, fetched only
+   for allowlisted origins through the `corex-ssrf` policy (no redirects,
+   64 KiB cap, 1h cache, 5min negative cache).
+
+Every failure path means "unverified", never an error, and verification
+never allows on its own. Results surface as `bot.matched`, `bot.verified`,
+`bot.slug`, `bot.name`, `bot.category` and `bot.verification_method`
+(`ip_feed` / `rdns` / `web_bot_auth`) — request-phase only — and as the
+`bot_verified` / `bot_slug` / `bot_method` access-log fields.
+
 ## Wire format
 
 `policy-agent.json` schema lives in `src/config.rs` (`PolicyBundle`).

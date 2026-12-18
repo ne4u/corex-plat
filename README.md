@@ -26,10 +26,11 @@ agent for WAF/rate limiting/bans, Valkey, CAPTCHA) via Docker Compose.
 - **Security Rules** — ordered, first-match-wins rules with a full expression language (allow/block/skip actions, custom error pages)
 - **Pattern Lists** for regex matching
 - **Rate limiting** — basic, advanced (stick-table), response-code based, and WAF-triggered with tarpit/block durations
-- **CAPTCHA challenges** — built-in Cap (native), Google reCAPTCHA, or Cloudflare Turnstile, with client binding
+- **CAPTCHA challenges** — built-in Cap (native), Google reCAPTCHA, or Cloudflare Turnstile, with client binding, plus an invisible proof-of-work challenge mode
+- **Verified bots** — search engines and AI crawlers verified by published IP ranges, forward-confirmed reverse DNS, or Web Bot Auth signatures, exposed as `bot.*` rule fields (each bot opt-in)
 - **API Armor** — GraphQL protection, JSON schema validation, auth enforcement, and endpoint profiling
 - **Page Protect** — client-side security: CSP monitoring, script inventory, and code-change detection via a lightweight beacon
-- **Fingerprinting** — JA4 TLS fingerprints and HTTP request fingerprints (native Rust/Lua modules)
+- **Fingerprinting** — JA4 TLS, JA4H HTTP, JA4T TCP, and HTTP/2 / HTTP/3 fingerprints plus HTTP request fingerprints, each with its own toggle
 
 ### Performance
 - **Caching** — Angie `proxy_cache` zones per backend (shared-memory keys, optional disk storage) driven by ordered cacheability rules, with on-demand purge

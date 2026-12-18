@@ -335,6 +335,12 @@ families:
   `get_cap_assets_info`, `validate_cap_assets`.
 - WAF challenge helpers: `get_captcha_challenge`, `verify_captcha` (normally used by
   browsers/challenge flows, not for routine management).
+- Invisible proof-of-work: a `challenge` security rule with `challenge_mode: "pow"` runs
+  the Cap solver without a widget (needs the Cap service; the `_cv` exemption is shared).
+- Verified bots / AI crawlers: `list_verified_bots`, `create_verified_bot`,
+  `update_verified_bot`, `delete_verified_bot`, `test_verified_bot`. Core entries ship
+  disabled and only `enabled`/`notes` can change; enabling one subscribes its IP feeds.
+  Verification only sets `bot.*` rule fields — it never allows traffic by itself.
 
 ### Logging pipeline (Vector)
 
