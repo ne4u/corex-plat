@@ -3104,26 +3104,39 @@ def _global_raw_options(db: Session) -> list[dict]:
     return [o for o in gopts if isinstance(o, dict)] if isinstance(gopts, list) else []
 
 
-def _raw_directive_names(options: list[dict]) -> set[str]:
-    """Directive names an operator already sets via raw options — the
-    tuning emit skips those so Angie doesn't see a duplicate directive."""
-    names: set[str] = set()
+def _raw_directives(options: list[dict]) -> dict[str, str]:
+    """Directive name -> value for section items an operator already sets
+    via raw options. The tuning emit skips those names so Angie doesn't see
+    a duplicate directive, and buffer validation uses their values."""
+    out: dict[str, str] = {}
     for opt in options:
         if not opt.get("enabled", True) or opt.get("target") == "bind":
             continue
         directive = re.sub(r"[\r\n;{}]", "", str(opt.get("directive", ""))).strip()
-        if directive:
-            names.add(directive.split()[0])
-    return names
+        value = re.sub(r"[\r\n;{}]", "", str(opt.get("value", ""))).strip()
+        tokens = f"{directive} {value}".split()
+        if tokens:
+            out[tokens[0]] = " ".join(tokens[1:])
+    return out
 
 
-def generate_http_tuning(db: Session, skip: set[str] | frozenset[str] = frozenset()) -> list[str]:
+def raw_global_directives(db: Session) -> dict[str, str]:
+    """`haproxy_global_options` section items as directive name -> value."""
+    return _raw_directives(_global_raw_options(db))
+
+
+def generate_http_tuning(db: Session, raw: dict[str, str] | None = None) -> list[str]:
     """http{}-scope timeouts/retries/buffers/client limits (see angie_tuning).
 
     Emitted once at http scope so every proxy location inherits them,
-    including the WebP fallback and backend-rule named locations.
+    including the WebP fallback and backend-rule named locations. Raises
+    angie_tuning.BufferGroupError when the effective proxy buffer settings
+    would make Angie reject the config.
     """
+    raw = raw or {}
+    skip = set(raw)
     lines = angie_tuning.render_knobs(db, angie_tuning.HTTP_PROXY_KNOBS, skip=skip)
+    lines += angie_tuning.proxy_buffer_lines(db, raw)
     lines += angie_tuning.render_knobs(db, angie_tuning.HTTP_CLIENT_KNOBS, skip=skip)
     lines += angie_tuning.render_knobs(db, angie_tuning.STATIC_FILE_KNOBS, skip=skip)
     lines += angie_tuning.render_knobs(db, angie_tuning.HTTP3_KNOBS, skip=skip)
@@ -3146,7 +3159,7 @@ def generate_http_section(db: Session) -> str:
         "server_tokens   off;",
         "keepalive_timeout  65;",
         "client_max_body_size  100m;",
-        *generate_http_tuning(db, _raw_directive_names(gopts)),
+        *generate_http_tuning(db, _raw_directives(gopts)),
         # Server-side TLS session cache — tickets stay off per-listener for
         # forward secrecy; returning clients still resume via this cache.
         "ssl_session_cache   shared:SSL:50m;",
@@ -3277,6 +3290,8 @@ def write_config(
             logger.warning("Failed to write security list files: %s", e)
 
         config_text = generate_config(db)
+        if angie_tuning.setting_flag(db, "angie_quic_bpf"):
+            preflight_quic_bpf()
         bundle_version = policy_agent.current_bundle_version(db) + 1
         bundle_text = policy_agent.generate_bundle(db, version=bundle_version)
 
@@ -3423,6 +3438,41 @@ def _angie_check_docker(config_path: str) -> tuple[bool, str]:
     from .runtime import get_runtime
 
     return get_runtime().validate_dataplane_config(config_path)
+
+
+_CAP_SYS_ADMIN = 21
+_CAP_BPF = 39
+
+
+def preflight_quic_bpf() -> None:
+    """Fail the apply unless the dataplane can load the quic_bpf program.
+
+    `angie -t` skips BPF initialisation and a reload only logs the failure,
+    but a cold start treats it as fatal — so a config that validates and
+    reloads fine would stop Angie from starting after its next restart.
+    Loading BPF needs CAP_BPF or CAP_SYS_ADMIN on the master (PID 1).
+    """
+    from .runtime import get_runtime
+
+    hint = ("Grant the capability to the Angie container (for example "
+            "`cap_add: [BPF]` in docker-compose, or SYS_ADMIN where the seccomp "
+            "profile requires it) or turn off QUIC connection steering (angie_quic_bpf).")
+    ec, out = get_runtime().dataplane_exec(["cat", "/proc/1/status"])
+    if ec != 0:
+        raise ValueError(
+            "QUIC connection steering (angie_quic_bpf) is enabled, but the Angie container "
+            f"could not be checked for BPF support: {out or f'exit code {ec}'}. {hint}")
+    m = re.search(r"^CapEff:\s*([0-9a-fA-F]+)\s*$", out, re.MULTILINE)
+    if not m:
+        raise ValueError(
+            "QUIC connection steering (angie_quic_bpf) is enabled, but the Angie container's "
+            f"capabilities could not be read. {hint}")
+    caps = int(m.group(1), 16)
+    if not ((caps >> _CAP_BPF) & 1 or (caps >> _CAP_SYS_ADMIN) & 1):
+        raise ValueError(
+            "QUIC connection steering (angie_quic_bpf) needs CAP_BPF or CAP_SYS_ADMIN in the "
+            "Angie container, and it has neither. Angie would accept this config now but "
+            f"refuse to start after its next restart. {hint}")
 
 
 def _angie_check_local(config_path: str) -> tuple[bool, str]:

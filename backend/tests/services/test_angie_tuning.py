@@ -377,14 +377,7 @@ def test_frontend_tuning_form_defaults_match_backend_knobs():
     assert next_upstream
     ui_defaults["angie_proxy_next_upstream"] = next_upstream.group(1)
 
-    knobs = {
-        k.key: k
-        for k in (
-            *angie_tuning.HTTP_PROXY_KNOBS,
-            *angie_tuning.HTTP_CLIENT_KNOBS,
-            angie_tuning.ACCESS_LOG_BUFFER,
-        )
-    }
+    knobs = angie_tuning.KNOBS_BY_KEY
     assert len(ui_defaults) >= 14
     for key, default in ui_defaults.items():
         if key == "angie_listen_backlog":
@@ -392,3 +385,229 @@ def test_frontend_tuning_form_defaults_match_backend_knobs():
             continue
         assert key in knobs, f"{key} in UI but not a backend knob"
         assert default == (knobs[key].default or ""), key
+
+
+# ---------------------------------------------------- environment fallback --
+
+
+def test_env_var_applies_when_no_db_row(db, monkeypatch):
+    _web_listener(db)
+    monkeypatch.setenv("ANGIE_PROXY_READ_TIMEOUT", "300s")
+    monkeypatch.setenv("ANGIE_LISTEN_BACKLOG", "2048")
+
+    cfg = angie.generate_config(db)
+
+    assert "proxy_read_timeout  300s;" in _http_section(cfg)
+    assert "listen  0.0.0.0:8081 backlog=2048;" in cfg
+
+
+def test_db_row_wins_over_env_var(db, monkeypatch):
+    _web_listener(db)
+    monkeypatch.setenv("ANGIE_PROXY_READ_TIMEOUT", "300s")
+    set_setting(db, "angie_proxy_read_timeout", "90s")
+
+    assert "proxy_read_timeout  90s;" in _http_section(angie.generate_config(db))
+
+
+def test_empty_env_var_omits_directive(db, monkeypatch):
+    _web_listener(db)
+    monkeypatch.setenv("ANGIE_CLIENT_BODY_TIMEOUT", "")
+
+    assert "client_body_timeout" not in _http_section(angie.generate_config(db))
+
+
+def test_env_flag_enables_opt_in(db, monkeypatch):
+    monkeypatch.setenv("ANGIE_AIO_THREADS", "true")
+
+    assert angie_tuning.setting_flag(db, "angie_aio_threads") is True
+
+
+def test_env_fallback_is_limited_to_tuning_keys(monkeypatch):
+    monkeypatch.setenv("ANGIE_SOMETHING_ELSE", "x")
+
+    assert angie_tuning.env_value("angie_something_else") is None
+
+
+def test_deployment_defaults_reflect_env_and_config(db, monkeypatch):
+    monkeypatch.setattr(angie_tuning.os, "environ", {"ANGIE_SEND_TIMEOUT": "90s"})
+    from app.core.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "ANGIE_LISTEN_BACKLOG", 8192)
+
+    state = angie_tuning.tuning_state(db)
+
+    assert state["defaults"]["angie_send_timeout"] == "90s"
+    assert state["defaults"]["angie_listen_backlog"] == "8192"
+    assert state["defaults"]["angie_proxy_connect_timeout"] == "5s"
+    assert state["defaults"]["angie_proxy_busy_buffers_size"] == ""
+    assert state["defaults"]["angie_quic_bpf"] == "false"
+    assert state["stored"]["angie_send_timeout"] is None
+
+
+# ------------------------------------------------------ proxy buffer group --
+
+
+def test_busy_buffers_derived_from_raised_header_buffer(db):
+    _web_listener(db)
+    set_setting(db, "angie_proxy_buffer_size", "64k")
+
+    http = _http_section(angie.generate_config(db))
+
+    assert "proxy_buffer_size  64k;" in http
+    # 2 x 64k would exceed (8 - 1) x 16k = 112k, so it is capped
+    assert "proxy_busy_buffers_size  112k;" in http
+
+
+@pytest.mark.parametrize(
+    ("buffer_size", "buffers", "busy", "expected"),
+    [
+        ("16k", "8 16k", None, "32k"),
+        ("4k", "8 4k", None, "8k"),
+        ("64k", "8 16k", None, "112k"),
+        ("16k", "4 32k", None, "64k"),
+        (None, None, None, "8k"),
+        ("16k", "8 16k", "48k", "48k"),
+        ("16k", "8 $var", None, None),
+    ],
+)
+def test_check_buffer_group_derives_busy(buffer_size, buffers, busy, expected):
+    assert angie_tuning.check_buffer_group(buffer_size, buffers, busy) == expected
+
+
+@pytest.mark.parametrize(
+    ("buffer_size", "buffers", "busy", "message"),
+    [
+        ("16k", "1 16k", None, "at least 2 buffers"),
+        ("256k", "8 16k", None, "too small"),
+        ("16k", "8 16k", "8k", "at least 16k"),
+        ("16k", "8 16k", "512k", "at most 112k"),
+    ],
+)
+def test_check_buffer_group_rejects_invalid(buffer_size, buffers, busy, message):
+    with pytest.raises(angie_tuning.BufferGroupError, match=message):
+        angie_tuning.check_buffer_group(buffer_size, buffers, busy)
+
+
+def test_invalid_buffer_group_fails_generation(db):
+    _web_listener(db)
+    set_setting(db, "angie_proxy_busy_buffers_size", "512k")
+
+    with pytest.raises(angie_tuning.BufferGroupError):
+        angie.generate_config(db)
+
+
+def test_raw_global_buffer_option_counts_toward_validation(db):
+    _web_listener(db)
+    set_setting(
+        db,
+        "haproxy_global_options",
+        json.dumps([{"directive": "proxy_buffers", "value": "4 64k", "enabled": True}]),
+    )
+
+    http = _http_section(angie.generate_config(db))
+
+    assert "proxy_buffers 4 64k;" in http
+    assert "proxy_buffers  " not in http
+    # derived against the raw 4 x 64k: min(2 x 64k, 3 x 64k)
+    assert "proxy_busy_buffers_size  128k;" in http
+
+
+def test_validate_pending_reports_buffer_group_errors(db):
+    set_setting(db, "angie_proxy_buffers", "4 16k")
+
+    err = angie_tuning.validate_pending(db, {"angie_proxy_buffer_size": "64k"})
+    assert err and "too small" in err
+    # deleting the buffers override restores 8 x 16k, which fits
+    assert angie_tuning.validate_pending(
+        db, {"angie_proxy_buffer_size": "64k", "angie_proxy_buffers": None}
+    ) is None
+
+
+def test_validate_pending_rejects_bad_formats_and_unknown_keys(db):
+    assert "invalid duration" in angie_tuning.validate_pending(db, {"angie_send_timeout": "5s;"})
+    assert "true or false" in angie_tuning.validate_pending(db, {"angie_quic_bpf": "maybe"})
+    assert "whole number" in angie_tuning.validate_pending(db, {"angie_listen_backlog": "-1"})
+    assert "not an Angie tuning" in angie_tuning.validate_pending(db, {"other_key": "1"})
+    assert angie_tuning.validate_pending(db, {"angie_send_timeout": ""}) is None
+
+
+# ------------------------------------------------------- quic_bpf preflight --
+
+
+class _FakeRuntime:
+    def __init__(self, exit_code, output):
+        self.result = (exit_code, output)
+        self.calls = []
+
+    def dataplane_exec(self, command, timeout=15):
+        self.calls.append(command)
+        return self.result
+
+
+def _status(cap_eff: int) -> str:
+    return f"Name:\tangie\nCapInh:\t0000000000000000\nCapEff:\t{cap_eff:016x}\n"
+
+
+def _use_runtime(monkeypatch, runtime):
+    import app.services.runtime as runtime_mod
+
+    monkeypatch.setattr(runtime_mod, "get_runtime", lambda: runtime)
+
+
+@pytest.mark.parametrize("cap_bit", [39, 21])
+def test_quic_bpf_preflight_passes_with_bpf_or_sys_admin(monkeypatch, cap_bit):
+    rt = _FakeRuntime(0, _status((1 << cap_bit) | 0x2000))
+    _use_runtime(monkeypatch, rt)
+
+    angie.preflight_quic_bpf()
+
+    assert rt.calls == [["cat", "/proc/1/status"]]
+
+
+def test_quic_bpf_preflight_fails_without_capability(monkeypatch):
+    # Docker's default capability set: no CAP_BPF, no CAP_SYS_ADMIN
+    _use_runtime(monkeypatch, _FakeRuntime(0, _status(0x00000000A80425FB)))
+
+    with pytest.raises(ValueError, match="neither"):
+        angie.preflight_quic_bpf()
+
+
+def test_quic_bpf_preflight_fails_when_dataplane_unreachable(monkeypatch):
+    _use_runtime(monkeypatch, _FakeRuntime(-1, "container not found"))
+
+    with pytest.raises(ValueError, match="container not found"):
+        angie.preflight_quic_bpf()
+
+
+def test_write_config_refuses_quic_bpf_without_capability(db, monkeypatch, tmp_path):
+    _web_listener(db)
+    set_setting(db, "angie_quic_bpf", "true")
+    _use_runtime(monkeypatch, _FakeRuntime(0, _status(0x00000000A80425FB)))
+    monkeypatch.setattr(angie.settings, "ANGIE_CONFIG_PATH", str(tmp_path / "angie.conf"))
+    import app.services.security_lists as security_lists
+
+    monkeypatch.setattr(security_lists, "write_security_list_files", lambda db: None)
+
+    with pytest.raises(ValueError, match="CAP_BPF"):
+        angie.write_config(db)
+    assert not (tmp_path / "angie.conf").exists()
+
+
+def test_write_config_skips_preflight_when_quic_bpf_off(db, monkeypatch, tmp_path):
+    monkeypatch.setattr(angie.settings, "ANGIE_CONFIG_PATH", str(tmp_path / "angie.conf"))
+    called = []
+    monkeypatch.setattr(angie, "preflight_quic_bpf", lambda: called.append(True))
+    monkeypatch.setattr(angie, "generate_config", lambda db: "cfg")
+    import app.services.policy_agent as policy_agent
+    import app.services.security_lists as security_lists
+
+    monkeypatch.setattr(security_lists, "write_security_list_files", lambda db: None)
+
+    def stop(db):
+        raise RuntimeError("stop")
+
+    monkeypatch.setattr(policy_agent, "current_bundle_version", stop)
+
+    with pytest.raises(RuntimeError, match="stop"):
+        angie.write_config(db)
+    assert called == []

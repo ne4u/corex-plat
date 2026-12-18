@@ -607,14 +607,19 @@
         "accessLogBuffer": "Vacío desactiva el búfer. Si se define (por ejemplo 64k), las líneas de registro en stdout pueden retrasarse hasta un segundo.",
         "quicBpf": "Mantiene todos los paquetes de una conexión QUIC en un mismo worker. Requiere CAP_BPF o CAP_SYS_ADMIN en el contenedor.",
         "quicGso": "Envíos UDP más rápidos para HTTP/3. Requiere compatibilidad del kernel y de la tarjeta de red.",
-        "aioThreads": "Lee archivos de caché en un pool de hilos en lugar de bloquear un worker. Solo útil con cachés de disco grandes."
+        "aioThreads": "Lee archivos de caché en un pool de hilos en lugar de bloquear un worker. Solo útil con cachés de disco grandes.",
+        "proxyBusyBuffersSize": "Déjelo vacío para calcular un valor válido a partir de los dos ajustes anteriores.",
+        "omitted": "Esta directiva se omite actualmente (guardada en blanco). Introduzca un valor o use Restablecer valores predeterminados para recuperarla."
       },
       "errors": {
         "invalidDuration": "Introduzca una duración como 500ms, 30s o 5m.",
         "invalidSize": "Introduzca un tamaño como 16k o 1m.",
         "invalidBuffers": "Introduzca una cantidad y un tamaño, por ejemplo 8 16k.",
         "invalidInt": "Introduzca un número entero mayor que 0.",
-        "invalidBacklog": "Introduzca un número entero de 0 a 1048576."
+        "invalidBacklog": "Introduzca un número entero de 0 a 1048576.",
+        "bufferCount": "Los búferes de respuesta necesitan al menos 2 búferes.",
+        "buffersTooSmall": "Los búferes de respuesta son demasiado pequeños: (cantidad - 1) x tamaño debe ser al menos {{min}}. Añada búferes o aumente su tamaño.",
+        "busyRange": "El tamaño de búferes ocupados debe estar entre {{min}} y {{max}} con esta configuración de búferes."
       }
     }
   },

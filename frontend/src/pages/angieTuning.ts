@@ -9,7 +9,8 @@ export interface TuningField {
   /** i18n key under pages:globalOptions.performance.fields */
   label: string
   kind: TuningKind
-  /** Backend default; '' means the directive is omitted unless set. */
+  /** Built-in backend default ('' = omitted unless set). The form shows the
+   *  deployment default from the API instead; this is only the fallback. */
   defaultValue: string
   /** i18n key under pages:globalOptions.performance.help (optional) */
   help?: string
@@ -90,7 +91,13 @@ export const TUNING_SECTIONS: TuningSection[] = [
     fields: [
       { key: 'angie_proxy_buffer_size', label: 'proxyBufferSize', kind: 'size', defaultValue: '16k', help: 'proxyBufferSize' },
       { key: 'angie_proxy_buffers', label: 'proxyBuffers', kind: 'buffers', defaultValue: '8 16k' },
-      { key: 'angie_proxy_busy_buffers_size', label: 'proxyBusyBuffersSize', kind: 'size', defaultValue: '32k' },
+      {
+        key: 'angie_proxy_busy_buffers_size',
+        label: 'proxyBusyBuffersSize',
+        kind: 'size',
+        defaultValue: '',
+        help: 'proxyBusyBuffersSize',
+      },
     ],
   },
   {
@@ -146,3 +153,66 @@ export function serializeNextUpstream(selected: Iterable<string>): string {
 
 export const isTrue = (value: string | null | undefined): boolean =>
   ['true', '1', 'yes', 'on'].includes((value ?? '').trim().toLowerCase())
+
+// ---- proxy buffer group (mirrors angie_tuning.check_buffer_group) --------
+// Angie rejects the config unless, with size = max(buffer size, one buffer):
+// at least 2 buffers, and size <= busy <= (count - 1) * buffer.
+
+export const BUFFER_SIZE_KEY = 'angie_proxy_buffer_size'
+export const BUFFERS_KEY = 'angie_proxy_buffers'
+export const BUSY_BUFFERS_KEY = 'angie_proxy_busy_buffers_size'
+
+// Angie's own values when a directive is omitted (one 4k page).
+const ANGIE_BUFFER_SIZE_DEFAULT = 4096
+const ANGIE_BUFFERS_DEFAULT: [number, number] = [8, 4096]
+
+export function parseSize(value: string): number | null {
+  const m = /^(\d+)([kKmM]?)$/.exec(value.trim())
+  if (!m) return null
+  const mult = { '': 1, k: 1024, m: 1024 * 1024 }[m[2].toLowerCase() as '' | 'k' | 'm']
+  return Number(m[1]) * mult
+}
+
+export function formatSize(n: number): string {
+  if (n % (1024 * 1024) === 0) return `${n / (1024 * 1024)}m`
+  if (n % 1024 === 0) return `${n / 1024}k`
+  return String(n)
+}
+
+function parseBuffers(value: string): [number, number] | null {
+  const parts = normalizeWhitespace(value).split(' ')
+  if (parts.length !== 2 || !/^\d+$/.test(parts[0])) return null
+  const size = parseSize(parts[1])
+  return size === null ? null : [Number(parts[0]), size]
+}
+
+export interface BufferGroupError {
+  field: string
+  /** i18n key under performance.errors */
+  error: string
+  params?: Record<string, string>
+}
+
+/** Effective values (null = directive omitted). Returns the first problem. */
+export function checkBufferGroup(
+  bufferSize: string | null,
+  buffers: string | null,
+  busy: string | null,
+): BufferGroupError | null {
+  const bs = bufferSize === null ? ANGIE_BUFFER_SIZE_DEFAULT : parseSize(bufferSize)
+  const bufs = buffers === null ? ANGIE_BUFFERS_DEFAULT : parseBuffers(buffers)
+  if (bs === null || bufs === null) return null
+  const [count, one] = bufs
+  if (count < 2) return { field: BUFFERS_KEY, error: 'bufferCount' }
+  const size = Math.max(bs, one)
+  const upper = (count - 1) * one
+  if (busy === null) {
+    return upper < size ? { field: BUFFERS_KEY, error: 'buffersTooSmall', params: { min: formatSize(size) } } : null
+  }
+  const busyN = parseSize(busy)
+  if (busyN === null) return null
+  if (busyN < size || busyN > upper) {
+    return { field: BUSY_BUFFERS_KEY, error: 'busyRange', params: { min: formatSize(size), max: formatSize(upper) } }
+  }
+  return null
+}

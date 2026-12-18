@@ -20,6 +20,18 @@ class SettingResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class AngieTuningState(BaseModel):
+    # key -> stored value; None means no override row (deployment default applies)
+    stored: dict[str, str | None]
+    # key -> value used when there is no row (env var or built-in default)
+    defaults: dict[str, str]
+
+
+class AngieTuningUpdate(BaseModel):
+    # key -> new value; None deletes the override so the deployment default applies
+    values: dict[str, str | None]
+
+
 class GeoIpDownloadResponse(BaseModel):
     ok: bool
     results: list[dict[str, Any]]
@@ -41,6 +53,8 @@ class AsnLookupResponse(BaseModel):
 
 
 __all__ = [
+    "AngieTuningState",
+    "AngieTuningUpdate",
     "AsnLookupResponse",
     "GeoIpDownloadResponse",
     "GeoIpStatusResponse",

@@ -607,14 +607,19 @@
         "accessLogBuffer": "Leer deaktiviert die Pufferung. Ist ein Wert gesetzt (z. B. 64k), können stdout-Logzeilen bis zu eine Sekunde verzögert erscheinen.",
         "quicBpf": "Hält alle Pakete einer QUIC-Verbindung auf einem Worker. Erfordert CAP_BPF oder CAP_SYS_ADMIN im Container.",
         "quicGso": "Schnellere UDP-Übertragung für HTTP/3. Erfordert Unterstützung durch Kernel und Netzwerkkarte.",
-        "aioThreads": "Liest Cache-Dateien in einem Thread-Pool, statt einen Worker zu blockieren. Nur bei großen Festplatten-Caches sinnvoll."
+        "aioThreads": "Liest Cache-Dateien in einem Thread-Pool, statt einen Worker zu blockieren. Nur bei großen Festplatten-Caches sinnvoll.",
+        "proxyBusyBuffersSize": "Leer lassen, um aus den beiden Einstellungen oben einen gültigen Wert abzuleiten.",
+        "omitted": "Diese Direktive wird derzeit weggelassen (leer gespeichert). Geben Sie einen Wert ein oder stellen Sie sie mit „Auf Standardwerte zurücksetzen“ wieder her."
       },
       "errors": {
         "invalidDuration": "Geben Sie eine Dauer wie 500ms, 30s oder 5m ein.",
         "invalidSize": "Geben Sie eine Größe wie 16k oder 1m ein.",
         "invalidBuffers": "Geben Sie Anzahl und Größe ein, z. B. 8 16k.",
         "invalidInt": "Geben Sie eine ganze Zahl größer als 0 ein.",
-        "invalidBacklog": "Geben Sie eine ganze Zahl von 0 bis 1048576 ein."
+        "invalidBacklog": "Geben Sie eine ganze Zahl von 0 bis 1048576 ein.",
+        "bufferCount": "Antwortpuffer benötigen mindestens 2 Puffer.",
+        "buffersTooSmall": "Die Antwortpuffer sind zu klein: (Anzahl - 1) x Größe muss mindestens {{min}} betragen. Fügen Sie Puffer hinzu oder erhöhen Sie ihre Größe.",
+        "busyRange": "Die Größe der Busy-Puffer muss bei diesen Puffereinstellungen zwischen {{min}} und {{max}} liegen."
       }
     }
   },

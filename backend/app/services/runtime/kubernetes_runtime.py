@@ -178,6 +178,12 @@ class KubernetesRuntime(RuntimeBackend):
             return False, f"angie container check failed: {output}"
         return ec == 0, output
 
+    def dataplane_exec(self, command: list[str], timeout: int = 15) -> tuple[int, str]:
+        """Run *command* in the Angie container."""
+        if not self._ready():
+            return -1, self._init_error or "Kubernetes runtime not ready"
+        return self._exec_with_exit_code(self._angie_container, command, timeout=timeout)
+
     def reload_dataplane(self) -> bool:
         """SIGHUP PID 1 in the angie container — graceful master reload."""
         if not self._ready():

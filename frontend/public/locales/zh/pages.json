@@ -607,14 +607,19 @@
         "accessLogBuffer": "留空表示禁用缓冲。设置后（例如 64k），stdout 日志行最多可能延迟一秒。",
         "quicBpf": "将同一 QUIC 连接的所有数据包保持在同一个 worker 上。需要容器具备 CAP_BPF 或 CAP_SYS_ADMIN。",
         "quicGso": "加快 HTTP/3 的 UDP 发送。需要内核和网卡支持。",
-        "aioThreads": "在线程池中读取缓存文件，而不是阻塞 worker。仅对大型磁盘缓存有用。"
+        "aioThreads": "在线程池中读取缓存文件，而不是阻塞 worker。仅对大型磁盘缓存有用。",
+        "proxyBusyBuffersSize": "留空则根据上面两项设置自动推算有效值。",
+        "omitted": "该指令当前被省略（以空值保存）。请输入一个值，或使用“恢复默认值”将其恢复。"
       },
       "errors": {
         "invalidDuration": "请输入时长，例如 500ms、30s 或 5m。",
         "invalidSize": "请输入大小，例如 16k 或 1m。",
         "invalidBuffers": "请输入数量和大小，例如 8 16k。",
         "invalidInt": "请输入大于 0 的整数。",
-        "invalidBacklog": "请输入 0 到 1048576 之间的整数。"
+        "invalidBacklog": "请输入 0 到 1048576 之间的整数。",
+        "bufferCount": "响应缓冲区至少需要 2 个。",
+        "buffersTooSmall": "响应缓冲区太小：(数量 - 1) x 大小必须至少为 {{min}}。请增加缓冲区数量或调大其大小。",
+        "busyRange": "在当前缓冲区设置下，繁忙缓冲区大小必须介于 {{min}} 和 {{max}} 之间。"
       }
     }
   },

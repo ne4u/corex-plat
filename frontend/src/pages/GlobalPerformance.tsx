@@ -3,6 +3,10 @@ import { useTranslation } from 'react-i18next'
 import { Gauge } from 'lucide-react'
 import { getConfigStatus, settings } from '../services/api'
 import {
+  BUFFER_SIZE_KEY,
+  BUFFERS_KEY,
+  BUSY_BUFFERS_KEY,
+  checkBufferGroup,
   isTrue,
   NEXT_UPSTREAM_CONDITIONS,
   NEXT_UPSTREAM_DEFAULT,
@@ -16,53 +20,91 @@ import {
 } from './angieTuning'
 
 type Values = Record<string, string>
+type Stored = Record<string, string | null>
 
 const TEXT_FIELDS = TUNING_SECTIONS.flatMap((s) => s.fields)
+const TOGGLE_KEYS: string[] = TOGGLE_FIELDS.map((t) => t.key)
+const ALL_KEYS = [...TEXT_FIELDS.map((f) => f.key), NEXT_UPSTREAM_KEY, ...TOGGLE_KEYS]
 
-function defaults(): Values {
+/** Built-in defaults, used only when the API omits a deployment default. */
+function builtInDefaults(): Values {
   const out: Values = { [NEXT_UPSTREAM_KEY]: NEXT_UPSTREAM_DEFAULT }
   for (const f of TEXT_FIELDS) out[f.key] = f.defaultValue
-  for (const t of TOGGLE_FIELDS) out[t.key] = 'false'
+  for (const key of TOGGLE_KEYS) out[key] = 'false'
   return out
 }
 
-/** Effective values: a stored row wins, otherwise the backend default. */
-function fromRows(rows: { key: string; value: string | null }[]): Values {
-  const out = defaults()
-  for (const row of rows) {
-    if (row.key in out && row.value !== null && row.value !== undefined) out[row.key] = row.value
-  }
-  for (const t of TOGGLE_FIELDS) out[t.key] = isTrue(out[t.key]) ? 'true' : 'false'
-  return out
-}
-
-/** What gets persisted for a field: empty text falls back to its default. */
-function persisted(key: string, value: string): string {
+function normalize(key: string, value: string): string {
   if (key === NEXT_UPSTREAM_KEY) return serializeNextUpstream(parseNextUpstream(value))
-  const field = TEXT_FIELDS.find((f) => f.key === key)
-  if (!field) return value
-  const normalized = normalizeWhitespace(value)
-  return normalized === '' ? field.defaultValue : normalized
+  if (TOGGLE_KEYS.includes(key)) return isTrue(value) ? 'true' : 'false'
+  return normalizeWhitespace(value)
+}
+
+interface FormState {
+  stored: Stored
+  defaults: Values
+  draft: Values
+  /** Keys the operator explicitly reset — a matching draft deletes the override. */
+  reset: Set<string>
+}
+
+function fromApi(data: { stored?: Stored; defaults?: Values } | undefined): FormState {
+  const defaults = { ...builtInDefaults(), ...(data?.defaults ?? {}) }
+  const stored: Stored = {}
+  const draft: Values = {}
+  for (const key of ALL_KEYS) {
+    stored[key] = data?.stored?.[key] ?? null
+    draft[key] = normalize(key, stored[key] ?? defaults[key] ?? '')
+  }
+  return { stored, defaults, draft, reset: new Set() }
+}
+
+/**
+ * Value to persist for *key*: null deletes the override (deployment default
+ * applies), '' keeps/sets an explicit blank (directive omitted).
+ */
+function desired(state: FormState, key: string): string | null {
+  const value = normalize(key, state.draft[key] ?? '')
+  const fallback = normalize(key, state.defaults[key] ?? '')
+  const stored = state.stored[key]
+  if (value === fallback && (stored === null || state.reset.has(key))) return null
+  if (value === '') {
+    // No retry conditions selected is a deliberate choice (Angie's own
+    // `error timeout`), so it is stored rather than reverting to the default.
+    if (key === NEXT_UPSTREAM_KEY) return ''
+    return stored === '' && !state.reset.has(key) ? '' : null
+  }
+  return value
+}
+
+function isChanged(state: FormState, key: string): boolean {
+  const want = desired(state, key)
+  const stored = state.stored[key]
+  if (want === null) return stored !== null
+  if (stored === null) return true
+  return normalize(key, stored) !== want
+}
+
+/** What the generator will see for *key*: null when the directive is omitted. */
+function effective(state: FormState, key: string): string | null {
+  const want = desired(state, key)
+  const value = want === null ? state.defaults[key] ?? '' : want
+  return value === '' ? null : value
 }
 
 export default function GlobalPerformance() {
   const { t } = useTranslation(['pages', 'common'])
   const p = (key: string, opts?: Record<string, unknown>) => t(`pages:globalOptions.performance.${key}`, opts)
 
-  const [initial, setInitial] = useState<Values>(defaults)
-  const [values, setValues] = useState<Values>(defaults)
+  const [state, setState] = useState<FormState>(() => fromApi(undefined))
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null)
 
   useEffect(() => {
     settings
-      .list()
-      .then((r) => {
-        const loaded = fromRows(Array.isArray(r.data) ? r.data : [])
-        setInitial(loaded)
-        setValues(loaded)
-      })
+      .angieTuning()
+      .then((r) => setState(fromApi(r.data)))
       .catch(() => setMessage({ ok: false, text: p('loadFailed') }))
       .finally(() => setLoading(false))
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -71,22 +113,40 @@ export default function GlobalPerformance() {
   const errors = useMemo(() => {
     const out: Record<string, string> = {}
     for (const f of TEXT_FIELDS) {
-      const err = validateTuningValue(f.kind, values[f.key] ?? '')
-      if (err) out[f.key] = err
+      const err = validateTuningValue(f.kind, state.draft[f.key] ?? '')
+      if (err) out[f.key] = p(`errors.${err}`)
+    }
+    if (![BUFFER_SIZE_KEY, BUFFERS_KEY, BUSY_BUFFERS_KEY].some((k) => out[k])) {
+      const group = checkBufferGroup(
+        effective(state, BUFFER_SIZE_KEY),
+        effective(state, BUFFERS_KEY),
+        effective(state, BUSY_BUFFERS_KEY),
+      )
+      if (group) out[group.field] = p(`errors.${group.error}`, group.params)
     }
     return out
-  }, [values])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state])
 
-  const changedKeys = Object.keys(values).filter((k) => persisted(k, values[k]) !== persisted(k, initial[k]))
+  const changedKeys = ALL_KEYS.filter((k) => isChanged(state, k))
   const hasErrors = Object.keys(errors).length > 0
 
   const setValue = (key: string, value: string) => {
     setMessage(null)
-    setValues((v) => ({ ...v, [key]: value }))
+    setState((s) => ({ ...s, draft: { ...s.draft, [key]: value } }))
+  }
+
+  const resetToDefaults = () => {
+    setMessage(null)
+    setState((s) => {
+      const draft: Values = {}
+      for (const key of ALL_KEYS) draft[key] = normalize(key, s.defaults[key] ?? '')
+      return { ...s, draft, reset: new Set(ALL_KEYS) }
+    })
   }
 
   const toggleCondition = (condition: string, on: boolean) => {
-    const selected = new Set(parseNextUpstream(values[NEXT_UPSTREAM_KEY]))
+    const selected = new Set(parseNextUpstream(state.draft[NEXT_UPSTREAM_KEY] ?? ''))
     if (on) selected.add(condition)
     else selected.delete(condition)
     setValue(NEXT_UPSTREAM_KEY, serializeNextUpstream(selected))
@@ -96,13 +156,10 @@ export default function GlobalPerformance() {
     setSaving(true)
     setMessage(null)
     try {
-      for (const key of changedKeys) {
-        await settings.update(key, { value: persisted(key, values[key]) })
-      }
-      const next: Values = { ...values }
-      for (const key of changedKeys) next[key] = persisted(key, values[key])
-      setValues(next)
-      setInitial(next)
+      const values: Record<string, string | null> = {}
+      for (const key of changedKeys) values[key] = desired(state, key)
+      const r = await settings.updateAngieTuning(values)
+      setState(fromApi(r.data))
       let unapplied = true
       try {
         const sr = await getConfigStatus()
@@ -120,7 +177,7 @@ export default function GlobalPerformance() {
     }
   }
 
-  const selectedConditions = new Set(parseNextUpstream(values[NEXT_UPSTREAM_KEY]))
+  const selectedConditions = new Set(parseNextUpstream(state.draft[NEXT_UPSTREAM_KEY] ?? ''))
 
   return (
     <div className="space-y-6 max-w-3xl">
@@ -159,30 +216,37 @@ export default function GlobalPerformance() {
           )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            {section.fields.map((field) => (
-              <div key={field.key} className="space-y-1">
-                <label htmlFor={field.key} className="text-sm font-medium">
-                  {p(`fields.${field.label}`)}
-                </label>
-                <input
-                  id={field.key}
-                  className="input"
-                  value={values[field.key] ?? ''}
-                  placeholder={field.defaultValue || p('noDefault')}
-                  disabled={loading}
-                  aria-invalid={errors[field.key] ? true : undefined}
-                  onChange={(e) => setValue(field.key, e.target.value)}
-                />
-                {errors[field.key] ? (
-                  <p className="text-xs text-red-400">{p(`errors.${errors[field.key]}`)}</p>
-                ) : (
-                  <p className="text-xs text-muted-foreground">
-                    {field.help ? `${p(`help.${field.help}`)} ` : ''}
-                    {field.defaultValue ? p('defaultHint', { value: field.defaultValue }) : ''}
-                  </p>
-                )}
-              </div>
-            ))}
+            {section.fields.map((field) => {
+              const fallback = state.defaults[field.key] ?? ''
+              const omitted = desired(state, field.key) === '' && fallback !== ''
+              return (
+                <div key={field.key} className="space-y-1">
+                  <label htmlFor={field.key} className="text-sm font-medium">
+                    {p(`fields.${field.label}`)}
+                  </label>
+                  <input
+                    id={field.key}
+                    className="input"
+                    value={state.draft[field.key] ?? ''}
+                    placeholder={fallback || p('noDefault')}
+                    disabled={loading}
+                    aria-invalid={errors[field.key] ? true : undefined}
+                    onChange={(e) => setValue(field.key, e.target.value)}
+                  />
+                  {errors[field.key] ? (
+                    <p className="text-xs text-red-400">{errors[field.key]}</p>
+                  ) : (
+                    <p className="text-xs text-muted-foreground">
+                      {omitted
+                        ? p('help.omitted')
+                        : `${field.help ? `${p(`help.${field.help}`)} ` : ''}${
+                            fallback ? p('defaultHint', { value: fallback }) : ''
+                          }`}
+                    </p>
+                  )}
+                </div>
+              )
+            })}
           </div>
         </div>
       ))}
@@ -195,7 +259,7 @@ export default function GlobalPerformance() {
             <label className="flex items-center gap-2">
               <input
                 type="checkbox"
-                checked={values[toggle.key] === 'true'}
+                checked={state.draft[toggle.key] === 'true'}
                 disabled={loading}
                 onChange={(e) => setValue(toggle.key, e.target.checked ? 'true' : 'false')}
               />
@@ -210,7 +274,7 @@ export default function GlobalPerformance() {
         <button className="btn-primary" onClick={save} disabled={saving || loading || hasErrors || changedKeys.length === 0}>
           {saving ? t('common:actions.saving') : p('save')}
         </button>
-        <button className="btn-secondary" onClick={() => setValues(defaults())} disabled={saving || loading}>
+        <button className="btn-secondary" onClick={resetToDefaults} disabled={saving || loading}>
           {p('resetToDefaults')}
         </button>
         {message && <p className={`text-sm ${message.ok ? 'text-green-400' : 'text-red-400'}`}>{message.text}</p>}

@@ -6,6 +6,10 @@ code change. Values are strictly validated before they reach the config
 text, because settings are free-form strings and a stray ``;`` or ``}``
 would otherwise be an injection into angie.conf.
 
+Lookup order for every key: database row, then an environment variable with
+the upper-cased key (``ANGIE_PROXY_CONNECT_TIMEOUT``), then the built-in
+default. Only the keys defined here get the environment fallback.
+
 Semantics shared by every knob:
 
 * setting unset            -> the default below is emitted (``None`` default
@@ -20,9 +24,11 @@ The generator in ``angie.py`` decides *where* each group is emitted
 from __future__ import annotations
 
 import logging
+import os
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
+from typing import Any
 
 from sqlalchemy.orm import Session
 
@@ -109,10 +115,16 @@ HTTP_PROXY_KNOBS: tuple[Knob, ...] = (
     # is listed, which stays opt-in.
     Knob("proxy_next_upstream", "error timeout http_502 http_503 http_504", "next_upstream"),
     Knob("proxy_next_upstream_timeout", None, "duration"),
-    Knob("proxy_buffer_size", "16k", "size"),
-    Knob("proxy_buffers", "8 16k", "buffers"),
-    Knob("proxy_busy_buffers_size", "32k", "size"),
 )
+
+# ---- http{} : proxy response buffers -------------------------------------
+# Angie validates these three as a group (see proxy_buffer_lines), so they
+# are emitted together rather than through render_knobs. An unset busy size
+# is derived from the other two instead of using a fixed default.
+PROXY_BUFFER_SIZE = Knob("proxy_buffer_size", "16k", "size")
+PROXY_BUFFERS = Knob("proxy_buffers", "8 16k", "buffers")
+PROXY_BUSY_BUFFERS_SIZE = Knob("proxy_busy_buffers_size", None, "size")
+PROXY_BUFFER_KNOBS: tuple[Knob, ...] = (PROXY_BUFFER_SIZE, PROXY_BUFFERS, PROXY_BUSY_BUFFERS_SIZE)
 
 # ---- http{} : downstream (client) limits --------------------------------
 HTTP_CLIENT_KNOBS: tuple[Knob, ...] = (
@@ -166,20 +178,78 @@ STREAM_KNOBS: tuple[Knob, ...] = (
 )
 
 
-def _get(db: Session | None, key: str, default: str | None) -> str | None:
+# Opt-in boolean switches and integer settings that are not plain knobs.
+FLAG_KEYS: tuple[str, ...] = ("angie_quic_bpf", "angie_quic_gso", "angie_aio_threads")
+LISTEN_BACKLOG_KEY = "angie_listen_backlog"
+
+ALL_KNOBS: tuple[Knob, ...] = (
+    *HTTP_PROXY_KNOBS,
+    *PROXY_BUFFER_KNOBS,
+    *HTTP_CLIENT_KNOBS,
+    *STATIC_FILE_KNOBS,
+    *HTTP3_KNOBS,
+    *CACHE_KNOBS,
+    ACCESS_LOG_BUFFER,
+    ACCESS_LOG_FLUSH,
+    *MAIN_KNOBS,
+    *STREAM_KNOBS,
+)
+KNOBS_BY_KEY: dict[str, Knob] = {k.key: k for k in ALL_KNOBS}
+ENV_KEYS: frozenset[str] = frozenset({*KNOBS_BY_KEY, *FLAG_KEYS, LISTEN_BACKLOG_KEY})
+
+_UNSET = object()
+
+
+def _stored(db: Session | None, key: str) -> str | None:
+    """Raw DB value (may be ""), or None when there is no row."""
     if db is None:
-        return default
+        return None
     try:
-        from app.services.settings import get_setting
+        from app.models.models import Setting
 
-        return get_setting(db, key, default)
+        row = db.query(Setting).filter(Setting.key == key).first()
     except Exception:
-        return default
+        return None
+    return row.value if row is not None else None
 
 
-def knob_value(db: Session | None, knob: Knob) -> str | None:
-    """Resolved, validated value for *knob*, or None when it is omitted."""
-    raw = _get(db, knob.key, knob.default)
+def env_value(key: str) -> str | None:
+    """Environment fallback for allowlisted tuning keys ("" is kept)."""
+    if key not in ENV_KEYS:
+        return None
+    return os.environ.get(key.upper())
+
+
+def _get(db: Session | None, key: str, default: str | None) -> str | None:
+    stored = _stored(db, key)
+    if stored is not None:
+        return stored
+    env = env_value(key)
+    if env is not None:
+        return env
+    return default
+
+
+def deployment_default(key: str) -> str:
+    """What a key resolves to with no DB row: env value or built-in default.
+
+    Used by the settings UI so "reset" shows (and restores) the real
+    deployment default instead of a hard-coded number.
+    """
+    env = env_value(key)
+    if key == LISTEN_BACKLOG_KEY:
+        from app.core.config import get_settings
+
+        return str(get_settings().ANGIE_LISTEN_BACKLOG) if env is None else env
+    if env is not None:
+        return env
+    if key in FLAG_KEYS:
+        return "false"
+    knob = KNOBS_BY_KEY.get(key)
+    return (knob.default or "") if knob else ""
+
+
+def _resolve(knob: Knob, raw: str | None) -> str | None:
     if raw is None:
         return None
     raw = str(raw).strip()
@@ -195,6 +265,22 @@ def knob_value(db: Session | None, knob: Knob) -> str | None:
     if knob.default is None:
         return None
     return _valid(knob.kind, knob.default)
+
+
+def knob_value(db: Session | None, knob: Knob, override: Any = _UNSET) -> str | None:
+    """Resolved, validated value for *knob*, or None when it is omitted.
+
+    *override* simulates a pending write: a string replaces the stored value,
+    ``None`` simulates deleting the row (env / built-in default applies).
+    """
+    if override is _UNSET:
+        raw = _get(db, knob.key, knob.default)
+    elif override is None:
+        env = env_value(knob.key)
+        raw = env if env is not None else knob.default
+    else:
+        raw = override
+    return _resolve(knob, raw)
 
 
 def render_knobs(
@@ -217,6 +303,119 @@ def render_knobs(
     return out
 
 
+# ---- proxy buffer group --------------------------------------------------
+# Angie (nginx) rejects the whole config unless, with
+#   size = max(proxy_buffer_size, one proxy_buffers buffer):
+#   * proxy_buffers has at least 2 buffers
+#   * size <= proxy_busy_buffers_size <= (count - 1) * buffer
+# An unset busy size defaults to 2 * size inside Angie, which can itself
+# violate the upper bound, so it is derived here instead.
+
+# Angie's built-in values when a directive is omitted (one 4k page on the
+# Linux targets the dataplane image is built for).
+_ANGIE_BUFFER_SIZE_DEFAULT = 4096
+_ANGIE_BUFFERS_DEFAULT = (8, 4096)
+
+
+class BufferGroupError(ValueError):
+    """The effective proxy buffer settings would fail Angie validation."""
+
+
+def parse_size(value: str) -> int | None:
+    m = re.fullmatch(r"(\d+)([kKmM]?)", value.strip())
+    if not m:
+        return None
+    mult = {"": 1, "k": 1024, "m": 1024 * 1024}[m.group(2).lower()]
+    return int(m.group(1)) * mult
+
+
+def format_size(n: int) -> str:
+    if n % (1024 * 1024) == 0:
+        return f"{n // (1024 * 1024)}m"
+    if n % 1024 == 0:
+        return f"{n // 1024}k"
+    return str(n)
+
+
+def _parse_buffers(value: str) -> tuple[int, int] | None:
+    parts = value.split()
+    if len(parts) != 2 or not parts[0].isdigit():
+        return None
+    size = parse_size(parts[1])
+    return (int(parts[0]), size) if size is not None else None
+
+
+def check_buffer_group(buffer_size: str | None, buffers: str | None, busy: str | None) -> str | None:
+    """Return a derived busy size when *busy* is None, validating the group.
+
+    Raises BufferGroupError with an operator-facing message when invalid.
+    Returns the busy value to emit (the explicit one, or the derived one).
+    Values that can't be parsed (e.g. a raw option using a variable) skip
+    validation and derivation and return *busy* unchanged.
+    """
+    bs = _ANGIE_BUFFER_SIZE_DEFAULT if buffer_size is None else parse_size(buffer_size)
+    bufs = _ANGIE_BUFFERS_DEFAULT if buffers is None else _parse_buffers(buffers)
+    if bs is None or bufs is None:
+        return busy
+    count, one = bufs
+    if count < 2:
+        raise BufferGroupError(f"proxy_buffers needs at least 2 buffers (got {buffers!r}).")
+    size = max(bs, one)
+    upper = (count - 1) * one
+    if busy is None:
+        if upper < size:
+            raise BufferGroupError(
+                f"proxy_buffers {buffers or '8 4k'} is too small for proxy_buffer_size "
+                f"{buffer_size or '4k'}: (count - 1) x buffer size ({format_size(upper)}) must be "
+                f"at least {format_size(size)}. Add buffers or raise their size."
+            )
+        return format_size(min(2 * size, upper))
+    busy_n = parse_size(busy)
+    if busy_n is None:
+        return busy
+    if busy_n < size:
+        raise BufferGroupError(
+            f"proxy_busy_buffers_size {busy} must be at least {format_size(size)} "
+            "(the larger of proxy_buffer_size and one proxy_buffers buffer)."
+        )
+    if busy_n > upper:
+        raise BufferGroupError(
+            f"proxy_busy_buffers_size {busy} must be at most {format_size(upper)} "
+            "(all proxy_buffers minus one buffer)."
+        )
+    return busy
+
+
+def proxy_buffer_lines(
+    db: Session | None,
+    raw: dict[str, str] | None = None,
+    overrides: dict[str, str | None] | None = None,
+) -> list[str]:
+    """Validated proxy buffer directives for http{} scope.
+
+    *raw* holds values the operator already sets via raw global options;
+    those directives are not re-emitted but still count toward validation.
+    *overrides* simulates pending setting writes (see knob_value).
+    """
+    raw = raw or {}
+    overrides = overrides or {}
+
+    def value(knob: Knob) -> str | None:
+        if knob.directive in raw:
+            return raw[knob.directive]
+        if knob.key in overrides:
+            return knob_value(db, knob, overrides[knob.key])
+        return knob_value(db, knob)
+
+    bs, bufs, busy = (value(k) for k in PROXY_BUFFER_KNOBS)
+    busy = check_buffer_group(bs, bufs, busy)
+    out: list[str] = []
+    for knob, val in zip(PROXY_BUFFER_KNOBS, (bs, bufs, busy)):
+        if knob.directive not in raw and val is not None:
+            out.append(f"{knob.directive}  {val};")
+    return out
+
+
 def setting_flag(db: Session | None, key: str, default: bool = False) -> bool:
     """Boolean feature switch (``angie_*`` opt-in directives)."""
     raw = _get(db, key, "true" if default else "false")
@@ -233,3 +432,49 @@ def setting_int(db: Session | None, key: str, default: int, *, lo: int, hi: int)
     if val < lo or val > hi:
         return default
     return val
+
+
+def validate_setting_value(key: str, value: str) -> str | None:
+    """Error message for a value the generator would reject, else None."""
+    value = value.strip()
+    if value == "":
+        return None
+    if key in FLAG_KEYS:
+        return None if value.lower() in _TRUE | _FALSE else f"{key} must be true or false."
+    if key == LISTEN_BACKLOG_KEY:
+        if value.isdigit() and int(value) <= 1_048_576:
+            return None
+        return f"{key} must be a whole number from 0 to 1048576."
+    knob = KNOBS_BY_KEY.get(key)
+    if knob is None:
+        return f"{key} is not an Angie tuning setting."
+    return None if _valid(knob.kind, value) is not None else f"{key}: invalid {knob.kind} value {value!r}."
+
+
+def validate_pending(db: Session, overrides: dict[str, str | None]) -> str | None:
+    """Error message if applying *overrides* (key -> value, None = delete the
+    row) would produce settings the generator rejects, else None."""
+    for key, value in overrides.items():
+        if key not in ENV_KEYS:
+            return f"{key} is not an Angie tuning setting."
+        if value is not None:
+            err = validate_setting_value(key, value)
+            if err:
+                return err
+    if any(k.key in overrides for k in PROXY_BUFFER_KNOBS):
+        from app.services.angie import raw_global_directives
+
+        try:
+            proxy_buffer_lines(db, raw_global_directives(db), overrides)
+        except BufferGroupError as exc:
+            return str(exc)
+    return None
+
+
+def tuning_state(db: Session) -> dict[str, dict[str, str | None]]:
+    """Stored overrides (None = no row) and deployment defaults per key."""
+    keys = sorted(ENV_KEYS)
+    return {
+        "stored": {k: _stored(db, k) for k in keys},
+        "defaults": {k: deployment_default(k) for k in keys},
+    }

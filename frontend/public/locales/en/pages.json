@@ -607,14 +607,19 @@
         "accessLogBuffer": "Empty disables buffering. When set (for example 64k), stdout log lines can lag by up to one second.",
         "quicBpf": "Keeps all packets of a QUIC connection on one worker. Needs CAP_BPF or CAP_SYS_ADMIN on the container.",
         "quicGso": "Faster UDP sends for HTTP/3. Needs kernel and network card support.",
-        "aioThreads": "Reads cached files in a thread pool instead of blocking a worker. Only useful for large disk caches."
+        "aioThreads": "Reads cached files in a thread pool instead of blocking a worker. Only useful for large disk caches.",
+        "proxyBusyBuffersSize": "Leave empty to derive a valid value from the two settings above.",
+        "omitted": "This directive is currently omitted (saved as blank). Enter a value, or use Reset to defaults to restore it."
       },
       "errors": {
         "invalidDuration": "Enter a duration such as 500ms, 30s or 5m.",
         "invalidSize": "Enter a size such as 16k or 1m.",
         "invalidBuffers": "Enter a count and a size, for example 8 16k.",
         "invalidInt": "Enter a whole number greater than 0.",
-        "invalidBacklog": "Enter a whole number from 0 to 1048576."
+        "invalidBacklog": "Enter a whole number from 0 to 1048576.",
+        "bufferCount": "Response buffers need at least 2 buffers.",
+        "buffersTooSmall": "Response buffers are too small: (count - 1) x size must be at least {{min}}. Add buffers or raise their size.",
+        "busyRange": "Busy buffers size must be between {{min}} and {{max}} with these buffer settings."
       }
     }
   },

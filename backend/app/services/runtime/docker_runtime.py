@@ -82,6 +82,34 @@ class DockerRuntime(RuntimeBackend):
             executor.shutdown(wait=False)
             return False, f"angie container check failed: {e}"
 
+    def dataplane_exec(self, command: list[str], timeout: int = 15) -> tuple[int, str]:
+        """Run *command* in the angie container (same timeout pattern as
+        validate_dataplane_config)."""
+        if docker is None:
+            return -1, "docker SDK not installed"
+        container_name = _angie_container_name()
+
+        def _run() -> tuple[int, str]:
+            client = docker.from_env()
+            container = client.containers.get(container_name)
+            ec, output = container.exec_run(command)
+            return ec, (output or b"").decode(errors="replace").strip()
+
+        import concurrent.futures
+
+        executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        future = executor.submit(_run)
+        try:
+            result = future.result(timeout=timeout)
+            executor.shutdown(wait=True)
+            return result
+        except concurrent.futures.TimeoutError:
+            executor.shutdown(wait=False)
+            return -1, f"exec timed out after {timeout}s in container"
+        except Exception as e:
+            executor.shutdown(wait=False)
+            return -1, f"exec in angie container failed: {e}"
+
     def reload_dataplane(self) -> bool:
         """SIGHUP the angie container — graceful master reload.
 

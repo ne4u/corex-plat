@@ -6,15 +6,18 @@ import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { vi } from 'vitest'
 import GlobalPerformance from '../GlobalPerformance'
-import { parseNextUpstream, serializeNextUpstream, validateTuningValue } from '../angieTuning'
+import { checkBufferGroup, parseNextUpstream, serializeNextUpstream, validateTuningValue } from '../angieTuning'
 
-const rows = vi.hoisted(() => ({ current: [] as { key: string; value: string | null }[] }))
+const api = vi.hoisted(() => ({
+  stored: {} as Record<string, string | null>,
+  defaults: {} as Record<string, string>,
+}))
 const update = vi.hoisted(() => vi.fn())
 
 vi.mock('../../services/api', () => ({
   settings: {
-    list: vi.fn(() => Promise.resolve({ data: rows.current })),
-    update,
+    angieTuning: vi.fn(() => Promise.resolve({ data: { stored: api.stored, defaults: api.defaults } })),
+    updateAngieTuning: update,
   },
   getConfigStatus: vi.fn(() => Promise.resolve({ data: { unapplied: true } })),
 }))
@@ -24,76 +27,116 @@ async function renderLoaded() {
   await waitFor(() => expect(screen.getByLabelText('Connect timeout')).not.toBeDisabled())
 }
 
+const saveButton = () => screen.getByRole('button', { name: 'Save' })
+
 describe('GlobalPerformance', () => {
   beforeEach(() => {
-    rows.current = []
+    api.stored = {}
+    api.defaults = {}
     update.mockReset()
-    update.mockResolvedValue({ data: {} })
+    update.mockImplementation((values: Record<string, string | null>) => {
+      for (const [k, v] of Object.entries(values)) api.stored[k] = v
+      return Promise.resolve({ data: { stored: api.stored, defaults: api.defaults } })
+    })
   })
 
-  it('shows backend defaults when nothing is stored', async () => {
+  it('shows built-in defaults when nothing is stored', async () => {
     await renderLoaded()
 
     expect(screen.getByLabelText('Connect timeout')).toHaveValue('5s')
     expect(screen.getByLabelText('Read timeout')).toHaveValue('60s')
     expect(screen.getByLabelText('Listen backlog')).toHaveValue('4096')
     expect(screen.getByLabelText('Response buffers')).toHaveValue('8 16k')
+    expect(screen.getByLabelText('Busy buffers size')).toHaveValue('')
     expect(screen.getByRole('checkbox', { name: 'http_502' })).toBeChecked()
-    expect(screen.getByRole('checkbox', { name: 'error' })).toBeChecked()
     expect(screen.getByRole('checkbox', { name: 'non_idempotent' })).not.toBeChecked()
     expect(screen.getByRole('checkbox', { name: /quic_bpf/ })).not.toBeChecked()
+    expect(saveButton()).toBeDisabled()
+  })
+
+  it('shows the deployment default from the API, not the hard-coded one', async () => {
+    api.defaults = { angie_listen_backlog: '8192', angie_worker_shutdown_timeout: '30s' }
+    await renderLoaded()
+
+    expect(screen.getByLabelText('Listen backlog')).toHaveValue('8192')
+    expect(screen.getByText(/Default: 8192/)).toBeInTheDocument()
+    expect(saveButton()).toBeDisabled()
+  })
+
+  it('reset clears a stored backlog override instead of writing a number', async () => {
+    api.defaults = { angie_listen_backlog: '8192' }
+    api.stored = { angie_listen_backlog: '1024' }
+    const user = userEvent.setup()
+    await renderLoaded()
+    expect(screen.getByLabelText('Listen backlog')).toHaveValue('1024')
+
+    await user.click(screen.getByRole('button', { name: 'Reset to defaults' }))
+    expect(screen.getByLabelText('Listen backlog')).toHaveValue('8192')
+    await user.click(saveButton())
+
+    await waitFor(() => expect(update).toHaveBeenCalledWith({ angie_listen_backlog: null }))
   })
 
   it('shows stored values over defaults', async () => {
-    rows.current = [
-      { key: 'angie_proxy_connect_timeout', value: '2s' },
-      { key: 'angie_quic_gso', value: 'true' },
-      { key: 'angie_proxy_next_upstream', value: 'error timeout' },
-    ]
-
+    api.stored = {
+      angie_proxy_connect_timeout: '2s',
+      angie_quic_gso: 'true',
+      angie_proxy_next_upstream: 'error timeout',
+    }
     await renderLoaded()
 
     expect(screen.getByLabelText('Connect timeout')).toHaveValue('2s')
     expect(screen.getByRole('checkbox', { name: /quic_gso/ })).toBeChecked()
     expect(screen.getByRole('checkbox', { name: 'http_502' })).not.toBeChecked()
+    expect(saveButton()).toBeDisabled()
   })
 
-  it('keeps Save disabled until something changes, then saves only changed keys', async () => {
+  it('saves only changed keys in one batch', async () => {
     const user = userEvent.setup()
     await renderLoaded()
-    const save = screen.getByRole('button', { name: 'Save' })
-    expect(save).toBeDisabled()
 
     const connect = screen.getByLabelText('Connect timeout')
     await user.clear(connect)
     await user.type(connect, '3s')
-    await user.click(save)
+    await user.click(saveButton())
 
     await waitFor(() => expect(update).toHaveBeenCalledTimes(1))
-    expect(update).toHaveBeenCalledWith('angie_proxy_connect_timeout', { value: '3s' })
+    expect(update).toHaveBeenCalledWith({ angie_proxy_connect_timeout: '3s' })
     expect(await screen.findByText(/Apply the configuration/)).toBeInTheDocument()
+    expect(saveButton()).toBeDisabled()
   })
 
-  it('writes the default back when a field with a default is cleared', async () => {
-    rows.current = [{ key: 'angie_proxy_read_timeout', value: '120s' }]
+  it('clearing an overridden field removes the override', async () => {
+    api.stored = { angie_proxy_read_timeout: '120s' }
     const user = userEvent.setup()
     await renderLoaded()
 
     await user.clear(screen.getByLabelText('Read timeout'))
-    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await user.click(saveButton())
 
-    await waitFor(() => expect(update).toHaveBeenCalledWith('angie_proxy_read_timeout', { value: '60s' }))
+    await waitFor(() => expect(update).toHaveBeenCalledWith({ angie_proxy_read_timeout: null }))
   })
 
-  it('writes an empty string for optional fields without a default', async () => {
-    rows.current = [{ key: 'angie_proxy_next_upstream_timeout', value: '10s' }]
+  it('preserves an untouched explicit blank and explains it', async () => {
+    api.stored = { angie_proxy_connect_timeout: '' }
+    await renderLoaded()
+
+    expect(screen.getByLabelText('Connect timeout')).toHaveValue('')
+    expect(screen.getByText(/currently omitted/)).toBeInTheDocument()
+    expect(saveButton()).toBeDisabled()
+  })
+
+  it('reset from an explicit blank to the default is saved as a change', async () => {
+    api.stored = { angie_proxy_connect_timeout: '' }
     const user = userEvent.setup()
     await renderLoaded()
 
-    await user.clear(screen.getByLabelText('Total retry time limit'))
-    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await user.click(screen.getByRole('button', { name: 'Reset to defaults' }))
+    expect(screen.getByLabelText('Connect timeout')).toHaveValue('5s')
+    expect(saveButton()).toBeEnabled()
+    await user.click(saveButton())
 
-    await waitFor(() => expect(update).toHaveBeenCalledWith('angie_proxy_next_upstream_timeout', { value: '' }))
+    await waitFor(() => expect(update).toHaveBeenCalledWith({ angie_proxy_connect_timeout: null }))
   })
 
   it('blocks saving invalid values and shows the reason', async () => {
@@ -105,7 +148,42 @@ describe('GlobalPerformance', () => {
     await user.type(connect, '5s; return 200')
 
     expect(screen.getByText('Enter a duration such as 500ms, 30s or 5m.')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
+    expect(saveButton()).toBeDisabled()
+  })
+
+  it('raising the header buffer alone stays valid because busy size is derived', async () => {
+    const user = userEvent.setup()
+    await renderLoaded()
+
+    const bs = screen.getByLabelText('Response header buffer size')
+    await user.clear(bs)
+    await user.type(bs, '64k')
+
+    expect(screen.queryByText(/must be between/)).not.toBeInTheDocument()
+    expect(saveButton()).toBeEnabled()
+  })
+
+  it('flags an incompatible busy buffer size before saving', async () => {
+    const user = userEvent.setup()
+    await renderLoaded()
+
+    const busy = screen.getByLabelText('Busy buffers size')
+    await user.type(busy, '8k')
+
+    expect(screen.getByText('Busy buffers size must be between 16k and 112k with these buffer settings.')).toBeInTheDocument()
+    expect(saveButton()).toBeDisabled()
+  })
+
+  it('flags response buffers too small for the header buffer', async () => {
+    const user = userEvent.setup()
+    await renderLoaded()
+
+    const bs = screen.getByLabelText('Response header buffer size')
+    await user.clear(bs)
+    await user.type(bs, '256k')
+
+    expect(screen.getByText(/Response buffers are too small/)).toBeInTheDocument()
+    expect(saveButton()).toBeDisabled()
   })
 
   it('serialises retry conditions in canonical order and warns on non_idempotent', async () => {
@@ -115,11 +193,11 @@ describe('GlobalPerformance', () => {
     await user.click(screen.getByRole('checkbox', { name: 'non_idempotent' }))
     await user.click(screen.getByRole('checkbox', { name: 'http_429' }))
     expect(screen.getByText(/can duplicate side effects/)).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await user.click(saveButton())
 
     await waitFor(() =>
-      expect(update).toHaveBeenCalledWith('angie_proxy_next_upstream', {
-        value: 'error timeout http_502 http_503 http_504 http_429 non_idempotent',
+      expect(update).toHaveBeenCalledWith({
+        angie_proxy_next_upstream: 'error timeout http_502 http_503 http_504 http_429 non_idempotent',
       }),
     )
   })
@@ -129,20 +207,9 @@ describe('GlobalPerformance', () => {
     await renderLoaded()
 
     await user.click(screen.getByRole('checkbox', { name: /aio threads/ }))
-    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await user.click(saveButton())
 
-    await waitFor(() => expect(update).toHaveBeenCalledWith('angie_aio_threads', { value: 'true' }))
-  })
-
-  it('reset to defaults restores default values without saving', async () => {
-    rows.current = [{ key: 'angie_proxy_connect_timeout', value: '2s' }]
-    const user = userEvent.setup()
-    await renderLoaded()
-
-    await user.click(screen.getByRole('button', { name: 'Reset to defaults' }))
-
-    expect(screen.getByLabelText('Connect timeout')).toHaveValue('5s')
-    expect(update).not.toHaveBeenCalled()
+    await waitFor(() => expect(update).toHaveBeenCalledWith({ angie_aio_threads: 'true' }))
   })
 
   it('surfaces the API error when saving fails', async () => {
@@ -153,7 +220,7 @@ describe('GlobalPerformance', () => {
     const connect = screen.getByLabelText('Connect timeout')
     await user.clear(connect)
     await user.type(connect, '9s')
-    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await user.click(saveButton())
 
     expect(await screen.findByText('nope')).toBeInTheDocument()
   })
@@ -176,6 +243,15 @@ describe('angieTuning helpers', () => {
   it('round-trips next_upstream conditions and drops unknown tokens', () => {
     expect(parseNextUpstream('timeout bogus error')).toEqual(['error', 'timeout'])
     expect(serializeNextUpstream(['http_503', 'error'])).toBe('error http_503')
+  })
+
+  it('checks the proxy buffer group like Angie', () => {
+    expect(checkBufferGroup('16k', '8 16k', null)).toBeNull()
+    expect(checkBufferGroup('64k', '8 16k', null)).toBeNull()
+    expect(checkBufferGroup('16k', '1 16k', null)?.error).toBe('bufferCount')
+    expect(checkBufferGroup('256k', '8 16k', null)?.error).toBe('buffersTooSmall')
+    expect(checkBufferGroup('64k', '8 16k', '32k')?.params).toEqual({ min: '64k', max: '112k' })
+    expect(checkBufferGroup(null, null, null)).toBeNull()
   })
 })
 

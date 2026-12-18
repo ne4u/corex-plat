@@ -607,14 +607,19 @@
         "accessLogBuffer": "Vuoto disattiva il buffering. Se impostato (ad esempio 64k), le righe di log su stdout possono arrivare con un ritardo fino a un secondo.",
         "quicBpf": "Mantiene tutti i pacchetti di una connessione QUIC su un unico worker. Richiede CAP_BPF o CAP_SYS_ADMIN sul container.",
         "quicGso": "Invii UDP più veloci per HTTP/3. Richiede il supporto di kernel e scheda di rete.",
-        "aioThreads": "Legge i file di cache in un pool di thread invece di bloccare un worker. Utile solo con cache su disco grandi."
+        "aioThreads": "Legge i file di cache in un pool di thread invece di bloccare un worker. Utile solo con cache su disco grandi.",
+        "proxyBusyBuffersSize": "Lascia vuoto per ricavare un valore valido dalle due impostazioni sopra.",
+        "omitted": "Questa direttiva è attualmente omessa (salvata vuota). Inserisci un valore oppure usa Ripristina i valori predefiniti per ripristinarla."
       },
       "errors": {
         "invalidDuration": "Inserisci una durata come 500ms, 30s o 5m.",
         "invalidSize": "Inserisci una dimensione come 16k o 1m.",
         "invalidBuffers": "Inserisci un numero e una dimensione, ad esempio 8 16k.",
         "invalidInt": "Inserisci un numero intero maggiore di 0.",
-        "invalidBacklog": "Inserisci un numero intero da 0 a 1048576."
+        "invalidBacklog": "Inserisci un numero intero da 0 a 1048576.",
+        "bufferCount": "I buffer di risposta richiedono almeno 2 buffer.",
+        "buffersTooSmall": "I buffer di risposta sono troppo piccoli: (numero - 1) x dimensione deve essere almeno {{min}}. Aggiungi buffer o aumentane la dimensione.",
+        "busyRange": "La dimensione dei buffer occupati deve essere compresa tra {{min}} e {{max}} con queste impostazioni dei buffer."
       }
     }
   },
