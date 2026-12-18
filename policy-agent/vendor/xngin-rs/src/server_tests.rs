@@ -4450,12 +4450,13 @@ async fn writer_sends_lone_messages_and_batches_in_order() {
     let (mut client, server) = tokio::io::duplex(1 << 20);
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let (stx, _srx) = tokio::sync::oneshot::channel();
+    let (_close_tx, close_rx) = tokio::sync::oneshot::channel();
     // queued before the writer starts: one batch over WRITE_BATCH
     let batch: Vec<Vec<u8>> = (0..4u8).map(|i| vec![i; 50_000]).collect();
     for m in &batch {
         tx.send(m.clone()).unwrap();
     }
-    tokio::spawn(writer(server, rx, stx));
+    tokio::spawn(writer(server, rx, stx, close_rx));
     let mut got = vec![0; 200_000];
     client.read_exact(&mut got).await.unwrap();
     assert!(got == batch.concat(), "batch bytes differ");

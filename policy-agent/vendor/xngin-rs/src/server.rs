@@ -845,6 +845,17 @@ impl<H: AgentHandler> Server<H> {
                 remove_stale_socket(path).await?;
             }
             let l = UnixListener::bind(path)?;
+            // The engine's workers connect from an unprivileged user —
+            // widen the socket so the group/user pair does not matter.
+            // Compose runs the agent as root while Angie workers are UID 101;
+            // a umask-022 socket (0755) is not writable and fails closed.
+            if !path.starts_with('\0') {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(
+                    path,
+                    std::fs::Permissions::from_mode(0o777),
+                );
+            }
             accept_loop(
                 || async { Ok(Box::new(l.accept().await?.0) as Box<dyn Io>) },
                 handler,
@@ -1040,11 +1051,31 @@ pub(crate) async fn writer<W>(
     mut wr: W,
     mut rx: mpsc::UnboundedReceiver<Vec<u8>>,
     stop: oneshot::Sender<()>,
+    mut close: oneshot::Receiver<()>,
 ) where
     W: AsyncWrite + Unpin,
 {
     let mut out = Vec::with_capacity(WRITE_BATCH);
-    while let Some(first) = rx.recv().await {
+    loop {
+        let first = tokio::select! {
+            biased;
+            msg = rx.recv() => match msg {
+                Some(m) => m,
+                None => return,
+            },
+            // Read-loop exit drops `close_tx` even when an agent-held
+            // ControlSender still owns a marshal-queue clone.
+            _ = &mut close => {
+                while let Ok(next) = rx.try_recv() {
+                    out.extend_from_slice(&next);
+                }
+                if !out.is_empty() {
+                    let _ = wr.write_all(&out).await;
+                    let _ = wr.flush().await;
+                }
+                return;
+            }
+        };
         let res = match rx.try_recv() {
             Err(_) => wr.write_all(&first).await,
             Ok(next) => {
@@ -1908,7 +1939,10 @@ pub(crate) async fn conn_with_streams<H>(
 
     let (wtx, wrx) = mpsc::unbounded_channel::<Vec<u8>>();
     let (stx, mut srx) = oneshot::channel::<()>();
-    tokio::spawn(writer(wr, wrx, stx));
+    // Dropping `close_tx` on read-loop exit shuts the writer down even
+    // when on_connect retained a ControlSender clone of `wtx`.
+    let (_close_tx, close_rx) = oneshot::channel::<()>();
+    tokio::spawn(writer(wr, wrx, stx, close_rx));
 
     // request streams and response taps have separate slots, so taps
     // never hold the slots request inspection waits for

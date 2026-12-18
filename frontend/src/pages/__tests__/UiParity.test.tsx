@@ -1,6 +1,6 @@
 /// <reference types="vitest/globals" />
 /// <reference types="@testing-library/jest-dom/vitest" />
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { vi } from 'vitest'
@@ -252,15 +252,17 @@ describe('UI parity guards', () => {
     const { container } = render(<MemoryRouter><Backends /></MemoryRouter>)
     await userEvent.click(await screen.findByRole('button', { name: 'Add Backend' }))
 
-    expect(screen.getAllByText('Upstream TLS').length).toBeGreaterThan(0)
-    const enableLabel = screen.getByText('Enable TLS to upstream servers').closest('label')!
+    const modal = screen.getByRole('heading', { name: 'Add Backend' }).closest('.fixed') as HTMLElement
+    const modalScreen = within(modal)
+    expect(modalScreen.getByRole('heading', { name: 'Upstream TLS' })).toBeInTheDocument()
+    const enableLabel = modalScreen.getByText('Enable TLS to upstream servers').closest('label')!
     fireEvent.click(enableLabel.querySelector('input')!)
-    expect(screen.getByText('Certificate verification')).toBeInTheDocument()
-    expect(screen.getByText('SNI / verification hostname')).toBeInTheDocument()
-    expect(screen.queryByText('Upstream ALPN')).not.toBeInTheDocument()
+    expect(modalScreen.getByText('Certificate verification')).toBeInTheDocument()
+    expect(modalScreen.getByText('SNI / verification hostname')).toBeInTheDocument()
+    expect(modalScreen.queryByText('Upstream ALPN')).not.toBeInTheDocument()
 
     const protocolSelect = Array.from(container.querySelectorAll('select')).find((select) => select.value === 'http')!
     fireEvent.change(protocolSelect, { target: { value: 'tcp' } })
-    expect(screen.getByText('Upstream ALPN')).toBeInTheDocument()
+    expect(modalScreen.getByText('Upstream ALPN')).toBeInTheDocument()
   })
 })
