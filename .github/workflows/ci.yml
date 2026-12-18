@@ -151,13 +151,30 @@ jobs:
         working-directory: ${{ matrix.workspace }}
         run: cargo test --workspace --locked
 
+  rust-audit:
+    name: Rust advisory audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@1.98.0
+
+      - name: Cache cargo-audit
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: mcp-gateway-rs
+          cache-targets: "false"
+
       - name: Install cargo-audit
-        if: matrix.workspace == 'mcp-gateway-rs'
-        run: cargo install cargo-audit --locked --version 0.23.0
+        run: |
+          if ! command -v cargo-audit >/dev/null 2>&1 || [ "$(cargo-audit --version)" != "cargo-audit 0.23.0" ]; then
+            cargo install cargo-audit --locked --version 0.23.0
+          fi
 
       - name: cargo audit
-        if: matrix.workspace == 'mcp-gateway-rs'
-        working-directory: ${{ matrix.workspace }}
+        working-directory: mcp-gateway-rs
         run: cargo audit --file Cargo.lock
 
   renovate-config:
@@ -389,6 +406,7 @@ jobs:
       - backend
       - frontend
       - rust
+      - rust-audit
       - renovate-config
       - install-script
       - compose-config

@@ -3,7 +3,6 @@
 import difflib
 import os
 import threading
-import time
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -192,6 +191,42 @@ def _config_status_data(db: Session) -> tuple[bool, dict[str, str], dict[str, st
     return unapplied, current, generated
 
 
+def cert_path_changes_state(db: Session, dir_swaps: list[tuple[str, str]]) -> tuple[bool, bool]:
+    """Inspect applied vs generated config after certificate directory changes.
+
+    ``dir_swaps`` is a list of ``(previous_cert_dir, new_cert_dir)`` pairs for
+    renewed certificates whose directory changed (e.g. after a domain edit).
+
+    Returns ``(needs_config_apply, can_auto_apply)``:
+    - ``needs_config_apply``: True when the currently applied ``angie.conf``
+      still references at least one ``previous_cert_dir``, meaning an Angie
+      reload alone would leave the old certificate active.
+    - ``can_auto_apply``: True when ``needs_config_apply`` is True AND no
+      unrelated config changes are staged (replacing ``previous_cert_dir/``
+      with ``new_cert_dir/`` in the applied ``angie.conf`` yields the full
+      generated ``angie.conf``, and every other config artifact matches its
+      applied state).
+    """
+    swaps: list[tuple[str, str]] = []
+    for old_dir, new_dir in dir_swaps:
+        if old_dir and new_dir and old_dir != new_dir:
+            swaps.append((old_dir.rstrip("/") + "/", new_dir.rstrip("/") + "/"))
+    if not swaps:
+        return (False, False)
+    unapplied, current, generated = _config_status_data(db)
+    applied_angie = current.get("angie.conf", "")
+    if not applied_angie or not any(old_prefix in applied_angie for old_prefix, _ in swaps):
+        return (False, False)
+    if not unapplied:
+        return (False, False)
+    if any(current[lbl] != generated[lbl] for lbl in current if lbl != "angie.conf"):
+        return (True, False)
+    patched = applied_angie
+    for old_prefix, new_prefix in swaps:
+        patched = patched.replace(old_prefix, new_prefix)
+    return (True, patched == generated.get("angie.conf", ""))
+
+
 def security_list_files_unapplied(db: Session) -> tuple[bool, bool]:
     """Return ``(security_list_unapplied, other_unapplied)``.
 
@@ -255,7 +290,7 @@ def get_max_snapshots_row(db: Session):
 def set_max_snapshots(db: Session, value: str) -> Setting:
     try:
         val = max(1, int(value))
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         raise RuntimeError("max_snapshots must be a positive integer")
     return set_setting(db, "max_snapshots", str(val))
 
@@ -333,7 +368,7 @@ def _read_generation() -> int:
     try:
         with open(path, encoding="utf-8") as fh:
             return int((fh.read() or "0").strip() or 0)
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return 0
 
 

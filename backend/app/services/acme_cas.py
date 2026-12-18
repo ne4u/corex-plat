@@ -65,9 +65,17 @@ ACME_CA_MAP = {
     },
 }
 
-# Alternate spellings acme.sh accepts for the CAs above.
+# Alternate spellings acme.sh accepts (including historical CA_NAMES entries) for the CAs above.
 _CA_ALIASES = {
+    "zerossl.com": "zerossl",
+    "letsencrypt.org": "letsencrypt",
+    "letsencrypt.org_test": "letsencrypt_test",
     "letsencrypttest": "letsencrypt_test",
+    "buypass.com": "buypass",
+    "buypass.com_test": "buypass_test",
+    "buypasstest": "buypass_test",
+    "google.com": "google",
+    "google.com_test": "google_test",
     "googletest": "google_test",
     "ssl.com": "sslcom",
     "actalis.com": "actalis",
@@ -134,6 +142,9 @@ def eab_for_ca(ca_value: str | None) -> tuple[str, str] | None:
     for short, meta in ACME_CA_MAP.items():
         if meta["url"].rstrip("/").lower() == server.rstrip("/").lower():
             wanted.add(short)
+    for alias, target in _CA_ALIASES.items():
+        if target in wanted:
+            wanted.add(alias)
     for key, creds in configured.items():
         if key.rstrip("/").lower() in wanted and isinstance(creds, dict):
             kid = creds.get("kid") or creds.get("eab_kid")

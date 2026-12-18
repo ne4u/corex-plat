@@ -13,6 +13,20 @@
             "type": "password",
             "required": true,
             "help": "Cloudflare API token with Zone:Read and Zone:Edit permissions."
+          },
+          {
+            "name": "CF_Account_ID",
+            "label": "Account ID (optional)",
+            "type": "text",
+            "required": false,
+            "help": "Optional Cloudflare Account ID for scoped API tokens."
+          },
+          {
+            "name": "CF_Zone_ID",
+            "label": "Zone ID (optional)",
+            "type": "text",
+            "required": false,
+            "help": "Optional Cloudflare Zone ID when the token cannot list all zones."
           }
         ]
       },
@@ -45,6 +59,13 @@
             "label": "Secret Access Key",
             "type": "password",
             "required": true
+          },
+          {
+            "name": "AWS_SESSION_TOKEN",
+            "label": "Session Token (optional)",
+            "type": "password",
+            "required": false,
+            "help": "Optional STS temporary session token."
           }
         ]
       },
@@ -62,6 +83,12 @@
             "label": "Secret Access Key",
             "type": "password",
             "required": true
+          },
+          {
+            "name": "aws_session_token",
+            "label": "Session Token (optional)",
+            "type": "password",
+            "required": false
           }
         ]
       }
@@ -99,16 +126,24 @@
         "code": "dns_gcloud",
         "env": [
           {
-            "name": "GCE_PROJECT",
+            "name": "CLOUDSDK_CORE_PROJECT",
             "label": "Google Cloud Project ID",
             "type": "text",
-            "required": true
+            "required": false,
+            "help": "Optional project override for gcloud; leave blank to use the active gcloud configuration."
           },
           {
-            "name": "GCE_SERVICE_ACCOUNT_FILE",
+            "name": "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE",
             "label": "Service Account JSON Path",
             "type": "text",
-            "required": true
+            "required": false,
+            "help": "Optional service account key file path for gcloud."
+          },
+          {
+            "name": "CLOUDSDK_ACTIVE_CONFIG_NAME",
+            "label": "Active Config Name (optional)",
+            "type": "text",
+            "required": false
           }
         ]
       },
@@ -128,10 +163,10 @@
       "id": "linode",
       "name": "Linode",
       "acme_sh": {
-        "code": "dns_linode",
+        "code": "dns_linode_v4",
         "env": [
           {
-            "name": "LINODE_API_KEY",
+            "name": "LINODE_V4_API_KEY",
             "label": "API Key",
             "type": "password",
             "required": true
@@ -167,6 +202,13 @@
             "label": "Username",
             "type": "text",
             "required": true
+          },
+          {
+            "name": "NAMECHEAP_SOURCEIP",
+            "label": "Source IP (optional)",
+            "type": "text",
+            "required": false,
+            "help": "Whitelisted client IP or public-IP lookup URL."
           }
         ]
       },
@@ -271,8 +313,8 @@
             "required": true
           },
           {
-            "name": "AZUREDNS_CLIENTID",
-            "label": "Client ID",
+            "name": "AZUREDNS_APPID",
+            "label": "App / Client ID",
             "type": "text",
             "required": true
           },
@@ -281,6 +323,13 @@
             "label": "Client Secret",
             "type": "password",
             "required": true
+          },
+          {
+            "name": "AZUREDNS_PRIVATEZONE",
+            "label": "Private Zone (optional)",
+            "type": "select",
+            "options": ["false", "true"],
+            "required": false
           }
         ]
       },
@@ -400,6 +449,12 @@
             "label": "API Token",
             "type": "password",
             "required": true
+          },
+          {
+            "name": "PDNS_Ttl",
+            "label": "TTL (optional)",
+            "type": "text",
+            "required": false
           }
         ]
       },
@@ -470,6 +525,12 @@
             "label": "OAuth Token",
             "type": "password",
             "required": true
+          },
+          {
+            "name": "DNSimple_ACCOUNT_ID",
+            "label": "Account ID (optional)",
+            "type": "text",
+            "required": false
           }
         ]
       },
@@ -492,7 +553,7 @@
         "code": "dns_nsone",
         "env": [
           {
-            "name": "NS1_API_KEY",
+            "name": "NS1_Key",
             "label": "API Key",
             "type": "password",
             "required": true
@@ -539,15 +600,33 @@
     },
     {
       "id": "yandex",
-      "name": "Yandex (PDD)",
+      "name": "Yandex 360",
       "acme_sh": {
-        "code": "dns_yandex",
+        "code": "dns_yandex360",
         "env": [
           {
-            "name": "PDD_Token",
-            "label": "PDD Token",
+            "name": "YANDEX360_CLIENT_ID",
+            "label": "OAuth Client ID",
+            "type": "text",
+            "required": true
+          },
+          {
+            "name": "YANDEX360_CLIENT_SECRET",
+            "label": "OAuth Client Secret",
             "type": "password",
             "required": true
+          },
+          {
+            "name": "YANDEX360_ORG_ID",
+            "label": "Organization ID (optional)",
+            "type": "text",
+            "required": false
+          },
+          {
+            "name": "YANDEX360_ACCESS_TOKEN",
+            "label": "Access Token (optional)",
+            "type": "password",
+            "required": false
           }
         ]
       },
@@ -570,13 +649,13 @@
         "code": "dns_namecom",
         "env": [
           {
-            "name": "NAMECOM_API_TOKEN",
+            "name": "Namecom_Token",
             "label": "API Token",
             "type": "password",
             "required": true
           },
           {
-            "name": "NAMECOM_USERNAME",
+            "name": "Namecom_Username",
             "label": "Username",
             "type": "text",
             "required": true
@@ -608,10 +687,18 @@
         "code": "dns_gandi_livedns",
         "env": [
           {
-            "name": "GANDI_LIVEDNS_KEY",
-            "label": "API Key",
+            "name": "GANDI_LIVEDNS_TOKEN",
+            "label": "Personal Access Token",
             "type": "password",
-            "required": true
+            "required": false,
+            "help": "Personal Access Token (recommended). Provide either this or the legacy API Key."
+          },
+          {
+            "name": "GANDI_LIVEDNS_KEY",
+            "label": "API Key (legacy)",
+            "type": "password",
+            "required": false,
+            "help": "Legacy Gandi LiveDNS API key."
           }
         ]
       },
@@ -629,15 +716,21 @@
     },
     {
       "id": "hetzner",
-      "name": "Hetzner",
+      "name": "Hetzner Cloud DNS",
       "acme_sh": {
-        "code": "dns_hetzner",
+        "code": "dns_hetznercloud",
         "env": [
           {
-            "name": "HETZNER_API_TOKEN",
+            "name": "HETZNER_TOKEN",
             "label": "API Token",
             "type": "password",
             "required": true
+          },
+          {
+            "name": "HETZNER_TTL",
+            "label": "TTL (optional)",
+            "type": "text",
+            "required": false
           }
         ]
       },

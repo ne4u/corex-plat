@@ -78,3 +78,52 @@ def test_issue_rejects_dns_without_provider(client):
     r = client.post(f"/api/v1/certificates/{cert_id}/issue")
     assert r.status_code == 400
     assert "DNS provider" in r.json()["detail"]
+
+
+def test_create_and_delete_protect_live_cert_dir_after_domain_edit(client, db, tmp_path, monkeypatch):
+    import os
+
+    from app.services import certificates
+
+    cert_root = tmp_path / "certs"
+    monkeypatch.setattr(certificates.settings, "CERT_DIR", str(cert_root))
+    monkeypatch.setattr(certificates.settings, "ACME_SH_HOME", str(cert_root / ".acme.sh"))
+
+    old_dir = cert_root / "old.example.com"
+    old_dir.mkdir(parents=True)
+    bundle = old_dir / "haproxy.pem"
+    bundle.write_text("LIVE-PEM\n")
+
+    # Cert A was issued at old.example.com, then its domain was edited to new.example.com.
+    r = client.post("/api/v1/certificates", json=_le(name="cert-a", domain="old.example.com"))
+    assert r.status_code == 200
+    cert_a = db.get(Certificate, r.json()["id"])
+    cert_a.cert_path = str(bundle)
+    cert_a.key_path = str(old_dir / "privkey.pem")
+    cert_a.chain_path = str(old_dir / "chain.pem")
+    db.commit()
+
+    assert client.put(f"/api/v1/certificates/{cert_a.id}", json={"domain": "new.example.com"}).status_code == 200
+
+    # Cert B cannot claim old.example.com while Cert A's live paths still reference it.
+    conflict = client.post("/api/v1/certificates", json=_le(name="cert-b", domain="old.example.com"))
+    assert conflict.status_code == 409
+    assert "cert-a" in conflict.json()["detail"]
+
+    # Even if a legacy record also had cert_path pointing at old.example.com and was edited
+    # to third.example.com, deleting that record must not erase Cert A's live files.
+    legacy = Certificate(
+        name="cert-legacy",
+        domain="third.example.com",
+        provider="letsencrypt",
+        acme_challenge="http",
+        cert_path=str(bundle),
+        key_path=str(old_dir / "privkey.pem"),
+        chain_path=str(old_dir / "chain.pem"),
+    )
+    db.add(legacy)
+    db.commit()
+
+    del_resp = client.delete(f"/api/v1/certificates/{legacy.id}")
+    assert del_resp.status_code == 200
+    assert os.path.exists(bundle)

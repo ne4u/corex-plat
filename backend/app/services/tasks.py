@@ -183,11 +183,16 @@ def _json_safe(value: Any) -> Any:
 
 
 def _renew_and_reload(db) -> dict[str, Any]:
-    """Renew due certificates and reload Angie when any were replaced.
+    """Renew due certificates and activate replacements in Angie.
 
-    Renewed files keep their paths, so a reload is enough; regenerating the
-    config here would also apply unrelated staged edits unattended.
+    In-place renewals keep their paths, so an Angie reload activates them
+    without touching unrelated staged config edits. When a certificate's
+    domain was edited before renewal and its directory changed, we auto-apply
+    ``angie.conf`` if and only if no unrelated config changes are staged;
+    otherwise we report that applying configuration is required.
     """
+    from .config import cert_path_changes_state, invalidate_config_status
+
     renew_result = certificates.renew_certificates(db)
     if renew_result.get("status") != "ok":
         return renew_result
@@ -201,6 +206,52 @@ def _renew_and_reload(db) -> dict[str, Any]:
         "skipped": [r["cert"] for r in skipped],
     }
     if renewed:
+        path_changed_entries = [r for r in renewed if r["result"].get("path_changed")]
+        dir_swaps = [
+            (r["result"].get("previous_cert_dir"), r["result"].get("cert_dir"))
+            for r in path_changed_entries
+            if r["result"].get("previous_cert_dir") and r["result"].get("cert_dir")
+        ]
+        needs_apply = False
+        can_auto_apply = False
+        if path_changed_entries:
+            invalidate_config_status()
+            if dir_swaps:
+                needs_apply, can_auto_apply = cert_path_changes_state(db, dir_swaps)
+
+        if needs_apply and can_auto_apply:
+            angie.write_config(db, created_by="system", comment="Auto-apply: renewed certificate path update")
+            reload_result = angie.reload_angie()
+            message = (
+                f"Renewed {len(renewed)} certificate(s); applied updated certificate path(s); "
+                f"reload: {reload_result.get('message')}"
+            )
+            if errors:
+                message += f"; failed to renew {len(errors)} certificate(s)"
+            status = "ok" if reload_result.get("status") == "ok" and not errors else "error"
+            return {"status": status, "message": message, "reload_result": reload_result, **summary}
+
+        if needs_apply and not can_auto_apply:
+            pending_apply = [r["cert"] for r in path_changed_entries]
+            reload_result = None
+            if any(r["result"].get("in_place") for r in renewed):
+                reload_result = angie.reload_angie()
+            message = (
+                f"Renewed {len(renewed)} certificate(s), but {', '.join(pending_apply)} changed path while "
+                "other unapplied config changes exist — apply configuration to activate"
+            )
+            if errors:
+                message += f"; failed to renew {len(errors)} certificate(s)"
+            out: dict[str, Any] = {
+                "status": "error",
+                "message": message,
+                "pending_apply": pending_apply,
+                **summary,
+            }
+            if reload_result is not None:
+                out["reload_result"] = reload_result
+            return out
+
         reload_result = angie.reload_angie()
         message = f"Renewed {len(renewed)} certificate(s); reload: {reload_result.get('message')}"
         if errors:
@@ -267,24 +318,32 @@ def _run_task(task: Task, db) -> None:
                 return
             cert = db.query(Certificate).filter(Certificate.id == cert_id).first()
             if cert:
-                was_in_place = certificates.certificate_files_exist(cert)
+                had_files = certificates.certificate_files_exist(cert)
                 result = certificates.generate_certificate(cert, db)
-                if result.get("status") == "ok" and was_in_place and not _is_cancelled(task.id):
-                    # The rendered config already points at these paths;
-                    # a reload makes Angie pick up the new files. A first
-                    # issue shows up as an unapplied config change instead.
-                    reload_result = angie.reload_angie()
-                    if reload_result.get("status") != "ok":
-                        result["message"] = (
-                            f"{result.get('message')}; Angie reload failed: {reload_result.get('message')}"
-                        )
+                if result.get("status") == "ok" and not _is_cancelled(task.id):
+                    if result.get("path_changed"):
+                        from .config import invalidate_config_status
+
+                        invalidate_config_status()
+                        if had_files:
+                            result["message"] = (
+                                f"{result.get('message')}; apply configuration to activate new certificate path"
+                            )
+                    elif result.get("in_place"):
+                        # The rendered config already points at these paths;
+                        # a reload makes Angie pick up the new files. A first
+                        # issue shows up as an unapplied config change instead.
+                        reload_result = angie.reload_angie()
+                        if reload_result.get("status") != "ok":
+                            result["message"] = (
+                                f"{result.get('message')}; Angie reload failed: {reload_result.get('message')}"
+                            )
                 # Check if the cert was deleted while acme.sh was running
                 if _is_cancelled(task.id):
                     _clear_cancelled(task.id)
-                    # Cert was deleted during issue — clean up orphaned files
-                    from ..services.certificates import delete_cert_files
-
-                    delete_cert_files(cert.domain or cert.name)
+                    # Cert was deleted during issue — clean up only unshared directories
+                    for storage_name in certificates.certificate_storage_names(cert, db):
+                        certificates.delete_cert_files(storage_name)
                     logger.info("Cert %s was deleted during issue; cleaned up orphaned files", cert_id)
                     return
             else:
