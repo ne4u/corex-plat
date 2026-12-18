@@ -26,6 +26,7 @@ interface SecurityRule {
   redirect_url: string | null
   redirect_code: number | null
   error_page_id: number | null
+  challenge_mode?: 'captcha' | 'pow'
   created_at: string
   updated_at: string
 }
@@ -96,6 +97,19 @@ const FIELD_GROUPS = [
     ],
   },
   {
+    labelKey: 'securityRules.fieldGroups.clientFingerprints',
+    fields: [
+      'http.request.ja4h', 'http.request.ja4t', 'http.request.h2fp', 'http.request.h3fp',
+    ],
+  },
+  {
+    labelKey: 'securityRules.fieldGroups.verifiedBots',
+    fields: [
+      'bot.verified', 'bot.matched', 'bot.verification_pending', 'bot.slug', 'bot.name',
+      'bot.category', 'bot.verification_method',
+    ],
+  },
+  {
     labelKey: 'securityRules.fieldGroups.requestFingerprint',
     fields: [
       'http.request.fingerprint', 'http.request.fingerprint.content_type',
@@ -143,6 +157,18 @@ const FIELD_GROUPS = [
   },
 ] as const
 
+// Fields that stay empty unless a Feature Flags fingerprint toggle is on.
+const FIELD_HINT_KEYS: Record<string, string> = {
+  'http.request.ja4': 'securityRules.fieldHints.ja4',
+  'http.request.ja4h': 'securityRules.fieldHints.ja4h',
+  'http.request.ja4t': 'securityRules.fieldHints.ja4t',
+  'http.request.h2fp': 'securityRules.fieldHints.h2fp',
+  'http.request.h3fp': 'securityRules.fieldHints.h2fp',
+  'bot.verified': 'securityRules.fieldHints.bot',
+  'bot.matched': 'securityRules.fieldHints.bot',
+  'bot.verification_pending': 'securityRules.fieldHints.botPending',
+}
+
 const STRING_OPS = ['=', '!=', '~', '!~', 'contains', 'starts_with', 'ends_with', 'in', 'exists']
 const INT_OPS = ['=', '!=', '>', '<', '>=', '<=', 'in']
 const BOOL_OPS = ['=', '!=', 'exists']
@@ -153,6 +179,7 @@ const BOOL_FIELDS = new Set([
   'http.request.keep_alive', 'http.request.geo_lang_mismatch',
   'http.request.geoip.timezone_mismatch',
   'crowdsec.matched',
+  'bot.verified', 'bot.matched', 'bot.verification_pending',
 ])
 
 const NUMERIC_FIELDS = new Set([
@@ -182,7 +209,11 @@ const LIST_FIELD_MAP: Record<string, { type: string; fetch: () => Promise<{ data
   'ip.geoip.asnum': { type: 'asn', fetch: securityLists.asn.list },
   'ip.geoip.country': { type: 'geo', fetch: securityLists.geo.list },
   'http.request.ja4': { type: 'ja4', fetch: securityLists.ja4.list },
+  'http.request.ja4h': { type: 'ja4', fetch: securityLists.ja4.list },
   // Pattern lists — usable by any string-typed field
+  'http.request.ja4t': { type: 'pattern', fetch: securityLists.pattern.list },
+  'http.request.h2fp': { type: 'pattern', fetch: securityLists.pattern.list },
+  'http.request.h3fp': { type: 'pattern', fetch: securityLists.pattern.list },
   'http.request.method': { type: 'pattern', fetch: securityLists.pattern.list },
   'http.request.uri.path': { type: 'pattern', fetch: securityLists.pattern.list },
   'http.request.uri': { type: 'pattern', fetch: securityLists.pattern.list },
@@ -248,6 +279,7 @@ export default function SecurityRules() {
       expression: '', action: 'block', log: true, no_log: false, status_code: null as number | null,
       redirect_url: '' as string, redirect_code: null as number | null,
       error_page_id: null as number | null,
+      challenge_mode: 'captcha' as 'captcha' | 'pow',
     }
   }
 
@@ -266,6 +298,7 @@ export default function SecurityRules() {
       status_code: r.status_code,
       redirect_url: r.redirect_url || '', redirect_code: r.redirect_code,
       error_page_id: r.error_page_id,
+      challenge_mode: r.challenge_mode ?? 'captcha',
     })
     setError('')
     setModalOpen(true)
@@ -459,6 +492,11 @@ export default function SecurityRules() {
                         r.action === 'challenge' ? 'bg-cyan-500/20 text-cyan-400' :
                         'bg-blue-500/20 text-blue-400'
                       }`}>{actionLabel(r.action)}</span>
+                      {r.action === 'challenge' && r.challenge_mode === 'pow' && (
+                        <span className="ml-1 px-1.5 py-0.5 rounded text-[10px] bg-cyan-500/10 text-cyan-300">
+                          {t('securityRules.challengeModes.powShort')}
+                        </span>
+                      )}
                     </td>
                     <td className="p-2 text-xs text-muted-foreground max-w-xs truncate" title={r.expression}>
                       <code className="text-secondary-foreground">{r.expression}</code>
@@ -598,6 +636,22 @@ export default function SecurityRules() {
           )}
 
           {/* Challenge action note */}
+          {form.action === 'challenge' && (
+            <div>
+              <label className="block text-sm text-muted-foreground mb-1">{t('securityRules.modal.challengeMode')}</label>
+              <select
+                className="input w-full"
+                value={form.challenge_mode}
+                onChange={e => setForm({ ...form, challenge_mode: e.target.value as 'captcha' | 'pow' })}
+              >
+                <option value="captcha">{t('securityRules.challengeModes.captcha')}</option>
+                <option value="pow">{t('securityRules.challengeModes.pow')}</option>
+              </select>
+              {form.challenge_mode === 'pow' && (
+                <p className="text-xs text-muted-foreground mt-1">{t('securityRules.challengeModes.powHint')}</p>
+              )}
+            </div>
+          )}
           {form.action === 'challenge' && (
             <div className="text-xs text-muted-foreground">
               <span dangerouslySetInnerHTML={{ __html: t('securityRules.challengeNote') }} />
@@ -868,7 +922,7 @@ function ExpressionBuilder({ value, onChange }: { value: string; onChange: (v: s
               >
                 {dynamicFieldGroups.map(fg => (
                   <optgroup key={fg.labelKey} label={fg.labelKey.startsWith('Risk: ') ? fg.labelKey : t(fg.labelKey)}>
-                    {fg.fields.map(f => <option key={f} value={f}>{f}</option>)}
+                    {fg.fields.map(f => <option key={f} value={f} title={FIELD_HINT_KEYS[f] ? t(FIELD_HINT_KEYS[f]) : undefined}>{f}</option>)}
                   </optgroup>
                 ))}
               </select>

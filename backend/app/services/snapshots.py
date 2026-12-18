@@ -295,3 +295,9 @@ def load_config_snapshot(db: Session, path: str | None = None) -> None:
 
     db.commit()
     _reset_sequences(db, snapshot)
+    if "verified_bots" not in snapshot:
+        # Snapshot predates verified bots: restore the shipped core pack
+        # (disabled) instead of leaving the catalog empty.
+        from .verified_bots import seed_core_pack
+
+        seed_core_pack(db)

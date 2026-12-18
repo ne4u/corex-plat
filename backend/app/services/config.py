@@ -238,9 +238,44 @@ def security_list_files_unapplied(db: Session) -> tuple[bool, bool]:
     unapplied, current, generated = _config_status_data(db)
     if not unapplied:
         return (False, False)
-    sec = any(current[lbl] != generated[lbl] for lbl in current if lbl.startswith("lists/"))
-    other = any(current[lbl] != generated[lbl] for lbl in current if not lbl.startswith("lists/"))
-    return (sec, other)
+    changed = {lbl for lbl in current if current[lbl] != generated[lbl]}
+    sec = any(lbl.startswith("lists/") for lbl in changed)
+    other = {lbl for lbl in changed if not lbl.startswith("lists/")}
+    # The bundle embeds every list's entries, so a feed refresh changes it too.
+    if "policy-agent.json" in other and _bundle_diff_is_feed_lists_only(db):
+        other.discard("policy-agent.json")
+        sec = True
+    return (sec, bool(other))
+
+
+def _bundle_diff_is_feed_lists_only(db: Session) -> bool:
+    """True when the applied and generated bundles differ only in the entries
+    of lists that a dynamic feed owns (compared unredacted, so a secret change
+    is never mistaken for a feed refresh)."""
+    import json
+
+    from ..models.models import DynamicFeed
+    from ..services.security_lists import _list_model
+
+    try:
+        applied = json.loads(_read_current_config(get_settings().POLICY_AGENT_CONFIG_PATH))
+        pending = json.loads(generate_bundle(db))
+    except (ValueError, TypeError):
+        return False
+    owned: set[str] = set()
+    for feed in db.query(DynamicFeed).all():
+        model = _list_model(feed.list_type)
+        target = db.get(model, feed.target_list_id) if model else None
+        if target is not None:
+            owned.add(f"{feed.list_type}:{target.name}")
+            if feed.list_type == "ja4":
+                owned.add(f"ja4t:{target.name}")
+    for bundle in (applied, pending):
+        lists = bundle.get("lists") if isinstance(bundle, dict) else None
+        if isinstance(lists, dict):
+            for key in owned:
+                lists.pop(key, None)
+    return applied == pending
 
 
 def _queue_and_wait(task_name: str, payload: dict, db: Session, error_detail: str):

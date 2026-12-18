@@ -1,5 +1,6 @@
 """Tests for the /security-rules API endpoints."""
 
+import pytest
 from app.models.models import NetworkList, NetworkListEntry, PatternList, SecurityRule
 
 
@@ -359,3 +360,108 @@ class TestJa4Toggle:
         stored = get_setting(db, "ja4_auto_disabled_rule_ids", "[]") or "[]"
         ids = json.loads(stored)
         assert ids == []
+
+
+class TestFingerprintToggles:
+    def _rule(self, client, name, expression):
+        resp = client.post(
+            "/api/v1/security-rules",
+            json={"name": name, "expression": expression, "action": "block"},
+        )
+        assert resp.status_code in (200, 201), resp.text
+
+    def test_each_toggle_only_disables_its_fields(self, client, db):
+        self._rule(client, "ja4-rule", 'http.request.ja4 = "t13d1516h2_abc"')
+        self._rule(client, "ja4h-rule", 'http.request.ja4h = "ge11cn04enus_abc"')
+        self._rule(client, "h2-rule", 'http.request.h2fp ~ "m,a,s,p$"')
+        self._rule(client, "h3-rule", 'http.request.h3fp ~ "m,a,s,p"')
+
+        # ja4 off must not catch ja4h via the raw-expression fallback.
+        assert client.put("/api/v1/settings/ja4_enabled", json={"value": "false"}).status_code == 200
+        by_name = {r.name: r for r in db.query(SecurityRule).all()}
+        assert by_name["ja4-rule"].enabled is False
+        assert by_name["ja4h-rule"].enabled is True
+
+        assert client.put("/api/v1/settings/h2fp_enabled", json={"value": "false"}).status_code == 200
+        db.expire_all()
+        by_name = {r.name: r for r in db.query(SecurityRule).all()}
+        assert by_name["h2-rule"].enabled is False
+        assert by_name["h3-rule"].enabled is False
+        assert by_name["ja4h-rule"].enabled is True
+
+        assert client.put("/api/v1/settings/h2fp_enabled", json={"value": "true"}).status_code == 200
+        db.expire_all()
+        by_name = {r.name: r for r in db.query(SecurityRule).all()}
+        assert by_name["h2-rule"].enabled is True
+        assert by_name["h3-rule"].enabled is True
+        assert by_name["ja4-rule"].enabled is False
+
+    def test_repeated_off_keeps_restore_list(self, client, db):
+        import json
+
+        from app.services.settings import get_setting
+
+        self._rule(client, "ja4t-rule", 'http.request.ja4t = "64240_2-4-8-1-3_1460_7"')
+        client.put("/api/v1/settings/ja4t_enabled", json={"value": "false"})
+        client.put("/api/v1/settings/ja4t_enabled", json={"value": "false"})
+        ids = json.loads(get_setting(db, "ja4t_auto_disabled_rule_ids", "[]") or "[]")
+        assert len(ids) == 1
+        client.put("/api/v1/settings/ja4t_enabled", json={"value": "true"})
+        db.expire_all()
+        rule = db.query(SecurityRule).filter(SecurityRule.name == "ja4t-rule").first()
+        assert rule.enabled is True
+
+    @pytest.mark.parametrize("first_back", ["ja4h", "h2fp"])
+    def test_rule_reading_two_captures_waits_for_both(self, client, db, first_back):
+        from app.models.models import RiskRule
+
+        expr = 'http.request.ja4h = "ge11cn04enus_abc" and not http.request.h2fp ~ "m,a,s,p$"'
+        self._rule(client, "both-rule", expr)
+        risk = RiskRule(name="both-risk", expression=expr, points=10, enabled=True, priority=0, ruleset_id=1)
+        db.add(risk)
+        db.commit()
+        rule_id, risk_id = db.query(SecurityRule).filter_by(name="both-rule").one().id, risk.id
+
+        def state():
+            db.expire_all()
+            return db.get(SecurityRule, rule_id).enabled, db.get(RiskRule, risk_id).enabled
+
+        for key in ("ja4h", "h2fp"):
+            assert client.put(f"/api/v1/settings/{key}_enabled", json={"value": "false"}).status_code == 200
+        assert state() == (False, False)
+
+        second_back = "h2fp" if first_back == "ja4h" else "ja4h"
+        client.put(f"/api/v1/settings/{first_back}_enabled", json={"value": "true"})
+        assert state() == (False, False), "the other capture is still off"
+        client.put(f"/api/v1/settings/{second_back}_enabled", json={"value": "true"})
+        assert state() == (True, True)
+
+    def test_req_fp_and_fingerprint_gate_the_same_risk_rule(self, client, db):
+        from app.models.models import RiskRule
+
+        risk = RiskRule(
+            name="fp-and-ja4t", points=5, enabled=True, priority=0, ruleset_id=1,
+            expression='http.request.fingerprint.path_depth > 30 and http.request.ja4t = "64240_2-4-8-1-3_1460_7"',
+        )
+        db.add(risk)
+        db.commit()
+        client.put("/api/v1/settings/ja4t_enabled", json={"value": "false"})
+        client.put("/api/v1/settings/api_armor_enabled", json={"value": "false"})
+        assert client.put("/api/v1/settings/req_fp_enabled", json={"value": "false"}).status_code == 200
+        client.put("/api/v1/settings/ja4t_enabled", json={"value": "true"})
+        db.expire_all()
+        assert db.get(RiskRule, risk.id).enabled is False
+        client.put("/api/v1/settings/req_fp_enabled", json={"value": "true"})
+        db.expire_all()
+        assert db.get(RiskRule, risk.id).enabled is True
+
+    def test_bot_fields_validate(self, client):
+        self._rule(client, "bot-rule", 'bot.matched and not bot.verified and bot.category = "search"')
+        self._rule(client, "bot-pending", "bot.matched and not bot.verified and not bot.verification_pending")
+
+    def test_bot_fields_allowed_in_response_rules(self, client, db):
+        from app.services.security_rules import expression_ast_is_response
+
+        self._rule(client, "bot-404", "bot.verified and http.response.status_code = 404")
+        rule = db.query(SecurityRule).filter_by(name="bot-404").one()
+        assert expression_ast_is_response(rule.expression_ast)

@@ -20,7 +20,7 @@ use xngin_rs::{AgentHandler, Request, Verdict};
 
 use crate::config::{PolicyBundle, RateLimitCfg};
 use crate::modules::armor::{Armor, ArmorData};
-use crate::modules::captcha::{Captcha, Challenge};
+use crate::modules::captcha::{Captcha, Challenge, ChallengeMode};
 
 use xngin_rs::server::ControlSender;
 
@@ -190,6 +190,9 @@ pub struct PolicyAgent {
     /// JWKS key sets for asymmetric API Armor JWT policies — agent-owned so a
     /// bundle reload keeps the warm cache (like `crowdsec`/`health`).
     pub jwks: Arc<corex_jwks::JwksCache>,
+    /// Verified-bot rDNS + Web Bot Auth key-directory caches — agent-owned
+    /// so reloads keep them warm.
+    pub bot_verifier: Arc<crate::modules::verified_bots::BotVerifier>,
     /// API discovery aggregate — agent-owned so reloads keep the inventory.
     pub discovery_core: Arc<crate::modules::armor::discovery::DiscoveryCore>,
     /// Live CONTROL channels — one per engine conn (several workers).
@@ -225,6 +228,7 @@ pub(crate) struct RuntimeBundle {
     pub(crate) page_protect: PageProtect,
     pub(crate) rules: Rules,
     pub(crate) risk: CompiledRisk,
+    pub(crate) bots: crate::modules::verified_bots::CompiledBots,
     pub(crate) rate_limits: Vec<RuntimeRateLimit>,
     pub(crate) shared: Option<SharedState>,
     pub(crate) has_waf_bypass_rules: bool,
@@ -304,7 +308,9 @@ impl PolicyAgent {
         crowdsec.reconfigure(&bundle.crowdsec);
         let jwks = crate::modules::armor::new_jwks_cache();
         let discovery_core = crate::modules::armor::discovery::new_core();
+        let bot_verifier = Arc::new(crate::modules::verified_bots::BotVerifier::from_env());
         let rt = Arc::new(RuntimeBundle {
+            bots: crate::modules::verified_bots::CompiledBots::load(&bundle.verified_bots),
             waf: Waf::load(&bundle)?,
             lists: Lists::load(&bundle),
             geoip: GeoIp::load(&bundle.geoip_dbs),
@@ -336,6 +342,7 @@ impl PolicyAgent {
             raw: Arc::new(bundle),
         });
         rt.armor.spawn_jwks_warmup();
+        bot_verifier.spawn_warmup(&rt.bots);
         Ok(Self {
             bundle: ArcSwap::from(rt),
             bundle_hash: Mutex::new(None),
@@ -345,6 +352,7 @@ impl PolicyAgent {
             limits,
             crowdsec,
             jwks,
+            bot_verifier,
             discovery_core,
             pushers,
             health,
@@ -613,6 +621,7 @@ impl PolicyAgent {
             crate::modules::state::ValkeyClient::feature_client_from_state_cfg(&bundle.state_store)
         });
         let rt = Arc::new(RuntimeBundle {
+            bots: crate::modules::verified_bots::CompiledBots::load(&bundle.verified_bots),
             waf: Waf::load_reusing(&bundle, Some(&previous.waf))?,
             lists: Lists::load(&bundle),
             geoip: GeoIp::load(&bundle.geoip_dbs),
@@ -645,6 +654,7 @@ impl PolicyAgent {
         });
         self.crowdsec.reconfigure(&rt.raw.crowdsec);
         rt.armor.spawn_jwks_warmup();
+        self.bot_verifier.spawn_warmup(&rt.bots);
         drop(previous);
         let old = self.bundle.swap(rt);
         self.xdp.apply(xdp_applied);
@@ -1436,6 +1446,9 @@ impl PolicyAgent {
         // 1.55 CrowdSec signal — LAPI/CTI lookup before risk + security rules.
         let crowdsec_hit = src_ip(req).map(|ip| self.crowdsec.lookup(ip));
 
+        // 1.58 verified bots — risk and rules read bot.*.
+        let bot_outcome = self.bot_verifier.evaluate(&rt.bots, &rt.lists, req).await;
+
         // 1.6 risk scoring — HAProxy order: geo/req_fp/armor → risk →
         //    security rules (rules can reference risk.*; risk rules
         //    read armor-derived fields).
@@ -1446,6 +1459,7 @@ impl PolicyAgent {
             risk: None,
             beacon_trusted,
             crowdsec: crowdsec_hit.as_ref(),
+            bot: bot_outcome.as_ref(),
         };
         let risk_outcome = if rt.risk.enabled() {
             Some(rt.risk.compute(req, &ctx, &rt.raw.risk, listener))
@@ -1462,6 +1476,9 @@ impl PolicyAgent {
             }
             if let Some(r) = &risk_outcome {
                 v.vars.extend(r.verdict_vars(&rt.raw.risk));
+            }
+            if let Some(b) = &bot_outcome {
+                v.vars.extend(b.verdict_vars());
             }
             // req_fp → `$xngin_req_fp` log field. Emitted at request
             // phase — the fingerprint carries no response data, so the
@@ -1531,9 +1548,12 @@ impl PolicyAgent {
                     record("rules", EvAction::Challenge, json!({"msg": "challenge"}));
                     // rule.redirect_url backs both redirect+challenge.
                     let url_override = rule.action_params.get("url").and_then(|v| v.as_str());
+                    let mode = ChallengeMode::from_param(
+                        rule.action_params.get("mode").and_then(|v| v.as_str()),
+                    );
                     match rt
                         .captcha
-                        .challenge_verdict(req, rule.id, "security", &rule.name, url_override)
+                        .challenge_verdict_mode(req, rule.id, "security", &rule.name, url_override, mode)
                         .await
                     {
                         Challenge::Solved => {
@@ -2081,6 +2101,11 @@ impl PolicyAgent {
             self.beacon_trusted(&rt, req).await
         };
         let crowdsec_hit = src_ip(req).map(|ip| self.crowdsec.lookup(ip));
+        let bot_outcome = if RuleEngine::response_rules_need_bot(&bundle.security_rules, listener) {
+            self.bot_verifier.evaluate_response(&rt.bots, &rt.lists, req).await
+        } else {
+            None
+        };
         let ctx = crate::modules::rules::RuleCtx {
             lists: &rt.lists,
             geoip: &rt.geoip,
@@ -2088,6 +2113,7 @@ impl PolicyAgent {
             risk: None,
             beacon_trusted,
             crowdsec: crowdsec_hit.as_ref(),
+            bot: bot_outcome.as_ref(),
         };
         if let Some((rule, hit)) =
             RuleEngine::evaluate_response_compiled(&rt.rules, listener, req, &ctx)
@@ -2285,6 +2311,90 @@ mod tests {
             enforce_max_body: true,
         };
         Arc::new(PolicyAgent::new(bundle, None).expect("agent"))
+    }
+
+    #[tokio::test]
+    async fn verified_bot_vars_and_spoof_rule_follow_the_bundle() {
+        let mut bundle: PolicyBundle = serde_json::from_value(json!({
+            "lists": {"network:corex_googlebot": {"name": "corex_googlebot", "kind": "network",
+                                                  "entries": ["66.249.64.0/19"]}},
+            "verified_bots": [{"slug": "googlebot", "name": "Googlebot", "category": "search",
+                               "ua_patterns": ["Googlebot"], "list_names": ["corex_googlebot"]}]
+        }))
+        .unwrap();
+        bundle.security_rules.push(crate::config::SecurityRuleCfg {
+            name: "spoofed-bot".into(),
+            enabled: true,
+            expression_ast: json!({"type":"and","children":[
+                {"type":"bool_field","field":"bot.matched"},
+                {"type":"not","child":{"type":"bool_field","field":"bot.verified"}}]}),
+            action: crate::config::RuleAction::Block,
+            status: 403,
+            ..Default::default()
+        });
+        let agent = PolicyAgent::new(bundle, None).expect("agent");
+        let var = |v: &Verdict, k: &str| {
+            v.vars.iter().find(|(n, _)| n == k).map(|(_, val)| val.clone())
+        };
+
+        let mut real = http_request();
+        real.fields
+            .insert("src-ip".into(), Value::Ipv4(Ipv4Addr::new(66, 249, 66, 1)));
+        real.headers
+            .insert("user-agent".into(), vec!["Googlebot/2.1".into()]);
+        let v = agent.handle(&real).await;
+        assert_eq!(v.action, "allow");
+        assert_eq!(var(&v, "bot_verified").as_deref(), Some("1"));
+        assert_eq!(var(&v, "bot_method").as_deref(), Some("ip_feed"));
+        assert_eq!(var(&v, "bot_slug").as_deref(), Some("googlebot"));
+
+        let mut spoof = http_request();
+        spoof
+            .headers
+            .insert("user-agent".into(), vec!["Googlebot/2.1".into()]);
+        let v = agent.handle(&spoof).await;
+        assert_eq!(v.action, "deny");
+        assert_eq!(var(&v, "bot_verified").as_deref(), Some("0"));
+
+        let v = agent.handle(&http_request()).await;
+        assert_eq!(v.action, "allow");
+        assert_eq!(var(&v, "bot_slug"), None);
+    }
+
+    #[tokio::test]
+    async fn response_rules_see_bot_fields() {
+        let mut bundle: PolicyBundle = serde_json::from_value(json!({
+            "lists": {"network:corex_googlebot": {"name": "corex_googlebot", "kind": "network",
+                                                  "entries": ["66.249.64.0/19"]}},
+            "verified_bots": [{"slug": "googlebot", "name": "Googlebot", "category": "search",
+                               "ua_patterns": ["Googlebot"], "list_names": ["corex_googlebot"]}]
+        }))
+        .unwrap();
+        bundle.security_rules.push(crate::config::SecurityRuleCfg {
+            name: "verified-bot-404".into(),
+            enabled: true,
+            expression_ast: json!({"type":"and","children":[
+                {"type":"bool_field","field":"bot.verified"},
+                {"type":"compare","field":"http.response.status_code","op":"=","value":404}]}),
+            action: crate::config::RuleAction::Block,
+            status: 410,
+            ..Default::default()
+        });
+        let agent = PolicyAgent::new(bundle, None).expect("agent");
+        let response = |ua: &str| {
+            let mut r = http_request();
+            r.msg = "http-response".into();
+            r.fields.insert("src-ip".into(), Value::Ipv4(Ipv4Addr::new(66, 249, 66, 1)));
+            r.fields.insert("status".into(), Value::Str("404".into()));
+            r.fields.insert(
+                "req-headers".into(),
+                Value::Kvl(vec![("User-Agent".into(), Value::Str(ua.into()))]),
+            );
+            r
+        };
+        let v = agent.handle(&response("Googlebot/2.1")).await;
+        assert_eq!((v.action.as_str(), v.status), ("deny", Some(410)));
+        assert_eq!(agent.handle(&response("Mozilla/5.0")).await.action, "allow");
     }
 
     #[tokio::test]

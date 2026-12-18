@@ -6,7 +6,7 @@ import {
   Activity, ArrowLeftRight, Clock, AlignJustify, LogOut,
   Menu, X, ClipboardList, Settings as SettingsIcon, AlertTriangle,
   SlidersHorizontal, ListChecks, ScanEye, Database, Wand2,
-  Bot, Search, BrickWallShield, Logs, Network, Gauge, ShieldAlert
+  Bot, Search, BrickWallShield, Logs, Network, Gauge, ShieldAlert, BadgeCheck
 } from 'lucide-react'
 import { logout as logoutApi, getConfigStatus, getConfigDiff, applyConfig, revertConfig, getTask, settings as settingsApi, auth } from '../services/api'
 import { useNotifications } from '../contexts/NotificationContext'
@@ -43,6 +43,7 @@ const navItems: NavItem[] = [
   // Security
   { to: '/security-lists', icon: ListChecks, labelKey: 'nav:items.securityLists' },
   { to: '/security-rules', icon: BrickWallShield, labelKey: 'nav:items.securityRules' },
+  { to: '/verified-bots', icon: BadgeCheck, labelKey: 'nav:items.verifiedBots' },
   { to: '/rate-limits', icon: Clock, labelKey: 'nav:items.rateLimits' },
   { to: '/waf', icon: Shield, labelKey: 'nav:items.wafSignatures' },
   { to: '/captcha', icon: Bot, labelKey: 'nav:items.captcha' },

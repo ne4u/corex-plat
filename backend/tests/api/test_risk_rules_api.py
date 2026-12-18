@@ -252,7 +252,7 @@ class TestRiskRulesAPI:
         assert resp.status_code == 200
         data = resp.json()
         assert data["created_rules"] > 0
-        assert data["created_lists"] == 4
+        assert data["created_lists"] == 5
         assert data["created_rulesets"] == 0  # default was created by fixture
         assert data["skipped"] == 1  # default ruleset already exists
 

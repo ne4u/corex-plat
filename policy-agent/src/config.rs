@@ -60,6 +60,27 @@ pub struct PolicyBundle {
     /// XDP host defense (`xdp-guard` sidecar): which bans the agent mirrors
     /// into the pinned kernel maps, and the kernel-side modes/ports it owns.
     pub xdp: XdpCfg,
+    /// Enabled verified bots / AI crawlers (VerifiedBot rows). Verification
+    /// results surface as `bot.*` rule fields — never an implicit allow.
+    pub verified_bots: Vec<VerifiedBotCfg>,
+}
+
+/// One verified-bot definition. A request is a candidate when its UA
+/// matches `ua_patterns` (or, for UA-less agents, its Signature-Agent is
+/// listed); it is verified by IP feed, forward-confirmed rDNS, or Web Bot
+/// Auth signature, in that order.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct VerifiedBotCfg {
+    pub slug: String,
+    pub name: String,
+    pub category: String,
+    pub ua_patterns: Vec<String>,
+    pub rdns_suffixes: Vec<String>,
+    /// Network list names (bundle `lists`) holding the operator IP ranges.
+    pub list_names: Vec<String>,
+    /// Allowed Signature-Agent origins (`https://host`).
+    pub signature_agents: Vec<String>,
 }
 
 /// Per-class XDP action. `Off` makes the class pass untouched, `Monitor`
@@ -287,6 +308,8 @@ pub enum ListKind {
     Ja4,
     /// TCP-SYN fingerprints (`window_options_mss_wscale`).
     Ja4t,
+    /// Regexes; a value is a member when any entry matches (unanchored).
+    Pattern,
 }
 
 /// Full parity with backend RateLimit — see

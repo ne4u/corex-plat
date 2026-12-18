@@ -22,6 +22,7 @@ pub mod rules;
 pub mod state;
 pub mod transforms;
 pub mod unique_id;
+pub mod verified_bots;
 pub mod waf;
 pub mod xdp;
 

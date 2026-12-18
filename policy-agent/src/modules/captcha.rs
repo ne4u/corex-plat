@@ -6,7 +6,8 @@
 //!     challenge rules bypass (`http-request allow` parity — the whole
 //!     remaining pipeline is skipped, WAF included).
 //!   cap:cid:<token>  — `SET <ctx> EX 120 NX`; ctx JSON
-//!     {"i","t","n","r","u"}; the redirect URL carries only ?cid=<token>
+//!     {"i","t","n","r","u"} (+ "m":"pow" for invisible PoW challenges);
+//!     the redirect URL carries only ?cid=<token>
 //!     (open-redirect hardening: the destination never leaves the server).
 //!
 //! A failed store yields an empty cid; the challenge page then renders
@@ -93,12 +94,9 @@ impl Captcha {
         rule_name: &str,
         request_id: &str,
         redirect_url: &str,
+        mode: ChallengeMode,
     ) -> String {
-        let ctx = serde_json::json!({
-            "i": rule_id, "t": rule_type, "n": rule_name,
-            "r": request_id, "u": redirect_url,
-        })
-        .to_string();
+        let ctx = ctx_json(rule_id, rule_type, rule_name, request_id, redirect_url, mode);
         let token = random_token();
         let key = format!("cap:cid:{token}");
         let ok = match self.valkey.as_ref() {
@@ -125,6 +123,22 @@ impl Captcha {
         rule_name: &str,
         url_override: Option<&str>,
     ) -> Challenge {
+        self.challenge_verdict_mode(req, rule_id, rule_type, rule_name, url_override, ChallengeMode::Captcha)
+            .await
+    }
+
+    /// `challenge_verdict` with an explicit page mode; pow stores `"m":"pow"`
+    /// in the cid context and the backend renders the invisible PoW page.
+    /// Solving either mode mints the same `_cv`, so the exemption is shared.
+    pub async fn challenge_verdict_mode(
+        &self,
+        req: &Request,
+        rule_id: i64,
+        rule_type: &str,
+        rule_name: &str,
+        url_override: Option<&str>,
+        mode: ChallengeMode,
+    ) -> Challenge {
         if self.cv_valid(req).await {
             // captcha_cookie_valid → http-request allow parity.
             return Challenge::Solved;
@@ -139,7 +153,7 @@ impl Captcha {
         let redirect_to = format!("{scheme}://{host}{pathq}");
         let request_id = req.get("request-id").unwrap_or("");
         let cid = self
-            .store_ctx(rule_id, rule_type, rule_name, request_id, &redirect_to)
+            .store_ctx(rule_id, rule_type, rule_name, request_id, &redirect_to, mode)
             .await;
         // redirect_url override — `rule.redirect_url or CHALLENGE_URL` parity.
         let base = url_override
@@ -170,6 +184,45 @@ pub enum Challenge {
     Solved,
     /// 302 redirect to the challenge page (carries ?cid=<token>).
     Verdict(Box<Verdict>),
+}
+
+/// Which page the backend renders for a cid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ChallengeMode {
+    /// The configured CAPTCHA provider's widget.
+    #[default]
+    Captcha,
+    /// Invisible proof-of-work (Cap solved headless, auto-submitted).
+    Pow,
+}
+
+impl ChallengeMode {
+    /// Security-rule `action_params.mode`; anything but "pow" is captcha.
+    pub fn from_param(v: Option<&str>) -> Self {
+        match v {
+            Some("pow") => Self::Pow,
+            _ => Self::Captcha,
+        }
+    }
+}
+
+/// cid context JSON — captcha mode keeps the original five keys exactly.
+fn ctx_json(
+    rule_id: i64,
+    rule_type: &str,
+    rule_name: &str,
+    request_id: &str,
+    redirect_url: &str,
+    mode: ChallengeMode,
+) -> String {
+    let mut ctx = serde_json::json!({
+        "i": rule_id, "t": rule_type, "n": rule_name,
+        "r": request_id, "u": redirect_url,
+    });
+    if mode == ChallengeMode::Pow {
+        ctx["m"] = "pow".into();
+    }
+    ctx.to_string()
 }
 
 /// 16 random bytes → 32 lowercase hex chars (/dev/urandom via getrandom
@@ -207,4 +260,29 @@ fn header_last(req: &Request, name: &str) -> String {
         .and_then(|v| v.last())
         .cloned()
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ctx_json_adds_mode_only_for_pow() {
+        let captcha: serde_json::Value =
+            serde_json::from_str(&ctx_json(7, "security", "r", "rid", "https://h/p", ChallengeMode::Captcha)).unwrap();
+        assert_eq!(captcha.as_object().unwrap().len(), 5);
+        assert!(captcha.get("m").is_none());
+        let pow: serde_json::Value =
+            serde_json::from_str(&ctx_json(7, "security", "r", "rid", "https://h/p", ChallengeMode::Pow)).unwrap();
+        assert_eq!(pow["m"], "pow");
+        assert_eq!(pow["i"], 7);
+    }
+
+    #[test]
+    fn mode_from_param() {
+        assert_eq!(ChallengeMode::from_param(Some("pow")), ChallengeMode::Pow);
+        assert_eq!(ChallengeMode::from_param(Some("captcha")), ChallengeMode::Captcha);
+        assert_eq!(ChallengeMode::from_param(Some("POW")), ChallengeMode::Captcha);
+        assert_eq!(ChallengeMode::from_param(None), ChallengeMode::Captcha);
+    }
 }

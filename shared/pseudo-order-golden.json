@@ -1,0 +1,424 @@
+{
+  "description": "UA vs h2/h3 pseudo-header-order mismatch risk rules (risk_scoring._pseudo_order_mismatch_rules). Each case lists the rule families expected to match. Regenerate when the seeded rules change.",
+  "rules": {
+    "Chromium": {
+      "type": "and",
+      "children": [
+        {
+          "type": "compare",
+          "field": "http.request.user_agent",
+          "op": "~",
+          "value": "(Chrome|Chromium|Edg)/"
+        },
+        {
+          "type": "not",
+          "child": {
+            "type": "compare",
+            "field": "http.request.user_agent",
+            "op": "~",
+            "value": "CriOS|FxiOS|EdgiOS"
+          }
+        },
+        {
+          "type": "or",
+          "children": [
+            {
+              "type": "and",
+              "children": [
+                {
+                  "type": "compare",
+                  "field": "http.request.h2fp",
+                  "op": "~",
+                  "value": "."
+                },
+                {
+                  "type": "not",
+                  "child": {
+                    "type": "compare",
+                    "field": "http.request.h2fp",
+                    "op": "~",
+                    "value": "[|]m,a,s,p$"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "and",
+              "children": [
+                {
+                  "type": "compare",
+                  "field": "http.request.h3fp",
+                  "op": "~",
+                  "value": "."
+                },
+                {
+                  "type": "not",
+                  "child": {
+                    "type": "compare",
+                    "field": "http.request.h3fp",
+                    "op": "~",
+                    "value": "[|]m,a,s,p[|][^|]*$"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "Firefox": {
+      "type": "and",
+      "children": [
+        {
+          "type": "compare",
+          "field": "http.request.user_agent",
+          "op": "~",
+          "value": "Firefox/"
+        },
+        {
+          "type": "not",
+          "child": {
+            "type": "compare",
+            "field": "http.request.user_agent",
+            "op": "~",
+            "value": "FxiOS|Seamonkey"
+          }
+        },
+        {
+          "type": "or",
+          "children": [
+            {
+              "type": "and",
+              "children": [
+                {
+                  "type": "compare",
+                  "field": "http.request.h2fp",
+                  "op": "~",
+                  "value": "."
+                },
+                {
+                  "type": "not",
+                  "child": {
+                    "type": "compare",
+                    "field": "http.request.h2fp",
+                    "op": "~",
+                    "value": "[|]m,p,a,s$"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "and",
+              "children": [
+                {
+                  "type": "compare",
+                  "field": "http.request.h3fp",
+                  "op": "~",
+                  "value": "."
+                },
+                {
+                  "type": "not",
+                  "child": {
+                    "type": "compare",
+                    "field": "http.request.h3fp",
+                    "op": "~",
+                    "value": "[|]m,p,a,s[|][^|]*$"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "Safari": {
+      "type": "and",
+      "children": [
+        {
+          "type": "compare",
+          "field": "http.request.user_agent",
+          "op": "~",
+          "value": "Version/[0-9.]+ .*Safari/"
+        },
+        {
+          "type": "not",
+          "child": {
+            "type": "compare",
+            "field": "http.request.user_agent",
+            "op": "~",
+            "value": "Chrome|Chromium|CriOS|FxiOS|EdgiOS|Edg/|OPR/|Android"
+          }
+        },
+        {
+          "type": "or",
+          "children": [
+            {
+              "type": "and",
+              "children": [
+                {
+                  "type": "compare",
+                  "field": "http.request.h2fp",
+                  "op": "~",
+                  "value": "."
+                },
+                {
+                  "type": "not",
+                  "child": {
+                    "type": "compare",
+                    "field": "http.request.h2fp",
+                    "op": "~",
+                    "value": "[|]m,s,p,a$"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "and",
+              "children": [
+                {
+                  "type": "compare",
+                  "field": "http.request.h3fp",
+                  "op": "~",
+                  "value": "."
+                },
+                {
+                  "type": "not",
+                  "child": {
+                    "type": "compare",
+                    "field": "http.request.h3fp",
+                    "op": "~",
+                    "value": "[|]m,s,p,a[|][^|]*$"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "iOS Chrome": {
+      "type": "and",
+      "children": [
+        {
+          "type": "compare",
+          "field": "http.request.user_agent",
+          "op": "~",
+          "value": "CriOS/"
+        },
+        {
+          "type": "or",
+          "children": [
+            {
+              "type": "and",
+              "children": [
+                {
+                  "type": "compare",
+                  "field": "http.request.h2fp",
+                  "op": "~",
+                  "value": "."
+                },
+                {
+                  "type": "not",
+                  "child": {
+                    "type": "compare",
+                    "field": "http.request.h2fp",
+                    "op": "~",
+                    "value": "[|]m,s,a,p$"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "and",
+              "children": [
+                {
+                  "type": "compare",
+                  "field": "http.request.h3fp",
+                  "op": "~",
+                  "value": "."
+                },
+                {
+                  "type": "not",
+                  "child": {
+                    "type": "compare",
+                    "field": "http.request.h3fp",
+                    "op": "~",
+                    "value": "[|]m,s,a,p[|][^|]*$"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "curl": {
+      "type": "and",
+      "children": [
+        {
+          "type": "compare",
+          "field": "http.request.user_agent",
+          "op": "~",
+          "value": "^curl/|nghttp2/"
+        },
+        {
+          "type": "or",
+          "children": [
+            {
+              "type": "and",
+              "children": [
+                {
+                  "type": "compare",
+                  "field": "http.request.h2fp",
+                  "op": "~",
+                  "value": "."
+                },
+                {
+                  "type": "not",
+                  "child": {
+                    "type": "compare",
+                    "field": "http.request.h2fp",
+                    "op": "~",
+                    "value": "[|]m,p,s,a$"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "and",
+              "children": [
+                {
+                  "type": "compare",
+                  "field": "http.request.h3fp",
+                  "op": "~",
+                  "value": "."
+                },
+                {
+                  "type": "not",
+                  "child": {
+                    "type": "compare",
+                    "field": "http.request.h3fp",
+                    "op": "~",
+                    "value": "[|]m,p,s,a[|][^|]*$"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "cases": [
+    {
+      "name": "chrome h2 real",
+      "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+      "h2fp": "1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p",
+      "h3fp": "",
+      "matches": []
+    },
+    {
+      "name": "chrome h2 spoofed by curl order",
+      "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+      "h2fp": "1:65536;2:0;4:6291456;6:262144|15663105|0|m,p,s,a",
+      "h3fp": "",
+      "matches": [
+        "Chromium"
+      ]
+    },
+    {
+      "name": "chrome h3 real",
+      "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+      "h2fp": "",
+      "h3fp": "1:65536;6:262144;GREASE|4,GREASE|0,2,3|0:0:0:1:2:3:0:0|m,a,s,p|all",
+      "matches": []
+    },
+    {
+      "name": "chrome h3 spoofed",
+      "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+      "h2fp": "",
+      "h3fp": "1:65536;6:262144;GREASE|4,GREASE|0,2,3|0:0:0:1:2:3:0:0|m,s,p,a|all",
+      "matches": [
+        "Chromium"
+      ]
+    },
+    {
+      "name": "chrome http1 unscored",
+      "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+      "h2fp": "",
+      "h3fp": "",
+      "matches": []
+    },
+    {
+      "name": "edge real",
+      "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0",
+      "h2fp": "1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p",
+      "h3fp": "",
+      "matches": []
+    },
+    {
+      "name": "firefox real",
+      "user_agent": "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0",
+      "h2fp": "1:65536;2:0;4:6291456;6:262144|15663105|0|m,p,a,s",
+      "h3fp": "",
+      "matches": []
+    },
+    {
+      "name": "firefox spoofed",
+      "user_agent": "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0",
+      "h2fp": "1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p",
+      "h3fp": "",
+      "matches": [
+        "Firefox"
+      ]
+    },
+    {
+      "name": "safari real",
+      "user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15",
+      "h2fp": "1:65536;2:0;4:6291456;6:262144|15663105|0|m,s,p,a",
+      "h3fp": "",
+      "matches": []
+    },
+    {
+      "name": "safari spoofed",
+      "user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15",
+      "h2fp": "1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p",
+      "h3fp": "",
+      "matches": [
+        "Safari"
+      ]
+    },
+    {
+      "name": "ios chrome real",
+      "user_agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/131.0.6778.73 Mobile/15E148 Safari/604.1",
+      "h2fp": "1:65536;2:0;4:6291456;6:262144|15663105|0|m,s,a,p",
+      "h3fp": "",
+      "matches": []
+    },
+    {
+      "name": "ios chrome spoofed",
+      "user_agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/131.0.6778.73 Mobile/15E148 Safari/604.1",
+      "h2fp": "1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p",
+      "h3fp": "",
+      "matches": [
+        "iOS Chrome"
+      ]
+    },
+    {
+      "name": "curl real",
+      "user_agent": "curl/8.11.0",
+      "h2fp": "1:65536;2:0;4:6291456;6:262144|15663105|0|m,p,s,a",
+      "h3fp": "",
+      "matches": []
+    },
+    {
+      "name": "curl spoofed",
+      "user_agent": "curl/8.11.0",
+      "h2fp": "1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p",
+      "h3fp": "",
+      "matches": [
+        "curl"
+      ]
+    }
+  ]
+}

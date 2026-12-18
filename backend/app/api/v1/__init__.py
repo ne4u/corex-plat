@@ -31,6 +31,7 @@ from .system import router as system_router
 from .tasks import router as tasks_router
 from .users import router as users_router
 from .vector import router as vector_router
+from .verified_bots import router as verified_bots_router
 from .waf import router as waf_router
 from .xdp import router as xdp_router
 
@@ -56,6 +57,7 @@ def build_v1_router() -> APIRouter:
     router.include_router(headers_router)
     router.include_router(listeners_router)
     router.include_router(vector_router)
+    router.include_router(verified_bots_router)
     router.include_router(page_protect_router)
     router.include_router(rate_limits_router)
     router.include_router(redirects_router)

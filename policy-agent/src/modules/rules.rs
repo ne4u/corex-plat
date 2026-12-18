@@ -58,6 +58,9 @@ pub struct RuleCtx<'a> {
     pub beacon_trusted: bool,
     /// CrowdSec LAPI/CTI signal — annotated before risk/security rules.
     pub crowdsec: Option<&'a crate::modules::crowdsec::CrowdsecHit>,
+    /// Verified-bot claim + verification result; `None` when the request
+    /// claimed no enabled bot.
+    pub bot: Option<&'a crate::modules::verified_bots::BotOutcome>,
 }
 
 /// Resolved field value — typed to match the Python evaluator's
@@ -316,6 +319,17 @@ impl RuleEngine {
         })
     }
 
+    /// Response-phase rules that read `bot.*` — bot verification is
+    /// re-read from the caches only when one is in scope.
+    pub fn response_rules_need_bot(rules: &[SecurityRuleCfg], listener_id: Option<i64>) -> bool {
+        rules.iter().any(|r| {
+            r.enabled
+                && in_scope(r, listener_id)
+                && ast_is_response(&r.expression_ast)
+                && ast_any_field(&r.expression_ast, &|f| f.starts_with("bot."))
+        })
+    }
+
     pub fn evaluate_response_compiled<'a>(
         compiled: &'a Rules,
         listener_id: Option<i64>,
@@ -397,16 +411,18 @@ pub fn ast_is_response(ast: &Json) -> bool {
 }
 
 fn ast_references_field(ast: &Json, field: &str) -> bool {
+    ast_any_field(ast, &|f| f == field)
+}
+
+fn ast_any_field(ast: &Json, pred: &dyn Fn(&str) -> bool) -> bool {
     let t = ast.get("type").and_then(Json::as_str).unwrap_or("");
     match t {
         "and" | "or" => ast
             .get("children")
             .and_then(Json::as_array)
-            .is_some_and(|c| c.iter().any(|n| ast_references_field(n, field))),
-        "not" => ast
-            .get("child")
-            .is_some_and(|c| ast_references_field(c, field)),
-        _ => ast.get("field").and_then(Json::as_str) == Some(field),
+            .is_some_and(|c| c.iter().any(|n| ast_any_field(n, pred))),
+        "not" => ast.get("child").is_some_and(|c| ast_any_field(c, pred)),
+        _ => ast.get("field").and_then(Json::as_str).is_some_and(pred),
     }
 }
 
@@ -1016,8 +1032,11 @@ fn in_list(list_type: &str, list_name: &str, actual: &Val, req: &Request, ctx: &
             .ok()
             .is_some_and(|n| ctx.lists.asn_in(list_name, n)),
         "geo" | "country" => ctx.lists.geo_in(list_name, &s),
-        "ja4" => ctx.lists.ja4_in(list_name, &s),
+        // JA4 lists ship their JA4T rows as a separate `ja4t` kind under
+        // the same name, so `http.request.ja4t in $ja4:x` checks both.
+        "ja4" => ctx.lists.ja4_in(list_name, &s) || ctx.lists.ja4t_in(list_name, &s),
         "ja4t" => ctx.lists.ja4t_in(list_name, &s),
+        "pattern" => ctx.lists.pattern_in(list_name, &s),
         _ => false,
     }
 }
@@ -1074,6 +1093,9 @@ fn resolve(field: &str, req: &Request, ctx: &RuleCtx<'_>, response: bool) -> Opt
         "http.request.alpn" => req.get("alpn").map(|s| Val::S(s.into())),
         "http.request.ja4" => req.get("ja4").map(|s| Val::S(s.into())),
         "http.request.ja4t" => req.get("ja4t").map(|s| Val::S(s.into())),
+        "http.request.ja4h" => req.get("ja4h").map(|s| Val::S(s.into())),
+        "http.request.h2fp" => req.get("h2-fp").map(|s| Val::S(s.into())),
+        "http.request.h3fp" => req.get("h3-fp").map(|s| Val::S(s.into())),
 
         // Connection metadata derivable without the risk module
         "http.request.hour" => Some(Val::I(
@@ -1157,6 +1179,17 @@ fn resolve(field: &str, req: &Request, ctx: &RuleCtx<'_>, response: bool) -> Opt
             ctx.crowdsec
                 .map(|c| c.score_source.clone())
                 .unwrap_or_else(|| "none".into()),
+        )),
+        "bot.matched" => Some(Val::B(ctx.bot.is_some())),
+        "bot.verified" => Some(Val::B(ctx.bot.is_some_and(|b| b.verified()))),
+        "bot.verification_pending" => Some(Val::B(ctx.bot.is_some_and(|b| b.pending))),
+        "bot.slug" => Some(Val::S(ctx.bot.map(|b| b.slug.clone()).unwrap_or_default())),
+        "bot.name" => Some(Val::S(ctx.bot.map(|b| b.name.clone()).unwrap_or_default())),
+        "bot.category" => Some(Val::S(
+            ctx.bot.map(|b| b.category.clone()).unwrap_or_default(),
+        )),
+        "bot.verification_method" => Some(Val::S(
+            ctx.bot.map(|b| b.method_str().to_string()).unwrap_or_default(),
         )),
 
         // risk.<slug>.<what> + default aliases — populated by the risk
@@ -1538,7 +1571,7 @@ mod tests {
     #[test]
     fn compare_ops() {
         let (lists, geo) = ctx();
-        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None };
+        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None, bot: None };
         let r = req(
             &[
                 ("method", Value::Str("POST".into())),
@@ -1561,7 +1594,7 @@ mod tests {
     #[test]
     fn missing_field_negation_semantics() {
         let (lists, geo) = ctx();
-        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None };
+        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None, bot: None };
         let r = req(&[], &[]);
         let t = |node| eval_prepared(&node, &r, &c, false);
         // Python evaluate_leaf: missing field + `!=` → true, `=` → false.
@@ -1571,12 +1604,68 @@ mod tests {
         assert!(t(json!({"type":"compare","field":"http.request.ja4","op":"=","value":"x","negated":true})));
         assert!(!t(json!({"type":"exists","field":"http.request.ja4"})));
         assert!(t(json!({"type":"exists","field":"http.request.ja4","negated":true})));
+        for f in ["http.request.ja4h", "http.request.ja4t", "http.request.h2fp", "http.request.h3fp"] {
+            assert!(!t(json!({"type":"exists","field":f})));
+            assert!(t(json!({"type":"compare","field":f,"op":"!=","value":"x"})));
+        }
+    }
+
+    /// Seeded UA vs pseudo-header-order risk rules — same ASTs and cases the
+    /// backend asserts in test_pseudo_order_rules.py.
+    #[test]
+    fn pseudo_order_golden_parity() {
+        let golden: Json =
+            serde_json::from_str(include_str!("../../../shared/pseudo-order-golden.json")).unwrap();
+        let (lists, geo) = ctx();
+        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None, bot: None };
+        let rules = golden["rules"].as_object().unwrap();
+        for case in golden["cases"].as_array().unwrap() {
+            let mut fields = Vec::new();
+            for (key, notify) in [("h2fp", "h2-fp"), ("h3fp", "h3-fp")] {
+                let v = case[key].as_str().unwrap();
+                if !v.is_empty() {
+                    fields.push((notify, Value::Str(v.into())));
+                }
+            }
+            let r = req(&fields, &[("user-agent", case["user_agent"].as_str().unwrap())]);
+            let mut hits: Vec<&str> = rules
+                .iter()
+                .filter(|(_, ast)| eval_prepared(ast, &r, &c, false))
+                .map(|(name, _)| name.as_str())
+                .collect();
+            hits.sort_unstable();
+            let mut want: Vec<&str> =
+                case["matches"].as_array().unwrap().iter().map(|m| m.as_str().unwrap()).collect();
+            want.sort_unstable();
+            assert_eq!(hits, want, "case {}", case["name"]);
+        }
+    }
+
+    #[test]
+    fn xngin_fingerprint_fields_read_notify_keys() {
+        let (lists, geo) = ctx();
+        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None, bot: None };
+        let r = req(
+            &[
+                ("ja4h", Value::Str("ge11cn04enus_abc".into())),
+                ("ja4t", Value::Str("64240_2-4-8-1-3_1460_7".into())),
+                ("h2-fp", Value::Str("1:65536;4:6291456|15663105|0|m,a,s,p".into())),
+                ("h3-fp", Value::Str("1:65536|4|0,2,3|0:0:0:1:2:3:0:0|m,s,p,a|all".into())),
+            ],
+            &[],
+        );
+        let t = |node| eval_prepared(&node, &r, &c, false);
+        assert!(t(json!({"type":"compare","field":"http.request.ja4h","op":"starts_with","value":"ge11"})));
+        assert!(t(json!({"type":"compare","field":"http.request.ja4t","op":"=","value":"64240_2-4-8-1-3_1460_7"})));
+        assert!(t(json!({"type":"compare","field":"http.request.h2fp","op":"~","value":"\\|m,a,s,p$"})));
+        assert!(t(json!({"type":"compare","field":"http.request.h3fp","op":"~","value":"\\|m,s,p,a\\|[^|]*$"})));
+        assert!(!t(json!({"type":"compare","field":"http.request.h3fp","op":"~","value":"\\|m,a,s,p\\|[^|]*$"})));
     }
 
     #[test]
     fn bool_and_int_expected() {
         let (lists, geo) = ctx();
-        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None };
+        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None, bot: None };
         let r = req(&[
             ("scheme", Value::Str("https".into())),
             ("tls", Value::Bool(true)),
@@ -1591,7 +1680,7 @@ mod tests {
     #[test]
     fn composite_nodes() {
         let (lists, geo) = ctx();
-        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None };
+        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None, bot: None };
         let r = req(&[("method", Value::Str("GET".into()))], &[]);
         let t = |node| eval_prepared(&node, &r, &c, false);
         assert!(t(json!({"type":"and","children":[
@@ -1619,19 +1708,25 @@ mod tests {
         let bundle: crate::config::PolicyBundle = serde_json::from_value(json!({"lists": {
             "asn:cloud": {"kind": "asn", "name": "cloud", "entries": ["AS16509", "AS15169"]},
             "ja4:bad": {"kind": "ja4", "name": "bad", "entries": ["t13d190900_9dc949149365_97f8aa674fd9"]},
+            "ja4t:bad": {"kind": "ja4t", "name": "bad", "entries": ["64240_2-4-8-1-3_1460_7"]},
             "network:cloud": {"kind": "network", "name": "cloud", "entries": ["3.5.140.0/22"]},
+            "pattern:h2": {"kind": "pattern", "name": "h2", "entries": ["(?<=x)bad", "^1:65536;"]},
         }}))
         .unwrap();
         let lists = Lists::load(&bundle);
         let geo = GeoIp::load(&Default::default());
-        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None };
+        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None, bot: None };
         let r = req(
             &[
                 ("ja4", Value::Str("t13d190900_9dc949149365_97f8aa674fd9".into())),
+                ("ja4t", Value::Str("64240_2-4-8-1-3_1460_7".into())),
                 ("src-ip", Value::Ipv4(Ipv4Addr::new(3, 5, 141, 7))),
+                ("h2-fp", Value::Str("1:65536;2:0;4:6291456|15663105|0|m,a,s,p".into())),
             ],
             &[],
         );
+        // JA4T rows of a `$ja4:` list ship as the `ja4t` kind under the same name.
+        assert!(in_list("ja4", "bad", &Val::S("64240_2-4-8-1-3_1460_7".into()), &r, &c));
         assert!(in_list("asn", "cloud", &Val::I(16509), &r, &c));
         assert!(in_list("asn", "cloud", &Val::S("AS15169".into()), &r, &c));
         assert!(!in_list("asn", "cloud", &Val::I(14061), &r, &c));
@@ -1641,12 +1736,17 @@ mod tests {
         assert!(t(json!({"type":"in_list","field":"http.request.ja4","list_type":"ja4","list_name":"bad"})));
         assert!(!t(json!({"type":"in_list","field":"http.request.ja4","list_type":"ja4","list_name":"bad","negated":true})));
         assert!(t(json!({"type":"in_list","field":"ip.src","list_type":"network","list_name":"cloud"})));
+        // An entry Rust's regex can't compile drops itself; the rest still match.
+        assert!(in_list("pattern", "h2", &Val::S("1:65536;2:0".into()), &r, &c));
+        assert!(!in_list("pattern", "h2", &Val::S("2:0;1:65536;".into()), &r, &c));
+        assert!(t(json!({"type":"in_list","field":"http.request.h2fp","list_type":"pattern","list_name":"h2"})));
+        assert!(!t(json!({"type":"in_list","field":"http.request.h2fp","list_type":"pattern","list_name":"h2","negated":true})));
     }
 
     #[test]
     fn in_net_and_src() {
         let (lists, geo) = ctx();
-        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None };
+        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None, bot: None };
         let r = req(&[("src-ip", Value::Ipv4(Ipv4Addr::new(10, 1, 2, 3)))], &[]);
         let t = |node| eval_prepared(&node, &r, &c, false);
         assert!(t(json!({"type":"compare","field":"ip.src","op":"in_net","value":"10.0.0.0/8"})));
@@ -1655,9 +1755,36 @@ mod tests {
     }
 
     #[test]
+    fn bot_fields_resolve_from_outcome() {
+        use crate::modules::verified_bots::{BotOutcome, VerifyMethod};
+        let (lists, geo) = ctx();
+        let r = req(&[], &[]);
+        let none = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None, bot: None };
+        assert!(!eval_prepared(&json!({"type":"bool_field","field":"bot.matched"}), &r, &none, false));
+        assert!(!eval_prepared(&json!({"type":"bool_field","field":"bot.verified"}), &r, &none, false));
+        let spoof = BotOutcome { slug: "googlebot".into(), name: "Googlebot".into(), category: "search".into(), method: None, pending: false };
+        let c = RuleCtx { bot: Some(&spoof), ..none };
+        let failed = json!({"type":"and","children":[
+            {"type":"bool_field","field":"bot.matched"},
+            {"type":"not","child":{"type":"bool_field","field":"bot.verified"}},
+            {"type":"not","child":{"type":"bool_field","field":"bot.verification_pending"}}]});
+        assert!(eval_prepared(&failed, &r, &c, false));
+        let pending = BotOutcome { pending: true, ..spoof.clone() };
+        let p = RuleCtx { bot: Some(&pending), ..c };
+        assert!(!eval_prepared(&failed, &r, &p, false));
+        assert!(eval_prepared(&json!({"type":"bool_field","field":"bot.verification_pending"}), &r, &p, false));
+        let real = BotOutcome { method: Some(VerifyMethod::Rdns), ..spoof.clone() };
+        let c = RuleCtx { bot: Some(&real), ..c };
+        assert!(eval_prepared(&json!({"type":"bool_field","field":"bot.verified"}), &r, &c, false));
+        assert!(eval_prepared(&json!({"type":"compare","field":"bot.verification_method","op":"=","value":"rdns"}), &r, &c, false));
+        assert!(eval_prepared(&json!({"type":"compare","field":"bot.slug","op":"=","value":"googlebot"}), &r, &c, false));
+        assert!(eval_prepared(&json!({"type":"compare","field":"bot.category","op":"=","value":"search"}), &r, &c, false));
+    }
+
+    #[test]
     fn rule_first_match_and_scope() {
         let (lists, geo) = ctx();
-        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None };
+        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None, bot: None };
         let r = req(&[("method", Value::Str("POST".into()))], &[]);
         let rules = vec![
             SecurityRuleCfg {
@@ -1710,6 +1837,7 @@ mod tests {
             risk: None,
             beacon_trusted: false,
             crowdsec: None,
+            bot: None,
         };
 
         // Case-insensitive header lookup
@@ -1767,6 +1895,7 @@ mod tests {
             risk: None,
             beacon_trusted: false,
             crowdsec: None,
+            bot: None,
         };
         let r = req(
             &[
@@ -1815,6 +1944,7 @@ mod tests {
             risk: None,
             beacon_trusted: false,
             crowdsec: None,
+            bot: None,
         };
         let r = req(&[("method", Value::Str("GET".into()))], &[]);
         for node in [

@@ -421,6 +421,12 @@ SKIP_SETTING_KEYS: set[str] = {
     # Runtime state: auto-disabled rule IDs (set when ja4/req_fp toggled off)
     "ja4_auto_disabled_rule_ids",
     "ja4_risk_auto_disabled_rule_ids",
+    "ja4h_auto_disabled_rule_ids",
+    "ja4h_risk_auto_disabled_rule_ids",
+    "ja4t_auto_disabled_rule_ids",
+    "ja4t_risk_auto_disabled_rule_ids",
+    "h2fp_auto_disabled_rule_ids",
+    "h2fp_risk_auto_disabled_rule_ids",
     "risk_auto_disabled_rule_ids",
     # Runtime config: internal sampler intervals (not user-facing)
     "api_armor_profiler_interval",

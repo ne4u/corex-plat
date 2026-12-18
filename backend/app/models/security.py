@@ -176,6 +176,8 @@ class SecurityRule(Base):
     redirect_url = Column(String, nullable=True)  # URL for redirect action
     redirect_code = Column(Integer, nullable=True)  # HTTP status code for redirect (default 302)
     error_page_id = Column(Integer, nullable=True)  # FK to custom_error_pages for custom_response action
+    # challenge action page: "captcha" (configured provider) | "pow" (invisible Cap proof-of-work)
+    challenge_mode = Column(String, nullable=False, default="captcha", server_default="captcha")
     created_at = Column(DateTime, default=utcnow)
     updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
 
@@ -216,6 +218,28 @@ class RiskRule(Base):
     ruleset = relationship("RiskRuleset", back_populates="rules")
 
 
+class VerifiedBot(Base):
+    """A bot the policy agent can verify (IP feed, forward-confirmed rDNS, or
+    Web Bot Auth) and expose to rules as ``bot.*``. Core entries ship disabled;
+    only ``enabled`` and ``notes`` are editable on them."""
+
+    __tablename__ = "verified_bots"
+
+    id = Column(Integer, primary_key=True, index=True)
+    slug = Column(String, unique=True, index=True, nullable=False)
+    name = Column(String, nullable=False)
+    category = Column(String, nullable=False, default="custom")  # search|ai_crawler|ai_agent|monitoring|custom
+    enabled = Column(Boolean, nullable=False, default=False, server_default=sa.text("false"))
+    user_agent_patterns = Column(JSON, nullable=False, default=list)  # regexes, any match → candidate
+    rdns_suffixes = Column(JSON, nullable=False, default=list)  # e.g. ".googlebot.com"
+    feed_catalog_ids = Column(JSON, nullable=False, default=list)  # threat_feed_catalog entry ids
+    signature_agents = Column(JSON, nullable=False, default=list)  # Web Bot Auth Signature-Agent origins
+    source = Column(String, nullable=False, default="custom", server_default="custom")  # core|custom
+    notes = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
+
+
 __all__ = [
     "AsnList",
     "AsnListEntry",
@@ -231,4 +255,5 @@ __all__ = [
     "RiskRule",
     "RiskRuleset",
     "SecurityRule",
+    "VerifiedBot",
 ]

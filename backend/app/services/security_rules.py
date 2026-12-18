@@ -84,6 +84,20 @@ _FIELD_MAP: dict[str, tuple[str, str, str]] = {
     # generate_frontend). Reading the var keeps rule conditions out of the
     # shared-state Lua lock.
     "http.request.ja4": ("var(txn.ja4)", "request", "ja4"),
+    # xngin fingerprints (NOTIFY ja4h / ja4t / h2-fp / h3-fp; each gated by
+    # its own *_enabled setting — see FINGERPRINT_TOGGLE_FIELDS).
+    "http.request.ja4h": ("var(txn.ja4h)", "request", "string"),
+    "http.request.ja4t": ("var(txn.ja4t)", "request", "string"),
+    "http.request.h2fp": ("var(txn.h2fp)", "request", "string"),
+    "http.request.h3fp": ("var(txn.h3fp)", "request", "string"),
+    # --- Verified bots (set by policy-agent verified_bots module) ---
+    "bot.verified": ("var(txn.bot.verified)", "request", "bool"),
+    "bot.matched": ("var(txn.bot.matched)", "request", "bool"),
+    "bot.verification_pending": ("var(txn.bot.pending)", "request", "bool"),
+    "bot.slug": ("var(txn.bot.slug)", "request", "string"),
+    "bot.name": ("var(txn.bot.name)", "request", "string"),
+    "bot.category": ("var(txn.bot.category)", "request", "string"),
+    "bot.verification_method": ("var(txn.bot.method)", "request", "string"),
     # Response fields
     "http.response.status_code": ("status", "response", "int"),
     # --- API Armor: Request Fingerprint (req_fp v2) ---
@@ -806,6 +820,31 @@ def reorder_rules(db: Session, ordered_ids: list[int]) -> None:
 # Field name that requires the JA4 Lua sample-fetch to be loaded.
 _JA4_FIELD = "http.request.ja4"
 
+# Fingerprint setting → rule fields that stay empty while it is off (each
+# xngin inspect directive gates its own NOTIFY key).
+FINGERPRINT_TOGGLE_FIELDS: dict[str, tuple[str, ...]] = {
+    "ja4_enabled": (_JA4_FIELD,),
+    "ja4h_enabled": ("http.request.ja4h",),
+    "ja4t_enabled": ("http.request.ja4t",),
+    "h2fp_enabled": ("http.request.h2fp", "http.request.h3fp"),
+}
+
+def fingerprint_toggle_default(key: str) -> str:
+    """Capture state while the setting is unset (`JA4H_ENABLED`, ...)."""
+    return str(getattr(get_settings(), key.upper(), False))
+
+
+def fingerprint_capture_on(db: Session, key: str) -> bool:
+    from .settings import get_setting
+
+    value = get_setting(db, key, fingerprint_toggle_default(key))
+    return str(value).strip().lower() in ("true", "1", "yes")
+
+
+def expression_mentions_field(expression: str, field: str) -> bool:
+    """Whole-name match: `http.request.ja4` must not hit `http.request.ja4h`."""
+    return re.search(re.escape(field) + r"(?![\w])", expression) is not None
+
 
 def _ast_references_field(node: dict[str, Any], field: str) -> bool:
     """Recursively check whether an AST node references the given field."""
@@ -828,18 +867,26 @@ def rules_referencing_ja4(db: Session) -> list[Any]:
     match — when JA4 is disabled the txn.ja4 var is never populated, so
     JA4-based conditions silently evaluate to empty.
     """
+    return rules_referencing_fields(db, FINGERPRINT_TOGGLE_FIELDS["ja4_enabled"])
+
+
+def rule_references_fields(rule: Any, fields: tuple[str, ...]) -> bool:
+    """Whether a SecurityRule's expression references any of `fields`."""
+    ast = rule.expression_ast
+    if isinstance(ast, dict) and any(_ast_references_field(ast, f) for f in fields):
+        return True
+    # Fall back to scanning the raw expression text if AST is missing/stale.
+    return isinstance(rule.expression, str) and any(
+        expression_mentions_field(rule.expression, f) for f in fields
+    )
+
+
+def rules_referencing_fields(db: Session, fields: tuple[str, ...]) -> list[Any]:
+    """Return enabled SecurityRules whose expression references any of `fields`."""
     from ..models.models import SecurityRule
 
-    matches: list[SecurityRule] = []
-    for rule in db.query(SecurityRule).filter(SecurityRule.enabled == True).all():
-        ast = rule.expression_ast
-        if isinstance(ast, dict) and _ast_references_field(ast, _JA4_FIELD):
-            matches.append(rule)
-            continue
-        # Fall back to scanning the raw expression text if AST is missing/stale.
-        if isinstance(rule.expression, str) and _JA4_FIELD in rule.expression:
-            matches.append(rule)
-    return matches
+    rules = db.query(SecurityRule).filter(SecurityRule.enabled == True).all()
+    return [r for r in rules if rule_references_fields(r, fields)]
 
 
 def _ast_references_list(node: dict[str, Any], list_type: str, list_name: str) -> bool:

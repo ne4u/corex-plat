@@ -92,8 +92,21 @@ _FIELD_CATEGORIES: dict[str, str] = {
     "ip.src": "list",
     "ip.geoip.asnum": "list",
     "http.request.ja4": "list",
+    # Client fingerprints
+    "http.request.ja4h": "protocol",
+    "http.request.ja4t": "protocol",
+    "http.request.h2fp": "protocol",
+    "http.request.h3fp": "protocol",
     # Beacon Trust (Page Protect beacon — trusted IP via stick table)
     "ip.beacon_trusted": "trust",
+    # Verified bots
+    "bot.verified": "trust",
+    "bot.matched": "headers",
+    "bot.verification_pending": "trust",
+    "bot.slug": "headers",
+    "bot.name": "headers",
+    "bot.category": "headers",
+    "bot.verification_method": "trust",
 }
 
 # Valid category values (for validation on create/update).
@@ -420,6 +433,14 @@ _JA4_RISK_FIELDS = {
     "http.request.ja4",
 }
 
+# Fingerprint setting → risk fields that stay empty while it is off.
+RISK_FINGERPRINT_TOGGLE_FIELDS: dict[str, set[str]] = {
+    "ja4_enabled": _JA4_RISK_FIELDS,
+    "ja4h_enabled": {"http.request.ja4h"},
+    "ja4t_enabled": {"http.request.ja4t"},
+    "h2fp_enabled": {"http.request.h2fp", "http.request.h3fp"},
+}
+
 
 def _ast_references_any_field(node: dict[str, Any], fields: set) -> bool:
     """Check whether an AST node references any of the given fields."""
@@ -448,19 +469,16 @@ def rules_referencing_req_fp(db: Session) -> list[Any]:
     """
     from ..models.models import RiskRule
 
-    matches: list[Any] = []
-    for rule in db.query(RiskRule).filter(RiskRule.enabled == True).all():
-        ast = rule.expression_ast
-        if isinstance(ast, dict) and _ast_references_any_field(ast, _REQ_FP_RISK_FIELDS):
-            matches.append(rule)
-            continue
-        # Fall back to scanning the raw expression text
-        if isinstance(rule.expression, str):
-            for field in _REQ_FP_RISK_FIELDS:
-                if field in rule.expression:
-                    matches.append(rule)
-                    break
-    return matches
+    rules = db.query(RiskRule).filter(RiskRule.enabled == True).all()
+    return [r for r in rules if risk_rule_references_req_fp(r)]
+
+
+def risk_rule_references_req_fp(rule: Any) -> bool:
+    ast = rule.expression_ast
+    if isinstance(ast, dict) and _ast_references_any_field(ast, _REQ_FP_RISK_FIELDS):
+        return True
+    # Fall back to scanning the raw expression text
+    return isinstance(rule.expression, str) and any(f in rule.expression for f in _REQ_FP_RISK_FIELDS)
 
 
 def rules_referencing_ja4_fields(db: Session) -> list[Any]:
@@ -469,20 +487,24 @@ def rules_referencing_ja4_fields(db: Session) -> list[Any]:
     Used by the ja4_enabled toggle to auto-disable rules that would produce
     a broken HAProxy config.
     """
+    return rules_referencing_risk_fields(db, _JA4_RISK_FIELDS)
+
+
+def rules_referencing_risk_fields(db: Session, fields: set[str]) -> list[Any]:
+    """Return enabled RiskRules referencing any of `fields`."""
     from ..models.models import RiskRule
 
-    matches: list[Any] = []
-    for rule in db.query(RiskRule).filter(RiskRule.enabled == True).all():
-        ast = rule.expression_ast
-        if isinstance(ast, dict) and _ast_references_any_field(ast, _JA4_RISK_FIELDS):
-            matches.append(rule)
-            continue
-        if isinstance(rule.expression, str):
-            for field in _JA4_RISK_FIELDS:
-                if field in rule.expression:
-                    matches.append(rule)
-                    break
-    return matches
+    rules = db.query(RiskRule).filter(RiskRule.enabled == True).all()
+    return [r for r in rules if risk_rule_references_fields(r, fields)]
+
+
+def risk_rule_references_fields(rule: Any, fields: set[str]) -> bool:
+    from .security_rules import expression_mentions_field
+
+    ast = rule.expression_ast
+    if isinstance(ast, dict) and _ast_references_any_field(ast, fields):
+        return True
+    return isinstance(rule.expression, str) and any(expression_mentions_field(rule.expression, f) for f in fields)
 
 
 # ---------------------------------------------------------------------------
@@ -517,7 +539,60 @@ _BASELINE_RULES_BY_RULESET: list[tuple[str, str, str, int, str, bool]] = [
     ("default", "Valid auth", "auth.valid", -15, "trust", True),
     ("default", "HTTP/2+", "http.request.version_numeric >= 20", -5, "trust", True),
     ("default", "Beacon-trusted IP", "ip.beacon_trusted > 0", -15, "trust", True),
+    # Verified bots — inert until a Verified Bots entry is enabled.
+    ("default", "Verified bot", "bot.verified", -60, "trust", True),
+    (
+        "default",
+        "Claimed bot failed verification",
+        "bot.matched and not bot.verified and not bot.verification_pending",
+        30,
+        "headers",
+        True,
+    ),
+    # JA4H is new signal — seeded off until admins have observed real traffic.
+    (
+        "default",
+        "Known automation JA4H",
+        "http.request.ja4h in $ja4:known_bot_ja4h",
+        25,
+        "list",
+        True,
+    ),
 ]
+
+# Seeded but left disabled (opt in after observing traffic).
+_BASELINE_DISABLED_RULES = {"Known automation JA4H"}
+
+# UA family → (UA match regex, UA exclusion regex or "", expected pseudo-header
+# order). The order is h2-fp part 4 and h3-fp part 5 (before the trailing
+# `|huff`). `[|]` instead of `\|` — the expression lexer eats backslashes.
+_PSEUDO_ORDER_FAMILIES: list[tuple[str, str, str, str]] = [
+    ("Chromium", "(Chrome|Chromium|Edg)/", "CriOS|FxiOS|EdgiOS", "m,a,s,p"),
+    ("Firefox", "Firefox/", "FxiOS|Seamonkey", "m,p,a,s"),
+    ("Safari", "Version/[0-9.]+ .*Safari/", "Chrome|Chromium|CriOS|FxiOS|EdgiOS|Edg/|OPR/|Android", "m,s,p,a"),
+    ("iOS Chrome", "CriOS/", "", "m,s,a,p"),
+    ("curl", "^curl/|nghttp2/", "", "m,p,s,a"),
+]
+
+
+def _pseudo_order_mismatch_rules() -> list[tuple[str, str, str, int, str, bool]]:
+    """One rule per UA family: the claimed browser's h2/h3 pseudo-header order
+    differs from what that browser actually sends. HTTP/1.x requests carry
+    neither fingerprint, so the non-empty guards keep them unscored."""
+    rules = []
+    for family, ua_re, ua_exclude, order in _PSEUDO_ORDER_FAMILIES:
+        ua = f'http.request.user_agent ~ "{ua_re}"'
+        if ua_exclude:
+            ua += f' and not http.request.user_agent ~ "{ua_exclude}"'
+        h2 = f'(http.request.h2fp ~ "." and not http.request.h2fp ~ "[|]{order}$")'
+        h3 = f'(http.request.h3fp ~ "." and not http.request.h3fp ~ "[|]{order}[|][^|]*$")'
+        rules.append(
+            ("default", f"UA/pseudo-header order mismatch: {family}", f"{ua} and ({h2} or {h3})", 35, "protocol", True)
+        )
+    return rules
+
+
+_BASELINE_RULES_BY_RULESET += _pseudo_order_mismatch_rules()
 
 # Seed security lists: (name, type, description, entries)
 _BASELINE_LISTS: list[tuple[str, str, str, list[str]]] = [
@@ -556,6 +631,12 @@ _BASELINE_LISTS: list[tuple[str, str, str, list[str]]] = [
         ],
     ),
     ("ip_blocklist", "network", "IP blocklist (empty — populate manually or via dynamic feeds)", []),
+    (
+        "known_bot_ja4h",
+        "ja4",
+        "Known automation JA4H request fingerprints (empty — add fingerprints observed in logs)",
+        [],
+    ),
 ]
 
 
@@ -661,6 +742,7 @@ def seed_baseline_rules(db: Session) -> tuple[int, int, int, int]:
 
     # --- Seed risk rules per ruleset ---
     existing_names = set(r.name for r in db.query(RiskRule).all())
+    new_rules: list[Any] = []
 
     # Track per-ruleset priority counter
     priority_counters: dict[int, int] = {}
@@ -691,14 +773,50 @@ def seed_baseline_rules(db: Session) -> tuple[int, int, int, int]:
             expression_ast=ast,
             points=points,
             category=category,
-            enabled=True,
+            enabled=name not in _BASELINE_DISABLED_RULES,
             priority=priority_counters.get(rs_id, 0),
             log=log,
             ruleset_id=rs_id,
         )
         db.add(rule)
+        new_rules.append(rule)
         priority_counters[rs_id] = priority_counters.get(rs_id, 0) + 1
         created_rules += 1
 
+    db.flush()
+    _park_rules_behind_off_toggles(db, new_rules)
     db.commit()
     return created_rules, created_lists, created_rulesets, skipped
+
+
+def _park_rules_behind_off_toggles(db: Session, rules: list[Any]) -> None:
+    """Seeded rules whose fingerprint capture is off start disabled and join
+    that toggle's restore list, exactly as if the toggle had been flipped
+    after seeding."""
+    import json
+
+    from .security_rules import fingerprint_capture_on
+    from .settings import get_setting, set_setting
+
+    # Snapshot first: a rule parked by one toggle must still be recorded by
+    # every other off toggle it reads, or it is restored too early.
+    seeded_on = [r for r in rules if r.enabled]
+    for key, fields in RISK_FINGERPRINT_TOGGLE_FIELDS.items():
+        if fingerprint_capture_on(db, key):
+            continue
+        parked = [
+            r.id
+            for r in seeded_on
+            if isinstance(r.expression_ast, dict) and _ast_references_any_field(r.expression_ast, fields)
+        ]
+        if not parked:
+            continue
+        for r in rules:
+            if r.id in parked:
+                r.enabled = False
+        store = f"{key.removesuffix('_enabled')}_risk_auto_disabled_rule_ids"
+        try:
+            prior = json.loads(get_setting(db, store, "[]") or "[]")
+        except (json.JSONDecodeError, TypeError):
+            prior = []
+        set_setting(db, store, json.dumps(sorted(set(prior) | set(parked))))

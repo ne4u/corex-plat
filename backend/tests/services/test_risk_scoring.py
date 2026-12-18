@@ -175,7 +175,7 @@ class TestBaselineSeeding:
         created_rules, created_lists, created_rulesets, skipped = risk_scoring.seed_baseline_rules(db)
         # default ruleset was created by the db fixture, so 0 new rulesets
         assert created_rulesets == 0
-        assert created_lists == 4
+        assert created_lists == 5
         # default ruleset is skipped (already exists from fixture)
         assert skipped == 1
         assert created_rules > 0
@@ -241,6 +241,60 @@ class TestBaselineSeeding:
         assert rule.category == "trust"
         assert "ip.beacon_trusted" in rule.expression
         assert "> 0" in rule.expression
+
+    def test_seed_bot_rules(self, db):
+        risk_scoring.seed_baseline_rules(db)
+        by_name = {r.name: r for r in db.query(RiskRule).all()}
+        assert by_name["Verified bot"].points == -60
+        assert by_name["Verified bot"].enabled is True
+        spoof = by_name["Claimed bot failed verification"]
+        assert spoof.points == 30
+        assert "not bot.verification_pending" in spoof.expression
+        assert by_name["Known automation JA4H"].enabled is False
+        mismatch = [r for n, r in by_name.items() if n.startswith("UA/pseudo-header order mismatch: ")]
+        assert len(mismatch) == 5
+        assert all(r.points == 35 and r.expression_ast for r in mismatch)
+        # h2fp capture is opt-in, so its rules wait for it.
+        assert not any(r.enabled for r in mismatch)
+
+    def test_seed_enables_rules_when_capture_is_on(self, db):
+        from app.services.settings import set_setting
+
+        set_setting(db, "h2fp_enabled", "true")
+        risk_scoring.seed_baseline_rules(db)
+        mismatch = db.query(RiskRule).filter(RiskRule.name.like("UA/pseudo-header order mismatch:%")).all()
+        assert mismatch and all(r.enabled for r in mismatch)
+
+    def test_seed_parks_rules_behind_off_toggle(self, db):
+        import json
+
+        from app.services.settings import get_setting, set_setting
+
+        set_setting(db, "h2fp_enabled", "false")
+        risk_scoring.seed_baseline_rules(db)
+        mismatch = db.query(RiskRule).filter(RiskRule.name.like("UA/pseudo-header order mismatch:%")).all()
+        assert mismatch and all(not r.enabled for r in mismatch)
+        parked = json.loads(get_setting(db, "h2fp_risk_auto_disabled_rule_ids", "[]"))
+        assert sorted(parked) == sorted(r.id for r in mismatch)
+        assert db.query(RiskRule).filter(RiskRule.name == "Verified bot").one().enabled is True
+
+    def test_parking_records_rule_under_every_off_toggle(self, db):
+        import json
+
+        from app.services.security_rules import parse_expression
+        from app.services.settings import get_setting, set_setting
+
+        set_setting(db, "ja4h_enabled", "false")
+        set_setting(db, "h2fp_enabled", "false")
+        expr = 'http.request.ja4h = "x" and http.request.h2fp ~ "m,a,s,p$"'
+        rule = RiskRule(name="both", expression=expr, expression_ast=parse_expression(expr),
+                        points=5, enabled=True, priority=0, ruleset_id=1)
+        db.add(rule)
+        db.flush()
+        risk_scoring._park_rules_behind_off_toggles(db, [rule])
+        assert rule.enabled is False
+        for store in ("ja4h_risk_auto_disabled_rule_ids", "h2fp_risk_auto_disabled_rule_ids"):
+            assert json.loads(get_setting(db, store, "[]")) == [rule.id]
 
     def test_seed_rules_have_ruleset_id(self, db):
         risk_scoring.seed_baseline_rules(db)

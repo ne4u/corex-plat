@@ -287,6 +287,14 @@ export const riskRules = {
   seedBaseline: () => api.post('/risk-rules/seed-baseline'),
 }
 
+export const verifiedBots = {
+  list: () => api.get('/verified-bots'),
+  create: (data: Record<string, unknown>) => api.post('/verified-bots', data),
+  update: (id: number, data: Record<string, unknown>) => api.put(`/verified-bots/${id}`, data),
+  remove: (id: number) => api.delete(`/verified-bots/${id}`),
+  test: (data: Record<string, unknown>) => api.post('/verified-bots/test', data),
+}
+
 export const riskRulesets = {
   list: () => api.get('/risk-rulesets'),
   create: (data: Record<string, unknown>) => api.post('/risk-rulesets', data),
