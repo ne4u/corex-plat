@@ -443,7 +443,8 @@
       "features": "Funktionsmerker",
       "advanced": "Erweiterte coreX-Optionen",
       "ciphers": "Verschlüsselungssuiten",
-      "customPages": "Benutzerdefinierte Seiten"
+      "customPages": "Benutzerdefinierte Seiten",
+      "performance": "Leistung & Limits"
     },
     "saveSettings": "Einstellungen speichern",
     "settingsSaved": "Einstellungen gespeichert.",
@@ -557,6 +558,64 @@
       "enabledMsg": "Server-Timing-Metriken aktiviert.",
       "disabledMsg": "Server-Timing-Metriken deaktiviert.",
       "saveFailed": "Speichern der Server-Timing-Metriken-Einstellung fehlgeschlagen."
+    },
+    "performance": {
+      "title": "Leistung & Limits",
+      "description": "Angie-Feinabstimmung für die gesamte Installation: Timeouts, Wiederholungen, Puffer und Sockets. Die Standardwerte sind sicher; ändern Sie einen Wert nur, wenn Sie ein Problem gemessen haben. Gespeicherte Änderungen werden wirksam, nachdem Sie die Konfiguration anwenden.",
+      "saved": "Gespeichert. Wenden Sie die Konfiguration an, um die Änderungen zu aktivieren.",
+      "saveFailed": "Einstellungen konnten nicht gespeichert werden.",
+      "loadFailed": "Leistungseinstellungen konnten nicht geladen werden.",
+      "save": "Speichern",
+      "resetToDefaults": "Auf Standardwerte zurücksetzen",
+      "noDefault": "Nicht gesetzt",
+      "defaultHint": "Standard: {{value}}.",
+      "optInDescription": "Diese Funktionen sind standardmäßig deaktiviert. Sie benötigen Kernel- oder Container-Unterstützung; testen Sie sie vor dem Aktivieren.",
+      "sections": {
+        "upstream": "Upstream-Verbindungen",
+        "retries": "Wiederholungen",
+        "clientLimits": "Client-Limits",
+        "buffers": "Proxy-Puffer",
+        "sockets": "Sockets & Protokollierung",
+        "optIn": "Optionale Funktionen"
+      },
+      "fields": {
+        "proxyConnectTimeout": "Verbindungs-Timeout",
+        "proxyReadTimeout": "Lese-Timeout",
+        "proxySendTimeout": "Sende-Timeout",
+        "nextUpstream": "Auf anderem Server wiederholen, wenn",
+        "nextUpstreamTimeout": "Zeitlimit für Wiederholungen insgesamt",
+        "clientHeaderTimeout": "Client-Header-Timeout",
+        "clientBodyTimeout": "Client-Body-Timeout",
+        "sendTimeout": "Client-Sende-Timeout",
+        "keepaliveRequests": "Anfragen pro Keepalive-Verbindung",
+        "largeClientHeaderBuffers": "Puffer für große Header",
+        "proxyBufferSize": "Puffergröße für Antwort-Header",
+        "proxyBuffers": "Antwortpuffer",
+        "proxyBusyBuffersSize": "Größe der Busy-Puffer",
+        "listenBacklog": "Listen-Backlog",
+        "accessLogBuffer": "Zugriffsprotokoll-Puffer (stdout)",
+        "quicBpf": "QUIC-Verbindungssteuerung (quic_bpf)",
+        "quicGso": "QUIC-Sende-Offload (quic_gso)",
+        "aioThreads": "Threaded Cache-Datei-I/O (aio threads)"
+      },
+      "help": {
+        "nextUpstream": "Bedingungen, bei denen die Anfrage an einen anderen Server geht. Ist nichts ausgewählt, gilt der Angie-Standard (error, timeout).",
+        "nonIdempotent": "Das Wiederholen von POST und anderen nicht idempotenten Anfragen kann Nebeneffekte duplizieren. Aktivieren Sie es nur, wenn Ihre Backends das vertragen.",
+        "nextUpstreamTimeout": "Maximale Gesamtzeit für Wiederholungen. Leer bedeutet keine Begrenzung.",
+        "proxyBufferSize": "Erhöhen Sie den Wert, wenn große Cookies oder Header vom Backend 502-Fehler verursachen.",
+        "listenBacklog": "0 lässt den Parameter weg (Angie-Standard 511). Der Kernel begrenzt den Wert auf net.core.somaxconn.",
+        "accessLogBuffer": "Leer deaktiviert die Pufferung. Ist ein Wert gesetzt (z. B. 64k), können stdout-Logzeilen bis zu eine Sekunde verzögert erscheinen.",
+        "quicBpf": "Hält alle Pakete einer QUIC-Verbindung auf einem Worker. Erfordert CAP_BPF oder CAP_SYS_ADMIN im Container.",
+        "quicGso": "Schnellere UDP-Übertragung für HTTP/3. Erfordert Unterstützung durch Kernel und Netzwerkkarte.",
+        "aioThreads": "Liest Cache-Dateien in einem Thread-Pool, statt einen Worker zu blockieren. Nur bei großen Festplatten-Caches sinnvoll."
+      },
+      "errors": {
+        "invalidDuration": "Geben Sie eine Dauer wie 500ms, 30s oder 5m ein.",
+        "invalidSize": "Geben Sie eine Größe wie 16k oder 1m ein.",
+        "invalidBuffers": "Geben Sie Anzahl und Größe ein, z. B. 8 16k.",
+        "invalidInt": "Geben Sie eine ganze Zahl größer als 0 ein.",
+        "invalidBacklog": "Geben Sie eine ganze Zahl von 0 bis 1048576 ein."
+      }
     }
   },
   "loadBalancing": {

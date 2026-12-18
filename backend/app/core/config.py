@@ -92,6 +92,9 @@ class Settings(BaseSettings):
     # 100k is a sane default for a high-throughput LB (e.g. 80k RPS with
     # sub-second backend latency and headroom). Tune down on small hosts.
     ANGIE_MAXCONN: int = 65535  # events.worker_connections
+    # `listen ... backlog=N` on each TCP socket (kernel clamps to
+    # net.core.somaxconn). 0 disables the parameter (nginx default 511).
+    ANGIE_LISTEN_BACKLOG: int = 4096
     METRICS_SAMPLE_INTERVAL_SECONDS: int = 30
     METRICS_RETENTION_DAYS: int = 7
 

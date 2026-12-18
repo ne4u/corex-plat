@@ -1,13 +1,14 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { SlidersHorizontal, Wrench, KeyRound, FileText, Timer } from 'lucide-react'
+import { SlidersHorizontal, Wrench, KeyRound, FileText, Timer, Gauge } from 'lucide-react'
 import { edge, getConfigStatus, auth, settings } from '../services/api'
 import OptionsEditor, { CorexOption } from '../components/OptionsEditor'
 import { Tabs } from '../components/ui'
 import Ciphers from './Ciphers'
 import CustomResponsePages from './CustomResponsePages'
+import GlobalPerformance from './GlobalPerformance'
 
-type GlobalOptionsTab = 'advanced' | 'ciphers' | 'customPages'
+type GlobalOptionsTab = 'advanced' | 'performance' | 'ciphers' | 'customPages'
 
 export default function GlobalOptions() {
   const { t } = useTranslation(['pages', 'common'])
@@ -99,6 +100,7 @@ export default function GlobalOptions() {
       <Tabs
         tabs={[
           ...(isAdmin ? [{ id: 'advanced' as const, label: t('pages:globalOptions.tabs.advanced'), icon: Wrench }] : []),
+          ...(isAdmin ? [{ id: 'performance' as const, label: t('pages:globalOptions.tabs.performance'), icon: Gauge }] : []),
           { id: 'ciphers', label: t('pages:globalOptions.tabs.ciphers'), icon: KeyRound },
           { id: 'customPages', label: t('pages:globalOptions.tabs.customPages'), icon: FileText },
         ]}
@@ -156,6 +158,8 @@ export default function GlobalOptions() {
       </div>
       </>
       )}
+
+      {tab === 'performance' && isAdmin && <GlobalPerformance />}
 
       {tab === 'ciphers' && <Ciphers />}
 

@@ -52,6 +52,7 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.models.cache import CacheConfig
 from app.models.proxy import Backend, BackendRule, Listener, Server
+from app.services import angie_tuning
 from app.services.cipher_validation import validate_openssl_cipher_list
 from app.services.emit_helpers import _matches_listener, _safe_token
 from app.services.haproxy_expr import haproxy_acl_to_ast
@@ -206,9 +207,14 @@ def generate_main_section(db: Session | None = None) -> str:
         f"worker_processes  {_worker_processes(db)};",
         "pid  /run/angie.pid;",
         "error_log  /dev/stderr warn;",
-        "",
-        "# dynamic modules",
     ]
+    lines += angie_tuning.render_knobs(db, angie_tuning.MAIN_KNOBS)
+    if angie_tuning.setting_flag(db, "angie_quic_bpf"):
+        # Keeps all packets of one QUIC connection on the same worker
+        # (connection migration + reload survival). Needs CAP_BPF or
+        # CAP_SYS_ADMIN on the container, hence opt-in.
+        lines.append("quic_bpf  on;")
+    lines += ["", "# dynamic modules"]
     lines += [f"load_module  {_MODULES_DIR}/{m};" for m in _DYNAMIC_MODULES]
     lines.append("")
     lines.append(_block("events", "\n".join([
@@ -293,6 +299,14 @@ def generate_log_formats(db: Session | None = None) -> str:
     except Exception:
         pp_sidechannel = False
     stdout_if = "$cx_log_stdout" if pp_sidechannel else "$cx_log_write"
+    # Opt-in write buffering for the stdout copy only (the syslog copy is
+    # unbuffered/datagram). Buffered lines lag by up to `flush`, so it is
+    # off unless `angie_access_log_buffer` is set (e.g. "64k").
+    buf = angie_tuning.knob_value(db, angie_tuning.ACCESS_LOG_BUFFER)
+    stdout_opts = ""
+    if buf:
+        flush = angie_tuning.knob_value(db, angie_tuning.ACCESS_LOG_FLUSH) or "1s"
+        stdout_opts = f" buffer={buf} flush={flush}"
     # escape=none would emit raw bytes (faster, matches HAProxy's opaque
     # log strings) — use escape=json so binary/greased values stay valid.
     return (
@@ -302,7 +316,7 @@ def generate_log_formats(db: Session | None = None) -> str:
         # `if=` gates on the $xngin_* suppression vars — the hasher's
         # `set-log-level silent` parity plus `no_log` rule suppression.
         "access_log  syslog:server=vector:601,severity=info corex_json if=$cx_log_write;\n"
-        f"access_log  /dev/stdout corex_json if={stdout_if};"
+        f"access_log  /dev/stdout corex_json{stdout_opts} if={stdout_if};"
     )
 
 
@@ -493,6 +507,25 @@ def _upstream_attempt_limit(backend: Backend) -> int:
     except (TypeError, ValueError):
         retries = 0
     return max(0, retries) + 1
+
+
+def _backlog_opts(
+    ctx: _GenCtx, addr: str, port: int | str, existing: list[str] | None = None,
+) -> list[str]:
+    """`backlog=N` for the first `listen` on an address:port, else nothing.
+
+    The kernel clamps N to net.core.somaxconn, so the default (4096) is safe
+    on hosts that never raised it; docker-compose raises somaxconn to 65535
+    and nginx-family servers otherwise listen with backlog=511 regardless.
+    """
+    key = f"{addr}:{port}"
+    if any(o.split("=", 1)[0] == "backlog" for o in (existing or [])):
+        ctx.listen_bound.add(key)
+        return []
+    if ctx.listen_backlog <= 0 or key in ctx.listen_bound:
+        return []
+    ctx.listen_bound.add(key)
+    return [f"backlog={ctx.listen_backlog}"]
 
 
 def generate_upstream(backend: Backend) -> str:
@@ -1107,6 +1140,18 @@ class _GenCtx:
         # level so it runs before rewrite-phase routing. Location bodies then
         # suppress their per-backend duplicate.
         self.server_realip_active = False
+        # `listen ... backlog=N` is a per-socket option and nginx rejects it
+        # ("duplicate listen options") when two servers on the same
+        # address:port both carry it — track which sockets already have it.
+        self.listen_backlog = angie_tuning.setting_int(
+            db, "angie_listen_backlog", settings.ANGIE_LISTEN_BACKLOG,
+            lo=0, hi=1_048_576)
+        self.listen_bound: set[str] = set()
+        # Cache-location extras (revalidate / lock timeout / min_uses) and
+        # the opt-in threaded file I/O for cache reads, resolved once.
+        self.cache_tuning = angie_tuning.render_knobs(db, angie_tuning.CACHE_KNOBS)
+        if angie_tuning.setting_flag(db, "angie_aio_threads"):
+            self.cache_tuning.append("aio  threads;")
         self.beacon_trust = False
         try:
             from app.services.page_protect import get_beacon_settings, is_page_protect_enabled
@@ -1420,6 +1465,7 @@ def _emit_cache_location(backend: Backend, ctx: _GenCtx) -> list[str]:
         "proxy_cache_use_stale  error timeout updating http_500 http_502 http_503 http_504;",
         "proxy_cache_background_update  on;",
         "proxy_cache_lock  on;",
+        *ctx.cache_tuning,
         'add_header  X-Cache-Status  $upstream_cache_status  always;',
     ]
 
@@ -2582,6 +2628,7 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
     listen_bind_opts, listener_section_opts = _render_angie_options(
         listener.haproxy_options)
     listen_opts += listen_bind_opts
+    listen_opts += _backlog_opts(ctx, addr, port, listen_bind_opts)
     listen_line = (
         f"listen  {addr}:{port}"
         + (" " + " ".join(listen_opts) if listen_opts else "")
@@ -2816,7 +2863,7 @@ def _force_https_redirect_locations(target: str) -> list[str]:
     ]
 
 
-def generate_force_https_servers(db: Session) -> str:
+def generate_force_https_servers(db: Session, ctx: _GenCtx | None = None) -> str:
     """Canonical plaintext companions for TLS listeners with force_https.
 
     Legacy plaintext force-HTTPS rows render themselves redirect-only in
@@ -2842,8 +2889,9 @@ def generate_force_https_servers(db: Session) -> str:
         if (addr, port) in legacy_binds:
             continue
         target = redirect_target("$host", int(lsn.bind_port))
+        backlog = _backlog_opts(ctx, addr, port) if ctx is not None else []
         body = "\n".join([
-            f"listen  {addr}:{port};",
+            f"listen  {addr}:{port}" + "".join(f" {o}" for o in backlog) + ";",
             "server_name  _;",
             *_force_https_redirect_locations(target),
         ])
@@ -2961,6 +3009,7 @@ def _stream_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
         opts.append("ssl")
     if listener.proxy_protocol:
         opts.append("proxy_protocol")
+    opts += _backlog_opts(ctx, addr, listener.bind_port)
     lines = [f"listen  {addr}:{listener.bind_port}" + (" " + " ".join(opts) if opts else "") + ";",
              f"status_zone  {name};"]
     if certs:
@@ -3035,7 +3084,8 @@ def generate_stream_section(db: Session) -> str:
         '"upstream":"$upstream_addr" "status":"$status" '
         '"bytes_in":"$bytes_received" "bytes_out":"$bytes_sent" '
         '"session_time":"$session_time" }\';')
-    parts = [log_fmt, "", resolver, "", *upstreams, "",
+    stream_tuning = angie_tuning.render_knobs(db, angie_tuning.STREAM_KNOBS)
+    parts = [log_fmt, "", *stream_tuning, "", resolver, "", *upstreams, "",
              *(_stream_server_block(l, db, ctx) for l in listeners)]
     return _block("stream", "\n".join(p for p in parts if p))
 
@@ -3044,8 +3094,49 @@ def generate_stream_section(db: Session) -> str:
 # http{} assembly + full generate_config
 # ------------------------------------------------------------------
 
+def _global_raw_options(db: Session) -> list[dict]:
+    """Parsed `haproxy_global_options` escape-hatch items ([] on bad JSON)."""
+    try:
+        raw = _get_setting(db, "haproxy_global_options", "[]")
+        gopts = json.loads(raw) if isinstance(raw, str) else (raw or [])
+    except Exception:
+        return []
+    return [o for o in gopts if isinstance(o, dict)] if isinstance(gopts, list) else []
+
+
+def _raw_directive_names(options: list[dict]) -> set[str]:
+    """Directive names an operator already sets via raw options — the
+    tuning emit skips those so Angie doesn't see a duplicate directive."""
+    names: set[str] = set()
+    for opt in options:
+        if not opt.get("enabled", True) or opt.get("target") == "bind":
+            continue
+        directive = re.sub(r"[\r\n;{}]", "", str(opt.get("directive", ""))).strip()
+        if directive:
+            names.add(directive.split()[0])
+    return names
+
+
+def generate_http_tuning(db: Session, skip: set[str] | frozenset[str] = frozenset()) -> list[str]:
+    """http{}-scope timeouts/retries/buffers/client limits (see angie_tuning).
+
+    Emitted once at http scope so every proxy location inherits them,
+    including the WebP fallback and backend-rule named locations.
+    """
+    lines = angie_tuning.render_knobs(db, angie_tuning.HTTP_PROXY_KNOBS, skip=skip)
+    lines += angie_tuning.render_knobs(db, angie_tuning.HTTP_CLIENT_KNOBS, skip=skip)
+    lines += angie_tuning.render_knobs(db, angie_tuning.STATIC_FILE_KNOBS, skip=skip)
+    lines += angie_tuning.render_knobs(db, angie_tuning.HTTP3_KNOBS, skip=skip)
+    if "quic_gso" not in skip and angie_tuning.setting_flag(db, "angie_quic_gso"):
+        # UDP generic segmentation offload for QUIC sends; needs kernel
+        # + NIC support, so it is opt-in.
+        lines.append("quic_gso  on;")
+    return lines
+
+
 def generate_http_section(db: Session) -> str:
     ctx = _GenCtx(db)
+    gopts = _global_raw_options(db)
     parts: list[str] = [
         "include       /etc/angie/mime.types;",
         "include       /etc/angie/prometheus_all.conf;",
@@ -3055,6 +3146,7 @@ def generate_http_section(db: Session) -> str:
         "server_tokens   off;",
         "keepalive_timeout  65;",
         "client_max_body_size  100m;",
+        *generate_http_tuning(db, _raw_directive_names(gopts)),
         # Server-side TLS session cache — tickets stay off per-listener for
         # forward secrecy; returning clients still resume via this cache.
         "ssl_session_cache   shared:SSL:50m;",
@@ -3078,11 +3170,6 @@ def generate_http_section(db: Session) -> str:
     ]
     # Global raw-directive escape hatch (`haproxy_global_options` setting,
     # section-target items only — there is no bind target at http scope).
-    try:
-        raw = _get_setting(db, "haproxy_global_options", "[]")
-        gopts = json.loads(raw) if isinstance(raw, str) else (raw or [])
-    except Exception:
-        gopts = []
     parts += _render_angie_options(gopts)[1]
     listeners = (
         db.query(Listener)
@@ -3124,7 +3211,7 @@ def generate_http_section(db: Session) -> str:
     if ctx.http_maps:
         parts.append("\n\n".join(ctx.http_maps))
     parts += listener_blocks
-    fh = generate_force_https_servers(db)
+    fh = generate_force_https_servers(db, ctx)
     if fh:
         parts.append(fh)
     parts.append(generate_status_server(ctx, db))

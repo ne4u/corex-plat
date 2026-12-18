@@ -443,7 +443,8 @@
       "features": "Indicateurs de fonctionnalités",
       "advanced": "Options coreX avancées",
       "ciphers": "Suites de chiffrement",
-      "customPages": "Pages Personnalisées"
+      "customPages": "Pages Personnalisées",
+      "performance": "Performances et limites"
     },
     "saveSettings": "Enregistrer les paramètres",
     "settingsSaved": "Paramètres enregistrés.",
@@ -557,6 +558,64 @@
       "enabledMsg": "Métriques Server-Timing activées.",
       "disabledMsg": "Métriques Server-Timing désactivées.",
       "saveFailed": "Échec de l'enregistrement du paramètre des métriques Server-Timing."
+    },
+    "performance": {
+      "title": "Performances et limites",
+      "description": "Réglage d'Angie à l'échelle du déploiement : délais, nouvelles tentatives, tampons et sockets. Les valeurs par défaut sont sûres ; ne modifiez une valeur que si vous avez mesuré un problème. Les changements enregistrés prennent effet après l'application de la configuration.",
+      "saved": "Enregistré. Appliquez la configuration pour activer les changements.",
+      "saveFailed": "Échec de l'enregistrement des paramètres.",
+      "loadFailed": "Impossible de charger les paramètres de performance.",
+      "save": "Enregistrer",
+      "resetToDefaults": "Rétablir les valeurs par défaut",
+      "noDefault": "Non défini",
+      "defaultHint": "Par défaut : {{value}}.",
+      "optInDescription": "Ces fonctions sont désactivées par défaut. Elles nécessitent la prise en charge du noyau ou du conteneur ; testez-les avant de les activer.",
+      "sections": {
+        "upstream": "Connexions upstream",
+        "retries": "Nouvelles tentatives",
+        "clientLimits": "Limites client",
+        "buffers": "Tampons du proxy",
+        "sockets": "Sockets et journaux",
+        "optIn": "Fonctions optionnelles"
+      },
+      "fields": {
+        "proxyConnectTimeout": "Délai de connexion",
+        "proxyReadTimeout": "Délai de lecture",
+        "proxySendTimeout": "Délai d'envoi",
+        "nextUpstream": "Réessayer sur un autre serveur lorsque",
+        "nextUpstreamTimeout": "Durée totale maximale des nouvelles tentatives",
+        "clientHeaderTimeout": "Délai de l'en-tête client",
+        "clientBodyTimeout": "Délai du corps client",
+        "sendTimeout": "Délai d'envoi au client",
+        "keepaliveRequests": "Requêtes par connexion keepalive",
+        "largeClientHeaderBuffers": "Tampons pour grands en-têtes",
+        "proxyBufferSize": "Taille du tampon d'en-tête de réponse",
+        "proxyBuffers": "Tampons de réponse",
+        "proxyBusyBuffersSize": "Taille des tampons occupés",
+        "listenBacklog": "Backlog d'écoute",
+        "accessLogBuffer": "Tampon du journal d'accès (stdout)",
+        "quicBpf": "Orientation des connexions QUIC (quic_bpf)",
+        "quicGso": "Délestage d'envoi QUIC (quic_gso)",
+        "aioThreads": "E/S de fichiers de cache avec threads (aio threads)"
+      },
+      "help": {
+        "nextUpstream": "Conditions qui envoient la requête à un autre serveur. Si rien n'est sélectionné, la valeur par défaut d'Angie (error, timeout) s'applique.",
+        "nonIdempotent": "Réessayer des requêtes POST ou d'autres requêtes non idempotentes peut dupliquer des effets de bord. Activez-le uniquement si vos backends le tolèrent.",
+        "nextUpstreamTimeout": "Durée totale maximale consacrée aux nouvelles tentatives. Vide signifie aucune limite.",
+        "proxyBufferSize": "Augmentez-le si de gros cookies ou en-têtes du backend provoquent des erreurs 502.",
+        "listenBacklog": "0 omet le paramètre (valeur par défaut d'Angie : 511). Le noyau plafonne la valeur à net.core.somaxconn.",
+        "accessLogBuffer": "Vide désactive la mise en tampon. Si défini (par exemple 64k), les lignes de journal sur stdout peuvent être retardées jusqu'à une seconde.",
+        "quicBpf": "Garde tous les paquets d'une connexion QUIC sur un même worker. Nécessite CAP_BPF ou CAP_SYS_ADMIN sur le conteneur.",
+        "quicGso": "Envois UDP plus rapides pour HTTP/3. Nécessite la prise en charge du noyau et de la carte réseau.",
+        "aioThreads": "Lit les fichiers du cache dans un pool de threads au lieu de bloquer un worker. Utile seulement pour de grands caches disque."
+      },
+      "errors": {
+        "invalidDuration": "Saisissez une durée comme 500ms, 30s ou 5m.",
+        "invalidSize": "Saisissez une taille comme 16k ou 1m.",
+        "invalidBuffers": "Saisissez un nombre et une taille, par exemple 8 16k.",
+        "invalidInt": "Saisissez un nombre entier supérieur à 0.",
+        "invalidBacklog": "Saisissez un nombre entier de 0 à 1048576."
+      }
     }
   },
   "loadBalancing": {

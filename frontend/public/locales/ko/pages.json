@@ -443,7 +443,8 @@
       "features": "기능 플래그",
       "advanced": "고급 coreX 옵션",
       "ciphers": "암호화 제품군",
-      "customPages": "사용자 정의 페이지"
+      "customPages": "사용자 정의 페이지",
+      "performance": "성능 및 제한"
     },
     "saveSettings": "설정 저장",
     "settingsSaved": "설정이 저장되었습니다.",
@@ -557,6 +558,64 @@
       "enabledMsg": "Server-Timing 메트릭스가 활성화되었습니다.",
       "disabledMsg": "Server-Timing 메트릭스가 비활성화되었습니다.",
       "saveFailed": "Server-Timing 메트릭스 설정 저장에 실패했습니다."
+    },
+    "performance": {
+      "title": "성능 및 제한",
+      "description": "타임아웃, 재시도, 버퍼, 소켓에 대한 배포 전체 Angie 튜닝입니다. 기본값은 안전하므로 문제를 측정한 경우에만 값을 변경하세요. 저장한 변경 사항은 구성을 적용한 후 적용됩니다.",
+      "saved": "저장했습니다. 변경 사항을 활성화하려면 구성을 적용하세요.",
+      "saveFailed": "설정을 저장하지 못했습니다.",
+      "loadFailed": "성능 설정을 불러오지 못했습니다.",
+      "save": "저장",
+      "resetToDefaults": "기본값으로 재설정",
+      "noDefault": "설정 안 됨",
+      "defaultHint": "기본값: {{value}}.",
+      "optInDescription": "이 기능은 기본적으로 꺼져 있습니다. 커널 또는 컨테이너 지원이 필요하므로 활성화하기 전에 테스트하세요.",
+      "sections": {
+        "upstream": "업스트림 연결",
+        "retries": "재시도",
+        "clientLimits": "클라이언트 제한",
+        "buffers": "프록시 버퍼",
+        "sockets": "소켓 및 로깅",
+        "optIn": "선택 기능"
+      },
+      "fields": {
+        "proxyConnectTimeout": "연결 타임아웃",
+        "proxyReadTimeout": "읽기 타임아웃",
+        "proxySendTimeout": "전송 타임아웃",
+        "nextUpstream": "다음 경우 다른 서버에서 재시도",
+        "nextUpstreamTimeout": "총 재시도 시간 제한",
+        "clientHeaderTimeout": "클라이언트 헤더 타임아웃",
+        "clientBodyTimeout": "클라이언트 본문 타임아웃",
+        "sendTimeout": "클라이언트 전송 타임아웃",
+        "keepaliveRequests": "keepalive 연결당 요청 수",
+        "largeClientHeaderBuffers": "대형 헤더 버퍼",
+        "proxyBufferSize": "응답 헤더 버퍼 크기",
+        "proxyBuffers": "응답 버퍼",
+        "proxyBusyBuffersSize": "사용 중 버퍼 크기",
+        "listenBacklog": "수신 대기 백로그",
+        "accessLogBuffer": "액세스 로그 버퍼 (stdout)",
+        "quicBpf": "QUIC 연결 조정 (quic_bpf)",
+        "quicGso": "QUIC 전송 오프로드 (quic_gso)",
+        "aioThreads": "스레드 캐시 파일 I/O (aio threads)"
+      },
+      "help": {
+        "nextUpstream": "요청을 다른 서버로 보내는 조건입니다. 아무것도 선택하지 않으면 Angie 기본값(error, timeout)이 적용됩니다.",
+        "nonIdempotent": "POST 등 멱등이 아닌 요청을 재시도하면 부작용이 중복될 수 있습니다. 백엔드가 이를 허용하는 경우에만 활성화하세요.",
+        "nextUpstreamTimeout": "재시도에 사용하는 최대 총 시간입니다. 비워 두면 제한이 없습니다.",
+        "proxyBufferSize": "백엔드의 큰 쿠키나 헤더로 502 오류가 발생하면 값을 늘리세요.",
+        "listenBacklog": "0은 매개변수를 생략합니다(Angie 기본값 511). 커널이 값을 net.core.somaxconn으로 제한합니다.",
+        "accessLogBuffer": "비워 두면 버퍼링이 꺼집니다. 설정하면(예: 64k) stdout 로그 줄이 최대 1초 지연될 수 있습니다.",
+        "quicBpf": "QUIC 연결의 모든 패킷을 하나의 워커에 유지합니다. 컨테이너에 CAP_BPF 또는 CAP_SYS_ADMIN이 필요합니다.",
+        "quicGso": "HTTP/3의 UDP 전송을 더 빠르게 합니다. 커널 및 네트워크 카드 지원이 필요합니다.",
+        "aioThreads": "워커를 차단하지 않고 스레드 풀에서 캐시 파일을 읽습니다. 큰 디스크 캐시에서만 유용합니다."
+      },
+      "errors": {
+        "invalidDuration": "500ms, 30s, 5m 같은 기간을 입력하세요.",
+        "invalidSize": "16k, 1m 같은 크기를 입력하세요.",
+        "invalidBuffers": "개수와 크기를 입력하세요(예: 8 16k).",
+        "invalidInt": "0보다 큰 정수를 입력하세요.",
+        "invalidBacklog": "0에서 1048576 사이의 정수를 입력하세요."
+      }
     }
   },
   "loadBalancing": {
