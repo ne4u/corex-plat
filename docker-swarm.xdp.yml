@@ -1,0 +1,68 @@
+# XDP host defense for Docker Swarm (opt-in overlay).
+#
+#   docker stack deploy -c docker-swarm.yml -c docker-swarm.xdp.yml corex
+#
+# xdp-guard attaches to a *host* NIC, so it runs in `global` mode (one task
+# per node) on the predefined `host` network and pins its maps in each node's
+# own bpffs. The policy-agent tasks must run on the same node to program those
+# maps: pin the agent to the ingress nodes with a placement constraint on the
+# node label below (`docker node update --label-add corex.xdp=true <node>`),
+# and give both services the same label constraint.
+#
+# Requirements and caveats:
+#   - `cap_add` in `docker stack deploy` needs Docker Engine >= 20.10 with the
+#     swarm `--cap-add` support (the CLI translates `cap_add` into it). On
+#     older engines run xdp-guard per node with plain `docker compose` instead.
+#   - Kernel >= 5.10, bpffs mounted on the node (`mount -t bpf bpf /sys/fs/bpf`).
+#   - Docker Desktop is unsupported.
+#   - Starts in MONITOR mode (XDP_GUARD_MODE) — flip to enforce in the UI once
+#     the drop counters look right.
+
+services:
+  xdp-guard:
+    image: ${SWARM_XDP_GUARD_IMAGE:-corex-plat-xdp-guard:latest}
+    networks:
+      - host
+    cap_add:
+      - BPF
+      - NET_ADMIN
+      - PERFMON
+      - SYS_RESOURCE
+    volumes:
+      - /sys/fs/bpf:/sys/fs/bpf
+      - ${DATA_DIR:-./data}/xdp:/run/xdp-guard
+    environment:
+      - XDP_GUARD_STATUS_FILE=/run/xdp-guard/status.json
+      - XDP_GUARD_IFACES=${XDP_GUARD_IFACES:-}
+      - XDP_GUARD_MODE=${XDP_GUARD_MODE:-monitor}
+      - XDP_GUARD_PORTS=${XDP_GUARD_PORTS:-80,443}
+      - XDP_GUARD_ALLOW_CIDRS=${XDP_GUARD_ALLOW_CIDRS:-}
+      - XDP_GUARD_LISTEN=127.0.0.1:${XDP_GUARD_PORT:-9120}
+    deploy:
+      mode: global
+      placement:
+        constraints:
+          - node.labels.corex.xdp == true
+      update_config:
+        parallelism: 1
+        order: stop-first # a pinned link keeps XDP attached across the swap
+        failure_action: rollback
+      restart_policy:
+        condition: any
+        max_attempts: 3
+
+  policy-agent:
+    cap_add:
+      - ${POLICY_AGENT_XDP_CAP:-CHOWN}
+    volumes:
+      - ${DATA_DIR:-./data}/angie:/app/data
+      - ${XDP_BPFFS_HOST_DIR:-/sys/fs/bpf}:/sys/fs/bpf
+      - ${DATA_DIR:-./data}/xdp:/run/xdp-guard:ro
+    environment:
+      - POLICY_AGENT_XDP_PIN_DIR=/sys/fs/bpf/corex-xdp
+      - POLICY_AGENT_XDP_STATUS_FILE=/run/xdp-guard/status.json
+
+networks:
+  host:
+    external: true
+    name: host

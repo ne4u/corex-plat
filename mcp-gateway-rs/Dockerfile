@@ -2,20 +2,26 @@ FROM ghcr.io/astral-sh/uv:0.13.12 AS uvbin
 
 FROM rust:1.98-slim-trixie AS builder
 
-WORKDIR /build
+# Build context is the REPOSITORY ROOT (`context: .`, `dockerfile:
+# mcp-gateway-rs/Dockerfile`): the workspace path-depends on the shared crates
+# under crates/ (corex-jwks, corex-ssrf).
+WORKDIR /build/mcp-gateway-rs
 
 # Install build dependencies.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     pkg-config libssl-dev ca-certificates cmake \
     && rm -rf /var/lib/apt/lists/*
 
+# Shared crates first (rarely change).
+COPY crates /build/crates
+
 # Copy workspace manifest and crate manifests first for layer caching.
-COPY Cargo.toml Cargo.lock ./
-COPY crates/core/Cargo.toml crates/core/Cargo.toml
-COPY crates/scan/Cargo.toml crates/scan/Cargo.toml
-COPY crates/policy/Cargo.toml crates/policy/Cargo.toml
-COPY crates/proxy/Cargo.toml crates/proxy/Cargo.toml
-COPY crates/gateway/Cargo.toml crates/gateway/Cargo.toml
+COPY mcp-gateway-rs/Cargo.toml mcp-gateway-rs/Cargo.lock ./
+COPY mcp-gateway-rs/crates/core/Cargo.toml crates/core/Cargo.toml
+COPY mcp-gateway-rs/crates/scan/Cargo.toml crates/scan/Cargo.toml
+COPY mcp-gateway-rs/crates/policy/Cargo.toml crates/policy/Cargo.toml
+COPY mcp-gateway-rs/crates/proxy/Cargo.toml crates/proxy/Cargo.toml
+COPY mcp-gateway-rs/crates/gateway/Cargo.toml crates/gateway/Cargo.toml
 
 # Create stub source files so dependencies can be cached.
 RUN mkdir -p crates/core/src crates/scan/src crates/policy/src crates/proxy/src crates/gateway/src && \
@@ -26,7 +32,7 @@ RUN mkdir -p crates/core/src crates/scan/src crates/policy/src crates/proxy/src 
 RUN cargo build --release --locked --bin mcp-gateway
 
 # Copy actual source code.
-COPY crates/ crates/
+COPY mcp-gateway-rs/crates/ crates/
 
 # Build the gateway binary.
 RUN touch crates/core/src/lib.rs crates/scan/src/lib.rs crates/policy/src/lib.rs crates/proxy/src/lib.rs && \
@@ -50,7 +56,7 @@ COPY --from=uvbin /uvx /usr/local/bin/uvx
 
 WORKDIR /app
 
-COPY --from=builder /build/target/release/mcp-gateway /app/mcp-gateway
+COPY --from=builder /build/mcp-gateway-rs/target/release/mcp-gateway /app/mcp-gateway
 
 RUN mkdir -p /app/data/mcp && chown -R mcp:mcp /app
 USER mcp

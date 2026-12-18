@@ -1,0 +1,523 @@
+//! In-memory [`MapSource`] used by unit tests (here and in `policy-agent`) and
+//! available on every platform, so the writer logic is testable without a
+//! kernel.
+
+use std::collections::{BTreeMap, HashMap};
+use std::io;
+use std::sync::{Arc, Mutex};
+
+use crate::maps::{MapSource, RawMap};
+use crate::types::*;
+
+struct MemMapData {
+    id: u64,
+    max: u32,
+    entries: BTreeMap<Vec<u8>, Vec<u8>>,
+}
+
+struct Inner {
+    maps: HashMap<String, MemMapData>,
+    now_ns: u64,
+    missing: bool,
+    fail_writes: bool,
+    next_id: u64,
+}
+
+/// Shared handle: clone it to keep inspecting the maps after giving one clone
+/// to `XdpMaps`.
+#[derive(Clone)]
+pub struct MemSource {
+    inner: Arc<Mutex<Inner>>,
+}
+
+const DATA_MAPS: [&str; 7] = [
+    MAP_BAN_V4,
+    MAP_BAN_V6,
+    MAP_CIDR_V4,
+    MAP_CIDR_V6,
+    MAP_ALLOW_V4,
+    MAP_ALLOW_V6,
+    MAP_JA4T_BAN,
+];
+
+impl Default for MemSource {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl MemSource {
+    pub fn new() -> Self {
+        let mut inner = Inner {
+            maps: HashMap::new(),
+            now_ns: 1_000_000_000,
+            missing: false,
+            fail_writes: false,
+            next_id: 1,
+        };
+        for name in DATA_MAPS {
+            let id = inner.next_id;
+            inner.next_id += 1;
+            inner.maps.insert(
+                name.into(),
+                MemMapData {
+                    id,
+                    max: 1024,
+                    entries: BTreeMap::new(),
+                },
+            );
+        }
+        for (name, max) in [
+            (MAP_GUARD_PORTS, 64u32),
+            (MAP_CONFIG, 1),
+            (MAP_STATS, STAT_MAX),
+            (MAP_DROPS, 0),
+        ] {
+            let id = inner.next_id;
+            inner.next_id += 1;
+            inner.maps.insert(
+                name.into(),
+                MemMapData {
+                    id,
+                    max,
+                    entries: BTreeMap::new(),
+                },
+            );
+        }
+        Self {
+            inner: Arc::new(Mutex::new(inner)),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn set_now_ns(&self, ns: u64) {
+        self.lock().now_ns = ns;
+    }
+
+    pub fn advance_secs(&self, secs: u64) {
+        self.lock().now_ns += secs * 1_000_000_000;
+    }
+
+    /// Simulate the sidecar being down (maps not pinned).
+    pub fn set_missing(&self, missing: bool) {
+        self.lock().missing = missing;
+    }
+
+    pub fn set_fail_writes(&self, fail: bool) {
+        self.lock().fail_writes = fail;
+    }
+
+    pub fn set_capacity(&self, name: &str, max: u32) {
+        if let Some(m) = self.lock().maps.get_mut(name) {
+            m.max = max;
+        }
+    }
+
+    /// Simulate the sidecar re-creating a map (new identity, empty).
+    pub fn recreate(&self, name: &str) {
+        let mut g = self.lock();
+        let id = g.next_id;
+        g.next_id += 1;
+        if let Some(m) = g.maps.get_mut(name) {
+            m.id = id;
+            m.entries.clear();
+        }
+    }
+
+    pub fn dump(&self, name: &str) -> Vec<(Vec<u8>, Vec<u8>)> {
+        self.lock()
+            .maps
+            .get(name)
+            .map(|m| {
+                m.entries
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Plant a raw entry, bypassing every check (stale/foreign entries).
+    pub fn put_raw(&self, name: &str, key: &[u8], val: &[u8]) {
+        if let Some(m) = self.lock().maps.get_mut(name) {
+            m.entries.insert(key.to_vec(), val.to_vec());
+        }
+    }
+
+    pub fn put_stat(&self, idx: u32, s: Stat) {
+        let mut v = Vec::new();
+        v.extend_from_slice(&s.packets.to_ne_bytes());
+        v.extend_from_slice(&s.bytes.to_ne_bytes());
+        self.put_raw(MAP_STATS, &idx.to_ne_bytes(), &v);
+    }
+}
+
+struct MemMap {
+    inner: Arc<Mutex<Inner>>,
+    name: String,
+}
+
+fn errno(code: i32) -> io::Error {
+    io::Error::from_raw_os_error(code)
+}
+
+const E2BIG: i32 = 7;
+const EPERM: i32 = 1;
+
+impl MemMap {
+    fn with<R>(&self, f: impl FnOnce(&mut Inner, &str) -> io::Result<R>) -> io::Result<R> {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if g.missing {
+            return Err(io::Error::from(io::ErrorKind::NotFound));
+        }
+        f(&mut g, &self.name)
+    }
+}
+
+impl RawMap for MemMap {
+    fn update(&mut self, key: &[u8], val: &[u8]) -> io::Result<()> {
+        self.with(|g, name| {
+            if g.fail_writes {
+                return Err(errno(EPERM));
+            }
+            let m = g
+                .maps
+                .get_mut(name)
+                .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+            if !m.entries.contains_key(key) && m.entries.len() as u32 >= m.max {
+                return Err(errno(E2BIG));
+            }
+            m.entries.insert(key.to_vec(), val.to_vec());
+            Ok(())
+        })
+    }
+
+    fn delete(&mut self, key: &[u8]) -> io::Result<bool> {
+        self.with(|g, name| {
+            if g.fail_writes {
+                return Err(errno(EPERM));
+            }
+            Ok(g.maps
+                .get_mut(name)
+                .is_some_and(|m| m.entries.remove(key).is_some()))
+        })
+    }
+
+    fn lookup(&mut self, key: &[u8]) -> io::Result<Option<Vec<u8>>> {
+        self.with(|g, name| Ok(g.maps.get(name).and_then(|m| m.entries.get(key).cloned())))
+    }
+
+    fn keys(&mut self) -> io::Result<Vec<Vec<u8>>> {
+        self.with(|g, name| {
+            Ok(g.maps
+                .get(name)
+                .map(|m| m.entries.keys().cloned().collect())
+                .unwrap_or_default())
+        })
+    }
+
+    fn max_entries(&self) -> u32 {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.maps.get(&self.name).map_or(0, |m| m.max)
+    }
+}
+
+impl MapSource for MemSource {
+    fn open(&mut self, name: &str) -> io::Result<Box<dyn RawMap>> {
+        let g = self.lock();
+        if g.missing || !g.maps.contains_key(name) {
+            return Err(io::Error::from(io::ErrorKind::NotFound));
+        }
+        Ok(Box::new(MemMap {
+            inner: self.inner.clone(),
+            name: name.to_string(),
+        }))
+    }
+
+    fn identity(&mut self, name: &str) -> Option<u64> {
+        let g = self.lock();
+        if g.missing {
+            return None;
+        }
+        g.maps.get(name).map(|m| m.id)
+    }
+
+    fn now_ns(&self) -> u64 {
+        self.lock().now_ns
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ja4t;
+    use crate::maps::{NetSet, XdpMaps};
+    use std::net::IpAddr;
+    use std::time::Duration;
+
+    fn maps() -> (MemSource, XdpMaps) {
+        let src = MemSource::new();
+        let m = XdpMaps::new(Box::new(src.clone()), Duration::from_secs(86_400));
+        (src, m)
+    }
+
+    fn ip(s: &str) -> IpAddr {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn ban_writes_absolute_expiry_and_clamps_ttl() {
+        let (src, mut m) = maps();
+        m.ban_ip(ip("203.0.113.9"), Duration::from_secs(60), REASON_BAN)
+            .unwrap();
+        m.ban_ip(
+            ip("2001:db8::1"),
+            Duration::from_secs(30 * 86_400),
+            REASON_BAN,
+        )
+        .unwrap();
+        let v4 = Val::from_bytes(&src.dump(MAP_BAN_V4)[0].1).unwrap();
+        assert_eq!(v4.expires_ns, 1_000_000_000 + 60_000_000_000);
+        assert!(v4.is_dynamic());
+        let v6 = Val::from_bytes(&src.dump(MAP_BAN_V6)[0].1).unwrap();
+        assert_eq!(
+            v6.expires_ns,
+            1_000_000_000 + 86_400 * 1_000_000_000,
+            "clamped to max_ttl"
+        );
+        assert!(m.unban_ip(ip("203.0.113.9")).unwrap());
+        assert!(!m.unban_ip(ip("203.0.113.9")).unwrap());
+    }
+
+    #[test]
+    fn prune_removes_only_expired() {
+        let (src, mut m) = maps();
+        m.ban_ip(ip("198.51.100.1"), Duration::from_secs(10), REASON_BAN)
+            .unwrap();
+        m.ban_ip(ip("198.51.100.2"), Duration::from_secs(1000), REASON_BAN)
+            .unwrap();
+        src.advance_secs(11);
+        assert_eq!(m.prune_expired().unwrap(), 1);
+        let left: Vec<_> = m
+            .list_ip_bans()
+            .unwrap()
+            .into_iter()
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(left, vec![ip("198.51.100.2")]);
+    }
+
+    #[test]
+    fn sync_adds_updates_and_prunes_but_keeps_baseline() {
+        let (src, mut m) = maps();
+        // Baseline (non-dynamic) entry written by the sidecar.
+        src.put_raw(
+            MAP_BAN_V4,
+            &[10, 0, 0, 1],
+            &Val {
+                expires_ns: 0,
+                flags: 0,
+                reason: REASON_BASELINE,
+            }
+            .to_bytes(),
+        );
+        m.ban_ip(ip("192.0.2.1"), Duration::from_secs(100), REASON_BAN)
+            .unwrap();
+        m.ban_ip(ip("192.0.2.2"), Duration::from_secs(100), REASON_BAN)
+            .unwrap();
+
+        let rep = m
+            .sync_ip_bans(&[
+                (ip("192.0.2.1"), Duration::from_secs(100)), // unchanged
+                (ip("192.0.2.3"), Duration::from_secs(50)),  // new
+                (ip("10.0.0.1"), Duration::from_secs(50)),   // collides with baseline: left alone
+            ])
+            .unwrap();
+        assert_eq!(
+            (rep.added, rep.updated, rep.removed, rep.errors),
+            (1, 0, 1, 0)
+        );
+        let keys: Vec<_> = m
+            .list_ip_bans()
+            .unwrap()
+            .into_iter()
+            .map(|(i, _)| i)
+            .collect();
+        assert!(
+            keys.contains(&ip("192.0.2.1"))
+                && keys.contains(&ip("192.0.2.3"))
+                && keys.contains(&ip("10.0.0.1"))
+        );
+        assert!(!keys.contains(&ip("192.0.2.2")));
+        let base = m
+            .list_ip_bans()
+            .unwrap()
+            .into_iter()
+            .find(|(i, _)| *i == ip("10.0.0.1"))
+            .unwrap()
+            .1;
+        assert!(!base.is_dynamic(), "baseline entry untouched");
+
+        // A materially different TTL is rewritten; sub-slack drift is not.
+        let rep = m
+            .sync_ip_bans(&[
+                (ip("192.0.2.1"), Duration::from_secs(500)),
+                (ip("192.0.2.3"), Duration::from_secs(51)),
+            ])
+            .unwrap();
+        assert_eq!((rep.added, rep.updated, rep.removed), (0, 1, 0));
+    }
+
+    #[test]
+    fn full_map_counts_errors_and_continues() {
+        let (src, mut m) = maps();
+        src.set_capacity(MAP_BAN_V4, 1);
+        let rep = m
+            .sync_ip_bans(&[
+                (ip("192.0.2.1"), Duration::from_secs(10)),
+                (ip("192.0.2.2"), Duration::from_secs(10)),
+            ])
+            .unwrap();
+        assert_eq!(rep.added, 1);
+        assert_eq!(rep.errors, 1);
+        assert!(rep.last_error.is_some());
+    }
+
+    #[test]
+    fn ja4t_bans_roundtrip_with_monitor_flag() {
+        let (_src, mut m) = maps();
+        let key = ja4t::parse("64240_2-4-8-1-3_1460_7").unwrap();
+        m.ban_ja4t(&key, Duration::from_secs(300), true).unwrap();
+        let (k, v) = m.list_ja4t_bans().unwrap().remove(0);
+        assert_eq!(ja4t::to_string(&k), "64240_2-4-8-1-3_1460_7");
+        assert!(v.flags & FLAG_MONITOR != 0 && v.is_dynamic());
+        // Flag change is an update, not a duplicate.
+        let rep = m
+            .sync_ja4t_bans(&[(key, Duration::from_secs(300), false)])
+            .unwrap();
+        assert_eq!((rep.added, rep.updated, rep.removed), (0, 1, 0));
+        let rep = m.sync_ja4t_bans(&[]).unwrap();
+        assert_eq!(rep.removed, 1);
+    }
+
+    #[test]
+    fn net_sets_sync_and_clear_dynamic() {
+        let (_src, mut m) = maps();
+        m.put_net(
+            NetSet::Allow,
+            "10.0.0.0/8".parse().unwrap(),
+            None,
+            0,
+            REASON_BASELINE,
+        )
+        .unwrap();
+        let rep = m
+            .sync_nets(
+                NetSet::Cidr,
+                &[
+                    "198.51.100.0/24".parse().unwrap(),
+                    "2001:db8::/32".parse().unwrap(),
+                ],
+                0,
+                REASON_FEED,
+            )
+            .unwrap();
+        assert_eq!(rep.added, 2);
+        let rep = m
+            .sync_nets(
+                NetSet::Cidr,
+                &["198.51.100.77/24".parse().unwrap()],
+                0,
+                REASON_FEED,
+            )
+            .unwrap();
+        assert_eq!(
+            (rep.added, rep.updated, rep.removed),
+            (0, 0, 1),
+            "host bits are truncated, v6 dropped"
+        );
+        m.ban_ip(ip("192.0.2.1"), Duration::from_secs(10), REASON_BAN)
+            .unwrap();
+        assert_eq!(m.clear_dynamic().unwrap(), 2);
+        assert_eq!(
+            m.list_nets(NetSet::Allow).unwrap().len(),
+            1,
+            "baseline allow survives"
+        );
+    }
+
+    #[test]
+    fn ports_never_include_ssh_and_sync_prunes() {
+        let (_src, mut m) = maps();
+        let rep = m.sync_ports(&[22, 80, 443, 0, 8443]).unwrap();
+        assert_eq!(rep.added, 3);
+        assert_eq!(m.read_ports().unwrap(), vec![80, 443, 8443]);
+        let rep = m.sync_ports(&[443]).unwrap();
+        assert_eq!(rep.removed, 2);
+        assert_eq!(m.read_ports().unwrap(), vec![443]);
+    }
+
+    #[test]
+    fn config_and_stats_and_occupancy() {
+        let (src, mut m) = maps();
+        assert_eq!(m.read_config().unwrap(), None);
+        let cfg = Config {
+            enabled: true,
+            ip_mode: MODE_ENFORCE,
+            ..Config::default()
+        };
+        m.write_config(cfg).unwrap();
+        assert_eq!(m.read_config().unwrap(), Some(cfg));
+        src.put_stat(
+            STAT_DROP_BAN,
+            Stat {
+                packets: 5,
+                bytes: 500,
+            },
+        );
+        let stats = m.read_stats().unwrap();
+        assert_eq!(
+            stats[STAT_DROP_BAN as usize],
+            Stat {
+                packets: 5,
+                bytes: 500
+            }
+        );
+        assert_eq!(stats[STAT_PASS as usize], Stat::default());
+        m.ban_ip(ip("192.0.2.1"), Duration::from_secs(10), REASON_BAN)
+            .unwrap();
+        let occ = m.occupancy().unwrap();
+        assert!(occ.contains(&(MAP_BAN_V4, 1, 1024)));
+    }
+
+    #[test]
+    fn sidecar_restart_is_detected_and_downtime_errors_are_recoverable() {
+        let (src, mut m) = maps();
+        assert!(m.available());
+        assert!(!m.take_reopened(), "first open is not a restart");
+        m.ban_ip(ip("192.0.2.1"), Duration::from_secs(10), REASON_BAN)
+            .unwrap();
+
+        src.set_missing(true);
+        assert!(!m.available());
+        assert!(m
+            .ban_ip(ip("192.0.2.2"), Duration::from_secs(10), REASON_BAN)
+            .is_err());
+
+        src.set_missing(false);
+        src.recreate(MAP_BAN_V4);
+        assert!(m.available());
+        m.ban_ip(ip("192.0.2.3"), Duration::from_secs(10), REASON_BAN)
+            .unwrap();
+        assert!(m.take_reopened(), "re-created map flags a reconcile");
+        assert!(!m.take_reopened());
+        assert_eq!(
+            m.list_ip_bans().unwrap().len(),
+            1,
+            "state was lost with the map"
+        );
+    }
+}

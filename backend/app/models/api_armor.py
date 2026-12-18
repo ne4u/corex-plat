@@ -90,9 +90,9 @@ class AuthPolicy(Base):
     backend_ids = Column(JSON, default=list, nullable=True)  # [] = all
     auth_type = Column(String, default="jwt")  # jwt | api_key | both
     # JWT config
-    jwt_algorithm = Column(String, default="hs256")  # hs256 | rs256 | es256
+    jwt_algorithm = Column(String, default="hs256")  # hs* | rs* | ps* | es256/384 | eddsa
     jwt_secret_env = Column(String, nullable=True)  # env var name for HS256 secret
-    jwt_jwks_url = Column(String, nullable=True)  # JWKS URL for RS256/ES256
+    jwt_jwks_url = Column(String, nullable=True)  # JWKS URL for asymmetric algorithms
     jwt_issuer = Column(String, nullable=True)  # expected iss claim
     jwt_audience = Column(String, nullable=True)  # expected aud claim
     jwt_claim_headers = Column(JSON, default=list, nullable=True)  # [{claim, header}] to inject
@@ -186,7 +186,77 @@ class ApiAnomaly(Base):
     created_at = Column(DateTime, default=utcnow, index=True)
 
 
+class ApiEndpoint(Base):
+    """Observed API endpoint (path-templated) aggregated from discovery deltas.
+
+    Written by ``ApiDiscoveryIngest`` from the policy-agent's
+    ``api-discovery.ndjson``. Counters only — PII findings keep class and
+    location, never values.
+    """
+
+    __tablename__ = "api_endpoints"
+    __table_args__ = (
+        UniqueConstraint(
+            "host", "method", "path_template", "listener_id", "backend_id", name="uq_api_endpoint_key"
+        ),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    host = Column(String, nullable=False, default="")
+    method = Column(String, nullable=False)
+    path_template = Column(String, nullable=False)
+    listener_id = Column(Integer, nullable=False, default=0)  # 0 = unknown
+    backend_id = Column(Integer, nullable=False, default=0)  # 0 = unknown
+    request_count = Column(Integer, nullable=False, default=0)
+    denied_count = Column(Integer, nullable=False, default=0)
+    policy_matched_count = Column(Integer, nullable=False, default=0)
+    status_counts = Column(JSON, nullable=False, default=dict)  # {"2xx": n}
+    auth_counts = Column(JSON, nullable=False, default=dict)  # {"ok"|"fail"|"none": n}
+    auth_status_counts = Column(JSON, nullable=False, default=dict)  # {"none:2xx": n}
+    auth_kinds = Column(JSON, nullable=False, default=dict)  # {"jwt": n}
+    content_types = Column(JSON, nullable=False, default=dict)
+    policy_ids = Column(JSON, nullable=False, default=list)
+    on_failure = Column(JSON, nullable=False, default=list)
+    pii = Column(JSON, nullable=False, default=dict)  # {"class|loc": {"n": n, "unauth": n}}
+    state = Column(String, nullable=False, default="active")  # active | ignored
+    first_seen = Column(DateTime, default=utcnow)
+    last_seen = Column(DateTime, default=utcnow, index=True)
+    last_2xx_at = Column(DateTime, nullable=True)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
+
+
+class ApiFinding(Base):
+    """Posture finding derived from the endpoint inventory and the specs.
+
+    Deduplicated on ``(kind, dedupe_key)``; the analyzer re-opens, refreshes
+    and auto-resolves findings on every run. ``endpoint_id`` is null for
+    spec-only subjects such as dormant operations.
+    """
+
+    __tablename__ = "api_findings"
+    __table_args__ = (UniqueConstraint("kind", "dedupe_key", name="uq_api_finding_kind_key"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    endpoint_id = Column(Integer, ForeignKey("api_endpoints.id", ondelete="SET NULL"), nullable=True, index=True)
+    kind = Column(String, nullable=False, index=True)
+    severity = Column(String, nullable=False, default="medium")  # info | low | medium | high | critical
+    subject = Column(String, nullable=False, default="")  # human label: "GET api.example.com/users/:id"
+    dedupe_key = Column(String, nullable=False)
+    details = Column(JSON, nullable=False, default=dict)
+    status = Column(String, nullable=False, default="open", index=True)  # open | ack | resolved
+    first_seen = Column(DateTime, default=utcnow)
+    last_seen = Column(DateTime, default=utcnow)
+    resolved_at = Column(DateTime, nullable=True)
+    acked_by = Column(String, nullable=True)
+    acked_at = Column(DateTime, nullable=True)
+    ack_note = Column(String, nullable=True)
+
+    endpoint = relationship("ApiEndpoint")
+
+
 __all__ = [
+    "ApiEndpoint",
+    "ApiFinding",
     "OpenApiSpec",
     "ApiSchema",
     "AuthPolicy",

@@ -1,0 +1,96 @@
+# xdp-guard — kernel-level host defense
+
+`xdp-guard` is an **opt-in** sidecar that loads an XDP program on the host NIC
+so floods from banned IPs, blocked CIDRs and bad TCP SYN fingerprints (JA4T)
+are dropped *before* the packet reaches Angie. `policy-agent` keeps the
+kernel maps in sync with its own state; you manage everything from
+**System → Policy Agent → XDP host defense**.
+
+```
+policy-agent ──(CAP_BPF, writes)──▶ /sys/fs/bpf/corex-xdp/{ban_v4,ban_v6,cidr_*,ja4t,allow,config,ports}
+xdp-guard    ──(loads, attaches, pins, owns the program lifecycle)
+```
+
+## Requirements
+
+- Linux host kernel **>= 5.10** (BPF-capable, bpffs mounted at `/sys/fs/bpf`).
+- Docker Compose (Swarm: see `docker-swarm.xdp.yml`; host-network + `cap_add`
+  support depends on your Docker version).
+- **Not supported:** Docker Desktop / macOS / Windows.
+- Direct peers only: the program sees the packet source address. If a CDN or
+  load balancer sits in front (any Backend with *restore client IP* enabled),
+  IP bans are **not** mirrored (the backend turns `mirror_ip_bans` off and the UI
+  shows a warning). JA4T and CIDR entries still apply.
+
+## Enable
+
+```bash
+# .env
+COMPOSE_PROFILES=xdp
+XDP_BPFFS_HOST_DIR=/sys/fs/bpf
+POLICY_AGENT_XDP_CAP=BPF          # SYS_ADMIN on kernels older than 5.8
+
+docker compose up -d xdp-guard policy-agent
+```
+
+Then open **System → Policy Agent**, check the preflight list is green and
+tick **Enable XDP host defense**. Everything starts in **monitor** mode: the
+program counts what it *would* drop. Watch the *Packets by decision* table,
+then switch the IP/CIDR and JA4T modes to **enforce**. The UI refuses to enter
+enforce while preflight is not ready.
+
+## What gets dropped
+
+Decision order: allow → ban → CIDR → JA4T. Always passed: port 22, ports that
+are not in the guarded list (default 80, 443), IP fragments, non-TCP/UDP, and
+(by default) private ranges plus `XDP_GUARD_ALLOW_CIDRS`.
+
+| Source | Kernel map | Notes |
+| --- | --- | --- |
+| policy-agent IP bans, JA4T bans | `ban_*`, `ja4t` | TTL clamped to *Max entry TTL* |
+| Rate-limit trips with a `block` action | `ban_*` (edge-only) | Only src-IP keyed limits; header-keyed trips are never mirrored |
+| Network lists (CIDR) | `cidr_*` | Prefixes shorter than /8 (v4) or /16 (v6) are skipped |
+| JA4T lists | `ja4t` | Monitor-flagged unless JA4T mode is *enforce* |
+
+Loopback, unspecified, multicast, link-local and broadcast addresses are never
+mirrored. JA4T entries use the format `window_options_mss_wscale`
+(e.g. `64240_2-4-8-1-3_1460_7`); a FoxIO scanner feed is in the threat-feed
+catalog (`foxio_ja4t_scanners`).
+
+## Configuration
+
+Loader environment (`docker-compose.yml`): `XDP_GUARD_IFACES` (default: the
+default-route NIC), `XDP_GUARD_MODE`, `XDP_GUARD_CIDR_MODE`,
+`XDP_GUARD_JA4T_MODE`, `XDP_GUARD_PORTS`, `XDP_GUARD_ALLOW_CIDRS`,
+`XDP_GUARD_ALLOW_PRIVATE`, `XDP_GUARD_ATTACH` (`auto|native|generic`),
+`XDP_GUARD_SAMPLE_RATE`, `XDP_GUARD_MAX_BANS|CIDRS|JA4T`, `XDP_GUARD_LISTEN`
+(`/healthz`, `/metrics`, `/status`). After the first start, `policy-agent`
+owns the runtime config (mode, ports) from the settings page.
+
+Agent environment: `POLICY_AGENT_XDP_PIN_DIR` (default `/sys/fs/bpf/corex-xdp`,
+`off` disables), `POLICY_AGENT_XDP_STATUS_FILE`.
+
+## Failure behaviour
+
+Everything fails **open**. If the sidecar is down, the maps are missing, or a
+write fails, `policy-agent` only reports it (`GET /debug/xdp`, the UI card)
+and L7 enforcement is unchanged. Turning the feature off tears down every
+entry the agent mirrored; the loader's baseline allowlist is left alone.
+Restarting `xdp-guard` is safe: the agent notices the new map identity and does
+a full reconcile.
+
+## Known limits
+
+- IPv6 extension headers are not chased (such packets pass).
+- JA4T fingerprints collide across stacks: keep new entries in monitor first.
+- Rate-limit ban mirroring is per node; only agent bans and JA4T entries are
+  shared across an HA pair via Valkey.
+- Sampled-drop ring buffer draining only runs when `XDP_GUARD_SAMPLE_RATE > 0`.
+
+## Tests
+
+- `cargo test` in `crates/` and `xdp-guard/` (unit tests, JA4T golden vectors in
+  `shared/ja4t-golden.json`).
+- `scripts/xdp-guard-kernel-test.sh` runs the program under `BPF_PROG_TEST_RUN`
+  (privileged Docker, any Linux >= 5.10).
+- `scripts/xdp-guard-smoke.sh` loads, attaches and pins on `lo` end to end.

@@ -191,7 +191,7 @@ def _mcp_health(db: Session) -> dict[str, Any]:
 # Platform services an admin may restart from the dashboard. The backend api
 # container itself is deliberately excluded — restarting it mid-request would
 # kill the process serving the request. Keys match the compose/k8s service names.
-RESTARTABLE_SERVICES = frozenset({"angie", "vector", "policy-agent", "valkey", "mcp-gateway-rs", "mcp-server", "cap"})
+RESTARTABLE_SERVICES = frozenset({"angie", "vector", "policy-agent", "valkey", "mcp-gateway-rs", "mcp-server", "cap", "xdp-guard"})
 
 
 @router.post("/system/services/{service}/restart")

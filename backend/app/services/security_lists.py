@@ -449,15 +449,58 @@ def validate_country_code(value: str) -> str:
 _JA4_RE = re.compile(r"^[tqd][a-z0-9]{2}[di]\d{2}\d{2}[a-z0-9]{2}_[a-f0-9]{12}_[a-f0-9]{12}$")
 
 
+# JA4T (TCP SYN fingerprint): ``window_options_mss_wscale``, e.g.
+# ``64240_2-4-8-1-3_1460_7``. The kernel-side XDP key keeps at most 16 option
+# kinds, so the canonical form truncates there; absent mss/wscale are 0.
+# Must stay in step with ``corex_xdp::ja4t::canonical`` (shared golden vectors
+# in ``shared/ja4t-golden.json``).
+_JA4T_RE = re.compile(r"^(\d{1,5})_((?:\d{1,3})(?:-\d{1,3})*)?_(\d{0,5})_(\d{0,3})$")
+JA4T_MAX_OPTS = 16
+
+
+def validate_ja4t_value(value: str) -> str:
+    """Validate and canonicalise a JA4T fingerprint. Raises ValueError."""
+    if not value or not isinstance(value, str):
+        raise ValueError("JA4T fingerprint is required")
+    m = _JA4T_RE.match(value.strip())
+    if not m:
+        raise ValueError(
+            f"Invalid JA4T fingerprint format: {value}. Expected window_options_mss_wscale "
+            "(e.g. 64240_2-4-8-1-3_1460_7)"
+        )
+    window, opts, mss, wscale = m.groups()
+    kinds = [int(k) for k in opts.split("-")] if opts else []
+    if int(window) > 65535 or any(k > 255 for k in kinds):
+        raise ValueError(f"JA4T value out of range: {value}")
+    mss_n = int(mss) if mss else 0
+    wscale_n = int(wscale) if wscale else 0
+    if mss_n > 65535 or wscale_n > 255:
+        raise ValueError(f"JA4T value out of range: {value}")
+    kinds = kinds[:JA4T_MAX_OPTS]
+    return f"{int(window)}_{'-'.join(str(k) for k in kinds)}_{mss_n}_{wscale_n}"
+
+
+def is_ja4t_value(value: str) -> bool:
+    try:
+        validate_ja4t_value(value)
+    except ValueError:
+        return False
+    return True
+
+
 def validate_ja4_value(value: str) -> str:
     """Validate a JA4 TLS fingerprint string.
 
     Returns the normalized (lowercased) fingerprint. Raises ValueError on
-    invalid input.
+    invalid input. JA4T (TCP SYN) fingerprints are accepted too and returned
+    in canonical form; they are kept in the same list and shipped to the
+    policy agent as a separate ``ja4t`` kind.
     """
     if not value or not isinstance(value, str):
         raise ValueError("JA4 fingerprint is required")
     v = value.strip().lower()
+    if is_ja4t_value(v):
+        return validate_ja4t_value(v)
     if not _JA4_RE.match(v):
         raise ValueError(
             f"Invalid JA4 fingerprint format: {value}. "
@@ -644,6 +687,10 @@ def _parse_structured_feed(text: str, parser: dict) -> list[tuple[str, str | Non
             continue
         if column:
             value = record.get(column)
+            if value is None:
+                # Header spelling varies between upstream revisions.
+                lc = column.lower()
+                value = next((v for k, v in record.items() if k.lower() == lc), None)
         else:
             value = next(iter(record.values()), None)
         if not value:

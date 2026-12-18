@@ -98,6 +98,12 @@ def _stop_leader_services() -> None:
     from .services.api_armor_schema_learner import stop_schema_learner
 
     stop_api_armor_profiler()
+    try:
+        from .services.api_discovery_posture import stop_ingest as _stop_discovery_ingest
+
+        _stop_discovery_ingest()
+    except Exception:
+        pass
     stop_schema_learner()
     _rule_set_updater.stop()
     _security_list_feed_updater.stop()

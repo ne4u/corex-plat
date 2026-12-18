@@ -6,11 +6,10 @@ protection, schema validation, auth validation, behavioral profiling).
 
 import json
 import logging
-import re
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy.orm import Session
 
 from ...core.config import get_settings
@@ -587,12 +586,32 @@ class AuthPolicyCreate(BaseModel):
     @field_validator("jwt_algorithm")
     @classmethod
     def _jwt_algorithm(cls, value: str) -> str:
+        from ...services.api_armor_oidc import JWT_ALGORITHMS
+
         algorithm = (value or "hs256").strip().lower()
-        if algorithm in ("rs256", "rs384", "rs512", "es256", "es384", "es512", "ps256"):
-            raise ValueError("asymmetric JWT algorithms are not supported; use hs256, hs384, or hs512")
-        if algorithm not in ("hs256", "hs384", "hs512"):
-            raise ValueError("jwt_algorithm must be hs256, hs384, or hs512")
+        if algorithm == "es512":
+            raise ValueError("es512 is not supported; use es256 or es384")
+        if algorithm in ("none", "") or algorithm not in JWT_ALGORITHMS:
+            raise ValueError("jwt_algorithm must be one of: " + ", ".join(JWT_ALGORITHMS))
         return algorithm
+
+    @field_validator("jwt_jwks_url")
+    @classmethod
+    def _jwt_jwks_url(cls, value: str | None) -> str | None:
+        from ...services.api_armor_oidc import normalize_http_url
+
+        if value is None or not value.strip():
+            return None
+        return normalize_http_url(value, field="jwt_jwks_url")
+
+    @model_validator(mode="after")
+    def _asymmetric_needs_jwks(self) -> AuthPolicyCreate:
+        from ...services.api_armor_oidc import is_asymmetric
+
+        if self.auth_type in ("jwt", "both") and is_asymmetric(self.jwt_algorithm):
+            if not self.jwt_jwks_url:
+                raise ValueError("jwt_jwks_url is required for asymmetric JWT algorithms")
+        return self
 
     @field_validator("jwt_secret_env")
     @classmethod
@@ -642,6 +661,25 @@ class AuthPolicyResponse(BaseModel):
     api_key_list_id: int | None = None
     on_failure: str = "block"
     enabled: bool = True
+
+
+class OidcDiscoverRequest(BaseModel):
+    issuer: str
+
+
+@router.post("/api-armor/auth-policies/oidc-discover")
+def oidc_discover(
+    body: OidcDiscoverRequest,
+    user=Depends(require_write),
+    _=Depends(rate_limit),
+):
+    """Resolve ``jwks_uri`` + signing algorithms from an OIDC issuer."""
+    from ...services.api_armor_oidc import OidcDiscoveryError, discover
+
+    try:
+        return discover(body.issuer)
+    except OidcDiscoveryError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.get("/api-armor/auth-policies", response_model=list[AuthPolicyResponse])
@@ -965,7 +1003,7 @@ def create_api_key_entry(
     _=Depends(rate_limit),
 ):
     """Add a single entry to an API key list."""
-    from ...models.api_armor import ApiKeyList, ApiKeyListEntry
+    from ...models.api_armor import ApiKeyList
 
     key_list = db.get(ApiKeyList, lid)
     if not key_list:

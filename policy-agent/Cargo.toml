@@ -13,6 +13,14 @@ license = "Apache-2.0"
 # see vendor/xngin-rs/UPSTREAM.md for the pinned commit.
 xngin-rs = { path = "vendor/xngin-rs" }
 
+# Shared in-repo crates (also used by mcp-gateway-rs): JWKS cache + asymmetric
+# JWT verification, and the SSRF policy that guards JWKS fetches. Path deps
+# outside this directory — the Docker build context is the repo root.
+corex-jwks = { path = "../crates/corex-jwks" }
+corex-ssrf = { path = "../crates/corex-ssrf" }
+# XDP map layout + JA4T encoding + pinned-map access shared with xdp-guard.
+corex-xdp = { path = "../crates/corex-xdp" }
+
 # Pure-Rust ModSecurity/SecLang engine — runs the stock OWASP CRS, no FFI.
 # Chosen over libcoraza (Go c-shared) so the agent stays single-runtime.
 zentinel-modsec = "0.19"
@@ -63,3 +71,5 @@ codegen-units = 1
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
+corex-jwks = { path = "../crates/corex-jwks", features = ["test-util"] }
+jsonwebtoken = { version = "10", default-features = false, features = ["aws_lc_rs", "use_pem"] }

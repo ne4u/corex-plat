@@ -633,6 +633,21 @@ export const apiArmor = {
     list: () => api.get('/api-armor/presets'),
     apply: (data?: Record<string, unknown>) => api.post('/api-armor/presets/apply', data || {}),
   },
+  discovery: {
+    settings: () => api.get('/api-armor/discovery/settings'),
+    updateSettings: (data: Record<string, unknown>) => api.put('/api-armor/discovery/settings', data),
+    endpoints: (params?: Record<string, unknown>) => api.get('/api-armor/discovery/endpoints', { params }),
+    setEndpointState: (id: number, state: 'active' | 'ignored') =>
+      api.put(`/api-armor/discovery/endpoints/${id}/state`, null, { params: { state } }),
+    diff: () => api.get('/api-armor/discovery/diff'),
+    findings: (params?: Record<string, unknown>) => api.get('/api-armor/discovery/findings', { params }),
+    ackFinding: (id: number, data: { status?: 'ack' | 'open'; note?: string }) =>
+      api.post(`/api-armor/discovery/findings/${id}/ack`, data),
+    analyze: () => api.post('/api-armor/discovery/analyze'),
+    reset: () => api.post('/api-armor/discovery/reset'),
+    openapiSkeleton: (scope: 'shadow' | 'all' = 'shadow') =>
+      api.get('/api-armor/discovery/openapi-skeleton', { params: { scope } }),
+  },
   specs: {
     list: () => api.get('/api-armor/specs'),
     create: (data: Record<string, unknown>) => api.post('/api-armor/specs', data),
@@ -644,6 +659,7 @@ export const apiArmor = {
     create: (data: Record<string, unknown>) => api.post('/api-armor/auth-policies', data),
     update: (id: number, data: Record<string, unknown>) => api.put(`/api-armor/auth-policies/${id}`, data),
     delete: (id: number) => api.delete(`/api-armor/auth-policies/${id}`),
+    oidcDiscover: (issuer: string) => api.post('/api-armor/auth-policies/oidc-discover', { issuer }),
   },
   apiKeyLists: {
     list: () => api.get('/api-armor/api-key-lists'),
@@ -823,6 +839,12 @@ export const stickTables = {
 
 export const policyAgentDebug = {
   overview: () => api.get('/system/policy-agent'),
+}
+
+export const xdpGuard = {
+  status: () => api.get('/xdp/status'),
+  settings: () => api.get('/xdp/settings'),
+  updateSettings: (data: Record<string, unknown>) => api.put('/xdp/settings', data),
 }
 
 export const valkey = {

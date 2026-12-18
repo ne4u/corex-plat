@@ -151,7 +151,7 @@
        },
        "jwt_algorithm": {
         "type": "string",
-        "description": "JWT algorithm.",
+        "description": "JWT algorithm: hs256/384/512 (shared secret) or rs*/ps*/es256/es384/eddsa (verified against jwt_jwks_url).",
         "description_kind": "plain",
         "optional": true
        },
@@ -178,7 +178,7 @@
        },
        "jwt_jwks_url": {
         "type": "string",
-        "description": "JWKS URL for JWT verification.",
+        "description": "JWKS URL (required for asymmetric JWT algorithms).",
         "description_kind": "plain",
         "optional": true
        },

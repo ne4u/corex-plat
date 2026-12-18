@@ -314,6 +314,7 @@ version = "0.4.0"
 dependencies = [
  "aes-gcm",
  "base64",
+ "corex-ssrf",
  "hmac",
  "once_cell",
  "parking_lot",
@@ -361,12 +362,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "corex-jwks"
+version = "0.1.0"
+dependencies = [
+ "corex-ssrf",
+ "jsonwebtoken",
+ "parking_lot",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "corex-policy"
 version = "0.4.0"
 dependencies = [
  "base64",
  "bcrypt",
  "corex-core",
+ "corex-jwks",
  "corex-scan",
  "ipnet",
  "jsonwebtoken",
@@ -415,6 +431,16 @@ dependencies = [
  "serde_json",
  "thiserror",
  "tracing",
+]
+
+[[package]]
+name = "corex-ssrf"
+version = "0.1.0"
+dependencies = [
+ "parking_lot",
+ "reqwest",
+ "tokio",
+ "url",
 ]
 
 [[package]]

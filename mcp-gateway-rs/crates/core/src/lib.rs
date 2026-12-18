@@ -8,4 +8,5 @@ pub mod crypto;
 pub mod error;
 pub mod jsonrpc;
 pub mod mcp_types;
-pub mod ssrf;
+/// SSRF policy lives in the shared `corex-ssrf` crate (also used by policy-agent).
+pub use corex_ssrf as ssrf;

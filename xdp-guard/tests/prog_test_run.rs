@@ -1,0 +1,421 @@
+//! Kernel-level tests: load the real object and run crafted packets through
+//! it with `BPF_PROG_TEST_RUN`.
+//!
+//! Needs root (CAP_BPF/CAP_SYS_ADMIN) and a bpffs, so it is opt-in:
+//!
+//! ```text
+//! XDP_GUARD_PRIVILEGED=1 cargo test --test prog_test_run
+//! ```
+//!
+//! CI runs it in a privileged container (see `.github/workflows/ci.yml`).
+#![cfg(target_os = "linux")]
+
+use std::os::fd::{AsFd, AsRawFd};
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
+
+use aya::programs::Xdp;
+use aya::{Ebpf, EbpfLoader};
+use corex_xdp::bpf::{prog_test_run, PinnedSource, XDP_DROP, XDP_PASS};
+use corex_xdp::ja4t;
+use corex_xdp::testpkt::{Frame, TCP_ACK, TCP_SYN};
+use corex_xdp::types::*;
+use corex_xdp::{NetSet, XdpMaps};
+
+static BPF_OBJ: &[u8] = include_bytes!(env!("XDP_GUARD_BPF_OBJ"));
+
+struct Fx {
+    _ebpf: Ebpf,
+    prog_fd: i32,
+    maps: XdpMaps,
+}
+
+fn fixture() -> Option<&'static Mutex<Fx>> {
+    static FX: OnceLock<Option<Mutex<Fx>>> = OnceLock::new();
+    FX.get_or_init(|| {
+        if std::env::var("XDP_GUARD_PRIVILEGED").ok().as_deref() != Some("1") {
+            eprintln!("skipping kernel tests: set XDP_GUARD_PRIVILEGED=1 (needs root + bpffs)");
+            return None;
+        }
+        assert!(
+            !BPF_OBJ.is_empty(),
+            "BPF object was not built (is clang installed?)"
+        );
+        let dir = format!("/sys/fs/bpf/corex-xdp-test-{}", std::process::id());
+        std::fs::create_dir_all(&dir).expect("bpffs must be mounted at /sys/fs/bpf");
+        let mut ebpf = EbpfLoader::new()
+            .default_map_pin_directory(&dir)
+            .load(BPF_OBJ)
+            .expect("load object");
+        let prog: &mut Xdp = ebpf.program_mut("xdp_guard").unwrap().try_into().unwrap();
+        prog.load().expect("verifier accepts the program");
+        let prog_fd = prog.fd().unwrap().as_fd().as_raw_fd();
+        let maps = XdpMaps::new(Box::new(PinnedSource::new(&dir)), Duration::from_secs(3600));
+        Some(Mutex::new(Fx {
+            _ebpf: ebpf,
+            prog_fd,
+            maps,
+        }))
+    })
+    .as_ref()
+}
+
+impl Fx {
+    fn reset(&mut self, cfg: corex_xdp::types::Config) {
+        self.maps.clear_dynamic().unwrap();
+        for set in [NetSet::Allow] {
+            for (n, _) in self.maps.list_nets(set).unwrap() {
+                self.maps.del_net(set, n).unwrap();
+            }
+        }
+        self.maps.write_config(cfg).unwrap();
+        self.maps.sync_ports(&[80, 443, 8443]).unwrap();
+    }
+
+    fn run(&mut self, f: &Frame) -> u32 {
+        prog_test_run(self.prog_fd, &f.build())
+            .expect("BPF_PROG_TEST_RUN")
+            .retval
+    }
+
+    fn stat(&mut self, idx: u32) -> u64 {
+        self.maps.read_stats().unwrap()[idx as usize].packets
+    }
+}
+
+fn enforce() -> corex_xdp::types::Config {
+    corex_xdp::types::Config {
+        ip_mode: MODE_ENFORCE,
+        cidr_mode: MODE_ENFORCE,
+        ja4t_mode: MODE_ENFORCE,
+        ..Default::default()
+    }
+}
+
+fn monitor() -> corex_xdp::types::Config {
+    corex_xdp::types::Config {
+        ip_mode: MODE_MONITOR,
+        cidr_mode: MODE_MONITOR,
+        ja4t_mode: MODE_MONITOR,
+        ..Default::default()
+    }
+}
+
+macro_rules! kernel_test {
+    ($name:ident, |$fx:ident| $body:block) => {
+        #[test]
+        fn $name() {
+            let Some(m) = fixture() else { return };
+            let mut guard = m.lock().unwrap_or_else(|e| e.into_inner());
+            let $fx: &mut Fx = &mut guard;
+            $body
+        }
+    };
+}
+
+fn ip(s: &str) -> std::net::IpAddr {
+    s.parse().unwrap()
+}
+
+kernel_test!(banned_ip_is_dropped_only_on_guarded_ports, |fx| {
+    fx.reset(enforce());
+    fx.maps
+        .ban_ip(ip("203.0.113.9"), Duration::from_secs(60), REASON_BAN)
+        .unwrap();
+    assert_eq!(fx.run(&Frame::syn("203.0.113.9", 443, 1, &[])), XDP_DROP);
+    assert_eq!(
+        fx.run(&Frame::udp("203.0.113.9", 443)),
+        XDP_DROP,
+        "UDP/443 (QUIC) is guarded too"
+    );
+    assert_eq!(
+        fx.run(&Frame::syn("203.0.113.9", 5432, 1, &[])),
+        XDP_PASS,
+        "unguarded port"
+    );
+    assert_eq!(
+        fx.run(&Frame::syn("203.0.113.10", 443, 1, &[])),
+        XDP_PASS,
+        "other source"
+    );
+});
+
+kernel_test!(ssh_is_never_dropped_even_if_the_port_is_guarded, |fx| {
+    fx.reset(enforce());
+    fx.maps
+        .raw_map(MAP_GUARD_PORTS)
+        .unwrap()
+        .update(&port_key(22), &[1])
+        .unwrap();
+    fx.maps
+        .ban_ip(ip("203.0.113.9"), Duration::from_secs(60), REASON_BAN)
+        .unwrap();
+    assert_eq!(fx.run(&Frame::syn("203.0.113.9", 22, 1, &[])), XDP_PASS);
+    fx.maps
+        .raw_map(MAP_GUARD_PORTS)
+        .unwrap()
+        .delete(&port_key(22))
+        .unwrap();
+});
+
+kernel_test!(allowlist_wins_over_bans_and_cidrs, |fx| {
+    fx.reset(enforce());
+    fx.maps
+        .ban_ip(ip("198.51.100.5"), Duration::from_secs(60), REASON_BAN)
+        .unwrap();
+    fx.maps
+        .put_net(
+            NetSet::Cidr,
+            "198.51.100.0/24".parse().unwrap(),
+            None,
+            FLAG_DYNAMIC,
+            REASON_FEED,
+        )
+        .unwrap();
+    assert_eq!(fx.run(&Frame::syn("198.51.100.5", 443, 1, &[])), XDP_DROP);
+    fx.maps
+        .put_net(
+            NetSet::Allow,
+            "198.51.100.5/32".parse().unwrap(),
+            None,
+            0,
+            REASON_ALLOW,
+        )
+        .unwrap();
+    assert_eq!(fx.run(&Frame::syn("198.51.100.5", 443, 1, &[])), XDP_PASS);
+    assert_eq!(
+        fx.run(&Frame::syn("198.51.100.6", 443, 1, &[])),
+        XDP_DROP,
+        "rest of the CIDR still dropped"
+    );
+});
+
+kernel_test!(expired_entries_pass_and_are_counted, |fx| {
+    fx.reset(enforce());
+    fx.maps
+        .ban_ip(ip("203.0.113.20"), Duration::from_millis(1), REASON_BAN)
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(30));
+    let before = fx.stat(STAT_EXPIRED);
+    assert_eq!(fx.run(&Frame::syn("203.0.113.20", 443, 1, &[])), XDP_PASS);
+    assert_eq!(fx.stat(STAT_EXPIRED), before + 1);
+    // The agent's prune frees the slot.
+    assert!(fx.maps.prune_expired().unwrap() >= 1);
+});
+
+kernel_test!(ipv6_and_vlan_and_qinq_are_parsed, |fx| {
+    fx.reset(enforce());
+    fx.maps
+        .ban_ip(ip("2001:db8::bad"), Duration::from_secs(60), REASON_BAN)
+        .unwrap();
+    fx.maps
+        .ban_ip(ip("203.0.113.30"), Duration::from_secs(60), REASON_BAN)
+        .unwrap();
+    assert_eq!(fx.run(&Frame::syn("2001:db8::bad", 443, 1, &[])), XDP_DROP);
+    assert_eq!(
+        fx.run(&Frame::syn("2001:db8::bad", 443, 1, &[]).with_vlan(100)),
+        XDP_DROP
+    );
+    assert_eq!(
+        fx.run(&Frame::syn("203.0.113.30", 443, 1, &[]).with_vlan(7)),
+        XDP_DROP
+    );
+    assert_eq!(
+        fx.run(&Frame::syn("203.0.113.30", 443, 1, &[]).with_qinq(10, 20)),
+        XDP_DROP
+    );
+    assert_eq!(fx.run(&Frame::syn("2001:db8::900d", 443, 1, &[])), XDP_PASS);
+});
+
+kernel_test!(monitor_mode_counts_but_passes, |fx| {
+    fx.reset(monitor());
+    fx.maps
+        .ban_ip(ip("203.0.113.40"), Duration::from_secs(60), REASON_BAN)
+        .unwrap();
+    let before = fx.stat(STAT_MON_BAN);
+    assert_eq!(fx.run(&Frame::syn("203.0.113.40", 443, 1, &[])), XDP_PASS);
+    assert_eq!(fx.stat(STAT_MON_BAN), before + 1);
+    fx.maps.write_config(enforce()).unwrap();
+    let drops = fx.stat(STAT_DROP_BAN);
+    assert_eq!(fx.run(&Frame::syn("203.0.113.40", 443, 1, &[])), XDP_DROP);
+    assert_eq!(fx.stat(STAT_DROP_BAN), drops + 1);
+});
+
+kernel_test!(disabled_config_passes_everything, |fx| {
+    fx.reset(corex_xdp::types::Config {
+        enabled: false,
+        ..enforce()
+    });
+    fx.maps
+        .ban_ip(ip("203.0.113.50"), Duration::from_secs(60), REASON_BAN)
+        .unwrap();
+    assert_eq!(fx.run(&Frame::syn("203.0.113.50", 443, 1, &[])), XDP_PASS);
+});
+
+kernel_test!(fragments_and_other_protocols_pass, |fx| {
+    fx.reset(enforce());
+    fx.maps
+        .ban_ip(ip("203.0.113.60"), Duration::from_secs(60), REASON_BAN)
+        .unwrap();
+    let mut frag = Frame::syn("203.0.113.60", 443, 1, &[]).build();
+    frag[20] = 0x00;
+    frag[21] = 0x08; // non-zero fragment offset
+    assert_eq!(prog_test_run(fx.prog_fd, &frag).unwrap().retval, XDP_PASS);
+    let mut icmp = Frame::syn("203.0.113.60", 443, 1, &[]).build();
+    icmp[23] = 1;
+    assert_eq!(prog_test_run(fx.prog_fd, &icmp).unwrap().retval, XDP_PASS);
+    // Truncated and non-IP frames are passed, never dropped.
+    assert_eq!(
+        prog_test_run(fx.prog_fd, &[0u8; 14]).unwrap().retval,
+        XDP_PASS
+    );
+    let mut arp = Frame::syn("203.0.113.60", 443, 1, &[]).build();
+    arp[12] = 0x08;
+    arp[13] = 0x06;
+    assert_eq!(prog_test_run(fx.prog_fd, &arp).unwrap().retval, XDP_PASS);
+});
+
+kernel_test!(per_entry_monitor_flag_overrides_enforce, |fx| {
+    fx.reset(enforce());
+    fx.maps
+        .put_net(
+            NetSet::Cidr,
+            "192.0.2.0/24".parse().unwrap(),
+            None,
+            FLAG_DYNAMIC | FLAG_MONITOR,
+            REASON_FEED,
+        )
+        .unwrap();
+    let before = fx.stat(STAT_MON_CIDR);
+    assert_eq!(fx.run(&Frame::syn("192.0.2.77", 443, 1, &[])), XDP_PASS);
+    assert_eq!(fx.stat(STAT_MON_CIDR), before + 1);
+});
+
+kernel_test!(ja4t_matches_every_golden_vector, |fx| {
+    fx.reset(enforce());
+    for (name, s, window, opts) in golden() {
+        // The string -> key encoder and the kernel's SYN parser must agree.
+        let key = ja4t::parse(&s).unwrap();
+        fx.maps
+            .ban_ja4t(&key, Duration::from_secs(60), false)
+            .unwrap();
+        let drop = fx.run(&Frame::syn("203.0.113.70", 443, window, &opts));
+        assert_eq!(drop, XDP_DROP, "{name}: {s}");
+        // A different window is a different fingerprint.
+        let other = fx.run(&Frame::syn(
+            "203.0.113.70",
+            443,
+            window.wrapping_add(1),
+            &opts,
+        ));
+        assert_eq!(other, XDP_PASS, "{name}: window+1 must not match");
+        fx.maps.unban_ja4t(&key).unwrap();
+        assert_eq!(
+            fx.run(&Frame::syn("203.0.113.70", 443, window, &opts)),
+            XDP_PASS,
+            "{name}: unbanned"
+        );
+    }
+});
+
+kernel_test!(
+    ja4t_only_applies_to_syn_without_ack_and_respects_modes,
+    |fx| {
+        fx.reset(enforce());
+        let key = ja4t::parse("64240_2-4-8-1-3_1460_7").unwrap();
+        let opts = golden().into_iter().find(|g| g.0 == "linux").unwrap().3;
+        fx.maps
+            .ban_ja4t(&key, Duration::from_secs(60), false)
+            .unwrap();
+        assert_eq!(
+            fx.run(&Frame::syn("203.0.113.80", 443, 64240, &opts)),
+            XDP_DROP
+        );
+        let synack = Frame::tcp("203.0.113.80", 443, TCP_SYN | TCP_ACK, 64240, &opts);
+        assert_eq!(fx.run(&synack), XDP_PASS, "SYN+ACK is not a client SYN");
+        let ack = Frame::tcp("203.0.113.80", 443, TCP_ACK, 64240, &opts);
+        assert_eq!(
+            fx.run(&ack),
+            XDP_PASS,
+            "established traffic is never fingerprinted"
+        );
+        // Per-entry monitor.
+        fx.maps
+            .ban_ja4t(&key, Duration::from_secs(60), true)
+            .unwrap();
+        let before = fx.stat(STAT_MON_JA4T);
+        assert_eq!(
+            fx.run(&Frame::syn("203.0.113.80", 443, 64240, &opts)),
+            XDP_PASS
+        );
+        assert_eq!(fx.stat(STAT_MON_JA4T), before + 1);
+        // Global ja4t mode off.
+        fx.maps
+            .ban_ja4t(&key, Duration::from_secs(60), false)
+            .unwrap();
+        fx.maps
+            .write_config(corex_xdp::types::Config {
+                ja4t_mode: MODE_OFF,
+                ..enforce()
+            })
+            .unwrap();
+        assert_eq!(
+            fx.run(&Frame::syn("203.0.113.80", 443, 64240, &opts)),
+            XDP_PASS
+        );
+        // IPv6 SYNs are fingerprinted too.
+        fx.maps.write_config(enforce()).unwrap();
+        assert_eq!(
+            fx.run(&Frame::syn("2001:db8::80", 443, 64240, &opts)),
+            XDP_DROP
+        );
+        // An allowlisted source is never fingerprinted.
+        fx.maps
+            .put_net(
+                NetSet::Allow,
+                "203.0.113.80/32".parse().unwrap(),
+                None,
+                0,
+                REASON_ALLOW,
+            )
+            .unwrap();
+        assert_eq!(
+            fx.run(&Frame::syn("203.0.113.80", 443, 64240, &opts)),
+            XDP_PASS
+        );
+    }
+);
+
+fn golden() -> Vec<(String, String, u16, Vec<u8>)> {
+    // Same file the Rust encoder tests use (shared/ja4t-golden.json), parsed
+    // without serde to keep this test crate dependency-free.
+    let text = include_str!("../../shared/ja4t-golden.json");
+    let mut out = Vec::new();
+    for obj in text.split('{').skip(1) {
+        let field = |k: &str| -> String {
+            let pat = format!("\"{k}\":");
+            let i = obj.find(&pat).unwrap() + pat.len();
+            let rest = obj[i..].trim_start();
+            if let Some(r) = rest.strip_prefix('"') {
+                r[..r.find('"').unwrap()].to_string()
+            } else {
+                rest[..rest.find([',', '}', '\n']).unwrap()]
+                    .trim()
+                    .to_string()
+            }
+        };
+        let hex = field("options_hex");
+        let opts = (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect();
+        out.push((
+            field("name"),
+            field("ja4t"),
+            field("window").parse().unwrap(),
+            opts,
+        ));
+    }
+    assert!(out.len() >= 6);
+    out
+}

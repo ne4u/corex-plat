@@ -36,12 +36,13 @@ IMAGES = (
     ContainerImage("api", "corex-plat-api", ".", "backend/Dockerfile"),
     ContainerImage("frontend", "corex-plat-frontend", "frontend", "frontend/Dockerfile"),
     ContainerImage("angie", "corex-plat-angie", ".", "angie/Dockerfile"),
-    ContainerImage("policy-agent", "corex-plat-policy-agent", "policy-agent", "policy-agent/Dockerfile"),
-    ContainerImage("mcp-gateway-rs", "corex-plat-mcp-gateway-rs", "mcp-gateway-rs", "mcp-gateway-rs/Dockerfile"),
+    ContainerImage("policy-agent", "corex-plat-policy-agent", ".", "policy-agent/Dockerfile"),
+    ContainerImage("mcp-gateway-rs", "corex-plat-mcp-gateway-rs", ".", "mcp-gateway-rs/Dockerfile"),
     ContainerImage("mcp-server", "corex-plat-mcp-server", ".", "mcp-server/Dockerfile"),
+    ContainerImage("xdp-guard", "corex-plat-xdp-guard", ".", "xdp-guard/Dockerfile"),
 )
 IMAGE_BY_KEY = {image.key: image for image in IMAGES}
-ROOT_CONTEXT_IMAGE_KEYS = {"api", "angie", "mcp-server"}
+ROOT_CONTEXT_IMAGE_KEYS = {"api", "angie", "mcp-server", "policy-agent", "mcp-gateway-rs", "xdp-guard"}
 ZERO_SHA = "0" * 40
 SHA_RE = re.compile(r"[0-9a-fA-F]{40}\Z")
 GHCR_REGISTRY = "ghcr.io/ne4u"
@@ -122,8 +123,20 @@ def is_angie_input(path: str) -> bool:
     return rel == "Dockerfile" or ("/" not in rel and rel.endswith((".sh", ".py")))
 
 
+def is_shared_crate_input(path: str) -> bool:
+    """Shared in-repo Rust crates (crates/corex-*) used by several images."""
+    if not is_under(path, "crates"):
+        return False
+    parts = path.split("/")
+    if "target" in parts or ".git" in parts:
+        return False
+    return not path.endswith(".md")
+
+
 def is_policy_agent_input(path: str) -> bool:
-    """Inputs to the corex-plat-policy-agent image (policy-agent/-context build)."""
+    """Inputs to the corex-plat-policy-agent image (repo-root context build)."""
+    if is_shared_crate_input(path):
+        return True
     if not path.startswith("policy-agent/"):
         return False
     if root_context_excluded(path):
@@ -140,6 +153,8 @@ def is_policy_agent_input(path: str) -> bool:
 
 
 def is_mcp_gateway_rs_input(path: str) -> bool:
+    if is_shared_crate_input(path):
+        return True
     if not path.startswith("mcp-gateway-rs/"):
         return False
     rel = path.removeprefix("mcp-gateway-rs/")
@@ -150,6 +165,27 @@ def is_mcp_gateway_rs_input(path: str) -> bool:
     if "/" not in rel and rel.endswith(".md"):
         return False
     return True
+
+
+XDP_GUARD_SHARED_FILES = {"shared/ja4t-golden.json"}
+
+
+def is_xdp_guard_input(path: str) -> bool:
+    """Inputs to the corex-plat-xdp-guard image (repo-root context build).
+
+    The Dockerfile copies the shared crates, the loader and its BPF C source,
+    and the JA4T golden vectors (compiled into the encoder tests).
+    """
+    if is_shared_crate_input(path) or path in XDP_GUARD_SHARED_FILES:
+        return True
+    if not path.startswith("xdp-guard/"):
+        return False
+    if root_context_excluded(path):
+        return False
+    rel = path.removeprefix("xdp-guard/")
+    if "/" not in rel:
+        return rel in {"Dockerfile", "Cargo.toml", "Cargo.lock", "build.rs", ".dockerignore"}
+    return rel.split("/", 1)[0] in {"src", "bpf"}
 
 
 def is_mcp_server_input(path: str) -> bool:
@@ -196,11 +232,15 @@ def impacted_images(changed_files: list[str] | None, workflow: str) -> list[str]
             impacted.add("mcp-gateway-rs")
         if is_mcp_server_input(path):
             impacted.add("mcp-server")
+        if is_xdp_guard_input(path):
+            impacted.add("xdp-guard")
 
     return [image.key for image in IMAGES if image.key in impacted]
 
 
-RUST_WORKSPACES = ("policy-agent", "mcp-gateway-rs")
+# `crates` is the shared in-repo workspace (corex-jwks, corex-ssrf, corex-xdp);
+# a change there also re-checks every consumer.
+RUST_WORKSPACES = ("policy-agent", "mcp-gateway-rs", "crates", "xdp-guard")
 
 
 def is_rust_workspace_input(path: str, workspace: str) -> bool:
@@ -213,6 +253,12 @@ def is_rust_workspace_input(path: str, workspace: str) -> bool:
     if is_under(path, f"{workspace}/target") or is_under(path, f"{workspace}/.git"):
         return False
     if is_under(path, workspace):
+        return True
+    if workspace in {"policy-agent", "mcp-gateway-rs", "xdp-guard"} and is_shared_crate_input(path):
+        return True
+    if workspace in {"crates", "xdp-guard"} and path in XDP_GUARD_SHARED_FILES:
+        # corex-xdp's encoder tests and the BPF_PROG_TEST_RUN suite both
+        # include_str! the shared JA4T golden vectors.
         return True
     if workspace == "policy-agent":
         # tests/vpatch_packs.rs compiles and replays the bundled virtual-patch

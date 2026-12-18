@@ -50,6 +50,8 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 # Async utilities
 futures = "0.3"
 # Internal crates
+corex-ssrf = { path = "../crates/corex-ssrf" }
+corex-jwks = { path = "../crates/corex-jwks" }
 corex-core = { path = "crates/core" }
 corex-scan = { path = "crates/scan" }
 corex-policy = { path = "crates/policy" }

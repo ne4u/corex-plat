@@ -1191,6 +1191,8 @@ class _GenCtx:
             if br.listener_id in listener_backends:
                 listener_backends[br.listener_id].add(br.backend_id)
 
+        from app.services.api_discovery import listener_wants_discovery_response
+
         waf_ix = self.waf_index
         api_armor_on = _truthy(
             _get_setting(db, "api_armor_enabled", str(settings.API_ARMOR_ENABLED)),
@@ -1200,6 +1202,12 @@ class _GenCtx:
         resp_tx_on = _truthy(
             _get_setting(db, "resp_transform_enabled", str(settings.RESP_TRANSFORM_ENABLED)),
         )
+
+        def discovery_resp(listener) -> bool:
+            try:
+                return listener_wants_discovery_response(db, listener, api_armor_on)
+            except Exception:
+                return False
 
         mask_backends: set[int] = set()
         resp_tx_backends: set[int] = set()
@@ -1266,6 +1274,11 @@ class _GenCtx:
 
             if req_fp_on and req_fp_parse:
                 body_ids.add(lid)
+
+            # API discovery records upstream status classes (and optional
+            # response-body PII) via the response hook.
+            if discovery_resp(listener):
+                resp_ids.add(lid)
 
             if resp_tx_on and (bids & mask_backends or query_detok):
                 body_ids.add(lid)

@@ -13,6 +13,7 @@
 //!   GET  /debug/page_protect   trusted IPs + live cxid count
 //!   GET  /debug/health         active-check state per server
 //!   GET  /debug/bundle         loaded bundle version + section sizes
+//!   GET  /debug/xdp            XDP mirror + sidecar status (maps, modes, drops)
 //!   POST /debug/clear          {"table":"bans"|"ratelimits"|"trusted"}
 
 use std::net::IpAddr;
@@ -255,15 +256,34 @@ async fn route(
         }
         ("GET", "/debug/bans") => {
             let (ips, ja4s) = a.bans.active_entries();
+            let edge = a.bans.active_edge_ips();
+            // Everything the XDP guard holds for source addresses, so the
+            // Zones viewer can mark mirrored rows (and show edge-only ones).
+            let xdp_ips: Vec<String> = edge
+                .iter()
+                .filter(|(ip, _)| a.xdp.is_mirrored_ip(ip))
+                .map(|(ip, _)| ip.to_string())
+                .collect();
+            let edge_only: Vec<Value> = edge
+                .iter()
+                .filter(|(ip, _)| !ips.iter().any(|(i, _)| i == ip))
+                .map(|(ip, t)| json!([ip.to_string(), t.as_secs()]))
+                .collect();
             (
                 200,
                 json!({
                     "ips": ips.iter().map(|(ip, t)| json!([ip.to_string(), t])).collect::<Vec<_>>(),
                     "ja4s": ja4s,
+                    "ja4ts": a.bans.active_ja4ts(),
+                    "edge_ips": edge_only,
+                    "xdp_ips": xdp_ips,
                     "keys": a.bans.key_entries(),
                 }),
             )
         }
+        ("GET", "/debug/xdp") => (200, a.xdp.status_json()),
+        ("GET", "/debug/discovery") => (200, a.discovery_core.stats_json()),
+        ("GET", "/debug/jwks") => (200, json!({"urls": a.jwks.status()})),
         ("GET", "/debug/crowdsec") => (200, a.crowdsec.status_json()),
         ("GET", "/debug/ratelimits") => {
             let entries: Vec<Value> = a

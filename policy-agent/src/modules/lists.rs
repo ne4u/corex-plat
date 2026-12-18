@@ -135,6 +135,7 @@ pub struct Lists {
     asns: HashMap<String, HashSet<u32>>,
     geos: HashMap<String, HashSet<String>>,
     ja4s: HashMap<String, HashSet<String>>,
+    ja4ts: HashMap<String, HashSet<String>>,
 }
 
 impl Lists {
@@ -144,6 +145,7 @@ impl Lists {
             asns: HashMap::new(),
             geos: HashMap::new(),
             ja4s: HashMap::new(),
+            ja4ts: HashMap::new(),
         };
         for (key, cfg) in &bundle.lists {
             let name = cfg.name.as_ref().unwrap_or(key);
@@ -174,6 +176,17 @@ impl Lists {
                     out.ja4s
                         .insert(name.clone(), cfg.entries.iter().cloned().collect());
                 }
+                ListKind::Ja4t => {
+                    // Canonicalise so `64240_2-4-8-1-3_1460_7` compares equal
+                    // however the feed spelled it; unparsable rows are dropped.
+                    out.ja4ts.insert(
+                        name.clone(),
+                        cfg.entries
+                            .iter()
+                            .filter_map(|e| corex_xdp::ja4t::canonical(e.trim()).ok())
+                            .collect(),
+                    );
+                }
             }
         }
         out
@@ -195,6 +208,13 @@ impl Lists {
 
     pub fn ja4_in(&self, list: &str, fp: &str) -> bool {
         self.ja4s.get(list).is_some_and(|s| s.contains(fp))
+    }
+
+    pub fn ja4t_in(&self, list: &str, fp: &str) -> bool {
+        let Some(set) = self.ja4ts.get(list) else {
+            return false;
+        };
+        corex_xdp::ja4t::canonical(fp.trim()).is_ok_and(|c| set.contains(&c))
     }
 }
 

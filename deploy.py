@@ -183,8 +183,9 @@ SERVICE_PATHS: dict[str, dict[str, list[str]]] = {
         "restart": [],
     },
     "policy-agent": {
-        # policy-agent/ is its own build context (src + vendored xngin-rs)
-        "rebuild": ["policy-agent/"],
+        # Build context is the repo root: policy-agent/ (src + vendored
+        # xngin-rs) plus the shared in-repo crates under crates/.
+        "rebuild": ["policy-agent/", "crates/"],
         "restart": [],
     },
     "frontend": {
@@ -193,14 +194,25 @@ SERVICE_PATHS: dict[str, dict[str, list[str]]] = {
         "restart": [],
     },
     "mcp-gateway-rs": {
-        # Entire mcp-gateway-rs/ dir is COPYed into the image (Cargo workspace)
-        "rebuild": ["mcp-gateway-rs/"],
+        # mcp-gateway-rs/ (Cargo workspace) plus the shared crates/ it path-depends on
+        "rebuild": ["mcp-gateway-rs/", "crates/"],
+        "restart": [],
+    },
+    # Opt-in (compose profile `xdp`): see OPT_IN_SERVICES.
+    "xdp-guard": {
+        "rebuild": ["xdp-guard/", "crates/"],
         "restart": [],
     },
 }
 
 # Services that have a Dockerfile (can be rebuilt)
 BUILDABLE_SERVICES = {"api", "angie", "policy-agent", "frontend", "mcp-gateway-rs"}
+
+# Services behind an opt-in compose profile. They are never built implicitly
+# (a BPF + aya build is minutes of work nobody wants when XDP is unused);
+# `--force-rebuild xdp-guard` builds one, and the deploy plan warns when its
+# sources changed.
+OPT_IN_SERVICES = {"xdp-guard"}
 
 # Files that trigger a full redeploy (all services) when changed.
 # `.env` is deliberately absent: it is in RSYNC_EXCLUDES (so it is never hashed
@@ -999,6 +1011,13 @@ def _deploy_docker(args: argparse.Namespace) -> int:
             services_to_restart = set()
         else:
             services_to_rebuild, services_to_restart = _map_files_to_services(all_changes)
+            skipped_opt_in = services_to_rebuild & OPT_IN_SERVICES
+            if skipped_opt_in:
+                services_to_rebuild -= OPT_IN_SERVICES
+                print(
+                    f"  Note: {', '.join(sorted(skipped_opt_in))} sources changed. It is opt-in; run with "
+                    "`--force-rebuild xdp-guard` if the `xdp` compose profile is in use."
+                )
 
     # Apply --force-rebuild overrides
     if args.force_rebuild:
@@ -1007,7 +1026,7 @@ def _deploy_docker(args: argparse.Namespace) -> int:
             print("\n  --force-rebuild all: forcing rebuild of all buildable services.")
         else:
             for svc in args.force_rebuild:
-                if svc in BUILDABLE_SERVICES:
+                if svc in BUILDABLE_SERVICES or svc in OPT_IN_SERVICES:
                     services_to_rebuild.add(svc)
                     print(f"\n  --force-rebuild {svc}: forcing rebuild.")
                 else:

@@ -472,6 +472,40 @@ CATALOG: list[dict[str, Any]] = [
         "version": 1,
     },
     {
+        "id": "foxio_ja4t_scanners",
+        "name": "FoxIO JA4T scanner fingerprints",
+        "category": "ja4",
+        "description": (
+            "TCP SYN (JA4T) fingerprints of scanning and attack tooling from the FoxIO JA4+ mapping file. "
+            "Consumed by the XDP guard (System → Policy Agent → XDP host defense); starter rules do not apply."
+        ),
+        "list_type": "ja4",
+        "source": "url",
+        "urls": ["https://raw.githubusercontent.com/FoxIO-LLC/ja4/main/ja4plus-mapping.csv"],
+        "parser": {
+            "format": "csv",
+            "csv_column": "ja4t",
+            "row_filter": {
+                "column": "Application",
+                "regex": "(?i)nmap|masscan|zmap|scanner|shodan|censys|sqlmap|hydra|nikto",
+            },
+            "note_fields": ["Application", "Notes"],
+        },
+        "default_interval_hours": 24,
+        "license": "JA4T: FoxIO License 1.1",
+        "terms_url": "https://github.com/FoxIO-LLC/ja4",
+        "attribution": "FoxIO JA4+",
+        "recommended_use": "none",
+        "allowed_actions": ("none",),
+        "score_points": 0,
+        "caution": (
+            "A JA4T value describes a TCP stack, not a program: unrelated hosts running the same OS or library "
+            "share it. Add this list under XDP host defense (monitor first) rather than blocking with a rule."
+        ),
+        "max_shrink_pct": 100,
+        "version": 1,
+    },
+    {
         "id": "known_bad_ja4",
         "name": "coreX known-bad JA4 snapshot",
         "category": "ja4",

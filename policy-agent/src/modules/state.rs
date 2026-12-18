@@ -590,6 +590,8 @@ impl ValkeyClient {
 pub enum StateEvent {
     BanIp { ip: IpAddr, ttl_secs: u64 },
     BanJa4 { fingerprint: String, ttl_secs: u64 },
+    /// TCP-SYN fingerprint (JA4T) ban — mirrored into the XDP guard maps.
+    BanJa4t { fingerprint: String, ttl_secs: u64 },
     BanKey { key: String, ttl_secs: u64 },
     TrustIp { ip: IpAddr, ttl_secs: u64 },
     ClearBans,
@@ -778,6 +780,14 @@ impl SharedState {
                     .bans
                     .ban_ja4(fingerprint.clone(), Duration::from_secs(*ttl_secs));
             }
+            StateEvent::BanJa4t {
+                fingerprint,
+                ttl_secs,
+            } => {
+                self.inner
+                    .bans
+                    .ban_ja4t(fingerprint.clone(), Duration::from_secs(*ttl_secs));
+            }
             StateEvent::BanKey { key, ttl_secs } => {
                 self.inner
                     .bans
@@ -797,6 +807,7 @@ impl SharedState {
                 // that residual race is bounded by the original TTL.
                 self.drop_pending_kind("ban:ip");
                 self.drop_pending_kind("ban:ja4");
+                self.drop_pending_kind("ban:ja4t");
                 self.drop_pending_kind("ban:key");
             }
             StateEvent::ClearRateLimits => {}
@@ -953,6 +964,11 @@ impl SharedState {
             .await
     }
 
+    pub async fn publish_ban_ja4t(&self, fingerprint: &str, ttl: Duration) -> bool {
+        self.write_record_with_retry("ban:ja4t", fingerprint, ttl)
+            .await
+    }
+
     pub async fn publish_ban_key(&self, key: &str, ttl: Duration) -> bool {
         self.write_record_with_retry("ban:key", key, ttl).await
     }
@@ -964,7 +980,7 @@ impl SharedState {
 
     pub async fn clear_bans(&self) -> bool {
         let mut ok = true;
-        for kind in ["ban:ip", "ban:ja4", "ban:key"] {
+        for kind in ["ban:ip", "ban:ja4", "ban:ja4t", "ban:key"] {
             ok &= self.clear_kind(kind).await;
         }
         if ok {
@@ -1064,6 +1080,10 @@ impl SharedState {
                 fingerprint: value,
                 ttl_secs,
             }),
+            "ban:ja4t" => Some(StateEvent::BanJa4t {
+                fingerprint: value,
+                ttl_secs,
+            }),
             "ban:key" => Some(StateEvent::BanKey {
                 key: value,
                 ttl_secs,
@@ -1130,7 +1150,7 @@ impl SharedState {
         self.inner.trust_misses.retain(|_, until| *until > now);
         self.inner.control_sent.retain(|_, until| *until > now);
         let mut total = 0;
-        for kind in ["ban:ip", "ban:ja4", "ban:key", "trust:ip"] {
+        for kind in ["ban:ip", "ban:ja4", "ban:ja4t", "ban:key", "trust:ip"] {
             total += self.hydrate_kind(kind).await;
         }
         if total > 0 {

@@ -1017,6 +1017,7 @@ fn in_list(list_type: &str, list_name: &str, actual: &Val, req: &Request, ctx: &
             .is_some_and(|n| ctx.lists.asn_in(list_name, n)),
         "geo" | "country" => ctx.lists.geo_in(list_name, &s),
         "ja4" => ctx.lists.ja4_in(list_name, &s),
+        "ja4t" => ctx.lists.ja4t_in(list_name, &s),
         _ => false,
     }
 }
@@ -1072,6 +1073,7 @@ fn resolve(field: &str, req: &Request, ctx: &RuleCtx<'_>, response: bool) -> Opt
         "http.request.tls.version" => req.get("tls-version").map(|s| Val::S(s.into())),
         "http.request.alpn" => req.get("alpn").map(|s| Val::S(s.into())),
         "http.request.ja4" => req.get("ja4").map(|s| Val::S(s.into())),
+        "http.request.ja4t" => req.get("ja4t").map(|s| Val::S(s.into())),
 
         // Connection metadata derivable without the risk module
         "http.request.hour" => Some(Val::I(

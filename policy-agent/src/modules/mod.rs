@@ -23,6 +23,7 @@ pub mod state;
 pub mod transforms;
 pub mod unique_id;
 pub mod waf;
+pub mod xdp;
 
 /// Numeric request field as u64. XNAP numeric KVs arrive as Int/Uint,
 /// while some older producers encode them as strings.

@@ -15,14 +15,18 @@
 //! backend-scoped policies do not match — see the API warning and
 //! docs/parity.md.
 
+pub mod discovery;
 pub mod fingerprint;
 pub mod graphql;
 pub mod jwt;
 pub mod pathutil;
+pub mod pii;
 pub mod schema;
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
+use corex_jwks::JwksCache;
 use regex::Regex;
 use serde_json::{Map, Value as Json};
 use xngin_rs::Request;
@@ -98,6 +102,22 @@ pub struct Armor {
     backend_ids: Vec<i64>,
     /// Path patterns were configured but none compiled. Fail closed.
     path_patterns_failed: bool,
+    /// JWKS key sets for asymmetric JWT policies. Agent-owned so bundle
+    /// reloads keep the warm cache; `analyze` only ever `peek`s it.
+    jwks: Arc<JwksCache>,
+}
+
+/// JWKS cache for the agent: SSRF policy from `API_ARMOR_*` env vars
+/// (private ranges stay reachable by default — internal IdPs are common).
+pub fn new_jwks_cache() -> Arc<JwksCache> {
+    Arc::new(JwksCache::with_policy(
+        corex_ssrf::SsrfPolicy::from_env_vars(
+            "API_ARMOR_SSRF_PROTECTION",
+            "API_ARMOR_SSRF_BLOCK_PRIVATE",
+            "API_ARMOR_JWKS_ALLOWLIST",
+        ),
+        corex_jwks::JwksConfig::default(),
+    ))
 }
 
 struct SchemaEntry {
@@ -116,6 +136,10 @@ struct SchemaEntry {
 
 impl Armor {
     pub fn load(cfg: &ApiArmorCfg) -> Self {
+        Self::load_with_jwks(cfg, new_jwks_cache())
+    }
+
+    pub fn load_with_jwks(cfg: &ApiArmorCfg, jwks: Arc<JwksCache>) -> Self {
         let path_res: Vec<Regex> = cfg
             .path_patterns
             .iter()
@@ -200,7 +224,69 @@ impl Armor {
             },
             backend_ids: cfg.backend_ids.clone(),
             path_patterns_failed,
+            jwks,
         }
+    }
+
+    /// Warm the JWKS cache for every enabled asymmetric policy. No-op outside
+    /// a tokio runtime (sync unit tests).
+    pub fn spawn_jwks_warmup(&self) {
+        let urls = self.jwks_urls();
+        if urls.is_empty() {
+            return;
+        }
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let jwks = self.jwks.clone();
+        handle.spawn(async move {
+            for url in urls {
+                if let Err(e) = jwks.keys(&url).await {
+                    tracing::warn!("API Armor JWKS warmup failed for {url}: {e}");
+                }
+            }
+        });
+    }
+
+    fn jwks_urls(&self) -> Vec<String> {
+        let mut urls: Vec<String> = self
+            .policies
+            .iter()
+            .filter(|p| p.enabled && jwt::is_asymmetric_alg(&p.jwt_algorithm))
+            .filter_map(|p| p.jwt_jwks_url.clone())
+            .filter(|u| !u.trim().is_empty())
+            .collect();
+        urls.sort();
+        urls.dedup();
+        urls
+    }
+
+    pub fn jwks_cache(&self) -> &Arc<JwksCache> {
+        &self.jwks
+    }
+
+    /// Make sure the signing key for this request's bearer token is cached
+    /// before the synchronous `analyze` pass: fetches on a cold cache and
+    /// refreshes (cooldown-limited) when the token names an unknown `kid`
+    /// so rotated IdP keys are picked up. Failures are not surfaced here —
+    /// `analyze` then fails the request with "JWKS unavailable".
+    pub async fn prefetch_jwks(&self, req: &Request, listener_id: Option<i64>) {
+        if self.policies.is_empty() {
+            return;
+        }
+        let policy = select_policy(&self.policies, listener_id, request_backend_id(req));
+        let Some(p) = policy else { return };
+        if !matches!(p.auth_type.as_str(), "jwt" | "both") || !jwt::is_asymmetric_alg(&p.jwt_algorithm) {
+            return;
+        }
+        let Some(url) = p.jwt_jwks_url.as_deref().filter(|u| !u.trim().is_empty()) else {
+            return;
+        };
+        let Some(token) = jwt::extract_bearer_token(req.header("authorization").unwrap_or("")) else {
+            return;
+        };
+        let kid = jwt::token_kid(token);
+        let _ = self.jwks.keys_for_kid(url, kid.as_deref()).await;
     }
 
     /// In-scope requests are armored regardless of method or Content-Type.
@@ -331,7 +417,7 @@ impl Armor {
             match p.auth_type.as_str() {
                 "jwt" => {
                     auth_kind = "jwt".into();
-                    apply_jwt(req, p, &mut auth_valid, &mut auth_error, &mut claims, &mut identity);
+                    apply_jwt(self, req, p, &mut auth_valid, &mut auth_error, &mut claims, &mut identity);
                 }
                 "api_key" => {
                     auth_kind = "api_key".into();
@@ -339,7 +425,7 @@ impl Armor {
                 }
                 "both" => {
                     auth_kind = "jwt".into();
-                    apply_jwt(req, p, &mut auth_valid, &mut auth_error, &mut claims, &mut identity);
+                    apply_jwt(self, req, p, &mut auth_valid, &mut auth_error, &mut claims, &mut identity);
                     if !auth_valid {
                         auth_kind = "api_key".into();
                         claims.clear();
@@ -501,7 +587,7 @@ impl ArmorData {
     }
 }
 
-fn request_backend_id(req: &Request) -> Option<i64> {
+pub(crate) fn request_backend_id(req: &Request) -> Option<i64> {
     let vars = req.fields.get("vars")?;
     let xngin_rs::Value::Kvl(pairs) = vars else {
         return None;
@@ -716,6 +802,7 @@ fn policy_secret(policy: &crate::config::AuthPolicyCfg) -> String {
 }
 
 fn apply_jwt(
+    armor: &Armor,
     req: &Request,
     policy: &crate::config::AuthPolicyCfg,
     auth_valid: &mut bool,
@@ -729,20 +816,42 @@ fn apply_jwt(
         *auth_error = "invalid authorization header".into();
         return;
     };
-    let secret = policy_secret(policy);
-    if secret.is_empty() {
-        *auth_valid = false;
-        *auth_error = "JWT secret not configured".into();
-        return;
-    }
-    let result = jwt::validate_policy_jwt(
-        token,
-        &secret,
-        &policy.jwt_algorithm,
-        policy.jwt_require_exp,
-        policy.jwt_issuer.as_deref(),
-        policy.jwt_audience.as_deref(),
-    );
+    let result = if jwt::is_asymmetric_alg(&policy.jwt_algorithm) {
+        let Some(url) = policy.jwt_jwks_url.as_deref().filter(|u| !u.trim().is_empty()) else {
+            *auth_valid = false;
+            *auth_error = "JWKS URL not configured".into();
+            return;
+        };
+        // Populated by `prefetch_jwks` (async) just before `analyze`.
+        let Some(keys) = armor.jwks.peek(url) else {
+            *auth_valid = false;
+            *auth_error = "JWKS unavailable".into();
+            return;
+        };
+        jwt::validate_policy_jwt_jwks(
+            token,
+            &policy.jwt_algorithm,
+            &keys,
+            policy.jwt_require_exp,
+            policy.jwt_issuer.as_deref(),
+            policy.jwt_audience.as_deref(),
+        )
+    } else {
+        let secret = policy_secret(policy);
+        if secret.is_empty() {
+            *auth_valid = false;
+            *auth_error = "JWT secret not configured".into();
+            return;
+        }
+        jwt::validate_policy_jwt(
+            token,
+            &secret,
+            &policy.jwt_algorithm,
+            policy.jwt_require_exp,
+            policy.jwt_issuer.as_deref(),
+            policy.jwt_audience.as_deref(),
+        )
+    };
     *auth_valid = result.valid;
     *auth_error = result.error;
     if result.valid {
@@ -1129,6 +1238,187 @@ mod tests {
             ..Default::default()
         };
         Armor::load(&cfg)
+    }
+
+    const JWKS_URL: &str = "https://idp.example/.well-known/jwks.json";
+
+    fn jwks_armor(alg: &str, url: Option<&str>) -> Armor {
+        let cfg = ApiArmorCfg {
+            enabled: true,
+            auth_policies: vec![AuthPolicyCfg {
+                id: 9,
+                name: "oidc".into(),
+                enabled: true,
+                auth_type: "jwt".into(),
+                jwt_algorithm: alg.into(),
+                jwt_jwks_url: url.map(str::to_string),
+                jwt_issuer: Some("https://idp".into()),
+                jwt_audience: Some("api".into()),
+                on_failure: "block".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        Armor::load(&cfg)
+    }
+
+    fn seed_all(armor: &Armor) {
+        use corex_jwks::testkeys::*;
+        armor.jwks_cache().seed(
+            JWKS_URL,
+            [RSA_JWK, P256_JWK, ED25519_JWK]
+                .iter()
+                .map(|j| corex_jwks::Jwk::from_json(j).unwrap())
+                .collect(),
+        );
+    }
+
+    fn sign_jwt(alg: jsonwebtoken::Algorithm, pem: &str, kid: &str, exp_delta: i64) -> String {
+        use jsonwebtoken::{encode, EncodingKey, Header};
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let mut h = Header::new(alg);
+        h.kid = Some(kid.into());
+        let key = match alg {
+            jsonwebtoken::Algorithm::ES256 => EncodingKey::from_ec_pem(pem.as_bytes()).unwrap(),
+            jsonwebtoken::Algorithm::EdDSA => EncodingKey::from_ed_pem(pem.as_bytes()).unwrap(),
+            _ => EncodingKey::from_rsa_pem(pem.as_bytes()).unwrap(),
+        };
+        encode(
+            &h,
+            &serde_json::json!({"sub":"user-1","iss":"https://idp","aud":"api","exp": now + exp_delta}),
+            &key,
+        )
+        .unwrap()
+    }
+
+    fn bearer(token: &str) -> Request {
+        make_req(&[("authorization", &format!("Bearer {token}"))])
+    }
+
+    #[test]
+    fn jwks_policy_accepts_rs_es_and_eddsa() {
+        use corex_jwks::testkeys::*;
+        use jsonwebtoken::Algorithm as A;
+        let cases = [
+            ("rs256", A::RS256, RSA_PRIVATE_PEM, "rsa-1"),
+            ("ps256", A::PS256, RSA_PRIVATE_PEM, "rsa-1"),
+            ("es256", A::ES256, P256_PRIVATE_PEM, "p256-1"),
+            ("eddsa", A::EdDSA, ED25519_PRIVATE_PEM, "ed-1"),
+        ];
+        for (name, alg, pem, kid) in cases {
+            let armor = jwks_armor(name, Some(JWKS_URL));
+            seed_all(&armor);
+            let res = armor.analyze(&bearer(&sign_jwt(alg, pem, kid, 300)), None);
+            assert!(res.policy_matched && res.auth_valid, "{name}: {}", res.auth_error);
+            assert_eq!(res.auth_kind, "jwt");
+        }
+    }
+
+    #[test]
+    fn jwks_policy_rejects_wrong_alg_expired_and_claims() {
+        use corex_jwks::testkeys::*;
+        use jsonwebtoken::Algorithm as A;
+        let armor = jwks_armor("rs256", Some(JWKS_URL));
+        seed_all(&armor);
+        // Policy pins RS256: a PS256 token signed by the same key is refused.
+        let ps = sign_jwt(A::PS256, RSA_PRIVATE_PEM, "rsa-1", 300);
+        assert!(!armor.analyze(&bearer(&ps), None).auth_valid);
+        // Expired beyond leeway.
+        let old = sign_jwt(A::RS256, RSA_PRIVATE_PEM, "rsa-1", -3600);
+        assert!(!armor.analyze(&bearer(&old), None).auth_valid);
+        // Unknown kid.
+        let unknown = sign_jwt(A::RS256, RSA_PRIVATE_PEM, "nope", 300);
+        assert!(!armor.analyze(&bearer(&unknown), None).auth_valid);
+        // Wrong issuer.
+        let mut cfg_iss = jwks_armor("rs256", Some(JWKS_URL));
+        cfg_iss.policies[0].jwt_issuer = Some("https://other".into());
+        seed_all(&cfg_iss);
+        let ok = sign_jwt(A::RS256, RSA_PRIVATE_PEM, "rsa-1", 300);
+        assert!(!cfg_iss.analyze(&bearer(&ok), None).auth_valid);
+        assert!(armor.analyze(&bearer(&ok), None).auth_valid);
+    }
+
+    #[test]
+    fn jwks_policy_fails_closed_without_url_or_keys() {
+        use corex_jwks::testkeys::*;
+        let tok = sign_jwt(jsonwebtoken::Algorithm::RS256, RSA_PRIVATE_PEM, "rsa-1", 300);
+        let no_url = jwks_armor("rs256", None);
+        let r = no_url.analyze(&bearer(&tok), None);
+        assert!(!r.auth_valid);
+        assert_eq!(r.auth_error, "JWKS URL not configured");
+        // Not prefetched / unreachable: nothing cached.
+        let cold = jwks_armor("rs256", Some(JWKS_URL));
+        let r = cold.analyze(&bearer(&tok), None);
+        assert!(!r.auth_valid);
+        assert_eq!(r.auth_error, "JWKS unavailable");
+    }
+
+    #[test]
+    fn jwks_policy_rejects_hs_token_and_es512() {
+        // HS256 token signed with the RSA public modulus text as secret
+        // (classic alg-confusion) must never validate on the JWKS path.
+        let armor = jwks_armor("rs256", Some(JWKS_URL));
+        seed_all(&armor);
+        let confused = jsonwebtoken::encode(
+            &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
+            &serde_json::json!({"sub":"x","iss":"https://idp","aud":"api","exp": 4102444800i64}),
+            &jsonwebtoken::EncodingKey::from_secret(corex_jwks::testkeys::RSA_JWK.as_bytes()),
+        )
+        .unwrap();
+        assert!(!armor.analyze(&bearer(&confused), None).auth_valid);
+        let es512 = jwks_armor("es512", Some(JWKS_URL));
+        seed_all(&es512);
+        let tok = sign_jwt(
+            jsonwebtoken::Algorithm::ES256,
+            corex_jwks::testkeys::P256_PRIVATE_PEM,
+            "p256-1",
+            300,
+        );
+        assert!(!es512.analyze(&bearer(&tok), None).auth_valid);
+    }
+
+    #[test]
+    fn hs_policy_still_rejects_asymmetric_token() {
+        use corex_jwks::testkeys::*;
+        let armor = Armor::load(&ApiArmorCfg {
+            enabled: true,
+            auth_policies: vec![AuthPolicyCfg {
+                id: 1,
+                enabled: true,
+                auth_type: "jwt".into(),
+                jwt_secret: Some("jwt-secret".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let tok = sign_jwt(jsonwebtoken::Algorithm::RS256, RSA_PRIVATE_PEM, "rsa-1", 300);
+        assert!(!armor.analyze(&bearer(&tok), None).auth_valid);
+    }
+
+    #[tokio::test]
+    async fn prefetch_is_a_noop_for_hmac_and_missing_token() {
+        let armor = jwks_armor("rs256", Some(JWKS_URL));
+        // No Authorization header: nothing fetched, nothing cached.
+        armor.prefetch_jwks(&make_req(&[]), None).await;
+        assert!(armor.jwks_cache().status().is_empty());
+        let hs = armor_with_both_policy(vec![]);
+        hs.prefetch_jwks(&bearer("a.b.c"), None).await;
+        assert!(hs.jwks_cache().status().is_empty());
+    }
+
+    #[test]
+    fn token_kid_reads_unverified_header() {
+        let tok = sign_jwt(
+            jsonwebtoken::Algorithm::RS256,
+            corex_jwks::testkeys::RSA_PRIVATE_PEM,
+            "rsa-1",
+            300,
+        );
+        assert_eq!(jwt::token_kid(&tok).as_deref(), Some("rsa-1"));
+        assert_eq!(jwt::token_kid("garbage"), None);
     }
 
     #[test]

@@ -156,3 +156,20 @@ class TestDeployDockerDryRun:
         assert "sshpass" in src
         assert "rsync" in src
         assert "ssh" in src
+
+
+class TestDeployOptInServices:
+    """xdp-guard sits behind a compose profile and must never rebuild implicitly."""
+
+    def test_xdp_guard_is_opt_in_and_not_buildable(self, deploy_module):
+        assert "xdp-guard" in deploy_module.OPT_IN_SERVICES
+        assert "xdp-guard" not in deploy_module.BUILDABLE_SERVICES
+        assert not deploy_module.OPT_IN_SERVICES & deploy_module.BUILDABLE_SERVICES
+
+    def test_xdp_sources_map_to_the_sidecar(self, deploy_module):
+        rebuild, _ = deploy_module._map_files_to_services({"xdp-guard/src/main.rs"})
+        assert rebuild == {"xdp-guard"}
+
+    def test_shared_crates_rebuild_every_rust_consumer(self, deploy_module):
+        rebuild, _ = deploy_module._map_files_to_services({"crates/corex-xdp/src/lib.rs"})
+        assert {"policy-agent", "mcp-gateway-rs", "xdp-guard"} <= rebuild

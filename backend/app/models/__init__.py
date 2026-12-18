@@ -14,6 +14,8 @@ from .waf import *  # noqa: F401,F403
 
 __all__ = [
     "ApiAnomaly",
+    "ApiEndpoint",
+    "ApiFinding",
     "ApiKeyList",
     "ApiKeyListEntry",
     "ApiProfile",

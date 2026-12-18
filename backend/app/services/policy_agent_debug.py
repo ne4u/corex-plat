@@ -41,10 +41,13 @@ def get_policy_agent_overview() -> dict[str, Any]:
         if isinstance(bundle, dict):
             stats["bundle"] = bundle
 
+    xdp = _agent_get("/debug/xdp")
+
     return {
         "available": True,
         "error": None,
         "stats": stats,
         "health": health if isinstance(health, dict) else None,
         "state": state if isinstance(state, dict) else None,
+        "xdp": xdp if isinstance(xdp, dict) else None,
     }

@@ -120,6 +120,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends pkg-config libssl-dev cmake
+          # xdp-guard compiles its BPF C program with clang from build.rs.
+          sudo apt-get install -y --no-install-recommends clang llvm libbpf-dev linux-libc-dev
 
       - name: Set up Python for backend cross-compatibility tests
         if: matrix.workspace == 'mcp-gateway-rs'
@@ -134,22 +136,49 @@ jobs:
 
       - name: cargo check
         working-directory: ${{ matrix.workspace }}
+        env:
+          # A missing/failed BPF object must fail CI, not silently build a stub.
+          XDP_GUARD_REQUIRE_BPF: ${{ matrix.workspace == 'xdp-guard' && '1' || '' }}
         run: cargo check --locked --workspace
 
       - name: cargo fmt
-        if: matrix.workspace == 'mcp-gateway-rs'
+        if: matrix.workspace == 'mcp-gateway-rs' || matrix.workspace == 'crates' || matrix.workspace == 'xdp-guard'
         working-directory: ${{ matrix.workspace }}
         run: cargo fmt --all -- --check
 
       - name: cargo clippy
-        if: matrix.workspace == 'mcp-gateway-rs'
+        if: matrix.workspace == 'mcp-gateway-rs' || matrix.workspace == 'crates' || matrix.workspace == 'xdp-guard'
         working-directory: ${{ matrix.workspace }}
+        env:
+          XDP_GUARD_REQUIRE_BPF: ${{ matrix.workspace == 'xdp-guard' && '1' || '' }}
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: cargo test
-        if: matrix.workspace == 'mcp-gateway-rs' || matrix.workspace == 'policy-agent'
+        if: matrix.workspace == 'mcp-gateway-rs' || matrix.workspace == 'policy-agent' || matrix.workspace == 'crates' || matrix.workspace == 'xdp-guard'
         working-directory: ${{ matrix.workspace }}
+        env:
+          XDP_GUARD_REQUIRE_BPF: ${{ matrix.workspace == 'xdp-guard' && '1' || '' }}
         run: cargo test --workspace --locked
+
+  # Loads the compiled XDP program into a real kernel with BPF_PROG_TEST_RUN
+  # (decision order, JA4T golden vectors, VLAN/IPv6 parsing, modes) and then
+  # attaches it to `lo` end to end. GitHub-hosted runners are Linux >= 5.15 and
+  # allow privileged containers; nothing touches a real NIC.
+  xdp-kernel:
+    name: XDP kernel tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: container-changes
+    if: contains(fromJSON(needs.container-changes.outputs.rust_matrix).*.workspace, 'xdp-guard')
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: BPF_PROG_TEST_RUN suite
+        run: sh scripts/xdp-guard-kernel-test.sh
+
+      - name: Loader attach/pin smoke
+        run: sh scripts/xdp-guard-smoke.sh
 
   rust-audit:
     name: Rust advisory audit
@@ -175,6 +204,14 @@ jobs:
 
       - name: cargo audit
         working-directory: mcp-gateway-rs
+        run: cargo audit --file Cargo.lock
+
+      - name: cargo audit (shared crates)
+        working-directory: crates
+        run: cargo audit --file Cargo.lock
+
+      - name: cargo audit (xdp-guard)
+        working-directory: xdp-guard
         run: cargo audit --file Cargo.lock
 
   renovate-config:
@@ -237,8 +274,15 @@ jobs:
       - name: Validate Docker Compose HA configuration
         run: docker compose -f docker-compose.yml -f docker-compose.ha.yml config --quiet
 
+      - name: Validate Docker Compose XDP profile
+        run: |
+          docker compose -f docker-compose.yml --profile xdp config --quiet
+          docker compose -f docker-compose.yml -f docker-compose.ha.yml --profile xdp config --quiet
+
       - name: Validate Docker Swarm stack file
-        run: docker compose -f docker-swarm.yml config --quiet
+        run: |
+          docker compose -f docker-swarm.yml config --quiet
+          docker compose -f docker-swarm.yml -f docker-swarm.xdp.yml config --quiet
 
       # The installer pins these when pulling prebuilt images; prove the
       # interpolation resolves with them set, not just with the defaults.
@@ -333,7 +377,7 @@ jobs:
       - name: Build and load policy-agent image
         uses: docker/build-push-action@v7
         with:
-          context: policy-agent
+          context: .
           file: policy-agent/Dockerfile
           tags: ghcr.io/ne4u/corex-plat-policy-agent:ci-smoke
           load: true
@@ -343,7 +387,7 @@ jobs:
       - name: Build and load mcp-gateway-rs image
         uses: docker/build-push-action@v7
         with:
-          context: mcp-gateway-rs
+          context: .
           file: mcp-gateway-rs/Dockerfile
           tags: ghcr.io/ne4u/corex-plat-mcp-gateway-rs:ci-smoke
           load: true
@@ -406,6 +450,7 @@ jobs:
       - backend
       - frontend
       - rust
+      - xdp-kernel
       - rust-audit
       - renovate-config
       - install-script
@@ -433,7 +478,7 @@ jobs:
           failed = {
               name: data["result"]
               for name, data in sorted(needs.items())
-              if name not in ("docker-build", "compose-smoke", "rust")
+              if name not in ("docker-build", "compose-smoke", "rust", "xdp-kernel")
               and data["result"] != "success"
           }
 
@@ -444,6 +489,15 @@ jobs:
               print("Rust checks intentionally skipped: no Rust workspace inputs changed.")
           else:
               failed["rust"] = rust_result
+
+          # Runs only when xdp-guard inputs changed (see scripts/container_image_matrix.py).
+          xdp_result = needs.get("xdp-kernel", {}).get("result", "missing")
+          if xdp_result == "success":
+              pass
+          elif xdp_result == "skipped":
+              print("XDP kernel tests skipped: xdp-guard inputs unchanged.")
+          else:
+              failed["xdp-kernel"] = xdp_result
 
           docker_result = needs.get("docker-build", {}).get("result", "missing")
           if docker_result == "success":

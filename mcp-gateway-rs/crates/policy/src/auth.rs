@@ -14,9 +14,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use jsonwebtoken::{decode, Algorithm, DecodingKey, Validation};
+use corex_jwks::{verify as verify_jwks_token, VerifyOpts};
 use parking_lot::{Mutex, RwLock};
-use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use corex_core::config::{ConfigBundle, IdentityConfig};
@@ -27,13 +26,9 @@ pub const MCP_UNAUTHORIZED: i32 = -32001;
 const AUTH_FAIL_WINDOW: u64 = 60;
 const AUTH_FAIL_THRESHOLD: usize = 10;
 const AUTH_LOCKOUT_SECONDS: i64 = 300;
-const JWKS_TTL: u64 = 300;
 const AUTH_CACHE_DEFAULT_TTL_SECONDS: u64 = 60;
 const AUTH_CACHE_MAX_ENTRIES: usize = 10_000;
 const BRUTE_FORCE_MAX_ENTRIES: usize = 10_000;
-const JWKS_FAILURE_TTL: u64 = 30;
-const JWKS_MAX_BYTES: usize = 1024 * 1024;
-const JWKS_MAX_URLS: usize = 256;
 
 #[derive(Debug, Clone)]
 pub struct AuthError(pub String);
@@ -118,167 +113,8 @@ impl BruteForceState {
     }
 }
 
-/// JWKS cache entry.
-enum JwksEntry {
-    Keys { keys: Vec<Jwk>, fetched_at: f64 },
-    Failure { fetched_at: f64 },
-}
-
-#[derive(Debug, Clone, Deserialize)]
-struct JwksResponse {
-    keys: Vec<Jwk>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-struct Jwk {
-    kty: String,
-    kid: Option<String>,
-    #[allow(dead_code)]
-    alg: Option<String>,
-    #[serde(default)]
-    n: Option<String>,
-    #[serde(default)]
-    e: Option<String>,
-    #[serde(default)]
-    x: Option<String>,
-    #[serde(default)]
-    y: Option<String>,
-    #[serde(default)]
-    #[allow(dead_code)]
-    crv: Option<String>,
-}
-
-/// JWKS cache (URL → entry).
-pub struct JwksCache {
-    inner: Mutex<HashMap<String, JwksEntry>>,
-    ssrf: corex_core::ssrf::SsrfPolicy,
-}
-
-impl Default for JwksCache {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl JwksCache {
-    pub fn new() -> Self {
-        Self {
-            inner: Mutex::new(HashMap::new()),
-            ssrf: corex_core::ssrf::SsrfPolicy::from_env(),
-        }
-    }
-
-    async fn fetch(&self, jwks_url: &str) -> Result<Vec<Jwk>, AuthError> {
-        let now = now_secs();
-        {
-            let cache = self.inner.lock();
-            match cache.get(jwks_url) {
-                Some(JwksEntry::Keys { keys, fetched_at })
-                    if now - fetched_at < JWKS_TTL as f64 =>
-                {
-                    return Ok(keys.clone());
-                }
-                Some(JwksEntry::Failure { fetched_at })
-                    if now - fetched_at < JWKS_FAILURE_TTL as f64 =>
-                {
-                    return Err(AuthError("Cannot fetch JWKS (cached failure)".into()));
-                }
-                _ => {}
-            }
-        }
-
-        let (safe, reason) = self.ssrf.is_url_safe(jwks_url).await;
-        if !safe {
-            tracing::error!("SSRF blocked JWKS URL {jwks_url}: {reason}");
-            self.record_jwks_failure(jwks_url, now);
-            return Err(AuthError("JWKS URL is not allowed".into()));
-        }
-
-        let client = match reqwest::Client::builder()
-            .timeout(Duration::from_secs(5))
-            .connect_timeout(Duration::from_secs(2))
-            .redirect(reqwest::redirect::Policy::none())
-            .dns_resolver(Arc::new(corex_core::ssrf::SsrfResolver::new(
-                self.ssrf.clone(),
-            )))
-            .build()
-        {
-            Ok(c) => c,
-            Err(e) => {
-                tracing::error!("Failed to build JWKS client: {e}");
-                return Err(AuthError("Cannot fetch JWKS".into()));
-            }
-        };
-
-        let result = async {
-            let mut resp = client
-                .get(jwks_url)
-                .send()
-                .await
-                .map_err(|e| {
-                    tracing::error!("Failed to fetch JWKS from {jwks_url}: {e}");
-                    AuthError("Cannot fetch JWKS".into())
-                })?
-                .error_for_status()
-                .map_err(|e| {
-                    tracing::error!("JWKS endpoint returned error for {jwks_url}: {e}");
-                    AuthError("Cannot fetch JWKS".into())
-                })?;
-            if resp
-                .content_length()
-                .map(|n| n as usize > JWKS_MAX_BYTES)
-                .unwrap_or(false)
-            {
-                return Err(AuthError("JWKS response too large".into()));
-            }
-            let mut body = Vec::new();
-            while let Some(chunk) = resp.chunk().await.map_err(|e| {
-                tracing::error!("Failed reading JWKS from {jwks_url}: {e}");
-                AuthError("Cannot fetch JWKS".into())
-            })? {
-                if body.len() + chunk.len() > JWKS_MAX_BYTES {
-                    return Err(AuthError("JWKS response too large".into()));
-                }
-                body.extend_from_slice(&chunk);
-            }
-            serde_json::from_slice::<JwksResponse>(&body).map_err(|e| {
-                tracing::error!("Failed to parse JWKS from {jwks_url}: {e}");
-                AuthError("Cannot parse JWKS".into())
-            })
-        }
-        .await;
-
-        match result {
-            Ok(resp) => {
-                let keys = resp.keys;
-                let mut cache = self.inner.lock();
-                if cache.len() >= JWKS_MAX_URLS {
-                    cache.clear();
-                }
-                cache.insert(
-                    jwks_url.to_string(),
-                    JwksEntry::Keys {
-                        keys: keys.clone(),
-                        fetched_at: now_secs(),
-                    },
-                );
-                Ok(keys)
-            }
-            Err(e) => {
-                self.record_jwks_failure(jwks_url, now_secs());
-                Err(e)
-            }
-        }
-    }
-
-    fn record_jwks_failure(&self, jwks_url: &str, now: f64) {
-        let mut cache = self.inner.lock();
-        if cache.len() >= JWKS_MAX_URLS {
-            cache.clear();
-        }
-        cache.insert(jwks_url.to_string(), JwksEntry::Failure { fetched_at: now });
-    }
-}
+/// JWKS cache (URL → key set). Shared with the policy agent via `corex-jwks`.
+pub use corex_jwks::JwksCache;
 
 type VerifiedMap = HashMap<String, (AuthContext, Instant, Duration)>;
 type InflightMap = HashMap<String, Arc<tokio::sync::OnceCell<Result<AuthContext, AuthError>>>>;
@@ -667,56 +503,22 @@ async fn verify_jwt(
     }
 
     let jwks_url = jwks_url?;
-    let keys = jwks.fetch(&jwks_url).await.ok()?;
-    let jwk = match kid.as_deref() {
-        // A token that names a key must match that key. Never fall back to
-        // keys.first(): unknown/kid-confusion tokens are invalid.
-        Some(kid_value) => keys.iter().find(|k| k.kid.as_deref() == Some(kid_value))?,
-        // Unsigned key selection is only unambiguous when the JWKS contains
-        // exactly one key.
-        None if keys.len() == 1 => keys.first()?,
-        None => return None,
+    // Unknown kid triggers a cooldown-limited refresh (key rotation); the
+    // shared verifier enforces kid/kty/alg binding and rejects HS*/none.
+    let keys = jwks.keys_for_kid(&jwks_url, kid.as_deref()).await.ok()?;
+    let opts = VerifyOpts {
+        allowed_algs: &[],
+        issuer: expected_issuer.as_deref(),
+        audience: expected_audience.as_deref(),
+        require_exp: true,
+        leeway_secs: 60,
     };
-
-    let decoding_key = jwk_to_decoding_key(jwk)?;
-
-    let mut validation = Validation::new(header.alg);
-    validation.validate_exp = true;
-    if let Some(iss) = &expected_issuer {
-        validation.set_issuer(&[iss]);
-    }
-    if let Some(aud) = &expected_audience {
-        validation.set_audience(&[aud]);
-    }
-    // Only accept RS256/ES256. Validation must contain only the actual token
-    // algorithm: jsonwebtoken rejects mixed-family algorithm lists even when
-    // the header itself is valid.
-    if !matches!(header.alg, Algorithm::RS256 | Algorithm::ES256) {
-        return None;
-    }
-
-    match decode::<serde_json::Value>(token, &decoding_key, &validation) {
-        Ok(data) => Some((target.clone(), data.claims)),
+    match verify_jwks_token(token, &keys, &opts) {
+        Ok(claims) => Some((target.clone(), claims)),
         Err(e) => {
             tracing::warn!("JWT validation failed: {e}");
             None
         }
-    }
-}
-
-fn jwk_to_decoding_key(jwk: &Jwk) -> Option<DecodingKey> {
-    match jwk.kty.as_str() {
-        "RSA" => {
-            let n = jwk.n.as_deref()?;
-            let e = jwk.e.as_deref()?;
-            DecodingKey::from_rsa_components(n, e).ok()
-        }
-        "EC" => {
-            let x = jwk.x.as_deref()?;
-            let y = jwk.y.as_deref()?;
-            DecodingKey::from_ec_components(x, y).ok()
-        }
-        _ => None,
     }
 }
 
@@ -977,14 +779,8 @@ KBEggClIBu+BmSjSnh43699a
 
     fn seeded_jwks() -> JwksCache {
         let jwks = JwksCache::new();
-        let key: Jwk = serde_json::from_str(TEST_JWK_JSON).unwrap();
-        jwks.inner.lock().insert(
-            "https://jwks.example.test/keys".into(),
-            JwksEntry::Keys {
-                keys: vec![key],
-                fetched_at: now_secs(),
-            },
-        );
+        let key: corex_jwks::Jwk = corex_jwks::Jwk::from_json(TEST_JWK_JSON).unwrap();
+        jwks.seed("https://jwks.example.test/keys", vec![key]);
         jwks
     }
 

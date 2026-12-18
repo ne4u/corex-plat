@@ -7,6 +7,8 @@ callers that learn a path and callers that match a path must see one shape.
 
 from __future__ import annotations
 
+import re
+
 
 class PathRejected(ValueError):
     """The path contains an encoding the proxy must not accept."""
@@ -138,3 +140,76 @@ def rust_regex_ok(pattern: str) -> bool:
     except re.error:
         return False
     return True
+
+
+# ---------------------------------------------------------------------------
+# API discovery templating
+#
+# Mirror of ``policy-agent/src/modules/armor/discovery.rs::template`` (the
+# stateless part: ``:id`` ``:uuid`` ``:date`` ``:hash``). Cardinality
+# promotion to ``:param`` happens only in the agent. Both implementations are
+# tested against ``shared/api-discovery-template-parity.json``.
+# ---------------------------------------------------------------------------
+
+DISCOVERY_MAX_SEGMENTS = 16
+DISCOVERY_MAX_TEMPLATE_LEN = 256
+_HEXDIGITS = frozenset("0123456789abcdefABCDEF")
+
+
+def _disc_is_uuid(seg: str) -> bool:
+    if len(seg) != 36:
+        return False
+    for i, ch in enumerate(seg):
+        if i in (8, 13, 18, 23):
+            if ch != "-":
+                return False
+        elif ch not in _HEXDIGITS:
+            return False
+    return True
+
+
+def _disc_is_date(seg: str) -> bool:
+    if len(seg) != 10:
+        return False
+    for i, ch in enumerate(seg):
+        if i in (4, 7):
+            if ch != "-":
+                return False
+        elif not ("0" <= ch <= "9"):
+            return False
+    return True
+
+
+def classify_discovery_segment(seg: str) -> str | None:
+    """``:id`` / ``:uuid`` / ``:date`` / ``:hash`` for id-like segments."""
+    if not seg:
+        return None
+    if all("0" <= ch <= "9" for ch in seg):
+        return ":id"
+    if _disc_is_uuid(seg):
+        return ":uuid"
+    if _disc_is_date(seg):
+        return ":date"
+    if len(seg) >= 16 and all(ch in _HEXDIGITS for ch in seg):
+        return ":hash"
+    return None
+
+
+def discovery_template(raw_path: str) -> str:
+    """Stateless endpoint template for ``raw_path`` (query/fragment ignored)."""
+    path = re.split(r"[?#]", raw_path or "", maxsplit=1)[0]
+    out: list[str] = []
+    for seg in path.split("/"):
+        if not seg:
+            continue
+        if len(out) >= DISCOVERY_MAX_SEGMENTS:
+            out.append("*")
+            break
+        out.append(classify_discovery_segment(seg) or seg)
+    if not out:
+        return "/"
+    template = "/" + "/".join(out)
+    encoded = template.encode("utf-8")
+    if len(encoded) > DISCOVERY_MAX_TEMPLATE_LEN:
+        template = encoded[:DISCOVERY_MAX_TEMPLATE_LEN].decode("utf-8", "ignore")
+    return template

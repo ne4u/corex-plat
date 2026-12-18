@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ShieldCheck, Settings, FileText, Key, Users, Activity, AlertTriangle, Upload, Trash2, Check, Pencil, Plus, X } from 'lucide-react'
+import { ShieldCheck, Settings, FileText, Key, Users, Activity, AlertTriangle, Upload, Trash2, Check, Pencil, Plus, X, Search, ShieldAlert } from 'lucide-react'
 import { apiArmor, settings as settingsApi, listeners, backends } from '../services/api'
 import { Tabs } from '../components/ui'
+import { DiscoveryTab, PostureTab } from './ApiArmorDiscovery'
 
-type Tab = 'settings' | 'specs' | 'schemas' | 'auth' | 'keys' | 'profiles' | 'anomalies' | 'presets'
+type Tab = 'settings' | 'specs' | 'schemas' | 'auth' | 'keys' | 'profiles' | 'anomalies' | 'presets' | 'discovery' | 'posture'
 
 const TABS: { key: Tab; labelKey: string; icon: typeof Settings }[] = [
   { key: 'settings', labelKey: 'pages:apiArmor.tabs.settings', icon: Settings },
@@ -15,6 +16,8 @@ const TABS: { key: Tab; labelKey: string; icon: typeof Settings }[] = [
   { key: 'keys', labelKey: 'pages:apiArmor.tabs.keys', icon: Users },
   { key: 'profiles', labelKey: 'pages:apiArmor.tabs.profiles', icon: Activity },
   { key: 'anomalies', labelKey: 'pages:apiArmor.tabs.anomalies', icon: AlertTriangle },
+  { key: 'discovery', labelKey: 'pages:apiArmor.tabs.discovery', icon: Search },
+  { key: 'posture', labelKey: 'pages:apiArmor.tabs.posture', icon: ShieldAlert },
 ]
 
 export default function ApiArmor() {
@@ -44,6 +47,8 @@ export default function ApiArmor() {
       {tab === 'keys' && <KeysTab />}
       {tab === 'profiles' && <ProfilesTab />}
       {tab === 'anomalies' && <AnomaliesTab />}
+      {tab === 'discovery' && <DiscoveryTab />}
+      {tab === 'posture' && <PostureTab />}
     </div>
   )
 }
@@ -528,11 +533,17 @@ function SchemasTab() {
 
 // --- Auth Tab ---
 
+const HMAC_ALGS = ['hs256', 'hs384', 'hs512']
+const JWKS_ALGS = ['rs256', 'rs384', 'rs512', 'ps256', 'ps384', 'ps512', 'es256', 'es384', 'eddsa']
+const algLabel = (a: string) => (a === 'eddsa' ? 'EdDSA' : a.toUpperCase())
+const isJwksAlg = (a?: string) => JWKS_ALGS.includes((a || '').toLowerCase())
+
 const defaultAuth: any = {
   name: '',
   auth_type: 'jwt',
-  jwt_algorithm: 'HS256',
+  jwt_algorithm: 'hs256',
   jwt_secret_env: '',
+  jwt_jwks_url: '',
   jwt_issuer: '',
   jwt_audience: '',
   api_key_header: 'X-Api-Key',
@@ -551,6 +562,7 @@ function AuthTab() {
   const [msg, setMsg] = useState<Msg | null>(null)
   const [editing, setEditing] = useState<any | null>(null)
   const [confirmDelete, setConfirmDelete] = useState<any | null>(null)
+  const [discovering, setDiscovering] = useState(false)
 
   const load = useCallback(() => {
     setMsg(null)
@@ -568,16 +580,40 @@ function AuthTab() {
   const startEdit = (p: any) => {
     setEditing({
       ...p,
+      jwt_algorithm: (p.jwt_algorithm || 'hs256').toLowerCase(),
+      jwt_jwks_url: p.jwt_jwks_url || '',
       listener_ids_text: (p.listener_ids || []).join(', '),
       backend_ids_text: (p.backend_ids || []).join(', '),
     })
     setConfirmDelete(null)
   }
 
+  const discover = async () => {
+    if (!editing?.jwt_issuer) return
+    setDiscovering(true)
+    try {
+      const r = await apiArmor.authPolicies.oidcDiscover(editing.jwt_issuer)
+      const d = r.data
+      setEditing((cur: any) => ({
+        ...cur,
+        jwt_jwks_url: d.jwks_uri,
+        jwt_algorithm: isJwksAlg(cur.jwt_algorithm) ? cur.jwt_algorithm : d.suggested_algorithm,
+      }))
+      setMsg({ text: t('pages:apiArmor.auth.discovered', { url: d.jwks_uri }), isError: false })
+    } catch (e: any) {
+      setMsg({ text: apiErrorText(e?.response?.data?.detail, t('pages:apiArmor.auth.discoveryFailed')), isError: true })
+    } finally {
+      setDiscovering(false)
+    }
+  }
+
   const save = async () => {
     if (!editing) return
+    const jwks = isJwksAlg(editing.jwt_algorithm)
     const payload = {
       ...editing,
+      jwt_jwks_url: jwks ? (editing.jwt_jwks_url || '').trim() || null : null,
+      jwt_secret_env: jwks ? null : editing.jwt_secret_env || null,
       listener_ids: parseIds(editing.listener_ids_text),
       backend_ids: parseIds(editing.backend_ids_text),
     }
@@ -656,17 +692,32 @@ function AuthTab() {
           {(editing.auth_type === 'jwt' || editing.auth_type === 'both') && (
             <div className="space-y-3 border-t border-subtle pt-3">
               <div className="grid grid-cols-2 gap-3">
-                <select className="input" value={editing.jwt_algorithm} onChange={(e) => setEditing({ ...editing, jwt_algorithm: e.target.value })}>
-                  <option value="HS256">HS256</option>
-                  <option value="HS384">HS384</option>
-                  <option value="HS512">HS512</option>
+                <select aria-label={t('pages:apiArmor.auth.algorithm')} className="input" value={editing.jwt_algorithm} onChange={(e) => setEditing({ ...editing, jwt_algorithm: e.target.value })}>
+                  <optgroup label={t('pages:apiArmor.auth.algGroupSecret')}>
+                    {HMAC_ALGS.map((a) => <option key={a} value={a}>{algLabel(a)}</option>)}
+                  </optgroup>
+                  <optgroup label={t('pages:apiArmor.auth.algGroupJwks')}>
+                    {JWKS_ALGS.map((a) => <option key={a} value={a}>{algLabel(a)}</option>)}
+                  </optgroup>
                 </select>
-                <input className="input" placeholder="API_ARMOR_JWT_SECRET" value={editing.jwt_secret_env} onChange={(e) => setEditing({ ...editing, jwt_secret_env: e.target.value })} />
+                {isJwksAlg(editing.jwt_algorithm) ? (
+                  <input aria-label={t('pages:apiArmor.auth.jwksUrl')} className="input" placeholder="https://idp.example.com/.well-known/jwks.json" value={editing.jwt_jwks_url || ''} onChange={(e) => setEditing({ ...editing, jwt_jwks_url: e.target.value })} />
+                ) : (
+                  <input className="input" placeholder="API_ARMOR_JWT_SECRET" value={editing.jwt_secret_env || ''} onChange={(e) => setEditing({ ...editing, jwt_secret_env: e.target.value })} />
+                )}
               </div>
               <div className="grid grid-cols-2 gap-3">
-                <input className="input" placeholder={t('pages:apiArmor.auth.issuer')} value={editing.jwt_issuer} onChange={(e) => setEditing({ ...editing, jwt_issuer: e.target.value })} />
-                <input className="input" placeholder={t('pages:apiArmor.auth.audience')} value={editing.jwt_audience} onChange={(e) => setEditing({ ...editing, jwt_audience: e.target.value })} />
+                <input className="input" placeholder={t('pages:apiArmor.auth.issuer')} value={editing.jwt_issuer || ''} onChange={(e) => setEditing({ ...editing, jwt_issuer: e.target.value })} />
+                <input className="input" placeholder={t('pages:apiArmor.auth.audience')} value={editing.jwt_audience || ''} onChange={(e) => setEditing({ ...editing, jwt_audience: e.target.value })} />
               </div>
+              {isJwksAlg(editing.jwt_algorithm) && (
+                <div className="flex items-center gap-3">
+                  <button type="button" className="btn" disabled={!editing.jwt_issuer || discovering} onClick={discover}>
+                    {discovering ? t('pages:apiArmor.auth.discovering') : t('pages:apiArmor.auth.discover')}
+                  </button>
+                  <span className="text-xs text-muted-foreground">{t('pages:apiArmor.auth.jwksHint')}</span>
+                </div>
+              )}
             </div>
           )}
 
@@ -697,9 +748,10 @@ function AuthTab() {
                   {p.enabled === false && <span className="text-xs text-muted-foreground">(disabled)</span>}
                 </div>
                 <div className="text-xs text-muted-foreground">
-                  {t('pages:apiArmor.auth.type')}: {p.auth_type} • {t('pages:apiArmor.auth.algorithm')}: {p.jwt_algorithm || '-'} • {t('pages:apiArmor.auth.onFailure')}: {p.on_failure}
+                  {t('pages:apiArmor.auth.type')}: {p.auth_type} • {t('pages:apiArmor.auth.algorithm')}: {p.jwt_algorithm ? algLabel(p.jwt_algorithm.toLowerCase()) : '-'} • {t('pages:apiArmor.auth.onFailure')}: {p.on_failure}
                 </div>
                 {p.jwt_issuer && <div className="text-xs text-muted-foreground">{t('pages:apiArmor.auth.issuer')}: {p.jwt_issuer}</div>}
+                {p.jwt_jwks_url && <div className="text-xs text-muted-foreground">{t('pages:apiArmor.auth.jwksUrl')}: {p.jwt_jwks_url}</div>}
               </div>
               <div className="flex items-center gap-2">
                 <button onClick={() => startEdit(p)} className="text-primary hover:underline text-xs flex items-center gap-1">
