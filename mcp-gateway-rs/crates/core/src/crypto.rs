@@ -46,13 +46,15 @@ pub fn derive_signing_key(secret: &str) -> [u8; 32] {
 /// HKDF-SHA256 (RFC 5869): extract-then-expand to 32 bytes.
 fn hkdf_sha256(salt: &[u8], ikm: &[u8], info: &[u8]) -> [u8; 32] {
     // Extract: PRK = HMAC-SHA256(salt, IKM)
-    let mut mac = <HmacSha256 as Mac>::new_from_slice(salt).expect("hmac accepts any key length");
+    let mut mac =
+        <HmacSha256 as KeyInit>::new_from_slice(salt).expect("hmac accepts any key length");
     mac.update(ikm);
     let prk = mac.finalize().into_bytes();
 
     // Expand: OKM = T(1) || T(2) || ... where T(i) = HMAC(PRK, T(i-1) || info || i)
     // 32 bytes = 1 block of SHA-256.
-    let mut mac = <HmacSha256 as Mac>::new_from_slice(&prk).expect("hmac accepts any key length");
+    let mut mac =
+        <HmacSha256 as KeyInit>::new_from_slice(&prk).expect("hmac accepts any key length");
     mac.update(info);
     mac.update(&[0x01]);
     let okm = mac.finalize().into_bytes();
@@ -140,7 +142,8 @@ pub fn is_fernet(data: &[u8]) -> bool {
 /// removed (or absent). Returns a lowercase hex string.
 pub fn sign_bundle(secret: &str, canonical_json: &[u8]) -> String {
     let key = derive_signing_key(secret);
-    let mut mac = <HmacSha256 as Mac>::new_from_slice(&key).expect("hmac accepts any key length");
+    let mut mac =
+        <HmacSha256 as KeyInit>::new_from_slice(&key).expect("hmac accepts any key length");
     mac.update(canonical_json);
     hex_encode(&mac.finalize().into_bytes())
 }

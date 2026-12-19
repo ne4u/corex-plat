@@ -12,7 +12,7 @@
 //! - signature: HMAC-SHA256(header.payload, secret) base64url-encoded
 
 use corex_jwks::{Alg, Jwk, VerifyOpts};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::{Sha256, Sha384, Sha512};
 use base64::{Engine as _, engine::general_purpose};
 
@@ -405,7 +405,7 @@ pub fn detect_auth_type(auth_header: &str, api_key_header: Option<&str>) -> Stri
 
 #[cfg(test)]
 fn hmac_sha256(data: &[u8], key: &[u8]) -> Vec<u8> {
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key).expect("HMAC key error");
+    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(key).expect("HMAC key error");
     mac.update(data);
     mac.finalize().into_bytes().to_vec()
 }
