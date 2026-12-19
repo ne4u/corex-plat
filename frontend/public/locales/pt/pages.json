@@ -2724,8 +2724,8 @@
       "clientUploadMaxBytesHelp": "Maior recurso que um navegador pode enviar quando a plataforma solicita o conteúdo. 0 = apenas hashes. Máx. 2 MiB.",
       "clientMinReporters": "Mín. de redes informantes distintas",
       "clientMinReportersHelp": "Um hash de cliente só é confiável depois que esse número de redes distintas (IPv4 /24, IPv6 /48) o informa. Mínimo 2.",
-      "clientTicketsPerIp": "Permissões de envio por IP por hora",
-      "clientTicketsPerIpHelp": "Limita quantos envios podem ser solicitados a um único IP."
+      "clientTicketsPerIp": "Permissões de envio por rede por hora",
+      "clientTicketsPerIpHelp": "Limita quantos envios podem ser solicitados a uma rede (IPv4 /24, IPv6 /48)."
     }
   },
   "toaster": {

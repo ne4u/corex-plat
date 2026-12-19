@@ -2724,8 +2724,8 @@
       "clientUploadMaxBytesHelp": "プラットフォームがコンテンツを要求した際にブラウザがアップロードできる最大アセットサイズ。0 = ハッシュのみ。最大 2 MiB。",
       "clientMinReporters": "最小の異なる報告元ネットワーク数",
       "clientMinReportersHelp": "この数の異なるネットワーク（IPv4 /24、IPv6 /48）が報告した後にのみ、クライアントハッシュが信頼されます。最小 2。",
-      "clientTicketsPerIp": "IP あたり1時間のアップロード許可数",
-      "clientTicketsPerIpHelp": "1つの IP に要求できるアップロード数の上限です。"
+      "clientTicketsPerIp": "ネットワークあたり1時間のアップロード許可数",
+      "clientTicketsPerIpHelp": "1つのネットワーク（IPv4 /24、IPv6 /48）に要求できるアップロード数の上限です。"
     }
   },
   "toaster": {

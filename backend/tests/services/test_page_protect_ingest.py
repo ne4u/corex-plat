@@ -36,7 +36,28 @@ class FakeValkey:
         self.lists: dict[str, list] = {}
         self.hll: dict[str, set] = {}
         self.zsets: dict[str, dict[str, float]] = {}
+        self.hashes: dict[str, dict[str, str]] = {}
         self.ttls: dict[str, int | None] = {}
+
+    def sadd(self, key, *members):
+        self.sets.setdefault(key, set()).update(members)
+
+    def expire(self, key, seconds):
+        self.ttls[key] = seconds
+
+    def rename(self, src, dst):
+        self.sets[dst] = self.sets.pop(src)
+        self.ttls[dst] = self.ttls.pop(src, None)
+
+    def hget(self, key, field):
+        return self.hashes.get(key, {}).get(field)
+
+    def hdel(self, key, field):
+        return 1 if self.hashes.get(key, {}).pop(field, None) is not None else 0
+
+    def decrby(self, key, amount):
+        self.kv[key] = str(int(self.kv.get(key) or 0) - amount)
+        return int(self.kv[key])
 
     def zadd(self, key, mapping, nx=False):
         z = self.zsets.setdefault(key, {})
@@ -86,6 +107,7 @@ class FakeValkey:
     def delete(self, *keys):
         for k in keys:
             self.kv.pop(k, None)
+            self.sets.pop(k, None)
 
     def pipeline(self, transaction=False):
         return self
@@ -105,8 +127,14 @@ class FakeValkey:
         self.kv[f"pp:upload:{h}"] = body
         self.kv[f"pp:upmeta:{h}"] = json.dumps({"h": h, "uk": _uk(url), "ct": "text/javascript"})
         self.kv[f"pp:claim:{h}"] = "203.0.113.9"
+        self.hashes.setdefault(ingest.UPLOAD_SIZES, {})[h] = str(len(body))
+        self.zsets.setdefault(ingest.UPLOAD_STAGE, {})[h] = 1e12
+        self.kv[ingest.UPLOAD_BYTES] = str(int(self.kv.get(ingest.UPLOAD_BYTES) or 0) + len(body))
         self.lists.setdefault(ingest.UPLOAD_QUEUE, []).insert(0, h)
         return h
+
+    def staged_bytes(self):
+        return int(self.kv.get(ingest.UPLOAD_BYTES) or 0)
 
 
 @pytest.fixture
@@ -425,6 +453,9 @@ def test_upload_for_corroborated_hash_is_stored_and_marked_known(db, fake, activ
     assert fake.ttls[f"pp:known:{H}"] == ingest.KNOWN_TTL_SECONDS
     for key in (f"pp:upload:{H}", f"pp:upmeta:{H}", f"pp:claim:{H}"):
         assert key not in fake.kv
+    assert fake.staged_bytes() == 0
+    assert H not in fake.hashes[ingest.UPLOAD_SIZES]
+    assert H not in fake.zsets[ingest.UPLOAD_STAGE]
 
 
 def test_upload_without_corroboration_is_dropped(db, fake, active):
@@ -435,6 +466,9 @@ def test_upload_without_corroboration_is_dropped(db, fake, active):
     assert db.get(PageProtectAssetContent, H) is None
     assert f"pp:known:{H}" not in fake.kv
     assert f"pp:upload:{H}" not in fake.kv
+    assert fake.staged_bytes() == 0
+    # The claim stays so the hash is not re-requested until it expires.
+    assert f"pp:claim:{H}" in fake.kv
 
 
 def test_upload_rolled_back_is_not_marked_known(db, fake, active):
@@ -447,6 +481,7 @@ def test_upload_rolled_back_is_not_marked_known(db, fake, active):
     assert f"pp:known:{H}" not in fake.kv
     db.commit()
     assert f"pp:known:{H}" not in fake.kv
+    assert fake.staged_bytes() == len(BODY), "budget held until the body is ingested"
 
 
 def test_upload_with_wrong_body_is_dropped(db, fake, active):
@@ -456,6 +491,14 @@ def test_upload_with_wrong_body_is_dropped(db, fake, active):
     assert ingest.ingest_once(db, fake)["uploads"] == 0
     assert db.get(PageProtectAssetContent, H) is None
     assert f"pp:known:{H}" not in fake.kv
+    assert fake.staged_bytes() == 0
+
+
+def test_staged_bytes_released_once(fake):
+    fake.stage(BODY, URL)
+    ingest._release_staged(fake, H)
+    ingest._release_staged(fake, H)
+    assert fake.staged_bytes() == 0
 
 
 def test_binary_upload_stores_no_text(db, fake, active):
@@ -468,6 +511,25 @@ def test_binary_upload_stores_no_text(db, fake, active):
     row = db.get(PageProtectAssetContent, h)
     assert row.content is None
     assert row.size == len(body)
+
+
+# ── Inventory publishing ──────────────────────────────────────────────────
+
+
+def test_publish_inventory_lists_tracked_unignored_urls(db, fake):
+    make_page_protect_script(db, url=URL)
+    make_page_protect_script(db, url="https://cdn.example.com/ignored.js", ignored=True)
+    db.flush()
+    assert ingest.publish_inventory(db, fake) == 1
+    assert fake.sets[ingest.INVENTORY_SET] == {_uk(URL)}
+    assert fake.ttls[ingest.INVENTORY_SET] == ingest.INVENTORY_TTL_SECONDS
+    assert f"{ingest.INVENTORY_SET}:tmp" not in fake.sets
+
+
+def test_publish_inventory_clears_when_empty(db, fake):
+    fake.sets[ingest.INVENTORY_SET] = {"0" * 16}
+    assert ingest.publish_inventory(db, fake) == 0
+    assert ingest.INVENTORY_SET not in fake.sets
 
 
 # ── Re-seeding and pruning ────────────────────────────────────────────────

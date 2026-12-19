@@ -40,6 +40,12 @@ pub(crate) const MAX_URL_KEYS: usize = 10_000;
 pub(crate) const MAX_PAIRS: usize = 50_000;
 const MAX_PENDING_OBS: u64 = 50_000;
 const MAX_UPLOAD_QUEUE: u64 = 1_000;
+/// Total bytes of staged upload bodies; the backend releases its share as
+/// it ingests, and entries past their stage TTL are reclaimed on the next
+/// upload.
+pub(crate) const MAX_STAGED_BYTES: u64 = 32 * 1024 * 1024;
+/// Upload tickets across all reporters, per hour.
+pub(crate) const MAX_TICKETS_PER_HOUR: u32 = 200;
 const UPLOAD_STAGE_TTL_SECS: u64 = 3_600;
 const DEFAULT_MIN_REPORTERS: u32 = 3;
 const DEFAULT_TICKETS_PER_HOUR: u32 = 20;
@@ -282,10 +288,12 @@ pub(crate) fn sanitize_content_type(ct: Option<String>) -> String {
         .collect()
 }
 
-/// Atomic report + grant. ARGV: ip, bucket, min_reporters, ticket quota,
-/// query quota, claim TTL, observation TTL, pending-obs cap, then
-/// `(url_key, hash, url, uploadable)` quads. Returns `[hash, url_key, ...]`
+/// Atomic report + grant. ARGV: ip, bucket, min_reporters, per-network
+/// ticket quota, per-IP query quota, claim TTL, observation TTL, pending-obs
+/// cap, now, URL cap, pair cap, global ticket quota, then
+/// `(url_key, hash, url, uploadable)` quads. Returns `[ack, hash, url_key, ...]`
 /// for granted claims, or `{-1}` when the IP is over its query quota.
+/// Tickets are only granted for URL keys in the backend-published `pp:inv`.
 const REPORT_LUA: &str = r#"
 local ip, bucket = ARGV[1], ARGV[2]
 local minrep = tonumber(ARGV[3])
@@ -297,11 +305,15 @@ local max_obs = tonumber(ARGV[8])
 local now = tonumber(ARGV[9])
 local max_urls = tonumber(ARGV[10])
 local max_pairs = tonumber(ARGV[11])
+local gquota = tonumber(ARGV[12])
 local qk = 'pp:qrate:' .. ip
 local q = redis.call('INCR', qk)
 if q == 1 then redis.call('EXPIRE', qk, 3600) end
 if q > qquota then return {-1} end
-local tk = 'pp:trate:' .. ip
+-- Ticket quotas follow the corroboration granularity (network bucket), so
+-- an address pool inside one network cannot multiply them.
+local tk = 'pp:trate:' .. bucket
+local gk = 'pp:trate:all'
 local acc = {}
 local out = {''}
 local pending = redis.call('SCARD', 'pp:obs')
@@ -309,7 +321,7 @@ redis.call('ZREMRANGEBYSCORE', 'pp:ukeys', '-inf', now - obs_ttl)
 redis.call('ZREMRANGEBYSCORE', 'pp:pairs', '-inf', now - obs_ttl)
 local nurls = redis.call('ZCARD', 'pp:ukeys')
 local npairs = redis.call('ZCARD', 'pp:pairs')
-for i = 12, #ARGV, 4 do
+for i = 13, #ARGV, 4 do
   local uk, h, url, uploadable = ARGV[i], ARGV[i + 1], ARGV[i + 2], ARGV[i + 3]
   local pair = h .. ':' .. uk
   local ok = true
@@ -335,12 +347,18 @@ for i = 12, #ARGV, 4 do
   if pending < max_obs then
     pending = pending + redis.call('SADD', 'pp:obs', h .. ':' .. uk)
   end
-  if uploadable == '1' and redis.call('EXISTS', 'pp:known:' .. h) == 0 then
+  -- Content is only ever requested for URLs the backend inventories.
+  if uploadable == '1' and redis.call('EXISTS', 'pp:known:' .. h) == 0
+    and redis.call('SISMEMBER', 'pp:inv', uk) == 1 then
     if redis.call('PFCOUNT', rep) >= minrep then
       local used = tonumber(redis.call('GET', tk) or '0')
-      if used < tquota and redis.call('SET', 'pp:claim:' .. h, ip, 'EX', claim_ttl, 'NX') then
+      local gused = tonumber(redis.call('GET', gk) or '0')
+      if used < tquota and gused < gquota
+        and redis.call('SET', 'pp:claim:' .. h, ip, 'EX', claim_ttl, 'NX') then
         local n = redis.call('INCR', tk)
         if n == 1 then redis.call('EXPIRE', tk, 3600) end
+        local g = redis.call('INCR', gk)
+        if g == 1 then redis.call('EXPIRE', gk, 3600) end
         table.insert(out, h)
         table.insert(out, uk)
       end
@@ -352,14 +370,33 @@ out[1] = table.concat(acc)
 return out
 "#;
 
-/// ARGV: hash, metadata JSON, body, stage TTL, queue cap.
-/// Returns 1 staged, 0 duplicate / already known, -1 queue full.
+/// ARGV: hash, metadata JSON, body, stage TTL, queue cap, now, byte budget.
+/// Returns 1 staged, 0 duplicate / already known, -1 queue or budget full.
+///
+/// Staged bytes are accounted in `pp:upbytes` with per-hash sizes in
+/// `pp:upsize` and expiries in `pp:upstage`; the backend releases an entry
+/// when it ingests it, and expired entries are reclaimed here.
 const UPLOAD_LUA: &str = r#"
 local h = ARGV[1]
+local ttl = tonumber(ARGV[4])
+local now = tonumber(ARGV[6])
+local n = #ARGV[3]
 if redis.call('EXISTS', 'pp:known:' .. h) == 1 then return 0 end
+for _, old in ipairs(redis.call('ZRANGEBYSCORE', 'pp:upstage', '-inf', now)) do
+  local sz = redis.call('HGET', 'pp:upsize', old)
+  if sz then
+    redis.call('HDEL', 'pp:upsize', old)
+    redis.call('DECRBY', 'pp:upbytes', sz)
+  end
+  redis.call('ZREM', 'pp:upstage', old)
+end
 if redis.call('LLEN', 'pp:uploads') >= tonumber(ARGV[5]) then return -1 end
-if not redis.call('SET', 'pp:upload:' .. h, ARGV[3], 'EX', tonumber(ARGV[4]), 'NX') then return 0 end
-redis.call('SET', 'pp:upmeta:' .. h, ARGV[2], 'EX', tonumber(ARGV[4]))
+if tonumber(redis.call('GET', 'pp:upbytes') or '0') + n > tonumber(ARGV[7]) then return -1 end
+if not redis.call('SET', 'pp:upload:' .. h, ARGV[3], 'EX', ttl, 'NX') then return 0 end
+redis.call('SET', 'pp:upmeta:' .. h, ARGV[2], 'EX', ttl)
+redis.call('ZADD', 'pp:upstage', now + ttl, h)
+redis.call('HSET', 'pp:upsize', h, n)
+redis.call('INCRBY', 'pp:upbytes', n)
 redis.call('LPUSH', 'pp:uploads', h)
 return 1
 "#;
@@ -404,6 +441,7 @@ impl ClientHashStore {
                     now_secs().to_string(),
                     MAX_URL_KEYS.to_string(),
                     MAX_PAIRS.to_string(),
+                    MAX_TICKETS_PER_HOUR.to_string(),
                 ];
                 for it in items {
                     let uploadable = cfg.upload_max_bytes > 0 && it.size <= cfg.upload_max_bytes;
@@ -446,12 +484,16 @@ impl ClientHashStore {
                 let script = redis::Script::new(UPLOAD_LUA);
                 let ttl = UPLOAD_STAGE_TTL_SECS.to_string();
                 let cap = MAX_UPLOAD_QUEUE.to_string();
-                let args: [&[u8]; 5] = [
+                let now = now_secs().to_string();
+                let budget = MAX_STAGED_BYTES.to_string();
+                let args: [&[u8]; 7] = [
                     hash.as_bytes(),
                     meta.as_bytes(),
                     body,
                     ttl.as_bytes(),
                     cap.as_bytes(),
+                    now.as_bytes(),
+                    budget.as_bytes(),
                 ];
                 match client.invoke_script_bin::<i64>(&script, &args).await {
                     Some(1) => StageResult::Staged,
@@ -475,12 +517,17 @@ pub(crate) mod mem {
     pub struct MemStore {
         pub max_pairs: usize,
         pub max_urls: usize,
+        pub max_global_tickets: u32,
+        pub max_staged_bytes: usize,
+        /// `pp:inv`; `None` treats every URL as inventoried.
+        pub inventory: Mutex<Option<HashSet<String>>>,
+        pub global_tickets: Mutex<u32>,
         pub pairs: Mutex<HashSet<String>>,
         pub urls: Mutex<HashSet<String>>,
         pub known: Mutex<HashSet<String>>,
         pub reporters: Mutex<HashMap<(String, String), HashSet<String>>>,
         pub claims: Mutex<HashSet<String>>,
-        pub tickets: Mutex<HashMap<IpAddr, u32>>,
+        pub tickets: Mutex<HashMap<String, u32>>,
         pub staged: Mutex<HashMap<String, Vec<u8>>>,
     }
 
@@ -489,6 +536,10 @@ pub(crate) mod mem {
             Self {
                 max_pairs: MAX_PAIRS,
                 max_urls: MAX_URL_KEYS,
+                max_global_tickets: MAX_TICKETS_PER_HOUR,
+                max_staged_bytes: MAX_STAGED_BYTES as usize,
+                inventory: Mutex::default(),
+                global_tickets: Mutex::default(),
                 pairs: Mutex::default(),
                 urls: Mutex::default(),
                 known: Mutex::default(),
@@ -504,7 +555,7 @@ pub(crate) mod mem {
         pub(super) fn report(
             &self,
             cfg: &ClientHashCfg,
-            ip: IpAddr,
+            _ip: IpAddr,
             bucket: &str,
             items: &[ReportItem],
         ) -> Option<ReportOutcome> {
@@ -538,16 +589,24 @@ pub(crate) mod mem {
                 if !uploadable || self.known.lock().unwrap().contains(&it.hash) {
                     continue;
                 }
-                if count < min_reporters(cfg) {
+                let inventoried = self
+                    .inventory
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_none_or(|inv| inv.contains(&it.url_key));
+                if !inventoried || count < min_reporters(cfg) {
                     continue;
                 }
                 let mut tickets = self.tickets.lock().unwrap();
-                let used = tickets.entry(ip).or_default();
-                if *used >= tickets_per_hour(cfg) {
+                let used = tickets.entry(bucket.to_string()).or_default();
+                let mut global = self.global_tickets.lock().unwrap();
+                if *used >= tickets_per_hour(cfg) || *global >= self.max_global_tickets {
                     continue;
                 }
                 if self.claims.lock().unwrap().insert(it.hash.clone()) {
                     *used += 1;
+                    *global += 1;
                     out.grants
                         .push((it.hash.clone(), it.url_key.clone(), it.size));
                 }
@@ -562,6 +621,10 @@ pub(crate) mod mem {
             let mut staged = self.staged.lock().unwrap();
             if staged.contains_key(hash) {
                 return StageResult::Duplicate;
+            }
+            let used: usize = staged.values().map(Vec::len).sum();
+            if used + body.len() > self.max_staged_bytes {
+                return StageResult::QueueFull;
             }
             staged.insert(hash.to_string(), body.to_vec());
             StageResult::Staged

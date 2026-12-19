@@ -3189,8 +3189,8 @@
       "clientUploadMaxBytesHelp": "Largest asset a browser may upload when the platform asks for content. 0 = hashes only. Max 2 MiB.",
       "clientMinReporters": "Min distinct reporter networks",
       "clientMinReportersHelp": "A client hash is trusted only after this many distinct networks (IPv4 /24, IPv6 /48) report it. Minimum 2.",
-      "clientTicketsPerIp": "Upload grants per IP per hour",
-      "clientTicketsPerIpHelp": "Caps how many uploads a single IP can be asked for."
+      "clientTicketsPerIp": "Upload grants per network per hour",
+      "clientTicketsPerIpHelp": "Caps how many uploads one network (IPv4 /24, IPv6 /48) can be asked for."
     }
   },
   "toaster": {

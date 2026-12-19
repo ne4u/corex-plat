@@ -2724,8 +2724,8 @@
       "clientUploadMaxBytesHelp": "平台请求内容时浏览器可上传的最大资源。0 = 仅哈希。最大 2 MiB。",
       "clientMinReporters": "最少不同上报网络数",
       "clientMinReportersHelp": "只有在这么多不同网络（IPv4 /24、IPv6 /48）上报后，客户端哈希才被信任。最小 2。",
-      "clientTicketsPerIp": "每 IP 每小时上传许可数",
-      "clientTicketsPerIpHelp": "限制可向单个 IP 请求的上传次数。"
+      "clientTicketsPerIp": "每个网络每小时上传许可数",
+      "clientTicketsPerIpHelp": "限制可向单个网络（IPv4 /24、IPv6 /48）请求的上传次数。"
     }
   },
   "toaster": {

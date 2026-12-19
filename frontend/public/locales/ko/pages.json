@@ -2724,8 +2724,8 @@
       "clientUploadMaxBytesHelp": "플랫폼이 콘텐츠를 요청할 때 브라우저가 업로드할 수 있는 가장 큰 자산입니다. 0 = 해시만. 최대 2 MiB.",
       "clientMinReporters": "최소 서로 다른 보고 네트워크 수",
       "clientMinReportersHelp": "이 수만큼의 서로 다른 네트워크(IPv4 /24, IPv6 /48)가 보고한 후에만 클라이언트 해시를 신뢰합니다. 최소 2.",
-      "clientTicketsPerIp": "IP당 시간당 업로드 허용 수",
-      "clientTicketsPerIpHelp": "단일 IP에 요청할 수 있는 업로드 수를 제한합니다."
+      "clientTicketsPerIp": "네트워크당 시간당 업로드 허용 수",
+      "clientTicketsPerIpHelp": "하나의 네트워크(IPv4 /24, IPv6 /48)에 요청할 수 있는 업로드 수를 제한합니다."
     }
   },
   "toaster": {

@@ -1098,6 +1098,93 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn client_hash_wants_only_inventoried_urls() {
+        let (p, mem) = pp_mem();
+        *mem.inventory.lock().unwrap() = Some(Default::default());
+        let url = "https://cdn.example/lib.js";
+        let body = b"inv";
+        for ip in [[203, 0, 113, 1], [198, 51, 100, 1], [192, 0, 2, 1]] {
+            assert!(want(&report(&p, ip, url, body).await).is_none());
+        }
+        mem.inventory
+            .lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .insert(client_hash::url_key(url));
+        assert!(want(&report(&p, [100, 64, 0, 1], url, body).await).is_some());
+    }
+
+    async fn corroborate(p: &PageProtect, url: &str, body: &[u8]) {
+        for ip in [[1, 1, 1, 1], [2, 2, 2, 2]] {
+            assert!(want(&report(p, ip, url, body).await).is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn client_hash_ticket_quota_is_per_network() {
+        let (mut p, _mem) = pp_mem();
+        p.cfg.client_hash.tickets_per_ip_per_hour = 1;
+        corroborate(&p, "https://a.example/a.js", b"a").await;
+        corroborate(&p, "https://a.example/b.js", b"b").await;
+        assert!(
+            want(&report(&p, [203, 0, 113, 1], "https://a.example/a.js", b"a").await).is_some()
+        );
+        // Another address in the same /24 shares the network's quota.
+        assert!(
+            want(&report(&p, [203, 0, 113, 2], "https://a.example/b.js", b"b").await).is_none()
+        );
+        assert!(want(&report(&p, [192, 0, 2, 1], "https://a.example/b.js", b"b").await).is_some());
+    }
+
+    #[tokio::test]
+    async fn client_hash_global_ticket_cap() {
+        let mem = Arc::new(client_hash::mem::MemStore {
+            max_global_tickets: 1,
+            ..Default::default()
+        });
+        let mut p = pp(vec![]);
+        p.client_store = Some(ClientHashStore::Memory(mem.clone()));
+        corroborate(&p, "https://a.example/a.js", b"a").await;
+        corroborate(&p, "https://a.example/b.js", b"b").await;
+        assert!(
+            want(&report(&p, [203, 0, 113, 1], "https://a.example/a.js", b"a").await).is_some()
+        );
+        assert!(want(&report(&p, [192, 0, 2, 1], "https://a.example/b.js", b"b").await).is_none());
+    }
+
+    #[tokio::test]
+    async fn client_hash_upload_respects_staged_byte_budget() {
+        let mem = Arc::new(client_hash::mem::MemStore {
+            max_staged_bytes: 8,
+            ..Default::default()
+        });
+        let mut p = pp(vec![]);
+        p.client_store = Some(ClientHashStore::Memory(mem.clone()));
+        let ip = [10, 0, 0, 1];
+        let src: IpAddr = "10.0.0.1".parse().unwrap();
+        let upload = |body: &'static [u8]| {
+            let grant = (
+                client_hash::sha256_hex(body),
+                client_hash::url_key("https://a/x.js"),
+                body.len() as u64,
+            );
+            let t = client_hash::mint_ticket(
+                &p.cfg.beacon.signing_key,
+                &grant,
+                src,
+                client_hash::now_secs(),
+            );
+            upload_req(ip, &t, body)
+        };
+        let v = p.client_hash_intercept(&upload(b"12345")).await.unwrap();
+        assert_eq!(v.action, "allow");
+        let v = p.client_hash_intercept(&upload(b"67890")).await.unwrap();
+        assert_eq!(v.status, Some(503), "budget would be exceeded");
+        assert_eq!(mem.staged.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
     async fn client_hash_known_or_oversized_never_wanted() {
         let (p, mem) = pp_mem();
         let body = b"known";

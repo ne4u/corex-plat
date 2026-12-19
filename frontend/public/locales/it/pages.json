@@ -2724,8 +2724,8 @@
       "clientUploadMaxBytesHelp": "Risorsa più grande che un browser può caricare quando la piattaforma richiede il contenuto. 0 = solo hash. Max 2 MiB.",
       "clientMinReporters": "Min. reti segnalanti distinte",
       "clientMinReportersHelp": "Un hash client è attendibile solo dopo essere stato segnalato da questo numero di reti distinte (IPv4 /24, IPv6 /48). Minimo 2.",
-      "clientTicketsPerIp": "Autorizzazioni di caricamento per IP all'ora",
-      "clientTicketsPerIpHelp": "Limita quanti caricamenti possono essere richiesti a un singolo IP."
+      "clientTicketsPerIp": "Autorizzazioni di caricamento per rete all'ora",
+      "clientTicketsPerIpHelp": "Limita quanti caricamenti possono essere richiesti a una rete (IPv4 /24, IPv6 /48)."
     }
   },
   "toaster": {

@@ -2724,8 +2724,8 @@
       "clientUploadMaxBytesHelp": "Recurso más grande que un navegador puede subir cuando la plataforma solicita contenido. 0 = solo hashes. Máx. 2 MiB.",
       "clientMinReporters": "Mín. de redes informantes distintas",
       "clientMinReportersHelp": "Un hash de cliente solo es fiable cuando lo informan esta cantidad de redes distintas (IPv4 /24, IPv6 /48). Mínimo 2.",
-      "clientTicketsPerIp": "Permisos de subida por IP por hora",
-      "clientTicketsPerIpHelp": "Limita cuántas subidas se pueden solicitar a una sola IP."
+      "clientTicketsPerIp": "Permisos de subida por red por hora",
+      "clientTicketsPerIpHelp": "Limita cuántas subidas se pueden solicitar a una sola red (IPv4 /24, IPv6 /48)."
     }
   },
   "toaster": {

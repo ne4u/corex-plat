@@ -6,7 +6,8 @@ The agent records each verified client hash report in Valkey:
 - ``pp:u:<url_key>`` — the reported URL
 - ``pp:obs`` — set of ``<hash>:<url_key>`` members awaiting ingest
 - ``pp:uploads`` — queue of hashes whose body is staged at
-  ``pp:upload:<hash>`` (metadata at ``pp:upmeta:<hash>``)
+  ``pp:upload:<hash>`` (metadata at ``pp:upmeta:<hash>``), with staged
+  bytes accounted in ``pp:upbytes`` / ``pp:upsize`` / ``pp:upstage``
 
 This worker turns observations into ``PageProtectHashObservation`` rows
 (only for URLs in the inventory; reports that arrive before the inventory
@@ -14,6 +15,9 @@ beacon is sampled wait in ``pp:obs:defer`` for up to an hour), applies
 corroborated hashes to the script through the hasher's hybrid rules,
 stores uploaded bodies content-addressed, and — once that is committed —
 publishes ``pp:known:<hash>`` so the agent never asks for it again.
+
+It also publishes ``pp:inv``, the url_keys of the tracked inventory; the
+agent only grants upload tickets for those URLs.
 """
 
 import hashlib
@@ -24,7 +28,7 @@ import threading
 import time
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import event
+from sqlalchemy import event, or_
 from sqlalchemy.orm import Session
 
 from ..core import valkey_client
@@ -39,6 +43,12 @@ DEFER_SET = "pp:obs:defer"
 DEFER_SECONDS = 3600
 MAX_DEFERRED = 50_000
 UPLOAD_QUEUE = "pp:uploads"
+UPLOAD_BYTES = "pp:upbytes"
+UPLOAD_SIZES = "pp:upsize"
+UPLOAD_STAGE = "pp:upstage"
+INVENTORY_SET = "pp:inv"
+INVENTORY_TTL_SECONDS = 3600
+INVENTORY_INTERVAL_SECONDS = 60
 KNOWN_TTL_SECONDS = 30 * 86_400
 UNCORROBORATED_RETENTION_DAYS = 7
 INGEST_INTERVAL_SECONDS = 15
@@ -122,6 +132,36 @@ def reseed_known(db: Session, client=None) -> int:
     return len(hashes)
 
 
+def url_key(url: str) -> str:
+    """Same key the agent derives from a reported URL."""
+    return hashlib.sha256(url.encode()).hexdigest()[:16]
+
+
+def publish_inventory(db: Session, client=None) -> int:
+    """Publish the url_keys of tracked, non-ignored scripts to ``pp:inv``."""
+    client = client or valkey_client._get_client()
+    if client is None:
+        return 0
+    keys = {
+        url_key(url)
+        for (url,) in db.query(PageProtectScript.url)
+        .filter(or_(PageProtectScript.ignored.is_(False), PageProtectScript.ignored.is_(None)))
+        .all()
+        if url
+    }
+    if not keys:
+        client.delete(INVENTORY_SET)
+        return 0
+    tmp = f"{INVENTORY_SET}:tmp"
+    client.delete(tmp)
+    batch = list(keys)
+    for i in range(0, len(batch), 1000):
+        client.sadd(tmp, *batch[i : i + 1000])
+    client.expire(tmp, INVENTORY_TTL_SECONDS)
+    client.rename(tmp, INVENTORY_SET)
+    return len(keys)
+
+
 def _ingest_member(db: Session, client, member: str, min_reporters: int, now: datetime) -> bool | None:
     """Apply one ``<hash>:<url_key>`` report.
 
@@ -198,10 +238,23 @@ def _decode_text(raw: bytes) -> str | None:
     return text or None
 
 
-def _cleanup_upload(client, content_hash: str) -> None:
-    client.delete(
-        f"pp:upload:{content_hash}", f"pp:upmeta:{content_hash}", f"pp:claim:{content_hash}"
-    )
+def _release_staged(client, content_hash: str) -> None:
+    """Return a staged body's bytes to the agent's staging budget."""
+    size = client.hget(UPLOAD_SIZES, content_hash)
+    # HDEL decides the single releaser; the agent reclaims expired entries
+    # the same way.
+    if client.hdel(UPLOAD_SIZES, content_hash) and size:
+        if int(client.decrby(UPLOAD_BYTES, int(size))) < 0:
+            client.set(UPLOAD_BYTES, 0)
+    client.zrem(UPLOAD_STAGE, content_hash)
+
+
+def _cleanup_upload(client, content_hash: str, *, claim: bool = True) -> None:
+    _release_staged(client, content_hash)
+    keys = [f"pp:upload:{content_hash}", f"pp:upmeta:{content_hash}"]
+    if claim:
+        keys.append(f"pp:claim:{content_hash}")
+    client.delete(*keys)
 
 
 def drain_uploads(db: Session, client, batch: int = UPLOAD_BATCH) -> int:
@@ -234,7 +287,7 @@ def drain_uploads(db: Session, client, batch: int = UPLOAD_BATCH) -> int:
             # The agent grants tickets only after corroboration, but the
             # backend's own observation row is the authority for storage.
             # The claim is left to expire so a later client can re-upload.
-            client.delete(f"pp:upload:{content_hash}", f"pp:upmeta:{content_hash}")
+            _cleanup_upload(client, content_hash, claim=False)
             continue
         if db.get(PageProtectAssetContent, content_hash) is None:
             url_key = str(meta.get("uk") or "")
@@ -285,6 +338,7 @@ def ingest_once(db: Session, client=None) -> dict[str, int]:
 def _ingest_loop() -> None:
     last_reseed = 0.0
     last_prune = 0.0
+    last_inventory = 0.0
     while True:
         try:
             time.sleep(INGEST_INTERVAL_SECONDS)
@@ -296,6 +350,9 @@ def _ingest_loop() -> None:
                 if now - last_reseed >= RESEED_INTERVAL_SECONDS:
                     reseed_known(db)
                     last_reseed = now
+                if now - last_inventory >= INVENTORY_INTERVAL_SECONDS:
+                    publish_inventory(db)
+                    last_inventory = now
                 ingest_once(db)
                 if now - last_prune >= 3600:
                     prune_observations(db)

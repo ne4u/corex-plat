@@ -2724,8 +2724,8 @@
       "clientUploadMaxBytesHelp": "Plus grande ressource qu'un navigateur peut envoyer quand la plateforme demande le contenu. 0 = hachages uniquement. Max. 2 Mio.",
       "clientMinReporters": "Min. de réseaux rapporteurs distincts",
       "clientMinReportersHelp": "Un hachage client n'est fiable qu'après avoir été signalé par ce nombre de réseaux distincts (IPv4 /24, IPv6 /48). Minimum 2.",
-      "clientTicketsPerIp": "Autorisations d'envoi par IP et par heure",
-      "clientTicketsPerIpHelp": "Limite le nombre d'envois pouvant être demandés à une même IP."
+      "clientTicketsPerIp": "Autorisations d'envoi par réseau et par heure",
+      "clientTicketsPerIpHelp": "Limite le nombre d'envois pouvant être demandés à un même réseau (IPv4 /24, IPv6 /48)."
     }
   },
   "toaster": {
