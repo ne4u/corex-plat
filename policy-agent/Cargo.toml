@@ -63,7 +63,7 @@ rustls = "0.23.48"
 redis = { version = "=1.8.3", default-features = false, features = ["tokio-comp", "sentinel", "script"] }
 
 # CrowdSec LAPI stream + CTI smoke lookups (rustls to match existing TLS stack).
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 web-bot-auth = "=0.9.0"
 hickory-resolver = "0.26.4"
 

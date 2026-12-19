@@ -8,7 +8,7 @@ license.workspace = true
 
 [dependencies]
 parking_lot = "0.12"
-reqwest = { version = "0.12", default-features = false }
+reqwest = { version = "0.13", default-features = false }
 tokio = { version = "1", features = ["rt", "net"] }
 url = "2"
 
