@@ -11,6 +11,10 @@ permissions:
   contents: write
   issues: write
   pull-requests: write
+  # Required so Renovate can post renovate/stability-days commit statuses
+  # for minimumReleaseAge. Without this, GITHUB_TOKEN gets 403 and the run
+  # aborts as repository-changed before any PRs are opened.
+  statuses: write
 
 jobs:
   renovate:
@@ -21,9 +25,11 @@ jobs:
         uses: actions/checkout@v6
 
       # Recommended repository setup for fully automatic CI on update PRs:
-      # create a PAT or GitHub App token with contents and pull-request write
-      # access, then store it as the RENOVATE_TOKEN Actions secret. The fallback
-      # GITHUB_TOKEN can create PRs, but their CI runs require manual approval.
+      # create a PAT or GitHub App token with contents, pull-request, issues,
+      # and statuses write access, then store it as the RENOVATE_TOKEN Actions
+      # secret. statuses write is required because minimumReleaseAge posts a
+      # renovate/stability-days commit status. The fallback GITHUB_TOKEN can
+      # create PRs, but their CI runs require manual approval.
       # Also enable "Allow GitHub Actions to create and approve pull requests"
       # in repository or organization Actions settings. The action intentionally
       # does not use configurationFile: renovate.json is repository config and is
