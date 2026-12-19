@@ -566,6 +566,7 @@ export const pageProtect = {
     resetHash: (id: number, recheck: boolean = true) => api.post(`/page-protect/scripts/${id}/reset-hash`, null, { params: { recheck } }),
     checkAll: () => api.post('/page-protect/scripts/check-all'),
     content: (id: number) => api.get(`/page-protect/scripts/${id}/content`, { responseType: 'text' }),
+    clientContent: (id: number) => api.get(`/page-protect/scripts/${id}/client-content`),
   },
   stats: () => api.get('/page-protect/stats'),
   sample: () => api.post('/page-protect/sample'),

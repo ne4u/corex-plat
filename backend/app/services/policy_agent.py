@@ -671,7 +671,7 @@ def _resp_transform(db: Session) -> dict[str, Any]:
     (HAProxy ``set-query %[var(txn.detok_query)]`` parity).
     """
     from app.models.routing import ResponseTransform
-    from app.services.page_protect import build_beacon_rule, get_beacon_settings
+    from app.services.page_protect import beacon_js_for, build_beacon_rule, get_beacon_settings
     from app.services.resp_transform import _rule_to_dict
 
     enabled = _truthy(
@@ -681,7 +681,7 @@ def _resp_transform(db: Session) -> dict[str, Any]:
 
     beacon = get_beacon_settings(db)
     if beacon["enabled"] or beacon["trust_enabled"]:
-        brule = build_beacon_rule(beacon, beacon["beacon_script_path"])
+        brule = build_beacon_rule(beacon, beacon["beacon_script_path"], beacon_js_for(db))
         brule["backend_ids"] = beacon.get("backend_ids") or []
         rules.append(brule)
 
@@ -993,6 +993,7 @@ def _page_protect(db: Session) -> dict[str, Any]:
     from app.services.page_protect import (
         build_csp_header,
         get_beacon_settings,
+        get_client_hash_settings,
         get_page_protect_settings,
         get_report_path,
         is_page_protect_enabled,
@@ -1003,6 +1004,7 @@ def _page_protect(db: Session) -> dict[str, Any]:
     enabled = is_page_protect_enabled(db)
     pp_settings = get_page_protect_settings(db)
     beacon = get_beacon_settings(db)
+    client_hash = get_client_hash_settings(db)
     hasher_token = resolve_pp_hasher_token(db) if enabled else ""
     beacon_active = enabled and bool(
         beacon.get("enabled") or beacon.get("trust_enabled"))
@@ -1027,6 +1029,36 @@ def _page_protect(db: Session) -> dict[str, Any]:
             default_src = d.get("default-src")
             if default_src and "'self'" not in default_src:
                 d["default-src"] = list(default_src) + ["'self'"]
+        if client_hash["active"]:
+            d = _allow_hash_refetch(d)
+        return d
+
+    def _allow_hash_refetch(d: dict) -> dict:
+        """Client hashing re-reads loaded scripts/styles with fetch(), which
+        connect-src governs. Allow exactly the hosts the page may already
+        load scripts/styles from; wildcards and bare schemes are not copied."""
+        restrictive = d.get("connect-src", d.get("default-src"))
+        if restrictive is None:
+            return d
+        default = d.get("default-src") or []
+        loadable = [
+            *(d.get("script-src-elem") or d.get("script-src") or default),
+            *(d.get("style-src-elem") or d.get("style-src") or default),
+        ]
+        extra: list[str] = []
+        for src in loadable:
+            if (
+                src.startswith("'")
+                or "*" in src
+                or src.endswith(":")
+                or src.endswith("://")
+                or src in restrictive
+                or src in extra
+            ):
+                continue
+            extra.append(src)
+        if extra:
+            d["connect-src"] = list(restrictive) + extra
         return d
 
     policies: list[dict[str, Any]] = []
@@ -1104,6 +1136,14 @@ def _page_protect(db: Session) -> dict[str, Any]:
             "header": settings.PAGE_PROTECT_HASHER_BYPASS_HEADER,
         },
         "policies": policies,
+        "client_hash": {
+            "enabled": client_hash["active"],
+            "query_path": client_hash["query_path"],
+            "upload_path": client_hash["upload_path"],
+            "upload_max_bytes": client_hash["upload_max_bytes"],
+            "min_reporters": client_hash["min_reporters"],
+            "tickets_per_ip_per_hour": client_hash["tickets_per_ip_per_hour"],
+        },
     }
 
 
@@ -1168,11 +1208,11 @@ def write_bundle(db: Session, restart: bool = True) -> str:
     # Page Protect beacon JS → the shared data volume; angie serves it
     # via `location = <script_path> { alias … }` (lf-file parity).
     try:
-        from .page_protect_beacon_js import BEACON_JS
+        from .page_protect import beacon_js_for
 
         beacon_dest = Path(settings.PAGE_PROTECT_BEACON_JS_PATH)
         beacon_dest.parent.mkdir(parents=True, exist_ok=True)
-        beacon_dest.write_text(BEACON_JS)
+        beacon_dest.write_text(beacon_js_for(db))
     except OSError as e:
         logger.warning("Failed to write beacon JS file: %s", e)
     if restart:

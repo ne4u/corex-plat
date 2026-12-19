@@ -27,7 +27,9 @@ use xngin_rs::server::ControlSender;
 /// Outcome of a path-based reload (SIGHUP / mtime watcher).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReloadOutcome {
-    Reloaded { version: i64 },
+    Reloaded {
+        version: i64,
+    },
     Unchanged,
     /// the bytes of the last bundle that failed to load: not compiled
     /// again, the running bundle stays
@@ -158,11 +160,7 @@ fn rate_limit_is_ip_keyed(cfg: &RateLimitCfg) -> bool {
 /// Without a known remaining TTL we leave the verdict uncached so Angie
 /// cannot outlive the limiter/ban. Header/JA4/path keys stay uncached
 /// so one client can't poison the IP's verdict cache.
-fn maybe_cache_rate_deny(
-    v: Verdict,
-    cfg: &RateLimitCfg,
-    remaining_secs: Option<u32>,
-) -> Verdict {
+fn maybe_cache_rate_deny(v: Verdict, cfg: &RateLimitCfg, remaining_secs: Option<u32>) -> Verdict {
     if !rate_limit_is_ip_keyed(cfg) {
         return v;
     }
@@ -379,12 +377,13 @@ impl PolicyAgent {
                 bundle.captcha.ja4_enabled,
                 feature_valkey.clone(),
             ),
-            transforms: Transforms::load(&bundle.resp_transform, feature_valkey),
+            transforms: Transforms::load(&bundle.resp_transform, feature_valkey.clone()),
             page_protect: PageProtect::load_with_state(
                 bundle.page_protect.clone(),
                 page_protect_state.clone(),
                 shared.clone(),
-            ),
+            )
+            .with_valkey(feature_valkey),
             rules,
             risk,
             rate_limits,
@@ -414,7 +413,11 @@ impl PolicyAgent {
             pushers,
             health,
             page_protect_state,
-            boot_id: format!("{:016x}{:016x}", rand::random::<u64>(), rand::random::<u64>()),
+            boot_id: format!(
+                "{:016x}{:016x}",
+                rand::random::<u64>(),
+                rand::random::<u64>()
+            ),
             started_at: Instant::now(),
             xnap_stats: Mutex::new(None),
         })
@@ -661,7 +664,8 @@ impl PolicyAgent {
             Ok(version) => {
                 *self.bundle_hash.lock().unwrap() = Some(hash);
                 st.bad_hash.lock().unwrap().take();
-                st.reloads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                st.reloads
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 Ok(ReloadOutcome::Reloaded { version })
             }
             Err(e) => {
@@ -749,12 +753,13 @@ impl PolicyAgent {
                 bundle.captcha.ja4_enabled,
                 feature_valkey.clone(),
             ),
-            transforms: Transforms::load(&bundle.resp_transform, feature_valkey),
+            transforms: Transforms::load(&bundle.resp_transform, feature_valkey.clone()),
             page_protect: PageProtect::load_with_state(
                 bundle.page_protect.clone(),
                 self.page_protect_state.clone(),
                 shared.clone(),
-            ),
+            )
+            .with_valkey(feature_valkey),
             rules,
             risk,
             rate_limits,
@@ -972,7 +977,9 @@ impl PolicyAgent {
                 // Prefer validated armor identity; otherwise hash so fake keys
                 // cannot inflate tables with plaintext material.
                 if let Some(id) = armor
-                    .filter(|data| data.auth_valid && data.auth_kind == "api_key" && !data.identity.is_empty())
+                    .filter(|data| {
+                        data.auth_valid && data.auth_kind == "api_key" && !data.identity.is_empty()
+                    })
                     .map(|data| data.identity.clone())
                 {
                     Some(id)
@@ -984,7 +991,9 @@ impl PolicyAgent {
                 .unwrap_or_else(ip_fallback)
             }
             "api_key" => armor
-                .filter(|data| data.auth_valid && data.auth_kind == "api_key" && !data.identity.is_empty())
+                .filter(|data| {
+                    data.auth_valid && data.auth_kind == "api_key" && !data.identity.is_empty()
+                })
                 .map(|data| data.identity.clone())
                 .unwrap_or_else(ip_fallback),
             "graphql_operation" => armor
@@ -1054,7 +1063,9 @@ impl PolicyAgent {
             "header" => {
                 let header_name = header.unwrap_or("X-API-Key");
                 if let Some(id) = armor
-                    .filter(|data| data.auth_valid && data.auth_kind == "api_key" && !data.identity.is_empty())
+                    .filter(|data| {
+                        data.auth_valid && data.auth_kind == "api_key" && !data.identity.is_empty()
+                    })
                     .map(|data| data.identity.clone())
                 {
                     Some(id)
@@ -1066,7 +1077,9 @@ impl PolicyAgent {
                 .unwrap_or_else(ip_fallback)
             }
             "api_key" => armor
-                .filter(|data| data.auth_valid && data.auth_kind == "api_key" && !data.identity.is_empty())
+                .filter(|data| {
+                    data.auth_valid && data.auth_kind == "api_key" && !data.identity.is_empty()
+                })
                 .map(|data| data.identity.clone())
                 .unwrap_or_else(ip_fallback),
             "path" => req
@@ -1157,7 +1170,10 @@ impl AgentHandler for PolicyAgent {
                 EvAction::Deny(413),
                 json!({"msg": "body over inspect cap", "body_len": declared, "max": max}),
             );
-            return Some(finalize(Verdict::deny(413, "policy: request body too large")));
+            return Some(finalize(Verdict::deny(
+                413,
+                "policy: request body too large",
+            )));
         }
         if let Some(ip) = req.get_ip("src-ip") {
             if self.bans.is_banned_ip(&ip) {
@@ -1236,12 +1252,7 @@ impl AgentHandler for PolicyAgent {
                 return Verdict::allow();
             }
             let mut v = self.handle_response(req).await;
-            crate::modules::error_pages::apply(
-                &self.snapshot().raw.error_pages,
-                req,
-                &mut v,
-                &uid,
-            );
+            crate::modules::error_pages::apply(&self.snapshot().raw.error_pages, req, &mut v, &uid);
             return tag_edge(v, &uid);
         }
 
@@ -1302,12 +1313,7 @@ impl AgentHandler for PolicyAgent {
         }
         // errorfile parity — a deny of status N renders the listener's
         // N-page (or the "*" global page) into the verdict body.
-        crate::modules::error_pages::apply(
-            &self.snapshot().raw.error_pages,
-            req,
-            &mut v,
-            &uid,
-        );
+        crate::modules::error_pages::apply(&self.snapshot().raw.error_pages, req, &mut v, &uid);
         // Cached denies must not carry request-specific error pages
         // (URI/query/referrer) — clients sharing an IP would see each
         // other's rendered page. Keep a generic status-only deny.
@@ -1381,6 +1387,9 @@ impl PolicyAgent {
         //    deny → is_pp_hasher → is_csp_report → is_beacon_path, all
         //    ending in allow (nginx owns the 204/script responses; the
         //    hasher silently bypasses every security stage).
+        if let Some(v) = rt.page_protect.client_hash_intercept(req).await {
+            return v;
+        }
         if let Some(vars) = rt.page_protect.on_request(req).await {
             let mut v = Verdict::allow();
             v.vars.extend(vars);
@@ -1483,14 +1492,24 @@ impl PolicyAgent {
                 }
             }
             if data.path_rejected {
-                self.events.record(req, "armor", EvAction::Deny(400), json!({"msg": "rejected path encoding"}));
+                self.events.record(
+                    req,
+                    "armor",
+                    EvAction::Deny(400),
+                    json!({"msg": "rejected path encoding"}),
+                );
                 let mut v = Verdict::deny(400, "policy: rejected path encoding");
                 v.vars.push(("req_fp".into(), data.fp.partial.clone()));
                 apply_claim_headers(&mut v, &[], &data.strip_headers);
                 return v;
             }
             if data.unsupported_media {
-                self.events.record(req, "armor", EvAction::Deny(415), json!({"msg": "unsupported media type"}));
+                self.events.record(
+                    req,
+                    "armor",
+                    EvAction::Deny(415),
+                    json!({"msg": "unsupported media type"}),
+                );
                 let mut v = Verdict::deny(415, "policy: unsupported media type");
                 v.vars.push(("req_fp".into(), data.fp.partial.clone()));
                 apply_claim_headers(&mut v, &[], &data.strip_headers);
@@ -1509,7 +1528,12 @@ impl PolicyAgent {
                 return v;
             }
             if data.profile_anomaly && data.profile_enforce {
-                self.events.record(req, "armor", EvAction::Deny(403), json!({"msg": "profile anomaly"}));
+                self.events.record(
+                    req,
+                    "armor",
+                    EvAction::Deny(403),
+                    json!({"msg": "profile anomaly"}),
+                );
                 let mut v = Verdict::deny(403, "policy: api profile anomaly");
                 v.vars.push(("req_fp".into(), data.fp.partial.clone()));
                 apply_claim_headers(&mut v, &[], &data.strip_headers);
@@ -1613,8 +1637,7 @@ impl PolicyAgent {
 
         // 2. security rules (first-match-wins, priority order) — emitted
         //    before rate limits today, so skip_* flags gate stage 3.
-        if let Some((rule, hit)) = RuleEngine::evaluate_compiled(&rt.rules, listener, req, &ctx)
-        {
+        if let Some((rule, hit)) = RuleEngine::evaluate_compiled(&rt.rules, listener, req, &ctx) {
             let record = |module: &str, action: EvAction, detail: serde_json::Value| {
                 if rule.log {
                     self.events.record(req, module, action, detail);
@@ -1667,7 +1690,14 @@ impl PolicyAgent {
                     );
                     match rt
                         .captcha
-                        .challenge_verdict_mode(req, rule.id, "security", &rule.name, url_override, mode)
+                        .challenge_verdict_mode(
+                            req,
+                            rule.id,
+                            "security",
+                            &rule.name,
+                            url_override,
+                            mode,
+                        )
                         .await
                     {
                         Challenge::Solved => {
@@ -1790,7 +1820,11 @@ impl PolicyAgent {
                                         {
                                             Challenge::Solved => {
                                                 let mut v = Verdict::allow();
-                                                apply_claim_headers(&mut v, &claim_headers, &strip_headers);
+                                                apply_claim_headers(
+                                                    &mut v,
+                                                    &claim_headers,
+                                                    &strip_headers,
+                                                );
                                                 return attach_risk(v);
                                             }
                                             Challenge::Verdict(mut v) => {
@@ -1928,12 +1962,16 @@ impl PolicyAgent {
                            "rule_id": rules.split(',').next().unwrap_or(""),
                            "matched_rules": rules}),
                 );
-                self.count_waf_deny(req, &rt, listener, armor_data.as_ref()).await;
+                self.count_waf_deny(req, &rt, listener, armor_data.as_ref())
+                    .await;
                 return attach_risk(v);
             }
             // WAF allowed — but a waf-type rate limit may still deny
             // (its counter only trips on past denies).
-            if let Some(v) = self.check_waf_rate_limits(req, &rt, listener, armor_data.as_ref()).await {
+            if let Some(v) = self
+                .check_waf_rate_limits(req, &rt, listener, armor_data.as_ref())
+                .await
+            {
                 return attach_risk(v);
             }
             // Carry WAF vars/score through on allow — the final verdict
@@ -2044,11 +2082,7 @@ impl PolicyAgent {
             {
                 let ban_key = format!("rlb:{}:{key}", cfg.name);
                 if cfg.waf_block_secs > 0 {
-                    self.ban_rate_key(
-                        rt,
-                        ban_key.clone(),
-                        Duration::from_secs(cfg.waf_block_secs),
-                    );
+                    self.ban_rate_key(rt, ban_key.clone(), Duration::from_secs(cfg.waf_block_secs));
                     self.mirror_rate_ban(
                         &cfg.rate_key,
                         &cfg.action,
@@ -2197,12 +2231,14 @@ impl PolicyAgent {
         let detail = crate::modules::tap::leak_detail(&hit, "held", status, &encoding, truncated);
         match lw.action {
             crate::modules::leak_watch::LeakAction::Log => {
-                self.events.record(req, "leak_watch", EvAction::Allow, detail);
+                self.events
+                    .record(req, "leak_watch", EvAction::Allow, detail);
                 None
             }
             crate::modules::leak_watch::LeakAction::Deny(code) => {
                 inc(&self.taps.held_leak_denies);
-                self.events.record(req, "leak_watch", EvAction::Deny(code), detail);
+                self.events
+                    .record(req, "leak_watch", EvAction::Deny(code), detail);
                 Some(Verdict::deny(code as i32, "policy: leak"))
             }
         }
@@ -2258,7 +2294,9 @@ impl PolicyAgent {
         };
         let crowdsec_hit = src_ip(req).map(|ip| self.crowdsec.lookup(ip));
         let bot_outcome = if RuleEngine::response_rules_need_bot(&bundle.security_rules, listener) {
-            self.bot_verifier.evaluate_response(&rt.bots, &rt.lists, req).await
+            self.bot_verifier
+                .evaluate_response(&rt.bots, &rt.lists, req)
+                .await
         } else {
             None
         };
@@ -2440,7 +2478,10 @@ mod tests {
         assert!(e.contains("profile 'edge'"), "{e}");
 
         let no_source = with("bare", profile(None, None));
-        assert!(check_bundle(&no_source).unwrap_err().to_string().contains("profile 'bare'"));
+        assert!(check_bundle(&no_source)
+            .unwrap_err()
+            .to_string()
+            .contains("profile 'bare'"));
 
         let ok = with("ok", profile(Some("SecRuleEngine On"), None));
         assert_eq!(check_bundle(&ok).unwrap().waf_profiles, 1);
@@ -2520,7 +2561,10 @@ mod tests {
         });
         let agent = PolicyAgent::new(bundle, None).expect("agent");
         let var = |v: &Verdict, k: &str| {
-            v.vars.iter().find(|(n, _)| n == k).map(|(_, val)| val.clone())
+            v.vars
+                .iter()
+                .find(|(n, _)| n == k)
+                .map(|(_, val)| val.clone())
         };
 
         let mut real = http_request();
@@ -2570,7 +2614,8 @@ mod tests {
         let response = |ua: &str| {
             let mut r = http_request();
             r.msg = "http-response".into();
-            r.fields.insert("src-ip".into(), Value::Ipv4(Ipv4Addr::new(66, 249, 66, 1)));
+            r.fields
+                .insert("src-ip".into(), Value::Ipv4(Ipv4Addr::new(66, 249, 66, 1)));
             r.fields.insert("status".into(), Value::Str("404".into()));
             r.fields.insert(
                 "req-headers".into(),
@@ -2659,9 +2704,10 @@ mod tests {
     async fn tarpit_ban_hits_are_also_held() {
         let agent = rate_limited_agent("tarpit");
         // Must match `rlb:{name}:{rate_key}` used by the ban path.
-        agent
-            .bans
-            .ban_key("rlb:rl-tarpit:192.0.2.1".to_string(), Duration::from_secs(60));
+        agent.bans.ban_key(
+            "rlb:rl-tarpit:192.0.2.1".to_string(),
+            Duration::from_secs(60),
+        );
         let req = http_request();
         let task = tokio::spawn(async move { agent.handle(&req).await });
 
@@ -2680,7 +2726,10 @@ mod tests {
         // slack around Instant when the paused runtime advances).
         let ttl = verdict.cache_ttl.expect("cached tarpit ban deny");
         assert!((54..=55).contains(&ttl), "cache_ttl={ttl}");
-        assert!(verdict.vars.is_empty(), "cacheable denies must not carry vars");
+        assert!(
+            verdict.vars.is_empty(),
+            "cacheable denies must not carry vars"
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -2695,7 +2744,10 @@ mod tests {
         assert_eq!(verdict.action, "deny");
         assert_eq!(verdict.status, Some(429));
         assert_eq!(verdict.cache_ttl, Some(60));
-        assert!(verdict.vars.is_empty(), "cacheable denies must not carry vars");
+        assert!(
+            verdict.vars.is_empty(),
+            "cacheable denies must not carry vars"
+        );
     }
 
     #[test]
@@ -2728,7 +2780,10 @@ mod tests {
         let mut deny = Verdict::deny(403, "x");
         deny.body = Some(vec![0u8; BODY_STREAM_THRESHOLD + 1]);
         maybe_stream_replacement(&mut deny);
-        assert!(!deny.body_stream, "deny pages stream via the SDK frame path");
+        assert!(
+            !deny.body_stream,
+            "deny pages stream via the SDK frame path"
+        );
     }
 
     #[test]
@@ -2976,7 +3031,8 @@ mod tests {
     async fn header_keyed_trip_is_never_mirrored_even_if_the_value_is_an_ip() {
         let agent = PolicyAgent::new(xdp_bundle("header", "block", true), None).unwrap();
         let mut req = http_request();
-        req.headers.insert("x-api-key".into(), vec!["203.0.113.50".into()]);
+        req.headers
+            .insert("x-api-key".into(), vec!["203.0.113.50".into()]);
         assert_eq!(agent.handle(&req).await.action, "deny");
         assert!(agent.bans.active_edge_ips().is_empty());
     }
@@ -3015,9 +3071,15 @@ mod tests {
         agent.ban_ja4t("nonsense", Duration::from_secs(60));
         assert_eq!(agent.bans.active_ja4ts().len(), 1);
 
-        let cfg = RateLimitCfg { rate_key: "ja4t".into(), ..Default::default() };
+        let cfg = RateLimitCfg {
+            rate_key: "ja4t".into(),
+            ..Default::default()
+        };
         let rt = agent.snapshot();
-        assert_eq!(PolicyAgent::rate_key(&cfg, &req, &rt, None), format!("ja4t:{fp}"));
+        assert_eq!(
+            PolicyAgent::rate_key(&cfg, &req, &rt, None),
+            format!("ja4t:{fp}")
+        );
     }
 
     #[tokio::test]
@@ -3282,17 +3344,21 @@ mod tests {
             expression_ast: invalid_regex_ast(),
             ..Default::default()
         });
-        let err = PolicyAgent::new(initial, None).err().expect("invalid initial bundle");
+        let err = PolicyAgent::new(initial, None)
+            .err()
+            .expect("invalid initial bundle");
         assert!(err.to_string().contains("security rule 'bad-security'"));
 
         let agent = PolicyAgent::new(PolicyBundle::default(), None).unwrap();
         let mut bad_security = PolicyBundle::default();
-        bad_security.security_rules.push(crate::config::SecurityRuleCfg {
-            name: "bad-security".into(),
-            enabled: true,
-            expression_ast: invalid_regex_ast(),
-            ..Default::default()
-        });
+        bad_security
+            .security_rules
+            .push(crate::config::SecurityRuleCfg {
+                name: "bad-security".into(),
+                enabled: true,
+                expression_ast: invalid_regex_ast(),
+                ..Default::default()
+            });
 
         let mut bad_risk = PolicyBundle::default();
         bad_risk.risk.enabled = true;
@@ -3318,17 +3384,19 @@ mod tests {
         });
 
         let mut bad_cidr = PolicyBundle::default();
-        bad_cidr.security_rules.push(crate::config::SecurityRuleCfg {
-            name: "bad-cidr".into(),
-            enabled: true,
-            expression_ast: json!({
-                "type": "compare",
-                "field": "ip.src",
-                "op": "in_net",
-                "value": "10.0.0.0/33",
-            }),
-            ..Default::default()
-        });
+        bad_cidr
+            .security_rules
+            .push(crate::config::SecurityRuleCfg {
+                name: "bad-cidr".into(),
+                enabled: true,
+                expression_ast: json!({
+                    "type": "compare",
+                    "field": "ip.src",
+                    "op": "in_net",
+                    "value": "10.0.0.0/33",
+                }),
+                ..Default::default()
+            });
 
         for (bundle, expected) in [
             (bad_security, "security rule 'bad-security'"),
@@ -3336,7 +3404,9 @@ mod tests {
             (bad_rate, "advanced rate limit 'bad-rate'"),
             (bad_cidr, "security rule 'bad-cidr'"),
         ] {
-            let err = agent.reload(bundle).expect_err("invalid bundle must reload-fail");
+            let err = agent
+                .reload(bundle)
+                .expect_err("invalid bundle must reload-fail");
             assert!(
                 err.to_string().contains(expected),
                 "expected '{expected}' in reload error: {err}"
@@ -3347,5 +3417,4 @@ mod tests {
             assert!(current.raw.risk.rules.is_empty());
         }
     }
-
 }

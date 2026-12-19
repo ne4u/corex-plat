@@ -2655,7 +2655,15 @@
       "confirmRemove": "이 스크립트를 인벤토리에서 제거하시겠습니까?",
       "lastChecked": "마지막 확인:",
       "notYetChecked": "아직 확인되지 않음",
-      "hashError": "오류"
+      "hashError": "오류",
+      "colClientHash": "클라이언트 해시",
+      "statusMismatch": "불일치",
+      "statusMismatchTitle": "브라우저가 서버 측 가져오기와 다른 콘텐츠를 받고 있습니다",
+      "statusUnverified": "미확인",
+      "statusUnverifiedTitle": "기준선은 확인된 브라우저 보고에서 가져왔습니다. 서버가 이 자산을 가져오지 못했습니다",
+      "clientHashAt": "{{at}}에 브라우저가 확인함",
+      "viewClientContent": "브라우저가 업로드한 콘텐츠 보기 (신뢰할 수 없음)",
+      "untrustedBanner": "신뢰할 수 없음: 방문자의 브라우저가 업로드했으며 플랫폼이 직접 가져온 적이 없습니다. 공격자의 영향을 받은 데이터로 취급하세요."
     },
     "reports": {
       "title": "CSP 위반 보고서",
@@ -2706,7 +2714,18 @@
       "beaconContentTypes": "콘텐츠 유형 (쉼표로 구분)",
       "beaconContentTypesHelp": "이러한 content-type 접두사가 있는 응답에만 주입합니다. 기본값: text/html",
       "beaconPathPatterns": "경로 패턴 (쉼표로 구분)",
-      "beaconPathPatternsHelp": "URL 경로가 이러한 접두사 중 하나로 시작하는 페이지에만 주입합니다. 비어 있음 = 모든 경로."
+      "beaconPathPatternsHelp": "URL 경로가 이러한 접두사 중 하나로 시작하는 페이지에만 주입합니다. 비어 있음 = 모든 경로.",
+      "clientHash": "클라이언트 측 자산 해싱",
+      "clientHashHelp": "비콘이 로드된 스크립트와 스타일시트를 브라우저 캐시에서 다시 읽어 해시하고, 오늘 아직 보고하지 않은 해시만 보고합니다. 보고에는 유효한 Beacon Trust ID가 필요하며, 충분한 수의 서로 다른 네트워크가 일치해야만 해시를 신뢰합니다. 플랫폼이 가져올 수 없는 자산에 대해 서버 측 변경 감지를 보완합니다.",
+      "clientHashRequiresTrust": "Inventory Beacon과 Beacon Trust가 필요합니다.",
+      "clientHashSamplePercent": "샘플 (페이지 뷰의 %)",
+      "clientHashSamplePercentHelp": "해싱을 실행하는 페이지 뷰의 비율입니다. 각 브라우저는 자산을 하루에 최대 한 번만 다시 해시합니다.",
+      "clientUploadMaxBytes": "최대 업로드 크기 (바이트)",
+      "clientUploadMaxBytesHelp": "플랫폼이 콘텐츠를 요청할 때 브라우저가 업로드할 수 있는 가장 큰 자산입니다. 0 = 해시만. 최대 2 MiB.",
+      "clientMinReporters": "최소 서로 다른 보고 네트워크 수",
+      "clientMinReportersHelp": "이 수만큼의 서로 다른 네트워크(IPv4 /24, IPv6 /48)가 보고한 후에만 클라이언트 해시를 신뢰합니다. 최소 2.",
+      "clientTicketsPerIp": "네트워크당 시간당 업로드 허용 수",
+      "clientTicketsPerIpHelp": "하나의 네트워크(IPv4 /24, IPv6 /48)에 요청할 수 있는 업로드 수를 제한합니다."
     }
   },
   "toaster": {

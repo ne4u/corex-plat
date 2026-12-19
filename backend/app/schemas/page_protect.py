@@ -118,6 +118,26 @@ class PageProtectScriptResponse(BaseModel):
     source: str | None = None
     fetch_method: str | None = None
     last_fetch_method: str | None = None
+    # Corroborated hash reported by visitors' browsers (untrusted input that
+    # passed reporter-diversity checks). ``client_hash_mismatch`` means the
+    # server still fetches different bytes than browsers receive.
+    client_hash: str | None = None
+    client_hash_at: datetime | None = None
+    client_hash_mismatch: bool = False
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class PageProtectAssetContentResponse(BaseModel):
+    hash: str
+    content: str | None = None
+    size: int
+    content_type: str | None = None
+    # ``client`` = uploaded by a browser and never fetched by the platform;
+    # treat as untrusted. ``server`` = fetched by the hasher.
+    source: str
+    url: str | None = None
+    created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -141,6 +161,13 @@ class PageProtectSettings(BaseModel):
     # Signed cxid validity window (page load → beacon POST).
     beacon_cxid_ttl_seconds: int = Field(default=120, ge=1, le=3600)
     auto_prune_stale_days: int = 7
+    # Client-side asset hashing (requires beacon injection and trust).
+    client_hash_enabled: bool = False
+    client_hash_sample_percent: int = Field(default=25, ge=0, le=100)
+    # 0 disables uploads (hash reports only).
+    client_upload_max_bytes: int = Field(default=1_048_576, ge=0, le=2_097_152)
+    client_min_reporters: int = Field(default=3, ge=2, le=100)
+    client_tickets_per_ip_per_hour: int = Field(default=20, ge=1, le=1000)
 
 
 class PageProtectStats(BaseModel):
@@ -212,6 +239,7 @@ __all__ = [
     "PageProtectScriptBase",
     "PageProtectScriptCreate",
     "PageProtectScriptResponse",
+    "PageProtectAssetContentResponse",
     "PageProtectScriptUpdate",
     "PageProtectSettings",
     "PageProtectStats",

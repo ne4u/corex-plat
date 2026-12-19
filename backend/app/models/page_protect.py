@@ -1,4 +1,4 @@
-from sqlalchemy import JSON, Boolean, Column, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import JSON, Boolean, Column, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import column_property, relationship
 
 from .base import Base, utcnow
@@ -73,6 +73,63 @@ class PageProtectScript(Base):
     source = Column(String, default="csp")  # csp | manual | beacon
     fetch_method = Column(String, default="auto")  # auto | GET | POST
     last_fetch_method = Column(String, nullable=True)  # method used by last successful check (GET | POST)
+    # Latest client-reported hash corroborated by enough distinct networks.
+    client_hash = Column(String, nullable=True)
+    client_hash_at = Column(DateTime, nullable=True)
+    # Corroborated client hash disagrees with the server-fetched hash.
+    client_hash_mismatch = Column(Boolean, default=False)
+
+    observations = relationship(
+        "PageProtectHashObservation",
+        back_populates="script",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
 
 
-__all__ = ["CspReport", "PageProtectPolicy", "PageProtectScript"]
+class PageProtectHashObservation(Base):
+    """Client-reported hash for one inventory URL, with its reporter count."""
+
+    __tablename__ = "page_protect_hash_observations"
+    __table_args__ = (UniqueConstraint("script_id", "hash", name="uq_pp_hash_obs_script_hash"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    script_id = Column(
+        Integer, ForeignKey("page_protect_scripts.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    hash = Column(String(64), index=True, nullable=False)
+    # Distinct reporter networks (/24, /48), from the agent's HyperLogLog.
+    reporter_count = Column(Integer, default=0)
+    first_seen = Column(DateTime, default=utcnow)
+    last_seen = Column(DateTime, default=utcnow)
+    corroborated_at = Column(DateTime, nullable=True)
+
+    script = relationship("PageProtectScript", back_populates="observations")
+
+
+class PageProtectAssetContent(Base):
+    """Content-addressed asset bodies (client uploads and hasher fetches).
+
+    Client-sourced content is untrusted: it is only requested for hashes
+    corroborated by several networks, and the agent verified it matches
+    the hash, but it was produced by browsers, not fetched by coreX.
+    """
+
+    __tablename__ = "page_protect_asset_contents"
+
+    hash = Column(String(64), primary_key=True)
+    content = Column(Text, nullable=True)  # decoded text; None for binary
+    size = Column(Integer, default=0)
+    content_type = Column(String, nullable=True)
+    source = Column(String, default="client")  # client | server
+    url = Column(String, nullable=True)
+    created_at = Column(DateTime, default=utcnow)
+
+
+__all__ = [
+    "CspReport",
+    "PageProtectAssetContent",
+    "PageProtectHashObservation",
+    "PageProtectPolicy",
+    "PageProtectScript",
+]

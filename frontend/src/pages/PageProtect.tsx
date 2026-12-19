@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ScanEye, Plus, Trash2, RefreshCw, Download, AlertTriangle, CheckCircle2, Play, Square, Wand2, LayoutDashboard, Shield, FileCode, ClipboardList, Settings as SettingsIcon, History, Pencil, Activity, RotateCcw, ChevronUp, ChevronDown, ArrowUpDown, Eye, EyeOff } from 'lucide-react'
+import { ScanEye, Plus, Trash2, RefreshCw, Download, AlertTriangle, CheckCircle2, Play, Square, Wand2, LayoutDashboard, Shield, FileCode, ClipboardList, Settings as SettingsIcon, History, Pencil, Activity, RotateCcw, ChevronUp, ChevronDown, ArrowUpDown, Eye, EyeOff, ShieldQuestion } from 'lucide-react'
 import { pageProtect, backends, getErrorDetail, settings as settingsApi } from '../services/api'
 import useApiList from '../hooks/useApiList'
 import Modal from '../components/Modal'
@@ -62,6 +62,19 @@ interface PageProtectScript {
   source: string | null
   fetch_method: string | null
   last_fetch_method: string | null
+  client_hash: string | null
+  client_hash_at: string | null
+  client_hash_mismatch: boolean
+}
+
+interface PageProtectAssetContent {
+  hash: string
+  content: string | null
+  size: number
+  content_type: string | null
+  source: 'client' | 'server'
+  url: string | null
+  created_at: string
 }
 
 interface PageProtectStats {
@@ -88,6 +101,22 @@ interface PageProtectSettings {
   beacon_path_patterns: string
   beacon_backend_ids: number[]
   auto_prune_stale_days: number
+  client_hash_enabled: boolean
+  client_hash_sample_percent: number
+  client_upload_max_bytes: number
+  client_min_reporters: number
+  client_tickets_per_ip_per_hour: number
+}
+
+// Server-side hashing succeeded on the most recent check.
+function serverFetchOk(s: PageProtectScript): boolean {
+  if (!s.last_hash_at) return false
+  return !s.hash_checked_at || s.last_hash_at >= s.hash_checked_at
+}
+
+// Baseline comes from corroborated browser reports because the server could not fetch the asset.
+function clientDrivenBaseline(s: PageProtectScript): boolean {
+  return !!s.client_hash && !serverFetchOk(s) && s.last_hash === s.client_hash
 }
 
 interface BaselineStatus {
@@ -837,6 +866,7 @@ function SortTh({ label, sortKey, activeKey, dir, onSort }: {
 }
 
 function ScriptsTab() {
+  const { t } = useTranslation(['pages', 'common'])
   const { formatDateTime } = useDateTime()
   const { items: scripts, reload } = useApiList<PageProtectScript>(pageProtect.scripts.list)
   const [filterType, setFilterType] = useState('')
@@ -881,8 +911,10 @@ function ScriptsTab() {
         case 'last_seen': return s.last_seen || ''
         case 'last_hash_at': return s.last_hash_at || ''
         case 'hash_status': {
-          // Derive a sortable rank: Ignored(0) < Error(1) < Changed(2) < Unchecked(3) < OK(4)
+          // Derive a sortable rank: Ignored(0) < Mismatch(1) < Error/Unverified(1) < Changed(2) < Unchecked(3) < OK(4)
           if (s.ignored) return 0
+          if (s.client_hash_mismatch) return 1
+          if (clientDrivenBaseline(s)) return s.hash_changed ? 2 : 1
           const checkFailed = s.hash_checked_at && (!s.last_hash_at || s.hash_checked_at > s.last_hash_at)
           if (checkFailed) return 1
           if (s.hash_changed) return 2
@@ -955,6 +987,24 @@ function ScriptsTab() {
       const res = await pageProtect.scripts.content(id)
       const text = res.data as string
       const blob = new Blob([text], { type: 'text/plain' })
+      const url = URL.createObjectURL(blob)
+      const win = window.open(url, '_blank', 'width=900,height=700,noopener,noreferrer')
+      if (!win) {
+        alert('Popup blocked — please allow popups to view content')
+      }
+    } catch (err) {
+      alert(getErrorDetail(err))
+    }
+  }
+
+  const viewClientContent = async (id: number) => {
+    try {
+      const res = await pageProtect.scripts.clientContent(id)
+      const row = res.data as PageProtectAssetContent
+      const header = row.source === 'client'
+        ? `/* ${t('pageProtect.scripts.untrustedBanner')}\n * sha256: ${row.hash} */\n\n`
+        : `/* sha256: ${row.hash} */\n\n`
+      const blob = new Blob([header + (row.content ?? '')], { type: 'text/plain' })
       const url = URL.createObjectURL(blob)
       const win = window.open(url, '_blank', 'width=900,height=700,noopener,noreferrer')
       if (!win) {
@@ -1071,6 +1121,7 @@ function ScriptsTab() {
               <SortTh label="Last Seen" sortKey="last_seen" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
               <SortTh label="Last Checked" sortKey="last_hash_at" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
               <SortTh label="Hash Status" sortKey="hash_status" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
+              <th>{t('pageProtect.scripts.colClientHash')}</th>
               <th></th>
             </tr>
           </thead>
@@ -1096,6 +1147,15 @@ function ScriptsTab() {
                     if (s.ignored) {
                       return <span className="flex items-center gap-1 text-muted-foreground text-xs"><EyeOff className="w-3 h-3" /> Ignored</span>
                     }
+                    if (s.client_hash_mismatch) {
+                      return <span className="flex items-center gap-1 text-red-400 text-xs" title={t('pageProtect.scripts.statusMismatchTitle')}><AlertTriangle className="w-3 h-3" /> {t('pageProtect.scripts.statusMismatch')}</span>
+                    }
+                    if (clientDrivenBaseline(s)) {
+                      if (s.hash_changed) {
+                        return <span className="flex items-center gap-1 text-red-400 text-xs" title={t('pageProtect.scripts.statusUnverifiedTitle')}><AlertTriangle className="w-3 h-3" /> Changed ({t('pageProtect.scripts.statusUnverified')})</span>
+                      }
+                      return <span className="flex items-center gap-1 text-sky-400 text-xs" title={t('pageProtect.scripts.statusUnverifiedTitle')}><ShieldQuestion className="w-3 h-3" /> {t('pageProtect.scripts.statusUnverified')}</span>
+                    }
                     // A check was attempted but failed if hash_checked_at is set
                     // and last_hash_at is None or older than hash_checked_at.
                     const checkFailed = s.hash_checked_at && (!s.last_hash_at || s.hash_checked_at > s.last_hash_at)
@@ -1111,6 +1171,13 @@ function ScriptsTab() {
                     return <span className="text-muted-foreground text-xs">Unchecked</span>
                   })()}
                 </td>
+                <td className="font-mono text-xs text-muted-foreground">
+                  {s.client_hash && (
+                    <span title={`${s.client_hash}${s.client_hash_at ? `\n${t('pageProtect.scripts.clientHashAt', { at: formatDateTime(s.client_hash_at) })}` : ''}`}>
+                      {s.client_hash.slice(0, 12)}
+                    </span>
+                  )}
+                </td>
                 <td>
                   <div className="flex gap-1">
                     {!s.ignored && (
@@ -1125,6 +1192,13 @@ function ScriptsTab() {
                       onClick={() => viewContent(s.id)}
                       disabled={!s.has_content}
                     />
+                    {s.client_hash && (
+                      <IconButton
+                        icon={ShieldQuestion}
+                        aria-label={t('pageProtect.scripts.viewClientContent')}
+                        onClick={() => viewClientContent(s.id)}
+                      />
+                    )}
                     <IconButton
                       icon={s.ignored ? Eye : EyeOff}
                       aria-label={s.ignored ? 'Stop ignoring' : 'Ignore'}
@@ -1135,7 +1209,7 @@ function ScriptsTab() {
                 </td>
               </tr>
             ))}
-            {sorted.length === 0 && <tr><td colSpan={10} className="py-4 text-center text-muted-foreground">No scripts detected yet</td></tr>}
+            {sorted.length === 0 && <tr><td colSpan={11} className="py-4 text-center text-muted-foreground">No scripts detected yet</td></tr>}
           </tbody>
         </table>
       </div>
@@ -1279,7 +1353,11 @@ function SettingsTab({ reloadStats }: { reloadStats: () => void }) {
     if (!settings) return
     setSaving(true)
     try {
-      await pageProtect.settings.update(settings as unknown as Record<string, unknown>)
+      const payload = {
+        ...settings,
+        client_hash_enabled: settings.client_hash_enabled && settings.beacon_injection_enabled && settings.beacon_trust_enabled,
+      }
+      await pageProtect.settings.update(payload as unknown as Record<string, unknown>)
       alert('Settings saved. Apply config to take effect.')
     } catch (err) {
       alert(getErrorDetail(err))
@@ -1385,6 +1463,51 @@ function SettingsTab({ reloadStats }: { reloadStats: () => void }) {
               <p className="text-xs text-muted-foreground mt-1">{t('pageProtect.settings.beaconPathPatternsHelp')}</p>
             </div>
           </div>
+        </div>
+        <div className="border-t border-border pt-4">
+          {(() => {
+            const clientHashAvailable = respTransformEnabled && settings.beacon_injection_enabled && settings.beacon_trust_enabled
+            const off = !clientHashAvailable ? 'opacity-50 pointer-events-none' : ''
+            const inputsOff = !clientHashAvailable || !settings.client_hash_enabled
+            return (
+              <>
+                {!clientHashAvailable && (
+                  <div className="mb-3 p-3 rounded bg-amber-500/10 border border-amber-500/30 text-amber-400 text-xs">
+                    {t('pageProtect.settings.clientHashRequiresTrust')}
+                  </div>
+                )}
+                <div className={`flex items-center gap-2 mb-3 ${off}`}>
+                  <input type="checkbox" id="pp-client-hash" className="rounded border-subtle bg-muted text-primary" checked={settings.client_hash_enabled} onChange={e => setSettings({ ...settings, client_hash_enabled: e.target.checked })} disabled={!clientHashAvailable} />
+                  <label htmlFor="pp-client-hash" className="text-sm">
+                    <span className="font-medium">{t('pageProtect.settings.clientHash')}</span>
+                    <p className="text-xs text-muted-foreground">{t('pageProtect.settings.clientHashHelp')}</p>
+                  </label>
+                </div>
+                <div className={`grid grid-cols-2 gap-4 ${inputsOff ? 'opacity-50 pointer-events-none' : ''}`}>
+                  <div>
+                    <label className="label" htmlFor="pp-client-sample">{t('pageProtect.settings.clientHashSamplePercent')}</label>
+                    <input id="pp-client-sample" type="number" min={0} max={100} className="input" value={settings.client_hash_sample_percent} onChange={e => setSettings({ ...settings, client_hash_sample_percent: parseInt(e.target.value) || 0 })} disabled={inputsOff} />
+                    <p className="text-xs text-muted-foreground mt-1">{t('pageProtect.settings.clientHashSamplePercentHelp')}</p>
+                  </div>
+                  <div>
+                    <label className="label" htmlFor="pp-client-upload-max">{t('pageProtect.settings.clientUploadMaxBytes')}</label>
+                    <input id="pp-client-upload-max" type="number" min={0} max={2097152} className="input" value={settings.client_upload_max_bytes} onChange={e => setSettings({ ...settings, client_upload_max_bytes: parseInt(e.target.value) || 0 })} disabled={inputsOff} />
+                    <p className="text-xs text-muted-foreground mt-1">{t('pageProtect.settings.clientUploadMaxBytesHelp')}</p>
+                  </div>
+                  <div>
+                    <label className="label" htmlFor="pp-client-min-reporters">{t('pageProtect.settings.clientMinReporters')}</label>
+                    <input id="pp-client-min-reporters" type="number" min={2} max={100} className="input" value={settings.client_min_reporters} onChange={e => setSettings({ ...settings, client_min_reporters: parseInt(e.target.value) || 0 })} disabled={inputsOff} />
+                    <p className="text-xs text-muted-foreground mt-1">{t('pageProtect.settings.clientMinReportersHelp')}</p>
+                  </div>
+                  <div>
+                    <label className="label" htmlFor="pp-client-tickets">{t('pageProtect.settings.clientTicketsPerIp')}</label>
+                    <input id="pp-client-tickets" type="number" min={1} max={1000} className="input" value={settings.client_tickets_per_ip_per_hour} onChange={e => setSettings({ ...settings, client_tickets_per_ip_per_hour: parseInt(e.target.value) || 0 })} disabled={inputsOff} />
+                    <p className="text-xs text-muted-foreground mt-1">{t('pageProtect.settings.clientTicketsPerIpHelp')}</p>
+                  </div>
+                </div>
+              </>
+            )
+          })()}
         </div>
         <button type="submit" disabled={saving} className="btn-primary w-full">{saving ? 'Saving...' : 'Save Settings'}</button>
 

@@ -2655,7 +2655,15 @@
       "confirmRemove": "Dieses Skript aus dem Inventar entfernen?",
       "lastChecked": "Zuletzt geprüft:",
       "notYetChecked": "Noch nicht geprüft",
-      "hashError": "Fehler"
+      "hashError": "Fehler",
+      "colClientHash": "Client-Hash",
+      "statusMismatch": "Abweichung",
+      "statusMismatchTitle": "Browser erhalten andere Inhalte als der serverseitige Abruf",
+      "statusUnverified": "Unbestätigt",
+      "statusUnverifiedTitle": "Die Baseline stammt aus bestätigten Browser-Meldungen; der Server konnte dieses Asset nicht abrufen",
+      "clientHashAt": "Von Browsern bestätigt am {{at}}",
+      "viewClientContent": "Vom Browser hochgeladenen Inhalt anzeigen (nicht vertrauenswürdig)",
+      "untrustedBanner": "NICHT VERTRAUENSWÜRDIG: von Browsern der Besucher hochgeladen und nie von der Plattform abgerufen. Als potenziell manipulierte Daten behandeln."
     },
     "reports": {
       "title": "CSP-Verletzungsberichte",
@@ -2706,7 +2714,18 @@
       "beaconContentTypes": "Inhaltstypen (kommagetrennt)",
       "beaconContentTypesHelp": "Nur in Antworten mit diesen Content-Type-Präfixen injizieren. Standard: text/html",
       "beaconPathPatterns": "Pfadmuster (kommagetrennt)",
-      "beaconPathPatternsHelp": "Nur in Seiten injizieren, deren URL-Pfad mit einem dieser Präfixe beginnt. Leer = alle Pfade."
+      "beaconPathPatternsHelp": "Nur in Seiten injizieren, deren URL-Pfad mit einem dieser Präfixe beginnt. Leer = alle Pfade.",
+      "clientHash": "Clientseitiges Asset-Hashing",
+      "clientHashHelp": "Der Beacon liest geladene Skripte und Stylesheets erneut aus dem Browser-Cache, hasht sie und meldet nur Hashes, die er heute noch nicht gemeldet hat. Meldungen benötigen eine gültige Beacon-Trust-ID, und ein Hash gilt erst als vertrauenswürdig, wenn genügend unterschiedliche Netzwerke übereinstimmen. Ergänzt die serverseitige Änderungserkennung für Assets, die die Plattform nicht abrufen kann.",
+      "clientHashRequiresTrust": "Erfordert Inventory Beacon und Beacon Trust.",
+      "clientHashSamplePercent": "Stichprobe (% der Seitenaufrufe)",
+      "clientHashSamplePercentHelp": "Anteil der Seitenaufrufe, die Hashing ausführen. Jeder Browser hasht ein Asset höchstens einmal täglich erneut.",
+      "clientUploadMaxBytes": "Max. Upload-Größe (Bytes)",
+      "clientUploadMaxBytesHelp": "Größtes Asset, das ein Browser hochladen darf, wenn die Plattform Inhalte anfordert. 0 = nur Hashes. Max. 2 MiB.",
+      "clientMinReporters": "Min. unterschiedliche Melder-Netzwerke",
+      "clientMinReportersHelp": "Ein Client-Hash gilt erst als vertrauenswürdig, wenn so viele unterschiedliche Netzwerke (IPv4 /24, IPv6 /48) ihn melden. Minimum 2.",
+      "clientTicketsPerIp": "Upload-Freigaben pro Netzwerk und Stunde",
+      "clientTicketsPerIpHelp": "Begrenzt, wie viele Uploads von einem Netzwerk (IPv4 /24, IPv6 /48) angefordert werden können."
     }
   },
   "toaster": {
