@@ -3123,7 +3123,15 @@
       "confirmRemove": "Remove this script from inventory?",
       "lastChecked": "Last checked:",
       "notYetChecked": "Not yet checked",
-      "hashError": "Error"
+      "hashError": "Error",
+      "colClientHash": "Client Hash",
+      "statusMismatch": "Mismatch",
+      "statusMismatchTitle": "Browsers receive different content than the server-side fetch",
+      "statusUnverified": "Unverified",
+      "statusUnverifiedTitle": "Baseline comes from corroborated browser reports; the server could not fetch this asset",
+      "clientHashAt": "Corroborated by browsers at {{at}}",
+      "viewClientContent": "View browser-uploaded content (untrusted)",
+      "untrustedBanner": "UNTRUSTED: uploaded by visitors' browsers and never fetched by the platform. Treat as attacker-influenced data."
     },
     "reports": {
       "title": "CSP Violation Reports",
@@ -3174,7 +3182,18 @@
       "beaconContentTypes": "Content Types (comma-sep)",
       "beaconContentTypesHelp": "Only inject into responses with these content-type prefixes. Default: text/html",
       "beaconPathPatterns": "Path Patterns (comma-sep)",
-      "beaconPathPatternsHelp": "Only inject into pages whose URL path starts with one of these prefixes. Empty = all paths."
+      "beaconPathPatternsHelp": "Only inject into pages whose URL path starts with one of these prefixes. Empty = all paths.",
+      "clientHash": "Client-Side Asset Hashing",
+      "clientHashHelp": "The beacon re-reads loaded scripts and stylesheets from the browser cache, hashes them, and reports only hashes it has not reported today. Reports need a valid Beacon Trust ID, and a hash is trusted only after enough distinct networks agree. Complements server-side change detection for assets the platform cannot fetch.",
+      "clientHashRequiresTrust": "Requires the Inventory Beacon and Beacon Trust.",
+      "clientHashSamplePercent": "Sample (% of page views)",
+      "clientHashSamplePercentHelp": "Share of page views that run hashing. Each browser re-hashes an asset at most once a day.",
+      "clientUploadMaxBytes": "Max upload size (bytes)",
+      "clientUploadMaxBytesHelp": "Largest asset a browser may upload when the platform asks for content. 0 = hashes only. Max 2 MiB.",
+      "clientMinReporters": "Min distinct reporter networks",
+      "clientMinReportersHelp": "A client hash is trusted only after this many distinct networks (IPv4 /24, IPv6 /48) report it. Minimum 2.",
+      "clientTicketsPerIp": "Upload grants per network per hour",
+      "clientTicketsPerIpHelp": "Caps how many uploads one network (IPv4 /24, IPv6 /48) can be asked for."
     },
     "grouping": {
       "settingsTitle": "Dynamic URLs",
@@ -4584,6 +4603,310 @@
       "verified": "Verified ({{method}})",
       "unverified": "Claimed, not verified",
       "disabledNote": "This bot is disabled, so the policy agent ignores it."
+    }
+  },
+  "wizards": {
+    "steps": {
+      "reqFpEnable": "Turn on HTTP request fingerprinting",
+      "apiArmorPresets": "Add the API Armor preset rules",
+      "apiArmorReportOnly": "Switch the new API Armor rules to log only",
+      "apiArmorEnforce": "Set the API Armor preset rules to their enforcing actions",
+      "certUpdate": "Update certificate \"{{name}}\" ({{method}})",
+      "certExtend": "Replace certificate \"{{current}}\" with \"{{name}}\", which also covers {{current}} ({{method}})",
+      "apply": "Apply the configuration",
+      "rateLimitCreate": "Create rate limit \"{{name}}\": {{events}} requests per {{window}}s, action {{action}}",
+      "rateLimitUpdate": "Update rate limit \"{{name}}\": {{events}} requests per {{window}}s, action {{action}}",
+      "listCreate": "Create {{type}} list \"{{name}}\" with {{count}} entries",
+      "listUpdate": "Add any missing entries to {{type}} list \"{{name}}\" ({{count}} wanted)",
+      "feedSubscribe": "Subscribe to the {{feed}} threat feed",
+      "feedReuse": "Use the existing {{feed}} threat feed subscription",
+      "ruleCreate": "Create security rule \"{{name}}\" with action {{action}}",
+      "ruleUpdate": "Update security rule \"{{name}}\" with action {{action}}",
+      "botEnable": "Verify {{name}} ({{category}})",
+      "cacheConfigCreate": "Turn on {{tier}} caching for backend \"{{backend}}\"",
+      "cacheConfigUpdate": "Update {{tier}} caching for backend \"{{backend}}\"",
+      "cacheRules": "Add {{count}} cache rules to backend \"{{backend}}\" (bypass rules first)",
+      "cacheRulesReorder": "Move the bypass cache rules to the top on backend \"{{backend}}\"",
+      "certCreate": "Create certificate \"{{name}}\" ({{method}})",
+      "certIssue": "Issue the certificate for {{domain}}",
+      "certAttach": "Add the certificate to listener \"{{listener}}\"",
+      "apiArmorEnable": "Turn on API Armor",
+      "apiArmorListener": "Opt listener \"{{listener}}\" in to API Armor",
+      "discoveryEnable": "Turn on API discovery",
+      "discoveryAnalyze": "Analyze discovered endpoints",
+      "crsDownload": "Download the OWASP Core Rule Set",
+      "wafCreate": "Create WAF rule \"{{name}}\" (engine {{engine}}, paranoia level {{paranoia}})",
+      "wafUpdate": "Update WAF rule \"{{name}}\" (engine {{engine}}, paranoia level {{paranoia}})",
+      "vpatches": "Turn on {{severities}} virtual patches in {{mode}} mode"
+    },
+    "apiArmor": {
+      "title": "API Armor onboarding",
+      "scopeTitle": "Which APIs to protect",
+      "scopeIntro": "API Armor inspects API requests on the listeners you opt in, discovers their endpoints, and checks them against preset rules.",
+      "enableReqFp": "Turn on HTTP request fingerprinting",
+      "enableReqFpHelp": "API Armor reads the request method, path, and content type from it. It is required.",
+      "scopeNote": "API Armor scope is currently \"{{scope}}\". The wizard keeps it; listener opt-ins take effect when the scope is \"listener\".",
+      "listeners": "Listeners that serve your API",
+      "modeTitle": "Learning and enforcement",
+      "learnSchemas": "Learn request schemas from traffic",
+      "learnSchemasHelp": "Builds a schema per endpoint so malformed requests can be flagged later.",
+      "enforceHelp": "Off: the preset rules only log matches (report-only). On: they use their own actions, mostly block.",
+      "errors": {
+        "listenerRequired": "Choose at least one listener.",
+        "reqFpRequired": "API Armor needs HTTP request fingerprinting. Keep that option checked."
+      }
+    },
+    "bots": {
+      "title": "Bot management wizard",
+      "verifyTitle": "Which bots to verify",
+      "verifyIntro": "Verification checks that a client claiming to be one of these bots really comes from its operator. Verified bots are labelled; nothing is allowed or blocked by this step alone.",
+      "alreadyOn": "(already on)",
+      "categories": {
+        "search": "Search engines",
+        "ai_crawler": "AI crawlers",
+        "ai_agent": "AI agents",
+        "monitoring": "Monitoring",
+        "custom": "Custom"
+      },
+      "policyTitle": "What to do with bot traffic",
+      "spoofers": "Clients pretending to be a verified bot",
+      "spoofersHelp": "Matches requests whose user agent claims a bot but that fail verification. Start with log only to see how many there are.",
+      "aiCrawlers": "AI training crawlers",
+      "aiCrawlersHelp": "Matches verified AI crawlers such as GPTBot and ClaudeBot. Choosing an action also turns on verification for every AI crawler.",
+      "actions": {
+        "off": "Do nothing",
+        "log": "Log only",
+        "challenge": "Challenge",
+        "block": "Block"
+      }
+    },
+    "caching": {
+      "title": "Caching wizard",
+      "profileTitle": "What to cache",
+      "backend": "Backend",
+      "noBackends": "No HTTP backends available",
+      "hasConfig": "(already has a cache config)",
+      "profiles": {
+        "static": "Static assets",
+        "api": "API responses",
+        "html": "HTML pages",
+        "downloads": "Large downloads"
+      },
+      "profileHelp": {
+        "static": "Images, CSS, JavaScript, and fonts in memory for a day.",
+        "api": "JSON responses in memory for 30 seconds.",
+        "html": "HTML pages in memory for 60 seconds.",
+        "downloads": "Archives and installers on disk for a day."
+      },
+      "diskOff": "Needs the disk cache, which is turned off in Settings.",
+      "rulesTitle": "Rules",
+      "bypass": "Never cache writes, admin pages, or ?nocache requests",
+      "bypassHelp": "Adds bypass rules for POST, /admin/, and the nocache query string before the cache rules.",
+      "rulesPreview": "Rules, checked in order (first match wins):",
+      "ruleLine": {
+        "cache": "Cache {{type}} \"{{pattern}}\" ({{tier}})",
+        "bypass": "Bypass {{type}} \"{{pattern}}\" ({{tier}})"
+      },
+      "rulesNote": "Rules that already exist on the backend are kept and not added again.",
+      "errors": {
+        "backendRequired": "Choose a backend.",
+        "backendTcp": "Caching is not supported for TCP backends.",
+        "diskDisabled": "Turn on the disk cache in Settings first, or choose a memory profile."
+      }
+    },
+    "certificate": {
+      "title": "Certificate wizard",
+      "methodTitle": "Domain and method",
+      "domain": "Domain",
+      "methods": {
+        "http": "HTTP challenge",
+        "dns": "DNS challenge",
+        "upload": "Upload my own"
+      },
+      "methodHelp": {
+        "http": "Let's Encrypt checks a file served on port 80. The domain must already point at this server.",
+        "dns": "Let's Encrypt checks a TXT record created through your DNS provider. Works for wildcards and private servers.",
+        "upload": "Paste a certificate and private key you already have."
+      },
+      "detailsTitle": "Details",
+      "email": "Contact email (optional)",
+      "emailHelp": "Let's Encrypt sends expiry warnings here.",
+      "httpNote": "The domain's DNS must point at this server and port 80 must be reachable from the internet.",
+      "wildcard": "Also cover every subdomain (*.domain)",
+      "dnsProvider": "DNS provider",
+      "chooseProvider": "Choose a provider",
+      "customProviderNote": "Providers that need custom hook code are set up from the full certificate form.",
+      "fullchain": "Certificate (full chain, PEM)",
+      "key": "Private key (PEM)",
+      "attachTitle": "Use the certificate",
+      "attachListener": "Add it to this HTTPS listener",
+      "noAttach": "Don't attach it now",
+      "noHttpsListener": "There is no HTTPS listener yet. Use the quick site setup on the dashboard to create one.",
+      "covered": "Certificate \"{{name}}\" already covers this domain and is still valid. Continuing replaces or adds to it.",
+      "errors": {
+        "domainInvalid": "Enter a domain name such as www.example.com.",
+        "wildcardNeedsDns": "Wildcard certificates need the DNS challenge.",
+        "existingWildcard": "This domain already has a wildcard certificate, which renews with the DNS challenge. Choose DNS-01 to keep it.",
+        "noHttpListener": "The HTTP challenge needs an enabled listener on port 80. Add one, or use the DNS challenge.",
+        "providerRequired": "Choose a DNS provider.",
+        "credentialRequired": "Enter {{field}}.",
+        "fullchainInvalid": "The certificate must be PEM text starting with -----BEGIN CERTIFICATE-----.",
+        "keyInvalid": "The key must be PEM text containing a PRIVATE KEY block.",
+        "emailInvalid": "Enter a valid email address or leave it empty."
+      }
+    },
+    "common": {
+      "launch": "Wizard",
+      "next": "Next",
+      "back": "Back",
+      "review": "Review",
+      "run": "Make these changes",
+      "retry": "Retry",
+      "close": "Close",
+      "cancel": "Cancel",
+      "stepOf": "Step {{current}} of {{total}}",
+      "reviewIntro": "The wizard will make these changes, in this order. Nothing is saved until you continue.",
+      "applyNow": "Apply the configuration when finished",
+      "applyNowHelp": "Leave this off to review the pending changes in the config diff and apply them yourself.",
+      "successApplied": "Done. The changes are saved and the configuration has been applied.",
+      "successPending": "Done. The changes are saved but not applied yet.",
+      "stepFailed": "This step failed.",
+      "planFailed": "Could not prepare the changes.",
+      "nothingToDo": "Everything you picked is already set up. There is nothing to change.",
+      "enforce": "Enforce now",
+      "enforceHelp": "Off: matching requests are only logged, so you can check for false positives first. On: the action is applied to live traffic.",
+      "listener": "Listener",
+      "allListeners": "All listeners",
+      "chooseListener": "Choose a listener",
+      "listenerRequired": "Choose a listener.",
+      "action": "Action",
+      "actions": {
+        "log": "Log only",
+        "challenge": "Challenge (invisible proof-of-work)",
+        "block": "Block",
+        "allow": "Allow"
+      },
+      "strictness": {
+        "relaxed": "Relaxed",
+        "balanced": "Balanced",
+        "strict": "Strict"
+      },
+      "strictnessHelp": {
+        "relaxed": "Generous limits. Few false positives.",
+        "balanced": "Recommended for most sites.",
+        "strict": "Tight limits. Watch the logs for false positives."
+      },
+      "listeners": "Listeners",
+      "listenersHelp": "Leave all unchecked to apply to every listener."
+    },
+    "rateLimit": {
+      "title": "Rate limit wizard",
+      "targetTitle": "What to protect",
+      "targetIntro": "Pick what the limit should protect. You can adjust the path and method.",
+      "targets": {
+        "login": "Login form",
+        "api": "API",
+        "search": "Search",
+        "site": "Whole site",
+        "custom": "Custom path"
+      },
+      "targetHelp": {
+        "login": "Slows down password guessing on the sign-in endpoint.",
+        "api": "Caps request volume per client on API paths.",
+        "search": "Protects expensive search queries from scraping.",
+        "site": "A per-client ceiling across every path on the listener.",
+        "custom": "Any path prefix, such as /checkout."
+      },
+      "path": "Path prefix",
+      "pathPlaceholder": "Blank for every path",
+      "method": "HTTP method",
+      "methodPlaceholder": "Blank for every method",
+      "strengthTitle": "How strict",
+      "preview": "{{events}} requests per {{window}}s per client (burst {{burst}}). Clients over the limit are held for {{duration}}s.",
+      "errors": {
+        "pathRequired": "Enter the path prefix to protect.",
+        "pathInvalid": "The path must start with / and use only letters, numbers, and . _ ~ / -",
+        "methodInvalid": "Enter an HTTP method such as GET or POST."
+      }
+    },
+    "protectSite": {
+      "title": "Protect this site",
+      "cardTitle": "Protect this site",
+      "cardDescription": "Your site is live. Add a security baseline in one step: WAF, virtual patches, rate limits, threat feeds, and bot checks, starting in monitor mode.",
+      "cardButton": "Protect this site",
+      "siteTitle": "Which site",
+      "intro": "Choose the listener that serves the site and what kind of site it is. Every part can be tuned later on its own page.",
+      "siteTypes": {
+        "web": "Web app",
+        "wordpress": "WordPress",
+        "api": "API",
+        "static": "Static site"
+      },
+      "siteTypeHelp": {
+        "web": "Rate limits the /login form and the whole site.",
+        "wordpress": "Rate limits /wp-login.php and the whole site.",
+        "api": "Rate limits API calls and turns on API Armor in report-only mode.",
+        "static": "Rate limits the whole site."
+      },
+      "strengthTitle": "How strict",
+      "includes": {
+        "waf": "OWASP Core Rule Set WAF at paranoia level {{paranoia}}",
+        "vpatches": "Virtual patches for {{severities}} vulnerabilities",
+        "rateLimits": "Rate limits: {{targets}}",
+        "feeds": "Threat feeds: {{feeds}}",
+        "bots": "Search engine verification and a rule for fake bots",
+        "apiArmor": "API Armor with discovery and preset rules"
+      },
+      "enforceHelp": "Off: the WAF runs in detection-only mode, virtual patches detect, and rules only log. On: they block or challenge.",
+      "reviewMonitor": "Monitor mode: nothing is blocked yet. Check the WAF and security logs, then re-run with Enforce on.",
+      "reviewEnforce": "Enforce mode: matching requests are blocked or challenged as soon as the configuration is applied.",
+      "manualWaf": "This listener already has WAF rule \"{{name}}\". The wizard leaves it unchanged and adds the other protections."
+    },
+    "securityRule": {
+      "title": "Security rule wizard",
+      "templateTitle": "What the rule should do",
+      "templates": {
+        "blockCountries": "Block countries",
+        "allowOnlyIps": "Allow only these IPs on a path",
+        "blockAsns": "Block networks (ASNs)",
+        "blockJa4": "Block TLS fingerprints (JA4)",
+        "threatFeed": "Block a threat feed"
+      },
+      "templateHelp": {
+        "blockCountries": "Creates a GeoIP list and matches the client's country.",
+        "allowOnlyIps": "Locks a path such as /admin to office or VPN addresses.",
+        "blockAsns": "Matches hosting providers or networks by AS number.",
+        "blockJa4": "Matches known bad clients by their TLS fingerprint.",
+        "threatFeed": "Subscribes to a maintained reputation list that refreshes automatically."
+      },
+      "detailsTitle": "Details",
+      "label": "Short name",
+      "labelPlaceholder": "e.g. high-risk",
+      "values": {
+        "blockCountries": "Country codes",
+        "allowOnlyIps": "Allowed IP addresses or CIDR ranges",
+        "blockAsns": "AS numbers",
+        "blockJa4": "JA4 fingerprints"
+      },
+      "valuesPlaceholder": {
+        "blockCountries": "RU\nKP",
+        "allowOnlyIps": "203.0.113.10\n198.51.100.0/24",
+        "blockAsns": "AS14061\n16509",
+        "blockJa4": "t13d1516h2_8daaf6152771_02713d6af862"
+      },
+      "valuesHelp": "One per line, or separated by commas.",
+      "path": "Protected path prefix",
+      "subscribed": "(already subscribed)",
+      "scopeTitle": "Where and how",
+      "errors": {
+        "labelRequired": "Enter a short name using letters or numbers.",
+        "valuesRequired": "Enter at least one value.",
+        "countryInvalid": "Use two-letter country codes such as US or DE.",
+        "asnInvalid": "Use AS numbers such as AS14061 or 14061.",
+        "pathInvalid": "The path must start with / and use only letters, numbers, and . _ ~ / -",
+        "feedRequired": "Choose a threat feed.",
+        "expression": "The rule is not valid: {{error}}"
+      }
     }
   }
 }

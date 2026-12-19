@@ -582,18 +582,71 @@ impl ValkeyClient {
         }
     }
 
+    /// Like [`invoke_script`](Self::invoke_script) but with binary-safe
+    /// ARGV and no KEYS (uploaded asset bodies need not be UTF-8).
+    pub async fn invoke_script_bin<T>(&self, script: &redis::Script, args: &[&[u8]]) -> Option<T>
+    where
+        T: redis::FromRedisValue,
+    {
+        if self.circuit_open() {
+            return None;
+        }
+        let mut conn = match self.connect().await {
+            Ok(c) => c,
+            Err(e) => {
+                self.mark_failure(e);
+                return None;
+            }
+        };
+        let mut invoke = script.prepare_invoke();
+        for a in args {
+            invoke.arg(*a);
+        }
+        match tokio::time::timeout(self.command_timeout, invoke.invoke_async::<T>(&mut conn)).await
+        {
+            Ok(Ok(v)) => {
+                self.mark_success();
+                Some(v)
+            }
+            Ok(Err(e)) => {
+                self.mark_failure(&e);
+                self.reset_connection().await;
+                None
+            }
+            Err(e) => {
+                self.mark_failure(e);
+                self.reset_connection().await;
+                None
+            }
+        }
+    }
 }
 
 /// Runtime mutation replicated through Valkey. The state task applies it
 /// to local memory and then invokes the CONTROL hook for engine fanout.
 #[derive(Debug, Clone)]
 pub enum StateEvent {
-    BanIp { ip: IpAddr, ttl_secs: u64 },
-    BanJa4 { fingerprint: String, ttl_secs: u64 },
+    BanIp {
+        ip: IpAddr,
+        ttl_secs: u64,
+    },
+    BanJa4 {
+        fingerprint: String,
+        ttl_secs: u64,
+    },
     /// TCP-SYN fingerprint (JA4T) ban — mirrored into the XDP guard maps.
-    BanJa4t { fingerprint: String, ttl_secs: u64 },
-    BanKey { key: String, ttl_secs: u64 },
-    TrustIp { ip: IpAddr, ttl_secs: u64 },
+    BanJa4t {
+        fingerprint: String,
+        ttl_secs: u64,
+    },
+    BanKey {
+        key: String,
+        ttl_secs: u64,
+    },
+    TrustIp {
+        ip: IpAddr,
+        ttl_secs: u64,
+    },
     ClearBans,
     ClearRateLimits,
     ClearTrusted,
@@ -1601,7 +1654,8 @@ impl SharedState {
     ) -> Option<Option<(i64, u64, u64)>> {
         static SCRIPT: OnceLock<redis::Script> = OnceLock::new();
         let script = SCRIPT.get_or_init(|| redis::Script::new(SLIDING_RATE_LUA));
-        let (state_key, hash) = rate_state_key(ns, rule, key, crate::config::RateAlgorithm::Sliding);
+        let (state_key, hash) =
+            rate_state_key(ns, rule, key, crate::config::RateAlgorithm::Sliding);
         let meta = rate_meta_key(&hash);
         let idx = rate_index_key();
         let member = format!("{}:{}:{}", now_ms(), cxid_suffix(), hash_prefix(&hash));
@@ -1840,7 +1894,10 @@ mod tests {
     #[test]
     fn hashes_are_fixed_length() {
         use crate::config::RateAlgorithm;
-        assert_eq!(rate_hash(Ns::Req, "rule", "key", RateAlgorithm::Sliding).len(), 64);
+        assert_eq!(
+            rate_hash(Ns::Req, "rule", "key", RateAlgorithm::Sliding).len(),
+            64
+        );
         assert_eq!(kind_hash("ban:key", "secret").len(), 64);
     }
 

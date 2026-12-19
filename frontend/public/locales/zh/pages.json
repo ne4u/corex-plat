@@ -2655,7 +2655,15 @@
       "confirmRemove": "从清单中移除此脚本？",
       "lastChecked": "最后检查：",
       "notYetChecked": "尚未检查",
-      "hashError": "错误"
+      "hashError": "错误",
+      "colClientHash": "客户端哈希",
+      "statusMismatch": "不一致",
+      "statusMismatchTitle": "浏览器收到的内容与服务器端获取的不同",
+      "statusUnverified": "未验证",
+      "statusUnverifiedTitle": "基线来自经过佐证的浏览器上报；服务器无法获取此资源",
+      "clientHashAt": "浏览器于 {{at}} 佐证",
+      "viewClientContent": "查看浏览器上传的内容（不可信）",
+      "untrustedBanner": "不可信：由访客浏览器上传，平台从未自行获取。请将其视为可能被攻击者影响的数据。"
     },
     "reports": {
       "title": "CSP违规报告",
@@ -2706,7 +2714,18 @@
       "beaconContentTypes": "内容类型（逗号分隔）",
       "beaconContentTypesHelp": "仅注入具有这些 content-type 前缀的响应。默认值：text/html",
       "beaconPathPatterns": "路径模式（逗号分隔）",
-      "beaconPathPatternsHelp": "仅注入 URL 路径以这些前缀之一开头的页面。空 = 所有路径。"
+      "beaconPathPatternsHelp": "仅注入 URL 路径以这些前缀之一开头的页面。空 = 所有路径。",
+      "clientHash": "客户端资源哈希",
+      "clientHashHelp": "信标从浏览器缓存中重新读取已加载的脚本和样式表并计算哈希，只上报当天尚未上报过的哈希。上报需要有效的 Beacon Trust ID，且只有足够多不同网络一致时哈希才被信任。为平台无法获取的资源补充服务器端变更检测。",
+      "clientHashRequiresTrust": "需要启用 Inventory Beacon 和 Beacon Trust。",
+      "clientHashSamplePercent": "采样（页面浏览的 %）",
+      "clientHashSamplePercentHelp": "执行哈希的页面浏览比例。每个浏览器每天最多对同一资源重新哈希一次。",
+      "clientUploadMaxBytes": "最大上传大小（字节）",
+      "clientUploadMaxBytesHelp": "平台请求内容时浏览器可上传的最大资源。0 = 仅哈希。最大 2 MiB。",
+      "clientMinReporters": "最少不同上报网络数",
+      "clientMinReportersHelp": "只有在这么多不同网络（IPv4 /24、IPv6 /48）上报后，客户端哈希才被信任。最小 2。",
+      "clientTicketsPerIp": "每个网络每小时上传许可数",
+      "clientTicketsPerIpHelp": "限制可向单个网络（IPv4 /24、IPv6 /48）请求的上传次数。"
     }
   },
   "toaster": {

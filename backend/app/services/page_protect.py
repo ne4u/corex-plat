@@ -93,7 +93,15 @@ _DEFAULTS = {
     "analysis_llm_enabled": True,
     "analysis_llm_max_per_hour": 30,
     "group_dynamic_urls": True,
+    "client_hash_enabled": False,
+    "client_hash_sample_percent": 25,
+    "client_upload_max_bytes": 1024 * 1024,
+    "client_min_reporters": 3,
+    "client_tickets_per_ip_per_hour": 20,
 }
+
+# Upper bound on a single client upload; staged bodies live in Valkey.
+CLIENT_UPLOAD_MAX_BYTES_CAP = 2 * 1024 * 1024
 
 # Reverse map: resource_type → CSP directive for the recommender.
 _RESOURCE_TYPE_TO_DIRECTIVE: dict[str, str] = {
@@ -364,6 +372,34 @@ def _parse_single_report(data: Any) -> dict[str, Any] | None:
     return None
 
 
+def is_beacon_self_report(report: dict[str, Any], beacon_script_path: str) -> bool:
+    """True for ``connect-src`` violations raised by the beacon's own re-fetch.
+
+    Client-side hashing re-fetches already-loaded assets from the beacon
+    script; a strict ``connect-src`` reports those fetches with the beacon as
+    the source file. They describe the platform's own traffic, not the page.
+    """
+    if not beacon_script_path:
+        return False
+    directive = (report.get("effective_directive") or report.get("violated_directive") or "").split(" ")[0]
+    if directive != "connect-src":
+        return False
+    source_file = report.get("source_file") or ""
+    document_uri = report.get("document_uri") or ""
+    if not source_file or not document_uri:
+        return False
+    try:
+        src = urlparse(source_file)
+        doc = urlparse(document_uri)
+    except ValueError:
+        return False
+    # The beacon is injected same-origin, so a script at the beacon path on
+    # any other host is third-party and its reports must be kept.
+    if not src.netloc or (src.scheme, src.netloc) != (doc.scheme, doc.netloc):
+        return False
+    return src.path == beacon_script_path
+
+
 def extract_script_info(report: dict[str, Any]) -> dict[str, Any] | None:
     """Extract URL and resource_type from a parsed CSP report.
 
@@ -628,7 +664,52 @@ def get_beacon_settings(db: Session) -> dict[str, Any]:
     }
 
 
-def build_beacon_rule(pp_settings: dict[str, Any], beacon_script_url: str) -> dict[str, Any]:
+def _clamp(value: Any, lo: int, hi: int, default: int) -> int:
+    try:
+        return max(lo, min(hi, int(value)))
+    except (TypeError, ValueError):
+        return default
+
+
+def get_client_hash_settings(db: Session) -> dict[str, Any]:
+    """Client-side asset hashing settings.
+
+    ``active`` requires Page Protect monitoring, beacon injection (the
+    beacon does the hashing) and beacon trust (reports must carry a signed
+    cxid). The query/upload endpoints live under the beacon path.
+    """
+    pp = get_page_protect_settings(db)
+    beacon_path = (pp.get("beacon_path") or "/_cx-assets").rstrip("/") or "/_cx-assets"
+    active = bool(
+        is_page_protect_enabled(db)
+        and pp.get("client_hash_enabled")
+        and pp.get("beacon_injection_enabled")
+        and pp.get("beacon_trust_enabled")
+    )
+    return {
+        "enabled": bool(pp.get("client_hash_enabled")),
+        "active": active,
+        "query_path": f"{beacon_path}/q",
+        "upload_path": f"{beacon_path}/c",
+        "sample_percent": _clamp(pp.get("client_hash_sample_percent"), 0, 100, 25),
+        "upload_max_bytes": _clamp(
+            pp.get("client_upload_max_bytes"), 0, CLIENT_UPLOAD_MAX_BYTES_CAP, 1024 * 1024
+        ),
+        "min_reporters": _clamp(pp.get("client_min_reporters"), 2, 100, 3),
+        "tickets_per_ip_per_hour": _clamp(pp.get("client_tickets_per_ip_per_hour"), 1, 1000, 20),
+    }
+
+
+def beacon_js_for(db: Session) -> str:
+    """Rendered beacon JS for the current settings (served + versioned)."""
+    from .page_protect_beacon_js import render_beacon_js
+
+    return render_beacon_js(get_client_hash_settings(db))
+
+
+def build_beacon_rule(
+    pp_settings: dict[str, Any], beacon_script_url: str, beacon_js: str | None = None
+) -> dict[str, Any]:
     """Build a resp_transform inject rule dict for the beacon script tag.
 
     This rule is merged into the per-backend resp-transform JSON config file
@@ -641,7 +722,7 @@ def build_beacon_rule(pp_settings: dict[str, Any], beacon_script_url: str) -> di
     """
     from .page_protect_beacon_js import BEACON_JS
 
-    version = hashlib.sha256(BEACON_JS.encode()).hexdigest()[:8]
+    version = hashlib.sha256((beacon_js or BEACON_JS).encode()).hexdigest()[:8]
     separator = "&" if "?" in beacon_script_url else "?"
     versioned_url = f"{beacon_script_url}{separator}v={version}"
     content_types = [

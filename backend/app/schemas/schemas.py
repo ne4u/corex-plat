@@ -112,6 +112,7 @@ __all__ = [
     "PageProtectSampleResponse",
     "PageProtectScriptBase",
     "PageProtectScriptResponse",
+    "PageProtectAssetContentResponse",
     "PageProtectScriptUpdate",
     "PageProtectSettings",
     "PageProtectStats",

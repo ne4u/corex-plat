@@ -2724,6 +2724,7 @@ def _page_protect_endpoint_paths(db: Session) -> list[str]:
     from app.models.page_protect import PageProtectPolicy
     from app.services.page_protect import (
         get_beacon_settings,
+        get_client_hash_settings,
         get_report_path,
         is_page_protect_enabled,
     )
@@ -2741,6 +2742,12 @@ def _page_protect_endpoint_paths(db: Session) -> list[str]:
         out += [
             _safe_token(beacon["beacon_path"]),
             _safe_token(beacon["beacon_script_path"]),
+        ]
+    client_hash = get_client_hash_settings(db)
+    if client_hash["active"]:
+        out += [
+            _safe_token(client_hash["query_path"]),
+            _safe_token(client_hash["upload_path"]),
         ]
     return out
 
@@ -2983,35 +2990,91 @@ def generate_captcha_upstreams(db: Session) -> str:
     return "\n\n".join(parts)
 
 
+def _pp_sink_lines(body_max: int) -> str:
+    """Answer a Page Protect POST from the loopback sink.
+
+    A rewrite-phase `return` answers before the access phase, so the
+    agent would never see the request; proxying to the sink lets the
+    agent inspect the full body (and add `res-hdr-set` headers) first.
+    The body itself is not forwarded to the sink.
+    """
+    return "\n".join([
+        f"client_max_body_size  {body_max};",
+        "xngin_body_inspect  on;",
+        f"xngin_body_max  {body_max};",
+        f"proxy_pass  http://{settings.PAGE_PROTECT_SINK_SOCKET}:/;",
+        "proxy_set_header  Host  cx-pp-sink;",
+        "proxy_pass_request_body  off;",
+        'proxy_set_header  Content-Length  "";',
+    ])
+
+
+def generate_page_protect_sink_server(db: Session) -> str:
+    """Loopback 204 sink for the Page Protect POST endpoints."""
+    from app.services.page_protect import is_page_protect_enabled
+
+    if not is_page_protect_enabled(db):
+        return ""
+    return _block("server", "\n".join([
+        f"listen  {settings.PAGE_PROTECT_SINK_SOCKET};",
+        "server_name  cx-pp-sink;",
+        "access_log  off;",
+        _block("location /", "return  204;"),
+    ]))
+
+
 def _emit_page_protect_locations(listener: Listener, db: Session) -> list[str]:
     """Page Protect endpoints — paths HAProxy answered inline.
-    CSP-report + beacon-POST get `return 204` (the agent already
-    captured their bodies into $xngin_csp_report / $xngin_asset_beacon
-    for the JSON log); the beacon script aliases the JS on the shared
-    data volume (lf-file parity)."""
-    from app.services.page_protect import get_beacon_settings, is_page_protect_enabled
+    CSP-report, beacon-POST and client-hash endpoints proxy to the
+    loopback sink's 204 so the agent inspects them first (it captures
+    their bodies into $xngin_csp_report / $xngin_asset_beacon for the
+    JSON log); the beacon script aliases the JS on the shared data
+    volume (lf-file parity)."""
+    from app.services.page_protect import (
+        CLIENT_UPLOAD_MAX_BYTES_CAP,
+        get_beacon_settings,
+        get_client_hash_settings,
+        is_page_protect_enabled,
+    )
 
     if not is_page_protect_enabled(db):
         return []
     # each policy may carry its own report_path — cover all + default.
     endpoint_paths = _page_protect_endpoint_paths(db)
     beacon = get_beacon_settings(db)
+    client_hash = get_client_hash_settings(db)
     beacon_paths = {
         _safe_token(beacon["beacon_path"]),
         _safe_token(beacon["beacon_script_path"]),
     } if beacon.get("enabled") or beacon.get("trust_enabled") else set()
+    if client_hash["active"]:
+        beacon_paths |= {
+            _safe_token(client_hash["query_path"]),
+            _safe_token(client_hash["upload_path"]),
+        }
+    # Cap body to PAGE_PROTECT_REPORT_BODY_MAX_BYTES so unauthenticated
+    # callers cannot dump 100m bodies into access logs.
+    body_max = int(getattr(settings, "PAGE_PROTECT_REPORT_BODY_MAX_BYTES", 16384) or 16384)
     report_paths = [p for p in endpoint_paths if p not in beacon_paths]
-    out = [_block(f"location = {p}", "return  204;")
+    out = [_block(f"location = {p}",
+                  "limit_except  POST  { deny all; }\n" + _pp_sink_lines(body_max))
            for p in report_paths]
+    if client_hash["active"]:
+        out.append(_block(
+            f"location = {_safe_token(client_hash['query_path'])}",
+            "limit_except  POST  { deny all; }\n"
+            + _pp_sink_lines(body_max)
+            + '\nadd_header  Cache-Control  "no-store"  always;'))
+        upload_max = min(int(client_hash["upload_max_bytes"]), CLIENT_UPLOAD_MAX_BYTES_CAP)
+        if upload_max > 0:
+            out.append(_block(
+                f"location = {_safe_token(client_hash['upload_path'])}",
+                "limit_except  POST  { deny all; }\n"
+                + _pp_sink_lines(upload_max)))
     if beacon.get("enabled") or beacon.get("trust_enabled"):
-        # Beacon POST only — cap body to PAGE_PROTECT_REPORT_BODY_MAX_BYTES
-        # so unauthenticated callers cannot dump 100m bodies into access logs.
-        body_max = int(getattr(settings, "PAGE_PROTECT_REPORT_BODY_MAX_BYTES", 16384) or 16384)
         out.append(_block(
             f"location = {_safe_token(beacon['beacon_path'])}",
-            "limit_except  POST  { deny all; }\n"
-            f"client_max_body_size  {body_max};\n"
-            "return  204;"))
+            "limit_except  POST  { deny all; }\n" + _pp_sink_lines(body_max)))
         out.append(_block(
             f"location = {_safe_token(beacon['beacon_script_path'])}",
             f"alias  {settings.PAGE_PROTECT_BEACON_JS_PATH};\n"
@@ -3685,6 +3748,7 @@ def generate_http_section(db: Session) -> str:
     if fh:
         parts.append(fh)
     parts.append(generate_status_server(ctx, db))
+    parts.append(generate_page_protect_sink_server(db))
     return _block("http", "\n".join(p for p in parts if p))
 
 

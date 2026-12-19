@@ -215,7 +215,7 @@ services:
   # shared data volume, tails WAF/MCP logs, receives coreX syslog on :601)
   # -------------------------------------------------------------------------
   vector:
-    image: ${VECTOR_IMAGE:-timberio/vector:0.62.0-alpine}
+    image: ${VECTOR_IMAGE:-timberio/vector:0.63.0-alpine}
     user: "0:0"
     # The timberio/vector image sets ENTRYPOINT ["vector"], so we clear it
     # here to run our wait-loop shell script as the main process.
@@ -392,7 +392,7 @@ services:
   # cap — CAPTCHA service
   # -------------------------------------------------------------------------
   cap:
-    image: tiago2/cap:4.0.18
+    image: tiago2/cap:4.1.0
     ports:
       - "3001:3000"
     environment:

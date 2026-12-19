@@ -429,3 +429,100 @@ def test_get_script_content_404(client, db):
     db.commit()
     r = client.get(f"/api/v1/page-protect/scripts/{s.id}/content")
     assert r.status_code == 404
+
+
+def _client_hash_payload(**overrides):
+    payload = {
+        "monitoring_enabled": True,
+        "beacon_injection_enabled": True,
+        "beacon_trust_enabled": True,
+        "client_hash_enabled": True,
+        "client_hash_sample_percent": 50,
+        "client_upload_max_bytes": 0,
+        "client_min_reporters": 4,
+        "client_tickets_per_ip_per_hour": 10,
+    }
+    payload.update(overrides)
+    return payload
+
+
+def test_client_hash_settings_defaults(client):
+    data = client.get("/api/v1/page-protect/settings").json()
+    assert data["client_hash_enabled"] is False
+    assert data["client_hash_sample_percent"] == 25
+    assert data["client_upload_max_bytes"] == 1_048_576
+    assert data["client_min_reporters"] == 3
+    assert data["client_tickets_per_ip_per_hour"] == 20
+
+
+def test_client_hash_requires_beacon_trust(client, db):
+    from app.services.settings import set_setting
+
+    set_setting(db, "resp_transform_enabled", "true")
+    r = client.put("/api/v1/page-protect/settings", json=_client_hash_payload(beacon_trust_enabled=False))
+    assert r.status_code == 400
+
+
+def test_client_hash_settings_saved(client, db):
+    from app.services.page_protect import get_client_hash_settings
+    from app.services.settings import set_setting
+
+    set_setting(db, "resp_transform_enabled", "true")
+    r = client.put("/api/v1/page-protect/settings", json=_client_hash_payload())
+    assert r.status_code == 200
+    data = r.json()
+    assert data["client_hash_enabled"] is True
+    assert data["client_min_reporters"] == 4
+    cfg = get_client_hash_settings(db)
+    assert cfg["active"] is True
+    assert cfg["upload_max_bytes"] == 0
+    assert cfg["query_path"] == "/_cx-assets/q"
+
+
+def test_client_hash_settings_validated(client, db):
+    from app.services.settings import set_setting
+
+    set_setting(db, "resp_transform_enabled", "true")
+    r = client.put("/api/v1/page-protect/settings", json=_client_hash_payload(client_min_reporters=1))
+    assert r.status_code == 422
+    r = client.put("/api/v1/page-protect/settings", json=_client_hash_payload(client_upload_max_bytes=3_000_000))
+    assert r.status_code == 422
+
+
+def test_list_scripts_includes_client_hash(client, db):
+    s = make_page_protect_script(db)
+    s.client_hash = "a" * 64
+    s.client_hash_mismatch = True
+    db.commit()
+    data = client.get("/api/v1/page-protect/scripts").json()
+    assert data[0]["client_hash"] == "a" * 64
+    assert data[0]["client_hash_mismatch"] is True
+
+
+def test_client_content_endpoint(client, db):
+    from datetime import UTC, datetime
+
+    from app.models.models import PageProtectAssetContent
+
+    s = make_page_protect_script(db)
+    db.commit()
+    r = client.get(f"/api/v1/page-protect/scripts/{s.id}/client-content")
+    assert r.status_code == 404
+
+    s.client_hash = "a" * 64
+    db.commit()
+    r = client.get(f"/api/v1/page-protect/scripts/{s.id}/client-content")
+    assert r.status_code == 404
+
+    db.add(
+        PageProtectAssetContent(
+            hash="a" * 64, content="x()", size=3, source="client", url=s.url, created_at=datetime.now(UTC)
+        )
+    )
+    db.commit()
+    r = client.get(f"/api/v1/page-protect/scripts/{s.id}/client-content")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["source"] == "client"
+    assert body["content"] == "x()"
+    assert r.headers["content-type"].startswith("application/json")

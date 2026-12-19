@@ -318,6 +318,8 @@ families:
   `update_page_protect_script`, `delete_page_protect_script`,
   `get_page_protect_script_content`, `check_page_protect_script`,
   `check_all_page_protect_scripts`, `reset_page_protect_script_hash`.
+  `client_hash` / `client_hash_mismatch` on a script come from visitors'
+  browsers; the browser-uploaded bodies themselves are not exposed as tools.
 - Script analysis (category, 0-100 risk score, behaviors with evidence):
   `analyze_page_protect_script`, `analyze_all_page_protect_scripts`,
   `list_page_protect_script_analyses`. `list_page_protect_scripts` accepts

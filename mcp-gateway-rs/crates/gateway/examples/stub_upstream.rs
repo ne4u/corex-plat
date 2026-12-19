@@ -12,6 +12,7 @@
 
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use axum::serve::ListenerExt;
 use axum::{Json, Router};
 use serde_json::{json, Value};
 
@@ -31,9 +32,12 @@ async fn main() {
     let port = std::env::var("STUB_PORT").unwrap_or_else(|_| "8090".into());
     let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{port}"))
         .await
-        .expect("bind stub upstream");
+        .expect("bind stub upstream")
+        .tap_io(|tcp_stream| {
+            let _ = tcp_stream.set_nodelay(true);
+        });
     eprintln!("stub_upstream listening on :{port}");
-    axum::serve(listener, app).tcp_nodelay(true).await.unwrap();
+    axum::serve(listener, app).await.unwrap();
 }
 
 async fn handle_mcp(Json(body): Json<Value>) -> Response {

@@ -914,7 +914,10 @@ impl std::fmt::Debug for AuthPolicyCfg {
             .field("jwt_algorithm", &self.jwt_algorithm)
             .field("jwt_jwks_url", &self.jwt_jwks_url)
             .field("jwt_secret_env", &self.jwt_secret_env)
-            .field("jwt_secret", &self.jwt_secret.as_ref().map(|_| "<redacted>"))
+            .field(
+                "jwt_secret",
+                &self.jwt_secret.as_ref().map(|_| "<redacted>"),
+            )
             .field("jwt_issuer", &self.jwt_issuer)
             .field("jwt_audience", &self.jwt_audience)
             .field("api_key_header", &self.api_key_header)
@@ -1007,6 +1010,26 @@ pub struct PageProtectCfg {
     pub hasher: HasherCfg,
     /// CSP policies — `res-hdr-set` on the response verdict.
     pub policies: Vec<CspPolicyCfg>,
+    /// Client-side asset hashing: browsers report SHA-256 hashes and
+    /// upload content only for corroborated, unknown hashes.
+    pub client_hash: ClientHashCfg,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct ClientHashCfg {
+    /// Requires beacon trust (signed cxids) and a Valkey topology.
+    pub enabled: bool,
+    /// Hash-report endpoint; the want list rides `x-cx-want` on the response.
+    pub query_path: String,
+    /// Content upload endpoint (ticket in `x-cx-ticket`, raw body).
+    pub upload_path: String,
+    /// 0 disables uploads (hash reports only).
+    pub upload_max_bytes: u64,
+    /// Distinct reporter networks (/24, /48) before a hash is requested.
+    pub min_reporters: u32,
+    pub tickets_per_ip_per_hour: u32,
+    pub queries_per_ip_per_hour: u32,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

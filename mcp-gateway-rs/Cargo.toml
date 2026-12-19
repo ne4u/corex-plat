@@ -30,23 +30,23 @@ once_cell = "1"
 parking_lot = "0.12"
 time = { version = "0.3", features = ["formatting", "parsing"] }
 uuid = { version = "1", features = ["v4", "serde"] }
-base64 = "0.22"
+base64 = "0.23"
 url = "2"
 ipnet = "2"
 # Regex
 regex = "1"
 # Crypto (bundle envelope)
-aes-gcm = "0.10"
+aes-gcm = "0.11"
 hmac = "0.12"
 sha2 = "0.10"
 rand = "0.8"
 # Auth
-bcrypt = "0.16"
+bcrypt = "0.19"
 jsonwebtoken = { version = "10", features = ["aws_lc_rs"] }
 # Valkey (Redis-compatible) client
 redis = { version = "0.27", features = ["tokio-comp", "aio", "connection-manager"] }
 # HTTP client (JWKS fetch)
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 # Async utilities
 futures = "0.3"
 # Internal crates

@@ -7,6 +7,7 @@
 
 use std::sync::Arc;
 
+use axum::serve::ListenerExt;
 use parking_lot::RwLock;
 use tracing_subscriber::EnvFilter;
 
@@ -215,9 +216,16 @@ async fn main() {
     // Build router and serve.
     let bind_addr = std::env::var("MCP_GATEWAY_BIND").unwrap_or_else(|_| "0.0.0.0:8080".into());
     let router = build_router(state);
+    // axum 0.8 removed Serve::tcp_nodelay; set TCP_NODELAY on each accepted
+    // connection via ListenerExt so Nagle's algorithm stays off.
     let listener = tokio::net::TcpListener::bind(&bind_addr)
         .await
-        .expect("failed to bind");
+        .expect("failed to bind")
+        .tap_io(|tcp_stream| {
+            if let Err(err) = tcp_stream.set_nodelay(true) {
+                tracing::warn!("failed to set TCP_NODELAY on incoming connection: {err}");
+            }
+        });
     tracing::info!("MCP Gateway listening on {bind_addr}");
 
     let signal_shutdown = shutdown.clone();
@@ -225,7 +233,6 @@ async fn main() {
         listener,
         router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
-    .tcp_nodelay(true)
     .with_graceful_shutdown(async move {
         wait_for_shutdown_signal().await;
         signal_shutdown.notify_waiters();
