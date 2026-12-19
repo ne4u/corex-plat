@@ -18,7 +18,7 @@ requests==2.34.2
 pyyaml==6.0.4
 aiofiles==23.2.1
 valkey==6.2.0
-maxminddb==2.8.2
+maxminddb==3.3.0
 geoip2==4.8.1
 docker==7.2.0
 kubernetes==35.0.0
