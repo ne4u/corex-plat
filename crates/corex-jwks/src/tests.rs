@@ -99,7 +99,7 @@ fn hmac_with_public_key_material_is_rejected() {
             ..Header::new(Algorithm::HS256)
         },
         &claims(),
-        &EncodingKey::from_secret(secret.as_bytes()),
+        &EncodingKey::from_secret(secret.as_bytes()).unwrap(),
     )
     .unwrap();
     assert!(matches!(

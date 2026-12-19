@@ -1522,7 +1522,8 @@ mod tests {
         let confused = jsonwebtoken::encode(
             &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
             &serde_json::json!({"sub":"x","iss":"https://idp","aud":"api","exp": 4102444800i64}),
-            &jsonwebtoken::EncodingKey::from_secret(corex_jwks::testkeys::RSA_JWK.as_bytes()),
+            &jsonwebtoken::EncodingKey::from_secret(corex_jwks::testkeys::RSA_JWK.as_bytes())
+                .unwrap(),
         )
         .unwrap();
         assert!(!armor.analyze(&bearer(&confused), None).auth_valid);
