@@ -389,14 +389,14 @@ def smoke(env: dict, env_values: dict[str, str]) -> None:
         "health_check_enabled": True,
         "health_check_uri": "/api/v1/health",
         "health_check_method": "GET",
+        "upstream_tls_enabled": True,
+        "upstream_tls_verify": "none",
         "servers": [{
             "name": "api",
             "address": "api",
             "port": 8000,
             "weight": 100,
             "check": True,
-            "ssl": True,
-            "verify": "none",
             "check_ssl": True,
         }],
     })
