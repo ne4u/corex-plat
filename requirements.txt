@@ -16,7 +16,7 @@ certbot-dns-route53==5.11.0
 certbot-dns-digitalocean==5.11.0
 requests==2.34.2
 pyyaml==6.0.4
-aiofiles==23.2.1
+aiofiles==25.1.0
 valkey==6.2.0
 maxminddb==2.8.2
 geoip2==4.8.1
