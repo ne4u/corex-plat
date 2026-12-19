@@ -3,8 +3,9 @@ import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import {
   getStats, applyConfig, previewAllConfigs, getSystemHealth, restartService, cache, metrics,
-  backends, listeners, certificates, getConfigStatus,
+  backends, listeners, certificates, backendRules, getConfigStatus,
 } from '../services/api'
+import { hasHttpChallengeListener, hasWorkingHttpsListener } from './firstSite'
 import { useNotifications } from '../contexts/NotificationContext'
 import {
   LayoutDashboard, Server, Users, ArrowUpDown, Play, Eye, Cpu, MemoryStick,
@@ -54,16 +55,17 @@ export default function Dashboard() {
   const [serverRows, setServerRows] = useState<{ backend: string; server: string; status: string; scur: number; rtime: number; requests_rate: number; bytes_in_rate: number; bytes_out_rate: number }[]>([])
   const [rateMetrics, setRateMetrics] = useState<{ rps: number; throughputBps: number } | null>(null)
   const [restarting, setRestarting] = useState<Record<string, boolean>>({})
-  const [setup, setSetup] = useState<{ backends: any[]; listeners: any[]; certs: any[]; unapplied: boolean } | null>(null)
+  const [setup, setSetup] = useState<{ backends: any[]; listeners: any[]; certs: any[]; rules: any[]; unapplied: boolean } | null>(null)
   const { addNotification, trackTask } = useNotifications()
 
   const loadSetup = () => {
-    Promise.all([backends.list(), listeners.list(), certificates.list(), getConfigStatus()])
-      .then(([backendRes, listenerRes, certRes, statusRes]) => {
+    Promise.all([backends.list(), listeners.list(), certificates.list(), backendRules.list(), getConfigStatus()])
+      .then(([backendRes, listenerRes, certRes, ruleRes, statusRes]) => {
         setSetup({
           backends: backendRes.data || [],
           listeners: listenerRes.data || [],
           certs: certRes.data || [],
+          rules: ruleRes.data || [],
           unapplied: Boolean(statusRes.data?.unapplied),
         })
       })
@@ -230,10 +232,10 @@ export default function Dashboard() {
       {setup && (() => {
         const hasPool = setup.backends.length > 0
         const hasServer = setup.backends.some((b: any) => (b.servers || []).length > 0)
-        const hasHttp = setup.listeners.some((l: any) => !l.ssl_enabled && Number(l.bind_port) === 80)
+        const hasHttp = hasHttpChallengeListener(setup.listeners)
         const hasCert = setup.certs.some((c: any) => c.provider === 'letsencrypt')
         const hasIssued = setup.certs.some((c: any) => c.provider === 'letsencrypt' && c.not_after)
-        const hasHttps = setup.listeners.some((l: any) => l.ssl_enabled && Number(l.bind_port) === 443)
+        const hasHttps = hasWorkingHttpsListener(setup.listeners, setup.backends, setup.certs, setup.rules)
         const applied = !setup.unapplied
         const steps = [
           { done: hasPool, label: t('pages:dashboard.firstSite.backend'), to: '/load-balancing?tab=backends' },

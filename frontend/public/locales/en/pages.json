@@ -82,7 +82,7 @@
       "apply": "Apply the configuration so port 80 can serve the ACME challenge",
       "certificate": "Create a Let's Encrypt certificate with the HTTP challenge",
       "issue": "Issue the certificate",
-      "httpsListener": "Create an HTTPS listener on port 443 and attach the issued certificate",
+      "httpsListener": "Create an HTTPS listener on port 443, attach the issued certificate, and select the origin pool as the default backend",
       "applyHttps": "Apply the configuration again",
       "go": "Open"
     }

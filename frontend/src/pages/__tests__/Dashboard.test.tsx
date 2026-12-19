@@ -30,6 +30,7 @@ vi.mock('../../services/api', () => ({
   backends: { list: vi.fn(() => Promise.resolve({ data: [] })) },
   listeners: { list: vi.fn(() => Promise.resolve({ data: [] })) },
   certificates: { list: vi.fn(() => Promise.resolve({ data: [] })) },
+  backendRules: { list: vi.fn(() => Promise.resolve({ data: [] })) },
   getConfigStatus: vi.fn(() => Promise.resolve({ data: { unapplied: false } })),
   settings: {
     get: vi.fn(() => Promise.resolve({ data: { value: 'false' } })),
