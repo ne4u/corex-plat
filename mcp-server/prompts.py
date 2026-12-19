@@ -8,6 +8,11 @@ conversation, making the skill fully agent-agnostic.
 import logging
 from typing import Any
 
+try:
+    from . import wizard_prompts
+except ImportError:
+    import wizard_prompts
+
 logger = logging.getLogger(__name__)
 
 
@@ -216,6 +221,8 @@ families:
   `import_waf_rules`.
 - OWASP CRS/rule sets: `get_crs_status`, `download_crs`, `list_crs_snapshots`,
   `rollback_crs`, `delete_crs_snapshot`, `set_crs_pinned_version`, `refresh_rule_set`.
+- Virtual patches: `list_vpatches`, `get_vpatch`, `update_vpatch`, `bulk_update_vpatches`
+  (by `pack_ids` or `severities`; `mode` is `detect` or `block`).
 
 ### Security rules, lists, feeds, and risk
 
@@ -230,6 +237,8 @@ families:
 - Pattern lists: `list_pattern_lists`, `create_pattern_list`, entries, updates, and deletes.
 - Dynamic feeds: `list_dynamic_feeds`, `create_dynamic_feed`, `update_dynamic_feed`,
   `delete_dynamic_feed`, `refresh_feed_now`.
+- Feed catalog: `get_feed_catalog`, `subscribe_feed_catalog_entry` (creates the
+  `corex_<id>` list; pass `starter_rule: "none"` to skip the starter rule).
 - Risk rules: `list_risk_rules`, `create_risk_rule`, `update_risk_rule`,
   `delete_risk_rule`, `reorder_risk_rules`, `validate_risk_rule`, `seed_baseline`.
 - Risk rulesets: `list_rulesets`, `create_ruleset`, `update_ruleset`, `delete_ruleset`.
@@ -268,8 +277,10 @@ families:
 
 ### API Armor
 
-- Settings/presets: `get_api_armor_settings`, `update_api_armor_settings`,
-  `list_preset_rules`, `apply_preset_rules`.
+- Settings/presets: `get_api_armor_settings`, `update_api_armor_settings` (replaces every
+  field; send the merged object), `list_preset_rules`, `apply_preset_rules`.
+- Discovery: `get_discovery_settings`, `update_discovery_settings`, `list_endpoints`,
+  `discovery_diff`, `run_analysis`.
 - OpenAPI specs/schemas: `list_openapi_specs`, `create_openapi_spec`,
   `delete_openapi_spec`, `list_spec_schemas`, `list_all_schemas`, `update_schema`,
   `delete_schema`, `learn_schema`, `approve_schema`, `delete_learned_schemas`.
@@ -343,6 +354,19 @@ families:
 - `add-backend` — guided backend creation and listener routing.
 - `waf-investigation` — investigate WAF events and tune rules.
 - `apply-and-verify` — apply pending config and verify the result.
+
+Setup wizards mirror the UI wizards: same names, presets, and monitor-first defaults,
+and re-running one updates what it created instead of duplicating it.
+
+- `protect-site` — security baseline for a listener: CRS WAF, virtual patches, rate
+  limits, threat feeds, bot verification, and API Armor for APIs.
+- `rate-limit-wizard` — rate limit for login, API, search, site-wide, or a custom path.
+- `security-rule-wizard` — list plus rule to block countries, ASNs, or JA4, allow only
+  certain IPs on a path, or block a threat feed.
+- `caching-wizard` — cache config and ordered rules from a content profile.
+- `certificate-wizard` — certificate by HTTP-01, DNS-01, or upload, then attach it.
+- `bot-management-wizard` — verify core bots and handle spoofers and AI crawlers.
+- `api-armor-onboarding` — API Armor, discovery, and preset rules in report-only mode.
 
 ## Note
 
@@ -492,6 +516,7 @@ _PROMPTS = [
             "`rollback_config_snapshot` to the previous good config (after confirming).\n"
         ),
     },
+    *wizard_prompts.PROMPTS,
 ]
 
 

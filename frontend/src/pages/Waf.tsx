@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { Shield, FileText, Ban, GitBranch, Download, Upload, Heart, Pencil, Trash2, RefreshCw, Camera, RotateCcw, FileCode, GripVertical, ShieldAlert } from 'lucide-react'
+import { Shield, FileText, Ban, GitBranch, Download, Upload, Heart, Pencil, Trash2, RefreshCw, Camera, RotateCcw, FileCode, GripVertical, ShieldAlert, WandSparkles } from 'lucide-react'
 import { wafRules, wafExceptions, listeners, waf, backends, settings, getErrorDetail } from '../services/api'
 import useApiList from '../hooks/useApiList'
 import Modal from '../components/Modal'
@@ -12,6 +12,7 @@ import { Tabs, IconButton } from '../components/ui'
 import { useDateTime } from '../contexts/DateTimeContext'
 import WafLogs from './WafLogs'
 import WafVirtualPatches from './WafVirtualPatches'
+import ProtectSiteWizard from '../components/wizard/ProtectSiteWizard'
 
 const actionOptions = ['block', 'allow', 'log', 'redirect', 'challenge']
 
@@ -99,6 +100,7 @@ export default function Waf() {
   const { t } = useTranslation(['pages', 'common'])
   const { formatDateTime } = useDateTime()
   const { items: rules, reload: rr } = useApiList(wafRules.list)
+  const [protectOpen, setProtectOpen] = useState(false)
   const { items: exceptions, reload: re } = useApiList(wafExceptions.list)
   const { items: listenerList } = useApiList(listeners.list)
   const { items: backendList } = useApiList(backends.list)
@@ -388,6 +390,9 @@ export default function Waf() {
       <div className="flex items-center justify-between">
         <h2 className="text-2xl font-bold flex items-center gap-2"><Shield className="h-5 w-5 text-primary" /> {t('waf.title')}</h2>
         <div className="flex items-center gap-2">
+          <button onClick={() => setProtectOpen(true)} className="btn-secondary flex items-center gap-1">
+            <WandSparkles className="h-4 w-4" /> {t('wizards.protectSite.cardButton')}
+          </button>
           <button onClick={handleExport} className="btn-secondary"><Download className="w-4 h-4 inline me-1" /> {t('waf.export')}</button>
           <label className="btn-secondary cursor-pointer">
             <Upload className="w-4 h-4 inline me-1" /> {t('waf.import')}
@@ -395,6 +400,7 @@ export default function Waf() {
           </label>
         </div>
       </div>
+      {protectOpen && <ProtectSiteWizard onClose={() => setProtectOpen(false)} onDone={() => { rr(); rVersions() }} />}
 
       <Tabs
         tabs={[

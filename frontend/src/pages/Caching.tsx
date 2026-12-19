@@ -14,8 +14,9 @@ import {
   AreaChart,
   Area,
 } from 'recharts'
-import { Database, Trash2, Settings, HardDrive, X, AlertTriangle, GripVertical, Plus, Pencil } from 'lucide-react'
+import { Database, Trash2, Settings, HardDrive, X, AlertTriangle, GripVertical, Plus, Pencil, WandSparkles } from 'lucide-react'
 import { cache, backends, getErrorDetail } from '../services/api'
+import CachingWizard from '../components/wizard/CachingWizard'
 import { useDateTime } from '../contexts/DateTimeContext'
 import { chartTooltipContentStyle, chartTooltipLabelStyle } from '../lib/utils'
 
@@ -128,6 +129,7 @@ export default function Caching() {
   const [editing, setEditing] = useState<CacheConfig | null>(null)
   const [editingRules, setEditingRules] = useState<CacheConfig | null>(null)
   const [creating, setCreating] = useState(false)
+  const [wizardOpen, setWizardOpen] = useState(false)
   const [metricsData, setMetricsData] = useState<MetricsResponse | null>(null)
   const [range, setRange] = useState(3600)
   const [metricsLoading, setMetricsLoading] = useState(false)
@@ -206,9 +208,15 @@ export default function Caching() {
 
   return (
     <div className="space-y-6">
-      <h1 className="text-2xl font-bold flex items-center gap-2">
-        <Database className="h-5 w-5 text-primary" /> {t('pages:caching.title')}
-      </h1>
+      <div className="flex items-center justify-between">
+        <h1 className="text-2xl font-bold flex items-center gap-2">
+          <Database className="h-5 w-5 text-primary" /> {t('pages:caching.title')}
+        </h1>
+        <button onClick={() => setWizardOpen(true)} className="btn-secondary flex items-center gap-1">
+          <WandSparkles className="h-4 w-4" /> {t('pages:wizards.common.launch')}
+        </button>
+      </div>
+      {wizardOpen && <CachingWizard onClose={() => setWizardOpen(false)} onDone={loadData} />}
 
       {message && (
         <div className="rounded-lg border border-border bg-card shadow-sm p-3 text-sm text-amber-400">{message}</div>

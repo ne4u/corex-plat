@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Clock, GripVertical, Pencil, Trash2 } from 'lucide-react'
+import { Clock, GripVertical, Pencil, Trash2, WandSparkles } from 'lucide-react'
 import { rateLimits, listeners, settings, getErrorDetail } from '../services/api'
 import useApiList from '../hooks/useApiList'
 import Modal from '../components/Modal'
@@ -8,6 +8,7 @@ import LabelWithTooltip from '../components/LabelWithTooltip'
 import InfoTooltip from '../components/InfoTooltip'
 import { IconButton } from '../components/ui'
 import { useDateTime } from '../contexts/DateTimeContext'
+import RateLimitWizard from '../components/wizard/RateLimitWizard'
 
 export default function RateLimits() {
   const { t } = useTranslation(['pages', 'common'])
@@ -18,6 +19,7 @@ export default function RateLimits() {
   const [editing, setEditing] = useState<number | null>(null)
   const [asnDbAvailable, setAsnDbAvailable] = useState(false)
   const [dragOverId, setDragOverId] = useState<number | null>(null)
+  const [wizardOpen, setWizardOpen] = useState(false)
   const initialForm = { name: '', listener_id: null as number | null, enabled: true, limit_type: 'basic', events: 100, window_seconds: 60, burst: 0, action: 'block', duration_seconds: 300, consistency: 'strict', algorithm: 'sliding', expression: '', response_code: '', match_status_code: 404, url_path: '', user_agent: '', waf_event_threshold: 5, waf_window_seconds: 60, waf_block_duration: 900, rate_key: 'src', rate_header: '', log: true, no_log: false }
   const [form, setForm] = useState<any>(initialForm)
 
@@ -60,7 +62,8 @@ export default function RateLimits() {
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between"><h2 className="text-2xl font-bold flex items-center gap-2"><Clock className="h-5 w-5 text-primary" /> {t('pages:rateLimits.title')}</h2><button onClick={openAdd} className="btn-primary">{t('pages:rateLimits.addRateLimit')}</button></div>
+      <div className="flex items-center justify-between"><h2 className="text-2xl font-bold flex items-center gap-2"><Clock className="h-5 w-5 text-primary" /> {t('pages:rateLimits.title')}</h2><div className="flex gap-2"><button onClick={() => setWizardOpen(true)} className="btn-secondary"><WandSparkles className="w-4 h-4 me-2" /> {t('pages:wizards.common.launch')}</button><button onClick={openAdd} className="btn-primary">{t('pages:rateLimits.addRateLimit')}</button></div></div>
+      {wizardOpen && <RateLimitWizard onClose={() => setWizardOpen(false)} onDone={reload} />}
       <div className="rounded-lg border border-border bg-card p-6 shadow-sm overflow-x-auto">
         <table className="w-full text-sm text-start"><thead className="text-muted-foreground border-b border-border"><tr><th className="w-8"></th><th className="w-16">{t('pages:rateLimits.tableHeaders.order')}</th><th>{t('pages:rateLimits.tableHeaders.name')}</th><th>{t('pages:rateLimits.tableHeaders.listener')}</th><th>{t('pages:rateLimits.tableHeaders.type')}</th><th>{t('pages:rateLimits.tableHeaders.events')}</th><th>{t('pages:rateLimits.tableHeaders.window')}</th><th>{t('pages:rateLimits.tableHeaders.action')}</th><th>{t('pages:rateLimits.tableHeaders.duration')}</th><th>{t('pages:rateLimits.tableHeaders.log')}</th><th className="w-40 whitespace-nowrap">{t('pages:rateLimits.tableHeaders.updated')}</th><th></th></tr></thead>
           <tbody>

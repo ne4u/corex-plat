@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ShieldCheck, Settings, FileText, Key, Users, Activity, AlertTriangle, Upload, Trash2, Check, Pencil, Plus, X, Search, ShieldAlert } from 'lucide-react'
+import { ShieldCheck, Settings, FileText, Key, Users, Activity, AlertTriangle, Upload, Trash2, Check, Pencil, Plus, X, Search, ShieldAlert, WandSparkles } from 'lucide-react'
 import { apiArmor, settings as settingsApi, listeners, backends } from '../services/api'
 import { Tabs } from '../components/ui'
 import { DiscoveryTab, PostureTab } from './ApiArmorDiscovery'
 import { LeakWatchTab } from './ApiArmorLeakWatch'
+import ApiArmorWizard from '../components/wizard/ApiArmorWizard'
 
 type Tab = 'settings' | 'specs' | 'schemas' | 'auth' | 'keys' | 'profiles' | 'anomalies' | 'presets' | 'discovery' | 'posture' | 'leakWatch'
 
@@ -25,12 +26,20 @@ const TABS: { key: Tab; labelKey: string; icon: typeof Settings }[] = [
 export default function ApiArmor() {
   const { t } = useTranslation(['pages', 'common'])
   const [tab, setTab] = useState<Tab>('settings')
+  const [wizardOpen, setWizardOpen] = useState(false)
+  const [wizardRun, setWizardRun] = useState(0)
 
   return (
     <div className="space-y-6">
-      <h1 className="text-2xl font-bold flex items-center gap-2">
-        <ShieldCheck className="h-5 w-5 text-primary" /> {t('pages:apiArmor.title')}
-      </h1>
+      <div className="flex items-center justify-between">
+        <h1 className="text-2xl font-bold flex items-center gap-2">
+          <ShieldCheck className="h-5 w-5 text-primary" /> {t('pages:apiArmor.title')}
+        </h1>
+        <button onClick={() => setWizardOpen(true)} className="btn-secondary flex items-center gap-1">
+          <WandSparkles className="h-4 w-4" /> {t('pages:wizards.common.launch')}
+        </button>
+      </div>
+      {wizardOpen && <ApiArmorWizard onClose={() => setWizardOpen(false)} onDone={() => setWizardRun((n) => n + 1)} />}
       <p className="text-sm text-muted-foreground max-w-3xl">
         {t('pages:apiArmor.description')}
       </p>
@@ -41,17 +50,19 @@ export default function ApiArmor() {
         onChange={(id) => setTab(id as Tab)}
       />
 
-      {tab === 'settings' && <SettingsTab />}
-      {tab === 'presets' && <PresetsTab />}
-      {tab === 'specs' && <SpecsTab />}
-      {tab === 'schemas' && <SchemasTab />}
-      {tab === 'auth' && <AuthTab />}
-      {tab === 'keys' && <KeysTab />}
-      {tab === 'profiles' && <ProfilesTab />}
-      {tab === 'anomalies' && <AnomaliesTab />}
-      {tab === 'discovery' && <DiscoveryTab />}
-      {tab === 'posture' && <PostureTab />}
-      {tab === 'leakWatch' && <LeakWatchTab />}
+      <div key={wizardRun}>
+        {tab === 'settings' && <SettingsTab />}
+        {tab === 'presets' && <PresetsTab />}
+        {tab === 'specs' && <SpecsTab />}
+        {tab === 'schemas' && <SchemasTab />}
+        {tab === 'auth' && <AuthTab />}
+        {tab === 'keys' && <KeysTab />}
+        {tab === 'profiles' && <ProfilesTab />}
+        {tab === 'anomalies' && <AnomaliesTab />}
+        {tab === 'discovery' && <DiscoveryTab />}
+        {tab === 'posture' && <PostureTab />}
+        {tab === 'leakWatch' && <LeakWatchTab />}
+      </div>
     </div>
   )
 }

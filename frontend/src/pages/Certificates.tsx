@@ -1,13 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
-import { Lock, Pencil, Trash2, Upload, FileUp, Ban, Radar } from 'lucide-react'
+import { Lock, Pencil, Trash2, Upload, FileUp, Ban, Radar, WandSparkles } from 'lucide-react'
 import { certificates, getErrorDetail, getTask } from '../services/api'
 import useApiList from '../hooks/useApiList'
 import InfoTooltip from '../components/InfoTooltip'
 import LabelWithTooltip from '../components/LabelWithTooltip'
 import Modal from '../components/Modal'
 import { IconButton } from '../components/ui'
+import CertificateWizard from '../components/wizard/CertificateWizard'
 import { useDateTime } from '../contexts/DateTimeContext'
 
 interface DnsProviderField {
@@ -55,6 +56,7 @@ export default function Certificates() {
   const navigate = useNavigate()
   const { items, reload, loading } = useApiList(certificates.list)
   const [open, setOpen] = useState(false)
+  const [wizardOpen, setWizardOpen] = useState(false)
   const [editing, setEditing] = useState<number | null>(null)
   const [dnsMeta, setDnsMeta] = useState<DnsProviderResponse | null>(null)
   const [dnsMetaLoading, setDnsMetaLoading] = useState(true)
@@ -507,11 +509,15 @@ export default function Certificates() {
       <div className="flex items-center justify-between">
         <h2 className="text-2xl font-bold flex items-center gap-2"><Lock className="h-5 w-5 text-primary" /> {t('pages:certificates.title')}</h2>
         <div className="flex gap-2 items-center">
+          <button onClick={() => setWizardOpen(true)} className="btn-secondary flex items-center gap-1">
+            <WandSparkles className="h-4 w-4" /> {t('pages:wizards.common.launch')}
+          </button>
           <button onClick={openAdd} className="btn-primary">{t('pages:certificates.addCertificate')}</button>
           <button onClick={openAddCustom} className="btn-secondary">{t('pages:certificates.addCustomCertificate')}</button>
           <button onClick={() => setRenewConfirm(true)} className="btn-secondary">{t('pages:certificates.bulkRenewNow')}</button>
         </div>
       </div>
+      {wizardOpen && <CertificateWizard onClose={() => setWizardOpen(false)} onDone={reload} />}
       {loading ? (
         <p>{t('pages:certificates.loading')}</p>
       ) : (
