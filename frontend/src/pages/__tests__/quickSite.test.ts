@@ -14,7 +14,10 @@ vi.mock('../../services/api', () => ({
     create: vi.fn(() => Promise.resolve({ data: { id: 20 } })),
     update: vi.fn(() => Promise.resolve({ data: {} })),
   },
-  backendRules: { create: vi.fn(() => Promise.resolve({ data: { id: 30 } })) },
+  backendRules: {
+    create: vi.fn(() => Promise.resolve({ data: { id: 30 } })),
+    reorder: vi.fn(() => Promise.resolve({ data: { ok: true } })),
+  },
   certificates: {
     create: vi.fn(() => Promise.resolve({ data: { id: 40 } })),
     issue: vi.fn(() => Promise.resolve({ data: { task_id: 2 } })),
@@ -79,11 +82,12 @@ describe('quickSite steps', () => {
       backends: [{ id: 1, name: 'web', servers: [{ id: 1 }] }],
       listeners: [
         { id: 5, bind_port: 80, ssl_enabled: false, enabled: true },
-        { id: 6, bind_port: 443, ssl_enabled: true, enabled: true, certificate_ids: [7] },
+        { id: 6, bind_port: 443, ssl_enabled: true, enabled: true, certificate_id: 7, certificate_ids: [7] },
       ],
-      certs: [],
+      certs: [{ id: 7, domain: 'shop.example.com', sans: 'shop.example.com', not_after: '2030-01-01T00:00:00Z' }],
       rules: [],
     }
+    expect(validateInput(input, existing)).toEqual({})
     const steps = buildSteps(input, existing, fast)
     expect(steps.map((s) => s.key)).toEqual([
       'pool', 'httpRule', 'applyHttp', 'certificate', 'issue', 'httpsAttach', 'httpsRule', 'applyFinal',
@@ -92,24 +96,41 @@ describe('quickSite steps', () => {
     expect(api.listeners.create).not.toHaveBeenCalled()
     expect(api.listeners.update).toHaveBeenCalledWith(6, { certificate_ids: [7, 40] })
     expect(api.backendRules.create).toHaveBeenNthCalledWith(1, expect.objectContaining({
-      listener_id: 5, backend_id: 10, condition_type: 'host', operator: 'eq', value: 'app.example.com',
+      listener_id: 5, backend_id: 10, priority: 1, condition_type: 'host', operator: 'eq', value: 'app.example.com',
     }))
-    expect(api.backendRules.create).toHaveBeenNthCalledWith(2, expect.objectContaining({ listener_id: 6 }))
+    expect(api.backendRules.create).toHaveBeenNthCalledWith(2, expect.objectContaining({ listener_id: 6, priority: 1 }))
+    expect(api.backendRules.reorder).not.toHaveBeenCalled()
   })
 
-  test('host rules on a reused listener evaluate before its existing catch-all', async () => {
+  test('host rules insert ahead of catch-all rules and renumber 1..N', async () => {
     const existing: ExistingState = {
       backends: [{ id: 1, name: 'web', servers: [{ id: 1 }] }],
       listeners: [{ id: 5, bind_port: 80, ssl_enabled: false, enabled: true, default_backend_id: 1 }],
       certs: [],
       rules: [
-        { id: 1, listener_id: 5, backend_id: 1, priority: 1, condition_type: 'path', operator: 'beg', value: '/' },
-        { id: 2, listener_id: 5, backend_id: 1, priority: 2, condition_type: 'path', operator: 'beg', value: '/api' },
-        { id: 3, listener_id: 99, backend_id: 1, priority: -10, condition_type: 'path', operator: 'beg', value: '/' },
+        { id: 11, listener_id: 5, backend_id: 1, priority: 1, condition_type: 'host', operator: 'eq', value: 'shop.example.com' },
+        { id: 12, listener_id: 5, backend_id: 1, priority: 2, condition_type: 'path', operator: 'beg', value: '/' },
+        { id: 13, listener_id: 5, backend_id: 1, priority: 3, condition_type: 'path', operator: 'beg', value: '/api' },
+        { id: 99, listener_id: 99, backend_id: 1, priority: 1, condition_type: 'path', operator: 'beg', value: '/' },
       ],
     }
     await runAll(buildSteps({ ...input, https: false }, existing, fast))
-    expect(api.backendRules.create).toHaveBeenCalledWith(expect.objectContaining({ listener_id: 5, priority: 0 }))
+    expect(api.backendRules.create).toHaveBeenCalledWith(expect.objectContaining({ listener_id: 5, priority: 2 }))
+    expect(api.backendRules.reorder).toHaveBeenCalledWith([11, 30, 12, 13])
+  })
+
+  test('host rules append at N+1 without reorder when existing rules are already host-scoped', async () => {
+    const existing: ExistingState = {
+      backends: [{ id: 1, name: 'web', servers: [{ id: 1 }] }],
+      listeners: [{ id: 5, bind_port: 80, ssl_enabled: false, enabled: true, default_backend_id: 1 }],
+      certs: [],
+      rules: [
+        { id: 11, listener_id: 5, backend_id: 1, priority: 1, condition_type: 'host', operator: 'eq', value: 'shop.example.com' },
+      ],
+    }
+    await runAll(buildSteps({ ...input, https: false }, existing, fast))
+    expect(api.backendRules.create).toHaveBeenCalledWith(expect.objectContaining({ listener_id: 5, priority: 2 }))
+    expect(api.backendRules.reorder).not.toHaveBeenCalled()
   })
 
   test('reuses a shared TLS listener whose certificate already covers the domain', async () => {
@@ -216,16 +237,6 @@ describe('validateInput', () => {
       }],
     }
     expect(validateInput(input, existing).domain).toBe('domainRouted')
-  })
-
-  test('rejects a second HTTPS domain on a listener serving another certificate', () => {
-    const existing = {
-      ...empty,
-      listeners: [{ id: 6, bind_port: 443, ssl_enabled: true, enabled: true, certificate_ids: [7] }],
-      certs: [{ id: 7, domain: 'shop.example.com', sans: 'shop.example.com', not_after: '2030-01-01T00:00:00Z' }],
-    }
-    expect(validateInput(input, existing).domain).toBe('sharedTlsUnsupported')
-    expect(validateInput({ ...input, https: false }, existing).domain).toBeUndefined()
   })
 })
 

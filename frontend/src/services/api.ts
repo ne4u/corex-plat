@@ -191,6 +191,7 @@ export const backendRules = {
   get: (id: number) => api.get(`/backend-rules/${id}`),
   update: (id: number, data: Record<string, unknown>) => api.put(`/backend-rules/${id}`, data),
   remove: (id: number) => api.delete(`/backend-rules/${id}`),
+  reorder: (orderedIds: number[]) => api.put('/backend-rules/reorder', { ordered_ids: orderedIds }),
 }
 
 export const securityLists = {

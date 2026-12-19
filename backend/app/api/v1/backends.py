@@ -5,6 +5,7 @@ from ...schemas.backends import (
     BackendCreate,
     BackendResponse,
     BackendRuleCreate,
+    BackendRuleReorder,
     BackendRuleResponse,
     BackendRuleUpdate,
     BackendUpdate,
@@ -23,6 +24,7 @@ from ...services.backends import (
     get_backend_rule,
     list_backend_rules,
     list_backends,
+    reorder_backend_rules,
     update_backend,
     update_backend_rule,
     update_server,
@@ -163,6 +165,17 @@ def create_backend_rule_endpoint(
         return create_backend_rule(db, r)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.put("/backend-rules/reorder")
+def reorder_backend_rules_endpoint(
+    payload: BackendRuleReorder,
+    db: Session = Depends(get_db),
+    user=Depends(require_write),
+    _=Depends(rate_limit),
+):
+    reorder_backend_rules(db, payload.ordered_ids)
+    return {"ok": True}
 
 
 @router.get("/backend-rules/{rid}", response_model=BackendRuleResponse)

@@ -43,6 +43,7 @@ export interface QuickSiteContext {
   done: Set<StepKey>
   backendId?: number
   certId?: number
+  ruleIds?: Partial<Record<'http' | 'https', number>>
 }
 
 export interface QuickSiteStep {
@@ -120,14 +121,29 @@ function listenerRules(listener: any, rules: any[]): any[] {
   return rules.filter((r) => r.listener_id === listener.id && r.enabled !== false)
 }
 
-function routesDomain(listener: any, rules: any[], domain: string): boolean {
-  return listenerRules(listener, rules).some((r) => ruleHostValues(r).includes(domain))
+function sortedAllListenerRules(listener: any, rules: any[]): any[] {
+  return rules
+    .filter((r) => r.listener_id === listener.id)
+    .slice()
+    .sort((a, b) => ((a.priority ?? 0) - (b.priority ?? 0)) || ((a.id ?? 0) - (b.id ?? 0)))
 }
 
-/** A priority that evaluates before every existing rule on the listener (first match wins). */
-function leadingPriority(listener: any, rules: any[]): number {
-  const priorities = listenerRules(listener, rules).map((r) => Number(r.priority) || 0)
-  return priorities.length ? Math.min(...priorities) - 1 : 1
+/** True when every path through the rule requires a host condition to match. */
+function isHostScoped(rule: any): boolean {
+  const extra = Array.isArray(rule.conditions) ? rule.conditions : []
+  if (extra.some((c: any) => c?.join === 'or')) return false
+  return [rule, ...extra].some((c: any) => c?.condition_type === 'host')
+}
+
+function hasCleanPriorities(ordered: any[]): boolean {
+  return ordered.every((r, idx) => {
+    const p = Number(r.priority)
+    return Number.isInteger(p) && p >= 1 && (idx === 0 || p > Number(ordered[idx - 1].priority))
+  })
+}
+
+function routesDomain(listener: any, rules: any[], domain: string): boolean {
+  return listenerRules(listener, rules).some((r) => ruleHostValues(r).includes(domain))
 }
 
 /** Returns an error key (under dashboard.quickSite.errors) per invalid field. */
@@ -168,14 +184,6 @@ export function validateInput(input: QuickSiteInput, existing: ExistingState): R
     const tls = input.https ? findListener(existing.listeners, 443, true) : undefined
     if ((plain && routesDomain(plain, existing.rules, domain)) || (tls && routesDomain(tls, existing.rules, domain))) {
       errors.domain = 'domainRouted'
-    } else if (tls) {
-      // One TLS context per listener: certificates of the same key type
-      // replace each other instead of being selected by SNI, so a shared
-      // listener can only take a domain an existing certificate covers.
-      const served = servedCerts(tls, existing.certs)
-      if (served.length > 0 && !served.some((c) => certCoversDomain(c, domain))) {
-        errors.domain = 'sharedTlsUnsupported'
-      }
     }
   }
 
@@ -209,16 +217,35 @@ export function buildSteps(
   const tls = findListener(existing.listeners, 443, true)
   const port80Covered = hasHttpChallengeListener(existing.listeners)
 
-  const hostRule = (listener: any, ctx: QuickSiteContext, suffix: string) => backendRules.create({
-    listener_id: listener.id,
-    backend_id: ctx.backendId,
-    name: `${slug}-${suffix}`,
-    priority: leadingPriority(listener, existing.rules),
-    condition_type: 'host',
-    operator: 'eq',
-    value: domain,
-    enabled: true,
-  })
+  const hostRule = async (listener: any, ctx: QuickSiteContext, suffix: 'http' | 'https') => {
+    const ordered = sortedAllListenerRules(listener, existing.rules)
+    const splitAt = ordered.findIndex((r) => !isHostScoped(r))
+    const needsReorder = splitAt >= 0 || !hasCleanPriorities(ordered)
+    const initialPriority = !needsReorder && ordered.length > 0
+      ? Number(ordered[ordered.length - 1].priority) + 1
+      : (splitAt >= 0 ? splitAt + 1 : ordered.length + 1)
+
+    ctx.ruleIds ??= {}
+    if (!ctx.ruleIds[suffix]) {
+      const res = await backendRules.create({
+        listener_id: listener.id,
+        backend_id: ctx.backendId,
+        name: `${slug}-${suffix}`,
+        priority: initialPriority,
+        condition_type: 'host',
+        operator: 'eq',
+        value: domain,
+        enabled: true,
+      })
+      ctx.ruleIds[suffix] = res.data?.id
+    }
+    if (needsReorder && ctx.ruleIds[suffix]) {
+      const ids = ordered.map((r) => r.id)
+      const insertIdx = splitAt >= 0 ? splitAt : ids.length
+      ids.splice(insertIdx, 0, ctx.ruleIds[suffix] as number)
+      await backendRules.reorder(ids)
+    }
+  }
 
   const apply = async () => {
     const res = await applyConfig('Quick site setup')
@@ -303,7 +330,10 @@ export function buildSteps(
       key: 'httpsAttach',
       run: async (ctx) => {
         const ids = Array.from(new Set([...certificateIds(tls), ctx.certId as number]))
-        await listeners.update(tls.id, { certificate_ids: ids })
+        await listeners.update(tls.id, {
+          certificate_ids: ids,
+          ...(!tls.certificate_id ? { certificate_id: ids[0] } : {}),
+        })
       },
     })
     steps.push({ key: 'httpsRule', run: async (ctx) => { await hostRule(tls, ctx, 'https') } })

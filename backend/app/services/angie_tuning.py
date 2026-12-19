@@ -230,6 +230,11 @@ def _get(db: Session | None, key: str, default: str | None) -> str | None:
     return default
 
 
+def is_configured(db: Session | None, key: str) -> bool:
+    """True when *key* has an explicit DB row or env var (including "" opt-out)."""
+    return _stored(db, key) is not None or env_value(key) is not None
+
+
 def deployment_default(key: str) -> str:
     """What a key resolves to with no DB row: env value or built-in default.
 

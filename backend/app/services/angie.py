@@ -1140,6 +1140,7 @@ class _GenCtx:
         # generate (rewrite guards, conditional header values) —
         # emitted in generate_http_section before the servers.
         self.http_maps: list[str] = []
+        self.uses_dynamic_ssl_certs = False
         self.err_codes: set[tuple[int, int]] = set()
         # Server-Timing: metrics flag + beacon-trust (cxid) — same
         # sources haproxy.py resolved.
@@ -2350,8 +2351,15 @@ def _emit_cipher_directives(listener: Listener, db: Session, include_hsts: bool 
     return out
 
 
-def _cert_paths(listener: Listener, db: Session) -> list[tuple[str, str]]:
-    """(cert, key) pairs for ssl_certificate lines."""
+_SNI_HOST_RE = re.compile(
+    r"^(?:\*\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$"
+)
+_MAP_RESERVED_KEYS = frozenset({"default", "hostnames", "volatile", "include"})
+_DEFAULT_DYNAMIC_SSL_CERT_CACHE = "max=1000 inactive=20s valid=1m"
+
+
+def _listener_cert_records(listener: Listener, db: Session) -> list[tuple[Any, str, str]]:
+    """Resolved (Certificate, cert_path, key_path) tuples on disk, in order."""
     cert_ids = list(listener.certificate_ids or [])
     if listener.certificate_id and listener.certificate_id not in cert_ids:
         cert_ids.insert(0, listener.certificate_id)
@@ -2359,15 +2367,121 @@ def _cert_paths(listener: Listener, db: Session) -> list[tuple[str, str]]:
         return []
     from app.models.proxy import Certificate
 
-    paths: list[tuple[str, str]] = []
+    seen: set[int] = set()
+    records: list[tuple[Any, str, str]] = []
     for cid in cert_ids:
+        if cid in seen:
+            continue
+        seen.add(cid)
         cert = db.get(Certificate, cid)
         # HAProxy wanted a combined haproxy.pem; nginx takes the split
         # fullchain/key pair directly — both already on disk under CERT_DIR.
         if cert and cert.cert_path and os.path.exists(cert.cert_path):
             key = cert.key_path if cert.key_path and os.path.exists(cert.key_path) else cert.cert_path
-            paths.append((cert.cert_path, key))
-    return paths
+            records.append((cert, cert.cert_path, key))
+    return records
+
+
+def _cert_paths(listener: Listener, db: Session) -> list[tuple[str, str]]:
+    """(cert, key) pairs for ssl_certificate lines."""
+    return [(pem, key) for _, pem, key in _listener_cert_records(listener, db)]
+
+
+def _cert_sni_names(cert: Any) -> list[str]:
+    """Normalized DNS / single-label wildcard names covered by *cert*."""
+    raw_names: list[str] = []
+    if getattr(cert, "sans", None):
+        raw_names.extend(str(cert.sans).split(","))
+    domain = str(getattr(cert, "domain", None) or "").strip()
+    if domain:
+        raw_names.append(domain)
+        if getattr(cert, "is_wildcard", False) and not domain.startswith("*."):
+            raw_names.append(f"*.{domain}")
+    if getattr(cert, "subject_cn", None):
+        raw_names.append(str(cert.subject_cn))
+
+    names: list[str] = []
+    seen: set[str] = set()
+    for raw in raw_names:
+        name = str(raw or "").strip().lower().rstrip(".")
+        if not name or len(name) > 253 or name in _MAP_RESERVED_KEYS or not _SNI_HOST_RE.match(name):
+            continue
+        if name.startswith("*.") and "." not in name[2:]:
+            continue
+        if name not in seen:
+            seen.add(name)
+            names.append(name)
+    return names
+
+
+def _cert_key_family(cert: Any) -> str:
+    kt = str(getattr(cert, "key_type", None) or "").lower()
+    if "rsa" in kt:
+        return "rsa"
+    if "ecdsa" in kt or kt.startswith("ec"):
+        return "ecdsa"
+    if "ed25519" in kt:
+        return "ed25519"
+    return f"cert_{getattr(cert, 'id', id(cert))}"
+
+
+def _sni_map_key(name: str) -> str:
+    """Exact hostname or single-label wildcard regex for an SNI map."""
+    if name.startswith("*."):
+        return f"~*^[^.]+\\.{re.escape(name[2:])}$"
+    return name
+
+
+def _emit_listener_tls_certs(listener: Listener, db: Session, ctx: _GenCtx) -> list[str]:
+    """Emit static ssl_certificate directives or $ssl_server_name maps.
+
+    Multiple static ssl_certificate lines in one Angie server{} block only
+    switch by key algorithm (e.g. RSA + ECDSA for the same domain); a second
+    cert of the same key family replaces the first. When attached certs cover
+    multiple domain sets, emit $ssl_server_name maps instead so SNI selects
+    the matching certificate per domain while preserving a single server{}.
+    """
+    certs = _cert_paths(listener, db)
+    if not certs:
+        return []
+
+    records = _listener_cert_records(listener, db) if len(certs) > 1 else []
+    if len(records) > 1 and [(p, k) for _, p, k in records] == certs:
+        per_cert_names = [tuple(_cert_sni_names(cert)) for cert, _, _ in records]
+        name_sets = {frozenset(ns) for ns in per_cert_names}
+        families = {_cert_key_family(cert) for cert, _, _ in records}
+        same_domain_dual_stack = len(name_sets) == 1 and len(families) == len(records)
+
+        if not same_domain_dual_stack:
+            primary_keys = {_sni_map_key(n) for n in per_cert_names[0]}
+            secondary_keys = {_sni_map_key(n) for ns in per_cert_names[1:] for n in ns}
+            if secondary_keys - primary_keys:
+                cert_var = f"$cx_ssl_cert_{listener.id}"
+                key_var = f"$cx_ssl_key_{listener.id}"
+                cert_lines = ["hostnames;", f"default  {_map_quote(records[0][1])};"]
+                key_lines = ["hostnames;", f"default  {_map_quote(records[0][2])};"]
+                seen_keys: set[str] = set()
+                for (_, pem, key), names in zip(records, per_cert_names):
+                    for name in names:
+                        mk = _sni_map_key(name)
+                        if mk in seen_keys:
+                            continue
+                        seen_keys.add(mk)
+                        cert_lines.append(f"{mk}  {_map_quote(pem)};")
+                        key_lines.append(f"{mk}  {_map_quote(key)};")
+                ctx.http_maps.append(_block(f"map $ssl_server_name {cert_var}", "\n".join(cert_lines)))
+                ctx.http_maps.append(_block(f"map $ssl_server_name {key_var}", "\n".join(key_lines)))
+                ctx.uses_dynamic_ssl_certs = True
+                return [
+                    f"ssl_certificate      {cert_var};",
+                    f"ssl_certificate_key  {key_var};",
+                ]
+
+    out: list[str] = []
+    for pem, key in certs:
+        out.append(f"ssl_certificate      {pem};")
+        out.append(f"ssl_certificate_key  {key};")
+    return out
 
 
 def _listener_allow_0rtt(listener: Listener) -> bool:
@@ -2752,8 +2866,8 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
     addr = listener.bind_address or "0.0.0.0"
     port = listener.bind_port
 
-    certs = _cert_paths(listener, db) if listener.ssl_enabled else []
-    has_tls = listener.ssl_enabled and bool(certs)
+    tls_cert_lines = _emit_listener_tls_certs(listener, db, ctx) if listener.ssl_enabled else []
+    has_tls = listener.ssl_enabled and bool(tls_cert_lines)
 
     listen_opts: list[str] = []
     if listener.ssl_enabled:
@@ -2841,9 +2955,7 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
 
     # TLS
     if listener.ssl_enabled:
-        for pem, key in certs:
-            lines.append(f"ssl_certificate      {pem};")
-            lines.append(f"ssl_certificate_key  {key};")
+        lines += tls_cert_lines
         # One ssl_protocols line — the directive is a bitmask (repeated
         # lines union, never override), so precedence is resolved here:
         # CipherSuite.min_tls_version > listener option > default.
@@ -3293,6 +3405,7 @@ def generate_http_tuning(db: Session, raw: dict[str, str] | None = None) -> list
 def generate_http_section(db: Session) -> str:
     ctx = _GenCtx(db)
     gopts = _global_raw_options(db)
+    raw_skip = _raw_directives(gopts)
     parts: list[str] = [
         "include       /etc/angie/mime.types;",
         "include       /etc/angie/prometheus_all.conf;",
@@ -3302,7 +3415,7 @@ def generate_http_section(db: Session) -> str:
         "server_tokens   off;",
         "keepalive_timeout  65;",
         "client_max_body_size  100m;",
-        *generate_http_tuning(db, _raw_directives(gopts)),
+        *generate_http_tuning(db, raw_skip),
         # Server-side TLS session cache — tickets stay off per-listener for
         # forward secrecy; returning clients still resume via this cache.
         "ssl_session_cache   shared:SSL:50m;",
@@ -3363,6 +3476,12 @@ def generate_http_section(db: Session) -> str:
             'default  0;\n'
             '"11"  1;'))
     listener_blocks = [generate_server_block(l, db, ctx) for l in listeners]
+    if (
+        ctx.uses_dynamic_ssl_certs
+        and "ssl_certificate_cache" not in raw_skip
+        and not angie_tuning.is_configured(db, "angie_ssl_certificate_cache")
+    ):
+        parts.append(f"ssl_certificate_cache  {_DEFAULT_DYNAMIC_SSL_CERT_CACHE};")
     # Maps collected during server generation must precede the servers.
     if ctx.http_maps:
         parts.append("\n\n".join(ctx.http_maps))
