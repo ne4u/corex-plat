@@ -582,10 +582,20 @@ def test_prune_drops_only_stale_uncorroborated(db):
         ({"effective_directive": "script-src", "source_file": "https://shop.example/_cx-assets.js"}, False),
         ({"effective_directive": "connect-src", "source_file": "https://shop.example/app.js"}, False),
         ({"effective_directive": "connect-src"}, False),
+        # Third-party scripts at the beacon path are not the beacon.
+        ({"effective_directive": "connect-src", "source_file": "https://evil.example/_cx-assets.js"}, False),
+        ({"effective_directive": "connect-src", "source_file": "http://shop.example/_cx-assets.js"}, False),
+        ({"effective_directive": "connect-src", "source_file": "/_cx-assets.js"}, False),
     ],
 )
 def test_is_beacon_self_report(report, expected):
+    report = {"document_uri": "https://shop.example/checkout", **report}
     assert is_beacon_self_report(report, "/_cx-assets.js") is expected
+
+
+def test_is_beacon_self_report_requires_document_origin():
+    report = {"effective_directive": "connect-src", "source_file": "https://shop.example/_cx-assets.js"}
+    assert is_beacon_self_report(report, "/_cx-assets.js") is False
 
 
 # ── Agent bundle wiring ───────────────────────────────────────────────────
@@ -630,7 +640,18 @@ def test_hash_refetch_allowed_by_connect_src(db, active):
         db,
         {
             "default-src": ["'self'"],
-            "script-src": ["'self'", "https://cdn.example.com", "https:", "*", "'unsafe-inline'"],
+            "script-src": [
+                "'self'",
+                "https://cdn.example.com",
+                "https:",
+                "*",
+                "https://*",
+                "http://*",
+                "*.example.net",
+                "https://*.example.org",
+                "https://",
+                "'unsafe-inline'",
+            ],
             "style-src": ["https://fonts.example.com"],
             "connect-src": ["'self'", "https://api.example.com"],
         },

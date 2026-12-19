@@ -358,12 +358,19 @@ def is_beacon_self_report(report: dict[str, Any], beacon_script_path: str) -> bo
     if directive != "connect-src":
         return False
     source_file = report.get("source_file") or ""
-    if not source_file:
+    document_uri = report.get("document_uri") or ""
+    if not source_file or not document_uri:
         return False
     try:
-        return urlparse(source_file).path == beacon_script_path
+        src = urlparse(source_file)
+        doc = urlparse(document_uri)
     except ValueError:
         return False
+    # The beacon is injected same-origin, so a script at the beacon path on
+    # any other host is third-party and its reports must be kept.
+    if not src.netloc or (src.scheme, src.netloc) != (doc.scheme, doc.netloc):
+        return False
+    return src.path == beacon_script_path
 
 
 def extract_script_info(report: dict[str, Any]) -> dict[str, Any] | None:

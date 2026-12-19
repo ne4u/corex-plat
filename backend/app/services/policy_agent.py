@@ -1049,8 +1049,9 @@ def _page_protect(db: Session) -> dict[str, Any]:
         for src in loadable:
             if (
                 src.startswith("'")
-                or src == "*"
+                or "*" in src
                 or src.endswith(":")
+                or src.endswith("://")
                 or src in restrictive
                 or src in extra
             ):
