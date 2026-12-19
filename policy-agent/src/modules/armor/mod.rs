@@ -1439,6 +1439,22 @@ mod tests {
         make_req(&[("authorization", &format!("Bearer {token}"))])
     }
 
+    async fn wait_for_jwks_hits(hits: &std::sync::atomic::AtomicUsize, expected: usize) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            let n = hits.load(std::sync::atomic::Ordering::SeqCst);
+            if n >= expected {
+                assert_eq!(n, expected, "JWKS endpoint hit count jumped past {expected}");
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "JWKS hits stayed at {n}, expected {expected}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    }
+
     #[test]
     fn jwks_policy_accepts_rs_es_and_eddsa() {
         use corex_jwks::testkeys::*;
@@ -1927,7 +1943,9 @@ mod tests {
                 "CX_ARMOR_TEST_JWKS_ALLOW",
             ),
             corex_jwks::JwksConfig {
-                refresh_cooldown: std::time::Duration::from_millis(80),
+                // Long enough that a slow unknown-kid fetch cannot exhaust the
+                // cooldown before the in-cooldown assertions run.
+                refresh_cooldown: std::time::Duration::from_millis(400),
                 ..Default::default()
             },
         ));
@@ -1960,7 +1978,27 @@ mod tests {
         ));
         armor.prefetch_jwks(&rotated, None).await;
         assert!(!armor.analyze(&rotated, None).auth_valid);
-        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
+        // prefetch waits at most 25 ms; the unknown-kid refresh can still be
+        // in flight on a loaded runner.
+        wait_for_jwks_hits(&hits, 2).await;
+        let refresh_deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            let status = armor.jwks_cache().status();
+            let refreshed = status.first().is_some_and(|s| {
+                s.last_error.is_none()
+                    && s.kids.iter().any(|k| k == "rsa-1")
+                    && !s.kids.iter().any(|k| k == "p256-1")
+            });
+            if refreshed && armor.jwks_cache().peek(&url).is_some() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < refresh_deadline,
+                "unknown kid refresh did not finish: {status:?}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert!(!armor.analyze(&rotated, None).auth_valid);
 
         // IdP publishes p256-1 during the cooldown; multiple requests arrive
         // inside the cooldown — none hit the IdP early, and one coalesced
@@ -1971,9 +2009,20 @@ mod tests {
         }
         assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
 
-        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
-        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 3);
-        assert!(armor.analyze(&rotated, None).auth_valid);
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        wait_for_jwks_hits(&hits, 3).await;
+        let ready_deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            armor.prefetch_jwks(&rotated, None).await;
+            if armor.analyze(&rotated, None).auth_valid {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < ready_deadline,
+                "deferred JWKS refresh did not authorize the rotated key"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
     }
 
     #[test]
