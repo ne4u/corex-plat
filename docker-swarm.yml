@@ -239,7 +239,7 @@ services:
   # postgres — database (single instance, pinned to a node for persistence)
   # -------------------------------------------------------------------------
   postgres:
-    image: postgres:16-alpine
+    image: postgres:19-alpine
     ports:
       - "5432:5432"
     environment:

@@ -145,7 +145,7 @@ certs:
 # -- PostgreSQL — in-cluster by default; set enabled: false for external
 postgres:
   enabled: true
-  image: postgres:16-alpine
+  image: postgres:19-alpine
   database: haproxy_manager
   user: haproxy
   password: ""  # -- set a strong password!
