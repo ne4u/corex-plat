@@ -71,7 +71,7 @@ export default function Certificates() {
     is_wildcard: false,
     auto_renew: true,
     key_type: 'ecdsa-p384',
-    acme_challenge: 'dns',
+    acme_challenge: 'http',
     acme_ca: '',
     dns_provider: '',
     dns_credentials_set: false,
@@ -283,14 +283,20 @@ export default function Certificates() {
       }
     }
 
-    if (editing) await certificates.update(editing, payload)
-    else await certificates.create(payload)
-    setForm(initialForm)
-    setEditing(null)
-    setOpen(false)
-    setCustomCa('')
-    resetCredentials()
-    reload()
+    try {
+      const res = editing ? await certificates.update(editing, payload) : await certificates.create(payload)
+      const createdId = !editing ? res.data?.id : null
+      const shouldPromptIssue = !editing && payload.provider === 'letsencrypt' && createdId
+      setForm(initialForm)
+      setEditing(null)
+      setOpen(false)
+      setCustomCa('')
+      resetCredentials()
+      await reload()
+      if (shouldPromptIssue) setIssueConfirm(createdId)
+    } catch (err) {
+      alert(getErrorDetail(err, t('pages:certificates.errors.failedToSave')))
+    }
   }
 
   const uploadCert = async (e: React.FormEvent) => {
@@ -568,10 +574,20 @@ export default function Certificates() {
                     <div className="inline-flex items-center justify-end gap-2">
                       <IconButton icon={Radar} aria-label={t('pages:certificates.tableHeaders.sslLabs')} onClick={() => navigate(`/certificates/${c.id}/ssllabs`)} />
                       <IconButton icon={Pencil} aria-label={t('common:actions.edit')} onClick={() => openEdit(c)} />
-                      {c.provider === 'letsencrypt' && (
+                      {c.provider === 'letsencrypt' && !c.not_after && (
+                        <button
+                          type="button"
+                          className="btn-primary text-xs px-2 py-1"
+                          onClick={() => setIssueConfirm(c.id)}
+                          disabled={issuing[c.id]}
+                        >
+                          {t('pages:certificates.issueModal.issue')}
+                        </button>
+                      )}
+                      {c.provider === 'letsencrypt' && c.not_after && (
                         <IconButton
                           icon={FileUp}
-                          aria-label={t('pages:certificates.issueModal.issue')}
+                          aria-label={t('pages:certificates.issueModal.reissue')}
                           onClick={() => setIssueConfirm(c.id)}
                           disabled={issuing[c.id]}
                         />
@@ -720,6 +736,9 @@ export default function Certificates() {
                   <option value="http">{t('pages:certificates.modal.challengeHttp')}</option>
                   <option value="dns">{t('pages:certificates.modal.challengeDns')}</option>
                 </select>
+                {form.acme_challenge === 'http' && (
+                  <p className="text-xs text-muted-foreground mt-1">{t('pages:certificates.modal.challengeHttpHelp')}</p>
+                )}
               </div>
             )}
             {form.provider === 'letsencrypt' && form.acme_challenge === 'dns' && (
@@ -751,7 +770,11 @@ export default function Certificates() {
                   <input
                     type="checkbox"
                     checked={form.is_wildcard}
-                    onChange={(e) => setForm({ ...form, is_wildcard: e.target.checked })}
+                    onChange={(e) => setForm({
+                      ...form,
+                      is_wildcard: e.target.checked,
+                      acme_challenge: e.target.checked ? 'dns' : form.acme_challenge,
+                    })}
                   />
                   <span>{t('pages:certificates.modal.wildcard')}</span>
                   <InfoTooltip content={certificateTooltips.wildcard} />

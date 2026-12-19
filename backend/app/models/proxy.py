@@ -22,7 +22,7 @@ class Certificate(Base):
     subject_cn = Column(String, nullable=True)
     sans = Column(String, nullable=True)
     key_type = Column(String, default="ecdsa-p384")
-    acme_challenge = Column(String, default="dns")  # http, dns
+    acme_challenge = Column(String, default="http")  # http, dns
     acme_ca = Column(String, nullable=True)  # letsencrypt, zerossl, buypass, etc.
     dns_provider = Column(String, nullable=True)
     dns_credentials = Column(JSON, nullable=True)

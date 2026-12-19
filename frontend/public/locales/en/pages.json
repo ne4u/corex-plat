@@ -72,7 +72,20 @@
     "configRevertedSuccessfully": "Config reverted successfully.",
     "configRevertFailed": "Config Revert Failed",
     "revertFailed": "Revert failed",
-    "noServerData": "No server data available."
+    "noServerData": "No server data available.",
+    "firstSite": {
+      "title": "Set up your first site",
+      "description": "Create a backend pool and origin server, open HTTP on port 80, apply, then issue a Let's Encrypt certificate and add HTTPS.",
+      "backend": "Create a backend pool",
+      "server": "Add an origin server to the pool",
+      "httpListener": "Create an HTTP listener on port 80",
+      "apply": "Apply the configuration so port 80 can serve the ACME challenge",
+      "certificate": "Create a Let's Encrypt certificate with the HTTP challenge",
+      "issue": "Issue the certificate",
+      "httpsListener": "Create an HTTPS listener on port 443, attach the issued certificate, and select the origin pool as the default backend",
+      "applyHttps": "Apply the configuration again",
+      "go": "Open"
+    }
   },
   "logs": {
     "tabs": {
@@ -769,7 +782,14 @@
     "routingRules": "Routing Rules",
     "routingRulesAdd": "Add Rule",
     "routingRulesEmpty": "No routing rules. Add a listener first, then create a rule.",
+    "routingRulesEmptyWithListener": "No routing rules. Add a rule, or rely on the listener default backend.",
     "routingRulesNoListener": "Add a listener first",
+    "certificateNotIssued": "(not issued)",
+    "issueCertificateFirst": "Issue a certificate before attaching it to a listener.",
+    "forceHttpsPortConflict": "Force HTTPS uses port 80. Delete the existing HTTP listener first, or leave Force HTTPS off.",
+    "errors": {
+      "failedToSave": "Failed to save listener"
+    },
     "routingRulesTableHeaders": {
       "listener": "Listener"
     }
@@ -865,8 +885,10 @@
       "stickyNotSupportedTcp": "Sticky Sessions are not supported for TCP backends",
       "cookieStickTableNotSupportedTcp": "Cookie-based stick tables are not supported for TCP backends",
       "failedToSaveBackend": "Failed to save backend",
-      "upstreamTlsVerificationRequired": "Required upstream verification needs both a CA certificate and an SNI/verification hostname."
+      "upstreamTlsVerificationRequired": "Required upstream verification needs both a CA certificate and an SNI/verification hostname.",
+      "poolRequired": "Select a backend pool before saving the server."
     },
+    "emptyHint": "Create a backend pool, then add at least one origin server.",
     "serverManager": {
       "title": "Manage Servers - {{name}}",
       "addServer": "Add Server",
@@ -1295,6 +1317,7 @@
       "challenge": "Challenge",
       "challengeHttp": "HTTP",
       "challengeDns": "DNS",
+      "challengeHttpHelp": "HTTP-01 needs an applied plaintext listener on port 80 for this domain.",
       "dnsProvider": "DNS Provider",
       "dnsProviderSelect": "Select provider...",
       "wildcard": "Wildcard",
@@ -1350,7 +1373,8 @@
       "failedToQueueIssueTask": "Failed to queue issue task",
       "taskCancelled": "Task cancelled by user.",
       "queuedForBackgroundProcessing": "Queued for background processing",
-      "timedOut": "Timed out waiting for task completion. The task may still be running in the background — reload the page to check."
+      "timedOut": "Timed out waiting for task completion. The task may still be running in the background — reload the page to check.",
+      "failedToSave": "Failed to save certificate"
     },
     "tooltips": {
       "name": "Display name for this certificate record.",
