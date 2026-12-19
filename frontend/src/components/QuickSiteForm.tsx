@@ -2,7 +2,7 @@ import { useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { CheckCircle, Circle, Loader2, XCircle } from 'lucide-react'
-import { getErrorDetail } from '../services/api'
+import { getConfigStatus, getErrorDetail } from '../services/api'
 import {
   buildSteps, newContext, runSteps, validateInput,
 } from '../pages/quickSite'
@@ -34,6 +34,7 @@ export default function QuickSiteForm({ existing, onDone, onCancel }: QuickSiteF
   const [stepList, setStepList] = useState<StepKey[]>([])
   const [statuses, setStatuses] = useState<Partial<Record<StepKey, StepStatus>>>({})
   const [failure, setFailure] = useState('')
+  const [checking, setChecking] = useState(false)
   const stepsRef = useRef<QuickSiteStep[]>([])
   const ctxRef = useRef<QuickSiteContext>(newContext())
 
@@ -55,12 +56,17 @@ export default function QuickSiteForm({ existing, onDone, onCancel }: QuickSiteF
     setPhase('failed')
   }
 
-  const handleSubmit = (e: FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
     const input = {
       name, domain, originAddress, originPort: Number(originPort), https, email,
     }
-    const found = validateInput(input, existing)
+    setChecking(true)
+    const unapplied = await getConfigStatus()
+      .then((r) => Boolean(r.data?.unapplied))
+      .catch(() => Boolean(existing.unapplied))
+    setChecking(false)
+    const found = validateInput(input, { ...existing, unapplied })
     setErrors(found)
     if (Object.keys(found).length > 0) return
     ctxRef.current = newContext()
@@ -148,7 +154,10 @@ export default function QuickSiteForm({ existing, onDone, onCancel }: QuickSiteF
           {fieldError('email')}
         </div>
       )}
-      <button type="submit" className="btn-primary">{t('pages:dashboard.quickSite.submit')}</button>
+      {errors.form && (
+        <p className="text-sm text-red-400" role="alert">{t(`pages:dashboard.quickSite.errors.${errors.form}`)}</p>
+      )}
+      <button type="submit" className="btn-primary" disabled={checking}>{t('pages:dashboard.quickSite.submit')}</button>
     </form>
   )
 }

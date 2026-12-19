@@ -2,7 +2,7 @@
 import { vi } from 'vitest'
 import * as api from '../../services/api'
 import {
-  buildSteps, newContext, runSteps, validateInput, waitForTask,
+  buildSteps, certCoversDomain, newContext, runSteps, validateInput, waitForTask,
 } from '../quickSite'
 import type { ExistingState, QuickSiteInput } from '../quickSite'
 
@@ -97,6 +97,52 @@ describe('quickSite steps', () => {
     expect(api.backendRules.create).toHaveBeenNthCalledWith(2, expect.objectContaining({ listener_id: 6 }))
   })
 
+  test('host rules on a reused listener evaluate before its existing catch-all', async () => {
+    const existing: ExistingState = {
+      backends: [{ id: 1, name: 'web', servers: [{ id: 1 }] }],
+      listeners: [{ id: 5, bind_port: 80, ssl_enabled: false, enabled: true, default_backend_id: 1 }],
+      certs: [],
+      rules: [
+        { id: 1, listener_id: 5, backend_id: 1, priority: 1, condition_type: 'path', operator: 'beg', value: '/' },
+        { id: 2, listener_id: 5, backend_id: 1, priority: 2, condition_type: 'path', operator: 'beg', value: '/api' },
+        { id: 3, listener_id: 99, backend_id: 1, priority: -10, condition_type: 'path', operator: 'beg', value: '/' },
+      ],
+    }
+    await runAll(buildSteps({ ...input, https: false }, existing, fast))
+    expect(api.backendRules.create).toHaveBeenCalledWith(expect.objectContaining({ listener_id: 5, priority: 0 }))
+  })
+
+  test('reuses a shared TLS listener whose certificate already covers the domain', async () => {
+    const existing: ExistingState = {
+      backends: [{ id: 1, name: 'web', servers: [{ id: 1 }] }],
+      listeners: [
+        { id: 5, bind_port: 80, ssl_enabled: false, enabled: true },
+        { id: 6, bind_port: 443, ssl_enabled: true, enabled: true, certificate_ids: [7] },
+      ],
+      certs: [{ id: 7, domain: 'example.com', is_wildcard: true, not_after: '2030-01-01T00:00:00Z' }],
+      rules: [],
+    }
+    expect(validateInput(input, existing)).toEqual({})
+    const steps = buildSteps(input, existing, fast)
+    expect(steps.map((s) => s.key)).toEqual(['pool', 'httpRule', 'httpsRule', 'applyFinal'])
+    await runAll(steps)
+    expect(api.certificates.create).not.toHaveBeenCalled()
+    expect(api.listeners.update).not.toHaveBeenCalled()
+  })
+
+  test('never adds rules to a redirect-only port 80 listener', () => {
+    const existing: ExistingState = {
+      backends: [],
+      listeners: [{ id: 5, bind_port: 80, ssl_enabled: false, force_https: true, enabled: true }],
+      certs: [],
+      rules: [],
+    }
+    expect(buildSteps(input, existing, fast).map((s) => s.key)).toEqual([
+      'pool', 'applyHttp', 'certificate', 'issue', 'httpsListener', 'applyFinal',
+    ])
+    expect(validateInput({ ...input, https: false }, existing).https).toBe('httpsRequired')
+  })
+
   test('retry resumes after a failed issue step without creating a second pool', async () => {
     ;(api.getTask as any)
       .mockImplementationOnce(() => Promise.resolve({ data: { status: 'success' } })) // apply 1
@@ -154,6 +200,43 @@ describe('validateInput', () => {
     }
     expect(validateInput({ ...input, https: false }, existing).https).toBe('httpsRequired')
     expect(validateInput(input, existing).https).toBeUndefined()
+  })
+
+  test('blocks setup while other configuration changes are unapplied', () => {
+    expect(validateInput(input, { ...empty, unapplied: true }).form).toBe('pendingChanges')
+  })
+
+  test('rejects a domain that already has a host rule on the reused listener', () => {
+    const existing = {
+      ...empty,
+      listeners: [{ id: 5, bind_port: 80, ssl_enabled: false, enabled: true }],
+      rules: [{
+        id: 1, listener_id: 5, priority: 1, condition_type: 'path', operator: 'beg', value: '/',
+        conditions: [{ condition_type: 'host', operator: 'eq', value: 'APP.example.com' }],
+      }],
+    }
+    expect(validateInput(input, existing).domain).toBe('domainRouted')
+  })
+
+  test('rejects a second HTTPS domain on a listener serving another certificate', () => {
+    const existing = {
+      ...empty,
+      listeners: [{ id: 6, bind_port: 443, ssl_enabled: true, enabled: true, certificate_ids: [7] }],
+      certs: [{ id: 7, domain: 'shop.example.com', sans: 'shop.example.com', not_after: '2030-01-01T00:00:00Z' }],
+    }
+    expect(validateInput(input, existing).domain).toBe('sharedTlsUnsupported')
+    expect(validateInput({ ...input, https: false }, existing).domain).toBeUndefined()
+  })
+})
+
+describe('certCoversDomain', () => {
+  test('matches exact names, SANs and single-label wildcards', () => {
+    expect(certCoversDomain({ domain: 'app.example.com' }, 'app.example.com')).toBe(true)
+    expect(certCoversDomain({ domain: 'x.com', sans: 'x.com, app.example.com' }, 'app.example.com')).toBe(true)
+    expect(certCoversDomain({ domain: 'example.com', is_wildcard: true }, 'app.example.com')).toBe(true)
+    expect(certCoversDomain({ domain: 'example.com', is_wildcard: true }, 'a.b.example.com')).toBe(false)
+    expect(certCoversDomain({ domain: 'example.com', is_wildcard: true }, 'example.com')).toBe(true)
+    expect(certCoversDomain({ domain: 'shop.example.com' }, 'app.example.com')).toBe(false)
   })
 })
 

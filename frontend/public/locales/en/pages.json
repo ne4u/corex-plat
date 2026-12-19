@@ -122,7 +122,10 @@
         "originInvalid": "Enter a hostname or IP address without a scheme or path.",
         "portInvalid": "Enter a port from 1 to 65535.",
         "emailInvalid": "Enter a valid email address.",
-        "httpsRequired": "Port 80 is already used to redirect to HTTPS, so this site needs HTTPS enabled."
+        "httpsRequired": "Port 80 is already used to redirect to HTTPS, so this site needs HTTPS enabled.",
+        "domainRouted": "This domain already has a routing rule on the existing listener.",
+        "sharedTlsUnsupported": "The HTTPS listener on port 443 already serves a certificate for another domain and can't choose certificates per domain yet. Use a domain that certificate covers, turn off HTTPS, or configure this site manually.",
+        "pendingChanges": "There are unapplied configuration changes. Apply or revert them first so Quick site setup only publishes this site."
       }
     }
   },

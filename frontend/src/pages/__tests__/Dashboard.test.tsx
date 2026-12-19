@@ -115,6 +115,18 @@ describe('Dashboard', () => {
     expect(screen.queryByRole('button', { name: /Quick site setup/ })).not.toBeInTheDocument()
   })
 
+  test('blocks quick site setup before any writes when changes are unapplied', async () => {
+    renderDashboard()
+    await screen.findByLabelText('Site name')
+    ;(api.getConfigStatus as any).mockImplementationOnce(() => Promise.resolve({ data: { unapplied: true } }))
+    fireEvent.change(screen.getByLabelText('Site name'), { target: { value: 'web' } })
+    fireEvent.change(screen.getByLabelText('Domain'), { target: { value: 'app.example.com' } })
+    fireEvent.change(screen.getByLabelText('Origin address'), { target: { value: '10.0.0.1' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Set up site' }))
+    expect(await screen.findByText(/unapplied configuration changes/)).toBeInTheDocument()
+    expect(screen.queryByTestId('quick-site-progress')).not.toBeInTheDocument()
+  })
+
   test('collapses into a Quick site setup button that opens a modal once a site is configured', async () => {
     ;(api.backends.list as any).mockImplementationOnce(() => Promise.resolve({
       data: [{ id: 1, name: 'web', servers: [{ id: 1, name: 'web-origin', address: '10.0.0.1', port: 80 }] }],

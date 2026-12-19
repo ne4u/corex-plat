@@ -23,6 +23,8 @@ export interface ExistingState {
   listeners: any[]
   certs: any[]
   rules: any[]
+  /** Configuration changes saved but not yet applied. */
+  unapplied?: boolean
 }
 
 export type StepKey =
@@ -74,10 +76,58 @@ function isHttpMode(listener: any): boolean {
   return (listener?.mode ?? 'http') === 'http'
 }
 
+/** Plaintext Force HTTPS rows only redirect; they never evaluate routing rules. */
+function isRedirectOnly(listener: any): boolean {
+  return Boolean(listener?.force_https) && !listener?.ssl_enabled
+}
+
 export function findListener(list: any[], port: number, tls: boolean): any | undefined {
   return list.find((l) => (
-    enabled(l) && isHttpMode(l) && Number(l.bind_port) === port && Boolean(l.ssl_enabled) === tls
+    enabled(l) && isHttpMode(l) && !isRedirectOnly(l)
+    && Number(l.bind_port) === port && Boolean(l.ssl_enabled) === tls
   ))
+}
+
+function certNames(cert: any): string[] {
+  const names = [cert.domain, cert.subject_cn, ...String(cert.sans || '').split(',')]
+    .map((n) => String(n || '').trim().toLowerCase())
+    .filter(Boolean)
+  if (cert.is_wildcard && cert.domain) names.push(`*.${String(cert.domain).toLowerCase()}`)
+  return names
+}
+
+export function certCoversDomain(cert: any, domain: string): boolean {
+  return certNames(cert).some((name) => (
+    name === domain
+    || (name.startsWith('*.') && domain.endsWith(name.slice(1)) && !domain.slice(0, -(name.length - 1)).includes('.'))
+  ))
+}
+
+/** Issued certificates the listener presents today. */
+function servedCerts(listener: any, certs: any[]): any[] {
+  const ids = new Set(certificateIds(listener))
+  return certs.filter((c) => ids.has(c.id) && c.not_after)
+}
+
+function ruleHostValues(rule: any): string[] {
+  const conds = [rule, ...(Array.isArray(rule.conditions) ? rule.conditions : [])]
+  return conds
+    .filter((c) => c?.condition_type === 'host' && c?.operator === 'eq' && c?.value)
+    .map((c) => String(c.value).trim().toLowerCase())
+}
+
+function listenerRules(listener: any, rules: any[]): any[] {
+  return rules.filter((r) => r.listener_id === listener.id && r.enabled !== false)
+}
+
+function routesDomain(listener: any, rules: any[], domain: string): boolean {
+  return listenerRules(listener, rules).some((r) => ruleHostValues(r).includes(domain))
+}
+
+/** A priority that evaluates before every existing rule on the listener (first match wins). */
+function leadingPriority(listener: any, rules: any[]): number {
+  const priorities = listenerRules(listener, rules).map((r) => Number(r.priority) || 0)
+  return priorities.length ? Math.min(...priorities) - 1 : 1
 }
 
 /** Returns an error key (under dashboard.quickSite.errors) per invalid field. */
@@ -112,6 +162,24 @@ export function validateInput(input: QuickSiteInput, existing: ExistingState): R
   ) {
     errors.https = 'httpsRequired'
   }
+
+  if (!errors.domain && domain) {
+    const plain = findListener(existing.listeners, 80, false)
+    const tls = input.https ? findListener(existing.listeners, 443, true) : undefined
+    if ((plain && routesDomain(plain, existing.rules, domain)) || (tls && routesDomain(tls, existing.rules, domain))) {
+      errors.domain = 'domainRouted'
+    } else if (tls) {
+      // One TLS context per listener: certificates of the same key type
+      // replace each other instead of being selected by SNI, so a shared
+      // listener can only take a domain an existing certificate covers.
+      const served = servedCerts(tls, existing.certs)
+      if (served.length > 0 && !served.some((c) => certCoversDomain(c, domain))) {
+        errors.domain = 'sharedTlsUnsupported'
+      }
+    }
+  }
+
+  if (existing.unapplied) errors.form = 'pendingChanges'
   return errors
 }
 
@@ -141,11 +209,11 @@ export function buildSteps(
   const tls = findListener(existing.listeners, 443, true)
   const port80Covered = hasHttpChallengeListener(existing.listeners)
 
-  const hostRule = (listenerId: number, ctx: QuickSiteContext, suffix: string) => backendRules.create({
-    listener_id: listenerId,
+  const hostRule = (listener: any, ctx: QuickSiteContext, suffix: string) => backendRules.create({
+    listener_id: listener.id,
     backend_id: ctx.backendId,
     name: `${slug}-${suffix}`,
-    priority: 100,
+    priority: leadingPriority(listener, existing.rules),
     condition_type: 'host',
     operator: 'eq',
     value: domain,
@@ -172,7 +240,7 @@ export function buildSteps(
   ]
 
   if (plain) {
-    steps.push({ key: 'httpRule', run: async (ctx) => { await hostRule(plain.id, ctx, 'http') } })
+    steps.push({ key: 'httpRule', run: async (ctx) => { await hostRule(plain, ctx, 'http') } })
   } else if (!port80Covered) {
     steps.push({
       key: 'httpListener',
@@ -190,6 +258,12 @@ export function buildSteps(
   }
 
   if (!input.https) {
+    steps.push({ key: 'applyFinal', run: apply })
+    return steps
+  }
+
+  if (tls && servedCerts(tls, existing.certs).some((c) => certCoversDomain(c, domain))) {
+    steps.push({ key: 'httpsRule', run: async (ctx) => { await hostRule(tls, ctx, 'https') } })
     steps.push({ key: 'applyFinal', run: apply })
     return steps
   }
@@ -232,7 +306,7 @@ export function buildSteps(
         await listeners.update(tls.id, { certificate_ids: ids })
       },
     })
-    steps.push({ key: 'httpsRule', run: async (ctx) => { await hostRule(tls.id, ctx, 'https') } })
+    steps.push({ key: 'httpsRule', run: async (ctx) => { await hostRule(tls, ctx, 'https') } })
   } else {
     steps.push({
       key: 'httpsListener',

@@ -57,6 +57,7 @@ export function hasConfiguredSite(listeners: any[], backends: any[], rules: any[
   if (!applied) return false
   return listeners.some((listener) => {
     if (!enabled(listener)) return false
+    if (listener.force_https && !listener.ssl_enabled) return false
     const port = Number(listener.bind_port)
     const entry = listener.ssl_enabled ? port === 443 : port === 80
     return entry && routesToOrigin(listener, backends, rules)
