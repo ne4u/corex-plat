@@ -76,5 +76,5 @@ codegen-units = 1
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
 corex-jwks = { path = "../crates/corex-jwks", features = ["test-util"] }
-jsonwebtoken = { version = "10", default-features = false, features = ["aws_lc_rs", "use_pem"] }
+jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs", "use_pem"] }
 indexmap = "2"
