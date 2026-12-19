@@ -115,7 +115,7 @@ dependencies = [
 name = "corex-jwks"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "corex-ssrf",
  "jsonwebtoken",
  "parking_lot",
