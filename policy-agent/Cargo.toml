@@ -45,7 +45,7 @@ arc-swap = "1"
 # API Armor vendored crates (ported from corex_manager's haproxy/api-armor — the Lua binding
 # was stripped; pure Rust logic only).
 sha2 = "0.11"
-hmac = "0.12"
+hmac = "0.13"
 base64 = "0.23"
 aes-gcm = "0.11.1"
 flate2 = "1.1.11"

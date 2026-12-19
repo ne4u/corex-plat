@@ -2331,12 +2331,12 @@ mod tests {
 
     fn signed_jwt(payload: &str) -> String {
         use base64::Engine as _;
-        use hmac::{Hmac, Mac};
+        use hmac::{Hmac, KeyInit, Mac};
         use sha2::Sha256;
         let header = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(r#"{"alg":"HS256","typ":"JWT"}"#);
         let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(payload);
         let input = format!("{header}.{payload}");
-        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(b"jwt-secret").unwrap();
+        let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(b"jwt-secret").unwrap();
         mac.update(input.as_bytes());
         let sig = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes());
         format!("{input}.{sig}")
