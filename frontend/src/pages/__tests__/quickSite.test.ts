@@ -341,8 +341,35 @@ describe('validateInput', () => {
   })
 
   test('rejects a pool name that already exists', () => {
-    const existing = { ...empty, backends: [{ id: 1, name: 'my-site' }] }
+    const existing = {
+      ...empty,
+      backends: [{ id: 1, name: 'my-site' }],
+      rules: [{
+        id: 1, listener_id: 5, backend_id: 1, priority: 1,
+        condition_type: 'host', operator: 'eq', value: 'other.example.com',
+      }],
+    }
     expect(validateInput(input, existing).name).toBe('nameTaken')
+  })
+
+  test('allows resubmitting a half-finished run that already created the pool', async () => {
+    const existing: ExistingState = {
+      backends: [{ id: 10, name: 'my-site', servers: [{ id: 1 }] }],
+      listeners: [
+        { id: 5, bind_port: 80, ssl_enabled: false, enabled: true, default_backend_id: 10 },
+      ],
+      certs: [],
+      rules: [{
+        id: 11, listener_id: 5, backend_id: 10, priority: 1,
+        condition_type: 'host', operator: 'eq', value: 'app.example.com',
+      }],
+    }
+    expect(validateInput(input, existing)).toEqual({})
+    const steps = buildSteps(input, existing, fast)
+    expect(await runAll(steps)).toEqual({ ok: true })
+    expect(api.backends.create).not.toHaveBeenCalled()
+    expect(api.backendRules.create).not.toHaveBeenCalled()
+    expect(api.certificates.create).toHaveBeenCalled()
   })
 
   test('requires HTTPS when port 80 is only a Force HTTPS companion', () => {

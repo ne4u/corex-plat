@@ -16,12 +16,13 @@ interface QuickSiteFormProps {
   onDone: () => void
   /** Called when the user gives up after a failure; created objects remain. */
   onCancel?: () => void
+  onPhaseChange?: (phase: Phase) => void
 }
 
 type Phase = 'idle' | 'running' | 'failed'
 type StepStatus = 'pending' | 'running' | 'done' | 'failed'
 
-export default function QuickSiteForm({ existing, onDone, onCancel }: QuickSiteFormProps) {
+export default function QuickSiteForm({ existing, onDone, onCancel, onPhaseChange }: QuickSiteFormProps) {
   const { t } = useTranslation(['pages', 'common'])
   const [name, setName] = useState('')
   const [domain, setDomain] = useState('')
@@ -40,8 +41,13 @@ export default function QuickSiteForm({ existing, onDone, onCancel }: QuickSiteF
 
   const setStatus = (key: StepKey, status: StepStatus) => setStatuses((prev) => ({ ...prev, [key]: status }))
 
+  const updatePhase = (next: Phase) => {
+    setPhase(next)
+    onPhaseChange?.(next)
+  }
+
   const execute = async () => {
-    setPhase('running')
+    updatePhase('running')
     setFailure('')
     const result = await runSteps(stepsRef.current, ctxRef.current, {
       onStart: (key) => setStatus(key, 'running'),
@@ -53,7 +59,7 @@ export default function QuickSiteForm({ existing, onDone, onCancel }: QuickSiteF
       return
     }
     setFailure(getErrorDetail(result.error, t('pages:dashboard.quickSite.stepFailed')))
-    setPhase('failed')
+    updatePhase('failed')
   }
 
   const handleSubmit = async (e: FormEvent) => {
@@ -106,7 +112,7 @@ export default function QuickSiteForm({ existing, onDone, onCancel }: QuickSiteF
               <button type="button" className="btn-primary" onClick={() => void execute()}>
                 {t('pages:dashboard.quickSite.retry')}
               </button>
-              <button type="button" className="btn-secondary" onClick={() => onCancel?.()}>
+              <button type="button" className="btn-secondary" onClick={() => { updatePhase('idle'); onCancel?.() }}>
                 {t('pages:dashboard.quickSite.cancel')}
               </button>
             </div>

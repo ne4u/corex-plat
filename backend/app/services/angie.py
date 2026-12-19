@@ -2442,7 +2442,8 @@ def _tls_default_server_names(
         if not n.startswith("*.")
     }
     tokens = [_sni_server_name_token(n) for n in cert_groups[0][0]]
-    if listener_name.lower() not in reserved and listener_name not in tokens:
+    exact = {token.lower() for token in tokens if not token.startswith("~")}
+    if listener_name.lower() not in reserved and listener_name.lower() not in exact:
         tokens.append(listener_name)
     return " ".join(tokens) if tokens else "_"
 
@@ -2580,21 +2581,37 @@ def _listener_cert_groups(listener: Listener, db: Session) -> list[tuple[list[st
             groups.append(target)
         target[2].append((cert, pem, key))
 
-    selected = [
-        (names, _select_group_certificates(group_records))
+    now = datetime.now(UTC).replace(tzinfo=None)
+    prepared: list[tuple[list[str], list[tuple[str, str]], bool]] = [
+        (
+            names,
+            _select_group_certificates(group_records),
+            any(_cert_is_usable(cert, now) for cert, _, _ in group_records),
+        )
         for _, names, group_records in groups
     ]
-    claimed: set[str] = set(selected[0][0])
-    extras: list[tuple[list[str], list[tuple[str, str]]]] = []
-    for names, pairs in selected[1:]:
-        own = [n for n in names if n not in claimed]
+    # An expired first group must not become the default and claim names that a
+    # later valid certificate still covers.
+    if prepared and not prepared[0][2]:
+        usable_idx = next((idx for idx, item in enumerate(prepared) if item[2]), None)
+        if usable_idx is not None:
+            prepared.insert(0, prepared.pop(usable_idx))
+
+    claimed_usable: set[str] = set()
+    kept: list[tuple[list[str], list[tuple[str, str]]]] = []
+    for idx, (names, pairs, usable) in enumerate(prepared):
+        own = names if idx == 0 else [n for n in names if n not in claimed_usable]
+        if usable:
+            claimed_usable.update(names)
+        if idx == 0:
+            kept.append((names, pairs))
+            continue
         if not own:
             continue
-        claimed.update(own)
-        extras.append((own, pairs))
-    if not extras:
-        return [([], selected[0][1])]
-    return [(selected[0][0], selected[0][1]), *extras]
+        kept.append((own, pairs))
+    if len(kept) == 1:
+        return [([], kept[0][1])]
+    return kept
 
 
 def _static_cert_lines(pairs: list[tuple[str, str]]) -> list[str]:

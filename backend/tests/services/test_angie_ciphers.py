@@ -395,6 +395,31 @@ def test_wildcard_server_name_does_not_match_deeper_labels(db, tmp_path):
     assert "server_name  *.example.com;" not in cfg
 
 
+def test_expired_multi_san_cert_does_not_hide_later_valid_cert(db, tmp_path):
+    now = datetime.now(UTC)
+    expired = _real_listener_cert(
+        db, tmp_path, "expired-combo", "shop.example.com, blog.example.com",
+        not_before=now - timedelta(days=40),
+        not_after=now - timedelta(days=1),
+    )
+    valid = _real_listener_cert(db, tmp_path, "valid-blog", "blog.example.com")
+    backend = make_backend(db)
+    make_server(db, backend.id)
+    listener = make_listener(db, backend=backend, ssl_enabled=True, bind_port=443)
+    listener.certificate_ids = [expired.id, valid.id]
+    db.flush()
+
+    cfg = angie.generate_config(db)
+    blocks = [b for b in _server_blocks(cfg) if f"status_zone  {listener.name};" in b]
+    assert len(blocks) == 2
+    primary, shop_block = blocks
+    assert f"ssl_certificate      {valid.cert_path};" in primary
+    assert "server_name  blog.example.com " + listener.name + ";" in primary
+    assert expired.cert_path not in primary
+    assert "server_name  shop.example.com;" in shop_block
+    assert f"ssl_certificate      {expired.cert_path};" in shop_block
+
+
 def test_duplicate_algorithm_keeps_valid_certificate(db, tmp_path):
     now = datetime.now(UTC)
     valid = _real_listener_cert(db, tmp_path, "valid-shop", "shop.example.com")

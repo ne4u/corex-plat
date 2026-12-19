@@ -206,15 +206,42 @@ function routesDomain(listener: any, rules: any[], domain: string): boolean {
   return listenerRules(listener, rules).some((r) => ruleHostValues(r).includes(domain))
 }
 
+function routesDomainToBackend(listener: any, rules: any[], domain: string, backendId: number): boolean {
+  return listenerRules(listener, rules).some((r) => (
+    Number(r.backend_id) === Number(backendId) && ruleHostValues(r).includes(domain)
+  ))
+}
+
+/** Resume a half-finished wizard run that already created this pool. */
+export function resumePool(existing: ExistingState, slug: string, domain: string): any | undefined {
+  const pool = existing.backends.find((b) => b.name === slug)
+  if (!pool || !domain) return undefined
+  const routedHere = existing.listeners.some((listener) => (
+    routesDomainToBackend(listener, existing.rules, domain, pool.id)
+  ))
+  const certHere = existing.certs.some((c) => (
+    (c.domain === domain || c.name === domain) && (!c.sans || certCoversDomain(c, domain))
+  ))
+  const poolUnused = !existing.rules.some((r) => Number(r.backend_id) === Number(pool.id))
+  return (routedHere || certHere || poolUnused) ? pool : undefined
+}
+
+function reusableCertificate(existing: ExistingState, domain: string): any | undefined {
+  return existing.certs.find((c) => (
+    c.domain === domain && c.not_after && certCoversDomain(c, domain) && isCurrentlyValid(c)
+  )) || existing.certs.find((c) => c.name === domain || c.domain === domain)
+}
+
 /** Returns an error key (under dashboard.quickSite.errors) per invalid field. */
 export function validateInput(input: QuickSiteInput, existing: ExistingState): Record<string, string> {
   const errors: Record<string, string> = {}
   const slug = slugify(input.name)
+  const domain = input.domain.trim().toLowerCase()
+  const resumed = slug && domain ? resumePool(existing, slug, domain) : undefined
   if (!input.name.trim()) errors.name = 'nameRequired'
   else if (!slug) errors.name = 'nameInvalid'
-  else if (existing.backends.some((b) => b.name === slug)) errors.name = 'nameTaken'
+  else if (existing.backends.some((b) => b.name === slug) && !resumed) errors.name = 'nameTaken'
 
-  const domain = input.domain.trim().toLowerCase()
   if (!domain) errors.domain = 'domainRequired'
   else if (!DOMAIN_RE.test(domain)) errors.domain = 'domainInvalid'
 
@@ -242,7 +269,13 @@ export function validateInput(input: QuickSiteInput, existing: ExistingState): R
   if (!errors.domain && domain) {
     const plain = findListener(existing.listeners, 80, false)
     const tls = input.https ? findListener(existing.listeners, 443, true) : undefined
-    if ((plain && routesDomain(plain, existing.rules, domain)) || (tls && routesDomain(tls, existing.rules, domain))) {
+    const routed = (plain && routesDomain(plain, existing.rules, domain))
+      || (tls && routesDomain(tls, existing.rules, domain))
+    const routedHere = resumed && (
+      (plain && routesDomainToBackend(plain, existing.rules, domain, resumed.id))
+      || (tls && routesDomainToBackend(tls, existing.rules, domain, resumed.id))
+    )
+    if (routed && !routedHere) {
       errors.domain = 'domainRouted'
     } else if (
       tls
@@ -282,8 +315,10 @@ export function buildSteps(
   const plain = findListener(existing.listeners, 80, false)
   const tls = findListener(existing.listeners, 443, true)
   const port80Covered = hasHttpChallengeListener(existing.listeners)
+  const resumed = resumePool(existing, slug, domain)
 
   const hostRule = async (listener: any, ctx: QuickSiteContext, suffix: 'http' | 'https') => {
+    if (ctx.backendId && routesDomainToBackend(listener, existing.rules, domain, ctx.backendId)) return
     const ordered = sortedAllListenerRules(listener, existing.rules)
     const splitAt = ordered.findIndex((r) => r.enabled !== false && mayMatchHost(r, domain))
     const needsReorder = splitAt >= 0 || !hasCleanPriorities(ordered)
@@ -323,6 +358,10 @@ export function buildSteps(
     {
       key: 'pool',
       run: async (ctx) => {
+        if (resumed) {
+          ctx.backendId = resumed.id
+          return
+        }
         const res = await backends.create({
           name: slug,
           servers: [{ name: `${slug}-origin`, address: input.originAddress.trim(), port: Number(input.originPort) }],
@@ -355,6 +394,8 @@ export function buildSteps(
     return steps
   }
 
+  const reusableCert = reusableCertificate(existing, domain)
+
   if (tls && servedCerts(tls, existing.certs).some((c) => certCoversDomain(c, domain))) {
     steps.push({ key: 'httpsRule', run: async (ctx) => { await hostRule(tls, ctx, 'https') } })
     steps.push({ key: 'applyFinal', run: apply })
@@ -365,6 +406,10 @@ export function buildSteps(
   steps.push({
     key: 'certificate',
     run: async (ctx) => {
+      if (reusableCert) {
+        ctx.certId = reusableCert.id
+        return
+      }
       const taken = existing.certs.some((c) => c.name === domain)
       const email = input.email.trim()
       const res = await certificates.create({
@@ -382,6 +427,7 @@ export function buildSteps(
   steps.push({
     key: 'issue',
     run: async (ctx) => {
+      if (reusableCert?.not_after) return
       const res = await certificates.issue(ctx.certId as number)
       const taskId = res.data?.task_id
       if (taskId) await waitForTask(taskId, { timeoutMs: ISSUE_TIMEOUT_MS, ...wait })
@@ -396,6 +442,7 @@ export function buildSteps(
       key: 'httpsAttach',
       run: async (ctx) => {
         const ids = Array.from(new Set([...certificateIds(tls), ctx.certId as number]))
+        if (certificateIds(tls).includes(ctx.certId as number)) return
         await listeners.update(tls.id, {
           certificate_ids: ids,
           ...(!tls.certificate_id ? { certificate_id: ids[0] } : {}),
