@@ -2442,10 +2442,22 @@ def _tls_default_server_names(
         if not n.startswith("*.")
     }
     tokens = [_sni_server_name_token(n) for n in cert_groups[0][0]]
-    exact = {token.lower() for token in tokens if not token.startswith("~")}
-    if listener_name.lower() not in reserved and listener_name.lower() not in exact:
+    seen_lower = {t.lower() for t in tokens}
+    if listener_name.lower() not in reserved and listener_name.lower() not in seen_lower:
         tokens.append(listener_name)
     return " ".join(tokens) if tokens else "_"
+
+
+def _sni_name_covers(pattern: str, candidate: str) -> bool:
+    """True when SAN *pattern* covers *candidate* (exact or single-label wildcard)."""
+    if pattern == candidate:
+        return True
+    if pattern.startswith("*.") and not candidate.startswith("*."):
+        suffix = pattern[1:]  # ".example.com"
+        if candidate.endswith(suffix):
+            label = candidate[: -len(suffix)]
+            return bool(label) and "." not in label
+    return False
 
 
 def _naive_utc(value: datetime | None) -> datetime | None:
@@ -2530,6 +2542,7 @@ def _leaf_key_algorithm(cert: Any, pem_path: str, key_path: str) -> str:
 
 def _select_group_certificates(
     records: list[tuple[Any, str, str]],
+    now: datetime | None = None,
 ) -> list[tuple[str, str]]:
     """Keep at most one certificate per leaf key algorithm in a SAN group.
 
@@ -2538,7 +2551,8 @@ def _select_group_certificates(
     currently usable certificate, then the later expiry, then the later
     attachment.
     """
-    now = datetime.now(UTC).replace(tzinfo=None)
+    if now is None:
+        now = datetime.now(UTC).replace(tzinfo=None)
     chosen: dict[str, tuple[tuple[int, datetime, int], str, str]] = {}
     order: list[str] = []
     for idx, (cert, pem, key) in enumerate(records):
@@ -2559,8 +2573,9 @@ def _listener_cert_groups(listener: Listener, db: Session) -> list[tuple[list[st
     One server{} block loads several static certificates only to pick by key
     algorithm (RSA + ECDSA for the same names); a second certificate of the
     same algorithm replaces the first. Certificates for different names are
-    therefore split into SNI-selected server blocks. The first group is the
-    listener's default server and keeps every certificate without SANs.
+    therefore split into SNI-selected server blocks. Usable certificates claim
+    hostnames ahead of expired ones so an earlier expired certificate never
+    shadows a valid certificate attached later.
     """
     certs = _cert_paths(listener, db)
     if len(certs) <= 1:
@@ -2569,49 +2584,79 @@ def _listener_cert_groups(listener: Listener, db: Session) -> list[tuple[list[st
     if [(pem, key) for _, pem, key in records] != certs:
         return [([], certs)]
 
+    now = datetime.now(UTC).replace(tzinfo=None)
+    sanless_records: list[tuple[Any, str, str]] = []
     groups: list[tuple[frozenset[str], list[str], list[tuple[Any, str, str]]]] = []
     for cert, pem, key in records:
         names = _cert_sni_names(cert)
+        if not names:
+            sanless_records.append((cert, pem, key))
+            continue
         group_key = frozenset(names)
         target = next((g for g in groups if g[0] == group_key), None)
-        if target is None and (not names) and groups:
-            target = groups[0]
         if target is None:
             target = (group_key, names, [])
             groups.append(target)
         target[2].append((cert, pem, key))
 
-    now = datetime.now(UTC).replace(tzinfo=None)
-    prepared: list[tuple[list[str], list[tuple[str, str]], bool]] = [
+    if not groups:
+        return [([], _select_group_certificates(sanless_records, now=now))]
+
+    evaluated = [
         (
             names,
-            _select_group_certificates(group_records),
+            group_records,
             any(_cert_is_usable(cert, now) for cert, _, _ in group_records),
         )
         for _, names, group_records in groups
     ]
-    # An expired first group must not become the default and claim names that a
-    # later valid certificate still covers.
-    if prepared and not prepared[0][2]:
-        usable_idx = next((idx for idx, item in enumerate(prepared) if item[2]), None)
-        if usable_idx is not None:
-            prepared.insert(0, prepared.pop(usable_idx))
-
-    claimed_usable: set[str] = set()
-    kept: list[tuple[list[str], list[tuple[str, str]]]] = []
-    for idx, (names, pairs, usable) in enumerate(prepared):
-        own = names if idx == 0 else [n for n in names if n not in claimed_usable]
-        if usable:
-            claimed_usable.update(names)
-        if idx == 0:
-            kept.append((names, pairs))
+    usable_claimed: list[str] = []
+    claimed: set[str] = set()
+    usable_surviving: list[tuple[list[str], list[tuple[Any, str, str]]]] = []
+    for names, group_records, usable in evaluated:
+        if not usable:
             continue
+        own = [n for n in names if n not in claimed]
         if not own:
             continue
-        kept.append((own, pairs))
-    if len(kept) == 1:
-        return [([], kept[0][1])]
-    return kept
+        claimed.update(own)
+        usable_claimed.extend(own)
+        usable_surviving.append((own, group_records))
+
+    unusable_surviving: list[tuple[list[str], list[tuple[Any, str, str]]]] = []
+    for names, group_records, usable in evaluated:
+        if usable:
+            continue
+        own = [
+            n for n in names
+            if n not in claimed and not any(_sni_name_covers(u, n) for u in usable_claimed)
+        ]
+        if not own:
+            continue
+        claimed.update(own)
+        unusable_surviving.append((own, group_records))
+
+    surviving_records = [*usable_surviving, *unusable_surviving]
+    if sanless_records:
+        sanless_usable = [r for r in sanless_records if _cert_is_usable(r[0], now)]
+        extra_default = sanless_usable if usable_surviving else sanless_records
+        if extra_default:
+            # If the first attached cert had no SANs and is usable, keep it as
+            # the fallback default server; otherwise merge into default group.
+            first_had_no_sans = not _cert_sni_names(records[0][0])
+            if first_had_no_sans and (sanless_usable or not usable_surviving):
+                surviving_records = [([], extra_default), *surviving_records]
+            else:
+                d_names, d_recs = surviving_records[0]
+                surviving_records[0] = (d_names, [*d_recs, *extra_default])
+
+    surviving = [
+        (own, _select_group_certificates(group_records, now=now))
+        for own, group_records in surviving_records
+    ]
+    if len(surviving) == 1:
+        return [([], surviving[0][1])]
+    return surviving
 
 
 def _static_cert_lines(pairs: list[tuple[str, str]]) -> list[str]:

@@ -341,35 +341,8 @@ describe('validateInput', () => {
   })
 
   test('rejects a pool name that already exists', () => {
-    const existing = {
-      ...empty,
-      backends: [{ id: 1, name: 'my-site' }],
-      rules: [{
-        id: 1, listener_id: 5, backend_id: 1, priority: 1,
-        condition_type: 'host', operator: 'eq', value: 'other.example.com',
-      }],
-    }
+    const existing = { ...empty, backends: [{ id: 1, name: 'my-site' }] }
     expect(validateInput(input, existing).name).toBe('nameTaken')
-  })
-
-  test('allows resubmitting a half-finished run that already created the pool', async () => {
-    const existing: ExistingState = {
-      backends: [{ id: 10, name: 'my-site', servers: [{ id: 1 }] }],
-      listeners: [
-        { id: 5, bind_port: 80, ssl_enabled: false, enabled: true, default_backend_id: 10 },
-      ],
-      certs: [],
-      rules: [{
-        id: 11, listener_id: 5, backend_id: 10, priority: 1,
-        condition_type: 'host', operator: 'eq', value: 'app.example.com',
-      }],
-    }
-    expect(validateInput(input, existing)).toEqual({})
-    const steps = buildSteps(input, existing, fast)
-    expect(await runAll(steps)).toEqual({ ok: true })
-    expect(api.backends.create).not.toHaveBeenCalled()
-    expect(api.backendRules.create).not.toHaveBeenCalled()
-    expect(api.certificates.create).toHaveBeenCalled()
   })
 
   test('requires HTTPS when port 80 is only a Force HTTPS companion', () => {
@@ -395,6 +368,37 @@ describe('validateInput', () => {
       }],
     }
     expect(validateInput(input, existing).domain).toBe('domainRouted')
+  })
+
+  test('resumes a partial run against refreshed state without self-blocking on own objects', async () => {
+    ;(api.getTask as any)
+      .mockImplementationOnce(() => Promise.resolve({ data: { status: 'success' } }))
+      .mockImplementationOnce(() => Promise.resolve({ data: { status: 'failed', error: 'acme failed' } }))
+    const ctx = newContext()
+    const first = await runSteps(buildSteps(input, empty, fast), ctx)
+    expect(first).toMatchObject({ ok: false, failedKey: 'issue' })
+
+    // After loadSetup() refreshes, the newly created pool, port-80 listener
+    // and unissued cert are now present in existing state.
+    const refreshed: ExistingState = {
+      backends: [{ id: 10, name: 'my-site', servers: [{ id: 1 }] }],
+      listeners: [{ id: 20, name: 'http-80', bind_port: 80, ssl_enabled: false, enabled: true, default_backend_id: 10 }],
+      certs: [{ id: 40, name: 'app.example.com', domain: 'app.example.com' }],
+      rules: [],
+      unapplied: false,
+    }
+    expect(validateInput(input, refreshed, ctx)).toEqual({})
+    // Unrelated staged changes after applyHttp still block resuming.
+    expect(validateInput(input, { ...refreshed, unapplied: true }, ctx).form).toBe('pendingChanges')
+
+    const resumedSteps = buildSteps(input, refreshed, fast, ctx)
+    expect(resumedSteps.map((s) => s.key)).toEqual([
+      'pool', 'httpListener', 'applyHttp', 'certificate', 'issue', 'httpsListener', 'applyFinal',
+    ])
+    expect(await runSteps(resumedSteps, ctx)).toEqual({ ok: true })
+    expect(api.backends.create).toHaveBeenCalledTimes(1)
+    expect(api.certificates.create).toHaveBeenCalledTimes(1)
+    expect(api.certificates.issue).toHaveBeenCalledTimes(2)
   })
 })
 

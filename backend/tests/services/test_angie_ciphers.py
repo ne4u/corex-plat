@@ -395,31 +395,6 @@ def test_wildcard_server_name_does_not_match_deeper_labels(db, tmp_path):
     assert "server_name  *.example.com;" not in cfg
 
 
-def test_expired_multi_san_cert_does_not_hide_later_valid_cert(db, tmp_path):
-    now = datetime.now(UTC)
-    expired = _real_listener_cert(
-        db, tmp_path, "expired-combo", "shop.example.com, blog.example.com",
-        not_before=now - timedelta(days=40),
-        not_after=now - timedelta(days=1),
-    )
-    valid = _real_listener_cert(db, tmp_path, "valid-blog", "blog.example.com")
-    backend = make_backend(db)
-    make_server(db, backend.id)
-    listener = make_listener(db, backend=backend, ssl_enabled=True, bind_port=443)
-    listener.certificate_ids = [expired.id, valid.id]
-    db.flush()
-
-    cfg = angie.generate_config(db)
-    blocks = [b for b in _server_blocks(cfg) if f"status_zone  {listener.name};" in b]
-    assert len(blocks) == 2
-    primary, shop_block = blocks
-    assert f"ssl_certificate      {valid.cert_path};" in primary
-    assert "server_name  blog.example.com " + listener.name + ";" in primary
-    assert expired.cert_path not in primary
-    assert "server_name  shop.example.com;" in shop_block
-    assert f"ssl_certificate      {expired.cert_path};" in shop_block
-
-
 def test_duplicate_algorithm_keeps_valid_certificate(db, tmp_path):
     now = datetime.now(UTC)
     valid = _real_listener_cert(db, tmp_path, "valid-shop", "shop.example.com")
@@ -551,3 +526,99 @@ def test_nginx_sni_prefers_exact_san_and_single_label_wildcard(db, tmp_path):
     assert "*.example.com" in wild_peer
     assert "DNS:example.com" in apex_peer
     assert "*.example.com" not in apex_peer
+
+
+def test_expired_multi_san_cert_does_not_hide_later_valid_cert(db, tmp_path):
+    now = datetime.now(UTC)
+    expired_combo = _real_listener_cert(
+        db, tmp_path, "expired-combo", "shop.example.com, blog.example.com",
+        not_before=now - timedelta(days=40),
+        not_after=now - timedelta(days=1),
+    )
+    valid_blog = _real_listener_cert(db, tmp_path, "valid-blog", "blog.example.com")
+    backend = make_backend(db)
+    make_server(db, backend.id)
+    listener = make_listener(db, backend=backend, ssl_enabled=True, bind_port=443)
+    listener.certificate_ids = [expired_combo.id, valid_blog.id]
+    db.flush()
+
+    cfg = angie.generate_config(db)
+    blocks = [b for b in _server_blocks(cfg) if f"status_zone  {listener.name};" in b]
+    assert len(blocks) == 2
+    primary, shop_block = blocks
+    assert f"server_name  blog.example.com {listener.name};" in primary
+    assert f"ssl_certificate      {valid_blog.cert_path};" in primary
+    assert expired_combo.cert_path not in primary
+    assert "server_name  shop.example.com;" in shop_block
+    assert "blog.example.com" not in shop_block
+    assert f"ssl_certificate      {expired_combo.cert_path};" in shop_block
+
+
+def test_expired_exact_cert_does_not_override_valid_wildcard(db, tmp_path):
+    now = datetime.now(UTC)
+    valid_wild = _real_listener_cert(db, tmp_path, "valid-wild", "*.example.com")
+    expired_blog = _real_listener_cert(
+        db, tmp_path, "expired-blog", "blog.example.com",
+        not_before=now - timedelta(days=40),
+        not_after=now - timedelta(days=1),
+    )
+    backend = make_backend(db)
+    make_server(db, backend.id)
+    listener = make_listener(db, backend=backend, ssl_enabled=True, bind_port=443)
+    listener.certificate_ids = [valid_wild.id, expired_blog.id]
+    db.flush()
+
+    cfg = angie.generate_config(db)
+    blocks = [b for b in _server_blocks(cfg) if f"status_zone  {listener.name};" in b]
+    assert len(blocks) == 1
+    assert f"ssl_certificate      {valid_wild.cert_path};" in blocks[0]
+    assert expired_blog.cert_path not in cfg
+
+
+def test_expired_narrow_cert_dropped_when_valid_superset_attached(db, tmp_path):
+    now = datetime.now(UTC)
+    expired_blog = _real_listener_cert(
+        db, tmp_path, "expired-blog", "blog.example.com",
+        not_before=now - timedelta(days=40),
+        not_after=now - timedelta(days=1),
+    )
+    valid_combo = _real_listener_cert(
+        db, tmp_path, "valid-combo", "shop.example.com, blog.example.com")
+    backend = make_backend(db)
+    make_server(db, backend.id)
+    listener = make_listener(db, backend=backend, ssl_enabled=True, bind_port=443)
+    listener.certificate_ids = [expired_blog.id, valid_combo.id]
+    db.flush()
+
+    cfg = angie.generate_config(db)
+    blocks = [b for b in _server_blocks(cfg) if f"status_zone  {listener.name};" in b]
+    assert len(blocks) == 1
+    assert f"ssl_certificate      {valid_combo.cert_path};" in blocks[0]
+    assert expired_blog.cert_path not in cfg
+
+
+def test_secondary_expired_multi_san_cert_does_not_claim_later_valid_san(db, tmp_path):
+    now = datetime.now(UTC)
+    valid_shop = _real_listener_cert(db, tmp_path, "valid-shop", "shop.example.com")
+    expired_combo = _real_listener_cert(
+        db, tmp_path, "expired-combo", "blog.example.com, docs.example.com",
+        not_before=now - timedelta(days=40),
+        not_after=now - timedelta(days=1),
+    )
+    valid_docs = _real_listener_cert(db, tmp_path, "valid-docs", "docs.example.com")
+    backend = make_backend(db)
+    make_server(db, backend.id)
+    listener = make_listener(db, backend=backend, ssl_enabled=True, bind_port=443)
+    listener.certificate_ids = [valid_shop.id, expired_combo.id, valid_docs.id]
+    db.flush()
+
+    cfg = angie.generate_config(db)
+    blocks = [b for b in _server_blocks(cfg) if f"status_zone  {listener.name};" in b]
+    assert len(blocks) == 3
+    primary, docs_block, blog_block = blocks
+    assert f"ssl_certificate      {valid_shop.cert_path};" in primary
+    assert "server_name  docs.example.com;" in docs_block
+    assert f"ssl_certificate      {valid_docs.cert_path};" in docs_block
+    assert "server_name  blog.example.com;" in blog_block
+    assert "docs.example.com" not in blog_block
+    assert f"ssl_certificate      {expired_combo.cert_path};" in blog_block

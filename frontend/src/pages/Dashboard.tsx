@@ -5,7 +5,11 @@ import {
   getStats, applyConfig, previewAllConfigs, getSystemHealth, restartService, cache, metrics,
   backends, listeners, certificates, backendRules, getConfigStatus,
 } from '../services/api'
-import { hasConfiguredSite, hasHttpChallengeListener, hasWorkingHttpsListener } from './firstSite'
+import {
+  hasConfiguredSite, hasHttpChallengeListener, hasWorkingHttpsListener,
+} from './firstSite'
+import { initialQuickSiteSession } from './quickSite'
+import type { QuickSiteSession } from './quickSite'
 import { useNotifications } from '../contexts/NotificationContext'
 import Modal from '../components/Modal'
 import QuickSiteForm from '../components/QuickSiteForm'
@@ -59,8 +63,7 @@ export default function Dashboard() {
   const [restarting, setRestarting] = useState<Record<string, boolean>>({})
   const [setup, setSetup] = useState<{ backends: any[]; listeners: any[]; certs: any[]; rules: any[]; unapplied: boolean } | null>(null)
   const [quickSiteOpen, setQuickSiteOpen] = useState(false)
-  const [quickSitePhase, setQuickSitePhase] = useState<'idle' | 'running' | 'failed'>('idle')
-  const quickSiteLocked = quickSitePhase !== 'idle'
+  const [quickSiteSession, setQuickSiteSession] = useState<QuickSiteSession>(initialQuickSiteSession)
   const { addNotification, trackTask } = useNotifications()
 
   const loadSetup = () => {
@@ -227,10 +230,11 @@ export default function Dashboard() {
   const siteConfigured = setup
     ? hasConfiguredSite(setup.listeners, setup.backends, setup.rules, !setup.unapplied)
     : false
+  const quickSiteRunning = quickSiteSession.phase === 'running'
+  const inlineSessionActive = quickSiteSession.surface === 'inline' && quickSiteSession.phase !== 'idle'
 
   const handleQuickSiteDone = () => {
     setQuickSiteOpen(false)
-    setQuickSitePhase('idle')
     addNotification({
       type: 'success',
       title: t('pages:dashboard.quickSite.button'),
@@ -244,11 +248,11 @@ export default function Dashboard() {
       <div className="flex items-center justify-between">
         <h2 className="text-2xl font-bold flex items-center gap-2"><LayoutDashboard className="h-5 w-5 text-primary" /> {t('pages:dashboard.title')}</h2>
         <div className="flex gap-2">
-          {siteConfigured && (
+          {siteConfigured && !inlineSessionActive && (
             <button onClick={() => setQuickSiteOpen(true)} className="btn-secondary"><WandSparkles className="w-4 h-4 me-2" /> {t('pages:dashboard.quickSite.button')}</button>
           )}
           <button onClick={handlePreview} className="btn-secondary"><Eye className="w-4 h-4 me-2" /> {t('pages:dashboard.preview')}</button>
-          <button onClick={handleApply} disabled={loading} className="btn-primary"><Play className="w-4 h-4 me-2" /> {t('pages:dashboard.applyConfig')}</button>
+          <button onClick={handleApply} disabled={loading || quickSiteRunning} className="btn-primary"><Play className="w-4 h-4 me-2" /> {t('pages:dashboard.applyConfig')}</button>
         </div>
       </div>
 
@@ -270,8 +274,7 @@ export default function Dashboard() {
           { done: hasHttps, label: t('pages:dashboard.firstSite.httpsListener'), to: '/load-balancing?tab=frontends' },
           { done: hasHttps && applied, label: t('pages:dashboard.firstSite.applyHttps'), to: '/' },
         ]
-        const keepInlineRun = quickSiteLocked && !quickSiteOpen
-        if (((siteConfigured && !keepInlineRun) || steps.every((step) => step.done)) && !keepInlineRun) return null
+        if ((siteConfigured || steps.every((step) => step.done)) && !inlineSessionActive) return null
         const next = steps.find((step) => !step.done)
         return (
           <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
@@ -284,9 +287,10 @@ export default function Dashboard() {
             </div>
             <QuickSiteForm
               existing={setup}
+              session={quickSiteSession}
+              onSessionChange={setQuickSiteSession}
               onDone={handleQuickSiteDone}
               onCancel={loadSetup}
-              onPhaseChange={setQuickSitePhase}
             />
             <details className="text-sm">
               <summary className="cursor-pointer text-muted-foreground hover:text-secondary-foreground">
@@ -315,11 +319,10 @@ export default function Dashboard() {
 
       <Modal
         open={quickSiteOpen}
-        showClose={quickSitePhase !== 'running'}
+        showClose={!quickSiteRunning}
         onClose={() => {
-          if (quickSitePhase === 'running') return
+          if (quickSiteRunning) return
           setQuickSiteOpen(false)
-          setQuickSitePhase('idle')
           loadSetup()
         }}
         title={t('pages:dashboard.quickSite.button')}
@@ -327,9 +330,11 @@ export default function Dashboard() {
         {setup && (
           <QuickSiteForm
             existing={setup}
+            surface="modal"
+            session={quickSiteSession}
+            onSessionChange={setQuickSiteSession}
             onDone={handleQuickSiteDone}
-            onCancel={() => { setQuickSiteOpen(false); setQuickSitePhase('idle'); loadSetup() }}
-            onPhaseChange={setQuickSitePhase}
+            onCancel={() => { setQuickSiteOpen(false); loadSetup() }}
           />
         )}
       </Modal>
