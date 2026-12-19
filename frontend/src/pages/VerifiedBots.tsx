@@ -1,11 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { BadgeCheck, Pencil, Trash2 } from 'lucide-react'
+import { BadgeCheck, Pencil, Trash2, WandSparkles } from 'lucide-react'
 import { verifiedBots, securityLists, getErrorDetail } from '../services/api'
 import useApiList from '../hooks/useApiList'
 import Modal from '../components/Modal'
 import MultiValueInput, { MultiValueOption } from '../components/MultiValueInput'
 import { Badge, IconButton } from '../components/ui'
+import BotWizard from '../components/wizard/BotWizard'
 
 type Category = 'search' | 'ai_crawler' | 'ai_agent' | 'monitoring' | 'custom'
 
@@ -56,6 +57,7 @@ export default function VerifiedBots() {
   const [feedOptions, setFeedOptions] = useState<MultiValueOption[]>([])
   const [editing, setEditing] = useState<VerifiedBot | null>(null)
   const [modalOpen, setModalOpen] = useState(false)
+  const [wizardOpen, setWizardOpen] = useState(false)
   const [form, setForm] = useState(emptyForm())
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -199,8 +201,14 @@ export default function VerifiedBots() {
         <h2 className="text-2xl font-bold flex items-center gap-2">
           <BadgeCheck className="h-5 w-5 text-primary" /> {t('pages:verifiedBots.title')}
         </h2>
-        <button onClick={openAdd} className="btn-primary">{t('pages:verifiedBots.addBot')}</button>
+        <div className="flex gap-2">
+          <button onClick={() => setWizardOpen(true)} className="btn-secondary flex items-center gap-1">
+            <WandSparkles className="h-4 w-4" /> {t('pages:wizards.common.launch')}
+          </button>
+          <button onClick={openAdd} className="btn-primary">{t('pages:verifiedBots.addBot')}</button>
+        </div>
       </div>
+      {wizardOpen && <BotWizard onClose={() => setWizardOpen(false)} onDone={reload} />}
       <p className="text-sm text-muted-foreground">{t('pages:verifiedBots.description')}</p>
       {error && <div className="text-sm text-red-400">{error}</div>}
       {notice && <div className="text-sm text-amber-400">{notice}</div>}

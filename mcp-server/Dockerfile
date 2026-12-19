@@ -12,6 +12,8 @@ RUN pip install --no-cache-dir -r /tmp/requirements.txt \
     && chown -R mcp:mcp /app
 
 COPY --chown=mcp:mcp mcp-server /app/mcp-server
+# Wizard prompts share their defaults with the UI wizards.
+COPY --chown=mcp:mcp frontend/src/wizards/presets.json /app/mcp-server/wizard_presets.json
 
 USER mcp
 
