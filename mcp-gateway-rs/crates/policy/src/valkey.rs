@@ -646,7 +646,8 @@ mod tests {
 
     /// Execute the session-cap script semantics against the fake store. The
     /// first EVALSHA intentionally returns NOSCRIPT so tests also exercise the
-    /// redis crate's SCRIPT LOAD retry path.
+    /// redis crate's SCRIPT LOAD retry path. SCRIPT LOAD returns the script
+    /// SHA1, matching Redis and the redis 0.32 client assertion.
     fn eval_session_cap(
         cmd: &[String],
         store: &parking_lot::Mutex<HashMap<String, String>>,
@@ -714,7 +715,10 @@ mod tests {
             "SCRIPT" => {
                 if arg(1).eq_ignore_ascii_case("LOAD") {
                     *scripts_loaded.lock() = true;
-                    return b"$40\r\n0000000000000000000000000000000000000000\r\n".to_vec();
+                    // Real Redis returns SHA1(script). redis 0.32 asserts that
+                    // SCRIPT LOAD's reply matches the client-computed hash.
+                    let hash = redis::Script::new(arg(2)).get_hash().to_string();
+                    return format!("${}\r\n{}\r\n", hash.len(), hash).into_bytes();
                 }
                 b"+OK\r\n".to_vec()
             }
