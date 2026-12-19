@@ -9,11 +9,12 @@ const api = vi.hoisted(() => ({
     updateConfig: vi.fn(),
     listRules: vi.fn(),
     createRule: vi.fn(),
+    reorderRules: vi.fn(),
   },
 }))
 vi.mock('../../services/api', () => api)
 
-import { cachingRules, cachingSteps, missingRules, validateCachingInput } from '../caching'
+import { bypassFirstOrder, cachingRules, cachingSteps, missingRules, validateCachingInput } from '../caching'
 import { newWizardContext } from '../common'
 
 const backends = [{ id: 1, name: 'web', protocol: 'http' }, { id: 2, name: 'db', protocol: 'tcp' }]
@@ -62,5 +63,41 @@ describe('caching wizard builder', () => {
     expect(api.cache.updateConfig).toHaveBeenCalledWith(1, expect.objectContaining({ haproxy_max_age: 30 }))
     expect(api.cache.createConfig).not.toHaveBeenCalled()
     expect(api.cache.createRule).toHaveBeenCalledTimes(3)
+  })
+
+  it('moves bypass rules ahead of rules that already existed', async () => {
+    const wanted = cachingRules({ profile: 'api', bypass: true })
+    const bypass = wanted.filter((r) => r.action === 'bypass')
+    const old = { id: 5, match_type: 'path', pattern: '/', action: 'cache', tier: 'memory' }
+    const steps = cachingSteps(
+      { backendId: 1, profile: 'api', bypass: true },
+      { backends, configs: [{ backend_id: 1 }], rules: [old], diskGloballyEnabled: false },
+    )
+    const created = wanted.map((r, i) => ({ id: 10 + i, ...r }))
+    api.cache.listRules
+      .mockResolvedValueOnce({ data: [old] })
+      .mockResolvedValueOnce({ data: [old, ...created] })
+    const ctx = newWizardContext()
+    for (const s of steps) await s.run(ctx)
+    const bypassIds = created.filter((r) => r.action === 'bypass').map((r) => r.id)
+    const cacheIds = created.filter((r) => r.action !== 'bypass').map((r) => r.id)
+    expect(api.cache.reorderRules).toHaveBeenCalledWith(1, [...bypassIds, 5, ...cacheIds])
+    expect(bypassFirstOrder([...created.filter((r) => r.action === 'bypass'), old], bypass)).toBeNull()
+  })
+
+  it('reorders even when every rule already exists but bypass is not first', () => {
+    const wanted = cachingRules({ profile: 'api', bypass: true })
+    const rules = [{ id: 5, match_type: 'path', pattern: '/', action: 'cache', tier: 'memory' }, ...wanted.map((r, i) => ({ id: 10 + i, ...r }))]
+    const steps = cachingSteps(
+      { backendId: 1, profile: 'api', bypass: true },
+      { backends, configs: [{ backend_id: 1 }], rules, diskGloballyEnabled: false },
+    )
+    expect(steps.map((s) => s.label)).toEqual(['cacheConfigUpdate', 'cacheRulesReorder'])
+  })
+
+  it('does not reorder a fresh backend', async () => {
+    const steps = cachingSteps({ backendId: 1, profile: 'api', bypass: true }, { backends, configs: [], rules: [], diskGloballyEnabled: false })
+    for (const s of steps) await s.run(newWizardContext())
+    expect(api.cache.reorderRules).not.toHaveBeenCalled()
   })
 })

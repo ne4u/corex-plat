@@ -40,7 +40,7 @@ export function rateLimitName(input: RateLimitInput): string {
   const { path } = scope(input)
   const where = path ? ` ${path}` : ''
   const on = input.listenerName ? ` on ${input.listenerName}` : ''
-  return wizardName(`rate limit ${input.target}${where} (${input.strictness})${on}`)
+  return wizardName(`rate limit ${input.target}${where}${on}`)
 }
 
 /** Returns an error key (under wizards.rateLimit.errors) per invalid field. */

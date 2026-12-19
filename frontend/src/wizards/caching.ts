@@ -58,6 +58,18 @@ export function missingRules(wanted: CacheRuleSpec[], existing: any[]): CacheRul
   return wanted.filter((r) => !have.has(ruleKey(r)))
 }
 
+/**
+ * Rule order with the wizard's bypass rules first and everything else in its
+ * current order, or null when that is already the order.
+ */
+export function bypassFirstOrder(rules: any[], bypass: CacheRuleSpec[]): number[] | null {
+  const keys = new Set(bypass.map(ruleKey))
+  const first = rules.filter((r) => keys.has(ruleKey(r)))
+  const rest = rules.filter((r) => !keys.has(ruleKey(r)))
+  const order = [...first, ...rest].map((r) => r.id as number)
+  return order.every((id, i) => id === rules[i].id) ? null : order
+}
+
 export function validateCachingInput(input: CachingInput, existing: Pick<CachingExisting, 'backends' | 'diskGloballyEnabled'>): string | null {
   const backend = existing.backends.find((b) => b.id === input.backendId)
   if (!backend) return 'backendRequired'
@@ -72,7 +84,13 @@ export function cachingSteps(input: CachingInput, existing: CachingExisting): Wi
   const profile = presets.caching.profiles[input.profile]
   const hasConfig = existing.configs.some((c) => c.backend_id === input.backendId)
   const config = cachingConfig(input)
-  const rules = missingRules(cachingRules(input), hasConfig ? existing.rules : [])
+  const wanted = cachingRules(input)
+  const current = hasConfig ? existing.rules : []
+  const rules = missingRules(wanted, current)
+  const bypass = wanted.filter((r) => r.action === 'bypass')
+  const reorder = bypass.length > 0 && current.length > 0 && (
+    rules.some((r) => r.action === 'bypass') || bypassFirstOrder(current, bypass) !== null
+  )
 
   const steps: WizardStep[] = [{
     key: `cacheConfig:${input.backendId}`,
@@ -88,15 +106,20 @@ export function cachingSteps(input: CachingInput, existing: CachingExisting): Wi
       ctx.dirtyConfig = true
     },
   }]
-  if (rules.length) {
+  if (rules.length || reorder) {
     steps.push({
       key: `cacheRules:${input.backendId}`,
-      label: 'cacheRules',
+      label: rules.length ? 'cacheRules' : 'cacheRulesReorder',
       values: { count: rules.length, backend: backendName },
       run: async (ctx) => {
-        const current = (await cache.listRules(input.backendId)).data || []
-        for (const rule of missingRules(rules, current)) {
+        const before = (await cache.listRules(input.backendId)).data || []
+        for (const rule of missingRules(rules, before)) {
           await cache.createRule(input.backendId, rule as unknown as Record<string, unknown>)
+        }
+        if (reorder) {
+          const after = (await cache.listRules(input.backendId)).data || []
+          const order = bypassFirstOrder(after, bypass)
+          if (order) await cache.reorderRules(input.backendId, order)
         }
         ctx.dirtyConfig = true
       },

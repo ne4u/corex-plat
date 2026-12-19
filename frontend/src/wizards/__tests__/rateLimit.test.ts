@@ -26,7 +26,7 @@ describe('rate limit wizard', () => {
     const payload = rateLimitPayload(base)
     const tier = presets.rateLimit.targets.login.tiers.balanced
     expect(payload).toMatchObject({
-      name: 'Wizard: rate limit login /login (balanced)',
+      name: 'Wizard: rate limit login /login',
       listener_id: 3,
       limit_type: 'basic',
       path_pattern: '/login',
@@ -83,6 +83,17 @@ describe('rate limit wizard', () => {
     expect(steps[0].label).toBe('rateLimitUpdate')
     await runSteps(steps, newWizardContext())
     expect(api.rateLimits.update).toHaveBeenCalledWith(42, expect.objectContaining({ action: 'log' }))
+    expect(api.rateLimits.create).not.toHaveBeenCalled()
+  })
+
+  test('changing strictness updates the same rate limit instead of adding another', async () => {
+    const existing = [{ id: 42, name: rateLimitName(base) }]
+    const steps = buildRateLimitSteps({ ...base, strictness: 'strict' }, { rateLimits: existing })
+    expect(steps[0].label).toBe('rateLimitUpdate')
+    await runSteps(steps, newWizardContext())
+    expect(api.rateLimits.update).toHaveBeenCalledWith(42, expect.objectContaining({
+      events: rateLimitPayload({ ...base, strictness: 'strict' }).events,
+    }))
     expect(api.rateLimits.create).not.toHaveBeenCalled()
   })
 })

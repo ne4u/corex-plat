@@ -3,8 +3,8 @@ import { useTranslation } from 'react-i18next'
 import { getErrorDetail, listeners, securityLists, securityRules } from '../../services/api'
 import { presets, splitValues } from '../../wizards/common'
 import {
-  FEED_IDS, isMissingListError, loadSecurityRuleExisting, RULE_TEMPLATES, ruleExpression, securityRuleSteps,
-  validateSecurityRuleInput,
+  FEED_IDS, isMissingListError, loadSecurityRuleExisting, presetAction, RULE_TEMPLATES, ruleExpression,
+  securityRuleSteps, validateSecurityRuleInput,
 } from '../../wizards/securityRule'
 import type { FeedId, RuleEnforceAction, RuleTemplate, SecurityRuleInput } from '../../wizards/securityRule'
 import Wizard, { ChoiceGroup, EnforceToggle, ListenerChecklist } from './Wizard'
@@ -34,11 +34,11 @@ export default function SecurityRuleWizard({ onClose, onDone }: { onClose: () =>
 
   const pickTemplate = (value: RuleTemplate) => {
     setTemplate(value)
-    if (value !== 'threatFeed') setAction(presets.securityRule.templates[value].enforce_action as RuleEnforceAction)
+    setAction(presetAction(value, feed))
   }
   const pickFeed = (value: FeedId) => {
     setFeed(value)
-    setAction(presets.securityRule.templates.threatFeed.feeds[value].enforce_action as RuleEnforceAction)
+    setAction(presetAction('threatFeed', value))
   }
 
   const validateDetails = async () => {

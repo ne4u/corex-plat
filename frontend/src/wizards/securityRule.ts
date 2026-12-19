@@ -66,11 +66,16 @@ export function ruleName(input: SecurityRuleInput): string {
   return wizardName(`${words} ${input.label.trim()}`)
 }
 
-function enforceActionFor(input: SecurityRuleInput): string {
-  if (input.template === 'threatFeed') {
-    return presets.securityRule.templates.threatFeed.feeds[input.feed as FeedId].enforce_action
+/** Preset enforce action for a template; threat feeds carry their own. */
+export function presetAction(template: RuleTemplate, feed: FeedId = 'feodo_c2'): RuleEnforceAction {
+  if (template === 'threatFeed') {
+    return presets.securityRule.templates.threatFeed.feeds[feed].enforce_action as RuleEnforceAction
   }
-  return presets.securityRule.templates[input.template as ListTemplate].enforce_action
+  return presets.securityRule.templates[template as ListTemplate].enforce_action as RuleEnforceAction
+}
+
+function enforceActionFor(input: SecurityRuleInput): string {
+  return presetAction(input.template, input.feed as FeedId)
 }
 
 export function ruleExpression(input: SecurityRuleInput): string {

@@ -104,11 +104,11 @@ def rate_limit_scope(target: str, path: str | None = None, method: str | None = 
     ) if raw_method else None
 
 
-def rate_limit_name(target: str, strictness: str, path: str | None = None, listener_name: str | None = None) -> str:
+def rate_limit_name(target: str, path: str | None = None, listener_name: str | None = None) -> str:
     scoped_path, _ = rate_limit_scope(target, path)
     where = f" {scoped_path}" if scoped_path else ""
     on = f" on {listener_name}" if listener_name else ""
-    return wizard_presets.wizard_name(f"rate limit {target}{where} ({strictness}){on}")
+    return wizard_presets.wizard_name(f"rate limit {target}{where}{on}")
 
 
 def rate_limit_payload(
@@ -126,7 +126,7 @@ def rate_limit_payload(
     tier = preset["tiers"][strictness]
     scoped_path, scoped_method = rate_limit_scope(target, path, method)
     return {
-        "name": rate_limit_name(target, strictness, path, listener_name),
+        "name": rate_limit_name(target, path, listener_name),
         "enabled": True,
         "listener_id": listener_id,
         "limit_type": "basic",
@@ -481,6 +481,12 @@ def _render_caching(args: dict[str, Any]) -> str:
         "so call `create_cache_rule` once per rule below, **in this order**, skipping any rule whose "
         "`match_type`, `pattern`, `action`, and `tier` already exist:\n" + _block(rules)
     )
+    if any(r["action"] == "bypass" for r in rules):
+        steps[-1] += (
+            "\n   If the backend had rules before this wizard, call `list_cache_rules` again and then "
+            "`reorder_cache_rules` with `rule_ids` listing the bypass rules above first and every other "
+            "rule after them in its current order, so an existing cache rule cannot shadow a bypass."
+        )
     return (
         f"# Caching wizard: {profile} ({prof['tier']} tier)\n\n"
         + _HEADER
@@ -547,8 +553,12 @@ def _render_certificate(args: dict[str, Any]) -> str:
 
     steps = [
         f'1. Call `list_certs`. Certificates are stored by domain: if one already has `domain` "{domain}", '
-        "reuse it with `update_cert` instead of creating a second one (that returns 409). If another valid "
-        "certificate already covers the domain (`sans`), tell the user before continuing.",
+        "reuse it with `update_cert` instead of creating a second one (that returns 409). Apex and wildcard "
+        "share that record, and a wildcard certificate also covers the apex. If the existing record has "
+        "`is_wildcard: true`, keep `is_wildcard: true` and its `name` in the body below (HTTP-01 cannot "
+        "renew it; use `method=dns`). If it is an apex certificate and this run asks for a wildcard, tell the "
+        "user it will be replaced by one covering both names. If another valid certificate already covers "
+        "the domain (`sans`), tell the user before continuing.",
     ]
     if method == "http":
         steps.append(

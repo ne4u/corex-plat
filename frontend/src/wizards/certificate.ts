@@ -67,8 +67,18 @@ export function certName(input: Pick<CertificateInput, 'domain' | 'wildcard'>): 
   return wildcard || input.wildcard ? `*.${domain}` : domain
 }
 
+/**
+ * The record stored for ``domain``. Apex and wildcard certificates for one
+ * base domain share this record (a wildcard is issued for both names).
+ */
 export function findCertForDomain(certs: any[], domain: string): any | undefined {
   return certs.find((c) => (c.domain || '').toLowerCase() === domain)
+}
+
+/** Keep an existing record's wildcard coverage when re-running for the apex. */
+export function mergeCertPayload(payload: Record<string, unknown>, current: any): Record<string, unknown> {
+  if (!current?.is_wildcard || payload.provider !== 'letsencrypt' || payload.is_wildcard) return payload
+  return { ...payload, name: current.name || `*.${payload.domain}`, is_wildcard: true }
 }
 
 export function httpsListeners(list: any[]): any[] {
@@ -106,6 +116,7 @@ export function validateCertificateInput(input: CertificateInput, existing: Cert
   const { domain, wildcard } = normalizeDomain(input.domain)
   if (!DOMAIN_RE.test(domain)) return { code: 'domainInvalid' }
   if ((wildcard || input.wildcard) && input.method === 'http') return { code: 'wildcardNeedsDns' }
+  if (input.method === 'http' && findCertForDomain(existing.certs, domain)?.is_wildcard) return { code: 'existingWildcard' }
   if (input.method === 'http' && !hasHttpChallengeListener(existing.listeners)) return { code: 'noHttpListener' }
   if (input.method === 'dns') {
     if (!input.dnsProvider) return { code: 'providerRequired' }
@@ -129,14 +140,16 @@ export function alreadyCovered(input: CertificateInput, certs: any[]): any | und
 }
 
 export function certificateSteps(input: CertificateInput, existing: CertificateExisting, wait?: WaitOptions): WizardStep[] {
-  const payload = certPayload(input)
-  const domain = payload.domain as string
+  const requested = certPayload(input)
+  const domain = requested.domain as string
   const current = findCertForDomain(existing.certs, domain)
+  const payload = mergeCertPayload(requested, current)
+  const widening = Boolean(current && !current.is_wildcard && payload.is_wildcard)
   const methodLabel = input.method === 'upload' ? 'upload' : `${input.method.toUpperCase()}-01`
   const steps: WizardStep[] = [{
     key: 'certificate',
-    label: current ? 'certUpdate' : 'certCreate',
-    values: { name: payload.name as string, method: methodLabel },
+    label: !current ? 'certCreate' : widening ? 'certExtend' : 'certUpdate',
+    values: { name: payload.name as string, method: methodLabel, current: current?.name ?? domain },
     run: async (ctx) => {
       const id = current?.id ?? ctx.ids.certificate
       if (id) {

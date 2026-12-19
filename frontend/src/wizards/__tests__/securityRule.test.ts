@@ -4,7 +4,8 @@ import * as api from '../../services/api'
 import { newWizardContext } from '../common'
 import { runSteps } from '../../lib/stepRunner'
 import {
-  isMissingListError, ruleExpression, ruleListName, rulePayload, securityRuleSteps, validateSecurityRuleInput,
+  isMissingListError, presetAction, ruleExpression, ruleListName, rulePayload, securityRuleSteps,
+  validateSecurityRuleInput,
 } from '../securityRule'
 import type { SecurityRuleExisting, SecurityRuleInput } from '../securityRule'
 
@@ -43,6 +44,12 @@ beforeEach(() => {
 })
 
 describe('security rule wizard', () => {
+  test('preset action follows the selected threat feed', () => {
+    expect(presetAction('blockCountries')).toBe('block')
+    expect(presetAction('threatFeed', 'feodo_c2')).toBe('block')
+    expect(presetAction('threatFeed', 'tor_exits')).toBe('challenge')
+  })
+
   test('country template creates a geo list and a log-only rule on it', async () => {
     expect(ruleListName(countries)).toBe('wizard_blockcountries_high_risk')
     expect(ruleExpression(countries)).toBe('ip.geoip.country in $geo:wizard_blockcountries_high_risk')

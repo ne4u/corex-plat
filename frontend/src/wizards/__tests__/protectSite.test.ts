@@ -60,7 +60,7 @@ describe('protect this site builder', () => {
     for (const s of steps) await s.run(ctx)
     expect(api.waf.vpatches.bulk).toHaveBeenCalledWith({ severities: ['critical', 'high'], enabled: true, mode: 'detect' })
     expect(api.rateLimits.create).toHaveBeenCalledWith(expect.objectContaining({
-      path_pattern: '/wp-login.php', listener_id: 3, action: 'log', name: 'Wizard: rate limit login /wp-login.php (balanced) on https-443',
+      path_pattern: '/wp-login.php', listener_id: 3, action: 'log', name: 'Wizard: rate limit login /wp-login.php on https-443',
     }))
     expect(api.securityRules.create).toHaveBeenCalledWith(expect.objectContaining({ name: SPOOFER_RULE, action: 'log', listener_ids: [3] }))
   })

@@ -79,6 +79,26 @@ describe('certificate wizard builder', () => {
     expect(api.certificates.create).not.toHaveBeenCalled()
   })
 
+  it('keeps wildcard coverage when re-run for the apex of a wildcard record', async () => {
+    const certs = [{ id: 9, name: '*.example.com', domain: 'example.com', is_wildcard: true, not_after: '2026-01-01T00:00:00Z' }]
+    const dns = { method: 'dns' as const, domain: 'example.com', dnsProvider: 'cloudflare', dnsCredentials: { CF_Token: 'x' } }
+    expect(validateCertificateInput(input({ domain: 'example.com' }), { certs, listeners: [http80], dnsMeta })?.code).toBe('existingWildcard')
+    const steps = certificateSteps(input(dns), { certs, listeners: [http80, https443] }, { intervalMs: 1 })
+    expect(steps[0].label).toBe('certUpdate')
+    api.certificates.list.mockResolvedValue({ data: [{ id: 9, not_after: '2027-03-01T00:00:00Z' }] })
+    await steps[0].run(newWizardContext())
+    expect(api.certificates.update).toHaveBeenCalledWith(9, expect.objectContaining({ name: '*.example.com', is_wildcard: true }))
+  })
+
+  it('labels widening an apex record to a wildcard', () => {
+    const certs = [{ id: 9, name: 'example.com', domain: 'example.com', is_wildcard: false }]
+    const steps = certificateSteps(
+      input({ method: 'dns', domain: '*.example.com', dnsProvider: 'cloudflare', dnsCredentials: { CF_Token: 'x' } }),
+      { certs, listeners: [http80, https443] },
+    )
+    expect(steps[0]).toMatchObject({ label: 'certExtend', values: { name: '*.example.com', current: 'example.com' } })
+  })
+
   it('fails the issue step when the certificate did not change', async () => {
     const certs = [{ id: 9, domain: 'www.example.com', not_after: '2026-01-01T00:00:00Z' }]
     api.certificates.list.mockResolvedValue({ data: certs })

@@ -399,7 +399,7 @@ _WIZARD_PROMPT_ARGS = {
 }
 
 _TOOL_REF = re.compile(
-    r"`((?:list|get|create|update|delete|apply|issue|upload|validate|subscribe|download|bulk|run)_[a-z0-9_]+"
+    r"`((?:list|get|create|update|delete|apply|issue|upload|validate|subscribe|download|bulk|run|reorder)_[a-z0-9_]+"
     r"|config_diff|config_status|system_health|discovery_diff)`"
 )
 
@@ -455,7 +455,7 @@ def test_wizard_payloads_match_frontend_builders():
     import wizard_prompts as wp
 
     login = wp.rate_limit_payload("login", "balanced", False, path="/wp-login.php", listener_name="https-443")
-    assert login["name"] == "Wizard: rate limit login /wp-login.php (balanced) on https-443"
+    assert login["name"] == "Wizard: rate limit login /wp-login.php on https-443"
     assert (login["events"], login["window_seconds"], login["action"], login["method"]) == (10, 60, "log", "POST")
     assert wp.rate_limit_payload("api", "strict", True)["action"] == "block"
     assert wp.rule_payload("threatFeed", feed="tor_exits", enforce=True)["challenge_mode"] == "pow"
