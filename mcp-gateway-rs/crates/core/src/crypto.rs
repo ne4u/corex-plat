@@ -70,10 +70,11 @@ pub fn encrypt_bundle(secret: &str, plaintext: &[u8]) -> Result<Vec<u8>, Gateway
 
     let mut nonce_bytes = [0u8; NONCE_LEN];
     rand::rngs::OsRng.fill_bytes(&mut nonce_bytes);
-    let nonce = Nonce::from_slice(&nonce_bytes);
+    let nonce = Nonce::try_from(&nonce_bytes[..])
+        .map_err(|_| GatewayError::server_error("invalid AES-GCM nonce length"))?;
 
     let ciphertext = cipher
-        .encrypt(nonce, plaintext)
+        .encrypt(&nonce, plaintext)
         .map_err(|e| GatewayError::server_error(format!("AES-GCM encrypt: {e}")))?;
 
     let mut out = Vec::with_capacity(1 + NONCE_LEN + ciphertext.len());
@@ -111,14 +112,15 @@ pub fn decrypt_bundle(secret: Option<&str>, data: &[u8]) -> Result<(Vec<u8>, boo
     if data.len() < 1 + NONCE_LEN + GCM_TAG_LEN {
         return Err(GatewayError::server_error("truncated envelope"));
     }
-    let nonce = Nonce::from_slice(&data[1..1 + NONCE_LEN]);
+    let nonce = Nonce::try_from(&data[1..1 + NONCE_LEN])
+        .map_err(|_| GatewayError::server_error("invalid AES-GCM nonce length"))?;
     let ciphertext = &data[1 + NONCE_LEN..];
 
     let key = derive_encryption_key(secret);
     let cipher =
         Aes256Gcm::new_from_slice(&key).map_err(|e| GatewayError::server_error(e.to_string()))?;
 
-    let plaintext = cipher.decrypt(nonce, ciphertext).map_err(|_| {
+    let plaintext = cipher.decrypt(&nonce, ciphertext).map_err(|_| {
         GatewayError::server_error("AES-GCM decrypt failed (wrong key or corrupted)")
     })?;
 
