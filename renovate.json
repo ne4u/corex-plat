@@ -85,6 +85,16 @@
       ],
       "matchIsBreaking": false,
       "groupName": "container image minor and patch updates"
+    },
+    {
+      "description": "typescript-eslint currently requires TypeScript <6.1.0",
+      "matchManagers": [
+        "npm"
+      ],
+      "matchPackageNames": [
+        "typescript"
+      ],
+      "allowedVersions": "<6.1.0"
     }
   ],
   "customManagers": [
