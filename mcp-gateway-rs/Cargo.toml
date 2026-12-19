@@ -37,7 +37,7 @@ ipnet = "2"
 regex = "1"
 # Crypto (bundle envelope)
 aes-gcm = "0.11"
-hmac = "0.12"
+hmac = "0.13"
 sha2 = "0.10"
 rand = "0.8"
 # Auth
