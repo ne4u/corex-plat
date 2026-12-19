@@ -149,6 +149,22 @@ describe('quickSite steps', () => {
     expect(api.backendRules.reorder).toHaveBeenCalledWith([11, 30, 12, 13])
   })
 
+  test('PCRE host regexes are treated as overlapping so the new rule is not shadowed', async () => {
+    const existing: ExistingState = {
+      backends: [{ id: 1, name: 'web', servers: [{ id: 1 }] }],
+      listeners: [{ id: 5, bind_port: 80, ssl_enabled: false, enabled: true, default_backend_id: 1 }],
+      certs: [],
+      rules: [
+        { id: 11, listener_id: 5, backend_id: 1, priority: 1, condition_type: 'host', operator: 'eq', value: 'shop.example.com' },
+        { id: 12, listener_id: 5, backend_id: 1, priority: 2, condition_type: 'host', operator: 'reg', value: '\\Aapp[0-9]+[.]example[.]com$' },
+        { id: 13, listener_id: 5, backend_id: 1, priority: 3, condition_type: 'host', operator: 'eq', value: 'other.org' },
+      ],
+    }
+    await runAll(buildSteps({ ...input, domain: 'app1.example.com', https: false }, existing, fast))
+    expect(api.backendRules.create).toHaveBeenCalledWith(expect.objectContaining({ listener_id: 5, priority: 2 }))
+    expect(api.backendRules.reorder).toHaveBeenCalledWith([11, 30, 12, 13])
+  })
+
   test('compound rules follow AND-before-OR precedence when checking overlap', async () => {
     const existing: ExistingState = {
       backends: [{ id: 1, name: 'web', servers: [{ id: 1 }] }],
@@ -183,6 +199,69 @@ describe('quickSite steps', () => {
     }
     expect(validateInput(input, existing).domain).toBe('certExpired')
     expect(buildSteps(input, existing, fast).map((s) => s.key)).toContain('issue')
+  })
+
+  test('treats suffixless certificate timestamps as UTC in a non-UTC timezone', () => {
+    const originalTz = process.env.TZ
+    process.env.TZ = 'America/Los_Angeles'
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-19T05:00:00Z'))
+    try {
+      const base = {
+        backends: [{ id: 1, name: 'web', servers: [{ id: 1 }] }],
+        listeners: [
+          { id: 5, bind_port: 80, ssl_enabled: false, enabled: true },
+          { id: 6, bind_port: 443, ssl_enabled: true, enabled: true, certificate_ids: [7] },
+        ],
+        rules: [],
+      }
+      const notYetValid = {
+        ...base,
+        certs: [{
+          id: 7, sans: '*.example.com',
+          not_before: '2026-12-19T06:00:00',
+          not_after: '2027-01-01T00:00:00',
+        }],
+      }
+      expect(validateInput(input, notYetValid).domain).toBe('certExpired')
+      expect(buildSteps(input, notYetValid, fast).map((s) => s.key)).toContain('issue')
+
+      const alreadyValid = {
+        ...base,
+        certs: [{
+          id: 7, sans: '*.example.com',
+          not_before: '2026-12-19T04:00:00',
+          not_after: '2027-01-01T00:00:00',
+        }],
+      }
+      expect(validateInput(input, alreadyValid)).toEqual({})
+      expect(buildSteps(input, alreadyValid, fast).map((s) => s.key)).not.toContain('issue')
+
+      const expired = {
+        ...base,
+        certs: [{
+          id: 7, sans: '*.example.com',
+          not_before: '2026-01-01T00:00:00',
+          not_after: '2026-12-19T04:00:00',
+        }],
+      }
+      expect(validateInput(input, expired).domain).toBe('certExpired')
+      expect(buildSteps(input, expired, fast).map((s) => s.key)).toContain('issue')
+
+      const stillValid = {
+        ...base,
+        certs: [{
+          id: 7, sans: '*.example.com',
+          not_before: '2026-01-01T00:00:00',
+          not_after: '2026-12-19T06:00:00',
+        }],
+      }
+      expect(validateInput(input, stillValid)).toEqual({})
+      expect(buildSteps(input, stillValid, fast).map((s) => s.key)).not.toContain('issue')
+    } finally {
+      vi.useRealTimers()
+      process.env.TZ = originalTz
+    }
   })
 
   test('reuses a shared TLS listener whose certificate already covers the domain', async () => {

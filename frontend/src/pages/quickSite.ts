@@ -7,6 +7,7 @@
 import {
   applyConfig, backendRules, backends, certificates, getTask, listeners,
 } from '../services/api'
+import { parseAsUtcDate } from '../lib/dateTime'
 import { certificateIds, hasHttpChallengeListener } from './firstSite'
 
 export interface QuickSiteInput {
@@ -103,9 +104,14 @@ export function certCoversDomain(cert: any, domain: string): boolean {
   ))
 }
 
+function certTimestamp(value: unknown): number {
+  if (value == null || value === '') return NaN
+  return parseAsUtcDate(value as string | number | Date).getTime()
+}
+
 function isCurrentlyValid(cert: any, now = Date.now()): boolean {
-  const notAfter = Date.parse(cert?.not_after ?? '')
-  const notBefore = Date.parse(cert?.not_before ?? '')
+  const notAfter = certTimestamp(cert?.not_after)
+  const notBefore = certTimestamp(cert?.not_before)
   return Number.isFinite(notAfter) && notAfter > now && (!Number.isFinite(notBefore) || notBefore <= now)
 }
 
@@ -163,7 +169,10 @@ function hostConditionMatches(cond: any, host: string): boolean {
       return Boolean(component) && new RegExp(`(^|/)${escapeRegex(component)}(/|$)`, 'i').test(host)
     }
     case 'reg':
-      try { return new RegExp(raw, 'i').test(host) } catch { return true }
+      // Angie evaluates host regexes with PCRE. JavaScript accepts some PCRE
+      // constructs with a different meaning (\\A is start-of-subject in PCRE,
+      // literal A in JS), so a failed JS match is not a safe negative.
+      return true
     default: return true
   }
 }

@@ -44,6 +44,7 @@ import subprocess
 import tempfile
 import time
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -2402,6 +2403,155 @@ def _cert_sni_names(cert: Any) -> list[str]:
     return names
 
 
+def _sni_server_name_token(name: str) -> str:
+    """Render one certificate SAN as an Angie server_name token.
+
+    Angie wildcards match one or more DNS labels, while TLS wildcards cover
+    exactly one. Emit an anchored single-label regex so ``*.example.com``
+    cannot steal ``app.team.example.com``.
+    """
+    if name.startswith("*."):
+        # server_name regexes start with "~" ( "~*" is a location modifier).
+        # Host/SNI names are matched in lowercase, so a lowercase pattern is enough.
+        return "~^[^.]+\\." + re.escape(name[2:]) + "$"
+    return name
+
+
+def _sni_server_names(names: list[str]) -> str:
+    return " ".join(_sni_server_name_token(n) for n in names)
+
+
+def _tls_default_server_names(
+    listener_name: str,
+    cert_groups: list[tuple[list[str], list[tuple[str, str]]]],
+) -> str:
+    """server_name list for the default TLS server.
+
+    A single certificate group keeps the listener label, which is also the
+    status-zone / policy identifier. Extra SNI servers register their own
+    names, so the default server must advertise the primary group's SANs
+    and must not claim an exact hostname owned by another group — Angie
+    keeps the first exact registration on a socket.
+    """
+    if len(cert_groups) <= 1:
+        return listener_name
+    reserved = {
+        n.lower()
+        for names, _ in cert_groups[1:]
+        for n in names
+        if not n.startswith("*.")
+    }
+    tokens = [_sni_server_name_token(n) for n in cert_groups[0][0]]
+    if listener_name.lower() not in reserved and listener_name not in tokens:
+        tokens.append(listener_name)
+    return " ".join(tokens) if tokens else "_"
+
+
+def _naive_utc(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    if value.tzinfo is not None:
+        return value.astimezone(UTC).replace(tzinfo=None)
+    return value
+
+
+def _cert_is_usable(cert: Any, now: datetime) -> bool:
+    """True when the certificate is inside its validity window, or undated."""
+    not_before = _naive_utc(getattr(cert, "not_before", None))
+    not_after = _naive_utc(getattr(cert, "not_after", None))
+    if not_before is not None and not_before > now:
+        return False
+    if not_after is not None and not_after <= now:
+        return False
+    return True
+
+
+def _cert_selection_rank(cert: Any, now: datetime, attachment_index: int) -> tuple[int, datetime, int]:
+    usable = 1 if _cert_is_usable(cert, now) else 0
+    not_after = _naive_utc(getattr(cert, "not_after", None)) or datetime.max
+    return (usable, not_after, attachment_index)
+
+
+def _key_algorithm_from_key_type(cert: Any) -> str | None:
+    key_type = str(getattr(cert, "key_type", None) or "").lower()
+    if key_type.startswith("rsa"):
+        return "rsa"
+    if key_type.startswith("ecdsa") or key_type.startswith("ec"):
+        return "ecdsa"
+    if "ed25519" in key_type:
+        return "ed25519"
+    if "ed448" in key_type:
+        return "ed448"
+    return None
+
+
+def _pem_leaf_key_algorithm(path: str) -> str | None:
+    """Return rsa/ecdsa/ed25519/ed448 from a PEM certificate or key file."""
+    try:
+        data = Path(path).read_bytes()
+    except OSError:
+        return None
+    try:
+        from cryptography import x509
+        from cryptography.hazmat.primitives.asymmetric import ec, ed448, ed25519, rsa
+        from cryptography.hazmat.primitives.serialization import load_pem_private_key
+    except ImportError:
+        return None
+
+    key = None
+    try:
+        key = x509.load_pem_x509_certificate(data).public_key()
+    except ValueError:
+        try:
+            key = load_pem_private_key(data, password=None)
+        except (ValueError, TypeError):
+            return None
+    if isinstance(key, rsa.RSAPublicKey) or isinstance(key, rsa.RSAPrivateKey):
+        return "rsa"
+    if isinstance(key, ec.EllipticCurvePublicKey) or isinstance(key, ec.EllipticCurvePrivateKey):
+        return "ecdsa"
+    if isinstance(key, ed25519.Ed25519PublicKey) or isinstance(key, ed25519.Ed25519PrivateKey):
+        return "ed25519"
+    if isinstance(key, ed448.Ed448PublicKey) or isinstance(key, ed448.Ed448PrivateKey):
+        return "ed448"
+    return None
+
+
+def _leaf_key_algorithm(cert: Any, pem_path: str, key_path: str) -> str:
+    """Leaf key algorithm Angie uses to pick among certificates on one server."""
+    return (
+        _pem_leaf_key_algorithm(pem_path)
+        or _pem_leaf_key_algorithm(key_path)
+        or _key_algorithm_from_key_type(cert)
+        or f"unknown:{getattr(cert, 'id', id(cert))}"
+    )
+
+
+def _select_group_certificates(
+    records: list[tuple[Any, str, str]],
+) -> list[tuple[str, str]]:
+    """Keep at most one certificate per leaf key algorithm in a SAN group.
+
+    A later certificate of the same algorithm replaces the earlier one, so an
+    expired duplicate would otherwise displace a working certificate. Prefer a
+    currently usable certificate, then the later expiry, then the later
+    attachment.
+    """
+    now = datetime.now(UTC).replace(tzinfo=None)
+    chosen: dict[str, tuple[tuple[int, datetime, int], str, str]] = {}
+    order: list[str] = []
+    for idx, (cert, pem, key) in enumerate(records):
+        algo = _leaf_key_algorithm(cert, pem, key)
+        rank = _cert_selection_rank(cert, now, idx)
+        previous = chosen.get(algo)
+        if previous is None:
+            chosen[algo] = (rank, pem, key)
+            order.append(algo)
+        elif rank > previous[0]:
+            chosen[algo] = (rank, pem, key)
+    return [(chosen[algo][1], chosen[algo][2]) for algo in order]
+
+
 def _listener_cert_groups(listener: Listener, db: Session) -> list[tuple[list[str], list[tuple[str, str]]]]:
     """Attached certificates grouped into one server{} block per name set.
 
@@ -2418,7 +2568,7 @@ def _listener_cert_groups(listener: Listener, db: Session) -> list[tuple[list[st
     if [(pem, key) for _, pem, key in records] != certs:
         return [([], certs)]
 
-    groups: list[tuple[frozenset[str], list[str], list[tuple[str, str]]]] = []
+    groups: list[tuple[frozenset[str], list[str], list[tuple[Any, str, str]]]] = []
     for cert, pem, key in records:
         names = _cert_sni_names(cert)
         group_key = frozenset(names)
@@ -2428,17 +2578,23 @@ def _listener_cert_groups(listener: Listener, db: Session) -> list[tuple[list[st
         if target is None:
             target = (group_key, names, [])
             groups.append(target)
-        target[2].append((pem, key))
+        target[2].append((cert, pem, key))
 
-    claimed: set[str] = set(groups[0][1])
-    out: list[tuple[list[str], list[tuple[str, str]]]] = [([], groups[0][2])]
-    for _, names, pairs in groups[1:]:
+    selected = [
+        (names, _select_group_certificates(group_records))
+        for _, names, group_records in groups
+    ]
+    claimed: set[str] = set(selected[0][0])
+    extras: list[tuple[list[str], list[tuple[str, str]]]] = []
+    for names, pairs in selected[1:]:
         own = [n for n in names if n not in claimed]
         if not own:
             continue
         claimed.update(own)
-        out.append((own, pairs))
-    return out
+        extras.append((own, pairs))
+    if not extras:
+        return [([], selected[0][1])]
+    return [(selected[0][0], selected[0][1]), *extras]
 
 
 def _static_cert_lines(pairs: list[tuple[str, str]]) -> list[str]:
@@ -2858,7 +3014,7 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
     if quic_listen:
         lines.append(quic_listen)
     server_name_idx = len(lines)
-    lines.append(f"server_name  {name};")
+    lines.append(f"server_name  {_tls_default_server_names(name, cert_groups) if has_tls else name};")
     # `listen ... http2` is deprecated in Angie ≥1.11 — `http2` is its
     # own directive now.
     if listener.http2:
@@ -3052,7 +3208,7 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
         extra[0] = sni_listen
         if quic_listen:
             extra[1] = f"listen  {addr}:{port} quic;"
-        extra[server_name_idx] = f"server_name  {' '.join(names)};"
+        extra[server_name_idx] = f"server_name  {_sni_server_names(names)};"
         extra[cert_idx:cert_idx + len(tls_cert_lines)] = _static_cert_lines(pairs)
         blocks.append(_block("server", "\n".join(extra)))
 

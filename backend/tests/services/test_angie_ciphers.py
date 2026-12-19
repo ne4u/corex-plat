@@ -1,6 +1,8 @@
 """CipherSuite → Angie ssl_* / Strict-Transport-Security emission."""
 
-from app.models.proxy import CipherSuite
+from datetime import UTC, datetime, timedelta
+
+from app.models.proxy import Certificate, CipherSuite
 from app.models.routing import ResponseHeader
 from app.services import angie
 from tests.factories import make_backend, make_listener, make_server
@@ -241,13 +243,14 @@ def test_multi_domain_certs_emit_sni_server_blocks(db, tmp_path):
     assert "ssl_certificate_cache" not in cfg
     assert len(blocks) == 3
     primary, blog_block, wild_block = blocks
-    assert f"server_name  {listener.name};" in primary
+    assert "server_name  shop.example.com " + listener.name + ";" in primary
     assert f"ssl_certificate      {shop.cert_path};" in primary
     assert blog.cert_path not in primary
     assert "server_name  blog.example.com www.blog.example.com;" in blog_block
     assert f"ssl_certificate      {blog.cert_path};" in blog_block
     assert shop.cert_path not in blog_block
-    assert "server_name  *.other.org;" in wild_block
+    assert "server_name  ~^[^.]+\\.other\\.org$;" in wild_block
+    assert "server_name  *.other.org;" not in wild_block
     assert f"ssl_certificate      {wild.cert_path};" in wild_block
     for extra in (blog_block, wild_block):
         assert "listen  0.0.0.0:443 ssl;" in extra
@@ -294,3 +297,232 @@ def test_cert_names_come_from_sans_only(db, tmp_path):
 
     assert "blog.example.com" not in cfg
     assert len([b for b in _server_blocks(cfg) if f"status_zone  {listener.name};" in b]) == 1
+
+
+def _real_listener_cert(db, tmp_path, name, sans, *, key="rsa", not_before=None, not_after=None, key_type=None):
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec, rsa
+    from cryptography.x509.oid import NameOID
+
+    if key == "ecdsa":
+        private_key = ec.generate_private_key(ec.SECP256R1())
+        key_type = key_type or "ecdsa-p256"
+    else:
+        private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        key_type = key_type or "rsa-2048"
+
+    now = datetime.now(UTC)
+    start = not_before or (now - timedelta(days=1))
+    end = not_after or (now + timedelta(days=30))
+    san_names = [x509.DNSName(part.strip()) for part in sans.split(",") if part.strip()]
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, san_names[0].value.lstrip("*."))])
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(subject)
+        .public_key(private_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(start)
+        .not_valid_after(end)
+        .add_extension(x509.SubjectAlternativeName(san_names), critical=False)
+        .sign(private_key, hashes.SHA256())
+    )
+    cert_path = tmp_path / f"{name}-fullchain.pem"
+    key_path = tmp_path / f"{name}-key.pem"
+    cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    key_path.write_bytes(
+        private_key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.TraditionalOpenSSL,
+            serialization.NoEncryption(),
+        )
+    )
+    row = Certificate(
+        name=name,
+        domain=sans.split(",")[0].strip(),
+        sans=sans,
+        cert_path=str(cert_path),
+        key_path=str(key_path),
+        key_type=key_type,
+        not_before=start.replace(tzinfo=None),
+        not_after=end.replace(tzinfo=None),
+    )
+    db.add(row)
+    db.flush()
+    return row
+
+
+def test_listener_name_does_not_mask_exact_san_certificate(db, tmp_path):
+    wild = _fake_listener_cert(db, tmp_path, "wild", domain="example.com", sans="*.example.com")
+    apex = _fake_listener_cert(db, tmp_path, "apex", domain="example.com", sans="example.com")
+    backend = make_backend(db)
+    make_server(db, backend.id)
+    listener = make_listener(db, backend=backend, name="example.com", ssl_enabled=True, bind_port=443)
+    listener.certificate_ids = [wild.id, apex.id]
+    db.flush()
+
+    cfg = angie.generate_config(db)
+    blocks = [b for b in _server_blocks(cfg) if f"status_zone  {listener.name};" in b]
+    assert len(blocks) == 2
+    primary, apex_block = blocks
+    assert f"server_name  {listener.name};" not in primary
+    assert "server_name  ~^[^.]+\\.example\\.com$;" in primary
+    assert f"ssl_certificate      {wild.cert_path};" in primary
+    assert "server_name  example.com;" in apex_block
+    assert f"ssl_certificate      {apex.cert_path};" in apex_block
+    assert f"status_zone  {listener.name};" in primary
+    assert f'xngin_var     listener_name "{listener.name}";' in primary
+
+
+def test_wildcard_server_name_does_not_match_deeper_labels(db, tmp_path):
+    deep = _fake_listener_cert(
+        db, tmp_path, "deep", domain="app.team.example.com", sans="app.team.example.com")
+    wild = _fake_listener_cert(db, tmp_path, "wild", domain="example.com", sans="*.example.com")
+    backend = make_backend(db)
+    make_server(db, backend.id)
+    listener = make_listener(db, backend=backend, name="https-443", ssl_enabled=True, bind_port=443)
+    listener.certificate_ids = [deep.id, wild.id]
+    db.flush()
+
+    cfg = angie.generate_config(db)
+    blocks = [b for b in _server_blocks(cfg) if f"status_zone  {listener.name};" in b]
+    assert len(blocks) == 2
+    primary, wild_block = blocks
+    assert "server_name  app.team.example.com https-443;" in primary
+    assert f"ssl_certificate      {deep.cert_path};" in primary
+    assert "server_name  ~^[^.]+\\.example\\.com$;" in wild_block
+    assert "server_name  *.example.com;" not in cfg
+
+
+def test_duplicate_algorithm_keeps_valid_certificate(db, tmp_path):
+    now = datetime.now(UTC)
+    valid = _real_listener_cert(db, tmp_path, "valid-shop", "shop.example.com")
+    expired = _real_listener_cert(
+        db, tmp_path, "expired-shop", "shop.example.com",
+        not_before=now - timedelta(days=40),
+        not_after=now - timedelta(days=1),
+    )
+    combo = _real_listener_cert(
+        db, tmp_path, "combo", "shop.example.com, blog.example.com")
+    backend = make_backend(db)
+    make_server(db, backend.id)
+    listener = make_listener(db, backend=backend, ssl_enabled=True, bind_port=443)
+    listener.certificate_ids = [valid.id, expired.id, combo.id]
+    db.flush()
+
+    cfg = angie.generate_config(db)
+    blocks = [b for b in _server_blocks(cfg) if f"status_zone  {listener.name};" in b]
+    assert len(blocks) == 2
+    primary, blog_block = blocks
+    assert f"ssl_certificate      {valid.cert_path};" in primary
+    assert expired.cert_path not in cfg
+    assert combo.cert_path not in primary
+    assert "server_name  blog.example.com;" in blog_block
+    assert f"ssl_certificate      {combo.cert_path};" in blog_block
+    assert "shop.example.com" in primary
+
+
+def _nginx_sni_subject(conf_path, port, servername):
+    import socket
+    import ssl
+    import subprocess
+    import time
+
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    deadline = time.time() + 3
+    last_error = None
+    while time.time() < deadline:
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=1) as sock:
+                with ctx.wrap_socket(sock, server_hostname=servername) as tls:
+                    der = tls.getpeercert(binary_form=True)
+            pem = ssl.DER_cert_to_PEM_cert(der)
+            parsed = subprocess.check_output(["openssl", "x509", "-noout", "-subject", "-ext", "subjectAltName"], input=pem, text=True)
+            return parsed
+        except OSError as exc:
+            last_error = exc
+            time.sleep(0.05)
+    raise AssertionError(f"nginx did not accept TLS on {port}: {last_error}")
+
+
+def test_nginx_sni_prefers_exact_san_and_single_label_wildcard(db, tmp_path):
+    import shutil
+    import subprocess
+    import textwrap
+
+    nginx = shutil.which("nginx")
+    if not nginx:
+        import pytest
+        pytest.skip("nginx is required for the SNI handshake check")
+
+    deep = _real_listener_cert(db, tmp_path, "deep", "app.team.example.com")
+    wild = _real_listener_cert(db, tmp_path, "wild", "*.example.com")
+    apex = _real_listener_cert(db, tmp_path, "apex", "example.com")
+    backend = make_backend(db)
+    make_server(db, backend.id)
+    listener = make_listener(db, backend=backend, name="example.com", ssl_enabled=True, bind_port=443)
+    listener.certificate_ids = [deep.id, wild.id, apex.id]
+    db.flush()
+
+    cfg = angie.generate_config(db)
+    blocks = [b for b in _server_blocks(cfg) if f"status_zone  {listener.name};" in b]
+    names = []
+    for block in blocks:
+        for line in block.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("server_name  "):
+                names.append(stripped[len("server_name  "):-1])
+                break
+    assert names[0].startswith("app.team.example.com")
+    assert "~^[^.]+\\.example\\.com$" in names[1]
+    assert names[2] == "example.com"
+
+    port = 18443
+    work = tmp_path / "nginx"
+    work.mkdir()
+    servers = []
+    certs = [deep, wild, apex]
+    for server_name, cert in zip(names, certs):
+        servers.append(textwrap.dedent(f"""
+            server {{
+                listen  127.0.0.1:{port} ssl;
+                server_name  {server_name};
+                ssl_certificate      {cert.cert_path};
+                ssl_certificate_key  {cert.key_path};
+                return  200;
+            }}
+        """))
+    conf = work / "nginx.conf"
+    conf.write_text(textwrap.dedent(f"""
+        worker_processes  1;
+        pid  {work}/nginx.pid;
+        error_log  {work}/error.log;
+        events {{ worker_connections  32; }}
+        http {{
+            access_log  off;
+            client_body_temp_path  {work}/body;
+            proxy_temp_path  {work}/proxy;
+            fastcgi_temp_path  {work}/fastcgi;
+            uwsgi_temp_path  {work}/uwsgi;
+            scgi_temp_path  {work}/scgi;
+            {''.join(servers)}
+        }}
+    """))
+    for dirname in ("body", "proxy", "fastcgi", "uwsgi", "scgi"):
+        (work / dirname).mkdir()
+    subprocess.check_call([nginx, "-c", str(conf), "-p", str(work)])
+    try:
+        deep_peer = _nginx_sni_subject(conf, port, "app.team.example.com")
+        wild_peer = _nginx_sni_subject(conf, port, "www.example.com")
+        apex_peer = _nginx_sni_subject(conf, port, "example.com")
+    finally:
+        subprocess.call([nginx, "-c", str(conf), "-p", str(work), "-s", "stop"])
+
+    assert "app.team.example.com" in deep_peer
+    assert "*.example.com" not in deep_peer
+    assert "*.example.com" in wild_peer
+    assert "DNS:example.com" in apex_peer
+    assert "*.example.com" not in apex_peer
