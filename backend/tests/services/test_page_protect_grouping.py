@@ -72,6 +72,46 @@ def test_new_representative_drops_the_outgoing_variants_client_hash(db):
     assert group.client_hash is None and group.client_hash_at is None and group.client_hash_mismatch is False
 
 
+def test_new_representative_drops_the_outgoing_variants_content_and_analysis(db):
+    first = _seen(db, VITE_A)
+    _check(db, first, "v1")
+    first.analysis_category, first.analysis_risk_score, first.analysis_risk_level = "suspicious", 80, "high"
+    first.analysis_behavior_count, first.analyzed_at = 3, first.last_seen
+    db.commit()
+    assert first.content == "v1" and first.last_hash == _h("v1")
+    group = _seen(db, VITE_B)
+    assert group.url == VITE_B
+    assert group.content is None and group.last_hash is None and group.last_hash_at is None
+    assert group.analysis_category is None and group.analysis_risk_score is None
+    assert group.analysis_risk_level is None and group.analyzed_at is None
+    assert group.first_hash == _h("v1")  # group baseline survives
+    variant_a = db.query(PageProtectScriptVariant).filter_by(url=VITE_A).one()
+    assert variant_a.last_hash == _h("v1")
+
+
+def test_excluded_group_is_not_unfrozen_by_a_new_variant(db):
+    from app.services.page_protect_exclusions import create_rule
+
+    first = _seen(db, VITE_A)
+    db.commit()
+    create_rule(db, {"match_type": "exact", "pattern": VITE_A, "action": "ignore"}, "test")
+    group = _seen(db, VITE_B)
+    assert group.id == first.id and group.url == VITE_A and group.variant_count == 1
+
+
+def test_purge_matches_a_groups_older_variant_urls(db):
+    from app.services.page_protect_exclusions import create_rule, purge_existing
+
+    _seen(db, VITE_A)
+    group = _seen(db, VITE_B)
+    db.commit()
+    assert group.url == VITE_B
+    create_rule(db, {"match_type": "exact", "pattern": VITE_A, "action": "ignore"}, "test")
+    result = purge_existing(db, dry_run=False)
+    db.refresh(group)
+    assert result["ignored"] == 1 and group.ignored is True
+
+
 def test_deleting_a_script_removes_its_child_rows(db):
     from app.models.page_protect import PageProtectHashObservation
     from app.services.page_protect_exclusions import create_rule, purge_existing

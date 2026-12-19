@@ -2,6 +2,7 @@
 
 import json
 import time
+from datetime import timedelta
 
 import httpx
 import pytest
@@ -74,6 +75,37 @@ def test_confirm_token_roundtrip_and_single_use():
     assert payload["args"] == {"backend_id": 3}
     with pytest.raises(confirm.ConfirmError, match="already used"):
         confirm.verify(token, user_id=7, username="alice")
+
+
+def test_confirm_token_use_is_shared_through_the_database_and_pruned(db):
+    from app.models.ai import AiConfirmUse
+    from app.models.base import utcnow
+
+    db.add(AiConfirmUse(jti="old", expires_at=utcnow() - timedelta(seconds=1)))
+    db.commit()
+    token = _issue()
+    confirm.verify(token, user_id=7, username="alice")
+    jti = json.loads(confirm._unb64(token.split(".", 1)[0]))["jti"]
+    db.expire_all()
+    assert {row.jti for row in db.query(AiConfirmUse).all()} == {jti}
+
+
+def test_confirm_token_is_refused_when_its_use_cannot_be_recorded(monkeypatch):
+    from sqlalchemy.exc import OperationalError
+
+    class _Broken:
+        def query(self, *_a):
+            raise OperationalError("insert", {}, Exception("db down"))
+
+        def rollback(self):
+            pass
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr("app.core.database.SessionLocal", lambda: _Broken())
+    with pytest.raises(confirm.ConfirmError, match="Could not record"):
+        confirm.verify(_issue(), user_id=7, username="alice")
 
 
 def test_confirm_token_rejects_tampering():

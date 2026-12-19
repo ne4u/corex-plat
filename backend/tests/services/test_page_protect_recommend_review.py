@@ -225,6 +225,22 @@ def test_asset_first_seen_after_the_baseline_is_held_back(db):
     assert "held back" in r["warnings"][0]
 
 
+def test_late_critical_asset_still_holds_back_its_origin(db):
+    _asset(db, "https://cdn.mixed.example/fine.js", ip="1.1.1.1")
+    start_baseline(db)
+    stop_baseline(db)
+    late = _asset(db, "https://cdn.mixed.example/skim.js")
+    late.first_seen = late.last_seen = _now() + timedelta(hours=1)
+    late.analysis_risk_level, late.analysis_risk_score = "critical", 95
+    fine = db.query(PageProtectScript).filter_by(url="https://cdn.mixed.example/fine.js").one()
+    fine.last_seen = _now() + timedelta(minutes=1)
+    db.commit()
+    r = recommend_policy(db)
+    assert "https://cdn.mixed.example" not in r["directives"].get("script-src", [])
+    held = {h["origin"]: h["reasons"] for h in r["held_back"]}
+    assert held["https://cdn.mixed.example"] == ["critical_risk"]
+
+
 def test_known_bad_and_critical_origins_are_held_back(db):
     _asset(db, "https://polyfill.io/v3/polyfill.min.js")
     crit = _asset(db, "https://skimmer.example/c.js")
@@ -298,7 +314,13 @@ def test_api_returns_held_back_and_flags(client, db):
 
 DRAFT = {
     "default-src": ["'self'"],
-    "script-src": ["'self'", "https://cdn.jsdelivr.net", "https://one.example"],
+    "script-src": [
+        "'self'",
+        "https://cdn.jsdelivr.net",
+        "https://one.example",
+        "https://static.example/lib/app.js",
+        "https://static.example/js/",
+    ],
     "connect-src": ["'self'", "https://api.example"],
 }
 REC = {
@@ -310,7 +332,10 @@ REC = {
         "connect-src": [{"origin": "https://api.example", "occurrence_count": 3, "distinct_ips": 3}],
         "img-src": [{"origin": "https://www.google-analytics.com", "occurrence_count": 3, "distinct_ips": 3}],
     },
-    "held_back": [{"directive": "script-src", "origin": "https://polyfill.io", "reasons": ["known_bad"]}],
+    "held_back": [
+        {"directive": "script-src", "origin": "https://polyfill.io", "reasons": ["known_bad"]},
+        {"directive": "script-src", "origin": "https://cdn.held.example", "reasons": ["critical_risk"]},
+    ],
     "warnings": [],
     "summary": {},
 }
@@ -328,9 +353,14 @@ def test_remove_and_narrow_are_tightening():
     _, out, rejected = _validate(
         _s("remove_source", source="https://one.example", severity="high"),
         _s("narrow_source", source="https://cdn.jsdelivr.net", replacement="https://cdn.jsdelivr.net/npm/swiper@11/"),
+        _s("narrow_source", source="https://static.example/js/", replacement="https://static.example/js/v2/"),
     )
     assert rejected == 0
-    assert [(o["kind"], o["effect"]) for o in out] == [("remove_source", "tightens"), ("narrow_source", "tightens")]
+    assert [(o["kind"], o["effect"]) for o in out] == [
+        ("remove_source", "tightens"),
+        ("narrow_source", "tightens"),
+        ("narrow_source", "tightens"),
+    ]
     assert out[0]["severity"] == "high" and out[0]["id"] == "s1"
 
 
@@ -341,6 +371,10 @@ def test_remove_and_narrow_are_tightening():
         _s("narrow_source", source="https://cdn.jsdelivr.net", replacement="https://evil.example/npm/"),
         _s("narrow_source", source="https://cdn.jsdelivr.net", replacement="https://cdn.jsdelivr.net/"),
         _s("narrow_source", source="https://cdn.jsdelivr.net", replacement="https://cdn.jsdelivr.net/npm/*.js"),
+        # An exact file path is one resource; a longer path is a different one, not a narrower one.
+        _s("narrow_source", source="https://static.example/lib/app.js", replacement="https://static.example/lib/app.jsx"),
+        _s("narrow_source", source="https://static.example/lib/app.js", replacement="https://static.example/lib/app.js/x"),
+        _s("narrow_source", source="https://static.example/js/", replacement="https://static.example/jsx/"),
         _s("add_source", source="*"),
         _s("add_source", source="https:"),
         _s("add_source", source="data:"),
@@ -351,6 +385,10 @@ def test_remove_and_narrow_are_tightening():
         _s("add_source", source="https://*.com"),
         _s("add_source", source="https://polyfill.io"),
         _s("add_source", source="https://cdn.polyfill.io"),
+        # Parents of a held-back host would cover it (wildcards) or re-open its site.
+        _s("add_source", source="https://*.held.example"),
+        _s("add_source", source="https://held.example"),
+        _s("add_source", source="https://cdn.held.example/js/"),
         _s("add_source", source="https://cdn.jsdelivr.net"),
         _s("add_source", "script-src-elem", source="https://x.example"),
         _s("add_directive", "script-src", values=["'self'"]),

@@ -45,6 +45,7 @@ _SNAPSHOT_EXCLUDED = {
     "challenge_events",
     # AI provider keys are account settings, not proxy configuration
     "ai_credentials",
+    "ai_confirm_uses",
     # API Armor observational data (not configuration)
     "api_profiles",
     "api_anomalies",

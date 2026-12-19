@@ -259,7 +259,7 @@ def test_process_queue_recovers_stale_running(db):
     assert row.status == "done"
 
 
-def test_stale_content_does_not_overwrite_script_fields(db):
+def test_queued_row_is_rekeyed_to_the_body_actually_scored(db):
     _mode(db, "manual", analysis_llm_enabled=False)
     s = _script(db, content="var a=1;")
     row = analysis_svc.queue_analysis(db, s)
@@ -269,7 +269,30 @@ def test_stale_content_does_not_overwrite_script_fields(db):
     analysis_svc.run_analysis(db, row)
     db.refresh(s)
     assert row.status == "done"
-    assert s.analysis_risk_score is None
+    assert row.content_hash == analysis_svc.content_hash("var b=2;")
+    assert s.analysis_risk_score == row.risk_score
+    assert db.query(PageProtectScriptAnalysis).filter_by(content_hash=analysis_svc.content_hash("var a=1;")).count() == 0
+
+
+def test_queued_row_yields_to_existing_analysis_of_current_body(db):
+    _mode(db, "manual", analysis_llm_enabled=False)
+    s = _script(db, content="var b=2;")
+    done = analysis_svc.queue_analysis(db, s)
+    db.commit()
+    analysis_svc.run_analysis(db, done)
+    s.content = "var a=1;"
+    db.commit()
+    stale = analysis_svc.queue_analysis(db, s)
+    db.commit()
+    stale_id = stale.id
+    s.content = "var b=2;"
+    s.analysis_risk_score = None
+    db.commit()
+    result = analysis_svc.run_analysis(db, stale)
+    db.refresh(s)
+    assert result.id == done.id
+    assert db.get(PageProtectScriptAnalysis, stale_id) is None
+    assert s.analysis_risk_score == done.risk_score
 
 
 # ---------------------------------------------------------------------------

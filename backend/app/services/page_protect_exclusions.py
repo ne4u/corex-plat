@@ -317,8 +317,12 @@ def purge_existing(db: Session, dry_run: bool = True) -> dict[str, Any]:
         PageProtectScript.hash_changed,
         PageProtectScript.ignored,
     )
+    variant_urls: dict[int, list[str]] = {}
+    for vsid, vurl in db.query(PageProtectScriptVariant.script_id, PageProtectScriptVariant.url).yield_per(2000):
+        variant_urls.setdefault(vsid, []).append(vurl)
     for sid, url, rtype, source, changed, ignored in db.query(*cols).yield_per(2000):
-        rule = next((r for r in rules if r.matches(url, rtype)), None)
+        urls = [url, *variant_urls.get(sid, ())]
+        rule = next((r for r in rules if any(r.matches(u, rtype) for u in urls)), None)
         if rule is None:
             continue
         if (source or "").lower() == "manual":

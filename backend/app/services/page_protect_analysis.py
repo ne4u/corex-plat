@@ -204,8 +204,8 @@ def llm_calls_last_hour(db: Session) -> int:
     )
 
 
-def build_llm_input(script: PageProtectScript, static: StaticResult) -> str:
-    content = script.content or ""
+def build_llm_input(script: PageProtectScript, static: StaticResult, content: str | None = None) -> str:
+    content = (script.content if content is None else content) or ""
     excerpt = content[:LLM_CONTENT_MAX_CHARS]
     extra_snippets: list[str] = []
     if len(content) > LLM_CONTENT_MAX_CHARS:
@@ -299,7 +299,9 @@ def merge_results(static: StaticResult, llm: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _run_llm(db: Session, script: PageProtectScript, static: StaticResult) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+def _run_llm(
+    db: Session, script: PageProtectScript, static: StaticResult, body: str | None = None
+) -> tuple[dict[str, Any] | None, dict[str, Any]]:
     """Return (validated LLM output or None, metadata {provider, model, error})."""
     from .ai.credentials import resolve_credential, touch_credential
     from .ai.providers import get_adapter
@@ -315,7 +317,7 @@ def _run_llm(db: Session, script: PageProtectScript, static: StaticResult) -> tu
     meta["provider"], meta["model"] = cred.provider, cred.model
     try:
         adapter = get_adapter(cred.provider, cred.api_key, cred.base_url)
-        raw = asyncio.run(adapter.complete_json(_SYSTEM_PROMPT, build_llm_input(script, static), cred.model))
+        raw = asyncio.run(adapter.complete_json(_SYSTEM_PROMPT, build_llm_input(script, static, body), cred.model))
     except Exception as exc:
         meta["error"] = f"LLM refinement failed: {str(exc)[:300]}"
         return None, meta
@@ -337,6 +339,30 @@ def run_analysis(db: Session, analysis: PageProtectScriptAnalysis, *, allow_llm:
         db.delete(analysis)
         db.commit()
         return analysis
+    # Only the current body is stored, so a row queued for an older body is
+    # re-keyed to the body actually scored (or yields to that body's own row).
+    body = script.content
+    body_hash = content_hash(body)
+    if analysis.content_hash != body_hash:
+        current = (
+            db.query(PageProtectScriptAnalysis)
+            .filter(
+                PageProtectScriptAnalysis.script_id == script.id,
+                PageProtectScriptAnalysis.content_hash == body_hash,
+                PageProtectScriptAnalysis.id != analysis.id,
+            )
+            .first()
+        )
+        if current is not None:
+            db.delete(analysis)
+            if current.status == "done":
+                apply_to_script(script, current)
+                db.commit()
+                return current
+            db.flush()
+            analysis = current
+        else:
+            analysis.content_hash = body_hash
     analysis.status = "running"
     analysis.started_at = _now()
     db.commit()
@@ -345,7 +371,7 @@ def run_analysis(db: Session, analysis: PageProtectScriptAnalysis, *, allow_llm:
         settings = get_page_protect_settings(db)
         host = (script.domain or "").split(":")[0]
         static = analyze_script(
-            script.content,
+            body,
             url=script.url,
             resource_type=script.resource_type,
             first_party_hosts=first_party_hosts_from_db(db),
@@ -366,11 +392,11 @@ def run_analysis(db: Session, analysis: PageProtectScriptAnalysis, *, allow_llm:
         if (
             allow_llm
             and settings.get("analysis_llm_enabled")
-            and script.content
+            and body
             and limit > 0
             and llm_calls_last_hour(db) < limit
         ):
-            llm, meta = _run_llm(db, script, static)
+            llm, meta = _run_llm(db, script, static, body)
             if llm is not None:
                 result = merge_results(static, llm)
                 engine = "static+llm"

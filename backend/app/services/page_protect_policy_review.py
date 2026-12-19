@@ -259,8 +259,9 @@ def _valid_new_source(source: str) -> bool:
     return parse_host_source(source) is not None
 
 
-def _under(host: str, hosts: set[str]) -> bool:
-    return any(h and (host == h or host.endswith("." + h)) for h in hosts)
+def _overlaps(host: str, hosts: set[str]) -> bool:
+    """Whether ``host`` equals, sits under, or is a parent of any of ``hosts``."""
+    return any(h and (host == h or host.endswith("." + h) or h.endswith("." + host)) for h in hosts)
 
 
 def _host_of_source(source: str) -> str:
@@ -358,11 +359,10 @@ def _validate_one(
         if not current or source not in current or not old or not new:
             return None
         same_origin = all(old[k] == new[k] for k in ("scheme", "host", "domain", "port"))
-        if (
-            not same_origin
-            or len(new["path"]) <= len(old["path"] or "/")
-            or not new["path"].startswith(old["path"] or "/")
-        ):
+        # CSP treats a path ending in "/" as a prefix and any other path as one
+        # exact resource, so only a directory (or no path) can be narrowed.
+        base = old["path"] or "/"
+        if not same_origin or not base.endswith("/") or len(new["path"]) <= len(base) or not new["path"].startswith(base):
             return None
         out["replacement"] = replacement
         out["effect"] = "tightens"
@@ -374,7 +374,7 @@ def _validate_one(
         if (current and source in current) or not _valid_new_source(source):
             return None
         host = _host_of_source(source)
-        if (directive, source) in held_back or (host and _under(host, held_hosts)):
+        if (directive, source) in held_back or (host and _overlaps(host, held_hosts)):
             return None
         if host and is_bad_host and is_bad_host(host):
             return None

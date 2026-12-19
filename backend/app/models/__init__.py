@@ -14,6 +14,7 @@ from .tasks import *  # noqa: F401,F403
 from .waf import *  # noqa: F401,F403
 
 __all__ = [
+    "AiConfirmUse",
     "AiCredential",
     "ApiAnomaly",
     "ApiEndpoint",

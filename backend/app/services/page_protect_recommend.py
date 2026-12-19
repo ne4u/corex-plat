@@ -214,13 +214,7 @@ def recommend_policy(db: Session, backend_ids: list[int] | None = None) -> dict[
         item = entry(directive, origin)
         item.add_url(s.url)
         item.manual = item.manual or manual
-        if end_dt and s.first_seen and s.first_seen > end_dt and not manual:
-            item.late += 1
-            continue
-        item.in_window += 1
-        item.occurrence_count += s.occurrence_count or 1
-        item.evidence.add((s.source or "csp").lower())
-        item.clients.update(s.client_keys or [])
+        # Risk applies to the whole origin even when this asset only appeared after the window.
         item.note_risk(s.analysis_risk_level, s.analysis_risk_score, s.analysis_category)
         if s.analysis_risk_level == "critical":
             item.hold.add("critical_risk")
@@ -230,6 +224,13 @@ def recommend_policy(db: Session, backend_ids: list[int] | None = None) -> dict[
             item.flags.add("suspicious")
         if s.hash_changed:
             item.flags.add("unreviewed_change")
+        if end_dt and s.first_seen and s.first_seen > end_dt and not manual:
+            item.late += 1
+            continue
+        item.in_window += 1
+        item.occurrence_count += s.occurrence_count or 1
+        item.evidence.add((s.source or "csp").lower())
+        item.clients.update(s.client_keys or [])
 
     # --- Report evidence and keyword sources ---
     inline: dict[str, int] = {}
@@ -289,7 +290,7 @@ def recommend_policy(db: Session, backend_ids: list[int] | None = None) -> dict[
     for (directive, origin), item in sorted(origins.items(), key=lambda kv: (kv[0][0], -kv[1].occurrence_count)):
         reasons = sorted(item.hold)
         if item.in_window == 0:
-            reasons = ["first_seen_after_baseline"]
+            reasons = sorted({*item.hold, "first_seen_after_baseline"})
         if reasons:
             held_back.append(
                 {

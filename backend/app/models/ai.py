@@ -35,4 +35,13 @@ class AiCredential(Base):
     updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
 
 
-__all__ = ["AiCredential"]
+class AiConfirmUse(Base):
+    """A spent chat confirmation token, kept until it would have expired anyway."""
+
+    __tablename__ = "ai_confirm_uses"
+
+    jti = Column(String, primary_key=True)
+    expires_at = Column(DateTime, nullable=False, index=True)
+
+
+__all__ = ["AiConfirmUse", "AiCredential"]

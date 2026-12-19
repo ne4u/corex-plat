@@ -12,16 +12,15 @@ import hashlib
 import hmac
 import json
 import secrets
-import threading
 import time
+from datetime import timedelta
 from typing import Any
+
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from ...core.config import get_settings
 
 settings = get_settings()
-
-_local_used: dict[str, float] = {}
-_local_lock = threading.Lock()
 
 
 class ConfirmError(ValueError):
@@ -66,24 +65,30 @@ def issue(
 
 
 def _mark_used(jti: str, ttl: int) -> bool:
-    """Return True if this is the first use of ``jti``."""
-    from ...core import valkey_client
+    """Return True if this is the first use of ``jti``.
 
-    client = valkey_client._get_client()
-    if client is not None:
-        try:
-            return bool(client.set(f"ai:confirm:used:{jti}", "1", nx=True, ex=max(ttl, 1)))
-        except Exception:
-            valkey_client._reset_client()
-    now = time.time()
-    with _local_lock:
-        for k, exp in list(_local_used.items()):
-            if exp < now:
-                _local_used.pop(k, None)
-        if jti in _local_used:
-            return False
-        _local_used[jti] = now + max(ttl, 1)
+    Recorded in the database so every worker sees it; if the write cannot be
+    made the confirmation is refused rather than risk a replay.
+    """
+    from ...core.database import SessionLocal
+    from ...models.ai import AiConfirmUse
+    from ...models.base import utcnow
+
+    now = utcnow()
+    db = SessionLocal()
+    try:
+        db.query(AiConfirmUse).filter(AiConfirmUse.expires_at < now).delete(synchronize_session=False)
+        db.add(AiConfirmUse(jti=jti, expires_at=now + timedelta(seconds=max(ttl, 1))))
+        db.commit()
         return True
+    except IntegrityError:
+        db.rollback()
+        return False
+    except SQLAlchemyError as exc:
+        db.rollback()
+        raise ConfirmError("Could not record the confirmation; please try again") from exc
+    finally:
+        db.close()
 
 
 def verify(token: str, *, user_id: int | None, username: str) -> dict[str, Any]:

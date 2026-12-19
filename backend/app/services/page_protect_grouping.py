@@ -211,6 +211,27 @@ def upsert_inventory(
     return script
 
 
+def _reset_for_new_representative(group: PageProtectScript) -> None:
+    """Drop state that describes the outgoing URL until the new one is fetched.
+
+    The previous variant's hash and analysis stay on its variant/analysis rows.
+    ``first_hash`` and ``hash_changed`` are kept: the group baseline and any
+    unresolved alert outlive a deploy until someone reviews or resets them.
+    """
+    group.hash_checked_at = None
+    group.last_hash = None
+    group.last_hash_at = None
+    group.content = None
+    group.client_hash = None
+    group.client_hash_at = None
+    group.client_hash_mismatch = False
+    group.analysis_category = None
+    group.analysis_risk_score = None
+    group.analysis_risk_level = None
+    group.analysis_behavior_count = None
+    group.analyzed_at = None
+
+
 def _upsert_inventory(
     db: Session, url: str, resource_type: str, domain: str | None, source: str
 ) -> PageProtectScript | None:
@@ -252,8 +273,8 @@ def _upsert_inventory(
         db.flush()
         return script
 
-    if excluded and not _is_manual(group):
-        return group
+    if not _is_manual(group) and (excluded or match_exclusion(db, group.url, group.resource_type)):
+        return group  # an excluded group stays frozen; a new variant must not replace its URL
 
     # Another variant of a known asset.
     group.last_seen = now
@@ -278,11 +299,7 @@ def _upsert_inventory(
     group.url = url
     group.variant_count = (group.variant_count or 1) + 1
     group.last_variant_at = now
-    group.hash_checked_at = None  # fetch the new representative on the next hasher pass
-    # Browser hashes describe the outgoing URL; comparing them to the new one is a false tamper alert.
-    group.client_hash = None
-    group.client_hash_at = None
-    group.client_hash_mismatch = False
+    _reset_for_new_representative(group)
     db.flush()
     _prune_variants(db, group)
     return group
