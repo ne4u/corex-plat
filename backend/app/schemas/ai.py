@@ -62,6 +62,7 @@ class AiStatus(BaseModel):
     model: str | None = None
     scope: str | None = None
     can_write: bool = False
+    user: str = ""
     providers: list[AiProviderInfo] = Field(default_factory=list)
 
 

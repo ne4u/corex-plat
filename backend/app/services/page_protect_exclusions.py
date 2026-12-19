@@ -36,6 +36,7 @@ from sqlalchemy.orm import Session
 
 from ..models.models import (
     PageProtectExclusion,
+    PageProtectHashObservation,
     PageProtectScript,
     PageProtectScriptAnalysis,
     PageProtectScriptVariant,
@@ -341,6 +342,9 @@ def purge_existing(db: Session, dry_run: bool = True) -> dict[str, Any]:
             synchronize_session=False
         )
         db.query(PageProtectScriptVariant).filter(PageProtectScriptVariant.script_id.in_(chunk)).delete(
+            synchronize_session=False
+        )
+        db.query(PageProtectHashObservation).filter(PageProtectHashObservation.script_id.in_(chunk)).delete(
             synchronize_session=False
         )
         db.query(PageProtectScript).filter(PageProtectScript.id.in_(chunk)).delete(synchronize_session=False)

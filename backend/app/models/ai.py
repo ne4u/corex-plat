@@ -1,4 +1,4 @@
-from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, UniqueConstraint
+from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Index, Integer, String, UniqueConstraint, text
 
 from .base import Base, utcnow
 
@@ -7,7 +7,18 @@ class AiCredential(Base):
     """Bring-your-own-key AI provider credential (org-wide or per-user)."""
 
     __tablename__ = "ai_credentials"
-    __table_args__ = (UniqueConstraint("scope", "user_id", "provider", name="uq_ai_credentials_scope_user_provider"),)
+    __table_args__ = (
+        UniqueConstraint("scope", "user_id", "provider", name="uq_ai_credentials_scope_user_provider"),
+        # NULL user_ids never collide in the constraint above, so org keys need their own index.
+        Index(
+            "uq_ai_credentials_org_provider",
+            "scope",
+            "provider",
+            unique=True,
+            postgresql_where=text("user_id IS NULL"),
+            sqlite_where=text("user_id IS NULL"),
+        ),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     scope = Column(String, nullable=False, default="org")  # org | user

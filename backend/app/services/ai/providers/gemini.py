@@ -6,6 +6,7 @@ import json
 from collections.abc import AsyncIterator
 from typing import Any
 from urllib.parse import quote
+from uuid import uuid4
 
 from .base import (
     Event,
@@ -29,8 +30,12 @@ def sanitize_schema(schema: Any, defs: dict[str, Any] | None = None, depth: int 
     """Inline ``$ref``s and drop keywords Gemini rejects."""
     if not isinstance(schema, dict) or depth > 8:
         return {"type": "string"}
-    if defs is None:
-        defs = schema.get("$defs") or {}
+    local_defs = schema.get("$defs")
+    if isinstance(local_defs, dict) and local_defs:
+        # Sub-schemas (e.g. a request body) can carry their own definitions.
+        defs = {**(defs or {}), **local_defs}
+    elif defs is None:
+        defs = {}
     ref = schema.get("$ref")
     if isinstance(ref, str) and ref.startswith("#/$defs/"):
         target = defs.get(ref.rsplit("/", 1)[-1])
@@ -122,7 +127,11 @@ class GeminiAdapter(ProviderAdapter):
                     parts.append(p)
                 contents.append({"role": "model", "parts": parts or [{"text": ""}]})
                 continue
-            contents.append({"role": "user", "parts": [{"text": m.get("content") or ""}]})
+            part = {"text": m.get("content") or ""}
+            if contents and contents[-1]["role"] == "user":
+                contents[-1]["parts"].append(part)
+            else:
+                contents.append({"role": "user", "parts": [part]})
         system = {"parts": [{"text": "\n\n".join(system_parts)}]} if any(system_parts) else None
         return system, contents
 
@@ -169,7 +178,7 @@ class GeminiAdapter(ProviderAdapter):
                                 calls.append(
                                     {
                                         "type": "tool_call",
-                                        "id": fc.get("id") or f"gemini_{len(calls)}",
+                                        "id": fc.get("id") or f"gemini_{uuid4().hex[:16]}",
                                         "name": fc.get("name") or "",
                                         "arguments": fc.get("args") or {},
                                         "extra": extra,

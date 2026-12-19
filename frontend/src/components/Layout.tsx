@@ -14,6 +14,7 @@ import Toaster from './Toaster'
 import Modal from './Modal'
 import ProfileDrawer from './ProfileDrawer'
 import ChatDrawer from './ChatDrawer'
+import { clearAiChatStorage } from '../services/aiChatStorage'
 import { Logo } from './Logo'
 import { usePollWhenVisible } from '../hooks/usePollWhenVisible'
 
@@ -240,6 +241,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
       // ignore network errors and clear session locally
     }
     localStorage.removeItem('token')
+    clearAiChatStorage()
     navigate('/login')
     window.location.reload()
   }

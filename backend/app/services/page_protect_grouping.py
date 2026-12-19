@@ -279,6 +279,10 @@ def _upsert_inventory(
     group.variant_count = (group.variant_count or 1) + 1
     group.last_variant_at = now
     group.hash_checked_at = None  # fetch the new representative on the next hasher pass
+    # Browser hashes describe the outgoing URL; comparing them to the new one is a false tamper alert.
+    group.client_hash = None
+    group.client_hash_at = None
+    group.client_hash_mismatch = False
     db.flush()
     _prune_variants(db, group)
     return group

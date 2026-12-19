@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ...models.models import AiCredential, User
@@ -102,6 +103,9 @@ def credential_to_dict(cred: AiCredential) -> dict[str, Any]:
     }
 
 
+KEEP: Any = object()
+
+
 def upsert_credential(
     db: Session,
     *,
@@ -110,16 +114,15 @@ def upsert_credential(
     provider: str,
     api_key: str | None,
     label: str | None = None,
-    base_url: str | None = None,
+    base_url: str | None | Any = None,
     default_model: str | None = None,
     enabled: bool = True,
     cred: AiCredential | None = None,
 ) -> AiCredential:
+    """``base_url=KEEP`` leaves an existing value alone; ``None`` or ``""`` clears it."""
     provider = validate_provider(provider)
-    if scope == "user" and (base_url or provider == "openai_compatible"):
+    if scope == "user" and ((base_url is not KEEP and base_url) or provider == "openai_compatible"):
         raise ValueError("Custom base URLs (OpenAI-compatible / Azure) are only allowed on org credentials")
-    if provider == "openai_compatible" and scope == "org" and not base_url and not (cred and cred.base_url):
-        raise ValueError("openai_compatible credentials require a base_url")
     if cred is None:
         cred = (
             db.query(AiCredential)
@@ -127,6 +130,13 @@ def upsert_credential(
             .filter(AiCredential.user_id == user_id if user_id is not None else AiCredential.user_id.is_(None))
             .first()
         )
+    if base_url is KEEP:
+        new_base = cred.base_url if cred else None
+    else:
+        new_base = validate_base_url(base_url) if base_url else None
+    if provider == "openai_compatible" and scope == "org" and not new_base:
+        # Without one the custom key would be sent to api.openai.com.
+        raise ValueError("openai_compatible credentials require a base_url")
     if cred is None:
         if not api_key:
             raise ValueError("api_key is required")
@@ -138,10 +148,14 @@ def upsert_credential(
     cred.provider = provider
     cred.label = label
     if scope == "org":
-        cred.base_url = validate_base_url(base_url) if base_url is not None else cred.base_url
+        cred.base_url = new_base
     cred.default_model = (default_model or "").strip() or None
     cred.enabled = enabled
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise ValueError("A key for this provider already exists") from exc
     db.refresh(cred)
     return cred
 

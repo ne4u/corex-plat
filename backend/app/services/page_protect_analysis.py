@@ -45,7 +45,10 @@ LLM_CONTENT_MAX_CHARS = 48 * 1024
 LLM_MAX_BEHAVIORS = 30
 STATIC_WEIGHT = 0.4
 LLM_WEIGHT = 0.6
+# Static scores at or above this ("high") are a floor for the merged score.
+STATIC_TRUSTED_SCORE = 50
 QUEUE_BATCH = 10
+QUEUE_LOAD_BATCH = 25
 LOOP_INTERVAL_SECONDS = 30
 # A row stuck in "running" this long (worker crash / restart) is retried.
 STALE_RUNNING_MINUTES = 15
@@ -106,6 +109,9 @@ def queue_analysis(
             row.error = None
             row.requested_by = requested_by or row.requested_by
             db.flush()
+        elif row.status == "done":
+            # Content reverted to a version analyzed before (A -> B -> A).
+            apply_to_script(script, row)
         return row
     row = PageProtectScriptAnalysis(
         script_id=script.id,
@@ -141,20 +147,45 @@ def maybe_auto_queue(db: Session, script: PageProtectScript) -> None:
         logger.exception("Failed to queue analysis for script %s", getattr(script, "url", "?"))
 
 
+def apply_to_script(script: PageProtectScript, analysis: PageProtectScriptAnalysis) -> None:
+    script.analysis_category = analysis.category
+    script.analysis_risk_score = analysis.risk_score
+    script.analysis_risk_level = analysis.risk_level
+    script.analysis_behavior_count = len([b for b in analysis.behaviors or [] if b.get("severity") != "info"])
+    script.analyzed_at = analysis.completed_at
+
+
 def queue_unanalyzed(db: Session, *, requested_by: str | None = None) -> int:
-    """Queue every non-ignored script whose current content has no analysis yet."""
+    """Queue every non-ignored script with content whose current version has no analysis yet."""
     queued = 0
-    scripts = db.query(PageProtectScript).filter(PageProtectScript.ignored == False).all()  # noqa: E712
+    ids = [
+        sid
+        for (sid,) in db.query(PageProtectScript.id)
+        .filter(
+            PageProtectScript.ignored == False,  # noqa: E712
+            PageProtectScript.content.isnot(None),
+            PageProtectScript.content != "",
+        )
+        .order_by(PageProtectScript.id)
+    ]
     existing = {
-        (sid, h)
-        for sid, h in db.query(PageProtectScriptAnalysis.script_id, PageProtectScriptAnalysis.content_hash).all()
+        (sid, h): status
+        for sid, h, status in db.query(
+            PageProtectScriptAnalysis.script_id,
+            PageProtectScriptAnalysis.content_hash,
+            PageProtectScriptAnalysis.status,
+        )
     }
-    for script in scripts:
-        if (script.id, content_hash(script.content)) in existing:
-            continue
-        queue_analysis(db, script, requested_by=requested_by)
-        queued += 1
-    db.commit()
+    # Bodies can be up to the fetch cap each, so load them a few at a time.
+    for start in range(0, len(ids), QUEUE_LOAD_BATCH):
+        for script in db.query(PageProtectScript).filter(PageProtectScript.id.in_(ids[start : start + QUEUE_LOAD_BATCH])):
+            status = existing.get((script.id, content_hash(script.content)))
+            if status in ("pending", "running"):
+                continue
+            if status is None:
+                queued += 1
+            queue_analysis(db, script, requested_by=requested_by)
+        db.commit()
     return queued
 
 
@@ -240,11 +271,18 @@ def validate_llm_output(data: Any) -> dict[str, Any] | None:
 
 
 def merge_results(static: StaticResult, llm: dict[str, Any]) -> dict[str, Any]:
-    """Blend static and LLM results. Static critical findings set a floor the LLM can't lower."""
+    """Blend static and LLM results.
+
+    The LLM reads attacker-controlled content, so it may raise a score but
+    never pull a high/critical static score down or relabel a suspicious one.
+    """
     final = int(round(STATIC_WEIGHT * static.score + LLM_WEIGHT * llm["risk_score"]))
-    final = max(0, min(100, max(final, static.critical_floor)))
+    floor = static.critical_floor
+    if static.score >= STATIC_TRUSTED_SCORE:
+        floor = max(floor, static.score)
+    final = max(0, min(100, max(final, floor)))
     category = llm["category"] or static.category
-    if static.critical_floor and static.category == "suspicious":
+    if static.category == "suspicious":
         category = "suspicious"
     behaviors = static.behaviors_dicts()
     seen = {b["id"] for b in behaviors}
@@ -275,8 +313,8 @@ def _run_llm(db: Session, script: PageProtectScript, static: StaticResult) -> tu
     if cred is None or not cred.model:
         return None, meta
     meta["provider"], meta["model"] = cred.provider, cred.model
-    adapter = get_adapter(cred.provider, cred.api_key, cred.base_url)
     try:
+        adapter = get_adapter(cred.provider, cred.api_key, cred.base_url)
         raw = asyncio.run(adapter.complete_json(_SYSTEM_PROMPT, build_llm_input(script, static), cred.model))
     except Exception as exc:
         meta["error"] = f"LLM refinement failed: {str(exc)[:300]}"
@@ -354,13 +392,7 @@ def run_analysis(db: Session, analysis: PageProtectScriptAnalysis, *, allow_llm:
         analysis.completed_at = _now()
 
         if analysis.content_hash == content_hash(script.content):
-            script.analysis_category = analysis.category
-            script.analysis_risk_score = analysis.risk_score
-            script.analysis_risk_level = analysis.risk_level
-            script.analysis_behavior_count = len(
-                [b for b in analysis.behaviors or [] if b.get("severity") != "info"]
-            )
-            script.analyzed_at = analysis.completed_at
+            apply_to_script(script, analysis)
         db.commit()
     except Exception as exc:
         db.rollback()

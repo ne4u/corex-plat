@@ -444,8 +444,8 @@ def review_policy(
     cred = _resolve(db, user)
     if not _take_rate_slot():
         raise PolicyReviewError(f"AI policy reviews are limited to {REVIEWS_PER_HOUR} per hour. Try again later.", 429)
-    adapter = get_adapter(cred.provider, cred.api_key, cred.base_url)
     try:
+        adapter = get_adapter(cred.provider, cred.api_key, cred.base_url)
         raw = asyncio.run(
             adapter.complete_json(_SYSTEM_PROMPT, build_review_input(db, draft, recommendation), cred.model)
         )

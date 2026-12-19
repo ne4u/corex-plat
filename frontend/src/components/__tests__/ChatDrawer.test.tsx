@@ -19,6 +19,7 @@ vi.mock('../../services/api', () => ({
 }))
 
 import ChatDrawer from '../ChatDrawer'
+import { clearAiChatStorage } from '../../services/aiChatStorage'
 
 const enabled = {
   chat_enabled: true,
@@ -27,6 +28,7 @@ const enabled = {
   model: 'gpt-5',
   scope: 'org',
   can_write: true,
+  user: 'alice',
 }
 
 function scripted(events: ChatEvent[]) {
@@ -82,7 +84,7 @@ describe('ChatDrawer', () => {
     const body = streamChat.mock.calls[0][0] as ChatTurnRequest
     expect(body.messages).toEqual([{ role: 'user', content: 'list my backends' }])
     expect(body.confirmation).toBeNull()
-    expect(JSON.parse(sessionStorage.getItem('corex-ai-chat-history') || '[]')).toHaveLength(4)
+    expect(JSON.parse(sessionStorage.getItem('corex-ai-chat-history:alice') || '[]')).toHaveLength(4)
   })
 
   it('requires an explicit approval before a write runs', async () => {
@@ -124,7 +126,7 @@ describe('ChatDrawer', () => {
     const second = streamChat.mock.calls[1][0] as ChatTurnRequest
     expect(second.confirmation).toEqual({ token: 'signed.token', approved: true })
     expect(screen.queryByText('The assistant wants to make a destructive change')).not.toBeInTheDocument()
-    expect(sessionStorage.getItem('corex-ai-chat-pending')).toBeNull()
+    expect(sessionStorage.getItem('corex-ai-chat-pending:alice')).toBeNull()
   })
 
   it('sends a rejection and shows stream errors', async () => {
@@ -148,6 +150,46 @@ describe('ChatDrawer', () => {
     await user.click(screen.getByRole('button', { name: /Reject/ }))
     expect(await screen.findByRole('alert')).toHaveTextContent('Provider error: rate limited')
     expect((streamChat.mock.calls[1][0] as ChatTurnRequest).confirmation).toEqual({ token: 'tok', approved: false })
+  })
+
+  it('keeps the approval card when the request never reaches the server', async () => {
+    streamChat.mockImplementationOnce(
+      scripted([
+        { type: 'confirm_required', token: 'tok', call_id: 'w1', tool: 'create_backend', arguments: {}, destructive: false, description: '' },
+        { type: 'done', status: 'awaiting_confirmation' },
+      ]),
+    )
+    const user = await openAndSend('add a backend')
+    await screen.findByText('The assistant wants to make a change')
+    streamChat.mockImplementationOnce(async () => {
+      throw new TypeError('Failed to fetch')
+    })
+    await user.click(screen.getByRole('button', { name: /Approve/ }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Failed to fetch')
+    expect(screen.getByText('The assistant wants to make a change')).toBeInTheDocument()
+  })
+
+  it('scopes the transcript to the signed-in user and clears it on logout', async () => {
+    sessionStorage.setItem('corex-ai-chat-history:bob', JSON.stringify([{ role: 'user', content: 'bob secret' }]))
+    sessionStorage.setItem('corex-ai-chat-history:alice', JSON.stringify([{ role: 'user', content: 'alice question' }]))
+    const user = userEvent.setup()
+    render(<ChatDrawer />)
+    await user.click(await screen.findByRole('button', { name: 'Open AI assistant' }))
+    expect(await screen.findByText('alice question')).toBeInTheDocument()
+    expect(screen.queryByText('bob secret')).not.toBeInTheDocument()
+
+    clearAiChatStorage()
+    expect(sessionStorage.getItem('corex-ai-chat-history:alice')).toBeNull()
+    expect(sessionStorage.getItem('corex-ai-chat-history:bob')).toBeNull()
+  })
+
+  it('remembers the model per provider', async () => {
+    localStorage.setItem('corex-ai-chat-model:openai', 'gpt-5-mini')
+    localStorage.setItem('corex-ai-chat-model:anthropic', 'claude-x')
+    const user = userEvent.setup()
+    render(<ChatDrawer />)
+    await user.click(await screen.findByRole('button', { name: 'Open AI assistant' }))
+    expect(await screen.findByDisplayValue('gpt-5-mini')).toBeInTheDocument()
   })
 
   it('marks viewers as read-only', async () => {

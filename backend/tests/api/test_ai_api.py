@@ -91,6 +91,49 @@ def test_openai_compatible_requires_safe_base_url(client, as_user, monkeypatch):
     assert r.json()["base_url"] == "https://llm.example.com/v1"
 
 
+def test_compatible_base_url_cannot_be_cleared_and_is_kept_when_omitted(client, db, as_user, safe_base_url):
+    as_user("root", "admin")
+    cred = _create_org_key(client, provider="openai_compatible", base_url="https://llm.example.com/v1")
+    for cleared in ("", None):
+        r = client.put(f"/api/v1/ai/credentials/{cred['id']}", json={"base_url": cleared})
+        assert r.status_code == 400, r.text
+    r = client.put(f"/api/v1/ai/credentials/{cred['id']}", json={"label": "Renamed"})
+    assert r.status_code == 200 and r.json()["base_url"] == "https://llm.example.com/v1"
+    db.expire_all()
+    assert db.get(AiCredential, cred["id"]).base_url == "https://llm.example.com/v1"
+
+
+def test_org_keys_are_unique_per_provider_in_the_database(db):
+    from sqlalchemy.exc import IntegrityError
+
+    db.add(AiCredential(scope="org", user_id=None, provider="openai", api_key_enc="enc:a"))
+    db.commit()
+    db.add(AiCredential(scope="org", user_id=None, provider="openai", api_key_enc="enc:b"))
+    with pytest.raises(IntegrityError):
+        db.commit()
+    db.rollback()
+
+
+def test_models_endpoint_reports_undecryptable_key_and_bad_provider(client, db, as_user, monkeypatch):
+    as_user("root", "admin")
+    org = _create_org_key(client)
+    _enable_chat(client, chat_org_credential_id=org["id"])
+    from app.services.ai.providers.base import ProviderError
+
+    def boom(provider, api_key, base_url):
+        raise ProviderError("Unsupported provider")
+
+    monkeypatch.setattr("app.api.v1.ai.get_adapter", boom)
+    r = client.get("/api/v1/ai/models")
+    assert r.status_code == 502 and "Unsupported provider" in r.json()["detail"]
+    assert client.post(f"/api/v1/ai/credentials/{org['id']}/test").json()["ok"] is False
+
+    db.get(AiCredential, org["id"]).api_key_enc = "enc:not-a-valid-token"
+    db.commit()
+    r = client.get("/api/v1/ai/models")
+    assert r.status_code == 500 and "decrypted" in r.json()["detail"]
+
+
 def test_update_keeps_key_when_blank(client, db, as_user):
     as_user("root", "admin")
     data = _create_org_key(client)

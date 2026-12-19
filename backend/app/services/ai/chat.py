@@ -129,6 +129,48 @@ def normalize_history(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
             )
     while out and out[0]["role"] != "user":
         out.pop(0)
+    return repair_tool_turns(out)
+
+
+INTERRUPTED_RESULT = "Not executed: the turn was interrupted before this tool ran."
+
+
+def repair_tool_turns(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Make the history valid for every provider.
+
+    Each assistant tool call gets exactly one result, in call order (Gemini
+    pairs results positionally). Calls left unanswered by an interrupted or
+    expired turn get a synthetic error result once the conversation has moved
+    on; only the final assistant turn may keep unanswered calls, because that
+    is the one awaiting confirmation. Orphan results are dropped and adjacent
+    user turns are merged.
+    """
+    out: list[dict[str, Any]] = []
+    i = 0
+    n = len(messages)
+    while i < n:
+        m = messages[i]
+        i += 1
+        if m["role"] == "tool":
+            continue  # orphan: no assistant call precedes it
+        if m["role"] == "user" and out and out[-1]["role"] == "user":
+            out[-1] = {**out[-1], "content": f"{out[-1]['content']}\n\n{m['content']}".strip()}
+            continue
+        out.append(m)
+        calls = m.get("tool_calls") if m["role"] == "assistant" else None
+        if not calls:
+            continue
+        results: dict[str, dict[str, Any]] = {}
+        while i < n and messages[i]["role"] == "tool":
+            results.setdefault(messages[i]["tool_call_id"], messages[i])
+            i += 1
+        trailing = i >= n
+        for tc in calls:
+            res = results.get(tc["id"])
+            if res is not None:
+                out.append(res)
+            elif not trailing:
+                out.append(_tool_message(tc["id"], tc["name"], tc["name"], INTERRUPTED_RESULT, True))
     return out
 
 
@@ -309,7 +351,7 @@ async def run_chat(
         else:
             text, is_error = "The user rejected this action. Do not retry it unless they ask.", True
         msg = _tool_message(call_id, payload["fn"], payload["tool"], text, is_error)
-        messages.append(msg)
+        messages = repair_tool_turns([*messages, msg])
         yield {"type": "message", "message": msg}
 
     if not messages or messages[-1]["role"] == "assistant":

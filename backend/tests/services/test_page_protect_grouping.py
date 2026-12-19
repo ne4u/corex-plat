@@ -63,6 +63,37 @@ def test_variants_group_into_one_row_with_newest_as_representative(db):
     assert set(variants) == {VITE_A, VITE_B} and variants[VITE_A].occurrence_count >= 2
 
 
+def test_new_representative_drops_the_outgoing_variants_client_hash(db):
+    first = _seen(db, VITE_A)
+    first.client_hash, first.client_hash_at, first.client_hash_mismatch = "aa" * 32, first.last_seen, True
+    db.commit()
+    group = _seen(db, VITE_B)
+    assert group.url == VITE_B
+    assert group.client_hash is None and group.client_hash_at is None and group.client_hash_mismatch is False
+
+
+def test_deleting_a_script_removes_its_child_rows(db):
+    from app.models.page_protect import PageProtectHashObservation
+    from app.services.page_protect_exclusions import create_rule, purge_existing
+
+    group = _seen(db, VITE_A)
+    _seen(db, VITE_B)
+    db.add(PageProtectScriptAnalysis(script_id=group.id, content_hash="x", status="done", behaviors=[]))
+    db.add(PageProtectHashObservation(script_id=group.id, hash="bb" * 32, reporter_count=1))
+    db.commit()
+    db.delete(group)
+    db.commit()
+    for model in (PageProtectScriptVariant, PageProtectScriptAnalysis, PageProtectHashObservation):
+        assert db.query(model).count() == 0, model.__name__
+
+    other = _seen(db, "https://cdn.example.org/drop-me.js")
+    db.add(PageProtectHashObservation(script_id=other.id, hash="cc" * 32, reporter_count=1))
+    db.commit()
+    create_rule(db, {"match_type": "domain", "pattern": "cdn.example.org", "action": "drop"}, "test")
+    purge_existing(db, dry_run=False)
+    assert db.query(PageProtectHashObservation).count() == 0
+
+
 def test_distinct_assets_stay_separate_rows(db):
     _seen(db, VITE_A)
     _seen(db, "https://firestop.dev/assets/OtherView-BQ1GWyz6.js")

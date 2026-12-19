@@ -4,10 +4,11 @@ from datetime import timedelta
 from unittest.mock import patch
 
 import pytest
-from app.models.page_protect import PageProtectScript, PageProtectScriptAnalysis
+from app.models.page_protect import PageProtectDomainRule, PageProtectScript, PageProtectScriptAnalysis
 from app.services import page_protect_analysis as analysis_svc
 from app.services.ai.credentials import update_ai_settings, upsert_credential
 from app.services.page_protect import update_page_protect_settings
+from app.services.page_protect_analyzer import StaticResult
 from app.services.page_protect_hasher import FetchResult, check_script
 from tests.services.test_page_protect_analyzer import GOOGLE_ANALYTICS, SKIMMER
 
@@ -111,6 +112,47 @@ def test_llm_cannot_lower_static_critical_floor(db, llm):
     assert row.engine == "static+llm" and row.llm_score == 0
     assert row.risk_score >= 85 and row.risk_level == "critical"
     assert row.category == "suspicious"
+
+
+def test_llm_cannot_lower_a_high_static_score_without_a_critical_floor():
+    static = StaticResult(category="suspicious", score=88, risk_level="critical", behaviors=[], summary="skimmer")
+    injected = {"category": "analytics", "risk_score": 0, "behaviors": [], "summary": "Benign analytics."}
+    merged = analysis_svc.merge_results(static, injected)
+    assert merged["risk_score"] == 88 and merged["risk_level"] == "critical"
+    assert merged["category"] == "suspicious"
+
+    low = StaticResult(category="unknown", score=30, risk_level="medium", behaviors=[], summary="")
+    assert analysis_svc.merge_results(low, injected)["risk_score"] == 12
+
+
+def test_llm_can_not_seed_an_ai_rule_for_a_suspicious_script(db, llm):
+    _mode(db, "manual")
+    llm.result = {"category": "analytics", "risk_score": 0, "behaviors": [], "summary": "Fine."}
+    static = StaticResult(category="suspicious", score=70, risk_level="high", behaviors=[], summary="")
+    s = _script(db, url="https://evil-cdn.example.net/s.js")
+    with patch.object(analysis_svc, "analyze_script", return_value=static):
+        row = analysis_svc.analyze_now(db, s)
+    assert row.risk_score == 70 and row.category == "suspicious"
+    assert db.query(PageProtectDomainRule).filter_by(source="ai").count() == 0
+
+
+def test_reverted_content_restores_the_earlier_analysis(db):
+    _mode(db, "auto", analysis_llm_enabled=False)
+    s = _script(db, url="https://cdn-stats-collector.ru/s.js", content=SKIMMER)
+    first = analysis_svc.analyze_now(db, s)
+    s.content = "var a=1;"
+    db.commit()
+    analysis_svc.analyze_now(db, s)
+    db.refresh(s)
+    assert s.analysis_risk_level == "low"
+
+    s.content = SKIMMER
+    db.commit()
+    analysis_svc.maybe_auto_queue(db, s)
+    db.commit()
+    db.refresh(s)
+    assert s.analysis_risk_level == first.risk_level == "critical"
+    assert s.analysis_risk_score == first.risk_score
 
 
 def test_llm_failure_falls_back_to_static(db, llm):
@@ -268,9 +310,24 @@ def test_analyze_all_queues_only_unanalyzed(client, db):
     analysis_svc.analyze_now(db, done)
     _script(db, url="https://b.example.org/b.js")
     _script(db, url="https://c.example.org/c.js", ignored=True)
+    _script(db, url="https://d.example.org/pixel.gif", content=None)
+    _script(db, url="https://e.example.org/font.woff", content="")
     r = client.post("/api/v1/page-protect/scripts/analyze-all")
     assert r.status_code == 200 and r.json() == {"queued": 1}
     assert client.post("/api/v1/page-protect/scripts/analyze-all").json() == {"queued": 0}
+
+
+def test_history_marks_the_entry_for_current_content(client, db):
+    _mode(db, "manual", analysis_llm_enabled=False)
+    s = _script(db, content="var a=1;")
+    client.post(f"/api/v1/page-protect/scripts/{s.id}/analyze")
+    s.content = "var b=2;"
+    db.commit()
+    client.post(f"/api/v1/page-protect/scripts/{s.id}/analyze")
+    s.content = "var a=1;"
+    db.commit()
+    history = client.get(f"/api/v1/page-protect/scripts/{s.id}/analyses").json()
+    assert [h["is_current"] for h in history] == [False, True]
 
 
 def test_script_list_filters_and_stats(client, db):

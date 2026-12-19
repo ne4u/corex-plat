@@ -198,27 +198,36 @@ def delete_rule(db: Session, row: PageProtectDomainRule) -> None:
 # ---------------------------------------------------------------------------
 
 
-def scripts_matching(db: Session, pattern: str) -> list[PageProtectScript]:
+def script_ids_matching(db: Session, pattern: str) -> list[int]:
+    """Ids of non-ignored scripts whose host matches ``pattern`` (never loads script bodies)."""
     probe = DomainRule(pattern, "unknown")
-    return [s for s in db.query(PageProtectScript).filter(PageProtectScript.ignored == False).all()  # noqa: E712
-            if probe.matches(_host_of(s.url))]
+    rows = db.query(PageProtectScript.id, PageProtectScript.url).filter(PageProtectScript.ignored == False)  # noqa: E712
+    return [sid for sid, url in rows if probe.matches(_host_of(url))]
 
 
 def count_matching(db: Session, pattern: str) -> int:
-    return len(scripts_matching(db, pattern))
+    return len(script_ids_matching(db, pattern))
 
 
 def reanalyze_matching(db: Session, pattern: str, *, requested_by: str | None = None) -> int:
     """Queue a fresh analysis of every script on ``pattern`` that has content. Returns how many."""
-    from .page_protect_analysis import queue_analysis
+    from .page_protect_analysis import QUEUE_LOAD_BATCH, queue_analysis
 
+    ids = script_ids_matching(db, normalize_pattern(pattern))
     queued = 0
-    for script in scripts_matching(db, normalize_pattern(pattern)):
-        if not script.content:
-            continue
-        queue_analysis(db, script, requested_by=requested_by, force=True)
-        queued += 1
-    db.commit()
+    for start in range(0, len(ids), QUEUE_LOAD_BATCH):
+        batch = (
+            db.query(PageProtectScript)
+            .filter(
+                PageProtectScript.id.in_(ids[start : start + QUEUE_LOAD_BATCH]),
+                PageProtectScript.content.isnot(None),
+                PageProtectScript.content != "",
+            )
+        )
+        for script in batch:
+            queue_analysis(db, script, requested_by=requested_by, force=True)
+            queued += 1
+        db.commit()
     return queued
 
 
@@ -252,6 +261,8 @@ def maybe_create_ai_rule(
             or static.origin_category != "unknown"
             or llm_category not in _AI_RULE_CATEGORIES
             or static.critical_floor
+            or static.category == "suspicious"
+            or static.score >= 50
         ):
             return None
         try:

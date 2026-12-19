@@ -82,7 +82,7 @@ export function AnalysisDetailModal({
     setError('')
     try {
       const r = await pageProtect.scripts.analyze(scriptId)
-      setHistory((prev) => [r.data, ...prev.filter((a) => a.id !== r.data.id)])
+      setHistory((prev) => [r.data, ...prev.filter((a) => a.id !== r.data.id).map((a) => ({ ...a, is_current: false }))])
       onAnalyzed?.()
     } catch (err) {
       setError(getErrorDetail(err))
@@ -91,7 +91,8 @@ export function AnalysisDetailModal({
     }
   }
 
-  const latest = history.find((a) => a.status === 'done') || history[0]
+  const latest =
+    history.find((a) => a.is_current && a.status === 'done') || history.find((a) => a.status === 'done') || history[0]
 
   return (
     <Modal open={scriptId != null} onClose={onClose} title={t('pages:pageProtect.analysis.title')} size="xl">

@@ -7,6 +7,7 @@ import { auth, totp, users } from '../services/api'
 import { IconButton, Tabs, Badge } from './ui'
 import { CustomThemeEditor } from './CustomThemeEditor'
 import AiKeysTab from './AiKeysTab'
+import { clearAiChatStorage } from '../services/aiChatStorage'
 import { useTheme } from '../themes/useTheme'
 import { useLanguage } from '../contexts/LanguageContext'
 import { useDateTime } from '../contexts/DateTimeContext'
@@ -284,6 +285,7 @@ function ProfileTab({ user, onUserUpdated }: { user: UserInfo | null; onUserUpda
         className="btn-secondary w-full flex items-center justify-center gap-2"
         onClick={() => {
           localStorage.removeItem('token')
+          clearAiChatStorage()
           window.location.href = '/login'
         }}
       >

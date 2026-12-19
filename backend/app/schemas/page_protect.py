@@ -179,6 +179,7 @@ class PageProtectScriptAnalysisResponse(BaseModel):
     created_at: datetime | None = None
     started_at: datetime | None = None
     completed_at: datetime | None = None
+    is_current: bool = False  # analysis of the asset's current content
 
     model_config = ConfigDict(from_attributes=True)
 

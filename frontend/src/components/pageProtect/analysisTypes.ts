@@ -25,6 +25,7 @@ export interface ScriptAnalysis {
   requested_by: string | null
   created_at: string | null
   completed_at: string | null
+  is_current?: boolean
 }
 
 export const ANALYSIS_CATEGORIES = [

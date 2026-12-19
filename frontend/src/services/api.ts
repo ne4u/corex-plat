@@ -1,4 +1,5 @@
 import axios from 'axios'
+import { clearAiChatStorage } from './aiChatStorage'
 
 const api = axios.create({
   baseURL: '/api/v1',
@@ -30,6 +31,7 @@ api.interceptors.response.use(
     }
     if (err.response?.status === 401 && !err.config?.url?.startsWith('/auth/')) {
       localStorage.removeItem('token')
+      clearAiChatStorage()
       window.location.href = '/login'
     }
     return Promise.reject(err)
@@ -758,6 +760,7 @@ export async function streamChat(
       window.dispatchEvent(new CustomEvent('password-change-required'))
     } else if (res.status === 401) {
       localStorage.removeItem('token')
+      clearAiChatStorage()
       window.location.href = '/login'
     }
     throw new Error(detail || `HTTP ${res.status}`)

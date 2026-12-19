@@ -94,12 +94,14 @@ class PageProtectScript(Base):
     # Corroborated client hash disagrees with the server-fetched hash.
     client_hash_mismatch = Column(Boolean, default=False)
 
+    # ORM-side cascades: SQLite runs without PRAGMA foreign_keys, so ON DELETE CASCADE alone leaves orphans.
     observations = relationship(
         "PageProtectHashObservation",
         back_populates="script",
         cascade="all, delete-orphan",
-        passive_deletes=True,
     )
+    variants = relationship("PageProtectScriptVariant", cascade="all, delete-orphan")
+    analyses = relationship("PageProtectScriptAnalysis", cascade="all, delete-orphan")
 
 
 class PageProtectScriptVariant(Base):

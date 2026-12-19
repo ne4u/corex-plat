@@ -589,6 +589,132 @@ def test_normalize_history_drops_leading_non_user_and_bad_calls():
     assert len(out) == 2
 
 
+def _call(cid, name="t"):
+    return {"id": cid, "name": name, "arguments": {}}
+
+
+def _result(cid, content="r"):
+    return {"role": "tool", "tool_call_id": cid, "name": "t", "content": content}
+
+
+def test_normalize_history_closes_interrupted_calls_and_orders_results():
+    out = normalize_history(
+        [
+            {"role": "user", "content": "go"},
+            {"role": "assistant", "content": "", "tool_calls": [_call("a"), _call("b"), _call("c")]},
+            _result("c", "third"),
+            _result("a", "first"),
+            _result("zz", "orphan"),
+            {"role": "user", "content": "next"},
+        ]
+    )
+    assert [m["role"] for m in out] == ["user", "assistant", "tool", "tool", "tool", "user"]
+    assert [m["tool_call_id"] for m in out[2:5]] == ["a", "b", "c"]
+    assert out[3]["is_error"] and chat_mod.INTERRUPTED_RESULT in out[3]["content"]
+    assert out[2]["content"] == "first" and out[4]["content"] == "third"
+
+
+def test_normalize_history_keeps_trailing_pending_call_and_merges_user_turns():
+    out = normalize_history(
+        [
+            {"role": "user", "content": "one"},
+            {"role": "user", "content": "two"},
+            {"role": "assistant", "content": "", "tool_calls": [_call("w"), _call("r")]},
+            _result("r", "waiting"),
+        ]
+    )
+    assert out[0] == {"role": "user", "content": "one\n\ntwo"}
+    assert [m.get("tool_call_id") for m in out[2:]] == ["r"]
+
+
+@pytest.mark.asyncio
+async def test_chat_after_expired_confirmation_continues_with_closed_call():
+    base = [{"role": "user", "content": "delete backend 3"}]
+    session, _ = _session(turns=[[_tc("c1", "delete_backend", {"backend_id": 3})]])
+    events = await _run(session, base)
+    history = [*_history_from(events, base), {"role": "user", "content": "never mind, list them"}]
+    session2, _ = _session(turns=[[{"type": "text", "delta": "Here."}]])
+    out = await _run(session2, history)
+    assert out[-1] == {"type": "done", "status": "complete"}
+    sent = session2.adapter.seen[0]["messages"]
+    assert [m["role"] for m in sent[1:]] == ["user", "assistant", "tool", "user"]
+    assert sent[3]["tool_call_id"] == "c1" and sent[3]["is_error"]
+
+
+@pytest.mark.asyncio
+async def test_chat_confirmed_result_is_sent_in_call_order():
+    base = [{"role": "user", "content": "x"}]
+    session, _ = _session(turns=[[_tc("c1", "delete_backend", {"backend_id": 1}), _tc("c2", "list_backends")]])
+    events = await _run(session, base)
+    pending = next(e for e in events if e["type"] == "confirm_required")
+    session2, _ = _session(turns=[[{"type": "text", "delta": "done"}]])
+    await _run(session2, _history_from(events, base), {"token": pending["token"], "approved": True})
+    sent = session2.adapter.seen[0]["messages"]
+    assert [m.get("tool_call_id") for m in sent if m["role"] == "tool"] == ["c1", "c2"]
+
+
+def test_anthropic_merges_user_text_into_tool_result_turn():
+    _, msgs = AnthropicAdapter._split(
+        [
+            {"role": "user", "content": "go"},
+            {"role": "assistant", "content": "", "tool_calls": [_call("a")]},
+            _result("a"),
+            {"role": "user", "content": "continue"},
+        ]
+    )
+    assert [m["role"] for m in msgs] == ["user", "assistant", "user"]
+    assert [b["type"] for b in msgs[2]["content"]] == ["tool_result", "text"]
+
+
+def test_gemini_merges_user_text_into_function_response_turn():
+    _, contents = GeminiAdapter._contents(
+        [
+            {"role": "user", "content": "go"},
+            {"role": "assistant", "content": "", "tool_calls": [_call("a")]},
+            _result("a"),
+            {"role": "user", "content": "continue"},
+        ]
+    )
+    assert [c["role"] for c in contents] == ["user", "model", "user"]
+    assert "functionResponse" in contents[2]["parts"][0] and contents[2]["parts"][1] == {"text": "continue"}
+
+
+def test_gemini_sanitize_schema_resolves_nested_defs():
+    schema = {
+        "type": "object",
+        "properties": {
+            "body": {
+                "$defs": {"Item": {"type": "object", "properties": {"name": {"type": "string"}}}},
+                "type": "object",
+                "properties": {"item": {"$ref": "#/$defs/Item"}},
+            }
+        },
+    }
+    out = sanitize_schema(schema)
+    assert out["properties"]["body"]["properties"]["item"]["properties"]["name"] == {"type": "string"}
+
+
+@pytest.mark.asyncio
+async def test_gemini_tool_call_ids_are_unique_across_rounds(monkeypatch):
+    body = _sse({"candidates": [{"content": {"parts": [{"functionCall": {"name": "t", "args": {}}}]}, "finishReason": "STOP"}]})
+    _mock(monkeypatch, gemini_mod, lambda r: httpx.Response(200, content=body))
+    adapter = GeminiAdapter("k")
+    ids = []
+    for _ in range(2):
+        events = await _collect(adapter.stream_chat([{"role": "user", "content": "x"}], [], "gemini-2.5-flash"))
+        ids += [e["id"] for e in events if e["type"] == "tool_call"]
+    assert len(ids) == 2 and len(set(ids)) == 2
+
+
+@pytest.mark.asyncio
+async def test_azure_deployment_lists_models_at_resource_level(monkeypatch):
+    reqs = _mock(monkeypatch, openai_mod, lambda r: httpx.Response(200, json={"data": [{"id": "gpt-4o"}]}))
+    adapter = OpenAIAdapter("azure-key", base_url="https://res.openai.azure.com/openai/deployments/gpt")
+    assert await adapter.list_models() == ["gpt-4o"]
+    assert reqs[0].url.path == "/openai/models"
+    assert reqs[0].url.params["api-version"] == openai_mod.AZURE_API_VERSION
+
+
 # ---------------------------------------------------------------------------
 # 1min.ai (prompt-based API: no native tools, no system field, no models endpoint)
 # ---------------------------------------------------------------------------

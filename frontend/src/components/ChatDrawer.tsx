@@ -4,12 +4,10 @@ import {
   Bot, X, Send, Square, Trash2, Wrench, ChevronDown, ChevronRight, ShieldAlert, Check, Ban, Loader2,
 } from 'lucide-react'
 import { ai, streamChat, ChatEvent, ChatMessage, ChatToolCall } from '../services/api'
+import { chatHistoryKey, chatModelKey, chatPendingKey } from '../services/aiChatStorage'
 import Markdown from './chat/Markdown'
 import { displayToolCall, stripResultHeader } from './chat/toolCalls'
 
-const HISTORY_KEY = 'corex-ai-chat-history'
-const PENDING_KEY = 'corex-ai-chat-pending'
-const MODEL_KEY = 'corex-ai-chat-model'
 const META_LOOKUP_TOOLS = new Set(['search_tools', 'describe_tool'])
 
 interface AiStatus {
@@ -19,6 +17,7 @@ interface AiStatus {
   model: string | null
   scope: string | null
   can_write: boolean
+  user: string
 }
 
 type PendingConfirm = Extract<ChatEvent, { type: 'confirm_required' }>
@@ -76,14 +75,15 @@ export default function ChatDrawer() {
   const { t } = useTranslation(['pages', 'common'])
   const [status, setStatus] = useState<AiStatus | null>(null)
   const [open, setOpen] = useState(false)
-  const [history, setHistory] = useState<ChatMessage[]>(() => loadJson(HISTORY_KEY, []))
-  const [pending, setPending] = useState<PendingConfirm | null>(() => loadJson(PENDING_KEY, null))
+  const [history, setHistory] = useState<ChatMessage[]>([])
+  const [pending, setPending] = useState<PendingConfirm | null>(null)
+  const [loadedFor, setLoadedFor] = useState<string | null>(null)
   const [streaming, setStreaming] = useState('')
   const [runningTool, setRunningTool] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [input, setInput] = useState('')
-  const [model, setModel] = useState(() => localStorage.getItem(MODEL_KEY) || '')
+  const [model, setModel] = useState('')
   const [models, setModels] = useState<string[]>([])
   const abortRef = useRef<AbortController | null>(null)
   const scrollRef = useRef<HTMLDivElement | null>(null)
@@ -98,14 +98,31 @@ export default function ChatDrawer() {
     return () => window.removeEventListener('ai-settings-changed', refreshStatus)
   }, [refreshStatus])
 
-  useEffect(() => {
-    sessionStorage.setItem(HISTORY_KEY, JSON.stringify(history))
-  }, [history])
+  const user = status?.user ?? null
+  const provider = status?.provider ?? null
 
   useEffect(() => {
-    if (pending) sessionStorage.setItem(PENDING_KEY, JSON.stringify(pending))
-    else sessionStorage.removeItem(PENDING_KEY)
-  }, [pending])
+    if (user == null) return
+    setHistory(loadJson(chatHistoryKey(user), []))
+    setPending(loadJson(chatPendingKey(user), null))
+    setLoadedFor(user)
+  }, [user])
+
+  useEffect(() => {
+    if (loadedFor == null) return
+    sessionStorage.setItem(chatHistoryKey(loadedFor), JSON.stringify(history))
+  }, [history, loadedFor])
+
+  useEffect(() => {
+    if (loadedFor == null) return
+    if (pending) sessionStorage.setItem(chatPendingKey(loadedFor), JSON.stringify(pending))
+    else sessionStorage.removeItem(chatPendingKey(loadedFor))
+  }, [pending, loadedFor])
+
+  useEffect(() => {
+    setModel(provider ? localStorage.getItem(chatModelKey(provider)) || '' : '')
+    setModels([])
+  }, [provider])
 
   useEffect(() => {
     const el = scrollRef.current
@@ -113,9 +130,13 @@ export default function ChatDrawer() {
   }, [history, streaming, pending, open])
 
   useEffect(() => {
-    if (!open || !status?.available || models.length) return
-    ai.models().then((r) => setModels(r.data.models || [])).catch(() => setModels([]))
-  }, [open, status?.available, models.length])
+    if (!open || !status?.available || !provider) return
+    let stale = false
+    ai.models()
+      .then((r) => { if (!stale) setModels(r.data.models || []) })
+      .catch(() => { if (!stale) setModels([]) })
+    return () => { stale = true }
+  }, [open, status?.available, provider])
 
   const results = useMemo(() => {
     const map: Record<string, ChatMessage> = {}
@@ -123,7 +144,9 @@ export default function ChatDrawer() {
     return map
   }, [history])
 
-  const runTurn = async (base: ChatMessage[], confirmation?: { token: string; approved: boolean }) => {
+  // Resolves true once the server answered with a message or an error.
+  const runTurn = async (base: ChatMessage[], confirmation?: { token: string; approved: boolean }): Promise<boolean> => {
+    let responded = false
     setLoading(true)
     setError('')
     setStreaming('')
@@ -139,6 +162,7 @@ export default function ChatDrawer() {
               setStreaming((s) => s + ev.delta)
               break
             case 'message':
+              responded = true
               current = [...current, ev.message]
               setHistory(current)
               if (ev.message.role === 'assistant') setStreaming('')
@@ -151,6 +175,7 @@ export default function ChatDrawer() {
               setPending(ev)
               break
             case 'error':
+              responded = true
               setError(ev.message)
               break
             case 'done':
@@ -170,6 +195,7 @@ export default function ChatDrawer() {
       setRunningTool(null)
       abortRef.current = null
     }
+    return responded
   }
 
   const send = () => {
@@ -181,11 +207,12 @@ export default function ChatDrawer() {
     void runTurn(next)
   }
 
-  const decide = (approved: boolean) => {
+  const decide = async (approved: boolean) => {
     if (!pending || loading) return
-    const token = pending.token
+    const prev = pending
     setPending(null)
-    void runTurn(history, { token, approved })
+    // A dropped request (network error, Stop) never reached the server, so the action is still pending.
+    if (!(await runTurn(history, { token: prev.token, approved }))) setPending(prev)
   }
 
   const clear = () => {
@@ -197,8 +224,9 @@ export default function ChatDrawer() {
 
   const saveModel = (value: string) => {
     setModel(value)
-    if (value) localStorage.setItem(MODEL_KEY, value)
-    else localStorage.removeItem(MODEL_KEY)
+    if (!provider) return
+    if (value) localStorage.setItem(chatModelKey(provider), value)
+    else localStorage.removeItem(chatModelKey(provider))
   }
 
   if (!status?.chat_enabled || !status.available) return null
@@ -320,10 +348,10 @@ export default function ChatDrawer() {
                 {JSON.stringify(pendingDisplay.args, null, 2)}
               </pre>
               <div className="flex gap-2">
-                <button className="btn-primary text-xs flex items-center gap-1" onClick={() => decide(true)} disabled={loading}>
+                <button className="btn-primary text-xs flex items-center gap-1" onClick={() => void decide(true)} disabled={loading}>
                   <Check className="h-3 w-3" /> {t('pages:aiChat.approve')}
                 </button>
-                <button className="btn-secondary text-xs flex items-center gap-1" onClick={() => decide(false)} disabled={loading}>
+                <button className="btn-secondary text-xs flex items-center gap-1" onClick={() => void decide(false)} disabled={loading}>
                   <Ban className="h-3 w-3" /> {t('pages:aiChat.reject')}
                 </button>
               </div>

@@ -476,7 +476,8 @@ def analyze_page_protect_script(
     obj = db.get(PageProtectScript, sid)
     if not obj:
         raise HTTPException(status_code=404, detail="Script not found")
-    return analyze_now(db, obj, requested_by=getattr(user, "username", None))
+    row = analyze_now(db, obj, requested_by=getattr(user, "username", None))
+    return PageProtectScriptAnalysisResponse.model_validate(row).model_copy(update={"is_current": True})
 
 
 @router.get("/page-protect/scripts/{sid}/analyses", response_model=list[PageProtectScriptAnalysisResponse])
@@ -487,16 +488,28 @@ def list_page_protect_script_analyses(
     user=Depends(get_current_user),
     _=Depends(rate_limit),
 ):
-    """Analysis history for an asset, newest first (one entry per distinct content version)."""
-    if not db.get(PageProtectScript, sid):
+    """Analysis history for an asset, newest first (one entry per distinct content version).
+
+    ``is_current`` marks the entry for the asset's current content, which may be
+    an older row when content reverted to a previous version.
+    """
+    from ...services.page_protect_analysis import content_hash
+
+    script = db.get(PageProtectScript, sid)
+    if not script:
         raise HTTPException(status_code=404, detail="Script not found")
-    return (
+    current = content_hash(script.content) if script.content else None
+    rows = (
         db.query(PageProtectScriptAnalysis)
         .filter(PageProtectScriptAnalysis.script_id == sid)
         .order_by(PageProtectScriptAnalysis.created_at.desc(), PageProtectScriptAnalysis.id.desc())
         .limit(limit)
         .all()
     )
+    return [
+        PageProtectScriptAnalysisResponse.model_validate(r).model_copy(update={"is_current": r.content_hash == current})
+        for r in rows
+    ]
 
 
 # ---------------------------------------------------------------------------

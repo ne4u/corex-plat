@@ -22,6 +22,7 @@ from ...schemas.ai import (
 )
 from ...services.ai.chat import ChatSession, ChatUser, run_chat
 from ...services.ai.credentials import (
+    KEEP,
     credential_to_dict,
     get_ai_settings,
     resolve_credential,
@@ -55,8 +56,8 @@ async def _test_credential(cred: AiCredential) -> AiTestResult:
         api_key = load_secret(cred.api_key_enc) or ""
     except ValueError as exc:
         return AiTestResult(ok=False, detail=str(exc))
-    adapter = get_adapter(cred.provider, api_key, cred.base_url)
     try:
+        adapter = get_adapter(cred.provider, api_key, cred.base_url)
         detail, models = await adapter.check()
         return AiTestResult(ok=True, detail=detail, models=models[:200])
     except ProviderError as exc:
@@ -100,6 +101,7 @@ def get_ai_status(db: Session = Depends(get_db), user=Depends(require_human), _=
         model=resolved.model if resolved else None,
         scope=resolved.scope if resolved else None,
         can_write=ROLE_LEVEL.get(user.role, 0) >= ROLE_LEVEL["operator"],
+        user=user.username,
         providers=[
             AiProviderInfo(id=p, label=PROVIDER_LABELS.get(p, p), default_model=default_model_for(p)) for p in PROVIDERS
         ],
@@ -113,11 +115,14 @@ async def list_ai_models(
     user=Depends(require_human),
     _=Depends(rate_limit),
 ):
-    resolved = resolve_credential(db, user, "chat", provider=provider)
+    try:
+        resolved = resolve_credential(db, user, "chat", provider=provider)
+    except ValueError as exc:
+        raise HTTPException(status_code=500, detail="Stored AI key could not be decrypted") from exc
     if not resolved:
         raise HTTPException(status_code=404, detail="No AI key configured for this provider")
-    adapter = get_adapter(resolved.provider, resolved.api_key, resolved.base_url)
     try:
+        adapter = get_adapter(resolved.provider, resolved.api_key, resolved.base_url)
         models = await adapter.list_models()
     except ProviderError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
@@ -183,7 +188,7 @@ def update_org_credential(
             provider=cred.provider,
             api_key=data.get("api_key") or None,
             label=data.get("label", cred.label),
-            base_url=data.get("base_url", None),
+            base_url=data["base_url"] if "base_url" in data else KEEP,
             default_model=data.get("default_model", cred.default_model),
             enabled=data["enabled"] if data.get("enabled") is not None else cred.enabled,
             cred=cred,
@@ -304,15 +309,18 @@ async def ai_chat(
     touch_credential(db, resolved.id)
 
     token_payload = access_token_payload(request) or {}
-    session = ChatSession(
-        ChatUser(
-            user_id=getattr(user, "id", None),
-            username=user.username,
-            role=user.role or "viewer",
-            pwd_exp=bool(token_payload.get("pwd_exp")),
-        ),
-        resolved,
-    )
+    try:
+        session = ChatSession(
+            ChatUser(
+                user_id=getattr(user, "id", None),
+                username=user.username,
+                role=user.role or "viewer",
+                pwd_exp=bool(token_payload.get("pwd_exp")),
+            ),
+            resolved,
+        )
+    except ProviderError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     history = [m.model_dump(exclude_none=True) for m in req.messages]
     confirmation = req.confirmation.model_dump() if req.confirmation else None
 

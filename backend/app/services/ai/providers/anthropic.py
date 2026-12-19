@@ -66,9 +66,18 @@ class AnthropicAdapter(ProviderAdapter):
                     blocks.append(
                         {"type": "tool_use", "id": tc["id"], "name": tc["name"], "input": tc.get("arguments") or {}}
                     )
-                out.append({"role": "assistant", "content": blocks or [{"type": "text", "text": ""}]})
+                out.append({"role": "assistant", "content": blocks or [{"type": "text", "text": "(no content)"}]})
                 continue
-            out.append({"role": "user", "content": m.get("content") or ""})
+            text = m.get("content") or ""
+            if out and out[-1]["role"] == "user":
+                # Roles must alternate, e.g. a follow-up right after tool results.
+                prev = out[-1]["content"]
+                merged = prev if isinstance(prev, list) else ([{"type": "text", "text": prev}] if prev else [])
+                if text:
+                    merged = [*merged, {"type": "text", "text": text}]
+                out[-1]["content"] = merged or ""
+                continue
+            out.append({"role": "user", "content": text})
         return "\n\n".join(p for p in system_parts if p), out
 
     @staticmethod

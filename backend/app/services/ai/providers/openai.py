@@ -6,6 +6,7 @@ import json
 from collections.abc import AsyncIterator
 from typing import Any
 from urllib.parse import urlparse
+from uuid import uuid4
 
 from .base import (
     Event,
@@ -128,7 +129,7 @@ class OpenAIAdapter(ProviderAdapter):
             slot = pending[idx]
             yield {
                 "type": "tool_call",
-                "id": slot["id"] or f"call_{idx}",
+                "id": slot["id"] or f"call_{uuid4().hex[:16]}",
                 "name": slot["name"],
                 "arguments": parse_arguments(slot["args"]),
                 "extra": {},
@@ -154,9 +155,20 @@ class OpenAIAdapter(ProviderAdapter):
             raise ProviderError("Unexpected completion response shape") from exc
         return extract_json_object(text)
 
+    def _models_url(self) -> str:
+        url = self._url("/models")
+        if not self._is_azure():
+            return url
+        # Azure serves /models at /openai/models, not under /openai/deployments/<name>.
+        path, sep, query = url.partition("?")
+        head, marker, _ = path.partition("/deployments/")
+        if marker:
+            path = f"{head}/models"
+        return f"{path}{sep}{query}"
+
     async def list_models(self) -> list[str]:
         async with http_client() as client:
-            resp = await client.get(self._url("/models"), headers=self._headers(), params=self._params())
+            resp = await client.get(self._models_url(), headers=self._headers(), params=self._params())
             await raise_for_status(resp)
             data = resp.json()
         return sorted({m.get("id") for m in data.get("data") or [] if isinstance(m, dict) and m.get("id")})
