@@ -1696,8 +1696,22 @@ mod tests {
             "rsa-1",
             300,
         ));
-        armor.prefetch_jwks(&removed_req, None).await;
-        assert!(armor.analyze(&removed_req, None).auth_valid);
+        // prefetch waits at most JWKS_INLINE_BUDGET (25 ms). On a loaded runner
+        // the local IdP can miss that window, so wait until the current key set
+        // is cached before exercising expiry. The later checks still require
+        // that a removed key is never authorized.
+        let ready_deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            armor.prefetch_jwks(&removed_req, None).await;
+            if armor.analyze(&removed_req, None).auth_valid {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < ready_deadline,
+                "initial JWKS fetch did not authorize the current RSA key"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
 
         // Issuer removes rsa-1 and takes longer than JWKS_INLINE_BUDGET to reply.
         *state.lock().unwrap() = (
@@ -1841,8 +1855,17 @@ mod tests {
             "rsa-1",
             300,
         ));
-        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
-        assert!(armor.analyze(&rsa_req, None).auth_valid);
+        let ready_deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            if armor.analyze(&rsa_req, None).auth_valid {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < ready_deadline,
+                "JWKS warmup did not authorize the current RSA key"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
 
         // IdP goes down and stays down for > 3x failure_ttl past TTL.
         *state.lock().unwrap() = (503, String::new());
