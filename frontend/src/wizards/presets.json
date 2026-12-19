@@ -1,0 +1,439 @@
+{
+  "version": 1,
+  "strictness": [
+    "relaxed",
+    "balanced",
+    "strict"
+  ],
+  "namePrefix": "Wizard: ",
+  "rateLimit": {
+    "algorithm": "sliding",
+    "rate_key": "src",
+    "targets": {
+      "login": {
+        "path_pattern": "/login",
+        "method": "POST",
+        "enforce_action": "challenge",
+        "tiers": {
+          "relaxed": {
+            "events": 20,
+            "window_seconds": 60,
+            "burst": 5,
+            "duration_seconds": 300
+          },
+          "balanced": {
+            "events": 10,
+            "window_seconds": 60,
+            "burst": 3,
+            "duration_seconds": 600
+          },
+          "strict": {
+            "events": 5,
+            "window_seconds": 60,
+            "burst": 0,
+            "duration_seconds": 1800
+          }
+        }
+      },
+      "api": {
+        "path_pattern": "/api/",
+        "method": null,
+        "enforce_action": "block",
+        "tiers": {
+          "relaxed": {
+            "events": 1200,
+            "window_seconds": 60,
+            "burst": 200,
+            "duration_seconds": 60
+          },
+          "balanced": {
+            "events": 600,
+            "window_seconds": 60,
+            "burst": 100,
+            "duration_seconds": 120
+          },
+          "strict": {
+            "events": 300,
+            "window_seconds": 60,
+            "burst": 50,
+            "duration_seconds": 300
+          }
+        }
+      },
+      "search": {
+        "path_pattern": "/search",
+        "method": "GET",
+        "enforce_action": "challenge",
+        "tiers": {
+          "relaxed": {
+            "events": 60,
+            "window_seconds": 60,
+            "burst": 20,
+            "duration_seconds": 120
+          },
+          "balanced": {
+            "events": 30,
+            "window_seconds": 60,
+            "burst": 10,
+            "duration_seconds": 300
+          },
+          "strict": {
+            "events": 15,
+            "window_seconds": 60,
+            "burst": 5,
+            "duration_seconds": 600
+          }
+        }
+      },
+      "site": {
+        "path_pattern": null,
+        "method": null,
+        "enforce_action": "challenge",
+        "tiers": {
+          "relaxed": {
+            "events": 3000,
+            "window_seconds": 60,
+            "burst": 500,
+            "duration_seconds": 60
+          },
+          "balanced": {
+            "events": 1200,
+            "window_seconds": 60,
+            "burst": 200,
+            "duration_seconds": 300
+          },
+          "strict": {
+            "events": 600,
+            "window_seconds": 60,
+            "burst": 100,
+            "duration_seconds": 600
+          }
+        }
+      },
+      "custom": {
+        "path_pattern": null,
+        "method": null,
+        "enforce_action": "challenge",
+        "tiers": {
+          "relaxed": {
+            "events": 120,
+            "window_seconds": 60,
+            "burst": 30,
+            "duration_seconds": 120
+          },
+          "balanced": {
+            "events": 60,
+            "window_seconds": 60,
+            "burst": 15,
+            "duration_seconds": 300
+          },
+          "strict": {
+            "events": 20,
+            "window_seconds": 60,
+            "burst": 5,
+            "duration_seconds": 900
+          }
+        }
+      }
+    }
+  },
+  "securityRule": {
+    "templates": {
+      "blockCountries": {
+        "name": "block countries",
+        "list_type": "geo",
+        "expression": "ip.geoip.country in $geo:{list}",
+        "enforce_action": "block"
+      },
+      "allowOnlyIps": {
+        "name": "allow only IPs",
+        "list_type": "network",
+        "expression": "http.request.uri.path starts_with \"{path}\" and ip.src not in $network:{list}",
+        "enforce_action": "block",
+        "default_path": "/admin"
+      },
+      "blockAsns": {
+        "name": "block ASNs",
+        "list_type": "asn",
+        "expression": "ip.geoip.asnum in $asn:{list}",
+        "enforce_action": "block"
+      },
+      "blockJa4": {
+        "name": "block JA4",
+        "list_type": "ja4",
+        "expression": "http.request.ja4 in $ja4:{list}",
+        "enforce_action": "block"
+      },
+      "threatFeed": {
+        "name": "threat feed",
+        "expression": "{field} in ${list_type}:{list}",
+        "feeds": {
+          "feodo_c2": {
+            "list_type": "network",
+            "enforce_action": "block"
+          },
+          "spamhaus_drop": {
+            "list_type": "network",
+            "enforce_action": "block"
+          },
+          "tor_exits": {
+            "list_type": "network",
+            "enforce_action": "challenge"
+          },
+          "firehol_level1": {
+            "list_type": "network",
+            "enforce_action": "block"
+          }
+        }
+      }
+    },
+    "fields": {
+      "network": "ip.src",
+      "asn": "ip.geoip.asnum",
+      "ja4": "http.request.ja4"
+    },
+    "challenge_mode": "pow"
+  },
+  "caching": {
+    "bypass_rules": [
+      {
+        "match_type": "method",
+        "pattern": "POST",
+        "action": "bypass"
+      },
+      {
+        "match_type": "path",
+        "pattern": "/admin/",
+        "action": "bypass"
+      },
+      {
+        "match_type": "query_string",
+        "pattern": "nocache",
+        "action": "bypass"
+      }
+    ],
+    "profiles": {
+      "static": {
+        "tier": "memory",
+        "config": {
+          "haproxy_enabled": true,
+          "haproxy_total_max_size": 256,
+          "haproxy_max_object_size": 5000000,
+          "haproxy_max_age": 86400
+        },
+        "rules": [
+          {
+            "match_type": "extension",
+            "pattern": "css",
+            "action": "cache"
+          },
+          {
+            "match_type": "extension",
+            "pattern": "js",
+            "action": "cache"
+          },
+          {
+            "match_type": "extension",
+            "pattern": "png",
+            "action": "cache"
+          },
+          {
+            "match_type": "extension",
+            "pattern": "jpg",
+            "action": "cache"
+          },
+          {
+            "match_type": "extension",
+            "pattern": "jpeg",
+            "action": "cache"
+          },
+          {
+            "match_type": "extension",
+            "pattern": "gif",
+            "action": "cache"
+          },
+          {
+            "match_type": "extension",
+            "pattern": "svg",
+            "action": "cache"
+          },
+          {
+            "match_type": "extension",
+            "pattern": "webp",
+            "action": "cache"
+          },
+          {
+            "match_type": "extension",
+            "pattern": "ico",
+            "action": "cache"
+          },
+          {
+            "match_type": "extension",
+            "pattern": "woff",
+            "action": "cache"
+          },
+          {
+            "match_type": "extension",
+            "pattern": "woff2",
+            "action": "cache"
+          }
+        ]
+      },
+      "api": {
+        "tier": "memory",
+        "config": {
+          "haproxy_enabled": true,
+          "haproxy_total_max_size": 128,
+          "haproxy_max_object_size": 1000000,
+          "haproxy_max_age": 30
+        },
+        "rules": [
+          {
+            "match_type": "content_type",
+            "pattern": "application/json",
+            "action": "cache"
+          }
+        ]
+      },
+      "html": {
+        "tier": "memory",
+        "config": {
+          "haproxy_enabled": true,
+          "haproxy_total_max_size": 256,
+          "haproxy_max_object_size": 2000000,
+          "haproxy_max_age": 60
+        },
+        "rules": [
+          {
+            "match_type": "content_type",
+            "pattern": "text/html",
+            "action": "cache"
+          }
+        ]
+      },
+      "downloads": {
+        "tier": "disk",
+        "requires_disk": true,
+        "config": {
+          "disk_cache_enabled": true,
+          "disk_cache_ttl": 86400,
+          "disk_cache_grace": 3600
+        },
+        "rules": [
+          {
+            "match_type": "path",
+            "pattern": "/downloads/",
+            "action": "cache"
+          },
+          {
+            "match_type": "extension",
+            "pattern": "zip",
+            "action": "cache"
+          },
+          {
+            "match_type": "extension",
+            "pattern": "iso",
+            "action": "cache"
+          },
+          {
+            "match_type": "extension",
+            "pattern": "gz",
+            "action": "cache"
+          },
+          {
+            "match_type": "extension",
+            "pattern": "dmg",
+            "action": "cache"
+          },
+          {
+            "match_type": "extension",
+            "pattern": "msi",
+            "action": "cache"
+          }
+        ]
+      }
+    }
+  },
+  "certificate": {
+    "key_type": "ecdsa-p384",
+    "auto_renew": true
+  },
+  "bots": {
+    "categories": [
+      "search",
+      "ai_crawler",
+      "ai_agent",
+      "monitoring"
+    ],
+    "default_verify_categories": [
+      "search"
+    ],
+    "spoofer_expression": "bot.matched and not bot.verified and not bot.verification_pending",
+    "spoofer_enforce_action": "challenge",
+    "ai_crawler_expression": "bot.category = \"ai_crawler\"",
+    "ai_crawler_enforce_action": "block"
+  },
+  "apiArmor": {
+    "discovery": {
+      "enabled": true,
+      "scope": "armor"
+    },
+    "preset_prefix": "API Armor: ",
+    "report_only_action": "log"
+  },
+  "protectSite": {
+    "siteTypes": {
+      "web": {
+        "login_path": "/login",
+        "rate_limits": [
+          "login",
+          "site"
+        ],
+        "api_armor": false
+      },
+      "wordpress": {
+        "login_path": "/wp-login.php",
+        "rate_limits": [
+          "login",
+          "site"
+        ],
+        "api_armor": false
+      },
+      "api": {
+        "login_path": null,
+        "rate_limits": [
+          "api"
+        ],
+        "api_armor": true
+      },
+      "static": {
+        "login_path": null,
+        "rate_limits": [
+          "site"
+        ],
+        "api_armor": false
+      }
+    },
+    "paranoia_level": {
+      "relaxed": 1,
+      "balanced": 1,
+      "strict": 2
+    },
+    "waf": {
+      "rule_set": "crs",
+      "inbound_anomaly_threshold": 5,
+      "outbound_anomaly_threshold": 4
+    },
+    "vpatch_severities": [
+      "critical",
+      "high"
+    ],
+    "feeds": [
+      "feodo_c2",
+      "spamhaus_drop"
+    ],
+    "verify_bot_categories": [
+      "search"
+    ]
+  }
+}

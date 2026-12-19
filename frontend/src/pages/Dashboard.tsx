@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import {
   getStats, applyConfig, previewAllConfigs, getSystemHealth, restartService, cache, metrics,
-  backends, listeners, certificates, backendRules, getConfigStatus,
+  backends, listeners, certificates, backendRules, getConfigStatus, wafRules,
 } from '../services/api'
 import {
   hasConfiguredSite, hasHttpChallengeListener, hasWorkingHttpsListener,
@@ -13,9 +13,10 @@ import type { QuickSiteSession } from './quickSite'
 import { useNotifications } from '../contexts/NotificationContext'
 import Modal from '../components/Modal'
 import QuickSiteForm from '../components/QuickSiteForm'
+import ProtectSiteWizard from '../components/wizard/ProtectSiteWizard'
 import {
   LayoutDashboard, Server, Users, ArrowUpDown, Play, Eye, Cpu, MemoryStick,
-  Gauge, CheckCircle, XCircle, FileText, X, RotateCw, WandSparkles,
+  Gauge, CheckCircle, XCircle, FileText, X, RotateCw, WandSparkles, ShieldCheck,
 } from 'lucide-react'
 
 // Platform services that can be restarted from the System Health panel,
@@ -63,6 +64,8 @@ export default function Dashboard() {
   const [restarting, setRestarting] = useState<Record<string, boolean>>({})
   const [setup, setSetup] = useState<{ backends: any[]; listeners: any[]; certs: any[]; rules: any[]; unapplied: boolean } | null>(null)
   const [quickSiteOpen, setQuickSiteOpen] = useState(false)
+  const [protectOpen, setProtectOpen] = useState(false)
+  const [hasWaf, setHasWaf] = useState<boolean | null>(null)
   const [quickSiteSession, setQuickSiteSession] = useState<QuickSiteSession>(initialQuickSiteSession)
   const { addNotification, trackTask } = useNotifications()
 
@@ -230,6 +233,11 @@ export default function Dashboard() {
   const siteConfigured = setup
     ? hasConfiguredSite(setup.listeners, setup.backends, setup.rules, !setup.unapplied)
     : false
+  useEffect(() => {
+    if (!siteConfigured) return
+    wafRules.list().then((r) => setHasWaf((r.data || []).length > 0)).catch(() => setHasWaf(null))
+  }, [siteConfigured])
+
   const quickSiteRunning = quickSiteSession.phase === 'running'
   const inlineSessionActive = quickSiteSession.surface === 'inline' && quickSiteSession.phase !== 'idle'
 
@@ -316,6 +324,25 @@ export default function Dashboard() {
           </div>
         )
       })()}
+
+      {siteConfigured && hasWaf === false && !inlineSessionActive && (
+        <div className="rounded-lg border border-border bg-card p-6 shadow-sm flex items-start justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <div className="p-2 rounded-lg bg-primary/10 text-primary"><ShieldCheck className="h-5 w-5" /></div>
+            <div>
+              <h3 className="font-semibold">{t('pages:wizards.protectSite.cardTitle')}</h3>
+              <p className="text-sm text-muted-foreground mt-1">{t('pages:wizards.protectSite.cardDescription')}</p>
+            </div>
+          </div>
+          <button onClick={() => setProtectOpen(true)} className="btn-primary shrink-0">{t('pages:wizards.protectSite.cardButton')}</button>
+        </div>
+      )}
+      {protectOpen && (
+        <ProtectSiteWizard
+          onClose={() => setProtectOpen(false)}
+          onDone={() => { setHasWaf(true); loadSetup() }}
+        />
+      )}
 
       <Modal
         open={quickSiteOpen}

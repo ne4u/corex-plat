@@ -48,6 +48,9 @@ vi.mock('../../services/api', () => ({
   },
   getErrorDetail: (err: any, fallback: string) => (err instanceof Error ? err.message : fallback),
   getConfigStatus: vi.fn(() => Promise.resolve({ data: { unapplied: false } })),
+  wafRules: {
+    list: vi.fn(() => Promise.resolve({ data: [] })),
+  },
   settings: {
     get: vi.fn(() => Promise.resolve({ data: { value: 'false' } })),
     list: vi.fn(() => Promise.resolve({ data: [] })),

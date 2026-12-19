@@ -13,6 +13,7 @@ Exercises:
 
 import importlib
 import json as _json
+import re
 import sys
 from pathlib import Path
 
@@ -358,6 +359,143 @@ def test_get_unknown_prompt_returns_none():
     import prompts as mcp_prompts
 
     assert mcp_prompts.get_prompt("no-such-prompt", {}) is None
+
+
+# ---------------------------------------------------------------------------
+# Setup wizard prompts (mirror frontend/src/wizards)
+# ---------------------------------------------------------------------------
+
+_WIZARD_PROMPT_ARGS = {
+    "rate-limit-wizard": [
+        {},
+        {"target": "api", "strictness": "strict", "enforce": "true", "listener": "web"},
+        {"target": "custom", "path": "/checkout"},
+        {"target": "custom"},
+    ],
+    "security-rule-wizard": [
+        {},
+        {"template": "blockCountries", "label": "high risk", "values": "ru, kp"},
+        {"template": "allowOnlyIps", "label": "office", "values": "203.0.113.10", "path": "/admin"},
+        {"template": "blockAsns", "label": "hosting", "values": "14061"},
+        {"template": "blockJa4", "label": "bad", "values": "t13d1516h2_8daaf6152771_02713d6af862"},
+        {"template": "threatFeed", "feed": "tor_exits", "enforce": "true"},
+        {"template": "threatFeed"},
+    ],
+    "bot-management-wizard": [{}, {"spoofer_action": "challenge", "ai_crawler_action": "block"}],
+    "caching-wizard": [{}, {"profile": "downloads", "backend": "files"}, {"profile": "api", "bypass": "false"}],
+    "certificate-wizard": [
+        {},
+        {"domain": "www.example.com"},
+        {"domain": "*.example.com", "method": "dns", "dns_provider": "cloudflare"},
+        {"domain": "example.com", "method": "upload", "listener": "https-443"},
+    ],
+    "api-armor-onboarding": [{}, {"enforce": "true", "listeners": "api"}],
+    "protect-site": [
+        {},
+        {"site_type": "wordpress", "listener": "https-443"},
+        {"site_type": "api", "strictness": "strict", "enforce": "true"},
+        {"site_type": "static"},
+    ],
+}
+
+_TOOL_REF = re.compile(
+    r"`((?:list|get|create|update|delete|apply|issue|upload|validate|subscribe|download|bulk|run)_[a-z0-9_]+"
+    r"|config_diff|config_status|system_health|discovery_diff)`"
+)
+
+
+def _wizard_texts():
+    import prompts as mcp_prompts
+
+    for name, variants in _WIZARD_PROMPT_ARGS.items():
+        for args in variants:
+            result = mcp_prompts.get_prompt(name, args)
+            assert result is not None, name
+            text = result["messages"][0]["content"]["text"]
+            assert text.strip(), (name, args)
+            yield name, args, text
+
+
+def test_wizard_prompts_are_listed():
+    import prompts as mcp_prompts
+
+    names = {p["name"] for p in mcp_prompts.list_prompts()}
+    assert set(_WIZARD_PROMPT_ARGS) <= names
+
+
+@pytest.mark.asyncio
+async def test_wizard_prompt_tool_names_exist(openapi_spec, monkeypatch):
+    import prompts as mcp_prompts
+    import tools as mcp_tools
+
+    monkeypatch.setenv("MCP_TOOL_SCOPE", "write")
+    known = {t["name"] for t in await mcp_tools.discover_tools(spec=openapi_spec)}
+    referenced = {m for _, _, text in _wizard_texts() for m in _TOOL_REF.findall(text)}
+    guide = mcp_prompts.get_prompt("corex-manager-guide", {})["messages"][0]["content"]["text"]
+    referenced |= {
+        name
+        for name in _TOOL_REF.findall(guide)
+        if "vpatch" in name or "feed_catalog" in name or "discovery" in name or name == "run_analysis"
+    }
+    assert referenced, "expected wizard prompts to reference tools"
+    missing = sorted(referenced - known)
+    assert not missing, f"wizard prompts reference unknown tools: {missing}"
+
+
+def test_wizard_presets_match_frontend():
+    import wizard_presets
+
+    frontend = _json.loads((_REPO_ROOT / "frontend/src/wizards/presets.json").read_text())
+    assert wizard_presets.load() == frontend
+    dockerfile = (_MCP_SERVER_DIR / "Dockerfile").read_text()
+    assert "frontend/src/wizards/presets.json /app/mcp-server/wizard_presets.json" in dockerfile
+
+
+def test_wizard_payloads_match_frontend_builders():
+    import wizard_prompts as wp
+
+    login = wp.rate_limit_payload("login", "balanced", False, path="/wp-login.php", listener_name="https-443")
+    assert login["name"] == "Wizard: rate limit login /wp-login.php (balanced) on https-443"
+    assert (login["events"], login["window_seconds"], login["action"], login["method"]) == (10, 60, "log", "POST")
+    assert wp.rate_limit_payload("api", "strict", True)["action"] == "block"
+    assert wp.rule_payload("threatFeed", feed="tor_exits", enforce=True)["challenge_mode"] == "pow"
+    assert wp.rule_list_name("blockCountries", "High risk") == "wizard_blockcountries_high_risk"
+    assert wp.normalize_list_value("asn", "14061") == "AS14061"
+    assert wp.cert_payload("dns", "*.Example.com")["domain"] == "example.com"
+    assert wp.spoofer_rule_payload("log")["name"] == "Wizard: bot spoofers"
+    assert wp.protect_waf_payload("web", "strict", False)["paranoia_level"] == 2
+
+
+def test_wizard_expressions_parse():
+    import wizard_presets
+    import wizard_prompts as wp
+    from app.services.security_rules import parse_expression
+
+    presets = wizard_presets.load()
+    expressions = [
+        wp.rule_expression(template, label="x", path="/admin")
+        for template in presets["securityRule"]["templates"]
+        if template != "threatFeed"
+    ]
+    expressions += [
+        wp.rule_expression("threatFeed", feed=feed) for feed in presets["securityRule"]["templates"]["threatFeed"]["feeds"]
+    ]
+    expressions += [presets["bots"]["spoofer_expression"], presets["bots"]["ai_crawler_expression"]]
+    for expression in expressions:
+        assert parse_expression(expression), expression
+
+
+def test_wizard_cache_patterns_are_canonical():
+    import wizard_presets
+    from app.services.cache_rules import MATCH_TYPES, normalize_pattern
+
+    caching = wizard_presets.load()["caching"]
+    rules = list(caching["bypass_rules"])
+    for profile in caching["profiles"].values():
+        rules += profile["rules"]
+    for rule in rules:
+        assert rule["match_type"] in MATCH_TYPES
+        assert normalize_pattern(rule["match_type"], rule["pattern"]) == rule["pattern"], rule
 
 
 def json_blob(messages):

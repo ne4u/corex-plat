@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react'
 import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { ShieldCheck, GripVertical, Plus, Clock, Shield, Pencil, Trash2, Code2, SlidersHorizontal } from 'lucide-react'
+import { ShieldCheck, GripVertical, Plus, Clock, Shield, Pencil, Trash2, Code2, SlidersHorizontal, WandSparkles } from 'lucide-react'
 import { securityRules, listeners, errorPages, securityLists, riskRulesets, getErrorDetail } from '../services/api'
 import useApiList from '../hooks/useApiList'
 import Modal from '../components/Modal'
@@ -10,6 +10,7 @@ import { IconButton, Tabs } from '../components/ui'
 import { parseToGroups, serializeGroups } from '../lib/expression-parser'
 import type { BuilderCondition, BuilderGroup } from '../lib/expression-parser'
 import { useDateTime } from '../contexts/DateTimeContext'
+import SecurityRuleWizard from '../components/wizard/SecurityRuleWizard'
 
 interface SecurityRule {
   id: number
@@ -264,6 +265,7 @@ export default function SecurityRules() {
   const { items: listenerList } = useApiList<Listener>(listeners.list)
   const { items: errorPageList } = useApiList<{ id: number; code: number; content_type: string }>(errorPages.list)
   const [modalOpen, setModalOpen] = useState(false)
+  const [wizardOpen, setWizardOpen] = useState(false)
   const [editing, setEditing] = useState<number | null>(null)
   const [form, setForm] = useState(initialForm())
   const [error, setError] = useState('')
@@ -380,10 +382,16 @@ export default function SecurityRules() {
         <h2 className="text-2xl font-bold flex items-center gap-2">
           <ShieldCheck className="h-5 w-5 text-primary" /> {t('securityRules.title')}
         </h2>
-        <button onClick={openAdd} className="btn-primary flex items-center gap-1">
-          <Plus className="h-4 w-4" /> {t('securityRules.addRule')}
-        </button>
+        <div className="flex gap-2">
+          <button onClick={() => setWizardOpen(true)} className="btn-secondary flex items-center gap-1">
+            <WandSparkles className="h-4 w-4" /> {t('wizards.common.launch')}
+          </button>
+          <button onClick={openAdd} className="btn-primary flex items-center gap-1">
+            <Plus className="h-4 w-4" /> {t('securityRules.addRule')}
+          </button>
+        </div>
       </div>
+      {wizardOpen && <SecurityRuleWizard onClose={() => setWizardOpen(false)} onDone={reload} />}
 
       {/* Execution order banner */}
       <div className="rounded-lg border border-border bg-card shadow-sm p-3">
