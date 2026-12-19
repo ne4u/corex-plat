@@ -1,6 +1,7 @@
 /// <reference types="vitest/globals" />
 /// <reference types="@testing-library/jest-dom/vitest" />
 import { render, screen, waitFor } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
 import { vi } from 'vitest'
 import * as api from '../../services/api'
 import Dashboard from '../Dashboard'
@@ -26,6 +27,10 @@ vi.mock('../../services/api', () => ({
   cache: {
     metrics: vi.fn(() => Promise.resolve({ data: { summary: { total_bandwidth_saved: 0 } } })),
   },
+  backends: { list: vi.fn(() => Promise.resolve({ data: [] })) },
+  listeners: { list: vi.fn(() => Promise.resolve({ data: [] })) },
+  certificates: { list: vi.fn(() => Promise.resolve({ data: [] })) },
+  getConfigStatus: vi.fn(() => Promise.resolve({ data: { unapplied: false } })),
   settings: {
     get: vi.fn(() => Promise.resolve({ data: { value: 'false' } })),
     list: vi.fn(() => Promise.resolve({ data: [] })),
@@ -39,9 +44,11 @@ vi.mock('../../services/api', () => ({
 
 function renderDashboard() {
   return render(
-    <NotificationProvider>
-      <Dashboard />
-    </NotificationProvider>
+    <MemoryRouter>
+      <NotificationProvider>
+        <Dashboard />
+      </NotificationProvider>
+    </MemoryRouter>
   )
 }
 
@@ -87,5 +94,12 @@ describe('Dashboard', () => {
     renderDashboard()
     await waitFor(() => expect(screen.getByText('XDP Guard')).toBeInTheDocument())
     expect(screen.getByText('XDP Guard').parentElement).toHaveTextContent('No xdp-guard status.')
+  })
+
+  test('shows the first-site checklist when no site is configured', async () => {
+    renderDashboard()
+    await waitFor(() => expect(screen.getByText('Set up your first site')).toBeInTheDocument())
+    expect(screen.getByText('1. Create a backend pool')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Open' })).toHaveAttribute('href', '/load-balancing?tab=backends')
   })
 })

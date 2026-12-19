@@ -142,7 +142,23 @@ export default function Backends() {
     }
     try {
       if (editing) await backends.update(editing, payload)
-      else await backends.create(payload)
+      else {
+        const res = await backends.create(payload)
+        setOpen(false)
+        resetBackend()
+        setEditing(null)
+        await reload()
+        const createdId = res.data?.id
+        if (createdId) {
+          setServerEditing(null)
+          resetServer()
+          setServerAdvancedOpen(false)
+          setActiveBackend({ id: createdId, name: payload.name, protocol: payload.protocol, mode: payload.mode })
+          setServerPoolId(createdId)
+          setServerFormOpen(true)
+        }
+        return
+      }
       setOpen(false)
       resetBackend()
       setEditing(null)
@@ -153,7 +169,7 @@ export default function Backends() {
   }
   const openServerManager = (b: any) => { setActiveBackend(b); setManagerOpen(true) }
   const openAddServer = () => { setServerEditing(null); resetServer(); setServerAdvancedOpen(false); setServerFormOpen(true) }
-  const openAddServerGlobal = () => { setServerEditing(null); resetServer(); setServerAdvancedOpen(false); setActiveBackend(null); setServerPoolId(null); setServerFormOpen(true) }
+  const openAddServerGlobal = () => { setServerEditing(null); resetServer(); setServerAdvancedOpen(false); setActiveBackend(null); setServerPoolId(items.length === 1 ? items[0].id : null); setServerFormOpen(true) }
   const openEditServer = (s: any) => { setServerEditing(s.id); setServerAdvancedOpen(false); setServerForm({ ...initialServer, ...s, ca_file: undefined, client_cert: undefined, check: s.check ?? true, backup: s.backup ?? false, ssl: s.ssl ?? false, check_ssl: s.check_ssl ?? false, verify: s.verify || 'none', protocol: s.protocol || 'http' }); setServerFormOpen(true) }
 
   const submitServer = async (e: React.FormEvent) => {
@@ -166,14 +182,19 @@ export default function Backends() {
       delete serverPayload.send_proxy
       delete serverPayload.send_proxy_v2
     }
+    const poolId = activeBackend?.id || serverPoolId
+    if (!serverEditing && !poolId) {
+      alert(t('pages:backends.errors.poolRequired'))
+      return
+    }
     try {
       if (serverEditing) await backends.updateServer(serverEditing, serverPayload)
-      else if (activeBackend) await backends.addServer(activeBackend.id, serverPayload)
-      else if (serverPoolId) await backends.addServer(serverPoolId, serverPayload)
+      else await backends.addServer(poolId, serverPayload)
       setServerFormOpen(false)
       resetServer()
       setServerEditing(null)
       setServerPoolId(null)
+      if (!managerOpen) setActiveBackend(null)
       reload()
     } catch (err) {
       alert(getErrorDetail(err, t('common:errors.saveFailed')))
@@ -188,6 +209,9 @@ export default function Backends() {
           <h3 className="text-xl font-bold">{t('pages:loadBalancing.sections.backendPools')}</h3>
           <button onClick={openAdd} className="btn-primary">{t('pages:backends.addBackend')}</button>
         </div>
+      {!loading && items.length === 0 && (
+        <p className="text-sm text-muted-foreground">{t('pages:backends.emptyHint')}</p>
+      )}
       {loading ? <p>{t('pages:backends.loading')}</p> : (
         <div className="rounded-lg border border-border bg-card p-6 shadow-sm overflow-x-auto">
           <table className="w-full text-sm text-start">

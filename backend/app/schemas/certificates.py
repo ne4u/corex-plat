@@ -13,7 +13,7 @@ class CertificateBase(BaseModel):
     is_wildcard: bool = False
     auto_renew: bool = True
     key_type: str = "ecdsa-p384"
-    acme_challenge: str = "dns"
+    acme_challenge: str = "http"
     acme_ca: str | None = None
     dns_provider: str | None = None
 

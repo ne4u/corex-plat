@@ -9,6 +9,12 @@ def _le(**kw):
     return body
 
 
+def test_create_defaults_http_challenge(client):
+    r = client.post("/api/v1/certificates", json={"name": "site", "domain": "example.com", "provider": "letsencrypt"})
+    assert r.status_code == 200
+    assert r.json()["acme_challenge"] == "http"
+
+
 def test_create_rejects_wildcard_over_http(client):
     r = client.post("/api/v1/certificates", json=_le(is_wildcard=True))
     assert r.status_code == 400

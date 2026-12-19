@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import {
   getStats, applyConfig, previewAllConfigs, getSystemHealth, restartService, cache, metrics,
+  backends, listeners, certificates, getConfigStatus,
 } from '../services/api'
 import { useNotifications } from '../contexts/NotificationContext'
 import {
@@ -52,10 +54,25 @@ export default function Dashboard() {
   const [serverRows, setServerRows] = useState<{ backend: string; server: string; status: string; scur: number; rtime: number; requests_rate: number; bytes_in_rate: number; bytes_out_rate: number }[]>([])
   const [rateMetrics, setRateMetrics] = useState<{ rps: number; throughputBps: number } | null>(null)
   const [restarting, setRestarting] = useState<Record<string, boolean>>({})
+  const [setup, setSetup] = useState<{ backends: any[]; listeners: any[]; certs: any[]; unapplied: boolean } | null>(null)
   const { addNotification, trackTask } = useNotifications()
+
+  const loadSetup = () => {
+    Promise.all([backends.list(), listeners.list(), certificates.list(), getConfigStatus()])
+      .then(([backendRes, listenerRes, certRes, statusRes]) => {
+        setSetup({
+          backends: backendRes.data || [],
+          listeners: listenerRes.data || [],
+          certs: certRes.data || [],
+          unapplied: Boolean(statusRes.data?.unapplied),
+        })
+      })
+      .catch(() => setSetup(null))
+  }
 
   useEffect(() => {
     getStats().then((r) => setStats(r.data)).catch(() => setStats({}))
+    loadSetup()
   }, [])
 
   useEffect(() => {
@@ -194,6 +211,7 @@ export default function Dashboard() {
       })
     } finally {
       setLoading(false)
+      loadSetup()
     }
   }
 
@@ -208,6 +226,52 @@ export default function Dashboard() {
           <button onClick={handleApply} disabled={loading} className="btn-primary"><Play className="w-4 h-4 me-2" /> {t('pages:dashboard.applyConfig')}</button>
         </div>
       </div>
+
+      {setup && (() => {
+        const hasPool = setup.backends.length > 0
+        const hasServer = setup.backends.some((b: any) => (b.servers || []).length > 0)
+        const hasHttp = setup.listeners.some((l: any) => !l.ssl_enabled && Number(l.bind_port) === 80)
+        const hasCert = setup.certs.some((c: any) => c.provider === 'letsencrypt')
+        const hasIssued = setup.certs.some((c: any) => c.provider === 'letsencrypt' && c.not_after)
+        const hasHttps = setup.listeners.some((l: any) => l.ssl_enabled && Number(l.bind_port) === 443)
+        const applied = !setup.unapplied
+        const steps = [
+          { done: hasPool, label: t('pages:dashboard.firstSite.backend'), to: '/load-balancing?tab=backends' },
+          { done: hasServer, label: t('pages:dashboard.firstSite.server'), to: '/load-balancing?tab=backends' },
+          { done: hasHttp, label: t('pages:dashboard.firstSite.httpListener'), to: '/load-balancing?tab=frontends' },
+          { done: hasHttp && applied, label: t('pages:dashboard.firstSite.apply'), to: '/' },
+          { done: hasCert, label: t('pages:dashboard.firstSite.certificate'), to: '/certificates' },
+          { done: hasIssued, label: t('pages:dashboard.firstSite.issue'), to: '/certificates' },
+          { done: hasHttps, label: t('pages:dashboard.firstSite.httpsListener'), to: '/load-balancing?tab=frontends' },
+          { done: hasHttps && applied, label: t('pages:dashboard.firstSite.applyHttps'), to: '/' },
+        ]
+        if (steps.every((step) => step.done)) return null
+        const next = steps.find((step) => !step.done)
+        return (
+          <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-3">
+            <div>
+              <h3 className="font-semibold">{t('pages:dashboard.firstSite.title')}</h3>
+              <p className="text-sm text-muted-foreground mt-1">{t('pages:dashboard.firstSite.description')}</p>
+            </div>
+            <ol className="space-y-2">
+              {steps.map((step, idx) => (
+                <li key={step.label} className="flex items-center justify-between gap-3 text-sm">
+                  <span className={step.done ? 'text-muted-foreground line-through' : next?.label === step.label ? 'font-medium' : ''}>
+                    {idx + 1}. {step.label}
+                  </span>
+                  {!step.done && next?.label === step.label && (
+                    step.to === '/' ? (
+                      <button type="button" onClick={handleApply} disabled={loading} className="btn-primary text-xs px-2 py-1">{t('pages:dashboard.applyConfig')}</button>
+                    ) : (
+                      <Link to={step.to} className="text-primary hover:underline">{t('pages:dashboard.firstSite.go')}</Link>
+                    )
+                  )}
+                </li>
+              ))}
+            </ol>
+          </div>
+        )
+      })()}
 
       {configTabs.length > 0 && (
         <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-3">

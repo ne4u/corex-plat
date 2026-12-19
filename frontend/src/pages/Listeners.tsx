@@ -2,7 +2,7 @@ import React, { useEffect, useState, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { GripVertical, Pencil, Trash2 } from 'lucide-react'
-import { listeners, backends, certificates, ciphers, wafRules, backendRules, settings, apiArmor } from '../services/api'
+import { listeners, backends, certificates, ciphers, wafRules, backendRules, settings, apiArmor, getErrorDetail } from '../services/api'
 import useApiList from '../hooks/useApiList'
 import Modal from '../components/Modal'
 import OptionsEditor, { CorexOption } from '../components/OptionsEditor'
@@ -24,6 +24,7 @@ export default function Listeners() {
   const [apiArmorEnabled, setApiArmorEnabled] = useState(false)
   const initialForm = { name: '', bind_address: '0.0.0.0', bind_port: 80, mode: 'http', protocol: 'http', ssl_enabled: false, http2: false, quic: false, proxy_protocol: false, force_https: false, default_backend_id: null as number | null, certificate_id: null as number | null, certificate_ids: [] as number[], cipher_suite_id: null as number | null, alpn: '', options: { cipher_suite: '', mcp_route_enabled: false, allow_0rtt: false, api_armor: false, alt_svc: '' } as any, haproxy_options: [] as CorexOption[] }
   const [form, setForm] = useState<any>(initialForm)
+  const [saveError, setSaveError] = useState<string | null>(null)
   const editingLegacyForceHttps = editing !== null && Boolean(
     items.find((l: any) => l.id === editing)?.force_https
     && !items.find((l: any) => l.id === editing)?.ssl_enabled,
@@ -66,8 +67,8 @@ export default function Listeners() {
   const [certModal, setCertModal] = useState(false)
   const [certModalListener, setCertModalListener] = useState<any>(null)
 
-  const openAdd = () => { setEditing(null); setForm(initialForm); setOpen(true) }
-  const openEdit = (l: any) => { setEditing(l.id); setForm({ ...l, cipher_suite_id: l.cipher_suite_id || null, options: { ...(l.options || {}), cipher_suite: l.options?.cipher_suite || '', compression_algorithm: l.options?.compression_algorithm || 'none', mcp_route_enabled: l.options?.mcp_route_enabled || false, api_armor: l.options?.api_armor || false, alt_svc: l.options?.alt_svc || '' }, haproxy_options: l.haproxy_options || [], certificate_ids: l.certificate_ids || (l.certificate_id ? [l.certificate_id] : []) }); setOpen(true) }
+  const openAdd = () => { setEditing(null); setForm(initialForm); setSaveError(null); setOpen(true) }
+  const openEdit = (l: any) => { setEditing(l.id); setSaveError(null); setForm({ ...l, cipher_suite_id: l.cipher_suite_id || null, options: { ...(l.options || {}), cipher_suite: l.options?.cipher_suite || '', compression_algorithm: l.options?.compression_algorithm || 'none', mcp_route_enabled: l.options?.mcp_route_enabled || false, api_armor: l.options?.api_armor || false, alt_svc: l.options?.alt_svc || '' }, haproxy_options: l.haproxy_options || [], certificate_ids: l.certificate_ids || (l.certificate_id ? [l.certificate_id] : []) }); setOpen(true) }
 
   const openAddRule = () => {
     setRuleEditing(null)
@@ -186,15 +187,23 @@ export default function Listeners() {
     })
   }
 
+  const certIsIssued = (c: any) => Boolean(c?.not_after) || (c?.provider === 'custom' && Boolean(c?.cert_path))
+  const plaintextHttpListener = items.find((l: any) => !l.ssl_enabled && Number(l.bind_port) === 80 && l.id !== editing)
+
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
     const payload = { ...form, mode: form.protocol === 'tcp' ? 'tcp' : 'http', certificate_id: (form.certificate_ids || [])[0] || null, certificate_ids: (form.certificate_ids || []).filter(Boolean), options: { ...(form.options || {}), cipher_suite: form.options?.cipher_suite } }
-    if (editing) await listeners.update(editing, payload)
-    else await listeners.create(payload)
-    setForm(initialForm)
-    setEditing(null)
-    setOpen(false)
-    reload()
+    try {
+      if (editing) await listeners.update(editing, payload)
+      else await listeners.create(payload)
+      setForm(initialForm)
+      setEditing(null)
+      setSaveError(null)
+      setOpen(false)
+      reload()
+    } catch (err) {
+      setSaveError(getErrorDetail(err, t('pages:listeners.errors.failedToSave')))
+    }
   }
 
   return (
@@ -273,7 +282,7 @@ export default function Listeners() {
         <div className="space-y-4">
           {ruleList.length === 0 ? (
             <div className="rounded-lg border border-border bg-card p-6 shadow-sm">
-              <p className="text-sm text-muted-foreground p-4">{t('pages:listeners.routingRulesEmpty')}</p>
+              <p className="text-sm text-muted-foreground p-4">{items.length === 0 ? t('pages:listeners.routingRulesEmpty') : t('pages:listeners.routingRulesEmptyWithListener')}</p>
             </div>
           ) : (
             items
@@ -337,12 +346,16 @@ export default function Listeners() {
                 </label>
               </div>
             )}
-            <div className="col-span-2"><LabelWithTooltip tooltip={t('pages:listeners.tooltips.certificates')} className="label">{t('pages:listeners.modal.certificates')}</LabelWithTooltip><div className="rounded-lg border border-border bg-card shadow-sm max-h-32 overflow-y-auto p-2 space-y-1">{certList.filter((c: any) => !c.kind || c.kind === 'server').map((c: any) => (
-              <label key={c.id} className="flex items-center gap-2 text-sm cursor-pointer">
-                <input type="checkbox" checked={(form.certificate_ids || []).includes(c.id)} onChange={(e) => { const ids = new Set<number>(form.certificate_ids || []); if (e.target.checked) ids.add(c.id); else ids.delete(c.id); const arr = [...ids].sort((a, b) => a - b); setForm({ ...form, certificate_ids: arr, certificate_id: arr[0] || null }); }} />
-                <span>{c.name} <span className="text-muted-foreground">({c.subject_cn || '-'})</span></span>
+            <div className="col-span-2"><LabelWithTooltip tooltip={t('pages:listeners.tooltips.certificates')} className="label">{t('pages:listeners.modal.certificates')}</LabelWithTooltip><div className="rounded-lg border border-border bg-card shadow-sm max-h-32 overflow-y-auto p-2 space-y-1">{certList.filter((c: any) => !c.kind || c.kind === 'server').map((c: any) => {
+              const issued = certIsIssued(c)
+              const selected = (form.certificate_ids || []).includes(c.id)
+              return (
+              <label key={c.id} className={`flex items-center gap-2 text-sm ${issued || selected ? 'cursor-pointer' : 'opacity-60 cursor-not-allowed'}`}>
+                <input type="checkbox" disabled={!issued && !selected} checked={selected} onChange={(e) => { const ids = new Set<number>(form.certificate_ids || []); if (e.target.checked) ids.add(c.id); else ids.delete(c.id); const arr = [...ids].sort((a, b) => a - b); setForm({ ...form, certificate_ids: arr, certificate_id: arr[0] || null }); }} />
+                <span>{c.name} <span className="text-muted-foreground">({c.subject_cn || '-'})</span>{!issued && <span className="text-amber-400 ms-1">{t('pages:listeners.certificateNotIssued')}</span>}</span>
               </label>
-            ))}{certList.filter((c: any) => !c.kind || c.kind === 'server').length === 0 && <p className="text-sm text-muted-foreground">{t('pages:listeners.noCertificates')}</p>}</div></div>
+              )
+            })}{certList.filter((c: any) => !c.kind || c.kind === 'server').length === 0 && <p className="text-sm text-muted-foreground">{t('pages:listeners.noCertificates')}</p>}{certList.some((c: any) => (!c.kind || c.kind === 'server') && !certIsIssued(c)) && <p className="text-xs text-muted-foreground">{t('pages:listeners.issueCertificateFirst')}</p>}</div></div>
             <div><LabelWithTooltip tooltip={t('pages:listeners.tooltips.cipherSuite')} className="label">{t('pages:listeners.modal.cipherSuite')}</LabelWithTooltip><select className="input" value={selectedCipherSuiteId} onChange={e => setCipherSuite(e.target.value)}><option value="">{t('pages:listeners.modal.cipherSuiteDefault')}</option>{cipherList.map((c: any) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></div>
             {form.quic && form.protocol !== 'tcp' && form.mode !== 'tcp' && (
               <div><LabelWithTooltip tooltip={t('pages:listeners.tooltips.altSvcHeader')} className="label">{t('pages:listeners.modal.altSvcHeader')}</LabelWithTooltip><input className="input" placeholder={t('pages:listeners.modal.altSvcPlaceholder')} value={form.options?.alt_svc || ''} onChange={e => setForm({ ...form, options: { ...(form.options || {}), alt_svc: e.target.value } })} /></div>
@@ -379,6 +392,10 @@ export default function Listeners() {
           {!form.ssl_enabled && form.force_https && (
             <p className="text-xs text-amber-400">{t('pages:listeners.modal.legacyForceHttpsHint')}</p>
           )}
+          {form.ssl_enabled && form.force_https && plaintextHttpListener && (
+            <p className="text-xs text-amber-400">{t('pages:listeners.forceHttpsPortConflict')}</p>
+          )}
+          {saveError && <p className="text-sm text-red-400">{saveError}</p>}
           <OptionsEditor
             scope="listener"
             value={form.haproxy_options || []}
