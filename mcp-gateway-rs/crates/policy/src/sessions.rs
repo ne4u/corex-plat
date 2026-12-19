@@ -436,8 +436,10 @@ fn generate_session_id() -> String {
     // 32 bytes of randomness, URL-safe base64 (no padding) ≈ 43 chars.
     use base64::Engine;
     let mut bytes = [0u8; 32];
-    use rand::RngCore;
-    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    use rand::TryRng;
+    rand::rngs::SysRng
+        .try_fill_bytes(&mut bytes)
+        .expect("system RNG failed");
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
 

@@ -39,10 +39,10 @@ regex = "1"
 aes-gcm = "0.11"
 hmac = "0.13"
 sha2 = "0.11"
-rand = "0.8"
+rand = "0.10"
 # Auth
 bcrypt = "0.19"
-jsonwebtoken = { version = "10", features = ["aws_lc_rs"] }
+jsonwebtoken = { version = "12", features = ["aws_lc_rs"] }
 # Valkey (Redis-compatible) client
 redis = { version = "0.32", features = ["tokio-comp", "aio", "connection-manager"] }
 # HTTP client (JWKS fetch)

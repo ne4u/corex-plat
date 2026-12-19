@@ -15,7 +15,7 @@
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce};
 use hmac::{Hmac, Mac};
-use rand::RngCore;
+use rand::TryRng;
 use sha2::{Digest, Sha256};
 
 use crate::error::GatewayError;
@@ -71,7 +71,9 @@ pub fn encrypt_bundle(secret: &str, plaintext: &[u8]) -> Result<Vec<u8>, Gateway
         Aes256Gcm::new_from_slice(&key).map_err(|e| GatewayError::server_error(e.to_string()))?;
 
     let mut nonce_bytes = [0u8; NONCE_LEN];
-    rand::rngs::OsRng.fill_bytes(&mut nonce_bytes);
+    rand::rngs::SysRng
+        .try_fill_bytes(&mut nonce_bytes)
+        .map_err(|e| GatewayError::server_error(format!("system RNG failed: {e}")))?;
     let nonce = Nonce::try_from(&nonce_bytes[..])
         .map_err(|_| GatewayError::server_error("invalid AES-GCM nonce length"))?;
 
