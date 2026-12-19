@@ -4,7 +4,24 @@
     "appearance": "Appearance",
     "security": "Security",
     "language": "Language",
-    "dateTime": "Date & Time"
+    "dateTime": "Date & Time",
+    "aiKeys": "AI Keys"
+  },
+  "aiKeys": {
+    "title": "AI Keys",
+    "description": "Bring your own API key for the coreX AI assistant. Your personal key overrides the organization key for your chats.",
+    "chatDisabled": "The AI assistant is currently disabled by an administrator.",
+    "notAllowed": "Personal AI keys are disabled by an administrator. Chats use the organization key.",
+    "addTitle": "Add or replace a key",
+    "provider": "Provider",
+    "apiKey": "API key",
+    "model": "Default model (optional)",
+    "providerDefault": "provider default",
+    "disabled": "Disabled",
+    "storageNote": "Keys are encrypted at rest and never shown again. Saving a key for a provider replaces the existing one.",
+    "saved": "Key saved.",
+    "testOk": "Key works. {{detail}}",
+    "testFailed": "Key test failed"
   },
   "identity": {
     "role": "Role",

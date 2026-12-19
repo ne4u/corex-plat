@@ -13,6 +13,8 @@ import { useNotifications } from '../contexts/NotificationContext'
 import Toaster from './Toaster'
 import Modal from './Modal'
 import ProfileDrawer from './ProfileDrawer'
+import ChatDrawer from './ChatDrawer'
+import { clearAiChatStorage } from '../services/aiChatStorage'
 import { Logo } from './Logo'
 import { usePollWhenVisible } from '../hooks/usePollWhenVisible'
 
@@ -239,6 +241,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
       // ignore network errors and clear session locally
     }
     localStorage.removeItem('token')
+    clearAiChatStorage()
     navigate('/login')
     window.location.reload()
   }
@@ -291,6 +294,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
       </aside>
       <Toaster />
       <ProfileDrawer />
+      <ChatDrawer />
       <main className="flex-1 overflow-y-auto p-6 pe-12 lg:ms-0">
         <div className="lg:hidden flex items-center gap-3 mb-4">
           <button onClick={() => setOpen(true)} className="p-2 rounded-lg bg-card border border-border">

@@ -10,6 +10,7 @@ python-multipart==0.0.34
 bcrypt==5.1.0
 PyJWT==2.15.1  # replaces python-jose; HS256 only, no ecdsa/pyasn1 transitive deps
 httpx[http2]==0.29.0
+cryptography==51.0.1  # Fernet for stored secrets (CrowdSec, MCP, Vector, AI provider keys)
 certbot==5.11.0
 certbot-dns-cloudflare==5.11.0
 certbot-dns-route53==5.11.0

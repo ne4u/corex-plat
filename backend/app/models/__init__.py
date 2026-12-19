@@ -1,3 +1,4 @@
+from .ai import *  # noqa: F401,F403
 from .api_armor import *  # noqa: F401,F403
 from .audit import *  # noqa: F401,F403
 from .auth import *  # noqa: F401,F403
@@ -13,6 +14,8 @@ from .tasks import *  # noqa: F401,F403
 from .waf import *  # noqa: F401,F403
 
 __all__ = [
+    "AiConfirmUse",
+    "AiCredential",
     "ApiAnomaly",
     "ApiEndpoint",
     "ApiFinding",
@@ -57,9 +60,13 @@ __all__ = [
     "NetworkListEntry",
     "OpenApiSpec",
     "PageProtectAssetContent",
+    "PageProtectDomainRule",
+    "PageProtectExclusion",
     "PageProtectHashObservation",
     "PageProtectPolicy",
     "PageProtectScript",
+    "PageProtectScriptAnalysis",
+    "PageProtectScriptVariant",
     "PatternList",
     "PatternListEntry",
     "RateLimit",

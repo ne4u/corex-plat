@@ -121,6 +121,10 @@ class AuditEventMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
         if not path.startswith("/api/v1") or path == "/api/v1/health":
             return await call_next(request)
+        # The chat stream must not be buffered, and prompts must not land in the
+        # audit log. Tool calls it makes are audited as the user by the API.
+        if path == "/api/v1/ai/chat":
+            return await call_next(request)
 
         # Read request body before handler runs (Starlette caches it)
         body_bytes = await request.body()

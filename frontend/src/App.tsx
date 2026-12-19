@@ -6,6 +6,7 @@ import SessionManager from './components/SessionManager'
 import ForcePasswordChange, { type PasswordPolicy } from './components/ForcePasswordChange'
 import Login from './pages/Login'
 import { settings as settingsApi, auth } from './services/api'
+import { clearAiChatStorage } from './services/aiChatStorage'
 import { useTheme } from './themes/useTheme'
 
 const Dashboard = lazy(() => import('./pages/Dashboard'))
@@ -129,6 +130,7 @@ function App() {
 
   const handleLogout = () => {
     localStorage.removeItem('token')
+    clearAiChatStorage()
     setToken(null)
     setPasswordExpired(false)
   }

@@ -1,12 +1,19 @@
 import React, { useState, useEffect, useCallback } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ScanEye, Plus, Trash2, RefreshCw, Download, AlertTriangle, CheckCircle2, Play, Square, Wand2, LayoutDashboard, Shield, FileCode, ClipboardList, Settings as SettingsIcon, History, Pencil, Activity, RotateCcw, ChevronUp, ChevronDown, ArrowUpDown, Eye, EyeOff, ShieldQuestion } from 'lucide-react'
+import { ScanEye, Plus, Trash2, RefreshCw, Download, AlertTriangle, CheckCircle2, Play, Square, Wand2, LayoutDashboard, Shield, FileCode, ClipboardList, Settings as SettingsIcon, History, Pencil, Activity, RotateCcw, ChevronUp, ChevronDown, ArrowUpDown, Eye, EyeOff, ScanSearch, Globe, Layers, ShieldQuestion } from 'lucide-react'
 import { pageProtect, backends, getErrorDetail, settings as settingsApi } from '../services/api'
 import useApiList from '../hooks/useApiList'
 import Modal from '../components/Modal'
 import { Tabs, IconButton } from '../components/ui'
 import { useDateTime } from '../contexts/DateTimeContext'
 import { usePollWhenVisible } from '../hooks/usePollWhenVisible'
+import { AnalysisDetailModal, CategoryLabel, RiskBadge } from '../components/pageProtect/ScriptAnalysis'
+import { ANALYSIS_CATEGORIES, RISK_LEVELS } from '../components/pageProtect/analysisTypes'
+import DomainRulesTab from '../components/pageProtect/DomainRulesTab'
+import ExclusionsTab from '../components/pageProtect/ExclusionsTab'
+import VariantsModal from '../components/pageProtect/VariantsModal'
+import RecommendModal from '../components/pageProtect/RecommendModal'
+import { RecommendResponse, mergeDirectives, originOf } from '../components/pageProtect/policyRecommend'
 
 interface PageProtectPolicy {
   id: number
@@ -62,6 +69,14 @@ interface PageProtectScript {
   source: string | null
   fetch_method: string | null
   last_fetch_method: string | null
+  analysis_category: string | null
+  analysis_risk_score: number | null
+  analysis_risk_level: string | null
+  analysis_behavior_count: number | null
+  analyzed_at: string | null
+  url_key: string | null
+  variant_count: number
+  last_variant_at: string | null
   client_hash: string | null
   client_hash_at: string | null
   client_hash_mismatch: boolean
@@ -81,6 +96,7 @@ interface PageProtectStats {
   total_scripts: number
   total_reports: number
   changed_scripts: number
+  high_risk_scripts: number
   active_policies: number
   reports_24h: number
   top_violated_directives: { directive: string; count: number }[]
@@ -101,6 +117,10 @@ interface PageProtectSettings {
   beacon_path_patterns: string
   beacon_backend_ids: number[]
   auto_prune_stale_days: number
+  analysis_mode: 'off' | 'manual' | 'auto'
+  analysis_llm_enabled: boolean
+  analysis_llm_max_per_hour: number
+  group_dynamic_urls: boolean
   client_hash_enabled: boolean
   client_hash_sample_percent: number
   client_upload_max_bytes: number
@@ -132,29 +152,6 @@ interface BaselineStatus {
   distinct_pages?: number
 }
 
-interface RecommendSource {
-  origin: string
-  occurrence_count: number
-  distinct_ips: number
-  sample_url: string
-}
-
-interface RecommendSummary {
-  scripts_analyzed: number
-  reports_analyzed: number
-  baseline_start: string
-  baseline_end: string
-  directives_count: number
-  backend_filter: string[] | null
-}
-
-interface RecommendResponse {
-  directives: Record<string, string[]>
-  warnings: string[]
-  sources: Record<string, RecommendSource[]>
-  summary: RecommendSummary
-}
-
 const CSP_DIRECTIVES = [
   'default-src', 'script-src', 'connect-src', 'img-src', 'style-src',
   'font-src', 'frame-src', 'object-src', 'media-src', 'worker-src',
@@ -164,7 +161,7 @@ const CSP_DIRECTIVES = [
 const COMMON_SOURCES = ["'self'", "'none'", "'unsafe-inline'", "'unsafe-eval'", "'strict-dynamic'"]
 void COMMON_SOURCES
 
-type Tab = 'dashboard' | 'policies' | 'scripts' | 'reports' | 'settings' | 'baseline'
+type Tab = 'dashboard' | 'policies' | 'scripts' | 'domainRules' | 'exclusions' | 'reports' | 'settings' | 'baseline'
 
 export default function PageProtect() {
   const { t } = useTranslation(['pages', 'common'])
@@ -200,6 +197,8 @@ export default function PageProtect() {
           { id: 'dashboard', label: t('pages:pageProtect.tabs.dashboard'), icon: LayoutDashboard },
           { id: 'policies', label: t('pages:pageProtect.tabs.policies'), icon: Shield },
           { id: 'scripts', label: t('pages:pageProtect.tabs.scripts'), icon: FileCode },
+          { id: 'domainRules', label: t('pages:pageProtect.tabs.domainRules'), icon: Globe },
+          { id: 'exclusions', label: t('pages:pageProtect.tabs.exclusions'), icon: EyeOff },
           { id: 'reports', label: t('pages:pageProtect.tabs.reports'), icon: ClipboardList },
           { id: 'baseline', label: t('pages:pageProtect.tabs.baseline'), icon: History },
           { id: 'settings', label: t('pages:pageProtect.tabs.settings'), icon: SettingsIcon },
@@ -211,6 +210,8 @@ export default function PageProtect() {
       {tab === 'dashboard' && <DashboardTab stats={stats} reload={loadStats} />}
       {tab === 'policies' && <PoliciesTab backendList={backendList} />}
       {tab === 'scripts' && <ScriptsTab />}
+      {tab === 'domainRules' && <DomainRulesTab />}
+      {tab === 'exclusions' && <ExclusionsTab />}
       {tab === 'reports' && <ReportsTab />}
       {tab === 'settings' && <SettingsTab reloadStats={loadStats} />}
       {tab === 'baseline' && <BaselineTab />}
@@ -228,12 +229,13 @@ function DashboardTab({ stats, reload }: { stats: PageProtectStats | null; reloa
     { label: t('pages:pageProtect.dashboard.totalScripts'), value: stats.total_scripts, color: 'text-blue-400' },
     { label: t('pages:pageProtect.dashboard.violations24h'), value: stats.reports_24h, color: 'text-amber-400' },
     { label: t('pages:pageProtect.dashboard.changedScripts'), value: stats.changed_scripts, color: stats.changed_scripts > 0 ? 'text-red-400' : 'text-green-400' },
+    { label: t('pages:pageProtect.dashboard.highRiskScripts'), value: stats.high_risk_scripts ?? 0, color: (stats.high_risk_scripts ?? 0) > 0 ? 'text-red-400' : 'text-green-400' },
     { label: t('pages:pageProtect.dashboard.activePolicies'), value: stats.active_policies, color: 'text-primary' },
   ]
 
   return (
     <div className="space-y-6">
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+      <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
         {cards.map(c => (
           <div key={c.label} className="rounded-lg border border-border bg-card shadow-sm p-4">
             <div className="text-sm text-muted-foreground">{c.label}</div>
@@ -453,7 +455,6 @@ function BaselineTab() {
 }
 
 function PoliciesTab({ backendList }: { backendList: any[] }) {
-  const { formatDateTime } = useDateTime()
   const { items: policies, reload } = useApiList<PageProtectPolicy>(pageProtect.policies.list)
   const { items: scripts } = useApiList<PageProtectScript>(pageProtect.scripts.list)
   const [open, setOpen] = useState(false)
@@ -515,9 +516,11 @@ function PoliciesTab({ backendList }: { backendList: any[] }) {
     }
   }
 
-  const applyRecommendation = () => {
-    if (!recommendData) return
-    setForm({ ...form, directives: { ...recommendData.directives } })
+  const applyRecommendation = (directives: Record<string, string[]>, mode: 'replace' | 'merge') => {
+    const next = mode === 'merge' ? mergeDirectives(form.directives, directives) : { ...directives }
+    // The policy's report path is appended when the header is rendered; a directive would override it.
+    delete next['report-uri']
+    setForm({ ...form, directives: next })
     setRecommendOpen(false)
   }
 
@@ -569,8 +572,24 @@ function PoliciesTab({ backendList }: { backendList: any[] }) {
     return parts.join('; ')
   }
 
-  const suggestScripts = scripts.filter(s => s.resource_type === 'script')
-  const suggestConnections = scripts.filter(s => s.resource_type === 'connect')
+  // Suggest origins, not URLs: grouped assets have hashed filenames that change on every deploy.
+  const originsOf = (type: string) => {
+    const seen = new Set<string>()
+    for (const s of scripts) {
+      if (s.resource_type !== type || s.ignored) continue
+      const o = originOf(s.url)
+      if (o) seen.add(o)
+    }
+    return [...seen]
+  }
+  const suggestScripts = originsOf('script')
+  const suggestConnections = originsOf('connect')
+  const addSuggested = (directive: string, origin: string) => {
+    const d = { ...form.directives }
+    const existing = d[directive] || []
+    if (!existing.includes(origin)) d[directive] = [...existing, origin]
+    setForm({ ...form, directives: d })
+  }
 
   const renderBackend = (p: PageProtectPolicy) =>
     p.backend_ids?.length ? p.backend_ids.map(id => backendList.find(b => b.id === id)?.name).filter(Boolean).join(', ') : 'All'
@@ -685,14 +704,9 @@ function PoliciesTab({ backendList }: { backendList: any[] }) {
                 <div className="mb-2">
                   <div className="text-xs text-muted-foreground mb-1">Detected scripts (add to script-src):</div>
                   <div className="flex flex-wrap gap-1">
-                    {suggestScripts.slice(0, 20).map(s => (
-                      <button key={s.id} type="button" onClick={() => {
-                        const d = { ...form.directives }
-                        const existing = d['script-src'] || []
-                        if (!existing.includes(s.url)) d['script-src'] = [...existing, s.url]
-                        setForm({ ...form, directives: d })
-                      }} className="px-2 py-0.5 bg-blue-500/20 text-blue-300 rounded text-xs hover:bg-blue-500/30">
-                        + {s.domain || s.url}
+                    {suggestScripts.slice(0, 20).map(o => (
+                      <button key={o} type="button" onClick={() => addSuggested('script-src', o)} className="px-2 py-0.5 bg-blue-500/20 text-blue-300 rounded text-xs hover:bg-blue-500/30">
+                        + {o}
                       </button>
                     ))}
                   </div>
@@ -702,14 +716,9 @@ function PoliciesTab({ backendList }: { backendList: any[] }) {
                 <div>
                   <div className="text-xs text-muted-foreground mb-1">Detected connections (add to connect-src):</div>
                   <div className="flex flex-wrap gap-1">
-                    {suggestConnections.slice(0, 20).map(s => (
-                      <button key={s.id} type="button" onClick={() => {
-                        const d = { ...form.directives }
-                        const existing = d['connect-src'] || []
-                        if (!existing.includes(s.url)) d['connect-src'] = [...existing, s.url]
-                        setForm({ ...form, directives: d })
-                      }} className="px-2 py-0.5 bg-purple-500/20 text-purple-300 rounded text-xs hover:bg-purple-500/30">
-                        + {s.domain || s.url}
+                    {suggestConnections.slice(0, 20).map(o => (
+                      <button key={o} type="button" onClick={() => addSuggested('connect-src', o)} className="px-2 py-0.5 bg-purple-500/20 text-purple-300 rounded text-xs hover:bg-purple-500/30">
+                        + {o}
                       </button>
                     ))}
                   </div>
@@ -727,88 +736,14 @@ function PoliciesTab({ backendList }: { backendList: any[] }) {
         </form>
       </Modal>
 
-      {/* Recommendation review modal */}
-      <Modal open={recommendOpen} onClose={() => setRecommendOpen(false)} title="Recommended CSP Policy">
-        {recommendData && (
-          <div className="space-y-4">
-            <div className="text-sm text-muted-foreground">
-              Based on <span className="text-secondary-foreground font-medium">{recommendData.summary.scripts_analyzed}</span> scripts
-              {' and '}
-              <span className="text-secondary-foreground font-medium">{recommendData.summary.reports_analyzed}</span> violation reports
-              {recommendData.summary.baseline_start && (
-                <> within the baseline window ({recommendData.summary.baseline_start
-                  ? formatDateTime(recommendData.summary.baseline_start)
-                  : ''}{recommendData.summary.baseline_end
-                  ? ` → ${formatDateTime(recommendData.summary.baseline_end)}`
-                  : ' → now'})</>
-              )}
-              {recommendData.summary.backend_filter && (
-                <> for backends: {recommendData.summary.backend_filter.join(', ')}</>
-              )}
-              .
-            </div>
-
-            {recommendData.warnings.length > 0 && (
-              <div className="bg-amber-500/10 border border-amber-500/30 rounded-lg p-3 space-y-1">
-                <div className="text-sm font-semibold text-amber-400 flex items-center gap-1">
-                  <AlertTriangle className="w-4 h-4" /> Warnings ({recommendData.warnings.length})
-                </div>
-                {recommendData.warnings.map((w, i) => (
-                  <div key={i} className="text-xs text-amber-300">{w}</div>
-                ))}
-              </div>
-            )}
-
-            <div>
-              <label className="label">Recommended Directives</label>
-              <pre className="bg-muted p-3 rounded text-xs font-mono text-secondary-foreground overflow-x-auto max-h-60 overflow-y-auto">
-                {Object.entries(recommendData.directives)
-                  .map(([d, srcs]) => srcs.length > 0 ? `${d} ${srcs.join(' ')}` : d)
-                  .join('; ')}
-              </pre>
-            </div>
-
-            {/* Per-origin details */}
-            {Object.keys(recommendData.sources).length > 0 && (
-              <div>
-                <label className="label">Origin Details</label>
-                <div className="space-y-2 max-h-48 overflow-y-auto">
-                  {Object.entries(recommendData.sources).map(([directive, origins]) => (
-                    <div key={directive}>
-                      <div className="text-xs text-muted-foreground mb-1">{directive}</div>
-                      <table className="w-full text-xs">
-                        <thead className="text-muted-foreground">
-                          <tr><th className="text-start py-1">Origin</th><th className="text-end py-1">Occurrences</th><th className="text-end py-1">Distinct IPs</th></tr>
-                        </thead>
-                        <tbody>
-                          {origins.map((o, i) => (
-                            <tr key={i} className="border-t border-border">
-                              <td className="py-1 font-mono text-secondary-foreground">{o.origin}</td>
-                              <td className="py-1 text-end text-muted-foreground">{o.occurrence_count}</td>
-                              <td className={`py-1 text-end ${o.distinct_ips < 2 ? 'text-amber-400' : 'text-muted-foreground'}`}>{o.distinct_ips}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            <div className="text-xs text-muted-foreground">
-              Review the recommendations above. Click Apply to populate the policy form — you can
-              edit further before saving. Origins seen from fewer than 2 distinct IPs are highlighted
-              in amber and may be attacker probes.
-            </div>
-
-            <div className="flex gap-2">
-              <button onClick={applyRecommendation} className="btn-primary flex-1">Apply to Form</button>
-              <button onClick={() => setRecommendOpen(false)} className="btn-secondary">Cancel</button>
-            </div>
-          </div>
-        )}
-      </Modal>
+      <RecommendModal
+        open={recommendOpen}
+        data={recommendData}
+        backendIds={form.backend_ids}
+        hasExisting={Object.keys(form.directives).length > 0}
+        onClose={() => setRecommendOpen(false)}
+        onApply={applyRecommendation}
+      />
     </div>
   )
 }
@@ -835,7 +770,7 @@ function SourceInput({ onAdd }: { onAdd: (source: string) => void }) {
   )
 }
 
-type ScriptSortKey = 'url' | 'resource_type' | 'domain' | 'source' | 'fetch_method' | 'occurrence_count' | 'last_seen' | 'last_hash_at' | 'hash_status'
+type ScriptSortKey = 'url' | 'resource_type' | 'domain' | 'source' | 'fetch_method' | 'occurrence_count' | 'last_seen' | 'last_hash_at' | 'hash_status' | 'category' | 'risk'
 type SortDir = 'asc' | 'desc'
 
 function SortTh({ label, sortKey, activeKey, dir, onSort }: {
@@ -871,6 +806,14 @@ function ScriptsTab() {
   const { items: scripts, reload } = useApiList<PageProtectScript>(pageProtect.scripts.list)
   const [filterType, setFilterType] = useState('')
   const [filterStatus, setFilterStatus] = useState('')
+  const [filterCategory, setFilterCategory] = useState('')
+  const [filterRisk, setFilterRisk] = useState('')
+  const [analysisMode, setAnalysisMode] = useState<'off' | 'manual' | 'auto'>('manual')
+  const [analyzingId, setAnalyzingId] = useState<number | null>(null)
+  const [queueing, setQueueing] = useState(false)
+  const [detailScript, setDetailScript] = useState<PageProtectScript | null>(null)
+  const [variantsScript, setVariantsScript] = useState<PageProtectScript | null>(null)
+  const [consolidating, setConsolidating] = useState(false)
   const [checking, setChecking] = useState(false)
   const [showAddForm, setShowAddForm] = useState(false)
   const [newUrl, setNewUrl] = useState('')
@@ -889,11 +832,22 @@ function ScriptsTab() {
     }
   }
 
+  useEffect(() => {
+    pageProtect.settings.get()
+      .then(r => setAnalysisMode(r.data?.analysis_mode || 'manual'))
+      .catch(() => {})
+  }, [])
+
+  const analysisEnabled = analysisMode !== 'off'
+
   const filtered = scripts.filter(s => {
     if (filterType && s.resource_type !== filterType) return false
     if (filterStatus === 'changed' && !s.hash_changed) return false
     if (filterStatus === 'unchanged' && s.hash_changed) return false
     if (filterStatus === 'ignored' && !s.ignored) return false
+    if (filterCategory && s.analysis_category !== filterCategory) return false
+    if (filterRisk === 'unanalyzed' && s.analysis_risk_level) return false
+    if (filterRisk && filterRisk !== 'unanalyzed' && s.analysis_risk_level !== filterRisk) return false
     return true
   })
 
@@ -910,6 +864,8 @@ function ScriptsTab() {
         case 'occurrence_count': return s.occurrence_count || 0
         case 'last_seen': return s.last_seen || ''
         case 'last_hash_at': return s.last_hash_at || ''
+        case 'category': return s.analysis_category || ''
+        case 'risk': return s.analysis_risk_score ?? -1
         case 'hash_status': {
           // Derive a sortable rank: Ignored(0) < Mismatch(1) < Error/Unverified(1) < Changed(2) < Unchecked(3) < OK(4)
           if (s.ignored) return 0
@@ -948,6 +904,56 @@ function ScriptsTab() {
       reload()
     } catch (err) {
       alert(getErrorDetail(err))
+    }
+  }
+
+  const analyzeOne = async (id: number) => {
+    setAnalyzingId(id)
+    try {
+      await pageProtect.scripts.analyze(id)
+      reload()
+    } catch (err) {
+      alert(getErrorDetail(err))
+    } finally {
+      setAnalyzingId(null)
+    }
+  }
+
+  const analyzeAll = async () => {
+    setQueueing(true)
+    try {
+      const r = await pageProtect.scripts.analyzeAll()
+      alert(t('pages:pageProtect.analysis.queued', { count: r.data.queued }))
+      reload()
+    } catch (err) {
+      alert(getErrorDetail(err))
+    } finally {
+      setQueueing(false)
+    }
+  }
+
+  const consolidate = async () => {
+    setConsolidating(true)
+    try {
+      const preview = (await pageProtect.scripts.consolidate(true)).data
+      if (!preview.rows_merged) {
+        alert(t('pages:pageProtect.grouping.nothingToMerge'))
+        return
+      }
+      const example = preview.examples?.[0]
+      const message = t('pages:pageProtect.grouping.confirmMerge', {
+        rows: preview.rows_merged,
+        groups: preview.groups_merged,
+        after: preview.rows_after,
+      }) + (example ? `\n\n${example.key} (${example.count})` : '')
+      if (!window.confirm(message)) return
+      const done = (await pageProtect.scripts.consolidate(false)).data
+      alert(t('pages:pageProtect.grouping.merged', { rows: done.rows_merged, groups: done.groups_merged }))
+      reload()
+    } catch (err) {
+      alert(getErrorDetail(err))
+    } finally {
+      setConsolidating(false)
     }
   }
 
@@ -1060,12 +1066,48 @@ function ScriptsTab() {
             <option value="unchanged">Unchanged</option>
             <option value="ignored">Ignored</option>
           </select>
+          <select
+            className="input text-sm"
+            value={filterCategory}
+            onChange={e => setFilterCategory(e.target.value)}
+            aria-label={t('pages:pageProtect.analysis.categoryFilter')}
+          >
+            <option value="">{t('pages:pageProtect.analysis.allCategories')}</option>
+            {ANALYSIS_CATEGORIES.map(c => (
+              <option key={c} value={c}>{t(`pages:pageProtect.analysis.categories.${c}`)}</option>
+            ))}
+          </select>
+          <select
+            className="input text-sm"
+            value={filterRisk}
+            onChange={e => setFilterRisk(e.target.value)}
+            aria-label={t('pages:pageProtect.analysis.riskFilter')}
+          >
+            <option value="">{t('pages:pageProtect.analysis.allRisks')}</option>
+            {RISK_LEVELS.map(l => (
+              <option key={l} value={l}>{t(`pages:pageProtect.analysis.levels.${l}`)}</option>
+            ))}
+            <option value="unanalyzed">{t('pages:pageProtect.analysis.unanalyzed')}</option>
+          </select>
           <button onClick={() => setShowAddForm(!showAddForm)} className="btn-secondary text-sm">
             <Plus className="w-4 h-4 inline me-1" /> Add Asset
+          </button>
+          <button
+            onClick={consolidate}
+            disabled={consolidating}
+            className="btn-secondary text-sm"
+            title={t('pages:pageProtect.grouping.consolidateHelp')}
+          >
+            <Layers className={`w-4 h-4 inline me-1 ${consolidating ? 'animate-pulse' : ''}`} /> {t('pages:pageProtect.grouping.consolidate')}
           </button>
           <button onClick={checkAll} disabled={checking} className="btn-secondary text-sm">
             <RefreshCw className={`w-4 h-4 inline me-1 ${checking ? 'animate-spin' : ''}`} /> Check All
           </button>
+          {analysisEnabled && (
+            <button onClick={analyzeAll} disabled={queueing} className="btn-secondary text-sm">
+              <ScanSearch className="w-4 h-4 inline me-1" /> {t('pages:pageProtect.analysis.analyzeAll')}
+            </button>
+          )}
         </div>
       </div>
       {showAddForm && (
@@ -1121,6 +1163,8 @@ function ScriptsTab() {
               <SortTh label="Last Seen" sortKey="last_seen" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
               <SortTh label="Last Checked" sortKey="last_hash_at" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
               <SortTh label="Hash Status" sortKey="hash_status" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
+              <SortTh label={t('pages:pageProtect.analysis.category')} sortKey="category" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
+              <SortTh label={t('pages:pageProtect.analysis.risk')} sortKey="risk" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
               <th>{t('pageProtect.scripts.colClientHash')}</th>
               <th></th>
             </tr>
@@ -1128,7 +1172,21 @@ function ScriptsTab() {
           <tbody>
             {sorted.map(s => (
               <tr key={s.id} className="border-b border-border last:border-0">
-                <td className="py-2 font-mono text-xs truncate max-w-xs" title={s.url}>{s.url}</td>
+                <td className="py-2 font-mono text-xs max-w-xs">
+                  <div className="flex items-center gap-2">
+                    <span className="truncate" title={s.url}>{s.url}</span>
+                    {(s.variant_count || 1) > 1 && (
+                      <button
+                        type="button"
+                        className="shrink-0 rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary hover:bg-primary/25"
+                        title={t('pages:pageProtect.grouping.viewVariants')}
+                        onClick={() => setVariantsScript(s)}
+                      >
+                        {t('pages:pageProtect.grouping.variantBadge', { count: s.variant_count })}
+                      </button>
+                    )}
+                  </div>
+                </td>
                 <td className="text-muted-foreground">{s.resource_type}</td>
                 <td className="text-muted-foreground">{s.domain}</td>
                 <td>{sourceBadge(s.source)}</td>
@@ -1171,6 +1229,26 @@ function ScriptsTab() {
                     return <span className="text-muted-foreground text-xs">Unchecked</span>
                   })()}
                 </td>
+                <td><CategoryLabel category={s.analysis_category} /></td>
+                <td>
+                  {s.analysis_risk_level ? (
+                    <button
+                      type="button"
+                      className="flex items-center gap-1.5"
+                      onClick={() => setDetailScript(s)}
+                      title={t('pages:pageProtect.analysis.viewDetails')}
+                    >
+                      <RiskBadge score={s.analysis_risk_score} level={s.analysis_risk_level} />
+                      {!!s.analysis_behavior_count && (
+                        <span className="text-xs text-muted-foreground">
+                          {t('pages:pageProtect.analysis.behaviorCount', { count: s.analysis_behavior_count })}
+                        </span>
+                      )}
+                    </button>
+                  ) : (
+                    <RiskBadge score={null} level={null} />
+                  )}
+                </td>
                 <td className="font-mono text-xs text-muted-foreground">
                   {s.client_hash && (
                     <span title={`${s.client_hash}${s.client_hash_at ? `\n${t('pageProtect.scripts.clientHashAt', { at: formatDateTime(s.client_hash_at) })}` : ''}`}>
@@ -1185,6 +1263,16 @@ function ScriptsTab() {
                         <IconButton icon={Activity} aria-label="Check" onClick={() => checkOne(s.id)} />
                         <IconButton icon={RotateCcw} aria-label="Reset Hash" onClick={() => resetHash(s.id)} />
                       </>
+                    )}
+                    {analysisEnabled && (
+                      <IconButton
+                        icon={ScanSearch}
+                        aria-label={t('pages:pageProtect.analysis.analyze')}
+                        title={t('pages:pageProtect.analysis.analyze')}
+                        onClick={() => analyzeOne(s.id)}
+                        disabled={analyzingId != null}
+                        className={analyzingId === s.id ? 'animate-pulse' : undefined}
+                      />
                     )}
                     <IconButton
                       icon={FileCode}
@@ -1209,10 +1297,23 @@ function ScriptsTab() {
                 </td>
               </tr>
             ))}
-            {sorted.length === 0 && <tr><td colSpan={11} className="py-4 text-center text-muted-foreground">No scripts detected yet</td></tr>}
+            {sorted.length === 0 && <tr><td colSpan={13} className="py-4 text-center text-muted-foreground">No scripts detected yet</td></tr>}
           </tbody>
         </table>
       </div>
+      <VariantsModal
+        scriptId={variantsScript?.id ?? null}
+        urlKey={variantsScript?.url_key ?? null}
+        totalCount={variantsScript?.variant_count ?? 0}
+        onClose={() => setVariantsScript(null)}
+      />
+      <AnalysisDetailModal
+        scriptId={detailScript?.id ?? null}
+        scriptUrl={detailScript?.url || ''}
+        onClose={() => setDetailScript(null)}
+        onAnalyzed={reload}
+        canAnalyze={analysisEnabled}
+      />
     </div>
   )
 }
@@ -1462,6 +1563,65 @@ function SettingsTab({ reloadStats }: { reloadStats: () => void }) {
               <input className="input" value={settings.beacon_path_patterns} onChange={e => setSettings({ ...settings, beacon_path_patterns: e.target.value })} disabled={!respTransformEnabled} />
               <p className="text-xs text-muted-foreground mt-1">{t('pageProtect.settings.beaconPathPatternsHelp')}</p>
             </div>
+          </div>
+        </div>
+        <div className="border-t border-border pt-4 space-y-3">
+          <h4 className="font-semibold">{t('pageProtect.grouping.settingsTitle')}</h4>
+          <div className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              id="pp-group-urls"
+              className="rounded border-subtle bg-muted text-primary"
+              checked={settings.group_dynamic_urls ?? true}
+              onChange={e => setSettings({ ...settings, group_dynamic_urls: e.target.checked })}
+            />
+            <label htmlFor="pp-group-urls" className="text-sm">
+              <span className="font-medium">{t('pageProtect.grouping.groupToggle')}</span>
+              <p className="text-xs text-muted-foreground">{t('pageProtect.grouping.groupToggleHelp')}</p>
+            </label>
+          </div>
+        </div>
+        <div className="border-t border-border pt-4 space-y-3">
+          <h4 className="font-semibold">{t('pageProtect.analysis.settingsTitle')}</h4>
+          <p className="text-xs text-muted-foreground">{t('pageProtect.analysis.settingsHelp')}</p>
+          <div className="grid grid-cols-2 gap-4">
+            <div>
+              <label className="label" htmlFor="pp-analysis-mode">{t('pageProtect.analysis.mode')}</label>
+              <select
+                id="pp-analysis-mode"
+                className="input"
+                value={settings.analysis_mode || 'manual'}
+                onChange={e => setSettings({ ...settings, analysis_mode: e.target.value as PageProtectSettings['analysis_mode'] })}
+              >
+                <option value="off">{t('pageProtect.analysis.modes.off')}</option>
+                <option value="manual">{t('pageProtect.analysis.modes.manual')}</option>
+                <option value="auto">{t('pageProtect.analysis.modes.auto')}</option>
+              </select>
+            </div>
+            <div>
+              <label className="label" htmlFor="pp-analysis-limit">{t('pageProtect.analysis.llmLimit')}</label>
+              <input
+                id="pp-analysis-limit"
+                type="number"
+                min={0}
+                className="input"
+                value={settings.analysis_llm_max_per_hour ?? 30}
+                onChange={e => setSettings({ ...settings, analysis_llm_max_per_hour: Math.max(0, parseInt(e.target.value) || 0) })}
+              />
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              id="pp-analysis-llm"
+              className="rounded border-subtle bg-muted text-primary"
+              checked={settings.analysis_llm_enabled ?? true}
+              onChange={e => setSettings({ ...settings, analysis_llm_enabled: e.target.checked })}
+            />
+            <label htmlFor="pp-analysis-llm" className="text-sm">
+              <span className="font-medium">{t('pageProtect.analysis.llmEnabled')}</span>
+              <p className="text-xs text-muted-foreground">{t('pageProtect.analysis.llmEnabledHelp')}</p>
+            </label>
           </div>
         </div>
         <div className="border-t border-border pt-4">

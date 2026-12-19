@@ -36,8 +36,16 @@ _SNAPSHOT_EXCLUDED = {
     "waf_rule_versions",
     "csp_reports",
     "page_protect_scripts",
+    "page_protect_script_analyses",
+    "page_protect_script_variants",
+    # Analysis classification rules, not proxy configuration (built-ins re-sync from code)
+    "page_protect_domain_rules",
+    "page_protect_exclusions",
     "cache_metric_snapshots",
     "challenge_events",
+    # AI provider keys are account settings, not proxy configuration
+    "ai_credentials",
+    "ai_confirm_uses",
     # API Armor observational data (not configuration)
     "api_profiles",
     "api_anomalies",

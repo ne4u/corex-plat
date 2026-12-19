@@ -90,6 +90,13 @@ def _validate_startup_config() -> None:
 _tools_cache: list[dict] | None = None
 _tools_cache_at: float = 0.0
 _tools_lock = asyncio.Lock()
+# Delegated (per-user JWT) requests see the full read+write catalog; the API
+# enforces the delegated user's role on every call.
+_delegated_tools_cache: list[dict] | None = None
+_delegated_tools_cache_at: float = 0.0
+
+DELEGATED_TOKEN_HEADER = "x-corex-delegated-token"
+_MAX_DELEGATED_TOKEN_LEN = 8192
 
 
 @asynccontextmanager
@@ -202,8 +209,18 @@ INTERNAL_ERROR = -32603
 
 
 async def _get_tools() -> list[dict]:
-    global _tools_cache, _tools_cache_at
+    global _tools_cache, _tools_cache_at, _delegated_tools_cache, _delegated_tools_cache_at
     now = time.monotonic()
+    if tools.delegated_token():
+        if _delegated_tools_cache is not None and (now - _delegated_tools_cache_at) < _TOOLS_CACHE_TTL:
+            return _delegated_tools_cache
+        async with _tools_lock:
+            now = time.monotonic()
+            if _delegated_tools_cache is not None and (now - _delegated_tools_cache_at) < _TOOLS_CACHE_TTL:
+                return _delegated_tools_cache
+            _delegated_tools_cache = await tools.discover_tools(scope="write")
+            _delegated_tools_cache_at = time.monotonic()
+            return _delegated_tools_cache
     if _tools_cache is not None and (now - _tools_cache_at) < _TOOLS_CACHE_TTL:
         return _tools_cache
     async with _tools_lock:
@@ -415,6 +432,13 @@ async def mcp_post(request: Request):
             content=_error_response(None, INVALID_REQUEST, "JSON-RPC batches are not supported"),
         )
 
+    delegated = request.headers.get(DELEGATED_TOKEN_HEADER, "").strip()
+    if len(delegated) > _MAX_DELEGATED_TOKEN_LEN:
+        return JSONResponse(
+            status_code=400,
+            content=_error_response(None, INVALID_REQUEST, "Delegated token too large"),
+        )
+    ctx_token = tools.set_delegated_token(delegated or None)
     try:
         resp = await _handle_message(body, request)
     except Exception:
@@ -424,6 +448,8 @@ async def mcp_post(request: Request):
             INTERNAL_ERROR,
             "Internal error",
         )
+    finally:
+        tools.reset_delegated_token(ctx_token)
 
     if resp is None:
         return Response(status_code=202)

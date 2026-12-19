@@ -73,7 +73,7 @@ def test_recommend_cold_start_minimal_policy(db):
     assert d["base-uri"] == ["'self'"]
     assert d["form-action"] == ["'self'"]
     assert d["object-src"] == ["'none'"]
-    assert "report-uri" in d
+    assert "report-uri" not in d  # the policy's own report path is appended when rendering
     assert any("No observed data" in w for w in result["warnings"])
 
 
@@ -282,15 +282,12 @@ def test_recommend_includes_sources_detail(db):
 # --- Recommender: report-uri ---
 
 
-def test_recommend_includes_report_uri(db):
-    result = recommend_policy(db)
-    assert "report-uri" in result["directives"]
-    assert len(result["directives"]["report-uri"]) == 1
+def test_recommend_leaves_report_uri_to_the_policy(db):
+    from app.services.page_protect import build_csp_header
 
-
-def test_recommend_uses_custom_report_path(db):
-    result = recommend_policy(db, report_path="/custom-csp")
-    assert result["directives"]["report-uri"] == ["/custom-csp"]
+    header = build_csp_header(recommend_policy(db)["directives"], report_uri="/custom-csp")
+    assert header.endswith("report-uri /custom-csp")
+    assert header.count("report-uri") == 1
 
 
 def test_recommend_skips_ignored_scripts(db):

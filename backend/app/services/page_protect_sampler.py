@@ -151,7 +151,9 @@ def _process_entries(db: Session, entries: list[dict]) -> int:
         if beacon_body:
             resources = parse_beacon_data(beacon_body)
             if resources:
-                beacon_stored = store_beacon_resources(db, resources)
+                beacon_stored = store_beacon_resources(
+                    db, resources, backend_name=backend_name, client_ip=client_ip
+                )
                 if beacon_stored:
                     logger.info(
                         "Stored %d resources from beacon (page=%s)",

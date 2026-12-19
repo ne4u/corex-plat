@@ -57,11 +57,13 @@ METRICS_TABLES = {
     "tasks",
     "csp_reports",
     "page_protect_scripts",
+    "page_protect_script_analyses",
+    "page_protect_script_variants",
     "cache_metric_snapshots",
 }
 
 # Tables only included when include_secrets=True.
-SECRET_TABLES = {"users"}
+SECRET_TABLES = {"users", "ai_credentials"}
 
 # JSON columns that embed secret values which must be stripped when
 # include_secrets=False. For vector_sinks.options, any value prefixed with

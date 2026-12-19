@@ -73,18 +73,123 @@ class PageProtectScript(Base):
     source = Column(String, default="csp")  # csp | manual | beacon
     fetch_method = Column(String, default="auto")  # auto | GET | POST
     last_fetch_method = Column(String, nullable=True)  # method used by last successful check (GET | POST)
+    # Latest completed analysis, copied from page_protect_script_analyses for list filtering
+    analysis_category = Column(String, nullable=True, index=True)
+    analysis_risk_score = Column(Integer, nullable=True, index=True)  # 0-100
+    analysis_risk_level = Column(String, nullable=True)  # low | medium | high | critical
+    analysis_behavior_count = Column(Integer, nullable=True)
+    analyzed_at = Column(DateTime, nullable=True)
+    # Grouping of dynamic URLs (cache-busters, bundler hashes). ``url`` is the representative
+    # (newest) variant; ``url_key`` is the normalized identity shared by all variants.
+    url_key = Column(String, nullable=True, index=True)
+    variant_count = Column(Integer, default=1, nullable=False, server_default="1")
+    last_variant_at = Column(DateTime, nullable=True)  # when the representative URL last switched variants
+    # Where the asset was seen, for per-backend policy recommendations (capped; NULL = recorded before tracking)
+    backend_names = Column(JSON, nullable=True)
+    # Keyed hashes of distinct client IPs that reported the asset (capped; evidence it isn't a one-off probe)
+    client_keys = Column(JSON, nullable=True)
     # Latest client-reported hash corroborated by enough distinct networks.
     client_hash = Column(String, nullable=True)
     client_hash_at = Column(DateTime, nullable=True)
     # Corroborated client hash disagrees with the server-fetched hash.
     client_hash_mismatch = Column(Boolean, default=False)
 
+    # ORM-side cascades: SQLite runs without PRAGMA foreign_keys, so ON DELETE CASCADE alone leaves orphans.
     observations = relationship(
         "PageProtectHashObservation",
         back_populates="script",
         cascade="all, delete-orphan",
-        passive_deletes=True,
     )
+    variants = relationship("PageProtectScriptVariant", cascade="all, delete-orphan")
+    analyses = relationship("PageProtectScriptAnalysis", cascade="all, delete-orphan")
+
+
+class PageProtectScriptVariant(Base):
+    """A distinct raw URL seen for a grouped script (capped per script, oldest pruned)."""
+
+    __tablename__ = "page_protect_script_variants"
+    __table_args__ = (UniqueConstraint("script_id", "url", name="uq_pp_script_variant_url"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    script_id = Column(
+        Integer, ForeignKey("page_protect_scripts.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    url = Column(String, nullable=False)
+    first_seen = Column(DateTime, default=utcnow)
+    last_seen = Column(DateTime, default=utcnow)
+    occurrence_count = Column(Integer, default=1)
+    last_hash = Column(String, nullable=True)  # content hash of this exact URL (change detection is per variant)
+    last_hash_at = Column(DateTime, nullable=True)
+
+
+class PageProtectExclusion(Base):
+    """User-defined URL match that keeps assets out of the Page Protect inventory."""
+
+    __tablename__ = "page_protect_exclusions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    match_type = Column(String, nullable=False)  # exact | starts_with | ends_with | contains | wildcard | domain
+    pattern = Column(String, nullable=False, index=True)
+    resource_type = Column(String, nullable=True)  # restrict to one resource type; NULL = any
+    action = Column(String, nullable=False, default="drop")  # drop (never recorded) | ignore (recorded, ignored)
+    enabled = Column(Boolean, default=True, nullable=False)
+    note = Column(String, nullable=True)
+    created_by = Column(String, nullable=True)
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
+
+
+class PageProtectScriptAnalysis(Base):
+    """Static + optional LLM analysis of one version (content hash) of a script."""
+
+    __tablename__ = "page_protect_script_analyses"
+    __table_args__ = (UniqueConstraint("script_id", "content_hash", name="uq_pp_script_analysis_hash"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    script_id = Column(
+        Integer, ForeignKey("page_protect_scripts.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    content_hash = Column(String, nullable=False)
+    content_source = Column(String, default="server")  # server | client
+    status = Column(String, default="pending", index=True)  # pending | running | done | error
+    category = Column(String, nullable=True)
+    risk_score = Column(Integer, nullable=True)
+    risk_level = Column(String, nullable=True)
+    behaviors = Column(JSON, default=list, nullable=True)  # [{id, label, severity, evidence}]
+    summary = Column(Text, nullable=True)
+    static_score = Column(Integer, nullable=True)
+    llm_score = Column(Integer, nullable=True)
+    engine = Column(String, nullable=True)  # static | static+llm
+    provider = Column(String, nullable=True)
+    model = Column(String, nullable=True)
+    error = Column(Text, nullable=True)
+    requested_by = Column(String, nullable=True)
+    created_at = Column(DateTime, default=utcnow)
+    started_at = Column(DateTime, nullable=True)
+    completed_at = Column(DateTime, nullable=True)
+
+
+class PageProtectDomainRule(Base):
+    """Maps a domain (and its subdomains) to an analysis category and trust level.
+
+    ``builtin`` rows are synced from code on startup and ``ai`` rows come from
+    LLM analysis; both are read-only apart from ``enabled``. ``user`` rows are
+    fully editable and take precedence over the others.
+    """
+
+    __tablename__ = "page_protect_domain_rules"
+    __table_args__ = (UniqueConstraint("source", "pattern", name="uq_pp_domain_rule_source_pattern"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    pattern = Column(String, nullable=False, index=True)
+    source = Column(String, nullable=False, index=True)  # builtin | ai | user
+    category = Column(String, nullable=False)
+    trust = Column(String, nullable=False, default="neutral")  # vendor | neutral | bad
+    enabled = Column(Boolean, nullable=False, default=True)
+    note = Column(Text, nullable=True)
+    created_by = Column(String, nullable=True)
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
 
 
 class PageProtectHashObservation(Base):
@@ -129,7 +234,11 @@ class PageProtectAssetContent(Base):
 __all__ = [
     "CspReport",
     "PageProtectAssetContent",
+    "PageProtectDomainRule",
+    "PageProtectExclusion",
     "PageProtectHashObservation",
     "PageProtectPolicy",
     "PageProtectScript",
+    "PageProtectScriptAnalysis",
+    "PageProtectScriptVariant",
 ]

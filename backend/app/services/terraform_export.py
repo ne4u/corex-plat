@@ -241,6 +241,11 @@ PROVIDER_FIELD_OVERRIDES: dict[str, dict[str, Any]] = {
             "has_content",
             "source",
             "last_fetch_method",
+            "analysis_category",
+            "analysis_risk_score",
+            "analysis_risk_level",
+            "analysis_behavior_count",
+            "analyzed_at",
         },
     },
     "mcp_server_replica": {

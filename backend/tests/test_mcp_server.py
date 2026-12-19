@@ -994,3 +994,98 @@ def test_self_registration_creates_server_and_skill(db, monkeypatch):
     mod.ensure_self_registration(db)
     assert db.query(McpServer).filter(McpServer.namespace == "corex-manager").count() == 1
     assert db.query(McpSkill).filter(McpSkill.name == "corex-manager").count() == 1
+
+
+# ---------------------------------------------------------------------------
+# Delegated user tokens (in-UI AI chat)
+# ---------------------------------------------------------------------------
+
+_DELEGATION_SPEC = {
+    "openapi": "3.1.0",
+    "paths": {
+        "/api/v1/backends": {
+            "get": {"operationId": "list_backends_api_v1_backends_get", "summary": "List backends"},
+            "post": {"operationId": "create_backend_api_v1_backends_post", "summary": "Create backend"},
+        },
+        "/api/v1/ai/chat": {"post": {"operationId": "chat_api_v1_ai_chat_post", "summary": "Chat"}},
+        "/api/v1/ai/status": {"get": {"operationId": "status_api_v1_ai_status_get", "summary": "Status"}},
+    },
+}
+
+
+def test_backend_headers_prefer_delegated_token(monkeypatch):
+    import tools as mcp_tools
+
+    monkeypatch.setenv("MCP_SERVICE_TOKEN", "svc-token")
+    assert mcp_tools._backend_headers() == {"X-MCP-Service-Token": "svc-token"}
+    ctx = mcp_tools.set_delegated_token("user.jwt.value")
+    try:
+        assert mcp_tools._backend_headers() == {"Authorization": "Bearer user.jwt.value"}
+    finally:
+        mcp_tools.reset_delegated_token(ctx)
+    assert mcp_tools.delegated_token() is None
+    assert mcp_tools._backend_headers() == {"X-MCP-Service-Token": "svc-token"}
+
+
+@pytest.mark.asyncio
+async def test_ai_routes_never_become_tools(monkeypatch):
+    import tools as mcp_tools
+
+    monkeypatch.setenv("MCP_TOOL_SCOPE", "read")
+    read_names = {t["name"] for t in await mcp_tools.discover_tools(_DELEGATION_SPEC)}
+    write_names = {t["name"] for t in await mcp_tools.discover_tools(_DELEGATION_SPEC, scope="write")}
+    assert not any("ai" in n.split("_") for n in read_names | write_names)
+    assert any("create_backend" in n for n in write_names)
+    assert not any("create_backend" in n for n in read_names)
+
+
+def test_oversized_delegated_token_rejected(mcp_app_client):
+    resp = _rpc(mcp_app_client, "tools/list", headers={"X-Corex-Delegated-Token": "x" * 9000})
+    assert resp.status_code == 400
+
+
+def test_delegated_requests_see_write_tools(mcp_app_client, monkeypatch):
+    import server as mcp_server
+
+    monkeypatch.setenv("MCP_TOOL_SCOPE", "read")
+    mcp_server._tools_cache = None
+    mcp_server._delegated_tools_cache = None
+    plain = {t["name"] for t in _rpc(mcp_app_client, "tools/list").json()["result"]["tools"]}
+    delegated = _rpc(mcp_app_client, "tools/list", headers={"X-Corex-Delegated-Token": "a.b.c"}).json()["result"]["tools"]
+    mcp_server._delegated_tools_cache = None
+    writes = [t for t in delegated if t["name"] not in plain]
+    assert writes, "delegated scope should expose write tools"
+    assert all(t["annotations"].get("readOnlyHint") is False for t in writes)
+    assert all(t["annotations"].get("readOnlyHint") is True for t in delegated if t["name"] in plain)
+
+
+@pytest.mark.asyncio
+async def test_delegated_token_enforces_user_role_end_to_end(client, db, monkeypatch):
+    """A delegated viewer JWT forwarded by mcp-server can read but not write."""
+    import httpx
+    import tools as mcp_tools
+    from app.core.dependencies import get_current_user
+    from app.main import app as api_app
+    from app.models.models import User
+    from app.services.ai.corex_mcp import mint_delegated_token
+
+    db.add(User(username="vera", role="viewer", is_admin=False, hashed_password="x"))
+    db.commit()
+    api_app.dependency_overrides.pop(get_current_user, None)
+
+    api_client = httpx.AsyncClient(transport=httpx.ASGITransport(app=api_app), base_url="http://api")
+    monkeypatch.setattr(mcp_tools, "_get_client", lambda: api_client)
+    tools = {t["name"]: t for t in await mcp_tools.discover_tools(_DELEGATION_SPEC, scope="write")}
+    list_tool = next(t for n, t in tools.items() if "list_backends" in n)
+    create_tool = next(t for n, t in tools.items() if "create_backend" in n)
+
+    ctx = mcp_tools.set_delegated_token(mint_delegated_token("vera", "viewer"))
+    try:
+        _text, is_error = await mcp_tools.call_tool(list_tool, {})
+        assert is_error is False
+        text, is_error = await mcp_tools.call_tool(create_tool, {})
+        assert is_error is True
+        assert "HTTP 403" in text, text
+    finally:
+        mcp_tools.reset_delegated_token(ctx)
+        await api_client.aclose()
