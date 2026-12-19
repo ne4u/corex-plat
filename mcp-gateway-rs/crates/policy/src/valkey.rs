@@ -87,12 +87,14 @@ impl ValkeyClient {
             None => format!("redis://{host}:{port}/0"),
         };
         let client = redis::Client::open(url)?;
+        // redis 1.x replaced the millisecond `factor` with `min_delay`, and
+        // timeout setters now take `Option<Duration>` so callers can disable them.
         let config = ConnectionManagerConfig::new()
             .set_number_of_retries(3)
-            .set_factor(100)
-            .set_max_delay(1_000)
-            .set_connection_timeout(std::time::Duration::from_secs(2))
-            .set_response_timeout(std::time::Duration::from_secs(2));
+            .set_min_delay(std::time::Duration::from_millis(100))
+            .set_max_delay(std::time::Duration::from_millis(1_000))
+            .set_connection_timeout(Some(std::time::Duration::from_secs(2)))
+            .set_response_timeout(Some(std::time::Duration::from_secs(2)));
         let conn = client.get_connection_manager_with_config(config).await?;
         Ok(Self { conn })
     }
@@ -253,9 +255,10 @@ impl ValkeyClient {
 
         let mut conn = self.conn.clone();
         let results: Vec<redis::Value> = pipe.query_async(&mut conn).await?;
-        let get_i64 = |i: usize| -> i64 { redis::from_redis_value(&results[i]).unwrap_or(0) };
+        let get_i64 = |i: usize| -> i64 { redis::from_redis_value_ref(&results[i]).unwrap_or(0) };
 
-        let rev_marker: Option<String> = redis::from_redis_value(&results[rev_idx]).unwrap_or(None);
+        let rev_marker: Option<String> =
+            redis::from_redis_value_ref(&results[rev_idx]).unwrap_or(None);
         let identity_revoked = rev_marker
             .as_deref()
             .map(|marker| {
@@ -265,7 +268,7 @@ impl ValkeyClient {
 
         Ok(SessionBundle {
             session_json: sess_idx
-                .and_then(|i| redis::from_redis_value(&results[i]).unwrap_or(None)),
+                .and_then(|i| redis::from_redis_value_ref(&results[i]).unwrap_or(None)),
             identity_revoked,
             jti_revoked: jti_idx.map(|i| get_i64(i) > 0).unwrap_or(false),
             rl_count: rl_idx.map(get_i64),
@@ -589,8 +592,8 @@ mod tests {
             .unwrap()
             .get_connection_manager_with_config(
                 ConnectionManagerConfig::new()
-                    .set_connection_timeout(std::time::Duration::from_secs(1))
-                    .set_response_timeout(std::time::Duration::from_secs(1)),
+                    .set_connection_timeout(Some(std::time::Duration::from_secs(1)))
+                    .set_response_timeout(Some(std::time::Duration::from_secs(1))),
             )
             .await
             .unwrap();
@@ -714,7 +717,10 @@ mod tests {
             "SCRIPT" => {
                 if arg(1).eq_ignore_ascii_case("LOAD") {
                     *scripts_loaded.lock() = true;
-                    return b"$40\r\n0000000000000000000000000000000000000000\r\n".to_vec();
+                    // redis 1.x debug-asserts that SCRIPT LOAD returns the
+                    // script's SHA1, matching a real Valkey/Redis server.
+                    let hash = redis::Script::new(arg(2)).get_hash().to_string();
+                    return format!("${}\r\n{}\r\n", hash.len(), hash).into_bytes();
                 }
                 b"+OK\r\n".to_vec()
             }
