@@ -11,7 +11,7 @@ corex-scan = { workspace = true }
 corex-policy = { workspace = true }
 corex-proxy = { workspace = true }
 tokio = { workspace = true }
-axum = { version = "0.7", features = ["macros"] }
+axum = { version = "0.8", features = ["macros"] }
 tower = "0.5"
 tower-http = { version = "0.6", features = ["cors", "trace"] }
 serde = { workspace = true }
