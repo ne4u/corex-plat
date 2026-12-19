@@ -1,6 +1,5 @@
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@import "tailwindcss";
+@config "../tailwind.config.js";
 
 /* Pre-JS fallback: before the theme CSS variables are injected by
    ThemeProvider, the body's rgb(var(--color-bg-primary)) is invalid.
@@ -22,7 +21,7 @@ select.input {
   @apply h-9 py-0 leading-5;
 }
 
-.btn {
+@utility btn {
   @apply inline-flex items-center justify-center rounded-lg px-4 py-2 text-sm font-medium transition-colors;
 }
 
@@ -42,7 +41,7 @@ select.input {
   @apply block text-xs font-semibold text-muted-foreground mb-1;
 }
 
-.badge {
+@utility badge {
   @apply inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium border;
 }
 
