@@ -219,12 +219,15 @@ def test_http_zero_rtt_enables_tickets_and_replay_guard(db, tmp_path):
     assert "if ($cx_early_unsafe = 1) { return  425; }" in cfg
 
 
-def test_multi_domain_certs_emit_sni_maps_and_cert_cache(db, tmp_path):
-    from app.services.settings import set_setting
+def _server_blocks(cfg: str) -> list[str]:
+    import re
+    return [m.group(0) for m in re.finditer(r"^( *)server \{\n.*?\n\1\}$", cfg, re.S | re.M)]
 
+
+def test_multi_domain_certs_emit_sni_server_blocks(db, tmp_path):
     shop = _fake_listener_cert(db, tmp_path, "shop", domain="shop.example.com", sans="shop.example.com")
     blog = _fake_listener_cert(db, tmp_path, "blog", domain="blog.example.com", sans="blog.example.com, www.blog.example.com")
-    wild = _fake_listener_cert(db, tmp_path, "wild", domain="other.org", is_wildcard=True)
+    wild = _fake_listener_cert(db, tmp_path, "wild", domain="other.org", sans="*.other.org")
     backend = make_backend(db)
     make_server(db, backend.id)
     listener = make_listener(db, backend=backend, ssl_enabled=True, bind_port=443)
@@ -232,34 +235,62 @@ def test_multi_domain_certs_emit_sni_maps_and_cert_cache(db, tmp_path):
     db.flush()
 
     cfg = angie.generate_config(db)
+    blocks = [b for b in _server_blocks(cfg) if f"status_zone  {listener.name};" in b]
 
-    assert f"map $ssl_server_name $cx_ssl_cert_{listener.id}" in cfg
-    assert f"map $ssl_server_name $cx_ssl_key_{listener.id}" in cfg
-    assert f'default  "{shop.cert_path}";' in cfg
-    assert f'shop.example.com  "{shop.cert_path}";' in cfg
-    assert f'blog.example.com  "{blog.cert_path}";' in cfg
-    assert f'www.blog.example.com  "{blog.cert_path}";' in cfg
-    assert f'~*^[^.]+\\.other\\.org$  "{wild.cert_path}";' in cfg
-    assert f"ssl_certificate      $cx_ssl_cert_{listener.id};" in cfg
-    assert f"ssl_certificate_key  $cx_ssl_key_{listener.id};" in cfg
-    assert "ssl_certificate_cache  max=1000 inactive=20s valid=1m;" in cfg
+    assert "$cx_ssl_cert_" not in cfg
+    assert "ssl_certificate_cache" not in cfg
+    assert len(blocks) == 3
+    primary, blog_block, wild_block = blocks
+    assert f"server_name  {listener.name};" in primary
+    assert f"ssl_certificate      {shop.cert_path};" in primary
+    assert blog.cert_path not in primary
+    assert "server_name  blog.example.com www.blog.example.com;" in blog_block
+    assert f"ssl_certificate      {blog.cert_path};" in blog_block
+    assert shop.cert_path not in blog_block
+    assert "server_name  *.other.org;" in wild_block
+    assert f"ssl_certificate      {wild.cert_path};" in wild_block
+    for extra in (blog_block, wild_block):
+        assert "listen  0.0.0.0:443 ssl;" in extra
+        assert "location / {" in extra
 
-    # Explicit empty setting still opts out of ssl_certificate_cache.
-    set_setting(db, "angie_ssl_certificate_cache", "")
-    assert "ssl_certificate_cache" not in angie.generate_config(db)
 
-
-def test_same_domain_dual_stack_certs_stay_static(db, tmp_path):
-    ecdsa = _fake_listener_cert(db, tmp_path, "ecdsa", domain="shop.example.com", key_type="ecdsa-p384")
-    rsa = _fake_listener_cert(db, tmp_path, "rsa", domain="shop.example.com", key_type="rsa-2048")
+def test_dual_stack_pair_kept_alongside_other_domain(db, tmp_path):
+    ecdsa = _fake_listener_cert(db, tmp_path, "ecdsa", domain="shop.example.com", sans="shop.example.com", key_type="ecdsa-p384")
+    rsa = _fake_listener_cert(db, tmp_path, "rsa", domain="shop.example.com", sans="shop.example.com", key_type="rsa-2048")
+    blog = _fake_listener_cert(db, tmp_path, "blog", domain="blog.example.com", sans="blog.example.com")
     backend = make_backend(db)
     make_server(db, backend.id)
     listener = make_listener(db, backend=backend, ssl_enabled=True, bind_port=443)
-    listener.certificate_ids = [ecdsa.id, rsa.id]
+    listener.quic = True
+    listener.certificate_ids = [ecdsa.id, rsa.id, blog.id]
+    db.flush()
+
+    cfg = angie.generate_config(db)
+    blocks = [b for b in _server_blocks(cfg) if f"status_zone  {listener.name};" in b]
+
+    assert len(blocks) == 2
+    primary, blog_block = blocks
+    assert f"ssl_certificate      {ecdsa.cert_path};" in primary
+    assert f"ssl_certificate      {rsa.cert_path};" in primary
+    assert f"ssl_certificate      {blog.cert_path};" in blog_block
+    assert "listen  0.0.0.0:443 quic reuseport;" in primary
+    assert "listen  0.0.0.0:443 quic;" in blog_block
+    assert cfg.count("reuseport") == 1
+
+
+def test_cert_names_come_from_sans_only(db, tmp_path):
+    shop = _fake_listener_cert(db, tmp_path, "shop", domain="shop.example.com", sans="shop.example.com")
+    # Configured domain / wildcard flag claim blog.example.com, but the
+    # signed certificate only covers shop.example.com.
+    mislabeled = _fake_listener_cert(
+        db, tmp_path, "mislabeled", domain="blog.example.com", is_wildcard=True, sans="shop.example.com")
+    backend = make_backend(db)
+    make_server(db, backend.id)
+    listener = make_listener(db, backend=backend, ssl_enabled=True, bind_port=443)
+    listener.certificate_ids = [shop.id, mislabeled.id]
     db.flush()
 
     cfg = angie.generate_config(db)
 
-    assert "$cx_ssl_cert_" not in cfg
-    assert f"ssl_certificate      {ecdsa.cert_path};" in cfg
-    assert f"ssl_certificate      {rsa.cert_path};" in cfg
+    assert "blog.example.com" not in cfg
+    assert len([b for b in _server_blocks(cfg) if f"status_zone  {listener.name};" in b]) == 1

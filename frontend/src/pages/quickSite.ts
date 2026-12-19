@@ -89,12 +89,11 @@ export function findListener(list: any[], port: number, tls: boolean): any | und
   ))
 }
 
+/** Clients validate hostnames against the signed DNS SANs only. */
 function certNames(cert: any): string[] {
-  const names = [cert.domain, cert.subject_cn, ...String(cert.sans || '').split(',')]
-    .map((n) => String(n || '').trim().toLowerCase())
+  return String(cert?.sans || '').split(',')
+    .map((n) => n.trim().toLowerCase().replace(/\.$/, ''))
     .filter(Boolean)
-  if (cert.is_wildcard && cert.domain) names.push(`*.${String(cert.domain).toLowerCase()}`)
-  return names
 }
 
 export function certCoversDomain(cert: any, domain: string): boolean {
@@ -104,10 +103,26 @@ export function certCoversDomain(cert: any, domain: string): boolean {
   ))
 }
 
-/** Issued certificates the listener presents today. */
-function servedCerts(listener: any, certs: any[]): any[] {
+function isCurrentlyValid(cert: any, now = Date.now()): boolean {
+  const notAfter = Date.parse(cert?.not_after ?? '')
+  const notBefore = Date.parse(cert?.not_before ?? '')
+  return Number.isFinite(notAfter) && notAfter > now && (!Number.isFinite(notBefore) || notBefore <= now)
+}
+
+function attachedCerts(listener: any, certs: any[]): any[] {
   const ids = new Set(certificateIds(listener))
-  return certs.filter((c) => ids.has(c.id) && c.not_after)
+  return certs.filter((c) => ids.has(c.id))
+}
+
+/** Attached certificates browsers accept today. */
+function servedCerts(listener: any, certs: any[]): any[] {
+  return attachedCerts(listener, certs).filter((c) => isCurrentlyValid(c))
+}
+
+/** An attached certificate covers the domain but has expired (or is not yet valid). */
+function hasStaleCoveringCert(listener: any, certs: any[], domain: string): boolean {
+  const covering = attachedCerts(listener, certs).filter((c) => c.not_after && certCoversDomain(c, domain))
+  return covering.length > 0 && !covering.some((c) => isCurrentlyValid(c))
 }
 
 function ruleHostValues(rule: any): string[] {
@@ -128,11 +143,47 @@ function sortedAllListenerRules(listener: any, rules: any[]): any[] {
     .sort((a, b) => ((a.priority ?? 0) - (b.priority ?? 0)) || ((a.id ?? 0) - (b.id ?? 0)))
 }
 
-/** True when every path through the rule requires a host condition to match. */
-function isHostScoped(rule: any): boolean {
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/** Mirrors the generator's host comparison (case-insensitive, on $http_host). */
+function hostConditionMatches(cond: any, host: string): boolean {
+  const raw = String(cond?.value ?? '')
+  const value = raw.toLowerCase()
+  switch (cond?.operator || 'beg') {
+    case 'eq': return host === value
+    case 'beg': return host.startsWith(value)
+    case 'end': return host.endsWith(value)
+    case 'sub': return host.includes(value)
+    case 'found': return true
+    case 'len': return host.length === Number(raw)
+    case 'dir': {
+      const component = raw.replace(/^\/+|\/+$/g, '')
+      return Boolean(component) && new RegExp(`(^|/)${escapeRegex(component)}(/|$)`, 'i').test(host)
+    }
+    case 'reg':
+      try { return new RegExp(raw, 'i').test(host) } catch { return true }
+    default: return true
+  }
+}
+
+/**
+ * Whether the rule could route a request for *host*. Conditions combine with
+ * AND binding tighter than OR; non-host conditions are assumed to match.
+ */
+function mayMatchHost(rule: any, host: string): boolean {
   const extra = Array.isArray(rule.conditions) ? rule.conditions : []
-  if (extra.some((c: any) => c?.join === 'or')) return false
-  return [rule, ...extra].some((c: any) => c?.condition_type === 'host')
+  const conds = [rule, ...extra]
+  let term = true
+  for (let i = 0; i < conds.length; i += 1) {
+    if (i > 0 && conds[i]?.join === 'or') {
+      if (term) return true
+      term = true
+    }
+    if (conds[i]?.condition_type === 'host' && !hostConditionMatches(conds[i], host)) term = false
+  }
+  return term
 }
 
 function hasCleanPriorities(ordered: any[]): boolean {
@@ -184,6 +235,12 @@ export function validateInput(input: QuickSiteInput, existing: ExistingState): R
     const tls = input.https ? findListener(existing.listeners, 443, true) : undefined
     if ((plain && routesDomain(plain, existing.rules, domain)) || (tls && routesDomain(tls, existing.rules, domain))) {
       errors.domain = 'domainRouted'
+    } else if (
+      tls
+      && !servedCerts(tls, existing.certs).some((c) => certCoversDomain(c, domain))
+      && hasStaleCoveringCert(tls, existing.certs, domain)
+    ) {
+      errors.domain = 'certExpired'
     }
   }
 
@@ -219,7 +276,7 @@ export function buildSteps(
 
   const hostRule = async (listener: any, ctx: QuickSiteContext, suffix: 'http' | 'https') => {
     const ordered = sortedAllListenerRules(listener, existing.rules)
-    const splitAt = ordered.findIndex((r) => !isHostScoped(r))
+    const splitAt = ordered.findIndex((r) => r.enabled !== false && mayMatchHost(r, domain))
     const needsReorder = splitAt >= 0 || !hasCleanPriorities(ordered)
     const initialPriority = !needsReorder && ordered.length > 0
       ? Number(ordered[ordered.length - 1].priority) + 1

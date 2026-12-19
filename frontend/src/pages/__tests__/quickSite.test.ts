@@ -133,6 +133,58 @@ describe('quickSite steps', () => {
     expect(api.backendRules.reorder).not.toHaveBeenCalled()
   })
 
+  test('host rules insert ahead of existing host suffix rules that match the domain', async () => {
+    const existing: ExistingState = {
+      backends: [{ id: 1, name: 'web', servers: [{ id: 1 }] }],
+      listeners: [{ id: 5, bind_port: 80, ssl_enabled: false, enabled: true, default_backend_id: 1 }],
+      certs: [],
+      rules: [
+        { id: 11, listener_id: 5, backend_id: 1, priority: 1, condition_type: 'host', operator: 'eq', value: 'shop.example.com' },
+        { id: 12, listener_id: 5, backend_id: 1, priority: 2, condition_type: 'host', operator: 'end', value: '.EXAMPLE.com' },
+        { id: 13, listener_id: 5, backend_id: 1, priority: 3, condition_type: 'host', operator: 'eq', value: 'other.org' },
+      ],
+    }
+    await runAll(buildSteps({ ...input, https: false }, existing, fast))
+    expect(api.backendRules.create).toHaveBeenCalledWith(expect.objectContaining({ listener_id: 5, priority: 2 }))
+    expect(api.backendRules.reorder).toHaveBeenCalledWith([11, 30, 12, 13])
+  })
+
+  test('compound rules follow AND-before-OR precedence when checking overlap', async () => {
+    const existing: ExistingState = {
+      backends: [{ id: 1, name: 'web', servers: [{ id: 1 }] }],
+      listeners: [{ id: 5, bind_port: 80, ssl_enabled: false, enabled: true, default_backend_id: 1 }],
+      certs: [],
+      rules: [
+        {
+          id: 11, listener_id: 5, backend_id: 1, priority: 1, condition_type: 'host', operator: 'end', value: '.other.org',
+          conditions: [{ join: 'and', condition_type: 'path', operator: 'beg', value: '/api' }],
+        },
+        {
+          id: 12, listener_id: 5, backend_id: 1, priority: 2, condition_type: 'host', operator: 'eq', value: 'shop.example.com',
+          conditions: [{ join: 'or', condition_type: 'host', operator: 'reg', value: '^app\\.' }],
+        },
+        { id: 13, listener_id: 5, backend_id: 1, priority: 3, condition_type: 'host', operator: 'eq', value: 'other.org' },
+      ],
+    }
+    await runAll(buildSteps({ ...input, https: false }, existing, fast))
+    expect(api.backendRules.create).toHaveBeenCalledWith(expect.objectContaining({ listener_id: 5, priority: 2 }))
+    expect(api.backendRules.reorder).toHaveBeenCalledWith([11, 30, 12, 13])
+  })
+
+  test('blocks setup instead of reusing an expired covering certificate', () => {
+    const existing: ExistingState = {
+      backends: [{ id: 1, name: 'web', servers: [{ id: 1 }] }],
+      listeners: [
+        { id: 5, bind_port: 80, ssl_enabled: false, enabled: true },
+        { id: 6, bind_port: 443, ssl_enabled: true, enabled: true, certificate_ids: [7] },
+      ],
+      certs: [{ id: 7, sans: '*.example.com', not_after: '2001-01-01T00:00:00Z' }],
+      rules: [],
+    }
+    expect(validateInput(input, existing).domain).toBe('certExpired')
+    expect(buildSteps(input, existing, fast).map((s) => s.key)).toContain('issue')
+  })
+
   test('reuses a shared TLS listener whose certificate already covers the domain', async () => {
     const existing: ExistingState = {
       backends: [{ id: 1, name: 'web', servers: [{ id: 1 }] }],
@@ -140,7 +192,7 @@ describe('quickSite steps', () => {
         { id: 5, bind_port: 80, ssl_enabled: false, enabled: true },
         { id: 6, bind_port: 443, ssl_enabled: true, enabled: true, certificate_ids: [7] },
       ],
-      certs: [{ id: 7, domain: 'example.com', is_wildcard: true, not_after: '2030-01-01T00:00:00Z' }],
+      certs: [{ id: 7, domain: 'example.com', sans: '*.example.com', not_after: '2030-01-01T00:00:00Z' }],
       rules: [],
     }
     expect(validateInput(input, existing)).toEqual({})
@@ -242,12 +294,18 @@ describe('validateInput', () => {
 
 describe('certCoversDomain', () => {
   test('matches exact names, SANs and single-label wildcards', () => {
-    expect(certCoversDomain({ domain: 'app.example.com' }, 'app.example.com')).toBe(true)
-    expect(certCoversDomain({ domain: 'x.com', sans: 'x.com, app.example.com' }, 'app.example.com')).toBe(true)
-    expect(certCoversDomain({ domain: 'example.com', is_wildcard: true }, 'app.example.com')).toBe(true)
-    expect(certCoversDomain({ domain: 'example.com', is_wildcard: true }, 'a.b.example.com')).toBe(false)
-    expect(certCoversDomain({ domain: 'example.com', is_wildcard: true }, 'example.com')).toBe(true)
-    expect(certCoversDomain({ domain: 'shop.example.com' }, 'app.example.com')).toBe(false)
+    expect(certCoversDomain({ sans: 'app.example.com' }, 'app.example.com')).toBe(true)
+    expect(certCoversDomain({ sans: 'x.com, App.Example.com.' }, 'app.example.com')).toBe(true)
+    expect(certCoversDomain({ sans: '*.example.com' }, 'app.example.com')).toBe(true)
+    expect(certCoversDomain({ sans: '*.example.com' }, 'a.b.example.com')).toBe(false)
+    expect(certCoversDomain({ sans: '*.example.com' }, 'example.com')).toBe(false)
+    expect(certCoversDomain({ sans: 'shop.example.com' }, 'app.example.com')).toBe(false)
+  })
+
+  test('ignores unsigned metadata (configured domain, wildcard flag, subject CN)', () => {
+    const cert = { domain: 'app.example.com', subject_cn: 'app.example.com', is_wildcard: true, sans: 'shop.example.com' }
+    expect(certCoversDomain(cert, 'app.example.com')).toBe(false)
+    expect(certCoversDomain({ domain: 'app.example.com' }, 'app.example.com')).toBe(false)
   })
 })
 

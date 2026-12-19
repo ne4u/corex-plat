@@ -124,6 +124,7 @@
         "emailInvalid": "Enter a valid email address.",
         "httpsRequired": "Port 80 is already used to redirect to HTTPS, so this site needs HTTPS enabled.",
         "domainRouted": "This domain already has a routing rule on the existing listener.",
+        "certExpired": "The HTTPS listener's certificate for this domain has expired. Renew or replace it on the Certificates page first.",
         "pendingChanges": "There are unapplied configuration changes. Apply or revert them first so Quick site setup only publishes this site."
       }
     }
