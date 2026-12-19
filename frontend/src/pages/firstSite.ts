@@ -23,7 +23,7 @@ export function hasHttpChallengeListener(listeners: any[]): boolean {
   })
 }
 
-function certificateIds(listener: any): number[] {
+export function certificateIds(listener: any): number[] {
   let ids = listener?.certificate_ids
   if (typeof ids === 'string') {
     try { ids = JSON.parse(ids) } catch { ids = [] }
@@ -47,6 +47,20 @@ function routesToOrigin(listener: any, backends: any[], rules: any[]): boolean {
     && rule.enabled !== false
     && poolHasOrigin(backends, rule.backend_id)
   ))
+}
+
+/**
+ * A site is configured once an enabled plaintext port 80 or TLS port 443
+ * listener routes to a pool with an origin and the config has been applied.
+ */
+export function hasConfiguredSite(listeners: any[], backends: any[], rules: any[], applied: boolean): boolean {
+  if (!applied) return false
+  return listeners.some((listener) => {
+    if (!enabled(listener)) return false
+    const port = Number(listener.bind_port)
+    const entry = listener.ssl_enabled ? port === 443 : port === 80
+    return entry && routesToOrigin(listener, backends, rules)
+  })
 }
 
 /**

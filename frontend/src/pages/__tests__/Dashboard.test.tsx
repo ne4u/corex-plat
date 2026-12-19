@@ -1,6 +1,6 @@
 /// <reference types="vitest/globals" />
 /// <reference types="@testing-library/jest-dom/vitest" />
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { vi } from 'vitest'
 import * as api from '../../services/api'
@@ -102,5 +102,31 @@ describe('Dashboard', () => {
     await waitFor(() => expect(screen.getByText('Set up your first site')).toBeInTheDocument())
     expect(screen.getByText('1. Create a backend pool')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Open' })).toHaveAttribute('href', '/load-balancing?tab=backends')
+  })
+
+  test('renders the quick site form inline with a collapsed manual checklist', async () => {
+    renderDashboard()
+    await waitFor(() => expect(screen.getByLabelText('Site name')).toBeInTheDocument())
+    expect(screen.getByLabelText('Domain')).toBeInTheDocument()
+    expect(screen.getByLabelText('Origin address')).toBeInTheDocument()
+    expect(screen.getByLabelText('Origin port')).toHaveValue('80')
+    expect(screen.getByLabelText(/Enable HTTPS/)).toBeChecked()
+    expect(screen.getByText('Configure manually instead').closest('details')).not.toHaveAttribute('open')
+    expect(screen.queryByRole('button', { name: /Quick site setup/ })).not.toBeInTheDocument()
+  })
+
+  test('collapses into a Quick site setup button that opens a modal once a site is configured', async () => {
+    ;(api.backends.list as any).mockImplementationOnce(() => Promise.resolve({
+      data: [{ id: 1, name: 'web', servers: [{ id: 1, name: 'web-origin', address: '10.0.0.1', port: 80 }] }],
+    }))
+    ;(api.listeners.list as any).mockImplementationOnce(() => Promise.resolve({
+      data: [{ id: 1, name: 'http-80', bind_port: 80, ssl_enabled: false, enabled: true, default_backend_id: 1 }],
+    }))
+    renderDashboard()
+    const button = await screen.findByRole('button', { name: /Quick site setup/ })
+    expect(screen.queryByText('Set up your first site')).not.toBeInTheDocument()
+    fireEvent.click(button)
+    expect(await screen.findByRole('heading', { name: 'Quick site setup' })).toBeInTheDocument()
+    expect(screen.getByLabelText('Site name')).toBeInTheDocument()
   })
 })

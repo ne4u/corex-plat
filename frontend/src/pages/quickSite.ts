@@ -1,0 +1,283 @@
+/**
+ * Quick site setup: turns a handful of inputs into the full chain of objects
+ * (pool, origin, listeners, certificate) and applies them. The step runner is
+ * resumable: a shared context records what was created, so Retry continues from
+ * the failed step instead of creating duplicates.
+ */
+import {
+  applyConfig, backendRules, backends, certificates, getTask, listeners,
+} from '../services/api'
+import { certificateIds, hasHttpChallengeListener } from './firstSite'
+
+export interface QuickSiteInput {
+  name: string
+  domain: string
+  originAddress: string
+  originPort: number
+  https: boolean
+  email: string
+}
+
+export interface ExistingState {
+  backends: any[]
+  listeners: any[]
+  certs: any[]
+  rules: any[]
+}
+
+export type StepKey =
+  | 'pool'
+  | 'httpListener'
+  | 'httpRule'
+  | 'applyHttp'
+  | 'certificate'
+  | 'issue'
+  | 'httpsListener'
+  | 'httpsAttach'
+  | 'httpsRule'
+  | 'applyFinal'
+
+export interface QuickSiteContext {
+  done: Set<StepKey>
+  backendId?: number
+  certId?: number
+}
+
+export interface QuickSiteStep {
+  key: StepKey
+  run: (ctx: QuickSiteContext) => Promise<void>
+}
+
+export interface WaitOptions {
+  timeoutMs?: number
+  intervalMs?: number
+}
+
+const ISSUE_TIMEOUT_MS = 5 * 60 * 1000
+const APPLY_TIMEOUT_MS = 2 * 60 * 1000
+const DOMAIN_RE = /^(?=.{1,253}$)([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$/
+const ORIGIN_RE = /^[A-Za-z0-9._:-]+$/
+
+export function newContext(): QuickSiteContext {
+  return { done: new Set() }
+}
+
+export function slugify(value: string): string {
+  return value.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '')
+}
+
+function enabled(listener: any): boolean {
+  return listener?.enabled !== false
+}
+
+function isHttpMode(listener: any): boolean {
+  return (listener?.mode ?? 'http') === 'http'
+}
+
+export function findListener(list: any[], port: number, tls: boolean): any | undefined {
+  return list.find((l) => (
+    enabled(l) && isHttpMode(l) && Number(l.bind_port) === port && Boolean(l.ssl_enabled) === tls
+  ))
+}
+
+/** Returns an error key (under dashboard.quickSite.errors) per invalid field. */
+export function validateInput(input: QuickSiteInput, existing: ExistingState): Record<string, string> {
+  const errors: Record<string, string> = {}
+  const slug = slugify(input.name)
+  if (!input.name.trim()) errors.name = 'nameRequired'
+  else if (!slug) errors.name = 'nameInvalid'
+  else if (existing.backends.some((b) => b.name === slug)) errors.name = 'nameTaken'
+
+  const domain = input.domain.trim().toLowerCase()
+  if (!domain) errors.domain = 'domainRequired'
+  else if (!DOMAIN_RE.test(domain)) errors.domain = 'domainInvalid'
+
+  const address = input.originAddress.trim()
+  if (!address) errors.originAddress = 'originRequired'
+  else if (!ORIGIN_RE.test(address)) errors.originAddress = 'originInvalid'
+
+  const port = Number(input.originPort)
+  if (!Number.isInteger(port) || port < 1 || port > 65535) errors.originPort = 'portInvalid'
+
+  if (input.https && input.email.trim() && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(input.email.trim())) {
+    errors.email = 'emailInvalid'
+  }
+
+  // Port 80 is only served by a TLS listener's Force HTTPS companion, so a
+  // plain HTTP site cannot be added without clashing with it.
+  if (
+    !input.https
+    && !findListener(existing.listeners, 80, false)
+    && hasHttpChallengeListener(existing.listeners)
+  ) {
+    errors.https = 'httpsRequired'
+  }
+  return errors
+}
+
+export async function waitForTask(taskId: number, opts: WaitOptions = {}): Promise<any> {
+  const { timeoutMs = APPLY_TIMEOUT_MS, intervalMs = 1500 } = opts
+  const started = Date.now()
+  for (;;) {
+    const task = (await getTask(taskId)).data
+    if (task?.status === 'success') return task
+    if (task && task.status !== 'pending' && task.status !== 'running') {
+      const detail = task.error || task.result?.message || task.result
+      throw new Error(typeof detail === 'string' ? detail : JSON.stringify(detail ?? task.status))
+    }
+    if (Date.now() - started > timeoutMs) throw new Error('Timed out waiting for the task to finish')
+    await new Promise((resolve) => setTimeout(resolve, intervalMs))
+  }
+}
+
+export function buildSteps(
+  input: QuickSiteInput,
+  existing: ExistingState,
+  wait: WaitOptions = {},
+): QuickSiteStep[] {
+  const slug = slugify(input.name)
+  const domain = input.domain.trim().toLowerCase()
+  const plain = findListener(existing.listeners, 80, false)
+  const tls = findListener(existing.listeners, 443, true)
+  const port80Covered = hasHttpChallengeListener(existing.listeners)
+
+  const hostRule = (listenerId: number, ctx: QuickSiteContext, suffix: string) => backendRules.create({
+    listener_id: listenerId,
+    backend_id: ctx.backendId,
+    name: `${slug}-${suffix}`,
+    priority: 100,
+    condition_type: 'host',
+    operator: 'eq',
+    value: domain,
+    enabled: true,
+  })
+
+  const apply = async () => {
+    const res = await applyConfig('Quick site setup')
+    const taskId = res.data?.task_id
+    if (taskId) await waitForTask(taskId, { timeoutMs: APPLY_TIMEOUT_MS, ...wait })
+  }
+
+  const steps: QuickSiteStep[] = [
+    {
+      key: 'pool',
+      run: async (ctx) => {
+        const res = await backends.create({
+          name: slug,
+          servers: [{ name: `${slug}-origin`, address: input.originAddress.trim(), port: Number(input.originPort) }],
+        })
+        ctx.backendId = res.data.id
+      },
+    },
+  ]
+
+  if (plain) {
+    steps.push({ key: 'httpRule', run: async (ctx) => { await hostRule(plain.id, ctx, 'http') } })
+  } else if (!port80Covered) {
+    steps.push({
+      key: 'httpListener',
+      run: async (ctx) => {
+        await listeners.create({
+          name: 'http-80',
+          bind_port: 80,
+          mode: 'http',
+          protocol: 'http',
+          ssl_enabled: false,
+          default_backend_id: ctx.backendId,
+        })
+      },
+    })
+  }
+
+  if (!input.https) {
+    steps.push({ key: 'applyFinal', run: apply })
+    return steps
+  }
+
+  steps.push({ key: 'applyHttp', run: apply })
+  steps.push({
+    key: 'certificate',
+    run: async (ctx) => {
+      const taken = existing.certs.some((c) => c.name === domain)
+      const email = input.email.trim()
+      const res = await certificates.create({
+        name: taken ? `${domain}-${Date.now()}` : domain,
+        domain,
+        kind: 'server',
+        provider: 'letsencrypt',
+        acme_challenge: 'http',
+        auto_renew: true,
+        ...(email ? { email } : {}),
+      })
+      ctx.certId = res.data.id
+    },
+  })
+  steps.push({
+    key: 'issue',
+    run: async (ctx) => {
+      const res = await certificates.issue(ctx.certId as number)
+      const taskId = res.data?.task_id
+      if (taskId) await waitForTask(taskId, { timeoutMs: ISSUE_TIMEOUT_MS, ...wait })
+      const list = (await certificates.list()).data || []
+      const cert = list.find((c: any) => c.id === ctx.certId)
+      if (!cert?.not_after) throw new Error('Certificate was not issued')
+    },
+  })
+
+  if (tls) {
+    steps.push({
+      key: 'httpsAttach',
+      run: async (ctx) => {
+        const ids = Array.from(new Set([...certificateIds(tls), ctx.certId as number]))
+        await listeners.update(tls.id, { certificate_ids: ids })
+      },
+    })
+    steps.push({ key: 'httpsRule', run: async (ctx) => { await hostRule(tls.id, ctx, 'https') } })
+  } else {
+    steps.push({
+      key: 'httpsListener',
+      run: async (ctx) => {
+        await listeners.create({
+          name: 'https-443',
+          bind_port: 443,
+          mode: 'http',
+          protocol: 'http',
+          ssl_enabled: true,
+          certificate_id: ctx.certId,
+          certificate_ids: [ctx.certId],
+          http2: true,
+          default_backend_id: ctx.backendId,
+        })
+      },
+    })
+  }
+  steps.push({ key: 'applyFinal', run: apply })
+  return steps
+}
+
+export interface RunHooks {
+  onStart?: (key: StepKey) => void
+  onDone?: (key: StepKey) => void
+  onError?: (key: StepKey, error: unknown) => void
+}
+
+/** Runs the steps that are not yet done. Stops at the first failure. */
+export async function runSteps(
+  steps: QuickSiteStep[],
+  ctx: QuickSiteContext,
+  hooks: RunHooks = {},
+): Promise<{ ok: true } | { ok: false; failedKey: StepKey; error: unknown }> {
+  for (const step of steps) {
+    if (ctx.done.has(step.key)) continue
+    hooks.onStart?.(step.key)
+    try {
+      await step.run(ctx)
+    } catch (error) {
+      hooks.onError?.(step.key, error)
+      return { ok: false, failedKey: step.key, error }
+    }
+    ctx.done.add(step.key)
+    hooks.onDone?.(step.key)
+  }
+  return { ok: true }
+}

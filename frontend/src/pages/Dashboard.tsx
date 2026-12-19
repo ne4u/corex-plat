@@ -5,11 +5,13 @@ import {
   getStats, applyConfig, previewAllConfigs, getSystemHealth, restartService, cache, metrics,
   backends, listeners, certificates, backendRules, getConfigStatus,
 } from '../services/api'
-import { hasHttpChallengeListener, hasWorkingHttpsListener } from './firstSite'
+import { hasConfiguredSite, hasHttpChallengeListener, hasWorkingHttpsListener } from './firstSite'
 import { useNotifications } from '../contexts/NotificationContext'
+import Modal from '../components/Modal'
+import QuickSiteForm from '../components/QuickSiteForm'
 import {
   LayoutDashboard, Server, Users, ArrowUpDown, Play, Eye, Cpu, MemoryStick,
-  Gauge, CheckCircle, XCircle, FileText, X, RotateCw,
+  Gauge, CheckCircle, XCircle, FileText, X, RotateCw, WandSparkles,
 } from 'lucide-react'
 
 // Platform services that can be restarted from the System Health panel,
@@ -56,6 +58,7 @@ export default function Dashboard() {
   const [rateMetrics, setRateMetrics] = useState<{ rps: number; throughputBps: number } | null>(null)
   const [restarting, setRestarting] = useState<Record<string, boolean>>({})
   const [setup, setSetup] = useState<{ backends: any[]; listeners: any[]; certs: any[]; rules: any[]; unapplied: boolean } | null>(null)
+  const [quickSiteOpen, setQuickSiteOpen] = useState(false)
   const { addNotification, trackTask } = useNotifications()
 
   const loadSetup = () => {
@@ -219,11 +222,28 @@ export default function Dashboard() {
 
   const configTabs = Object.keys(previewConfigs)
 
+  const siteConfigured = setup
+    ? hasConfiguredSite(setup.listeners, setup.backends, setup.rules, !setup.unapplied)
+    : false
+
+  const handleQuickSiteDone = () => {
+    setQuickSiteOpen(false)
+    addNotification({
+      type: 'success',
+      title: t('pages:dashboard.quickSite.button'),
+      message: t('pages:dashboard.quickSite.success'),
+    })
+    loadSetup()
+  }
+
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between">
         <h2 className="text-2xl font-bold flex items-center gap-2"><LayoutDashboard className="h-5 w-5 text-primary" /> {t('pages:dashboard.title')}</h2>
         <div className="flex gap-2">
+          {siteConfigured && (
+            <button onClick={() => setQuickSiteOpen(true)} className="btn-secondary"><WandSparkles className="w-4 h-4 me-2" /> {t('pages:dashboard.quickSite.button')}</button>
+          )}
           <button onClick={handlePreview} className="btn-secondary"><Eye className="w-4 h-4 me-2" /> {t('pages:dashboard.preview')}</button>
           <button onClick={handleApply} disabled={loading} className="btn-primary"><Play className="w-4 h-4 me-2" /> {t('pages:dashboard.applyConfig')}</button>
         </div>
@@ -247,15 +267,23 @@ export default function Dashboard() {
           { done: hasHttps, label: t('pages:dashboard.firstSite.httpsListener'), to: '/load-balancing?tab=frontends' },
           { done: hasHttps && applied, label: t('pages:dashboard.firstSite.applyHttps'), to: '/' },
         ]
-        if (steps.every((step) => step.done)) return null
+        if (siteConfigured || steps.every((step) => step.done)) return null
         const next = steps.find((step) => !step.done)
         return (
-          <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-3">
-            <div>
-              <h3 className="font-semibold">{t('pages:dashboard.firstSite.title')}</h3>
-              <p className="text-sm text-muted-foreground mt-1">{t('pages:dashboard.firstSite.description')}</p>
+          <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="p-2 rounded-lg bg-primary/10 text-primary"><WandSparkles className="h-5 w-5" /></div>
+              <div>
+                <h3 className="font-semibold">{t('pages:dashboard.firstSite.title')}</h3>
+                <p className="text-sm text-muted-foreground mt-1">{t('pages:dashboard.firstSite.description')}</p>
+              </div>
             </div>
-            <ol className="space-y-2">
+            <QuickSiteForm existing={setup} onDone={handleQuickSiteDone} onCancel={loadSetup} />
+            <details className="text-sm">
+              <summary className="cursor-pointer text-muted-foreground hover:text-secondary-foreground">
+                {t('pages:dashboard.quickSite.manual')}
+              </summary>
+              <ol className="space-y-2 mt-3">
               {steps.map((step, idx) => (
                 <li key={step.label} className="flex items-center justify-between gap-3 text-sm">
                   <span className={step.done ? 'text-muted-foreground line-through' : next?.label === step.label ? 'font-medium' : ''}>
@@ -270,10 +298,21 @@ export default function Dashboard() {
                   )}
                 </li>
               ))}
-            </ol>
+              </ol>
+            </details>
           </div>
         )
       })()}
+
+      <Modal open={quickSiteOpen} onClose={() => { setQuickSiteOpen(false); loadSetup() }} title={t('pages:dashboard.quickSite.button')}>
+        {setup && (
+          <QuickSiteForm
+            existing={setup}
+            onDone={handleQuickSiteDone}
+            onCancel={() => { setQuickSiteOpen(false); loadSetup() }}
+          />
+        )}
+      </Modal>
 
       {configTabs.length > 0 && (
         <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-3">

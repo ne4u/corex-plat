@@ -75,7 +75,7 @@
     "noServerData": "No server data available.",
     "firstSite": {
       "title": "Set up your first site",
-      "description": "Create a backend pool and origin server, open HTTP on port 80, apply, then issue a Let's Encrypt certificate and add HTTPS.",
+      "description": "Enter the basics below and coreX creates the pool, origin, listeners and certificate, then applies the configuration for you.",
       "backend": "Create a backend pool",
       "server": "Add an origin server to the pool",
       "httpListener": "Create an HTTP listener on port 80",
@@ -85,6 +85,45 @@
       "httpsListener": "Create an HTTPS listener on port 443, attach the issued certificate, and select the origin pool as the default backend",
       "applyHttps": "Apply the configuration again",
       "go": "Open"
+    },
+    "quickSite": {
+      "button": "Quick site setup",
+      "manual": "Configure manually instead",
+      "name": "Site name",
+      "domain": "Domain",
+      "originAddress": "Origin address",
+      "originPort": "Origin port",
+      "enableHttps": "Enable HTTPS (Let's Encrypt)",
+      "email": "Let's Encrypt email (optional)",
+      "submit": "Set up site",
+      "retry": "Retry",
+      "cancel": "Cancel",
+      "stepFailed": "This step failed.",
+      "success": "Your site is configured and the configuration has been applied.",
+      "steps": {
+        "pool": "Create the backend pool and origin server",
+        "httpListener": "Create an HTTP listener on port 80",
+        "httpRule": "Route the domain on the existing port 80 listener",
+        "applyHttp": "Apply the configuration so port 80 can serve the ACME challenge",
+        "certificate": "Create the Let's Encrypt certificate",
+        "issue": "Issue the certificate",
+        "httpsListener": "Create an HTTPS listener on port 443",
+        "httpsAttach": "Add the certificate to the existing port 443 listener",
+        "httpsRule": "Route the domain on the existing port 443 listener",
+        "applyFinal": "Apply the configuration"
+      },
+      "errors": {
+        "nameRequired": "Enter a site name.",
+        "nameInvalid": "Use letters, numbers, dashes or underscores.",
+        "nameTaken": "A pool with this name already exists.",
+        "domainRequired": "Enter a domain.",
+        "domainInvalid": "Enter a valid domain such as app.example.com.",
+        "originRequired": "Enter the origin address.",
+        "originInvalid": "Enter a hostname or IP address without a scheme or path.",
+        "portInvalid": "Enter a port from 1 to 65535.",
+        "emailInvalid": "Enter a valid email address.",
+        "httpsRequired": "Port 80 is already used to redirect to HTTPS, so this site needs HTTPS enabled."
+      }
     }
   },
   "logs": {
