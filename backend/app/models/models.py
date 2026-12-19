@@ -1,6 +1,7 @@
 from . import *  # noqa: F401,F403
 
 __all__ = [
+    "AiCredential",
     "ApiAnomaly",
     "ApiKeyList",
     "ApiKeyListEntry",
@@ -42,8 +43,12 @@ __all__ = [
     "NetworkList",
     "NetworkListEntry",
     "OpenApiSpec",
+    "PageProtectDomainRule",
+    "PageProtectExclusion",
     "PageProtectPolicy",
     "PageProtectScript",
+    "PageProtectScriptAnalysis",
+    "PageProtectScriptVariant",
     "PatternList",
     "PatternListEntry",
     "RateLimit",

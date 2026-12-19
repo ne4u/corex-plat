@@ -4,10 +4,15 @@ Tools are generated from the backend's OpenAPI spec (GET {backend}/openapi.json)
 and executed by forwarding requests to the api service over its internal HTTPS
 endpoint with the X-MCP-Service-Token service credential. All route logic,
 validation, and middleware run in the api container.
+
+Requests that carry a delegated user JWT (the in-UI AI chat) are forwarded
+with ``Authorization: Bearer <jwt>`` instead, so the API enforces that user's
+role and team access and the audit log records the real username.
 """
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import logging
 import os
@@ -51,6 +56,7 @@ _DENY_PREFIXES = (
     "/api/v1/settings",
     "/api/v1/valkey",
     "/api/v1/mcp",
+    "/api/v1/ai",
 )
 
 _HTTP_METHODS = ("GET", "POST", "PUT", "DELETE", "PATCH")
@@ -67,7 +73,28 @@ def _get_service_token() -> Optional[str]:
     return token or None
 
 
+_delegated_token: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
+    "corex_delegated_token", default=None
+)
+
+
+def set_delegated_token(token: Optional[str]) -> contextvars.Token:
+    """Bind a delegated user JWT to the current request context."""
+    return _delegated_token.set(token or None)
+
+
+def reset_delegated_token(token: contextvars.Token) -> None:
+    _delegated_token.reset(token)
+
+
+def delegated_token() -> Optional[str]:
+    return _delegated_token.get()
+
+
 def _backend_headers() -> dict[str, str]:
+    delegated = _delegated_token.get()
+    if delegated:
+        return {"Authorization": f"Bearer {delegated}"}
     token = _get_service_token()
     if not token:
         raise RuntimeError("MCP_SERVICE_TOKEN is not configured")
@@ -215,8 +242,8 @@ def _path_denied(path: str) -> bool:
     return any(path == p or path.startswith(p + "/") or path.startswith(p) for p in _DENY_PREFIXES)
 
 
-def _method_allowed(method: str) -> bool:
-    if _tool_scope() == "write":
+def _method_allowed(method: str, scope: str | None = None) -> bool:
+    if (scope or _tool_scope()) == "write":
         return method in _HTTP_METHODS
     return method in _READ_METHODS
 
@@ -387,12 +414,14 @@ def _response_is_binary(operation: dict) -> bool:
     return False
 
 
-async def discover_tools(spec: Optional[dict] = None) -> list[dict]:
+async def discover_tools(spec: Optional[dict] = None, scope: Optional[str] = None) -> list[dict]:
     """Build MCP tool definitions from the backend OpenAPI spec.
 
     Each tool dict has: name, description, inputSchema, annotations, and private
     fields (_method, _path, _body_kind, _path_params, _query_params, _body_param)
-    used by call_tool. Pass `spec` to inject a spec document (tests).
+    used by call_tool. Pass `spec` to inject a spec document (tests). ``scope``
+    overrides MCP_TOOL_SCOPE (delegated requests use ``write`` because the API
+    enforces the delegated user's role).
     """
     if spec is None:
         spec = await _fetch_openapi()
@@ -411,7 +440,7 @@ async def discover_tools(spec: Optional[dict] = None) -> list[dict]:
             method = method_key.upper()
             if method not in _HTTP_METHODS or not isinstance(operation, dict):
                 continue
-            if not _method_allowed(method):
+            if not _method_allowed(method, scope):
                 continue
             if _response_is_binary(operation):
                 continue

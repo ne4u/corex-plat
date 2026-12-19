@@ -193,6 +193,9 @@ def list_page_protect_scripts(
     resource_type: str | None = Query(None),
     hash_changed: bool | None = Query(None),
     ignored: bool | None = Query(None),
+    category: str | None = Query(None, description="Filter by analysis category"),
+    risk_level: str | None = Query(None, description="Filter by analysis risk level (low|medium|high|critical)"),
+    min_risk_score: int | None = Query(None, ge=0, le=100),
     db: Session = Depends(get_db),
     user=Depends(get_current_user),
     _=Depends(rate_limit),
@@ -204,6 +207,12 @@ def list_page_protect_scripts(
         q = q.filter(PageProtectScript.hash_changed == hash_changed)
     if ignored is not None:
         q = q.filter(PageProtectScript.ignored == ignored)
+    if category:
+        q = q.filter(PageProtectScript.analysis_category == category)
+    if risk_level:
+        q = q.filter(PageProtectScript.analysis_risk_level == risk_level)
+    if min_risk_score is not None:
+        q = q.filter(PageProtectScript.analysis_risk_score >= min_risk_score)
     return q.order_by(PageProtectScript.last_seen.desc()).all()
 
 
@@ -222,9 +231,18 @@ def create_page_protect_script(
     url = (s_in.url or "").strip()
     if not url or not url.startswith(("http://", "https://")):
         raise HTTPException(status_code=400, detail="URL must start with http:// or https://")
+    from ...services.page_protect_grouping import compute_key
+
     existing = db.query(PageProtectScript).filter(PageProtectScript.url == url).first()
     if existing:
         raise HTTPException(status_code=409, detail="A script with this URL already exists")
+    key = compute_key(db, url, s_in.resource_type or "script")
+    grouped = db.query(PageProtectScript).filter(PageProtectScript.url_key == key).first() if key != url else None
+    if grouped:
+        raise HTTPException(
+            status_code=409,
+            detail=f"This URL is a variant of an asset that is already tracked (#{grouped.id}: {grouped.url})",
+        )
     # Extract domain from URL
     domain = None
     try:
@@ -236,6 +254,7 @@ def create_page_protect_script(
         pass
     obj = PageProtectScript(
         url=url,
+        url_key=key,
         resource_type=s_in.resource_type or "script",
         domain=domain,
         notes=s_in.notes,
@@ -247,6 +266,35 @@ def create_page_protect_script(
     db.commit()
     db.refresh(obj)
     return obj
+
+
+@router.post("/page-protect/scripts/consolidate", response_model=PageProtectConsolidateResponse)
+def consolidate_page_protect_scripts(
+    body: PageProtectConsolidateRequest,
+    db: Session = Depends(get_db),
+    user=Depends(require_write),
+    _=Depends(rate_limit),
+):
+    """Merge inventory rows that are variants of one asset (cache-busters, bundler hashes).
+
+    ``dry_run`` (default) only reports what would merge. Merged rows keep their URLs as
+    variants, analyses and counts carry over, and ``hash_changed`` alerts are preserved.
+    """
+    from ...services.page_protect_grouping import consolidate_scripts
+
+    return consolidate_scripts(db, dry_run=body.dry_run)
+
+
+@router.get("/page-protect/scripts/{sid}/variants", response_model=list[PageProtectScriptVariantResponse])
+def list_page_protect_script_variants(
+    sid: int, db: Session = Depends(get_db), user=Depends(get_current_user), _=Depends(rate_limit)
+):
+    from ...services.page_protect_grouping import list_variants
+
+    obj = db.get(PageProtectScript, sid)
+    if not obj:
+        raise HTTPException(status_code=404, detail="Script not found")
+    return list_variants(db, obj)
 
 
 @router.put("/page-protect/scripts/{sid}", response_model=PageProtectScriptResponse)
@@ -357,6 +405,318 @@ def check_all_page_protect_scripts(db: Session = Depends(get_db), user=Depends(r
     return {"status": "ok", "checked": checked}
 
 
+def _require_analysis_enabled(db: Session) -> None:
+    from ...services.page_protect import get_page_protect_settings
+
+    if get_page_protect_settings(db).get("analysis_mode") == "off":
+        raise HTTPException(status_code=409, detail="Script analysis is turned off in Page Protect settings")
+
+
+@router.post("/page-protect/scripts/analyze-all", response_model=PageProtectAnalyzeAllResponse)
+def analyze_all_page_protect_scripts(
+    db: Session = Depends(get_db), user=Depends(require_write), _=Depends(rate_limit)
+):
+    """Queue every non-ignored asset whose current content has not been analyzed.
+
+    Queued analyses are processed in the background by the leader replica.
+    """
+    from ...services.page_protect_analysis import queue_unanalyzed
+
+    _require_analysis_enabled(db)
+    queued = queue_unanalyzed(db, requested_by=getattr(user, "username", None))
+    return PageProtectAnalyzeAllResponse(queued=queued)
+
+
+@router.post("/page-protect/scripts/{sid}/analyze", response_model=PageProtectScriptAnalysisResponse)
+def analyze_page_protect_script(
+    sid: int,
+    source: str = Query("server", pattern="^(server|client)$"),
+    db: Session = Depends(get_db),
+    user=Depends(require_write),
+    _=Depends(rate_limit),
+):
+    """Analyze an asset's stored content now (static engine, plus LLM refinement when configured).
+
+    Returns the category, 0-100 risk score, risk level and detected behaviors.
+    """
+    from ...services.page_protect_analysis import analyze_now
+
+    _require_analysis_enabled(db)
+    if source == "client":
+        raise HTTPException(status_code=400, detail="Client-uploaded content is not available on this deployment")
+    obj = db.get(PageProtectScript, sid)
+    if not obj:
+        raise HTTPException(status_code=404, detail="Script not found")
+    return analyze_now(db, obj, requested_by=getattr(user, "username", None))
+
+
+@router.get("/page-protect/scripts/{sid}/analyses", response_model=list[PageProtectScriptAnalysisResponse])
+def list_page_protect_script_analyses(
+    sid: int,
+    limit: int = Query(20, ge=1, le=100),
+    db: Session = Depends(get_db),
+    user=Depends(get_current_user),
+    _=Depends(rate_limit),
+):
+    """Analysis history for an asset, newest first (one entry per distinct content version)."""
+    if not db.get(PageProtectScript, sid):
+        raise HTTPException(status_code=404, detail="Script not found")
+    return (
+        db.query(PageProtectScriptAnalysis)
+        .filter(PageProtectScriptAnalysis.script_id == sid)
+        .order_by(PageProtectScriptAnalysis.created_at.desc(), PageProtectScriptAnalysis.id.desc())
+        .limit(limit)
+        .all()
+    )
+
+
+# ---------------------------------------------------------------------------
+# Exclusions (keep matching assets out of the inventory)
+# ---------------------------------------------------------------------------
+
+
+def _exclusion_or_404(db: Session, eid: int) -> PageProtectExclusion:
+    row = db.get(PageProtectExclusion, eid)
+    if not row:
+        raise HTTPException(status_code=404, detail="Exclusion not found")
+    return row
+
+
+def _exclusion_response(db: Session, row: PageProtectExclusion) -> PageProtectExclusionResponse:
+    from ...services.page_protect_exclusions import counts_by_rule
+
+    resp = PageProtectExclusionResponse.model_validate(row)
+    resp.matching_scripts = counts_by_rule(db, [row]).get(row.id, 0)
+    return resp
+
+
+@router.get("/page-protect/exclusions", response_model=list[PageProtectExclusionResponse])
+def list_page_protect_exclusions(
+    db: Session = Depends(get_db), user=Depends(get_current_user), _=Depends(rate_limit)
+):
+    """List exclusion rules; ``matching_scripts`` counts existing inventory rows each one matches."""
+    from ...services.page_protect_exclusions import counts_by_rule
+
+    rows = db.query(PageProtectExclusion).order_by(PageProtectExclusion.id).all()
+    counts = counts_by_rule(db, rows)
+    out = []
+    for row in rows:
+        resp = PageProtectExclusionResponse.model_validate(row)
+        resp.matching_scripts = counts.get(row.id, 0)
+        out.append(resp)
+    return out
+
+
+@router.post("/page-protect/exclusions", response_model=PageProtectExclusionResponse, status_code=201)
+def create_page_protect_exclusion(
+    rule_in: PageProtectExclusionCreate,
+    db: Session = Depends(get_db),
+    user=Depends(require_write),
+    _=Depends(rate_limit),
+):
+    """Add an exclusion. New matching assets are skipped immediately; use ``purge`` for existing ones."""
+    from ...services.page_protect_exclusions import ExclusionError, create_rule
+
+    try:
+        row = create_rule(db, rule_in.model_dump(), getattr(user, "username", None))
+    except ExclusionError as exc:
+        status = 409 if "already exists" in str(exc) else 400
+        raise HTTPException(status_code=status, detail=str(exc)) from exc
+    return _exclusion_response(db, row)
+
+
+@router.post("/page-protect/exclusions/test", response_model=PageProtectExclusionTestResponse)
+def test_page_protect_exclusion(
+    req: PageProtectExclusionTestRequest,
+    db: Session = Depends(get_db),
+    user=Depends(get_current_user),
+    _=Depends(rate_limit),
+):
+    """Report whether a URL would currently be excluded, and by which rule."""
+    from ...services.page_protect_exclusions import explain
+
+    row = explain(db, req.url, req.resource_type)
+    return PageProtectExclusionTestResponse(
+        excluded=row is not None, rule=PageProtectExclusionResponse.model_validate(row) if row else None
+    )
+
+
+@router.post("/page-protect/exclusions/purge", response_model=PageProtectExclusionPurgeResponse)
+def purge_page_protect_exclusions(
+    body: PageProtectExclusionPurgeRequest,
+    db: Session = Depends(get_db),
+    user=Depends(require_write),
+    _=Depends(rate_limit),
+):
+    """Apply enabled exclusions to assets already in the inventory (dry run by default).
+
+    ``drop`` rules delete matching rows with their analyses; ``ignore`` rules flag them
+    ignored. Manually added assets are kept.
+    """
+    from ...services.page_protect_exclusions import purge_existing
+
+    return purge_existing(db, dry_run=body.dry_run)
+
+
+@router.put("/page-protect/exclusions/{eid}", response_model=PageProtectExclusionResponse)
+def update_page_protect_exclusion(
+    eid: int,
+    rule_in: PageProtectExclusionUpdate,
+    db: Session = Depends(get_db),
+    user=Depends(require_write),
+    _=Depends(rate_limit),
+):
+    from ...services.page_protect_exclusions import ExclusionError, update_rule
+
+    row = _exclusion_or_404(db, eid)
+    try:
+        row = update_rule(db, row, rule_in.model_dump(exclude_unset=True))
+    except ExclusionError as exc:
+        status = 409 if "already exists" in str(exc) else 400
+        raise HTTPException(status_code=status, detail=str(exc)) from exc
+    return _exclusion_response(db, row)
+
+
+@router.delete("/page-protect/exclusions/{eid}")
+def delete_page_protect_exclusion(
+    eid: int, db: Session = Depends(get_db), user=Depends(require_write), _=Depends(rate_limit)
+):
+    from ...services.page_protect_exclusions import delete_rule
+
+    delete_rule(db, _exclusion_or_404(db, eid))
+    return {"status": "deleted"}
+
+
+# ---------------------------------------------------------------------------
+# Domain classification rules
+# ---------------------------------------------------------------------------
+
+
+def _rule_or_404(db: Session, rid: int) -> PageProtectDomainRule:
+    row = db.get(PageProtectDomainRule, rid)
+    if not row:
+        raise HTTPException(status_code=404, detail="Domain rule not found")
+    return row
+
+
+def _rule_response(db: Session, row: PageProtectDomainRule) -> PageProtectDomainRuleResponse:
+    from ...services.page_protect_domain_rules import count_matching
+
+    resp = PageProtectDomainRuleResponse.model_validate(row)
+    resp.matching_scripts = count_matching(db, row.pattern)
+    return resp
+
+
+@router.get("/page-protect/domain-rules", response_model=list[PageProtectDomainRuleResponse])
+def list_page_protect_domain_rules(
+    source: str | None = Query(None, pattern="^(builtin|ai|user)$"),
+    q: str | None = Query(None, max_length=200, description="Substring match on the domain"),
+    db: Session = Depends(get_db),
+    user=Depends(get_current_user),
+    _=Depends(rate_limit),
+):
+    """Domain rules used to categorize assets. User rules override built-in and AI rules."""
+    from ...services.page_protect_domain_rules import ensure_builtin_rules
+
+    ensure_builtin_rules(db)
+    query = db.query(PageProtectDomainRule)
+    if source:
+        query = query.filter(PageProtectDomainRule.source == source)
+    if q:
+        query = query.filter(PageProtectDomainRule.pattern.contains(q.strip().lower()))
+    return query.order_by(PageProtectDomainRule.source.desc(), PageProtectDomainRule.pattern).all()
+
+
+@router.post("/page-protect/domain-rules", response_model=PageProtectDomainRuleResponse, status_code=201)
+def create_page_protect_domain_rule(
+    rule_in: PageProtectDomainRuleCreate,
+    db: Session = Depends(get_db),
+    user=Depends(require_write),
+    _=Depends(rate_limit),
+):
+    """Add a user rule. The response's ``matching_scripts`` counts assets it now applies to."""
+    from ...services.page_protect_domain_rules import RuleError, create_user_rule
+
+    try:
+        row = create_user_rule(db, **rule_in.model_dump(), created_by=getattr(user, "username", None))
+    except RuleError as exc:
+        status = 409 if "already have a rule" in str(exc) else 400
+        raise HTTPException(status_code=status, detail=str(exc)) from exc
+    return _rule_response(db, row)
+
+
+@router.post("/page-protect/domain-rules/test", response_model=PageProtectDomainRuleTestResponse)
+def test_page_protect_domain_rule(
+    req: PageProtectDomainRuleTestRequest,
+    db: Session = Depends(get_db),
+    user=Depends(get_current_user),
+    _=Depends(rate_limit),
+):
+    """Show how a URL or domain would be categorized by origin, and which rule decides it."""
+    from ...services.page_protect_domain_rules import RuleError, explain_url
+
+    try:
+        return explain_url(db, req.url)
+    except RuleError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/page-protect/domain-rules/reanalyze", response_model=PageProtectAnalyzeAllResponse)
+def reanalyze_page_protect_domain(
+    req: PageProtectDomainRuleReanalyzeRequest,
+    db: Session = Depends(get_db),
+    user=Depends(require_write),
+    _=Depends(rate_limit),
+):
+    """Queue a fresh analysis of every asset on a domain (and its subdomains), e.g. after a rule change."""
+    from ...services.page_protect_domain_rules import RuleError, reanalyze_matching
+
+    _require_analysis_enabled(db)
+    try:
+        queued = reanalyze_matching(db, req.pattern, requested_by=getattr(user, "username", None))
+    except RuleError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return PageProtectAnalyzeAllResponse(queued=queued)
+
+
+@router.put("/page-protect/domain-rules/{rid}", response_model=PageProtectDomainRuleResponse)
+def update_page_protect_domain_rule(
+    rid: int,
+    rule_in: PageProtectDomainRuleUpdate,
+    db: Session = Depends(get_db),
+    user=Depends(require_write),
+    _=Depends(rate_limit),
+):
+    """Edit a user rule. Built-in and AI rules can only be enabled or disabled."""
+    from ...services.page_protect_domain_rules import ReadOnlyRuleError, RuleError, update_rule
+
+    row = _rule_or_404(db, rid)
+    try:
+        row = update_rule(db, row, rule_in.model_dump(exclude_unset=True))
+    except ReadOnlyRuleError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except RuleError as exc:
+        status = 409 if "already have a rule" in str(exc) else 400
+        raise HTTPException(status_code=status, detail=str(exc)) from exc
+    return _rule_response(db, row)
+
+
+@router.delete("/page-protect/domain-rules/{rid}", response_model=PageProtectDomainRuleDeleteResponse)
+def delete_page_protect_domain_rule(
+    rid: int, db: Session = Depends(get_db), user=Depends(require_write), _=Depends(rate_limit)
+):
+    """Delete a user rule. Built-in and AI rules can't be deleted; disable them instead."""
+    from ...services.page_protect_domain_rules import ReadOnlyRuleError, count_matching, delete_rule
+
+    row = _rule_or_404(db, rid)
+    pattern = row.pattern
+    try:
+        delete_rule(db, row)
+    except ReadOnlyRuleError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    return PageProtectDomainRuleDeleteResponse(status="deleted", matching_scripts=count_matching(db, pattern))
+
+
 @router.get("/page-protect/stats", response_model=PageProtectStats)
 def get_page_protect_stats(db: Session = Depends(get_db), user=Depends(get_current_user), _=Depends(rate_limit)):
     from ...services.page_protect import get_stats
@@ -437,6 +797,26 @@ def get_page_protect_recommendation(
             raise HTTPException(status_code=400, detail="backend_ids must be comma-separated integers")
     result = recommend_policy(db, backend_ids=ids)
     return PageProtectRecommendResponse(**result)
+
+
+@router.post("/page-protect/recommend/review", response_model=PageProtectPolicyReviewResponse)
+def review_page_protect_policy(
+    req: PageProtectPolicyReviewRequest,
+    db: Session = Depends(get_db),
+    user=Depends(require_write),
+    _=Depends(rate_limit),
+):
+    """Ask the configured AI model to review a draft CSP policy against the observed evidence.
+
+    Suggestions are validated (no blanket or ``'unsafe-*'`` sources, no held-back
+    origins) and labeled as tightening or loosening. Nothing is applied.
+    """
+    from ...services.page_protect_policy_review import PolicyReviewError, review_policy
+
+    try:
+        return review_policy(db, user, directives=req.directives, backend_ids=req.backend_ids)
+    except PolicyReviewError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
 
 # ---------------------------------------------------------------------------

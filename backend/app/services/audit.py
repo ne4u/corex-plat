@@ -39,7 +39,8 @@ _PAYLOAD_SKIP_PATHS = {
 
 # Payload path prefixes that are always skipped (regex-free startswith match
 # after the /api/v1 strip) — covers parameterized paths like PUT /vector/sinks/7.
-_PAYLOAD_SKIP_PREFIXES = ("/vector/sinks",)
+# AI — provider API keys in credential payloads; prompts in chat.
+_PAYLOAD_SKIP_PREFIXES = ("/vector/sinks", "/ai/")
 
 # Special-case action mapping for non-REST or ambiguous paths.
 # Maps (method, path_pattern) -> (action, resource_type, resource_id_group_index)
@@ -204,6 +205,20 @@ _NON_CONFIG_PATHS: list[tuple[str, str]] = [
     ("POST", r"^/page-protect/baseline/stop$"),
     ("DELETE", r"^/page-protect/baseline$"),
     ("DELETE", r"^/page-protect/reports$"),
+    ("POST", r"^/page-protect/scripts/\d+/analyze$"),
+    ("POST", r"^/page-protect/scripts/analyze-all$"),
+    ("POST", r"^/page-protect/scripts/consolidate$"),
+    ("POST", r"^/page-protect/recommend/review$"),
+    ("POST", r"^/page-protect/exclusions$"),
+    ("POST", r"^/page-protect/exclusions/test$"),
+    ("POST", r"^/page-protect/exclusions/purge$"),
+    ("PUT", r"^/page-protect/exclusions/\d+$"),
+    ("DELETE", r"^/page-protect/exclusions/\d+$"),
+    ("POST", r"^/page-protect/domain-rules$"),
+    ("POST", r"^/page-protect/domain-rules/test$"),
+    ("POST", r"^/page-protect/domain-rules/reanalyze$"),
+    ("PUT", r"^/page-protect/domain-rules/\d+$"),
+    ("DELETE", r"^/page-protect/domain-rules/\d+$"),
     # --- MaxMind license key (key only; DB files downloaded separately) ---
     ("PUT", r"^/settings/maxmind/license-key$"),
     # --- MCP operational / non-bundle-affecting endpoints ---

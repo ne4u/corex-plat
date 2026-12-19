@@ -566,6 +566,31 @@ export const pageProtect = {
     resetHash: (id: number, recheck: boolean = true) => api.post(`/page-protect/scripts/${id}/reset-hash`, null, { params: { recheck } }),
     checkAll: () => api.post('/page-protect/scripts/check-all'),
     content: (id: number) => api.get(`/page-protect/scripts/${id}/content`, { responseType: 'text' }),
+    // LLM refinement can take a while; allow up to the backend's provider timeout.
+    analyze: (id: number) => api.post(`/page-protect/scripts/${id}/analyze`, null, { timeout: 180_000 }),
+    analyzeAll: () => api.post('/page-protect/scripts/analyze-all'),
+    analyses: (id: number) => api.get(`/page-protect/scripts/${id}/analyses`),
+    variants: (id: number) => api.get(`/page-protect/scripts/${id}/variants`),
+    // Merging can touch many rows; dry run (default) only reports what would merge.
+    consolidate: (dryRun: boolean = true) => api.post('/page-protect/scripts/consolidate', { dry_run: dryRun }, { timeout: 120_000 }),
+  },
+  domainRules: {
+    list: (params?: { source?: string; q?: string }) => api.get('/page-protect/domain-rules', { params }),
+    create: (data: DomainRuleInput) => api.post('/page-protect/domain-rules', data),
+    update: (id: number, data: Partial<DomainRuleInput>) => api.put(`/page-protect/domain-rules/${id}`, data),
+    remove: (id: number) => api.delete(`/page-protect/domain-rules/${id}`),
+    test: (url: string) => api.post('/page-protect/domain-rules/test', { url }),
+    reanalyze: (pattern: string) => api.post('/page-protect/domain-rules/reanalyze', { pattern }),
+  },
+  exclusions: {
+    list: () => api.get('/page-protect/exclusions'),
+    create: (data: ExclusionInput) => api.post('/page-protect/exclusions', data),
+    update: (id: number, data: Partial<ExclusionInput>) => api.put(`/page-protect/exclusions/${id}`, data),
+    remove: (id: number) => api.delete(`/page-protect/exclusions/${id}`),
+    test: (url: string, resourceType?: string | null) =>
+      api.post('/page-protect/exclusions/test', { url, resource_type: resourceType || null }),
+    // Dry run (default) only reports what would be removed or ignored.
+    purge: (dryRun: boolean = true) => api.post('/page-protect/exclusions/purge', { dry_run: dryRun }, { timeout: 120_000 }),
   },
   stats: () => api.get('/page-protect/stats'),
   sample: () => api.post('/page-protect/sample'),
@@ -577,6 +602,179 @@ export const pageProtect = {
   },
   recommend: (backendIds?: number[]) =>
     api.get('/page-protect/recommend', { params: backendIds?.length ? { backend_ids: backendIds.join(',') } : {} }),
+  // One model call; allow up to the backend's provider timeout.
+  recommendReview: (data: { directives?: Record<string, string[]>; backend_ids?: number[] | null }) =>
+    api.post('/page-protect/recommend/review', data, { timeout: 180_000 }),
+}
+
+export interface ExclusionInput {
+  match_type: 'exact' | 'starts_with' | 'ends_with' | 'contains' | 'wildcard' | 'domain'
+  pattern: string
+  resource_type?: string | null
+  action: 'drop' | 'ignore'
+  enabled?: boolean
+  note?: string | null
+}
+
+export interface DomainRuleInput {
+  pattern: string
+  category: string
+  trust: 'vendor' | 'neutral' | 'bad'
+  note?: string | null
+  enabled?: boolean
+}
+
+export type AiProvider =
+  | 'openai'
+  | 'anthropic'
+  | 'google'
+  | 'xai'
+  | 'openrouter'
+  | 'mistral'
+  | 'deepseek'
+  | 'groq'
+  | 'oneminai'
+  | 'openai_compatible'
+
+export interface AiCredentialInput {
+  provider: AiProvider
+  api_key?: string
+  label?: string | null
+  base_url?: string | null
+  default_model?: string | null
+  enabled?: boolean
+}
+
+export const ai = {
+  status: () => api.get('/ai/status'),
+  models: (provider?: string) => api.get('/ai/models', { params: provider ? { provider } : {} }),
+  settings: {
+    get: () => api.get('/ai/settings'),
+    update: (data: Record<string, unknown>) => api.put('/ai/settings', data),
+  },
+  credentials: {
+    list: () => api.get('/ai/credentials'),
+    create: (data: AiCredentialInput) => api.post('/ai/credentials', data),
+    update: (id: number, data: Partial<AiCredentialInput>) => api.put(`/ai/credentials/${id}`, data),
+    remove: (id: number) => api.delete(`/ai/credentials/${id}`),
+    test: (id: number) => api.post(`/ai/credentials/${id}/test`),
+  },
+  myCredentials: {
+    list: () => api.get('/ai/me/credentials'),
+    upsert: (data: AiCredentialInput) => api.put('/ai/me/credentials', data),
+    remove: (id: number) => api.delete(`/ai/me/credentials/${id}`),
+    test: (id: number) => api.post(`/ai/me/credentials/${id}/test`),
+  },
+}
+
+export interface ChatToolCall {
+  id: string
+  name: string
+  arguments: Record<string, unknown>
+  extra?: Record<string, unknown>
+}
+
+export interface ChatMessage {
+  role: 'user' | 'assistant' | 'tool'
+  content: string
+  tool_calls?: ChatToolCall[]
+  tool_call_id?: string
+  name?: string
+  is_error?: boolean
+}
+
+export type ChatEvent =
+  | { type: 'text'; delta: string }
+  | { type: 'message'; message: ChatMessage }
+  | { type: 'tool_call'; id: string; tool: string; arguments: Record<string, unknown> }
+  | {
+      type: 'confirm_required'
+      token: string
+      call_id: string
+      tool: string
+      arguments: Record<string, unknown>
+      destructive: boolean
+      description: string
+    }
+  | { type: 'error'; message: string }
+  | { type: 'done'; status: string }
+
+export interface ChatTurnRequest {
+  messages: ChatMessage[]
+  provider?: AiProvider | null
+  model?: string | null
+  confirmation?: { token: string; approved: boolean } | null
+}
+
+/** Split an SSE buffer into complete ``data:`` events and the unconsumed remainder. */
+export function parseSseBuffer(buffer: string): { events: ChatEvent[]; rest: string } {
+  const events: ChatEvent[] = []
+  const normalized = buffer.replace(/\r\n/g, '\n')
+  const blocks = normalized.split('\n\n')
+  const rest = blocks.pop() ?? ''
+  for (const block of blocks) {
+    const data = block
+      .split('\n')
+      .filter((line) => line.startsWith('data:'))
+      .map((line) => line.slice(5).trimStart())
+      .join('\n')
+    if (!data) continue
+    try {
+      events.push(JSON.parse(data) as ChatEvent)
+    } catch {
+      // ignore malformed event
+    }
+  }
+  return { events, rest }
+}
+
+/** POST a chat turn and invoke ``onEvent`` for each streamed event. */
+export async function streamChat(
+  body: ChatTurnRequest,
+  onEvent: (ev: ChatEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  const token = localStorage.getItem('token')
+  const res = await fetch('/api/v1/ai/chat', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: JSON.stringify(body),
+    signal,
+  })
+  if (!res.ok) {
+    let detail = ''
+    try {
+      const data = await res.json()
+      detail = typeof data?.detail === 'string' ? data.detail : ''
+    } catch {
+      // non-JSON error body
+    }
+    if (res.status === 403 && detail === 'password_change_required') {
+      window.dispatchEvent(new CustomEvent('password-change-required'))
+    } else if (res.status === 401) {
+      localStorage.removeItem('token')
+      window.location.href = '/login'
+    }
+    throw new Error(detail || `HTTP ${res.status}`)
+  }
+  if (!res.body) throw new Error('Streaming is not supported by this browser')
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  for (;;) {
+    const { value, done } = await reader.read()
+    if (done) break
+    buffer += decoder.decode(value, { stream: true })
+    const { events, rest } = parseSseBuffer(buffer)
+    buffer = rest
+    events.forEach(onEvent)
+  }
+  const { events } = parseSseBuffer(buffer + '\n\n')
+  events.forEach(onEvent)
 }
 
 export const cache = {

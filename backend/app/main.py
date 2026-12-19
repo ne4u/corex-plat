@@ -31,6 +31,7 @@ from .services.geoip import GeoIpDownloader
 from .services.mcp_catalog_sync import start_mcp_catalog_sync
 from .services.mcp_metrics import start_mcp_sampler
 from .services.metrics import start_sampler as start_metrics_sampler
+from .services.page_protect_analysis import start_page_protect_analyzer
 from .services.page_protect_hasher import start_page_protect_hasher
 from .services.page_protect_sampler import start_page_protect_sampler
 from .services.rule_set_downloader import RuleSetUpdater
@@ -75,6 +76,7 @@ def _start_leader_services() -> None:
             start_page_protect_hasher()
     finally:
         pp_db.close()
+    start_page_protect_analyzer()
 
     # Beacon Trust — re-seed stick table from Valkey (survives HAProxy reload)
     # and start the periodic export thread.

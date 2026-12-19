@@ -83,6 +83,9 @@ services:
       - VALKEY_PORT=6379
       - VALKEY_PASSWORD=${VALKEY_PASSWORD:-}
       - MCP_ADMIN_TOKEN=${MCP_ADMIN_TOKEN:-}
+      # In-UI AI chat calls mcp-server with this bearer token.
+      - COREX_MCP_TOKEN=${COREX_MCP_TOKEN:-}
+      - AI_SECRETS_KEY=${AI_SECRETS_KEY:-}
       - POLICY_STATE_SHARED=${POLICY_STATE_SHARED:-auto}
       - DISK_CACHE_ENABLED=${DISK_CACHE_ENABLED:-false}
       - HA_ENABLED=${HA_ENABLED:-false}

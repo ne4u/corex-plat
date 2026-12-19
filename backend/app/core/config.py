@@ -515,6 +515,16 @@ class Settings(BaseSettings):
     MCP_SERVICE_TOKEN: str | None = None  # shared secret authenticating mcp-server → api service calls
     MCP_SERVER_INTERNAL_HOST: str = "mcp-server"
     MCP_SERVER_INTERNAL_PORT: int = 8082
+    # Shared bearer token for api → mcp-server calls made by the in-UI AI chat.
+    COREX_MCP_TOKEN: str | None = None
+
+    # Bring-your-own-key AI (in-UI chat + Page Protect script analysis)
+    AI_SECRETS_KEY: str | None = None  # Fernet key material for AI provider keys; falls back to SECRET_KEY
+    AI_HTTP_TIMEOUT_SECONDS: int = 120
+    AI_CHAT_MAX_TOOL_ROUNDS: int = 8
+    AI_CHAT_TOOL_RESULT_MAX_CHARS: int = 16384
+    AI_CHAT_DELEGATED_TOKEN_MINUTES: int = 5
+    AI_CHAT_CONFIRM_TTL_SECONDS: int = 600
 
     # ──────────────────────────────────────────────────────────────────────
     # High Availability (HA) — all disabled by default. When HA_ENABLED=false

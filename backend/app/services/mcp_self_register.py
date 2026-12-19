@@ -318,9 +318,28 @@ families:
   `update_page_protect_script`, `delete_page_protect_script`,
   `get_page_protect_script_content`, `check_page_protect_script`,
   `check_all_page_protect_scripts`, `reset_page_protect_script_hash`.
+- Script analysis (category, 0-100 risk score, behaviors with evidence):
+  `analyze_page_protect_script`, `analyze_all_page_protect_scripts`,
+  `list_page_protect_script_analyses`. `list_page_protect_scripts` accepts
+  `category`, `risk_level` and `min_risk_score` filters.
+- Dynamic URLs (cache-busters, bundler hashes like `app-BQ1GWyz6.js`) are grouped under one
+  script with a variant history: `list_page_protect_script_variants`, and
+  `consolidate_page_protect_scripts` (dry run by default) merges rows that predate grouping.
+- Exclusions (keep matching assets out of the inventory; match types exact, starts_with,
+  ends_with, contains, wildcard with `*`, domain): `list_page_protect_exclusions`,
+  `create_page_protect_exclusion`, `update_page_protect_exclusion`,
+  `delete_page_protect_exclusion`, `test_page_protect_exclusion`,
+  `purge_page_protect_exclusions` (dry run by default; removes or ignores rows that
+  already match). Excluded assets are also left out of recommended CSP policies.
+- Domain rules (how origins map to categories/trust): `list_page_protect_domain_rules`,
+  `test_page_protect_domain_rule`, `create_page_protect_domain_rule`,
+  `update_page_protect_domain_rule`, `delete_page_protect_domain_rule`,
+  `reanalyze_page_protect_domain`. Built-in and AI rules are read-only except
+  `enabled`; add a user rule for the same domain to override them.
 - Baselines/recommendations: `get_page_protect_baseline`, `start_page_protect_baseline`,
   `stop_page_protect_baseline`, `clear_page_protect_baseline`,
-  `get_page_protect_recommendation`.
+  `get_page_protect_recommendation` (origins it holds back are listed under `held_back`),
+  `review_page_protect_policy` (AI review of a draft policy; suggestions only, nothing applied).
 - CSP/reporting: `list_csp_reports`, `export_csp_reports`, `clear_csp_reports`,
   `sample_page_protect_reports`.
 - Settings/stats: `get_page_protect_settings`, `update_page_protect_settings`,

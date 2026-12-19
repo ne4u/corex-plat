@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -101,6 +101,7 @@ class PageProtectScriptUpdate(BaseModel):
 class PageProtectScriptResponse(BaseModel):
     id: int
     url: str
+    backend_names: list[str] | None = None
     resource_type: str | None = None
     first_seen: datetime
     last_seen: datetime
@@ -118,8 +119,200 @@ class PageProtectScriptResponse(BaseModel):
     source: str | None = None
     fetch_method: str | None = None
     last_fetch_method: str | None = None
+    analysis_category: str | None = None
+    analysis_risk_score: int | None = None
+    analysis_risk_level: str | None = None
+    analysis_behavior_count: int | None = None
+    analyzed_at: datetime | None = None
+    url_key: str | None = None
+    variant_count: int = 1
+    last_variant_at: datetime | None = None
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class PageProtectBehavior(BaseModel):
+    id: str
+    label: str
+    severity: str
+    evidence: str = ""
+
+
+class PageProtectScriptAnalysisResponse(BaseModel):
+    id: int
+    script_id: int
+    content_hash: str
+    content_source: str | None = None
+    status: str
+    category: str | None = None
+    risk_score: int | None = None
+    risk_level: str | None = None
+    behaviors: list[PageProtectBehavior] = Field(default_factory=list)
+    summary: str | None = None
+    static_score: int | None = None
+    llm_score: int | None = None
+    engine: str | None = None
+    provider: str | None = None
+    model: str | None = None
+    error: str | None = None
+    requested_by: str | None = None
+    created_at: datetime | None = None
+    started_at: datetime | None = None
+    completed_at: datetime | None = None
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class PageProtectAnalyzeAllResponse(BaseModel):
+    queued: int
+
+
+class PageProtectScriptVariantResponse(BaseModel):
+    url: str
+    first_seen: datetime | None = None
+    last_seen: datetime | None = None
+    occurrence_count: int = 0
+    last_hash: str | None = None
+    last_hash_at: datetime | None = None
+    is_current: bool = False
+
+
+ExclusionMatchType = Literal["exact", "starts_with", "ends_with", "contains", "wildcard", "domain"]
+ExclusionAction = Literal["drop", "ignore"]
+
+
+class PageProtectExclusionCreate(BaseModel):
+    match_type: ExclusionMatchType
+    pattern: str = Field(min_length=1, max_length=500)
+    resource_type: str | None = None
+    action: ExclusionAction = "drop"
+    enabled: bool = True
+    note: str | None = Field(default=None, max_length=500)
+
+
+class PageProtectExclusionUpdate(BaseModel):
+    match_type: ExclusionMatchType | None = None
+    pattern: str | None = Field(default=None, min_length=1, max_length=500)
+    resource_type: str | None = None
+    action: ExclusionAction | None = None
+    enabled: bool | None = None
+    note: str | None = Field(default=None, max_length=500)
+
+
+class PageProtectExclusionResponse(BaseModel):
+    id: int
+    match_type: str
+    pattern: str
+    resource_type: str | None = None
+    action: str
+    enabled: bool
+    note: str | None = None
+    created_by: str | None = None
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+    matching_scripts: int = 0  # existing non-manual inventory rows this rule currently matches
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class PageProtectExclusionTestRequest(BaseModel):
+    url: str = Field(min_length=1, max_length=2048)
+    resource_type: str | None = None
+
+
+class PageProtectExclusionTestResponse(BaseModel):
+    excluded: bool
+    rule: PageProtectExclusionResponse | None = None
+
+
+class PageProtectExclusionPurgeRequest(BaseModel):
+    dry_run: bool = True
+
+
+class PageProtectExclusionPurgeResponse(BaseModel):
+    dry_run: bool
+    matched: int
+    removed: int
+    ignored: int
+    kept_manual: int
+    with_change_alerts: int
+    examples: list[str] = []
+
+
+class PageProtectConsolidateRequest(BaseModel):
+    dry_run: bool = True
+
+
+class PageProtectConsolidateExample(BaseModel):
+    key: str
+    count: int
+    sample_urls: list[str] = []
+
+
+class PageProtectConsolidateResponse(BaseModel):
+    dry_run: bool
+    rows_before: int
+    rows_after: int
+    groups_merged: int
+    rows_merged: int
+    examples: list[PageProtectConsolidateExample] = []
+
+
+DomainRuleTrust = Literal["vendor", "neutral", "bad"]
+
+
+class PageProtectDomainRuleCreate(BaseModel):
+    pattern: str = Field(..., min_length=1, max_length=300, description="Domain; also matches its subdomains")
+    category: str = Field(..., max_length=32)
+    trust: DomainRuleTrust = "neutral"
+    note: str | None = Field(None, max_length=500)
+    enabled: bool = True
+
+
+class PageProtectDomainRuleUpdate(BaseModel):
+    """Built-in and AI rules accept only ``enabled``."""
+
+    pattern: str | None = Field(None, min_length=1, max_length=300)
+    category: str | None = Field(None, max_length=32)
+    trust: DomainRuleTrust | None = None
+    note: str | None = Field(None, max_length=500)
+    enabled: bool | None = None
+
+
+class PageProtectDomainRuleResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    pattern: str
+    source: Literal["builtin", "ai", "user"]
+    category: str
+    trust: str
+    enabled: bool
+    note: str | None = None
+    created_by: str | None = None
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+    matching_scripts: int | None = None
+
+
+class PageProtectDomainRuleDeleteResponse(BaseModel):
+    status: str
+    matching_scripts: int
+
+
+class PageProtectDomainRuleTestRequest(BaseModel):
+    url: str = Field(..., min_length=1, max_length=2048)
+
+
+class PageProtectDomainRuleTestResponse(BaseModel):
+    host: str
+    category: str
+    vendor: bool
+    rule: dict[str, Any] | None = None
+
+
+class PageProtectDomainRuleReanalyzeRequest(BaseModel):
+    pattern: str = Field(..., min_length=1, max_length=300)
 
 
 class PageProtectSettings(BaseModel):
@@ -141,12 +334,17 @@ class PageProtectSettings(BaseModel):
     # Signed cxid validity window (page load → beacon POST).
     beacon_cxid_ttl_seconds: int = Field(default=120, ge=1, le=3600)
     auto_prune_stale_days: int = 7
+    analysis_mode: Literal["off", "manual", "auto"] = "manual"
+    analysis_llm_enabled: bool = True
+    analysis_llm_max_per_hour: int = Field(default=30, ge=0, le=10_000)
+    group_dynamic_urls: bool = True
 
 
 class PageProtectStats(BaseModel):
     total_scripts: int = 0
     total_reports: int = 0
     changed_scripts: int = 0
+    high_risk_scripts: int = 0
     active_policies: int = 0
     reports_24h: int = 0
     top_violated_directives: list[dict[str, Any]] = Field(default_factory=list)
@@ -177,8 +375,22 @@ class PageProtectBaselineStartRequest(BaseModel):
 class PageProtectRecommendSource(BaseModel):
     origin: str
     occurrence_count: int = 0
-    distinct_ips: int = 0
+    distinct_ips: int = 0  # distinct reporting clients (CSP reports and beacon)
     sample_url: str = ""
+    evidence: list[str] = Field(default_factory=list)  # csp | beacon | manual
+    flags: list[str] = Field(default_factory=list)  # high_risk | suspicious | unreviewed_change | single_client | unverified
+    category: str | None = None
+    risk_level: str | None = None
+
+
+class PageProtectRecommendHeldBack(BaseModel):
+    directive: str
+    origin: str
+    reasons: list[str] = Field(default_factory=list)  # known_bad | critical_risk | first_seen_after_baseline
+    occurrence_count: int = 0
+    sample_url: str = ""
+    category: str | None = None
+    risk_level: str | None = None
 
 
 class PageProtectRecommendSummary(BaseModel):
@@ -188,17 +400,69 @@ class PageProtectRecommendSummary(BaseModel):
     baseline_end: str = ""
     directives_count: int = 0
     backend_filter: list[str] | None = None
+    held_back_count: int = 0
+
+
+class PageProtectPolicyReviewRequest(BaseModel):
+    # Draft to review; defaults to the current recommendation for ``backend_ids``.
+    directives: dict[str, list[str]] | None = None
+    backend_ids: list[int] | None = None
+
+
+class PageProtectPolicyReviewSuggestion(BaseModel):
+    id: str
+    kind: str  # remove_source | narrow_source | add_source | add_directive | note
+    directive: str | None = None
+    source: str | None = None
+    replacement: str | None = None
+    values: list[str] = Field(default_factory=list)
+    reason: str
+    severity: str = "info"
+    effect: str = "none"  # tightens | loosens | none
+    observed: bool | None = None  # add_source: whether the origin was ever seen on the site
+    creates_directive: bool = False
+
+
+class PageProtectPolicyReviewResponse(BaseModel):
+    summary: str = ""
+    suggestions: list[PageProtectPolicyReviewSuggestion] = Field(default_factory=list)
+    rejected: int = 0  # suggestions dropped by validation (unsafe or inconsistent)
+    provider: str | None = None
+    model: str | None = None
 
 
 class PageProtectRecommendResponse(BaseModel):
     directives: dict[str, list[str]] = Field(default_factory=dict)
     warnings: list[str] = Field(default_factory=list)
     sources: dict[str, list[PageProtectRecommendSource]] = Field(default_factory=dict)
+    held_back: list[PageProtectRecommendHeldBack] = Field(default_factory=list)
     summary: PageProtectRecommendSummary = Field(default_factory=PageProtectRecommendSummary)
 
 
 __all__ = [
     "CspReportResponse",
+    "PageProtectAnalyzeAllResponse",
+    "PageProtectConsolidateRequest",
+    "PageProtectPolicyReviewRequest",
+    "PageProtectPolicyReviewResponse",
+    "PageProtectPolicyReviewSuggestion",
+    "PageProtectRecommendHeldBack",
+    "PageProtectExclusionCreate",
+    "PageProtectExclusionPurgeRequest",
+    "PageProtectExclusionPurgeResponse",
+    "PageProtectExclusionResponse",
+    "PageProtectExclusionTestRequest",
+    "PageProtectExclusionTestResponse",
+    "PageProtectExclusionUpdate",
+    "PageProtectConsolidateResponse",
+    "PageProtectScriptVariantResponse",
+    "PageProtectDomainRuleCreate",
+    "PageProtectDomainRuleDeleteResponse",
+    "PageProtectDomainRuleReanalyzeRequest",
+    "PageProtectDomainRuleResponse",
+    "PageProtectDomainRuleTestRequest",
+    "PageProtectDomainRuleTestResponse",
+    "PageProtectDomainRuleUpdate",
     "PageProtectBaselineStartRequest",
     "PageProtectBaselineStatus",
     "PageProtectPolicyBase",
@@ -208,7 +472,9 @@ __all__ = [
     "PageProtectRecommendResponse",
     "PageProtectRecommendSource",
     "PageProtectRecommendSummary",
+    "PageProtectBehavior",
     "PageProtectSampleResponse",
+    "PageProtectScriptAnalysisResponse",
     "PageProtectScriptBase",
     "PageProtectScriptCreate",
     "PageProtectScriptResponse",

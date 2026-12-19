@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Settings as SettingsIcon, Users as UsersIcon, Flag, History, Table as TableIcon, Database, Activity, Shield } from 'lucide-react'
+import { Settings as SettingsIcon, Users as UsersIcon, Flag, History, Table as TableIcon, Database, Activity, Shield, Bot } from 'lucide-react'
 import { Tabs } from '../components/ui'
 import SystemSettings from './SystemSettings'
 import Users from './Users'
@@ -10,8 +10,9 @@ import SystemTables from './SystemTables'
 import SystemValkey from './SystemValkey'
 import SystemHa from './SystemHa'
 import SystemPolicyAgent from './SystemPolicyAgent'
+import SystemAi from './SystemAi'
 
-type SystemTab = 'settings' | 'users' | 'features' | 'snapshots' | 'tables' | 'policyAgent' | 'valkey' | 'ha'
+type SystemTab = 'settings' | 'users' | 'features' | 'ai' | 'snapshots' | 'tables' | 'policyAgent' | 'valkey' | 'ha'
 
 export default function System() {
   const { t } = useTranslation(['pages', 'common'])
@@ -25,6 +26,7 @@ export default function System() {
           { id: 'settings', label: t('pages:system.tabs.settings'), icon: SettingsIcon },
           { id: 'users', label: t('pages:system.tabs.users'), icon: UsersIcon },
           { id: 'features', label: t('pages:system.tabs.features'), icon: Flag },
+          { id: 'ai', label: t('pages:system.tabs.ai'), icon: Bot },
           { id: 'snapshots', label: t('pages:system.tabs.snapshots'), icon: History },
           { id: 'tables', label: t('pages:system.tabs.tables'), icon: TableIcon },
           { id: 'policyAgent', label: t('pages:system.tabs.policyAgent'), icon: Shield },
@@ -38,6 +40,7 @@ export default function System() {
       {tab === 'settings' && <SystemSettings />}
       {tab === 'users' && <Users />}
       {tab === 'features' && <FeatureFlags />}
+      {tab === 'ai' && <SystemAi />}
       {tab === 'snapshots' && <SystemSnapshots />}
       {tab === 'tables' && <SystemTables />}
       {tab === 'policyAgent' && <SystemPolicyAgent />}

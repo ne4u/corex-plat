@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
-  UserCircle, X, Palette, Shield, Globe, LogOut, Plus, Pencil, Trash2, Clock,
+  UserCircle, X, Palette, Shield, Globe, LogOut, Plus, Pencil, Trash2, Clock, KeyRound,
 } from 'lucide-react'
 import { auth, totp, users } from '../services/api'
 import { IconButton, Tabs, Badge } from './ui'
 import { CustomThemeEditor } from './CustomThemeEditor'
+import AiKeysTab from './AiKeysTab'
 import { useTheme } from '../themes/useTheme'
 import { useLanguage } from '../contexts/LanguageContext'
 import { useDateTime } from '../contexts/DateTimeContext'
@@ -58,6 +59,7 @@ export default function ProfileDrawer() {
     { id: 'security', label: t('profile:tabs.security'), icon: Shield },
     { id: 'language', label: t('profile:tabs.language'), icon: Globe },
     { id: 'dateTime', label: t('profile:tabs.dateTime'), icon: Clock },
+    { id: 'aiKeys', label: t('profile:tabs.aiKeys'), icon: KeyRound },
   ]
 
   return (
@@ -120,6 +122,7 @@ export default function ProfileDrawer() {
           {activeTab === 'security' && <SecurityTab user={user} />}
           {activeTab === 'language' && <LanguageTab />}
           {activeTab === 'dateTime' && <DateTimeTab />}
+          {activeTab === 'aiKeys' && <AiKeysTab />}
         </div>
       </aside>
     </>

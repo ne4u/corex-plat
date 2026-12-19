@@ -42,6 +42,33 @@ _DIRECTIVE_TO_RESOURCE_TYPE: dict[str, str] = {
     "default-src": "other",
 }
 
+
+
+def directive_name(effective: str | None, violated: str | None) -> str:
+    """The directive a violation is about, e.g. ``script-src-elem``.
+
+    Prefers ``effective-directive``: older Firefox reports the whole fallback
+    directive (``default-src 'self'``) as ``violated-directive``.
+    """
+    for value in (effective, violated):
+        name = (value or "").strip().split(" ")[0].lower()
+        if name:
+            return name
+    return ""
+
+
+def base_directive(name: str) -> str:
+    """Fold ``script-src-elem`` / ``script-src-attr`` into ``script-src`` (same for style-src).
+
+    Recommending a ``-elem`` directive would override ``script-src`` for every
+    script element, so policies are always built on the base directive.
+    """
+    for suffix in ("-elem", "-attr"):
+        if name.endswith(suffix):
+            return name[: -len(suffix)]
+    return name
+
+
 # Default settings values.
 _DEFAULTS = {
     "monitoring_enabled": False,
@@ -62,6 +89,10 @@ _DEFAULTS = {
     "beacon_trust_ttl_seconds": settings.BEACON_TRUST_TTL_SECONDS,
     "beacon_cxid_ttl_seconds": settings.BEACON_CXID_TTL_SECONDS,
     "auto_prune_stale_days": 7,
+    "analysis_mode": "manual",  # off | manual | auto
+    "analysis_llm_enabled": True,
+    "analysis_llm_max_per_hour": 30,
+    "group_dynamic_urls": True,
 }
 
 # Reverse map: resource_type → CSP directive for the recommender.
@@ -74,10 +105,6 @@ _RESOURCE_TYPE_TO_DIRECTIVE: dict[str, str] = {
     "frame": "frame-src",
     "object": "object-src",
 }
-
-# Minimum distinct client IPs for an origin to be trusted in the recommender.
-# Single-IP violations are likely attacker probes or browser extensions.
-_MIN_DISTINCT_IPS = 2
 
 
 def build_csp_header(directives: dict[str, list[str]], report_uri: str | None = None) -> str:
@@ -351,39 +378,31 @@ def extract_script_info(report: dict[str, Any]) -> dict[str, Any] | None:
     if blocked_uri.startswith("'") or blocked_uri in ("'self'", "'none'", "'unsafe-inline'", "'unsafe-eval'"):
         return None
 
-    violated = report.get("violated_directive") or ""
-    # Strip the -elem/-attr suffix for resource type mapping
-    base_directive = violated.split(" ")[0] if violated else ""
-    resource_type = _DIRECTIVE_TO_RESOURCE_TYPE.get(base_directive, "other")
+    directive = directive_name(report.get("effective_directive"), report.get("violated_directive"))
+    resource_type = _DIRECTIVE_TO_RESOURCE_TYPE.get(directive, "other")
 
     domain = _extract_domain(blocked_uri)
     return {"url": blocked_uri, "resource_type": resource_type, "domain": domain}
 
 
 def upsert_script_inventory(
-    db: Session, url: str, resource_type: str, domain: str | None, source: str = "csp"
-) -> PageProtectScript:
-    """Upsert a PageProtectScript row (update last_seen, occurrence_count; insert if new)."""
-    script = db.query(PageProtectScript).filter(PageProtectScript.url == url).first()
-    now = datetime.now(UTC).replace(tzinfo=None)
-    if script:
-        script.last_seen = now
-        script.occurrence_count = (script.occurrence_count or 0) + 1
-        if domain and not script.domain:
-            script.domain = domain
-    else:
-        script = PageProtectScript(
-            url=url,
-            resource_type=resource_type,
-            domain=domain,
-            first_seen=now,
-            last_seen=now,
-            occurrence_count=1,
-            source=source,
-        )
-        db.add(script)
-    db.flush()
-    return script
+    db: Session,
+    url: str,
+    resource_type: str,
+    domain: str | None,
+    source: str = "csp",
+    *,
+    backend_name: str | None = None,
+    client_ip: str | None = None,
+) -> PageProtectScript | None:
+    """Upsert a PageProtectScript row, grouping dynamic-URL variants under one row.
+
+    See ``page_protect_grouping`` for how variants are keyed and tracked. Returns
+    None when an exclusion rule drops the URL (see ``page_protect_exclusions``).
+    """
+    from .page_protect_grouping import upsert_inventory
+
+    return upsert_inventory(db, url, resource_type, domain, source, backend_name=backend_name, client_ip=client_ip)
 
 
 def store_csp_report(
@@ -420,7 +439,14 @@ def store_csp_report(
     # Upsert script inventory
     script_info = extract_script_info(report)
     if script_info:
-        upsert_script_inventory(db, script_info["url"], script_info["resource_type"], script_info["domain"])
+        upsert_script_inventory(
+            db,
+            script_info["url"],
+            script_info["resource_type"],
+            script_info["domain"],
+            backend_name=backend_name,
+            client_ip=client_ip,
+        )
 
     db.flush()
     return record
@@ -562,12 +588,27 @@ def parse_beacon_data(body: Any) -> list[dict[str, Any]]:
     return result
 
 
-def store_beacon_resources(db: Session, resources: list[dict[str, Any]]) -> int:
+def store_beacon_resources(
+    db: Session,
+    resources: list[dict[str, Any]],
+    *,
+    backend_name: str | None = None,
+    client_ip: str | None = None,
+) -> int:
     """Upsert beacon resources into the script inventory with source='beacon'."""
     count = 0
     for r in resources[:_MAX_BEACON_RESOURCES]:
-        upsert_script_inventory(db, r["url"], r["resource_type"], r.get("domain"), source="beacon")
-        count += 1
+        row = upsert_script_inventory(
+            db,
+            r["url"],
+            r["resource_type"],
+            r.get("domain"),
+            source="beacon",
+            backend_name=backend_name,
+            client_ip=client_ip,
+        )
+        if row is not None:
+            count += 1
     if count:
         db.commit()
     return count
@@ -672,10 +713,21 @@ def get_stats(db: Session) -> dict[str, Any]:
     )
     top_blocked_uris = [{"uri": u, "count": c} for u, c in top_uris if u]
 
+    high_risk_scripts = (
+        db.query(func.count(PageProtectScript.id))
+        .filter(
+            PageProtectScript.analysis_risk_level.in_(("high", "critical")),
+            PageProtectScript.ignored == False,  # noqa: E712
+        )
+        .scalar()
+        or 0
+    )
+
     return {
         "total_scripts": total_scripts,
         "total_reports": total_reports,
         "changed_scripts": changed_scripts,
+        "high_risk_scripts": high_risk_scripts,
         "active_policies": active_policies,
         "reports_24h": reports_24h,
         "top_violated_directives": top_violated_directives,
@@ -809,252 +861,11 @@ def _baseline_counts(db: Session, start: str, end: str | None) -> dict[str, int]
 # ---------------------------------------------------------------------------
 
 
-def recommend_policy(
-    db: Session,
-    backend_ids: list[int] | None = None,
-    report_path: str | None = None,
-) -> dict[str, Any]:
-    """Recommend a CSP policy based on observed data.
+def recommend_policy(db: Session, backend_ids: list[int] | None = None) -> dict[str, Any]:
+    """Recommend a CSP policy from observed assets and violation reports.
 
-    Uses the script inventory and CSP violation reports within the baseline
-    window (if set) or all data (if no baseline). Filters by backend_ids if
-    provided.
-
-    Returns a dict with:
-      - directives: Dict[str, List[str]] — recommended CSP directives
-      - warnings: List[str] — human-readable warnings
-      - sources: Dict[str, List[dict]] — per-directive origin details with counts
-      - summary: dict — counts and metadata
+    See ``page_protect_recommend`` for how origins are selected and held back.
     """
-    baseline = get_baseline(db)
-    start_str = baseline.get("start", "")
-    end_str = baseline.get("end", "")
-    start_dt = _parse_iso(start_str) if start_str else None
-    end_dt = _parse_iso(end_str) if end_str else None
+    from .page_protect_recommend import recommend_policy as _recommend
 
-    # Build backend name filter for reports (reports store backend_name, not id)
-    backend_names: list[str] | None = None
-    if backend_ids:
-        from ..models.models import Backend
-
-        backend_names = [b.name for b in db.query(Backend).filter(Backend.id.in_(backend_ids)).all()]
-
-    # --- Query script inventory ---
-    script_q = db.query(PageProtectScript)
-    if start_dt:
-        script_q = script_q.filter(PageProtectScript.last_seen >= start_dt)
-        # No upper bound on scripts — see last_seen drift problem in design.
-        # The distinct-IP filter on reports handles post-window attacker traffic.
-    scripts = script_q.all()
-
-    # --- Query CSP reports for inline/eval detection ---
-    report_q = db.query(CspReport)
-    if start_dt:
-        report_q = report_q.filter(CspReport.captured_at >= start_dt)
-    if end_dt:
-        report_q = report_q.filter(CspReport.captured_at <= end_dt)
-    if backend_names:
-        report_q = report_q.filter(CspReport.backend_name.in_(backend_names))
-    reports = report_q.all()
-
-    # --- Build per-directive origin lists from inventory ---
-    # Group by resource_type → domain → {urls, occurrence_count}
-    by_type: dict[str, dict[str, dict]] = {}
-    ignored_urls = {s.url for s in scripts if s.ignored}
-    for s in scripts:
-        if s.ignored:
-            continue
-        rt = s.resource_type or "other"
-        if rt not in _RESOURCE_TYPE_TO_DIRECTIVE:
-            continue  # skip "other" — let default-src cover it
-        domain = s.domain or _extract_domain(s.url)
-        if not domain or domain == "self":
-            continue
-        by_type.setdefault(rt, {})
-        entry = by_type[rt].setdefault(
-            domain,
-            {
-                "occurrence_count": 0,
-                "distinct_ips": set(),
-                "urls": set(),
-            },
-        )
-        entry["occurrence_count"] += s.occurrence_count or 1
-        entry["urls"].add(s.url)
-
-    # Enrich with distinct-IP counts from CSP reports
-    for r in reports:
-        if not r.blocked_uri or r.blocked_uri in ("inline", "eval", "data", "blob", "wasm"):
-            continue
-        if r.blocked_uri in ignored_urls:
-            continue
-        if r.blocked_uri.startswith("'"):
-            continue
-        domain = _extract_domain(r.blocked_uri)
-        if not domain:
-            continue
-        violated = (r.violated_directive or "").split(" ")[0]
-        rt = _DIRECTIVE_TO_RESOURCE_TYPE.get(violated, "")
-        if rt and rt in by_type and domain in by_type[rt]:
-            if r.client_ip:
-                by_type[rt][domain]["distinct_ips"].add(r.client_ip)
-
-    # --- Build directives ---
-    directives: dict[str, list[str]] = {}
-    warnings: list[str] = []
-    sources_detail: dict[str, list[dict]] = {}
-
-    # Always start with default-src
-    directives["default-src"] = ["'self'"]
-    directives["base-uri"] = ["'self'"]
-    directives["form-action"] = ["'self'"]
-
-    # object-src: default to 'none' unless we observed object violations
-    has_object = any(r.violated_directive and r.violated_directive.startswith("object-src") for r in reports)
-    if not has_object:
-        directives["object-src"] = ["'none'"]
-        warnings.append("object-src set to 'none' (no object/embed violations observed)")
-
-    # Build per-directive source lists
-    for rt, domains in by_type.items():
-        directive = _RESOURCE_TYPE_TO_DIRECTIVE[rt]
-        sources: list[str] = ["'self'"]
-        detail_list: list[dict] = []
-
-        for domain, info in sorted(
-            domains.items(),
-            key=lambda kv: kv[1]["occurrence_count"],
-            reverse=True,
-        ):
-            distinct_ips = len(info["distinct_ips"])
-            origin = f"https://{domain}"
-
-            # Filter: require ≥2 distinct IPs unless we have no report data
-            # (cold start — trust inventory without IP verification)
-            if reports and distinct_ips < _MIN_DISTINCT_IPS and distinct_ips == 0:
-                # No CSP reports for this origin at all — it was only seen
-                # in the inventory (upserted from a report, but we may not
-                # have the reports filtered to this window). Include it but
-                # warn.
-                warnings.append(
-                    f"{origin} in {directive} has no violation reports in window — verify this is a legitimate origin"
-                )
-            elif reports and distinct_ips < _MIN_DISTINCT_IPS and distinct_ips > 0:
-                warnings.append(
-                    f"{origin} in {directive} seen from only {distinct_ips} client IP — "
-                    f"possible attacker probe, review before keeping"
-                )
-
-            if origin not in sources:
-                sources.append(origin)
-            detail_list.append(
-                {
-                    "origin": origin,
-                    "occurrence_count": info["occurrence_count"],
-                    "distinct_ips": distinct_ips,
-                    "sample_url": next(iter(info["urls"]), ""),
-                }
-            )
-
-        directives[directive] = sources
-        sources_detail[directive] = detail_list
-
-    # --- Detect inline/eval from reports ---
-    inline_script = any(
-        r.blocked_uri == "inline" and r.violated_directive and r.violated_directive.startswith("script-src")
-        for r in reports
-    )
-    inline_style = any(
-        r.blocked_uri == "inline" and r.violated_directive and r.violated_directive.startswith("style-src")
-        for r in reports
-    )
-    eval_violation = any(r.blocked_uri == "eval" for r in reports)
-    data_violations = [r for r in reports if r.blocked_uri == "data"]
-    blob_violations = [r for r in reports if r.blocked_uri == "blob"]
-
-    if inline_script:
-        if "script-src" not in directives:
-            directives["script-src"] = ["'self'"]
-        directives["script-src"].append("'unsafe-inline'")
-        count = sum(
-            1
-            for r in reports
-            if r.blocked_uri == "inline" and r.violated_directive and r.violated_directive.startswith("script-src")
-        )
-        warnings.append(f"'unsafe-inline' added to script-src ({count} inline script violations observed)")
-
-    if inline_style:
-        if "style-src" not in directives:
-            directives["style-src"] = ["'self'"]
-        directives["style-src"].append("'unsafe-inline'")
-        count = sum(
-            1
-            for r in reports
-            if r.blocked_uri == "inline" and r.violated_directive and r.violated_directive.startswith("style-src")
-        )
-        warnings.append(f"'unsafe-inline' added to style-src ({count} inline style violations observed)")
-
-    if eval_violation:
-        if "script-src" not in directives:
-            directives["script-src"] = ["'self'"]
-        directives["script-src"].append("'unsafe-eval'")
-        count = sum(1 for r in reports if r.blocked_uri == "eval")
-        warnings.append(f"'unsafe-eval' added to script-src ({count} eval violations observed)")
-
-    if data_violations:
-        # Determine which directive(s) had data: violations
-        data_directives = set()
-        for r in data_violations:
-            v = (r.violated_directive or "").split(" ")[0]
-            if v:
-                data_directives.add(v)
-        for d in data_directives:
-            if d not in directives:
-                directives[d] = ["'self'"]
-            directives[d].append("data:")
-        warnings.append(
-            f"data: added to {', '.join(data_directives)} ({len(data_violations)} data: URI violations observed)"
-        )
-
-    if blob_violations:
-        blob_directives = set()
-        for r in blob_violations:
-            v = (r.violated_directive or "").split(" ")[0]
-            if v:
-                blob_directives.add(v)
-        for d in blob_directives:
-            if d not in directives:
-                directives[d] = ["'self'"]
-            directives[d].append("blob:")
-        warnings.append(
-            f"blob: added to {', '.join(blob_directives)} ({len(blob_violations)} blob: URI violations observed)"
-        )
-
-    # --- report-uri ---
-    if not report_path:
-        report_path = get_setting(db, "page_protect_report_path", _DEFAULTS["report_path"])
-    directives["report-uri"] = [report_path]
-
-    # --- Summary ---
-    summary = {
-        "scripts_analyzed": len(scripts),
-        "reports_analyzed": len(reports),
-        "baseline_start": start_str,
-        "baseline_end": end_str,
-        "directives_count": len(directives),
-        "backend_filter": backend_names,
-    }
-
-    if not scripts and not reports:
-        warnings.insert(
-            0,
-            "No observed data in the selected window. This is a minimal safe policy. "
-            "Enable monitoring and let traffic flow to collect data, then re-run the recommender.",
-        )
-
-    return {
-        "directives": directives,
-        "warnings": warnings,
-        "sources": sources_detail,
-        "summary": summary,
-    }
+    return _recommend(db, backend_ids=backend_ids)

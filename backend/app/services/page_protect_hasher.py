@@ -14,12 +14,14 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from urllib.parse import urljoin, urlparse
 
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from ..core.config import get_settings
 from ..core.database import SessionLocal
 from ..models.models import PageProtectScript
 from .page_protect import get_page_protect_settings
+from .page_protect_exclusions import active_rules, is_excluded
 from .page_protect_fetch import (
     MAX_HASH_BODY_BYTES,
     MAX_REDIRECTS,
@@ -30,6 +32,7 @@ from .page_protect_fetch import (
     pinned_connect_host,
 )
 from .page_protect_fetch import dns_pin as _dns_pin
+from .page_protect_grouping import NON_FETCHED_TYPES, ensure_variant
 
 logger = logging.getLogger(__name__)
 
@@ -318,6 +321,11 @@ def check_script(db: Session, script: PageProtectScript) -> str | None:
         return None
     new_hash = result.hash
     text = result.content
+    previous_content = script.content
+    # Grouped assets (several URL variants) keep a baseline per exact URL, so a new
+    # variant (e.g. a new deploy hash) is baselined silently while the same URL
+    # serving different bytes still raises hash_changed.
+    variant = ensure_variant(db, script) if (script.variant_count or 1) > 1 else None
     if script.first_hash is None:
         script.first_hash = new_hash
         script.first_hash_at = now
@@ -327,7 +335,14 @@ def check_script(db: Session, script: PageProtectScript) -> str | None:
         script.hash_changed = False
         if text is not None:
             script.content = text
-    elif script.last_hash != new_hash:
+    elif variant is not None and variant.last_hash is None:
+        script.last_hash = new_hash
+        script.last_hash_at = now
+        script.hash_checked_at = now
+        if text is not None:
+            script.content = text
+        logger.info("New variant baselined for script %s", script.url)
+    elif (variant.last_hash if variant is not None else script.last_hash) != new_hash:
         script.last_hash = new_hash
         script.last_hash_at = now
         script.hash_checked_at = now
@@ -336,11 +351,19 @@ def check_script(db: Session, script: PageProtectScript) -> str | None:
             script.content = text
         logger.info("Code change detected for script %s", script.url)
     else:
+        script.last_hash = new_hash
         script.last_hash_at = now
         script.hash_checked_at = now
         if script.content is None and text is not None:
             script.content = text
+    if variant is not None:
+        variant.last_hash = new_hash
+        variant.last_hash_at = now
     db.flush()
+    if script.content is not None and script.content != previous_content:
+        from .page_protect_analysis import maybe_auto_queue
+
+        maybe_auto_queue(db, script)
     return new_hash
 
 
@@ -373,10 +396,26 @@ def check_all_scripts(db: Session, force: bool = False) -> int:
     interval_hours = pp_settings.get("change_detection_interval_hours", 24)
     cutoff = datetime.now(UTC).replace(tzinfo=None) - timedelta(hours=interval_hours)
 
-    scripts = db.query(PageProtectScript).filter(PageProtectScript.ignored == False).all()  # noqa: E712
+    # Auto-discovered pixels, API endpoints and fonts are inventory only; probing them is
+    # noise (and a GET/POST can have side effects). Manually added assets are always checked.
+    scripts = (
+        db.query(PageProtectScript)
+        .filter(PageProtectScript.ignored == False)  # noqa: E712
+        .filter(
+            or_(
+                PageProtectScript.source == "manual",
+                PageProtectScript.resource_type.is_(None),
+                PageProtectScript.resource_type.notin_(NON_FETCHED_TYPES),
+            )
+        )
+        .all()
+    )
     checked = 0
     attempted = 0
+    exclusion_rules = active_rules(db)
     for script in scripts:
+        if exclusion_rules and is_excluded(exclusion_rules, script):
+            continue  # matches an exclusion rule and hasn't been purged yet
         if not force:
             # Skip if checked recently
             if script.hash_checked_at and script.hash_checked_at > cutoff:
