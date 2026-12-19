@@ -94,7 +94,10 @@ function effective(state: FormState, key: string): string | null {
 
 export default function GlobalPerformance() {
   const { t } = useTranslation(['pages', 'common'])
-  const p = (key: string, opts?: Record<string, unknown>) => t(`pages:globalOptions.performance.${key}`, opts)
+  const p = (key: string, opts?: Record<string, unknown>) =>
+    opts
+      ? t(`pages:globalOptions.performance.${key}`, opts)
+      : t(`pages:globalOptions.performance.${key}`)
 
   const [state, setState] = useState<FormState>(() => fromApi(undefined))
   const [loading, setLoading] = useState(true)
