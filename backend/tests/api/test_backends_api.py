@@ -511,3 +511,36 @@ def test_send_proxy_true_is_tcp_only(client, db):
     )
     assert tcp_v2.status_code == 200
     assert tcp_v2.json()["send_proxy_v2"] is True
+
+
+def test_reorder_backend_rules_renumbers_from_one_per_listener(client, db):
+    from tests.factories import make_listener
+
+    backend = make_backend(db, name="web")
+    make_server(db, backend.id)
+    l1 = make_listener(db, backend=backend, name="http-80", bind_port=80)
+    l2 = make_listener(db, backend=backend, name="http-8080", bind_port=8080)
+
+    r1 = client.post(
+        "/api/v1/backend-rules",
+        json={"listener_id": l1.id, "backend_id": backend.id, "priority": 1, "condition_type": "path", "operator": "beg", "value": "/"},
+    ).json()
+    r2 = client.post(
+        "/api/v1/backend-rules",
+        json={"listener_id": l1.id, "backend_id": backend.id, "priority": 2, "condition_type": "host", "operator": "eq", "value": "blog.example.com"},
+    ).json()
+    r_other = client.post(
+        "/api/v1/backend-rules",
+        json={"listener_id": l2.id, "backend_id": backend.id, "priority": 5, "condition_type": "path", "operator": "beg", "value": "/"},
+    ).json()
+
+    resp = client.put("/api/v1/backend-rules/reorder", json={"ordered_ids": [r2["id"], r1["id"]]})
+    assert resp.status_code == 200
+    assert resp.json() == {"ok": True}
+
+    l1_rules = client.get("/api/v1/backend-rules", params={"listener_id": l1.id}).json()
+    assert [(r["id"], r["priority"]) for r in l1_rules] == [(r2["id"], 1), (r1["id"], 2)]
+
+    # Uninvolved listeners keep their priorities untouched.
+    l2_rules = client.get("/api/v1/backend-rules", params={"listener_id": l2.id}).json()
+    assert [(r["id"], r["priority"]) for r in l2_rules] == [(r_other["id"], 5)]

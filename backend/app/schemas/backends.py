@@ -234,6 +234,10 @@ class BackendRuleResponse(BackendRuleBase):
     model_config = ConfigDict(from_attributes=True)
 
 
+class BackendRuleReorder(BaseModel):
+    ordered_ids: list[int]
+
+
 __all__ = [
     "BackendBase",
     "BackendCreate",
@@ -241,6 +245,7 @@ __all__ = [
     "BackendRuleBase",
     "BackendRuleCondition",
     "BackendRuleCreate",
+    "BackendRuleReorder",
     "BackendRuleResponse",
     "BackendRuleUpdate",
     "BackendUpdate",

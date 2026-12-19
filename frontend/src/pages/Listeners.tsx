@@ -134,7 +134,7 @@ export default function Listeners() {
     const listenerId = Number(ruleForm.listener_id)
     if (!listenerId) return
     const sameListenerRules = ruleList.filter((r: any) => r.listener_id === listenerId)
-    const priority = ruleEditing ? ruleForm.priority : (sameListenerRules.length > 0 ? Math.max(...sameListenerRules.map((r: any) => r.priority || 0)) + 1 : 1)
+    const priority = ruleEditing ? ruleForm.priority : (sameListenerRules.length > 0 ? Math.max(...sameListenerRules.map((r: any) => r.priority ?? 0)) + 1 : 1)
     const payload = {
       ...normalizeRuleCondition(ruleForm),
       conditions: (ruleForm.conditions || []).map(normalizeRuleCondition),
@@ -163,16 +163,14 @@ export default function Listeners() {
     // Only reorder within the same listener group
     const groupRules = ruleList
       .filter(r => r.listener_id === listenerId)
-      .sort((a, b) => (a.priority || 0) - (b.priority || 0))
+      .sort((a, b) => (a.priority ?? 0) - (b.priority ?? 0))
     const from = groupRules.findIndex(r => r.id === draggedId)
     const to = groupRules.findIndex(r => r.id === targetId)
     if (from < 0 || to < 0) return
     const newGroup = [...groupRules]
     const [moved] = newGroup.splice(from, 1)
     newGroup.splice(to, 0, moved)
-    for (let i = 0; i < newGroup.length; i++) {
-      await backendRules.update(newGroup[i].id, { priority: i + 1 })
-    }
+    await backendRules.reorder(newGroup.map((r: any) => r.id))
     await reloadAllRules()
   }
 
@@ -290,7 +288,7 @@ export default function Listeners() {
               .map(l => {
                 const groupRules = ruleList
                   .filter(r => r.listener_id === l.id)
-                  .sort((a, b) => (a.priority || 0) - (b.priority || 0))
+                  .sort((a, b) => (a.priority ?? 0) - (b.priority ?? 0))
                 return (
                   <div key={l.id} className="rounded-lg border border-border bg-card p-6 shadow-sm overflow-x-auto">
                     <div className="px-3 py-2 border-b border-border font-semibold text-sm text-secondary-foreground">{l.name}</div>

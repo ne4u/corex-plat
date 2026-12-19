@@ -17,6 +17,7 @@ import {
   fromDatetimeLocalToUtc,
   formatInTzSafe,
   getAvailableTimezones,
+  parseAsUtcDate,
 } from '../dateTime'
 
 describe('dateTime', () => {
@@ -216,6 +217,19 @@ describe('dateTime', () => {
       const localStr = toDatetimeLocalInTz(original, 'America/New_York')
       const roundTripped = fromDatetimeLocalToUtc(localStr, 'America/New_York')
       expect(roundTripped.toISOString()).toBe('2026-08-28T14:30:00.000Z')
+    })
+  })
+
+  describe('parseAsUtcDate', () => {
+    it('treats suffixless ISO timestamps as UTC', () => {
+      const originalTz = process.env.TZ
+      process.env.TZ = 'America/Los_Angeles'
+      try {
+        expect(parseAsUtcDate('2026-12-19T04:00:00').toISOString()).toBe('2026-12-19T04:00:00.000Z')
+        expect(parseAsUtcDate('2026-12-19T04:00:00Z').toISOString()).toBe('2026-12-19T04:00:00.000Z')
+      } finally {
+        process.env.TZ = originalTz
+      }
     })
   })
 

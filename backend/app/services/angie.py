@@ -44,6 +44,7 @@ import subprocess
 import tempfile
 import time
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -2350,8 +2351,13 @@ def _emit_cipher_directives(listener: Listener, db: Session, include_hsts: bool 
     return out
 
 
-def _cert_paths(listener: Listener, db: Session) -> list[tuple[str, str]]:
-    """(cert, key) pairs for ssl_certificate lines."""
+_SNI_HOST_RE = re.compile(
+    r"^(?:\*\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$"
+)
+
+
+def _listener_cert_records(listener: Listener, db: Session) -> list[tuple[Any, str, str]]:
+    """Resolved (Certificate, cert_path, key_path) tuples on disk, in order."""
     cert_ids = list(listener.certificate_ids or [])
     if listener.certificate_id and listener.certificate_id not in cert_ids:
         cert_ids.insert(0, listener.certificate_id)
@@ -2359,15 +2365,306 @@ def _cert_paths(listener: Listener, db: Session) -> list[tuple[str, str]]:
         return []
     from app.models.proxy import Certificate
 
-    paths: list[tuple[str, str]] = []
+    seen: set[int] = set()
+    records: list[tuple[Any, str, str]] = []
     for cid in cert_ids:
+        if cid in seen:
+            continue
+        seen.add(cid)
         cert = db.get(Certificate, cid)
         # HAProxy wanted a combined haproxy.pem; nginx takes the split
         # fullchain/key pair directly — both already on disk under CERT_DIR.
         if cert and cert.cert_path and os.path.exists(cert.cert_path):
             key = cert.key_path if cert.key_path and os.path.exists(cert.key_path) else cert.cert_path
-            paths.append((cert.cert_path, key))
-    return paths
+            records.append((cert, cert.cert_path, key))
+    return records
+
+
+def _cert_paths(listener: Listener, db: Session) -> list[tuple[str, str]]:
+    """(cert, key) pairs for ssl_certificate lines."""
+    return [(pem, key) for _, pem, key in _listener_cert_records(listener, db)]
+
+
+def _cert_sni_names(cert: Any) -> list[str]:
+    """DNS names from the certificate's signed subjectAltName extension.
+
+    Clients validate hostnames against SANs only, so the configured domain,
+    wildcard flag and subject CN are deliberately not consulted.
+    """
+    names: list[str] = []
+    for raw in str(getattr(cert, "sans", None) or "").split(","):
+        name = raw.strip().lower().rstrip(".")
+        if not name or len(name) > 253 or not _SNI_HOST_RE.match(name):
+            continue
+        if name.startswith("*.") and "." not in name[2:]:
+            continue
+        if name not in names:
+            names.append(name)
+    return names
+
+
+def _sni_server_name_token(name: str) -> str:
+    """Render one certificate SAN as an Angie server_name token.
+
+    Angie wildcards match one or more DNS labels, while TLS wildcards cover
+    exactly one. Emit an anchored single-label regex so ``*.example.com``
+    cannot steal ``app.team.example.com``.
+    """
+    if name.startswith("*."):
+        # server_name regexes start with "~" ( "~*" is a location modifier).
+        # Host/SNI names are matched in lowercase, so a lowercase pattern is enough.
+        return "~^[^.]+\\." + re.escape(name[2:]) + "$"
+    return name
+
+
+def _sni_server_names(names: list[str]) -> str:
+    return " ".join(_sni_server_name_token(n) for n in names)
+
+
+def _tls_default_server_names(
+    listener_name: str,
+    cert_groups: list[tuple[list[str], list[tuple[str, str]]]],
+) -> str:
+    """server_name list for the default TLS server.
+
+    A single certificate group keeps the listener label, which is also the
+    status-zone / policy identifier. Extra SNI servers register their own
+    names, so the default server must advertise the primary group's SANs
+    and must not claim an exact hostname owned by another group — Angie
+    keeps the first exact registration on a socket.
+    """
+    if len(cert_groups) <= 1:
+        return listener_name
+    reserved = {
+        n.lower()
+        for names, _ in cert_groups[1:]
+        for n in names
+        if not n.startswith("*.")
+    }
+    tokens = [_sni_server_name_token(n) for n in cert_groups[0][0]]
+    seen_lower = {t.lower() for t in tokens}
+    if listener_name.lower() not in reserved and listener_name.lower() not in seen_lower:
+        tokens.append(listener_name)
+    return " ".join(tokens) if tokens else "_"
+
+
+def _sni_name_covers(pattern: str, candidate: str) -> bool:
+    """True when SAN *pattern* covers *candidate* (exact or single-label wildcard)."""
+    if pattern == candidate:
+        return True
+    if pattern.startswith("*.") and not candidate.startswith("*."):
+        suffix = pattern[1:]  # ".example.com"
+        if candidate.endswith(suffix):
+            label = candidate[: -len(suffix)]
+            return bool(label) and "." not in label
+    return False
+
+
+def _naive_utc(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    if value.tzinfo is not None:
+        return value.astimezone(UTC).replace(tzinfo=None)
+    return value
+
+
+def _cert_is_usable(cert: Any, now: datetime) -> bool:
+    """True when the certificate is inside its validity window, or undated."""
+    not_before = _naive_utc(getattr(cert, "not_before", None))
+    not_after = _naive_utc(getattr(cert, "not_after", None))
+    if not_before is not None and not_before > now:
+        return False
+    if not_after is not None and not_after <= now:
+        return False
+    return True
+
+
+def _cert_selection_rank(cert: Any, now: datetime, attachment_index: int) -> tuple[int, datetime, int]:
+    usable = 1 if _cert_is_usable(cert, now) else 0
+    not_after = _naive_utc(getattr(cert, "not_after", None)) or datetime.max
+    return (usable, not_after, attachment_index)
+
+
+def _key_algorithm_from_key_type(cert: Any) -> str | None:
+    key_type = str(getattr(cert, "key_type", None) or "").lower()
+    if key_type.startswith("rsa"):
+        return "rsa"
+    if key_type.startswith("ecdsa") or key_type.startswith("ec"):
+        return "ecdsa"
+    if "ed25519" in key_type:
+        return "ed25519"
+    if "ed448" in key_type:
+        return "ed448"
+    return None
+
+
+def _pem_leaf_key_algorithm(path: str) -> str | None:
+    """Return rsa/ecdsa/ed25519/ed448 from a PEM certificate or key file."""
+    try:
+        data = Path(path).read_bytes()
+    except OSError:
+        return None
+    try:
+        from cryptography import x509
+        from cryptography.hazmat.primitives.asymmetric import ec, ed448, ed25519, rsa
+        from cryptography.hazmat.primitives.serialization import load_pem_private_key
+    except ImportError:
+        return None
+
+    key = None
+    try:
+        key = x509.load_pem_x509_certificate(data).public_key()
+    except ValueError:
+        try:
+            key = load_pem_private_key(data, password=None)
+        except (ValueError, TypeError):
+            return None
+    if isinstance(key, rsa.RSAPublicKey) or isinstance(key, rsa.RSAPrivateKey):
+        return "rsa"
+    if isinstance(key, ec.EllipticCurvePublicKey) or isinstance(key, ec.EllipticCurvePrivateKey):
+        return "ecdsa"
+    if isinstance(key, ed25519.Ed25519PublicKey) or isinstance(key, ed25519.Ed25519PrivateKey):
+        return "ed25519"
+    if isinstance(key, ed448.Ed448PublicKey) or isinstance(key, ed448.Ed448PrivateKey):
+        return "ed448"
+    return None
+
+
+def _leaf_key_algorithm(cert: Any, pem_path: str, key_path: str) -> str:
+    """Leaf key algorithm Angie uses to pick among certificates on one server."""
+    return (
+        _pem_leaf_key_algorithm(pem_path)
+        or _pem_leaf_key_algorithm(key_path)
+        or _key_algorithm_from_key_type(cert)
+        or f"unknown:{getattr(cert, 'id', id(cert))}"
+    )
+
+
+def _select_group_certificates(
+    records: list[tuple[Any, str, str]],
+    now: datetime | None = None,
+) -> list[tuple[str, str]]:
+    """Keep at most one certificate per leaf key algorithm in a SAN group.
+
+    A later certificate of the same algorithm replaces the earlier one, so an
+    expired duplicate would otherwise displace a working certificate. Prefer a
+    currently usable certificate, then the later expiry, then the later
+    attachment.
+    """
+    if now is None:
+        now = datetime.now(UTC).replace(tzinfo=None)
+    chosen: dict[str, tuple[tuple[int, datetime, int], str, str]] = {}
+    order: list[str] = []
+    for idx, (cert, pem, key) in enumerate(records):
+        algo = _leaf_key_algorithm(cert, pem, key)
+        rank = _cert_selection_rank(cert, now, idx)
+        previous = chosen.get(algo)
+        if previous is None:
+            chosen[algo] = (rank, pem, key)
+            order.append(algo)
+        elif rank > previous[0]:
+            chosen[algo] = (rank, pem, key)
+    return [(chosen[algo][1], chosen[algo][2]) for algo in order]
+
+
+def _listener_cert_groups(listener: Listener, db: Session) -> list[tuple[list[str], list[tuple[str, str]]]]:
+    """Attached certificates grouped into one server{} block per name set.
+
+    One server{} block loads several static certificates only to pick by key
+    algorithm (RSA + ECDSA for the same names); a second certificate of the
+    same algorithm replaces the first. Certificates for different names are
+    therefore split into SNI-selected server blocks. Usable certificates claim
+    hostnames ahead of expired ones so an earlier expired certificate never
+    shadows a valid certificate attached later.
+    """
+    certs = _cert_paths(listener, db)
+    if len(certs) <= 1:
+        return [([], certs)] if certs else []
+    records = _listener_cert_records(listener, db)
+    if [(pem, key) for _, pem, key in records] != certs:
+        return [([], certs)]
+
+    now = datetime.now(UTC).replace(tzinfo=None)
+    sanless_records: list[tuple[Any, str, str]] = []
+    groups: list[tuple[frozenset[str], list[str], list[tuple[Any, str, str]]]] = []
+    for cert, pem, key in records:
+        names = _cert_sni_names(cert)
+        if not names:
+            sanless_records.append((cert, pem, key))
+            continue
+        group_key = frozenset(names)
+        target = next((g for g in groups if g[0] == group_key), None)
+        if target is None:
+            target = (group_key, names, [])
+            groups.append(target)
+        target[2].append((cert, pem, key))
+
+    if not groups:
+        return [([], _select_group_certificates(sanless_records, now=now))]
+
+    evaluated = [
+        (
+            names,
+            group_records,
+            any(_cert_is_usable(cert, now) for cert, _, _ in group_records),
+        )
+        for _, names, group_records in groups
+    ]
+    usable_claimed: list[str] = []
+    claimed: set[str] = set()
+    usable_surviving: list[tuple[list[str], list[tuple[Any, str, str]]]] = []
+    for names, group_records, usable in evaluated:
+        if not usable:
+            continue
+        own = [n for n in names if n not in claimed]
+        if not own:
+            continue
+        claimed.update(own)
+        usable_claimed.extend(own)
+        usable_surviving.append((own, group_records))
+
+    unusable_surviving: list[tuple[list[str], list[tuple[Any, str, str]]]] = []
+    for names, group_records, usable in evaluated:
+        if usable:
+            continue
+        own = [
+            n for n in names
+            if n not in claimed and not any(_sni_name_covers(u, n) for u in usable_claimed)
+        ]
+        if not own:
+            continue
+        claimed.update(own)
+        unusable_surviving.append((own, group_records))
+
+    surviving_records = [*usable_surviving, *unusable_surviving]
+    if sanless_records:
+        sanless_usable = [r for r in sanless_records if _cert_is_usable(r[0], now)]
+        extra_default = sanless_usable if usable_surviving else sanless_records
+        if extra_default:
+            # If the first attached cert had no SANs and is usable, keep it as
+            # the fallback default server; otherwise merge into default group.
+            first_had_no_sans = not _cert_sni_names(records[0][0])
+            if first_had_no_sans and (sanless_usable or not usable_surviving):
+                surviving_records = [([], extra_default), *surviving_records]
+            else:
+                d_names, d_recs = surviving_records[0]
+                surviving_records[0] = (d_names, [*d_recs, *extra_default])
+
+    surviving = [
+        (own, _select_group_certificates(group_records, now=now))
+        for own, group_records in surviving_records
+    ]
+    if len(surviving) == 1:
+        return [([], surviving[0][1])]
+    return surviving
+
+
+def _static_cert_lines(pairs: list[tuple[str, str]]) -> list[str]:
+    out: list[str] = []
+    for pem, key in pairs:
+        out.append(f"ssl_certificate      {pem};")
+        out.append(f"ssl_certificate_key  {key};")
+    return out
 
 
 def _listener_allow_0rtt(listener: Listener) -> bool:
@@ -2752,8 +3049,9 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
     addr = listener.bind_address or "0.0.0.0"
     port = listener.bind_port
 
-    certs = _cert_paths(listener, db) if listener.ssl_enabled else []
-    has_tls = listener.ssl_enabled and bool(certs)
+    cert_groups = _listener_cert_groups(listener, db) if listener.ssl_enabled else []
+    tls_cert_lines = _static_cert_lines(cert_groups[0][1]) if cert_groups else []
+    has_tls = listener.ssl_enabled and bool(tls_cert_lines)
 
     listen_opts: list[str] = []
     if listener.ssl_enabled:
@@ -2777,7 +3075,8 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
     lines: list[str] = [listen_line]
     if quic_listen:
         lines.append(quic_listen)
-    lines.append(f"server_name  {name};")
+    server_name_idx = len(lines)
+    lines.append(f"server_name  {_tls_default_server_names(name, cert_groups) if has_tls else name};")
     # `listen ... http2` is deprecated in Angie ≥1.11 — `http2` is its
     # own directive now.
     if listener.http2:
@@ -2840,10 +3139,9 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
         lines.append(f"xngin_res_body_max  {ctx._xngin_tap_body_max};")
 
     # TLS
+    cert_idx = len(lines)
     if listener.ssl_enabled:
-        for pem, key in certs:
-            lines.append(f"ssl_certificate      {pem};")
-            lines.append(f"ssl_certificate_key  {key};")
+        lines += tls_cert_lines
         # One ssl_protocols line — the directive is a bitmask (repeated
         # lines union, never override), so precedence is resolved here:
         # CipherSuite.min_tls_version > listener option > default.
@@ -2960,9 +3258,25 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
         lines.append(_webp_fallback_location(be, ctx, db))
     lines += listener_section_opts
 
+    blocks = [_block("server", "\n".join(lines))]
+    # Additional certificate name sets get their own SNI-selected server on
+    # the same socket with an identical body, so certificates stay static
+    # (loaded by the master) and each name keeps all of its key algorithms.
+    # Socket-level listen options (backlog, reuseport, raw bind options)
+    # may only appear once per address:port, so they stay on the default.
+    sni_listen = f"listen  {addr}:{port} ssl" + (" proxy_protocol" if listener.proxy_protocol else "") + ";"
+    for names, pairs in cert_groups[1:]:
+        extra = list(lines)
+        extra[0] = sni_listen
+        if quic_listen:
+            extra[1] = f"listen  {addr}:{port} quic;"
+        extra[server_name_idx] = f"server_name  {_sni_server_names(names)};"
+        extra[cert_idx:cert_idx + len(tls_cert_lines)] = _static_cert_lines(pairs)
+        blocks.append(_block("server", "\n".join(extra)))
+
     # force_https: companion :80 redirect server is emitted once per
     # ssl listener by generate_config (server-name matched).
-    return _block("server", "\n".join(lines))
+    return "\n\n".join(blocks)
 
 
 def _emit_acme_locations() -> list[str]:

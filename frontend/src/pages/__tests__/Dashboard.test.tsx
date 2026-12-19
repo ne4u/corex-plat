@@ -1,6 +1,6 @@
 /// <reference types="vitest/globals" />
 /// <reference types="@testing-library/jest-dom/vitest" />
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { vi } from 'vitest'
 import * as api from '../../services/api'
@@ -27,10 +27,26 @@ vi.mock('../../services/api', () => ({
   cache: {
     metrics: vi.fn(() => Promise.resolve({ data: { summary: { total_bandwidth_saved: 0 } } })),
   },
-  backends: { list: vi.fn(() => Promise.resolve({ data: [] })) },
-  listeners: { list: vi.fn(() => Promise.resolve({ data: [] })) },
-  certificates: { list: vi.fn(() => Promise.resolve({ data: [] })) },
-  backendRules: { list: vi.fn(() => Promise.resolve({ data: [] })) },
+  backends: {
+    list: vi.fn(() => Promise.resolve({ data: [] })),
+    create: vi.fn(() => Promise.resolve({ data: { id: 10 } })),
+  },
+  listeners: {
+    list: vi.fn(() => Promise.resolve({ data: [] })),
+    create: vi.fn(() => Promise.resolve({ data: { id: 20 } })),
+    update: vi.fn(() => Promise.resolve({ data: {} })),
+  },
+  certificates: {
+    list: vi.fn(() => Promise.resolve({ data: [] })),
+    create: vi.fn(() => Promise.resolve({ data: { id: 40 } })),
+    issue: vi.fn(() => Promise.resolve({ data: { task_id: 2 } })),
+  },
+  backendRules: {
+    list: vi.fn(() => Promise.resolve({ data: [] })),
+    create: vi.fn(() => Promise.resolve({ data: { id: 30 } })),
+    reorder: vi.fn(() => Promise.resolve({ data: { ok: true } })),
+  },
+  getErrorDetail: (err: any, fallback: string) => (err instanceof Error ? err.message : fallback),
   getConfigStatus: vi.fn(() => Promise.resolve({ data: { unapplied: false } })),
   settings: {
     get: vi.fn(() => Promise.resolve({ data: { value: 'false' } })),
@@ -102,5 +118,130 @@ describe('Dashboard', () => {
     await waitFor(() => expect(screen.getByText('Set up your first site')).toBeInTheDocument())
     expect(screen.getByText('1. Create a backend pool')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Open' })).toHaveAttribute('href', '/load-balancing?tab=backends')
+  })
+
+  test('renders the quick site form inline with a collapsed manual checklist', async () => {
+    renderDashboard()
+    await waitFor(() => expect(screen.getByLabelText('Site name')).toBeInTheDocument())
+    expect(screen.getByLabelText('Domain')).toBeInTheDocument()
+    expect(screen.getByLabelText('Origin address')).toBeInTheDocument()
+    expect(screen.getByLabelText('Origin port')).toHaveValue('80')
+    expect(screen.getByLabelText(/Enable HTTPS/)).toBeChecked()
+    expect(screen.getByText('Configure manually instead').closest('details')).not.toHaveAttribute('open')
+    expect(screen.queryByRole('button', { name: /Quick site setup/ })).not.toBeInTheDocument()
+  })
+
+  test('blocks quick site setup before any writes when changes are unapplied', async () => {
+    renderDashboard()
+    await screen.findByLabelText('Site name')
+    ;(api.getConfigStatus as any).mockImplementationOnce(() => Promise.resolve({ data: { unapplied: true } }))
+    fireEvent.change(screen.getByLabelText('Site name'), { target: { value: 'web' } })
+    fireEvent.change(screen.getByLabelText('Domain'), { target: { value: 'app.example.com' } })
+    fireEvent.change(screen.getByLabelText('Origin address'), { target: { value: '10.0.0.1' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Set up site' }))
+    expect(await screen.findByText(/unapplied configuration changes/)).toBeInTheDocument()
+    expect(screen.queryByTestId('quick-site-progress')).not.toBeInTheDocument()
+  })
+
+  test('collapses into a Quick site setup button that opens a modal once a site is configured', async () => {
+    ;(api.backends.list as any).mockImplementationOnce(() => Promise.resolve({
+      data: [{ id: 1, name: 'web', servers: [{ id: 1, name: 'web-origin', address: '10.0.0.1', port: 80 }] }],
+    }))
+    ;(api.listeners.list as any).mockImplementationOnce(() => Promise.resolve({
+      data: [{ id: 1, name: 'http-80', bind_port: 80, ssl_enabled: false, enabled: true, default_backend_id: 1 }],
+    }))
+    renderDashboard()
+    const button = await screen.findByRole('button', { name: /Quick site setup/ })
+    expect(screen.queryByText('Set up your first site')).not.toBeInTheDocument()
+    fireEvent.click(button)
+    expect(await screen.findByRole('heading', { name: 'Quick site setup' })).toBeInTheDocument()
+    expect(screen.getByLabelText('Site name')).toBeInTheDocument()
+  })
+
+  test('cancelling after HTTP apply and restarting in modal resumes without nameTaken', async () => {
+    vi.clearAllMocks()
+    let applied = false
+    ;(api.backends.list as any).mockImplementation(() => Promise.resolve({
+      data: applied ? [{ id: 10, name: 'my-site', servers: [{ id: 1, address: '10.0.0.1', port: 80 }] }] : [],
+    }))
+    ;(api.listeners.list as any).mockImplementation(() => Promise.resolve({
+      data: applied ? [{ id: 20, name: 'http-80', bind_port: 80, ssl_enabled: false, enabled: true, default_backend_id: 10 }] : [],
+    }))
+    ;(api.certificates.list as any).mockImplementation(() => Promise.resolve({
+      data: applied ? [{ id: 40, name: 'app.example.com', domain: 'app.example.com', not_after: '2030-01-01T00:00:00Z' }] : [],
+    }))
+    ;(api.getTask as any)
+      .mockImplementationOnce(() => {
+        applied = true
+        return Promise.resolve({ data: { status: 'success' } })
+      })
+      .mockImplementationOnce(() => Promise.resolve({ data: { status: 'failed', error: 'DNS not ready' } }))
+      .mockImplementation(() => Promise.resolve({ data: { status: 'success' } }))
+
+    renderDashboard()
+    await screen.findByLabelText('Site name')
+    fireEvent.change(screen.getByLabelText('Site name'), { target: { value: 'my-site' } })
+    fireEvent.change(screen.getByLabelText('Domain'), { target: { value: 'app.example.com' } })
+    fireEvent.change(screen.getByLabelText('Origin address'), { target: { value: '10.0.0.1' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Set up site' }))
+
+    expect(await screen.findByText('DNS not ready')).toBeInTheDocument()
+    // Cancel refreshes setup, collapsing the inline card into the header button.
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    const openBtn = await screen.findByRole('button', { name: /Quick site setup/ })
+    fireEvent.click(openBtn)
+
+    expect(screen.getByLabelText('Site name')).toHaveValue('my-site')
+    fireEvent.click(screen.getByRole('button', { name: 'Set up site' }))
+
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Quick site setup' })).not.toBeInTheDocument())
+    expect(api.backends.create).toHaveBeenCalledTimes(1)
+    expect(api.certificates.issue).toHaveBeenCalledTimes(2)
+  })
+
+  test('disables closing the modal while running and preserves failed progress across modal close', async () => {
+    vi.clearAllMocks()
+    ;(api.backends.list as any).mockImplementation(() => Promise.resolve({
+      data: [{ id: 1, name: 'web', servers: [{ id: 1, address: '10.0.0.1', port: 80 }] }],
+    }))
+    ;(api.listeners.list as any).mockImplementation(() => Promise.resolve({
+      data: [{ id: 5, name: 'http-80', bind_port: 80, ssl_enabled: false, enabled: true, default_backend_id: 1 }],
+    }))
+    ;(api.certificates.list as any).mockImplementation(() => Promise.resolve({
+      data: [{ id: 40, name: 'blog.example.com', domain: 'blog.example.com', not_after: '2030-01-01T00:00:00Z' }],
+    }))
+    let resolveTask!: (value: any) => void
+    ;(api.getTask as any)
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveTask = resolve }))
+      .mockImplementation(() => Promise.resolve({ data: { status: 'success' } }))
+
+    renderDashboard()
+    fireEvent.click(await screen.findByRole('button', { name: /Quick site setup/ }))
+    fireEvent.change(screen.getByLabelText('Site name'), { target: { value: 'blog' } })
+    fireEvent.change(screen.getByLabelText('Domain'), { target: { value: 'blog.example.com' } })
+    fireEvent.change(screen.getByLabelText('Origin address'), { target: { value: '10.0.0.2' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Set up site' }))
+
+    await screen.findByTestId('quick-site-progress')
+    const heading = screen.getByRole('heading', { name: 'Quick site setup' })
+    // While running, the modal header has no close button.
+    expect(heading.parentElement?.querySelector('button')).toBeNull()
+
+    await act(async () => {
+      resolveTask({ data: { status: 'failed', error: 'apply failed' } })
+    })
+    expect(await screen.findByText('apply failed')).toBeInTheDocument()
+
+    // Once failed, closing the modal with X keeps the failed run so Retry still works on reopen.
+    const closeBtn = heading.parentElement?.querySelector('button')
+    expect(closeBtn).not.toBeNull()
+    fireEvent.click(closeBtn as HTMLElement)
+    expect(screen.queryByRole('heading', { name: 'Quick site setup' })).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /Quick site setup/ }))
+    expect(await screen.findByText('apply failed')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Quick site setup' })).not.toBeInTheDocument())
+    expect(api.backends.create).toHaveBeenCalledTimes(1)
   })
 })

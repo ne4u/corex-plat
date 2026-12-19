@@ -31,7 +31,7 @@ vi.mock('../../services/api', () => ({
   ciphers: { list: apiMocks.ciphersList },
   listeners: { list: apiMocks.listenersList, create: vi.fn(), update: vi.fn(), remove: vi.fn() },
   wafRules: { list: apiMocks.wafRulesList },
-  backendRules: { list: apiMocks.backendRulesList, create: vi.fn(), update: vi.fn(), remove: vi.fn() },
+  backendRules: { list: apiMocks.backendRulesList, create: vi.fn(), update: vi.fn(), remove: vi.fn(), reorder: vi.fn() },
   settings: { get: apiMocks.settingsGet },
   apiArmor: { settings: { get: apiMocks.apiArmorSettingsGet } },
   cache: { listConfigs: apiMocks.cacheListConfigs },

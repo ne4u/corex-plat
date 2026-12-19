@@ -318,7 +318,7 @@ function toZonedDate(date: Date, timeZone: string): Date {
  * Also handles the legacy `%t` log format (e.g. `29/Aug/2026:14:30:05.123`),
  * treating it as UTC since the dataplane container runs in UTC.
  */
-function parseAsUtcDate(date: Date | string | number): Date {
+export function parseAsUtcDate(date: Date | string | number): Date {
   if (typeof date === 'string') {
     // legacy %t format: "29/Aug/2026:14:30:05.123" (UTC, no timezone suffix)
     const haproxyMatch = date.match(

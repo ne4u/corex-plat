@@ -140,7 +140,7 @@ def list_backend_rules(db: Session, listener_id: int = None):
     q = db.query(BackendRule)
     if listener_id:
         q = q.filter(BackendRule.listener_id == listener_id)
-    return q.order_by(BackendRule.priority).all()
+    return q.order_by(BackendRule.priority, BackendRule.id).all()
 
 
 def get_backend_rule(db: Session, rid: int):
@@ -250,3 +250,29 @@ def delete_backend_rule(db: Session, rid: int):
     db.delete(obj)
     db.commit()
     return True
+
+
+def reorder_backend_rules(db: Session, ordered_ids: list[int]) -> None:
+    """Reassign 1..N priorities per listener from *ordered_ids*."""
+    seen: set[int] = set()
+    by_listener: dict[int, list[BackendRule]] = {}
+    for rid in ordered_ids:
+        if rid in seen:
+            continue
+        seen.add(rid)
+        rule = db.get(BackendRule, rid)
+        if rule is not None:
+            by_listener.setdefault(rule.listener_id, []).append(rule)
+
+    for listener_id, head in by_listener.items():
+        head_ids = {r.id for r in head}
+        tail = (
+            db.query(BackendRule)
+            .filter(BackendRule.listener_id == listener_id, BackendRule.id.notin_(head_ids))
+            .order_by(BackendRule.priority, BackendRule.id)
+            .all()
+        )
+        for priority, rule in enumerate([*head, *tail], start=1):
+            rule.priority = priority
+    if by_listener:
+        db.commit()
