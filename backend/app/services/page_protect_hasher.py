@@ -320,6 +320,9 @@ def check_script(db: Session, script: PageProtectScript) -> str | None:
         return None
     new_hash = result.hash
     text = result.content
+    # Captured before this check overwrites the server fields.
+    client_driven = _client_driven_baseline(script)
+    prev_server_at = script.last_hash_at if server_fetch_ok(script) else None
     if script.first_hash is None:
         script.first_hash = new_hash
         script.first_hash_at = now
@@ -333,17 +336,29 @@ def check_script(db: Session, script: PageProtectScript) -> str | None:
         script.last_hash = new_hash
         script.last_hash_at = now
         script.hash_checked_at = now
-        script.hash_changed = True
+        if not client_driven:
+            # A browser-derived baseline contradicted by the server is a
+            # source disagreement (client_hash_mismatch), not a code change.
+            script.hash_changed = True
+            logger.info("Code change detected for script %s", script.url)
         if text is not None:
             script.content = text
-        logger.info("Code change detected for script %s", script.url)
     else:
         script.last_hash_at = now
         script.hash_checked_at = now
         if script.content is None and text is not None:
             script.content = text
-    if script.client_hash == new_hash:
-        script.client_hash_mismatch = False
+    if script.client_hash:
+        if script.client_hash == new_hash:
+            script.client_hash_mismatch = False
+        elif (
+            client_driven
+            or prev_server_at is None
+            or (script.client_hash_at is not None and script.client_hash_at > prev_server_at)
+        ):
+            # Browsers reported this hash after the server's last good fetch,
+            # so it is a current disagreement rather than a stale report.
+            script.client_hash_mismatch = True
     _store_server_content(db, script, result, now)
     db.flush()
     return new_hash
@@ -357,7 +372,7 @@ def _store_server_content(
     A client-uploaded row for the same hash is promoted to ``server`` since the
     platform has now fetched identical bytes itself.
     """
-    from .page_protect_ingest import mark_known
+    from .page_protect_ingest import publish_known_after_commit
 
     row = db.get(PageProtectAssetContent, result.hash)
     content_type = result.content_type if isinstance(result.content_type, str) else None
@@ -375,7 +390,7 @@ def _store_server_content(
         )
     elif row.source != "server":
         row.source = "server"
-    mark_known(result.hash)
+    publish_known_after_commit(db, result.hash)
 
 
 def server_fetch_ok(script: PageProtectScript) -> bool:
@@ -383,6 +398,10 @@ def server_fetch_ok(script: PageProtectScript) -> bool:
     if script.last_hash_at is None:
         return False
     return script.hash_checked_at is None or script.last_hash_at >= script.hash_checked_at
+
+
+def _client_driven_baseline(script: PageProtectScript) -> bool:
+    return bool(script.client_hash) and not server_fetch_ok(script) and script.last_hash == script.client_hash
 
 
 def apply_client_hash(
@@ -393,9 +412,11 @@ def apply_client_hash(
     When the server can fetch the asset, the server hash stays the baseline;
     a disagreeing client hash first triggers an immediate re-fetch (to absorb
     a deployment the hasher has not seen yet) and only flags
-    ``client_hash_mismatch`` if the server still sees different bytes. When
-    the server cannot fetch the asset, the corroborated client hash drives
-    the baseline and change detection instead.
+    ``client_hash_mismatch`` if the server still sees different bytes. With
+    change detection off there is no re-fetch, and the stored server hash
+    may predate a deployment, so the disagreement is not judged. When the
+    server cannot fetch the asset, the corroborated client hash drives the
+    baseline and change detection instead.
     """
     now = now or datetime.now(UTC).replace(tzinfo=None)
     script.client_hash = content_hash
@@ -406,8 +427,10 @@ def apply_client_hash(
             script.client_hash_mismatch = False
             db.flush()
             return
-        if get_page_protect_settings(db).get("change_detection_enabled", False):
-            check_script(db, script)
+        if not get_page_protect_settings(db).get("change_detection_enabled", False):
+            db.flush()
+            return
+        check_script(db, script)
         if server_fetch_ok(script):
             script.client_hash_mismatch = script.last_hash != content_hash
             db.flush()

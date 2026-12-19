@@ -57,7 +57,8 @@ define("fetch", async (url, opts = {}) => {
     const want = sc.want
       ? body.items.map((i) => `${i.h}.0123456789abcdef.${i.n}.9999999999.mac`).join(",")
       : null;
-    return { ok: true, headers: headers({ "x-cx-want": want }) };
+    const ack = "ack" in sc ? sc.ack : "1".repeat(body.items.length);
+    return { ok: true, headers: headers({ "x-cx-want": want, "x-cx-ack": ack }) };
   }
   if (url === sc.cfg.u) {
     calls.push({

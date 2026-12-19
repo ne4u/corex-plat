@@ -43,7 +43,7 @@ def test_uploads_disabled_omits_upload_path():
     assert '"u":""' in js
 
 
-def _run(tmp_path, *, want=True, store=None, cfg=CFG, secure=True):
+def _run(tmp_path, *, want=True, store=None, cfg=CFG, secure=True, **extra):
     if not shutil.which("node"):
         pytest.skip("node not installed")
     js = tmp_path / "beacon.js"
@@ -62,6 +62,7 @@ def _run(tmp_path, *, want=True, store=None, cfg=CFG, secure=True):
             {"name": "https://site.example/_cx-assets/q", "initiatorType": "fetch"},
         ],
         "bodies": {LIB: "console.log('lib')", APP: "console.log('app')"},
+        **extra,
     }))
     out = subprocess.run(
         ["node", str(HARNESS), str(js), str(scenario)],
@@ -99,6 +100,25 @@ def test_hash_phase_reports_hashes_and_uploads_wanted(tmp_path):
     seen = json.loads(r["store"]["_cxh"])
     assert seen[LIB][0] == items[LIB]["h"]
     assert seen[NOCORS][0] == "", "unreadable URLs are remembered too"
+    # Network/CSP failures are retried after an hour, not a day.
+    assert seen[LIB][1] - seen[NOCORS][1] == pytest.approx(82_800_000, abs=5_000)
+
+
+def test_unacknowledged_reports_are_not_remembered(tmp_path):
+    r = _run(tmp_path, ack=None)
+    seen = json.loads(r["store"]["_cxh"])
+    assert set(seen) == {NOCORS}
+    again = _run(tmp_path, store=r["store"])
+    (query,) = _kind(again, "query")
+    assert {i["u"] for i in query["body"]["items"]} == {LIB, APP}
+
+
+def test_partial_ack_remembers_only_acknowledged_items(tmp_path):
+    r = _run(tmp_path, ack="10")
+    (query,) = _kind(r, "query")
+    first = query["body"]["items"][0]["u"]
+    seen = json.loads(r["store"]["_cxh"])
+    assert set(seen) - {NOCORS} == {first}
 
 
 def test_hash_phase_skips_urls_seen_today(tmp_path):

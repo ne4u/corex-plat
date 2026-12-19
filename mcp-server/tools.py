@@ -43,6 +43,9 @@ _EXCLUDE_PATHS = {
     "/docs",
     "/redoc",
     "/healthz",
+    # Browser-uploaded asset bodies are attacker-influenced; keep them out
+    # of agent tool results (the UI shows them behind an untrusted banner).
+    "/api/v1/page-protect/scripts/{sid}/client-content",
 }
 _DENY_PREFIXES = (
     "/api/v1/auth",

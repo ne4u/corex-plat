@@ -191,20 +191,27 @@ impl PageProtect {
             return v;
         };
         let ua = rules::header_last(req, "user-agent").unwrap_or_default();
-        // Expired / foreign cxids are answered quietly (no want list) so a
-        // slow page does not surface as a client error.
+        // Expired / foreign cxids are answered quietly (no ack, no want
+        // list) so a slow page does not surface as a client error.
         if body.items.is_empty() || !self.verify_cxid(&body.cxid, &body.proof, src, &ua) {
             return v;
         }
         let Some(store) = &self.client_store else {
             return v;
         };
-        let Some(grants) = store.report(&self.cfg.client_hash, src, &body.items).await else {
+        let Some(outcome) = store.report(&self.cfg.client_hash, src, &body.items).await else {
             return v;
         };
-        if !grants.is_empty() {
+        // Only acknowledged items are remembered by the browser; anything
+        // unanswered (bad cxid, quota, store down, caps) is retried later.
+        v.res_set_headers.push((
+            client_hash::ACK_HEADER.into(),
+            outcome.ack(&body.items, body.submitted),
+        ));
+        if !outcome.grants.is_empty() {
             let now = client_hash::now_secs();
-            let tickets: Vec<String> = grants
+            let tickets: Vec<String> = outcome
+                .grants
                 .iter()
                 .map(|g| client_hash::mint_ticket(&self.cfg.beacon.signing_key, g, src, now))
                 .collect();
@@ -787,6 +794,13 @@ mod tests {
             .map(|(_, v)| v.clone())
     }
 
+    fn ack(v: &Verdict) -> Option<String> {
+        v.res_set_headers
+            .iter()
+            .find(|(k, _)| k == client_hash::ACK_HEADER)
+            .map(|(_, v)| v.clone())
+    }
+
     fn upload_req(ip: [u8; 4], ticket: &str, body: &[u8]) -> Request {
         let mut r = with_ip(req("/_cx-assets/c"), ip[0], ip[1], ip[2], ip[3]);
         r.headers
@@ -1065,6 +1079,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn client_hash_acks_recorded_items_and_drops_past_caps() {
+        let mem = Arc::new(client_hash::mem::MemStore {
+            max_pairs: 1,
+            ..Default::default()
+        });
+        let mut p = pp(vec![]);
+        p.client_store = Some(ClientHashStore::Memory(mem.clone()));
+        let v = report(&p, [203, 0, 113, 1], "https://a.example/one.js", b"one").await;
+        assert_eq!(ack(&v).as_deref(), Some("1"));
+        // A known pair keeps being accepted once the cap is reached...
+        let v = report(&p, [198, 51, 100, 1], "https://a.example/one.js", b"one").await;
+        assert_eq!(ack(&v).as_deref(), Some("1"));
+        // ...but a new one is dropped and not acknowledged.
+        let v = report(&p, [198, 51, 100, 1], "https://a.example/two.js", b"two").await;
+        assert_eq!(ack(&v).as_deref(), Some("0"));
+        assert_eq!(mem.reporters.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
     async fn client_hash_known_or_oversized_never_wanted() {
         let (p, mem) = pp_mem();
         let body = b"known";
@@ -1094,6 +1127,7 @@ mod tests {
         let v = p.client_hash_intercept(&r).await.unwrap();
         assert_eq!(v.action, "allow");
         assert!(want(&v).is_none());
+        assert!(ack(&v).is_none(), "unrecorded reports are not acknowledged");
         assert!(
             mem.reporters.lock().unwrap().is_empty(),
             "forged cxid must not count"

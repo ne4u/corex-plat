@@ -35,7 +35,29 @@ class FakeValkey:
         self.sets: dict[str, set] = {}
         self.lists: dict[str, list] = {}
         self.hll: dict[str, set] = {}
+        self.zsets: dict[str, dict[str, float]] = {}
         self.ttls: dict[str, int | None] = {}
+
+    def zadd(self, key, mapping, nx=False):
+        z = self.zsets.setdefault(key, {})
+        for m, score in mapping.items():
+            if not (nx and m in z):
+                z[m] = score
+
+    def zrange(self, key, start, end):
+        items = sorted(self.zsets.get(key, {}).items(), key=lambda kv: kv[1])
+        return [m for m, _ in items[start : end + 1]]
+
+    def zrem(self, key, member):
+        self.zsets.get(key, {}).pop(member, None)
+
+    def zcard(self, key):
+        return len(self.zsets.get(key, {}))
+
+    def zremrangebyscore(self, key, lo, hi):
+        z = self.zsets.get(key, {})
+        for m in [m for m, sc in z.items() if sc <= hi]:
+            del z[m]
 
     def spop(self, key, count):
         s = self.sets.get(key, set())
@@ -132,16 +154,40 @@ def test_uncorroborated_observation_does_not_touch_script(db, fake, active):
     assert script.client_hash is None
 
 
-def test_unknown_url_is_ignored(db, fake, active):
+def test_unknown_url_is_deferred_not_stored(db, fake, active):
     fake.report(H, "https://evil.example/x.js", _nets(10))
     assert ingest.ingest_once(db, fake)["observations"] == 0
     assert db.query(PageProtectHashObservation).count() == 0
+    assert fake.zcard(ingest.DEFER_SET) == 1
+
+
+def test_deferred_report_applies_once_url_is_inventoried(db, fake, active):
+    fake.report(H, URL, _nets(3))
+    ingest.ingest_once(db, fake)
+    assert db.query(PageProtectHashObservation).count() == 0
+    # The inventory beacon is sampled after the hash report.
+    script = make_page_protect_script(db, url=URL)
+    assert ingest.ingest_once(db, fake)["observations"] == 1
+    db.refresh(script)
+    assert script.client_hash == H
+    assert fake.zcard(ingest.DEFER_SET) == 0
+
+
+def test_deferred_report_expires(db, fake, active):
+    fake.report(H, URL, _nets(3))
+    ingest.ingest_once(db, fake)
+    for m in fake.zsets[ingest.DEFER_SET]:
+        fake.zsets[ingest.DEFER_SET][m] -= ingest.DEFER_SECONDS + 1
+    make_page_protect_script(db, url=URL)
+    assert ingest.ingest_once(db, fake)["observations"] == 0
+    assert fake.zcard(ingest.DEFER_SET) == 0
 
 
 def test_ignored_script_is_skipped(db, fake, active):
     make_page_protect_script(db, url=URL, ignored=True)
     fake.report(H, URL, _nets(10))
     assert ingest.ingest_once(db, fake)["observations"] == 0
+    assert fake.zcard(ingest.DEFER_SET) == 0
 
 
 def test_corroboration_sets_client_baseline_when_server_cannot_fetch(db, fake, active):
@@ -219,6 +265,16 @@ def test_disagreeing_client_hash_rechecks_then_flags_mismatch(db):
     assert script.hash_changed is False
 
 
+def test_disagreement_not_judged_without_change_detection(db):
+    script = _server_ok_script(db, H)
+    with patch("app.services.page_protect_hasher.hash_script") as hs:
+        apply_client_hash(db, script, OTHER)
+    hs.assert_not_called()
+    assert script.client_hash == OTHER
+    assert script.client_hash_mismatch is False
+    assert script.last_hash == H
+
+
 def test_disagreement_resolved_by_recheck_is_not_a_mismatch(db):
     script = _server_ok_script(db, H)
     update_page_protect_settings(db, {"change_detection_enabled": True})
@@ -245,13 +301,74 @@ def test_server_check_matching_client_hash_clears_mismatch(db):
     script.client_hash_mismatch = True
     db.flush()
     result = FetchResult(hash=OTHER, content="y", content_type="text/javascript", size=1)
+    with patch("app.services.page_protect_hasher.hash_script", return_value=result):
+        check_script(db, script)
+    assert script.client_hash_mismatch is False
+
+
+def test_server_contradicting_client_baseline_flags_mismatch(db, fake, active):
+    script = make_page_protect_script(db, url=URL)
+    fake.report(H, URL, _nets(3))
+    ingest.ingest_once(db, fake)
+    db.refresh(script)
+    assert script.last_hash == H and script.last_hash_at is None
+    result = FetchResult(hash=OTHER, content="y", content_type="text/javascript", size=1)
+    with patch("app.services.page_protect_hasher.hash_script", return_value=result):
+        check_script(db, script)
+    assert script.client_hash_mismatch is True
+    assert script.last_hash == OTHER
+    # A source disagreement, not a code change.
+    assert script.hash_changed is False
+
+
+def test_stale_client_hash_is_not_a_mismatch_after_deploy(db):
+    script = _server_ok_script(db, H)
+    script.client_hash = H
+    script.client_hash_at = script.last_hash_at - timedelta(hours=1)
+    db.flush()
+    deployed = FetchResult(hash=OTHER, content="y", content_type="text/javascript", size=1)
+    with patch("app.services.page_protect_hasher.hash_script", return_value=deployed):
+        check_script(db, script)
+    assert script.client_hash_mismatch is False
+    assert script.hash_changed is True
+
+
+def test_newer_disagreeing_client_hash_flags_mismatch_on_server_check(db):
+    script = _server_ok_script(db, H)
+    script.client_hash = OTHER
+    script.client_hash_at = script.last_hash_at + timedelta(minutes=5)
+    db.flush()
+    same = FetchResult(hash=H, content="x", content_type="text/javascript", size=1)
+    with patch("app.services.page_protect_hasher.hash_script", return_value=same):
+        check_script(db, script)
+    assert script.client_hash_mismatch is True
+
+
+def test_known_published_only_after_commit(db):
+    script = _server_ok_script(db, H)
+    result = FetchResult(hash=OTHER, content="y", content_type="text/javascript", size=1)
     with (
         patch("app.services.page_protect_hasher.hash_script", return_value=result),
         patch("app.services.page_protect_ingest.mark_known") as mk,
     ):
         check_script(db, script)
-    assert script.client_hash_mismatch is False
-    mk.assert_called_once_with(OTHER)
+        mk.assert_not_called()
+        db.commit()
+        mk.assert_called_once_with(OTHER, None)
+
+
+def test_known_not_published_on_rollback(db):
+    script = _server_ok_script(db, H)
+    db.commit()
+    result = FetchResult(hash=OTHER, content="y", content_type="text/javascript", size=1)
+    with (
+        patch("app.services.page_protect_hasher.hash_script", return_value=result),
+        patch("app.services.page_protect_ingest.mark_known") as mk,
+    ):
+        check_script(db, script)
+        db.rollback()
+        db.commit()
+    mk.assert_not_called()
 
 
 def test_server_check_stores_content_and_promotes_client_row(db):
@@ -318,6 +435,18 @@ def test_upload_without_corroboration_is_dropped(db, fake, active):
     assert db.get(PageProtectAssetContent, H) is None
     assert f"pp:known:{H}" not in fake.kv
     assert f"pp:upload:{H}" not in fake.kv
+
+
+def test_upload_rolled_back_is_not_marked_known(db, fake, active):
+    make_page_protect_script(db, url=URL)
+    fake.report(H, URL, _nets(3))
+    ingest.drain_observations(db, fake, 3)
+    fake.stage(BODY, URL)
+    assert ingest.drain_uploads(db, fake) == 1
+    db.rollback()
+    assert f"pp:known:{H}" not in fake.kv
+    db.commit()
+    assert f"pp:known:{H}" not in fake.kv
 
 
 def test_upload_with_wrong_body_is_dropped(db, fake, active):
@@ -419,3 +548,49 @@ def test_agent_bundle_client_hash_off_without_trust(db):
         db, {"monitoring_enabled": True, "beacon_injection_enabled": True, "client_hash_enabled": True}
     )
     assert _page_protect(db)["client_hash"]["enabled"] is False
+
+
+def _beacon_csp(db, directives):
+    from app.services.policy_agent import _page_protect
+    from tests.factories import make_page_protect_policy
+
+    make_page_protect_policy(db, mode="enforce", directives=directives)
+    db.flush()
+    (entry,) = _page_protect(db)["policies"]
+    value = entry.get("value_beacon", entry["value"])
+    return {
+        part.split(" ")[0]: part.split(" ")[1:] for part in value.split("; ") if part
+    }
+
+
+def test_hash_refetch_allowed_by_connect_src(db, active):
+    csp = _beacon_csp(
+        db,
+        {
+            "default-src": ["'self'"],
+            "script-src": ["'self'", "https://cdn.example.com", "https:", "*", "'unsafe-inline'"],
+            "style-src": ["https://fonts.example.com"],
+            "connect-src": ["'self'", "https://api.example.com"],
+        },
+    )
+    assert csp["connect-src"] == [
+        "'self'",
+        "https://api.example.com",
+        "https://cdn.example.com",
+        "https://fonts.example.com",
+    ]
+
+
+def test_hash_refetch_connect_src_inherits_default_src(db, active):
+    csp = _beacon_csp(
+        db, {"default-src": ["'self'", "https://static.example.com"], "script-src": ["https://cdn.example.com"]}
+    )
+    assert csp["connect-src"] == ["'self'", "https://static.example.com", "https://cdn.example.com"]
+
+
+def test_connect_src_untouched_without_client_hashing(db):
+    update_page_protect_settings(db, {"monitoring_enabled": True, "beacon_injection_enabled": True})
+    csp = _beacon_csp(
+        db, {"script-src": ["https://cdn.example.com"], "connect-src": ["https://api.example.com"]}
+    )
+    assert csp["connect-src"] == ["https://api.example.com", "'self'"]

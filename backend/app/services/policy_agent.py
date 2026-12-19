@@ -1029,6 +1029,35 @@ def _page_protect(db: Session) -> dict[str, Any]:
             default_src = d.get("default-src")
             if default_src and "'self'" not in default_src:
                 d["default-src"] = list(default_src) + ["'self'"]
+        if client_hash["active"]:
+            d = _allow_hash_refetch(d)
+        return d
+
+    def _allow_hash_refetch(d: dict) -> dict:
+        """Client hashing re-reads loaded scripts/styles with fetch(), which
+        connect-src governs. Allow exactly the hosts the page may already
+        load scripts/styles from; wildcards and bare schemes are not copied."""
+        restrictive = d.get("connect-src", d.get("default-src"))
+        if restrictive is None:
+            return d
+        default = d.get("default-src") or []
+        loadable = [
+            *(d.get("script-src-elem") or d.get("script-src") or default),
+            *(d.get("style-src-elem") or d.get("style-src") or default),
+        ]
+        extra: list[str] = []
+        for src in loadable:
+            if (
+                src.startswith("'")
+                or src == "*"
+                or src.endswith(":")
+                or src in restrictive
+                or src in extra
+            ):
+                continue
+            extra.append(src)
+        if extra:
+            d["connect-src"] = list(restrictive) + extra
         return d
 
     policies: list[dict[str, Any]] = []

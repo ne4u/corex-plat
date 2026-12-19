@@ -60,6 +60,16 @@ async def test_discover_tools_returns_non_empty_list(openapi_spec):
 
 
 @pytest.mark.asyncio
+async def test_browser_uploaded_content_not_exposed(openapi_spec):
+    import tools as mcp_tools
+
+    assert "/api/v1/page-protect/scripts/{sid}/client-content" in openapi_spec["paths"]
+    names = {t["name"] for t in await mcp_tools.discover_tools(spec=openapi_spec)}
+    assert "get_page_protect_script_content" in names
+    assert "get_page_protect_script_client_content" not in names
+
+
+@pytest.mark.asyncio
 async def test_discover_tools_have_required_fields(openapi_spec):
     import tools as mcp_tools
 

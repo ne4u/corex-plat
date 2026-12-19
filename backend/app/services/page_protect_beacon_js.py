@@ -28,9 +28,11 @@ _HASH_HOOK = "setTimeout(f,5e3)}();"
 
 # Client-side hashing phase, spliced into the beacon IIFE (shares `c`, `g`,
 # `p`). Built-ins are captured at beacon load so later monkey-patching has
-# less effect. Each URL is hashed at most once per browser per day
-# (localStorage `_cxh`, also remembering unreadable/non-CORS URLs); content
-# is uploaded only for hashes the agent lists in `x-cx-want`.
+# less effect. Each URL is reported at most once per browser per day
+# (localStorage `_cxh`), but only once the agent acknowledges it in
+# `x-cx-ack`; unreadable/non-CORS URLs are remembered for a day, network or
+# CSP-blocked fetches for an hour. Content is uploaded only for hashes the
+# agent lists in `x-cx-want`.
 _HASH_PHASE_JS = """\
 var H=__CFG__,HF=window.fetch&&window.fetch.bind(window),HC=window.crypto&&window.crypto.subtle,\
 HD=HC&&HC.digest&&HC.digest.bind(HC),HJ=JSON.stringify,HP=JSON.parse,HL;try{HL=window.localStorage}catch(e){}\
@@ -45,10 +47,11 @@ Promise.all(todo.slice(0,50).map(function(u){var same=!1;try{same=new URL(u).ori
 return HF(u,{cache:"force-cache",credentials:same?"same-origin":"omit"}).then(function(r){\
 if(!r.ok||"opaque"===r.type)throw 0;var ct=r.headers.get("content-type")||"";\
 return r.arrayBuffer().then(function(b){return HD("SHA-256",b).then(function(h){h=hx(h);\
-items.push({u:u,h:h,n:b.byteLength});bodies[h]={b:b,ct:ct}})})}).catch(function(){d[u]=["",now]})}))\
+items.push({u:u,h:h,n:b.byteLength});bodies[h]={b:b,ct:ct}})})}).catch(function(e){d[u]=["",0===e?now:now-828e5]})}))\
 .then(function(){if(!items.length)return hsave(d);return HF(H.q,{method:"POST",credentials:"same-origin",\
 headers:{"Content-Type":"application/json"},body:HJ({cxid:x,proof:p(x),items:items})}).then(function(r){\
-if(!r.ok)return;for(var i=0;i<items.length;i++)d[items[i].u]=[items[i].h,now];hsave(d);\
+if(!r.ok)return hsave(d);var a=r.headers.get("x-cx-ack")||"";\
+for(var i=0;i<items.length;i++)"1"===a.charAt(i)&&(d[items[i].u]=[items[i].h,now]);hsave(d);\
 var w=r.headers.get("x-cx-want");if(!w||!H.u)return;w.split(",").forEach(function(t){var e=bodies[t.split(".")[0]];\
 e&&e.b.byteLength<=H.max&&HF(H.u,{method:"POST",credentials:"same-origin",body:e.b,headers:{\
 "Content-Type":"application/octet-stream","X-Cx-Ticket":t,"X-Cx-Ct":e.ct.slice(0,128)}}).catch(function(){})})})})\

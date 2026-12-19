@@ -9,10 +9,11 @@ The agent records each verified client hash report in Valkey:
   ``pp:upload:<hash>`` (metadata at ``pp:upmeta:<hash>``)
 
 This worker turns observations into ``PageProtectHashObservation`` rows
-(only for URLs already in the inventory), applies corroborated hashes to
-the script through the hasher's hybrid rules, stores uploaded bodies
-content-addressed, and publishes ``pp:known:<hash>`` so the agent never
-asks for that content again.
+(only for URLs in the inventory; reports that arrive before the inventory
+beacon is sampled wait in ``pp:obs:defer`` for up to an hour), applies
+corroborated hashes to the script through the hasher's hybrid rules,
+stores uploaded bodies content-addressed, and — once that is committed —
+publishes ``pp:known:<hash>`` so the agent never asks for it again.
 """
 
 import hashlib
@@ -23,6 +24,7 @@ import threading
 import time
 from datetime import UTC, datetime, timedelta
 
+from sqlalchemy import event
 from sqlalchemy.orm import Session
 
 from ..core import valkey_client
@@ -33,6 +35,9 @@ from .page_protect import get_client_hash_settings
 logger = logging.getLogger(__name__)
 
 OBS_SET = "pp:obs"
+DEFER_SET = "pp:obs:defer"
+DEFER_SECONDS = 3600
+MAX_DEFERRED = 50_000
 UPLOAD_QUEUE = "pp:uploads"
 KNOWN_TTL_SECONDS = 30 * 86_400
 UNCORROBORATED_RETENTION_DAYS = 7
@@ -51,6 +56,33 @@ def _now() -> datetime:
 
 def known_key(content_hash: str) -> str:
     return f"pp:known:{content_hash}"
+
+
+_AFTER_COMMIT = "pp_after_commit"
+
+
+def after_commit(db: Session, fn) -> None:
+    """Run ``fn`` once ``db`` commits; dropped on rollback."""
+    db.info.setdefault(_AFTER_COMMIT, []).append(fn)
+
+
+@event.listens_for(Session, "after_commit")
+def _run_after_commit(session: Session) -> None:
+    for fn in session.info.pop(_AFTER_COMMIT, []):
+        try:
+            fn()
+        except Exception as exc:
+            logger.debug("Page Protect post-commit action failed: %s", exc)
+
+
+@event.listens_for(Session, "after_rollback")
+def _drop_after_commit(session: Session) -> None:
+    session.info.pop(_AFTER_COMMIT, None)
+
+
+def publish_known_after_commit(db: Session, content_hash: str, client=None) -> None:
+    """Publish ``pp:known`` only once the stored content is durable."""
+    after_commit(db, lambda: mark_known(content_hash, client))
 
 
 def mark_known(content_hash: str, client=None) -> bool:
@@ -90,53 +122,71 @@ def reseed_known(db: Session, client=None) -> int:
     return len(hashes)
 
 
-def _script_for_url(db: Session, url: str | None) -> PageProtectScript | None:
+def _ingest_member(db: Session, client, member: str, min_reporters: int, now: datetime) -> bool | None:
+    """Apply one ``<hash>:<url_key>`` report.
+
+    Returns True when applied, False when the URL is not (yet) in the
+    inventory, and None when the member should be dropped.
+    """
+    from .page_protect_hasher import apply_client_hash
+
+    content_hash, _, url_key = str(member).partition(":")
+    if not _HASH_RE.match(content_hash) or not _URL_KEY_RE.match(url_key):
+        return None
+    url = client.get(f"pp:u:{url_key}")
     if not url:
         return None
+    # Reports only enrich URLs the inventory already tracks, so arbitrary
+    # reported URLs cannot grow the database.
     script = db.query(PageProtectScript).filter(PageProtectScript.url == url).first()
-    if script is None or script.ignored:
+    if script is None:
+        return False
+    if script.ignored:
         return None
-    return script
+    count = int(client.pfcount(f"pp:rep:{content_hash}:{url_key}") or 0)
+    obs = (
+        db.query(PageProtectHashObservation)
+        .filter(
+            PageProtectHashObservation.script_id == script.id,
+            PageProtectHashObservation.hash == content_hash,
+        )
+        .first()
+    )
+    if obs is None:
+        obs = PageProtectHashObservation(
+            script_id=script.id, hash=content_hash, reporter_count=0, first_seen=now
+        )
+        db.add(obs)
+    obs.reporter_count = max(obs.reporter_count or 0, count)
+    obs.last_seen = now
+    if obs.corroborated_at is None and obs.reporter_count >= min_reporters:
+        obs.corroborated_at = now
+        apply_client_hash(db, script, content_hash, now)
+    db.flush()
+    return True
 
 
 def drain_observations(db: Session, client, min_reporters: int, batch: int = OBS_BATCH) -> int:
-    """Upsert observation rows from ``pp:obs``; returns rows touched."""
-    from .page_protect_hasher import apply_client_hash
+    """Upsert observation rows from ``pp:obs``; returns rows touched.
 
-    members = client.spop(OBS_SET, batch) or []
+    Hash reports often land before the inventory beacon is sampled, and the
+    reporting browsers will not resend them that day, so reports for URLs
+    not yet in the inventory are deferred and retried for an hour.
+    """
     now = _now()
+    ts = time.time()
     touched = 0
-    for member in members:
-        content_hash, _, url_key = str(member).partition(":")
-        if not _HASH_RE.match(content_hash) or not _URL_KEY_RE.match(url_key):
-            continue
-        script = _script_for_url(db, client.get(f"pp:u:{url_key}"))
-        if script is None:
-            # Reports only enrich URLs the inventory already tracks, so
-            # arbitrary reported URLs cannot grow the database.
-            continue
-        count = int(client.pfcount(f"pp:rep:{content_hash}:{url_key}") or 0)
-        obs = (
-            db.query(PageProtectHashObservation)
-            .filter(
-                PageProtectHashObservation.script_id == script.id,
-                PageProtectHashObservation.hash == content_hash,
-            )
-            .first()
-        )
-        if obs is None:
-            obs = PageProtectHashObservation(
-                script_id=script.id, hash=content_hash, reporter_count=0, first_seen=now
-            )
-            db.add(obs)
-        obs.reporter_count = max(obs.reporter_count or 0, count)
-        obs.last_seen = now
-        if obs.corroborated_at is None and obs.reporter_count >= min_reporters:
-            obs.corroborated_at = now
-            apply_client_hash(db, script, content_hash, now)
-        touched += 1
-    if touched:
-        db.flush()
+    client.zremrangebyscore(DEFER_SET, "-inf", ts - DEFER_SECONDS)
+    for member in client.zrange(DEFER_SET, 0, batch - 1) or []:
+        result = _ingest_member(db, client, member, min_reporters, now)
+        if result is not False:
+            client.zrem(DEFER_SET, member)
+        touched += result is True
+    for member in client.spop(OBS_SET, batch) or []:
+        result = _ingest_member(db, client, member, min_reporters, now)
+        if result is False and client.zcard(DEFER_SET) < MAX_DEFERRED:
+            client.zadd(DEFER_SET, {member: ts}, nx=True)
+        touched += result is True
     return touched
 
 
@@ -202,8 +252,7 @@ def drain_uploads(db: Session, client, batch: int = UPLOAD_BATCH) -> int:
             )
             stored += 1
         db.flush()
-        mark_known(content_hash, client)
-        _cleanup_upload(client, content_hash)
+        after_commit(db, lambda h=content_hash: (mark_known(h, client), _cleanup_upload(client, h)))
     return stored
 
 

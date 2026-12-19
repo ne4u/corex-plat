@@ -32,8 +32,13 @@ const CLAIM_TTL_SECS: u64 = 600;
 pub(crate) const TICKET_TTL_SECS: u64 = 300;
 /// Reporter sets and url-key → url mappings expire after this.
 const OBS_TTL_SECS: u64 = 7 * 86_400;
-/// Bounds on backend-drained queues so floods cannot grow Valkey unbounded.
-const MAX_PENDING_OBS: u64 = 200_000;
+/// Bounds on what reports can create in the shared Valkey (which runs
+/// `noeviction`): distinct reported URLs, distinct (hash, url) reporter
+/// sets, and the backend-drained queues. Reports past a cap are dropped
+/// and not acknowledged, so browsers retry them later.
+pub(crate) const MAX_URL_KEYS: usize = 10_000;
+pub(crate) const MAX_PAIRS: usize = 50_000;
+const MAX_PENDING_OBS: u64 = 50_000;
 const MAX_UPLOAD_QUEUE: u64 = 1_000;
 const UPLOAD_STAGE_TTL_SECS: u64 = 3_600;
 const DEFAULT_MIN_REPORTERS: u32 = 3;
@@ -41,6 +46,8 @@ const DEFAULT_TICKETS_PER_HOUR: u32 = 20;
 const DEFAULT_QUERIES_PER_HOUR: u32 = 120;
 
 pub(crate) const WANT_HEADER: &str = "x-cx-want";
+/// One `1`/`0` per submitted item: whether the report was recorded.
+pub(crate) const ACK_HEADER: &str = "x-cx-ack";
 pub(crate) const TICKET_HEADER: &str = "x-cx-ticket";
 pub(crate) const CONTENT_TYPE_HEADER: &str = "x-cx-ct";
 
@@ -50,6 +57,8 @@ pub(crate) struct ReportItem {
     pub url_key: String,
     pub hash: String,
     pub size: u64,
+    /// Position in the submitted `items` array.
+    pub idx: usize,
 }
 
 #[derive(Debug)]
@@ -57,10 +66,33 @@ pub(crate) struct QueryBody {
     pub cxid: String,
     pub proof: String,
     pub items: Vec<ReportItem>,
+    /// Items considered from the request (invalid ones are dropped from `items`).
+    pub submitted: usize,
 }
 
 /// `(hash, url_key, size)` granted an upload ticket.
 pub(crate) type Grant = (String, String, u64);
+
+/// Result of a recorded report batch.
+#[derive(Debug, Default)]
+pub(crate) struct ReportOutcome {
+    /// Parallel to the parsed `QueryBody::items`.
+    pub accepted: Vec<bool>,
+    pub grants: Vec<Grant>,
+}
+
+impl ReportOutcome {
+    /// One char per submitted item; items dropped at parse are `0`.
+    pub(crate) fn ack(&self, items: &[ReportItem], submitted: usize) -> String {
+        let mut out = vec![b'0'; submitted];
+        for (it, ok) in items.iter().zip(&self.accepted) {
+            if *ok && it.idx < submitted {
+                out[it.idx] = b'1';
+            }
+        }
+        String::from_utf8(out).unwrap_or_default()
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TicketClaims {
@@ -141,7 +173,8 @@ pub(crate) fn parse_query_body(body: &[u8]) -> Option<QueryBody> {
     let proof = j.get("proof")?.as_str()?.to_string();
     let raw = j.get("items")?.as_array()?;
     let mut items = Vec::new();
-    for it in raw.iter().take(MAX_ITEMS) {
+    let submitted = raw.len().min(MAX_ITEMS);
+    for (idx, it) in raw.iter().take(MAX_ITEMS).enumerate() {
         let Some(url) = it.get("u").and_then(|v| v.as_str()) else {
             continue;
         };
@@ -170,9 +203,15 @@ pub(crate) fn parse_query_body(body: &[u8]) -> Option<QueryBody> {
             url_key: url_key(url),
             hash,
             size,
+            idx,
         });
     }
-    Some(QueryBody { cxid, proof, items })
+    Some(QueryBody {
+        cxid,
+        proof,
+        items,
+        submitted,
+    })
 }
 
 fn ticket_mac(key: &str, hash: &str, url_key: &str, size: u64, ip: IpAddr, exp: u64) -> [u8; 16] {
@@ -255,16 +294,41 @@ local qquota = tonumber(ARGV[5])
 local claim_ttl = tonumber(ARGV[6])
 local obs_ttl = tonumber(ARGV[7])
 local max_obs = tonumber(ARGV[8])
+local now = tonumber(ARGV[9])
+local max_urls = tonumber(ARGV[10])
+local max_pairs = tonumber(ARGV[11])
 local qk = 'pp:qrate:' .. ip
 local q = redis.call('INCR', qk)
 if q == 1 then redis.call('EXPIRE', qk, 3600) end
 if q > qquota then return {-1} end
 local tk = 'pp:trate:' .. ip
-local out = {}
+local acc = {}
+local out = {''}
 local pending = redis.call('SCARD', 'pp:obs')
-for i = 9, #ARGV, 4 do
+redis.call('ZREMRANGEBYSCORE', 'pp:ukeys', '-inf', now - obs_ttl)
+redis.call('ZREMRANGEBYSCORE', 'pp:pairs', '-inf', now - obs_ttl)
+local nurls = redis.call('ZCARD', 'pp:ukeys')
+local npairs = redis.call('ZCARD', 'pp:pairs')
+for i = 12, #ARGV, 4 do
   local uk, h, url, uploadable = ARGV[i], ARGV[i + 1], ARGV[i + 2], ARGV[i + 3]
-  local rep = 'pp:rep:' .. h .. ':' .. uk
+  local pair = h .. ':' .. uk
+  local ok = true
+  if not redis.call('ZSCORE', 'pp:pairs', pair) then
+    local new_url = not redis.call('ZSCORE', 'pp:ukeys', uk)
+    if npairs >= max_pairs or (new_url and nurls >= max_urls) then
+      ok = false
+    else
+      npairs = npairs + 1
+      if new_url then nurls = nurls + 1 end
+    end
+  end
+  if not ok then
+    table.insert(acc, '0')
+  else
+  table.insert(acc, '1')
+  redis.call('ZADD', 'pp:pairs', now, pair)
+  redis.call('ZADD', 'pp:ukeys', now, uk)
+  local rep = 'pp:rep:' .. pair
   redis.call('PFADD', rep, bucket)
   redis.call('EXPIRE', rep, obs_ttl)
   redis.call('SET', 'pp:u:' .. uk, url, 'EX', obs_ttl)
@@ -282,7 +346,9 @@ for i = 9, #ARGV, 4 do
       end
     end
   end
+  end
 end
+out[1] = table.concat(acc)
 return out
 "#;
 
@@ -322,7 +388,7 @@ impl ClientHashStore {
         cfg: &ClientHashCfg,
         ip: IpAddr,
         items: &[ReportItem],
-    ) -> Option<Vec<Grant>> {
+    ) -> Option<ReportOutcome> {
         let bucket = net_bucket(ip);
         match self {
             ClientHashStore::Valkey(client) => {
@@ -335,6 +401,9 @@ impl ClientHashStore {
                     CLAIM_TTL_SECS.to_string(),
                     OBS_TTL_SECS.to_string(),
                     MAX_PENDING_OBS.to_string(),
+                    now_secs().to_string(),
+                    MAX_URL_KEYS.to_string(),
+                    MAX_PAIRS.to_string(),
                 ];
                 for it in items {
                     let uploadable = cfg.upload_max_bytes > 0 && it.size <= cfg.upload_max_bytes;
@@ -352,14 +421,19 @@ impl ClientHashStore {
                     .into_iter()
                     .filter_map(|v| redis::from_redis_value::<String>(v).ok())
                     .collect();
-                Some(
-                    flat.chunks_exact(2)
-                        .filter_map(|c| {
-                            let it = items.iter().find(|i| i.hash == c[0] && i.url_key == c[1])?;
-                            Some((c[0].clone(), c[1].clone(), it.size))
-                        })
-                        .collect(),
-                )
+                let (ack, rest) = flat.split_first()?;
+                let accepted: Vec<bool> = ack.chars().map(|c| c == '1').collect();
+                if accepted.len() != items.len() {
+                    return None;
+                }
+                let grants = rest
+                    .chunks_exact(2)
+                    .filter_map(|c| {
+                        let it = items.iter().find(|i| i.hash == c[0] && i.url_key == c[1])?;
+                        Some((c[0].clone(), c[1].clone(), it.size))
+                    })
+                    .collect();
+                Some(ReportOutcome { accepted, grants })
             }
             #[cfg(test)]
             ClientHashStore::Memory(m) => m.report(cfg, ip, &bucket, items),
@@ -398,13 +472,32 @@ pub(crate) mod mem {
     use std::collections::{HashMap, HashSet};
     use std::sync::Mutex;
 
-    #[derive(Default)]
     pub struct MemStore {
+        pub max_pairs: usize,
+        pub max_urls: usize,
+        pub pairs: Mutex<HashSet<String>>,
+        pub urls: Mutex<HashSet<String>>,
         pub known: Mutex<HashSet<String>>,
         pub reporters: Mutex<HashMap<(String, String), HashSet<String>>>,
         pub claims: Mutex<HashSet<String>>,
         pub tickets: Mutex<HashMap<IpAddr, u32>>,
         pub staged: Mutex<HashMap<String, Vec<u8>>>,
+    }
+
+    impl Default for MemStore {
+        fn default() -> Self {
+            Self {
+                max_pairs: MAX_PAIRS,
+                max_urls: MAX_URL_KEYS,
+                pairs: Mutex::default(),
+                urls: Mutex::default(),
+                known: Mutex::default(),
+                reporters: Mutex::default(),
+                claims: Mutex::default(),
+                tickets: Mutex::default(),
+                staged: Mutex::default(),
+            }
+        }
     }
 
     impl MemStore {
@@ -414,9 +507,25 @@ pub(crate) mod mem {
             ip: IpAddr,
             bucket: &str,
             items: &[ReportItem],
-        ) -> Option<Vec<Grant>> {
-            let mut out = Vec::new();
+        ) -> Option<ReportOutcome> {
+            let mut out = ReportOutcome::default();
             for it in items {
+                let pair = format!("{}:{}", it.hash, it.url_key);
+                {
+                    let mut pairs = self.pairs.lock().unwrap();
+                    let mut urls = self.urls.lock().unwrap();
+                    if !pairs.contains(&pair) {
+                        let new_url = !urls.contains(&it.url_key);
+                        if pairs.len() >= self.max_pairs || (new_url && urls.len() >= self.max_urls)
+                        {
+                            out.accepted.push(false);
+                            continue;
+                        }
+                        pairs.insert(pair);
+                        urls.insert(it.url_key.clone());
+                    }
+                }
+                out.accepted.push(true);
                 let count = {
                     let mut reps = self.reporters.lock().unwrap();
                     let set = reps
@@ -439,7 +548,8 @@ pub(crate) mod mem {
                 }
                 if self.claims.lock().unwrap().insert(it.hash.clone()) {
                     *used += 1;
-                    out.push((it.hash.clone(), it.url_key.clone(), it.size));
+                    out.grants
+                        .push((it.hash.clone(), it.url_key.clone(), it.size));
                 }
             }
             Some(out)
@@ -492,6 +602,12 @@ mod tests {
         let q = parse_query_body(body.as_bytes()).unwrap();
         assert_eq!(q.items.len(), 1);
         assert_eq!(q.items[0].url_key, url_key("https://cdn.example/a.js"));
+        assert_eq!(q.submitted, 5);
+        let outcome = ReportOutcome {
+            accepted: vec![true],
+            grants: vec![],
+        };
+        assert_eq!(outcome.ack(&q.items, q.submitted), "10000");
     }
 
     #[test]
