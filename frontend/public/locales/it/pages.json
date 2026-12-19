@@ -2655,7 +2655,15 @@
       "confirmRemove": "Rimuovere questo script dall'inventario?",
       "lastChecked": "Ultimo controllo:",
       "notYetChecked": "Non ancora controllato",
-      "hashError": "Errore"
+      "hashError": "Errore",
+      "colClientHash": "Hash client",
+      "statusMismatch": "Discrepanza",
+      "statusMismatchTitle": "I browser ricevono un contenuto diverso da quello scaricato dal server",
+      "statusUnverified": "Non verificato",
+      "statusUnverifiedTitle": "La baseline deriva da segnalazioni corroborate dei browser; il server non è riuscito a scaricare questa risorsa",
+      "clientHashAt": "Corroborato dai browser il {{at}}",
+      "viewClientContent": "Visualizza contenuto caricato dai browser (non attendibile)",
+      "untrustedBanner": "NON ATTENDIBILE: caricato dai browser dei visitatori e mai scaricato dalla piattaforma. Trattare come dati potenzialmente manipolati."
     },
     "reports": {
       "title": "Rapporti di violazione CSP",
@@ -2706,7 +2714,18 @@
       "beaconContentTypes": "Tipi di Contenuto (separati da virgola)",
       "beaconContentTypesHelp": "Iniettare solo in risposte con questi prefissi di content-type. Predefinito: text/html",
       "beaconPathPatterns": "Modelli di Percorso (separati da virgola)",
-      "beaconPathPatternsHelp": "Iniettare solo in pagine il cui percorso URL inizia con uno di questi prefissi. Vuoto = tutti i percorsi."
+      "beaconPathPatternsHelp": "Iniettare solo in pagine il cui percorso URL inizia con uno di questi prefissi. Vuoto = tutti i percorsi.",
+      "clientHash": "Hashing delle risorse lato client",
+      "clientHashHelp": "Il beacon rilegge dalla cache del browser gli script e i fogli di stile caricati, ne calcola l'hash e segnala solo gli hash non ancora segnalati oggi. Le segnalazioni richiedono un ID Beacon Trust valido e un hash è attendibile solo quando un numero sufficiente di reti distinte concorda. Integra il rilevamento delle modifiche lato server per le risorse che la piattaforma non può scaricare.",
+      "clientHashRequiresTrust": "Richiede Inventory Beacon e Beacon Trust.",
+      "clientHashSamplePercent": "Campione (% delle visualizzazioni)",
+      "clientHashSamplePercentHelp": "Quota di visualizzazioni di pagina che eseguono l'hashing. Ogni browser ricalcola l'hash di una risorsa al massimo una volta al giorno.",
+      "clientUploadMaxBytes": "Dimensione max. caricamento (byte)",
+      "clientUploadMaxBytesHelp": "Risorsa più grande che un browser può caricare quando la piattaforma richiede il contenuto. 0 = solo hash. Max 2 MiB.",
+      "clientMinReporters": "Min. reti segnalanti distinte",
+      "clientMinReportersHelp": "Un hash client è attendibile solo dopo essere stato segnalato da questo numero di reti distinte (IPv4 /24, IPv6 /48). Minimo 2.",
+      "clientTicketsPerIp": "Autorizzazioni di caricamento per IP all'ora",
+      "clientTicketsPerIpHelp": "Limita quanti caricamenti possono essere richiesti a un singolo IP."
     }
   },
   "toaster": {

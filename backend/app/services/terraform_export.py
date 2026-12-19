@@ -418,6 +418,11 @@ SKIP_SETTING_KEYS: set[str] = {
     "page_protect_beacon_path_patterns",
     "page_protect_beacon_backend_ids",
     "page_protect_auto_prune_stale_days",
+    "page_protect_client_hash_enabled",
+    "page_protect_client_hash_sample_percent",
+    "page_protect_client_upload_max_bytes",
+    "page_protect_client_min_reporters",
+    "page_protect_client_tickets_per_ip_per_hour",
     # Runtime state: auto-disabled rule IDs (set when ja4/req_fp toggled off)
     "ja4_auto_disabled_rule_ids",
     "ja4_risk_auto_disabled_rule_ids",

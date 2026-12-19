@@ -3120,7 +3120,15 @@
       "confirmRemove": "Remove this script from inventory?",
       "lastChecked": "Last checked:",
       "notYetChecked": "Not yet checked",
-      "hashError": "Error"
+      "hashError": "Error",
+      "colClientHash": "Client Hash",
+      "statusMismatch": "Mismatch",
+      "statusMismatchTitle": "Browsers receive different content than the server-side fetch",
+      "statusUnverified": "Unverified",
+      "statusUnverifiedTitle": "Baseline comes from corroborated browser reports; the server could not fetch this asset",
+      "clientHashAt": "Corroborated by browsers at {{at}}",
+      "viewClientContent": "View browser-uploaded content (untrusted)",
+      "untrustedBanner": "UNTRUSTED: uploaded by visitors' browsers and never fetched by the platform. Treat as attacker-influenced data."
     },
     "reports": {
       "title": "CSP Violation Reports",
@@ -3171,7 +3179,18 @@
       "beaconContentTypes": "Content Types (comma-sep)",
       "beaconContentTypesHelp": "Only inject into responses with these content-type prefixes. Default: text/html",
       "beaconPathPatterns": "Path Patterns (comma-sep)",
-      "beaconPathPatternsHelp": "Only inject into pages whose URL path starts with one of these prefixes. Empty = all paths."
+      "beaconPathPatternsHelp": "Only inject into pages whose URL path starts with one of these prefixes. Empty = all paths.",
+      "clientHash": "Client-Side Asset Hashing",
+      "clientHashHelp": "The beacon re-reads loaded scripts and stylesheets from the browser cache, hashes them, and reports only hashes it has not reported today. Reports need a valid Beacon Trust ID, and a hash is trusted only after enough distinct networks agree. Complements server-side change detection for assets the platform cannot fetch.",
+      "clientHashRequiresTrust": "Requires the Inventory Beacon and Beacon Trust.",
+      "clientHashSamplePercent": "Sample (% of page views)",
+      "clientHashSamplePercentHelp": "Share of page views that run hashing. Each browser re-hashes an asset at most once a day.",
+      "clientUploadMaxBytes": "Max upload size (bytes)",
+      "clientUploadMaxBytesHelp": "Largest asset a browser may upload when the platform asks for content. 0 = hashes only. Max 2 MiB.",
+      "clientMinReporters": "Min distinct reporter networks",
+      "clientMinReportersHelp": "A client hash is trusted only after this many distinct networks (IPv4 /24, IPv6 /48) report it. Minimum 2.",
+      "clientTicketsPerIp": "Upload grants per IP per hour",
+      "clientTicketsPerIpHelp": "Caps how many uploads a single IP can be asked for."
     }
   },
   "toaster": {

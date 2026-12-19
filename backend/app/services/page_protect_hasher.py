@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 
 from ..core.config import get_settings
 from ..core.database import SessionLocal
-from ..models.models import PageProtectScript
+from ..models.models import PageProtectAssetContent, PageProtectHashObservation, PageProtectScript
 from .page_protect import get_page_protect_settings
 from .page_protect_fetch import (
     MAX_HASH_BODY_BYTES,
@@ -43,6 +43,7 @@ class FetchResult:
     hash: str
     content: str | None
     content_type: str | None
+    size: int = 0
 
 
 # Content types we are willing to store as text for AI/manual analysis.
@@ -152,6 +153,7 @@ def _digest_and_preview(body: bytes, headers) -> FetchResult | None:
         hash=content_hash,
         content=text,
         content_type=headers.get("content-type"),
+        size=len(body),
     )
 
 
@@ -340,8 +342,88 @@ def check_script(db: Session, script: PageProtectScript) -> str | None:
         script.hash_checked_at = now
         if script.content is None and text is not None:
             script.content = text
+    if script.client_hash == new_hash:
+        script.client_hash_mismatch = False
+    _store_server_content(db, script, result, now)
     db.flush()
     return new_hash
+
+
+def _store_server_content(
+    db: Session, script: PageProtectScript, result: FetchResult, now: datetime
+) -> None:
+    """Keep server-fetched content content-addressed and tell the agent it is known.
+
+    A client-uploaded row for the same hash is promoted to ``server`` since the
+    platform has now fetched identical bytes itself.
+    """
+    from .page_protect_ingest import mark_known
+
+    row = db.get(PageProtectAssetContent, result.hash)
+    content_type = result.content_type if isinstance(result.content_type, str) else None
+    if row is None:
+        db.add(
+            PageProtectAssetContent(
+                hash=result.hash,
+                content=result.content,
+                size=result.size,
+                content_type=(content_type or "")[:128] or None,
+                source="server",
+                url=script.url,
+                created_at=now,
+            )
+        )
+    elif row.source != "server":
+        row.source = "server"
+    mark_known(result.hash)
+
+
+def server_fetch_ok(script: PageProtectScript) -> bool:
+    """True when the most recent server-side check succeeded."""
+    if script.last_hash_at is None:
+        return False
+    return script.hash_checked_at is None or script.last_hash_at >= script.hash_checked_at
+
+
+def apply_client_hash(
+    db: Session, script: PageProtectScript, content_hash: str, now: datetime | None = None
+) -> None:
+    """Apply a corroborated client-reported hash to a script.
+
+    When the server can fetch the asset, the server hash stays the baseline;
+    a disagreeing client hash first triggers an immediate re-fetch (to absorb
+    a deployment the hasher has not seen yet) and only flags
+    ``client_hash_mismatch`` if the server still sees different bytes. When
+    the server cannot fetch the asset, the corroborated client hash drives
+    the baseline and change detection instead.
+    """
+    now = now or datetime.now(UTC).replace(tzinfo=None)
+    script.client_hash = content_hash
+    script.client_hash_at = now
+
+    if server_fetch_ok(script):
+        if script.last_hash == content_hash:
+            script.client_hash_mismatch = False
+            db.flush()
+            return
+        if get_page_protect_settings(db).get("change_detection_enabled", False):
+            check_script(db, script)
+        if server_fetch_ok(script):
+            script.client_hash_mismatch = script.last_hash != content_hash
+            db.flush()
+            return
+
+    script.client_hash_mismatch = False
+    if script.first_hash is None:
+        script.first_hash = content_hash
+        script.first_hash_at = now
+        script.last_hash = content_hash
+        script.hash_changed = False
+    elif script.last_hash != content_hash:
+        script.last_hash = content_hash
+        script.hash_changed = True
+        logger.info("Code change detected for script %s (client-corroborated)", script.url)
+    db.flush()
 
 
 def reset_script_hash(db: Session, script: PageProtectScript) -> None:
@@ -351,6 +433,8 @@ def reset_script_hash(db: Session, script: PageProtectScript) -> None:
     asset's content — the user resets the hash so the change isn't flagged as a
     supply-chain alert. The next ``check_script`` call will set ``first_hash``
     and ``last_hash`` to the current content hash with ``hash_changed=False``.
+    Client corroboration is reset too, so the next client report re-applies
+    its hash against the fresh baseline.
     """
     script.first_hash = None
     script.first_hash_at = None
@@ -358,6 +442,12 @@ def reset_script_hash(db: Session, script: PageProtectScript) -> None:
     script.last_hash_at = None
     script.hash_checked_at = None
     script.hash_changed = False
+    script.client_hash = None
+    script.client_hash_at = None
+    script.client_hash_mismatch = False
+    db.query(PageProtectHashObservation).filter(
+        PageProtectHashObservation.script_id == script.id
+    ).update({PageProtectHashObservation.corroborated_at: None}, synchronize_session=False)
     db.flush()
 
 

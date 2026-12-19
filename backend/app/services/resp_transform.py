@@ -205,7 +205,7 @@ def _build_resp_transform_configs(db: Session) -> dict[str, dict]:
     ``generate_resp_transform_file_contents`` (config-status comparison) so the
     two never drift.
     """
-    from .page_protect import build_beacon_rule, get_beacon_settings
+    from .page_protect import beacon_js_for, build_beacon_rule, get_beacon_settings
 
     backends = db.query(Backend).all()
     transforms = db.query(ResponseTransform).order_by(ResponseTransform.priority).all()
@@ -219,7 +219,7 @@ def _build_resp_transform_configs(db: Session) -> dict[str, dict]:
     beacon_backend_ids = beacon.get("backend_ids") or []
     beacon_rule = None
     if beacon_enabled:
-        beacon_rule = build_beacon_rule(beacon, beacon["beacon_script_path"])
+        beacon_rule = build_beacon_rule(beacon, beacon["beacon_script_path"], beacon_js_for(db))
 
     configs: dict[str, dict] = {}
     for backend in backends:

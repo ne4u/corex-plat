@@ -27,9 +27,10 @@ use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
 use xngin_rs::{Request, Verdict};
 
+use super::client_hash::{self, ClientHashStore, StageResult};
 use super::rules;
 use crate::config::PageProtectCfg;
-use crate::modules::state::SharedState;
+use crate::modules::state::{SharedState, ValkeyClient};
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -119,6 +120,7 @@ pub struct PageProtect {
     cfg: PageProtectCfg,
     state: Arc<PageProtectState>,
     shared: Option<SharedState>,
+    client_store: Option<ClientHashStore>,
 }
 
 impl PageProtect {
@@ -131,7 +133,135 @@ impl PageProtect {
         state: Arc<PageProtectState>,
         shared: Option<SharedState>,
     ) -> Self {
-        Self { cfg, state, shared }
+        Self {
+            cfg,
+            state,
+            shared,
+            client_store: None,
+        }
+    }
+
+    /// Client-side hashing needs a Valkey topology; without one its
+    /// endpoints fail closed.
+    pub fn with_valkey(mut self, valkey: Option<Arc<ValkeyClient>>) -> Self {
+        self.client_store = valkey.map(ClientHashStore::Valkey);
+        self
+    }
+
+    fn client_hash_on(&self) -> bool {
+        self.trust_enabled()
+            && self.cfg.client_hash.enabled
+            && !self.cfg.beacon.signing_key.is_empty()
+    }
+
+    fn is_client_hash_path(&self, path: &str) -> bool {
+        let ch = &self.cfg.client_hash;
+        self.client_hash_on()
+            && ((!ch.query_path.is_empty() && path == ch.query_path)
+                || (!ch.upload_path.is_empty() && path == ch.upload_path))
+    }
+
+    /// Hash-report and upload endpoints. Answers with a full verdict:
+    /// allow (nginx's sink serves the 204) carrying `x-cx-want`, or a deny
+    /// for malformed / unauthenticated uploads.
+    pub async fn client_hash_intercept(&self, req: &Request) -> Option<Verdict> {
+        if !self.cfg.enabled || !self.client_hash_on() {
+            return None;
+        }
+        let path = rules::uri_path(req).unwrap_or_default();
+        let ch = &self.cfg.client_hash;
+        if !ch.query_path.is_empty() && path == ch.query_path {
+            return Some(self.client_hash_query(req).await);
+        }
+        if !ch.upload_path.is_empty() && path == ch.upload_path {
+            return Some(self.client_hash_upload(req).await);
+        }
+        None
+    }
+
+    async fn client_hash_query(&self, req: &Request) -> Verdict {
+        let mut v = Verdict::allow();
+        if req.body_truncated {
+            return Verdict::deny(413, "page_protect: report too large");
+        }
+        let Some(body) = client_hash::parse_query_body(&req.body) else {
+            return Verdict::deny(400, "page_protect: malformed hash report");
+        };
+        let Some(src) = rules::src_ip(req) else {
+            return v;
+        };
+        let ua = rules::header_last(req, "user-agent").unwrap_or_default();
+        // Expired / foreign cxids are answered quietly (no want list) so a
+        // slow page does not surface as a client error.
+        if body.items.is_empty() || !self.verify_cxid(&body.cxid, &body.proof, src, &ua) {
+            return v;
+        }
+        let Some(store) = &self.client_store else {
+            return v;
+        };
+        let Some(grants) = store.report(&self.cfg.client_hash, src, &body.items).await else {
+            return v;
+        };
+        if !grants.is_empty() {
+            let now = client_hash::now_secs();
+            let tickets: Vec<String> = grants
+                .iter()
+                .map(|g| client_hash::mint_ticket(&self.cfg.beacon.signing_key, g, src, now))
+                .collect();
+            v.res_set_headers
+                .push((client_hash::WANT_HEADER.into(), tickets.join(",")));
+        }
+        v
+    }
+
+    async fn client_hash_upload(&self, req: &Request) -> Verdict {
+        let ch = &self.cfg.client_hash;
+        if ch.upload_max_bytes == 0 {
+            return Verdict::deny(403, "page_protect: uploads disabled");
+        }
+        let Some(store) = &self.client_store else {
+            return Verdict::deny(403, "page_protect: upload store unavailable");
+        };
+        let Some(src) = rules::src_ip(req) else {
+            return Verdict::deny(403, "page_protect: no source ip");
+        };
+        let Some(token) = rules::header_last(req, client_hash::TICKET_HEADER) else {
+            return Verdict::deny(403, "page_protect: missing upload ticket");
+        };
+        let Some(claims) = client_hash::verify_ticket(
+            &self.cfg.beacon.signing_key,
+            &token,
+            src,
+            client_hash::now_secs(),
+        ) else {
+            return Verdict::deny(403, "page_protect: invalid upload ticket");
+        };
+        if req.body_truncated
+            || claims.size > ch.upload_max_bytes
+            || req.body.len() as u64 != claims.size
+        {
+            return Verdict::deny(413, "page_protect: upload size mismatch");
+        }
+        if client_hash::sha256_hex(&req.body) != claims.hash {
+            return Verdict::deny(400, "page_protect: upload hash mismatch");
+        }
+        let meta = serde_json::json!({
+            "h": claims.hash,
+            "uk": claims.url_key,
+            "ip": src.to_string(),
+            "ts": client_hash::now_secs(),
+            "ct": client_hash::sanitize_content_type(
+                rules::header_last(req, client_hash::CONTENT_TYPE_HEADER)
+            ),
+        })
+        .to_string();
+        match store.stage_upload(&claims.hash, &meta, &req.body).await {
+            StageResult::Staged | StageResult::Duplicate => Verdict::allow(),
+            StageResult::QueueFull => Verdict::deny(503, "page_protect: upload queue full"),
+            StageResult::Unavailable => {
+                Verdict::deny(503, "page_protect: upload store unavailable")
+            }
+        }
     }
 
     pub fn enabled(&self) -> bool {
@@ -184,7 +314,8 @@ impl PageProtect {
             let body = String::from_utf8_lossy(&req.body).into_owned();
             let vars = vec![("asset_beacon".into(), truncate_capture(&body))];
             if self.cfg.beacon.trust_enabled {
-                if let (Some(cxid), Some(proof)) = (body_field(&body, "cxid"), body_field(&body, "proof"))
+                if let (Some(cxid), Some(proof)) =
+                    (body_field(&body, "cxid"), body_field(&body, "proof"))
                 {
                     if let Some(src) = rules::src_ip(req) {
                         let ua = rules::header_last(req, "user-agent").unwrap_or_default();
@@ -212,7 +343,8 @@ impl PageProtect {
             return true;
         }
         let path = rules::uri_path(req).unwrap_or_default();
-        (!self.cfg.report_path.is_empty() && path == self.cfg.report_path)
+        self.is_client_hash_path(&path)
+            || (!self.cfg.report_path.is_empty() && path == self.cfg.report_path)
             || (self.cfg.beacon.enabled
                 && !self.cfg.beacon.beacon_path.is_empty()
                 && path == self.cfg.beacon.beacon_path)
@@ -381,7 +513,9 @@ impl PageProtect {
             .iter()
             .filter_map(|e| {
                 let rem = e.value().deadline.checked_duration_since(now)?;
-                let age = now.saturating_duration_since(e.value().granted_at).as_secs();
+                let age = now
+                    .saturating_duration_since(e.value().granted_at)
+                    .as_secs();
                 Some((*e.key(), rem.as_secs(), age))
             })
             .collect();
@@ -401,19 +535,13 @@ impl PageProtect {
 
     /// Restore trusted IPs with per-entry remaining TTLs (no granted age).
     pub fn seed_trusted_with_ttl(&self, entries: &[(IpAddr, Duration)]) -> usize {
-        let mapped: Vec<_> = entries
-            .iter()
-            .map(|(ip, ttl)| (*ip, *ttl, None))
-            .collect();
+        let mapped: Vec<_> = entries.iter().map(|(ip, ttl)| (*ip, *ttl, None)).collect();
         self.seed_trusted_entries(&mapped)
     }
 
     /// Restore trusted IPs with remaining TTL and optional granted age so
     /// absolute max age survives Valkey re-seed.
-    pub fn seed_trusted_entries(
-        &self,
-        entries: &[(IpAddr, Duration, Option<Duration>)],
-    ) -> usize {
+    pub fn seed_trusted_entries(&self, entries: &[(IpAddr, Duration, Option<Duration>)]) -> usize {
         let mut n = 0;
         for (ip, ttl, age) in entries {
             if ttl.is_zero() {
@@ -538,14 +666,7 @@ fn verify_signed_cxid(
     constant_time_eq(mac, &expected)
 }
 
-fn cxid_mac(
-    key: &str,
-    ts: u64,
-    ip: &str,
-    ua_hash: &str,
-    epoch: u64,
-    nonce: &[u8; 8],
-) -> [u8; 16] {
+fn cxid_mac(key: &str, ts: u64, ip: &str, ua_hash: &str, epoch: u64, nonce: &[u8; 8]) -> [u8; 16] {
     let mut mac = HmacSha256::new_from_slice(key.as_bytes())
         .unwrap_or_else(|_| HmacSha256::new_from_slice(&[0u8; 32]).expect("hmac"));
     mac.update(b"v1|");
@@ -569,11 +690,14 @@ fn ua_hash(ua: &str) -> String {
     digest.iter().take(8).map(|b| format!("{b:02x}")).collect()
 }
 
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
-    a.iter().zip(b.iter()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+    a.iter()
+        .zip(b.iter())
+        .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+        == 0
 }
 
 #[cfg(test)]
@@ -609,7 +733,66 @@ mod tests {
                 header: "x-corex-internal".into(),
             },
             policies,
+            client_hash: crate::config::ClientHashCfg {
+                enabled: true,
+                query_path: "/_cx-assets/q".into(),
+                upload_path: "/_cx-assets/c".into(),
+                upload_max_bytes: 1024,
+                min_reporters: 3,
+                tickets_per_ip_per_hour: 5,
+                queries_per_ip_per_hour: 100,
+            },
         })
+    }
+
+    fn pp_mem() -> (PageProtect, Arc<client_hash::mem::MemStore>) {
+        let mem = Arc::new(client_hash::mem::MemStore::default());
+        let mut p = pp(vec![]);
+        p.client_store = Some(ClientHashStore::Memory(mem.clone()));
+        (p, mem)
+    }
+
+    const UA: &str = "Mozilla/5.0";
+
+    async fn cxid_for(p: &PageProtect, ip: [u8; 4]) -> (String, String) {
+        let mut vars = vec![];
+        let mut html = with_ip(req("/"), ip[0], ip[1], ip[2], ip[3]);
+        html.fields
+            .insert("method".into(), Value::Str("GET".into()));
+        html.headers.insert("user-agent".into(), vec![UA.into()]);
+        p.annotate(&html, &mut vars).await;
+        let cxid = vars.iter().find(|(k, _)| k == "cxid").unwrap().1.clone();
+        let proof = format!("p1.{}", proof_hash(&cxid));
+        (cxid, proof)
+    }
+
+    async fn report(p: &PageProtect, ip: [u8; 4], url: &str, body: &[u8]) -> Verdict {
+        let (cxid, proof) = cxid_for(p, ip).await;
+        let mut r = with_ip(req("/_cx-assets/q"), ip[0], ip[1], ip[2], ip[3]);
+        r.headers.insert("user-agent".into(), vec![UA.into()]);
+        r.body = serde_json::json!({
+            "cxid": cxid,
+            "proof": proof,
+            "items": [{"u": url, "h": client_hash::sha256_hex(body), "n": body.len()}],
+        })
+        .to_string()
+        .into_bytes();
+        p.client_hash_intercept(&r).await.unwrap()
+    }
+
+    fn want(v: &Verdict) -> Option<String> {
+        v.res_set_headers
+            .iter()
+            .find(|(k, _)| k == client_hash::WANT_HEADER)
+            .map(|(_, v)| v.clone())
+    }
+
+    fn upload_req(ip: [u8; 4], ticket: &str, body: &[u8]) -> Request {
+        let mut r = with_ip(req("/_cx-assets/c"), ip[0], ip[1], ip[2], ip[3]);
+        r.headers
+            .insert(client_hash::TICKET_HEADER.into(), vec![ticket.into()]);
+        r.body = body.to_vec();
+        r
     }
 
     fn with_ip(mut r: Request, a: u8, b: u8, c: u8, d: u8) -> Request {
@@ -729,7 +912,8 @@ mod tests {
         // the get_mut guard was still live, deadlocking the worker.
         let p = pp(vec![]);
         let ip: IpAddr = "1.2.3.4".parse().unwrap();
-        p.state.insert_trusted_with_ttl(ip, Duration::from_millis(1));
+        p.state
+            .insert_trusted_with_ttl(ip, Duration::from_millis(1));
         std::thread::sleep(Duration::from_millis(10));
         let r = with_ip(req("/"), 1, 2, 3, 4);
         assert!(!p.is_trusted(&r));
@@ -740,11 +924,14 @@ mod tests {
     fn hydration_never_shortens_newer_local_trust() {
         let p = pp(vec![]);
         let ip: IpAddr = "1.2.3.4".parse().unwrap();
-        p.state.insert_trusted_with_ttl(ip, Duration::from_secs(900));
+        p.state
+            .insert_trusted_with_ttl(ip, Duration::from_secs(900));
         let full = p.state.trusted.get(&ip).unwrap().deadline;
-        p.state.insert_trusted_with_ttl(ip, Duration::from_secs(100));
+        p.state
+            .insert_trusted_with_ttl(ip, Duration::from_secs(100));
         assert_eq!(p.state.trusted.get(&ip).unwrap().deadline, full);
-        p.state.insert_trusted_with_ttl(ip, Duration::from_secs(1200));
+        p.state
+            .insert_trusted_with_ttl(ip, Duration::from_secs(1200));
         assert!(p.state.trusted.get(&ip).unwrap().deadline > full);
     }
 
@@ -752,7 +939,8 @@ mod tests {
     fn trusted_hit_renews_central_estimate_in_dense_traffic() {
         let p = pp(vec![]);
         let ip: IpAddr = "1.2.3.4".parse().unwrap();
-        p.state.insert_trusted_with_ttl(ip, Duration::from_secs(900));
+        p.state
+            .insert_trusted_with_ttl(ip, Duration::from_secs(900));
         let before = p.state.trusted.get(&ip).unwrap().central_est;
         if let Some(mut e) = p.state.trusted.get_mut(&ip) {
             e.central_est = Instant::now() + Duration::from_secs(100);
@@ -769,7 +957,8 @@ mod tests {
     fn trusted_hit_skips_central_renewal_when_covered() {
         let p = pp(vec![]);
         let ip: IpAddr = "1.2.3.4".parse().unwrap();
-        p.state.insert_trusted_with_ttl(ip, Duration::from_secs(900));
+        p.state
+            .insert_trusted_with_ttl(ip, Duration::from_secs(900));
         let est = p.state.trusted.get(&ip).unwrap().central_est;
         let r = with_ip(req("/"), 1, 2, 3, 4);
         assert!(p.is_trusted(&r));
@@ -781,7 +970,8 @@ mod tests {
         let mut p = pp(vec![]);
         p.cfg.beacon.trust_absolute_max_secs = 1;
         let ip: IpAddr = "1.2.3.4".parse().unwrap();
-        p.state.insert_trusted_with_ttl(ip, Duration::from_secs(900));
+        p.state
+            .insert_trusted_with_ttl(ip, Duration::from_secs(900));
         // Backdate granted_at past absolute max.
         if let Some(mut e) = p.state.trusted.get_mut(&ip) {
             e.granted_at = Instant::now() - Duration::from_secs(2);
@@ -796,8 +986,7 @@ mod tests {
         let p = pp(vec![]);
         let mut vars = vec![];
         let mut r = with_ip(req("/api"), 1, 2, 3, 4);
-        r.fields
-            .insert("method".into(), Value::Str("GET".into()));
+        r.fields.insert("method".into(), Value::Str("GET".into()));
         r.headers
             .insert("accept".into(), vec!["application/json".into()]);
         p.annotate(&r, &mut vars).await;
@@ -824,7 +1013,10 @@ mod tests {
             .insert("user-agent".into(), vec!["Mozilla/5.0".into()]);
         r.body = format!("{{\"cxid\":\"{cxid}\",\"proof\":\"{proof}\"}}").into_bytes();
         assert!(p.on_request(&r).await.is_some());
-        assert!(!p.is_trusted(&r), "cleared epoch must reject pre-clear cxids");
+        assert!(
+            !p.is_trusted(&r),
+            "cleared epoch must reject pre-clear cxids"
+        );
     }
 
     #[test]
@@ -843,6 +1035,131 @@ mod tests {
         let out = truncate_capture(&s);
         assert!(out.len() <= MAX_CAPTURE_BODY_BYTES);
         assert!(out.is_char_boundary(out.len()));
+    }
+
+    #[tokio::test]
+    async fn client_hash_wants_only_after_distinct_networks_corroborate() {
+        let (p, mem) = pp_mem();
+        let url = "https://cdn.example/lib.js";
+        let body = b"console.log(1)";
+        assert!(want(&report(&p, [203, 0, 113, 1], url, body).await).is_none());
+        // Same /24 does not add a reporter.
+        assert!(want(&report(&p, [203, 0, 113, 2], url, body).await).is_none());
+        assert!(want(&report(&p, [198, 51, 100, 1], url, body).await).is_none());
+        let v = report(&p, [192, 0, 2, 1], url, body).await;
+        let ticket = want(&v).expect("third network earns a ticket");
+        assert!(ticket.starts_with(&client_hash::sha256_hex(body)));
+        // The claim is held: another network gets no second ticket.
+        assert!(want(&report(&p, [100, 64, 0, 1], url, body).await).is_none());
+
+        let v = p
+            .client_hash_intercept(&upload_req([192, 0, 2, 1], &ticket, body))
+            .await
+            .unwrap();
+        assert_eq!(v.action, "allow");
+        assert!(mem
+            .staged
+            .lock()
+            .unwrap()
+            .contains_key(&client_hash::sha256_hex(body)));
+    }
+
+    #[tokio::test]
+    async fn client_hash_known_or_oversized_never_wanted() {
+        let (p, mem) = pp_mem();
+        let body = b"known";
+        mem.known
+            .lock()
+            .unwrap()
+            .insert(client_hash::sha256_hex(body));
+        let big = vec![b'x'; 2048];
+        for ip in [[1, 1, 1, 1], [2, 2, 2, 2], [3, 3, 3, 3], [4, 4, 4, 4]] {
+            assert!(want(&report(&p, ip, "https://a.example/k.js", body).await).is_none());
+            assert!(want(&report(&p, ip, "https://a.example/big.js", &big).await).is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn client_hash_rejects_unverified_reports() {
+        let (p, mem) = pp_mem();
+        let mut r = with_ip(req("/_cx-assets/q"), 1, 2, 3, 4);
+        r.headers.insert("user-agent".into(), vec![UA.into()]);
+        r.body = serde_json::json!({
+            "cxid": "v1.forged",
+            "proof": "p1.0",
+            "items": [{"u": "https://a.example/x.js", "h": "a".repeat(64), "n": 3}],
+        })
+        .to_string()
+        .into_bytes();
+        let v = p.client_hash_intercept(&r).await.unwrap();
+        assert_eq!(v.action, "allow");
+        assert!(want(&v).is_none());
+        assert!(
+            mem.reporters.lock().unwrap().is_empty(),
+            "forged cxid must not count"
+        );
+
+        r.body = b"not json".to_vec();
+        assert_eq!(p.client_hash_intercept(&r).await.unwrap().status, Some(400));
+    }
+
+    #[tokio::test]
+    async fn client_hash_upload_enforces_ticket_hash_size_and_ip() {
+        let (p, mem) = pp_mem();
+        let body = b"payload-bytes";
+        let grant = (
+            client_hash::sha256_hex(body),
+            client_hash::url_key("https://a/x.js"),
+            body.len() as u64,
+        );
+        let ip = [10, 0, 0, 1];
+        let src: IpAddr = "10.0.0.1".parse().unwrap();
+        let ticket = client_hash::mint_ticket(
+            &p.cfg.beacon.signing_key,
+            &grant,
+            src,
+            client_hash::now_secs(),
+        );
+        let status = |v: Verdict| v.status;
+
+        let v = p
+            .client_hash_intercept(&upload_req([10, 0, 0, 2], &ticket, body))
+            .await
+            .unwrap();
+        assert_eq!(status(v), Some(403), "ticket is IP-bound");
+        let v = p
+            .client_hash_intercept(&upload_req(ip, &ticket, b"payload-bytez"))
+            .await
+            .unwrap();
+        assert_eq!(status(v), Some(400), "body must match the hash");
+        let v = p
+            .client_hash_intercept(&upload_req(ip, &ticket, b"short"))
+            .await
+            .unwrap();
+        assert_eq!(status(v), Some(413), "body must match the size");
+        let v = p
+            .client_hash_intercept(&upload_req(ip, "garbage", body))
+            .await
+            .unwrap();
+        assert_eq!(status(v), Some(403));
+        assert!(mem.staged.lock().unwrap().is_empty());
+
+        let v = p
+            .client_hash_intercept(&upload_req(ip, &ticket, body))
+            .await
+            .unwrap();
+        assert_eq!(v.action, "allow");
+        assert_eq!(mem.staged.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn client_hash_fails_closed_without_store_or_trust() {
+        let mut p = pp(vec![]);
+        let r = upload_req([1, 1, 1, 1], "t", b"x");
+        assert_eq!(p.client_hash_intercept(&r).await.unwrap().status, Some(403));
+        p.cfg.beacon.trust_enabled = false;
+        assert!(p.client_hash_intercept(&r).await.is_none());
+        assert!(!p.matches_intercept(&r));
     }
 
     #[test]

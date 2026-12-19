@@ -2655,7 +2655,15 @@
       "confirmRemove": "このスクリプトをインベントリから削除しますか?",
       "lastChecked": "最終チェック:",
       "notYetChecked": "まだチェックされていません",
-      "hashError": "エラー"
+      "hashError": "エラー",
+      "colClientHash": "クライアントハッシュ",
+      "statusMismatch": "不一致",
+      "statusMismatchTitle": "ブラウザがサーバー側の取得とは異なるコンテンツを受け取っています",
+      "statusUnverified": "未検証",
+      "statusUnverifiedTitle": "ベースラインは裏付けのあるブラウザ報告に基づいています。サーバーはこのアセットを取得できませんでした",
+      "clientHashAt": "{{at}} にブラウザにより裏付け",
+      "viewClientContent": "ブラウザがアップロードしたコンテンツを表示（信頼されていません）",
+      "untrustedBanner": "信頼されていません: 訪問者のブラウザがアップロードしたもので、プラットフォームは一度も取得していません。攻撃者の影響を受けたデータとして扱ってください。"
     },
     "reports": {
       "title": "CSP違反レポート",
@@ -2706,7 +2714,18 @@
       "beaconContentTypes": "コンテンツタイプ（カンマ区切り）",
       "beaconContentTypesHelp": "これらのcontent-typeプレフィックスを持つレスポンスにのみ注入します。デフォルト：text/html",
       "beaconPathPatterns": "パスパターン（カンマ区切り）",
-      "beaconPathPatternsHelp": "URLパスがこれらのプレフィックスのいずれかで始まるページにのみ注入します。空 = すべてのパス。"
+      "beaconPathPatternsHelp": "URLパスがこれらのプレフィックスのいずれかで始まるページにのみ注入します。空 = すべてのパス。",
+      "clientHash": "クライアント側アセットハッシュ",
+      "clientHashHelp": "ビーコンが読み込み済みのスクリプトとスタイルシートをブラウザキャッシュから再読み込みしてハッシュ化し、当日まだ報告していないハッシュのみを報告します。報告には有効な Beacon Trust ID が必要で、十分な数の異なるネットワークが一致した場合にのみハッシュが信頼されます。プラットフォームが取得できないアセットについて、サーバー側の変更検知を補完します。",
+      "clientHashRequiresTrust": "Inventory Beacon と Beacon Trust が必要です。",
+      "clientHashSamplePercent": "サンプル（ページビューの %）",
+      "clientHashSamplePercentHelp": "ハッシュを実行するページビューの割合。各ブラウザがアセットを再ハッシュするのは最大で1日1回です。",
+      "clientUploadMaxBytes": "最大アップロードサイズ（バイト）",
+      "clientUploadMaxBytesHelp": "プラットフォームがコンテンツを要求した際にブラウザがアップロードできる最大アセットサイズ。0 = ハッシュのみ。最大 2 MiB。",
+      "clientMinReporters": "最小の異なる報告元ネットワーク数",
+      "clientMinReportersHelp": "この数の異なるネットワーク（IPv4 /24、IPv6 /48）が報告した後にのみ、クライアントハッシュが信頼されます。最小 2。",
+      "clientTicketsPerIp": "IP あたり1時間のアップロード許可数",
+      "clientTicketsPerIpHelp": "1つの IP に要求できるアップロード数の上限です。"
     }
   },
   "toaster": {

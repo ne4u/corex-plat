@@ -52,6 +52,7 @@ _COMMON_PATCHES = [
     "app.main.seed_beacon_trust_table",
     "app.main.start_page_protect_sampler",
     "app.main.start_page_protect_hasher",
+    "app.main.start_page_protect_ingest",
     "app.main._geoip_downloader",
     "app.main._security_list_feed_updater",
     "app.main._rule_set_updater",

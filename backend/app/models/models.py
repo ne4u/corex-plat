@@ -42,6 +42,8 @@ __all__ = [
     "NetworkList",
     "NetworkListEntry",
     "OpenApiSpec",
+    "PageProtectAssetContent",
+    "PageProtectHashObservation",
     "PageProtectPolicy",
     "PageProtectScript",
     "PatternList",

@@ -2655,7 +2655,15 @@
       "confirmRemove": "Remover este script do inventário?",
       "lastChecked": "Última verificação:",
       "notYetChecked": "Ainda não verificado",
-      "hashError": "Erro"
+      "hashError": "Erro",
+      "colClientHash": "Hash do cliente",
+      "statusMismatch": "Divergência",
+      "statusMismatchTitle": "Os navegadores recebem conteúdo diferente do obtido pelo servidor",
+      "statusUnverified": "Não verificado",
+      "statusUnverifiedTitle": "A linha de base vem de relatórios corroborados de navegadores; o servidor não conseguiu obter este recurso",
+      "clientHashAt": "Corroborado por navegadores em {{at}}",
+      "viewClientContent": "Ver conteúdo enviado por navegadores (não confiável)",
+      "untrustedBanner": "NÃO CONFIÁVEL: enviado pelos navegadores dos visitantes e nunca obtido pela plataforma. Trate como dados potencialmente manipulados."
     },
     "reports": {
       "title": "Relatórios de Violação CSP",
@@ -2706,7 +2714,18 @@
       "beaconContentTypes": "Tipos de Conteúdo (separados por vírgula)",
       "beaconContentTypesHelp": "Injetar apenas em respostas com esses prefixos de content-type. Padrão: text/html",
       "beaconPathPatterns": "Padrões de Caminho (separados por vírgula)",
-      "beaconPathPatternsHelp": "Injetar apenas em páginas cujo caminho URL começa com um desses prefixos. Vazio = todos os caminhos."
+      "beaconPathPatternsHelp": "Injetar apenas em páginas cujo caminho URL começa com um desses prefixos. Vazio = todos os caminhos.",
+      "clientHash": "Hash de recursos no cliente",
+      "clientHashHelp": "O beacon relê do cache do navegador os scripts e folhas de estilo carregados, calcula seus hashes e informa apenas os hashes que ainda não informou hoje. Os relatórios exigem um ID de Beacon Trust válido, e um hash só é confiável quando redes distintas suficientes concordam. Complementa a detecção de alterações no servidor para recursos que a plataforma não consegue obter.",
+      "clientHashRequiresTrust": "Requer Inventory Beacon e Beacon Trust.",
+      "clientHashSamplePercent": "Amostra (% de visualizações)",
+      "clientHashSamplePercentHelp": "Parcela das visualizações de página que executam o hash. Cada navegador recalcula o hash de um recurso no máximo uma vez por dia.",
+      "clientUploadMaxBytes": "Tamanho máx. de envio (bytes)",
+      "clientUploadMaxBytesHelp": "Maior recurso que um navegador pode enviar quando a plataforma solicita o conteúdo. 0 = apenas hashes. Máx. 2 MiB.",
+      "clientMinReporters": "Mín. de redes informantes distintas",
+      "clientMinReportersHelp": "Um hash de cliente só é confiável depois que esse número de redes distintas (IPv4 /24, IPv6 /48) o informa. Mínimo 2.",
+      "clientTicketsPerIp": "Permissões de envio por IP por hora",
+      "clientTicketsPerIpHelp": "Limita quantos envios podem ser solicitados a um único IP."
     }
   },
   "toaster": {

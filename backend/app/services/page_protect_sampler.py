@@ -16,8 +16,10 @@ from sqlalchemy.orm import Session
 
 from ..core.config import get_settings
 from ..core.database import SessionLocal
+from . import tail_state
 from .page_protect import (
     get_page_protect_settings,
+    is_beacon_self_report,
     parse_beacon_data,
     parse_csp_report,
     prune_csp_reports,
@@ -25,7 +27,6 @@ from .page_protect import (
     store_beacon_resources,
     store_csp_report,
 )
-from . import tail_state
 from .runtime import get_runtime
 
 logger = logging.getLogger(__name__)
@@ -124,6 +125,7 @@ def _docker_ts_to_unix(ts_str: str) -> float | None:
 
 def _process_entries(db: Session, entries: list[dict]) -> int:
     stored = 0
+    beacon_script_path = get_page_protect_settings(db).get("beacon_script_path") or ""
     for entry in entries:
         parsed_log = entry["parsed"]
         client_ip = parsed_log.get("client")
@@ -135,7 +137,7 @@ def _process_entries(db: Session, entries: list[dict]) -> int:
             if isinstance(csp_body, (dict, list)):
                 csp_body = json.dumps(csp_body)
             report = parse_csp_report(csp_body)
-            if report:
+            if report and not is_beacon_self_report(report, beacon_script_path):
                 store_csp_report(
                     db,
                     report,

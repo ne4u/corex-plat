@@ -2655,7 +2655,15 @@
       "confirmRemove": "Supprimer ce script de l'inventaire ?",
       "lastChecked": "Dernière vérification :",
       "notYetChecked": "Pas encore vérifié",
-      "hashError": "Erreur"
+      "hashError": "Erreur",
+      "colClientHash": "Hachage client",
+      "statusMismatch": "Divergence",
+      "statusMismatchTitle": "Les navigateurs reçoivent un contenu différent de celui récupéré par le serveur",
+      "statusUnverified": "Non vérifié",
+      "statusUnverifiedTitle": "La référence provient de rapports de navigateurs corroborés ; le serveur n'a pas pu récupérer cette ressource",
+      "clientHashAt": "Corroboré par les navigateurs le {{at}}",
+      "viewClientContent": "Voir le contenu envoyé par les navigateurs (non fiable)",
+      "untrustedBanner": "NON FIABLE : envoyé par les navigateurs des visiteurs et jamais récupéré par la plateforme. À traiter comme des données potentiellement manipulées."
     },
     "reports": {
       "title": "Rapports de violation CSP",
@@ -2706,7 +2714,18 @@
       "beaconContentTypes": "Types de Contenu (séparés par virgules)",
       "beaconContentTypesHelp": "Injecter uniquement dans les réponses avec ces préfixes de content-type. Par défaut : text/html",
       "beaconPathPatterns": "Modèles de Chemin (séparés par virgules)",
-      "beaconPathPatternsHelp": "Injecter uniquement dans les pages dont le chemin URL commence par l'un de ces préfixes. Vide = tous les chemins."
+      "beaconPathPatternsHelp": "Injecter uniquement dans les pages dont le chemin URL commence par l'un de ces préfixes. Vide = tous les chemins.",
+      "clientHash": "Hachage des ressources côté client",
+      "clientHashHelp": "Le beacon relit les scripts et feuilles de style chargés depuis le cache du navigateur, les hache et ne signale que les hachages qu'il n'a pas encore signalés aujourd'hui. Les rapports exigent un ID Beacon Trust valide, et un hachage n'est fiable qu'une fois confirmé par suffisamment de réseaux distincts. Complète la détection de changements côté serveur pour les ressources que la plateforme ne peut pas récupérer.",
+      "clientHashRequiresTrust": "Nécessite Inventory Beacon et Beacon Trust.",
+      "clientHashSamplePercent": "Échantillon (% des pages vues)",
+      "clientHashSamplePercentHelp": "Part des pages vues qui exécutent le hachage. Chaque navigateur ne re-hache une ressource qu'une fois par jour au maximum.",
+      "clientUploadMaxBytes": "Taille max. d'envoi (octets)",
+      "clientUploadMaxBytesHelp": "Plus grande ressource qu'un navigateur peut envoyer quand la plateforme demande le contenu. 0 = hachages uniquement. Max. 2 Mio.",
+      "clientMinReporters": "Min. de réseaux rapporteurs distincts",
+      "clientMinReportersHelp": "Un hachage client n'est fiable qu'après avoir été signalé par ce nombre de réseaux distincts (IPv4 /24, IPv6 /48). Minimum 2.",
+      "clientTicketsPerIp": "Autorisations d'envoi par IP et par heure",
+      "clientTicketsPerIpHelp": "Limite le nombre d'envois pouvant être demandés à une même IP."
     }
   },
   "toaster": {
