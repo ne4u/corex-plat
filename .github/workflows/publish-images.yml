@@ -39,7 +39,7 @@ jobs:
       previous_short_sha: ${{ steps.detect.outputs.previous_short_sha }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Test container image classifier
         run: python3 scripts/test_container_image_matrix.py
@@ -60,7 +60,7 @@ jobs:
     steps:
       - name: Checkout
         if: matrix.action == 'build'
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Set up QEMU
         if: matrix.action == 'build'
@@ -109,7 +109,7 @@ jobs:
 
       - name: Checkout for fallback build
         if: matrix.action == 'copy' && steps.previous.outputs.available != 'true'
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Set up QEMU for fallback build
         if: matrix.action == 'copy' && steps.previous.outputs.available != 'true'
