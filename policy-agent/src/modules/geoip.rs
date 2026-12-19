@@ -44,8 +44,8 @@ impl GeoIp {
     pub fn country_code(&self, ip: &IpAddr) -> Option<String> {
         for cell in [&self.country, &self.city].into_iter().flatten() {
             let r = cell.load();
-            if let Ok(Some(rec)) = r.lookup::<maxminddb::geoip2::Country>(*ip) {
-                if let Some(code) = rec.country.and_then(|c| c.iso_code) {
+            if let Some(rec) = decode::<maxminddb::geoip2::Country>(&r, *ip) {
+                if let Some(code) = rec.country.iso_code {
                     return Some(code.to_string());
                 }
             }
@@ -56,7 +56,7 @@ impl GeoIp {
     pub fn asn_number(&self, ip: &IpAddr) -> Option<u32> {
         let cell = self.asn.as_ref()?;
         let r = cell.load();
-        let rec = r.lookup::<maxminddb::geoip2::Asn>(*ip).ok()??;
+        let rec = decode::<maxminddb::geoip2::Asn>(&r, *ip)?;
         rec.autonomous_system_number
     }
 
@@ -65,7 +65,7 @@ impl GeoIp {
     fn city_rec<R>(&self, ip: &IpAddr, f: impl FnOnce(&maxminddb::geoip2::City) -> Option<R>) -> Option<R> {
         let cell = self.city.as_ref()?;
         let r = cell.load();
-        let rec = r.lookup::<maxminddb::geoip2::City>(*ip).ok()??;
+        let rec = decode::<maxminddb::geoip2::City>(&r, *ip)?;
         f(&rec)
     }
 
@@ -73,8 +73,8 @@ impl GeoIp {
         // Both DB types carry the continent object.
         for cell in [&self.city, &self.country].into_iter().flatten() {
             let r = cell.load();
-            if let Ok(Some(rec)) = r.lookup::<maxminddb::geoip2::Country>(*ip) {
-                if let Some(code) = rec.continent.and_then(|c| c.code) {
+            if let Some(rec) = decode::<maxminddb::geoip2::Country>(&r, *ip) {
+                if let Some(code) = rec.continent.code {
                     return Some(code.to_string());
                 }
             }
@@ -83,43 +83,41 @@ impl GeoIp {
     }
 
     pub fn city_name(&self, ip: &IpAddr) -> Option<String> {
-        self.city_rec(ip, |c| {
-            c.city
-                .as_ref()
-                .and_then(|x| x.names.as_ref())
-                .and_then(|n| n.get("en").map(|s| s.to_string()))
-        })
+        self.city_rec(ip, |c| c.city.names.english.map(str::to_string))
     }
 
     pub fn region_code(&self, ip: &IpAddr) -> Option<String> {
         self.city_rec(ip, |c| {
             c.subdivisions
-                .as_ref()
-                .and_then(|s| s.first().and_then(|d| d.iso_code.map(str::to_string)))
+                .first()
+                .and_then(|d| d.iso_code.map(str::to_string))
         })
     }
 
     pub fn postal_code(&self, ip: &IpAddr) -> Option<String> {
-        self.city_rec(ip, |c| c.postal.as_ref().and_then(|p| p.code.map(str::to_string)))
+        self.city_rec(ip, |c| c.postal.code.map(str::to_string))
     }
 
     pub fn time_zone(&self, ip: &IpAddr) -> Option<String> {
-        self.city_rec(ip, |c| {
-            c.location.as_ref().and_then(|l| l.time_zone.map(str::to_string))
-        })
+        self.city_rec(ip, |c| c.location.time_zone.map(str::to_string))
     }
 
     pub fn latitude(&self, ip: &IpAddr) -> Option<String> {
-        self.city_rec(ip, |c| {
-            c.location.as_ref().and_then(|l| l.latitude.map(|v| v.to_string()))
-        })
+        self.city_rec(ip, |c| c.location.latitude.map(|v| v.to_string()))
     }
 
     pub fn longitude(&self, ip: &IpAddr) -> Option<String> {
-        self.city_rec(ip, |c| {
-            c.location.as_ref().and_then(|l| l.longitude.map(|v| v.to_string()))
-        })
+        self.city_rec(ip, |c| c.location.longitude.map(|v| v.to_string()))
     }
+}
+
+/// Lookup + typed decode. Errors and missing records fail closed (None),
+/// matching the previous `lookup::<T>().ok()??` behavior.
+fn decode<'a, T>(reader: &'a Reader<Vec<u8>>, ip: IpAddr) -> Option<T>
+where
+    T: serde::Deserialize<'a>,
+{
+    reader.lookup(ip).ok()?.decode().ok()?
 }
 
 fn cell(path: Option<&str>) -> Option<ArcSwap<Reader<Vec<u8>>>> {
