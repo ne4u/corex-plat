@@ -40,7 +40,7 @@ COPY requirements.txt .
 # PyYAML 6.0.1 and maxminddb publish no musllinux wheels, so they build from
 # source — install a throwaway toolchain, then remove it. Note: do NOT add
 # python3-dev — that's Alpine's system Python 3.12 headers, not this image's
-# Python 3.14.
+# Python 3.15.
 RUN apk add --no-cache --virtual .build-deps \
     build-base \
     yaml-dev \
