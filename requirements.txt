@@ -1,22 +1,22 @@
-fastapi==0.168.0
-uvicorn[standard]==0.56.0
+fastapi==0.168.3
+uvicorn[standard]==0.58.0
 orjson==3.13.0
 sqlalchemy==2.1.10
 psycopg2-binary==2.9.13
 pydantic==2.14.4
 pydantic-settings==2.16.4
 alembic==1.20.1
-python-multipart==0.0.34
+python-multipart==0.0.37
 bcrypt==5.1.0
 PyJWT==2.15.1  # replaces python-jose; HS256 only, no ecdsa/pyasn1 transitive deps
 httpx[http2]==0.29.0
 cryptography==51.0.1  # Fernet for stored secrets (CrowdSec, MCP, Vector, AI provider keys)
-certbot==5.11.0
-certbot-dns-cloudflare==5.11.0
-certbot-dns-route53==5.11.0
-certbot-dns-digitalocean==5.11.0
+certbot==5.12.1
+certbot-dns-cloudflare==5.12.1
+certbot-dns-route53==5.12.1
+certbot-dns-digitalocean==5.12.1
 requests==2.34.2
-pyyaml==6.0.4
+pyyaml==6.0.5
 aiofiles==25.1.0
 valkey==6.2.0
 maxminddb==3.3.0
@@ -24,4 +24,4 @@ geoip2==5.4.0
 docker==7.2.0
 kubernetes==37.0.3
 pyotp==2.12.5
-qrcode==8.2
+qrcode==8.3.1
