@@ -287,7 +287,7 @@ services:
   # dump and restore take. Exits immediately once the marker exists.
   postgres-migrate:
     container_name: postgres-migrate
-    image: postgres:16-alpine
+    image: postgres:19-alpine
     entrypoint:
       - sh
       - -c
