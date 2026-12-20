@@ -304,6 +304,105 @@ class TestBaselineSeeding:
             rs = db.get(RiskRuleset, rule.ruleset_id)
             assert rs is not None
 
+    def test_seed_retuned_defaults(self, db):
+        from app.models.models import AsnList, AsnListEntry, GeoList, GeoListEntry
+
+        risk_scoring.seed_baseline_rules(db)
+        by_name = {r.name: r for r in db.query(RiskRule).all()}
+        assert "Deep path" not in by_name
+        assert "Timezone mismatch" not in by_name
+        assert "Off-hours request" not in by_name
+        assert "HTTP/2+" not in by_name
+        assert by_name["High-risk country"].enabled is False
+        assert by_name["Geo/Lang mismatch"].enabled is False
+        assert by_name["Datacenter ASN"].points == 10
+        assert by_name["Valid auth"].expression == 'auth.valid and auth.type != "n"'
+        assert by_name["JA4 missing SNI"].points == 10
+        assert by_name["JA4 ALPN/HTTP version mismatch"].points == 15
+        assert by_name["Empty User-Agent"].points == 12
+        assert by_name["Sparse request headers"].points == 8
+        assert by_name["JA4H missing Accept-Language"].enabled is False
+        geo = db.query(GeoList).filter(GeoList.name == "high_risk_countries").one()
+        assert "UA" not in {e.value for e in db.query(GeoListEntry).filter(GeoListEntry.list_id == geo.id)}
+        asn = db.query(AsnList).filter(AsnList.name == "datacenter_asns").one()
+        assert "AS13335" not in {e.value for e in db.query(AsnListEntry).filter(AsnListEntry.list_id == asn.id)}
+
+    def test_retune_untouched_defaults_only(self, db):
+        from app.models.models import AsnList, AsnListEntry, GeoList, GeoListEntry
+        from app.services.security_rules import parse_expression
+
+        db.add(
+            RiskRule(
+                name="Valid auth",
+                expression="auth.valid",
+                expression_ast=parse_expression("auth.valid"),
+                points=-15,
+                category="trust",
+                enabled=True,
+                priority=0,
+                ruleset_id=1,
+            )
+        )
+        db.add(
+            RiskRule(
+                name="Datacenter ASN",
+                expression="ip.geoip.asnum in $asn:datacenter_asns",
+                expression_ast=parse_expression("ip.geoip.asnum in $asn:datacenter_asns"),
+                points=40,
+                category="list",
+                enabled=True,
+                priority=1,
+                ruleset_id=1,
+            )
+        )
+        db.add(
+            RiskRule(
+                name="Deep path",
+                expression="http.request.fingerprint.path_depth > 4",
+                expression_ast=parse_expression("http.request.fingerprint.path_depth > 4"),
+                points=3,
+                category="behavioral",
+                enabled=True,
+                priority=2,
+                ruleset_id=1,
+            )
+        )
+        geo = GeoList(name="high_risk_countries", description="seed")
+        db.add(geo)
+        db.flush()
+        for value in ["RU", "CN", "KP", "IR", "SY", "BY", "VE", "UA"]:
+            db.add(GeoListEntry(list_id=geo.id, value=value))
+        asn = AsnList(name="datacenter_asns", description="seed")
+        db.add(asn)
+        db.flush()
+        for value in [
+            "AS14618",
+            "AS15169",
+            "AS8075",
+            "AS16509",
+            "AS13335",
+            "AS24940",
+            "AS14061",
+            "AS16276",
+            "AS49505",
+            "AS63949",
+        ]:
+            db.add(AsnListEntry(list_id=asn.id, value=value))
+        db.commit()
+
+        changed = risk_scoring.retune_untouched_risk_defaults(db)
+        db.commit()
+        assert changed >= 3
+        by_name = {r.name: r for r in db.query(RiskRule).all()}
+        assert by_name["Valid auth"].expression == 'auth.valid and auth.type != "n"'
+        assert by_name["Valid auth"].points == -15
+        assert by_name["Datacenter ASN"].points == 40
+        assert by_name["Deep path"].enabled is False
+        geo = db.query(GeoList).filter(GeoList.name == "high_risk_countries").one()
+        assert "UA" not in {e.value for e in db.query(GeoListEntry).filter(GeoListEntry.list_id == geo.id)}
+        asn = db.query(AsnList).filter(AsnList.name == "datacenter_asns").one()
+        assert "AS13335" not in {e.value for e in db.query(AsnListEntry).filter(AsnListEntry.list_id == asn.id)}
+
 
 class TestSlugGeneration:
     def test_basic_slug(self):

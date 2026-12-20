@@ -524,19 +524,15 @@ _BASELINE_RULES_BY_RULESET: list[tuple[str, str, str, int, str, bool]] = [
     ("default", "TLS 1.0 or 1.1", 'http.request.tls.version ~ "(?i)TLSv1\\.[01]"', 8, "protocol", True),
     ("default", "High-risk country", "ip.geoip.country in $geo:high_risk_countries", 15, "list", True),
     ("default", "IP in blocklist", "ip.src in $network:ip_blocklist", 85, "list", True),
-    ("default", "Datacenter ASN", "ip.geoip.asnum in $asn:datacenter_asns", 25, "list", True),
+    ("default", "Datacenter ASN", "ip.geoip.asnum in $asn:datacenter_asns", 10, "list", True),
     ("default", "Known bot JA4", "http.request.ja4 in $ja4:known_bot_ja4", 30, "list", True),
-    ("default", "Deep path", "http.request.fingerprint.path_depth > 4", 3, "behavioral", True),
     ("default", "Very deep path", "http.request.fingerprint.path_depth > 8", 8, "behavioral", True),
     ("default", "Long URI", "http.request.uri_length > 1024", 5, "behavioral", True),
     ("default", "High param count", "http.request.param_count > 20", 5, "behavioral", True),
     ("default", "Deep JSON body", "http.request.fingerprint.body_depth > 10", 5, "behavioral", True),
     ("default", "Geo/Lang mismatch", "http.request.geo_lang_mismatch", 8, "geo", True),
-    ("default", "Timezone mismatch", "http.request.geoip.timezone_mismatch", 8, "geo", True),
-    ("default", "Off-hours request", "http.request.hour < 5", 3, "geo", True),
     # Trust signals (negative points subtract from score)
-    ("default", "Valid auth", "auth.valid", -15, "trust", True),
-    ("default", "HTTP/2+", "http.request.version_numeric >= 20", -5, "trust", True),
+    ("default", "Valid auth", 'auth.valid and auth.type != "n"', -15, "trust", True),
     ("default", "Beacon-trusted IP", "ip.beacon_trusted > 0", -15, "trust", True),
     # Verified bots — inert until a Verified Bots entry is enabled.
     ("default", "Verified bot", "bot.verified", -60, "trust", True),
@@ -557,10 +553,61 @@ _BASELINE_RULES_BY_RULESET: list[tuple[str, str, str, int, str, bool]] = [
         "list",
         True,
     ),
+    # Fingerprint structure — JA4 is on by default; JA4H parks until enabled.
+    ("default", "JA4 missing SNI", 'http.request.ja4 ~ "^[tqd][a-z0-9]{2}i"', 10, "protocol", True),
+    (
+        "default",
+        "JA4 ALPN/HTTP version mismatch",
+        '(http.request.ja4 ~ "^[^_]+h2_" and http.request.version_numeric < 20) or (http.request.ja4 ~ "^[^_]+01_" and http.request.version_numeric >= 20)',
+        15,
+        "protocol",
+        True,
+    ),
+    (
+        "default",
+        "JA4H missing Accept-Language",
+        'http.request.ja4h ~ "^[a-z]{2}[0-9]{2}[cn][rn][0-9]{2}0000_"',
+        8,
+        "protocol",
+        True,
+    ),
+    ("default", "Empty User-Agent", "http.request.user_agent_length = 0", 12, "headers", True),
+    ("default", "Sparse request headers", "http.request.fingerprint.header_count < 4", 8, "headers", True),
 ]
 
 # Seeded but left disabled (opt in after observing traffic).
-_BASELINE_DISABLED_RULES = {"Known automation JA4H"}
+_BASELINE_DISABLED_RULES = {
+    "Known automation JA4H",
+    "High-risk country",
+    "Geo/Lang mismatch",
+}
+
+# Previous seed values. Migration rewrites or disables a row only when
+# name, expression, and points still match these defaults.
+_PREVIOUS_RISK_DEFAULTS: dict[str, tuple[str, int]] = {
+    "High-risk country": ("ip.geoip.country in $geo:high_risk_countries", 15),
+    "Datacenter ASN": ("ip.geoip.asnum in $asn:datacenter_asns", 25),
+    "Deep path": ("http.request.fingerprint.path_depth > 4", 3),
+    "Geo/Lang mismatch": ("http.request.geo_lang_mismatch", 8),
+    "Timezone mismatch": ("http.request.geoip.timezone_mismatch", 8),
+    "Off-hours request": ("http.request.hour < 5", 3),
+    "Valid auth": ("auth.valid", -15),
+    "HTTP/2+": ("http.request.version_numeric >= 20", -5),
+}
+_RETIRED_RISK_DEFAULTS = {"Deep path", "Timezone mismatch", "Off-hours request", "HTTP/2+"}
+_PREVIOUS_HIGH_RISK_COUNTRIES = {"RU", "CN", "KP", "IR", "SY", "BY", "VE", "UA"}
+_PREVIOUS_DATACENTER_ASNS = {
+    "AS14618",
+    "AS15169",
+    "AS8075",
+    "AS16509",
+    "AS13335",
+    "AS24940",
+    "AS14061",
+    "AS16276",
+    "AS49505",
+    "AS63949",
+}
 
 # UA family → (UA match regex, UA exclusion regex or "", expected pseudo-header
 # order). The order is h2-fp part 4 and h3-fp part 5 (before the trailing
@@ -599,7 +646,7 @@ _BASELINE_LISTS: list[tuple[str, str, str, list[str]]] = [
         "high_risk_countries",
         "geo",
         "High-risk countries (baseline seed — adjust as needed)",
-        ["RU", "CN", "KP", "IR", "SY", "BY", "VE", "UA"],
+        ["RU", "CN", "KP", "IR", "SY", "BY", "VE"],
     ),
     (
         "datacenter_asns",
@@ -610,7 +657,6 @@ _BASELINE_LISTS: list[tuple[str, str, str, list[str]]] = [
             "AS15169",
             "AS8075",
             "AS16509",
-            "AS13335",
             "AS24940",
             "AS14061",
             "AS16276",
@@ -639,11 +685,66 @@ _BASELINE_LISTS: list[tuple[str, str, str, list[str]]] = [
 ]
 
 
+def _rule_matches_previous_default(rule: Any, name: str) -> bool:
+    previous = _PREVIOUS_RISK_DEFAULTS.get(name)
+    return previous is not None and rule.expression == previous[0] and rule.points == previous[1]
+
+
+def retune_untouched_risk_defaults(db: Session) -> int:
+    """Rewrite or disable risk defaults that still match the previous seed.
+
+    Operator-edited rules (changed expression or points) are left alone.
+    Returns the number of rules changed.
+    """
+    from ..models.models import AsnList, AsnListEntry, GeoList, GeoListEntry, RiskRule
+
+    changed = 0
+    current = {name: (expression, points) for _, name, expression, points, *_ in _BASELINE_RULES_BY_RULESET}
+
+    for rule in db.query(RiskRule).all():
+        if not _rule_matches_previous_default(rule, rule.name):
+            continue
+        if rule.name in _RETIRED_RISK_DEFAULTS or rule.name in {"High-risk country", "Geo/Lang mismatch"}:
+            if rule.enabled:
+                rule.enabled = False
+                changed += 1
+            continue
+        expression, points = current[rule.name]
+        if rule.expression == expression and rule.points == points:
+            continue
+        try:
+            ast = parse_expression(expression)
+        except ValueError:
+            ast = None
+        rule.expression = expression
+        rule.expression_ast = ast
+        rule.points = points
+        rule.category = derive_category(ast, points)
+        changed += 1
+
+    geo = db.query(GeoList).filter(GeoList.name == "high_risk_countries").first()
+    if geo is not None:
+        values = {entry.value for entry in geo.entries}
+        if values == _PREVIOUS_HIGH_RISK_COUNTRIES:
+            db.query(GeoListEntry).filter(GeoListEntry.list_id == geo.id, GeoListEntry.value == "UA").delete()
+            changed += 1
+
+    asn = db.query(AsnList).filter(AsnList.name == "datacenter_asns").first()
+    if asn is not None:
+        values = {entry.value for entry in asn.entries}
+        if values == _PREVIOUS_DATACENTER_ASNS:
+            db.query(AsnListEntry).filter(AsnListEntry.list_id == asn.id, AsnListEntry.value == "AS13335").delete()
+            changed += 1
+
+    return changed
+
+
 def seed_baseline_rules(db: Session) -> tuple[int, int, int, int]:
     """Create the 4 baseline rulesets + rules + 4 seed security lists.
 
     Idempotent: checks ruleset slugs, rule names, and list names before
-    creating; skips existing.
+    creating; skips existing. Also retunes untouched previous defaults so
+    Load Baseline upgrades a live deployment without clobbering edits.
 
     Returns (created_rules, created_lists, created_rulesets, skipped).
     """
@@ -664,6 +765,9 @@ def seed_baseline_rules(db: Session) -> tuple[int, int, int, int]:
     created_lists = 0
     created_rulesets = 0
     skipped = 0
+
+    retune_untouched_risk_defaults(db)
+    db.flush()
 
     # --- Seed rulesets ---
     slug_to_id: dict[str, int] = {}

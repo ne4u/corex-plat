@@ -96,7 +96,7 @@ describe('protect this site builder', () => {
         listeners: [{ id: 3, name: 'https-443', options: {} }],
         discovery: { enabled: true, scope: 'armor' },
         rules: [],
-        presetRules: [{ name: 'API Armor: Block invalid auth tokens', action: 'block' }],
+        presetRules: [{ name: 'API Armor: Block GraphQL query depth > 10', action: 'block' }],
       },
     }))
     expect(steps.map((s) => s.label)).toEqual(expect.arrayContaining(['apiArmorListener', 'apiArmorPresets', 'apiArmorReportOnly']))
