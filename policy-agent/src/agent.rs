@@ -1153,6 +1153,15 @@ impl AgentHandler for PolicyAgent {
             crate::modules::error_pages::apply(&rt.raw.error_pages, req, &mut v, &uid);
             tag_edge(v, &uid)
         };
+        if req.headers_truncated {
+            self.events.record(
+                req,
+                "policy",
+                EvAction::Deny(403),
+                json!({"msg": "headers truncated"}),
+            );
+            return Some(finalize(Verdict::deny(403, "policy: headers truncated")));
+        }
         if req.body_truncated {
             self.events.record(
                 req,
@@ -1213,7 +1222,9 @@ impl AgentHandler for PolicyAgent {
         // allow/skip WAF; otherwise defer to decide_request so rule ordering holds.
         // Bodyless requests skip early(): handle() runs phase 1 immediately
         // after, so this halves phase-1 CRS work on GET/HEAD traffic.
-        if !rt.has_waf_bypass_rules && (!req.body.is_empty() || req.body_truncated) {
+        if !rt.has_waf_bypass_rules
+            && (!req.body.is_empty() || req.body_truncated || req.headers_truncated)
+        {
             if let Some(v) = rt.waf.early(req) {
                 let rules = v
                     .vars
@@ -2837,6 +2848,14 @@ mod tests {
         resp_tap.msg = "http-response".into();
         resp_tap.body_truncated = true;
         assert!(agent.early_verdict(&resp_tap).await.is_none());
+
+        // Trimmed request heads are incomplete inspection — deny like a
+        // truncated body, except on response streams.
+        let mut trimmed = http_request();
+        trimmed.headers_truncated = true;
+        let trimmed_v = agent.early_verdict(&trimmed).await.unwrap();
+        assert_eq!(trimmed_v.action, "deny");
+        assert_eq!(trimmed_v.status, Some(403));
 
         // 2. Hasher bypass (UA + token) must NOT be denied by early_verdict.
         //    Empty token fails closed — UA alone is not enough.

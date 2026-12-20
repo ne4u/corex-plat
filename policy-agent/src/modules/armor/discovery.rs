@@ -1022,6 +1022,7 @@ mod tests {
             body: Vec::new(),
             full_body: true,
             body_truncated: false,
+            headers_truncated: false,
         }
     }
 

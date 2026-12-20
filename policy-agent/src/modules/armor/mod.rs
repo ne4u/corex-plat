@@ -1355,6 +1355,7 @@ mod tests {
             body: b"{}".to_vec(),
             full_body: true,
             body_truncated: false,
+            headers_truncated: false,
         }
     }
 
@@ -2217,6 +2218,7 @@ mod tests {
             body: Vec::new(),
             full_body: true,
             body_truncated: false,
+            headers_truncated: false,
         };
         let cfg = ApiArmorCfg {
             enabled: true,

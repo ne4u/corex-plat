@@ -473,6 +473,7 @@ mod tests {
             body: Vec::new(),
             full_body: true,
             body_truncated: false,
+            headers_truncated: false,
         };
         let d = &a.snapshot().discovery;
         let rec = d.begin(&req, None, None).unwrap();

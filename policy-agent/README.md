@@ -81,7 +81,21 @@ A couple of stock CRS rules carry PCRE-only regexes (`{{.*?}}`) the
 Rust engine rejects — they're logged as warnings and skipped; the rest
 of the ruleset loads.
 
+WAF verdicts follow the `crs_waf` sample: CRS v4 reports
+`TX:blocking_inbound_anomaly_score` / `TX:blocking_outbound_anomaly_score`
+(phase 5 is not run, so `TX:anomaly_score` stays 0), `RESPONSE_STATUS`
+comes from the response NOTIFY, and the agent's own fail-closed 403s
+(truncated head/body, undecodable response body) apply only when
+`SecRuleEngine` is `On`. A response body phase 4 does not inspect is
+not decoded.
+
 ## Bot management
+
+**Request NOTIFY.** `host` is nginx `$host` (the name the request was
+routed by: lower-cased, no port, no trailing dot). The raw Host header
+stays in `headers`. A request whose head was trimmed to fit the agent
+frame cap (`headers-truncated`, from `xngin_head_uninspectable trim`)
+is denied 403, same as a truncated body.
 
 **Fingerprint fields.** `http.request.ja4h`, `http.request.ja4t`,
 `http.request.h2fp` and `http.request.h3fp` read the xngin NOTIFY keys
