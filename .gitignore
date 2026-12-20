@@ -42,6 +42,9 @@ logs/
 /frontend/node_modules
 /frontend/dist
 /frontend/build
+/frontend/vite.config.js
+/frontend/vite.config.d.ts
+/frontend/*.tsbuildinfo
 *.egg-info/
 
 # Python cache and test artifacts
