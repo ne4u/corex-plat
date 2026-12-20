@@ -16,9 +16,16 @@ from ..schemas.config import (
     ConfigSnapshotRollbackResponse,
 )
 from ..services.angie import generate_config
+from ..services.health_sync import normalize_angie_runtime_health
 from ..services.policy_agent import generate_bundle
 from ..services.settings import get_setting, set_setting
 from ..services.tasks import get_task, queue_task
+
+
+def _artifact_texts_differ(label: str, left: str, right: str) -> bool:
+    if label == "angie.conf":
+        return normalize_angie_runtime_health(left) != normalize_angie_runtime_health(right)
+    return left != right
 
 
 def _applied_snapshot_path(path: str) -> str:
@@ -95,12 +102,13 @@ def _config_status_data(db: Session) -> tuple[bool, dict[str, str], dict[str, st
     current: dict[str, str] = {}
     generated: dict[str, str] = {}
     unapplied = False
+
     for label, path, generator in files:
         gen = generator(db)
         generated[label] = gen
         cur = _read_current_config(path)
         current[label] = cur
-        if cur != gen:
+        if _artifact_texts_differ(label, cur, gen):
             unapplied = True
 
     # The policy-agent bundle embeds Valkey/Sentinel credentials and
@@ -224,7 +232,10 @@ def cert_path_changes_state(db: Session, dir_swaps: list[tuple[str, str]]) -> tu
     patched = applied_angie
     for old_prefix, new_prefix in swaps:
         patched = patched.replace(old_prefix, new_prefix)
-    return (True, patched == generated.get("angie.conf", ""))
+    return (
+        True,
+        not _artifact_texts_differ("angie.conf", patched, generated.get("angie.conf", "")),
+    )
 
 
 def security_list_files_unapplied(db: Session) -> tuple[bool, bool]:
@@ -238,7 +249,7 @@ def security_list_files_unapplied(db: Session) -> tuple[bool, bool]:
     unapplied, current, generated = _config_status_data(db)
     if not unapplied:
         return (False, False)
-    changed = {lbl for lbl in current if current[lbl] != generated[lbl]}
+    changed = {lbl for lbl in current if _artifact_texts_differ(lbl, current[lbl], generated[lbl])}
     sec = any(lbl.startswith("lists/") for lbl in changed)
     other = {lbl for lbl in changed if not lbl.startswith("lists/")}
     # The bundle embeds every list's entries, so a feed refresh changes it too.
@@ -465,13 +476,18 @@ def get_config_status(db: Session) -> bool:
 def get_config_diff(db: Session) -> dict:
     unapplied, current, generated = _config_status_data(db)
     parts: list[str] = []
+
     for label in current:
-        if current[label] == generated[label]:
+        left, right = current[label], generated[label]
+        if label == "angie.conf":
+            left = normalize_angie_runtime_health(left)
+            right = normalize_angie_runtime_health(right)
+        if left == right:
             continue
         diff = "\n".join(
             difflib.unified_diff(
-                current[label].splitlines(),
-                generated[label].splitlines(),
+                left.splitlines(),
+                right.splitlines(),
                 fromfile=f"{label}.applied",
                 tofile=f"{label}",
                 lineterm="",

@@ -394,6 +394,24 @@ def _render_angie_options(options: list[dict] | None) -> tuple[list[str], list[s
 _HEALTH_CACHE = {"ts": 0.0, "down": set()}
 
 
+def _agent_health_snapshot() -> dict | None:
+    """Live `/debug/health` payload, or None when the agent is unreachable."""
+    try:
+        from app.services.stick_tables import _agent_get
+
+        snap = _agent_get("/debug/health")
+    except Exception:
+        return None
+    return snap if isinstance(snap, dict) else None
+
+
+def _down_servers_from_snapshot(snap: dict) -> set[str]:
+    return {
+        key for key, value in snap.items()
+        if isinstance(value, dict) and value.get("up") is False
+    }
+
+
 def _agent_down_servers() -> set[str]:
     """`backend/server` keys the agent prober currently reports DOWN.
 
@@ -405,14 +423,8 @@ def _agent_down_servers() -> set[str]:
     now = time.time()
     if now - _HEALTH_CACHE["ts"] < 2:
         return _HEALTH_CACHE["down"]
-    try:
-        from app.services.stick_tables import _agent_get
-
-        snap = _agent_get("/debug/health") or {}
-        down = {k for k, v in snap.items()
-                if isinstance(v, dict) and v.get("up") is False}
-    except Exception:
-        down = set()
+    snap = _agent_health_snapshot()
+    down = _down_servers_from_snapshot(snap) if snap is not None else set()
     _HEALTH_CACHE.update(ts=now, down=down)
     return down
 
@@ -4218,7 +4230,7 @@ def validate_config_text_local(config_text: str) -> tuple[bool, str]:
     return _stage_and_check(config_text, _angie_check_local)
 
 
-def reload_angie() -> dict[str, Any]:
+def reload_angie(*, reload_agent: bool = True) -> dict[str, Any]:
     """Graceful reload via SIGHUP through the runtime backend — replaces the
     dataplane-API reload + master-CLI socket path. Also signals the
     policy-agent to reload its freshly written bundle."""
@@ -4241,8 +4253,9 @@ def reload_angie() -> dict[str, Any]:
     if not runtime.reload_dataplane():
         return {"status": "error", "message": "angie reload failed (SIGHUP not delivered)"}
     # best-effort: agent picks up its fresh bundle
-    try:
-        runtime.reload_agent()
-    except Exception as e:
-        logger.warning("policy-agent reload signal failed: %s", e)
+    if reload_agent:
+        try:
+            runtime.reload_agent()
+        except Exception as e:
+            logger.warning("policy-agent reload signal failed: %s", e)
     return {"status": "ok", "message": "Angie reloaded"}

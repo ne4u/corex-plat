@@ -137,9 +137,14 @@ describe('UI parity guards', () => {
     apiMocks.backendsList.mockResolvedValue({ data: [{ id: 1, name: 'be', mode: 'http', protocol: 'http', algorithm: 'roundrobin', servers: [] }] })
     render(<MemoryRouter><Backends /></MemoryRouter>)
     await userEvent.click(await screen.findByRole('button', { name: 'Add Server' }))
+    const serverModal = screen.getByRole('heading', { name: 'Add Server' }).closest('.fixed') as HTMLElement
+    expect(within(serverModal).getByText('Check')).toBeInTheDocument()
+    expect(within(serverModal).getByText('Backup')).toBeInTheDocument()
+    expect(within(serverModal).getByText('Check SSL')).toBeInTheDocument()
+    expect(within(serverModal).getByText('Resolve')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Show' }))
 
-    expect(screen.getByText(/Legacy per-server upstream TLS fields are migration-only/)).toBeInTheDocument()
+    expect(screen.queryByText(/Legacy per-server upstream TLS fields are migration-only/)).not.toBeInTheDocument()
     for (const label of ['Verify', 'CA File', 'SNI', 'MaxQueue', 'Verify Host', 'Client Cert', 'Ciphers', 'ALPN', 'Agent Port', 'Init Addr', 'Track', 'Agent Check', 'Send Proxy v1', 'Send Proxy v2']) {
       expect(screen.queryByText(label)).not.toBeInTheDocument()
     }

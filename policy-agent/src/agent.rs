@@ -780,6 +780,7 @@ impl PolicyAgent {
         for h in old.prober_handles.lock().unwrap().iter() {
             h.abort(); // JoinHandle drop detaches — explicit abort required
         }
+        self.health.retain_servers(&self.snapshot().raw.health_checks);
         self.events.reopen();
         Ok(())
     }

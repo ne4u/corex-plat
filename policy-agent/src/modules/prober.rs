@@ -8,7 +8,8 @@
 //! (down after `fall` failures, up after `rise` successes).
 //!
 //! State lives in `HealthRegistry` (agent-owned, survives bundle
-//! reloads so a reload never flaps all servers "up"). Transitions are
+//! reloads so a reload never flaps remaining servers "up"). Entries for
+//! servers that left the bundle are dropped on reload. Transitions are
 //! logged; the managed regen+reload hand-off (`server X down`) happens
 //! when the receiver API lands — `HealthRegistry::snapshot` is the
 //! payload.
@@ -16,7 +17,7 @@
 //! check-ssl → TLS probe via rustls with verification disabled —
 //! HAProxy's `check-ssl` without `verify required` does the same.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -60,6 +61,16 @@ impl HealthRegistry {
             .get(&format!("{backend}/{server}"))
             .map(|s| s.up)
             .unwrap_or(true)
+    }
+
+    /// Drop state for servers that are no longer in the active bundle.
+    /// Remaining servers keep their up/down counters across reloads.
+    pub fn retain_servers(&self, cfgs: &[HealthCheckCfg]) {
+        let keep: HashSet<String> = cfgs
+            .iter()
+            .map(|cfg| format!("{}/{}", cfg.backend, cfg.server_name))
+            .collect();
+        self.states.retain(|key, _| keep.contains(key));
     }
 }
 
@@ -345,6 +356,22 @@ mod tests {
         assert!(!h.up);
         reg.states.insert("b/s".into(), h);
         assert!(!reg.is_up("b", "s"));
+    }
+
+    #[test]
+    fn retain_servers_drops_removed_checks() {
+        let reg = HealthRegistry::default();
+        reg.states.insert("corex/old".into(), ServerHealth::default());
+        reg.states.insert("corex/keep".into(), ServerHealth::default());
+        let keep = HealthCheckCfg {
+            backend: "corex".into(),
+            server_name: "keep".into(),
+            ..Default::default()
+        };
+        reg.retain_servers(&[keep]);
+        assert!(reg.states.contains_key("corex/keep"));
+        assert!(!reg.states.contains_key("corex/old"));
+        assert_eq!(reg.snapshot().len(), 1);
     }
 
     #[test]
