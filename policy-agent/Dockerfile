@@ -1,7 +1,7 @@
 # policy-agent image — unified XNAP decision agent (replaces coraza-spoa).
 # Keep XNGIN_REF on the same commit as angie/Dockerfile and
 # vendor/xngin-rs/UPSTREAM.md so the XNAP protocol stays in lockstep.
-ARG XNGIN_REF=4a1f7090f0a558d029f4f5d3dcc55da3dac9a432
+ARG XNGIN_REF=a9af594e52b27d9dfc871325b4a054ba6720ac63
 
 # Build context is the REPOSITORY ROOT (docker-compose / CI set
 # `context: .` + `dockerfile: policy-agent/Dockerfile`) because the agent

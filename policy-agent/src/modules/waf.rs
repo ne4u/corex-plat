@@ -3,24 +3,180 @@
 //! `xngin_var waf_profile` per server block; profile names match
 //! `waf_directives.waf_profile_for_listener` — "listener_<id>" / "default").
 //!
-//! Transaction flow is the crs_waf example's: phases 1+2 on
-//! `http-request` streams, 3+4 on `http-response`, response bodies
-//! decoded under a cap, truncation fail-closed. Engines are deduplicated
-//! by sha256(directives) / conf_path so identical CRS trees share one
-//! `Arc<ModSecurity>` across listeners (and across reloads when reused).
+//! Transaction flow follows nginx-xngin's `crs_waf` example: phases 1+2 on
+//! `http-request` streams, 3+4 on `http-response`, response bodies decoded
+//! under a cap. Own fail-closed 403s (truncated head/body, undecodable
+//! bodies) apply only when the engine enforces, matching ModSecurity v3.
+//! Engines are deduplicated by sha256(directives) / conf_path so identical
+//! CRS trees share one `Arc<Profile>` across listeners (and across reloads
+//! when reused).
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
 use tracing::{info, warn};
 use xngin_rs::{Request, Value, Verdict};
+use zentinel_modsec::actions::DisruptiveOutcome;
+use zentinel_modsec::engine::phase::Phase;
+use zentinel_modsec::engine::ruleset::{CompiledRule, RuleEngineMode};
+use zentinel_modsec::engine::CtlDirective;
+use zentinel_modsec::parser::{Action, DisruptiveAction};
 use zentinel_modsec::{Intervention, ModSecurity, Transaction};
 
 use crate::config::PolicyBundle;
 
+/// Own deny of a request body that was not received in full.
+const TRUNCATED: &str = "waf: request body truncated";
+/// Own deny of a trimmed head (`headers-truncated`).
+const HEADERS_TRUNCATED: &str = "waf: request headers truncated";
+
+/// One profile: its engine and the facts the WAF reads from its rules,
+/// computed once at load (the rules never change after it).
+struct Profile {
+    waf: ModSecurity,
+    /// [`head_enforced`].
+    head_enforced: bool,
+    /// Every rule id, at its first rule: what [`allowed`] looks up.
+    ids: HashMap<String, IdRule>,
+    /// The first phase with a rule that has no id and carries a
+    /// `ctl:ruleEngine` (see [`allowed`]).
+    idless_engine_ctl: Option<Phase>,
+    /// Per rule id, the phases (bit `1 << number`) where a rule of that
+    /// id, or a link of its chain, carries `ctl:ruleEngine=On`.
+    engine_on: HashMap<String, u8>,
+    /// The phases where such a rule has no id (a chain without one).
+    idless_engine_on: u8,
+}
+
+/// The first rule with an id, and the phase of a second one.
+struct IdRule {
+    phase: Phase,
+    /// Its `allow`: None when its disruptive action is not one.
+    allow: Option<AllowScope>,
+    /// The phase of the next rule with the same id, if any.
+    again: Option<Phase>,
+}
+
+/// The scope of an `allow`, from the rule's last disruptive action.
+#[derive(Clone, Copy)]
+enum AllowScope {
+    /// `allow:phase`: no later phase.
+    Phase,
+    /// `allow:request`: phases 1-2.
+    Request,
+    /// plain `allow`: every phase but logging.
+    All,
+}
+
+impl AllowScope {
+    fn of(r: &CompiledRule) -> Option<AllowScope> {
+        if !matches!(r.on_match.disruptive, Some(DisruptiveOutcome::Allow)) {
+            return None;
+        }
+        let last = r.actions.iter().rev().find_map(|a| match a {
+            Action::Disruptive(d) => Some(d),
+            _ => None,
+        });
+        Some(match last {
+            Some(DisruptiveAction::AllowRequest) => AllowScope::Request,
+            Some(DisruptiveAction::AllowPhase) => AllowScope::Phase,
+            _ => AllowScope::All,
+        })
+    }
+
+    /// Whether it leaves `phase` unevaluated.
+    fn covers(self, phase: Phase) -> bool {
+        match self {
+            AllowScope::Request => phase <= Phase::RequestBody,
+            AllowScope::Phase => false,
+            AllowScope::All => phase != Phase::Logging,
+        }
+    }
+}
+
+impl Profile {
+    fn new(waf: ModSecurity) -> Profile {
+        let set = waf.ruleset();
+        let mut ids: HashMap<String, IdRule> = HashMap::new();
+        let mut idless_engine_ctl = None;
+        let mut engine_on: HashMap<String, u8> = HashMap::new();
+        let mut idless_engine_on = 0u8;
+        for p in Phase::ALL {
+            // the id a chain's links act under: its starter's
+            let mut chain: Option<Option<&str>> = None;
+            for r in set.rules_for_phase(p) {
+                let owner = chain.unwrap_or(r.id.as_deref());
+                if carries_ctl(r, |c| {
+                    matches!(c, CtlDirective::RuleEngine(RuleEngineMode::On))
+                }) {
+                    match owner {
+                        Some(id) => *engine_on.entry(id.to_string()).or_default() |= bit(p),
+                        None => idless_engine_on |= bit(p),
+                    }
+                }
+                chain = r.is_chain.then_some(owner);
+                match r.id.as_deref() {
+                    Some(id) => match ids.get_mut(id) {
+                        Some(first) => {
+                            first.again.get_or_insert(p);
+                        }
+                        None => {
+                            ids.insert(
+                                id.to_string(),
+                                IdRule {
+                                    phase: p,
+                                    allow: AllowScope::of(r),
+                                    again: None,
+                                },
+                            );
+                        }
+                    },
+                    None => {
+                        if idless_engine_ctl.is_none()
+                            && carries_ctl(r, |c| matches!(c, CtlDirective::RuleEngine(_)))
+                        {
+                            idless_engine_ctl = Some(p);
+                        }
+                    }
+                }
+            }
+        }
+        Profile {
+            head_enforced: head_enforced(&waf),
+            ids,
+            idless_engine_ctl,
+            engine_on,
+            idless_engine_on,
+            waf,
+        }
+    }
+
+    fn rule_count(&self) -> usize {
+        self.waf.rule_count()
+    }
+}
+
+/// What the WAF's own checks after phase 1 leave of an `http-request`
+/// stream when they deny nothing.
+struct Checked {
+    /// The engine mode waived the trimmed head's own deny.
+    head_waived: bool,
+    /// The body-side own deny the engine mode waived.
+    body_waived: Option<Cow<'static, str>>,
+    /// An [`allowed`] covering phase 2 waives the body checks.
+    allow_waives_body: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stream {
+    Request,
+    Response,
+}
+
 pub struct Waf {
-    engines: HashMap<String, Arc<ModSecurity>>,
+    engines: HashMap<String, Arc<Profile>>,
     /// sha256 of directives/conf key per profile name — enables Arc reuse
     /// across reloads when content is unchanged.
     content_hashes: HashMap<String, [u8; 32]>,
@@ -34,7 +190,7 @@ const DEFAULT_MAX_DECODED: usize = 1 << 20;
 
 /// Hash directive text plus the contents of any `Include` targets so a
 /// remote signature refresh that rewrites the same path invalidates the
-/// cached `Arc<ModSecurity>` even when the directive string is unchanged.
+/// cached `Arc<Profile>` even when the directive string is unchanged.
 fn profile_content_hash(directives: Option<&str>, conf_path: Option<&str>) -> Option<[u8; 32]> {
     let mut hasher = Sha256::new();
     match (directives, conf_path) {
@@ -123,7 +279,9 @@ fn glob_match(pat: &str, name: &str) -> bool {
             } else if rest.is_empty() {
                 name.starts_with(pre)
             } else {
-                name.starts_with(pre) && name.ends_with(rest) && name.len() >= pre.len() + rest.len()
+                name.starts_with(pre)
+                    && name.ends_with(rest)
+                    && name.len() >= pre.len() + rest.len()
             }
         }
     }
@@ -142,12 +300,9 @@ impl Waf {
         self.engines.len()
     }
 
-    /// Like [`load`], but reuses unchanged `Arc<ModSecurity>` instances
+    /// Like [`load`], but reuses unchanged `Arc<Profile>` instances
     /// from `previous` when the directive/conf content hash matches.
-    pub fn load_reusing(
-        bundle: &PolicyBundle,
-        previous: Option<&Waf>,
-    ) -> anyhow::Result<Self> {
+    pub fn load_reusing(bundle: &PolicyBundle, previous: Option<&Waf>) -> anyhow::Result<Self> {
         Self::build(bundle, previous, &mut Vec::new())
     }
 
@@ -169,7 +324,7 @@ impl Waf {
         previous: Option<&Waf>,
         problems: &mut Vec<String>,
     ) -> anyhow::Result<Self> {
-        let mut prev_by_hash: HashMap<[u8; 32], Arc<ModSecurity>> = HashMap::new();
+        let mut prev_by_hash: HashMap<[u8; 32], Arc<Profile>> = HashMap::new();
         if let Some(prev) = previous {
             for (name, eng) in &prev.engines {
                 if let Some(h) = prev.content_hashes.get(name) {
@@ -178,7 +333,7 @@ impl Waf {
             }
         }
 
-        let mut by_hash: HashMap<[u8; 32], Arc<ModSecurity>> = HashMap::new();
+        let mut by_hash: HashMap<[u8; 32], Arc<Profile>> = HashMap::new();
         let mut engines = HashMap::new();
         let mut hashes = HashMap::new();
         for (name, prof) in &bundle.waf_profiles {
@@ -205,8 +360,9 @@ impl Waf {
                 };
                 match compiled {
                     Ok(m) => {
-                        info!("waf profile '{name}': {} rules", m.rule_count());
-                        let shared = Arc::new(m);
+                        let profile = Profile::new(m);
+                        info!("waf profile '{name}': {} rules", profile.rule_count());
+                        let shared = Arc::new(profile);
                         by_hash.insert(hash, Arc::clone(&shared));
                         shared
                     }
@@ -234,7 +390,7 @@ impl Waf {
         self.default_profile.clone()
     }
 
-    fn engine_for<'a>(&'a self, req: &Request) -> Result<(String, &'a ModSecurity), String> {
+    fn engine_for<'a>(&'a self, req: &Request) -> Result<(String, &'a Profile), String> {
         let name = req_var(req, "waf_profile")
             .filter(|s| !s.is_empty())
             .map(str::to_string)
@@ -293,28 +449,43 @@ impl Waf {
 
     /// Turn a modsec intervention into a verdict. XNAP has no
     /// connection-drop action, so `drop_connection` collapses to deny.
-    fn deny_of(&self, itv: &Intervention, tx: &Transaction, profile: &str) -> Verdict {
+    fn deny_of(
+        &self,
+        itv: &Intervention,
+        tx: &Transaction,
+        profile: &str,
+        stream: Stream,
+    ) -> Verdict {
         let mut v = if let Some(url) = &itv.url {
             let mut v = Verdict {
                 action: "redirect".into(),
                 location: Some(url.clone()),
                 ..Default::default()
             };
-            v.status = Some(if itv.status == 0 { 302 } else { itv.status as i32 });
+            v.status = Some(if itv.status == 0 {
+                302
+            } else {
+                itv.status as i32
+            });
             v
         } else {
             let reason = itv
                 .log
                 .clone()
                 .unwrap_or_else(|| format!("waf: rules {}", itv.rule_ids.join(",")));
-            let status = if itv.status == 0 { 403 } else { itv.status as i32 };
+            let status = if itv.status == 0 {
+                403
+            } else {
+                itv.status as i32
+            };
             Verdict::deny(status, &reason)
         };
-        v.score = Some(tx.anomaly_score() as i64);
+        let score = score_of(tx, Some(itv.phase.number()), stream);
+        v.score = Some(score);
         v.vars.push(("waf_profile".into(), profile.into()));
         v.vars.push(("waf_action".into(), "deny".into()));
         v.vars.push(("waf_rules".into(), itv.rule_ids.join(",")));
-        v.vars.push(("waf_anomaly_score".into(), tx.anomaly_score().to_string()));
+        v.vars.push(("waf_anomaly_score".into(), score.to_string()));
         if let Some(first) = itv.rule_ids.first() {
             v.vars.push(("waf_rule_id".into(), first.to_string()));
         }
@@ -322,46 +493,71 @@ impl Waf {
     }
 
     /// Allow verdict annotated with score and any rules that matched
-    /// under DetectionOnly.
-    fn allow_of(&self, tx: &Transaction, profile: &str) -> Verdict {
+    /// under DetectionOnly. `reason` is an own deny the engine mode waived.
+    fn allow_of(
+        &self,
+        tx: &Transaction,
+        profile: &str,
+        stream: Stream,
+        reason: Option<&str>,
+    ) -> Verdict {
         let mut v = Verdict::allow();
-        v.score = Some(tx.anomaly_score() as i64);
+        let score = score_of(tx, None, stream);
+        v.score = Some(score);
+        v.reason = reason.map(str::to_string);
         v.vars.push(("waf_profile".into(), profile.into()));
         v.vars.push(("waf_action".into(), "pass".into()));
-        v.vars.push(("waf_anomaly_score".into(), tx.anomaly_score().to_string()));
+        v.vars.push(("waf_anomaly_score".into(), score.to_string()));
         if !tx.matched_rules().is_empty() {
-            v.vars.push(("waf_rules".into(), tx.matched_rules().join(",")));
-            v.vars.push(("waf_rule_id".into(), tx.matched_rules()[0].to_string()));
+            v.vars
+                .push(("waf_rules".into(), tx.matched_rules().join(",")));
+            v.vars
+                .push(("waf_rule_id".into(), tx.matched_rules()[0].to_string()));
         }
+        v
+    }
+
+    fn own_deny(&self, tx: &Transaction, profile: &str, stream: Stream, reason: &str) -> Verdict {
+        let mut v = Verdict::deny(403, reason);
+        let score = score_of(tx, None, stream);
+        v.score = Some(score);
+        v.vars.push(("waf_profile".into(), profile.into()));
+        v.vars.push(("waf_action".into(), "deny".into()));
+        v.vars.push(("waf_anomaly_score".into(), score.to_string()));
         v
     }
 
     /// Phase-1 only — called from `early_verdict` on `http-request`
     /// NOTIFY: protocol-enforcement/header denials cut the body upload
     /// short instead of streaming the whole thing to `handle` first.
+    /// When no phase-1 rule answered first, an own 403 of a truncated
+    /// head or body is answered here as [`own_checks`] says.
     pub fn early(&self, req: &Request) -> Option<Verdict> {
         if req.msg != "http-request" {
             return None;
         }
-        if req.body_truncated {
-            return Some(Verdict::deny(403, "waf: request body truncated"));
-        }
         if self.engines.is_empty() {
             return None; // no WAF configured at all — skip the stage
         }
-        let (profile, engine) = self.engine_for(req).ok()?;
-        let mut tx = self.tx_request(engine, req, false).ok()?;
+        let (profile, p) = self.engine_for(req).ok()?;
+        let mut tx = self.tx_request(&p.waf, req, false).ok()?;
         if tx.process_request_headers().is_err() {
             return None;
         }
-        tx.intervention().map(|i| self.deny_of(i, &tx, &profile))
+        if let Some(i) = tx.intervention() {
+            return Some(self.deny_of(i, &tx, &profile, Stream::Request));
+        }
+        match own_checks(p, &tx, req) {
+            Err(reason) => Some(self.own_deny(&tx, &profile, Stream::Request, reason)),
+            Ok(_) => None,
+        }
     }
 
     /// http-request: phases 1+2. `process_request_body` runs even with
     /// no body — CRS ARGS/query rules are phase:2 and only evaluate
     /// there.
-    fn handle_request(&self, engine: &ModSecurity, req: &Request, profile: &str) -> Verdict {
-        let mut tx = match self.tx_request(engine, req, false) {
+    fn handle_request(&self, p: &Profile, req: &Request, profile: &str) -> Verdict {
+        let mut tx = match self.tx_request(&p.waf, req, false) {
             Ok(t) => t,
             Err(e) => return Verdict::deny(500, &format!("waf: {e}")),
         };
@@ -369,22 +565,39 @@ impl Waf {
             return Verdict::deny(500, "waf: header phase error");
         }
         if let Some(i) = tx.intervention() {
-            return self.deny_of(i, &tx, profile);
+            return self.deny_of(i, &tx, profile, Stream::Request);
         }
-        if req.body_truncated {
-            // phase-2 rules can't be fully evaluated on a truncated
-            // body — deny fail-closed instead of scoring a prefix
-            return Verdict::deny(403, "waf: request body truncated");
-        }
-        if !req.body.is_empty() {
+        let checked = match own_checks(p, &tx, req) {
+            Ok(c) => c,
+            Err(reason) => return self.own_deny(&tx, profile, Stream::Request, reason),
+        };
+        let waived = checked.body_waived;
+        // under Off (or an allow) no phase-2 rule runs: the body is not
+        // needed. Request bodies reach phase 2 as received, Content-Encoding
+        // still applied, as ModSecurity v3 behind nginx sees them.
+        if !req.body.is_empty() && runs(&tx) && !checked.allow_waives_body {
             let _ = tx.append_request_body(&req.body);
         }
         if tx.process_request_body().is_err() {
             return Verdict::deny(500, "waf: body phase error");
         }
         match tx.intervention() {
-            Some(i) => self.deny_of(i, &tx, profile),
-            None => self.allow_of(&tx, profile),
+            Some(i) => self.deny_of(i, &tx, profile, Stream::Request),
+            // a body-side deny waived before phase 2 stands when phase
+            // 2 enforced after all: its rules saw a prefix, not the body
+            // v3 sees
+            None => match &waived {
+                Some(why) if enforced_in(p, &tx, Phase::RequestBody) => {
+                    self.own_deny(&tx, profile, Stream::Request, why)
+                }
+                _ => {
+                    let reason = match checked.head_waived {
+                        true => Some(HEADERS_TRUNCATED),
+                        false => waived.as_deref(),
+                    };
+                    self.allow_of(&tx, profile, Stream::Request, reason)
+                }
+            },
         }
     }
 
@@ -392,22 +605,16 @@ impl Waf {
     /// from `req-headers`, then run response phases 3+4 — CRS
     /// RESPONSE-9xx data-leak rules live there. An intervention
     /// discards the held response and denies.
-    fn handle_response(&self, engine: &ModSecurity, req: &Request, profile: &str) -> Verdict {
-        let mut tx = match self.tx_request(engine, req, true) {
+    fn handle_response(&self, p: &Profile, req: &Request, profile: &str) -> Verdict {
+        let mut tx = match self.tx_request(&p.waf, req, true) {
             Ok(t) => t,
             Err(e) => return Verdict::deny(500, &format!("waf: {e}")),
         };
         if tx.process_request_headers().is_err() || tx.process_request_body().is_err() {
             return Verdict::deny(500, "waf: request replay error");
         }
-        let status: u16 = match req.fields.get("status") {
-            Some(Value::Uint(n)) => (*n).min(u16::MAX as u64) as u16,
-            Some(Value::Int(n)) if *n >= 0 => (*n).min(u16::MAX as i64) as u16,
-            Some(Value::Str(s)) => s.parse().unwrap_or(200),
-            _ => 200,
-        };
-        let proto = format!("HTTP/{}", req.get("http-version").unwrap_or("1.1"));
-        tx.set_response_status(status, &proto);
+        // A replay that denies keeps its intervention: the library runs
+        // no phase 3 or 4 after it, and the body is not decoded.
         for (k, vs) in &req.headers {
             for v in vs {
                 if tx.add_response_header(k, v).is_err() {
@@ -415,35 +622,71 @@ impl Waf {
                 }
             }
         }
+        // Content-Type rides its own NOTIFY field, not `headers`:
+        // phase 3 and SecResponseBodyMimeType read it from the header
+        let ct = match req.headers.get("content-type") {
+            Some(vs) => vs.last().map(String::as_str),
+            None => {
+                let ct = req.get("content-type");
+                if let Some(ct) = ct {
+                    if tx.add_response_header("Content-Type", ct).is_err() {
+                        return Verdict::deny(500, "waf: response header error");
+                    }
+                }
+                ct
+            }
+        };
+        // RESPONSE_STATUS / RESPONSE_PROTOCOL; a NOTIFY without a
+        // usable status leaves RESPONSE_STATUS at "0"
+        let status: Option<u16> = match req.fields.get("status") {
+            Some(Value::Uint(n)) => u16::try_from(*n).ok(),
+            Some(Value::Int(n)) if *n >= 0 => u16::try_from(*n as u64).ok(),
+            Some(Value::Str(s)) => s.parse().ok(),
+            _ => None,
+        };
+        if let Some(status) = status {
+            tx.set_response_status(status, response_protocol(req));
+        }
         if tx.process_response_headers().is_err() {
             return Verdict::deny(500, "waf: response phase error");
         }
-        if let Some(i) = tx.intervention() {
-            return self.deny_of(i, &tx, profile);
-        }
         let mut capped = false;
-        if !req.body.is_empty() {
+        let mut waived = None;
+        if phase4_gets_body(p, &tx, req, ct.unwrap_or("")) {
             // XNAP v2: body holds the wire bytes — decode per
             // content-encoding. A body that decodes past max_decoded is
             // inspected up to the cap (as SecResponseBodyLimitAction
             // ProcessPartial) and marked waf_decode=capped. Undecodable
-            // bodies fail closed.
-            match req.decoded_prefix(self.max_decoded) {
-                Ok((plain, truncated)) => {
-                    let _ = tx.append_response_body(&plain);
-                    capped = truncated;
+            // bodies fail closed when the engine enforces; else phase 4
+            // sees the wire bytes, as v3 (which decodes nothing) does.
+            let body = match decode(req, self.max_decoded) {
+                Ok((plain, cut)) => {
+                    capped = cut;
+                    plain
                 }
-                Err(e) => {
-                    return Verdict::deny(403, &format!("waf: {e}"));
+                Err(why) => {
+                    if enforces(&tx) {
+                        return self.own_deny(&tx, profile, Stream::Response, &why);
+                    }
+                    waive(&mut waived, why);
+                    Cow::Borrowed(req.body.as_slice())
                 }
-            }
+            };
+            let _ = tx.append_response_body(&body);
         }
         if tx.process_response_body().is_err() {
             return Verdict::deny(500, "waf: response body phase error");
         }
         let mut v = match tx.intervention() {
-            Some(i) => self.deny_of(i, &tx, profile),
-            None => self.allow_of(&tx, profile),
+            Some(i) => self.deny_of(i, &tx, profile, Stream::Response),
+            // the decode error waived after phase 3 stands when phase 4
+            // enforced after all (a ctl:ruleEngine=On there)
+            None => match &waived {
+                Some(why) if enforced_in(p, &tx, Phase::ResponseBody) => {
+                    return self.own_deny(&tx, profile, Stream::Response, why);
+                }
+                _ => self.allow_of(&tx, profile, Stream::Response, waived.as_deref()),
+            },
         };
         if capped {
             v.vars.push(("waf_decode".into(), "capped".into()));
@@ -469,6 +712,175 @@ impl Waf {
     }
 }
 
+/// The WAF's own fail-closed checks of an `http-request` stream after
+/// phase 1 answered nothing: `Err` names the own 403, `Ok` what is
+/// left. A trimmed head is denied as [`head_enforced`] says. A truncated
+/// body is denied when [`enforces`], unless an [`allowed`] leaves phase
+/// 2 unevaluated; not enforcing, its reason is waived and phase 2 scores
+/// the prefix.
+fn own_checks(p: &Profile, tx: &Transaction, req: &Request) -> Result<Checked, &'static str> {
+    let mut body_waived = None;
+    if req.headers_truncated && p.head_enforced {
+        return Err(HEADERS_TRUNCATED);
+    }
+    let allow_waives_body =
+        !req.headers_truncated && req.body_truncated && allowed(p, tx, Phase::RequestBody);
+    if req.body_truncated && !allow_waives_body {
+        if enforces(tx) {
+            return Err(TRUNCATED);
+        }
+        waive(&mut body_waived, TRUNCATED);
+    }
+    Ok(Checked {
+        head_waived: req.headers_truncated,
+        body_waived,
+        allow_waives_body,
+    })
+}
+
+/// Whether the engine mode in force — `SecRuleEngine`, or a
+/// `ctl:ruleEngine` of a rule run so far — is On.
+fn enforces(tx: &Transaction) -> bool {
+    tx.engine_mode() == RuleEngineMode::On
+}
+
+/// Whether the engine was On during `phase`, the body phase just run.
+fn enforced_in(p: &Profile, tx: &Transaction, phase: Phase) -> bool {
+    enforces(tx)
+        || p.idless_engine_on & bit(phase) != 0
+        || tx.matched_rules().iter().any(|id| {
+            p.engine_on
+                .get(id.as_str())
+                .is_some_and(|m| m & bit(phase) != 0)
+        })
+}
+
+fn bit(phase: Phase) -> u8 {
+    1 << phase.number()
+}
+
+/// Whether a truncated head (`headers-truncated`) is the WAF's own 403.
+/// The configured `SecRuleEngine` decides: On denies, Off runs nothing,
+/// and DetectionOnly denies nothing unless a request-phase rule carries
+/// `ctl:ruleEngine=On`.
+fn head_enforced(waf: &ModSecurity) -> bool {
+    let set = waf.ruleset();
+    match set.engine_mode() {
+        RuleEngineMode::On => true,
+        RuleEngineMode::Off => false,
+        RuleEngineMode::DetectionOnly => [Phase::RequestHeaders, Phase::RequestBody]
+            .into_iter()
+            .flat_map(|p| set.rules_for_phase(p))
+            .any(|r| {
+                carries_ctl(r, |c| {
+                    matches!(c, CtlDirective::RuleEngine(RuleEngineMode::On))
+                })
+            }),
+    }
+}
+
+/// Whether the engine mode in force is not Off: under Off no rule runs,
+/// so a body is neither decoded nor handed over.
+fn runs(tx: &Transaction) -> bool {
+    tx.engine_mode() != RuleEngineMode::Off
+}
+
+/// Whether an `allow` leaves `phase` unevaluated. Fails closed (false)
+/// when the lookup is ambiguous.
+fn allowed(p: &Profile, tx: &Transaction, phase: Phase) -> bool {
+    if !enforces(tx) {
+        return false;
+    }
+    let Some(last) = tx.matched_rules().last() else {
+        return false;
+    };
+    if p.idless_engine_ctl.is_some_and(|q| q < phase) {
+        return false;
+    }
+    let Some(r) = p.ids.get(last.as_str()) else {
+        return false;
+    };
+    r.phase < phase
+        && r.again.is_none_or(|q| q >= phase)
+        && r.allow.is_some_and(|a| a.covers(phase))
+}
+
+/// Whether phase 4 gets the response body: it has one, the replay and
+/// phase 3 denied nothing, the mode in force is not Off, the library
+/// keeps it, and no [`allowed`] of phases 1-3 leaves phase 4 unevaluated.
+fn phase4_gets_body(p: &Profile, tx: &Transaction, req: &Request, ct: &str) -> bool {
+    !req.body.is_empty()
+        && tx.intervention().is_none()
+        && runs(tx)
+        && keeps_response_body(&p.waf, ct)
+        && !(coded(req) && allowed(p, tx, Phase::ResponseBody))
+}
+
+/// Whether phase 4 gets the response body of Content-Type `ct`.
+fn keeps_response_body(waf: &ModSecurity, ct: &str) -> bool {
+    let c = waf.ruleset().body_config();
+    let media = ct.split(';').next().unwrap_or("").trim();
+    c.response_access
+        && (c.response_mime_types.is_empty()
+            || c.response_mime_types
+                .iter()
+                .any(|t| t.eq_ignore_ascii_case(media)))
+}
+
+fn carries_ctl(r: &CompiledRule, f: impl Fn(&CtlDirective) -> bool) -> bool {
+    r.on_match
+        .control_ops
+        .iter()
+        .any(|c| f(&CtlDirective::parse(c)))
+}
+
+fn waive(waived: &mut Option<Cow<'static, str>>, reason: impl Into<Cow<'static, str>>) {
+    if waived.is_none() {
+        *waived = Some(reason.into());
+    }
+}
+
+/// Whether the message names a `content-encoding` to decode.
+fn coded(req: &Request) -> bool {
+    req.headers.get("content-encoding").is_some_and(|vs| {
+        vs.iter().any(|v| {
+            let t = v.trim();
+            !(t.is_empty() || t.eq_ignore_ascii_case("identity"))
+        })
+    })
+}
+
+/// The body to inspect: as received when it names no coding, else
+/// decoded up to `max` and whether `max` cut it.
+fn decode(req: &Request, max: usize) -> Result<(Cow<'_, [u8]>, bool), String> {
+    if !coded(req) {
+        return Ok((Cow::Borrowed(req.body.as_slice()), false));
+    }
+    match req.decoded_prefix(max) {
+        Ok((plain, cut)) => Ok((Cow::Owned(plain), cut)),
+        Err(e) => Err(format!("waf: {e}")),
+    }
+}
+
+/// The anomaly score a decision reports. CRS v4 fills `TX:anomaly_score`
+/// only in phase 5, which this agent does not run; what its blocking
+/// checks compare is `TX:blocking_inbound_anomaly_score` (phases 1-2)
+/// and `TX:blocking_outbound_anomaly_score` (phases 3-4). A rule set
+/// without them keeps `TX:anomaly_score`.
+fn score_of(tx: &Transaction, phase: Option<u8>, stream: Stream) -> i64 {
+    let inbound = phase.map_or(stream == Stream::Request, |p| p <= 2);
+    let name = if inbound {
+        "blocking_inbound_anomaly_score"
+    } else {
+        "blocking_outbound_anomaly_score"
+    };
+    tx.tx()
+        .values(name)
+        .first()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or_else(|| i64::from(tx.anomaly_score()))
+}
+
 /// Read a var out of the NOTIFY `vars` KVL (config-bound, not
 /// client-controlled — same semantics as crs_waf's var_of).
 fn req_var<'a>(req: &'a Request, name: &str) -> Option<&'a str> {
@@ -492,11 +904,88 @@ fn u16_of(req: &Request, name: &str) -> u16 {
     }
 }
 
-/// `http-version` is "1.0"/"1.1"/"2"; modsec wants a protocol string.
+/// RESPONSE_PROTOCOL as the ModSecurity-nginx connector passes it:
+/// nginx answers every HTTP/1.x request with HTTP/1.1, HTTP/2 and
+/// HTTP/3 requests with their own version.
+fn response_protocol(req: &Request) -> &'static str {
+    match req.get("http-version") {
+        Some("2.0") | Some("2") => "HTTP 2.0",
+        Some("3.0") | Some("3") => "HTTP 3.0",
+        _ => "HTTP 1.1",
+    }
+}
+
+/// `http-version` is "1.0"/"1.1"/"2.0"/"3.0"; modsec wants a protocol
+/// string.
 fn protocol(req: &Request) -> String {
     match req.get("http-version") {
         Some(v) if v.starts_with("HTTP/") => v.to_string(),
         Some(v) => format!("HTTP/{v}"),
         None => "HTTP/1.1".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{PolicyBundle, WafProfile};
+
+    fn waf_with(engine: &str) -> Waf {
+        let mut bundle = PolicyBundle {
+            waf_default_profile: Some("default".into()),
+            ..Default::default()
+        };
+        bundle.waf_profiles.insert(
+            "default".into(),
+            WafProfile {
+                directives: Some(format!("SecRuleEngine {engine}\n")),
+                conf_path: None,
+                rate_limit: None,
+            },
+        );
+        Waf::load(&bundle).expect("profile loads")
+    }
+
+    fn req() -> Request {
+        let mut r = Request {
+            msg: "http-request".into(),
+            ..Default::default()
+        };
+        r.fields.insert("method".into(), Value::Str("GET".into()));
+        r.fields.insert("uri".into(), Value::Str("/".into()));
+        r
+    }
+
+    #[test]
+    fn truncated_headers_deny_when_engine_on() {
+        let waf = waf_with("On");
+        let mut r = req();
+        r.headers_truncated = true;
+        let v = waf.early(&r).expect("own deny");
+        assert_eq!(v.action, "deny");
+        assert_eq!(v.reason.as_deref(), Some(HEADERS_TRUNCATED));
+        let v = waf.evaluate(&r);
+        assert_eq!(v.action, "deny");
+    }
+
+    #[test]
+    fn truncated_headers_pass_under_detection_only() {
+        let waf = waf_with("DetectionOnly");
+        let mut r = req();
+        r.headers_truncated = true;
+        assert!(waf.early(&r).is_none());
+        let v = waf.evaluate(&r);
+        assert_eq!(v.action, "allow");
+        assert_eq!(v.reason.as_deref(), Some(HEADERS_TRUNCATED));
+    }
+
+    #[test]
+    fn truncated_body_denies_when_engine_on() {
+        let waf = waf_with("On");
+        let mut r = req();
+        r.body_truncated = true;
+        let v = waf.evaluate(&r);
+        assert_eq!(v.action, "deny");
+        assert_eq!(v.reason.as_deref(), Some(TRUNCATED));
     }
 }

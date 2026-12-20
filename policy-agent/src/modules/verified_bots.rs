@@ -976,6 +976,7 @@ mod tests {
             async_mode: false,
             full_body: false,
             body_truncated: false,
+            headers_truncated: false,
         }
     }
 

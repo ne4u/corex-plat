@@ -219,6 +219,7 @@ mod tests {
             body: Vec::new(),
             full_body: true,
             body_truncated: false,
+            headers_truncated: false,
         };
         let mut v = Verdict::deny(403, "blocked");
         apply(&pages, &req, &mut v, "uid-1");

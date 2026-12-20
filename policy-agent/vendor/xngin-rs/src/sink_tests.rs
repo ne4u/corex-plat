@@ -111,6 +111,92 @@ fn view_reads_every_repeated_headers_field() {
     assert_eq!(v.kvl_values("headers", "vary").count(), 1);
 }
 
+/// `headers_truncated` reads the NOTIFY as `Request::headers_truncated`
+/// does: the last `headers-truncated` counts, only a `true` BOOL sets it
+#[test]
+fn view_headers_truncated() {
+    let ht = |v: Value| ("headers-truncated", v);
+    let cases: [(&[(&str, Value)], bool); 6] = [
+        (&[], false),
+        (&[ht(Value::Bool(true))], true),
+        (&[ht(Value::Bool(true)), ht(Value::Bool(false))], false),
+        (&[ht(Value::Bool(false)), ht(Value::Bool(true))], true),
+        (&[ht(Value::Int(1))], false),
+        (&[ht(Value::Str("true".into()))], false),
+    ];
+    for (i, (fields, want)) in cases.iter().enumerate() {
+        let v = NotifyView::parse(&payload("http-request", fields), 0).unwrap();
+        assert_eq!(v.headers_truncated(), *want, "case {i}");
+    }
+}
+
+#[test]
+fn view_kvl_entries_in_wire_order() {
+    let v = sample();
+    let all: Vec<(&[u8], &[u8])> = v.kvl_entries("headers").collect();
+    assert_eq!(
+        all,
+        vec![
+            (&b"content-type"[..], &b"text/html"[..]),
+            (b"set-cookie", b"a=1"),
+            (b"set-cookie", b"b=2"),
+        ]
+    );
+    let req: Vec<(&[u8], &[u8])> = v.kvl_entries("req-headers").collect();
+    assert_eq!(req, vec![(&b"host"[..], &b"shop.example.test"[..])]);
+}
+
+/// A repeated KVL field reads as one list; entries that are neither STR
+/// nor BIN are skipped; a scalar field of that name is not a KVL.
+#[test]
+fn view_kvl_entries_merge_repeated_fields_and_skip_other_types() {
+    let p = payload(
+        "http-response",
+        &[
+            (
+                "headers",
+                Value::Kvl(vec![
+                    ("a".into(), Value::Str("1".into())),
+                    ("n".into(), Value::Uint(7)),
+                    (
+                        "nested".into(),
+                        Value::Kvl(vec![("x".into(), Value::Str("y".into()))]),
+                    ),
+                ]),
+            ),
+            ("status", Value::Uint(200)),
+            (
+                "headers",
+                Value::Kvl(vec![
+                    ("B".into(), Value::Bin(vec![0xff, 0])),
+                    ("list".into(), Value::StrList(vec!["s".into()])),
+                    ("a".into(), Value::Str("2".into())),
+                ]),
+            ),
+            (
+                "other",
+                Value::Kvl(vec![("z".into(), Value::Str("9".into()))]),
+            ),
+        ],
+    );
+    let v = NotifyView::parse(&p, 0).unwrap();
+    let all: Vec<(&[u8], &[u8])> = v.kvl_entries("headers").collect();
+    assert_eq!(
+        all,
+        vec![(&b"a"[..], &b"1"[..]), (b"B", &[0xff, 0][..]), (b"a", b"2")]
+    );
+    assert_eq!(v.kvl_entries("status").count(), 0, "not a KVL");
+}
+
+#[test]
+fn view_kvl_entries_of_an_absent_field_yield_nothing() {
+    let v = sample();
+    assert_eq!(v.kvl_entries("nope").count(), 0);
+    let p = payload("http-response", &[]);
+    let empty = NotifyView::parse(&p, 0).unwrap();
+    assert_eq!(empty.kvl_entries("headers").count(), 0);
+}
+
 #[test]
 fn view_owned_values_match_the_owned_codec() {
     use std::net::Ipv6Addr;
