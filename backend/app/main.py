@@ -28,6 +28,7 @@ from .services.audit import start_audit_worker
 from .services.beacon_trust_persist import seed_beacon_trust_table, start_beacon_trust_persist
 from .services.cache_metrics import start_sampler as start_cache_metrics_sampler
 from .services.geoip import GeoIpDownloader
+from .services.health_sync import start_health_sync, stop_health_sync
 from .services.mcp_catalog_sync import start_mcp_catalog_sync
 from .services.mcp_metrics import start_mcp_sampler
 from .services.metrics import start_sampler as start_metrics_sampler
@@ -54,6 +55,7 @@ def _start_leader_services() -> None:
     from .services.page_protect import is_page_protect_enabled, is_page_protect_hashing_enabled
 
     start_metrics_sampler()
+    start_health_sync()
     start_cache_metrics_sampler()
     start_mcp_sampler()
     start_mcp_catalog_sync()
@@ -111,6 +113,7 @@ def _stop_leader_services() -> None:
     except Exception:
         pass
     stop_schema_learner()
+    stop_health_sync()
     _rule_set_updater.stop()
     _security_list_feed_updater.stop()
     _geoip_downloader.stop()

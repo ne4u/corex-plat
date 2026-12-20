@@ -15,7 +15,6 @@ import {
 import { policyAgentDebug, getErrorDetail } from '../services/api'
 import { useNotifications } from '../contexts/NotificationContext'
 import { Badge } from '../components/ui'
-import XdpGuardCard from '../components/XdpGuardCard'
 
 const AUTO_REFRESH_MS = 5000
 
@@ -446,8 +445,6 @@ export default function SystemPolicyAgent() {
               )}
             </Card>
           </div>
-
-          <XdpGuardCard />
 
           {data.state && (
             <Card title={t('pages:systemPolicyAgent.sharedState')} icon={Database}>

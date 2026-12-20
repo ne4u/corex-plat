@@ -24,6 +24,10 @@ export interface QuickSiteInput {
   originPort: number
   https: boolean
   email: string
+  /** When true (default), also serve the www/apex counterpart of `domain`. */
+  pairWwwApex?: boolean
+  /** When true (default) and HTTPS is on, redirect HTTP to HTTPS. */
+  forceHttpsRedirect?: boolean
 }
 
 export interface ExistingState {
@@ -45,6 +49,7 @@ export type StepKey =
   | 'httpsListener'
   | 'httpsAttach'
   | 'httpsRule'
+  | 'forceHttps'
   | 'applyFinal'
 
 export interface QuickSiteContext {
@@ -53,7 +58,7 @@ export interface QuickSiteContext {
   httpListenerId?: number
   httpsListenerId?: number
   certId?: number
-  ruleIds?: Partial<Record<'http' | 'https', number>>
+  ruleIds?: Partial<Record<'http' | 'https', number[]>>
   /** True while this run has saved proxy objects not yet published by apply. */
   dirtyConfig?: boolean
 }
@@ -66,12 +71,40 @@ export interface QuickSiteStep {
 const DOMAIN_RE = /^(?=.{1,253}$)([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$/
 const ORIGIN_RE = /^[A-Za-z0-9._:-]+$/
 
+/** Hostnames this site should answer for: the entered name, plus www/apex when paired. */
+export function siteHostnames(domain: string, pairWwwApex = true): string[] {
+  const host = domain.trim().toLowerCase().replace(/\.$/, '')
+  if (!host) return []
+  if (!pairWwwApex || !DOMAIN_RE.test(host)) return [host]
+  const apex = host.startsWith('www.') ? host.slice(4) : host
+  if (!DOMAIN_RE.test(apex)) return [host]
+  const www = `www.${apex}`
+  if (www.length > 253 || !DOMAIN_RE.test(www)) return [host]
+  return host === www ? [www, apex] : [host, www]
+}
+
+function pairEnabled(input: QuickSiteInput): boolean {
+  return input.pairWwwApex !== false
+}
+
+function forceRedirectEnabled(input: QuickSiteInput): boolean {
+  return Boolean(input.https) && input.forceHttpsRedirect !== false
+}
+
+function ownedHttpListener(plain: any, resumeCtx?: QuickSiteContext): boolean {
+  if (!plain || !resumeCtx) return false
+  return resumeCtx.httpListenerId === plain.id || resumeCtx.done.has('httpListener')
+}
+
 export type QuickSitePhase = 'idle' | 'running' | 'failed'
 export type StepStatus = 'pending' | 'running' | 'done' | 'failed'
 
 export interface PartialQuickSiteRun {
   slug: string
   domain: string
+  pairWwwApex: boolean
+  https: boolean
+  forceHttpsRedirect: boolean
   ctx: QuickSiteContext
 }
 
@@ -81,6 +114,8 @@ export interface QuickSiteSession {
   originAddress: string
   originPort: string
   https: boolean
+  pairWwwApex: boolean
+  forceHttpsRedirect: boolean
   email: string
   phase: QuickSitePhase
   surface: 'inline' | 'modal'
@@ -103,6 +138,8 @@ export function initialQuickSiteSession(): QuickSiteSession {
     originAddress: '',
     originPort: '80',
     https: true,
+    pairWwwApex: true,
+    forceHttpsRedirect: true,
     email: '',
     phase: 'idle',
     surface: 'inline',
@@ -180,6 +217,11 @@ function hasStaleCoveringCert(listener: any, certs: any[], domain: string): bool
   return covering.length > 0 && !covering.some((c) => isCurrentlyValid(c))
 }
 
+function servedCertsCover(listener: any, certs: any[], hosts: string[]): boolean {
+  const served = servedCerts(listener, certs)
+  return hosts.every((host) => served.some((c) => certCoversDomain(c, host)))
+}
+
 function ruleHostValues(rule: any): string[] {
   const conds = [rule, ...(Array.isArray(rule.conditions) ? rule.conditions : [])]
   return conds
@@ -251,10 +293,14 @@ function hasCleanPriorities(ordered: any[]): boolean {
   })
 }
 
-function routesDomain(listener: any, rules: any[], domain: string, ignoreRuleIds?: Set<number>): boolean {
+function routesDomain(listener: any, rules: any[], hosts: string[], ignoreRuleIds?: Set<number>): boolean {
   return listenerRules(listener, rules).some(
-    (r) => !ignoreRuleIds?.has(r.id) && ruleHostValues(r).includes(domain),
+    (r) => !ignoreRuleIds?.has(r.id) && ruleHostValues(r).some((value) => hosts.includes(value)),
   )
+}
+
+function resumeRuleIds(resumeCtx?: QuickSiteContext): number[] {
+  return [...(resumeCtx?.ruleIds?.http ?? []), ...(resumeCtx?.ruleIds?.https ?? [])]
 }
 
 /** Returns an error key (under dashboard.quickSite.errors) per invalid field. */
@@ -295,23 +341,27 @@ export function validateInput(
   }
 
   if (!errors.domain && domain) {
-    const ownRules = new Set(
-      [resumeCtx?.ruleIds?.http, resumeCtx?.ruleIds?.https].filter((id): id is number => id != null),
-    )
+    const hosts = siteHostnames(domain, pairEnabled(input))
+    const ownRules = new Set(resumeRuleIds(resumeCtx))
     const plain = findListener(existing.listeners, 80, false)
     const tls = input.https ? findListener(existing.listeners, 443, true) : undefined
     if (
-      (plain && routesDomain(plain, existing.rules, domain, ownRules))
-      || (tls && routesDomain(tls, existing.rules, domain, ownRules))
+      (plain && routesDomain(plain, existing.rules, hosts, ownRules))
+      || (tls && routesDomain(tls, existing.rules, hosts, ownRules))
     ) {
       errors.domain = 'domainRouted'
     } else if (
       tls
-      && !servedCerts(tls, existing.certs).some((c) => certCoversDomain(c, domain))
-      && hasStaleCoveringCert(tls, existing.certs, domain)
+      && !servedCertsCover(tls, existing.certs, hosts)
+      && hosts.some((host) => hasStaleCoveringCert(tls, existing.certs, host))
     ) {
       errors.domain = 'certExpired'
     }
+  }
+
+  if (forceRedirectEnabled(input)) {
+    const plain = findListener(existing.listeners, 80, false)
+    if (plain && !ownedHttpListener(plain, resumeCtx)) errors.forceHttpsRedirect = 'forceHttpsConflict'
   }
 
   if (existing.unapplied && !resumeCtx?.dirtyConfig) errors.form = 'pendingChanges'
@@ -326,38 +376,44 @@ export function buildSteps(
 ): QuickSiteStep[] {
   const slug = slugify(input.name)
   const domain = input.domain.trim().toLowerCase()
+  const hosts = siteHostnames(domain, pairEnabled(input))
+  const extraDomains = hosts.filter((host) => host !== domain)
   const plain = findListener(existing.listeners, 80, false)
   const tls = findListener(existing.listeners, 443, true)
   const port80Covered = hasHttpChallengeListener(existing.listeners)
+  const forceRedirect = forceRedirectEnabled(input)
 
   const hostRule = async (listener: any, ctx: QuickSiteContext, suffix: 'http' | 'https') => {
     ctx.ruleIds ??= {}
+    const created = [...(ctx.ruleIds[suffix] ?? [])]
     const ordered = sortedAllListenerRules(listener, existing.rules)
-      .filter((r) => r.id !== ctx.ruleIds?.[suffix])
-    const splitAt = ordered.findIndex((r) => r.enabled !== false && mayMatchHost(r, domain))
+      .filter((r) => !created.includes(r.id))
+    const splitAt = ordered.findIndex((r) => r.enabled !== false && hosts.some((host) => mayMatchHost(r, host)))
     const needsReorder = splitAt >= 0 || !hasCleanPriorities(ordered)
     const initialPriority = !needsReorder && ordered.length > 0
       ? Number(ordered[ordered.length - 1].priority) + 1
       : (splitAt >= 0 ? splitAt + 1 : ordered.length + 1)
 
-    if (!ctx.ruleIds[suffix]) {
+    for (let i = 0; i < hosts.length; i += 1) {
+      if (created[i]) continue
       const res = await backendRules.create({
         listener_id: listener.id,
         backend_id: ctx.backendId,
-        name: `${slug}-${suffix}`,
-        priority: initialPriority,
+        name: i === 0 ? `${slug}-${suffix}` : `${slug}-${suffix}-${i + 1}`,
+        priority: initialPriority + i,
         condition_type: 'host',
         operator: 'eq',
-        value: domain,
+        value: hosts[i],
         enabled: true,
       })
-      ctx.ruleIds[suffix] = res.data?.id
+      created[i] = res.data?.id
+      ctx.ruleIds[suffix] = created
       ctx.dirtyConfig = true
     }
-    if (needsReorder && ctx.ruleIds[suffix]) {
+    if (needsReorder && created.length > 0) {
       const ids = ordered.map((r) => r.id)
       const insertIdx = splitAt >= 0 ? splitAt : ids.length
-      ids.splice(insertIdx, 0, ctx.ruleIds[suffix] as number)
+      ids.splice(insertIdx, 0, ...created)
       await backendRules.reorder(ids)
       ctx.dirtyConfig = true
     }
@@ -388,9 +444,13 @@ export function buildSteps(
     resumeCtx?.done.has('httpListener')
     || (plain && resumeCtx?.httpListenerId != null && plain.id === resumeCtx.httpListenerId),
   )
-  if (plain && !createdPlainInRun) {
+  if (plain && !createdPlainInRun && !forceRedirect) {
     steps.push({ key: 'httpRule', run: async (ctx) => { await hostRule(plain, ctx, 'http') } })
-  } else if (!port80Covered || createdPlainInRun) {
+  } else if (
+    (!port80Covered || createdPlainInRun)
+    && (!forceRedirect || !resumeCtx?.done.has('forceHttps'))
+  ) {
+    // Force HTTPS still needs a temporary port-80 listener so HTTP-01 can run.
     steps.push({
       key: 'httpListener',
       run: async (ctx) => {
@@ -417,8 +477,31 @@ export function buildSteps(
     resumeCtx?.done.has('httpsListener')
     || (tls && resumeCtx?.httpsListenerId != null && tls.id === resumeCtx.httpsListenerId),
   )
-  if (tls && !createdTlsInRun && servedCerts(tls, existing.certs).some((c) => certCoversDomain(c, domain))) {
+  const enableForceHttps = async (ctx: QuickSiteContext) => {
+    const current = (await listeners.list()).data || []
+    const http = current.find((listener: any) => listener.id === ctx.httpListenerId)
+      || current.find((listener: any) => (
+        listener.enabled !== false
+        && !listener.ssl_enabled
+        && Number(listener.bind_port) === 80
+      ))
+    if (http && !http.force_https) {
+      await listeners.update(http.id, { force_https: true })
+      ctx.dirtyConfig = true
+      return
+    }
+    if (http?.force_https) return
+    if (tls && !createdTlsInRun && !tls.force_https) {
+      await listeners.update(tls.id, { force_https: true })
+      ctx.dirtyConfig = true
+    }
+  }
+
+  if (tls && !createdTlsInRun && servedCertsCover(tls, existing.certs, hosts)) {
     steps.push({ key: 'httpsRule', run: async (ctx) => { await hostRule(tls, ctx, 'https') } })
+    if (forceRedirect && (createdPlainInRun || !tls.force_https)) {
+      steps.push({ key: 'forceHttps', run: enableForceHttps })
+    }
     steps.push({ key: 'applyFinal', run: apply })
     return steps
   }
@@ -436,6 +519,7 @@ export function buildSteps(
         provider: 'letsencrypt',
         acme_challenge: 'http',
         auto_renew: true,
+        ...(extraDomains.length ? { extra_domains: extraDomains.join(', ') } : {}),
         ...(email ? { email } : {}),
       })
       ctx.certId = res.data.id
@@ -466,7 +550,13 @@ export function buildSteps(
       },
     })
     steps.push({ key: 'httpsRule', run: async (ctx) => { await hostRule(tls, ctx, 'https') } })
+    if (forceRedirect && (createdPlainInRun || !tls.force_https)) {
+      steps.push({ key: 'forceHttps', run: enableForceHttps })
+    }
   } else {
+    if (forceRedirect) {
+      steps.push({ key: 'forceHttps', run: enableForceHttps })
+    }
     steps.push({
       key: 'httpsListener',
       run: async (ctx) => {
@@ -479,6 +569,7 @@ export function buildSteps(
           certificate_id: ctx.certId,
           certificate_ids: [ctx.certId],
           http2: true,
+          force_https: false,
           default_backend_id: ctx.backendId,
         })
         ctx.httpsListenerId = res.data?.id

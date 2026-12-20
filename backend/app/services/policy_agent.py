@@ -313,7 +313,7 @@ def _rate_limits(db: Session) -> list[dict[str, Any]]:
 def _health_checks(db: Session) -> list[dict[str, Any]]:
     """Active-check targets — `option httpchk`/`http-check expect` +
     per-server `check inter/rise/fall` parity. Prober state drives the
-    managed regen+reload (`server X down`) via the receiver API."""
+    managed regen+reload (`server X down`) when probe state changes."""
     from app.models.proxy import Backend
     out: list[dict[str, Any]] = []
     for b in db.query(Backend).filter(Backend.health_check_enabled.is_(True)).all():

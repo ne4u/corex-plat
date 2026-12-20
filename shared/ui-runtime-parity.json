@@ -46,8 +46,8 @@
       "field": "force_https",
       "status": "implemented",
       "consumer": "angie",
-      "ui": "visible on TLS listeners; legacy plaintext rows remain editable",
-      "notes": "TLS listeners generate ACME-exempt plaintext redirect companions. Legacy plaintext force-HTTPS rows render redirect-only, companion binds are deduplicated, and nonstandard source/target ports are preserved."
+      "ui": "visible on HTTP and TLS listeners",
+      "notes": "HTTP listeners with force_https render redirect-only and keep ACME challenges. TLS listeners generate ACME-exempt plaintext redirect companions. Companion binds are deduplicated, and nonstandard source/target ports are preserved."
     },
     {
       "surface": "listener",
@@ -294,7 +294,7 @@
       "field": "check,inter,rise,fall,check_ssl,check_sni,check_port",
       "status": "policy-agent",
       "consumer": "policy-agent",
-      "ui": "visible in server advanced settings",
+      "ui": "check and check_ssl are on the main server form; inter, rise, fall, check_sni, and check_port remain in advanced settings",
       "notes": "Active server health-check timing, thresholds, SSL/SNI, and probe port are consumed by the policy-agent prober. Server check/fall also feed Angie's passive approximation as max_fails with a fixed fail_timeout; rise is active-prober-only."
     },
     {
@@ -310,7 +310,7 @@
       "field": "resolve",
       "status": "implemented",
       "consumer": "angie",
-      "ui": "visible in server advanced settings",
+      "ui": "visible next to check and backup on the server form",
       "notes": "Server resolve renders Angie's runtime-DNS server parameter in HTTP and stream upstreams using the deployment-global unnamed resolver configured by HAPROXY_RESOLVER_NAMESERVER; HAProxy named resolver sections do not map."
     },
     {

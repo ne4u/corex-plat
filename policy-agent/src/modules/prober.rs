@@ -8,7 +8,8 @@
 //! (down after `fall` failures, up after `rise` successes).
 //!
 //! State lives in `HealthRegistry` (agent-owned, survives bundle
-//! reloads so a reload never flaps all servers "up"). Transitions are
+//! reloads so a reload never flaps remaining servers "up"). Entries for
+//! servers that left the bundle are dropped on reload. Transitions are
 //! logged; the managed regen+reload hand-off (`server X down`) happens
 //! when the receiver API lands — `HealthRegistry::snapshot` is the
 //! payload.
@@ -16,7 +17,7 @@
 //! check-ssl → TLS probe via rustls with verification disabled —
 //! HAProxy's `check-ssl` without `verify required` does the same.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -61,6 +62,35 @@ impl HealthRegistry {
             .map(|s| s.up)
             .unwrap_or(true)
     }
+
+    /// Drop state for servers that are no longer in the active bundle.
+    /// Remaining servers keep their up/down counters across reloads.
+    pub fn retain_servers(&self, cfgs: &[HealthCheckCfg]) {
+        let keep: HashSet<String> = cfgs
+            .iter()
+            .map(|cfg| format!("{}/{}", cfg.backend, cfg.server_name))
+            .collect();
+        self.states.retain(|key, _| keep.contains(key));
+    }
+
+    /// Insert a default UP entry if this check is new. Existing counters stay.
+    pub fn seed(&self, key: &str) {
+        self.states.entry(key.to_string()).or_default();
+    }
+
+    /// Update an existing check. Removed keys stay gone so a late probe
+    /// cannot recreate a server dropped by `retain_servers`.
+    pub fn update_if_present<F>(&self, key: &str, update: F) -> bool
+    where
+        F: FnOnce(&mut ServerHealth),
+    {
+        if let Some(mut entry) = self.states.get_mut(key) {
+            update(entry.value_mut());
+            true
+        } else {
+            false
+        }
+    }
 }
 
 /// Spawn one probe task per cfg; the caller aborts the returned handles
@@ -70,6 +100,7 @@ pub fn spawn(cfgs: &[HealthCheckCfg], registry: Arc<HealthRegistry>) -> Vec<Join
         .map(|cfg| {
             let cfg = cfg.clone();
             let registry = registry.clone();
+            registry.seed(&format!("{}/{}", cfg.backend, cfg.server_name));
             tokio::spawn(async move { probe_loop(cfg, registry).await })
         })
         .collect()
@@ -82,14 +113,14 @@ async fn probe_loop(cfg: HealthCheckCfg, registry: Arc<HealthRegistry>) {
     loop {
         interval.tick().await;
         let result = probe_once(&cfg).await;
-        let mut entry = registry.states.entry(key.clone()).or_default();
-        let h = entry.value_mut();
-        match result {
+        let rise = cfg.rise;
+        let fall = cfg.fall;
+        let updated = registry.update_if_present(&key, |h| match result {
             Ok(()) => {
                 h.consec_fail = 0;
                 h.consec_pass += 1;
                 h.last_error.clear();
-                if !h.up && h.consec_pass >= cfg.rise {
+                if !h.up && h.consec_pass >= rise {
                     h.up = true;
                     h.last_change = now();
                     info!("prober: {key} UP after {} passes", h.consec_pass);
@@ -99,12 +130,15 @@ async fn probe_loop(cfg: HealthCheckCfg, registry: Arc<HealthRegistry>) {
                 h.consec_pass = 0;
                 h.consec_fail += 1;
                 h.last_error = e;
-                if h.up && h.consec_fail >= cfg.fall {
+                if h.up && h.consec_fail >= fall {
                     h.up = false;
                     h.last_change = now();
                     warn!("prober: {key} DOWN after {} fails ({})", h.consec_fail, h.last_error);
                 }
             }
+        });
+        if !updated {
+            return;
         }
     }
 }
@@ -345,6 +379,34 @@ mod tests {
         assert!(!h.up);
         reg.states.insert("b/s".into(), h);
         assert!(!reg.is_up("b", "s"));
+    }
+
+    #[test]
+    fn retain_servers_drops_removed_checks() {
+        let reg = HealthRegistry::default();
+        reg.states.insert("corex/old".into(), ServerHealth::default());
+        reg.states.insert("corex/keep".into(), ServerHealth::default());
+        let keep = HealthCheckCfg {
+            backend: "corex".into(),
+            server_name: "keep".into(),
+            ..Default::default()
+        };
+        reg.retain_servers(&[keep]);
+        assert!(reg.states.contains_key("corex/keep"));
+        assert!(!reg.states.contains_key("corex/old"));
+        assert_eq!(reg.snapshot().len(), 1);
+    }
+
+    #[test]
+    fn late_update_cannot_restore_removed_check() {
+        let reg = HealthRegistry::default();
+        reg.seed("corex/old");
+        reg.retain_servers(&[]);
+        assert!(!reg.update_if_present("corex/old", |health| {
+            health.up = false;
+        }));
+        assert!(!reg.states.contains_key("corex/old"));
+        assert!(reg.snapshot().is_empty());
     }
 
     #[test]

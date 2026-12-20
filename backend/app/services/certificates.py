@@ -38,6 +38,7 @@ _RESERVED_CERT_DIRS = {"internal"}
 _DOMAIN_RE = re.compile(
     r"^(?:\*\.)?(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$"
 )
+_MAX_EXTRA_DOMAINS = 20
 
 _KEY_LENGTHS = {
     "rsa-2048": "2048",
@@ -284,6 +285,37 @@ def _zerossl_account_ready() -> bool:
     return False
 
 
+def parse_extra_domains(value: str | None) -> list[str]:
+    """Return unique extra SAN hostnames from a comma-separated string."""
+    names: list[str] = []
+    seen: set[str] = set()
+    for raw in str(value or "").split(","):
+        name = raw.strip().lower().rstrip(".")
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        names.append(name)
+    return names
+
+
+def normalize_extra_domains(value: str | None) -> str | None:
+    names = parse_extra_domains(value)
+    return ", ".join(names) if names else None
+
+
+def acme_domains(cert: Certificate) -> list[str]:
+    """Primary name, optional wildcard, then any extra SANs."""
+    domains = [cert.domain]
+    if cert.is_wildcard:
+        domains.append(f"*.{cert.domain}")
+    seen = {d.lower() for d in domains if d}
+    for extra in parse_extra_domains(getattr(cert, "extra_domains", None)):
+        if extra not in seen:
+            domains.append(extra)
+            seen.add(extra)
+    return domains
+
+
 def validate_acme_settings(cert: Certificate, for_issue: bool = False) -> str | None:
     """Return an error message when an ACME certificate's settings can't be issued.
 
@@ -297,6 +329,14 @@ def validate_acme_settings(cert: Certificate, for_issue: bool = False) -> str | 
         return f"Invalid domain {domain!r}"
     if cert.is_wildcard and domain.startswith("*."):
         return "Enter the base domain (e.g. example.com) when Wildcard is enabled; *.domain is added automatically"
+    extras = parse_extra_domains(getattr(cert, "extra_domains", None))
+    if len(extras) > _MAX_EXTRA_DOMAINS:
+        return f"At most {_MAX_EXTRA_DOMAINS} extra domains are allowed"
+    for extra in extras:
+        if extra.startswith("*."):
+            return "Extra domains cannot be wildcards; enable Wildcard on the base domain instead"
+        if len(extra) > 253 or not _DOMAIN_RE.match(extra):
+            return f"Invalid extra domain {extra!r}"
     if cert.acme_challenge not in ("http", "dns"):
         return "ACME challenge must be 'http' or 'dns'"
     if (cert.is_wildcard or domain.startswith("*.")) and cert.acme_challenge != "dns":
@@ -929,9 +969,7 @@ def _run_acme_sh(cert: Certificate, db: Session, force: bool = False, action: st
     ca = _effective_ca(cert)
     server = resolve_ca_server(ca, "acme.sh")
     keylength = _acme_keylength(cert.key_type)
-    domains = [cert.domain]
-    if cert.is_wildcard:
-        domains.append(f"*.{cert.domain}")
+    domains = acme_domains(cert)
     cmd = _acme_sh_base(cert) + ["--issue"]
     for d in domains:
         cmd.extend(["-d", d])
@@ -1020,9 +1058,7 @@ def _run_certbot_in(cert: Certificate, db: Session, work_dir: str, action: str) 
     logs_dir = os.path.join(work_dir, "logs")
     os.makedirs(logs_dir, exist_ok=True)
 
-    domains = [cert.domain]
-    if cert.is_wildcard:
-        domains.append(f"*.{cert.domain}")
+    domains = acme_domains(cert)
 
     # Only explicit issues and due renewals reach certbot, so always reissue.
     cmd = [

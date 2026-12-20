@@ -1,6 +1,8 @@
-"""CipherSuite → Angie ssl_* / Strict-Transport-Security emission."""
+"""CipherSuite → Angie ssl_* emission, plus per-site HSTS."""
 
 from datetime import UTC, datetime, timedelta
+
+import pytest
 
 from app.models.proxy import Certificate, CipherSuite
 from app.models.routing import ResponseHeader
@@ -20,15 +22,54 @@ def _suite(db, name="modern", **kw):
     return s
 
 
-def _tls_listener(db, cipher_name):
-    backend = make_backend(db)
+def _tls_listener(db, cipher_name, backend=None):
+    backend = backend or make_backend(db)
     make_server(db, backend.id)
     return make_listener(
         db, backend=backend, ssl_enabled=True,
         options={"cipher_suite": cipher_name})
 
 
-def test_hsts_emitted_for_attached_suite(db):
+def test_ssl_listen_requires_certificate_files(db):
+    backend = make_backend(db)
+    make_server(db, backend.id)
+    make_listener(db, backend=backend, name="default", bind_port=433, ssl_enabled=True)
+    cfg = angie.generate_config(db)
+    assert "listen  0.0.0.0:433 ssl" not in cfg
+    assert "listen  0.0.0.0:433" in cfg
+    assert "# ssl_enabled but no certificate files — plaintext HTTP" in cfg
+    assert "ssl_certificate" not in cfg
+
+
+def test_write_config_refuses_tls_listener_without_certificate_files(db, monkeypatch, tmp_path):
+    backend = make_backend(db)
+    make_server(db, backend.id)
+    make_listener(db, backend=backend, name="default", bind_port=433, ssl_enabled=True)
+    monkeypatch.setattr(angie.settings, "ANGIE_CONFIG_PATH", str(tmp_path / "angie.conf"))
+    import app.services.security_lists as security_lists
+
+    monkeypatch.setattr(security_lists, "write_security_list_files", lambda db: None)
+
+    with pytest.raises(ValueError, match="listener 'default'"):
+        angie.write_config(db)
+    assert not (tmp_path / "angie.conf").exists()
+
+
+def test_ssl_listen_emitted_when_certificate_files_exist(db, tmp_path):
+    cert = _fake_listener_cert(db, tmp_path)
+    backend = make_backend(db)
+    make_server(db, backend.id)
+    listener = make_listener(db, backend=backend, name="default", bind_port=433, ssl_enabled=True)
+    listener.certificate_ids = [cert.id]
+    db.flush()
+
+    cfg = angie.generate_config(db)
+
+    assert "listen  0.0.0.0:433 ssl" in cfg
+    assert f"ssl_certificate      {cert.cert_path};" in cfg
+
+
+def test_hsts_emitted_for_site(db):
     _suite(db)
     _tls_listener(db, "modern")
     cfg = angie.generate_config(db)
@@ -37,28 +78,27 @@ def test_hsts_emitted_for_attached_suite(db):
 
 
 def test_hsts_preload_flag(db):
-    _suite(db, hsts_preload=True)
-    _tls_listener(db, "modern")
+    backend = make_backend(db, hsts_preload=True)
+    _tls_listener(db, "modern", backend=backend)
     cfg = angie.generate_config(db)
     assert "Strict-Transport-Security: max-age=31536000; includeSubDomains; preload" in cfg
 
 
 def test_hsts_max_age_override(db):
-    _suite(db, hsts_max_age=3600, hsts_include_subdomains=False)
-    _tls_listener(db, "modern")
+    backend = make_backend(db, hsts_max_age=3600, hsts_include_subdomains=False)
+    _tls_listener(db, "modern", backend=backend)
     cfg = angie.generate_config(db)
     assert '"Strict-Transport-Security: max-age=3600"' in cfg
 
 
 def test_hsts_disabled_emits_nothing(db):
-    _suite(db, hsts_enabled=False)
-    _tls_listener(db, "modern")
+    backend = make_backend(db, hsts_enabled=False)
+    _tls_listener(db, "modern", backend=backend)
     cfg = angie.generate_config(db)
     assert "Strict-Transport-Security" not in cfg
 
 
 def test_explicit_response_header_wins(db):
-    _suite(db)
     listener = _tls_listener(db, "modern")
     db.add(ResponseHeader(
         name="sts", listener_id=listener.id,
@@ -70,12 +110,13 @@ def test_explicit_response_header_wins(db):
     assert 'add_header  Strict-Transport-Security "max-age=999" always;' in cfg
 
 
-def test_no_suite_no_hsts(db):
+def test_hsts_does_not_require_cipher_suite(db):
     backend = make_backend(db)
     make_server(db, backend.id)
     make_listener(db, backend=backend, ssl_enabled=True)
     cfg = angie.generate_config(db)
-    assert "Strict-Transport-Security" not in cfg
+    assert ('more_set_headers  "Strict-Transport-Security: '
+            'max-age=31536000; includeSubDomains";') in cfg
 
 
 def test_no_hsts_without_tls(db):
@@ -86,6 +127,53 @@ def test_no_hsts_without_tls(db):
                   options={"cipher_suite": "modern"})
     cfg = angie.generate_config(db)
     assert "Strict-Transport-Security" not in cfg
+
+
+def test_hsts_mixed_sites_on_shared_tls_listener(db):
+    from app.models.proxy import BackendRule
+    from app.models.routing import Redirect
+
+    secure = make_backend(db, name="secure")
+    plain = make_backend(db, name="plain", hsts_enabled=False)
+    make_server(db, secure.id)
+    make_server(db, plain.id)
+    listener = make_listener(db, backend=secure, ssl_enabled=True, bind_port=443)
+    db.add(BackendRule(
+        listener_id=listener.id, backend_id=plain.id, name="plain-host",
+        condition_type="host", operator="eq", value="plain.example",
+    ))
+    db.add(Redirect(
+        name="plain-old", listener_id=listener.id, source="/old",
+        target="https://plain.example/", type="permanent",
+    ))
+    db.flush()
+    cfg = angie.generate_config(db)
+    assert 'more_set_headers  "Strict-Transport-Security: $cx_hsts";' in cfg
+    assert 'set $cx_hsts "max-age=31536000; includeSubDomains";' in cfg
+    assert 'set $cx_hsts "";' in cfg
+    hsts_route = cfg.find("# hsts for backend rule")
+    redirect = cfg.find("return 301")
+    assert hsts_route != -1
+    assert redirect != -1
+    assert hsts_route < redirect
+    assert "$cx_hsts_br" in cfg
+
+
+def test_default_cipher_suite_is_ssl_labs_a_and_quantum_safe(db):
+    backend = make_backend(db)
+    make_server(db, backend.id)
+    make_listener(db, backend=backend, ssl_enabled=True, bind_port=443)
+
+    cfg = angie.generate_config(db)
+
+    assert f'ssl_ciphers  "{angie.CIPHER_BASELINES["modern"]}";' in cfg
+    assert "ssl_protocols  TLSv1.2 TLSv1.3;" in cfg
+    assert f'ssl_ecdh_curve  "{angie._quantum_safe_curves()}";' in cfg
+    assert "X25519MLKEM768" in cfg
+    assert "TLSv1 " not in cfg
+    assert "TLSv1.1" not in cfg
+    for weak in ("RC4", "3DES", "DES-CBC", "NULL", "MD5", "AES128-SHA", "AES256-SHA"):
+        assert weak not in cfg.split("ssl_ciphers", 1)[1].split(";", 1)[0]
 
 
 def test_ciphers_and_min_tls_still_emit(db):

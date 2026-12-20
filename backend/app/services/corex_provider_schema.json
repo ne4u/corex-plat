@@ -532,6 +532,30 @@
         "description_kind": "plain",
         "optional": true
        },
+       "hsts_enabled": {
+        "type": "bool",
+        "description": "Enable HSTS for this site.",
+        "description_kind": "plain",
+        "optional": true
+       },
+       "hsts_include_subdomains": {
+        "type": "bool",
+        "description": "HSTS include subdomains.",
+        "description_kind": "plain",
+        "optional": true
+       },
+       "hsts_max_age": {
+        "type": "number",
+        "description": "HSTS max age in seconds.",
+        "description_kind": "plain",
+        "optional": true
+       },
+       "hsts_preload": {
+        "type": "bool",
+        "description": "HSTS preload.",
+        "description_kind": "plain",
+        "optional": true
+       },
        "id": {
         "type": "number",
         "description": "Numeric ID assigned by coreX.",
@@ -1105,30 +1129,6 @@
        "ciphers": {
         "type": "string",
         "description": "Cipher list string.",
-        "description_kind": "plain",
-        "optional": true
-       },
-       "hsts_enabled": {
-        "type": "bool",
-        "description": "Enable HSTS.",
-        "description_kind": "plain",
-        "optional": true
-       },
-       "hsts_include_subdomains": {
-        "type": "bool",
-        "description": "HSTS include subdomains.",
-        "description_kind": "plain",
-        "optional": true
-       },
-       "hsts_max_age": {
-        "type": "number",
-        "description": "HSTS max age in seconds.",
-        "description_kind": "plain",
-        "optional": true
-       },
-       "hsts_preload": {
-        "type": "bool",
-        "description": "HSTS preload.",
         "description_kind": "plain",
         "optional": true
        },

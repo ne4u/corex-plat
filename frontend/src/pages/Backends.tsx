@@ -467,7 +467,6 @@ export default function Backends() {
               )}
             </div>
           )}
-          <p className="text-xs text-amber-400">{t('pages:backends.modal.unsupportedLegacyNotice')}</p>
           {form.restore_client_ip && !isTcp && (
             <p className="text-xs text-amber-400">{t('pages:backends.modal.restoreClientIpWarning')}</p>
           )}
@@ -677,6 +676,16 @@ export default function Backends() {
               <span>{t('pages:backends.serverManager.backup')}</span>
               <InfoTooltip content={t('pages:backends.tooltips.serverBackup')} />
             </label>
+            <label className="flex items-center gap-2">
+              <input type="checkbox" checked={serverForm.check_ssl} onChange={e => setServerForm({ ...serverForm, check_ssl: e.target.checked })} />
+              <span>{t('pages:backends.serverManager.checkSsl')}</span>
+              <InfoTooltip content={t('pages:backends.tooltips.serverCheckSsl')} />
+            </label>
+            <label className="flex items-center gap-2">
+              <input type="checkbox" checked={serverForm.resolve} onChange={e => setServerForm({ ...serverForm, resolve: e.target.checked })} />
+              <span>{t('pages:backends.serverManager.resolve')}</span>
+              <InfoTooltip content={t('pages:backends.tooltips.serverResolve')} />
+            </label>
           </div>
 
           <div className="border border-subtle rounded p-4 space-y-3">
@@ -698,7 +707,6 @@ export default function Backends() {
 
             {serverAdvancedOpen && (
               <>
-                <p className="text-xs text-amber-400">{t('pages:backends.serverManager.unsupportedLegacyNotice')}</p>
                 <p className="text-xs text-muted-foreground">{t('pages:backends.serverManager.healthCheckOwnershipNote')}</p>
                 {serverPoolIsTcp && (
                   <p className="text-xs text-muted-foreground">{t('pages:backends.serverManager.proxyProtocolPoolNotice')}</p>
@@ -729,32 +737,20 @@ export default function Backends() {
                     <input type="number" className="input" value={serverForm.check_port || ''} onChange={e => setServerForm({ ...serverForm, check_port: e.target.value ? Number(e.target.value) : null })} />
                   </div>
                 </div>
-                <div className="flex gap-4 flex-wrap">
-                  <label className="flex items-center gap-2">
-                    <input type="checkbox" checked={serverForm.check_ssl} onChange={e => setServerForm({ ...serverForm, check_ssl: e.target.checked })} />
-                    <span>{t('pages:backends.serverManager.checkSsl')}</span>
-                    <InfoTooltip content={t('pages:backends.tooltips.serverCheckSsl')} />
-                  </label>
-                  {serverPoolIsTcp && (
-                    <>
-                      <label className="flex items-center gap-2">
-                        <input type="checkbox" checked={serverForm.send_proxy} onChange={e => setServerForm({ ...serverForm, send_proxy: e.target.checked })} />
-                        <span>{t('pages:backends.serverManager.sendProxyV1')}</span>
-                        <InfoTooltip content={t('pages:backends.tooltips.serverSendProxy')} />
-                      </label>
-                      <label className="flex items-center gap-2">
-                        <input type="checkbox" checked={serverForm.send_proxy_v2} onChange={e => setServerForm({ ...serverForm, send_proxy_v2: e.target.checked })} />
-                        <span>{t('pages:backends.serverManager.sendProxyV2')}</span>
-                        <InfoTooltip content={t('pages:backends.tooltips.serverSendProxyV2')} />
-                      </label>
-                    </>
-                  )}
-                  <label className="flex items-center gap-2">
-                    <input type="checkbox" checked={serverForm.resolve} onChange={e => setServerForm({ ...serverForm, resolve: e.target.checked })} />
-                    <span>{t('pages:backends.serverManager.resolve')}</span>
-                    <InfoTooltip content={t('pages:backends.tooltips.serverResolve')} />
-                  </label>
-                </div>
+                {serverPoolIsTcp && (
+                  <div className="flex gap-4 flex-wrap">
+                    <label className="flex items-center gap-2">
+                      <input type="checkbox" checked={serverForm.send_proxy} onChange={e => setServerForm({ ...serverForm, send_proxy: e.target.checked })} />
+                      <span>{t('pages:backends.serverManager.sendProxyV1')}</span>
+                      <InfoTooltip content={t('pages:backends.tooltips.serverSendProxy')} />
+                    </label>
+                    <label className="flex items-center gap-2">
+                      <input type="checkbox" checked={serverForm.send_proxy_v2} onChange={e => setServerForm({ ...serverForm, send_proxy_v2: e.target.checked })} />
+                      <span>{t('pages:backends.serverManager.sendProxyV2')}</span>
+                      <InfoTooltip content={t('pages:backends.tooltips.serverSendProxyV2')} />
+                    </label>
+                  </div>
+                )}
               </>
             )}
           </div>

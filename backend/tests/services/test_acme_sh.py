@@ -338,6 +338,14 @@ def test_eab_not_passed_for_other_ca(db, fake_acme, monkeypatch):
 # --- Validation ---------------------------------------------------------------
 
 
+def test_issue_requests_extra_domains(db, fake_acme):
+    cert = _cert(db, extra_domains="www.example.com")
+    assert certificates.generate_certificate(cert, db)["status"] == "ok"
+    cmd = fake_acme.cmd("--issue")
+    assert [cmd[i + 1] for i, tok in enumerate(cmd[:-1]) if tok == "-d"] == ["example.com", "www.example.com"]
+    assert "www.example.com" in (cert.sans or "")
+
+
 def test_wildcard_requires_dns(db, fake_acme):
     cert = _cert(db, is_wildcard=True, acme_challenge="http")
     res = certificates.generate_certificate(cert, db)

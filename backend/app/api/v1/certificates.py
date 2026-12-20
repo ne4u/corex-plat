@@ -19,6 +19,7 @@ from ...services.certificates import (
     certificate_storage_names,
     delete_cert_files,
     generate_certificate,
+    normalize_extra_domains,
     upload_custom_certificate,
     validate_acme_settings,
     validate_storage_name,
@@ -42,6 +43,7 @@ def _check_cert_settings(
     error = validate_storage_name(cert)
     if error:
         raise HTTPException(status_code=400, detail=error)
+    cert.extra_domains = normalize_extra_domains(cert.extra_domains)
     conflict = certificate_storage_conflict(cert, db)
     if conflict:
         raise HTTPException(status_code=409, detail=conflict)

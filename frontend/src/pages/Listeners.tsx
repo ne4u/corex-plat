@@ -25,10 +25,7 @@ export default function Listeners() {
   const initialForm = { name: '', bind_address: '0.0.0.0', bind_port: 80, mode: 'http', protocol: 'http', ssl_enabled: false, http2: false, quic: false, proxy_protocol: false, force_https: false, default_backend_id: null as number | null, certificate_id: null as number | null, certificate_ids: [] as number[], cipher_suite_id: null as number | null, alpn: '', options: { cipher_suite: '', mcp_route_enabled: false, allow_0rtt: false, api_armor: false, alt_svc: '' } as any, haproxy_options: [] as CorexOption[] }
   const [form, setForm] = useState<any>(initialForm)
   const [saveError, setSaveError] = useState<string | null>(null)
-  const editingLegacyForceHttps = editing !== null && Boolean(
-    items.find((l: any) => l.id === editing)?.force_https
-    && !items.find((l: any) => l.id === editing)?.ssl_enabled,
-  )
+  const httpListener = form.protocol !== 'tcp' && form.mode !== 'tcp'
 
   useEffect(() => {
     settings.get('mcp_gateway_enabled')
@@ -191,6 +188,10 @@ export default function Listeners() {
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
     const payload = { ...form, mode: form.protocol === 'tcp' ? 'tcp' : 'http', certificate_id: (form.certificate_ids || [])[0] || null, certificate_ids: (form.certificate_ids || []).filter(Boolean), options: { ...(form.options || {}), cipher_suite: form.options?.cipher_suite } }
+    if (form.ssl_enabled && payload.certificate_ids.length === 0) {
+      setSaveError(t('pages:listeners.errors.certificateRequired'))
+      return
+    }
     try {
       if (editing) await listeners.update(editing, payload)
       else await listeners.create(payload)
@@ -363,11 +364,11 @@ export default function Listeners() {
             )}
           </div>
           <div className="grid grid-cols-4 gap-3">
-            <label className="flex items-center gap-2"><input type="checkbox" checked={form.ssl_enabled} onChange={e => setForm({ ...form, ssl_enabled: e.target.checked, force_https: e.target.checked || editingLegacyForceHttps ? form.force_https : false })} /><span>{t('pages:listeners.modal.ssl')}</span><InfoTooltip content={t('pages:listeners.tooltips.ssl')} /></label>
+            <label className="flex items-center gap-2"><input type="checkbox" checked={form.ssl_enabled} onChange={e => setForm({ ...form, ssl_enabled: e.target.checked })} /><span>{t('pages:listeners.modal.ssl')}</span><InfoTooltip content={t('pages:listeners.tooltips.ssl')} /></label>
             <label className="flex items-center gap-2"><input type="checkbox" checked={form.http2} onChange={e => setForm({ ...form, http2: e.target.checked })} /><span>{t('pages:listeners.modal.http2')}</span><InfoTooltip content={t('pages:listeners.tooltips.http2')} /></label>
             <label className="flex items-center gap-2"><input type="checkbox" checked={form.quic} onChange={e => setForm({ ...form, quic: e.target.checked })} /><span>{t('pages:listeners.modal.quic')}</span><InfoTooltip content={t('pages:listeners.tooltips.quic')} /></label>
             <label className="flex items-center gap-2"><input type="checkbox" checked={form.proxy_protocol} onChange={e => setForm({ ...form, proxy_protocol: e.target.checked })} /><span>{t('pages:listeners.modal.proxyProtocol')}</span><InfoTooltip content={t('pages:listeners.tooltips.proxyProtocol')} /></label>
-            {(form.ssl_enabled || editingLegacyForceHttps) && form.protocol !== 'tcp' && form.mode !== 'tcp' && (
+            {httpListener && (
               <label className="flex items-center gap-2"><input type="checkbox" checked={form.force_https} onChange={e => setForm({ ...form, force_https: e.target.checked })} /><span>{t('pages:listeners.modal.forceHttps')}</span><InfoTooltip content={t('pages:listeners.tooltips.forceHttps')} /></label>
             )}
             {form.ssl_enabled && (
@@ -388,7 +389,7 @@ export default function Listeners() {
             </div>
           )}
           {!form.ssl_enabled && form.force_https && (
-            <p className="text-xs text-amber-400">{t('pages:listeners.modal.legacyForceHttpsHint')}</p>
+            <p className="text-xs text-amber-400">{t('pages:listeners.modal.httpForceHttpsHint')}</p>
           )}
           {form.ssl_enabled && form.force_https && plaintextHttpListener && (
             <p className="text-xs text-amber-400">{t('pages:listeners.forceHttpsPortConflict')}</p>

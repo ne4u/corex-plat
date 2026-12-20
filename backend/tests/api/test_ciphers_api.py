@@ -3,6 +3,19 @@
 VALID = "ECDHE-RSA-AES128-GCM-SHA256:ECDHE-RSA-CHACHA20-POLY1305"
 
 
+def test_create_cipher_suite_enables_quantum_safe_by_default(client):
+    r = client.post(
+        "/api/v1/ciphers",
+        json={
+            "name": "default-qs",
+            "baseline": "modern",
+        },
+    )
+    assert r.status_code == 200
+    assert r.json()["quantum_safe"] is True
+    assert "ECDHE-RSA-AES128-GCM-SHA256" in r.json()["ciphers"]
+
+
 def test_create_cipher_suite_accepts_openssl_names_and_operators(client):
     r = client.post(
         "/api/v1/ciphers",

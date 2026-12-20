@@ -648,7 +648,7 @@
       "certs": "인증서",
       "http2": "HTTP2",
       "quic": "QUIC",
-      "forceHttps": "HTTPS 강제",
+      "forceHttps": "HTTPS 리디렉션",
       "defaultBackend": "기본 백엔드",
       "waf": "WAF"
     },
@@ -672,7 +672,7 @@
       "http2": "HTTP/2",
       "quic": "QUIC",
       "proxyProtocol": "프록시 프로토콜",
-      "forceHttps": "HTTPS 강제",
+      "forceHttps": "HTTPS 리디렉션",
       "alpn": "ALPN",
       "alpnPlaceholder": "h2,http/1.1",
       "altSvcHeader": "Alt-Svc 헤더",

@@ -394,6 +394,24 @@ def _render_angie_options(options: list[dict] | None) -> tuple[list[str], list[s
 _HEALTH_CACHE = {"ts": 0.0, "down": set()}
 
 
+def _agent_health_snapshot() -> dict | None:
+    """Live `/debug/health` payload, or None when the agent is unreachable."""
+    try:
+        from app.services.stick_tables import _agent_get
+
+        snap = _agent_get("/debug/health")
+    except Exception:
+        return None
+    return snap if isinstance(snap, dict) else None
+
+
+def _down_servers_from_snapshot(snap: dict) -> set[str]:
+    return {
+        key for key, value in snap.items()
+        if isinstance(value, dict) and value.get("up") is False
+    }
+
+
 def _agent_down_servers() -> set[str]:
     """`backend/server` keys the agent prober currently reports DOWN.
 
@@ -405,14 +423,8 @@ def _agent_down_servers() -> set[str]:
     now = time.time()
     if now - _HEALTH_CACHE["ts"] < 2:
         return _HEALTH_CACHE["down"]
-    try:
-        from app.services.stick_tables import _agent_get
-
-        snap = _agent_get("/debug/health") or {}
-        down = {k for k, v in snap.items()
-                if isinstance(v, dict) and v.get("up") is False}
-    except Exception:
-        down = set()
+    snap = _agent_health_snapshot()
+    down = _down_servers_from_snapshot(snap) if snap is not None else set()
     _HEALTH_CACHE.update(ts=now, down=down)
     return down
 
@@ -1028,7 +1040,7 @@ def _upstream_pass_body(backend: Backend, ctx: _GenCtx, db: Session) -> str:
 
 
 def _location_proxy_body(backend: Backend, ctx: _GenCtx, db: Session) -> str:
-    lines = _upstream_pass_body(backend, ctx, db).splitlines()
+    lines = _hsts_location_set(backend, ctx) + _upstream_pass_body(backend, ctx, db).splitlines()
     # FastCGI backends return early from _upstream_pass_body without
     # HTTP-only edge filters; skip them when the primary pass is FastCGI.
     if backend.fcgi_app_id:
@@ -1182,6 +1194,10 @@ class _GenCtx:
         # level so it runs before rewrite-phase routing. Location bodies then
         # suppress their per-backend duplicate.
         self.server_realip_active = False
+        # Mixed per-site HSTS on the listener being generated: each proxy
+        # location sets $cx_hsts so one HTTPS listener can serve sites with
+        # different Strict-Transport-Security policies.
+        self.cur_listener_hsts_mixed = False
         # `listen ... backlog=N` is a per-socket option and nginx rejects it
         # ("duplicate listen options") when two servers on the same
         # address:port both carry it — track which sockets already have it.
@@ -1703,7 +1719,8 @@ def _webp_fallback_location(backend: Backend, ctx: _GenCtx, db: Session) -> str:
     not re-enter image conversion.
     """
     name = _safe_name(backend.name)
-    return _block(f"location @webp_raw_{name}", _upstream_pass_body(backend, ctx, db))
+    body = "\n".join(_hsts_location_set(backend, ctx) + _upstream_pass_body(backend, ctx, db).splitlines())
+    return _block(f"location @webp_raw_{name}", body)
 
 
 # ------------------------------------------------------------------
@@ -2330,6 +2347,24 @@ _CURVE_ALIASES = {
     "secp256k1": "P-224",  # AWS-LC has no secp256k1 for TLS — nearest
 }
 
+
+def _quantum_safe_curves() -> str:
+    return ":".join(_CURVE_ALIASES.get(c, c) for c in QUANTUM_SAFE_CURVES.split(":"))
+
+
+def _default_tls_cipher_directives() -> list[str]:
+    """TLS profile for listeners that keep the cipher-suite Default.
+
+    Mozilla Intermediate AEAD suites with forward secrecy, plus ML-KEM
+    hybrid groups. TLS 1.2 and 1.3 stay enabled by the caller. That is
+    the combination SSL Labs currently grades as A, and it keeps
+    quantum-safe key exchange on.
+    """
+    return [
+        f'ssl_ciphers  "{CIPHER_BASELINES["modern"]}";',
+        f'ssl_ecdh_curve  "{_quantum_safe_curves()}";',
+    ]
+
 _TLS_MIN_TO_PROTOCOLS = {
     "TLSv1.0": "TLSv1 TLSv1.1 TLSv1.2 TLSv1.3",
     "TLSv1": "TLSv1 TLSv1.1 TLSv1.2 TLSv1.3",
@@ -2358,18 +2393,148 @@ def _resolve_listener_cipher_suite(listener: Listener, db: Session):
     return cipher, None
 
 
+def _backend_hsts_value(backend: Backend | None) -> str | None:
+    """Strict-Transport-Security value for one site, or None when disabled."""
+    if backend is None or not getattr(backend, "hsts_enabled", False):
+        return None
+    max_age = 31536000 if backend.hsts_max_age is None else backend.hsts_max_age
+    sts = f"max-age={max_age}"
+    if backend.hsts_include_subdomains:
+        sts += "; includeSubDomains"
+    if backend.hsts_preload:
+        sts += "; preload"
+    return sts
+
+
+def _hsts_location_set(backend: Backend, ctx: _GenCtx) -> list[str]:
+    """Override the listener HSTS variable when sites on it disagree."""
+    if not ctx.cur_listener_hsts_mixed:
+        return []
+    return [f"set $cx_hsts {_nginx_string(_backend_hsts_value(backend) or '')};"]
+
+
+def _emit_mixed_hsts_routing(rules: list[BackendRule], ctx: _GenCtx) -> list[str]:
+    """Choose mixed-listener $cx_hsts from the same first-match backend rules.
+
+    Server-level redirects, /mcp, page-protect, and CAPTCHA respond before
+    a site proxy location can override $cx_hsts. Evaluate routing here so
+    those responses inherit the routed site policy. Rules run in reverse
+    priority so the first match wins, and internal paths still follow host
+    routing.
+    """
+    if not ctx.cur_listener_hsts_mixed:
+        return []
+    lines: list[str] = []
+    for rule in reversed(rules):
+        backend = ctx.backends.get(rule.backend_id) if rule.backend_id else None
+        if not backend:
+            continue
+        if (backend.mode or "http") == "tcp" or (backend.protocol or "http") == "tcp":
+            continue
+        conds = _rule_condition_dicts(rule)
+        rid = int(rule.id)
+        lines.append(f"# hsts for backend rule {rid}: {_safe_token(rule.name or 'unnamed')}")
+        bit_vars: list[str] = []
+        for idx, cond in enumerate(conds):
+            bit = f"$cx_hsts_br{rid}_c{idx}"
+            val = f"$cx_hsts_br{rid}_v{idx}"
+            present = f"$cx_hsts_br{rid}_p{idx}"
+            lines += _emit_condition_bit(cond, bit, val, present)
+            bit_vars.append(bit)
+        concat = "".join("${" + var[1:] + "}" for var in bit_vars)
+        bits = f"$cx_hsts_br{rid}_bits"
+        lines.append(f'set  {bits}  "{concat}";')
+        joins = [str(c.get("join") or "and") for c in conds[1:]]
+        pattern = _truth_table_regex(joins, len(conds))
+        value = _backend_hsts_value(backend) or ""
+        lines.append(_block(
+            f"if ({bits} ~ {_if_regex(pattern)})",
+            f"set $cx_hsts {_nginx_string(value)};",
+        ))
+    return lines
+
+
+def _listener_response_header_sets_hsts(listener: Listener, db: Session) -> bool:
+    from app.models.routing import ResponseHeader
+
+    return any(
+        _matches_listener(h, listener)
+        and (h.header or "").lower() == "strict-transport-security"
+        for h in db.query(ResponseHeader).all()
+    )
+
+
+def _listener_hsts_backends(listener: Listener, db: Session, ctx: _GenCtx) -> list[Backend]:
+    """HTTP sites reachable from this listener, default backend first."""
+    ids: list[int] = []
+    if listener.default_backend_id:
+        ids.append(listener.default_backend_id)
+    rules = (
+        db.query(BackendRule)
+        .filter(BackendRule.listener_id == listener.id, BackendRule.enabled.is_(True))
+        .order_by(BackendRule.priority, BackendRule.id)
+        .all()
+    )
+    for rule in rules:
+        if rule.backend_id and rule.backend_id not in ids:
+            ids.append(rule.backend_id)
+    backends: list[Backend] = []
+    for backend_id in ids:
+        backend = ctx.backends.get(backend_id)
+        if not backend:
+            continue
+        if (backend.mode or "http") == "tcp" or (backend.protocol or "http") == "tcp":
+            continue
+        backends.append(backend)
+    return backends
+
+
+def _emit_listener_hsts(listener: Listener, db: Session, ctx: _GenCtx) -> list[str]:
+    """Per-site HSTS for a TLS HTTP listener.
+
+    headers_more, not add_header: a location that sets its own add_header
+    drops every inherited one. An explicit Strict-Transport-Security
+    response-header rule on this listener wins. When every reachable site
+    shares one policy, the header is emitted once at server level. Mixed
+    policies use $cx_hsts. The default site value is set here; mixed
+    routing then selects the matching site before redirects and locations.
+    """
+    ctx.cur_listener_hsts_mixed = False
+    if not listener.ssl_enabled:
+        return []
+    if _listener_response_header_sets_hsts(listener, db):
+        return ["# hsts: Strict-Transport-Security supplied by a response-header rule"]
+    backends = _listener_hsts_backends(listener, db, ctx)
+    values = [_backend_hsts_value(backend) for backend in backends]
+    enabled = [value for value in values if value]
+    if not enabled:
+        return []
+    if len(set(values)) == 1:
+        return [
+            f'more_set_headers  {_nginx_string("Strict-Transport-Security: " + enabled[0])};'
+        ]
+    ctx.cur_listener_hsts_mixed = True
+    default = ctx.backends.get(listener.default_backend_id) if listener.default_backend_id else None
+    default_value = _backend_hsts_value(default) or ""
+    return [
+        f"set $cx_hsts {_nginx_string(default_value)};",
+        'more_set_headers  "Strict-Transport-Security: $cx_hsts";',
+    ]
+
+
 def _emit_cipher_directives(listener: Listener, db: Session, include_hsts: bool = True) -> list[str]:
     """CipherSuite → ssl_* directives.
 
     TLS 1.2-and-below ciphers are configurable on this AWS-LC build; TLS 1.3
     suite names remain informational comments because ssl_conf_command is
-    unsupported. HSTS is HTTP-only and can be disabled by include_hsts=False.
+    unsupported. include_hsts is accepted for call-site compatibility and
+    ignored: HSTS is a per-site header policy, not a cipher-suite setting.
     """
     cipher, warning = _resolve_listener_cipher_suite(listener, db)
     if warning:
         return [warning]
     if not cipher:
-        return []
+        return _default_tls_cipher_directives()
     cname = cipher.name
     out: list[str] = []
     raw = cipher.ciphers or CIPHER_BASELINES.get(cipher.baseline, "")
@@ -2387,33 +2552,10 @@ def _emit_cipher_directives(listener: Listener, db: Session, include_hsts: bool 
             "# TLS1.3 ciphersuites not configurable on AWS-LC "
             f"(ssl_conf_command unsupported): {':'.join(v13)}")
     if cipher.quantum_safe:
-        curves = ":".join(_CURVE_ALIASES.get(c, c) for c in QUANTUM_SAFE_CURVES.split(":"))
-        out.append(f'ssl_ecdh_curve  "{curves}";')
+        out.append(f'ssl_ecdh_curve  "{_quantum_safe_curves()}";')
     protos = _TLS_MIN_TO_PROTOCOLS.get(cipher.min_tls_version or "")
     if protos:
         out.append(f"ssl_protocols  {protos};")
-    if include_hsts and cipher.hsts_enabled:
-        # headers_more, not add_header: a location that sets its own
-        # add_header (cache X-Cache-Status, webp Vary) drops every
-        # inherited one — more_set_headers applies to all responses
-        # incl. errors (HAProxy http-response parity). An explicit
-        # ResponseHeader row on this listener wins; the suite fills
-        # the gap only.
-        from app.models.routing import ResponseHeader
-
-        if any(_matches_listener(h, listener)
-               and (h.header or "").lower() == "strict-transport-security"
-               for h in db.query(ResponseHeader).all()):
-            out.append("# hsts_enabled: Strict-Transport-Security supplied by a response-header rule")
-        else:
-            max_age = 31536000 if cipher.hsts_max_age is None else cipher.hsts_max_age
-            sts = f"max-age={max_age}"
-            if cipher.hsts_include_subdomains:
-                sts += "; includeSubDomains"
-            if cipher.hsts_preload:
-                sts += "; preload"
-            out.append(
-                f'more_set_headers  {_nginx_string("Strict-Transport-Security: " + sts)};')
     return out
 
 
@@ -3175,6 +3317,7 @@ def _fingerprint_inspect_lines(db: Session, has_tls: bool, listen_line: str) -> 
 def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
     ctx.server_realip_active = False
     ctx.server_add_headers = []
+    ctx.cur_listener_hsts_mixed = False
     if not listener.enabled:
         return ""
     name = _safe_name(listener.name)
@@ -3186,7 +3329,9 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
     has_tls = listener.ssl_enabled and bool(tls_cert_lines)
 
     listen_opts: list[str] = []
-    if listener.ssl_enabled:
+    # Angie rejects `listen ... ssl` unless ssl_certificate is present.
+    # ssl_enabled alone is not enough when no certificate files are on disk.
+    if has_tls:
         listen_opts.append("ssl")
     if listener.proxy_protocol:
         listen_opts.append("proxy_protocol")
@@ -3205,6 +3350,8 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
     quic_listen = f"listen  {addr}:{port} quic reuseport;" if listener.quic and has_tls else None
 
     lines: list[str] = [listen_line]
+    if listener.ssl_enabled and not has_tls:
+        lines.append("# ssl_enabled but no certificate files — plaintext HTTP")
     if quic_listen:
         lines.append(quic_listen)
     server_name_idx = len(lines)
@@ -3307,6 +3454,9 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
                     + _emit_server_timing(listener, db, ctx))
     lines += header_lines
     ctx.server_add_headers = [l for l in header_lines if l.startswith("add_header")]
+    # Per-site HSTS. Mixed policies set $cx_hsts here, then routing
+    # selects the matching site before redirects and locations.
+    lines += _emit_listener_hsts(listener, db, ctx)
 
     # Legacy ownership model: plaintext force-HTTPS rows are redirect-only.
     # They never proxy their default backend or evaluate routing rules; ACME
@@ -3330,6 +3480,7 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
         .all()
     )
     lines += _emit_uniform_real_ip_for_routing(listener, rules, ctx, db)
+    lines += _emit_mixed_hsts_routing(rules, ctx)
     lines += _emit_early_data_guard(listener)
     lines += _emit_redirects(listener, db, ctx)
     lines += _emit_rewrites(listener, db, ctx)
@@ -3607,7 +3758,7 @@ def _stream_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
         for pem, key in certs:
             lines.append(f"ssl_certificate      {pem};")
             lines.append(f"ssl_certificate_key  {key};")
-        cipher_lines = _emit_cipher_directives(listener, db, include_hsts=False)
+        cipher_lines = _emit_cipher_directives(listener, db)
         cipher_protos = next(
             (l for l in cipher_lines if l.startswith("ssl_protocols")), None)
         if cipher_protos:
@@ -3823,6 +3974,21 @@ def generate_http_section(db: Session) -> str:
     return _block("http", "\n".join(p for p in parts if p))
 
 
+def _tls_listeners_missing_certificates(db: Session) -> list[str]:
+    """Enabled TLS listeners that have no certificate files on disk."""
+    missing: list[str] = []
+    listeners = (
+        db.query(Listener)
+        .filter(Listener.enabled.is_(True), Listener.ssl_enabled.is_(True))
+        .order_by(Listener.id)
+        .all()
+    )
+    for listener in listeners:
+        if not _cert_paths(listener, db):
+            missing.append(listener.name)
+    return missing
+
+
 def generate_config(db: Session) -> str:
     validate_listeners_in_db(db)
     return "\n\n".join([
@@ -3881,6 +4047,13 @@ def write_config(
         except Exception as e:
             logger.warning("Failed to write security list files: %s", e)
 
+        missing_certs = _tls_listeners_missing_certificates(db)
+        if missing_certs:
+            names = ", ".join(f"'{name}'" for name in missing_certs)
+            raise ValueError(
+                f"TLS is enabled on listener {names} but no certificate files are available. "
+                "Attach an issued certificate before applying."
+            )
         config_text = generate_config(db)
         if angie_tuning.setting_flag(db, "angie_quic_bpf"):
             preflight_quic_bpf()
@@ -4100,7 +4273,7 @@ def validate_config_text_local(config_text: str) -> tuple[bool, str]:
     return _stage_and_check(config_text, _angie_check_local)
 
 
-def reload_angie() -> dict[str, Any]:
+def reload_angie(*, reload_agent: bool = True) -> dict[str, Any]:
     """Graceful reload via SIGHUP through the runtime backend — replaces the
     dataplane-API reload + master-CLI socket path. Also signals the
     policy-agent to reload its freshly written bundle."""
@@ -4123,8 +4296,9 @@ def reload_angie() -> dict[str, Any]:
     if not runtime.reload_dataplane():
         return {"status": "error", "message": "angie reload failed (SIGHUP not delivered)"}
     # best-effort: agent picks up its fresh bundle
-    try:
-        runtime.reload_agent()
-    except Exception as e:
-        logger.warning("policy-agent reload signal failed: %s", e)
+    if reload_agent:
+        try:
+            runtime.reload_agent()
+        except Exception as e:
+            logger.warning("policy-agent reload signal failed: %s", e)
     return {"status": "ok", "message": "Angie reloaded"}

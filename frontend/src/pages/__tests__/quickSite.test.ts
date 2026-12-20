@@ -2,7 +2,7 @@
 import { vi } from 'vitest'
 import * as api from '../../services/api'
 import {
-  buildSteps, certCoversDomain, newContext, runSteps, validateInput, waitForTask,
+  buildSteps, certCoversDomain, newContext, runSteps, siteHostnames, validateInput, waitForTask,
 } from '../quickSite'
 import type { ExistingState, QuickSiteInput } from '../quickSite'
 
@@ -11,11 +11,16 @@ vi.mock('../../services/api', () => ({
   getTask: vi.fn(() => Promise.resolve({ data: { status: 'success' } })),
   backends: { create: vi.fn(() => Promise.resolve({ data: { id: 10 } })) },
   listeners: {
+    list: vi.fn(() => Promise.resolve({ data: [{ id: 20, bind_port: 80, ssl_enabled: false, enabled: true }] })),
     create: vi.fn(() => Promise.resolve({ data: { id: 20 } })),
     update: vi.fn(() => Promise.resolve({ data: {} })),
+    remove: vi.fn(() => Promise.resolve({ data: { status: 'ok' } })),
   },
   backendRules: {
-    create: vi.fn(() => Promise.resolve({ data: { id: 30 } })),
+    create: vi.fn(() => {
+      nextRuleId += 1
+      return Promise.resolve({ data: { id: nextRuleId } })
+    }),
     reorder: vi.fn(() => Promise.resolve({ data: { ok: true } })),
   },
   certificates: {
@@ -33,9 +38,12 @@ const input: QuickSiteInput = {
   originPort: 8080,
   https: true,
   email: '',
+  forceHttpsRedirect: true,
 }
+const keepHttp: QuickSiteInput = { ...input, forceHttpsRedirect: false }
 const empty: ExistingState = { backends: [], listeners: [], certs: [], rules: [] }
 const fast = { intervalMs: 0 }
+let nextRuleId = 30
 
 async function runAll(steps: ReturnType<typeof buildSteps>) {
   return runSteps(steps, newContext())
@@ -43,13 +51,14 @@ async function runAll(steps: ReturnType<typeof buildSteps>) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  nextRuleId = 30
 })
 
 describe('quickSite steps', () => {
   test('first site with HTTPS creates pool, new listeners, certificate and applies twice', async () => {
     const steps = buildSteps(input, empty, fast)
     expect(steps.map((s) => s.key)).toEqual([
-      'pool', 'httpListener', 'applyHttp', 'certificate', 'issue', 'httpsListener', 'applyFinal',
+      'pool', 'httpListener', 'applyHttp', 'certificate', 'issue', 'forceHttps', 'httpsListener', 'applyFinal',
     ])
     expect(await runAll(steps)).toEqual({ ok: true })
     expect(api.backends.create).toHaveBeenCalledWith({
@@ -59,13 +68,27 @@ describe('quickSite steps', () => {
     expect(api.listeners.create).toHaveBeenNthCalledWith(1, expect.objectContaining({
       bind_port: 80, ssl_enabled: false, default_backend_id: 10,
     }))
+    expect(api.listeners.remove).not.toHaveBeenCalled()
+    expect(api.listeners.update).toHaveBeenCalledWith(20, { force_https: true })
     expect(api.listeners.create).toHaveBeenNthCalledWith(2, expect.objectContaining({
-      bind_port: 443, ssl_enabled: true, certificate_ids: [40], default_backend_id: 10, http2: true,
+      bind_port: 443, ssl_enabled: true, certificate_ids: [40], default_backend_id: 10, http2: true, force_https: false,
     }))
     expect(api.certificates.create).toHaveBeenCalledWith(expect.objectContaining({
-      domain: 'app.example.com', provider: 'letsencrypt', acme_challenge: 'http',
+      domain: 'app.example.com', extra_domains: 'www.app.example.com', provider: 'letsencrypt', acme_challenge: 'http',
     }))
     expect(api.applyConfig).toHaveBeenCalledTimes(2)
+  })
+
+  test('first site with HTTPS can keep serving HTTP when redirect is off', async () => {
+    const steps = buildSteps(keepHttp, empty, fast)
+    expect(steps.map((s) => s.key)).toEqual([
+      'pool', 'httpListener', 'applyHttp', 'certificate', 'issue', 'httpsListener', 'applyFinal',
+    ])
+    expect(await runAll(steps)).toEqual({ ok: true })
+    expect(api.listeners.remove).not.toHaveBeenCalled()
+    expect(api.listeners.create).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      bind_port: 443, ssl_enabled: true, force_https: false,
+    }))
   })
 
   test('first site with HTTP only applies once and skips the certificate', async () => {
@@ -84,11 +107,11 @@ describe('quickSite steps', () => {
         { id: 5, bind_port: 80, ssl_enabled: false, enabled: true },
         { id: 6, bind_port: 443, ssl_enabled: true, enabled: true, certificate_id: 7, certificate_ids: [7] },
       ],
-      certs: [{ id: 7, domain: 'shop.example.com', sans: 'shop.example.com', not_after: '2030-01-01T00:00:00Z' }],
+      certs: [{ id: 7, domain: 'shop.example.com', sans: 'shop.example.com, www.shop.example.com', not_after: '2030-01-01T00:00:00Z' }],
       rules: [],
     }
-    expect(validateInput(input, existing)).toEqual({})
-    const steps = buildSteps(input, existing, fast)
+    expect(validateInput(keepHttp, existing)).toEqual({})
+    const steps = buildSteps(keepHttp, existing, fast)
     expect(steps.map((s) => s.key)).toEqual([
       'pool', 'httpRule', 'applyHttp', 'certificate', 'issue', 'httpsAttach', 'httpsRule', 'applyFinal',
     ])
@@ -98,7 +121,11 @@ describe('quickSite steps', () => {
     expect(api.backendRules.create).toHaveBeenNthCalledWith(1, expect.objectContaining({
       listener_id: 5, backend_id: 10, priority: 1, condition_type: 'host', operator: 'eq', value: 'app.example.com',
     }))
-    expect(api.backendRules.create).toHaveBeenNthCalledWith(2, expect.objectContaining({ listener_id: 6, priority: 1 }))
+    expect(api.backendRules.create).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      listener_id: 5, priority: 2, value: 'www.app.example.com',
+    }))
+    expect(api.backendRules.create).toHaveBeenNthCalledWith(3, expect.objectContaining({ listener_id: 6, priority: 1, value: 'app.example.com' }))
+    expect(api.backendRules.create).toHaveBeenNthCalledWith(4, expect.objectContaining({ listener_id: 6, priority: 2, value: 'www.app.example.com' }))
     expect(api.backendRules.reorder).not.toHaveBeenCalled()
   })
 
@@ -115,8 +142,9 @@ describe('quickSite steps', () => {
       ],
     }
     await runAll(buildSteps({ ...input, https: false }, existing, fast))
-    expect(api.backendRules.create).toHaveBeenCalledWith(expect.objectContaining({ listener_id: 5, priority: 2 }))
-    expect(api.backendRules.reorder).toHaveBeenCalledWith([11, 30, 12, 13])
+    expect(api.backendRules.create).toHaveBeenCalledWith(expect.objectContaining({ listener_id: 5, priority: 2, value: 'app.example.com' }))
+    expect(api.backendRules.create).toHaveBeenCalledWith(expect.objectContaining({ listener_id: 5, priority: 3, value: 'www.app.example.com' }))
+    expect(api.backendRules.reorder).toHaveBeenCalledWith([11, 31, 32, 12, 13])
   })
 
   test('host rules append at N+1 without reorder when existing rules are already host-scoped', async () => {
@@ -129,7 +157,8 @@ describe('quickSite steps', () => {
       ],
     }
     await runAll(buildSteps({ ...input, https: false }, existing, fast))
-    expect(api.backendRules.create).toHaveBeenCalledWith(expect.objectContaining({ listener_id: 5, priority: 2 }))
+    expect(api.backendRules.create).toHaveBeenCalledWith(expect.objectContaining({ listener_id: 5, priority: 2, value: 'app.example.com' }))
+    expect(api.backendRules.create).toHaveBeenCalledWith(expect.objectContaining({ listener_id: 5, priority: 3, value: 'www.app.example.com' }))
     expect(api.backendRules.reorder).not.toHaveBeenCalled()
   })
 
@@ -146,7 +175,7 @@ describe('quickSite steps', () => {
     }
     await runAll(buildSteps({ ...input, https: false }, existing, fast))
     expect(api.backendRules.create).toHaveBeenCalledWith(expect.objectContaining({ listener_id: 5, priority: 2 }))
-    expect(api.backendRules.reorder).toHaveBeenCalledWith([11, 30, 12, 13])
+    expect(api.backendRules.reorder).toHaveBeenCalledWith([11, 31, 32, 12, 13])
   })
 
   test('PCRE host regexes are treated as overlapping so the new rule is not shadowed', async () => {
@@ -162,7 +191,7 @@ describe('quickSite steps', () => {
     }
     await runAll(buildSteps({ ...input, domain: 'app1.example.com', https: false }, existing, fast))
     expect(api.backendRules.create).toHaveBeenCalledWith(expect.objectContaining({ listener_id: 5, priority: 2 }))
-    expect(api.backendRules.reorder).toHaveBeenCalledWith([11, 30, 12, 13])
+    expect(api.backendRules.reorder).toHaveBeenCalledWith([11, 31, 32, 12, 13])
   })
 
   test('compound rules follow AND-before-OR precedence when checking overlap', async () => {
@@ -184,7 +213,7 @@ describe('quickSite steps', () => {
     }
     await runAll(buildSteps({ ...input, https: false }, existing, fast))
     expect(api.backendRules.create).toHaveBeenCalledWith(expect.objectContaining({ listener_id: 5, priority: 2 }))
-    expect(api.backendRules.reorder).toHaveBeenCalledWith([11, 30, 12, 13])
+    expect(api.backendRules.reorder).toHaveBeenCalledWith([11, 31, 32, 12, 13])
   })
 
   test('blocks setup instead of reusing an expired covering certificate', () => {
@@ -197,8 +226,8 @@ describe('quickSite steps', () => {
       certs: [{ id: 7, sans: '*.example.com', not_after: '2001-01-01T00:00:00Z' }],
       rules: [],
     }
-    expect(validateInput(input, existing).domain).toBe('certExpired')
-    expect(buildSteps(input, existing, fast).map((s) => s.key)).toContain('issue')
+    expect(validateInput(keepHttp, existing).domain).toBe('certExpired')
+    expect(buildSteps(keepHttp, existing, fast).map((s) => s.key)).toContain('issue')
   })
 
   test('treats suffixless certificate timestamps as UTC in a non-UTC timezone', () => {
@@ -218,46 +247,46 @@ describe('quickSite steps', () => {
       const notYetValid = {
         ...base,
         certs: [{
-          id: 7, sans: '*.example.com',
+          id: 7, sans: 'app.example.com, www.app.example.com',
           not_before: '2026-12-19T06:00:00',
           not_after: '2027-01-01T00:00:00',
         }],
       }
-      expect(validateInput(input, notYetValid).domain).toBe('certExpired')
-      expect(buildSteps(input, notYetValid, fast).map((s) => s.key)).toContain('issue')
+      expect(validateInput(keepHttp, notYetValid).domain).toBe('certExpired')
+      expect(buildSteps(keepHttp, notYetValid, fast).map((s) => s.key)).toContain('issue')
 
       const alreadyValid = {
         ...base,
         certs: [{
-          id: 7, sans: '*.example.com',
+          id: 7, sans: 'app.example.com, www.app.example.com',
           not_before: '2026-12-19T04:00:00',
           not_after: '2027-01-01T00:00:00',
         }],
       }
-      expect(validateInput(input, alreadyValid)).toEqual({})
-      expect(buildSteps(input, alreadyValid, fast).map((s) => s.key)).not.toContain('issue')
+      expect(validateInput(keepHttp, alreadyValid)).toEqual({})
+      expect(buildSteps(keepHttp, alreadyValid, fast).map((s) => s.key)).not.toContain('issue')
 
       const expired = {
         ...base,
         certs: [{
-          id: 7, sans: '*.example.com',
+          id: 7, sans: 'app.example.com, www.app.example.com',
           not_before: '2026-01-01T00:00:00',
           not_after: '2026-12-19T04:00:00',
         }],
       }
-      expect(validateInput(input, expired).domain).toBe('certExpired')
-      expect(buildSteps(input, expired, fast).map((s) => s.key)).toContain('issue')
+      expect(validateInput(keepHttp, expired).domain).toBe('certExpired')
+      expect(buildSteps(keepHttp, expired, fast).map((s) => s.key)).toContain('issue')
 
       const stillValid = {
         ...base,
         certs: [{
-          id: 7, sans: '*.example.com',
+          id: 7, sans: 'app.example.com, www.app.example.com',
           not_before: '2026-01-01T00:00:00',
           not_after: '2026-12-19T06:00:00',
         }],
       }
-      expect(validateInput(input, stillValid)).toEqual({})
-      expect(buildSteps(input, stillValid, fast).map((s) => s.key)).not.toContain('issue')
+      expect(validateInput(keepHttp, stillValid)).toEqual({})
+      expect(buildSteps(keepHttp, stillValid, fast).map((s) => s.key)).not.toContain('issue')
     } finally {
       vi.useRealTimers()
       process.env.TZ = originalTz
@@ -271,11 +300,11 @@ describe('quickSite steps', () => {
         { id: 5, bind_port: 80, ssl_enabled: false, enabled: true },
         { id: 6, bind_port: 443, ssl_enabled: true, enabled: true, certificate_ids: [7] },
       ],
-      certs: [{ id: 7, domain: 'example.com', sans: '*.example.com', not_after: '2030-01-01T00:00:00Z' }],
+      certs: [{ id: 7, domain: 'example.com', sans: 'app.example.com, www.app.example.com', not_after: '2030-01-01T00:00:00Z' }],
       rules: [],
     }
-    expect(validateInput(input, existing)).toEqual({})
-    const steps = buildSteps(input, existing, fast)
+    expect(validateInput(keepHttp, existing)).toEqual({})
+    const steps = buildSteps(keepHttp, existing, fast)
     expect(steps.map((s) => s.key)).toEqual(['pool', 'httpRule', 'httpsRule', 'applyFinal'])
     await runAll(steps)
     expect(api.certificates.create).not.toHaveBeenCalled()
@@ -290,7 +319,7 @@ describe('quickSite steps', () => {
       rules: [],
     }
     expect(buildSteps(input, existing, fast).map((s) => s.key)).toEqual([
-      'pool', 'applyHttp', 'certificate', 'issue', 'httpsListener', 'applyFinal',
+      'pool', 'applyHttp', 'certificate', 'issue', 'forceHttps', 'httpsListener', 'applyFinal',
     ])
     expect(validateInput({ ...input, https: false }, existing).https).toBe('httpsRequired')
   })
@@ -358,6 +387,15 @@ describe('validateInput', () => {
     expect(validateInput(input, { ...empty, unapplied: true }).form).toBe('pendingChanges')
   })
 
+  test('blocks Force HTTPS redirect when port 80 already serves HTTP', () => {
+    const existing = {
+      ...empty,
+      listeners: [{ id: 5, bind_port: 80, ssl_enabled: false, enabled: true }],
+    }
+    expect(validateInput(input, existing).forceHttpsRedirect).toBe('forceHttpsConflict')
+    expect(validateInput(keepHttp, existing).forceHttpsRedirect).toBeUndefined()
+  })
+
   test('rejects a domain that already has a host rule on the reused listener', () => {
     const existing = {
       ...empty,
@@ -367,7 +405,19 @@ describe('validateInput', () => {
         conditions: [{ condition_type: 'host', operator: 'eq', value: 'APP.example.com' }],
       }],
     }
-    expect(validateInput(input, existing).domain).toBe('domainRouted')
+    expect(validateInput(keepHttp, existing).domain).toBe('domainRouted')
+  })
+
+  test('rejects setup when the www counterpart already has a host rule', () => {
+    const existing = {
+      ...empty,
+      listeners: [{ id: 5, bind_port: 80, ssl_enabled: false, enabled: true }],
+      rules: [{
+        id: 1, listener_id: 5, priority: 1, condition_type: 'host', operator: 'eq', value: 'www.app.example.com',
+      }],
+    }
+    expect(validateInput(keepHttp, existing).domain).toBe('domainRouted')
+    expect(validateInput({ ...keepHttp, pairWwwApex: false }, existing).domain).toBeUndefined()
   })
 
   test('resumes a partial run against refreshed state without self-blocking on own objects', async () => {
@@ -393,12 +443,25 @@ describe('validateInput', () => {
 
     const resumedSteps = buildSteps(input, refreshed, fast, ctx)
     expect(resumedSteps.map((s) => s.key)).toEqual([
-      'pool', 'httpListener', 'applyHttp', 'certificate', 'issue', 'httpsListener', 'applyFinal',
+      'pool', 'httpListener', 'applyHttp', 'certificate', 'issue', 'forceHttps', 'httpsListener', 'applyFinal',
     ])
     expect(await runSteps(resumedSteps, ctx)).toEqual({ ok: true })
     expect(api.backends.create).toHaveBeenCalledTimes(1)
     expect(api.certificates.create).toHaveBeenCalledTimes(1)
     expect(api.certificates.issue).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('siteHostnames', () => {
+  test('pairs apex and www names', () => {
+    expect(siteHostnames('Example.com')).toEqual(['example.com', 'www.example.com'])
+    expect(siteHostnames('www.example.com')).toEqual(['www.example.com', 'example.com'])
+    expect(siteHostnames('app.example.com')).toEqual(['app.example.com', 'www.app.example.com'])
+  })
+
+  test('leaves a single name when pairing is off or the counterpart is invalid', () => {
+    expect(siteHostnames('example.com', false)).toEqual(['example.com'])
+    expect(siteHostnames('www.com')).toEqual(['www.com'])
   })
 })
 

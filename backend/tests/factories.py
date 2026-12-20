@@ -31,13 +31,19 @@ def make_backend(
     protocol: str = "http",
     mode: str = "http",
     fcgi_app_id: int | None = None,
+    **fields,
 ) -> Backend:
+    fields.setdefault("hsts_enabled", True)
+    fields.setdefault("hsts_max_age", 31536000)
+    fields.setdefault("hsts_include_subdomains", True)
+    fields.setdefault("hsts_preload", False)
     backend = Backend(
         name=name,
         algorithm=algorithm,
         protocol=protocol,
         mode=mode,
         fcgi_app_id=fcgi_app_id,
+        **fields,
     )
     db.add(backend)
     db.flush()

@@ -4,7 +4,7 @@
 so floods from banned IPs, blocked CIDRs and bad TCP SYN fingerprints (JA4T)
 are dropped *before* the packet reaches Angie. `policy-agent` keeps the
 kernel maps in sync with its own state; you manage everything from
-**System → Policy Agent → XDP host defense**.
+**System → Host Defense**.
 
 ```
 policy-agent ──(CAP_BPF, writes)──▶ /sys/fs/bpf/corex-xdp/{ban_v4,ban_v6,cidr_*,ja4t,allow,config,ports}
@@ -33,7 +33,7 @@ POLICY_AGENT_XDP_CAP=BPF          # SYS_ADMIN on kernels older than 5.8
 docker compose up -d xdp-guard policy-agent
 ```
 
-Then open **System → Policy Agent**, check the preflight list is green and
+Then open **System → Host Defense**, check the preflight list is green and
 tick **Enable XDP host defense**. Everything starts in **monitor** mode: the
 program counts what it *would* drop. Watch the *Packets by decision* table,
 then switch the IP/CIDR and JA4T modes to **enforce**. The UI refuses to enter
