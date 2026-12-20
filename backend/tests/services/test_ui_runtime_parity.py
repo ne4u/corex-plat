@@ -82,7 +82,8 @@ def test_phase4_health_resolver_and_send_proxy_ownership_entries():
     server_health = fields["check,inter,rise,fall,check_ssl,check_sni,check_port"]
     assert server_health["surface"] == "backend.server"
     assert server_health["status"] == "policy-agent"
-    assert "visible" in server_health["ui"]
+    assert "main server form" in server_health["ui"]
+    assert "advanced settings" in server_health["ui"]
 
     slowstart = fields["slowstart"]
     assert slowstart["surface"] == "backend.server"
