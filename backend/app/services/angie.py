@@ -429,7 +429,37 @@ def _agent_down_servers() -> set[str]:
     return down
 
 
-def _server_params(srv: Server, backend_name: str = "", sticky_sid: bool = False) -> str:
+def upstream_allows_peer_control(backend: Backend) -> bool:
+    """True when `generate_upstreams` emits an http{} upstream for `backend`
+    that satisfies xngin `upstream_control` (shared zone, >=1 server, and no
+    SRV `service=` server)."""
+    if (backend.protocol or "http") == "tcp":
+        return False
+    if not backend.servers:
+        return False
+    for line in _render_angie_options(backend.haproxy_options)[1]:
+        tokens = line.rstrip(";").split()
+        if tokens and tokens[0] == "server" and any(t.startswith("service=") for t in tokens[1:]):
+            return False
+    return True
+
+
+def peer_control_upstreams(db: Session) -> list[str]:
+    """Sorted http{} upstream names eligible for xngin `upstream_control`."""
+    return sorted({
+        _safe_name(b.name)
+        for b in db.query(Backend).all()
+        if upstream_allows_peer_control(b)
+    })
+
+
+def _server_params(
+    srv: Server,
+    backend_name: str = "",
+    sticky_sid: bool = False,
+    *,
+    include_agent_down: bool = False,
+) -> str:
     parts = [f"{srv.address}:{srv.port}"]
     if srv.weight and srv.weight != 100:
         # HAProxy weight is 0-256-ish scale; nginx weight is relative —
@@ -458,7 +488,10 @@ def _server_params(srv: Server, backend_name: str = "", sticky_sid: bool = False
     # `maxqueue`, `agent_check`, `track`, `init_addr` have no OSS-Angie
     # equivalent — without `resolve`, the address still resolves at
     # config load, matching HAProxy's init-addr behavior.
-    if backend_name and f"{backend_name}/{srv.name}" in _agent_down_servers():
+    # http{} upstreams use xngin `peer-down`/`peer-up` at runtime (a static
+    # `down` in config would prevent `peer-up` from lifting it); only stream{}
+    # upstreams write probe-driven `down` flags into config.
+    if include_agent_down and backend_name and f"{backend_name}/{srv.name}" in _agent_down_servers():
         parts.append("down")
     return " ".join(parts)
 
@@ -592,8 +625,11 @@ def generate_upstream(backend: Backend) -> str:
         lines.append(f"keepalive {keepalive};")
     if not backend.servers:
         lines.append("# no servers configured")
+    include_down = not upstream_allows_peer_control(backend)
     for srv in backend.servers:
-        lines.append(f"server {_server_params(srv, backend.name, sticky_sid=backend.sticky_sessions)};")
+        lines.append(
+            f"server {_server_params(srv, backend.name, sticky_sid=backend.sticky_sessions, include_agent_down=include_down)};"
+        )
     lines += _render_angie_options(backend.haproxy_options)[1]
     return _block(f"upstream {name}", "\n".join(lines))
 
@@ -3657,15 +3693,19 @@ def _tarpit_rate_limits_enabled(db: Session, listener_id: int) -> bool:
         return False
 
 
-def generate_xngin_group() -> str:
+def generate_xngin_group(db: Session | None = None) -> str:
     sock = getattr(settings, "POLICY_AGENT_SOCKET", "unix:/run/xngin/policy.sock")
     # `server` takes `unix:/path` or bare `host:port` — a `tcp:` prefix
     # (the agent's own --listen syntax) must be stripped.
     target = sock.removeprefix("tcp:")
-    return _block("xngin_agent_group policy", "\n".join([
+    lines = [
         f"server  {target};",
         "keepalive  32;",
-    ]))
+    ]
+    if db is not None:
+        for upstream in peer_control_upstreams(db):
+            lines.append(f"upstream_control  {upstream};")
+    return _block("xngin_agent_group policy", "\n".join(lines))
 
 
 def generate_xngin_http() -> str:
@@ -3735,7 +3775,7 @@ def _stream_upstream(backend: Backend) -> str:
         lines.append("hash $remote_addr consistent;")
     lines.append(f"zone {name} 1m;")
     for srv in backend.servers:
-        lines.append(f"server {_server_params(srv, backend.name)};")
+        lines.append(f"server {_server_params(srv, backend.name, include_agent_down=True)};")
     if not backend.servers:
         lines.append("# no servers configured")
     lines += _render_angie_options(backend.haproxy_options)[1]
@@ -3911,7 +3951,7 @@ def generate_http_section(db: Session) -> str:
         "",
         _resolver_directive(),
         "",
-        generate_xngin_group(),
+        generate_xngin_group(db),
         generate_xngin_http(),
         "",
         generate_upstreams(db),

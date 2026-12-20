@@ -284,7 +284,6 @@ pub(crate) struct RuntimeBundle {
     pub(crate) rate_limits: Vec<RuntimeRateLimit>,
     pub(crate) shared: Option<SharedState>,
     pub(crate) has_waf_bypass_rules: bool,
-    pub(crate) prober_handles: Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
 
 pub(crate) struct RuntimeRateLimit {
@@ -389,15 +388,11 @@ impl PolicyAgent {
             rate_limits,
             shared,
             has_waf_bypass_rules: has_waf_bypass,
-            prober_handles: Mutex::new(crate::modules::prober::spawn(
-                &bundle.health_checks,
-                health.clone(),
-            )),
             raw: Arc::new(bundle),
         });
         rt.armor.spawn_jwks_warmup();
         bot_verifier.spawn_warmup(&rt.bots);
-        Ok(Self {
+        let agent = Self {
             bundle: ArcSwap::from(rt),
             bundle_hash: Mutex::new(None),
             reload_stats: ReloadStats::default(),
@@ -420,7 +415,9 @@ impl PolicyAgent {
             ),
             started_at: Instant::now(),
             xnap_stats: Mutex::new(None),
-        })
+        };
+        agent.restart_probers();
+        Ok(agent)
     }
 
     pub fn boot_id(&self) -> &str {
@@ -515,13 +512,20 @@ impl PolicyAgent {
     }
 
     /// Periodic maintenance: sweep expired bans, rate-limit windows,
-    /// request UIDs, and Page Protect tables.
+    /// request UIDs, and Page Protect tables, and extend active peer-down
+    /// marks before TTL expiry.
     pub fn sweep(&self) {
         self.bans.sweep();
         self.xdp.sweep();
         self.limits.sweep(Duration::from_secs(600));
         self.events.uids.sweep(Duration::from_secs(600));
         self.snapshot().page_protect.sweep();
+        crate::modules::prober::refresh_down(&self.health, &self.pushers);
+    }
+
+    /// Run the live bundle's health checks, replacing any running probe set.
+    fn restart_probers(&self) {
+        crate::modules::prober::restart(&self.health, &self.pushers, || self.snapshot().raw.clone());
     }
 
     /// Push a CONTROL ban to every live engine conn — prunes senders
@@ -765,22 +769,15 @@ impl PolicyAgent {
             rate_limits,
             shared,
             has_waf_bypass_rules: has_waf_bypass,
-            prober_handles: Mutex::new(crate::modules::prober::spawn(
-                &bundle.health_checks,
-                self.health.clone(),
-            )),
             raw: Arc::new(bundle),
         });
         self.crowdsec.reconfigure(&rt.raw.crowdsec);
         rt.armor.spawn_jwks_warmup();
         self.bot_verifier.spawn_warmup(&rt.bots);
         drop(previous);
-        let old = self.bundle.swap(rt);
+        self.bundle.swap(rt);
         self.xdp.apply(xdp_applied);
-        for h in old.prober_handles.lock().unwrap().iter() {
-            h.abort(); // JoinHandle drop detaches — explicit abort required
-        }
-        self.health.retain_servers(&self.snapshot().raw.health_checks);
+        self.restart_probers();
         self.events.reopen();
         Ok(())
     }
@@ -1113,8 +1110,8 @@ impl PolicyAgent {
 #[async_trait]
 impl AgentHandler for PolicyAgent {
     /// Engine conn came up (AGENT_HELLO flushed) — register the CONTROL
-    /// channel and replay the live ban table so a restarted worker
-    /// relearns it (CONTROL pushes are engine-local state).
+    /// channel and replay live bans + peer-down marks so a reloaded or
+    /// restarted worker relearns them (CONTROL pushes are engine-local).
     fn on_connect(&self, ctl: &ControlSender) {
         let (ips, ja4s) = self.bans.active_entries();
         for (ip, ttl) in &ips {
@@ -1123,9 +1120,7 @@ impl AgentHandler for PolicyAgent {
         for (fp, ttl) in &ja4s {
             ctl.ban_ja4(fp, *ttl);
         }
-        let mut pushers = self.pushers.lock().unwrap();
-        pushers.retain(|p| !p.is_closed());
-        pushers.push(ctl.clone());
+        crate::modules::prober::register_sender(&self.health, &self.pushers, ctl);
     }
 
     /// Fast denies at NOTIFY time — the engine stops streaming the body

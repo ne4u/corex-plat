@@ -45,6 +45,8 @@ pub struct PolicyBundle {
     pub page_protect: PageProtectCfg,
     /// Upstream health-check targets (active check parity).
     pub health_checks: Vec<HealthCheckCfg>,
+    /// HTTP upstream names listed in Angie's `upstream_control` directive.
+    pub peer_control_upstreams: Vec<String>,
     /// Paths to MaxMind MMDB files the agent owns (hot-reload parity).
     pub geoip_dbs: GeoIpDbs,
     /// Custom error pages per listener — deny verdicts render the page
@@ -1080,14 +1082,19 @@ pub struct CspPolicyCfg {
 }
 
 /// One active-check target — `option httpchk`/`http-check expect` +
-/// per-server `check inter/rise/fall` parity. The prober result drives
-/// the backend's managed regen+reload (`server X down`) once the
-/// receiver API lands (docs/parity.md).
+/// per-server `check inter/rise/fall` parity. HTTP upstreams listed in
+/// `upstream_control` get live `peer-down` / `peer-up` CONTROL ops from the
+/// prober; L4 `stream{}` backends omit `upstream` and use `health_sync`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct HealthCheckCfg {
     pub backend: String,
     pub server_name: String,
+    /// Angie `http{}` upstream block name when eligible for `peer-down`/`peer-up`.
+    pub upstream: Option<String>,
+    /// Server text as written in the `upstream{}` block (`address:port`),
+    /// distinct from the probe `port` when `check_port` overrides it.
+    pub peer: Option<String>,
     /// Host:port the prober dials (`check_port` override applied).
     pub address: String,
     pub port: u16,
@@ -1107,11 +1114,37 @@ pub struct HealthCheckCfg {
     pub sni: Option<String>,
 }
 
+impl HealthCheckCfg {
+    /// `(upstream, server, ttl)` for XNAP `peer-down` / `peer-up`, or `None`
+    /// when this check does not target a peer-controlled HTTP upstream.
+    pub fn peer_target(&self) -> Option<(String, String, u32)> {
+        let upstream = self.upstream.as_deref()?.trim();
+        if upstream.is_empty() {
+            return None;
+        }
+        let peer = self
+            .peer
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("{}:{}", self.address, self.port));
+        let cycle = self
+            .interval_secs
+            .max(1)
+            .saturating_add(self.timeout_secs.max(1));
+        let ttl = cycle.saturating_mul(3).clamp(60, 86400) as u32;
+        Some((upstream.to_string(), peer, ttl))
+    }
+}
+
 impl Default for HealthCheckCfg {
     fn default() -> Self {
         Self {
             backend: String::new(),
             server_name: String::new(),
+            upstream: None,
+            peer: None,
             address: String::new(),
             port: 80,
             method: "GET".into(),

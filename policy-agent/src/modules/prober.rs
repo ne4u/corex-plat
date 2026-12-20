@@ -9,16 +9,17 @@
 //!
 //! State lives in `HealthRegistry` (agent-owned, survives bundle
 //! reloads so a reload never flaps remaining servers "up"). Entries for
-//! servers that left the bundle are dropped on reload. Transitions are
-//! logged; the managed regen+reload hand-off (`server X down`) happens
-//! when the receiver API lands — `HealthRegistry::snapshot` is the
-//! payload.
+//! servers that left the bundle are dropped on reload. For HTTP upstreams
+//! listed in `upstream_control`, transitions push live `peer-down` / `peer-up`
+//! CONTROL ops to Angie without a config reload (replayed on worker
+//! reconnect and refreshed before TTL expiry).
 //!
 //! check-ssl → TLS probe via rustls with verification disabled —
 //! HAProxy's `check-ssl` without `verify required` does the same.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use dashmap::DashMap;
@@ -26,8 +27,23 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
+use xngin_rs::server::ControlSender;
 
-use crate::config::HealthCheckCfg;
+use crate::config::{HealthCheckCfg, PolicyBundle};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeerTarget {
+    pub upstream: String,
+    pub server: String,
+    pub ttl: u32,
+}
+
+impl PeerTarget {
+    pub fn from_cfg(cfg: &HealthCheckCfg) -> Option<Self> {
+        cfg.peer_target()
+            .map(|(upstream, server, ttl)| Self { upstream, server, ttl })
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct ServerHealth {
@@ -36,22 +52,42 @@ pub struct ServerHealth {
     pub consec_pass: u32,
     pub last_change: u64, // epoch secs
     pub last_error: String,
+    pub peer_target: Option<PeerTarget>,
 }
 
 impl Default for ServerHealth {
     /// Servers start UP (HAProxy marks them down only after `fall`
     /// consecutive failures — never assumes down at boot).
     fn default() -> Self {
-        Self { up: true, consec_fail: 0, consec_pass: 0, last_change: 0, last_error: String::new() }
+        Self {
+            up: true,
+            consec_fail: 0,
+            consec_pass: 0,
+            last_change: 0,
+            last_error: String::new(),
+            peer_target: None,
+        }
     }
 }
 
 #[derive(Default)]
 pub struct HealthRegistry {
     states: DashMap<String, ServerHealth>, // "backend/server_name"
+    /// Held across a health transition and the peer op it pushes, and
+    /// across every replay of DOWN marks: a replay taken from an older
+    /// state can then never reach a conn after a newer transition's op.
+    peer_lock: Mutex<()>,
+    /// Bumped when the probe set is replaced. A task of an older set
+    /// stops at its next transition, even one `abort` came too late for.
+    generation: AtomicU64,
+    handles: Mutex<Vec<JoinHandle<()>>>,
 }
 
 impl HealthRegistry {
+    fn peer_guard(&self) -> MutexGuard<'_, ()> {
+        self.peer_lock.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     pub fn snapshot(&self) -> HashMap<String, ServerHealth> {
         self.states.iter().map(|e| (e.key().clone(), e.value().clone())).collect()
     }
@@ -63,14 +99,64 @@ impl HealthRegistry {
             .unwrap_or(true)
     }
 
-    /// Drop state for servers that are no longer in the active bundle.
+    /// Active down targets for `peer-down` replay on reconnect / sweep / reload.
+    pub fn active_down_peers(&self) -> Vec<PeerTarget> {
+        self.states
+            .iter()
+            .filter(|e| !e.value().up)
+            .filter_map(|e| e.value().peer_target.clone())
+            .collect()
+    }
+
+    /// Drop state for servers that are no longer in the active bundle,
+    /// returning the `PeerTarget`s of any removed servers that were DOWN so
+    /// the caller can lift their runtime marks when the upstream remains.
     /// Remaining servers keep their up/down counters across reloads.
-    pub fn retain_servers(&self, cfgs: &[HealthCheckCfg]) {
+    pub fn retain_servers(&self, cfgs: &[HealthCheckCfg]) -> Vec<PeerTarget> {
         let keep: HashSet<String> = cfgs
             .iter()
             .map(|cfg| format!("{}/{}", cfg.backend, cfg.server_name))
             .collect();
-        self.states.retain(|key, _| keep.contains(key));
+        let mut lifted = Vec::new();
+        self.states.retain(|key, health| {
+            if keep.contains(key) {
+                true
+            } else {
+                if !health.up {
+                    if let Some(target) = health.peer_target.clone() {
+                        lifted.push(target);
+                    }
+                }
+                false
+            }
+        });
+        lifted
+    }
+
+    /// Insert a default UP entry if this check is new; otherwise keep counters
+    /// and update `peer_target`, returning any displaced target of a DOWN entry.
+    pub fn seed_check(&self, cfg: &HealthCheckCfg) -> Option<PeerTarget> {
+        let key = format!("{}/{}", cfg.backend, cfg.server_name);
+        let target = PeerTarget::from_cfg(cfg);
+        match self.states.entry(key) {
+            dashmap::mapref::entry::Entry::Occupied(mut e) => {
+                let h = e.get_mut();
+                let displaced = if !h.up && h.peer_target != target {
+                    h.peer_target.clone()
+                } else {
+                    None
+                };
+                h.peer_target = target;
+                displaced
+            }
+            dashmap::mapref::entry::Entry::Vacant(v) => {
+                v.insert(ServerHealth {
+                    peer_target: target,
+                    ..ServerHealth::default()
+                });
+                None
+            }
+        }
     }
 
     /// Insert a default UP entry if this check is new. Existing counters stay.
@@ -93,54 +179,163 @@ impl HealthRegistry {
     }
 }
 
-/// Spawn one probe task per cfg; the caller aborts the returned handles
-/// on reload (dropped JoinHandles would detach, not cancel).
-pub fn spawn(cfgs: &[HealthCheckCfg], registry: Arc<HealthRegistry>) -> Vec<JoinHandle<()>> {
-    cfgs.iter()
-        .map(|cfg| {
-            let cfg = cfg.clone();
-            let registry = registry.clone();
-            registry.seed(&format!("{}/{}", cfg.backend, cfg.server_name));
-            tokio::spawn(async move { probe_loop(cfg, registry).await })
-        })
-        .collect()
+enum PeerControlOp {
+    Down(PeerTarget),
+    Up(PeerTarget),
 }
 
-async fn probe_loop(cfg: HealthCheckCfg, registry: Arc<HealthRegistry>) {
+pub fn push_peer_down(pushers: &Mutex<Vec<ControlSender>>, target: &PeerTarget) {
+    pushers
+        .lock()
+        .unwrap()
+        .retain(|s| s.peer_down(&target.upstream, &target.server, target.ttl));
+}
+
+pub fn push_peer_up(pushers: &Mutex<Vec<ControlSender>>, target: &PeerTarget) {
+    pushers
+        .lock()
+        .unwrap()
+        .retain(|s| s.peer_up(&target.upstream, &target.server));
+}
+
+/// Replace the running probe set with the checks of `current()`, read
+/// under the peer lock so concurrent reloads converge on the bundle that
+/// is live last. Old tasks are aborted and fenced by the generation bump;
+/// DOWN marks of removed or retargeted checks are lifted, and the
+/// remaining DOWN marks are re-sent.
+pub fn restart(
+    registry: &Arc<HealthRegistry>,
+    pushers: &Arc<Mutex<Vec<ControlSender>>>,
+    current: impl FnOnce() -> Arc<PolicyBundle>,
+) {
+    let _g = registry.peer_guard();
+    let bundle = current();
+    let gen = registry.generation.fetch_add(1, Ordering::Relaxed) + 1;
+    let mut handles = registry.handles.lock().unwrap_or_else(|e| e.into_inner());
+    for h in handles.drain(..) {
+        h.abort(); // JoinHandle drop detaches — explicit abort required
+    }
+    let mut lifted = registry.retain_servers(&bundle.health_checks);
+    for cfg in &bundle.health_checks {
+        lifted.extend(registry.seed_check(cfg));
+        let (cfg, registry, pushers) = (cfg.clone(), registry.clone(), pushers.clone());
+        handles.push(tokio::spawn(probe_loop(cfg, registry, pushers, gen)));
+    }
+    let allowed: HashSet<&str> = bundle
+        .peer_control_upstreams
+        .iter()
+        .map(String::as_str)
+        .collect();
+    for target in lifted.iter().filter(|t| allowed.contains(t.upstream.as_str())) {
+        push_peer_up(pushers, target);
+    }
+    for target in registry.active_down_peers() {
+        push_peer_down(pushers, &target);
+    }
+}
+
+/// Re-send every DOWN mark to all conns, extending it before its TTL.
+pub fn refresh_down(registry: &HealthRegistry, pushers: &Mutex<Vec<ControlSender>>) {
+    let _g = registry.peer_guard();
+    for target in registry.active_down_peers() {
+        push_peer_down(pushers, &target);
+    }
+}
+
+/// Replay the DOWN marks to a new engine conn, then register it, both
+/// under the peer lock: every later transition then reaches this conn
+/// after the replay.
+pub fn register_sender(
+    registry: &HealthRegistry,
+    pushers: &Mutex<Vec<ControlSender>>,
+    ctl: &ControlSender,
+) {
+    let _g = registry.peer_guard();
+    for target in registry.active_down_peers() {
+        ctl.peer_down(&target.upstream, &target.server, target.ttl);
+    }
+    let mut pushers = pushers.lock().unwrap();
+    pushers.retain(|p| !p.is_closed());
+    pushers.push(ctl.clone());
+}
+
+async fn probe_loop(
+    cfg: HealthCheckCfg,
+    registry: Arc<HealthRegistry>,
+    pushers: Arc<Mutex<Vec<ControlSender>>>,
+    gen: u64,
+) {
     let key = format!("{}/{}", cfg.backend, cfg.server_name);
     let mut interval = tokio::time::interval(Duration::from_secs(cfg.interval_secs.max(1)));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         interval.tick().await;
         let result = probe_once(&cfg).await;
-        let rise = cfg.rise;
-        let fall = cfg.fall;
-        let updated = registry.update_if_present(&key, |h| match result {
-            Ok(()) => {
-                h.consec_fail = 0;
-                h.consec_pass += 1;
-                h.last_error.clear();
-                if !h.up && h.consec_pass >= rise {
-                    h.up = true;
-                    h.last_change = now();
-                    info!("prober: {key} UP after {} passes", h.consec_pass);
-                }
-            }
-            Err(e) => {
-                h.consec_pass = 0;
-                h.consec_fail += 1;
-                h.last_error = e;
-                if h.up && h.consec_fail >= fall {
-                    h.up = false;
-                    h.last_change = now();
-                    warn!("prober: {key} DOWN after {} fails ({})", h.consec_fail, h.last_error);
-                }
-            }
-        });
-        if !updated {
+        if !apply_result(&cfg, &key, result, &registry, &pushers, gen) {
             return;
         }
     }
+}
+
+/// Record one probe result and push the peer op it calls for, under the
+/// peer lock. False when this task's probe set was replaced or its check
+/// removed.
+fn apply_result(
+    cfg: &HealthCheckCfg,
+    key: &str,
+    result: Result<(), String>,
+    registry: &HealthRegistry,
+    pushers: &Mutex<Vec<ControlSender>>,
+    gen: u64,
+) -> bool {
+    let _g = registry.peer_guard();
+    if registry.generation.load(Ordering::Relaxed) != gen {
+        return false;
+    }
+    let mut peer_op: Option<PeerControlOp> = None;
+    let updated = registry.update_if_present(key, |h| match result {
+        Ok(()) => {
+            h.consec_fail = 0;
+            h.consec_pass += 1;
+            h.last_error.clear();
+            if !h.up && h.consec_pass >= cfg.rise {
+                h.up = true;
+                h.last_change = now();
+                info!("prober: {key} UP after {} passes", h.consec_pass);
+                if let Some(target) = h.peer_target.clone() {
+                    peer_op = Some(PeerControlOp::Up(target));
+                }
+            }
+        }
+        Err(e) => {
+            h.consec_pass = 0;
+            h.consec_fail += 1;
+            h.last_error = e;
+            if h.up && h.consec_fail >= cfg.fall {
+                h.up = false;
+                h.last_change = now();
+                warn!("prober: {key} DOWN after {} fails ({})", h.consec_fail, h.last_error);
+                if let Some(target) = h.peer_target.clone() {
+                    peer_op = Some(PeerControlOp::Down(target));
+                }
+            } else if !h.up {
+                // Refresh the mark before TTL expiry and restore `down` if
+                // nginx's `resolve` re-created the peer since the last tick.
+                if let Some(target) = h.peer_target.clone() {
+                    peer_op = Some(PeerControlOp::Down(target));
+                }
+            }
+        }
+    });
+    if !updated {
+        return false;
+    }
+    match peer_op {
+        Some(PeerControlOp::Down(target)) => push_peer_down(pushers, &target),
+        Some(PeerControlOp::Up(target)) => push_peer_up(pushers, &target),
+        None => {}
+    }
+    true
 }
 
 fn now() -> u64 {
@@ -419,5 +614,235 @@ mod tests {
         assert!(evaluate(&cfg("!500-599", None), b"HTTP/1.1 404 Not Found\r\n\r\n").is_ok());
         assert!(evaluate(&cfg("!500-599", None), b"HTTP/1.1 503 Unavailable\r\n\r\n").is_err());
         assert!(evaluate(&cfg("!500-599", None), b"").is_err());
+    }
+
+    #[test]
+    fn peer_target_uses_explicit_peer_and_clamps_ttl() {
+        let mut c = HealthCheckCfg {
+            backend: "corex-app".into(),
+            server_name: "s1".into(),
+            upstream: Some("corex_app".into()),
+            peer: Some("10.0.0.5:8080".into()),
+            address: "10.0.0.5".into(),
+            port: 8081, // check_port differs from upstream server port
+            interval_secs: 2,
+            timeout_secs: 2,
+            ..Default::default()
+        };
+        assert_eq!(
+            c.peer_target(),
+            Some(("corex_app".into(), "10.0.0.5:8080".into(), 60))
+        );
+
+        c.interval_secs = 30;
+        c.timeout_secs = 5;
+        assert_eq!(
+            c.peer_target(),
+            Some(("corex_app".into(), "10.0.0.5:8080".into(), 105))
+        );
+
+        // TCP stream backends leave upstream None and do not emit peer ops.
+        c.upstream = None;
+        assert_eq!(c.peer_target(), None);
+    }
+
+    #[test]
+    fn retain_servers_returns_down_peer_targets_only() {
+        let reg = HealthRegistry::default();
+        let down_cfg = HealthCheckCfg {
+            backend: "corex".into(),
+            server_name: "down_srv".into(),
+            upstream: Some("corex".into()),
+            peer: Some("10.0.0.5:8080".into()),
+            ..Default::default()
+        };
+        let up_cfg = HealthCheckCfg {
+            backend: "corex".into(),
+            server_name: "up_srv".into(),
+            upstream: Some("corex".into()),
+            peer: Some("10.0.0.6:8080".into()),
+            ..Default::default()
+        };
+        reg.seed_check(&down_cfg);
+        reg.seed_check(&up_cfg);
+        reg.update_if_present("corex/down_srv", |h| h.up = false);
+
+        assert_eq!(
+            reg.active_down_peers(),
+            vec![PeerTarget {
+                upstream: "corex".into(),
+                server: "10.0.0.5:8080".into(),
+                ttl: 60,
+            }]
+        );
+
+        let lifted = reg.retain_servers(&[]);
+        assert_eq!(
+            lifted,
+            vec![PeerTarget {
+                upstream: "corex".into(),
+                server: "10.0.0.5:8080".into(),
+                ttl: 60,
+            }]
+        );
+    }
+
+    #[test]
+    fn replaced_probe_set_cannot_mark_down() {
+        let reg = HealthRegistry::default();
+        let pushers = Mutex::new(Vec::new());
+        let c = HealthCheckCfg {
+            backend: "corex".into(),
+            server_name: "s1".into(),
+            upstream: Some("corex".into()),
+            peer: Some("10.0.0.5:8080".into()),
+            fall: 1,
+            ..Default::default()
+        };
+        reg.seed_check(&c);
+        reg.generation.store(2, Ordering::Relaxed);
+
+        assert!(!apply_result(&c, "corex/s1", Err("boom".into()), &reg, &pushers, 1));
+        assert!(reg.is_up("corex", "s1"));
+        assert!(reg.active_down_peers().is_empty());
+
+        assert!(apply_result(&c, "corex/s1", Err("boom".into()), &reg, &pushers, 2));
+        assert!(!reg.is_up("corex", "s1"));
+    }
+
+    #[tokio::test]
+    async fn prober_pushes_peer_down_up_and_replays_on_worker_reconnect() {
+        use std::sync::atomic::{AtomicU16, Ordering};
+        use tokio::net::TcpListener;
+        use xngin_rs::proto::{
+            enc_kv, feed_max, Frame, Reader, Value, CAP_PUSH, FT_AGENT_HELLO, FT_CONTROL,
+            FT_ENGINE_HELLO, VERSION,
+        };
+        use xngin_rs::{AgentHandler, Request, Server, Verdict};
+
+        use crate::agent::PolicyAgent;
+        use crate::config::PolicyBundle;
+
+        let status_code = Arc::new(AtomicU16::new(503));
+        let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let probe_port = origin.local_addr().unwrap().port();
+        let status_for_srv = status_code.clone();
+        let origin_task = tokio::spawn(async move {
+            loop {
+                let Ok((mut s, _)) = origin.accept().await else { break };
+                let code = status_for_srv.load(Ordering::Relaxed);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 512];
+                    let _ = s.read(&mut buf).await;
+                    let resp = format!("HTTP/1.1 {code} Test\r\nContent-Length: 0\r\n\r\n");
+                    let _ = s.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let mut bundle = PolicyBundle::default();
+        bundle.peer_control_upstreams = vec!["corex_web".into()];
+        bundle.health_checks = vec![HealthCheckCfg {
+            backend: "corex-web".into(),
+            server_name: "origin1".into(),
+            upstream: Some("corex_web".into()),
+            peer: Some("10.0.0.9:8080".into()),
+            address: "127.0.0.1".into(),
+            port: probe_port,
+            interval_secs: 1,
+            timeout_secs: 1,
+            fall: 1,
+            rise: 1,
+            ..Default::default()
+        }];
+        let agent = Arc::new(PolicyAgent::new(bundle, None).unwrap());
+
+        struct Fwd(Arc<PolicyAgent>);
+        #[async_trait::async_trait]
+        impl AgentHandler for Fwd {
+            fn on_connect(&self, ctl: &ControlSender) {
+                self.0.on_connect(ctl);
+            }
+            async fn handle(&self, req: &Request) -> Verdict {
+                self.0.handle(req).await
+            }
+        }
+
+        let xnap_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let xnap_addr = xnap_listener.local_addr().unwrap();
+        drop(xnap_listener);
+        let srv = Server::new(Fwd(agent.clone()));
+        let srv_task = tokio::spawn(async move {
+            let _ = srv.listen(&format!("tcp:{xnap_addr}")).await;
+        });
+        tokio::time::sleep(Duration::from_millis(30)).await;
+
+        async fn connect_worker(addr: std::net::SocketAddr) -> TcpStream {
+            let mut s = TcpStream::connect(addr).await.unwrap();
+            let mut hello = Vec::new();
+            enc_kv(&mut hello, "version", &Value::Uint(VERSION as u64));
+            enc_kv(&mut hello, "capabilities", &Value::Uint(CAP_PUSH as u64));
+            let wire = Frame::new(FT_ENGINE_HELLO, 0, 0, 0, hello).marshal();
+            s.write_all(&wire).await.unwrap();
+            s
+        }
+
+        async fn read_next_control(
+            s: &mut TcpStream,
+            buf: &mut Vec<u8>,
+            queued: &mut std::collections::VecDeque<Frame>,
+        ) -> HashMap<String, Value> {
+            loop {
+                while let Some(f) = queued.pop_front() {
+                    if f.typ == FT_AGENT_HELLO {
+                        continue;
+                    }
+                    assert_eq!(f.typ, FT_CONTROL);
+                    return Reader::new(&f.payload).kv_list().unwrap().into_iter().collect();
+                }
+                let mut tmp = [0u8; 1024];
+                let n = tokio::time::timeout(Duration::from_secs(3), s.read(&mut tmp))
+                    .await
+                    .expect("timed out waiting for CONTROL frame")
+                    .unwrap();
+                assert!(n > 0, "worker conn closed unexpectedly");
+                buf.extend_from_slice(&tmp[..n]);
+                queued.extend(feed_max(buf, 65536).unwrap());
+            }
+        }
+
+        let mut worker1 = connect_worker(xnap_addr).await;
+        let mut buf1 = Vec::new();
+        let mut q1 = std::collections::VecDeque::new();
+
+        // 1. Failing origin triggers immediate `peer-down` push (no reload).
+        let kv = read_next_control(&mut worker1, &mut buf1, &mut q1).await;
+        assert_eq!(kv.get("op"), Some(&Value::Str("peer-down".into())));
+        assert_eq!(kv.get("upstream"), Some(&Value::Str("corex_web".into())));
+        assert_eq!(kv.get("server"), Some(&Value::Str("10.0.0.9:8080".into())));
+        assert_eq!(kv.get("ttl"), Some(&Value::Uint(60)));
+
+        // 2. A reloaded Angie worker connecting later immediately gets `peer-down` replayed.
+        let mut worker2 = connect_worker(xnap_addr).await;
+        let mut buf2 = Vec::new();
+        let mut q2 = std::collections::VecDeque::new();
+        let replay = read_next_control(&mut worker2, &mut buf2, &mut q2).await;
+        assert_eq!(replay.get("op"), Some(&Value::Str("peer-down".into())));
+        assert_eq!(replay.get("upstream"), Some(&Value::Str("corex_web".into())));
+        assert_eq!(replay.get("server"), Some(&Value::Str("10.0.0.9:8080".into())));
+
+        // 3. Recovering origin triggers `peer-up` push.
+        status_code.store(200, Ordering::Relaxed);
+        loop {
+            let next = read_next_control(&mut worker1, &mut buf1, &mut q1).await;
+            if next.get("op") == Some(&Value::Str("peer-up".into())) {
+                assert_eq!(next.get("upstream"), Some(&Value::Str("corex_web".into())));
+                assert_eq!(next.get("server"), Some(&Value::Str("10.0.0.9:8080".into())));
+                break;
+            }
+        }
+
+        srv_task.abort();
+        origin_task.abort();
     }
 }

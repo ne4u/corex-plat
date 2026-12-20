@@ -373,7 +373,7 @@ impl ControlSender {
         self.tx.is_closed()
     }
 
-    /// Queue one CONTROL op (`ban-ip` / `ban-ja4` / `cache-drop`).
+    /// Queue one CONTROL op (`ban-ip` / `ban-ja4` / `cache-drop` / `peer-down` / `peer-up`).
     /// Fire-and-forget — a full channel cannot block; a dead conn
     /// reports false.
     pub fn send(&self, op: &str, fields: &[(&str, Value)]) -> bool {
@@ -395,14 +395,56 @@ impl ControlSender {
             &[("ja4", Value::Str(ja4.into())), ("ttl", Value::Uint(ttl as u64))],
         )
     }
+
+    /// `peer-down` convenience — marks `server` down in `upstream` for `ttl` seconds.
+    pub fn peer_down(&self, upstream: &str, server: &str, ttl: u32) -> bool {
+        self.send(
+            "peer-down",
+            &[
+                ("upstream", Value::Str(upstream.into())),
+                ("server", Value::Str(server.into())),
+                ("ttl", Value::Uint(ttl as u64)),
+            ],
+        )
+    }
+
+    /// `peer-up` convenience — lifts any active mark for `server` in `upstream`.
+    pub fn peer_up(&self, upstream: &str, server: &str) -> bool {
+        self.send(
+            "peer-up",
+            &[
+                ("upstream", Value::Str(upstream.into())),
+                ("server", Value::Str(server.into())),
+            ],
+        )
+    }
 }
 
 /// Build an agent-pushed CONTROL frame (SPEC §4.6): `op` is
-/// "ban-ip" / "ban-ja4" / "cache-drop", `fields` the op's KVs
-/// (e.g. `("ip", ip)` or `("ttl", secs)`). The frame goes out on
-/// agent-allocated even sid 2; the engine must have advertised
-/// [`CAP_PUSH`], which it leaves out when no op can take effect
-/// (both ban kinds off and no verdict cache).
+/// "ban-ip" / "ban-ja4" / "cache-drop" / "peer-down" / "peer-up",
+/// `fields` the op's KVs (e.g. `("ip", ip)` or `("ttl", secs)`). The
+/// frame goes out on agent-allocated even sid 2; the engine must have
+/// advertised [`CAP_PUSH`], which it leaves out when no op can take
+/// effect (both ban kinds off, no verdict cache and no group
+/// `upstream_control`).
+///
+/// `peer-down` takes one server of an nginx upstream out of rotation:
+/// `("upstream", Value::Str(..))` names the upstream block,
+/// `("server", Value::Str(..))` the server (its `server` text, e.g.
+/// "app1:8080", or the address it resolved to) and `("ttl",
+/// Value::Uint(..))` how long (absent: 30 s, capped at 86400).
+/// `peer-up` with the same two fields lifts the mark early. The engine
+/// applies them only to an upstream the agent's group lists in
+/// `upstream_control` (which needs a `zone`), never to a server that is
+/// `down` in the configuration, and drops all marks on a reload:
+///
+/// ```ignore
+/// let frame = control_frame("peer-down", &[
+///     ("upstream", Value::Str("pool".into())),
+///     ("server", Value::Str("app1:8080".into())),
+///     ("ttl", Value::Uint(60)),
+/// ]);
+/// ```
 ///
 /// `ip` is a `Value::Str` holding a bare IPv4 or IPv6 address (no
 /// brackets, port, prefix length, zone id or host name: the engine

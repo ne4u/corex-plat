@@ -407,3 +407,45 @@ def test_legacy_advanced_fields_do_not_emit_upstream_output(db):
 
     for token in ["redispatch", "timeout_queue", "timeout_tunnel", "fullconn", "maxqueue", "agent", "track", "init_addr"]:
         assert token not in out
+
+
+def test_http_upstreams_emit_upstream_control_and_skip_static_down(db, monkeypatch):
+    http_be = make_backend(db, name="web-app")
+    srv = make_server(db, http_be.id, name="origin1", address="10.0.0.5", port=8080)
+    srv.check_port = 8081
+    empty_be = make_backend(db, name="empty_http")
+    tcp_be = make_backend(db, name="pg_tcp", protocol="tcp", mode="tcp")
+    make_server(db, tcp_be.id, name="pg1", address="10.0.0.9", port=5432)
+    make_listener(db, backend=http_be, name="web_in")
+    make_listener(db, backend=tcp_be, name="pg_in", protocol="tcp", mode="tcp", bind_port=5432)
+    db.flush()
+
+    monkeypatch.setattr(
+        angie,
+        "_agent_health_snapshot",
+        lambda: {"web-app/origin1": {"up": False}, "pg_tcp/pg1": {"up": False}},
+    )
+    angie._HEALTH_CACHE.update(ts=0.0, down=set())
+
+    cfg = angie.generate_config(db)
+    bundle = json.loads(policy_agent.generate_bundle(db, version=1))
+
+    # xngin_agent_group lists only non-empty HTTP upstreams (never empty or stream TCP).
+    assert "upstream_control  web-app;" in cfg
+    assert "upstream_control  empty_http;" not in cfg
+    assert "upstream_control  pg_tcp;" not in cfg
+    assert bundle["peer_control_upstreams"] == ["web-app"]
+
+    # HTTP upstream server line must NOT carry static `down` (xngin peer-down owns it),
+    # whereas stream{} TCP upstream still carries config-level `down`.
+    http_section = cfg[: cfg.index("\nstream {")]
+    stream_section = cfg[cfg.index("\nstream {") :]
+    assert " down;" not in http_section
+    assert "server 10.0.0.9:5432 max_conns=10000 max_fails=3 fail_timeout=30s down;" in stream_section
+
+    checks = {c["backend"]: c for c in bundle["health_checks"]}
+    assert checks["web-app"]["upstream"] == "web-app"
+    assert checks["web-app"]["peer"] == "10.0.0.5:8080"
+    assert checks["web-app"]["port"] == 8081
+    assert checks["pg_tcp"]["upstream"] is None
+    assert checks["pg_tcp"]["peer"] is None

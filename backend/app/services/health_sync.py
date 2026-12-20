@@ -1,10 +1,13 @@
-"""Keep Angie upstream ``down`` flags aligned with policy-agent health checks.
+"""Keep Angie upstream ``down`` flags aligned with policy-agent probes.
 
-OSS Angie cannot mark a peer up or down at runtime. Config generation writes
-``down`` from the current probe snapshot, but a later recovery or failure does
-not rewrite the applied config on its own. This watcher patches only those
-runtime flags on the last applied config and reloads Angie, leaving pending
-user changes unapplied.
+Upstreams listed under xngin ``upstream_control`` are taken in and out of
+rotation at runtime via ``peer-down`` / ``peer-up`` CONTROL ops without
+rewriting ``angie.conf`` or reloading Angie, and must NOT carry config-level
+``down``, which xngin treats as administratively down and refuses to lift.
+The applied bundle marks those checks with an ``upstream`` target. Every
+other probed upstream (TCP ``stream{}`` backends, and HTTP backends xngin
+cannot control, such as ``service=`` discovery) still gets ``down`` patched
+here, followed by a reload.
 """
 
 from __future__ import annotations
@@ -144,9 +147,16 @@ def _patch_upstream_block(block: str, checks: list[dict[str, Any]], down_keys: s
     return "".join(lines)
 
 
+def _peer_controlled(check: dict[str, Any]) -> bool:
+    return bool(check.get("upstream"))
+
+
 def apply_health_down_flags(config: str, checks: list[dict[str, Any]], down_keys: set[str]) -> str:
     """Return ``config`` with probed servers' ``down`` flags matching ``down_keys``.
 
+    Upstreams whose checks carry an ``upstream`` peer-control target use
+    xngin ``peer-down``/``peer-up`` at runtime, so their config-level
+    ``down`` flags are always cleared (never set).
     ``checks`` must be the applied policy-agent health_checks, not pending
     database rows. Probe keys are ``backend/server_name`` from that bundle.
     """
@@ -163,7 +173,9 @@ def apply_health_down_flags(config: str, checks: list[dict[str, Any]], down_keys
         block = config[start:end]
         upstream_checks = by_upstream.get(name)
         if upstream_checks:
-            block = _patch_upstream_block(block, upstream_checks, down_keys)
+            peer_controlled = any(_peer_controlled(check) for check in upstream_checks)
+            effective_down = set() if peer_controlled else down_keys
+            block = _patch_upstream_block(block, upstream_checks, effective_down)
         pieces.append(block)
         cursor = end
     pieces.append(config[cursor:])
@@ -203,20 +215,27 @@ def _atomic_write(path: Path, text: str) -> None:
 
 
 def sync_health_down_flags(db: Session) -> bool:
-    """Patch applied Angie config when probe state disagrees with ``down`` flags.
+    """Patch applied Angie config when non-peer-controlled probe state disagrees with ``down`` flags.
 
     Returns True when the applied config or dataplane was updated.
     """
     global _reload_pending
+
+    checks = _read_applied_health_checks()
+    if checks is None:
+        return False
+    if not _reload_pending:
+        preview = _read_applied_config()
+        if not preview:
+            return False
+        if all(_peer_controlled(check) for check in checks) and " down;" not in preview:
+            return False
 
     snapshot = _agent_health_snapshot()
     if snapshot is None:
         return False
 
     down_keys = _down_servers_from_snapshot(snapshot)
-    checks = _read_applied_health_checks()
-    if checks is None:
-        return False
     changed = False
 
     with _config_write_locked():
