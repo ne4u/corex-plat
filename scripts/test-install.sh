@@ -752,6 +752,12 @@ test_postgres_image_matches_compose_files() {
         || fail "install.sh POSTGRES_MIGRATION_MARKER changed; update deploy.py and deploy.md to match"
     grep -Fqx 'POSTGRES_MIGRATION_MARKER = f".corex-pg{POSTGRES_MAJOR}-migrated"' "$REPO_ROOT/deploy.py" \
         || fail "deploy.py POSTGRES_MIGRATION_MARKER does not match install.sh"
+    grep -Fq 'postgres-migrate:' "$REPO_ROOT/docker-compose.yml" \
+        || fail "docker-compose.yml is missing the postgres-migrate service"
+    grep -Fq '.corex-pg19-migrated' "$REPO_ROOT/docker-compose.yml" \
+        || fail "docker-compose.yml postgres-migrate does not write .corex-pg19-migrated"
+    grep -Fq '.corex-pg19-migrated' "$REPO_ROOT/docker-swarm.yml" \
+        || fail "docker-swarm.yml postgres entrypoint does not check .corex-pg19-migrated"
 }
 
 # Print the first line number in FILE matching extended regex PATTERN.

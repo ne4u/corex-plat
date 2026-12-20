@@ -204,9 +204,27 @@ images also changed the volume layout: the container now mounts
 Releases that ship `postgres:19-alpine` therefore store the database in
 `${DATA_DIR}/postgresql` instead of `${DATA_DIR}/postgres`.
 
-**Installer (compose and Swarm).** When `update` finds a PostgreSQL cluster in
-`${DATA_DIR}/postgres` and no `${DATA_DIR}/postgresql/.corex-pg19-migrated`
-marker, it migrates automatically before deploying the new release:
+**Docker Compose (`docker compose up -d`, `deploy.py`, and `install.sh`).**
+`docker-compose.yml` includes a `postgres-migrate` service (`postgres:16-alpine`)
+between `postgres` and `api`. Whenever `${DATA_DIR}/postgres/PG_VERSION` is
+`16` and `${DATA_DIR}/postgresql/.corex-pg19-migrated` does not exist — whether
+you update with `git pull && docker compose up -d`, `deploy.py`, an older
+`corex-install.sh` already on disk, or a freshly downloaded `install.sh` —
+Compose stops the old PostgreSQL 16 container first, dumps the legacy database
+to `${DATA_DIR}/postgresql/pg16-pre-migration.sql.gz` (mode 600), restores it
+into a staging database on PostgreSQL 19 with `ON_ERROR_STOP`, swaps it into
+`POSTGRES_DB`, and writes `.corex-pg19-migrated`. `postgres-migrate` is a
+one-shot job: `api` starts only after it exits 0, with no time limit on large
+databases, and on later `up` runs it exits immediately. The database PostgreSQL
+19 already created under `POSTGRES_DB` (empty on a normal upgrade, but possibly
+holding changes if an earlier `up` ran without this job) is never dropped: it
+is renamed to `_corex_pg19_replaced_<UTC timestamp>`. Inspect it and drop it
+once you have confirmed nothing in it is needed.
+
+**Installer (compose and Swarm).** When the current `install.sh update` runs
+and finds a PostgreSQL cluster in `${DATA_DIR}/postgres` without
+`${DATA_DIR}/postgresql/.corex-pg19-migrated`, it also migrates offline before
+starting the new release:
 
 1. Stops the running deployment (`docker compose stop`, or `docker stack rm`
    for Swarm). coreX is offline until the update finishes.
@@ -279,11 +297,11 @@ sudo ./corex-install.sh update
 
 Substitute your `POSTGRES_DB`, `POSTGRES_USER`, and `POSTGRES_PASSWORD`. Only
 create the marker after the restore succeeds; if it fails, remove
-`$D/postgresql/19` before retrying. The `deploy.py` compose and Swarm targets
-do not migrate; they refuse to deploy while `${DATA_DIR}/postgres` holds a
-cluster and the marker is missing, or when they cannot run that check.
-Run the steps above on that host (with `docker compose stop` instead of
-`docker stack rm` for compose), then rerun `deploy.py`.
+`$D/postgresql/19` before retrying. Both `docker-swarm.yml` (in the `postgres`
+container entrypoint) and `deploy.py --target swarm` refuse to start an empty
+PostgreSQL 19 database while `${DATA_DIR}/postgres` holds a cluster and the
+marker is missing (`deploy.py` also stops if its remote probe fails). Run the
+steps above on that host, then rerun `deploy.py --target swarm`.
 
 **Helm chart.** The chart now mounts the existing PVC at `/var/lib/postgresql`.
 The PostgreSQL 19 entrypoint refuses to start while the old PostgreSQL 16

@@ -44,7 +44,9 @@ LONG_RUNNING = [
     "mcp-gateway-rs",
     "mcp-server",
 ]
-ALL_CONTAINERS = sorted(LONG_RUNNING)
+# One-shot jobs that must exit 0 before their dependents start.
+ONE_SHOT = ["postgres-migrate"]
+ALL_CONTAINERS = sorted(LONG_RUNNING + ONE_SHOT)
 
 # Terminal failure markers — a config Angie can't run dies with emerg/alert;
 # a panicking or unbindable agent kills the XNAP path.
@@ -199,6 +201,16 @@ def wait_containers(timeout: int = 240) -> None:
                     problems.append(f"{name}: unhealthy")
                 else:
                     ready = False  # still "starting"
+        for name in ONE_SHOT:
+            info = inspect_container(name)
+            if not info:
+                ready = False
+                continue
+            state = info["State"]
+            if state.get("Status") not in ("exited", "dead"):
+                ready = False
+            elif state.get("ExitCode") != 0:
+                problems.append(f"{name}: exited with code {state.get('ExitCode')}")
         if problems:
             raise SmokeFailure("container failure: " + "; ".join(problems))
         if ready:
@@ -276,7 +288,7 @@ def dump_diagnostics(env: dict) -> None:
     print("\n[smoke] ===== docker compose ps =====", flush=True)
     compose(env, "ps", "--all", check=False)
     print("\n[smoke] ===== service logs (tail) =====", flush=True)
-    for service in ["api", "angie", "policy-agent", "vector", "postgres", "valkey",
+    for service in ["api", "angie", "policy-agent", "vector", "postgres", "postgres-migrate", "valkey",
                     "frontend", "mcp-gateway-rs", "mcp-server", "cap"]:
         print(f"\n[smoke] ----- logs: {service} -----", flush=True)
         compose(env, "logs", "--no-color", "--tail", "150", service, check=False)

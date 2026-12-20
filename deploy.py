@@ -433,10 +433,17 @@ def _remote_postgres_migration_state(
 
 
 def _postgres_migration_blocks_deploy(
-    host: str, user: str, ssh_pass: str, sudo_prefix: str, remote_path: str
+    host: str,
+    user: str,
+    ssh_pass: str,
+    sudo_prefix: str,
+    remote_path: str,
+    *,
+    state: str | None = None,
 ) -> bool:
     """Print why and return True unless the remote host is known to be safe."""
-    state = _remote_postgres_migration_state(host, user, ssh_pass, sudo_prefix, remote_path)
+    if state is None:
+        state = _remote_postgres_migration_state(host, user, ssh_pass, sudo_prefix, remote_path)
     if state == "ok":
         return False
     if state == "legacy":
@@ -1021,8 +1028,15 @@ def _deploy_docker(args: argparse.Namespace) -> int:
     # ------------------------------------------------------------------
     # HA (High Availability) detection
     # ------------------------------------------------------------------
-    if _postgres_migration_blocks_deploy(host, user, ssh_password, sudo_prefix, remote_path):
+    pg_state = _remote_postgres_migration_state(host, user, ssh_password, sudo_prefix, remote_path)
+    if pg_state == "unknown":
+        _postgres_migration_blocks_deploy(host, user, ssh_password, sudo_prefix, remote_path, state=pg_state)
         return 1
+    if pg_state == "legacy":
+        print(
+            f"\n  Note: remote DATA_DIR/postgres holds pre-{POSTGRES_MAJOR} PostgreSQL data — "
+            f"postgres-migrate will migrate it into DATA_DIR/postgresql during compose up."
+        )
 
     ha_enabled = _detect_ha_enabled(host, user, ssh_password, remote_path)
     if ha_enabled:
@@ -1075,10 +1089,15 @@ def _deploy_docker(args: argparse.Namespace) -> int:
             print("        the remote .env for new/changed variables.")
 
         # Check for full-redeploy triggers
-        full_redeploy = any(p in all_changes for p in FULL_REDEPLOY_PATHS)
+        full_redeploy = pg_state == "legacy" or any(p in all_changes for p in FULL_REDEPLOY_PATHS)
 
         if full_redeploy:
-            print("  compose file changed — full redeploy.")
+            reason = (
+                "compose file changed"
+                if any(p in all_changes for p in FULL_REDEPLOY_PATHS)
+                else "legacy PostgreSQL migration pending"
+            )
+            print(f"  {reason} — full redeploy.")
             services_to_rebuild = set(BUILDABLE_SERVICES)
             services_to_restart = set()
         elif not all_changes:

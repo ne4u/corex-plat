@@ -64,8 +64,15 @@ def test_only_a_positive_ok_allows_deploy(deploy_module, monkeypatch, capsys, st
     assert bool(capsys.readouterr().err) is blocked
 
 
-@pytest.mark.parametrize("flow", ["_deploy_docker", "_deploy_swarm"])
-def test_remote_flows_check_before_rsync(deploy_module, flow):
-    src = inspect.getsource(getattr(deploy_module, flow))
+def test_swarm_flow_blocks_on_legacy_and_unknown_before_rsync(deploy_module):
+    src = inspect.getsource(deploy_module._deploy_swarm)
     assert src.index("_postgres_migration_blocks_deploy") < src.index("_rsync(")
+    assert '\\"$DATA_DIR/postgresql\\"' in src
+
+
+def test_docker_flow_probes_before_rsync_and_auto_migrates_legacy(deploy_module):
+    src = inspect.getsource(deploy_module._deploy_docker)
+    assert src.index("_remote_postgres_migration_state") < src.index("_rsync(")
+    assert 'pg_state == "unknown"' in src
+    assert 'pg_state == "legacy"' in src
     assert '\\"$DATA_DIR/postgresql\\"' in src

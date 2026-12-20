@@ -715,14 +715,19 @@ perform_backup() {
 # Cluster directories are mode 700 and owned by the image's postgres user, so
 # a non-root installer falls back to reading the file through a container.
 postgres_data_version() {
-    local dir="$1"
-    [ -d "$dir" ] || return 0
+    local dir="$1" parent base
     if [ -r "$dir/PG_VERSION" ]; then
         tr -d '[:space:]' <"$dir/PG_VERSION"
-    elif [ ! -x "$dir" ] || [ -e "$dir/PG_VERSION" ]; then
-        docker run --rm --entrypoint cat -v "$dir:/pgdata:ro" "$POSTGRES_IMAGE" /pgdata/PG_VERSION 2>/dev/null \
-            | tr -d '[:space:]' || true
+        return 0
     fi
+    parent=$(dirname "$dir")
+    base=$(basename "$dir")
+    [ -d "$parent" ] || return 0
+    if [ -d "$dir" ] && [ -x "$dir" ] && [ ! -e "$dir/PG_VERSION" ]; then
+        return 0
+    fi
+    docker run --rm --entrypoint cat -v "$parent:/pgparent:ro" "$POSTGRES_IMAGE" "/pgparent/$base/PG_VERSION" 2>/dev/null \
+        | tr -d '[:space:]' || true
 }
 
 # A container must not keep the legacy cluster open while a temporary server
@@ -973,11 +978,15 @@ compose_up() {
 }
 
 compose_check_exited() {
-    local exited service bad=0
-    exited=$(compose_env "$RELEASE_DIR" ps --status exited --format '{{.Service}}' 2>/dev/null || true)
-    [ -n "$exited" ] && while IFS= read -r service; do
-        [ -z "$service" ] && continue
-        warn "compose service is exited: $service"
+    local exited line service code bad=0
+    exited=$(compose_env "$RELEASE_DIR" ps --all --status exited --format '{{.Service}} {{.ExitCode}}' 2>/dev/null || true)
+    [ -n "$exited" ] && while IFS= read -r line; do
+        [ -z "$line" ] && continue
+        service=${line% *}
+        code=${line##* }
+        # One-shot migration job: exiting 0 is how it reports success.
+        [ "$service" = "postgres-migrate" ] && [ "$code" = "0" ] && continue
+        warn "compose service is exited: $service (exit code $code)"
         bad=1
     done <<EOF
 $exited
