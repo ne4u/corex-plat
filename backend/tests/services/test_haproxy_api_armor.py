@@ -15,7 +15,6 @@ from app.services.settings import set_setting
 from tests.factories import make_backend, make_listener, make_server
 
 
-
 def test_no_api_armor_by_default(db):
     """API Armor disabled by default → no body buffering or parse actions."""
     backend = make_backend(db)

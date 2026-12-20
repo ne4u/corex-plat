@@ -17,7 +17,6 @@ pytestmark = pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emit
 from tests.factories import make_backend, make_fcgi_app, make_server
 
 
-
 def test_no_img_2_webp_by_default(db):
     """A backend with no img_2_webp options emits no filter directives."""
     backend = make_backend(db)

@@ -10,7 +10,6 @@ from app.models.api_armor import ApiKeyList, ApiKeyListEntry, ApiProfile, ApiSch
 from app.services.api_armor_keys import hash_api_key
 from app.services.policy_agent import _api_armor
 
-
 SAMPLE_SCHEMA = {
     "type": "object",
     "properties": {

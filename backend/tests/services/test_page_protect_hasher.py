@@ -4,7 +4,6 @@ import hashlib
 from unittest.mock import MagicMock, patch
 
 import pytest
-
 from app.models.models import PageProtectScript
 from app.services.page_protect_hasher import check_all_scripts, check_script, hash_script, reset_script_hash
 

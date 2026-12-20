@@ -5,7 +5,6 @@ from unittest.mock import MagicMock
 
 from app.core import valkey_client
 
-
 # ---------------------------------------------------------------------------
 # _hash_key determinism
 # ---------------------------------------------------------------------------

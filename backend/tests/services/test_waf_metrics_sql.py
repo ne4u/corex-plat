@@ -7,10 +7,9 @@ WafMetric row into Python).
 
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import event
-
 from app.models.models import WafMetric
 from app.services import waf_metrics
+from sqlalchemy import event
 
 
 def _count_queries(db, fn):

@@ -19,7 +19,6 @@ from app.services.settings import set_setting
 from tests.factories import make_backend, make_listener, make_server
 
 
-
 def _make_backend_rule(db, listener_id, backend_id, condition_type="path", operator="beg", value="/cdn", priority=100):
     rule = BackendRule(
         listener_id=listener_id,

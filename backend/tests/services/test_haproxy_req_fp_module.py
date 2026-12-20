@@ -19,7 +19,6 @@ from app.services.settings import set_setting
 from tests.factories import make_backend, make_listener, make_server
 
 
-
 def test_req_fp_disabled_no_module_loading(db):
     """req_fp disabled → no combined loader for req_fp, no per-frontend actions."""
     backend = make_backend(db)

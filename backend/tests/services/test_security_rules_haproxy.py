@@ -1,4 +1,5 @@
 import pytest
+
 """Tests for security rules HAProxy emission."""
 
 from app.services.security_rules import parse_expression, translate

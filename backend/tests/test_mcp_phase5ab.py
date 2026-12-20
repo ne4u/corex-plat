@@ -18,8 +18,6 @@ Phase 5b — Skills:
 """
 
 import json
-import os
-import sys
 from unittest.mock import AsyncMock
 
 import pytest

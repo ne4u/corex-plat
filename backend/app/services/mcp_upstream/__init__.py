@@ -9,6 +9,7 @@ upstream MCP servers directly when refreshing catalogs.
 from .client import (  # noqa: F401
     _circuit_state,
     _clients,
+    cancel_inflight,
     close_all_clients,
     close_client,
     fetch_catalog,
@@ -17,5 +18,4 @@ from .client import (  # noqa: F401
     send_notification,
     send_request,
     send_request_tracked,
-    cancel_inflight,
 )

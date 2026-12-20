@@ -3,7 +3,6 @@
 from datetime import UTC, datetime, timedelta
 
 import pytest
-
 from app.models.proxy import Certificate, CipherSuite
 from app.models.routing import ResponseHeader
 from app.services import angie

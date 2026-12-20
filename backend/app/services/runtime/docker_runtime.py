@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 from ..config import get_settings
 from .base import RuntimeBackend
@@ -35,6 +37,19 @@ def _angie_container_name() -> str:
 
 def _agent_container_name() -> str:
     return os.environ.get("POLICY_AGENT_CONTAINER_NAME", getattr(settings, "POLICY_AGENT_CONTAINER_NAME", "policy-agent"))
+
+
+@contextmanager
+def _docker_client() -> Iterator:
+    """Open a Docker SDK client and always close its sockets afterwards."""
+    client = docker.from_env()
+    try:
+        yield client
+    finally:
+        try:
+            client.close()
+        except Exception:
+            logger.debug("docker client close failed", exc_info=True)
 
 
 class DockerRuntime(RuntimeBackend):
@@ -62,10 +77,10 @@ class DockerRuntime(RuntimeBackend):
         container_name = _angie_container_name()
 
         def _run() -> tuple[int, str]:
-            client = docker.from_env()
-            container = client.containers.get(container_name)
-            ec, output = container.exec_run(f"angie -t -c {config_path}")
-            return ec, (output or b"").decode().strip()
+            with _docker_client() as client:
+                container = client.containers.get(container_name)
+                ec, output = container.exec_run(f"angie -t -c {config_path}")
+                return ec, (output or b"").decode().strip()
 
         import concurrent.futures
 
@@ -90,10 +105,10 @@ class DockerRuntime(RuntimeBackend):
         container_name = _angie_container_name()
 
         def _run() -> tuple[int, str]:
-            client = docker.from_env()
-            container = client.containers.get(container_name)
-            ec, output = container.exec_run(command)
-            return ec, (output or b"").decode(errors="replace").strip()
+            with _docker_client() as client:
+                container = client.containers.get(container_name)
+                ec, output = container.exec_run(command)
+                return ec, (output or b"").decode(errors="replace").strip()
 
         import concurrent.futures
 
@@ -119,11 +134,11 @@ class DockerRuntime(RuntimeBackend):
         if docker is None:
             return False
         try:
-            client = docker.from_env()
-            container = client.containers.get(_angie_container_name())
-            container.kill(signal="SIGHUP")
-            logger.info("Sent SIGHUP to angie container: %s", container.name)
-            return True
+            with _docker_client() as client:
+                container = client.containers.get(_angie_container_name())
+                container.kill(signal="SIGHUP")
+                logger.info("Sent SIGHUP to angie container: %s", container.name)
+                return True
         except Exception as exc:
             logger.error("Failed to reload angie: %s", exc)
             return False
@@ -133,11 +148,11 @@ class DockerRuntime(RuntimeBackend):
         if docker is None:
             return None
         try:
-            client = docker.from_env()
-            container = client.containers.get(_angie_container_name())
-            ec, out = container.exec_run("angie -V")
-            output = (out or b"").decode("utf-8", errors="replace")
-            return output if output else None
+            with _docker_client() as client:
+                container = client.containers.get(_angie_container_name())
+                ec, out = container.exec_run("angie -V")
+                output = (out or b"").decode("utf-8", errors="replace")
+                return output if output else None
         except Exception:
             return None
 
@@ -151,12 +166,12 @@ class DockerRuntime(RuntimeBackend):
         if docker is None:
             return ""
         try:
-            client = docker.from_env()
-            container = client.containers.get(_angie_container_name())
-            raw = container.logs(tail=tail, since=since, timestamps=timestamps)
-            if isinstance(raw, bytes):
-                raw = raw.decode("utf-8", errors="replace")
-            return raw or ""
+            with _docker_client() as client:
+                container = client.containers.get(_angie_container_name())
+                raw = container.logs(tail=tail, since=since, timestamps=timestamps)
+                if isinstance(raw, bytes):
+                    raw = raw.decode("utf-8", errors="replace")
+                return raw or ""
         except Exception:
             return ""
 
@@ -169,15 +184,15 @@ class DockerRuntime(RuntimeBackend):
         if docker is None:
             return False
         try:
-            client = docker.from_env()
-            container = self._find_agent_container(client)
-            if not container:
-                logger.warning("policy-agent container not found")
-                return False
-            logger.info("Restarting policy-agent container: %s", container.name)
-            container.restart(timeout=10)
-            logger.info("policy-agent container restarted successfully")
-            return True
+            with _docker_client() as client:
+                container = self._find_agent_container(client)
+                if not container:
+                    logger.warning("policy-agent container not found")
+                    return False
+                logger.info("Restarting policy-agent container: %s", container.name)
+                container.restart(timeout=10)
+                logger.info("policy-agent container restarted successfully")
+                return True
         except Exception as exc:
             logger.error("Failed to restart policy-agent: %s", exc)
             return False
@@ -187,16 +202,16 @@ class DockerRuntime(RuntimeBackend):
         if docker is None:
             return False
         try:
-            client = docker.from_env()
-            container = self._find_agent_container(client)
-            if not container:
-                logger.warning("policy-agent container not found")
-                return False
-            container.kill(signal=signal)
-            logger.info(
-                "Sent %s to policy-agent container: %s", signal, container.name
-            )
-            return True
+            with _docker_client() as client:
+                container = self._find_agent_container(client)
+                if not container:
+                    logger.warning("policy-agent container not found")
+                    return False
+                container.kill(signal=signal)
+                logger.info(
+                    "Sent %s to policy-agent container: %s", signal, container.name
+                )
+                return True
         except Exception as exc:
             logger.error("Failed to signal policy-agent (%s): %s", signal, exc)
             return False
@@ -248,14 +263,14 @@ class DockerRuntime(RuntimeBackend):
         if docker is None:
             return False
         try:
-            client = docker.from_env()
-            container = self._find_vector_container(client)
-            if not container:
-                logger.warning("vector container not found")
-                return False
-            logger.info("Restarting vector container: %s", container.name)
-            container.restart(timeout=10)
-            return True
+            with _docker_client() as client:
+                container = self._find_vector_container(client)
+                if not container:
+                    logger.warning("vector container not found")
+                    return False
+                logger.info("Restarting vector container: %s", container.name)
+                container.restart(timeout=10)
+                return True
         except Exception as exc:
             logger.error("Failed to restart vector: %s", exc)
             return False
@@ -266,12 +281,12 @@ class DockerRuntime(RuntimeBackend):
             return False, "vector container not available: docker SDK not installed"
 
         def _run() -> tuple[int, str]:
-            client = docker.from_env()
-            container = self._find_vector_container(client)
-            if not container:
-                return -1, "vector container not found"
-            ec, output = container.exec_run(command)
-            return ec, (output or b"").decode("utf-8", errors="replace").strip()
+            with _docker_client() as client:
+                container = self._find_vector_container(client)
+                if not container:
+                    return -1, "vector container not found"
+                ec, output = container.exec_run(command)
+                return ec, (output or b"").decode("utf-8", errors="replace").strip()
 
         import concurrent.futures
 
@@ -299,9 +314,9 @@ class DockerRuntime(RuntimeBackend):
         if docker is None:
             return False
         try:
-            client = docker.from_env()
-            client.containers.get(_angie_container_name())
-            return True
+            with _docker_client() as client:
+                client.containers.get(_angie_container_name())
+                return True
         except Exception:
             return False
 
@@ -310,9 +325,9 @@ class DockerRuntime(RuntimeBackend):
         if docker is None:
             return {"available": False, "error": "Docker SDK not installed", "type": "docker"}
         try:
-            client = docker.from_env()
-            client.containers.get(_angie_container_name())
-            return {"available": True, "error": None, "type": "docker"}
+            with _docker_client() as client:
+                client.containers.get(_angie_container_name())
+                return {"available": True, "error": None, "type": "docker"}
         except Exception as exc:
             return {"available": False, "error": str(exc), "type": "docker"}
 
@@ -321,19 +336,19 @@ class DockerRuntime(RuntimeBackend):
         if docker is None:
             return {"available": False, "running": False, "error": "Docker SDK not installed", "type": "docker"}
         try:
-            client = docker.from_env()
-            container = self._find_vector_container(client)
-            if not container:
-                return {"available": False, "running": False, "error": "vector container not found", "type": "docker"}
-            # Refresh status from the daemon
-            container.reload()
-            running = container.status == "running"
-            return {
-                "available": True,
-                "running": running,
-                "error": None if running else "container not running",
-                "type": "docker",
-            }
+            with _docker_client() as client:
+                container = self._find_vector_container(client)
+                if not container:
+                    return {"available": False, "running": False, "error": "vector container not found", "type": "docker"}
+                # Refresh status from the daemon
+                container.reload()
+                running = container.status == "running"
+                return {
+                    "available": True,
+                    "running": running,
+                    "error": None if running else "container not running",
+                    "type": "docker",
+                }
         except Exception as exc:
             return {"available": False, "running": False, "error": str(exc), "type": "docker"}
 
@@ -358,21 +373,21 @@ class DockerRuntime(RuntimeBackend):
         if docker is None:
             return False, "Docker SDK not installed"
         try:
-            client = docker.from_env()
-            container = None
-            for c in client.containers.list(all=True):
-                labels = c.labels or {}
-                if labels.get("com.docker.compose.service") == service:
-                    container = c
-                    break
-                if c.name == service:
-                    container = c
-                    break
-            if not container:
-                return False, f"container for service {service!r} not found"
-            logger.info("Restarting %s container: %s", service, container.name)
-            container.restart(timeout=10)
-            return True, ""
+            with _docker_client() as client:
+                container = None
+                for c in client.containers.list(all=True):
+                    labels = c.labels or {}
+                    if labels.get("com.docker.compose.service") == service:
+                        container = c
+                        break
+                    if c.name == service:
+                        container = c
+                        break
+                if not container:
+                    return False, f"container for service {service!r} not found"
+                logger.info("Restarting %s container: %s", service, container.name)
+                container.restart(timeout=10)
+                return True, ""
         except Exception as exc:
             logger.error("Failed to restart %s: %s", service, exc)
             return False, str(exc)

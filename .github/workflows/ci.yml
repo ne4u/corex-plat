@@ -80,11 +80,10 @@ jobs:
         working-directory: frontend
         run: npm ci
 
-      # The repository currently has non-zero pre-existing lint warnings. CI
-      # still gates on lint errors, while warnings remain visible in local runs.
+      # CI gates on lint errors. Local `npm run lint` also fails on warnings.
       - name: Lint
         working-directory: frontend
-        run: npx eslint . --ext ts,tsx --report-unused-disable-directives --quiet
+        run: npx oxlint --quiet
 
       - name: Build
         working-directory: frontend

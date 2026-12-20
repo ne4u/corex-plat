@@ -17,7 +17,6 @@ from app.services import resp_transform as rt_svc
 from tests.factories import make_backend, make_fcgi_app, make_response_transform, make_server
 
 
-
 def test_no_transform_by_default(db):
     """A backend with no response transforms emits no filter directives."""
     backend = make_backend(db)

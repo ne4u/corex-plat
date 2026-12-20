@@ -14,8 +14,7 @@ Consumer-specific concerns (field maps, evaluators, HAProxy translators) stay
 in their respective modules. The parser accepts an optional ``bool_fields``
 set so the backend can register HAProxy-specific boolean fields.
 """
-from typing import Any, Dict, List, Optional, Set, Tuple
-
+from typing import Any
 
 # ---------------------------------------------------------------------------
 # Tokenizer
@@ -42,9 +41,9 @@ _TWO_CHAR_OPS = {"!=", "!~", ">=", "<="}
 _ONE_CHAR_OPS = {"=", "~", ">", "<"}
 
 
-def _tokenize(text: str) -> List[Token]:
+def _tokenize(text: str) -> list[Token]:
     """Convert expression text into a list of tokens."""
-    tokens: List[Token] = []
+    tokens: list[Token] = []
     i = 0
     n = len(text)
     while i < n:
@@ -165,7 +164,7 @@ def _tokenize(text: str) -> List[Token]:
 # ---------------------------------------------------------------------------
 
 class _Parser:
-    def __init__(self, tokens: List[Token], bool_fields: Optional[Set[str]] = None):
+    def __init__(self, tokens: list[Token], bool_fields: set[str] | None = None):
         self.tokens = tokens
         self.pos = 0
         self.bool_fields = bool_fields or set()
@@ -184,14 +183,14 @@ class _Parser:
             raise ValueError(f"Expected {kind} {value!r} but got {tok.kind} {tok.value!r} at position {tok.pos}")
         return self.advance()
 
-    def parse(self) -> Dict[str, Any]:
+    def parse(self) -> dict[str, Any]:
         node = self._parse_or()
         if self.peek().kind != "EOF":
             tok = self.peek()
             raise ValueError(f"Unexpected token {tok.kind} {tok.value!r} at position {tok.pos}")
         return node
 
-    def _parse_or(self) -> Dict[str, Any]:
+    def _parse_or(self) -> dict[str, Any]:
         children = [self._parse_and()]
         while self.peek().kind == "KEYWORD" and self.peek().value == "or":
             self.advance()
@@ -200,7 +199,7 @@ class _Parser:
             return children[0]
         return {"type": "or", "children": children}
 
-    def _parse_and(self) -> Dict[str, Any]:
+    def _parse_and(self) -> dict[str, Any]:
         children = [self._parse_not()]
         while self.peek().kind == "KEYWORD" and self.peek().value == "and":
             self.advance()
@@ -209,14 +208,14 @@ class _Parser:
             return children[0]
         return {"type": "and", "children": children}
 
-    def _parse_not(self) -> Dict[str, Any]:
+    def _parse_not(self) -> dict[str, Any]:
         if self.peek().kind == "KEYWORD" and self.peek().value == "not":
             self.advance()
             child = self._parse_not()
             return {"type": "not", "child": child}
         return self._parse_primary()
 
-    def _parse_primary(self) -> Dict[str, Any]:
+    def _parse_primary(self) -> dict[str, Any]:
         tok = self.peek()
         if tok.kind == "LPAREN":
             self.advance()
@@ -229,7 +228,7 @@ class _Parser:
             return {"type": "literal", "value": tok.value == "true"}
         return self._parse_condition()
 
-    def _parse_condition(self) -> Dict[str, Any]:
+    def _parse_condition(self) -> dict[str, Any]:
         tok = self.peek()
         if tok.kind != "IDENT":
             raise ValueError(f"Expected field name but got {tok.kind} {tok.value!r} at position {tok.pos}")
@@ -292,14 +291,14 @@ class _Parser:
             return {"type": "compare", "field": full_field, "op": op, "value": value}
         raise ValueError(f"Expected operator after field {full_field!r} at position {tok.pos}")
 
-    def _parse_in(self, field: str, negated: bool) -> Dict[str, Any]:
+    def _parse_in(self, field: str, negated: bool) -> dict[str, Any]:
         tok = self.peek()
         if tok.kind == "LISTREF":
             list_type, list_name = self.advance().value
             return {"type": "in_list", "field": field, "list_type": list_type, "list_name": list_name, "negated": negated}
         if tok.kind == "LBRACKET":
             self.advance()
-            values: List[Any] = []
+            values: list[Any] = []
             if self.peek().kind == "RBRACKET":
                 self.advance()
                 return {"type": "in_literals", "field": field, "values": values, "negated": negated}
@@ -320,7 +319,7 @@ class _Parser:
         raise ValueError(f"Expected list reference or '[' after 'in' at position {tok.pos}")
 
 
-def parse_expression(text: str, bool_fields: Optional[Set[str]] = None) -> Dict[str, Any]:
+def parse_expression(text: str, bool_fields: set[str] | None = None) -> dict[str, Any]:
     """Parse a Cloudflare-style expression string into an AST dict.
 
     Args:
@@ -338,7 +337,7 @@ def parse_expression(text: str, bool_fields: Optional[Set[str]] = None) -> Dict[
     return parser.parse()
 
 
-def validate_expression(text: str, bool_fields: Optional[Set[str]] = None) -> Tuple[bool, Optional[Dict[str, Any]], Optional[str]]:
+def validate_expression(text: str, bool_fields: set[str] | None = None) -> tuple[bool, dict[str, Any] | None, str | None]:
     """Validate an expression string. Returns (ok, ast, error)."""
     if not text or not text.strip():
         return True, None, None
@@ -353,7 +352,7 @@ def validate_expression(text: str, bool_fields: Optional[Set[str]] = None) -> Tu
 # DNF normalization (used by backend for HAProxy ACL emission)
 # ---------------------------------------------------------------------------
 
-def to_dnf(node: Dict[str, Any]) -> List[List[Dict[str, Any]]]:
+def to_dnf(node: dict[str, Any]) -> list[list[dict[str, Any]]]:
     """Normalize AST to DNF: list of OR-groups, each group is a list of AND-terms.
 
     Each term is a "leaf" condition (compare/in_list/in_literals/exists/bool_field/literal),
@@ -361,7 +360,7 @@ def to_dnf(node: Dict[str, Any]) -> List[List[Dict[str, Any]]]:
     """
     t = node["type"]
     if t == "or":
-        result: List[List[Dict[str, Any]]] = []
+        result: list[list[dict[str, Any]]] = []
         for child in node["children"]:
             result.extend(to_dnf(child))
         return result
@@ -381,7 +380,7 @@ def to_dnf(node: Dict[str, Any]) -> List[List[Dict[str, Any]]]:
     return [[node]]
 
 
-def _negate_to_dnf(node: Dict[str, Any]) -> List[List[Dict[str, Any]]]:
+def _negate_to_dnf(node: dict[str, Any]) -> list[list[dict[str, Any]]]:
     """Negate a node and return DNF."""
     t = node["type"]
     if t == "or":
@@ -395,7 +394,7 @@ def _negate_to_dnf(node: Dict[str, Any]) -> List[List[Dict[str, Any]]]:
             result = new_result
         return result
     if t == "and":
-        result: List[List[Dict[str, Any]]] = []
+        result: list[list[dict[str, Any]]] = []
         for child in node["children"]:
             result.extend(_negate_to_dnf(child))
         return result
@@ -411,7 +410,7 @@ def _negate_to_dnf(node: Dict[str, Any]) -> List[List[Dict[str, Any]]]:
 # Shared evaluator — runs AST against a context dict
 # ---------------------------------------------------------------------------
 
-def resolve_field_value(field: str, ctx: Dict[str, Any]) -> Any:
+def resolve_field_value(field: str, ctx: dict[str, Any]) -> Any:
     """Resolve a field name to its value from a context dict.
 
     Supports:
@@ -442,7 +441,7 @@ def resolve_field_value(field: str, ctx: Dict[str, Any]) -> Any:
     return val
 
 
-def evaluate_leaf(node: Dict[str, Any], ctx: Dict[str, Any]) -> bool:
+def evaluate_leaf(node: dict[str, Any], ctx: dict[str, Any]) -> bool:
     """Evaluate a single leaf condition against the context."""
     import re
 
@@ -537,7 +536,7 @@ def evaluate_leaf(node: Dict[str, Any], ctx: Dict[str, Any]) -> bool:
     raise ValueError(f"Unknown node type: {t}")
 
 
-def evaluate(node: Dict[str, Any], ctx: Dict[str, Any]) -> bool:
+def evaluate(node: dict[str, Any], ctx: dict[str, Any]) -> bool:
     """Evaluate an AST node against a context dict. Returns True/False."""
     t = node["type"]
 

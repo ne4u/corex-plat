@@ -19,7 +19,7 @@ import os
 import re
 import ssl
 import time
-from typing import Any, Optional
+from typing import Any
 from urllib.parse import quote, urlparse
 
 import httpx
@@ -70,18 +70,18 @@ _READ_METHODS = frozenset({"GET", "HEAD"})
 # ---------------------------------------------------------------------------
 
 
-def _get_service_token() -> Optional[str]:
+def _get_service_token() -> str | None:
     """Return MCP_SERVICE_TOKEN (required for backend calls)."""
     token = os.environ.get("MCP_SERVICE_TOKEN", "").strip()
     return token or None
 
 
-_delegated_token: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
+_delegated_token: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "corex_delegated_token", default=None
 )
 
 
-def set_delegated_token(token: Optional[str]) -> contextvars.Token:
+def set_delegated_token(token: str | None) -> contextvars.Token:
     """Bind a delegated user JWT to the current request context."""
     return _delegated_token.set(token or None)
 
@@ -90,7 +90,7 @@ def reset_delegated_token(token: contextvars.Token) -> None:
     _delegated_token.reset(token)
 
 
-def delegated_token() -> Optional[str]:
+def delegated_token() -> str | None:
     return _delegated_token.get()
 
 
@@ -108,7 +108,7 @@ def _backend_headers() -> dict[str, str]:
 # HTTP client (to the api service)
 # ---------------------------------------------------------------------------
 
-_client: Optional[httpx.AsyncClient] = None
+_client: httpx.AsyncClient | None = None
 _client_ca_mtime: float | None = None
 
 
@@ -417,7 +417,7 @@ def _response_is_binary(operation: dict) -> bool:
     return False
 
 
-async def discover_tools(spec: Optional[dict] = None, scope: Optional[str] = None) -> list[dict]:
+async def discover_tools(spec: dict | None = None, scope: str | None = None) -> list[dict]:
     """Build MCP tool definitions from the backend OpenAPI spec.
 
     Each tool dict has: name, description, inputSchema, annotations, and private
@@ -481,7 +481,7 @@ async def discover_tools(spec: Optional[dict] = None, scope: Optional[str] = Non
                     if p.get("required"):
                         required.append(pname)
 
-            body_kind: Optional[str] = None
+            body_kind: str | None = None
             body_param = "request_body"
             request_body = operation.get("requestBody") or {}
             content = request_body.get("content") or {}

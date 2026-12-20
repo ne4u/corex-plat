@@ -321,7 +321,11 @@ async fn tls_connect(
         }
     }
 
-    let config = ClientConfig::builder()
+    let config = ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+        .with_safe_default_protocol_versions()
+        .map_err(|e| format!("tls config: {e}"))?
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(NoVerify))
         .with_no_client_auth();

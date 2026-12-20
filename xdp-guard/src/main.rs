@@ -5,11 +5,14 @@
 //! `/metrics` and `/status`. The policy agent (unprivileged) writes bans into
 //! the pinned maps; this process owns the program lifecycle only.
 
+#[cfg(any(test, target_os = "linux"))]
 mod baseline;
 mod config;
+#[cfg(any(test, target_os = "linux"))]
 mod http;
 #[cfg(target_os = "linux")]
 mod runtime;
+#[cfg(any(test, target_os = "linux"))]
 mod status;
 
 fn main() {

@@ -14,7 +14,6 @@ import logging
 import os
 import signal
 import time
-from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -57,10 +56,10 @@ class StdioProcess:
         self.command = command
         self.args = args
         self.env = env
-        self._proc: Optional[asyncio.subprocess.Process] = None
+        self._proc: asyncio.subprocess.Process | None = None
         self._next_id: int = 1
         self._pending: dict[int, asyncio.Future] = {}
-        self._reader_task: Optional[asyncio.Task] = None
+        self._reader_task: asyncio.Task | None = None
         self._last_activity: float = time.time()
         self._initialized: bool = False
         self._init_lock = asyncio.Lock()
@@ -107,7 +106,7 @@ class StdioProcess:
                 self._proc.send_signal(signal.SIGTERM)
                 try:
                     await asyncio.wait_for(self._proc.wait(), timeout=5)
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     self._proc.kill()
                     await self._proc.wait()
                 logger.info("Stopped stdio process for server %d", self.server_id)
@@ -211,7 +210,7 @@ class StdioProcess:
             response = await asyncio.wait_for(fut, timeout=_STDIO_TIMEOUT)
             response["id"] = original_id
             return response
-        except asyncio.TimeoutError:
+        except TimeoutError:
             self._pending.pop(internal_id, None)
             return {"jsonrpc": "2.0", "id": original_id, "error": {"code": -32000, "message": "stdio request timeout"}}
         except Exception as e:
@@ -235,7 +234,7 @@ class StdioProcess:
             logger.error("stdio notification failed for server %d: %s", self.server_id, e)
             return 502
 
-    async def initialize(self) -> Optional[str]:
+    async def initialize(self) -> str | None:
         """Send initialize request and return a synthetic session ID."""
         async with self._init_lock:
             if self._initialized:
@@ -262,7 +261,7 @@ class StdioProcess:
             self._initialized = True
             return f"stdio:{self.server_id}"
 
-    async def fetch_catalog(self) -> Optional[dict]:
+    async def fetch_catalog(self) -> dict | None:
         """Fetch tools/list, resources/list, prompts/list from the stdio server."""
         catalog: dict[str, list] = {"tools": [], "resources": [], "prompts": []}
 
@@ -303,7 +302,7 @@ class ProcessManager:
         self._processes: dict[int, StdioProcess] = {}
         self._lock = asyncio.Lock()
 
-    async def get_process(self, server: dict) -> Optional[StdioProcess]:
+    async def get_process(self, server: dict) -> StdioProcess | None:
         """Get or create a StdioProcess for a server config."""
         sid = server["id"]
         if server.get("transport_type") != "stdio":
@@ -354,14 +353,14 @@ class ProcessManager:
             return 502
         return await proc.send_notification(message)
 
-    async def initialize_upstream(self, server: dict) -> Optional[str]:
+    async def initialize_upstream(self, server: dict) -> str | None:
         """Initialize a stdio upstream session."""
         proc = await self.get_process(server)
         if not proc:
             return None
         return await proc.initialize()
 
-    async def fetch_catalog(self, server: dict) -> Optional[dict]:
+    async def fetch_catalog(self, server: dict) -> dict | None:
         """Fetch catalog from a stdio server."""
         proc = await self.get_process(server)
         if not proc:
@@ -405,7 +404,7 @@ class ProcessManager:
 
 
 # Singleton
-_manager: Optional[ProcessManager] = None
+_manager: ProcessManager | None = None
 
 
 def get_process_manager() -> ProcessManager:

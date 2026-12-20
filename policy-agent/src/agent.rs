@@ -2531,12 +2531,14 @@ mod tests {
     }
 
     fn req_fp_agent(parse_body: bool, max_body_bytes: u64) -> Arc<PolicyAgent> {
-        let mut bundle = PolicyBundle::default();
-        bundle.req_fp = crate::config::ReqFpCfg {
-            enabled: true,
-            parse_body,
-            max_body_bytes,
-            enforce_max_body: true,
+        let bundle = PolicyBundle {
+            req_fp: crate::config::ReqFpCfg {
+                enabled: true,
+                parse_body,
+                max_body_bytes,
+                enforce_max_body: true,
+            },
+            ..Default::default()
         };
         Arc::new(PolicyAgent::new(bundle, None).expect("agent"))
     }
@@ -2631,12 +2633,14 @@ mod tests {
 
     #[tokio::test]
     async fn req_fp_enforcement_is_inert_when_fingerprinting_is_disabled() {
-        let mut bundle = PolicyBundle::default();
-        bundle.req_fp = crate::config::ReqFpCfg {
-            enabled: false,
-            parse_body: true,
-            max_body_bytes: 8,
-            enforce_max_body: true,
+        let mut bundle = PolicyBundle {
+            req_fp: crate::config::ReqFpCfg {
+                enabled: false,
+                parse_body: true,
+                max_body_bytes: 8,
+                enforce_max_body: true,
+            },
+            ..Default::default()
         };
         // API Armor can make the fp-only branch reachable even when the
         // standalone fingerprint flag is off; stale child settings still
@@ -2807,7 +2811,6 @@ mod tests {
                     user_agent: "CoreX-Hasher".into(),
                     token: "hasher-secret".into(),
                     header: "x-corex-internal".into(),
-                    ..Default::default()
                 },
                 ..Default::default()
             },

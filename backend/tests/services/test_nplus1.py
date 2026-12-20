@@ -5,13 +5,9 @@ queries issued within a list call. The count must stay constant as the number
 of rows grows.
 """
 
-from sqlalchemy import event
-from sqlalchemy.orm import selectinload
-
 from app.models.models import (
     AsnList,
     AsnListEntry,
-    Backend,
     GeoList,
     GeoListEntry,
     Ja4List,
@@ -22,6 +18,8 @@ from app.models.models import (
     PatternListEntry,
 )
 from app.services.backends import list_backends
+from sqlalchemy import event
+from sqlalchemy.orm import selectinload
 from tests.factories import make_backend, make_server
 
 

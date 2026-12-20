@@ -113,7 +113,6 @@ struct RulePhaseSet {
 struct CompiledSecurityRule {
     cfg: SecurityRuleCfg,
     ast: CompiledAst,
-    is_response: bool,
 }
 
 #[derive(Clone)]
@@ -200,7 +199,6 @@ impl Rules {
             let compiled = CompiledSecurityRule {
                 cfg: rule.clone(),
                 ast,
-                is_response,
             };
             if is_response {
                 response_rules.push(compiled);
@@ -261,8 +259,8 @@ impl RulePhaseSet {
 
 fn merge_priority_indices(
     rules: &[CompiledSecurityRule],
-    mut global: Vec<usize>,
-    mut scoped: Vec<usize>,
+    global: Vec<usize>,
+    scoped: Vec<usize>,
 ) -> Vec<usize> {
     let mut out = Vec::with_capacity(global.len() + scoped.len());
     let mut gi = 0;
@@ -791,7 +789,7 @@ fn eval_compiled_leaf(leaf: &CompiledLeaf, req: &Request, ctx: &RuleCtx<'_>, res
                 Some(v) => v.as_str(),
                 None => return *negated,
             };
-            let hit = values.iter().any(|v| actual == *v);
+            let hit = values.contains(&actual);
             hit != *negated
         }
         CompiledLeaf::InList {

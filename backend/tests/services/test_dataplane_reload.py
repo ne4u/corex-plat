@@ -8,7 +8,6 @@ import httpx
 from app.services import dataplane
 
 
-
 def _patch_client(monkeypatch, handler):
     monkeypatch.setattr(dataplane.settings, "DATAPLANE_API_ENABLED", True)
     monkeypatch.setattr(

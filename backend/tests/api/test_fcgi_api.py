@@ -1,7 +1,6 @@
 """FastCGI app API: supported fields and rejection of unsupported HAProxy-only writes."""
 
 import pytest
-
 from tests.factories import make_fcgi_app
 
 

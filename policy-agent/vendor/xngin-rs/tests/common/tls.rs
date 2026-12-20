@@ -34,9 +34,13 @@ pub fn pair(name: &str) -> (Arc<tls::rustls::ServerConfig>, Arc<ClientConfig>) {
     tls::ensure_aws_lc();
     let mut roots = RootCertStore::empty();
     roots.add(ca.der().clone()).unwrap();
-    let cli_cfg = ClientConfig::builder()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+    let cli_cfg = ClientConfig::builder_with_provider(Arc::new(
+        tls::rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_root_certificates(roots)
+    .with_no_client_auth();
     (srv_cfg, Arc::new(cli_cfg))
 }
 

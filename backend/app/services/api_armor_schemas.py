@@ -14,7 +14,8 @@ from sqlalchemy.orm.attributes import flag_modified
 
 from ..core.config import get_settings
 from ..models.api_armor import ApiSchema, OpenApiSpec
-from .api_armor_paths import PathRejected, canonicalize_path, path_matches as segments_match
+from .api_armor_paths import PathRejected, canonicalize_path
+from .api_armor_paths import path_matches as segments_match
 
 _MAX_SPEC_BYTES = 2_000_000
 _MAX_REF_DEPTH = 32

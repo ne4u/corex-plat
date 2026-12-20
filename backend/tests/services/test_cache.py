@@ -13,7 +13,6 @@ pytestmark = pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emit
 from tests.factories import make_backend, make_cache_config, make_cache_rule, make_server
 
 
-
 def test_no_cache_by_default(db):
     """A backend with no cache config emits no cache sections or directives."""
     backend = make_backend(db)

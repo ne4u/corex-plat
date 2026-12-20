@@ -12,8 +12,8 @@ from ...models.models import *
 from ...schemas.settings import SettingCreate, SettingResponse
 from ...schemas.waf import *
 from ...services import vpatch
-from ...services.waf_directives import *
 from ...services.settings import get_setting, set_setting
+from ...services.waf_directives import *
 from ..deps import get_current_user, get_db, rate_limit, rate_limit_by_ip, require_admin, require_write
 
 settings = get_settings()
@@ -558,10 +558,9 @@ def get_waf_health(user=Depends(get_current_user), _=Depends(rate_limit)):
         start = time.time()
         sock_addr = cfg.POLICY_AGENT_SOCKET
         if sock_addr.startswith("unix:"):
-            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            s.settimeout(2)
-            s.connect(sock_addr[5:])
-            s.close()
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                s.settimeout(2)
+                s.connect(sock_addr[5:])
         else:
             host, port = sock_addr.removeprefix("tcp:").rsplit(":", 1)
             with socket.create_connection((host, int(port)), timeout=2):

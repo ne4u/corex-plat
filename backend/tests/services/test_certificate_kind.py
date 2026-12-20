@@ -1,9 +1,9 @@
 
-import pytest
 import os
 import subprocess
 import tempfile
 
+import pytest
 from app.models.models import Certificate
 from app.services.certificates import upload_custom_certificate
 from tests.factories import make_backend, make_listener, make_server

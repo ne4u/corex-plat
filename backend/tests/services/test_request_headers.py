@@ -15,7 +15,6 @@ pytestmark = pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emit
 from tests.factories import make_backend, make_request_header, make_server
 
 
-
 def test_request_header_sample_fetch_in_value(db):
     """%[src] in the value field survives sanitization and is emitted in the backend section."""
     backend = make_backend(db, name="web")

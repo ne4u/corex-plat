@@ -465,7 +465,9 @@ impl ClientHashStore {
                     return None;
                 }
                 let grants = rest
-                    .chunks_exact(2)
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
                     .filter_map(|c| {
                         let it = items.iter().find(|i| i.hash == c[0] && i.url_key == c[1])?;
                         Some((c[0].clone(), c[1].clone(), it.size))

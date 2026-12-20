@@ -369,7 +369,7 @@ async fn route(
                     };
                     match (ip_s.and_then(|s| s.parse::<IpAddr>().ok()), ttl_v) {
                         (Some(ip), Some(ttl)) => {
-                            let age = age_v.map(|a| Duration::from_secs(a));
+                            let age = age_v.map(Duration::from_secs);
                             entries.push((
                                 ip,
                                 Duration::from_secs(ttl.max(1).min(default_ttl.as_secs())),
