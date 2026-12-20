@@ -205,9 +205,8 @@ Releases that ship `postgres:19-alpine` therefore store the database in
 `${DATA_DIR}/postgresql` instead of `${DATA_DIR}/postgres`.
 
 **Installer (compose and Swarm).** When `update` finds a PostgreSQL cluster in
-`${DATA_DIR}/postgres` and no initialized cluster in
-`${DATA_DIR}/postgresql/19/docker`, it migrates automatically before
-deploying the new release:
+`${DATA_DIR}/postgres` and no `${DATA_DIR}/postgresql/.corex-pg19-migrated`
+marker, it migrates automatically before deploying the new release:
 
 1. Stops the running deployment (`docker compose stop`, or `docker stack rm`
    for Swarm). coreX is offline until the update finishes.
@@ -217,7 +216,13 @@ deploying the new release:
 3. Initializes a fresh PostgreSQL 19 cluster in `${DATA_DIR}/postgresql` with
    the same `POSTGRES_DB`, `POSTGRES_USER`, and `POSTGRES_PASSWORD`, and
    restores the dump with `ON_ERROR_STOP`.
-4. Deploys the new release on the migrated cluster.
+4. Writes the `.corex-pg19-migrated` marker and deploys the new release on
+   the migrated cluster.
+
+The marker, not the PostgreSQL 19 `PG_VERSION` file, is what records a
+finished migration: `initdb` writes `PG_VERSION` before the restore starts.
+If an update is interrupted mid-migration, the next update discards the
+unmarked PostgreSQL 19 cluster and migrates again from the untouched old one.
 
 `--skip-backup` is refused while this migration is pending, because the dump
 is how the data moves. If any step fails, the installer removes the temporary
@@ -264,16 +269,19 @@ docker run -d --name pg-new --network none -v "$D/postgresql:/var/lib/postgresql
   -e POSTGRES_DB=haproxy_manager -e POSTGRES_USER=haproxy -e POSTGRES_PASSWORD='<POSTGRES_PASSWORD>' \
   postgres:19-alpine
 until docker exec pg-new pg_isready -q -h 127.0.0.1; do sleep 2; done
-gzip -dc corex-pg16.sql.gz | docker exec -i pg-new psql -X -q -v ON_ERROR_STOP=1 -U haproxy -d haproxy_manager
-docker stop pg-new && docker rm pg-new
+gzip -dc corex-pg16.sql.gz | docker exec -i pg-new psql -X -q -v ON_ERROR_STOP=1 -U haproxy -d haproxy_manager \
+  && docker stop pg-new && docker rm pg-new \
+  && touch "$D/postgresql/.corex-pg19-migrated"
 
 # Back on the manager:
 sudo ./corex-install.sh update
 ```
 
-Substitute your `POSTGRES_DB`, `POSTGRES_USER`, and `POSTGRES_PASSWORD`. The
-`deploy.py` compose and Swarm targets do not migrate; they refuse to deploy
-while an un-migrated `${DATA_DIR}/postgres` cluster exists on the remote host.
+Substitute your `POSTGRES_DB`, `POSTGRES_USER`, and `POSTGRES_PASSWORD`. Only
+create the marker after the restore succeeds; if it fails, remove
+`$D/postgresql/19` before retrying. The `deploy.py` compose and Swarm targets
+do not migrate; they refuse to deploy while `${DATA_DIR}/postgres` holds a
+cluster and the marker is missing, or when they cannot run that check.
 Run the steps above on that host (with `docker compose stop` instead of
 `docker stack rm` for compose), then rerun `deploy.py`.
 

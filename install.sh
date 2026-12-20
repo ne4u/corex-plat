@@ -32,6 +32,9 @@ KEEP_RELEASES=5
 POSTGRES_IMAGE="postgres:19-alpine"
 POSTGRES_MAJOR="${POSTGRES_IMAGE#postgres:}"
 POSTGRES_MAJOR="${POSTGRES_MAJOR%%-*}"
+# Written to $DATA_DIR/postgresql once a restore has finished; initdb writes
+# PG_VERSION long before that, so PG_VERSION alone does not mean migrated.
+POSTGRES_MIGRATION_MARKER=".corex-pg${POSTGRES_MAJOR}-migrated"
 PG_MIGRATION_CONTAINER=""
 PG_MIGRATION_NEW_MOUNT=""
 BACKUP_DIR=""
@@ -766,11 +769,17 @@ pg_migration_cleanup() {
         PG_MIGRATION_CONTAINER=""
     fi
     if [ -n "$PG_MIGRATION_NEW_MOUNT" ]; then
-        docker run --rm --entrypoint rm -v "$PG_MIGRATION_NEW_MOUNT:/var/lib/postgresql" "$POSTGRES_IMAGE" \
-            -rf "/var/lib/postgresql/$POSTGRES_MAJOR" >/dev/null 2>&1 \
+        pg_migration_remove_new_cluster "$PG_MIGRATION_NEW_MOUNT" \
             || warn "unable to remove incomplete PostgreSQL $POSTGRES_MAJOR cluster at $PG_MIGRATION_NEW_MOUNT/$POSTGRES_MAJOR; delete it before retrying"
         PG_MIGRATION_NEW_MOUNT=""
     fi
+}
+
+# The cluster files are owned by the image's postgres user, so remove them
+# from inside a container.
+pg_migration_remove_new_cluster() {
+    docker run --rm --entrypoint rm -v "$1:/var/lib/postgresql" "$POSTGRES_IMAGE" \
+        -rf "/var/lib/postgresql/$POSTGRES_MAJOR" >/dev/null 2>&1
 }
 
 pg_migration_fail() {
@@ -817,17 +826,19 @@ swarm_assert_postgres_data_local() {
 # in $DATA_DIR/postgresql with a logical dump and restore, leaving the legacy
 # directory untouched for rollback.
 migrate_postgres_major() {
-    local data_dir legacy_dir new_mount legacy_version dump_file db user password
+    local data_dir legacy_dir new_mount marker legacy_version new_version dump_file db user password
     data_dir=$(resolve_data_dir_path "$(env_get DATA_DIR "$INSTALL_DIR/.env")")
     legacy_dir="$data_dir/postgres"
     new_mount="$data_dir/postgresql"
+    marker="$new_mount/$POSTGRES_MIGRATION_MARKER"
 
-    [ -z "$(postgres_data_version "$new_mount/$POSTGRES_MAJOR/docker")" ] || return 0
+    new_version=$(postgres_data_version "$new_mount/$POSTGRES_MAJOR/docker")
     legacy_version=$(postgres_data_version "$legacy_dir")
     if [ -z "$legacy_version" ]; then
-        swarm_assert_postgres_data_local "$data_dir"
+        [ -n "$new_version" ] || swarm_assert_postgres_data_local "$data_dir"
         return 0
     fi
+    [ ! -e "$marker" ] || return 0
 
     [ "$SKIP_BACKUP" -eq 0 ] \
         || die "PostgreSQL $legacy_version data in $legacy_dir must be migrated to PostgreSQL $POSTGRES_MAJOR with a database dump; rerun without --skip-backup"
@@ -850,6 +861,14 @@ migrate_postgres_major() {
     pg_migration_stop_stack
     if postgres_dir_in_use "$legacy_dir"; then
         pg_migration_fail "a running container still mounts $legacy_dir; stop it and rerun the update"
+    fi
+    if [ -n "$new_version" ]; then
+        if postgres_dir_in_use "$new_mount"; then
+            pg_migration_fail "a running container still mounts $new_mount; stop it and rerun the update"
+        fi
+        warn "discarding the incomplete PostgreSQL $POSTGRES_MAJOR cluster an interrupted migration left in $new_mount/$POSTGRES_MAJOR"
+        pg_migration_remove_new_cluster "$new_mount" \
+            || pg_migration_fail "unable to remove the incomplete PostgreSQL $POSTGRES_MAJOR cluster in $new_mount/$POSTGRES_MAJOR"
     fi
 
     PG_MIGRATION_CONTAINER="corex-pg-migrate-$$"
@@ -885,6 +904,8 @@ migrate_postgres_major() {
         || pg_migration_fail "restoring $dump_file into PostgreSQL $POSTGRES_MAJOR failed"
     pg_migration_stop_container \
         || pg_migration_fail "unable to stop the temporary PostgreSQL $POSTGRES_MAJOR server"
+    printf 'from=%s at=%s\n' "$legacy_version" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$marker" \
+        || pg_migration_fail "unable to write $marker"
     PG_MIGRATION_NEW_MOUNT=""
 
     log "PostgreSQL $POSTGRES_MAJOR migration complete. The PostgreSQL $legacy_version cluster remains in $legacy_dir;"

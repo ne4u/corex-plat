@@ -1894,6 +1894,15 @@ def _resp_header_value(value: str) -> str:
 _ANGIE_BUILTIN_RESPONSE_HEADERS = frozenset({"server"})
 
 
+def _angie_server_header(listener: Listener, db: Session) -> str:
+    """Server value Angie itself writes for this listener (server_tokens:
+    listener raw option, then global raw option, then http{}'s `off`)."""
+    listener_opts = [o for o in (listener.haproxy_options or []) if isinstance(o, dict)]
+    tokens = (_raw_directives(listener_opts).get("server_tokens")
+              or raw_global_directives(db).get("server_tokens") or "off")
+    return "Angie" if tokens.strip().lower() == "off" else "Angie/$angie_version"
+
+
 def _emit_response_headers(listener: Listener, db: Session, ctx: _GenCtx) -> list[str]:
     """ResponseHeader → proxy_hide_header + add_header over map vars.
 
@@ -1936,11 +1945,22 @@ def _emit_response_headers(listener: Listener, db: Session, ctx: _GenCtx) -> lis
             else:  # set / override
                 result = value
                 default = f"$sent_http_{name.lower().replace('-', '_')}"
+            if builtin:
+                # headers_more clears the header on an empty value, and
+                # $sent_http_server is empty whenever the upstream's Server
+                # is hidden (the proxy default) — so an unmatched response
+                # must fall back to the value Angie would write itself.
+                keep = f"{var}_keep"
+                ctx.http_maps.append(
+                    _block(f"map {default} {keep}",
+                           f'"" {_map_quote(_angie_server_header(listener, db))};\n'
+                           f"default {default};"))
+                default = keep
             ctx.http_maps.append(
                 _block(f'map { _map_quote(src) } {var}',
                        f'~{_map_pattern(pat)} {_map_quote(result)};\ndefault {_map_quote(default)};'))
             if builtin:
-                # an empty map result clears the header
+                # an empty map result (a matched del) clears the header
                 out.append(f"more_set_headers  {_map_quote(f'{name}: {var}')};")
                 continue
             if h.action != "add":

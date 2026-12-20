@@ -64,6 +64,8 @@ MANIFEST_FILENAME = ".deploy-manifest.json"
 # Must match the postgres image in docker-compose.yml and docker-swarm.yml.
 POSTGRES_IMAGE = "postgres:19-alpine"
 POSTGRES_MAJOR = "19"
+# Marker install.sh writes in DATA_DIR/postgresql after a completed migration.
+POSTGRES_MIGRATION_MARKER = f".corex-pg{POSTGRES_MAJOR}-migrated"
 SSH_OPTS = [
     # accept-new: automatically accept and record new host keys on first
     # connection, but refuse to connect if a known key has changed (MITM
@@ -397,41 +399,61 @@ def _remote_docker(host: str, user: str, ssh_pass: str, sudo_prefix: str, remote
     return _ssh_cmd(host, user, command, ssh_pass)
 
 
-def _remote_legacy_postgres_unmigrated(
+def _remote_postgres_migration_state(
     host: str, user: str, ssh_pass: str, sudo_prefix: str, remote_path: str
-) -> bool:
-    """Return True when DATA_DIR/postgres holds a pre-19 cluster with no migrated copy.
+) -> str:
+    """Classify the remote DATA_DIR before deploying the PostgreSQL 19 stack.
 
-    Deploying the PostgreSQL 19 stack over such a host would start an empty
-    cluster in DATA_DIR/postgresql and the API would initialize an empty schema.
-    The check reads through a container because cluster directories are mode
-    700 and owned by the image's postgres user.
+    Returns ``"legacy"`` when DATA_DIR/postgres holds a pre-19 cluster whose
+    migration has not completed (deploying would start an empty cluster in
+    DATA_DIR/postgresql), ``"ok"`` when the probe positively found nothing to
+    migrate, and ``"unknown"`` when the probe itself failed — callers must
+    treat that as unsafe. The check reads through a container because
+    cluster directories are mode 700 and owned by the image's postgres user.
     """
     probe = (
-        f"test -s /d/postgres/PG_VERSION && ! test -s /d/postgresql/{POSTGRES_MAJOR}/docker/PG_VERSION"
+        f"if test -s /d/postgres/PG_VERSION && ! test -e /d/postgresql/{POSTGRES_MIGRATION_MARKER}; "
+        "then echo LEGACY_POSTGRES; else echo POSTGRES_OK; fi"
     )
     script = (
         "set -a; [ -f .env ] && . ./.env; set +a; "
-        'D="${DATA_DIR:-./data}"; [ -d "$D/postgres" ] || exit 0; D=$(cd "$D" && pwd) || exit 0; '
-        f'docker run --rm --entrypoint sh -v "$D:/d:ro" {POSTGRES_IMAGE} -c {shlex.quote(probe)} '
-        "&& echo LEGACY_POSTGRES"
+        'D="${DATA_DIR:-./data}"; if [ ! -d "$D/postgres" ]; then echo POSTGRES_OK; exit 0; fi; '
+        'D=$(cd "$D" && pwd) || exit 1; '
+        f'docker run --rm --entrypoint sh -v "$D:/d:ro" {POSTGRES_IMAGE} -c {shlex.quote(probe)}'
     )
     if sudo_prefix:
         command = f"{sudo_prefix}bash -c {shlex.quote(f'cd {shlex.quote(remote_path)} && {script}')}"
     else:
         command = f"cd {shlex.quote(remote_path)} && {script}"
-    _, out = _ssh_capture(host, user, command, ssh_pass)
-    return "LEGACY_POSTGRES" in out
+    rc, out = _ssh_capture(host, user, command, ssh_pass)
+    results = set(out.split()) & {"LEGACY_POSTGRES", "POSTGRES_OK"}
+    if rc != 0 or len(results) != 1:
+        return "unknown"
+    return "legacy" if results == {"LEGACY_POSTGRES"} else "ok"
 
 
-def _print_postgres_migration_required() -> None:
-    print(
-        f"Error: the remote DATA_DIR/postgres holds a pre-{POSTGRES_MAJOR} PostgreSQL cluster that has not been\n"
-        f"  migrated to PostgreSQL {POSTGRES_MAJOR}. Deploying now would start an empty database.\n"
-        "  Migrate it first with the manual steps in deploy.md\n"
-        "  (\"PostgreSQL 16 to 19 upgrade\"), then re-run deploy.py.",
-        file=sys.stderr,
-    )
+def _postgres_migration_blocks_deploy(
+    host: str, user: str, ssh_pass: str, sudo_prefix: str, remote_path: str
+) -> bool:
+    """Print why and return True unless the remote host is known to be safe."""
+    state = _remote_postgres_migration_state(host, user, ssh_pass, sudo_prefix, remote_path)
+    if state == "ok":
+        return False
+    if state == "legacy":
+        print(
+            f"Error: the remote DATA_DIR/postgres holds a pre-{POSTGRES_MAJOR} PostgreSQL cluster that has not been\n"
+            f"  migrated to PostgreSQL {POSTGRES_MAJOR}. Deploying now would start an empty database.\n"
+            "  Migrate it first with the manual steps in deploy.md\n"
+            "  (\"PostgreSQL 16 to 19 upgrade\"), then re-run deploy.py.",
+            file=sys.stderr,
+        )
+    else:
+        print(
+            "Error: could not check the remote DATA_DIR for un-migrated PostgreSQL data (the probe runs\n"
+            f"  {POSTGRES_IMAGE} on the remote host). Fix remote Docker access and re-run deploy.py.",
+            file=sys.stderr,
+        )
+    return True
 
 
 def _remote_compose_services(
@@ -999,8 +1021,7 @@ def _deploy_docker(args: argparse.Namespace) -> int:
     # ------------------------------------------------------------------
     # HA (High Availability) detection
     # ------------------------------------------------------------------
-    if _remote_legacy_postgres_unmigrated(host, user, ssh_password, sudo_prefix, remote_path):
-        _print_postgres_migration_required()
+    if _postgres_migration_blocks_deploy(host, user, ssh_password, sudo_prefix, remote_path):
         return 1
 
     ha_enabled = _detect_ha_enabled(host, user, ssh_password, remote_path)
@@ -1315,8 +1336,7 @@ def _deploy_swarm(args: argparse.Namespace) -> int:
         return 1
     print("  Swarm is active.")
 
-    if _remote_legacy_postgres_unmigrated(host, user, ssh_password, sudo_prefix, remote_path):
-        _print_postgres_migration_required()
+    if _postgres_migration_blocks_deploy(host, user, ssh_password, sudo_prefix, remote_path):
         return 1
 
     # ------------------------------------------------------------------

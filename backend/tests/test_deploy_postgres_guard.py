@@ -16,39 +16,56 @@ def deploy_module():
     return mod
 
 
-@pytest.mark.parametrize(("remote_output", "expected"), [("LEGACY_POSTGRES\n", True), ("", False)])
-def test_guard_reports_remote_probe_result(deploy_module, monkeypatch, remote_output, expected):
-    calls = []
-
+def _fake_capture(calls, rc, out):
     def fake_capture(host, user, command, ssh_pass, input_text=None):
         calls.append(command)
-        return 0, remote_output
+        return rc, out
 
-    monkeypatch.setattr(deploy_module, "_ssh_capture", fake_capture)
+    return fake_capture
 
-    assert deploy_module._remote_legacy_postgres_unmigrated("h", "u", "pw", "", "/opt/corex_manager") is expected
+
+@pytest.mark.parametrize(
+    ("rc", "remote_output", "expected"),
+    [
+        (0, "LEGACY_POSTGRES\n", "legacy"),
+        (0, "POSTGRES_OK\n", "ok"),
+        # Anything short of an explicit answer is a failed probe, never "ok".
+        (0, "", "unknown"),
+        (125, "", "unknown"),
+        (255, "POSTGRES_OK\n", "unknown"),
+        (0, "LEGACY_POSTGRES\nPOSTGRES_OK\n", "unknown"),
+    ],
+)
+def test_state_reports_remote_probe_result(deploy_module, monkeypatch, rc, remote_output, expected):
+    calls = []
+    monkeypatch.setattr(deploy_module, "_ssh_capture", _fake_capture(calls, rc, remote_output))
+
+    assert deploy_module._remote_postgres_migration_state("h", "u", "pw", "", "/opt/corex_manager") == expected
     assert len(calls) == 1
     assert calls[0].startswith("cd /opt/corex_manager && ")
     assert deploy_module.POSTGRES_IMAGE in calls[0]
-    assert f"postgresql/{deploy_module.POSTGRES_MAJOR}/docker/PG_VERSION" in calls[0]
+    assert f"/d/postgresql/{deploy_module.POSTGRES_MIGRATION_MARKER}" in calls[0]
 
 
-def test_guard_runs_probe_through_sudo_prefix(deploy_module, monkeypatch):
+def test_state_runs_probe_through_sudo_prefix(deploy_module, monkeypatch):
     calls = []
+    monkeypatch.setattr(deploy_module, "_ssh_capture", _fake_capture(calls, 0, "POSTGRES_OK\n"))
 
-    def fake_capture(host, user, command, ssh_pass, input_text=None):
-        calls.append(command)
-        return 0, ""
-
-    monkeypatch.setattr(deploy_module, "_ssh_capture", fake_capture)
-
-    deploy_module._remote_legacy_postgres_unmigrated("h", "u", "pw", "sudo -n ", "/opt/corex_manager")
+    deploy_module._remote_postgres_migration_state("h", "u", "pw", "sudo -n ", "/opt/corex_manager")
 
     assert calls[0].startswith("sudo -n bash -c ")
+
+
+@pytest.mark.parametrize(("state", "blocked"), [("ok", False), ("legacy", True), ("unknown", True)])
+def test_only_a_positive_ok_allows_deploy(deploy_module, monkeypatch, capsys, state, blocked):
+    monkeypatch.setattr(deploy_module, "_remote_postgres_migration_state", lambda *a: state)
+
+    assert deploy_module._postgres_migration_blocks_deploy("h", "u", "pw", "", "/opt") is blocked
+    assert bool(capsys.readouterr().err) is blocked
 
 
 @pytest.mark.parametrize("flow", ["_deploy_docker", "_deploy_swarm"])
 def test_remote_flows_check_before_rsync(deploy_module, flow):
     src = inspect.getsource(getattr(deploy_module, flow))
-    assert src.index("_remote_legacy_postgres_unmigrated") < src.index("_rsync(")
+    assert src.index("_postgres_migration_blocks_deploy") < src.index("_rsync(")
     assert '\\"$DATA_DIR/postgresql\\"' in src

@@ -747,6 +747,11 @@ test_postgres_image_matches_compose_files() {
         || fail "deploy.py POSTGRES_IMAGE does not match install.sh ($installer_image)"
     grep -Fqx "POSTGRES_MAJOR = \"${installer_image//[!0-9]/}\"" "$REPO_ROOT/deploy.py" \
         || fail "deploy.py POSTGRES_MAJOR does not match install.sh ($installer_image)"
+    # shellcheck disable=SC2016
+    grep -Fqx 'POSTGRES_MIGRATION_MARKER=".corex-pg${POSTGRES_MAJOR}-migrated"' "$REPO_ROOT/install.sh" \
+        || fail "install.sh POSTGRES_MIGRATION_MARKER changed; update deploy.py and deploy.md to match"
+    grep -Fqx 'POSTGRES_MIGRATION_MARKER = f".corex-pg{POSTGRES_MAJOR}-migrated"' "$REPO_ROOT/deploy.py" \
+        || fail "deploy.py POSTGRES_MIGRATION_MARKER does not match install.sh"
 }
 
 # Print the first line number in FILE matching extended regex PATTERN.
@@ -803,9 +808,10 @@ test_compose_postgres_major_migration() {
     [ -n "$dump_file" ] || fail "migration dump file was not written to backups/"
     [ "$(file_mode "$dump_file")" = "600" ] || fail "migration dump file is not mode 600"
     assert_file "$install_dir/data/postgres/PG_VERSION"
+    assert_file "$install_dir/data/postgresql/.corex-pg19-migrated"
     grep -q 'PostgreSQL 19 migration complete' "$run_log" || fail "migration completion message missing"
 
-    # Once the new cluster exists, later updates must not migrate again.
+    # Once the migration has completed, later updates must not migrate again.
     mkdir -p "$install_dir/data/postgresql/19/docker"
     printf '19\n' >"$install_dir/data/postgresql/19/docker/PG_VERSION"
     : >"$shim_log"
@@ -813,8 +819,32 @@ test_compose_postgres_major_migration() {
         update --path "$install_dir" --skip-health-check >"$run_log" 2>&1 && rc=0 || rc=$?
     [ "$rc" -eq 0 ] || { cat "$run_log" >&2; fail "post-migration update failed"; }
     if grep -q 'corex-pg-migrate' "$shim_log"; then
-        fail "update migrated again although the PostgreSQL 19 cluster already exists"
+        fail "update migrated again although the PostgreSQL 19 migration completed"
     fi
+}
+
+test_postgres_migration_rebuilds_interrupted_cluster() {
+    local install_dir="$TMP_ROOT/install-pg-interrupted" shim_dir="$TMP_ROOT/shim-pg-interrupted" \
+        shim_log="$TMP_ROOT/shim-pg-interrupted.log" run_log="$TMP_ROOT/pg-interrupted-update.log" rc
+    local stop_line remove_line new_line
+
+    install_with_legacy_postgres "$install_dir" compose "$shim_dir" "$shim_log"
+    # initdb wrote PG_VERSION, then the update died before the restore finished.
+    mkdir -p "$install_dir/data/postgresql/19/docker"
+    printf '19\n' >"$install_dir/data/postgresql/19/docker/PG_VERSION"
+
+    run_installer_with_shim "$shim_dir" "$shim_log" 1 \
+        update --path "$install_dir" --skip-health-check >"$run_log" 2>&1 && rc=0 || rc=$?
+    [ "$rc" -eq 0 ] || { cat "$run_log" >&2; fail "update after an interrupted migration failed"; }
+
+    grep -q 'discarding the incomplete PostgreSQL 19 cluster' "$run_log" \
+        || fail "interrupted PostgreSQL 19 cluster was not reported"
+    stop_line=$(first_line '^docker compose .* stop( |$)' "$shim_log")
+    remove_line=$(first_line "^docker run --rm --entrypoint rm -v $install_dir/data/postgresql:/var/lib/postgresql postgres:19-alpine -rf /var/lib/postgresql/19$" "$shim_log")
+    new_line=$(first_line '^docker run -d --name corex-pg-migrate-[0-9]+ .* postgres:19-alpine$' "$shim_log")
+    [ "$stop_line" -lt "$remove_line" ] && [ "$remove_line" -lt "$new_line" ] \
+        || fail "interrupted cluster was not removed after stopping services and before re-initializing"
+    assert_file "$install_dir/data/postgresql/.corex-pg19-migrated"
 }
 
 test_postgres_migration_refuses_skip_backup() {
@@ -851,6 +881,8 @@ test_postgres_migration_failure_cleans_up() {
     if grep -q -E '^docker compose .* up( |$)' "$shim_log"; then
         fail "compose up ran after a failed migration"
     fi
+    [ ! -e "$install_dir/data/postgresql/.corex-pg19-migrated" ] \
+        || fail "failed migration wrote the completion marker"
     grep -q "COMMIT=$TEST_COMMIT" "$install_dir/.corex-install-state" \
         || fail "failed migration changed installer state"
 }
@@ -909,6 +941,7 @@ test_build_local_forces_build
 test_swarm_prebuilt_deploys_ghcr_refs
 test_skip_build_pins_previous_commit_tag
 test_compose_postgres_major_migration
+test_postgres_migration_rebuilds_interrupted_cluster
 test_postgres_migration_refuses_skip_backup
 test_postgres_migration_failure_cleans_up
 test_swarm_postgres_major_migration

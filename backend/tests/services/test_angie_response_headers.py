@@ -3,6 +3,7 @@
 import json
 import re
 
+import pytest
 from app.models.routing import ResponseHeader
 from app.services import angie
 from app.services.page_protect import update_page_protect_settings
@@ -66,6 +67,38 @@ def test_conditional_server_set_uses_headers_more(db):
 
     assert re.search(r'more_set_headers  "Server: \$cx_rh_\d+";', cfg)
     assert "add_header  Server " not in cfg
+
+
+def _server_rule_maps(cfg: str) -> tuple[str, str]:
+    var = re.search(r'more_set_headers  "Server: (\$cx_rh_\d+)";', cfg).group(1)
+    rule = re.search(r"map \S+ " + re.escape(var) + r" \{\n(.*?)\n\s*\}", cfg, re.S)
+    keep = re.search(r"map \$sent_http_server " + re.escape(var) + r"_keep \{\n(.*?)\n\s*\}", cfg, re.S)
+    assert rule and keep, cfg
+    return rule.group(1), keep.group(1)
+
+
+@pytest.mark.parametrize(("action", "matched"), [("override", '"edge"'), ("del", '""')])
+def test_conditional_server_rule_keeps_angie_header_when_unmatched(db, action, matched):
+    # The proxy hides the upstream Server by default, so $sent_http_server is
+    # empty there; an empty more_set_headers value would clear Angie's own.
+    _header(db, _listener(db), "Server", "edge", action=action, condition="path_beg /api")
+
+    rule, keep = _server_rule_maps(angie.generate_config(db))
+
+    assert re.search(r"~\S+ " + re.escape(matched) + ";", rule)
+    assert re.search(r'default "\$cx_rh_\d+_keep";', rule)
+    assert '"" "Angie";' in keep
+    assert "default $sent_http_server;" in keep
+
+
+def test_conditional_server_rule_fallback_follows_listener_server_tokens(db):
+    listener = _listener(db)
+    listener.haproxy_options = [{"directive": "server_tokens", "value": "on", "enabled": True}]
+    _header(db, listener, "Server", "edge", condition="path_beg /api")
+
+    _, keep = _server_rule_maps(angie.generate_config(db))
+
+    assert '"" "Angie/$angie_version";' in keep
 
 
 def test_other_headers_keep_hide_and_add(db):
