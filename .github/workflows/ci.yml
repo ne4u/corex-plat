@@ -226,7 +226,7 @@ jobs:
           node-version: "26"
 
       - name: Validate Renovate configuration
-        run: npx --yes --package renovate@45.32.2 -- renovate-config-validator --strict renovate.json
+        run: npx --yes --package renovate@45.44.5 -- renovate-config-validator --strict renovate.json
 
   install-script:
     name: Installer tests
