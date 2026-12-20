@@ -11,7 +11,9 @@
 //! waits for the log: when the queue is full (a slow or full disk) or the
 //! writer is gone, the event is dropped and counted in `dropped`.
 
-use std::io::Write;
+use std::fs::File;
+use std::io::{BufWriter, Write};
+use std::os::unix::fs::{FileExt, MetadataExt};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{self, SyncSender};
 use std::sync::Arc;
@@ -81,7 +83,87 @@ pub enum Action {
     Challenge,
 }
 
-type Writer = std::io::BufWriter<std::fs::File>;
+/// The output under the writer's buffer. It notes whether the last byte
+/// the file took ended a line, so a line cut by a failed write can be
+/// kept apart from the next one (see [`put`]).
+struct Sink<W> {
+    out: W,
+    /// the output ends inside a line
+    cut: bool,
+    /// dev and inode of the file written to, if opened from a path
+    file: Option<(u64, u64)>,
+}
+
+impl<W> Sink<W> {
+    #[cfg(test)]
+    fn new(out: W) -> Self {
+        Sink {
+            out,
+            cut: false,
+            file: None,
+        }
+    }
+}
+
+impl<W: Write> Write for Sink<W> {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        let n = self.out.write(b)?;
+        if n > 0 {
+            self.cut = b[n - 1] != b'\n';
+        }
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.out.flush()
+    }
+}
+
+type Writer = BufWriter<Sink<File>>;
+
+/// Write one event line and its newline in one `write_all`. A line
+/// longer than the buffer goes straight to the file, and a write that
+/// fails there (a disk that fills up) can leave a prefix with no
+/// newline: the next line then starts with one, so the cut line stays a
+/// line of its own and the next event stays parseable. A line still
+/// buffered after a failed flush needs none: the next flush goes on
+/// with its rest.
+fn put<W: Write>(w: &mut BufWriter<Sink<W>>, line: &str, c: &Counters) {
+    let mut buf = String::with_capacity(line.len() + 2);
+    if w.buffer().is_empty() && w.get_ref().cut {
+        buf.push('\n');
+    }
+    buf.push_str(line);
+    buf.push('\n');
+    if let Err(e) = w.write_all(buf.as_bytes()) {
+        c.write_failed("write", &e);
+    }
+}
+
+/// The [`Sink`] for `f`, just opened on `path`: cut when the file already
+/// ends inside a line (a failed write, or an earlier run that died). The
+/// last byte is read through a second, read-only open that must be the
+/// same file. Empty and non-regular files end a line. A non-empty file
+/// whose last byte cannot be read counts as cut: that costs at most one
+/// empty line, where taking a cut file for whole would merge two events.
+fn file_sink(f: File, path: &std::path::Path) -> Sink<File> {
+    let m = f.metadata().ok();
+    let file = m.as_ref().map(|m| (m.dev(), m.ino()));
+    let last_cut = |m: &std::fs::Metadata| {
+        let r = File::open(path).ok()?;
+        let rm = r.metadata().ok()?;
+        if (rm.dev(), rm.ino()) != (m.dev(), m.ino()) {
+            return None;
+        }
+        let mut b = [0u8];
+        (r.read_at(&mut b, m.len() - 1).ok()? == 1).then_some(b[0] != b'\n')
+    };
+    let cut = match m.filter(|m| m.is_file() && m.len() > 0) {
+        None => false,
+        Some(m) => last_cut(&m).unwrap_or(true),
+    };
+    Sink { out: f, cut, file }
+}
 
 fn open_writer(path: &std::path::Path, c: &Counters) -> Option<Writer> {
     match std::fs::OpenOptions::new()
@@ -89,7 +171,7 @@ fn open_writer(path: &std::path::Path, c: &Counters) -> Option<Writer> {
         .append(true)
         .open(path)
     {
-        Ok(f) => Some(std::io::BufWriter::new(f)),
+        Ok(f) => Some(BufWriter::new(file_sink(f, path))),
         Err(e) => {
             c.write_failed(&format!("open {}", path.display()), &e);
             None
@@ -97,15 +179,39 @@ fn open_writer(path: &std::path::Path, c: &Counters) -> Option<Writer> {
     }
 }
 
-/// Flush and close the old file, then go on in a fresh open of `path`
-/// (a rotation renamed the old one). A failed open keeps the old file.
+/// Go on in a fresh open of `path` (a rotation renamed the old one),
+/// after flushing what the old file still has buffered. If that flush
+/// fails (a full disk, a file at its size cap) the failure is counted
+/// and the bytes it left go to the new file ahead of the next event: the
+/// old fd is closed either way, so a full or deleted old file cannot
+/// hold the writer. If `path` still names the old file (no rotation)
+/// they go on with the line cut there; a different file that ends cut
+/// gets a line break before them. A failed open keeps the old file.
 fn reopen(file: &mut Option<Writer>, path: &std::path::Path, c: &Counters) {
     let Some(new) = open_writer(path, c) else {
         return;
     };
-    if let Some(mut old) = file.replace(new) {
-        if let Err(e) = old.flush() {
-            c.write_failed("flush before reopen", &e);
+    let Some(mut old) = file.replace(new) else {
+        return;
+    };
+    if let Err(e) = old.flush() {
+        c.write_failed("flush before reopen", &e);
+        // into_parts: dropping the old BufWriter would try its file once
+        // more, uncounted
+        let (old_sink, left) = old.into_parts();
+        let left = left.unwrap_or_else(|p| p.into_inner());
+        if left.is_empty() {
+            return;
+        }
+        let Some(w) = file.as_mut() else { return };
+        let same_file = old_sink.file.is_some() && old_sink.file == w.get_ref().file;
+        let apart: &[u8] = if w.get_ref().cut && !same_file { b"\n" } else { b"" };
+        if let Err(e) = w
+            .write_all(apart)
+            .and_then(|()| w.write_all(&left))
+            .and_then(|()| w.flush())
+        {
+            c.write_failed("write carried bytes", &e);
         }
     }
 }
@@ -138,9 +244,7 @@ fn writer_loop(path: std::path::PathBuf, rx: mpsc::Receiver<WriterCmd>, c: Arc<C
         match file.as_mut() {
             Some(f) => {
                 for line in &batch {
-                    if let Err(e) = writeln!(f, "{line}") {
-                        c.write_failed("write", &e);
-                    }
+                    put(f, line, &c);
                 }
                 if let Err(e) = f.flush() {
                     c.write_failed("flush", &e);
@@ -317,5 +421,109 @@ mod tests {
         log.record_line("x".into());
         assert_eq!(log.stats_json()["enabled"], false);
         assert_eq!(log.stats_json()["dropped"], 0);
+    }
+
+    /// A sink that takes `budget` more bytes, then fails every write (a
+    /// disk that fills up); `None` takes everything.
+    #[derive(Clone, Default)]
+    struct Partial {
+        took: Arc<std::sync::Mutex<Vec<u8>>>,
+        budget: Arc<std::sync::Mutex<Option<usize>>>,
+    }
+
+    impl Write for Partial {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            let mut budget = self.budget.lock().unwrap();
+            let n = budget.map_or(b.len(), |left| left.min(b.len()));
+            if n == 0 && !b.is_empty() {
+                return Err(std::io::Error::other("disk full"));
+            }
+            if let Some(left) = budget.as_mut() {
+                *left -= n;
+            }
+            self.took.lock().unwrap().extend_from_slice(&b[..n]);
+            Ok(n)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Partial {
+        fn set(&self, budget: Option<usize>) {
+            *self.budget.lock().unwrap() = budget;
+        }
+        fn lines(&self) -> Vec<String> {
+            let took = String::from_utf8(self.took.lock().unwrap().clone()).unwrap();
+            took.lines().map(String::from).collect()
+        }
+    }
+
+    #[test]
+    fn a_line_cut_by_a_failed_write_does_not_take_the_next_one() {
+        let c = Counters::default();
+        let p = Partial::default();
+        let mut w = BufWriter::new(Sink::new(p.clone()));
+        // larger than the buffer: BufWriter hands it to the sink at once,
+        // which takes a prefix, then fails
+        let big = format!("{{\"big\":\"{}\"}}", "x".repeat(3 * w.capacity()));
+        p.set(Some(100));
+        put(&mut w, &big, &c);
+        p.set(None);
+        put(&mut w, "{\"next\":1}", &c);
+        w.flush().unwrap();
+        assert_eq!(p.lines(), [&big[..100], "{\"next\":1}"]);
+        assert_eq!(c.write_errors.load(Relaxed), 1);
+    }
+
+    #[test]
+    fn a_failed_write_adds_no_line_break_where_none_is_cut() {
+        let c = Counters::default();
+        // nothing of the line taken: dropped whole, no empty line
+        let p = Partial::default();
+        let mut w = BufWriter::new(Sink::new(p.clone()));
+        let big = "y".repeat(3 * w.capacity());
+        put(&mut w, "{\"a\":1}", &c);
+        w.flush().unwrap();
+        p.set(Some(0));
+        put(&mut w, &big, &c);
+        p.set(None);
+        put(&mut w, "{\"b\":2}", &c);
+        w.flush().unwrap();
+        assert_eq!(p.lines(), ["{\"a\":1}", "{\"b\":2}"]);
+        // a buffered line cut by a failed flush: the rest stays buffered
+        // and the next flush goes on with it
+        let p = Partial::default();
+        let mut w = BufWriter::new(Sink::new(p.clone()));
+        put(&mut w, "{\"c\":3}", &c);
+        p.set(Some(4));
+        assert!(w.flush().is_err());
+        p.set(None);
+        put(&mut w, "{\"d\":4}", &c);
+        w.flush().unwrap();
+        assert_eq!(p.lines(), ["{\"c\":3}", "{\"d\":4}"]);
+    }
+
+    #[test]
+    fn a_file_left_cut_gets_a_line_break_on_open() {
+        let dir = std::env::temp_dir().join(format!("pa-events-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("events.log");
+        std::fs::write(&path, "{\"a\":1}\n{\"cut").unwrap();
+        let log = EventLog::open(Some(path.to_str().unwrap()));
+        log.record_line("{\"b\":2}".into());
+        wait_for(&log, 1);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "{\"a\":1}\n{\"cut\n{\"b\":2}\n"
+        );
+        // a file that ends a line (or is empty) gets no extra break
+        let path2 = dir.join("whole.log");
+        std::fs::write(&path2, "{\"a\":1}\n").unwrap();
+        let log = EventLog::open(Some(path2.to_str().unwrap()));
+        log.record_line("{\"b\":2}".into());
+        wait_for(&log, 1);
+        assert_eq!(std::fs::read_to_string(&path2).unwrap(), "{\"a\":1}\n{\"b\":2}\n");
+        std::fs::remove_dir_all(dir).ok();
     }
 }
