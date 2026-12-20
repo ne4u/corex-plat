@@ -61,6 +61,9 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parent
 DEFAULT_REMOTE_PATH = "/opt/corex_manager"
 MANIFEST_FILENAME = ".deploy-manifest.json"
+# Must match the postgres image in docker-compose.yml and docker-swarm.yml.
+POSTGRES_IMAGE = "postgres:19-alpine"
+POSTGRES_MAJOR = "19"
 SSH_OPTS = [
     # accept-new: automatically accept and record new host keys on first
     # connection, but refuse to connect if a known key has changed (MITM
@@ -392,6 +395,43 @@ def _remote_docker(host: str, user: str, ssh_pass: str, sudo_prefix: str, remote
     else:
         command = f"cd {shlex.quote(remote_path)} && {joined}"
     return _ssh_cmd(host, user, command, ssh_pass)
+
+
+def _remote_legacy_postgres_unmigrated(
+    host: str, user: str, ssh_pass: str, sudo_prefix: str, remote_path: str
+) -> bool:
+    """Return True when DATA_DIR/postgres holds a pre-19 cluster with no migrated copy.
+
+    Deploying the PostgreSQL 19 stack over such a host would start an empty
+    cluster in DATA_DIR/postgresql and the API would initialize an empty schema.
+    The check reads through a container because cluster directories are mode
+    700 and owned by the image's postgres user.
+    """
+    probe = (
+        f"test -s /d/postgres/PG_VERSION && ! test -s /d/postgresql/{POSTGRES_MAJOR}/docker/PG_VERSION"
+    )
+    script = (
+        "set -a; [ -f .env ] && . ./.env; set +a; "
+        'D="${DATA_DIR:-./data}"; [ -d "$D/postgres" ] || exit 0; D=$(cd "$D" && pwd) || exit 0; '
+        f'docker run --rm --entrypoint sh -v "$D:/d:ro" {POSTGRES_IMAGE} -c {shlex.quote(probe)} '
+        "&& echo LEGACY_POSTGRES"
+    )
+    if sudo_prefix:
+        command = f"{sudo_prefix}bash -c {shlex.quote(f'cd {shlex.quote(remote_path)} && {script}')}"
+    else:
+        command = f"cd {shlex.quote(remote_path)} && {script}"
+    _, out = _ssh_capture(host, user, command, ssh_pass)
+    return "LEGACY_POSTGRES" in out
+
+
+def _print_postgres_migration_required() -> None:
+    print(
+        f"Error: the remote DATA_DIR/postgres holds a pre-{POSTGRES_MAJOR} PostgreSQL cluster that has not been\n"
+        f"  migrated to PostgreSQL {POSTGRES_MAJOR}. Deploying now would start an empty database.\n"
+        "  Migrate it first with the manual steps in deploy.md\n"
+        "  (\"PostgreSQL 16 to 19 upgrade\"), then re-run deploy.py.",
+        file=sys.stderr,
+    )
 
 
 def _remote_compose_services(
@@ -959,6 +999,10 @@ def _deploy_docker(args: argparse.Namespace) -> int:
     # ------------------------------------------------------------------
     # HA (High Availability) detection
     # ------------------------------------------------------------------
+    if _remote_legacy_postgres_unmigrated(host, user, ssh_password, sudo_prefix, remote_path):
+        _print_postgres_migration_required()
+        return 1
+
     ha_enabled = _detect_ha_enabled(host, user, ssh_password, remote_path)
     if ha_enabled:
         print("\nHA mode: ENABLED (using docker-compose.ha.yml override)")
@@ -1096,7 +1140,7 @@ def _deploy_docker(args: argparse.Namespace) -> int:
         f"cd {shlex.quote(remote_path)} && "
         f"set -a && . ./.env && set +a && "
         f"DATA_DIR=${{DATA_DIR:-./data}} && "
-        f"mkdir -p \"$DATA_DIR/angie\" \"$DATA_DIR/postgres\" "
+        f"mkdir -p \"$DATA_DIR/angie\" \"$DATA_DIR/postgresql\" "
         f"\"$DATA_DIR/valkey\" \"$DATA_DIR/certs\""
         + (f" {ha_dirs_cmd}" if ha_dirs_cmd else ""),
         ssh_password,
@@ -1271,6 +1315,10 @@ def _deploy_swarm(args: argparse.Namespace) -> int:
         return 1
     print("  Swarm is active.")
 
+    if _remote_legacy_postgres_unmigrated(host, user, ssh_password, sudo_prefix, remote_path):
+        _print_postgres_migration_required()
+        return 1
+
     # ------------------------------------------------------------------
     # HA detection
     # ------------------------------------------------------------------
@@ -1379,7 +1427,7 @@ def _deploy_swarm(args: argparse.Namespace) -> int:
         f"cd {shlex.quote(remote_path)} && "
         f"set -a && . ./.env && set +a && "
         f"DATA_DIR=${{DATA_DIR:-./data}} && "
-        f"mkdir -p \"$DATA_DIR/angie\" \"$DATA_DIR/postgres\" "
+        f"mkdir -p \"$DATA_DIR/angie\" \"$DATA_DIR/postgresql\" "
         f"\"$DATA_DIR/valkey\" \"$DATA_DIR/certs\""
         + (f" {ha_dirs_cmd}" if ha_dirs_cmd else ""),
         ssh_password,
