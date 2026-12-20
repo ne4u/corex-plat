@@ -312,17 +312,24 @@ def _rate_limits(db: Session) -> list[dict[str, Any]]:
 
 def _health_checks(db: Session) -> list[dict[str, Any]]:
     """Active-check targets — `option httpchk`/`http-check expect` +
-    per-server `check inter/rise/fall` parity. Prober state drives the
-    managed regen+reload (`server X down`) when probe state changes."""
+    per-server `check inter/rise/fall` parity. HTTP upstreams listed in
+    `upstream_control` receive live `peer-down`/`peer-up` CONTROL ops from
+    the prober without reloading Angie; stream{} TCP backends fall back to
+    `health_sync`."""
     from app.models.proxy import Backend
+    from app.services.angie import _safe_name, upstream_allows_peer_control
+
     out: list[dict[str, Any]] = []
     for b in db.query(Backend).filter(Backend.health_check_enabled.is_(True)).all():
+        upstream = _safe_name(b.name) if upstream_allows_peer_control(b) else None
         for srv in b.servers:
             if not srv.check:
                 continue
             out.append({
                 "backend": b.name,
                 "server_name": srv.name,
+                "upstream": upstream,
+                "peer": f"{srv.address}:{srv.port}" if upstream else None,
                 "address": srv.address,
                 "port": srv.check_port or srv.port or 80,
                 "method": b.health_check_method or "GET",
@@ -339,6 +346,12 @@ def _health_checks(db: Session) -> list[dict[str, Any]]:
                 "sni": srv.check_sni or None,
             })
     return out
+
+
+def _peer_control_upstreams(db: Session) -> list[str]:
+    from app.services.angie import peer_control_upstreams
+
+    return peer_control_upstreams(db)
 
 
 def _truthy(v: Any) -> bool:
@@ -784,6 +797,7 @@ def generate_bundle(db: Session, version: int | None = None) -> str:
         "resp_transform": _resp_transform(db),
         "page_protect": _page_protect(db),
         "health_checks": _health_checks(db),
+        "peer_control_upstreams": _peer_control_upstreams(db),
         "geoip_dbs": _geoip_dbs(),
         "error_pages": _error_pages(db),
         # Bearer token the debug listener requires. Seeding/clearing
