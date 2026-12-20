@@ -335,6 +335,7 @@ def get_xdp_status(db: Session) -> dict[str, Any]:
     settings = get_xdp_settings(db)
     return {
         "settings": settings,
+        "ports_user_configured": get_setting(db, _KEY("ports"), None) is not None,
         "realip_active": realip_active(db),
         "agent": agent,
         "preflight": preflight(agent),

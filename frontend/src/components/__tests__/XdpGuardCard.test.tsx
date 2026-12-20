@@ -45,6 +45,7 @@ const settings = {
 const readyStatus = (over: Record<string, unknown> = {}) => ({
   data: {
     settings,
+    ports_user_configured: false,
     realip_active: false,
     preflight: {
       ready: true,
@@ -117,6 +118,21 @@ describe('XdpGuardCard', () => {
     expect(select).toHaveValue('monitor')
   })
 
+  it('does not expand saved 80/443 when ports were already persisted', async () => {
+    h.status.mockResolvedValue(readyStatus({ ports_user_configured: true }))
+    h.listenerList.mockResolvedValue({
+      data: [
+        { name: 'http', bind_port: 80, enabled: true },
+        { name: 'https', bind_port: 443, enabled: true },
+        { name: 'alt', bind_port: 8443, enabled: true },
+      ],
+    })
+    render(<XdpGuardCard />)
+    const ports = await screen.findByRole('button', { name: 'Guarded TCP/UDP ports' })
+    await waitFor(() => expect(ports).toHaveTextContent('80, 443'))
+    expect(ports).not.toHaveTextContent('8443')
+  })
+
   it('auto-selects listener ports in the ports dropdown', async () => {
     h.status.mockResolvedValue(readyStatus())
     h.listenerList.mockResolvedValue({
@@ -133,8 +149,34 @@ describe('XdpGuardCard', () => {
     expect(screen.getByRole('checkbox', { name: /8443/ })).toBeChecked()
   })
 
+  it('keeps intentional 80/443 after save when extra listener ports exist', async () => {
+    h.status
+      .mockResolvedValueOnce(readyStatus())
+      .mockResolvedValue(readyStatus({ ports_user_configured: true }))
+    h.updateSettings.mockImplementation(async (d: Record<string, unknown>) => ({ data: d }))
+    h.listenerList.mockResolvedValue({
+      data: [
+        { name: 'http', bind_port: 80, enabled: true },
+        { name: 'https', bind_port: 443, enabled: true },
+        { name: 'alt', bind_port: 8443, enabled: true },
+      ],
+    })
+    render(<XdpGuardCard />)
+    const ports = await screen.findByRole('button', { name: 'Guarded TCP/UDP ports' })
+    await waitFor(() => expect(ports).toHaveTextContent('80, 443, 8443'))
+    await userEvent.click(ports)
+    await userEvent.click(screen.getByRole('checkbox', { name: /8443/ }))
+    await waitFor(() => expect(ports).toHaveTextContent('80, 443'))
+    await userEvent.click(screen.getByRole('button', { name: 'Save XDP settings' }))
+    await waitFor(() =>
+      expect(h.updateSettings).toHaveBeenCalledWith(expect.objectContaining({ ports: [80, 443] })),
+    )
+    await waitFor(() => expect(ports).toHaveTextContent('80, 443'))
+    expect(ports).not.toHaveTextContent('8443')
+  })
+
   it('saves selected listener ports and list names, and restarts the sidecar', async () => {
-    h.status.mockResolvedValue(readyStatus())
+    h.status.mockResolvedValue(readyStatus({ settings: { ...settings, ports: [443, 8443] }, ports_user_configured: true }))
     h.listenerList.mockResolvedValue({
       data: [
         { name: 'https', bind_port: 443, enabled: true },

@@ -48,6 +48,8 @@ interface AgentXdp {
 
 interface XdpStatus {
   settings: XdpSettings
+  /** False until the operator has saved XDP settings at least once. */
+  ports_user_configured?: boolean
   realip_active: boolean
   agent: AgentXdp | null
   preflight: { ready: boolean; checks: Check[] }
@@ -117,10 +119,11 @@ function samePorts(a: number[], b: number[]): boolean {
   return left.length === right.length && left.every((v, i) => v === right[i])
 }
 
-function autoSelectPorts(saved: number[], listenerPorts: number[]): number[] {
-  if (!listenerPorts.length) return saved
-  if (samePorts(saved, DEFAULT_PORTS)) return listenerPorts
-  return saved
+/** Expand legacy seeded [80, 443] to listener ports only before any XDP save. */
+function shouldMigrateLegacyPorts(saved: number[], listenerPorts: number[], portsUserConfigured: boolean): boolean {
+  if (portsUserConfigured || !listenerPorts.length) return false
+  if (!samePorts(saved, DEFAULT_PORTS)) return false
+  return !samePorts(saved, listenerPorts)
 }
 
 function Stat({ label, value, warn }: { label: string; value: string | number; warn?: boolean }) {
@@ -284,8 +287,10 @@ export default function XdpGuardCard() {
   useEffect(() => {
     if (!listenersLoaded || !status || portsDirty.current) return
     const listenerPorts = listenerPortGroups(listenerRows).map((g) => g.port)
-    const nextPorts = autoSelectPorts(status.settings.ports, listenerPorts)
-    setDraft((cur) => (cur && !samePorts(cur.ports, nextPorts) ? { ...cur, ports: nextPorts } : cur))
+    if (!shouldMigrateLegacyPorts(status.settings.ports, listenerPorts, status.ports_user_configured === true)) {
+      return
+    }
+    setDraft((cur) => (cur && !samePorts(cur.ports, listenerPorts) ? { ...cur, ports: listenerPorts } : cur))
   }, [listenersLoaded, listenerRows, status])
 
   if (!status || !draft) return null
