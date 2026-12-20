@@ -79,8 +79,13 @@ services:
         ]
       interval: 10s
       timeout: 5s
-      retries: 12
-      start_period: 20s
+      # Generous window: during full rebuilds the host is CPU-saturated and
+      # startup (cert generation + alembic migrations + uvicorn) can exceed
+      # two minutes. Once marked unhealthy, compose aborts dependents with
+      # "dependency api failed to start". Normal startups are unaffected —
+      # the first successful probe short-circuits the wait.
+      retries: 30
+      start_period: 60s
     restart: unless-stopped
     networks:
       - corex-net
