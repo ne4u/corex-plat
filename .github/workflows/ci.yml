@@ -44,7 +44,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v7
         with:
-          python-version: "3.14"
+          python-version: "3.15"
           cache: pip
           cache-dependency-path: |
             requirements.txt
@@ -127,7 +127,7 @@ jobs:
         if: matrix.workspace == 'mcp-gateway-rs'
         uses: actions/setup-python@v7
         with:
-          python-version: "3.14"
+          python-version: "3.15"
           cache: pip
 
       - name: Install Python crypto test dependencies
