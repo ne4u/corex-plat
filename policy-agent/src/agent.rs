@@ -284,7 +284,6 @@ pub(crate) struct RuntimeBundle {
     pub(crate) rate_limits: Vec<RuntimeRateLimit>,
     pub(crate) shared: Option<SharedState>,
     pub(crate) has_waf_bypass_rules: bool,
-    pub(crate) prober_handles: Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
 
 pub(crate) struct RuntimeRateLimit {
@@ -389,19 +388,11 @@ impl PolicyAgent {
             rate_limits,
             shared,
             has_waf_bypass_rules: has_waf_bypass,
-            prober_handles: Mutex::new(
-                crate::modules::prober::spawn(
-                    &bundle.health_checks,
-                    health.clone(),
-                    pushers.clone(),
-                )
-                .0,
-            ),
             raw: Arc::new(bundle),
         });
         rt.armor.spawn_jwks_warmup();
         bot_verifier.spawn_warmup(&rt.bots);
-        Ok(Self {
+        let agent = Self {
             bundle: ArcSwap::from(rt),
             bundle_hash: Mutex::new(None),
             reload_stats: ReloadStats::default(),
@@ -424,7 +415,9 @@ impl PolicyAgent {
             ),
             started_at: Instant::now(),
             xnap_stats: Mutex::new(None),
-        })
+        };
+        agent.restart_probers();
+        Ok(agent)
     }
 
     pub fn boot_id(&self) -> &str {
@@ -527,9 +520,12 @@ impl PolicyAgent {
         self.limits.sweep(Duration::from_secs(600));
         self.events.uids.sweep(Duration::from_secs(600));
         self.snapshot().page_protect.sweep();
-        for target in self.health.active_down_peers() {
-            crate::modules::prober::push_peer_down(&self.pushers, &target);
-        }
+        crate::modules::prober::refresh_down(&self.health, &self.pushers);
+    }
+
+    /// Run the live bundle's health checks, replacing any running probe set.
+    fn restart_probers(&self) {
+        crate::modules::prober::restart(&self.health, &self.pushers, || self.snapshot().raw.clone());
     }
 
     /// Push a CONTROL ban to every live engine conn — prunes senders
@@ -745,11 +741,6 @@ impl PolicyAgent {
         let feature_valkey = shared.as_ref().map(|s| s.client()).or_else(|| {
             crate::modules::state::ValkeyClient::feature_client_from_state_cfg(&bundle.state_store)
         });
-        let (prober_handles, mut lifted_peers) = crate::modules::prober::spawn(
-            &bundle.health_checks,
-            self.health.clone(),
-            self.pushers.clone(),
-        );
         let rt = Arc::new(RuntimeBundle {
             bots: crate::modules::verified_bots::CompiledBots::load(&bundle.verified_bots),
             leak_watch,
@@ -778,33 +769,15 @@ impl PolicyAgent {
             rate_limits,
             shared,
             has_waf_bypass_rules: has_waf_bypass,
-            prober_handles: Mutex::new(prober_handles),
             raw: Arc::new(bundle),
         });
         self.crowdsec.reconfigure(&rt.raw.crowdsec);
         rt.armor.spawn_jwks_warmup();
         self.bot_verifier.spawn_warmup(&rt.bots);
         drop(previous);
-        let current_raw = rt.raw.clone();
-        let old = self.bundle.swap(rt);
+        self.bundle.swap(rt);
         self.xdp.apply(xdp_applied);
-        for h in old.prober_handles.lock().unwrap().iter() {
-            h.abort(); // JoinHandle drop detaches — explicit abort required
-        }
-        lifted_peers.extend(self.health.retain_servers(&current_raw.health_checks));
-        let allowed_upstreams: std::collections::HashSet<&str> = current_raw
-            .peer_control_upstreams
-            .iter()
-            .map(String::as_str)
-            .collect();
-        for target in lifted_peers {
-            if allowed_upstreams.contains(target.upstream.as_str()) {
-                crate::modules::prober::push_peer_up(&self.pushers, &target);
-            }
-        }
-        for target in self.health.active_down_peers() {
-            crate::modules::prober::push_peer_down(&self.pushers, &target);
-        }
+        self.restart_probers();
         self.events.reopen();
         Ok(())
     }
@@ -1147,12 +1120,7 @@ impl AgentHandler for PolicyAgent {
         for (fp, ttl) in &ja4s {
             ctl.ban_ja4(fp, *ttl);
         }
-        for target in self.health.active_down_peers() {
-            ctl.peer_down(&target.upstream, &target.server, target.ttl);
-        }
-        let mut pushers = self.pushers.lock().unwrap();
-        pushers.retain(|p| !p.is_closed());
-        pushers.push(ctl.clone());
+        crate::modules::prober::register_sender(&self.health, &self.pushers, ctl);
     }
 
     /// Fast denies at NOTIFY time — the engine stops streaming the body

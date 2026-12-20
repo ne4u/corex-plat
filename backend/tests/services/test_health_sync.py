@@ -1,4 +1,5 @@
-"""Health-check transitions: HTTP uses runtime xngin peer-down/up (no reload); stream{} uses health_sync."""
+"""Health-check transitions: peer-controlled HTTP upstreams use runtime xngin
+peer-down/up (no reload); stream{} and other uncontrolled upstreams use health_sync."""
 
 from pathlib import Path
 
@@ -132,6 +133,53 @@ def test_apply_health_down_flags_never_sets_http_down_and_clears_legacy_http_dow
     # xngin peer-down/peer-up can own the server's state at runtime.
     patched = health_sync.apply_health_down_flags(legacy_http, [corex_http_check], {"corex/origin"})
     assert " down;" not in patched
+
+
+def test_apply_health_down_flags_marks_http_server_without_peer_control():
+    srv_http_check = {
+        "backend": "corex",
+        "server_name": "origin",
+        "upstream": None,
+        "peer": None,
+        "address": "10.1.1.16",
+        "port": 8080,
+    }
+
+    patched = health_sync.apply_health_down_flags(HTTP_APPLIED, [srv_http_check], {"corex/origin"})
+
+    assert "server 10.1.1.16:8080 max_conns=10000 max_fails=3 fail_timeout=30s down;" in patched
+    assert "server 10.1.1.17:8080;" in patched
+
+
+def test_sync_marks_failed_http_server_down_when_upstream_has_service_server(db, tmp_path, monkeypatch):
+    """`service=` upstreams are excluded from upstream_control, so health_sync must keep `down`."""
+    backend = make_backend(
+        db,
+        name="corex",
+        haproxy_options=[{"directive": "server", "value": "app.svc.local service=_http._tcp resolve"}],
+    )
+    make_server(db, backend.id, name="origin", address="10.1.1.16", port=8080)
+    db.flush()
+    assert angie.upstream_allows_peer_control(backend) is False
+    cfg = _isolate_angie_paths(tmp_path, monkeypatch)
+    _write_applied(cfg, HTTP_APPLIED)
+    _write_applied_bundle(db, tmp_path)
+    monkeypatch.setattr(health_sync, "validate_config_text", lambda text: (True, "ok"))
+    reloads: list[bool] = []
+    monkeypatch.setattr(
+        health_sync,
+        "reload_angie",
+        lambda reload_agent=True: reloads.append(reload_agent) or {"status": "ok", "message": "ok"},
+    )
+    monkeypatch.setattr(
+        health_sync,
+        "_agent_health_snapshot",
+        lambda: {"corex/origin": {"up": False}},
+    )
+
+    assert health_sync.sync_health_down_flags(db) is True
+    assert "server 10.1.1.16:8080 max_conns=10000 max_fails=3 fail_timeout=30s down;" in cfg.read_text()
+    assert reloads == [False]
 
 
 def test_apply_health_down_flags_clears_recovered_stream_server():

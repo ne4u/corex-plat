@@ -18,7 +18,8 @@
 //! HAProxy's `check-ssl` without `verify required` does the same.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use dashmap::DashMap;
@@ -28,7 +29,7 @@ use tokio::task::JoinHandle;
 use tracing::{info, warn};
 use xngin_rs::server::ControlSender;
 
-use crate::config::HealthCheckCfg;
+use crate::config::{HealthCheckCfg, PolicyBundle};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeerTarget {
@@ -72,9 +73,21 @@ impl Default for ServerHealth {
 #[derive(Default)]
 pub struct HealthRegistry {
     states: DashMap<String, ServerHealth>, // "backend/server_name"
+    /// Held across a health transition and the peer op it pushes, and
+    /// across every replay of DOWN marks: a replay taken from an older
+    /// state can then never reach a conn after a newer transition's op.
+    peer_lock: Mutex<()>,
+    /// Bumped when the probe set is replaced. A task of an older set
+    /// stops at its next transition, even one `abort` came too late for.
+    generation: AtomicU64,
+    handles: Mutex<Vec<JoinHandle<()>>>,
 }
 
 impl HealthRegistry {
+    fn peer_guard(&self) -> MutexGuard<'_, ()> {
+        self.peer_lock.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     pub fn snapshot(&self) -> HashMap<String, ServerHealth> {
         self.states.iter().map(|e| (e.key().clone(), e.value().clone())).collect()
     }
@@ -185,34 +198,72 @@ pub fn push_peer_up(pushers: &Mutex<Vec<ControlSender>>, target: &PeerTarget) {
         .retain(|s| s.peer_up(&target.upstream, &target.server));
 }
 
-/// Spawn one probe task per cfg; the caller aborts the returned handles
-/// on reload (dropped JoinHandles would detach, not cancel). Returns any
-/// displaced `PeerTarget`s from already-DOWN entries whose target changed.
-pub fn spawn(
-    cfgs: &[HealthCheckCfg],
-    registry: Arc<HealthRegistry>,
-    pushers: Arc<Mutex<Vec<ControlSender>>>,
-) -> (Vec<JoinHandle<()>>, Vec<PeerTarget>) {
-    let mut displaced = Vec::new();
-    let handles = cfgs
+/// Replace the running probe set with the checks of `current()`, read
+/// under the peer lock so concurrent reloads converge on the bundle that
+/// is live last. Old tasks are aborted and fenced by the generation bump;
+/// DOWN marks of removed or retargeted checks are lifted, and the
+/// remaining DOWN marks are re-sent.
+pub fn restart(
+    registry: &Arc<HealthRegistry>,
+    pushers: &Arc<Mutex<Vec<ControlSender>>>,
+    current: impl FnOnce() -> Arc<PolicyBundle>,
+) {
+    let _g = registry.peer_guard();
+    let bundle = current();
+    let gen = registry.generation.fetch_add(1, Ordering::Relaxed) + 1;
+    let mut handles = registry.handles.lock().unwrap_or_else(|e| e.into_inner());
+    for h in handles.drain(..) {
+        h.abort(); // JoinHandle drop detaches — explicit abort required
+    }
+    let mut lifted = registry.retain_servers(&bundle.health_checks);
+    for cfg in &bundle.health_checks {
+        lifted.extend(registry.seed_check(cfg));
+        let (cfg, registry, pushers) = (cfg.clone(), registry.clone(), pushers.clone());
+        handles.push(tokio::spawn(probe_loop(cfg, registry, pushers, gen)));
+    }
+    let allowed: HashSet<&str> = bundle
+        .peer_control_upstreams
         .iter()
-        .map(|cfg| {
-            if let Some(old) = registry.seed_check(cfg) {
-                displaced.push(old);
-            }
-            let cfg = cfg.clone();
-            let registry = registry.clone();
-            let pushers = pushers.clone();
-            tokio::spawn(async move { probe_loop(cfg, registry, pushers).await })
-        })
+        .map(String::as_str)
         .collect();
-    (handles, displaced)
+    for target in lifted.iter().filter(|t| allowed.contains(t.upstream.as_str())) {
+        push_peer_up(pushers, target);
+    }
+    for target in registry.active_down_peers() {
+        push_peer_down(pushers, &target);
+    }
+}
+
+/// Re-send every DOWN mark to all conns, extending it before its TTL.
+pub fn refresh_down(registry: &HealthRegistry, pushers: &Mutex<Vec<ControlSender>>) {
+    let _g = registry.peer_guard();
+    for target in registry.active_down_peers() {
+        push_peer_down(pushers, &target);
+    }
+}
+
+/// Replay the DOWN marks to a new engine conn, then register it, both
+/// under the peer lock: every later transition then reaches this conn
+/// after the replay.
+pub fn register_sender(
+    registry: &HealthRegistry,
+    pushers: &Mutex<Vec<ControlSender>>,
+    ctl: &ControlSender,
+) {
+    let _g = registry.peer_guard();
+    for target in registry.active_down_peers() {
+        ctl.peer_down(&target.upstream, &target.server, target.ttl);
+    }
+    let mut pushers = pushers.lock().unwrap();
+    pushers.retain(|p| !p.is_closed());
+    pushers.push(ctl.clone());
 }
 
 async fn probe_loop(
     cfg: HealthCheckCfg,
     registry: Arc<HealthRegistry>,
     pushers: Arc<Mutex<Vec<ControlSender>>>,
+    gen: u64,
 ) {
     let key = format!("{}/{}", cfg.backend, cfg.server_name);
     let mut interval = tokio::time::interval(Duration::from_secs(cfg.interval_secs.max(1)));
@@ -220,52 +271,71 @@ async fn probe_loop(
     loop {
         interval.tick().await;
         let result = probe_once(&cfg).await;
-        let rise = cfg.rise;
-        let fall = cfg.fall;
-        let mut peer_op: Option<PeerControlOp> = None;
-        let updated = registry.update_if_present(&key, |h| match result {
-            Ok(()) => {
-                h.consec_fail = 0;
-                h.consec_pass += 1;
-                h.last_error.clear();
-                if !h.up && h.consec_pass >= rise {
-                    h.up = true;
-                    h.last_change = now();
-                    info!("prober: {key} UP after {} passes", h.consec_pass);
-                    if let Some(target) = h.peer_target.clone() {
-                        peer_op = Some(PeerControlOp::Up(target));
-                    }
-                }
-            }
-            Err(e) => {
-                h.consec_pass = 0;
-                h.consec_fail += 1;
-                h.last_error = e;
-                if h.up && h.consec_fail >= fall {
-                    h.up = false;
-                    h.last_change = now();
-                    warn!("prober: {key} DOWN after {} fails ({})", h.consec_fail, h.last_error);
-                    if let Some(target) = h.peer_target.clone() {
-                        peer_op = Some(PeerControlOp::Down(target));
-                    }
-                } else if !h.up {
-                    // Refresh the mark before TTL expiry and restore `down` if
-                    // nginx's `resolve` re-created the peer since the last tick.
-                    if let Some(target) = h.peer_target.clone() {
-                        peer_op = Some(PeerControlOp::Down(target));
-                    }
-                }
-            }
-        });
-        if !updated {
+        if !apply_result(&cfg, &key, result, &registry, &pushers, gen) {
             return;
         }
-        match peer_op {
-            Some(PeerControlOp::Down(target)) => push_peer_down(&pushers, &target),
-            Some(PeerControlOp::Up(target)) => push_peer_up(&pushers, &target),
-            None => {}
-        }
     }
+}
+
+/// Record one probe result and push the peer op it calls for, under the
+/// peer lock. False when this task's probe set was replaced or its check
+/// removed.
+fn apply_result(
+    cfg: &HealthCheckCfg,
+    key: &str,
+    result: Result<(), String>,
+    registry: &HealthRegistry,
+    pushers: &Mutex<Vec<ControlSender>>,
+    gen: u64,
+) -> bool {
+    let _g = registry.peer_guard();
+    if registry.generation.load(Ordering::Relaxed) != gen {
+        return false;
+    }
+    let mut peer_op: Option<PeerControlOp> = None;
+    let updated = registry.update_if_present(key, |h| match result {
+        Ok(()) => {
+            h.consec_fail = 0;
+            h.consec_pass += 1;
+            h.last_error.clear();
+            if !h.up && h.consec_pass >= cfg.rise {
+                h.up = true;
+                h.last_change = now();
+                info!("prober: {key} UP after {} passes", h.consec_pass);
+                if let Some(target) = h.peer_target.clone() {
+                    peer_op = Some(PeerControlOp::Up(target));
+                }
+            }
+        }
+        Err(e) => {
+            h.consec_pass = 0;
+            h.consec_fail += 1;
+            h.last_error = e;
+            if h.up && h.consec_fail >= cfg.fall {
+                h.up = false;
+                h.last_change = now();
+                warn!("prober: {key} DOWN after {} fails ({})", h.consec_fail, h.last_error);
+                if let Some(target) = h.peer_target.clone() {
+                    peer_op = Some(PeerControlOp::Down(target));
+                }
+            } else if !h.up {
+                // Refresh the mark before TTL expiry and restore `down` if
+                // nginx's `resolve` re-created the peer since the last tick.
+                if let Some(target) = h.peer_target.clone() {
+                    peer_op = Some(PeerControlOp::Down(target));
+                }
+            }
+        }
+    });
+    if !updated {
+        return false;
+    }
+    match peer_op {
+        Some(PeerControlOp::Down(target)) => push_peer_down(pushers, &target),
+        Some(PeerControlOp::Up(target)) => push_peer_up(pushers, &target),
+        None => {}
+    }
+    true
 }
 
 fn now() -> u64 {
@@ -615,6 +685,29 @@ mod tests {
                 ttl: 60,
             }]
         );
+    }
+
+    #[test]
+    fn replaced_probe_set_cannot_mark_down() {
+        let reg = HealthRegistry::default();
+        let pushers = Mutex::new(Vec::new());
+        let c = HealthCheckCfg {
+            backend: "corex".into(),
+            server_name: "s1".into(),
+            upstream: Some("corex".into()),
+            peer: Some("10.0.0.5:8080".into()),
+            fall: 1,
+            ..Default::default()
+        };
+        reg.seed_check(&c);
+        reg.generation.store(2, Ordering::Relaxed);
+
+        assert!(!apply_result(&c, "corex/s1", Err("boom".into()), &reg, &pushers, 1));
+        assert!(reg.is_up("corex", "s1"));
+        assert!(reg.active_down_peers().is_empty());
+
+        assert!(apply_result(&c, "corex/s1", Err("boom".into()), &reg, &pushers, 2));
+        assert!(!reg.is_up("corex", "s1"));
     }
 
     #[tokio::test]

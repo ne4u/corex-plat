@@ -1,11 +1,13 @@
-"""Keep Angie stream{} upstream ``down`` flags aligned with policy-agent probes.
+"""Keep Angie upstream ``down`` flags aligned with policy-agent probes.
 
-HTTP upstreams in ``http{}`` are taken in and out of rotation at runtime via
-xngin ``peer-down`` / ``peer-up`` CONTROL ops without rewriting ``angie.conf``
-or reloading Angie (and must NOT carry config-level ``down``, which xngin
-treats as administratively down and refuses to lift). L4 TCP upstreams in
-``stream{}`` have no xngin group, so this watcher patches ``down`` flags inside
-``stream{}`` only (and clears any legacy runtime ``down`` left in ``http{}``).
+Upstreams listed under xngin ``upstream_control`` are taken in and out of
+rotation at runtime via ``peer-down`` / ``peer-up`` CONTROL ops without
+rewriting ``angie.conf`` or reloading Angie, and must NOT carry config-level
+``down``, which xngin treats as administratively down and refuses to lift.
+The applied bundle marks those checks with an ``upstream`` target. Every
+other probed upstream (TCP ``stream{}`` backends, and HTTP backends xngin
+cannot control, such as ``service=`` discovery) still gets ``down`` patched
+here, followed by a reload.
 """
 
 from __future__ import annotations
@@ -42,7 +44,6 @@ _thread: threading.Thread | None = None
 _reload_pending = False
 
 _UPSTREAM_START = re.compile(r"(?m)^(?P<indent>[ \t]*)upstream\s+(?P<name>\S+)\s*\{")
-_STREAM_START = re.compile(r"(?m)^[ \t]*stream\s*\{")
 
 
 def _server_tokens(line: str) -> tuple[str, list[str], str] | None:
@@ -146,27 +147,16 @@ def _patch_upstream_block(block: str, checks: list[dict[str, Any]], down_keys: s
     return "".join(lines)
 
 
-def _stream_spans(config: str) -> list[tuple[int, int]]:
-    spans: list[tuple[int, int]] = []
-    for match in _STREAM_START.finditer(config):
-        depth = 0
-        for index in range(match.end() - 1, len(config)):
-            char = config[index]
-            if char == "{":
-                depth += 1
-            elif char == "}":
-                depth -= 1
-                if depth == 0:
-                    spans.append((match.start(), index + 1))
-                    break
-    return spans
+def _peer_controlled(check: dict[str, Any]) -> bool:
+    return bool(check.get("upstream"))
 
 
 def apply_health_down_flags(config: str, checks: list[dict[str, Any]], down_keys: set[str]) -> str:
-    """Return ``config`` with ``stream{}`` probed servers' ``down`` flags matching ``down_keys``.
+    """Return ``config`` with probed servers' ``down`` flags matching ``down_keys``.
 
-    ``http{}`` upstreams use xngin ``peer-down``/``peer-up`` at runtime, so
-    their config-level ``down`` flags are always cleared (never set).
+    Upstreams whose checks carry an ``upstream`` peer-control target use
+    xngin ``peer-down``/``peer-up`` at runtime, so their config-level
+    ``down`` flags are always cleared (never set).
     ``checks`` must be the applied policy-agent health_checks, not pending
     database rows. Probe keys are ``backend/server_name`` from that bundle.
     """
@@ -176,7 +166,6 @@ def apply_health_down_flags(config: str, checks: list[dict[str, Any]], down_keys
         if not backend or not check.get("server_name"):
             continue
         by_upstream.setdefault(_safe_name(backend), []).append(check)
-    stream_ranges = _stream_spans(config)
     pieces: list[str] = []
     cursor = 0
     for name, start, end in _upstream_spans(config):
@@ -184,8 +173,8 @@ def apply_health_down_flags(config: str, checks: list[dict[str, Any]], down_keys
         block = config[start:end]
         upstream_checks = by_upstream.get(name)
         if upstream_checks:
-            in_stream = any(s_start <= start and end <= s_end for s_start, s_end in stream_ranges)
-            effective_down = down_keys if in_stream else set()
+            peer_controlled = any(_peer_controlled(check) for check in upstream_checks)
+            effective_down = set() if peer_controlled else down_keys
             block = _patch_upstream_block(block, upstream_checks, effective_down)
         pieces.append(block)
         cursor = end
@@ -226,15 +215,20 @@ def _atomic_write(path: Path, text: str) -> None:
 
 
 def sync_health_down_flags(db: Session) -> bool:
-    """Patch applied Angie config when stream{} probe state disagrees with ``down`` flags.
+    """Patch applied Angie config when non-peer-controlled probe state disagrees with ``down`` flags.
 
     Returns True when the applied config or dataplane was updated.
     """
     global _reload_pending
 
+    checks = _read_applied_health_checks()
+    if checks is None:
+        return False
     if not _reload_pending:
         preview = _read_applied_config()
-        if not preview or (not _stream_spans(preview) and " down;" not in preview):
+        if not preview:
+            return False
+        if all(_peer_controlled(check) for check in checks) and " down;" not in preview:
             return False
 
     snapshot = _agent_health_snapshot()
@@ -242,9 +236,6 @@ def sync_health_down_flags(db: Session) -> bool:
         return False
 
     down_keys = _down_servers_from_snapshot(snapshot)
-    checks = _read_applied_health_checks()
-    if checks is None:
-        return False
     changed = False
 
     with _config_write_locked():
