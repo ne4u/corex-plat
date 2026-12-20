@@ -28,6 +28,16 @@ IMAGE_REGISTRY="${COREX_IMAGE_REGISTRY:-ghcr.io/ne4u}"
 IMAGE_REGISTRY="${IMAGE_REGISTRY%/}"
 PREBUILT_IMAGE_NAMES=(corex-plat-api corex-plat-angie corex-plat-policy-agent corex-plat-frontend corex-plat-mcp-gateway-rs corex-plat-mcp-server)
 KEEP_RELEASES=5
+# Must match the postgres image in docker-compose.yml and docker-swarm.yml.
+POSTGRES_IMAGE="postgres:19-alpine"
+POSTGRES_MAJOR="${POSTGRES_IMAGE#postgres:}"
+POSTGRES_MAJOR="${POSTGRES_MAJOR%%-*}"
+# Written to $DATA_DIR/postgresql once a restore has finished; initdb writes
+# PG_VERSION long before that, so PG_VERSION alone does not mean migrated.
+POSTGRES_MIGRATION_MARKER=".corex-pg${POSTGRES_MAJOR}-migrated"
+PG_MIGRATION_CONTAINER=""
+PG_MIGRATION_NEW_MOUNT=""
+BACKUP_DIR=""
 SKIP_BUILD=0
 BUILD_LOCAL=0
 NO_CACHE=0
@@ -618,7 +628,7 @@ normalize_data_dir() {
     if [ "$current" != "$target" ]; then
         set_env DATA_DIR "$target" "$env_file"
     fi
-    mkdir -p "$target" "$target/angie" "$target/certs" "$target/postgres" "$target/valkey" \
+    mkdir -p "$target" "$target/angie" "$target/certs" "$target/postgresql" "$target/valkey" \
         || die "unable to create persistent data directories under $target"
 }
 
@@ -664,6 +674,7 @@ perform_backup() {
 
     backup_dir="$INSTALL_DIR/backups/$(date -u +%Y%m%d%H%M%S)"
     mkdir -p "$backup_dir" || die "unable to create backup directory $backup_dir"
+    BACKUP_DIR="$backup_dir"
     cp "$INSTALL_DIR/.env" "$backup_dir/.env" 2>/dev/null || true
     [ ! -f "$INSTALL_DIR/$STATE_FILENAME" ] || cp "$INSTALL_DIR/$STATE_FILENAME" "$backup_dir/$STATE_FILENAME"
 
@@ -698,6 +709,207 @@ perform_backup() {
             warn "no local postgres Swarm task found; skipping database dump"
         fi
     fi
+}
+
+# Print the PG_VERSION of the cluster in DIR, or nothing when DIR holds none.
+# Cluster directories are mode 700 and owned by the image's postgres user, so
+# a non-root installer falls back to reading the file through a container.
+postgres_data_version() {
+    local dir="$1"
+    [ -d "$dir" ] || return 0
+    if [ -r "$dir/PG_VERSION" ]; then
+        tr -d '[:space:]' <"$dir/PG_VERSION"
+    elif [ ! -x "$dir" ] || [ -e "$dir/PG_VERSION" ]; then
+        docker run --rm --entrypoint cat -v "$dir:/pgdata:ro" "$POSTGRES_IMAGE" /pgdata/PG_VERSION 2>/dev/null \
+            | tr -d '[:space:]' || true
+    fi
+}
+
+# A container must not keep the legacy cluster open while a temporary server
+# reads it: separate PID/IPC namespaces defeat PostgreSQL's postmaster.pid lock.
+postgres_dir_in_use() {
+    local dir="$1" ids sources
+    ids=$(docker ps -q 2>/dev/null || true)
+    [ -n "$ids" ] || return 1
+    # shellcheck disable=SC2086
+    sources=$(docker inspect --format '{{range .Mounts}}{{println .Source}}{{end}}' $ids 2>/dev/null || true)
+    grep -Fxq -- "$dir" <<<"$sources"
+}
+
+pg_migration_wait_ready() {
+    local name="$1" attempt=0
+    while [ "$attempt" -lt 90 ]; do
+        # TCP, not the socket: during first init the entrypoint runs a
+        # socket-only temporary server that would look ready too early.
+        if docker exec "$name" pg_isready -q -h 127.0.0.1 >/dev/null 2>&1; then
+            return 0
+        fi
+        if [ "$(docker inspect --format '{{.State.Running}}' "$name" 2>/dev/null)" = "false" ]; then
+            docker logs --tail 50 "$name" >&2 2>&1 || true
+            return 1
+        fi
+        attempt=$((attempt + 1))
+        sleep 2
+    done
+    return 1
+}
+
+pg_migration_stop_container() {
+    [ -n "$PG_MIGRATION_CONTAINER" ] || return 0
+    docker stop -t 120 "$PG_MIGRATION_CONTAINER" >/dev/null && docker rm "$PG_MIGRATION_CONTAINER" >/dev/null \
+        || return 1
+    PG_MIGRATION_CONTAINER=""
+}
+
+# Runs from the EXIT trap so a failed migration never leaves a temporary
+# server running or a half-restored cluster that the next start would trust.
+pg_migration_cleanup() {
+    if [ -n "$PG_MIGRATION_CONTAINER" ]; then
+        docker rm -f "$PG_MIGRATION_CONTAINER" >/dev/null 2>&1 || true
+        PG_MIGRATION_CONTAINER=""
+    fi
+    if [ -n "$PG_MIGRATION_NEW_MOUNT" ]; then
+        pg_migration_remove_new_cluster "$PG_MIGRATION_NEW_MOUNT" \
+            || warn "unable to remove incomplete PostgreSQL $POSTGRES_MAJOR cluster at $PG_MIGRATION_NEW_MOUNT/$POSTGRES_MAJOR; delete it before retrying"
+        PG_MIGRATION_NEW_MOUNT=""
+    fi
+}
+
+# The cluster files are owned by the image's postgres user, so remove them
+# from inside a container.
+pg_migration_remove_new_cluster() {
+    docker run --rm --entrypoint rm -v "$1:/var/lib/postgresql" "$POSTGRES_IMAGE" \
+        -rf "/var/lib/postgresql/$POSTGRES_MAJOR" >/dev/null 2>&1
+}
+
+pg_migration_fail() {
+    local previous_commit
+    previous_commit=$(state_get COMMIT "$INSTALL_DIR/$STATE_FILENAME")
+    printf 'Error: %s\n' "$1" >&2
+    printf 'The previous PostgreSQL data directory was not modified and coreX services are stopped.\n' >&2
+    printf 'Fix the cause and rerun the update, or restore the previous release with:\n' >&2
+    printf '  %s update --ref %s\n' "$INSTALL_DIR/corex-install.sh" "${previous_commit:-<previous commit>}" >&2
+    exit 1
+}
+
+pg_migration_stop_stack() {
+    local project_dir stacks
+    if [ "$TARGET" = "compose" ]; then
+        project_dir=$(current_project_dir)
+        [ -n "$project_dir" ] || return 0
+        log "Stopping Docker Compose services..."
+        compose_env "$project_dir" stop || pg_migration_fail "docker compose stop failed"
+    else
+        stacks=$(docker stack ls --format '{{.Name}}' 2>/dev/null || true)
+        grep -Fxq -- "$STACK_NAME" <<<"$stacks" || return 0
+        log "Removing Swarm stack '$STACK_NAME' for the database migration..."
+        docker stack rm "$STACK_NAME" >/dev/null || pg_migration_fail "docker stack rm failed"
+        swarm_wait_removed || pg_migration_fail "timed out waiting for Swarm stack '$STACK_NAME' to stop"
+    fi
+}
+
+# Without local legacy data, a Swarm postgres service still on an older image
+# means its data lives on another node; deploying would start an empty cluster.
+swarm_assert_postgres_data_local() {
+    local data_dir="$1" image
+    [ "$TARGET" = "swarm" ] || return 0
+    image=$(docker service inspect --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}' "${STACK_NAME}_postgres" 2>/dev/null || true)
+    [ -n "$image" ] || return 0
+    case "$image" in
+        "$POSTGRES_IMAGE"|"$POSTGRES_IMAGE"@*) return 0 ;;
+    esac
+    die "Swarm service ${STACK_NAME}_postgres runs $image, but no PostgreSQL data was found in $data_dir/postgres on this node; migrate it manually as described in deploy.md before updating"
+}
+
+# PostgreSQL cannot open a data directory from an older major version. Move
+# the legacy cluster in $DATA_DIR/postgres into a fresh $POSTGRES_MAJOR cluster
+# in $DATA_DIR/postgresql with a logical dump and restore, leaving the legacy
+# directory untouched for rollback.
+migrate_postgres_major() {
+    local data_dir legacy_dir new_mount marker legacy_version new_version dump_file db user password
+    data_dir=$(resolve_data_dir_path "$(env_get DATA_DIR "$INSTALL_DIR/.env")")
+    legacy_dir="$data_dir/postgres"
+    new_mount="$data_dir/postgresql"
+    marker="$new_mount/$POSTGRES_MIGRATION_MARKER"
+
+    new_version=$(postgres_data_version "$new_mount/$POSTGRES_MAJOR/docker")
+    legacy_version=$(postgres_data_version "$legacy_dir")
+    if [ -z "$legacy_version" ]; then
+        [ -n "$new_version" ] || swarm_assert_postgres_data_local "$data_dir"
+        return 0
+    fi
+    [ ! -e "$marker" ] || return 0
+
+    [ "$SKIP_BACKUP" -eq 0 ] \
+        || die "PostgreSQL $legacy_version data in $legacy_dir must be migrated to PostgreSQL $POSTGRES_MAJOR with a database dump; rerun without --skip-backup"
+    require_cmd gzip
+
+    db=$(env_get POSTGRES_DB "$INSTALL_DIR/.env")
+    user=$(env_get POSTGRES_USER "$INSTALL_DIR/.env")
+    password=$(env_get POSTGRES_PASSWORD "$INSTALL_DIR/.env")
+    db=${db:-haproxy_manager}
+    user=${user:-haproxy}
+    password=${password:-haproxy}
+
+    if [ -z "$BACKUP_DIR" ]; then
+        BACKUP_DIR="$INSTALL_DIR/backups/$(date -u +%Y%m%d%H%M%S)"
+        mkdir -p "$BACKUP_DIR" || die "unable to create backup directory $BACKUP_DIR"
+    fi
+    dump_file="$BACKUP_DIR/postgres-${legacy_version}-to-${POSTGRES_MAJOR}.sql.gz"
+
+    log "Migrating PostgreSQL $legacy_version data to PostgreSQL $POSTGRES_MAJOR; coreX will be offline until the update finishes."
+    pg_migration_stop_stack
+    if postgres_dir_in_use "$legacy_dir"; then
+        pg_migration_fail "a running container still mounts $legacy_dir; stop it and rerun the update"
+    fi
+    if [ -n "$new_version" ]; then
+        if postgres_dir_in_use "$new_mount"; then
+            pg_migration_fail "a running container still mounts $new_mount; stop it and rerun the update"
+        fi
+        warn "discarding the incomplete PostgreSQL $POSTGRES_MAJOR cluster an interrupted migration left in $new_mount/$POSTGRES_MAJOR"
+        pg_migration_remove_new_cluster "$new_mount" \
+            || pg_migration_fail "unable to remove the incomplete PostgreSQL $POSTGRES_MAJOR cluster in $new_mount/$POSTGRES_MAJOR"
+    fi
+
+    PG_MIGRATION_CONTAINER="corex-pg-migrate-$$"
+    docker rm -f "$PG_MIGRATION_CONTAINER" >/dev/null 2>&1 || true
+    log "Starting temporary PostgreSQL $legacy_version server on $legacy_dir..."
+    docker run -d --name "$PG_MIGRATION_CONTAINER" --network none \
+        -v "$legacy_dir:/var/lib/postgresql/data" "postgres:${legacy_version}-alpine" >/dev/null \
+        || pg_migration_fail "unable to start a temporary postgres:${legacy_version}-alpine container"
+    pg_migration_wait_ready "$PG_MIGRATION_CONTAINER" \
+        || pg_migration_fail "temporary PostgreSQL $legacy_version server did not become ready"
+
+    log "Dumping database $db to $dump_file..."
+    (umask 077 && : >"$dump_file") || pg_migration_fail "unable to create $dump_file"
+    docker exec "$PG_MIGRATION_CONTAINER" pg_dump -U "$user" -d "$db" | gzip >"$dump_file" \
+        || pg_migration_fail "pg_dump of $db failed"
+    pg_migration_stop_container \
+        || pg_migration_fail "unable to stop the temporary PostgreSQL $legacy_version server"
+
+    mkdir -p "$new_mount" || pg_migration_fail "unable to create $new_mount"
+    PG_MIGRATION_NEW_MOUNT="$new_mount"
+    PG_MIGRATION_CONTAINER="corex-pg-migrate-$$"
+    log "Initializing PostgreSQL $POSTGRES_MAJOR cluster in $new_mount/$POSTGRES_MAJOR/docker..."
+    env POSTGRES_DB="$db" POSTGRES_USER="$user" POSTGRES_PASSWORD="$password" \
+        docker run -d --name "$PG_MIGRATION_CONTAINER" --network none \
+        -e POSTGRES_DB -e POSTGRES_USER -e POSTGRES_PASSWORD \
+        -v "$new_mount:/var/lib/postgresql" "$POSTGRES_IMAGE" >/dev/null \
+        || pg_migration_fail "unable to start a temporary $POSTGRES_IMAGE container"
+    pg_migration_wait_ready "$PG_MIGRATION_CONTAINER" \
+        || pg_migration_fail "temporary PostgreSQL $POSTGRES_MAJOR server did not become ready"
+
+    log "Restoring database $db into PostgreSQL $POSTGRES_MAJOR..."
+    gzip -dc "$dump_file" | docker exec -i "$PG_MIGRATION_CONTAINER" psql -X -q -v ON_ERROR_STOP=1 -U "$user" -d "$db" >/dev/null \
+        || pg_migration_fail "restoring $dump_file into PostgreSQL $POSTGRES_MAJOR failed"
+    pg_migration_stop_container \
+        || pg_migration_fail "unable to stop the temporary PostgreSQL $POSTGRES_MAJOR server"
+    printf 'from=%s at=%s\n' "$legacy_version" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$marker" \
+        || pg_migration_fail "unable to write $marker"
+    PG_MIGRATION_NEW_MOUNT=""
+
+    log "PostgreSQL $POSTGRES_MAJOR migration complete. The PostgreSQL $legacy_version cluster remains in $legacy_dir;"
+    log "delete it once the upgraded deployment is verified (it is needed to roll back to an earlier release)."
 }
 
 # Run docker compose in the given project directory with the image registry
@@ -1236,6 +1448,7 @@ cleanup() {
     if [ -n "${EXTRACT_TMP_DIR:-}" ] && [ -d "${EXTRACT_TMP_DIR:-}" ]; then
         rm -rf "$EXTRACT_TMP_DIR"
     fi
+    pg_migration_cleanup
 }
 trap cleanup EXIT
 
@@ -1433,6 +1646,7 @@ main() {
             swarm_validate_image_distribution
             swarm_build_images
         fi
+        migrate_postgres_major
     fi
 
     switch_current

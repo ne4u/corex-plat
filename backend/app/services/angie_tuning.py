@@ -172,6 +172,12 @@ MAIN_KNOBS: tuple[Knob, ...] = (
     Knob("worker_shutdown_timeout", None, "duration"),
 )
 
+# Per-worker fd limit. Unset derives from worker_connections (see
+# worker_rlimit_nofile) — rendered by its own helper, not render_knobs.
+WORKER_RLIMIT_NOFILE = Knob("worker_rlimit_nofile", None, "int")
+# fs.nr_open default — setrlimit(RLIMIT_NOFILE) above it fails even as root.
+_NR_OPEN_DEFAULT = 1_048_576
+
 # ---- stream{} ------------------------------------------------------------
 STREAM_KNOBS: tuple[Knob, ...] = (
     Knob("proxy_connect_timeout", "5s", "duration"),
@@ -192,6 +198,7 @@ ALL_KNOBS: tuple[Knob, ...] = (
     ACCESS_LOG_BUFFER,
     ACCESS_LOG_FLUSH,
     *MAIN_KNOBS,
+    WORKER_RLIMIT_NOFILE,
     *STREAM_KNOBS,
 )
 KNOBS_BY_KEY: dict[str, Knob] = {k.key: k for k in ALL_KNOBS}
@@ -241,6 +248,10 @@ def deployment_default(key: str) -> str:
         from app.core.config import get_settings
 
         return str(get_settings().ANGIE_LISTEN_BACKLOG) if env is None else env
+    if key == WORKER_RLIMIT_NOFILE.key and env is None:
+        from app.core.config import get_settings
+
+        return derived_worker_rlimit_nofile(get_settings().ANGIE_MAXCONN)
     if env is not None:
         return env
     if key in FLAG_KEYS:
@@ -281,6 +292,38 @@ def knob_value(db: Session | None, knob: Knob, override: Any = _UNSET) -> str | 
     else:
         raw = override
     return _resolve(knob, raw)
+
+
+def derived_worker_rlimit_nofile(worker_connections: int) -> str:
+    """Two fds per connection slot: worker_connections counts client and
+    upstream sockets, the rest covers cache/static files and logs."""
+    return str(min(2 * max(1, int(worker_connections)), _NR_OPEN_DEFAULT))
+
+
+def worker_rlimit_nofile(db: Session | None, worker_connections: int) -> str | None:
+    """Resolved `worker_rlimit_nofile`, or None when the operator opted out.
+
+    Container fd limits differ per runtime (compose sets 262144; k8s
+    inherits the runtime default, often a 1024 soft limit), so the
+    directive is always emitted unless explicitly set to "". Workers set
+    soft and hard to this value, so it must fit under the container's
+    hard limit — above it setrlimit fails (alert, not fatal) and workers
+    keep the old soft limit.
+    """
+    raw = _get(db, WORKER_RLIMIT_NOFILE.key, None)
+    if raw is None:
+        return derived_worker_rlimit_nofile(worker_connections)
+    raw = str(raw).strip()
+    if raw == "":
+        return None
+    cleaned = _valid(WORKER_RLIMIT_NOFILE.kind, raw)
+    if cleaned is not None and int(cleaned) <= _NR_OPEN_DEFAULT:
+        return cleaned
+    logger.warning(
+        "Ignoring invalid setting %s=%r (expected 1..%d); deriving from worker_connections",
+        WORKER_RLIMIT_NOFILE.key, raw, _NR_OPEN_DEFAULT,
+    )
+    return derived_worker_rlimit_nofile(worker_connections)
 
 
 def render_knobs(
@@ -445,6 +488,10 @@ def validate_setting_value(key: str, value: str) -> str | None:
         if value.isdigit() and int(value) <= 1_048_576:
             return None
         return f"{key} must be a whole number from 0 to 1048576."
+    if key == WORKER_RLIMIT_NOFILE.key:
+        if value.isdigit() and 0 < int(value) <= _NR_OPEN_DEFAULT:
+            return None
+        return f"{key} must be a whole number from 1 to {_NR_OPEN_DEFAULT}."
     knob = KNOBS_BY_KEY.get(key)
     if knob is None:
         return f"{key} is not an Angie tuning setting."

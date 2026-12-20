@@ -128,6 +128,50 @@ def test_settings_override_defaults(db):
     assert "worker_shutdown_timeout  30s;" in main
 
 
+def _main(cfg: str) -> str:
+    return cfg[: cfg.index("events {")]
+
+
+def test_worker_rlimit_nofile_derives_from_worker_connections(db, monkeypatch):
+    _web_listener(db)
+    monkeypatch.setattr(angie.settings, "ANGIE_MAXCONN", 100000)
+
+    assert "worker_rlimit_nofile  200000;" in _main(angie.generate_config(db))
+    assert angie_tuning.deployment_default("angie_worker_rlimit_nofile") == "200000"
+
+
+def test_worker_rlimit_nofile_caps_at_nr_open(db, monkeypatch):
+    _web_listener(db)
+    monkeypatch.setattr(angie.settings, "ANGIE_MAXCONN", 900000)
+
+    assert "worker_rlimit_nofile  1048576;" in _main(angie.generate_config(db))
+
+
+def test_worker_rlimit_nofile_override_env_and_opt_out(db, monkeypatch):
+    _web_listener(db)
+    monkeypatch.setenv("ANGIE_WORKER_RLIMIT_NOFILE", "65536")
+    assert "worker_rlimit_nofile  65536;" in _main(angie.generate_config(db))
+
+    set_setting(db, "angie_worker_rlimit_nofile", "300000")
+    assert "worker_rlimit_nofile  300000;" in _main(angie.generate_config(db))
+
+    set_setting(db, "angie_worker_rlimit_nofile", "")
+    assert "worker_rlimit_nofile" not in angie.generate_config(db)
+
+
+def test_worker_rlimit_nofile_invalid_falls_back_to_derived(db, monkeypatch):
+    _web_listener(db)
+    monkeypatch.setattr(angie.settings, "ANGIE_MAXCONN", 1000)
+    set_setting(db, "angie_worker_rlimit_nofile", "4096; user root")
+
+    cfg = angie.generate_config(db)
+
+    assert "worker_rlimit_nofile  2000;" in _main(cfg)
+    assert "user root" not in cfg
+    assert angie_tuning.validate_setting_value("angie_worker_rlimit_nofile", "2000000")
+    assert angie_tuning.validate_setting_value("angie_worker_rlimit_nofile", "200000") is None
+
+
 def test_empty_setting_omits_directive(db):
     _web_listener(db)
     set_setting(db, "angie_client_body_timeout", "")
