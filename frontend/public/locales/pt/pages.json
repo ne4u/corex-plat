@@ -611,6 +611,17 @@
         "proxyBusyBuffersSize": "Deixe vazio para calcular um valor válido a partir das duas configurações acima.",
         "omitted": "Esta diretiva está omitida no momento (salva em branco). Informe um valor ou use Restaurar padrões para recuperá-la."
       },
+      "tooltips": {
+        "proxyConnectTimeout": "Tempo que o Angie espera para abrir uma conexão com o backend. O padrão é 5s.",
+        "proxyReadTimeout": "Tempo que o Angie espera entre duas leituras sucessivas do backend. O padrão é 60s.",
+        "proxySendTimeout": "Tempo que o Angie espera entre duas escritas sucessivas no backend. O padrão é 60s.",
+        "clientHeaderTimeout": "Tempo que o Angie espera o cliente enviar o cabeçalho completo da requisição. O padrão é 10s.",
+        "clientBodyTimeout": "Tempo que o Angie espera entre leituras sucessivas do corpo da requisição do cliente. O padrão é 30s.",
+        "sendTimeout": "Tempo que o Angie espera entre escritas sucessivas da resposta para o cliente. O padrão é 60s.",
+        "keepaliveRequests": "Número máximo de requisições atendidas em uma conexão keepalive do cliente antes de fechá-la. O padrão é 1000.",
+        "largeClientHeaderBuffers": "Quantidade e tamanho dos buffers para cabeçalhos grandes de requisição do cliente, por exemplo 4 16k.",
+        "proxyBuffers": "Quantidade e tamanho dos buffers usados para ler a resposta do backend, por exemplo 8 16k."
+      },
       "errors": {
         "invalidDuration": "Informe uma duração como 500ms, 30s ou 5m.",
         "invalidSize": "Informe um tamanho como 16k ou 1m.",
@@ -1893,7 +1904,6 @@
       "logStderr": "Logar STDERR",
       "keepConnectionOpen": "Manter Conexão Aberta",
       "connectionMultiplexing": "Multiplexação de Conexão",
-      "unsupportedLegacyNotice": "Logging de stderr FastCGI, multiplexação de conexões e max requests não têm equivalente no Angie e estão ocultos. Novas gravações não padrão são rejeitadas; valores legados inalterados permanecem legíveis, mas sem efeito.",
       "save": "Salvar"
     },
     "params": {

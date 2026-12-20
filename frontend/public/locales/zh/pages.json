@@ -611,6 +611,17 @@
         "proxyBusyBuffersSize": "留空则根据上面两项设置自动推算有效值。",
         "omitted": "该指令当前被省略（以空值保存）。请输入一个值，或使用“恢复默认值”将其恢复。"
       },
+      "tooltips": {
+        "proxyConnectTimeout": "Angie 等待与后端建立连接的时间。默认值为 5s。",
+        "proxyReadTimeout": "Angie 在两次连续从后端读取之间等待的时间。默认值为 60s。",
+        "proxySendTimeout": "Angie 在两次连续向后端写入之间等待的时间。默认值为 60s。",
+        "clientHeaderTimeout": "Angie 等待客户端发送完整请求头的时间。默认值为 10s。",
+        "clientBodyTimeout": "Angie 在两次连续读取客户端请求体之间等待的时间。默认值为 30s。",
+        "sendTimeout": "Angie 在两次连续向客户端写入响应之间等待的时间。默认值为 60s。",
+        "keepaliveRequests": "单个客户端 keepalive 连接在关闭前可处理的最大请求数。默认值为 1000。",
+        "largeClientHeaderBuffers": "用于大型客户端请求头的缓冲区数量和大小，例如 4 16k。",
+        "proxyBuffers": "用于读取后端响应的缓冲区数量和大小，例如 8 16k。"
+      },
       "errors": {
         "invalidDuration": "请输入时长，例如 500ms、30s 或 5m。",
         "invalidSize": "请输入大小，例如 16k 或 1m。",
@@ -1893,7 +1904,6 @@
       "logStderr": "记录STDERR",
       "keepConnectionOpen": "保持连接打开",
       "connectionMultiplexing": "连接多路复用",
-      "unsupportedLegacyNotice": "FastCGI stderr 日志、连接多路复用和最大请求数没有 Angie 等效项，并已隐藏。新的非默认写入会被拒绝；未更改的旧值仍可读但无效。",
       "save": "保存"
     },
     "params": {

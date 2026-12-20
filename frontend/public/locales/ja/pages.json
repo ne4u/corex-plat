@@ -611,6 +611,17 @@
         "proxyBusyBuffersSize": "空欄のままにすると、上の 2 つの設定から有効な値を算出します。",
         "omitted": "このディレクティブは現在省略されています (空欄で保存)。値を入力するか、「既定値に戻す」で元に戻してください。"
       },
+      "tooltips": {
+        "proxyConnectTimeout": "Angie がバックエンドへの接続確立を待つ時間です。既定値は 5s です。",
+        "proxyReadTimeout": "Angie がバックエンドからの連続する読み取りの間に待つ時間です。既定値は 60s です。",
+        "proxySendTimeout": "Angie がバックエンドへの連続する書き込みの間に待つ時間です。既定値は 60s です。",
+        "clientHeaderTimeout": "Angie がクライアントのリクエストヘッダー全体の受信を待つ時間です。既定値は 10s です。",
+        "clientBodyTimeout": "Angie がクライアントのリクエストボディの連続する読み取りの間に待つ時間です。既定値は 30s です。",
+        "sendTimeout": "Angie がクライアントへのレスポンスの連続する書き込みの間に待つ時間です。既定値は 60s です。",
+        "keepaliveRequests": "1 本のクライアント keepalive 接続で処理する最大リクエスト数です。既定値は 1000 です。",
+        "largeClientHeaderBuffers": "大きなクライアントリクエストヘッダー用バッファの数とサイズです。例: 4 16k。",
+        "proxyBuffers": "バックエンド応答の読み取りに使うバッファの数とサイズです。例: 8 16k。"
+      },
       "errors": {
         "invalidDuration": "500ms、30s、5m などの期間を入力してください。",
         "invalidSize": "16k、1m などのサイズを入力してください。",
@@ -1893,7 +1904,6 @@
       "logStderr": "STDERRを記録",
       "keepConnectionOpen": "接続を開いたままにする",
       "connectionMultiplexing": "接続マルチプレクシング",
-      "unsupportedLegacyNotice": "FastCGI の stderr ログ、接続多重化、max requests には Angie の同等機能がなく非表示です。新しい非デフォルト書き込みは拒否され、変更されていないレガシー値は読み取り可能ですが効果はありません。",
       "save": "保存"
     },
     "params": {

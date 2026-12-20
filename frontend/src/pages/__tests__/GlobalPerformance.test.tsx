@@ -40,6 +40,15 @@ describe('GlobalPerformance', () => {
     })
   })
 
+  it('shows help tips for performance settings', async () => {
+    await renderLoaded()
+    const user = userEvent.setup()
+    await user.click(screen.getByLabelText(/How long Angie waits to open a connection to the backend/))
+    expect(screen.getByText(/Default is 5s/)).toBeInTheDocument()
+    expect(screen.getByLabelText(/Conditions that send the request to another server/)).toBeInTheDocument()
+    expect(screen.getByLabelText(/Keeps all packets of a QUIC connection on one worker/)).toBeInTheDocument()
+  })
+
   it('shows built-in defaults when nothing is stored', async () => {
     await renderLoaded()
 

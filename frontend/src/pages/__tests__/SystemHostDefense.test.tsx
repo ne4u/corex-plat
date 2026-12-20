@@ -12,6 +12,11 @@ vi.mock('../../services/api', () => ({
   xdpGuard: { status: h.status, updateSettings: vi.fn() },
   restartService: vi.fn(),
   getErrorDetail: (_e: unknown, fb?: string) => fb ?? 'error',
+  securityLists: {
+    network: { list: vi.fn(async () => ({ data: [] })) },
+    ja4: { list: vi.fn(async () => ({ data: [] })) },
+  },
+  listeners: { list: vi.fn(async () => ({ data: [] })) },
 }))
 
 vi.mock('../../contexts/NotificationContext', () => ({

@@ -92,7 +92,7 @@ interface ChartDef {
   type: 'line' | 'area'
   unit?: string
   format?: 'bytes'
-  defs: { key: string; path: string; color: string }[]
+  defs: { key: string; label?: string; path: string; color: string }[]
   yDomain?: [number | string, number | string]
 }
 
@@ -105,15 +105,15 @@ const FRONTEND_METRICS: ChartDef[] = [
     { key: '5xx', path: 'frontend.5xx', color: '#ef4444' },
     { key: 'other', path: 'frontend.other', color: '#94a3b8' },
   ]},
-  { title: 'pages:metrics.frontendCharts.frontSessions', type: 'line', defs: [{ key: 'Sessions', path: 'frontend.sessions', color: '#8b5cf6' }] },
-  { title: 'pages:metrics.frontendCharts.frontSessionsPct', type: 'line', unit: '%', defs: [{ key: 'Sessions %', path: 'frontend.sessions_pct', color: '#f43f5e' }], yDomain: [0, 100] },
-  { title: 'pages:metrics.frontendCharts.frontSessionsPerSec', type: 'line', unit: '/s', defs: [{ key: 'Sessions/s', path: 'frontend.sessions_rate', color: '#06b6d4' }] },
-  { title: 'pages:metrics.frontendCharts.frontRequestsPerSec', type: 'line', unit: '/s', defs: [{ key: 'Requests/s', path: 'frontend.requests_rate', color: '#22c55e' }] },
+  { title: 'pages:metrics.frontendCharts.frontSessions', type: 'line', defs: [{ key: 'Sessions', label: 'pages:metrics.series.sessions', path: 'frontend.sessions', color: '#8b5cf6' }] },
+  { title: 'pages:metrics.frontendCharts.frontSessionsPct', type: 'line', unit: '%', defs: [{ key: 'Sessions %', label: 'pages:metrics.series.sessionsPct', path: 'frontend.sessions_pct', color: '#f43f5e' }], yDomain: [0, 100] },
+  { title: 'pages:metrics.frontendCharts.frontSessionsPerSec', type: 'line', unit: '/s', defs: [{ key: 'Sessions/s', label: 'pages:metrics.series.sessionsPerSec', path: 'frontend.sessions_rate', color: '#06b6d4' }] },
+  { title: 'pages:metrics.frontendCharts.frontRequestsPerSec', type: 'line', unit: '/s', defs: [{ key: 'Requests/s', label: 'pages:metrics.series.requestsPerSec', path: 'frontend.requests_rate', color: '#22c55e' }] },
   { title: 'pages:metrics.frontendCharts.frontNetwork', type: 'line', format: 'bytes', defs: [
-    { key: 'In/s', path: 'frontend.bytes_in_rate', color: '#3b82f6' },
-    { key: 'Out/s', path: 'frontend.bytes_out_rate', color: '#10b981' },
+    { key: 'In/s', label: 'pages:metrics.series.inPerSec', path: 'frontend.bytes_in_rate', color: '#3b82f6' },
+    { key: 'Out/s', label: 'pages:metrics.series.outPerSec', path: 'frontend.bytes_out_rate', color: '#10b981' },
   ]},
-  { title: 'pages:metrics.frontendCharts.frontDenials', type: 'line', unit: '/s', defs: [{ key: 'Denials/s', path: 'frontend.denials_rate', color: '#ef4444' }] },
+  { title: 'pages:metrics.frontendCharts.frontDenials', type: 'line', unit: '/s', defs: [{ key: 'Denials/s', label: 'pages:metrics.series.denialsPerSec', path: 'frontend.denials_rate', color: '#ef4444' }] },
 ]
 
 const BACKEND_METRICS: ChartDef[] = [
@@ -125,26 +125,26 @@ const BACKEND_METRICS: ChartDef[] = [
     { key: '5xx', path: 'backend.5xx', color: '#ef4444' },
     { key: 'other', path: 'backend.other', color: '#94a3b8' },
   ]},
-  { title: 'pages:metrics.backendCharts.backSessions', type: 'line', defs: [{ key: 'Sessions', path: 'backend.sessions', color: '#8b5cf6' }] },
-  { title: 'pages:metrics.backendCharts.backSessionsPct', type: 'line', unit: '%', defs: [{ key: 'Sessions %', path: 'backend.sessions_pct', color: '#f43f5e' }], yDomain: [0, 100] },
-  { title: 'pages:metrics.backendCharts.backSessionsPerSec', type: 'line', unit: '/s', defs: [{ key: 'Sessions/s', path: 'backend.sessions_rate', color: '#06b6d4' }] },
-  { title: 'pages:metrics.backendCharts.backRequestsPerSec', type: 'line', unit: '/s', defs: [{ key: 'Requests/s', path: 'backend.responses_rate', color: '#22c55e' }] },
-  { title: 'pages:metrics.backendCharts.backendQueue', type: 'line', defs: [{ key: 'Queue', path: 'backend.queue', color: '#f59e0b' }] },
-  { title: 'pages:metrics.backendCharts.connectionErrorsPerSec', type: 'line', unit: '/s', defs: [{ key: 'Conn errors/s', path: 'backend.connection_errors_rate', color: '#ef4444' }] },
+  { title: 'pages:metrics.backendCharts.backSessions', type: 'line', defs: [{ key: 'Sessions', label: 'pages:metrics.series.sessions', path: 'backend.sessions', color: '#8b5cf6' }] },
+  { title: 'pages:metrics.backendCharts.backSessionsPct', type: 'line', unit: '%', defs: [{ key: 'Sessions %', label: 'pages:metrics.series.sessionsPct', path: 'backend.sessions_pct', color: '#f43f5e' }], yDomain: [0, 100] },
+  { title: 'pages:metrics.backendCharts.backSessionsPerSec', type: 'line', unit: '/s', defs: [{ key: 'Sessions/s', label: 'pages:metrics.series.sessionsPerSec', path: 'backend.sessions_rate', color: '#06b6d4' }] },
+  { title: 'pages:metrics.backendCharts.backRequestsPerSec', type: 'line', unit: '/s', defs: [{ key: 'Requests/s', label: 'pages:metrics.series.requestsPerSec', path: 'backend.responses_rate', color: '#22c55e' }] },
+  { title: 'pages:metrics.backendCharts.backendQueue', type: 'line', defs: [{ key: 'Queue', label: 'pages:metrics.series.queue', path: 'backend.queue', color: '#f59e0b' }] },
+  { title: 'pages:metrics.backendCharts.connectionErrorsPerSec', type: 'line', unit: '/s', defs: [{ key: 'Conn errors/s', label: 'pages:metrics.series.connErrorsPerSec', path: 'backend.connection_errors_rate', color: '#ef4444' }] },
   { title: 'pages:metrics.backendCharts.backNetwork', type: 'line', format: 'bytes', defs: [
-    { key: 'In/s', path: 'backend.bytes_in_rate', color: '#3b82f6' },
-    { key: 'Out/s', path: 'backend.bytes_out_rate', color: '#10b981' },
+    { key: 'In/s', label: 'pages:metrics.series.inPerSec', path: 'backend.bytes_in_rate', color: '#3b82f6' },
+    { key: 'Out/s', label: 'pages:metrics.series.outPerSec', path: 'backend.bytes_out_rate', color: '#10b981' },
   ]},
-  { title: 'pages:metrics.backendCharts.avgResponseTime', type: 'line', unit: 'ms', defs: [{ key: 'Response (ms)', path: 'backend.avg_response_time_ms', color: '#ec4899' }] },
-  { title: 'pages:metrics.backendCharts.timeToConnect', type: 'line', unit: 'ms', defs: [{ key: 'Connect (ms)', path: 'backend.avg_connect_time_ms', color: '#06b6d4' }] },
-  { title: 'pages:metrics.backendCharts.avgQueueTime', type: 'line', unit: 'ms', defs: [{ key: 'Queue (ms)', path: 'backend.avg_queue_time_ms', color: '#f59e0b' }] },
-  { title: 'pages:metrics.backendCharts.retriesRedispatchesPerSec', type: 'line', unit: '/s', defs: [{ key: 'Retries/s', path: 'backend.retries_and_redispatches_rate', color: '#a855f7' }] },
-  { title: 'pages:metrics.backendCharts.backDenials', type: 'line', unit: '/s', defs: [{ key: 'Denials/s', path: 'backend.denials_rate', color: '#ef4444' }] },
+  { title: 'pages:metrics.backendCharts.avgResponseTime', type: 'line', unit: 'ms', defs: [{ key: 'Response (ms)', label: 'pages:metrics.series.responseMs', path: 'backend.avg_response_time_ms', color: '#ec4899' }] },
+  { title: 'pages:metrics.backendCharts.timeToConnect', type: 'line', unit: 'ms', defs: [{ key: 'Connect (ms)', label: 'pages:metrics.series.connectMs', path: 'backend.avg_connect_time_ms', color: '#06b6d4' }] },
+  { title: 'pages:metrics.backendCharts.avgQueueTime', type: 'line', unit: 'ms', defs: [{ key: 'Queue (ms)', label: 'pages:metrics.series.queueMs', path: 'backend.avg_queue_time_ms', color: '#f59e0b' }] },
+  { title: 'pages:metrics.backendCharts.retriesRedispatchesPerSec', type: 'line', unit: '/s', defs: [{ key: 'Retries/s', label: 'pages:metrics.series.retriesPerSec', path: 'backend.retries_and_redispatches_rate', color: '#a855f7' }] },
+  { title: 'pages:metrics.backendCharts.backDenials', type: 'line', unit: '/s', defs: [{ key: 'Denials/s', label: 'pages:metrics.series.denialsPerSec', path: 'backend.denials_rate', color: '#ef4444' }] },
 ]
 
 const PROCESS_METRICS: ChartDef[] = [
-  { title: 'pages:metrics.processCharts.dataplaneCpuLoad', type: 'line', unit: '%', defs: [{ key: 'CPU load', path: 'process.cpu_load', color: '#f59e0b' }], yDomain: [0, 100] },
-  { title: 'pages:metrics.processCharts.dataplaneMemoryUsage', type: 'line', unit: 'MB', defs: [{ key: 'Memory', path: 'process.memory_usage', color: '#3b82f6' }] },
+  { title: 'pages:metrics.processCharts.dataplaneCpuLoad', type: 'line', unit: '%', defs: [{ key: 'CPU load', label: 'pages:metrics.series.cpuLoad', path: 'process.cpu_load', color: '#f59e0b' }], yDomain: [0, 100] },
+  { title: 'pages:metrics.processCharts.dataplaneMemoryUsage', type: 'line', unit: 'MB', defs: [{ key: 'Memory', label: 'pages:metrics.series.memory', path: 'process.memory_usage', color: '#3b82f6' }] },
 ]
 
 const PROXY_PALETTE = ['#22c55e', '#3b82f6', '#f59e0b', '#ef4444', '#a855f7', '#06b6d4', '#ec4899', '#8b5cf6', '#f43f5e', '#84cc16', '#14b8a6', '#eab308']
@@ -342,7 +342,7 @@ export default function Metrics() {
     const yAxisUnit = isBytes ? undefined : m.unit
     const tickFmt = isBytes ? (v: number) => fmtBytesRate(v) : undefined
     const tooltipFmt = isBytes ? (v: unknown) => fmtBytesRate(Number(v)) : undefined
-    const legendH = estimateLegendHeight(m.defs.map((d) => d.key), cardWidths[m.title] || 600)
+    const legendH = estimateLegendHeight(m.defs.map((d) => (d.label ? t(d.label) : d.key)), cardWidths[m.title] || 600)
     const chartHeight = 180 + legendH
     return (
       <div key={m.title} className="rounded-lg border border-border bg-card shadow-sm p-4 space-y-2" data-chart-title={m.title}>
@@ -381,7 +381,7 @@ export default function Metrics() {
                         }}
                       >
                         <span className="inline-block w-2 h-2 rounded-full" style={{ background: d.color }} />
-                        {d.key}
+                        {d.label ? t(d.label) : d.key}
                       </span>
                     ))}
                   </div>
@@ -432,7 +432,7 @@ export default function Metrics() {
                         }}
                       >
                         <span className="inline-block w-2 h-2 rounded-full" style={{ background: d.color }} />
-                        {d.key}
+                        {d.label ? t(d.label) : d.key}
                       </span>
                     ))}
                   </div>
@@ -618,7 +618,7 @@ export default function Metrics() {
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-2">
           <Activity className="h-5 w-5 text-emerald-400" />
-          <h2 className="text-2xl font-bold">Metrics</h2>
+          <h2 className="text-2xl font-bold">{t('pages:metrics.title')}</h2>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
           {RANGES.map((opt) => (
@@ -634,9 +634,9 @@ export default function Metrics() {
               {opt.label}
             </button>
           ))}
-          {loading && tab === 'dataplane' && <span className="text-xs text-muted-foreground">Loading…</span>}
-          {wafLoading && tab === 'waf' && <span className="text-xs text-muted-foreground">Loading…</span>}
-          {bandwidthLoading && tab === 'bandwidth' && <span className="text-xs text-muted-foreground">Loading…</span>}
+          {loading && tab === 'dataplane' && <span className="text-xs text-muted-foreground">{t('pages:metrics.loading')}</span>}
+          {wafLoading && tab === 'waf' && <span className="text-xs text-muted-foreground">{t('pages:metrics.loading')}</span>}
+          {bandwidthLoading && tab === 'bandwidth' && <span className="text-xs text-muted-foreground">{t('pages:metrics.loading')}</span>}
         </div>
       </div>
 
@@ -654,25 +654,25 @@ export default function Metrics() {
         <>
           {error && (
             <div className="rounded-lg border shadow-sm p-4 border-red-500/30 bg-red-500/10 text-red-400 text-sm">
-              <p className="font-semibold">Error loading metrics</p>
+              <p className="font-semibold">{t('pages:metrics.errorLoading')}</p>
               <p>{error}</p>
             </div>
           )}
 
           {!loading && !error && data.length === 0 && (
             <div className="rounded-lg border shadow-sm p-4 border-amber-500/30 bg-amber-500/10 text-amber-400 text-sm">
-              <p>No metric data available for the selected time range. The metrics sampler may still be collecting initial data.</p>
+              <p>{t('pages:metrics.noData')}</p>
             </div>
           )}
 
           {latest && (
             <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
-              <div className="rounded-lg border border-border bg-card shadow-sm p-3"><p className="text-xs text-muted-foreground">Frontend sessions</p><p className="text-xl font-semibold">{latest.frontend.sessions}</p></div>
-              <div className="rounded-lg border border-border bg-card shadow-sm p-3"><p className="text-xs text-muted-foreground">Frontend sessions %</p><p className="text-xl font-semibold">{latest.frontend.sessions_pct.toFixed(2)}%</p></div>
-              <div className="rounded-lg border border-border bg-card shadow-sm p-3"><p className="text-xs text-muted-foreground">Total RPS</p><p className="text-xl font-semibold">{latest.frontend.requests_rate.toFixed(1)}/s</p></div>
-              <div className="rounded-lg border border-border bg-card shadow-sm p-3"><p className="text-xs text-muted-foreground">Total throughput</p><p className="text-xl font-semibold">{fmtBytesRate(latest.frontend.bytes_in_rate + latest.frontend.bytes_out_rate)}</p></div>
-              <div className="rounded-lg border border-border bg-card shadow-sm p-3"><p className="text-xs text-muted-foreground">Backend queue</p><p className="text-xl font-semibold">{latest.backend.queue}</p></div>
-              <div className="rounded-lg border border-border bg-card shadow-sm p-3"><p className="text-xs text-muted-foreground">Backend response time</p><p className="text-xl font-semibold">{latest.backend.avg_response_time_ms} ms</p></div>
+              <div className="rounded-lg border border-border bg-card shadow-sm p-3"><p className="text-xs text-muted-foreground">{t('pages:metrics.summary.frontendSessions')}</p><p className="text-xl font-semibold">{latest.frontend.sessions}</p></div>
+              <div className="rounded-lg border border-border bg-card shadow-sm p-3"><p className="text-xs text-muted-foreground">{t('pages:metrics.summary.frontendSessionsPct')}</p><p className="text-xl font-semibold">{latest.frontend.sessions_pct.toFixed(2)}%</p></div>
+              <div className="rounded-lg border border-border bg-card shadow-sm p-3"><p className="text-xs text-muted-foreground">{t('pages:metrics.summary.totalRps')}</p><p className="text-xl font-semibold">{latest.frontend.requests_rate.toFixed(1)}/s</p></div>
+              <div className="rounded-lg border border-border bg-card shadow-sm p-3"><p className="text-xs text-muted-foreground">{t('pages:metrics.summary.totalThroughput')}</p><p className="text-xl font-semibold">{fmtBytesRate(latest.frontend.bytes_in_rate + latest.frontend.bytes_out_rate)}</p></div>
+              <div className="rounded-lg border border-border bg-card shadow-sm p-3"><p className="text-xs text-muted-foreground">{t('pages:metrics.summary.backendQueue')}</p><p className="text-xl font-semibold">{latest.backend.queue}</p></div>
+              <div className="rounded-lg border border-border bg-card shadow-sm p-3"><p className="text-xs text-muted-foreground">{t('pages:metrics.summary.backendResponseTime')}</p><p className="text-xl font-semibold">{latest.backend.avg_response_time_ms} ms</p></div>
             </div>
           )}
 
@@ -682,18 +682,18 @@ export default function Metrics() {
             {renderStickTableChart()}
           </div>
 
-          <h3 className="text-lg font-semibold text-secondary-foreground">Per-proxy metrics</h3>
+          <h3 className="text-lg font-semibold text-secondary-foreground">{t('pages:metrics.sections.perProxy')}</h3>
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            {renderMultiSeriesChart('Per-frontend requests/sec', 'frontends', 'responses_rate')}
-            {renderMultiSeriesChart('Per-frontend throughput (in)', 'frontends', 'bytes_in_rate', 'bytes')}
-            {renderMultiSeriesChart('Per-backend requests/sec', 'backends', 'responses_rate')}
-            {renderMultiSeriesChart('Per-backend throughput (in)', 'backends', 'bytes_in_rate', 'bytes')}
+            {renderMultiSeriesChart(t('pages:metrics.proxyCharts.frontendRequests'), 'frontends', 'responses_rate')}
+            {renderMultiSeriesChart(t('pages:metrics.proxyCharts.frontendThroughput'), 'frontends', 'bytes_in_rate', 'bytes')}
+            {renderMultiSeriesChart(t('pages:metrics.proxyCharts.backendRequests'), 'backends', 'responses_rate')}
+            {renderMultiSeriesChart(t('pages:metrics.proxyCharts.backendThroughput'), 'backends', 'bytes_in_rate', 'bytes')}
           </div>
 
-          <h3 className="text-lg font-semibold text-secondary-foreground">Frontend metrics</h3>
+          <h3 className="text-lg font-semibold text-secondary-foreground">{t('pages:metrics.sections.frontend')}</h3>
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">{FRONTEND_METRICS.map(renderChart)}</div>
 
-          <h3 className="text-lg font-semibold text-secondary-foreground">Backend metrics</h3>
+          <h3 className="text-lg font-semibold text-secondary-foreground">{t('pages:metrics.sections.backend')}</h3>
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">{BACKEND_METRICS.map(renderChart)}</div>
         </>
       )}
@@ -706,7 +706,7 @@ export default function Metrics() {
                 <div className="flex flex-wrap items-center justify-between gap-4">
                   <div className="flex items-center gap-2">
                     <Shield className="h-5 w-5 text-amber-400" />
-                    <h3 className="text-lg font-semibold text-secondary-foreground">WAF events</h3>
+                    <h3 className="text-lg font-semibold text-secondary-foreground">{t('pages:metrics.waf.events')}</h3>
                   </div>
                   <div className="flex items-center gap-2 flex-wrap">
                     <select
@@ -714,13 +714,13 @@ export default function Metrics() {
                       onChange={(e) => setWafBreakdown(e.target.value)}
                       className="bg-muted text-secondary-foreground text-xs rounded border border-subtle px-2 py-1"
                     >
-                      <option value="action">By action</option>
-                      <option value="rule_id">By rule ID</option>
-                      <option value="severity">By severity</option>
-                      <option value="msg">By message</option>
-                      <option value="country">By country</option>
+                      <option value="action">{t('pages:metrics.waf.byAction')}</option>
+                      <option value="rule_id">{t('pages:metrics.waf.byRuleId')}</option>
+                      <option value="severity">{t('pages:metrics.waf.bySeverity')}</option>
+                      <option value="msg">{t('pages:metrics.waf.byMessage')}</option>
+                      <option value="country">{t('pages:metrics.waf.byCountry')}</option>
                     </select>
-                    {wafLoading && <span className="text-xs text-muted-foreground">Loading…</span>}
+                    {wafLoading && <span className="text-xs text-muted-foreground">{t('pages:metrics.loading')}</span>}
                   </div>
                 </div>
 
@@ -756,7 +756,7 @@ export default function Metrics() {
                     <thead className="text-muted-foreground border-b border-border sticky top-0 bg-card">
                       <tr>
                         <th className="py-2">{wafData.breakdown}</th>
-                        <th className="py-2">Count</th>
+                        <th className="py-2">{t('pages:metrics.waf.count')}</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -788,15 +788,15 @@ export default function Metrics() {
               <div className="rounded-lg border border-border bg-card shadow-sm p-4 space-y-4">
                 <div className="flex items-center gap-2">
                   <Globe className="h-5 w-5 text-sky-400" />
-                  <h3 className="text-lg font-semibold text-secondary-foreground">WAF events by country</h3>
+                  <h3 className="text-lg font-semibold text-secondary-foreground">{t('pages:metrics.waf.eventsByCountry')}</h3>
                   <div className="flex items-center gap-2 ms-auto text-xs text-muted-foreground">
-                    <span>Low</span>
+                    <span>{t('pages:metrics.waf.low')}</span>
                     <div className="flex h-3 w-32 rounded overflow-hidden">
                       {[0.2, 0.4, 0.6, 0.8, 1.0].map((o) => (
                         <div key={o} className="flex-1" style={{ background: `rgba(239,68,68,${o})` }} />
                       ))}
                     </div>
-                    <span>High</span>
+                    <span>{t('pages:metrics.waf.high')}</span>
                   </div>
                 </div>
                 <div className="h-[36rem] w-full overflow-hidden">
@@ -836,7 +836,7 @@ export default function Metrics() {
                 <div className="overflow-x-auto max-h-48 overflow-y-auto">
                   <table className="w-full text-sm text-start">
                     <thead className="text-muted-foreground border-b border-border sticky top-0 bg-card">
-                      <tr><th className="py-2">Country</th><th className="py-2">Code</th><th className="py-2">Count</th></tr>
+                      <tr><th className="py-2">{t('pages:metrics.waf.country')}</th><th className="py-2">{t('pages:metrics.waf.code')}</th><th className="py-2">{t('pages:metrics.waf.count')}</th></tr>
                     </thead>
                     <tbody>
                       {(() => {
@@ -871,9 +871,9 @@ export default function Metrics() {
             <div className="rounded-lg border border-border bg-card shadow-sm p-4">
               <div className="flex items-center gap-2 mb-2">
                 <Shield className="h-5 w-5 text-amber-400" />
-                <h3 className="text-lg font-semibold text-secondary-foreground">WAF events</h3>
+                <h3 className="text-lg font-semibold text-secondary-foreground">{t('pages:metrics.waf.events')}</h3>
               </div>
-              <p className="text-muted-foreground text-sm">No WAF events captured in the selected time range.</p>
+              <p className="text-muted-foreground text-sm">{t('pages:metrics.waf.noEvents')}</p>
             </div>
           )}
         </>
@@ -883,7 +883,7 @@ export default function Metrics() {
         <>
           {bandwidthLoading && !bandwidthData ? (
             <div className="rounded-lg border border-border bg-card shadow-sm p-4">
-              <p className="text-muted-foreground text-sm">Loading bandwidth metrics…</p>
+              <p className="text-muted-foreground text-sm">{t('pages:metrics.loadingBandwidth')}</p>
             </div>
           ) : !bandwidthData || bandwidthData.snapshots.length === 0 ? (
             <div className="rounded-lg border border-border bg-card shadow-sm p-4">

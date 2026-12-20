@@ -611,6 +611,17 @@
         "proxyBusyBuffersSize": "Lascia vuoto per ricavare un valore valido dalle due impostazioni sopra.",
         "omitted": "Questa direttiva è attualmente omessa (salvata vuota). Inserisci un valore oppure usa Ripristina i valori predefiniti per ripristinarla."
       },
+      "tooltips": {
+        "proxyConnectTimeout": "Tempo di attesa di Angie per aprire una connessione verso il backend. Il valore predefinito è 5s.",
+        "proxyReadTimeout": "Tempo di attesa di Angie tra due letture successive dal backend. Il valore predefinito è 60s.",
+        "proxySendTimeout": "Tempo di attesa di Angie tra due scritture successive verso il backend. Il valore predefinito è 60s.",
+        "clientHeaderTimeout": "Tempo di attesa di Angie affinché il client invii l'header completo della richiesta. Il valore predefinito è 10s.",
+        "clientBodyTimeout": "Tempo di attesa di Angie tra letture successive del corpo della richiesta del client. Il valore predefinito è 30s.",
+        "sendTimeout": "Tempo di attesa di Angie tra scritture successive della risposta verso il client. Il valore predefinito è 60s.",
+        "keepaliveRequests": "Numero massimo di richieste servite su una connessione keepalive del client prima della chiusura. Il valore predefinito è 1000.",
+        "largeClientHeaderBuffers": "Numero e dimensione dei buffer per header di richiesta client grandi, ad esempio 4 16k.",
+        "proxyBuffers": "Numero e dimensione dei buffer usati per leggere la risposta del backend, ad esempio 8 16k."
+      },
       "errors": {
         "invalidDuration": "Inserisci una durata come 500ms, 30s o 5m.",
         "invalidSize": "Inserisci una dimensione come 16k o 1m.",
@@ -1893,7 +1904,6 @@
       "logStderr": "Registra STDERR",
       "keepConnectionOpen": "Mantieni connessione aperta",
       "connectionMultiplexing": "Multiplexing di connessione",
-      "unsupportedLegacyNotice": "Il logging stderr FastCGI, il multiplexing delle connessioni e max requests non hanno equivalente Angie e sono nascosti. Le nuove scritture non predefinite vengono rifiutate; i valori legacy invariati restano leggibili ma senza effetto.",
       "save": "Salva"
     },
     "params": {

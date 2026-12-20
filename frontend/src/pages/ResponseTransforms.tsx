@@ -158,7 +158,7 @@ export default function ResponseTransforms() {
                 </td>
                 <td className="py-2">
                   {r.name}
-                  {r._system && <span className="ms-2 text-xs px-1.5 py-0.5 rounded bg-primary/20 text-primary">System</span>}
+                  {r._system && <span className="ms-2 text-xs px-1.5 py-0.5 rounded bg-primary/20 text-primary">{t('pages:responseTransforms.system')}</span>}
                 </td>
                 <td>{renderBackends(r)}</td>
                 <td><span className="px-2 py-0.5 rounded bg-muted text-xs">{r.transform_type}</span></td>
@@ -243,19 +243,19 @@ export default function ResponseTransforms() {
           {form.transform_type === 'inject' && (
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <LabelWithTooltip tooltip={t('pages:responseTransforms.tooltips.findRegex')} className="label">Anchor Regex</LabelWithTooltip>
+                <LabelWithTooltip tooltip={t('pages:responseTransforms.tooltips.findRegex')} className="label">{t('pages:responseTransforms.modal.anchorRegex')}</LabelWithTooltip>
                 <input className="input" value={form.find_regex} onChange={e => setForm({ ...form, find_regex: e.target.value })} required />
               </div>
               <div>
-                <LabelWithTooltip tooltip={t('pages:responseTransforms.tooltips.injectPosition')} className="label">Inject Position</LabelWithTooltip>
+                <LabelWithTooltip tooltip={t('pages:responseTransforms.tooltips.injectPosition')} className="label">{t('pages:responseTransforms.modal.injectPosition')}</LabelWithTooltip>
                 <select className="input" value={form.inject_position} onChange={e => setForm({ ...form, inject_position: e.target.value })}>
-                  <option value="before">Before match</option>
-                  <option value="after">After match</option>
-                  <option value="replace">Replace match</option>
+                  <option value="before">{t('pages:responseTransforms.modal.injectPositionBefore')}</option>
+                  <option value="after">{t('pages:responseTransforms.modal.injectPositionAfter')}</option>
+                  <option value="replace">{t('pages:responseTransforms.modal.injectPositionReplace')}</option>
                 </select>
               </div>
               <div className="col-span-2">
-                <LabelWithTooltip tooltip={t('pages:responseTransforms.tooltips.injectString')} className="label">Inject String</LabelWithTooltip>
+                <LabelWithTooltip tooltip={t('pages:responseTransforms.tooltips.injectString')} className="label">{t('pages:responseTransforms.modal.injectString')}</LabelWithTooltip>
                 <input className="input" value={form.inject_string} onChange={e => setForm({ ...form, inject_string: e.target.value })} required />
               </div>
             </div>
@@ -266,53 +266,53 @@ export default function ResponseTransforms() {
             <>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <LabelWithTooltip tooltip={t('pages:responseTransforms.tooltips.maskMode')} className="label">Mask Mode</LabelWithTooltip>
+                  <LabelWithTooltip tooltip={t('pages:responseTransforms.tooltips.maskMode')} className="label">{t('pages:responseTransforms.modal.maskMode')}</LabelWithTooltip>
                   <select className="input" value={form.mask_mode} onChange={e => setForm({ ...form, mask_mode: e.target.value })}>
-                    <option value="detector">Detector (built-in PII)</option>
-                    <option value="regex">Custom Regex</option>
+                    <option value="detector">{t('pages:responseTransforms.modal.maskModeDetector')}</option>
+                    <option value="regex">{t('pages:responseTransforms.modal.maskModeRegex')}</option>
                   </select>
                 </div>
                 <div>
-                  <LabelWithTooltip tooltip={t('pages:responseTransforms.tooltips.tokenMode')} className="label">Token Mode</LabelWithTooltip>
+                  <LabelWithTooltip tooltip={t('pages:responseTransforms.tooltips.tokenMode')} className="label">{t('pages:responseTransforms.modal.tokenMode')}</LabelWithTooltip>
                   <select className="input" value={form.token_mode} onChange={e => setForm({ ...form, token_mode: e.target.value })}>
-                    <option value="tokenize">Tokenize (Valkey store + TTL)</option>
-                    <option value="encrypt">Encrypt (AES-256-GCM)</option>
+                    <option value="tokenize">{t('pages:responseTransforms.modal.tokenModeTokenize')}</option>
+                    <option value="encrypt">{t('pages:responseTransforms.modal.tokenModeEncrypt')}</option>
                   </select>
                 </div>
               </div>
               {form.mask_mode === 'detector' && (
                 <div>
-                  <LabelWithTooltip tooltip={t('pages:responseTransforms.tooltips.detector')} className="label">Detector</LabelWithTooltip>
+                  <LabelWithTooltip tooltip={t('pages:responseTransforms.tooltips.detector')} className="label">{t('pages:responseTransforms.modal.detector')}</LabelWithTooltip>
                   <select className="input" value={form.detector} onChange={e => setForm({ ...form, detector: e.target.value })}>
-                    <option value="email">Email</option>
-                    <option value="phone">Phone</option>
-                    <option value="ssn">SSN</option>
-                    <option value="credit_card">Credit Card</option>
-                    <option value="ip">IP Address</option>
+                    <option value="email">{t('pages:responseTransforms.modal.detectorEmail')}</option>
+                    <option value="phone">{t('pages:responseTransforms.modal.detectorPhone')}</option>
+                    <option value="ssn">{t('pages:responseTransforms.modal.detectorSsn')}</option>
+                    <option value="credit_card">{t('pages:responseTransforms.modal.detectorCreditCard')}</option>
+                    <option value="ip">{t('pages:responseTransforms.modal.detectorIp')}</option>
                   </select>
                 </div>
               )}
               {form.mask_mode === 'regex' && (
                 <div>
-                  <LabelWithTooltip tooltip={t('pages:responseTransforms.tooltips.findRegex')} className="label">Custom Regex</LabelWithTooltip>
+                  <LabelWithTooltip tooltip={t('pages:responseTransforms.tooltips.findRegex')} className="label">{t('pages:responseTransforms.modal.customRegex')}</LabelWithTooltip>
                   <input className="input" value={form.find_regex} onChange={e => setForm({ ...form, find_regex: e.target.value })} required />
                 </div>
               )}
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <LabelWithTooltip tooltip={t('pages:responseTransforms.tooltips.tokenPrefix')} className="label">Token Prefix</LabelWithTooltip>
+                  <LabelWithTooltip tooltip={t('pages:responseTransforms.tooltips.tokenPrefix')} className="label">{t('pages:responseTransforms.modal.tokenPrefix')}</LabelWithTooltip>
                   <input className="input" value={form.token_prefix} onChange={e => setForm({ ...form, token_prefix: e.target.value })} required />
                 </div>
                 {form.token_mode === 'tokenize' && (
                   <div>
-                    <LabelWithTooltip tooltip={t('pages:responseTransforms.tooltips.tokenTtl')} className="label">Token TTL (seconds)</LabelWithTooltip>
+                    <LabelWithTooltip tooltip={t('pages:responseTransforms.tooltips.tokenTtl')} className="label">{t('pages:responseTransforms.modal.tokenTtl')}</LabelWithTooltip>
                     <input type="number" className="input" value={form.token_ttl} onChange={e => setForm({ ...form, token_ttl: Number(e.target.value) })} required />
                   </div>
                 )}
                 {form.token_mode === 'encrypt' && (
                   <div>
-                    <LabelWithTooltip tooltip={t('pages:responseTransforms.tooltips.encryptKeyEnv')} className="label">Encrypt Key Env Var</LabelWithTooltip>
-                    <input className="input" placeholder="RESP_TRANSFORM_KEY" value={form.encrypt_key_env} onChange={e => setForm({ ...form, encrypt_key_env: e.target.value })} required />
+                    <LabelWithTooltip tooltip={t('pages:responseTransforms.tooltips.encryptKeyEnv')} className="label">{t('pages:responseTransforms.modal.encryptKeyEnv')}</LabelWithTooltip>
+                    <input className="input" placeholder={t('pages:responseTransforms.modal.encryptKeyEnvPlaceholder')} value={form.encrypt_key_env} onChange={e => setForm({ ...form, encrypt_key_env: e.target.value })} required />
                   </div>
                 )}
               </div>
@@ -329,16 +329,16 @@ export default function ResponseTransforms() {
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <LabelWithTooltip tooltip={t('pages:responseTransforms.tooltips.maxBodySize')} className="label">Max Body Size (bytes)</LabelWithTooltip>
+              <LabelWithTooltip tooltip={t('pages:responseTransforms.tooltips.maxBodySize')} className="label">{t('pages:responseTransforms.modal.maxBodySize')}</LabelWithTooltip>
               <input type="number" className="input" value={form.max_body_size} onChange={e => setForm({ ...form, max_body_size: Number(e.target.value) })} />
             </div>
             <label className="flex items-center gap-2 mt-6">
               <input type="checkbox" checked={form.enabled} onChange={e => setForm({ ...form, enabled: e.target.checked })} />
-              <span>Enabled</span>
+              <span>{t('pages:responseTransforms.modal.enabled')}</span>
               <InfoTooltip content={t('pages:responseTransforms.tooltips.enabled')} />
             </label>
           </div>
-          <button className="btn-primary w-full">Save</button>
+          <button className="btn-primary w-full">{t('pages:responseTransforms.modal.save')}</button>
         </form>
       </Modal>
     </div>

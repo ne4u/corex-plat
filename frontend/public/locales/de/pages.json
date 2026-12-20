@@ -611,6 +611,17 @@
         "proxyBusyBuffersSize": "Leer lassen, um aus den beiden Einstellungen oben einen gültigen Wert abzuleiten.",
         "omitted": "Diese Direktive wird derzeit weggelassen (leer gespeichert). Geben Sie einen Wert ein oder stellen Sie sie mit „Auf Standardwerte zurücksetzen“ wieder her."
       },
+      "tooltips": {
+        "proxyConnectTimeout": "Wie lange Angie auf den Aufbau einer Verbindung zum Backend wartet. Standard ist 5s.",
+        "proxyReadTimeout": "Wie lange Angie zwischen zwei aufeinanderfolgenden Lesevorgängen vom Backend wartet. Standard ist 60s.",
+        "proxySendTimeout": "Wie lange Angie zwischen zwei aufeinanderfolgenden Schreibvorgängen zum Backend wartet. Standard ist 60s.",
+        "clientHeaderTimeout": "Wie lange Angie darauf wartet, dass der Client den vollständigen Request-Header sendet. Standard ist 10s.",
+        "clientBodyTimeout": "Wie lange Angie zwischen aufeinanderfolgenden Lesevorgängen des Client-Request-Bodys wartet. Standard ist 30s.",
+        "sendTimeout": "Wie lange Angie zwischen aufeinanderfolgenden Schreibvorgängen der Antwort an den Client wartet. Standard ist 60s.",
+        "keepaliveRequests": "Maximale Anzahl von Anfragen auf einer Client-Keepalive-Verbindung, bevor sie geschlossen wird. Standard ist 1000.",
+        "largeClientHeaderBuffers": "Anzahl und Größe der Puffer für große Client-Request-Header, zum Beispiel 4 16k.",
+        "proxyBuffers": "Anzahl und Größe der Puffer zum Lesen der Backend-Antwort, zum Beispiel 8 16k."
+      },
       "errors": {
         "invalidDuration": "Geben Sie eine Dauer wie 500ms, 30s oder 5m ein.",
         "invalidSize": "Geben Sie eine Größe wie 16k oder 1m ein.",
@@ -1893,7 +1904,6 @@
       "logStderr": "STDERR protokollieren",
       "keepConnectionOpen": "Verbindung offen halten",
       "connectionMultiplexing": "Verbindungs-Multiplexing",
-      "unsupportedLegacyNotice": "FastCGI-stderr-Protokollierung, Verbindungsmultiplexing und max requests haben kein Angie-Äquivalent und sind ausgeblendet. Neue Nicht-Standard-Schreibvorgänge werden abgelehnt; unveränderte Legacy-Werte bleiben lesbar, haben aber keine Wirkung.",
       "save": "Speichern"
     },
     "params": {

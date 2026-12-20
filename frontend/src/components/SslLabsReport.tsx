@@ -53,13 +53,13 @@ function intVulnBadge(value: number | undefined, labels: Record<number, { text: 
   return <Badge variant="default" size="sm"><span className="inline-flex items-center gap-1">{vulnIcon('default')}{String(value)}</span></Badge>
 }
 
-function forwardSecrecyBadge(value: number | undefined) {
+function forwardSecrecyBadge(value: number | undefined, t: (key: string) => string) {
   // Bitmask: bit 0 (1) = at least one browser FS, bit 1 (2) = FS with modern, bit 2 (4) = all clients FS
   if (value === undefined || value === null) return <span className="text-muted-foreground">-</span>
-  if (value & 4) return <Badge variant="success" size="sm"><span className="inline-flex items-center gap-1"><CheckCircle2 className="h-3 w-3" />Full (all clients)</span></Badge>
-  if (value & 2) return <Badge variant="success" size="sm"><span className="inline-flex items-center gap-1"><CheckCircle2 className="h-3 w-3" />Modern clients</span></Badge>
-  if (value & 1) return <Badge variant="warning" size="sm"><span className="inline-flex items-center gap-1"><AlertTriangle className="h-3 w-3" />Partial (some clients)</span></Badge>
-  return <Badge variant="error" size="sm"><span className="inline-flex items-center gap-1"><XCircle className="h-3 w-3" />None</span></Badge>
+  if (value & 4) return <Badge variant="success" size="sm"><span className="inline-flex items-center gap-1"><CheckCircle2 className="h-3 w-3" />{t('pages:ssllabs.report.fsFull')}</span></Badge>
+  if (value & 2) return <Badge variant="success" size="sm"><span className="inline-flex items-center gap-1"><CheckCircle2 className="h-3 w-3" />{t('pages:ssllabs.report.fsModern')}</span></Badge>
+  if (value & 1) return <Badge variant="warning" size="sm"><span className="inline-flex items-center gap-1"><AlertTriangle className="h-3 w-3" />{t('pages:ssllabs.report.fsPartial')}</span></Badge>
+  return <Badge variant="error" size="sm"><span className="inline-flex items-center gap-1"><XCircle className="h-3 w-3" />{t('pages:ssllabs.report.fsNone')}</span></Badge>
 }
 
 export default function SslLabsReport({ report }: SslLabsReportProps) {
@@ -97,9 +97,9 @@ export default function SslLabsReport({ report }: SslLabsReportProps) {
             <div>
               <h3 className="text-xl font-bold">{host}</h3>
               <p className="text-xs text-muted-foreground">
-                {report.engineVersion && `Engine: ${report.engineVersion}`}
+                {report.engineVersion && t('pages:ssllabs.report.engine', { version: report.engineVersion })}
                 {report.engineVersion && report.criteriaVersion && ' · '}
-                {report.criteriaVersion && `Criteria: ${report.criteriaVersion}`}
+                {report.criteriaVersion && t('pages:ssllabs.report.criteria', { version: report.criteriaVersion })}
               </p>
             </div>
           </div>
@@ -111,10 +111,10 @@ export default function SslLabsReport({ report }: SslLabsReportProps) {
         </div>
         <div className="flex flex-wrap gap-4 text-sm text-muted-foreground">
           {report.startTime && (
-            <div><span className="text-muted-foreground">Started:</span> {formatDateTime(new Date(report.startTime).toISOString())}</div>
+            <div><span className="text-muted-foreground">{t('pages:ssllabs.report.started')}</span> {formatDateTime(new Date(report.startTime).toISOString())}</div>
           )}
           {report.testTime && (
-            <div><span className="text-muted-foreground">Completed:</span> {formatDateTime(new Date(report.testTime).toISOString())}</div>
+            <div><span className="text-muted-foreground">{t('pages:ssllabs.report.completed')}</span> {formatDateTime(new Date(report.testTime).toISOString())}</div>
           )}
         </div>
         <a href={ssllabsUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-primary text-sm hover:underline">
@@ -130,11 +130,11 @@ export default function SslLabsReport({ report }: SslLabsReportProps) {
           <table className="w-full text-sm text-start">
             <thead className="text-muted-foreground border-b border-border">
               <tr>
-                <th>IP</th>
-                <th>Server</th>
-                <th>Grade</th>
-                <th>Status</th>
-                <th>ETA</th>
+                <th>{t('pages:ssllabs.report.ip')}</th>
+                <th>{t('pages:ssllabs.report.server')}</th>
+                <th>{t('pages:ssllabs.report.grade')}</th>
+                <th>{t('pages:ssllabs.report.status')}</th>
+                <th>{t('pages:ssllabs.report.eta')}</th>
               </tr>
             </thead>
             <tbody>
@@ -158,7 +158,7 @@ export default function SslLabsReport({ report }: SslLabsReportProps) {
           <h4 className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">{t('pages:ssllabs.report.protocols')}</h4>
           <div className="flex flex-wrap gap-2">
             {protocols.map((p: any, i: number) => (
-              <Badge key={i} variant={p.q === 0 ? 'error' : 'success'} size="sm">{p.name} {p.version}{p.q === 0 ? ' (insecure)' : ''}</Badge>
+              <Badge key={i} variant={p.q === 0 ? 'error' : 'success'} size="sm">{p.name} {p.version}{p.q === 0 ? ` (${t('pages:ssllabs.report.insecure')})` : ''}</Badge>
             ))}
           </div>
         </div>
@@ -174,18 +174,18 @@ export default function SslLabsReport({ report }: SslLabsReportProps) {
               return (
                 <div key={i}>
                   <p className="text-sm font-semibold text-secondary-foreground mb-2">
-                    {proto ? `${proto.name} ${proto.version}` : `Protocol ${s.protocol}`}
-                    {s.preference && <span className="text-xs text-muted-foreground ms-2">(server preference)</span>}
+                    {proto ? `${proto.name} ${proto.version}` : t('pages:ssllabs.report.protocolFallback', { id: s.protocol })}
+                    {s.preference && <span className="text-xs text-muted-foreground ms-2">{t('pages:ssllabs.report.serverPreference')}</span>}
                   </p>
                   <div className="overflow-x-auto">
                     <table className="w-full text-xs text-start">
                       <thead className="text-muted-foreground border-b border-border">
                         <tr>
-                          <th>Cipher</th>
-                          <th>Strength</th>
-                          <th>Key Exchange</th>
-                          <th>Group</th>
-                          <th>Rating</th>
+                          <th>{t('pages:ssllabs.report.cipher')}</th>
+                          <th>{t('pages:ssllabs.report.strength')}</th>
+                          <th>{t('pages:ssllabs.report.keyExchange')}</th>
+                          <th>{t('pages:ssllabs.report.group')}</th>
+                          <th>{t('pages:ssllabs.report.rating')}</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -195,7 +195,7 @@ export default function SslLabsReport({ report }: SslLabsReportProps) {
                             <td className="text-muted-foreground">{c.cipherStrength || '-'}</td>
                             <td className="text-muted-foreground">{c.kxType || '-'} {c.kxStrength ? `(${c.kxStrength})` : ''}</td>
                             <td className="text-muted-foreground">{c.namedGroupName || '-'}</td>
-                            <td>{c.q === 0 ? <Badge variant="error" size="sm">Insecure</Badge> : c.q === 1 ? <Badge variant="warning" size="sm">Weak</Badge> : <Badge variant="success" size="sm">Strong</Badge>}</td>
+                            <td>{c.q === 0 ? <Badge variant="error" size="sm">{t('pages:ssllabs.report.insecure')}</Badge> : c.q === 1 ? <Badge variant="warning" size="sm">{t('pages:ssllabs.report.weak')}</Badge> : <Badge variant="success" size="sm">{t('pages:ssllabs.report.strong')}</Badge>}</td>
                           </tr>
                         ))}
                       </tbody>
@@ -232,14 +232,14 @@ export default function SslLabsReport({ report }: SslLabsReportProps) {
                   {t('pages:ssllabs.report.quantumSafeDetail')}
                   {' '}
                   <span className="font-mono font-semibold">{pqcGroups.map((g: any) => g.name).join(', ')}</span>.
-                  Quantum-safe key exchange protects against future quantum computer attacks that could break classical key exchange.
+                  {t('pages:ssllabs.report.quantumSafeProtects')}
                 </p>
               </div>
             )}
             <div className="overflow-x-auto">
               <table className="w-full text-sm text-start">
                 <thead className="text-muted-foreground border-b border-border">
-                  <tr><th>Name</th><th>Bits</th><th>Type</th></tr>
+                  <tr><th>{t('pages:ssllabs.report.name')}</th><th>{t('pages:ssllabs.report.bits')}</th><th>{t('pages:ssllabs.report.type')}</th></tr>
                 </thead>
                 <tbody>
                   {namedGroups.map((g: any, i: number) => (
@@ -261,92 +261,92 @@ export default function SslLabsReport({ report }: SslLabsReportProps) {
         <h4 className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">{t('pages:ssllabs.report.vulnerabilities')}</h4>
         <div className="grid grid-cols-2 gap-2 text-sm">
           {/* Boolean fields: true = vulnerable */}
-          <div className="flex items-center justify-between"><span className="text-muted-foreground">Heartbleed</span>{boolVulnBadge(details.heartbleed, 'Vulnerable', 'Not vulnerable')}</div>
-          <div className="flex items-center justify-between"><span className="text-muted-foreground">Heartbeat Supported</span>{boolVulnBadge(details.heartbeat, 'Yes', 'No')}</div>
-          <div className="flex items-center justify-between"><span className="text-muted-foreground">POODLE (SSL)</span>{boolVulnBadge(details.poodle, 'Vulnerable', 'Not vulnerable')}</div>
-          <div className="flex items-center justify-between"><span className="text-muted-foreground">BEAST</span>{boolVulnBadge(details.vulnBeast, 'Vulnerable', 'Not vulnerable')}</div>
-          <div className="flex items-center justify-between"><span className="text-muted-foreground">FREAK</span>{boolVulnBadge(details.freak, 'Vulnerable', 'Not vulnerable')}</div>
-          <div className="flex items-center justify-between"><span className="text-muted-foreground">Logjam</span>{boolVulnBadge(details.logjam, 'Vulnerable', 'Not vulnerable')}</div>
-          <div className="flex items-center justify-between"><span className="text-muted-foreground">DROWN</span>{boolVulnBadge(details.drownVulnerable, 'Vulnerable', 'Not vulnerable')}</div>
-          <div className="flex items-center justify-between"><span className="text-muted-foreground">RC4 Supported</span>{boolVulnBadge(details.supportsRc4, 'Yes', 'No')}</div>
-          <div className="flex items-center justify-between"><span className="text-muted-foreground">RC4 With Modern</span>{boolVulnBadge(details.rc4WithModern, 'Yes', 'No')}</div>
-          <div className="flex items-center justify-between"><span className="text-muted-foreground">TLS FALLBACK_SCSV</span>{boolSafeBadge(details.fallbackScsv, 'Supported', 'Not supported')}</div>
+          <div className="flex items-center justify-between"><span className="text-muted-foreground">{t('pages:ssllabs.report.vulnNames.heartbleed')}</span>{boolVulnBadge(details.heartbleed, t('pages:ssllabs.report.vulnerable'), t('pages:ssllabs.report.notVulnerable'))}</div>
+          <div className="flex items-center justify-between"><span className="text-muted-foreground">{t('pages:ssllabs.report.vulnNames.heartbeat')}</span>{boolVulnBadge(details.heartbeat, t('pages:ssllabs.report.yes'), t('pages:ssllabs.report.no'))}</div>
+          <div className="flex items-center justify-between"><span className="text-muted-foreground">{t('pages:ssllabs.report.vulnNames.poodleSsl')}</span>{boolVulnBadge(details.poodle, t('pages:ssllabs.report.vulnerable'), t('pages:ssllabs.report.notVulnerable'))}</div>
+          <div className="flex items-center justify-between"><span className="text-muted-foreground">{t('pages:ssllabs.report.vulnNames.beast')}</span>{boolVulnBadge(details.vulnBeast, t('pages:ssllabs.report.vulnerable'), t('pages:ssllabs.report.notVulnerable'))}</div>
+          <div className="flex items-center justify-between"><span className="text-muted-foreground">{t('pages:ssllabs.report.vulnNames.freak')}</span>{boolVulnBadge(details.freak, t('pages:ssllabs.report.vulnerable'), t('pages:ssllabs.report.notVulnerable'))}</div>
+          <div className="flex items-center justify-between"><span className="text-muted-foreground">{t('pages:ssllabs.report.vulnNames.logjam')}</span>{boolVulnBadge(details.logjam, t('pages:ssllabs.report.vulnerable'), t('pages:ssllabs.report.notVulnerable'))}</div>
+          <div className="flex items-center justify-between"><span className="text-muted-foreground">{t('pages:ssllabs.report.vulnNames.drown')}</span>{boolVulnBadge(details.drownVulnerable, t('pages:ssllabs.report.vulnerable'), t('pages:ssllabs.report.notVulnerable'))}</div>
+          <div className="flex items-center justify-between"><span className="text-muted-foreground">{t('pages:ssllabs.report.vulnNames.rc4')}</span>{boolVulnBadge(details.supportsRc4, t('pages:ssllabs.report.yes'), t('pages:ssllabs.report.no'))}</div>
+          <div className="flex items-center justify-between"><span className="text-muted-foreground">{t('pages:ssllabs.report.vulnNames.rc4Modern')}</span>{boolVulnBadge(details.rc4WithModern, t('pages:ssllabs.report.yes'), t('pages:ssllabs.report.no'))}</div>
+          <div className="flex items-center justify-between"><span className="text-muted-foreground">{t('pages:ssllabs.report.vulnNames.fallbackScsv')}</span>{boolSafeBadge(details.fallbackScsv, t('pages:ssllabs.report.supported'), t('pages:ssllabs.report.notSupported'))}</div>
 
           {/* Integer fields with specific value mappings */}
-          <div className="flex items-center justify-between"><span className="text-muted-foreground">POODLE (TLS)</span>{intVulnBadge(details.poodleTls, {
-            [-3]: { text: 'Timeout', variant: 'warning' },
-            [-2]: { text: 'TLS not supported', variant: 'default' },
-            [-1]: { text: 'Test failed', variant: 'warning' },
-            [0]: { text: 'Unknown', variant: 'default' },
-            [1]: { text: 'Not vulnerable', variant: 'success' },
-            [2]: { text: 'Vulnerable', variant: 'error' },
+          <div className="flex items-center justify-between"><span className="text-muted-foreground">{t('pages:ssllabs.report.vulnNames.poodleTls')}</span>{intVulnBadge(details.poodleTls, {
+            [-3]: { text: t('pages:ssllabs.report.timeout'), variant: 'warning' },
+            [-2]: { text: t('pages:ssllabs.report.tlsNotSupported'), variant: 'default' },
+            [-1]: { text: t('pages:ssllabs.report.testFailed'), variant: 'warning' },
+            [0]: { text: t('pages:ssllabs.report.unknown'), variant: 'default' },
+            [1]: { text: t('pages:ssllabs.report.notVulnerable'), variant: 'success' },
+            [2]: { text: t('pages:ssllabs.report.vulnerable'), variant: 'error' },
           })}</div>
-          <div className="flex items-center justify-between"><span className="text-muted-foreground">OpenSSL CCS (CVE-2014-0224)</span>{intVulnBadge(details.openSslCcs, {
-            [-1]: { text: 'Test failed', variant: 'warning' },
-            [0]: { text: 'Unknown', variant: 'default' },
-            [1]: { text: 'Not vulnerable', variant: 'success' },
-            [2]: { text: 'Possibly vulnerable', variant: 'warning' },
-            [3]: { text: 'Vulnerable & exploitable', variant: 'error' },
+          <div className="flex items-center justify-between"><span className="text-muted-foreground">{t('pages:ssllabs.report.vulnNames.opensslCcs')}</span>{intVulnBadge(details.openSslCcs, {
+            [-1]: { text: t('pages:ssllabs.report.testFailed'), variant: 'warning' },
+            [0]: { text: t('pages:ssllabs.report.unknown'), variant: 'default' },
+            [1]: { text: t('pages:ssllabs.report.notVulnerable'), variant: 'success' },
+            [2]: { text: t('pages:ssllabs.report.possiblyVulnerable'), variant: 'warning' },
+            [3]: { text: t('pages:ssllabs.report.vulnerableExploitable'), variant: 'error' },
           })}</div>
-          <div className="flex items-center justify-between"><span className="text-muted-foreground">Lucky Minus 20 (CVE-2016-2107)</span>{intVulnBadge(details.openSSLLuckyMinus20, {
-            [-1]: { text: 'Test failed', variant: 'warning' },
-            [0]: { text: 'Unknown', variant: 'default' },
-            [1]: { text: 'Not vulnerable', variant: 'success' },
-            [2]: { text: 'Vulnerable & insecure', variant: 'error' },
+          <div className="flex items-center justify-between"><span className="text-muted-foreground">{t('pages:ssllabs.report.vulnNames.luckyMinus20')}</span>{intVulnBadge(details.openSSLLuckyMinus20, {
+            [-1]: { text: t('pages:ssllabs.report.testFailed'), variant: 'warning' },
+            [0]: { text: t('pages:ssllabs.report.unknown'), variant: 'default' },
+            [1]: { text: t('pages:ssllabs.report.notVulnerable'), variant: 'success' },
+            [2]: { text: t('pages:ssllabs.report.vulnerableInsecure'), variant: 'error' },
           })}</div>
-          <div className="flex items-center justify-between"><span className="text-muted-foreground">Ticketbleed (CVE-2016-9244)</span>{intVulnBadge(details.ticketbleed, {
-            [-1]: { text: 'Test failed', variant: 'warning' },
-            [0]: { text: 'Unknown', variant: 'default' },
-            [1]: { text: 'Not vulnerable', variant: 'success' },
-            [2]: { text: 'Vulnerable', variant: 'error' },
-            [3]: { text: 'Similar bug detected', variant: 'warning' },
+          <div className="flex items-center justify-between"><span className="text-muted-foreground">{t('pages:ssllabs.report.vulnNames.ticketbleed')}</span>{intVulnBadge(details.ticketbleed, {
+            [-1]: { text: t('pages:ssllabs.report.testFailed'), variant: 'warning' },
+            [0]: { text: t('pages:ssllabs.report.unknown'), variant: 'default' },
+            [1]: { text: t('pages:ssllabs.report.notVulnerable'), variant: 'success' },
+            [2]: { text: t('pages:ssllabs.report.vulnerable'), variant: 'error' },
+            [3]: { text: t('pages:ssllabs.report.similarBug'), variant: 'warning' },
           })}</div>
-          <div className="flex items-center justify-between"><span className="text-muted-foreground">Bleichenbacher (ROBOT)</span>{intVulnBadge(details.bleichenbacher, {
-            [-1]: { text: 'Test failed', variant: 'warning' },
-            [0]: { text: 'Unknown', variant: 'default' },
-            [1]: { text: 'Not vulnerable', variant: 'success' },
-            [2]: { text: 'Vulnerable (weak)', variant: 'error' },
-            [3]: { text: 'Vulnerable (strong)', variant: 'error' },
-            [4]: { text: 'Inconsistent results', variant: 'warning' },
+          <div className="flex items-center justify-between"><span className="text-muted-foreground">{t('pages:ssllabs.report.vulnNames.robot')}</span>{intVulnBadge(details.bleichenbacher, {
+            [-1]: { text: t('pages:ssllabs.report.testFailed'), variant: 'warning' },
+            [0]: { text: t('pages:ssllabs.report.unknown'), variant: 'default' },
+            [1]: { text: t('pages:ssllabs.report.notVulnerable'), variant: 'success' },
+            [2]: { text: t('pages:ssllabs.report.vulnerableWeak'), variant: 'error' },
+            [3]: { text: t('pages:ssllabs.report.vulnerableStrong'), variant: 'error' },
+            [4]: { text: t('pages:ssllabs.report.inconsistent'), variant: 'warning' },
           })}</div>
-          <div className="flex items-center justify-between"><span className="text-muted-foreground">Zombie POODLE</span>{intVulnBadge(details.zombiePoodle, {
-            [-1]: { text: 'Test failed', variant: 'warning' },
-            [0]: { text: 'Unknown', variant: 'default' },
-            [1]: { text: 'Not vulnerable', variant: 'success' },
-            [2]: { text: 'Vulnerable', variant: 'error' },
-            [3]: { text: 'Vulnerable & exploitable', variant: 'error' },
+          <div className="flex items-center justify-between"><span className="text-muted-foreground">{t('pages:ssllabs.report.vulnNames.zombiePoodle')}</span>{intVulnBadge(details.zombiePoodle, {
+            [-1]: { text: t('pages:ssllabs.report.testFailed'), variant: 'warning' },
+            [0]: { text: t('pages:ssllabs.report.unknown'), variant: 'default' },
+            [1]: { text: t('pages:ssllabs.report.notVulnerable'), variant: 'success' },
+            [2]: { text: t('pages:ssllabs.report.vulnerable'), variant: 'error' },
+            [3]: { text: t('pages:ssllabs.report.vulnerableExploitable'), variant: 'error' },
           })}</div>
-          <div className="flex items-center justify-between"><span className="text-muted-foreground">Golden Doodle</span>{intVulnBadge(details.goldenDoodle, {
-            [-1]: { text: 'Test failed', variant: 'warning' },
-            [0]: { text: 'Unknown', variant: 'default' },
-            [1]: { text: 'Not vulnerable', variant: 'success' },
-            [4]: { text: 'Vulnerable', variant: 'error' },
-            [5]: { text: 'Vulnerable & exploitable', variant: 'error' },
+          <div className="flex items-center justify-between"><span className="text-muted-foreground">{t('pages:ssllabs.report.vulnNames.goldenDoodle')}</span>{intVulnBadge(details.goldenDoodle, {
+            [-1]: { text: t('pages:ssllabs.report.testFailed'), variant: 'warning' },
+            [0]: { text: t('pages:ssllabs.report.unknown'), variant: 'default' },
+            [1]: { text: t('pages:ssllabs.report.notVulnerable'), variant: 'success' },
+            [4]: { text: t('pages:ssllabs.report.vulnerable'), variant: 'error' },
+            [5]: { text: t('pages:ssllabs.report.vulnerableExploitable'), variant: 'error' },
           })}</div>
-          <div className="flex items-center justify-between"><span className="text-muted-foreground">Sleeping POODLE</span>{intVulnBadge(details.sleepingPoodle, {
-            [-1]: { text: 'Test failed', variant: 'warning' },
-            [0]: { text: 'Unknown', variant: 'default' },
-            [1]: { text: 'Not vulnerable', variant: 'success' },
-            [10]: { text: 'Vulnerable', variant: 'error' },
-            [11]: { text: 'Vulnerable & exploitable', variant: 'error' },
+          <div className="flex items-center justify-between"><span className="text-muted-foreground">{t('pages:ssllabs.report.vulnNames.sleepingPoodle')}</span>{intVulnBadge(details.sleepingPoodle, {
+            [-1]: { text: t('pages:ssllabs.report.testFailed'), variant: 'warning' },
+            [0]: { text: t('pages:ssllabs.report.unknown'), variant: 'default' },
+            [1]: { text: t('pages:ssllabs.report.notVulnerable'), variant: 'success' },
+            [10]: { text: t('pages:ssllabs.report.vulnerable'), variant: 'error' },
+            [11]: { text: t('pages:ssllabs.report.vulnerableExploitable'), variant: 'error' },
           })}</div>
-          <div className="flex items-center justify-between"><span className="text-muted-foreground">0-Length Padding Oracle (CVE-2019-1559)</span>{intVulnBadge(details.zeroLengthPaddingOracle, {
-            [-1]: { text: 'Test failed', variant: 'warning' },
-            [0]: { text: 'Unknown', variant: 'default' },
-            [1]: { text: 'Not vulnerable', variant: 'success' },
-            [6]: { text: 'Vulnerable', variant: 'error' },
-            [7]: { text: 'Vulnerable & exploitable', variant: 'error' },
+          <div className="flex items-center justify-between"><span className="text-muted-foreground">{t('pages:ssllabs.report.vulnNames.zeroLength')}</span>{intVulnBadge(details.zeroLengthPaddingOracle, {
+            [-1]: { text: t('pages:ssllabs.report.testFailed'), variant: 'warning' },
+            [0]: { text: t('pages:ssllabs.report.unknown'), variant: 'default' },
+            [1]: { text: t('pages:ssllabs.report.notVulnerable'), variant: 'success' },
+            [6]: { text: t('pages:ssllabs.report.vulnerable'), variant: 'error' },
+            [7]: { text: t('pages:ssllabs.report.vulnerableExploitable'), variant: 'error' },
           })}</div>
 
           {/* Bitmask field */}
-          <div className="flex items-center justify-between"><span className="text-muted-foreground">Forward Secrecy</span>{forwardSecrecyBadge(details.forwardSecrecy)}</div>
+          <div className="flex items-center justify-between"><span className="text-muted-foreground">{t('pages:ssllabs.report.vulnNames.forwardSecrecy')}</span>{forwardSecrecyBadge(details.forwardSecrecy, t)}</div>
 
           {/* 0-RTT (TLS 1.3 only) */}
-          <div className="flex items-center justify-between"><span className="text-muted-foreground">0-RTT (TLS 1.3)</span>{intVulnBadge(details.zeroRTTEnabled, {
-            [-2]: { text: 'Test failed', variant: 'warning' },
-            [-1]: { text: 'Not performed', variant: 'default' },
-            [0]: { text: 'Not enabled', variant: 'success' },
-            [1]: { text: 'Enabled', variant: 'error' },
+          <div className="flex items-center justify-between"><span className="text-muted-foreground">{t('pages:ssllabs.report.vulnNames.zeroRtt')}</span>{intVulnBadge(details.zeroRTTEnabled, {
+            [-2]: { text: t('pages:ssllabs.report.testFailed'), variant: 'warning' },
+            [-1]: { text: t('pages:ssllabs.report.notPerformed'), variant: 'default' },
+            [0]: { text: t('pages:ssllabs.report.notEnabled'), variant: 'success' },
+            [1]: { text: t('pages:ssllabs.report.enabled'), variant: 'error' },
           })}</div>
         </div>
       </div>
@@ -354,23 +354,23 @@ export default function SslLabsReport({ report }: SslLabsReportProps) {
       {/* SNI & Chain Info */}
       {(details.sniRequired != null || certChains.length > 0) && (
         <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-3">
-          <h4 className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">Server Configuration</h4>
+          <h4 className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">{t('pages:ssllabs.report.serverConfiguration')}</h4>
           <div className="grid grid-cols-2 gap-2 text-sm">
             {details.sniRequired != null && (
               <div className="flex items-center justify-between">
-                <span className="text-muted-foreground">SNI Required</span>
+                <span className="text-muted-foreground">{t('pages:ssllabs.report.sniRequired')}</span>
                 <Badge variant={details.sniRequired ? 'info' : 'success'} size="sm">
                   <span className="inline-flex items-center gap-1">
                     {details.sniRequired ? <AlertTriangle className="h-3 w-3" /> : <CheckCircle2 className="h-3 w-3" />}
-                    {details.sniRequired ? 'Yes — site only works with SNI' : 'No — accessible without SNI'}
+                    {details.sniRequired ? t('pages:ssllabs.report.sniRequiredYes') : t('pages:ssllabs.report.sniRequiredNo')}
                   </span>
                 </Badge>
               </div>
             )}
             {details.noSniSuites && details.noSniSuites.list && details.noSniSuites.list.length > 0 && (
               <div className="flex items-center justify-between">
-                <span className="text-muted-foreground">No-SNI Cipher Suites</span>
-                <Badge variant="warning" size="sm">{details.noSniSuites.list.length} suite(s) without SNI</Badge>
+                <span className="text-muted-foreground">{t('pages:ssllabs.report.noSniSuites')}</span>
+                <Badge variant="warning" size="sm">{t('pages:ssllabs.report.suitesWithoutSni', { count: details.noSniSuites.list.length })}</Badge>
               </div>
             )}
           </div>
@@ -378,7 +378,7 @@ export default function SslLabsReport({ report }: SslLabsReportProps) {
           {/* Chain issues */}
           {certChains.length > 0 && (
             <div className="border-t border-border pt-3 space-y-2">
-              <p className="text-xs text-muted-foreground uppercase tracking-wider">Certificate Chain Issues</p>
+              <p className="text-xs text-muted-foreground uppercase tracking-wider">{t('pages:ssllabs.report.chainIssues')}</p>
               {certChains.map((chain: any, ci: number) => {
                 const chainIssues = chain.issues || 0
                 const hasIssues = chainIssues > 0
@@ -386,17 +386,17 @@ export default function SslLabsReport({ report }: SslLabsReportProps) {
                 return (
                   <div key={ci} className="text-xs space-y-1">
                     <div className="flex items-center gap-2">
-                      <span className="text-muted-foreground">Chain {ci + 1}{noSni ? ' (no SNI)' : ''}:</span>
+                      <span className="text-muted-foreground">{noSni ? t('pages:ssllabs.report.chainNoSni', { n: ci + 1 }) : t('pages:ssllabs.report.chainLabel', { n: ci + 1 })}:</span>
                       {hasIssues ? (
                         <div className="flex flex-wrap gap-1">
-                          {chainIssues & 2 && <Badge variant="warning" size="sm">Incomplete chain</Badge>}
-                          {chainIssues & 4 && <Badge variant="warning" size="sm">Unrelated/duplicate certs</Badge>}
-                          {chainIssues & 8 && <Badge variant="warning" size="sm">Incorrect order</Badge>}
-                          {chainIssues & 16 && <Badge variant="default" size="sm">Self-signed root included</Badge>}
-                          {chainIssues & 32 && <Badge variant="error" size="sm">Could not validate chain</Badge>}
+                          {chainIssues & 2 && <Badge variant="warning" size="sm">{t('pages:ssllabs.report.incompleteChain')}</Badge>}
+                          {chainIssues & 4 && <Badge variant="warning" size="sm">{t('pages:ssllabs.report.unrelatedCerts')}</Badge>}
+                          {chainIssues & 8 && <Badge variant="warning" size="sm">{t('pages:ssllabs.report.incorrectOrder')}</Badge>}
+                          {chainIssues & 16 && <Badge variant="default" size="sm">{t('pages:ssllabs.report.selfSignedRoot')}</Badge>}
+                          {chainIssues & 32 && <Badge variant="error" size="sm">{t('pages:ssllabs.report.couldNotValidate')}</Badge>}
                         </div>
                       ) : (
-                        <Badge variant="success" size="sm"><span className="inline-flex items-center gap-1"><CheckCircle2 className="h-3 w-3" />No issues</span></Badge>
+                        <Badge variant="success" size="sm"><span className="inline-flex items-center gap-1"><CheckCircle2 className="h-3 w-3" />{t('pages:ssllabs.report.noIssues')}</span></Badge>
                       )}
                     </div>
                   </div>
@@ -416,42 +416,42 @@ export default function SslLabsReport({ report }: SslLabsReportProps) {
             <div className="flex items-start justify-between">
               <div>
                 <p className="text-sm font-semibold text-secondary-foreground">{cert.subject}</p>
-                <p className="text-xs text-muted-foreground">Issuer: {cert.issuerSubject}</p>
+                <p className="text-xs text-muted-foreground">{t('pages:ssllabs.report.issuer', { issuer: cert.issuerSubject })}</p>
               </div>
               <div className="flex flex-wrap gap-1 justify-end">
                 {cert.validationType === 'E' && <Badge variant="info" size="sm">EV</Badge>}
-                {cert.sct && <span title="Signed Certificate Timestamp — certificate is logged in a Certificate Transparency log"><Badge variant="success" size="sm">SCT</Badge></span>}
+                {cert.sct && <span title={t('pages:ssllabs.report.sctTitle')}><Badge variant="success" size="sm">SCT</Badge></span>}
               </div>
             </div>
             <div className="grid grid-cols-2 gap-2 text-xs text-muted-foreground">
-              <div><span className="text-muted-foreground">Key:</span> {cert.keyAlg} {cert.keySize}-bit (strength: {cert.keyStrength})</div>
-              <div><span className="text-muted-foreground">Signature:</span> {cert.sigAlg}</div>
-              <div><span className="text-muted-foreground">Not Before:</span> {cert.notBefore ? formatDateTime(new Date(cert.notBefore).toISOString()) : '-'}</div>
-              <div><span className="text-muted-foreground">Not After:</span> {cert.notAfter ? formatDateTime(new Date(cert.notAfter).toISOString()) : '-'}</div>
-              <div><span className="text-muted-foreground">Serial:</span> <span className="font-mono">{cert.serialNumber}</span></div>
-              <div><span className="text-muted-foreground">SHA256:</span> <span className="font-mono text-[10px]">{cert.sha256Hash?.substring(0, 24)}...</span></div>
+              <div><span className="text-muted-foreground">{t('pages:ssllabs.report.keyLine')}</span> {t('pages:ssllabs.report.keyDetail', { alg: cert.keyAlg, size: cert.keySize, strength: cert.keyStrength })}</div>
+              <div><span className="text-muted-foreground">{t('pages:ssllabs.report.signature')}</span> {cert.sigAlg}</div>
+              <div><span className="text-muted-foreground">{t('pages:ssllabs.report.notBefore')}</span> {cert.notBefore ? formatDateTime(new Date(cert.notBefore).toISOString()) : '-'}</div>
+              <div><span className="text-muted-foreground">{t('pages:ssllabs.report.notAfter')}</span> {cert.notAfter ? formatDateTime(new Date(cert.notAfter).toISOString()) : '-'}</div>
+              <div><span className="text-muted-foreground">{t('pages:ssllabs.report.serial')}</span> <span className="font-mono">{cert.serialNumber}</span></div>
+              <div><span className="text-muted-foreground">{t('pages:ssllabs.report.sha256')}</span> <span className="font-mono text-[10px]">{cert.sha256Hash?.substring(0, 24)}...</span></div>
               {cert.revocationStatus != null && (
-                <div><span className="text-muted-foreground">Revocation:</span> {intVulnBadge(cert.revocationStatus, {
-                  [0]: { text: 'Not checked', variant: 'default' },
-                  [1]: { text: 'Revoked', variant: 'error' },
-                  [2]: { text: 'Not revoked', variant: 'success' },
-                  [3]: { text: 'Check error', variant: 'warning' },
-                  [4]: { text: 'No revocation info', variant: 'default' },
-                  [5]: { text: 'Internal error', variant: 'warning' },
+                <div><span className="text-muted-foreground">{t('pages:ssllabs.report.revocation')}</span> {intVulnBadge(cert.revocationStatus, {
+                  [0]: { text: t('pages:ssllabs.report.notChecked'), variant: 'default' },
+                  [1]: { text: t('pages:ssllabs.report.revoked'), variant: 'error' },
+                  [2]: { text: t('pages:ssllabs.report.notRevoked'), variant: 'success' },
+                  [3]: { text: t('pages:ssllabs.report.checkError'), variant: 'warning' },
+                  [4]: { text: t('pages:ssllabs.report.noRevocationInfo'), variant: 'default' },
+                  [5]: { text: t('pages:ssllabs.report.internalError'), variant: 'warning' },
                 })}</div>
               )}
               {cert.issues && cert.issues > 0 && (
                 <div className="col-span-2 flex flex-wrap gap-1">
-                  {cert.issues & 1 && <Badge variant="error" size="sm">No chain of trust</Badge>}
-                  {cert.issues & 2 && <Badge variant="warning" size="sm">Not yet valid</Badge>}
-                  {cert.issues & 4 && <Badge variant="error" size="sm">Expired</Badge>}
-                  {cert.issues & 8 && <Badge variant="error" size="sm">Hostname mismatch</Badge>}
-                  {cert.issues & 16 && <Badge variant="error" size="sm">Revoked</Badge>}
-                  {cert.issues & 32 && <Badge variant="warning" size="sm">Bad common name</Badge>}
-                  {cert.issues & 64 && <Badge variant="warning" size="sm">Self-signed</Badge>}
-                  {cert.issues & 128 && <Badge variant="error" size="sm">Blacklisted</Badge>}
-                  {cert.issues & 256 && <Badge variant="error" size="sm">Insecure signature</Badge>}
-                  {cert.issues & 512 && <Badge variant="error" size="sm">Insecure key</Badge>}
+                  {cert.issues & 1 && <Badge variant="error" size="sm">{t('pages:ssllabs.report.noChainOfTrust')}</Badge>}
+                  {cert.issues & 2 && <Badge variant="warning" size="sm">{t('pages:ssllabs.report.notYetValid')}</Badge>}
+                  {cert.issues & 4 && <Badge variant="error" size="sm">{t('pages:ssllabs.report.expired')}</Badge>}
+                  {cert.issues & 8 && <Badge variant="error" size="sm">{t('pages:ssllabs.report.hostnameMismatch')}</Badge>}
+                  {cert.issues & 16 && <Badge variant="error" size="sm">{t('pages:ssllabs.report.revoked')}</Badge>}
+                  {cert.issues & 32 && <Badge variant="warning" size="sm">{t('pages:ssllabs.report.badCommonName')}</Badge>}
+                  {cert.issues & 64 && <Badge variant="warning" size="sm">{t('pages:ssllabs.report.selfSigned')}</Badge>}
+                  {cert.issues & 128 && <Badge variant="error" size="sm">{t('pages:ssllabs.report.blacklisted')}</Badge>}
+                  {cert.issues & 256 && <Badge variant="error" size="sm">{t('pages:ssllabs.report.insecureSignature')}</Badge>}
+                  {cert.issues & 512 && <Badge variant="error" size="sm">{t('pages:ssllabs.report.insecureKey')}</Badge>}
                 </div>
               )}
             </div>
@@ -472,7 +472,7 @@ export default function SslLabsReport({ report }: SslLabsReportProps) {
                   {relevantTrust.flatMap((tp: any, ti: number) =>
                     (tp.trust || []).map((tr: any, tri: number) => (
                       <Badge key={`${ci}-${ti}-${tri}`} variant={tr.isTrusted ? 'success' : 'error'} size="sm">
-                        {tr.rootStore}: {tr.isTrusted ? 'Trusted' : 'Not trusted'}
+                        {tr.rootStore}: {tr.isTrusted ? t('pages:ssllabs.report.trusted') : t('pages:ssllabs.report.notTrusted')}
                       </Badge>
                     ))
                   )}
@@ -495,10 +495,10 @@ export default function SslLabsReport({ report }: SslLabsReportProps) {
               <div className="rounded-lg border bg-card p-6 shadow-sm space-y-3 border-amber-500/30">
                 <div className="flex items-center gap-2">
                   <AlertTriangle className="h-5 w-5 text-amber-400" />
-                  <h4 className="text-sm font-semibold uppercase tracking-wider text-amber-400">Default / Non-SNI Certificate(s)</h4>
+                  <h4 className="text-sm font-semibold uppercase tracking-wider text-amber-400">{t('pages:ssllabs.report.nonSniTitle')}</h4>
                 </div>
                 <p className="text-xs text-amber-400/70">
-                  The server presented this certificate when probed without SNI. This is normal for shared listeners with multiple certificates — the server uses this as the default fallback for non-SNI clients. Modern browsers use SNI and will receive the correct certificate for <span className="font-mono font-semibold">{host}</span>.
+                  {t('pages:ssllabs.report.nonSniHelp', { host })}
                 </p>
                 <div className="space-y-4">
                   {mismatchedCerts.map((cert: any, i: number) => renderCert(cert, i))}
@@ -512,12 +512,12 @@ export default function SslLabsReport({ report }: SslLabsReportProps) {
       {/* Certificate Transparency */}
       {details.hasSct != null && details.hasSct > 0 && (
         <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-3">
-          <h4 className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">Certificate Transparency (SCT)</h4>
-          <p className="text-xs text-muted-foreground">Signed Certificate Timestamps prove the certificate was publicly logged. Browsers require SCTs for trust.</p>
+          <h4 className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">{t('pages:ssllabs.report.sctSection')}</h4>
+          <p className="text-xs text-muted-foreground">{t('pages:ssllabs.report.sctHelp')}</p>
           <div className="flex flex-wrap gap-2">
-            {details.hasSct & 1 && <Badge variant="success" size="sm"><span className="inline-flex items-center gap-1"><CheckCircle2 className="h-3 w-3" />Embedded in certificate</span></Badge>}
-            {details.hasSct & 2 && <Badge variant="success" size="sm"><span className="inline-flex items-center gap-1"><CheckCircle2 className="h-3 w-3" />In stapled OCSP response</span></Badge>}
-            {details.hasSct & 4 && <Badge variant="success" size="sm"><span className="inline-flex items-center gap-1"><CheckCircle2 className="h-3 w-3" />In TLS extension (ServerHello)</span></Badge>}
+            {details.hasSct & 1 && <Badge variant="success" size="sm"><span className="inline-flex items-center gap-1"><CheckCircle2 className="h-3 w-3" />{t('pages:ssllabs.report.sctEmbedded')}</span></Badge>}
+            {details.hasSct & 2 && <Badge variant="success" size="sm"><span className="inline-flex items-center gap-1"><CheckCircle2 className="h-3 w-3" />{t('pages:ssllabs.report.sctOcsp')}</span></Badge>}
+            {details.hasSct & 4 && <Badge variant="success" size="sm"><span className="inline-flex items-center gap-1"><CheckCircle2 className="h-3 w-3" />{t('pages:ssllabs.report.sctExtension')}</span></Badge>}
           </div>
         </div>
       )}
@@ -528,12 +528,12 @@ export default function SslLabsReport({ report }: SslLabsReportProps) {
           <h4 className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">{t('pages:ssllabs.report.hsts')}</h4>
           <div className="space-y-2 text-sm">
             <div className="flex items-center justify-between">
-              <span className="text-muted-foreground">Status</span>
+              <span className="text-muted-foreground">{t('pages:ssllabs.report.status')}</span>
               <Badge variant={hsts.status === 'present' ? 'success' : hsts.status === 'invalid' || hsts.status === 'disabled' ? 'error' : 'warning'} size="sm">{hsts.status}</Badge>
             </div>
-            {hsts.maxAge && <div className="flex justify-between"><span className="text-muted-foreground">Max Age</span><span>{hsts.maxAge}s</span></div>}
-            <div className="flex justify-between"><span className="text-muted-foreground">Include Subdomains</span>{hsts.includeSubDomains === undefined || hsts.includeSubDomains === null ? <span className="text-muted-foreground">-</span> : <Badge variant={hsts.includeSubDomains ? 'success' : 'default'} size="sm">{hsts.includeSubDomains ? 'Yes' : 'No'}</Badge>}</div>
-            <div className="flex justify-between"><span className="text-muted-foreground">Preload</span>{hsts.preload === undefined || hsts.preload === null ? <span className="text-muted-foreground">-</span> : <Badge variant={hsts.preload ? 'success' : 'default'} size="sm">{hsts.preload ? 'Yes' : 'No'}</Badge>}</div>
+            {hsts.maxAge && <div className="flex justify-between"><span className="text-muted-foreground">{t('pages:ssllabs.report.maxAge')}</span><span>{hsts.maxAge}s</span></div>}
+            <div className="flex justify-between"><span className="text-muted-foreground">{t('pages:ssllabs.report.includeSubdomains')}</span>{hsts.includeSubDomains === undefined || hsts.includeSubDomains === null ? <span className="text-muted-foreground">-</span> : <Badge variant={hsts.includeSubDomains ? 'success' : 'default'} size="sm">{hsts.includeSubDomains ? t('pages:ssllabs.report.yes') : t('pages:ssllabs.report.no')}</Badge>}</div>
+            <div className="flex justify-between"><span className="text-muted-foreground">{t('pages:ssllabs.report.preload')}</span>{hsts.preload === undefined || hsts.preload === null ? <span className="text-muted-foreground">-</span> : <Badge variant={hsts.preload ? 'success' : 'default'} size="sm">{hsts.preload ? t('pages:ssllabs.report.yes') : t('pages:ssllabs.report.no')}</Badge>}</div>
             {hsts.header && <div className="text-xs font-mono text-muted-foreground mt-2">{hsts.header}</div>}
             {hsts.error && <p className="text-xs text-red-400">{hsts.error}</p>}
           </div>
@@ -546,12 +546,12 @@ export default function SslLabsReport({ report }: SslLabsReportProps) {
           <h4 className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">{t('pages:ssllabs.report.hpkp')}</h4>
           <div className="space-y-2 text-sm">
             <div className="flex items-center justify-between">
-              <span className="text-muted-foreground">Status</span>
+              <span className="text-muted-foreground">{t('pages:ssllabs.report.status')}</span>
               <Badge variant={hpkp.status === 'valid' ? 'success' : hpkp.status === 'invalid' || hpkp.status === 'forbidden' ? 'error' : 'warning'} size="sm">{hpkp.status}</Badge>
             </div>
-            {hpkp.maxAge != null && <div className="flex justify-between"><span className="text-muted-foreground">Max Age</span><span>{hpkp.maxAge}s</span></div>}
-            {hpkp.includeSubDomains != null && <div className="flex justify-between"><span className="text-muted-foreground">Include Subdomains</span><Badge variant={hpkp.includeSubDomains ? 'success' : 'default'} size="sm">{hpkp.includeSubDomains ? 'Yes' : 'No'}</Badge></div>}
-            {hpkp.reportUri && <div className="flex justify-between"><span className="text-muted-foreground">Report URI</span><span className="text-xs font-mono text-secondary-foreground">{hpkp.reportUri}</span></div>}
+            {hpkp.maxAge != null && <div className="flex justify-between"><span className="text-muted-foreground">{t('pages:ssllabs.report.maxAge')}</span><span>{hpkp.maxAge}s</span></div>}
+            {hpkp.includeSubDomains != null && <div className="flex justify-between"><span className="text-muted-foreground">{t('pages:ssllabs.report.includeSubdomains')}</span><Badge variant={hpkp.includeSubDomains ? 'success' : 'default'} size="sm">{hpkp.includeSubDomains ? t('pages:ssllabs.report.yes') : t('pages:ssllabs.report.no')}</Badge></div>}
+            {hpkp.reportUri && <div className="flex justify-between"><span className="text-muted-foreground">{t('pages:ssllabs.report.reportUri')}</span><span className="text-xs font-mono text-secondary-foreground">{hpkp.reportUri}</span></div>}
             {hpkp.error && <p className="text-xs text-red-400">{hpkp.error}</p>}
             {hpkp.header && <div className="text-xs font-mono text-muted-foreground mt-2">{hpkp.header}</div>}
           </div>
@@ -566,10 +566,10 @@ export default function SslLabsReport({ report }: SslLabsReportProps) {
             <table className="w-full text-xs text-start">
               <thead className="text-muted-foreground border-b border-border sticky top-0 bg-card">
                 <tr>
-                  <th>Client</th>
-                  <th>Platform</th>
-                  <th>Version</th>
-                  <th>Result</th>
+                  <th>{t('pages:ssllabs.report.client')}</th>
+                  <th>{t('pages:ssllabs.report.platform')}</th>
+                  <th>{t('pages:ssllabs.report.version')}</th>
+                  <th>{t('pages:ssllabs.report.result')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -580,7 +580,7 @@ export default function SslLabsReport({ report }: SslLabsReportProps) {
                     <tr key={i} className="border-b border-border/50 last:border-0">
                       <td className="py-1">
                         {c.name}
-                        {c.isReference && <span className="text-amber-400 ms-1" title="Reference client">*</span>}
+                        {c.isReference && <span className="text-amber-400 ms-1" title={t('pages:ssllabs.report.referenceClient')}>*</span>}
                       </td>
                       <td className="text-muted-foreground">{c.platform || '-'}</td>
                       <td className="text-muted-foreground">{c.version}</td>
@@ -593,7 +593,7 @@ export default function SslLabsReport({ report }: SslLabsReportProps) {
                         ) : (
                           <span className="text-red-400 flex items-center gap-1">
                             <XCircle className="h-3 w-3" />
-                            {sim.errorMessage || `Error ${sim.errorCode}`}
+                            {sim.errorMessage || t('pages:ssllabs.report.errorCode', { code: sim.errorCode })}
                           </span>
                         )}
                       </td>
@@ -619,7 +619,7 @@ export default function SslLabsReport({ report }: SslLabsReportProps) {
               </div>
               {txn.responseHeaders && txn.responseHeaders.length > 0 && (
                 <div className="text-xs space-y-1">
-                  <p className="text-muted-foreground uppercase tracking-wider">Response Headers</p>
+                  <p className="text-muted-foreground uppercase tracking-wider">{t('pages:ssllabs.report.responseHeaders')}</p>
                   <div className="font-mono text-muted-foreground space-y-0.5 max-h-48 overflow-y-auto">
                     {txn.responseHeaders.map((h: any, j: number) => (
                       <div key={j}><span className="text-muted-foreground">{h.name}:</span> {h.value}</div>
@@ -630,7 +630,7 @@ export default function SslLabsReport({ report }: SslLabsReportProps) {
             </div>
           ))}
           {httpTransactions.some((txn: any) => txn.fragileServer) && (
-            <p className="text-xs text-amber-400">Warning: server appears fragile (crashes when inspected).</p>
+            <p className="text-xs text-amber-400">{t('pages:ssllabs.report.fragile')}</p>
           )}
         </div>
       )}
