@@ -611,6 +611,17 @@
         "proxyBusyBuffersSize": "Déjelo vacío para calcular un valor válido a partir de los dos ajustes anteriores.",
         "omitted": "Esta directiva se omite actualmente (guardada en blanco). Introduzca un valor o use Restablecer valores predeterminados para recuperarla."
       },
+      "tooltips": {
+        "proxyConnectTimeout": "Tiempo que Angie espera para abrir una conexión con el backend. El valor predeterminado es 5s.",
+        "proxyReadTimeout": "Tiempo que Angie espera entre dos lecturas sucesivas del backend. El valor predeterminado es 60s.",
+        "proxySendTimeout": "Tiempo que Angie espera entre dos escrituras sucesivas hacia el backend. El valor predeterminado es 60s.",
+        "clientHeaderTimeout": "Tiempo que Angie espera a que el cliente envíe el encabezado completo de la solicitud. El valor predeterminado es 10s.",
+        "clientBodyTimeout": "Tiempo que Angie espera entre lecturas sucesivas del cuerpo de la solicitud del cliente. El valor predeterminado es 30s.",
+        "sendTimeout": "Tiempo que Angie espera entre escrituras sucesivas de la respuesta al cliente. El valor predeterminado es 60s.",
+        "keepaliveRequests": "Número máximo de solicitudes atendidas en una conexión keepalive del cliente antes de cerrarla. El valor predeterminado es 1000.",
+        "largeClientHeaderBuffers": "Cantidad y tamaño de búferes para encabezados grandes de solicitud del cliente, por ejemplo 4 16k.",
+        "proxyBuffers": "Cantidad y tamaño de búferes usados para leer la respuesta del backend, por ejemplo 8 16k."
+      },
       "errors": {
         "invalidDuration": "Introduzca una duración como 500ms, 30s o 5m.",
         "invalidSize": "Introduzca un tamaño como 16k o 1m.",
@@ -1893,7 +1904,6 @@
       "logStderr": "Registrar STDERR",
       "keepConnectionOpen": "Mantener conexión abierta",
       "connectionMultiplexing": "Multiplexación de conexión",
-      "unsupportedLegacyNotice": "El registro stderr de FastCGI, la multiplexación de conexiones y max requests no tienen equivalente en Angie y están ocultos. Las nuevas escrituras no predeterminadas se rechazan; los valores heredados sin cambios siguen siendo legibles pero no tienen efecto.",
       "save": "Guardar"
     },
     "params": {

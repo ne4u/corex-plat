@@ -611,6 +611,17 @@
         "proxyBusyBuffersSize": "Laissez vide pour calculer une valeur valide à partir des deux paramètres ci-dessus.",
         "omitted": "Cette directive est actuellement omise (enregistrée vide). Saisissez une valeur ou utilisez Rétablir les valeurs par défaut pour la restaurer."
       },
+      "tooltips": {
+        "proxyConnectTimeout": "Durée pendant laquelle Angie attend l'ouverture d'une connexion vers le backend. La valeur par défaut est 5s.",
+        "proxyReadTimeout": "Durée pendant laquelle Angie attend entre deux lectures successives depuis le backend. La valeur par défaut est 60s.",
+        "proxySendTimeout": "Durée pendant laquelle Angie attend entre deux écritures successives vers le backend. La valeur par défaut est 60s.",
+        "clientHeaderTimeout": "Durée pendant laquelle Angie attend que le client envoie l'en-tête de requête complet. La valeur par défaut est 10s.",
+        "clientBodyTimeout": "Durée pendant laquelle Angie attend entre deux lectures successives du corps de requête client. La valeur par défaut est 30s.",
+        "sendTimeout": "Durée pendant laquelle Angie attend entre deux écritures successives de la réponse vers le client. La valeur par défaut est 60s.",
+        "keepaliveRequests": "Nombre maximal de requêtes servies sur une connexion keepalive client avant sa fermeture. La valeur par défaut est 1000.",
+        "largeClientHeaderBuffers": "Nombre et taille des tampons pour les grands en-têtes de requête client, par exemple 4 16k.",
+        "proxyBuffers": "Nombre et taille des tampons utilisés pour lire la réponse du backend, par exemple 8 16k."
+      },
       "errors": {
         "invalidDuration": "Saisissez une durée comme 500ms, 30s ou 5m.",
         "invalidSize": "Saisissez une taille comme 16k ou 1m.",
@@ -1893,7 +1904,6 @@
       "logStderr": "Journaliser STDERR",
       "keepConnectionOpen": "Maintenir la connexion ouverte",
       "connectionMultiplexing": "Multiplexage de connexion",
-      "unsupportedLegacyNotice": "La journalisation stderr FastCGI, le multiplexage de connexions et max requests n’ont pas d’équivalent Angie et sont masqués. Les nouvelles écritures non par défaut sont rejetées ; les valeurs héritées inchangées restent lisibles mais sans effet.",
       "save": "Enregistrer"
     },
     "params": {

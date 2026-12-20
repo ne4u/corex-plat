@@ -115,7 +115,6 @@ export default function FastCGI() {
           <div className="flex gap-4 flex-wrap">
             <label className="flex items-center gap-2"><input type="checkbox" checked={form.keep_conn} onChange={e => setForm({ ...form, keep_conn: e.target.checked })} /> <span>{t('pages:fastcgi.modal.keepConnectionOpen')}</span><InfoTooltip content={t('pages:fastcgi.tooltips.keepConnectionOpen')} /></label>
           </div>
-          <p className="text-xs text-amber-400">{t('pages:fastcgi.modal.unsupportedLegacyNotice')}</p>
 
           <div>
             <div className="flex items-center justify-between mb-2"><h4 className="font-semibold">{t('pages:fastcgi.params.title')}</h4><button type="button" onClick={addParam} className="text-sm text-primary hover:underline">{t('pages:fastcgi.params.addParam')}</button></div>

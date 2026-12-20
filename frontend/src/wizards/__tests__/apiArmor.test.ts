@@ -17,7 +17,7 @@ import type { ApiArmorExisting, ApiArmorInput } from '../apiArmor'
 import { newWizardContext } from '../common'
 
 const presetRules = [
-  { name: 'API Armor: Block invalid auth tokens', action: 'block' },
+  { name: 'API Armor: Block GraphQL query depth > 10', action: 'block' },
   { name: 'API Armor: Flag profile anomalies', action: 'log' },
 ]
 

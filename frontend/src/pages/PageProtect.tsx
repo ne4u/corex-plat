@@ -455,6 +455,7 @@ function BaselineTab() {
 }
 
 function PoliciesTab({ backendList }: { backendList: any[] }) {
+  const { t } = useTranslation(['pages', 'common'])
   const { items: policies, reload } = useApiList<PageProtectPolicy>(pageProtect.policies.list)
   const { items: scripts } = useApiList<PageProtectScript>(pageProtect.scripts.list)
   const [open, setOpen] = useState(false)
@@ -494,7 +495,7 @@ function PoliciesTab({ backendList }: { backendList: any[] }) {
   }
 
   const remove = async (id: number) => {
-    if (!window.confirm('Delete this policy?')) return
+    if (!window.confirm(t('pages:pageProtect.policies.confirmDeletePolicy'))) return
     try {
       await pageProtect.policies.remove(id)
       reload()
@@ -592,18 +593,18 @@ function PoliciesTab({ backendList }: { backendList: any[] }) {
   }
 
   const renderBackend = (p: PageProtectPolicy) =>
-    p.backend_ids?.length ? p.backend_ids.map(id => backendList.find(b => b.id === id)?.name).filter(Boolean).join(', ') : 'All'
+    p.backend_ids?.length ? p.backend_ids.map(id => backendList.find(b => b.id === id)?.name).filter(Boolean).join(', ') : t('pages:pageProtect.policies.allBackends')
 
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
-        <h3 className="text-lg font-semibold">CSP Policies</h3>
-        <button onClick={openAdd} className="btn-primary"><Plus className="w-4 h-4 inline me-1" /> Add Policy</button>
+        <h3 className="text-lg font-semibold">{t('pages:pageProtect.policies.title')}</h3>
+        <button onClick={openAdd} className="btn-primary"><Plus className="w-4 h-4 inline me-1" /> {t('pages:pageProtect.policies.addPolicy')}</button>
       </div>
       <div className="rounded-lg border border-border bg-card p-6 shadow-sm overflow-x-auto">
         <table className="w-full text-sm text-start">
           <thead className="text-muted-foreground border-b border-border">
-            <tr><th>Name</th><th>Backends</th><th>Mode</th><th>Sample</th><th>Enabled</th><th></th></tr>
+            <tr><th>{t('pages:pageProtect.policies.tableHeaders.name')}</th><th>{t('pages:pageProtect.policies.tableHeaders.backends')}</th><th>{t('pages:pageProtect.policies.tableHeaders.mode')}</th><th>{t('pages:pageProtect.policies.tableHeaders.sample')}</th><th>{t('pages:pageProtect.policies.tableHeaders.enabled')}</th><th></th></tr>
           </thead>
           <tbody>
             {policies.map(p => (
@@ -612,36 +613,36 @@ function PoliciesTab({ backendList }: { backendList: any[] }) {
                 <td className="text-muted-foreground">{renderBackend(p)}</td>
                 <td>
                   <span className={`px-2 py-0.5 rounded text-xs ${p.mode === 'enforce' ? 'bg-red-500/20 text-red-300' : 'bg-amber-500/20 text-amber-300'}`}>
-                    {p.mode === 'enforce' ? 'Enforce' : 'Monitor'}
+                    {p.mode === 'enforce' ? t('pages:pageProtect.policies.modeEnforce') : t('pages:pageProtect.policies.modeMonitor')}
                   </span>
                 </td>
                 <td className="text-muted-foreground">{p.sample_rate_percent}%</td>
-                <td>{p.enabled ? <CheckCircle2 className="w-4 h-4 text-green-400" /> : <span className="text-muted-foreground">off</span>}</td>
+                <td>{p.enabled ? <CheckCircle2 className="w-4 h-4 text-green-400" /> : <span className="text-muted-foreground">{t('pages:pageProtect.policies.off')}</span>}</td>
                 <td>
                   <div className="flex gap-1">
-                    <IconButton icon={Pencil} aria-label="Edit" onClick={() => openEdit(p)} />
-                    <IconButton icon={Trash2} variant="danger" aria-label="Delete" onClick={() => remove(p.id)} />
+                    <IconButton icon={Pencil} aria-label={t('common:actions.edit')} onClick={() => openEdit(p)} />
+                    <IconButton icon={Trash2} variant="danger" aria-label={t('common:actions.delete')} onClick={() => remove(p.id)} />
                   </div>
                 </td>
               </tr>
             ))}
-            {policies.length === 0 && <tr><td colSpan={6} className="py-4 text-center text-muted-foreground">No policies yet</td></tr>}
+            {policies.length === 0 && <tr><td colSpan={6} className="py-4 text-center text-muted-foreground">{t('pages:pageProtect.policies.noPolicies')}</td></tr>}
           </tbody>
         </table>
       </div>
 
-      <Modal open={open} onClose={() => setOpen(false)} title={editing ? 'Edit Policy' : 'Add Policy'}>
+      <Modal open={open} onClose={() => setOpen(false)} title={editing ? t('pages:pageProtect.policies.modal.editTitle') : t('pages:pageProtect.policies.modal.addTitle')}>
         <form onSubmit={submit} className="space-y-4">
           <div className="grid grid-cols-2 gap-3">
-            <div><label className="label">Name</label><input className="input" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} required /></div>
-            <div><label className="label">Mode</label><select className="input" value={form.mode} onChange={e => setForm({ ...form, mode: e.target.value })}><option value="monitor">Monitor (Report-Only)</option><option value="enforce">Enforce (Block)</option></select></div>
+            <div><label className="label">{t('pages:pageProtect.policies.modal.name')}</label><input className="input" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} required /></div>
+            <div><label className="label">{t('pages:pageProtect.policies.modal.mode')}</label><select className="input" value={form.mode} onChange={e => setForm({ ...form, mode: e.target.value })}><option value="monitor">{t('pages:pageProtect.policies.modal.modeMonitor')}</option><option value="enforce">{t('pages:pageProtect.policies.modal.modeEnforce')}</option></select></div>
           </div>
           <div className="grid grid-cols-2 gap-3">
-            <div><label className="label">Sample Rate (%)</label><input type="number" min={1} max={100} className="input" value={form.sample_rate_percent} onChange={e => setForm({ ...form, sample_rate_percent: parseInt(e.target.value) || 100 })} /></div>
-            <div><label className="label">Report Path</label><input className="input" value={form.report_path} onChange={e => setForm({ ...form, report_path: e.target.value })} /></div>
+            <div><label className="label">{t('pages:pageProtect.policies.modal.sampleRate')}</label><input type="number" min={1} max={100} className="input" value={form.sample_rate_percent} onChange={e => setForm({ ...form, sample_rate_percent: parseInt(e.target.value) || 100 })} /></div>
+            <div><label className="label">{t('pages:pageProtect.policies.modal.reportPath')}</label><input className="input" value={form.report_path} onChange={e => setForm({ ...form, report_path: e.target.value })} /></div>
           </div>
           <div>
-            <label className="label">Backends (none = all)</label>
+            <label className="label">{t('pages:pageProtect.policies.modal.backendsNoneAll')}</label>
             <div className="input h-auto max-h-32 overflow-y-auto p-2 space-y-1 text-sm text-secondary-foreground">
               {backendList.map(b => (
                 <label key={b.id} className="flex items-center gap-2">
@@ -649,28 +650,28 @@ function PoliciesTab({ backendList }: { backendList: any[] }) {
                   {b.name}
                 </label>
               ))}
-              {backendList.length === 0 && <span className="text-muted-foreground">No backends configured</span>}
+              {backendList.length === 0 && <span className="text-muted-foreground">{t('pages:pageProtect.policies.modal.noBackends')}</span>}
             </div>
           </div>
           <div className="flex items-center gap-2">
             <input type="checkbox" id="pp-enabled" className="rounded border-subtle bg-muted text-primary" checked={form.enabled} onChange={e => setForm({ ...form, enabled: e.target.checked })} />
-            <label htmlFor="pp-enabled" className="text-sm text-secondary-foreground">Enabled</label>
+            <label htmlFor="pp-enabled" className="text-sm text-secondary-foreground">{t('pages:pageProtect.policies.modal.enabled')}</label>
           </div>
 
           <div className="border-t border-border pt-4">
             <div className="flex items-center justify-between mb-2">
-              <h4 className="font-semibold">CSP Directives</h4>
+              <h4 className="font-semibold">{t('pages:pageProtect.policies.modal.cspDirectives')}</h4>
               <div className="flex gap-2">
                 <button
                   type="button"
                   onClick={fetchRecommendation}
                   disabled={recommendLoading}
                   className="btn-secondary text-sm flex items-center gap-1"
-                  title="Generate a policy from observed scripts and violation reports"
+                  title={t('pages:pageProtect.policies.modal.recommendTitle')}
                 >
-                  <Wand2 className="w-3 h-3" /> {recommendLoading ? 'Analyzing…' : 'Recommend Policy'}
+                  <Wand2 className="w-3 h-3" /> {recommendLoading ? t('pages:pageProtect.policies.modal.analyzing') : t('pages:pageProtect.policies.modal.recommendPolicy')}
                 </button>
-                <button type="button" onClick={addDirective} className="btn-secondary text-sm"><Plus className="w-3 h-3 inline me-1" /> Add Directive</button>
+                <button type="button" onClick={addDirective} className="btn-secondary text-sm"><Plus className="w-3 h-3 inline me-1" /> {t('pages:pageProtect.policies.modal.addDirective')}</button>
               </div>
             </div>
             {recommendError && <div className="text-xs text-red-400 mb-2">{recommendError}</div>}
@@ -689,20 +690,20 @@ function PoliciesTab({ backendList }: { backendList: any[] }) {
                       <button type="button" onClick={() => removeSource(key, i)} className="text-red-400">&times;</button>
                     </span>
                   ))}
-                  {(sources as string[]).length === 0 && <span className="text-xs text-muted-foreground">No sources (flag-only directive)</span>}
+                  {(sources as string[]).length === 0 && <span className="text-xs text-muted-foreground">{t('pages:pageProtect.policies.modal.noSources')}</span>}
                 </div>
                 <SourceInput onAdd={(src) => addSource(key, src)} />
               </div>
             ))}
-            {Object.keys(form.directives).length === 0 && <div className="text-sm text-muted-foreground">No directives added yet</div>}
+            {Object.keys(form.directives).length === 0 && <div className="text-sm text-muted-foreground">{t('pages:pageProtect.policies.modal.noDirectives')}</div>}
           </div>
 
           {(suggestScripts.length > 0 || suggestConnections.length > 0) && (
             <div className="border-t border-border pt-4">
-              <h4 className="font-semibold mb-2">Auto-Suggest from Inventory</h4>
+              <h4 className="font-semibold mb-2">{t('pages:pageProtect.policies.modal.autoSuggest')}</h4>
               {suggestScripts.length > 0 && (
                 <div className="mb-2">
-                  <div className="text-xs text-muted-foreground mb-1">Detected scripts (add to script-src):</div>
+                  <div className="text-xs text-muted-foreground mb-1">{t('pages:pageProtect.policies.modal.detectedScripts')}</div>
                   <div className="flex flex-wrap gap-1">
                     {suggestScripts.slice(0, 20).map(o => (
                       <button key={o} type="button" onClick={() => addSuggested('script-src', o)} className="px-2 py-0.5 bg-blue-500/20 text-blue-300 rounded text-xs hover:bg-blue-500/30">
@@ -714,7 +715,7 @@ function PoliciesTab({ backendList }: { backendList: any[] }) {
               )}
               {suggestConnections.length > 0 && (
                 <div>
-                  <div className="text-xs text-muted-foreground mb-1">Detected connections (add to connect-src):</div>
+                  <div className="text-xs text-muted-foreground mb-1">{t('pages:pageProtect.policies.modal.detectedConnections')}</div>
                   <div className="flex flex-wrap gap-1">
                     {suggestConnections.slice(0, 20).map(o => (
                       <button key={o} type="button" onClick={() => addSuggested('connect-src', o)} className="px-2 py-0.5 bg-purple-500/20 text-purple-300 rounded text-xs hover:bg-purple-500/30">
@@ -728,11 +729,11 @@ function PoliciesTab({ backendList }: { backendList: any[] }) {
           )}
 
           <div className="border-t border-border pt-4">
-            <label className="label">CSP Header Preview</label>
-            <pre className="bg-muted p-3 rounded text-xs font-mono text-secondary-foreground overflow-x-auto">{previewCsp() || '(empty)'}</pre>
+            <label className="label">{t('pages:pageProtect.policies.modal.cspHeaderPreview')}</label>
+            <pre className="bg-muted p-3 rounded text-xs font-mono text-secondary-foreground overflow-x-auto">{previewCsp() || t('pages:pageProtect.policies.modal.cspPreviewEmpty')}</pre>
           </div>
 
-          <button className="btn-primary w-full">Save</button>
+          <button className="btn-primary w-full">{t('pages:pageProtect.policies.modal.save')}</button>
         </form>
       </Modal>
 
@@ -749,12 +750,13 @@ function PoliciesTab({ backendList }: { backendList: any[] }) {
 }
 
 function SourceInput({ onAdd }: { onAdd: (source: string) => void }) {
+  const { t } = useTranslation(['pages', 'common'])
   const [value, setValue] = useState('')
   return (
     <div className="flex gap-2">
       <input
         className="input flex-1 text-sm"
-        placeholder="Add source (e.g. 'self', https://cdn.example.com)"
+        placeholder={t('pages:pageProtect.policies.sourceInput.placeholder')}
         value={value}
         onChange={e => setValue(e.target.value)}
         onKeyDown={e => {
@@ -765,7 +767,7 @@ function SourceInput({ onAdd }: { onAdd: (source: string) => void }) {
           }
         }}
       />
-      <button type="button" onClick={() => { onAdd(value); setValue('') }} className="btn-secondary text-sm">Add</button>
+      <button type="button" onClick={() => { onAdd(value); setValue('') }} className="btn-secondary text-sm">{t('pages:pageProtect.policies.sourceInput.add')}</button>
     </div>
   )
 }
@@ -958,7 +960,7 @@ function ScriptsTab() {
   }
 
   const remove = async (id: number) => {
-    if (!window.confirm('Remove this script from inventory?')) return
+    if (!window.confirm(t('pages:pageProtect.scripts.confirmRemove'))) return
     try {
       await pageProtect.scripts.remove(id)
       reload()
@@ -968,7 +970,7 @@ function ScriptsTab() {
   }
 
   const resetHash = async (id: number) => {
-    if (!window.confirm('Reset hash baseline for this asset? The next check will establish a fresh baseline.')) return
+    if (!window.confirm(t('pages:pageProtect.scripts.resetHashConfirm'))) return
     try {
       await pageProtect.scripts.resetHash(id)
       reload()
@@ -978,8 +980,7 @@ function ScriptsTab() {
   }
 
   const toggleIgnore = async (script: PageProtectScript) => {
-    const action = script.ignored ? 'stop ignoring' : 'ignore'
-    if (!window.confirm(`${action === 'ignore' ? 'Ignore' : 'Stop ignoring'} this asset?`)) return
+    if (!window.confirm(script.ignored ? t('pages:pageProtect.scripts.stopIgnoringConfirm') : t('pages:pageProtect.scripts.ignoreConfirm'))) return
     try {
       await pageProtect.scripts.update(script.id, { ignored: !script.ignored })
       reload()
@@ -996,7 +997,7 @@ function ScriptsTab() {
       const url = URL.createObjectURL(blob)
       const win = window.open(url, '_blank', 'width=900,height=700,noopener,noreferrer')
       if (!win) {
-        alert('Popup blocked — please allow popups to view content')
+        alert(t('pages:pageProtect.scripts.popupBlocked'))
       }
     } catch (err) {
       alert(getErrorDetail(err))
@@ -1014,7 +1015,7 @@ function ScriptsTab() {
       const url = URL.createObjectURL(blob)
       const win = window.open(url, '_blank', 'width=900,height=700,noopener,noreferrer')
       if (!win) {
-        alert('Popup blocked — please allow popups to view content')
+        alert(t('pages:pageProtect.scripts.popupBlocked'))
       }
     } catch (err) {
       alert(getErrorDetail(err))
@@ -1039,32 +1040,32 @@ function ScriptsTab() {
   }
 
   const sourceBadge = (source: string | null) => {
-    if (source === 'manual') return <span className="text-xs px-1.5 py-0.5 rounded bg-blue-500/20 text-blue-400">Manual</span>
-    if (source === 'beacon') return <span className="text-xs px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-400">Beacon</span>
-    return <span className="text-xs px-1.5 py-0.5 rounded bg-muted-foreground/20 text-muted-foreground">CSP</span>
+    if (source === 'manual') return <span className="text-xs px-1.5 py-0.5 rounded bg-blue-500/20 text-blue-400">{t('pages:pageProtect.scripts.sourceManual')}</span>
+    if (source === 'beacon') return <span className="text-xs px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-400">{t('pages:pageProtect.scripts.sourceBeacon')}</span>
+    return <span className="text-xs px-1.5 py-0.5 rounded bg-muted-foreground/20 text-muted-foreground">{t('pages:pageProtect.scripts.sourceCsp')}</span>
   }
 
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between flex-wrap gap-2">
-        <h3 className="text-lg font-semibold">Script & Connection Inventory</h3>
+        <h3 className="text-lg font-semibold">{t('pages:pageProtect.scripts.title')}</h3>
         <div className="flex gap-2 items-center">
           <select className="input text-sm" value={filterType} onChange={e => setFilterType(e.target.value)}>
-            <option value="">All Types</option>
-            <option value="script">Script</option>
-            <option value="connect">Connect</option>
-            <option value="img">Image</option>
-            <option value="style">Style</option>
-            <option value="font">Font</option>
-            <option value="frame">Frame</option>
-            <option value="object">Object</option>
-            <option value="other">Other</option>
+            <option value="">{t('pages:pageProtect.scripts.filterAllTypes')}</option>
+            <option value="script">{t('pages:pageProtect.scripts.filterScript')}</option>
+            <option value="connect">{t('pages:pageProtect.scripts.filterConnect')}</option>
+            <option value="img">{t('pages:pageProtect.scripts.filterImage')}</option>
+            <option value="style">{t('pages:pageProtect.scripts.filterStyle')}</option>
+            <option value="font">{t('pages:pageProtect.scripts.filterFont')}</option>
+            <option value="frame">{t('pages:pageProtect.scripts.filterFrame')}</option>
+            <option value="object">{t('pages:pageProtect.scripts.filterObject')}</option>
+            <option value="other">{t('pages:pageProtect.scripts.filterOther')}</option>
           </select>
           <select className="input text-sm" value={filterStatus} onChange={e => setFilterStatus(e.target.value)}>
-            <option value="">All</option>
-            <option value="changed">Changed</option>
-            <option value="unchanged">Unchanged</option>
-            <option value="ignored">Ignored</option>
+            <option value="">{t('pages:pageProtect.scripts.filterAll')}</option>
+            <option value="changed">{t('pages:pageProtect.scripts.filterChanged')}</option>
+            <option value="unchanged">{t('pages:pageProtect.scripts.filterUnchanged')}</option>
+            <option value="ignored">{t('pages:pageProtect.scripts.filterIgnored')}</option>
           </select>
           <select
             className="input text-sm"
@@ -1090,7 +1091,7 @@ function ScriptsTab() {
             <option value="unanalyzed">{t('pages:pageProtect.analysis.unanalyzed')}</option>
           </select>
           <button onClick={() => setShowAddForm(!showAddForm)} className="btn-secondary text-sm">
-            <Plus className="w-4 h-4 inline me-1" /> Add Asset
+            <Plus className="w-4 h-4 inline me-1" /> {t('pages:pageProtect.scripts.addAsset')}
           </button>
           <button
             onClick={consolidate}
@@ -1101,7 +1102,7 @@ function ScriptsTab() {
             <Layers className={`w-4 h-4 inline me-1 ${consolidating ? 'animate-pulse' : ''}`} /> {t('pages:pageProtect.grouping.consolidate')}
           </button>
           <button onClick={checkAll} disabled={checking} className="btn-secondary text-sm">
-            <RefreshCw className={`w-4 h-4 inline me-1 ${checking ? 'animate-spin' : ''}`} /> Check All
+            <RefreshCw className={`w-4 h-4 inline me-1 ${checking ? 'animate-spin' : ''}`} /> {t('pages:pageProtect.scripts.checkAll')}
           </button>
           {analysisEnabled && (
             <button onClick={analyzeAll} disabled={queueing} className="btn-secondary text-sm">
@@ -1113,7 +1114,7 @@ function ScriptsTab() {
       {showAddForm && (
         <div className="rounded-lg border border-border bg-card p-6 shadow-sm flex flex-wrap gap-2 items-end">
           <div className="flex-1 min-w-[200px]">
-            <label className="label">URL</label>
+            <label className="label">{t('pages:pageProtect.scripts.tableHeaders.url')}</label>
             <input
               className="input"
               placeholder="https://cdn.example.com/script.js"
@@ -1124,45 +1125,45 @@ function ScriptsTab() {
             />
           </div>
           <div>
-            <label className="label">Type</label>
+            <label className="label">{t('pages:pageProtect.scripts.tableHeaders.type')}</label>
             <select className="input" value={newType} onChange={e => setNewType(e.target.value)}>
-              <option value="script">Script</option>
-              <option value="connect">Connect</option>
-              <option value="img">Image</option>
-              <option value="style">Style</option>
-              <option value="font">Font</option>
-              <option value="frame">Frame</option>
-              <option value="object">Object</option>
-              <option value="other">Other</option>
+              <option value="script">{t('pages:pageProtect.scripts.filterScript')}</option>
+              <option value="connect">{t('pages:pageProtect.scripts.filterConnect')}</option>
+              <option value="img">{t('pages:pageProtect.scripts.filterImage')}</option>
+              <option value="style">{t('pages:pageProtect.scripts.filterStyle')}</option>
+              <option value="font">{t('pages:pageProtect.scripts.filterFont')}</option>
+              <option value="frame">{t('pages:pageProtect.scripts.filterFrame')}</option>
+              <option value="object">{t('pages:pageProtect.scripts.filterObject')}</option>
+              <option value="other">{t('pages:pageProtect.scripts.filterOther')}</option>
             </select>
           </div>
           <div>
-            <label className="label">Method</label>
+            <label className="label">{t('pages:pageProtect.scripts.method')}</label>
             <select className="input" value={newMethod} onChange={e => setNewMethod(e.target.value)}>
-              <option value="auto">Auto (probe)</option>
+              <option value="auto">{t('pages:pageProtect.scripts.methodAuto')}</option>
               <option value="GET">GET</option>
               <option value="POST">POST</option>
             </select>
           </div>
           <button onClick={addAsset} disabled={adding || !newUrl.trim()} className="btn-primary text-sm">
-            {adding ? 'Adding...' : 'Add'}
+            {adding ? t('pages:pageProtect.scripts.adding') : t('common:actions.add')}
           </button>
-          <button onClick={() => setShowAddForm(false)} className="btn-secondary text-sm">Cancel</button>
+          <button onClick={() => setShowAddForm(false)} className="btn-secondary text-sm">{t('common:actions.cancel')}</button>
         </div>
       )}
       <div className="rounded-lg border border-border bg-card p-6 shadow-sm overflow-x-auto">
         <table className="w-full text-sm text-start">
           <thead className="text-muted-foreground border-b border-border">
             <tr>
-              <SortTh label="URL" sortKey="url" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
-              <SortTh label="Type" sortKey="resource_type" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
-              <SortTh label="Domain" sortKey="domain" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
-              <SortTh label="Source" sortKey="source" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
-              <SortTh label="Method" sortKey="fetch_method" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
-              <SortTh label="Occurrences" sortKey="occurrence_count" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
-              <SortTh label="Last Seen" sortKey="last_seen" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
-              <SortTh label="Last Checked" sortKey="last_hash_at" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
-              <SortTh label="Hash Status" sortKey="hash_status" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
+              <SortTh label={t('pages:pageProtect.scripts.tableHeaders.url')} sortKey="url" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
+              <SortTh label={t('pages:pageProtect.scripts.tableHeaders.type')} sortKey="resource_type" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
+              <SortTh label={t('pages:pageProtect.scripts.tableHeaders.domain')} sortKey="domain" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
+              <SortTh label={t('pages:pageProtect.scripts.source')} sortKey="source" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
+              <SortTh label={t('pages:pageProtect.scripts.method')} sortKey="fetch_method" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
+              <SortTh label={t('pages:pageProtect.scripts.tableHeaders.occurrences')} sortKey="occurrence_count" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
+              <SortTh label={t('pages:pageProtect.scripts.tableHeaders.lastSeen')} sortKey="last_seen" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
+              <SortTh label={t('pages:pageProtect.scripts.lastCheckedHeader')} sortKey="last_hash_at" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
+              <SortTh label={t('pages:pageProtect.scripts.tableHeaders.hashStatus')} sortKey="hash_status" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
               <SortTh label={t('pages:pageProtect.analysis.category')} sortKey="category" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
               <SortTh label={t('pages:pageProtect.analysis.risk')} sortKey="risk" activeKey={sortKey} dir={sortDir} onSort={toggleSort} />
               <th>{t('pageProtect.scripts.colClientHash')}</th>
@@ -1194,7 +1195,7 @@ function ScriptsTab() {
                   {s.ignored
                     ? ''
                     : s.fetch_method?.toUpperCase() === 'AUTO' || !s.fetch_method
-                      ? <span>Auto{s.last_fetch_method ? ` (${s.last_fetch_method})` : ''}</span>
+                      ? <span>{s.last_fetch_method ? t('pages:pageProtect.scripts.autoMethodWith', { method: s.last_fetch_method }) : t('pages:pageProtect.scripts.autoMethod')}</span>
                       : s.fetch_method.toUpperCase()}
                 </td>
                 <td className="text-muted-foreground">{s.occurrence_count}</td>
@@ -1203,14 +1204,14 @@ function ScriptsTab() {
                 <td>
                   {(() => {
                     if (s.ignored) {
-                      return <span className="flex items-center gap-1 text-muted-foreground text-xs"><EyeOff className="w-3 h-3" /> Ignored</span>
+                      return <span className="flex items-center gap-1 text-muted-foreground text-xs"><EyeOff className="w-3 h-3" /> {t('pages:pageProtect.scripts.filterIgnored')}</span>
                     }
                     if (s.client_hash_mismatch) {
                       return <span className="flex items-center gap-1 text-red-400 text-xs" title={t('pageProtect.scripts.statusMismatchTitle')}><AlertTriangle className="w-3 h-3" /> {t('pageProtect.scripts.statusMismatch')}</span>
                     }
                     if (clientDrivenBaseline(s)) {
                       if (s.hash_changed) {
-                        return <span className="flex items-center gap-1 text-red-400 text-xs" title={t('pageProtect.scripts.statusUnverifiedTitle')}><AlertTriangle className="w-3 h-3" /> Changed ({t('pageProtect.scripts.statusUnverified')})</span>
+                        return <span className="flex items-center gap-1 text-red-400 text-xs" title={t('pageProtect.scripts.statusUnverifiedTitle')}><AlertTriangle className="w-3 h-3" /> {t('pages:pageProtect.scripts.changedUnverified', { status: t('pageProtect.scripts.statusUnverified') })}</span>
                       }
                       return <span className="flex items-center gap-1 text-sky-400 text-xs" title={t('pageProtect.scripts.statusUnverifiedTitle')}><ShieldQuestion className="w-3 h-3" /> {t('pageProtect.scripts.statusUnverified')}</span>
                     }
@@ -1218,15 +1219,15 @@ function ScriptsTab() {
                     // and last_hash_at is None or older than hash_checked_at.
                     const checkFailed = s.hash_checked_at && (!s.last_hash_at || s.hash_checked_at > s.last_hash_at)
                     if (checkFailed) {
-                      return <span className="flex items-center gap-1 text-amber-400 text-xs"><AlertTriangle className="w-3 h-3" /> Error</span>
+                      return <span className="flex items-center gap-1 text-amber-400 text-xs"><AlertTriangle className="w-3 h-3" /> {t('pages:pageProtect.scripts.hashError')}</span>
                     }
                     if (s.hash_changed) {
-                      return <span className="flex items-center gap-1 text-red-400 text-xs"><AlertTriangle className="w-3 h-3" /> Changed</span>
+                      return <span className="flex items-center gap-1 text-red-400 text-xs"><AlertTriangle className="w-3 h-3" /> {t('pages:pageProtect.scripts.hashChanged')}</span>
                     }
                     if (s.last_hash) {
-                      return <span className="flex items-center gap-1 text-green-400 text-xs"><CheckCircle2 className="w-3 h-3" /> OK</span>
+                      return <span className="flex items-center gap-1 text-green-400 text-xs"><CheckCircle2 className="w-3 h-3" /> {t('pages:pageProtect.scripts.hashOk')}</span>
                     }
-                    return <span className="text-muted-foreground text-xs">Unchecked</span>
+                    return <span className="text-muted-foreground text-xs">{t('pages:pageProtect.scripts.hashUnchecked')}</span>
                   })()}
                 </td>
                 <td><CategoryLabel category={s.analysis_category} /></td>
@@ -1260,8 +1261,8 @@ function ScriptsTab() {
                   <div className="flex gap-1">
                     {!s.ignored && (
                       <>
-                        <IconButton icon={Activity} aria-label="Check" onClick={() => checkOne(s.id)} />
-                        <IconButton icon={RotateCcw} aria-label="Reset Hash" onClick={() => resetHash(s.id)} />
+                        <IconButton icon={Activity} aria-label={t('pages:pageProtect.scripts.check')} onClick={() => checkOne(s.id)} />
+                        <IconButton icon={RotateCcw} aria-label={t('pages:pageProtect.scripts.resetHash')} onClick={() => resetHash(s.id)} />
                       </>
                     )}
                     {analysisEnabled && (
@@ -1276,7 +1277,7 @@ function ScriptsTab() {
                     )}
                     <IconButton
                       icon={FileCode}
-                      aria-label="View Content"
+                      aria-label={t('pages:pageProtect.scripts.viewContent')}
                       onClick={() => viewContent(s.id)}
                       disabled={!s.has_content}
                     />
@@ -1289,15 +1290,15 @@ function ScriptsTab() {
                     )}
                     <IconButton
                       icon={s.ignored ? Eye : EyeOff}
-                      aria-label={s.ignored ? 'Stop ignoring' : 'Ignore'}
+                      aria-label={s.ignored ? t('pages:pageProtect.scripts.stopIgnoring') : t('pages:pageProtect.scripts.ignore')}
                       onClick={() => toggleIgnore(s)}
                     />
-                    <IconButton icon={Trash2} variant="danger" aria-label="Delete" onClick={() => remove(s.id)} />
+                    <IconButton icon={Trash2} variant="danger" aria-label={t('common:actions.delete')} onClick={() => remove(s.id)} />
                   </div>
                 </td>
               </tr>
             ))}
-            {sorted.length === 0 && <tr><td colSpan={13} className="py-4 text-center text-muted-foreground">No scripts detected yet</td></tr>}
+            {sorted.length === 0 && <tr><td colSpan={13} className="py-4 text-center text-muted-foreground">{t('pages:pageProtect.scripts.noScripts')}</td></tr>}
           </tbody>
         </table>
       </div>
@@ -1324,6 +1325,7 @@ function extractHostname(uri: string | null): string {
 }
 
 function ReportsTab() {
+  const { t } = useTranslation(['pages', 'common'])
   const { formatDateTime } = useDateTime()
   const [reports, setReports] = useState<CspReport[]>([])
   const [loading, setLoading] = useState(true)
@@ -1361,7 +1363,7 @@ function ReportsTab() {
   }
 
   const clearAll = async () => {
-    if (!window.confirm('Delete all CSP reports? This cannot be undone.')) return
+    if (!window.confirm(t('pages:pageProtect.reports.confirmClearAll'))) return
     try {
       await pageProtect.reports.clear()
       load()
@@ -1373,26 +1375,26 @@ function ReportsTab() {
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between flex-wrap gap-2">
-        <h3 className="text-lg font-semibold">CSP Violation Reports</h3>
+        <h3 className="text-lg font-semibold">{t('pages:pageProtect.reports.title')}</h3>
         <div className="flex gap-2">
-          <button onClick={exportCsv} className="btn-secondary text-sm"><Download className="w-4 h-4 inline me-1" /> Export CSV</button>
-          <button onClick={clearAll} className="btn-secondary text-sm text-red-400"><Trash2 className="w-4 h-4 inline me-1" /> Clear All</button>
+          <button onClick={exportCsv} className="btn-secondary text-sm"><Download className="w-4 h-4 inline me-1" /> {t('pages:pageProtect.reports.exportCsv')}</button>
+          <button onClick={clearAll} className="btn-secondary text-sm text-red-400"><Trash2 className="w-4 h-4 inline me-1" /> {t('pages:pageProtect.reports.clearAll')}</button>
         </div>
       </div>
       <div className="flex gap-2 flex-wrap">
-        <input className="input text-sm flex-1" placeholder="Filter by violated directive..." value={filters.violated_directive} onChange={e => setFilters({ ...filters, violated_directive: e.target.value })} />
-        <input className="input text-sm flex-1" placeholder="Filter by hostname..." value={filters.host} onChange={e => setFilters({ ...filters, host: e.target.value })} />
+        <input className="input text-sm flex-1" placeholder={t('pages:pageProtect.reports.filterByDirective')} value={filters.violated_directive} onChange={e => setFilters({ ...filters, violated_directive: e.target.value })} />
+        <input className="input text-sm flex-1" placeholder={t('pages:pageProtect.reports.filterByHost')} value={filters.host} onChange={e => setFilters({ ...filters, host: e.target.value })} />
       </div>
       <div className="rounded-lg border border-border bg-card p-6 shadow-sm overflow-x-auto">
         <table className="w-full text-sm text-start">
           <thead className="text-muted-foreground border-b border-border">
-            <tr><th>Time</th><th>Client IP</th><th>Document URI</th><th>Directive</th><th>Blocked URI</th><th>Hostname</th></tr>
+            <tr><th>{t('pages:pageProtect.reports.tableHeaders.time')}</th><th>{t('pages:pageProtect.reports.tableHeaders.clientIp')}</th><th>{t('pages:pageProtect.reports.tableHeaders.documentUri')}</th><th>{t('pages:pageProtect.reports.tableHeaders.directive')}</th><th>{t('pages:pageProtect.reports.tableHeaders.blockedUri')}</th><th>{t('pages:pageProtect.reports.tableHeaders.hostname')}</th></tr>
           </thead>
           <tbody>
             {loading ? (
-              <tr><td colSpan={6} className="py-4 text-center text-muted-foreground">Loading...</td></tr>
+              <tr><td colSpan={6} className="py-4 text-center text-muted-foreground">{t('pages:pageProtect.reports.loading')}</td></tr>
             ) : reports.length === 0 ? (
-              <tr><td colSpan={6} className="py-4 text-center text-muted-foreground">No reports</td></tr>
+              <tr><td colSpan={6} className="py-4 text-center text-muted-foreground">{t('pages:pageProtect.reports.noReports')}</td></tr>
             ) : reports.filter(r => !filters.host || extractHostname(r.document_uri).includes(filters.host)).map(r => (
               <React.Fragment key={r.id}>
                 <tr
@@ -1459,7 +1461,7 @@ function SettingsTab({ reloadStats }: { reloadStats: () => void }) {
         client_hash_enabled: settings.client_hash_enabled && settings.beacon_injection_enabled && settings.beacon_trust_enabled,
       }
       await pageProtect.settings.update(payload as unknown as Record<string, unknown>)
-      alert('Settings saved. Apply config to take effect.')
+      alert(t('pages:pageProtect.settings.settingsSavedAlert'))
     } catch (err) {
       alert(getErrorDetail(err))
     } finally {
@@ -1471,7 +1473,7 @@ function SettingsTab({ reloadStats }: { reloadStats: () => void }) {
     setSampling(true)
     try {
       const r = await pageProtect.sample()
-      alert(`CSP report sample complete. ${r.data.stored} new reports stored.`)
+      alert(t('pages:pageProtect.settings.sampleComplete', { count: r.data.stored }))
       reloadStats()
     } catch (err) {
       alert(getErrorDetail(err))
@@ -1480,45 +1482,45 @@ function SettingsTab({ reloadStats }: { reloadStats: () => void }) {
     }
   }
 
-  if (!settings) return <div className="text-muted-foreground">Loading...</div>
+  if (!settings) return <div className="text-muted-foreground">{t('pages:pageProtect.dashboard.loading')}</div>
 
   return (
     <div className="space-y-4 max-w-2xl">
-      <h3 className="text-lg font-semibold">Page Protect Settings</h3>
+      <h3 className="text-lg font-semibold">{t('pages:pageProtect.settings.title')}</h3>
       <form onSubmit={save} className="rounded-lg border border-border bg-card shadow-sm p-6 space-y-4">
         <div className="flex items-center gap-2">
           <input type="checkbox" id="pp-mon" className="rounded border-subtle bg-muted text-primary" checked={settings.monitoring_enabled} onChange={e => setSettings({ ...settings, monitoring_enabled: e.target.checked })} />
           <label htmlFor="pp-mon" className="text-sm">
-            <span className="font-medium">Monitoring Enabled</span>
-            <p className="text-xs text-muted-foreground">Enables CSP report capture in coreX and the background sampler.</p>
+            <span className="font-medium">{t('pages:pageProtect.settings.monitoringEnabled')}</span>
+            <p className="text-xs text-muted-foreground">{t('pages:pageProtect.settings.monitoringEnabledHelp')}</p>
           </label>
         </div>
         <div className="flex items-center gap-2">
           <input type="checkbox" id="pp-hash" className="rounded border-subtle bg-muted text-primary" checked={settings.change_detection_enabled} onChange={e => setSettings({ ...settings, change_detection_enabled: e.target.checked })} />
           <label htmlFor="pp-hash" className="text-sm">
-            <span className="font-medium">Code Change Detection</span>
-            <p className="text-xs text-muted-foreground">Periodically fetches detected scripts and hashes their content to detect supply-chain changes.</p>
+            <span className="font-medium">{t('pages:pageProtect.settings.codeChangeDetection')}</span>
+            <p className="text-xs text-muted-foreground">{t('pages:pageProtect.settings.codeChangeDetectionHelp')}</p>
           </label>
         </div>
         <div className="grid grid-cols-2 gap-4">
           <div>
-            <label className="label">Change Detection Interval (hours)</label>
+            <label className="label">{t('pages:pageProtect.settings.changeDetectionInterval')}</label>
             <input type="number" min={1} className="input" value={settings.change_detection_interval_hours} onChange={e => setSettings({ ...settings, change_detection_interval_hours: parseInt(e.target.value) || 24 })} />
           </div>
           <div>
-            <label className="label">Report Retention (days)</label>
+            <label className="label">{t('pages:pageProtect.settings.reportRetention')}</label>
             <input type="number" min={1} className="input" value={settings.report_retention_days} onChange={e => setSettings({ ...settings, report_retention_days: parseInt(e.target.value) || 7 })} />
           </div>
           <div>
-            <label className="label">Auto-Prune Stale (days)</label>
+            <label className="label">{t('pages:pageProtect.settings.autoPruneStale')}</label>
             <input type="number" min={0} className="input" value={settings.auto_prune_stale_days} onChange={e => setSettings({ ...settings, auto_prune_stale_days: parseInt(e.target.value) || 0 })} />
-            <p className="text-xs text-muted-foreground mt-1">Assets not seen in traffic or successfully hashed within this many days are automatically removed. 0 = disabled. Changed assets are preserved.</p>
+            <p className="text-xs text-muted-foreground mt-1">{t('pages:pageProtect.settings.autoPruneStaleHelp')}</p>
           </div>
         </div>
         <div>
-          <label className="label">Report Path</label>
+          <label className="label">{t('pages:pageProtect.settings.reportPath')}</label>
           <input className="input" value={settings.report_path} onChange={e => setSettings({ ...settings, report_path: e.target.value })} />
-          <p className="text-xs text-muted-foreground mt-1">The URL path browsers POST CSP violation reports to. Must match the report-uri in your CSP policies.</p>
+          <p className="text-xs text-muted-foreground mt-1">{t('pages:pageProtect.settings.reportPathHelp')}</p>
         </div>
         <div className="border-t border-border pt-4">
           {!respTransformEnabled && (
@@ -1669,11 +1671,11 @@ function SettingsTab({ reloadStats }: { reloadStats: () => void }) {
             )
           })()}
         </div>
-        <button type="submit" disabled={saving} className="btn-primary w-full">{saving ? 'Saving...' : 'Save Settings'}</button>
+        <button type="submit" disabled={saving} className="btn-primary w-full">{saving ? t('pages:pageProtect.settings.saving') : t('pages:pageProtect.settings.saveSettings')}</button>
 
         <div className="border-t border-border pt-4 mt-4">
-          <h4 className="font-semibold mb-1">Manual Report Collection</h4>
-          <p className="text-xs text-muted-foreground mb-2">Trigger an immediate CSP report sample from coreX logs.</p>
+          <h4 className="font-semibold mb-1">{t('pages:pageProtect.settings.manualReportCollection')}</h4>
+          <p className="text-xs text-muted-foreground mb-2">{t('pages:pageProtect.settings.manualReportCollectionHelp')}</p>
           <button
             type="button"
             onClick={sampleNow}
@@ -1681,11 +1683,11 @@ function SettingsTab({ reloadStats }: { reloadStats: () => void }) {
             className="btn-secondary text-sm w-full"
           >
             <RefreshCw className={`w-4 h-4 inline me-1 ${sampling ? 'animate-spin' : ''}`} />
-            {sampling ? 'Sampling...' : 'Sample Reports Now'}
+            {sampling ? t('pages:pageProtect.settings.sampling') : t('pages:pageProtect.settings.sampleReportsNow')}
           </button>
         </div>
 
-        <p className="text-xs text-muted-foreground">After enabling monitoring, apply the coreX config to start capturing CSP reports.</p>
+        <p className="text-xs text-muted-foreground">{t('pages:pageProtect.settings.applyConfigHint')}</p>
       </form>
     </div>
   )

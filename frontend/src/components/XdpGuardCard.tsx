@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ShieldAlert } from 'lucide-react'
-import { xdpGuard, restartService, getErrorDetail } from '../services/api'
+import { ChevronDown, ShieldAlert } from 'lucide-react'
+import { listeners, securityLists, xdpGuard, restartService, getErrorDetail } from '../services/api'
 import { useNotifications } from '../contexts/NotificationContext'
+import InfoTooltip from './InfoTooltip'
+import LabelWithTooltip from './LabelWithTooltip'
 import { Badge } from './ui'
 
 type XdpMode = 'off' | 'monitor' | 'enforce'
@@ -46,16 +48,83 @@ interface AgentXdp {
 
 interface XdpStatus {
   settings: XdpSettings
+  /** False until the operator has saved XDP settings at least once. */
+  ports_user_configured?: boolean
   realip_active: boolean
   agent: AgentXdp | null
   preflight: { ready: boolean; checks: Check[] }
 }
 
-const parseList = (v: string) =>
-  v
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean)
+interface NamedList {
+  name: string
+  entries?: Array<{ value?: string }>
+}
+
+interface ListenerRow {
+  name: string
+  bind_port: number
+  enabled?: boolean
+}
+
+interface ListOption {
+  name: string
+  hint?: string
+  missing?: boolean
+}
+
+const NEVER_GUARD_PORT = 22
+const DEFAULT_PORTS = [80, 443]
+
+// Keep in step with backend ``validate_ja4t_value`` / ``is_ja4t_value``.
+const JA4T_RE = /^(\d{1,5})_((?:\d{1,3})(?:-\d{1,3})*)?_(\d{0,5})_(\d{0,3})$/
+
+function isJa4tValue(value: string): boolean {
+  const m = JA4T_RE.exec(value.trim())
+  if (!m) return false
+  const window = Number(m[1])
+  const opts = m[2] ? m[2].split('-').map(Number) : []
+  const mss = m[3] ? Number(m[3]) : 0
+  const wscale = m[4] ? Number(m[4]) : 0
+  return window <= 65535 && opts.every((k) => k <= 255) && mss <= 65535 && wscale <= 255
+}
+
+function ja4tCount(list: NamedList): number {
+  return (list.entries ?? []).filter((e) => typeof e.value === 'string' && isJa4tValue(e.value)).length
+}
+
+function mergeListOptions(lists: ListOption[], selected: string[], missingHint: string): ListOption[] {
+  const names = new Set(lists.map((l) => l.name))
+  const missing = selected.filter((n) => !names.has(n)).map((name) => ({ name, hint: missingHint, missing: true }))
+  return [...lists, ...missing]
+}
+
+function listenerPortGroups(rows: ListenerRow[]): Array<{ port: number; names: string[] }> {
+  const grouped = new Map<number, string[]>()
+  for (const row of rows) {
+    if (row.enabled === false) continue
+    const port = Number(row.bind_port)
+    if (!Number.isInteger(port) || port < 1 || port > 65535 || port === NEVER_GUARD_PORT) continue
+    const names = grouped.get(port) ?? []
+    if (row.name && !names.includes(row.name)) names.push(row.name)
+    grouped.set(port, names)
+  }
+  return [...grouped.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([port, names]) => ({ port, names }))
+}
+
+function samePorts(a: number[], b: number[]): boolean {
+  const left = [...a].sort((x, y) => x - y)
+  const right = [...b].sort((x, y) => x - y)
+  return left.length === right.length && left.every((v, i) => v === right[i])
+}
+
+/** Expand legacy seeded [80, 443] to listener ports only before any XDP save. */
+function shouldMigrateLegacyPorts(saved: number[], listenerPorts: number[], portsUserConfigured: boolean): boolean {
+  if (portsUserConfigured || !listenerPorts.length) return false
+  if (!samePorts(saved, DEFAULT_PORTS)) return false
+  return !samePorts(saved, listenerPorts)
+}
 
 function Stat({ label, value, warn }: { label: string; value: string | number; warn?: boolean }) {
   return (
@@ -66,15 +135,106 @@ function Stat({ label, value, warn }: { label: string; value: string | number; w
   )
 }
 
+function ListMultiSelect({
+  label,
+  tooltip,
+  options,
+  selected,
+  onChange,
+  emptyLabel,
+  noneLabel,
+}: {
+  label: string
+  tooltip: string
+  options: ListOption[]
+  selected: string[]
+  onChange: (next: string[]) => void
+  emptyLabel: string
+  noneLabel: string
+}) {
+  const [open, setOpen] = useState(false)
+  const containerRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    function onClick(e: MouseEvent) {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        setOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', onClick)
+    return () => document.removeEventListener('mousedown', onClick)
+  }, [])
+
+  const toggle = (name: string) => {
+    onChange(selected.includes(name) ? selected.filter((n) => n !== name) : [...selected, name])
+  }
+
+  return (
+    <div className="block text-sm relative" ref={containerRef}>
+      <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+        {label}
+        <InfoTooltip content={tooltip} />
+      </span>
+      <button
+        type="button"
+        className="input w-full mt-1 text-start flex items-center justify-between gap-2"
+        aria-label={label}
+        aria-expanded={open}
+        aria-haspopup="listbox"
+        onClick={() => setOpen((v) => !v)}
+      >
+        <span className={`truncate ${selected.length ? '' : 'text-muted-foreground'}`}>
+          {selected.length ? selected.join(', ') : noneLabel}
+        </span>
+        <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" />
+      </button>
+      {open && (
+        <div
+          role="listbox"
+          aria-multiselectable="true"
+          aria-label={label}
+          className="absolute z-50 mt-1 max-h-48 w-full overflow-auto rounded-lg border border-border bg-card shadow-lg p-1"
+        >
+          {options.length === 0 ? (
+            <div className="px-2 py-1.5 text-xs text-muted-foreground">{emptyLabel}</div>
+          ) : (
+            options.map((opt) => (
+              <label
+                key={opt.name}
+                className="flex items-center gap-2 px-2 py-1.5 text-sm rounded hover:bg-muted/40 cursor-pointer"
+              >
+                <input
+                  type="checkbox"
+                  className="rounded border-border"
+                  checked={selected.includes(opt.name)}
+                  onChange={() => toggle(opt.name)}
+                />
+                <span className="font-mono truncate">{opt.name}</span>
+                {opt.hint && (
+                  <span className={`ms-auto text-xs ${opt.missing ? 'text-amber-400' : 'text-muted-foreground'}`}>
+                    {opt.hint}
+                  </span>
+                )}
+              </label>
+            ))
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
 export default function XdpGuardCard() {
   const { t } = useTranslation(['pages', 'common'])
   const { addNotification } = useNotifications()
   const [status, setStatus] = useState<XdpStatus | null>(null)
   const [draft, setDraft] = useState<XdpSettings | null>(null)
-  const [ports, setPorts] = useState('')
-  const [cidrLists, setCidrLists] = useState('')
-  const [ja4tLists, setJa4tLists] = useState('')
+  const [networkLists, setNetworkLists] = useState<NamedList[]>([])
+  const [ja4Lists, setJa4Lists] = useState<NamedList[]>([])
+  const [listenerRows, setListenerRows] = useState<ListenerRow[]>([])
+  const [listenersLoaded, setListenersLoaded] = useState(false)
   const [saving, setSaving] = useState(false)
+  const portsDirty = useRef(false)
 
   const load = useCallback(
     async (resetDraft: boolean) => {
@@ -83,10 +243,8 @@ export default function XdpGuardCard() {
         const data = res.data as XdpStatus
         setStatus(data)
         if (resetDraft) {
+          portsDirty.current = false
           setDraft(data.settings)
-          setPorts(data.settings.ports.join(', '))
-          setCidrLists(data.settings.cidr_lists.join(', '))
-          setJa4tLists(data.settings.ja4t_lists.join(', '))
         }
       } catch (err) {
         addNotification({
@@ -99,33 +257,86 @@ export default function XdpGuardCard() {
     [addNotification, t],
   )
 
+  const loadLists = useCallback(async () => {
+    try {
+      const [net, ja4, listenerRes] = await Promise.all([
+        securityLists.network.list(),
+        securityLists.ja4.list(),
+        listeners.list(),
+      ])
+      setNetworkLists(Array.isArray(net.data) ? net.data : [])
+      setJa4Lists(Array.isArray(ja4.data) ? ja4.data : [])
+      setListenerRows(Array.isArray(listenerRes.data) ? listenerRes.data : [])
+      setListenersLoaded(true)
+    } catch (err) {
+      addNotification({
+        type: 'error',
+        title: t('pages:systemPolicyAgent.xdp.title'),
+        message: getErrorDetail(err, t('common:errors.loadFailed')),
+      })
+    }
+  }, [addNotification, t])
+
   useEffect(() => {
     load(true)
+    loadLists()
     const id = setInterval(() => load(false), 5000)
     return () => clearInterval(id)
-  }, [load])
+  }, [load, loadLists])
+
+  useEffect(() => {
+    if (!listenersLoaded || !status || portsDirty.current) return
+    const listenerPorts = listenerPortGroups(listenerRows).map((g) => g.port)
+    if (!shouldMigrateLegacyPorts(status.settings.ports, listenerPorts, status.ports_user_configured === true)) {
+      return
+    }
+    setDraft((cur) => (cur && !samePorts(cur.ports, listenerPorts) ? { ...cur, ports: listenerPorts } : cur))
+  }, [listenersLoaded, listenerRows, status])
 
   if (!status || !draft) return null
 
-  const x = (k: string) => t(`pages:systemPolicyAgent.xdp.${k}`)
+  const x = (k: string, opts?: Record<string, unknown>) =>
+    opts ? t(`pages:systemPolicyAgent.xdp.${k}`, opts) : t(`pages:systemPolicyAgent.xdp.${k}`)
   const agent = status.agent
   const ready = status.preflight.ready
   const sidecar = agent?.sidecar
   const stats = Object.entries(agent?.stats ?? {})
+  const cidrOptions = mergeListOptions(
+    networkLists.map((l) => ({ name: l.name })),
+    draft.cidr_lists,
+    x('listMissing'),
+  )
+  const ja4tOptions = mergeListOptions(
+    ja4Lists.map((l) => ({ name: l.name, hint: x('ja4tCount', { count: ja4tCount(l) }) })),
+    draft.ja4t_lists,
+    x('listMissing'),
+  )
+  const portOptions = mergeListOptions(
+    listenerPortGroups(listenerRows).map((g) => ({
+      name: String(g.port),
+      hint: g.names.join(', '),
+    })),
+    draft.ports.map(String),
+    x('portNotOnListener'),
+  )
 
   const save = async () => {
+    if (!draft.ports.length) {
+      addNotification({ type: 'error', title: x('title'), message: x('portsRequired') })
+      return
+    }
     setSaving(true)
     try {
-      const portList = parseList(ports).map((p) => Number(p))
       const res = await xdpGuard.updateSettings({
         ...draft,
-        ports: portList,
-        cidr_lists: parseList(cidrLists),
-        ja4t_lists: parseList(ja4tLists),
+        ports: draft.ports,
+        cidr_lists: draft.cidr_lists,
+        ja4t_lists: draft.ja4t_lists,
       })
       setDraft(res.data)
       addNotification({ type: 'success', title: x('title'), message: x('saved') })
       await load(true)
+      await loadLists()
     } catch (err) {
       addNotification({ type: 'error', title: x('title'), message: getErrorDetail(err) })
     } finally {
@@ -142,9 +353,11 @@ export default function XdpGuardCard() {
     }
   }
 
-  const modeSelect = (label: string, key: 'mode' | 'ja4t_mode') => (
+  const modeSelect = (label: string, key: 'mode' | 'ja4t_mode', tooltip: string) => (
     <label className="block text-sm">
-      <span className="text-xs text-muted-foreground">{label}</span>
+      <LabelWithTooltip tooltip={tooltip} className="flex items-center gap-1.5" textClassName="text-xs text-muted-foreground">
+        {label}
+      </LabelWithTooltip>
       <select
         className="input w-full mt-1"
         aria-label={label}
@@ -311,22 +524,30 @@ export default function XdpGuardCard() {
             onChange={(e) => setDraft({ ...draft, enabled: e.target.checked })}
           />
           {x('enable')}
+          <InfoTooltip content={x('tooltips.enable')} />
         </label>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          {modeSelect(x('ipMode'), 'mode')}
-          {modeSelect(x('ja4tMode'), 'ja4t_mode')}
-          <label className="block text-sm">
-            <span className="text-xs text-muted-foreground">{x('ports')}</span>
-            <input
-              className="input w-full mt-1 font-mono"
-              aria-label={x('ports')}
-              value={ports}
-              onChange={(e) => setPorts(e.target.value)}
+          {modeSelect(x('ipMode'), 'mode', x('tooltips.ipMode'))}
+          {modeSelect(x('ja4tMode'), 'ja4t_mode', x('tooltips.ja4tMode'))}
+          <div>
+            <ListMultiSelect
+              label={x('ports')}
+              tooltip={x('tooltips.ports')}
+              options={portOptions}
+              selected={draft.ports.map(String)}
+              onChange={(vals) => {
+                portsDirty.current = true
+                setDraft({ ...draft, ports: vals.map(Number).sort((a, b) => a - b) })
+              }}
+              emptyLabel={x('portsEmpty')}
+              noneLabel={x('listsNone')}
             />
             <span className="text-xs text-muted-foreground">{x('portsHint')}</span>
-          </label>
+          </div>
           <label className="block text-sm">
-            <span className="text-xs text-muted-foreground">{x('maxTtl')}</span>
+            <LabelWithTooltip tooltip={x('tooltips.maxTtl')} className="flex items-center gap-1.5" textClassName="text-xs text-muted-foreground">
+              {x('maxTtl')}
+            </LabelWithTooltip>
             <input
               type="number"
               className="input w-full mt-1"
@@ -336,7 +557,9 @@ export default function XdpGuardCard() {
             />
           </label>
           <label className="block text-sm">
-            <span className="text-xs text-muted-foreground">{x('sampleRate')}</span>
+            <LabelWithTooltip tooltip={x('tooltips.sampleRate')} className="flex items-center gap-1.5" textClassName="text-xs text-muted-foreground">
+              {x('sampleRate')}
+            </LabelWithTooltip>
             <input
               type="number"
               className="input w-full mt-1"
@@ -353,25 +576,26 @@ export default function XdpGuardCard() {
               onChange={(e) => setDraft({ ...draft, mirror_rate_bans: e.target.checked })}
             />
             {x('mirrorRate')}
+            <InfoTooltip content={x('tooltips.mirrorRate')} />
           </label>
-          <label className="block text-sm">
-            <span className="text-xs text-muted-foreground">{x('cidrLists')}</span>
-            <input
-              className="input w-full mt-1 font-mono"
-              aria-label={x('cidrLists')}
-              value={cidrLists}
-              onChange={(e) => setCidrLists(e.target.value)}
-            />
-          </label>
-          <label className="block text-sm">
-            <span className="text-xs text-muted-foreground">{x('ja4tLists')}</span>
-            <input
-              className="input w-full mt-1 font-mono"
-              aria-label={x('ja4tLists')}
-              value={ja4tLists}
-              onChange={(e) => setJa4tLists(e.target.value)}
-            />
-          </label>
+          <ListMultiSelect
+            label={x('cidrLists')}
+            tooltip={x('tooltips.cidrLists')}
+            options={cidrOptions}
+            selected={draft.cidr_lists}
+            onChange={(cidr_lists) => setDraft({ ...draft, cidr_lists })}
+            emptyLabel={x('listsEmptyNetwork')}
+            noneLabel={x('listsNone')}
+          />
+          <ListMultiSelect
+            label={x('ja4tLists')}
+            tooltip={x('tooltips.ja4tLists')}
+            options={ja4tOptions}
+            selected={draft.ja4t_lists}
+            onChange={(ja4t_lists) => setDraft({ ...draft, ja4t_lists })}
+            emptyLabel={x('listsEmptyJa4')}
+            noneLabel={x('listsNone')}
+          />
         </div>
         <p className="text-xs text-muted-foreground">{x('listsHint')}</p>
         <button className="btn-primary text-sm" onClick={save} disabled={saving}>

@@ -9,12 +9,20 @@ const h = vi.hoisted(() => ({
   status: vi.fn(),
   updateSettings: vi.fn(async (d: Record<string, unknown>) => ({ data: d })),
   restartService: vi.fn(async () => ({ data: {} })),
+  networkLists: vi.fn(async () => ({ data: [] as Array<Record<string, unknown>> })),
+  ja4Lists: vi.fn(async () => ({ data: [] as Array<Record<string, unknown>> })),
+  listenerList: vi.fn(async () => ({ data: [] as Array<Record<string, unknown>> })),
 }))
 
 vi.mock('../../services/api', () => ({
   xdpGuard: { status: h.status, updateSettings: h.updateSettings },
   restartService: h.restartService,
   getErrorDetail: (_e: unknown, fb?: string) => fb ?? 'error',
+  securityLists: {
+    network: { list: h.networkLists },
+    ja4: { list: h.ja4Lists },
+  },
+  listeners: { list: h.listenerList },
 }))
 
 const notifications = vi.hoisted(() => ({ addNotification: vi.fn() }))
@@ -37,6 +45,7 @@ const settings = {
 const readyStatus = (over: Record<string, unknown> = {}) => ({
   data: {
     settings,
+    ports_user_configured: false,
     realip_active: false,
     preflight: {
       ready: true,
@@ -59,7 +68,17 @@ const readyStatus = (over: Record<string, unknown> = {}) => ({
 })
 
 describe('XdpGuardCard', () => {
-  beforeEach(() => vi.clearAllMocks())
+  beforeEach(() => {
+    vi.clearAllMocks()
+    h.networkLists.mockResolvedValue({ data: [] })
+    h.ja4Lists.mockResolvedValue({ data: [] })
+    h.listenerList.mockResolvedValue({
+      data: [
+        { name: 'http', bind_port: 80, enabled: true },
+        { name: 'https', bind_port: 443, enabled: true },
+      ],
+    })
+  })
 
   it('shows preflight, mirrored counts, interfaces and drop stats', async () => {
     h.status.mockResolvedValue(readyStatus())
@@ -70,6 +89,16 @@ describe('XdpGuardCard', () => {
     expect(screen.getByText('eth0')).toBeInTheDocument()
     expect(screen.getByText('drop_ban')).toBeInTheDocument()
     expect(screen.getByText('3 / 131072')).toBeInTheDocument()
+  })
+
+  it('shows help tips for host defense settings', async () => {
+    h.status.mockResolvedValue(readyStatus())
+    render(<XdpGuardCard />)
+    await screen.findByText('XDP host defense')
+    await userEvent.click(screen.getByLabelText(/Turns on kernel-side drops/))
+    expect(screen.getByText(/Leave this off until preflight is ready/)).toBeInTheDocument()
+    expect(screen.getByLabelText(/How XDP handles banned IPs and CIDR list entries/)).toBeInTheDocument()
+    expect(screen.getByLabelText(/JA4 lists that contain JA4T fingerprints/)).toBeInTheDocument()
   })
 
   it('warns when a header-derived client IP disables IP mirroring', async () => {
@@ -89,21 +118,116 @@ describe('XdpGuardCard', () => {
     expect(select).toHaveValue('monitor')
   })
 
-  it('saves parsed ports and list names, and restarts the sidecar', async () => {
-    h.status.mockResolvedValue(readyStatus())
+  it('does not expand saved 80/443 when ports were already persisted', async () => {
+    h.status.mockResolvedValue(readyStatus({ ports_user_configured: true }))
+    h.listenerList.mockResolvedValue({
+      data: [
+        { name: 'http', bind_port: 80, enabled: true },
+        { name: 'https', bind_port: 443, enabled: true },
+        { name: 'alt', bind_port: 8443, enabled: true },
+      ],
+    })
     render(<XdpGuardCard />)
-    const ports = await screen.findByRole('textbox', { name: 'Guarded TCP/UDP ports' })
-    await userEvent.clear(ports)
-    await userEvent.type(ports, '443, 8443')
-    await userEvent.type(screen.getByRole('textbox', { name: 'JA4T lists' }), 'scanners, bad-bots')
+    const ports = await screen.findByRole('button', { name: 'Guarded TCP/UDP ports' })
+    await waitFor(() => expect(ports).toHaveTextContent('80, 443'))
+    expect(ports).not.toHaveTextContent('8443')
+  })
+
+  it('auto-selects listener ports in the ports dropdown', async () => {
+    h.status.mockResolvedValue(readyStatus())
+    h.listenerList.mockResolvedValue({
+      data: [
+        { name: 'http', bind_port: 80, enabled: true },
+        { name: 'https', bind_port: 443, enabled: true },
+        { name: 'alt', bind_port: 8443, enabled: true },
+      ],
+    })
+    render(<XdpGuardCard />)
+    const ports = await screen.findByRole('button', { name: 'Guarded TCP/UDP ports' })
+    await waitFor(() => expect(ports).toHaveTextContent('80, 443, 8443'))
+    await userEvent.click(ports)
+    expect(screen.getByRole('checkbox', { name: /8443/ })).toBeChecked()
+  })
+
+  it('keeps intentional 80/443 after save when extra listener ports exist', async () => {
+    h.status
+      .mockResolvedValueOnce(readyStatus())
+      .mockResolvedValue(readyStatus({ ports_user_configured: true }))
+    h.updateSettings.mockImplementation(async (d: Record<string, unknown>) => ({ data: d }))
+    h.listenerList.mockResolvedValue({
+      data: [
+        { name: 'http', bind_port: 80, enabled: true },
+        { name: 'https', bind_port: 443, enabled: true },
+        { name: 'alt', bind_port: 8443, enabled: true },
+      ],
+    })
+    render(<XdpGuardCard />)
+    const ports = await screen.findByRole('button', { name: 'Guarded TCP/UDP ports' })
+    await waitFor(() => expect(ports).toHaveTextContent('80, 443, 8443'))
+    await userEvent.click(ports)
+    await userEvent.click(screen.getByRole('checkbox', { name: /8443/ }))
+    await waitFor(() => expect(ports).toHaveTextContent('80, 443'))
+    await userEvent.click(screen.getByRole('button', { name: 'Save XDP settings' }))
+    await waitFor(() =>
+      expect(h.updateSettings).toHaveBeenCalledWith(expect.objectContaining({ ports: [80, 443] })),
+    )
+    await waitFor(() => expect(ports).toHaveTextContent('80, 443'))
+    expect(ports).not.toHaveTextContent('8443')
+  })
+
+  it('saves selected listener ports and list names, and restarts the sidecar', async () => {
+    h.status.mockResolvedValue(readyStatus({ settings: { ...settings, ports: [443, 8443] }, ports_user_configured: true }))
+    h.listenerList.mockResolvedValue({
+      data: [
+        { name: 'https', bind_port: 443, enabled: true },
+        { name: 'alt', bind_port: 8443, enabled: true },
+      ],
+    })
+    h.networkLists.mockResolvedValue({
+      data: [{ id: 1, name: 'feed', entries: [{ value: '10.0.0.0/8' }] }],
+    })
+    h.ja4Lists.mockResolvedValue({
+      data: [
+        {
+          id: 2,
+          name: 'scanners',
+          entries: [{ value: '64240_2-4-8-1-3_1460_7' }, { value: 't13d1516h2_8daaf6152771_b186095e22b6' }],
+        },
+        { id: 3, name: 'bad-bots', entries: [{ value: '64240_2-4-8-1-3_1460_7' }] },
+      ],
+    })
+    render(<XdpGuardCard />)
+    const ports = await screen.findByRole('button', { name: 'Guarded TCP/UDP ports' })
+    await waitFor(() => expect(ports).toHaveTextContent('443, 8443'))
+    await waitFor(() => expect(h.ja4Lists).toHaveBeenCalled())
+    await userEvent.click(screen.getByRole('button', { name: 'CIDR lists' }))
+    await userEvent.click(screen.getByRole('checkbox', { name: /feed/ }))
+    await userEvent.click(screen.getByRole('button', { name: 'JA4T lists' }))
+    expect(screen.getAllByText('1 JA4T').length).toBeGreaterThan(0)
+    await userEvent.click(screen.getByRole('checkbox', { name: /scanners/ }))
+    await userEvent.click(screen.getByRole('checkbox', { name: /bad-bots/ }))
     await userEvent.selectOptions(screen.getByRole('combobox', { name: 'IP / CIDR mode' }), 'enforce')
     await userEvent.click(screen.getByRole('button', { name: 'Save XDP settings' }))
     await waitFor(() =>
       expect(h.updateSettings).toHaveBeenCalledWith(
-        expect.objectContaining({ mode: 'enforce', ports: [443, 8443], ja4t_lists: ['scanners', 'bad-bots'], cidr_lists: [] }),
+        expect.objectContaining({
+          mode: 'enforce',
+          ports: [443, 8443],
+          ja4t_lists: ['scanners', 'bad-bots'],
+          cidr_lists: ['feed'],
+        }),
       ),
     )
     await userEvent.click(screen.getByRole('button', { name: 'Restart xdp-guard' }))
     await waitFor(() => expect(h.restartService).toHaveBeenCalledWith('xdp-guard'))
+  })
+
+  it('keeps a saved list name visible when the list no longer exists', async () => {
+    h.status.mockResolvedValue(readyStatus({ settings: { ...settings, ja4t_lists: ['gone'] } }))
+    render(<XdpGuardCard />)
+    expect(await screen.findByRole('button', { name: 'JA4T lists' })).toHaveTextContent('gone')
+    await userEvent.click(screen.getByRole('button', { name: 'JA4T lists' }))
+    expect(screen.getByRole('checkbox', { name: /gone/ })).toBeChecked()
+    expect(screen.getByText('missing')).toBeInTheDocument()
   })
 })

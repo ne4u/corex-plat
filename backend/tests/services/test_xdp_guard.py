@@ -71,6 +71,13 @@ def test_defaults_are_off_and_safe(db):
     assert b["enabled"] is False and b["mirror_ip_bans"] is True
 
 
+def test_status_reports_whether_ports_were_persisted(db, monkeypatch):
+    _ready(monkeypatch)
+    assert xdp.get_xdp_status(db)["ports_user_configured"] is False
+    xdp.update_xdp_settings(db, {"enabled": True, "ports": [80, 443]})
+    assert xdp.get_xdp_status(db)["ports_user_configured"] is True
+
+
 def test_update_validates_inputs(db):
     for patch in (
         {"mode": "bogus"},

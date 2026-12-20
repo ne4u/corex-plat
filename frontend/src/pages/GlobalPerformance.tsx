@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Gauge } from 'lucide-react'
+import InfoTooltip from '../components/InfoTooltip'
 import { getConfigStatus, settings } from '../services/api'
 import {
   BUFFER_SIZE_KEY,
@@ -197,7 +198,10 @@ export default function GlobalPerformance() {
 
           {section.id === 'retries' && (
             <fieldset className="space-y-2">
-              <legend className="text-sm font-medium">{p('fields.nextUpstream')}</legend>
+              <legend className="text-sm font-medium inline-flex items-center gap-1.5">
+                {p('fields.nextUpstream')}
+                <InfoTooltip content={p('help.nextUpstream')} />
+              </legend>
               <p className="text-xs text-muted-foreground">{p('help.nextUpstream')}</p>
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                 {NEXT_UPSTREAM_CONDITIONS.map((condition) => (
@@ -224,9 +228,12 @@ export default function GlobalPerformance() {
               const omitted = desired(state, field.key) === '' && fallback !== ''
               return (
                 <div key={field.key} className="space-y-1">
-                  <label htmlFor={field.key} className="text-sm font-medium">
-                    {p(`fields.${field.label}`)}
-                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <label htmlFor={field.key} className="text-sm font-medium">
+                      {p(`fields.${field.label}`)}
+                    </label>
+                    <InfoTooltip content={field.help ? p(`help.${field.help}`) : p(`tooltips.${field.label}`)} />
+                  </div>
                   <input
                     id={field.key}
                     className="input"
@@ -267,6 +274,7 @@ export default function GlobalPerformance() {
                 onChange={(e) => setValue(toggle.key, e.target.checked ? 'true' : 'false')}
               />
               <span className="text-sm font-medium">{p(`fields.${toggle.label}`)}</span>
+              <InfoTooltip content={p(`help.${toggle.help}`)} />
             </label>
             <p className="text-xs text-muted-foreground ml-6">{p(`help.${toggle.help}`)}</p>
           </div>

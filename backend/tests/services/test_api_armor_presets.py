@@ -15,8 +15,11 @@ def test_get_preset_rules():
     # Should include GraphQL depth rule
     names = [p["name"] for p in presets]
     assert any("depth" in n.lower() for n in names)
-    # Should include auth validation rule
-    assert any("auth" in n.lower() for n in names)
+    # Schema/auth blocks were retired: armor already denies those failures.
+    assert not any("schema validation" in n.lower() for n in names)
+    assert not any("invalid auth" in n.lower() for n in names)
+    assert any("field count" in n.lower() for n in names)
+    assert any("risk score" in n.lower() for n in names)
 
 
 def test_apply_preset_rules_creates_rules(db):
@@ -60,10 +63,51 @@ def test_preset_graphql_depth_rule_expression(db):
     assert depth_rule.action == "block"
 
 
-def test_preset_auth_rule_expression(db):
-    """The auth preset uses the auth.valid field."""
+def test_preset_mutation_rule_expression(db):
+    """Unauthenticated GraphQL mutations are blocked by the replacement auth preset."""
     created = apply_preset_rules(db)
-    auth_rule = next(r for r in created if "auth" in r.name.lower())
-    assert "auth.valid" in auth_rule.expression
-    assert auth_rule.action == "block"
-    assert auth_rule.status_code == 401
+    mutation_rule = next(r for r in created if "mutation" in r.name.lower())
+    assert "graphql.operation" in mutation_rule.expression
+    assert "auth.valid" in mutation_rule.expression
+    assert mutation_rule.action == "block"
+    assert mutation_rule.status_code == 401
+    assert mutation_rule.expression_ast is not None
+
+
+def test_apply_disables_untouched_retired_presets(db):
+    """Applying presets disables old schema/auth blocks that were never edited."""
+    from app.services.api_armor_presets import retune_untouched_preset_rules
+
+    db.add(
+        SecurityRule(
+            name="API Armor: Block invalid auth tokens",
+            enabled=True,
+            priority=0,
+            listener_ids=[],
+            expression="auth.valid = false",
+            action="block",
+            log=True,
+            status_code=401,
+        )
+    )
+    db.add(
+        SecurityRule(
+            name="API Armor: Block schema validation failures",
+            enabled=True,
+            priority=1,
+            listener_ids=[],
+            expression="api.schema_valid = false",
+            action="log",
+            log=True,
+            status_code=400,
+        )
+    )
+    db.commit()
+
+    apply_preset_rules(db)
+    auth = db.query(SecurityRule).filter(SecurityRule.name == "API Armor: Block invalid auth tokens").one()
+    schema = db.query(SecurityRule).filter(SecurityRule.name == "API Armor: Block schema validation failures").one()
+    assert auth.enabled is False
+    # Action was changed from the old default, so the operator edit is kept.
+    assert schema.enabled is True
+    assert retune_untouched_preset_rules(db) == 0

@@ -255,9 +255,12 @@ function ListTab({ kind, lists, reload }: { kind: ListKind; lists: ListRow[]; re
       {/* Lists panel */}
       <div className="rounded-lg border border-border bg-card p-6 shadow-sm overflow-x-auto">
         <div className="flex items-center justify-between p-4 border-b border-border">
-          <h3 className="font-semibold">{kind === 'network' ? t('pages:securityLists.tabs.network') : kind === 'asn' ? t('pages:securityLists.tabs.asn') : kind === 'geo' ? t('pages:securityLists.tabs.geo') : kind === 'ja4' ? t('pages:securityLists.tabs.ja4') : t('pages:securityLists.tabs.pattern')} Lists</h3>
+          <h3 className="font-semibold">{t('pages:securityLists.listsTitle', { name: kind === 'network' ? t('pages:securityLists.tabs.network') : kind === 'asn' ? t('pages:securityLists.tabs.asn') : kind === 'geo' ? t('pages:securityLists.tabs.geo') : kind === 'ja4' ? t('pages:securityLists.tabs.ja4') : t('pages:securityLists.tabs.pattern') })}</h3>
           <button onClick={openAddList} className="btn-primary">{t('pages:securityLists.addList')}</button>
         </div>
+        {kind === 'ja4' && (
+          <p className="px-4 pt-3 text-xs text-muted-foreground">{t('pages:securityLists.ja4Hint')}</p>
+        )}
         <table className="w-full text-sm text-start">
           <thead className="text-muted-foreground border-b border-border">
             <tr><th className="p-2">{t('pages:securityLists.tableHeaders.name')}</th><th className="p-2">{t('pages:securityLists.tableHeaders.description')}</th><th className="p-2">{t('pages:securityLists.tableHeaders.entries')}</th><th className="p-2">{t('pages:securityLists.tableHeaders.lastUpdated')}</th><th className="p-2"></th></tr>
@@ -270,8 +273,8 @@ function ListTab({ kind, lists, reload }: { kind: ListKind; lists: ListRow[]; re
                 <td className="p-2">{l.entry_count}</td>
                 <td className="p-2 text-xs text-muted-foreground">{l.updated_at ? formatDateTime(l.updated_at) : '-'}</td>
                 <td className="p-2 space-x-1" onClick={e => e.stopPropagation()}>
-                  <IconButton icon={Pencil} aria-label="Edit" onClick={() => openEditList(l)} />
-                  <IconButton icon={Trash2} variant="danger" aria-label="Delete" onClick={() => deleteList(l)} />
+                  <IconButton icon={Pencil} aria-label={t('common:actions.edit')} onClick={() => openEditList(l)} />
+                  <IconButton icon={Trash2} variant="danger" aria-label={t('common:actions.delete')} onClick={() => deleteList(l)} />
                 </td>
               </tr>
             ))}
@@ -305,8 +308,8 @@ function ListTab({ kind, lists, reload }: { kind: ListKind; lists: ListRow[]; re
                     <td className="p-2 font-mono">{display}</td>
                     <td className="p-2 text-muted-foreground">{en.note || '-'}</td>
                     <td className="p-2 space-x-1">
-                      <IconButton icon={Pencil} aria-label="Edit" onClick={() => openEditEntry(en)} />
-                      <IconButton icon={Trash2} variant="danger" aria-label="Delete" onClick={() => deleteEntry(en)} />
+                      <IconButton icon={Pencil} aria-label={t('common:actions.edit')} onClick={() => openEditEntry(en)} />
+                      <IconButton icon={Trash2} variant="danger" aria-label={t('common:actions.delete')} onClick={() => deleteEntry(en)} />
                     </td>
                   </tr>
                 )
@@ -476,15 +479,15 @@ function FeedsTab({ feeds, reload, networkLists, asnLists, ja4Lists, reloadLists
   return (
     <div className="rounded-lg border border-border bg-card p-6 shadow-sm overflow-x-auto">
       <div className="flex items-center justify-between p-4 border-b border-border">
-        <h3 className="font-semibold">{t('pages:securityLists.feeds.title', { defaultValue: 'Dynamic Feeds' })}</h3>
-        <button onClick={openAdd} className="btn-primary">Add Feed</button>
+        <h3 className="font-semibold">{t('pages:securityLists.feeds.title')}</h3>
+        <button onClick={openAdd} className="btn-primary">{t('pages:securityLists.addFeed')}</button>
       </div>
       <table className="w-full text-sm text-start">
         <thead className="text-muted-foreground border-b border-border">
           <tr>
-            <th className="p-2">Name</th><th className="p-2">Type</th><th className="p-2">URL</th>
-            <th className="p-2">Interval (h)</th><th className="p-2">Enabled</th><th className="p-2">{t('pages:securityLists.feeds.autoApply', { defaultValue: 'Auto-apply' })}</th>
-            <th className="p-2">Last Updated</th><th className="p-2">Entries</th><th className="p-2">Error</th><th className="p-2"></th>
+            <th className="p-2">{t('pages:securityLists.tableHeaders.name')}</th><th className="p-2">{t('pages:securityLists.tableHeaders.type')}</th><th className="p-2">{t('pages:securityLists.tableHeaders.url')}</th>
+            <th className="p-2">{t('pages:securityLists.tableHeaders.intervalHours')}</th><th className="p-2">{t('pages:securityLists.tableHeaders.enabled')}</th><th className="p-2">{t('pages:securityLists.feeds.autoApply')}</th>
+            <th className="p-2">{t('pages:securityLists.tableHeaders.lastUpdated')}</th><th className="p-2">{t('pages:securityLists.tableHeaders.entries')}</th><th className="p-2">{t('pages:securityLists.tableHeaders.error')}</th><th className="p-2"></th>
           </tr>
         </thead>
         <tbody>
@@ -499,8 +502,8 @@ function FeedsTab({ feeds, reload, networkLists, asnLists, ja4Lists, reloadLists
               <td className="p-2">{f.list_type}</td>
               <td className="p-2 max-w-xs truncate font-mono text-xs" title={f.url}>{f.url}</td>
               <td className="p-2">{f.update_interval_hours}</td>
-              <td className="p-2">{f.enabled ? 'yes' : 'no'}</td>
-              <td className="p-2">{f.auto_apply ? 'yes' : 'no'}</td>
+              <td className="p-2">{f.enabled ? t('common:actions.yes') : t('common:actions.no')}</td>
+              <td className="p-2">{f.auto_apply ? t('common:actions.yes') : t('common:actions.no')}</td>
               <td className="p-2 text-xs text-muted-foreground">
                 {f.last_updated_at ? formatDateTime(f.last_updated_at) : '-'}
                 {f.last_attempt_at && f.last_attempt_at !== f.last_updated_at && (
@@ -518,62 +521,62 @@ function FeedsTab({ feeds, reload, networkLists, asnLists, ja4Lists, reloadLists
                 )}
               </td>
               <td className="p-2 space-x-1 whitespace-nowrap">
-                <IconButton icon={Eye} aria-label="View" onClick={() => openView(f)} />
-                <IconButton icon={RefreshCw} aria-label="Refresh" onClick={() => refreshNow(f)} disabled={refreshing === f.id} />
-                <IconButton icon={Pencil} aria-label="Edit" onClick={() => openEdit(f)} />
-                <IconButton icon={Trash2} variant="danger" aria-label="Delete" onClick={() => remove(f)} />
+                <IconButton icon={Eye} aria-label={t('common:actions.view')} onClick={() => openView(f)} />
+                <IconButton icon={RefreshCw} aria-label={t('common:actions.refresh')} onClick={() => refreshNow(f)} disabled={refreshing === f.id} />
+                <IconButton icon={Pencil} aria-label={t('common:actions.edit')} onClick={() => openEdit(f)} />
+                <IconButton icon={Trash2} variant="danger" aria-label={t('common:actions.delete')} onClick={() => remove(f)} />
               </td>
             </tr>
           ))}
-          {feeds.length === 0 && <tr><td className="p-4 text-muted-foreground" colSpan={10}>{t('pages:securityLists.feeds.noFeedsYet', { defaultValue: 'No dynamic feeds yet.' })}</td></tr>}
+          {feeds.length === 0 && <tr><td className="p-4 text-muted-foreground" colSpan={10}>{t('pages:securityLists.feeds.noFeedsYet')}</td></tr>}
         </tbody>
       </table>
 
-      <Modal open={open} onClose={() => setOpen(false)} title={editing ? 'Edit Feed' : 'Add Feed'}>
+      <Modal open={open} onClose={() => setOpen(false)} title={editing ? t('pages:securityLists.feeds.editTitle') : t('pages:securityLists.feeds.addTitle')}>
         <form onSubmit={submit} className="space-y-3">
           {error && <div className="text-red-400 text-sm">{error}</div>}
           <div className="grid grid-cols-2 gap-3">
-            <div><label className="label">Name</label><input className="input" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} required /></div>
+            <div><label className="label">{t('pages:securityLists.feeds.name')}</label><input className="input" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} required /></div>
             <div>
-              <label className="label">List Type</label>
+              <label className="label">{t('pages:securityLists.feeds.listType')}</label>
               <select className="input" value={form.list_type} onChange={e => setForm({ ...form, list_type: e.target.value, target_list_id: '' })} disabled={!!editing}>
-                <option value="network">Network</option>
-                <option value="asn">ASN</option>
-                <option value="ja4">JA4</option>
+                <option value="network">{t('pages:securityLists.feeds.listTypeNetwork')}</option>
+                <option value="asn">{t('pages:securityLists.feeds.listTypeAsn')}</option>
+                <option value="ja4">{t('pages:securityLists.feeds.listTypeJa4')}</option>
               </select>
             </div>
             <div className="col-span-2">
-              <label className="label">URL</label>
+              <label className="label">{t('pages:securityLists.feeds.url')}</label>
               <input className="input font-mono text-xs" value={form.url} onChange={e => setForm({ ...form, url: e.target.value })} required readOnly={!!form.catalog_id} />
               {form.catalog_id && <p className="text-xs text-muted-foreground mt-1">{t('pages:securityLists.catalog.readOnlySource')}</p>}
             </div>
-            <div><label className="label">Update Interval (hours)</label><input type="number" min="1" className="input" value={form.update_interval_hours} onChange={e => setForm({ ...form, update_interval_hours: e.target.value })} required /></div>
+            <div><label className="label">{t('pages:securityLists.feeds.updateInterval')}</label><input type="number" min="1" className="input" value={form.update_interval_hours} onChange={e => setForm({ ...form, update_interval_hours: e.target.value })} required /></div>
             <div>
-              <label className="label">Target List</label>
+              <label className="label">{t('pages:securityLists.feeds.targetList')}</label>
               <select className="input" value={form.target_list_id} onChange={e => setForm({ ...form, target_list_id: e.target.value })}>
-                <option value="">Create new list (named after feed)</option>
-                {targetLists.map(l => <option key={l.id} value={l.id}>{l.name} ({l.entry_count} entries)</option>)}
+                <option value="">{t('pages:securityLists.feeds.targetListCreateNew')}</option>
+                {targetLists.map(l => <option key={l.id} value={l.id}>{l.name} ({t('pages:securityLists.feeds.entriesCount', { count: l.entry_count })})</option>)}
               </select>
             </div>
-            <div className="col-span-2"><label className="label">Description</label><input className="input" value={form.description} onChange={e => setForm({ ...form, description: e.target.value })} /></div>
+            <div className="col-span-2"><label className="label">{t('pages:securityLists.feeds.description')}</label><input className="input" value={form.description} onChange={e => setForm({ ...form, description: e.target.value })} /></div>
             <div className="col-span-2 flex items-center gap-2">
               <input type="checkbox" id="feed-enabled" checked={form.enabled} onChange={e => setForm({ ...form, enabled: e.target.checked })} />
-              <label htmlFor="feed-enabled">Enabled</label>
+              <label htmlFor="feed-enabled">{t('pages:securityLists.feeds.enabled')}</label>
             </div>
             <div className="col-span-2 flex items-center gap-2">
               <input type="checkbox" id="feed-auto-apply" checked={form.auto_apply} onChange={e => setForm({ ...form, auto_apply: e.target.checked })} />
-              <label htmlFor="feed-auto-apply">{t('pages:securityLists.feeds.autoApply', { defaultValue: 'Auto-apply' })}</label>
+              <label htmlFor="feed-auto-apply">{t('pages:securityLists.feeds.autoApply')}</label>
             </div>
           </div>
-          <button className="btn-primary w-full">Save</button>
+          <button className="btn-primary w-full">{t('pages:securityLists.feeds.save')}</button>
         </form>
       </Modal>
 
-      <Modal open={!!viewFeed} onClose={() => setViewFeed(null)} title={viewFeed ? `Entries: ${viewFeed.name}` : 'Entries'}>
+      <Modal open={!!viewFeed} onClose={() => setViewFeed(null)} title={viewFeed ? t('pages:securityLists.feeds.entriesTitle', { name: viewFeed.name }) : t('pages:securityLists.feeds.entriesTitleDefault')}>
         {viewLoading ? (
-          <div className="text-muted-foreground">Loading...</div>
+          <div className="text-muted-foreground">{t('pages:securityLists.loading')}</div>
         ) : viewEntries.length === 0 ? (
-          <div className="text-muted-foreground">No entries in this list.</div>
+          <div className="text-muted-foreground">{t('pages:securityLists.feeds.noEntriesInList')}</div>
         ) : (
           <table className="w-full text-sm text-start">
             <thead className="text-muted-foreground border-b border-border">

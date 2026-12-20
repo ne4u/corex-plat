@@ -611,6 +611,17 @@
         "proxyBusyBuffersSize": "비워 두면 위의 두 설정에서 유효한 값을 계산합니다.",
         "omitted": "이 지시문은 현재 생략되어 있습니다(빈 값으로 저장됨). 값을 입력하거나 기본값으로 재설정을 사용해 복원하세요."
       },
+      "tooltips": {
+        "proxyConnectTimeout": "Angie가 백엔드 연결을 여는 동안 기다리는 시간입니다. 기본값은 5s입니다.",
+        "proxyReadTimeout": "Angie가 백엔드에서 연속으로 읽는 사이에 기다리는 시간입니다. 기본값은 60s입니다.",
+        "proxySendTimeout": "Angie가 백엔드로 연속으로 쓰는 사이에 기다리는 시간입니다. 기본값은 60s입니다.",
+        "clientHeaderTimeout": "Angie가 클라이언트의 전체 요청 헤더를 기다리는 시간입니다. 기본값은 10s입니다.",
+        "clientBodyTimeout": "Angie가 클라이언트 요청 본문을 연속으로 읽는 사이에 기다리는 시간입니다. 기본값은 30s입니다.",
+        "sendTimeout": "Angie가 클라이언트로 응답을 연속으로 쓰는 사이에 기다리는 시간입니다. 기본값은 60s입니다.",
+        "keepaliveRequests": "클라이언트 keepalive 연결 하나를 닫기 전에 처리할 최대 요청 수입니다. 기본값은 1000입니다.",
+        "largeClientHeaderBuffers": "큰 클라이언트 요청 헤더용 버퍼 개수와 크기입니다. 예: 4 16k.",
+        "proxyBuffers": "백엔드 응답을 읽는 데 사용하는 버퍼 개수와 크기입니다. 예: 8 16k."
+      },
       "errors": {
         "invalidDuration": "500ms, 30s, 5m 같은 기간을 입력하세요.",
         "invalidSize": "16k, 1m 같은 크기를 입력하세요.",
@@ -1893,7 +1904,6 @@
       "logStderr": "STDERR 로그",
       "keepConnectionOpen": "연결 열어두기",
       "connectionMultiplexing": "연결 멀티플렉싱",
-      "unsupportedLegacyNotice": "FastCGI stderr 로깅, 연결 멀티플렉싱, max requests는 Angie 등가가 없어 숨겨집니다. 새 비기본값 쓰기는 거부되며, 변경되지 않은 레거시 값은 읽을 수 있지만 효과가 없습니다.",
       "save": "저장"
     },
     "params": {
