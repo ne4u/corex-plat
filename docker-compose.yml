@@ -234,7 +234,7 @@ services:
   # checkpoints live in the dedicated vector-data volume. HAProxy streams
   # coreX request logs to tcp://vector:601 when the coreX source is enabled.
   vector:
-    image: ${VECTOR_IMAGE:-timberio/vector:0.63.0-alpine}
+    image: ${VECTOR_IMAGE:-timberio/vector:0.64.0-alpine}
     container_name: vector
     user: "0:0"
     # The timberio/vector image sets ENTRYPOINT ["vector"], so we clear it
@@ -310,7 +310,7 @@ services:
 
   cap:
     container_name: cap
-    image: tiago2/cap:4.1.1
+    image: tiago2/cap:4.1.4
     # For production hardening, bind to 127.0.0.1 (e.g. "127.0.0.1:3001:3000")
     ports:
       - "3001:3000"
