@@ -38,6 +38,7 @@ LONG_RUNNING = [
     "policy-agent",
     "vector",
     "postgres",
+    "postgres-migrate",
     "valkey",
     "cap",
     "frontend",
@@ -276,7 +277,7 @@ def dump_diagnostics(env: dict) -> None:
     print("\n[smoke] ===== docker compose ps =====", flush=True)
     compose(env, "ps", "--all", check=False)
     print("\n[smoke] ===== service logs (tail) =====", flush=True)
-    for service in ["api", "angie", "policy-agent", "vector", "postgres", "valkey",
+    for service in ["api", "angie", "policy-agent", "vector", "postgres", "postgres-migrate", "valkey",
                     "frontend", "mcp-gateway-rs", "mcp-server", "cap"]:
         print(f"\n[smoke] ----- logs: {service} -----", flush=True)
         compose(env, "logs", "--no-color", "--tail", "150", service, check=False)
