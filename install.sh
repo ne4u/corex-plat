@@ -978,11 +978,15 @@ compose_up() {
 }
 
 compose_check_exited() {
-    local exited service bad=0
-    exited=$(compose_env "$RELEASE_DIR" ps --status exited --format '{{.Service}}' 2>/dev/null || true)
-    [ -n "$exited" ] && while IFS= read -r service; do
-        [ -z "$service" ] && continue
-        warn "compose service is exited: $service"
+    local exited line service code bad=0
+    exited=$(compose_env "$RELEASE_DIR" ps --all --status exited --format '{{.Service}} {{.ExitCode}}' 2>/dev/null || true)
+    [ -n "$exited" ] && while IFS= read -r line; do
+        [ -z "$line" ] && continue
+        service=${line% *}
+        code=${line##* }
+        # One-shot migration job: exiting 0 is how it reports success.
+        [ "$service" = "postgres-migrate" ] && [ "$code" = "0" ] && continue
+        warn "compose service is exited: $service (exit code $code)"
         bad=1
     done <<EOF
 $exited

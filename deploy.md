@@ -212,13 +212,14 @@ you update with `git pull && docker compose up -d`, `deploy.py`, an older
 `corex-install.sh` already on disk, or a freshly downloaded `install.sh` —
 Compose stops the old PostgreSQL 16 container first, dumps the legacy database
 to `${DATA_DIR}/postgresql/pg16-pre-migration.sql.gz` (mode 600), restores it
-into a staging database on PostgreSQL 19 with `ON_ERROR_STOP`, atomically
-swaps it into `POSTGRES_DB`, and writes `.corex-pg19-migrated` before `api`
-starts. If an earlier `up` already initialized an empty PostgreSQL 19 database
-without `.corex-pg19-migrated`, `postgres-migrate` replaces that empty
-database with the restored PostgreSQL 16 data automatically (if any user
-listeners, backends, or certificates were already added to PostgreSQL 19, that
-database is preserved aside as `_corex_pg19_replaced`).
+into a staging database on PostgreSQL 19 with `ON_ERROR_STOP`, swaps it into
+`POSTGRES_DB`, and writes `.corex-pg19-migrated`. `postgres-migrate` is a
+one-shot job: `api` starts only after it exits 0, with no time limit on large
+databases, and on later `up` runs it exits immediately. The database PostgreSQL
+19 already created under `POSTGRES_DB` (empty on a normal upgrade, but possibly
+holding changes if an earlier `up` ran without this job) is never dropped: it
+is renamed to `_corex_pg19_replaced_<UTC timestamp>`. Inspect it and drop it
+once you have confirmed nothing in it is needed.
 
 **Installer (compose and Swarm).** When the current `install.sh update` runs
 and finds a PostgreSQL cluster in `${DATA_DIR}/postgres` without
