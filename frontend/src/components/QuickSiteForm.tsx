@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { CheckCircle, Circle, Loader2, XCircle } from 'lucide-react'
 import { getConfigStatus, getErrorDetail } from '../services/api'
 import {
-  buildSteps, initialQuickSiteSession, newContext, runSteps, slugify, validateInput,
+  buildSteps, findListener, initialQuickSiteSession, newContext, runSteps, siteHostnames, slugify, validateInput,
 } from '../pages/quickSite'
 import type {
   ExistingState, QuickSiteContext, QuickSiteSession, QuickSiteStep, StepKey, StepStatus,
@@ -66,11 +66,34 @@ export default function QuickSiteForm({
       steps: [],
       ctx: newContext(),
       partial: prev.ctx.done.size > 0
-        ? { slug: slugify(prev.name), domain: prev.domain.trim().toLowerCase(), ctx: prev.ctx }
+        ? {
+          slug: slugify(prev.name),
+          domain: prev.domain.trim().toLowerCase(),
+          pairWwwApex: prev.pairWwwApex,
+          https: prev.https,
+          forceHttpsRedirect: prev.forceHttpsRedirect,
+          ctx: prev.ctx,
+        }
         : prev.partial,
     }))
     onCancel?.()
   }
+
+  const servingHttp = findListener(existing.listeners, 80, false)
+  const tlsListener = findListener(existing.listeners, 443, true)
+  const ownedHttp = Boolean(
+    session.partial
+    && servingHttp
+    && (
+      session.partial.ctx.httpListenerId === servingHttp.id
+      || session.partial.ctx.done.has('httpListener')
+    ),
+  )
+  const forceHttpsAlreadyOn = Boolean(tlsListener?.force_https)
+  const forceHttpsBlocked = Boolean(servingHttp) && !ownedHttp
+  const forceHttpsChecked = session.https && (
+    forceHttpsAlreadyOn || (!forceHttpsBlocked && session.forceHttpsRedirect)
+  )
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
@@ -81,6 +104,8 @@ export default function QuickSiteForm({
       originPort: Number(session.originPort),
       https: session.https,
       email: session.email,
+      pairWwwApex: session.pairWwwApex,
+      forceHttpsRedirect: forceHttpsChecked,
     }
     const slug = slugify(input.name)
     const cleanDomain = input.domain.trim().toLowerCase()
@@ -88,6 +113,9 @@ export default function QuickSiteForm({
       session.partial
       && session.partial.slug === slug
       && session.partial.domain === cleanDomain
+      && session.partial.pairWwwApex === session.pairWwwApex
+      && session.partial.https === session.https
+      && session.partial.forceHttpsRedirect === session.forceHttpsRedirect
     ) ? session.partial.ctx : undefined
 
     setChecking(true)
@@ -172,7 +200,7 @@ export default function QuickSiteForm({
         </div>
         <div>
           <label className="label" htmlFor="qs-domain">{t('pages:dashboard.quickSite.domain')}</label>
-          <input id="qs-domain" className="input" value={session.domain} onChange={(e) => setField('domain', e.target.value)} placeholder="app.example.com" />
+          <input id="qs-domain" className="input" value={session.domain} onChange={(e) => setField('domain', e.target.value)} placeholder="example.com" />
           {fieldError('domain')}
         </div>
         <div>
@@ -188,11 +216,48 @@ export default function QuickSiteForm({
       </div>
       <div>
         <label className="flex items-center gap-2 text-sm">
+          <input
+            id="qs-pair-www"
+            type="checkbox"
+            checked={session.pairWwwApex}
+            onChange={(e) => setField('pairWwwApex', e.target.checked)}
+          />
+          {t('pages:dashboard.quickSite.pairWwwApex')}
+        </label>
+        {session.pairWwwApex && siteHostnames(session.domain, true).length > 1 && (
+          <p className="text-xs text-muted-foreground mt-1">
+            {t('pages:dashboard.quickSite.pairWwwApexHint', { names: siteHostnames(session.domain, true).join(', ') })}
+          </p>
+        )}
+      </div>
+      <div>
+        <label className="flex items-center gap-2 text-sm">
           <input type="checkbox" checked={session.https} onChange={(e) => setField('https', e.target.checked)} />
           {t('pages:dashboard.quickSite.enableHttps')}
         </label>
         {fieldError('https')}
       </div>
+      {session.https && (
+        <div>
+          <label className="flex items-center gap-2 text-sm">
+            <input
+              id="qs-force-https"
+              type="checkbox"
+              checked={forceHttpsChecked}
+              disabled={forceHttpsAlreadyOn || forceHttpsBlocked}
+              onChange={(e) => setField('forceHttpsRedirect', e.target.checked)}
+            />
+            {t('pages:dashboard.quickSite.forceHttpsRedirect')}
+          </label>
+          {forceHttpsAlreadyOn && (
+            <p className="text-xs text-muted-foreground mt-1">{t('pages:dashboard.quickSite.forceHttpsAlreadyOn')}</p>
+          )}
+          {forceHttpsBlocked && (
+            <p className="text-xs text-muted-foreground mt-1">{t('pages:dashboard.quickSite.forceHttpsBlocked')}</p>
+          )}
+          {fieldError('forceHttpsRedirect')}
+        </div>
+      )}
       {session.https && (
         <div>
           <label className="label" htmlFor="qs-email">{t('pages:dashboard.quickSite.email')}</label>

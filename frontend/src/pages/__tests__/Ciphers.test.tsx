@@ -65,5 +65,16 @@ describe('cipher list validation', () => {
 
     await waitFor(() => expect(apiMocks.create).toHaveBeenCalled())
     expect(apiMocks.create.mock.calls[0][0].ciphers).toBe('ECDHE-RSA-AES128-GCM-SHA256')
+    expect(apiMocks.create.mock.calls[0][0].quantum_safe).toBe(true)
+  })
+
+  it('labels quantum-safe key exchange and enables it by default', async () => {
+    render(<Ciphers />)
+    expect(await screen.findByText('Quantum Safe')).toBeInTheDocument()
+    expect(screen.queryByText(/post-quantum/i)).not.toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: /add cipher suite/i }))
+    expect(screen.getByText(/Quantum-safe key exchange/)).toBeInTheDocument()
+    expect(screen.getByRole('checkbox')).toBeChecked()
   })
 })

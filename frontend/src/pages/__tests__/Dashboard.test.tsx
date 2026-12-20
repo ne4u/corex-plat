@@ -35,6 +35,7 @@ vi.mock('../../services/api', () => ({
     list: vi.fn(() => Promise.resolve({ data: [] })),
     create: vi.fn(() => Promise.resolve({ data: { id: 20 } })),
     update: vi.fn(() => Promise.resolve({ data: {} })),
+    remove: vi.fn(() => Promise.resolve({ data: { status: 'ok' } })),
   },
   certificates: {
     list: vi.fn(() => Promise.resolve({ data: [] })),
@@ -130,6 +131,11 @@ describe('Dashboard', () => {
     expect(screen.getByLabelText('Origin address')).toBeInTheDocument()
     expect(screen.getByLabelText('Origin port')).toHaveValue('80')
     expect(screen.getByLabelText(/Enable HTTPS/)).toBeChecked()
+    expect(screen.getByLabelText(/HTTPS Redirect/)).toBeChecked()
+    fireEvent.click(screen.getByLabelText(/Enable HTTPS/))
+    expect(screen.queryByLabelText(/HTTPS Redirect/)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByLabelText(/Enable HTTPS/))
+    expect(screen.getByLabelText(/HTTPS Redirect/)).toBeChecked()
     expect(screen.getByText('Configure manually instead').closest('details')).not.toHaveAttribute('open')
     expect(screen.queryByRole('button', { name: /Quick site setup/ })).not.toBeInTheDocument()
   })

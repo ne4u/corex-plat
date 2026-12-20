@@ -648,7 +648,7 @@
       "certs": "प्रमाणपत्र",
       "http2": "HTTP2",
       "quic": "QUIC",
-      "forceHttps": "HTTPS बाध्य करें",
+      "forceHttps": "HTTPS रीडायरेक्ट",
       "defaultBackend": "डिफ़ॉल्ट बैकएंड",
       "waf": "WAF"
     },
@@ -672,7 +672,7 @@
       "http2": "HTTP/2",
       "quic": "QUIC",
       "proxyProtocol": "प्रॉक्सी प्रोटोकॉल",
-      "forceHttps": "HTTPS बाध्य करें",
+      "forceHttps": "HTTPS रीडायरेक्ट",
       "alpn": "ALPN",
       "alpnPlaceholder": "h2,http/1.1",
       "altSvcHeader": "Alt-Svc हेडर",

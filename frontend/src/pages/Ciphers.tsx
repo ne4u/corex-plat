@@ -26,7 +26,7 @@ export default function Ciphers() {
   const { items, reload, loading } = useApiList(ciphers.list)
   const [open, setOpen] = useState(false)
   const [editing, setEditing] = useState<number | null>(null)
-  const initialForm = { name: '', baseline: 'modern', ciphers: defaultCiphers('modern'), min_tls_version: 'TLSv1.2', quantum_safe: false, hsts_enabled: true, hsts_max_age: 31536000, hsts_include_subdomains: true, hsts_preload: false }
+  const initialForm = { name: '', baseline: 'modern', ciphers: defaultCiphers('modern'), min_tls_version: 'TLSv1.2', quantum_safe: true }
   const [form, setForm] = useState<any>(initialForm)
   const [formError, setFormError] = useState('')
 
@@ -59,10 +59,10 @@ export default function Ciphers() {
       </div>
       {loading ? <p>{t('pages:ciphers.loading')}</p> : (
         <div className="rounded-lg border border-border bg-card p-6 shadow-sm overflow-x-auto">
-          <table className="w-full text-sm text-start"><thead className="text-muted-foreground border-b border-border"><tr><th>{t('pages:ciphers.tableHeaders.name')}</th><th>{t('pages:ciphers.tableHeaders.baseline')}</th><th>{t('pages:ciphers.tableHeaders.minTls')}</th><th>{t('pages:ciphers.tableHeaders.quantumSafe')}</th><th>{t('pages:ciphers.tableHeaders.hsts')}</th><th></th></tr></thead>
+          <table className="w-full text-sm text-start"><thead className="text-muted-foreground border-b border-border"><tr><th>{t('pages:ciphers.tableHeaders.name')}</th><th>{t('pages:ciphers.tableHeaders.baseline')}</th><th>{t('pages:ciphers.tableHeaders.minTls')}</th><th>{t('pages:ciphers.tableHeaders.quantumSafe')}</th><th></th></tr></thead>
             <tbody>
               {items.map((c: any) => (
-                <tr key={c.id} className="border-b border-border last:border-0"><td className="py-2">{c.name}</td><td>{c.baseline}</td><td>{c.min_tls_version}</td><td>{c.quantum_safe ? t('common:actions.yes') : t('common:actions.no')}</td><td>{c.hsts_enabled ? t('common:actions.yes') : t('common:actions.no')}</td>
+                <tr key={c.id} className="border-b border-border last:border-0"><td className="py-2">{c.name}</td><td>{c.baseline}</td><td>{c.min_tls_version}</td><td>{c.quantum_safe ? t('common:actions.yes') : t('common:actions.no')}</td>
                   <td className="space-x-1">
                     <IconButton icon={Pencil} aria-label={t('common:actions.edit')} onClick={() => openEdit(c)} />
                     <IconButton icon={Trash2} variant="danger" aria-label={t('common:actions.delete')} onClick={() => ciphers.remove(c.id).then(reload)} />
@@ -84,7 +84,6 @@ export default function Ciphers() {
             <div><label className="label">{t('pages:ciphers.modal.minTls')}</label><select className="input" value={form.min_tls_version} onChange={e => setForm({ ...form, min_tls_version: e.target.value })}>
               {TLS_VERSIONS.map(v => <option key={v} value={v}>{v}</option>)}
             </select></div>
-            <div><label className="label">{t('pages:ciphers.modal.hstsMaxAge')}</label><input type="number" className="input" value={form.hsts_max_age} onChange={e => setForm({ ...form, hsts_max_age: Number(e.target.value) })} /></div>
           </div>
           <div>
             <label className="label">{t('pages:ciphers.modal.ciphers')}</label>
@@ -94,9 +93,6 @@ export default function Ciphers() {
           </div>
           <div className="flex gap-4">
             <label className="flex items-center gap-2"><input type="checkbox" checked={form.quantum_safe} onChange={e => setForm({ ...form, quantum_safe: e.target.checked })} /> {t('pages:ciphers.modal.quantumSafe')}</label>
-            <label className="flex items-center gap-2"><input type="checkbox" checked={form.hsts_enabled} onChange={e => setForm({ ...form, hsts_enabled: e.target.checked })} /> {t('pages:ciphers.modal.hsts')}</label>
-            <label className="flex items-center gap-2"><input type="checkbox" checked={form.hsts_include_subdomains} onChange={e => setForm({ ...form, hsts_include_subdomains: e.target.checked })} /> {t('pages:ciphers.modal.includeSubdomains')}</label>
-            <label className="flex items-center gap-2"><input type="checkbox" checked={form.hsts_preload} onChange={e => setForm({ ...form, hsts_preload: e.target.checked })} /> {t('pages:ciphers.modal.preload')}</label>
           </div>
           <p className="text-xs text-muted-foreground">{t('pages:ciphers.modal.notes')}</p>
           <button className="btn-primary w-full">{t('pages:ciphers.modal.save')}</button>

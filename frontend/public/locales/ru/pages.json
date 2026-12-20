@@ -648,7 +648,7 @@
       "certs": "Сертификаты",
       "http2": "HTTP2",
       "quic": "QUIC",
-      "forceHttps": "Принудительный HTTPS",
+      "forceHttps": "Перенаправление HTTPS",
       "defaultBackend": "Бэкенд по умолчанию",
       "waf": "WAF"
     },
@@ -672,7 +672,7 @@
       "http2": "HTTP/2",
       "quic": "QUIC",
       "proxyProtocol": "Proxy Protocol",
-      "forceHttps": "Принудительный HTTPS",
+      "forceHttps": "Перенаправление HTTPS",
       "alpn": "ALPN",
       "alpnPlaceholder": "h2,http/1.1",
       "altSvcHeader": "Заголовок Alt-Svc",

@@ -220,7 +220,7 @@ export default function SslLabsReport({ report }: SslLabsReportProps) {
                 <Badge variant="success" size="md">
                   <span className="inline-flex items-center gap-1">
                     <ShieldCheck className="h-4 w-4" />
-                    Post-Quantum Cryptography Supported
+                    {t('pages:ssllabs.report.quantumSafeSupported')}
                   </span>
                 </Badge>
               )}
@@ -229,10 +229,10 @@ export default function SslLabsReport({ report }: SslLabsReportProps) {
               <div className="flex items-start gap-2 p-3 rounded-lg bg-green-500/10 border border-green-500/20 text-green-400">
                 <ShieldCheck className="h-4 w-4 shrink-0 mt-0.5" />
                 <p className="text-xs">
-                  This server supports Post-Quantum Cryptography (PQC) key exchange. The following PQC named group{pqcGroups.length > 1 ? 's are' : ' is'} available:
+                  {t('pages:ssllabs.report.quantumSafeDetail')}
                   {' '}
                   <span className="font-mono font-semibold">{pqcGroups.map((g: any) => g.name).join(', ')}</span>.
-                  PQC protects against future quantum computer attacks that could break classical key exchange.
+                  Quantum-safe key exchange protects against future quantum computer attacks that could break classical key exchange.
                 </p>
               </div>
             )}

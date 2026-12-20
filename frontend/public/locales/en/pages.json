@@ -91,9 +91,14 @@
       "manual": "Configure manually instead",
       "name": "Site name",
       "domain": "Domain",
+      "pairWwwApex": "Also serve the www and apex names",
+      "pairWwwApexHint": "This site will answer for {{names}}. Point both DNS names at this server.",
       "originAddress": "Origin address",
       "originPort": "Origin port",
       "enableHttps": "Enable HTTPS (Let's Encrypt)",
+      "forceHttpsRedirect": "HTTPS Redirect",
+      "forceHttpsAlreadyOn": "HTTP already redirects to HTTPS on this server.",
+      "forceHttpsBlocked": "Port 80 already serves HTTP, so this site will keep HTTP as well as HTTPS.",
       "email": "Let's Encrypt email (optional)",
       "submit": "Set up site",
       "retry": "Retry",
@@ -103,13 +108,14 @@
       "steps": {
         "pool": "Create the backend pool and origin server",
         "httpListener": "Create an HTTP listener on port 80",
-        "httpRule": "Route the domain on the existing port 80 listener",
+        "httpRule": "Route the site hostnames on the existing port 80 listener",
         "applyHttp": "Apply the configuration so port 80 can serve the ACME challenge",
         "certificate": "Create the Let's Encrypt certificate",
         "issue": "Issue the certificate",
         "httpsListener": "Create an HTTPS listener on port 443",
         "httpsAttach": "Add the certificate to the existing port 443 listener",
-        "httpsRule": "Route the domain on the existing port 443 listener",
+        "httpsRule": "Route the site hostnames on the existing port 443 listener",
+        "forceHttps": "Redirect HTTP to HTTPS",
         "applyFinal": "Apply the configuration"
       },
       "errors": {
@@ -123,6 +129,7 @@
         "portInvalid": "Enter a port from 1 to 65535.",
         "emailInvalid": "Enter a valid email address.",
         "httpsRequired": "Port 80 is already used to redirect to HTTPS, so this site needs HTTPS enabled.",
+        "forceHttpsConflict": "Port 80 already serves HTTP. Leave HTTPS Redirect off, or remove the HTTP listener first.",
         "domainRouted": "This domain already has a routing rule on the existing listener.",
         "certExpired": "The HTTPS listener's certificate for this domain has expired. Renew or replace it on the Certificates page first.",
         "pendingChanges": "There are unapplied configuration changes. Apply or revert them first so Quick site setup only publishes this site."
@@ -724,7 +731,7 @@
       "certs": "Certs",
       "http2": "HTTP2",
       "quic": "QUIC",
-      "forceHttps": "Force HTTPS",
+      "forceHttps": "HTTPS Redirect",
       "defaultBackend": "Default Backend",
       "waf": "WAF"
     },
@@ -748,7 +755,7 @@
       "http2": "HTTP/2",
       "quic": "QUIC",
       "proxyProtocol": "Proxy Protocol",
-      "forceHttps": "Force HTTPS",
+      "forceHttps": "HTTPS Redirect",
       "alpn": "ALPN",
       "alpnPlaceholder": "h2,http/1.1",
       "altSvcHeader": "Alt-Svc Header",
@@ -763,7 +770,7 @@
       "mcpGatewayBuiltin": "mcp_gateway (built-in)",
       "mcpRouteEnabled": "+ /mcp → gateway",
       "forceHttpsSourcePort": "HTTP source port",
-      "legacyForceHttpsHint": "Legacy plaintext force-HTTPS listener. Existing configurations remain redirect-only, but new redirects should be configured on the TLS listener."
+      "httpForceHttpsHint": "This HTTP listener redirects to HTTPS. ACME challenges stay available on HTTP."
     },
     "rules": {
       "title": "Routing Rules",
@@ -808,7 +815,7 @@
       "http2": "Allow clients to negotiate HTTP/2 via ALPN.",
       "quic": "Enable QUIC/HTTP3 on this listener.",
       "proxyProtocol": "Accept a PROXY protocol header from an upstream proxy.",
-      "forceHttps": "On a TLS listener, generate a plaintext HTTP companion that redirects to this listener's HTTPS port. Existing plaintext rows remain editable for legacy redirect-only behavior.",
+      "forceHttps": "On an HTTP listener, redirect this port to HTTPS. On a TLS listener, also create a plaintext companion that redirects to this HTTPS port.",
       "conditionType": "Sample fetch used to match the request (path, host, header, cookie, etc.).",
       "operator": "How to compare the sample to the value (`beg`, `eq`, `reg`, etc.).",
       "conditionName": "Name of the header, cookie, or URL parameter when applicable.",
@@ -828,9 +835,10 @@
     "routingRulesNoListener": "Add a listener first",
     "certificateNotIssued": "(not issued)",
     "issueCertificateFirst": "Issue a certificate before attaching it to a listener.",
-    "forceHttpsPortConflict": "Force HTTPS uses port 80. Delete the existing HTTP listener first, or leave Force HTTPS off.",
+    "forceHttpsPortConflict": "HTTPS Redirect uses port 80. Delete the existing HTTP listener first, or leave HTTPS Redirect off.",
     "errors": {
-      "failedToSave": "Failed to save listener"
+      "failedToSave": "Failed to save listener",
+      "certificateRequired": "Attach an issued certificate before enabling TLS on this listener."
     },
     "routingRulesTableHeaders": {
       "listener": "Listener"
@@ -893,7 +901,6 @@
       "clientIpHeaderPlaceholder": "X-Forwarded-For",
       "restoreClientIp": "Restore Client IP",
       "restoreClientIpWarning": "Only enable for pools whose traffic genuinely arrives via a trusted CDN/proxy; otherwise a direct client could spoof the header to bypass source-IP rules. Set a trusted CDN/proxy Network list in Global Options to gate this.",
-      "unsupportedLegacyNotice": "Legacy HAProxy-only fields that Angie does not render (redispatch, queue/tunnel timeouts, fullconn, generic stick-table settings, resolver names, balance args, and the first/hdr/url_param/rdp-cookie algorithms) are hidden. Retries are supported as an Angie upstream-attempt limit. Cookie-based sticky sessions remain supported and are rendered with Angie's sticky cookie directive. Existing stored values for hidden fields have no effect.",
       "sourceStickTableRedundant": "Algorithm 'source' already provides source-IP affinity; an 'ip' stick table is redundant.",
       "stickyCookieRedundant": "Sticky Sessions and a 'cookie' stick table both do cookie-based persistence; this is usually redundant.",
       "healthCheckOwnershipNote": "Active health checks are executed by the policy agent. Angie receives only passive failure handling (max_fails/fail_timeout); probe method, URI, expectations, interval, and timeout are policy-agent settings.",
@@ -2124,8 +2131,7 @@
       "name": "Name",
       "baseline": "Baseline",
       "minTls": "Min TLS",
-      "quantumSafe": "Post-Quantum",
-      "hsts": "HSTS"
+      "quantumSafe": "Quantum Safe"
     },
     "modal": {
       "editTitle": "Edit Cipher Suite",
@@ -2138,16 +2144,12 @@
       "baselinePci": "PCI",
       "baselineCustom": "Custom",
       "minTls": "Min TLS Version",
-      "hstsMaxAge": "HSTS Max Age",
       "ciphers": "Ciphers (ssl_ciphers)",
       "ciphersHint": "Colon-separated OpenSSL cipher-list entries for TLS ≤ 1.2. TLS 1.3 suites and IANA/GnuTLS TLS_* names are not configurable on this build and are rejected.",
       "ciphersInvalid": "Use colon-separated OpenSSL TLS 1.2-or-lower cipher-list syntax. TLS_* / IANA / GnuTLS names, whitespace, empty entries, quotes, semicolons, and braces are not accepted.",
       "saveFailed": "Failed to save cipher suite.",
-      "quantumSafe": "Post-quantum key exchange (ssl_ecdh_curve)",
-      "hsts": "HSTS (Strict-Transport-Security)",
-      "includeSubdomains": "Include Subdomains",
-      "preload": "Preload",
-      "notes": "An explicit Response Header rule for Strict-Transport-Security takes precedence over this suite's HSTS. TLS session tickets are disabled globally (ssl_session_tickets off).",
+      "quantumSafe": "Quantum-safe key exchange (ssl_ecdh_curve)",
+      "notes": "TLS session tickets are disabled globally (ssl_session_tickets off).",
       "save": "Save"
     }
   },
@@ -2212,6 +2214,8 @@
     }
   },
   "headers": {
+    "hsts": "HSTS",
+    "hstsHint": "Strict-Transport-Security is sent only on HTTPS responses for the selected site. An explicit Response Header rule for Strict-Transport-Security on that listener takes precedence.",
     "responseHeaders": "Response Headers",
     "requestHeaders": "Request Headers",
     "addHeader": "Add Header",
@@ -2219,8 +2223,21 @@
       "header": "Header",
       "listener": "Listener",
       "backend": "Backend",
+      "site": "Site",
       "value": "Value",
-      "action": "Action"
+      "action": "Action",
+      "enabled": "Enabled",
+      "maxAge": "Max Age",
+      "includeSubdomains": "Include Subdomains",
+      "preload": "Preload"
+    },
+    "hstsModal": {
+      "editTitle": "Edit HSTS",
+      "enabled": "HSTS (Strict-Transport-Security)",
+      "maxAge": "HSTS Max Age",
+      "includeSubdomains": "Include Subdomains",
+      "preload": "Preload",
+      "save": "Save"
     },
     "actionOverride": "Override",
     "actionAdd": "Add",
@@ -4091,6 +4108,7 @@
       "snapshots": "Snapshots",
       "tables": "Stick Tables",
       "policyAgent": "Policy Agent",
+      "hostDefense": "Host Defense",
       "valkey": "Valkey",
       "ha": "High Availability",
       "ai": "AI"
@@ -4338,6 +4356,8 @@
       "protocols": "Protocols",
       "cipherSuites": "Cipher Suites",
       "namedGroups": "Named Groups",
+      "quantumSafeSupported": "Quantum-Safe Cryptography Supported",
+      "quantumSafeDetail": "This server supports quantum-safe key exchange. Available quantum-safe named groups:",
       "vulnerabilities": "Vulnerabilities",
       "certificateChain": "Certificate Chain",
       "hsts": "HSTS Policy",

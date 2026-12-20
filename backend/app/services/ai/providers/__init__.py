@@ -5,8 +5,7 @@ from __future__ import annotations
 from .anthropic import AnthropicAdapter
 from .base import ProviderAdapter, ProviderError
 from .gemini import GeminiAdapter
-from .hosted import DeepSeekAdapter, GroqAdapter, MistralAdapter, OpenRouterAdapter
-from .oneminai import OneMinAiAdapter
+from .hosted import DeepSeekAdapter, GroqAdapter, MistralAdapter, OneMinAiAdapter, OpenRouterAdapter
 from .openai import OpenAIAdapter
 from .xai import XaiAdapter
 

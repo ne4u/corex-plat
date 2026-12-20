@@ -467,7 +467,6 @@ export default function Backends() {
               )}
             </div>
           )}
-          <p className="text-xs text-amber-400">{t('pages:backends.modal.unsupportedLegacyNotice')}</p>
           {form.restore_client_ip && !isTcp && (
             <p className="text-xs text-amber-400">{t('pages:backends.modal.restoreClientIpWarning')}</p>
           )}

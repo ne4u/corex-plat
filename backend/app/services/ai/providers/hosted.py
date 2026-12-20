@@ -28,3 +28,8 @@ class DeepSeekAdapter(OpenAIAdapter):
 class GroqAdapter(OpenAIAdapter):
     name = "groq"
     default_base_url = "https://api.groq.com/openai/v1"
+
+
+class OneMinAiAdapter(OpenAIAdapter):
+    name = "oneminai"
+    default_base_url = "https://api.1min.ai/openai/v1"

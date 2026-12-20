@@ -128,6 +128,10 @@ class BackendBase(BaseModel):
     upstream_tls_ciphers: str | None = None
     upstream_tls_alpn: str | None = None
     fcgi_app_id: int | None = None
+    hsts_enabled: bool = True
+    hsts_max_age: int = Field(default=31536000, ge=0)
+    hsts_include_subdomains: bool = True
+    hsts_preload: bool = False
     options: dict[str, Any] | None = {}
     haproxy_options: list[HaproxyOption] | None = []
 

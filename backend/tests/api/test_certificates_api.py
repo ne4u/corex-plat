@@ -15,6 +15,18 @@ def test_create_defaults_http_challenge(client):
     assert r.json()["acme_challenge"] == "http"
 
 
+def test_create_stores_normalized_extra_domains(client):
+    r = client.post("/api/v1/certificates", json=_le(extra_domains=" WWW.Example.com, example.com "))
+    assert r.status_code == 200
+    assert r.json()["extra_domains"] == "www.example.com, example.com"
+
+
+def test_create_rejects_invalid_extra_domain(client):
+    r = client.post("/api/v1/certificates", json=_le(extra_domains="not a domain"))
+    assert r.status_code == 400
+    assert "extra domain" in r.json()["detail"].lower()
+
+
 def test_create_rejects_wildcard_over_http(client):
     r = client.post("/api/v1/certificates", json=_le(is_wildcard=True))
     assert r.status_code == 400

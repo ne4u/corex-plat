@@ -18,7 +18,8 @@ agent for WAF/rate limiting/bans, Valkey, CAPTCHA) via Docker Compose.
 - **Listeners** with HTTP/2, QUIC, TLS, Proxy Protocol, and per-listener policies
 - **Backends** with load-balancing algorithms (roundrobin, leastconn, source, uri, static-rr), sticky sessions, health checks, and server-side mTLS
 - **Certificate management** — Let's Encrypt (HTTP-01 and DNS challenges for common providers), custom uploads, custom CA bundles, automatic renewal
-- **Cipher suite baselines** (FIPS, FedRAMP, PCI, Modern, Custom) with HSTS options
+- **Cipher suite baselines** (FIPS, FedRAMP, PCI, Modern, Custom)
+- **Per-site HSTS** on the Headers page, sent only over HTTPS
 
 ### Security
 - **WAF** — OWASP CRS-compatible rule engine in the policy agent: rule management, exceptions, per-path/method/content-type rules, snapshots and restore

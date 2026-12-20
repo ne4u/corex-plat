@@ -63,10 +63,9 @@ describe('UI parity guards', () => {
     render(<MemoryRouter><Backends /></MemoryRouter>)
     await userEvent.click(await screen.findByRole('button', { name: 'Add Backend' }))
 
-    expect(screen.getByText(/Legacy HAProxy-only fields/)).toBeInTheDocument()
+    expect(screen.queryByText(/Legacy HAProxy-only fields/)).not.toBeInTheDocument()
     expect(screen.getByText('Sticky Sessions')).toBeInTheDocument()
     expect(screen.getByText('Cookie Name')).toBeInTheDocument()
-    expect(screen.getByText(/sticky cookie directive/)).toBeInTheDocument()
     expect(screen.getByText('Retries')).toBeInTheDocument()
     expect(screen.getByText('Health Checks Enabled')).toBeInTheDocument()
     expect(screen.getByText(/Active health checks are executed by the policy agent/)).toBeInTheDocument()
@@ -204,32 +203,35 @@ describe('UI parity guards', () => {
     expect(disabledInputs.length).toBeGreaterThan(0)
   })
 
-  it('offers canonical force-HTTPS on TLS listeners with a source-port input', async () => {
+  it('offers HTTPS Redirect on HTTP listeners and a source-port input on TLS listeners', async () => {
     const { container } = render(<MemoryRouter><Listeners /></MemoryRouter>)
     await userEvent.click(await screen.findByRole('button', { name: 'Add Listener' }))
 
+    const forceLabel = screen.getByText('HTTPS Redirect', { selector: 'span' }).closest('label')!
+    const forceCheckbox = forceLabel.querySelector('input')!
+    expect(forceCheckbox).not.toBeDisabled()
+    fireEvent.click(forceCheckbox)
+    expect(screen.getByText(/This HTTP listener redirects to HTTPS/)).toBeInTheDocument()
     expect(screen.queryByText('HTTP source port')).not.toBeInTheDocument()
+
     const checkboxes = Array.from(container.querySelectorAll('input[type="checkbox"]')) as HTMLInputElement[]
     fireEvent.click(checkboxes[0]) // SSL
     fireEvent.click(checkboxes[1]) // HTTP/2 must not disable force-HTTPS
     fireEvent.click(checkboxes[2]) // QUIC must not disable force-HTTPS
     fireEvent.click(checkboxes[3]) // PROXY protocol must not disable force-HTTPS
 
-    const forceLabel = screen.getByText('Force HTTPS', { selector: 'span' }).closest('label')!
-    const forceCheckbox = forceLabel.querySelector('input')!
-    expect(forceCheckbox).not.toBeDisabled()
-    fireEvent.click(forceCheckbox)
+    expect(screen.getByText('HTTPS Redirect', { selector: 'span' })).toBeInTheDocument()
     expect(screen.getByText('HTTP source port')).toBeInTheDocument()
     expect(screen.getByPlaceholderText('80')).toBeInTheDocument()
   })
 
-  it('keeps existing plaintext force-HTTPS rows editable with a legacy hint', async () => {
-    apiMocks.listenersList.mockResolvedValue({ data: [{ id: 1, name: 'legacy', bind_address: '0.0.0.0', bind_port: 80, protocol: 'http', mode: 'http', ssl_enabled: false, force_https: true, certificate_ids: [], options: {} }] })
+  it('keeps existing plaintext force-HTTPS rows editable', async () => {
+    apiMocks.listenersList.mockResolvedValue({ data: [{ id: 1, name: 'http-80', bind_address: '0.0.0.0', bind_port: 80, protocol: 'http', mode: 'http', ssl_enabled: false, force_https: true, certificate_ids: [], options: {} }] })
     render(<MemoryRouter><Listeners /></MemoryRouter>)
     await userEvent.click(await screen.findByRole('button', { name: 'Edit' }))
 
-    expect(screen.getByText('Force HTTPS', { selector: 'span' })).toBeInTheDocument()
-    expect(screen.getByText(/Legacy plaintext force-HTTPS listener/)).toBeInTheDocument()
+    expect(screen.getByText('HTTPS Redirect', { selector: 'span' })).toBeInTheDocument()
+    expect(screen.getByText(/This HTTP listener redirects to HTTPS/)).toBeInTheDocument()
     expect(screen.queryByText('HTTP source port')).not.toBeInTheDocument()
   })
 

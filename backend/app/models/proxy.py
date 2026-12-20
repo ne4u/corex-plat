@@ -10,6 +10,7 @@ class Certificate(Base):
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String, unique=True, index=True, nullable=False)
     domain = Column(String, default="", nullable=False)
+    extra_domains = Column(String, nullable=True)  # comma-separated extra ACME SANs, e.g. www + apex
     provider = Column(String, default="letsencrypt")  # letsencrypt, custom
     email = Column(String, nullable=True)
     is_wildcard = Column(Boolean, default=False)
@@ -40,11 +41,7 @@ class CipherSuite(Base):
     ciphers = Column(Text, nullable=False)
     tls_options = Column(String, default="no-sslv3 no-tlsv10 no-tlsv11")
     min_tls_version = Column(String, default="TLSv1.2")
-    quantum_safe = Column(Boolean, default=False)
-    hsts_enabled = Column(Boolean, default=True)
-    hsts_max_age = Column(Integer, default=31536000)
-    hsts_include_subdomains = Column(Boolean, default=True)
-    hsts_preload = Column(Boolean, default=False)
+    quantum_safe = Column(Boolean, default=True)
 
 
 class FcgiApp(Base):
@@ -138,6 +135,11 @@ class Backend(Base):
     upstream_tls_ciphers = Column(String, nullable=True)
     upstream_tls_alpn = Column(String, nullable=True)
     fcgi_app_id = Column(Integer, ForeignKey("fcgi_apps.id", ondelete="SET NULL"), nullable=True)
+    # Per-site HSTS. Emitted only on TLS listeners that route to this backend.
+    hsts_enabled = Column(Boolean, default=True)
+    hsts_max_age = Column(Integer, default=31536000)
+    hsts_include_subdomains = Column(Boolean, default=True)
+    hsts_preload = Column(Boolean, default=False)
     options = Column(JSON, default=dict)
     haproxy_options = Column(JSON, default=list)
     created_at = Column(DateTime, default=utcnow)

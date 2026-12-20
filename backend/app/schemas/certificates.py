@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 class CertificateBase(BaseModel):
     name: str
     domain: str | None = None
+    extra_domains: str | None = None
     kind: str = Field(default="server", pattern="^(server|client|ca)$")
     provider: str = "letsencrypt"
     email: str | None = None
@@ -34,6 +35,7 @@ class CertificateCreate(CertificateBase):
 class CertificateUpdate(BaseModel):
     name: str | None = None
     domain: str | None = None
+    extra_domains: str | None = None
     kind: str | None = Field(default=None, pattern="^(server|client|ca)$")
     provider: str | None = None
     email: str | None = None

@@ -46,8 +46,8 @@
       "field": "force_https",
       "status": "implemented",
       "consumer": "angie",
-      "ui": "visible on TLS listeners; legacy plaintext rows remain editable",
-      "notes": "TLS listeners generate ACME-exempt plaintext redirect companions. Legacy plaintext force-HTTPS rows render redirect-only, companion binds are deduplicated, and nonstandard source/target ports are preserved."
+      "ui": "visible on HTTP and TLS listeners",
+      "notes": "HTTP listeners with force_https render redirect-only and keep ACME challenges. TLS listeners generate ACME-exempt plaintext redirect companions. Companion binds are deduplicated, and nonstandard source/target ports are preserved."
     },
     {
       "surface": "listener",

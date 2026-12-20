@@ -648,7 +648,7 @@
       "certs": "Zertifikate",
       "http2": "HTTP2",
       "quic": "QUIC",
-      "forceHttps": "HTTPS erzwingen",
+      "forceHttps": "HTTPS-Weiterleitung",
       "defaultBackend": "Standard-Backend",
       "waf": "WAF"
     },
@@ -672,7 +672,7 @@
       "http2": "HTTP/2",
       "quic": "QUIC",
       "proxyProtocol": "Proxy-Protokoll",
-      "forceHttps": "HTTPS erzwingen",
+      "forceHttps": "HTTPS-Weiterleitung",
       "alpn": "ALPN",
       "alpnPlaceholder": "h2,http/1.1",
       "altSvcHeader": "Alt-Svc-Header",
