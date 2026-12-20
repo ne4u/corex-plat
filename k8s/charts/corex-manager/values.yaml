@@ -34,7 +34,7 @@ image:
     pullPolicy: IfNotPresent
   vector:
     repository: timberio/vector
-    tag: 0.63.0-alpine
+    tag: 0.64.0-alpine
     pullPolicy: IfNotPresent
 
 # -- The sidecar Pod (api + angie + policy-agent + vector)
