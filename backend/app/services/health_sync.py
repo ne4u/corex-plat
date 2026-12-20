@@ -9,18 +9,19 @@ user changes unapplied.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
 import tempfile
 import threading
 from pathlib import Path
+from typing import Any
 
 from sqlalchemy.orm import Session
 
 from ..core.config import get_settings
 from ..core.database import SessionLocal
-from ..models.proxy import Backend
 from .angie import (
     _agent_health_snapshot,
     _config_write_locked,
@@ -87,55 +88,101 @@ def _upstream_spans(config: str) -> list[tuple[str, int, int]]:
     return spans
 
 
-def _patch_upstream_block(block: str, servers: list, backend_name: str, down_keys: set[str]) -> str:
+def _check_key(check: dict[str, Any]) -> str:
+    return f"{check.get('backend')}/{check.get('server_name')}"
+
+
+def _check_hostport(check: dict[str, Any]) -> str:
+    return f"{check.get('address')}:{check.get('port')}"
+
+
+def _address_host(address: str) -> str:
+    if address.startswith("["):
+        end = address.find("]")
+        return address[1:end] if end != -1 else address
+    if address.count(":") == 1:
+        return address.rsplit(":", 1)[0]
+    return address
+
+
+def _match_check(address: str, unused: list[dict[str, Any]]) -> dict[str, Any] | None:
+    exact = next((check for check in unused if _check_hostport(check) == address), None)
+    if exact is not None:
+        return exact
+    host = _address_host(address)
+    host_matches = [check for check in unused if str(check.get("address") or "") == host]
+    if len(host_matches) == 1:
+        return host_matches[0]
+    return None
+
+
+def _patch_upstream_block(block: str, checks: list[dict[str, Any]], down_keys: set[str]) -> str:
     lines = block.splitlines(keepends=True)
     server_indexes = [i for i, line in enumerate(lines) if _server_tokens(line)]
-    if not server_indexes:
+    if not server_indexes or not checks:
         return block
 
     assigned: dict[int, bool] = {}
-    if len(server_indexes) == len(servers):
-        for index, server in zip(server_indexes, servers):
-            assigned[index] = f"{backend_name}/{server.name}" in down_keys
+    if len(server_indexes) == len(checks):
+        for index, check in zip(server_indexes, checks):
+            assigned[index] = _check_key(check) in down_keys
     else:
-        unused = list(servers)
+        unused = list(checks)
         for index in server_indexes:
             parsed = _server_tokens(lines[index])
             if parsed is None:
                 continue
             address = parsed[1][1] if len(parsed[1]) > 1 else ""
-            match = next(
-                (
-                    server for server in unused
-                    if f"{server.address}:{server.port}" == address
-                ),
-                None,
-            )
+            match = _match_check(address, unused)
             if match is None:
                 continue
             unused.remove(match)
-            assigned[index] = f"{backend_name}/{match.name}" in down_keys
+            assigned[index] = _check_key(match) in down_keys
 
     for index, down in assigned.items():
         lines[index] = set_server_line_down(lines[index], down)
     return "".join(lines)
 
 
-def apply_health_down_flags(config: str, backends: list[Backend], down_keys: set[str]) -> str:
-    """Return ``config`` with each backend server's ``down`` flag matching ``down_keys``."""
-    by_upstream = {_safe_name(backend.name): backend for backend in backends}
+def apply_health_down_flags(config: str, checks: list[dict[str, Any]], down_keys: set[str]) -> str:
+    """Return ``config`` with probed servers' ``down`` flags matching ``down_keys``.
+
+    ``checks`` must be the applied policy-agent health_checks, not pending
+    database rows. Probe keys are ``backend/server_name`` from that bundle.
+    """
+    by_upstream: dict[str, list[dict[str, Any]]] = {}
+    for check in checks:
+        backend = str(check.get("backend") or "")
+        if not backend or not check.get("server_name"):
+            continue
+        by_upstream.setdefault(_safe_name(backend), []).append(check)
     pieces: list[str] = []
     cursor = 0
     for name, start, end in _upstream_spans(config):
         pieces.append(config[cursor:start])
         block = config[start:end]
-        backend = by_upstream.get(name)
-        if backend is not None:
-            block = _patch_upstream_block(block, list(backend.servers), backend.name, down_keys)
+        upstream_checks = by_upstream.get(name)
+        if upstream_checks:
+            block = _patch_upstream_block(block, upstream_checks, down_keys)
         pieces.append(block)
         cursor = end
     pieces.append(config[cursor:])
     return "".join(pieces)
+
+
+def _read_applied_health_checks() -> list[dict[str, Any]] | None:
+    """Applied probe identities. None means the applied bundle is missing."""
+    applied = Path(f"{settings.POLICY_AGENT_CONFIG_PATH}.applied")
+    if not applied.exists():
+        return None
+    try:
+        payload = json.loads(applied.read_text())
+    except (OSError, ValueError, TypeError):
+        return None
+    checks = payload.get("health_checks") if isinstance(payload, dict) else None
+    if not isinstance(checks, list):
+        return []
+    return [check for check in checks if isinstance(check, dict)]
 
 
 def _read_applied_config() -> str:
@@ -167,14 +214,16 @@ def sync_health_down_flags(db: Session) -> bool:
         return False
 
     down_keys = _down_servers_from_snapshot(snapshot)
-    backends = db.query(Backend).all()
+    checks = _read_applied_health_checks()
+    if checks is None:
+        return False
     changed = False
 
     with _config_write_locked():
         current = _read_applied_config()
         if not current:
             return False
-        patched = apply_health_down_flags(current, backends, down_keys)
+        patched = apply_health_down_flags(current, checks, down_keys)
         if patched != current:
             ok, output = validate_config_text(patched)
             if not ok:

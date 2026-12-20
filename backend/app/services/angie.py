@@ -2413,6 +2413,47 @@ def _hsts_location_set(backend: Backend, ctx: _GenCtx) -> list[str]:
     return [f"set $cx_hsts {_nginx_string(_backend_hsts_value(backend) or '')};"]
 
 
+def _emit_mixed_hsts_routing(rules: list[BackendRule], ctx: _GenCtx) -> list[str]:
+    """Choose mixed-listener $cx_hsts from the same first-match backend rules.
+
+    Server-level redirects, /mcp, page-protect, and CAPTCHA respond before
+    a site proxy location can override $cx_hsts. Evaluate routing here so
+    those responses inherit the routed site policy. Rules run in reverse
+    priority so the first match wins, and internal paths still follow host
+    routing.
+    """
+    if not ctx.cur_listener_hsts_mixed:
+        return []
+    lines: list[str] = []
+    for rule in reversed(rules):
+        backend = ctx.backends.get(rule.backend_id) if rule.backend_id else None
+        if not backend:
+            continue
+        if (backend.mode or "http") == "tcp" or (backend.protocol or "http") == "tcp":
+            continue
+        conds = _rule_condition_dicts(rule)
+        rid = int(rule.id)
+        lines.append(f"# hsts for backend rule {rid}: {_safe_token(rule.name or 'unnamed')}")
+        bit_vars: list[str] = []
+        for idx, cond in enumerate(conds):
+            bit = f"$cx_hsts_br{rid}_c{idx}"
+            val = f"$cx_hsts_br{rid}_v{idx}"
+            present = f"$cx_hsts_br{rid}_p{idx}"
+            lines += _emit_condition_bit(cond, bit, val, present)
+            bit_vars.append(bit)
+        concat = "".join("${" + var[1:] + "}" for var in bit_vars)
+        bits = f"$cx_hsts_br{rid}_bits"
+        lines.append(f'set  {bits}  "{concat}";')
+        joins = [str(c.get("join") or "and") for c in conds[1:]]
+        pattern = _truth_table_regex(joins, len(conds))
+        value = _backend_hsts_value(backend) or ""
+        lines.append(_block(
+            f"if ({bits} ~ {_if_regex(pattern)})",
+            f"set $cx_hsts {_nginx_string(value)};",
+        ))
+    return lines
+
+
 def _listener_response_header_sets_hsts(listener: Listener, db: Session) -> bool:
     from app.models.routing import ResponseHeader
 
@@ -2455,7 +2496,8 @@ def _emit_listener_hsts(listener: Listener, db: Session, ctx: _GenCtx) -> list[s
     drops every inherited one. An explicit Strict-Transport-Security
     response-header rule on this listener wins. When every reachable site
     shares one policy, the header is emitted once at server level. Mixed
-    policies use $cx_hsts so each site location can set its own value.
+    policies use $cx_hsts. The default site value is set here; mixed
+    routing then selects the matching site before redirects and locations.
     """
     ctx.cur_listener_hsts_mixed = False
     if not listener.ssl_enabled:
@@ -3412,8 +3454,8 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
                     + _emit_server_timing(listener, db, ctx))
     lines += header_lines
     ctx.server_add_headers = [l for l in header_lines if l.startswith("add_header")]
-    # Per-site HSTS. Computed before locations so mixed policies can set
-    # $cx_hsts in each site's proxy location.
+    # Per-site HSTS. Mixed policies set $cx_hsts here, then routing
+    # selects the matching site before redirects and locations.
     lines += _emit_listener_hsts(listener, db, ctx)
 
     # Legacy ownership model: plaintext force-HTTPS rows are redirect-only.
@@ -3438,6 +3480,7 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
         .all()
     )
     lines += _emit_uniform_real_ip_for_routing(listener, rules, ctx, db)
+    lines += _emit_mixed_hsts_routing(rules, ctx)
     lines += _emit_early_data_guard(listener)
     lines += _emit_redirects(listener, db, ctx)
     lines += _emit_rewrites(listener, db, ctx)

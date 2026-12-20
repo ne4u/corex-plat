@@ -21,6 +21,19 @@ APPLIED = """http {
 }
 """
 
+COREX_CHECK = {
+    "backend": "corex",
+    "server_name": "origin",
+    "address": "10.1.1.16",
+    "port": 8080,
+}
+OTHER_CHECK = {
+    "backend": "other",
+    "server_name": "spare",
+    "address": "10.1.1.17",
+    "port": 8080,
+}
+
 
 @pytest.fixture(autouse=True)
 def _reset_health_sync_state():
@@ -38,6 +51,7 @@ def _isolate_angie_paths(tmp_path: Path, monkeypatch) -> Path:
     cfg = tmp_path / "angie.conf"
     bundle = tmp_path / "policy-agent.json"
     monkeypatch.setattr(health_sync.settings, "ANGIE_CONFIG_PATH", str(cfg))
+    monkeypatch.setattr(health_sync.settings, "POLICY_AGENT_CONFIG_PATH", str(bundle))
     monkeypatch.setattr(angie.settings, "ANGIE_CONFIG_PATH", str(cfg))
     monkeypatch.setattr(config_svc.get_settings(), "ANGIE_CONFIG_PATH", str(cfg))
     monkeypatch.setattr(config_svc.get_settings(), "POLICY_AGENT_CONFIG_PATH", str(bundle))
@@ -45,29 +59,39 @@ def _isolate_angie_paths(tmp_path: Path, monkeypatch) -> Path:
     return cfg
 
 
-def test_apply_health_down_flags_clears_recovered_server(db):
-    backend = make_backend(db, name="corex")
-    make_server(db, backend.id, name="origin", address="10.1.1.16", port=8080)
-    other = make_backend(db, name="other")
-    make_server(db, other.id, name="spare", address="10.1.1.17", port=8080)
-    db.flush()
+def _write_applied_bundle(db, tmp_path: Path) -> None:
+    _write_applied(tmp_path / "policy-agent.json", generate_bundle(db))
 
-    patched = health_sync.apply_health_down_flags(APPLIED, [backend, other], set())
+
+def test_apply_health_down_flags_clears_recovered_server():
+    patched = health_sync.apply_health_down_flags(APPLIED, [COREX_CHECK, OTHER_CHECK], set())
 
     assert "server 10.1.1.16:8080 max_conns=10000 max_fails=3 fail_timeout=30s;" in patched
     assert " down;" not in patched
     assert "server 10.1.1.17:8080;" in patched
 
 
-def test_apply_health_down_flags_marks_failed_server(db):
-    backend = make_backend(db, name="corex")
-    make_server(db, backend.id, name="origin", address="10.1.1.16", port=8080)
-    db.flush()
+def test_apply_health_down_flags_marks_failed_server():
     healthy = APPLIED.replace(" fail_timeout=30s down;", " fail_timeout=30s;")
 
-    patched = health_sync.apply_health_down_flags(healthy, [backend], {"corex/origin"})
+    patched = health_sync.apply_health_down_flags(healthy, [COREX_CHECK], {"corex/origin"})
 
     assert "server 10.1.1.16:8080 max_conns=10000 max_fails=3 fail_timeout=30s down;" in patched
+
+
+def test_apply_health_down_flags_matches_check_port_by_host():
+    healthy = APPLIED.replace(" fail_timeout=30s down;", " fail_timeout=30s;")
+    other_line = "        server 10.1.1.17:8080;\n"
+    healthy = healthy.replace(other_line, other_line + "        server 10.1.1.18:8080;\n")
+    checks = [
+        {**COREX_CHECK, "port": 8081},
+        OTHER_CHECK,
+    ]
+
+    patched = health_sync.apply_health_down_flags(healthy, checks, {"corex/origin"})
+
+    assert "server 10.1.1.16:8080 max_conns=10000 max_fails=3 fail_timeout=30s down;" in patched
+    assert "server 10.1.1.18:8080;" in patched
 
 
 def test_sync_updates_applied_config_without_writing_pending_server_edits(db, tmp_path, monkeypatch):
@@ -76,6 +100,7 @@ def test_sync_updates_applied_config_without_writing_pending_server_edits(db, tm
     db.flush()
     cfg = _isolate_angie_paths(tmp_path, monkeypatch)
     _write_applied(cfg, APPLIED)
+    _write_applied_bundle(db, tmp_path)
     monkeypatch.setattr(health_sync, "validate_config_text", lambda text: (True, "ok"))
     reloads: list[bool] = []
     monkeypatch.setattr(
@@ -101,6 +126,32 @@ def test_sync_updates_applied_config_without_writing_pending_server_edits(db, tm
     assert reloads == [False]
 
 
+def test_sync_keeps_down_when_pending_rename_changes_health_key(db, tmp_path, monkeypatch):
+    backend = make_backend(db, name="corex")
+    server = make_server(db, backend.id, name="origin", address="10.1.1.16", port=8080)
+    db.flush()
+    cfg = _isolate_angie_paths(tmp_path, monkeypatch)
+    _write_applied(cfg, APPLIED)
+    _write_applied_bundle(db, tmp_path)
+    monkeypatch.setattr(health_sync, "validate_config_text", lambda text: (True, "ok"))
+    monkeypatch.setattr(
+        health_sync,
+        "reload_angie",
+        lambda reload_agent=True: (_ for _ in ()).throw(AssertionError("reload should not run")),
+    )
+    monkeypatch.setattr(
+        health_sync,
+        "_agent_health_snapshot",
+        lambda: {"corex/origin": {"up": False}},
+    )
+
+    server.name = "renamed"
+    db.flush()
+
+    assert health_sync.sync_health_down_flags(db) is False
+    assert "server 10.1.1.16:8080 max_conns=10000 max_fails=3 fail_timeout=30s down;" in cfg.read_text()
+
+
 def test_sync_marks_failed_server_down(db, tmp_path, monkeypatch):
     backend = make_backend(db, name="corex")
     make_server(db, backend.id, name="origin", address="10.1.1.16", port=8080)
@@ -108,6 +159,7 @@ def test_sync_marks_failed_server_down(db, tmp_path, monkeypatch):
     cfg = _isolate_angie_paths(tmp_path, monkeypatch)
     healthy = APPLIED.replace(" fail_timeout=30s down;", " fail_timeout=30s;")
     _write_applied(cfg, healthy)
+    _write_applied_bundle(db, tmp_path)
     monkeypatch.setattr(health_sync, "validate_config_text", lambda text: (True, "ok"))
     monkeypatch.setattr(
         health_sync,
@@ -131,6 +183,27 @@ def test_sync_skips_when_agent_is_unreachable(db, tmp_path, monkeypatch):
     cfg = _isolate_angie_paths(tmp_path, monkeypatch)
     _write_applied(cfg, APPLIED)
     monkeypatch.setattr(health_sync, "_agent_health_snapshot", lambda: None)
+    monkeypatch.setattr(
+        health_sync,
+        "reload_angie",
+        lambda reload_agent=True: (_ for _ in ()).throw(AssertionError("reload should not run")),
+    )
+
+    assert health_sync.sync_health_down_flags(db) is False
+    assert " down;" in cfg.read_text()
+
+
+def test_sync_skips_when_applied_bundle_is_missing(db, tmp_path, monkeypatch):
+    backend = make_backend(db, name="corex")
+    make_server(db, backend.id, name="origin", address="10.1.1.16", port=8080)
+    db.flush()
+    cfg = _isolate_angie_paths(tmp_path, monkeypatch)
+    _write_applied(cfg, APPLIED)
+    monkeypatch.setattr(
+        health_sync,
+        "_agent_health_snapshot",
+        lambda: {"corex/origin": {"up": True}},
+    )
     monkeypatch.setattr(
         health_sync,
         "reload_angie",

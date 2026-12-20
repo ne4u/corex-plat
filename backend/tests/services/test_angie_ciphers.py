@@ -131,6 +131,7 @@ def test_no_hsts_without_tls(db):
 
 def test_hsts_mixed_sites_on_shared_tls_listener(db):
     from app.models.proxy import BackendRule
+    from app.models.routing import Redirect
 
     secure = make_backend(db, name="secure")
     plain = make_backend(db, name="plain", hsts_enabled=False)
@@ -141,11 +142,21 @@ def test_hsts_mixed_sites_on_shared_tls_listener(db):
         listener_id=listener.id, backend_id=plain.id, name="plain-host",
         condition_type="host", operator="eq", value="plain.example",
     ))
+    db.add(Redirect(
+        name="plain-old", listener_id=listener.id, source="/old",
+        target="https://plain.example/", type="permanent",
+    ))
     db.flush()
     cfg = angie.generate_config(db)
     assert 'more_set_headers  "Strict-Transport-Security: $cx_hsts";' in cfg
     assert 'set $cx_hsts "max-age=31536000; includeSubDomains";' in cfg
     assert 'set $cx_hsts "";' in cfg
+    hsts_route = cfg.find("# hsts for backend rule")
+    redirect = cfg.find("return 301")
+    assert hsts_route != -1
+    assert redirect != -1
+    assert hsts_route < redirect
+    assert "$cx_hsts_br" in cfg
 
 
 def test_default_cipher_suite_is_ssl_labs_a_and_quantum_safe(db):
