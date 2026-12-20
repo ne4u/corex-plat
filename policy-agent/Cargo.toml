@@ -37,7 +37,7 @@ regex = "1"
 # leak_watch phrase lists (already in the tree through `regex`).
 aho-corasick = "1"
 ipnet = "2"
-maxminddb = "0.33"
+maxminddb = "0.34"
 
 dashmap = "6"
 arc-swap = "1"
