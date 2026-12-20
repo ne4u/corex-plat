@@ -1,6 +1,6 @@
-FROM ghcr.io/astral-sh/uv:0.13.12 AS uvbin
+FROM ghcr.io/astral-sh/uv:0.14.0 AS uvbin
 
-FROM rust:1.99-slim-trixie AS builder
+FROM rust:1.100-slim-trixie AS builder
 
 # Build context is the REPOSITORY ROOT (`context: .`, `dockerfile:
 # mcp-gateway-rs/Dockerfile`): the workspace path-depends on the shared crates

@@ -3,7 +3,7 @@
 # Build context is the REPOSITORY ROOT (`context: .`, `dockerfile:
 # xdp-guard/Dockerfile`): the loader path-depends on crates/corex-xdp, which
 # is shared with policy-agent.
-FROM rust:1.99-slim-trixie AS build
+FROM rust:1.100-slim-trixie AS build
 # clang compiles bpf/xdp_guard.bpf.c from build.rs; libbpf-dev provides the
 # bpf_helpers.h / bpf_endian.h headers, linux-libc-dev the kernel UAPI.
 RUN apt-get update && apt-get install -y --no-install-recommends \

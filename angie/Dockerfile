@@ -24,7 +24,7 @@ ARG AWSLC_TAG=v1.58.0
 ARG XNGIN_REF=4a1f7090f0a558d029f4f5d3dcc55da3dac9a432
 
 # ----------------------------------------------------------------- AWS-LC --
-FROM golang:1.25-bookworm AS awslc
+FROM golang:1.27-bookworm AS awslc
 ARG AWSLC_TAG
 RUN apt-get update && apt-get install -y --no-install-recommends \
         cmake ninja-build perl clang ca-certificates curl git \
