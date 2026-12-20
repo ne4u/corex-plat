@@ -3,7 +3,6 @@
 import threading
 
 import pytest
-from app.core.config import get_settings
 from app.services import config as config_service
 
 

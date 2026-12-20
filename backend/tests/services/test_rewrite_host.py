@@ -4,7 +4,6 @@ pytestmark = pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emit
 from tests.factories import make_backend, make_listener, make_rewrite, make_server
 
 
-
 def test_rewrite_without_host_emits_no_host_acl(db):
     backend = make_backend(db)
     listener = make_listener(db, backend=backend)

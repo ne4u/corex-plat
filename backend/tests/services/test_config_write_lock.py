@@ -5,8 +5,6 @@ that the file lock context manager creates and releases the lock file.
 """
 
 import os
-import tempfile
-from unittest.mock import patch
 
 from app.services import angie as haproxy
 from app.services import policy_agent

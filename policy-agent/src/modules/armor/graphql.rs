@@ -109,31 +109,35 @@ pub fn analyze_named(query: &str, operation_name: Option<&str>) -> GraphqlAnalys
 /// Analyze every element of a GraphQL batch. Over-cap batches are invalid.
 pub fn analyze_batch(items: &[(&str, Option<&str>)]) -> GraphqlAnalysis {
     if items.is_empty() {
-        let mut result = GraphqlAnalysis::default();
-        result.valid = false;
-        result.error = "empty batch".into();
-        return result;
+        return GraphqlAnalysis {
+            valid: false,
+            error: "empty batch".into(),
+            ..Default::default()
+        };
     }
     if items.len() > BATCH_CAP {
-        let mut result = GraphqlAnalysis::default();
-        result.valid = false;
-        result.error = format!("batch exceeds cap of {BATCH_CAP}");
-        return result;
+        return GraphqlAnalysis {
+            valid: false,
+            error: format!("batch exceeds cap of {BATCH_CAP}"),
+            ..Default::default()
+        };
     }
     let parts: Vec<GraphqlAnalysis> = items
         .iter()
         .map(|(query, name)| analyze_named(query, *name))
         .collect();
-    let mut out = GraphqlAnalysis::default();
-    out.valid = parts.iter().all(|p| p.valid);
-    out.operation = if parts.iter().any(|p| p.operation == "mutation") {
-        "mutation".into()
-    } else if parts.iter().any(|p| p.operation == "subscription") {
-        "subscription".into()
-    } else if parts.iter().any(|p| p.operation == "query") {
-        "query".into()
-    } else {
-        String::new()
+    let mut out = GraphqlAnalysis {
+        valid: parts.iter().all(|p| p.valid),
+        operation: if parts.iter().any(|p| p.operation == "mutation") {
+            "mutation".into()
+        } else if parts.iter().any(|p| p.operation == "subscription") {
+            "subscription".into()
+        } else if parts.iter().any(|p| p.operation == "query") {
+            "query".into()
+        } else {
+            String::new()
+        },
+        ..Default::default()
     };
     for part in &parts {
         out.depth = out.depth.max(part.depth);
@@ -337,10 +341,7 @@ impl<'a> P<'a> {
         if !rest.starts_with(kw) {
             return false;
         }
-        match rest[kw.len()..].chars().next() {
-            Some(c) if is_name_char(c) => false,
-            _ => true,
-        }
+        !matches!(rest[kw.len()..].chars().next(), Some(c) if is_name_char(c))
     }
 
     fn eat_kw(&mut self, kw: &str) -> bool {

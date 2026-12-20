@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 from app.services import risk_scoring
+
 from shared.expression_core import evaluate
 
 _PREFIX = "UA/pseudo-header order mismatch: "

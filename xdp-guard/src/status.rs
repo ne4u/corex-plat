@@ -268,5 +268,6 @@ mod tests {
         assert!(j.contains("\"stats\":null"));
         assert!(j.contains("\"kernel\":\"6.1.0-test\""));
         assert!(!j.contains('\n'));
+        assert_eq!(status().last_sweep_unix, 0);
     }
 }

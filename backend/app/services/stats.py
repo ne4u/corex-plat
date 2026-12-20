@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import logging
+import urllib.error
 import urllib.request
 from typing import Any
 
@@ -45,6 +46,11 @@ def _fetch_status(path: str = "") -> dict[str, Any]:
                 logger.debug("angie api %s -> %s", path or "/", data.get("error"))
                 return {}
             return data if isinstance(data, dict) else {}
+    except urllib.error.HTTPError as exc:
+        # HTTPError is also a response object and holds the socket until closed.
+        exc.close()
+        logger.warning("angie api fetch %s failed: %s", path or "/", exc)
+        return {}
     except Exception as exc:
         logger.warning("angie api fetch %s failed: %s", path or "/", exc)
         return {}

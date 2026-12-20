@@ -8,7 +8,6 @@ from app.models.models import RateLimit
 from tests.factories import make_backend, make_listener, make_server
 
 
-
 def test_rate_limit_without_path_scoping(db):
     """Rate limit without path_pattern emits no path ACL."""
     backend = make_backend(db)

@@ -14,7 +14,8 @@ import json
 import logging
 import os
 import re
-from typing import Any, Callable, Optional
+from collections.abc import Callable
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -44,7 +45,7 @@ DETECTORS: dict[str, str] = {
 }
 
 
-def get_detector_pattern(detector: str, find_regex: Optional[str] = None) -> Optional[str]:
+def get_detector_pattern(detector: str, find_regex: str | None = None) -> str | None:
     """Return the regex pattern for a detector."""
     if detector == "custom":
         return find_regex
@@ -155,7 +156,7 @@ def _scan_text(
     text: str,
     rules: list[dict],
     scan_direction: str,
-    tokenize_fn: Optional[Callable[[str, str, int], str]] = None,
+    tokenize_fn: Callable[[str, str, int], str] | None = None,
 ) -> tuple[str, list[DlpHit]]:
     """Scan a single text value against DLP rules. Returns (modified_text, hits)."""
     hits: list[DlpHit] = []
@@ -203,7 +204,7 @@ def _scan_json_strings(
     obj: Any,
     rules: list[dict],
     scan_direction: str,
-    tokenize_fn: Optional[Callable[[str, str, int], str]] = None,
+    tokenize_fn: Callable[[str, str, int], str] | None = None,
 ) -> tuple[Any, list[DlpHit]]:
     """Recursively scan string values in a JSON-like structure."""
     all_hits: list[DlpHit] = []
@@ -236,7 +237,7 @@ def _scan_all_text(
     data: Any,
     rules: list[dict],
     scan_direction: str,
-    tokenize_fn: Optional[Callable[[str, str, int], str]] = None,
+    tokenize_fn: Callable[[str, str, int], str] | None = None,
 ) -> tuple[Any, list[DlpHit]]:
     """Scan everything as text (serialize to string, scan, deserialize)."""
     try:
@@ -261,7 +262,7 @@ def scan_request(
     method: str,
     params: dict,
     rules: list[dict],
-    tokenize_fn: Optional[Callable[[str, str, int], str]] = None,
+    tokenize_fn: Callable[[str, str, int], str] | None = None,
 ) -> DlpScanResult:
     """Scan request params for sensitive data."""
     result = DlpScanResult()
@@ -294,7 +295,7 @@ def scan_request(
 def scan_response(
     body: Any,
     rules: list[dict],
-    tokenize_fn: Optional[Callable[[str, str, int], str]] = None,
+    tokenize_fn: Callable[[str, str, int], str] | None = None,
 ) -> DlpScanResult:
     """Scan response body for sensitive data."""
     result = DlpScanResult()

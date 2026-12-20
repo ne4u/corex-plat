@@ -7,6 +7,7 @@ select = ["I", "F401", "UP"]
 
 [tool.pytest.ini_options]
 filterwarnings = []
+asyncio_default_fixture_loop_scope = "fixture-scope"
 markers = [
     "real_hasher_ssrf: run Page Protect hasher SSRF tests without the autouse network-safety mocks",
 ]

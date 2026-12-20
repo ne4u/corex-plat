@@ -22,7 +22,6 @@ from app.services.settings import set_setting
 from tests.factories import make_backend, make_listener, make_server
 
 
-
 def test_req_fp_parse_body_disabled_by_default(db):
     """req_fp_parse_body off → no is_req_fp_body ACL or body buffering."""
     backend = make_backend(db)

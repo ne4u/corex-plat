@@ -9,19 +9,31 @@ pub enum MediaKind {
     Unsupported,
 }
 
-pub fn canonicalize_path(raw: &str) -> Result<String, ()> {
+/// Path canonicalization failed (over-long, encoded slash, bad escape, …).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PathError;
+
+impl std::fmt::Display for PathError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("invalid path")
+    }
+}
+
+impl std::error::Error for PathError {}
+
+pub fn canonicalize_path(raw: &str) -> Result<String, PathError> {
     let path = raw.split(['?', '#']).next().unwrap_or("");
     let path = if path.is_empty() { "/" } else { path };
     if path.len() > 8192 {
-        return Err(());
+        return Err(PathError);
     }
     let lowered = path.to_ascii_lowercase();
     if lowered.contains("%2f") || lowered.contains("%5c") || lowered.contains("%00") {
-        return Err(());
+        return Err(PathError);
     }
     let path = percent_decode(path)?;
     if path.contains('\u{0000}') || path.contains('\\') {
-        return Err(());
+        return Err(PathError);
     }
     let mut segments: Vec<String> = Vec::new();
     for seg in path.split('/') {
@@ -51,17 +63,17 @@ fn hex_val(byte: u8) -> Option<u8> {
     }
 }
 
-fn percent_decode(path: &str) -> Result<String, ()> {
+fn percent_decode(path: &str) -> Result<String, PathError> {
     let bytes = path.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' {
             if i + 2 >= bytes.len() {
-                return Err(());
+                return Err(PathError);
             }
-            let hi = hex_val(bytes[i + 1]).ok_or(())?;
-            let lo = hex_val(bytes[i + 2]).ok_or(())?;
+            let hi = hex_val(bytes[i + 1]).ok_or(PathError)?;
+            let lo = hex_val(bytes[i + 2]).ok_or(PathError)?;
             out.push((hi << 4) | lo);
             i += 3;
         } else {
@@ -69,7 +81,7 @@ fn percent_decode(path: &str) -> Result<String, ()> {
             i += 1;
         }
     }
-    String::from_utf8(out).map_err(|_| ())
+    String::from_utf8(out).map_err(|_| PathError)
 }
 
 fn is_uuid(seg: &str) -> bool {
@@ -85,7 +97,7 @@ fn is_objectid(seg: &str) -> bool {
     seg.len() == 24 && seg.bytes().all(|c| c.is_ascii_hexdigit())
 }
 
-pub fn learning_path(raw: &str) -> Result<String, ()> {
+pub fn learning_path(raw: &str) -> Result<String, PathError> {
     let path = canonicalize_path(raw)?;
     let mut parts = Vec::new();
     for seg in path.split('/') {

@@ -15,7 +15,7 @@ import asyncio
 import json
 import logging
 import time
-from typing import Any, Optional
+from typing import Any
 from urllib.parse import urljoin, urlparse
 
 import httpx
@@ -54,7 +54,7 @@ def _get_client(server: dict) -> httpx.AsyncClient:
     return _clients[sid]
 
 
-def _build_headers(server: dict, upstream_session_id: Optional[str] = None) -> dict:
+def _build_headers(server: dict, upstream_session_id: str | None = None) -> dict:
     """Build request headers for an upstream call."""
     headers = {
         "Content-Type": "application/json",
@@ -159,7 +159,7 @@ async def _post_with_redirect(client: httpx.AsyncClient, url: str, json: dict, h
     return resp
 
 
-async def initialize_upstream(server: dict) -> Optional[str]:
+async def initialize_upstream(server: dict) -> str | None:
     """Send initialize to upstream, return the upstream session ID."""
     if _is_stdio(server):
         return await get_process_manager().initialize_upstream(server)
@@ -217,7 +217,7 @@ async def initialize_upstream(server: dict) -> Optional[str]:
 async def send_request(
     server: dict,
     message: dict,
-    upstream_session_id: Optional[str] = None,
+    upstream_session_id: str | None = None,
 ) -> tuple[int, dict | str, dict]:
     """Send a JSON-RPC request to an upstream server.
 
@@ -261,7 +261,7 @@ async def send_request(
 async def send_notification(
     server: dict,
     message: dict,
-    upstream_session_id: Optional[str] = None,
+    upstream_session_id: str | None = None,
 ) -> int:
     """Send a JSON-RPC notification (no response expected). Returns status code."""
     if _is_stdio(server):
@@ -301,7 +301,7 @@ async def send_request_tracked(
     msg_id: Any,
     server: dict,
     message: dict,
-    upstream_session_id: Optional[str] = None,
+    upstream_session_id: str | None = None,
 ) -> tuple[int, dict | str, dict]:
     """Send a JSON-RPC request, tracking it for cancellation.
 
@@ -331,9 +331,9 @@ def cancel_inflight(session_id: str, msg_id: Any) -> bool:
 async def _fetch_list(
     server: dict,
     method: str,
-    upstream_session_id: Optional[str],
+    upstream_session_id: str | None,
     key: str,
-) -> Optional[list[dict]]:
+) -> list[dict] | None:
     """Fetch a paginated list method from upstream. Returns items list, or None on failure."""
     items: list[dict] = []
     cursor = None
@@ -391,8 +391,8 @@ async def _fetch_list(
 
 async def fetch_catalog(
     server: dict,
-    upstream_session_id: Optional[str] = None,
-) -> Optional[dict]:
+    upstream_session_id: str | None = None,
+) -> dict | None:
     """Fetch the full catalog (tools, resources, prompts) from an upstream server.
 
     Returns {"tools": [...], "resources": [...], "prompts": [...]} or None on failure.

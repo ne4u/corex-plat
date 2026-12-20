@@ -2,7 +2,6 @@
 
 import json
 import os
-import sys
 from unittest.mock import AsyncMock, MagicMock
 from urllib.parse import quote
 

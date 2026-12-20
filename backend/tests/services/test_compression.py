@@ -15,7 +15,6 @@ pytestmark = pytest.mark.skip(reason="tests the removed HAProxy/Varnish/Lua emit
 from tests.factories import make_backend, make_server
 
 
-
 def test_no_compression_by_default(db):
     """A backend with no compression options emits no filter directives."""
     backend = make_backend(db)

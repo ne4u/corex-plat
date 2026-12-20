@@ -1,7 +1,6 @@
 """Tests for Page Protect HAProxy config generation."""
 
 import pytest
-
 from app.services.page_protect import is_page_protect_enabled
 from app.services.settings import set_setting
 from tests.factories import make_backend, make_listener, make_page_protect_policy

@@ -16,7 +16,7 @@ import json
 import logging
 import os
 import re
-from typing import Any, Optional
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -73,7 +73,7 @@ BUILTIN_PACKS: dict[str, list[str]] = {
 }
 
 
-def get_pack_patterns(pack: str, find_regex: Optional[str] = None) -> list[str]:
+def get_pack_patterns(pack: str, find_regex: str | None = None) -> list[str]:
     """Return regex patterns for a guardrail pack."""
     if pack == "custom":
         return [find_regex] if find_regex else []

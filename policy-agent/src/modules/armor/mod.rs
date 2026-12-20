@@ -489,7 +489,7 @@ impl Armor {
         let raw_uri = req.get("uri").unwrap_or("/");
         let (path_rejected, path) = match pathutil::canonicalize_path(raw_uri) {
             Ok(path) => (false, path),
-            Err(()) => (true, "/".to_string()),
+            Err(_) => (true, "/".to_string()),
         };
         let body_str = String::from_utf8_lossy(&req.body);
         let body_json = parse_json_body(media, &body_str);
@@ -620,6 +620,7 @@ impl Armor {
 
     /// Compare the request to a learned profile using the profiler's dimension contract.
     /// Returns `(anomaly, enforce)`. `enforce` is true only when the profile mode is `enforce`.
+    #[allow(clippy::too_many_arguments)]
     fn profile_decision(
         &self,
         method: &str,
@@ -894,11 +895,11 @@ fn hex_nibble(byte: u8) -> Option<u8> {
     }
 }
 
-fn select_policy<'a>(
-    policies: &'a [crate::config::AuthPolicyCfg],
+fn select_policy(
+    policies: &[crate::config::AuthPolicyCfg],
     listener_id: Option<i64>,
     backend_id: Option<i64>,
-) -> Option<&'a crate::config::AuthPolicyCfg> {
+) -> Option<&crate::config::AuthPolicyCfg> {
     let matches = |policy: &crate::config::AuthPolicyCfg| -> bool {
         if !policy.enabled {
             return false;
@@ -1239,10 +1240,9 @@ fn enqueue_profiling_line(path: &str, max_bytes: u64, line: &str) -> std::io::Re
         // Drop samples when the writer is saturated — profiling must not
         // back-pressure request handling or race a second append path.
         Err(TrySendError::Full(_)) => Ok(()),
-        Err(TrySendError::Disconnected(_)) => Err(std::io::Error::new(
-            std::io::ErrorKind::Other,
-            "profiling log writer disconnected",
-        )),
+        Err(TrySendError::Disconnected(_)) => {
+            Err(std::io::Error::other("profiling log writer disconnected"))
+        }
     }
 }
 
@@ -1301,6 +1301,7 @@ fn write_profiling_batch(
     Ok(())
 }
 
+#[cfg(test)]
 fn append_rotated(path: &str, max_bytes: u64, line: &str) -> std::io::Result<()> {
     // Test helper / sync path — keep open-writer semantics for unit tests.
     let mut open = None;

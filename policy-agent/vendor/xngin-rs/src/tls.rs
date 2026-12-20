@@ -49,17 +49,19 @@ pub fn server_config(cert: &Path, key: &Path, client_ca: Option<&Path>)
     let key: PrivateKeyDer<'static> = private_key(&mut rd(key)?)?
         .ok_or_else(|| err("key file has no PEM private key"))?;
 
-    let builder = ServerConfig::builder();
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let builder = ServerConfig::builder_with_provider(provider.clone())
+        .with_safe_default_protocol_versions()
+        .map_err(err)?;
     let builder = match client_ca {
         Some(ca) => {
             let mut roots = RootCertStore::empty();
             for c in certs(&mut rd(ca)?) {
                 roots.add(c?).map_err(err)?;
             }
-            let verifier =
-                WebPkiClientVerifier::builder(Arc::new(roots))
-                    .build()
-                    .map_err(err)?;
+            let verifier = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider)
+                .build()
+                .map_err(err)?;
             builder.with_client_cert_verifier(verifier)
         }
         None => builder.with_no_client_auth(),
@@ -128,7 +130,12 @@ mod tests {
         for c in certs(&mut ca_pem.as_bytes()) {
             roots.add(c.unwrap()).unwrap();
         }
-        let b = ClientConfig::builder().with_root_certificates(roots);
+        let b = ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots);
         let cfg = match client {
             Some((crt, key)) => {
                 let chain: Vec<_> = certs(&mut crt.as_bytes())

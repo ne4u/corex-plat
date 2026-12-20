@@ -8,9 +8,8 @@ Stores API key digests instead of plaintext, adds per-profile enforcement,
 and uniqueness for learned schemas and profiles.
 """
 
-from collections.abc import Sequence
-
 import hashlib
+from collections.abc import Sequence
 
 import sqlalchemy as sa
 from alembic import op

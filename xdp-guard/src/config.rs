@@ -1,3 +1,5 @@
+#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
+
 //! Environment configuration for the sidecar.
 //!
 //! The sidecar only needs enough configuration to be safe on its own (a
@@ -321,6 +323,15 @@ mod tests {
         assert!(c.allow_private);
         assert!(c.baseline_allow().contains(&"10.0.0.0/8".parse().unwrap()));
         assert_eq!(c.attach, Attach::Auto);
+        assert_eq!(c.pin_dir, PathBuf::from(corex_xdp::types::PIN_DIR));
+        assert_eq!(c.sample_rate, 0);
+        assert_eq!(c.max_bans, 131_072);
+        assert_eq!(c.max_cidrs, 65_536);
+        assert_eq!(c.max_ja4t, 8_192);
+        assert_eq!(
+            c.status_file.as_deref(),
+            Some(std::path::Path::new("/run/xdp-guard/status.json"))
+        );
     }
 
     #[test]

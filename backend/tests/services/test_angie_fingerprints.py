@@ -1,7 +1,6 @@
 """xngin fingerprint capture — inspect directives + per-toggle log fields."""
 
 import pytest
-
 from app.services import angie
 from app.services.settings import set_setting
 from tests.factories import make_backend, make_listener, make_server

@@ -25,7 +25,6 @@ from __future__ import annotations
 import re
 from typing import Any
 
-
 # fetch name → (field, default op for a bare value)
 _FETCH_FIELDS: dict[str, tuple[str, str]] = {
     "path": ("http.request.uri.path", "="),

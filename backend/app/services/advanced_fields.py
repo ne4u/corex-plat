@@ -9,7 +9,6 @@ back to defaults.
 
 from typing import Any
 
-
 _BACKEND_UNSUPPORTED_DEFAULTS: dict[str, Any] = {
     "balance_args": None,
     "redispatch": False,

@@ -12,7 +12,6 @@ import ipaddress
 import logging
 import socket
 from urllib.parse import urlparse
-from typing import Optional
 
 logger = logging.getLogger(__name__)
 
@@ -21,6 +20,7 @@ logger = logging.getLogger(__name__)
 # deployments where upstreams are internal service names (e.g. "mcp-server").
 # Set via env: MCP_UPSTREAM_ALLOWLIST=10.0.0.1,mcp-server,opensearch-mcp
 import os
+
 _allowlist_env = os.environ.get("MCP_UPSTREAM_ALLOWLIST", "")
 _ALLOWED_IPS: set[str] = set()
 _ALLOWED_HOSTS: set[str] = set()

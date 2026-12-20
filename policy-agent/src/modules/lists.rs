@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 use std::collections::HashSet;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::IpAddr;
 use std::str::FromStr;
 
 use ipnet::IpNet;
@@ -258,7 +258,6 @@ mod tests {
         assert!(set.contains(&"192.168.1.1".parse().unwrap()));
         assert!(!set.contains(&"192.168.1.2".parse().unwrap()));
         assert!(!set.contains(&"11.0.0.1".parse().unwrap()));
-        let _ = (Ipv4Addr::LOCALHOST, Ipv6Addr::LOCALHOST);
     }
 
     fn bundle(lists: serde_json::Value) -> PolicyBundle {

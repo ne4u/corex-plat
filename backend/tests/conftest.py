@@ -41,7 +41,6 @@ from app.core.database import Base, engine, get_db
 from app.core.dependencies import get_current_user, rate_limit, rate_limit_by_ip
 from app.main import app
 from app.models.models import User
-from app.services import config as _config_service
 from fastapi.testclient import TestClient
 
 # Disable the /config/status cache for the test session. Tests mutate the DB

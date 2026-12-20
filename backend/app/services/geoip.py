@@ -8,7 +8,6 @@ import tempfile
 from datetime import UTC, datetime
 from typing import Any
 
-import geoip2.database
 import requests
 from sqlalchemy.orm import Session
 

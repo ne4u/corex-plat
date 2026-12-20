@@ -18,7 +18,6 @@ from app.services.settings import set_setting
 from tests.factories import make_backend, make_cache_config, make_listener, make_server
 
 
-
 def _make_backend_rule(
     db, listener_id, backend_id, condition_type="host", operator="reg", value="example\\.com", priority=100
 ):

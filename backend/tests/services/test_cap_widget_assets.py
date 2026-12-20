@@ -362,6 +362,7 @@ def test_validate_assets_empty_input_falls_back_to_defaults(client, monkeypatch)
 
 def test_probe_maps_cap_path_to_service_url(monkeypatch):
     import asyncio
+
     import httpx as _httpx
     from app.api.v1.captcha import _probe_asset_url
 
@@ -392,6 +393,7 @@ def test_probe_maps_cap_path_to_service_url(monkeypatch):
 
 def test_probe_head_405_falls_back_to_get(monkeypatch):
     import asyncio
+
     import httpx as _httpx
     from app.api.v1.captcha import _probe_asset_url
 
@@ -422,6 +424,7 @@ def test_probe_head_405_falls_back_to_get(monkeypatch):
 
 def test_probe_same_origin_non_cap_path_unchecked():
     import asyncio
+
     from app.api.v1.captcha import _probe_asset_url
 
     r = asyncio.run(_probe_asset_url("widget", "/static/cap.js", "/_cap"))
@@ -431,6 +434,7 @@ def test_probe_same_origin_non_cap_path_unchecked():
 
 def test_probe_unreachable_url(monkeypatch):
     import asyncio
+
     import httpx as _httpx
     from app.api.v1.captcha import _probe_asset_url
 

@@ -47,6 +47,7 @@ settings = get_settings()
 
 def _angie_reachable() -> tuple[bool, str | None]:
     """GET the Angie status API — replaces the old haproxy.sock existence check."""
+    import urllib.error
     import urllib.request
 
     url = getattr(settings, "ANGIE_API_URL", "").rstrip("/")
@@ -62,6 +63,10 @@ def _angie_reachable() -> tuple[bool, str | None]:
             req.add_header("Authorization", f"Basic {cred}")
         with urllib.request.urlopen(req, timeout=3) as resp:
             return resp.status < 500, None
+    except urllib.error.HTTPError as exc:
+        # HTTPError is also a response object and holds the socket until closed.
+        exc.close()
+        return False, str(exc)
     except Exception as exc:
         return False, str(exc)
 
