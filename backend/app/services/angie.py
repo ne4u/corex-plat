@@ -150,6 +150,18 @@ def _resolver_directive() -> str:
     return f"resolver  {' '.join(servers) or '127.0.0.11'} valid=30s ipv6=off;"
 
 
+def _syslog_target() -> str:
+    """`VECTOR_SYSLOG_TARGET` (host:port) for `access_log syslog:server=`.
+
+    Helm points it at the same-pod sidecar (127.0.0.1:601); compose uses
+    the `vector` service name. Anything that could end the parameter
+    (`,` starts the next syslog option) or the directive is stripped."""
+    from app.services.vector_pipeline import vector_syslog_target
+
+    target = re.sub(r"[^A-Za-z0-9_.\-:\[\]]", "", str(vector_syslog_target() or ""))
+    return target or "vector:601"
+
+
 def _is_ip_literal(address: str) -> bool:
     try:
         ipaddress.ip_address(str(address).strip("[]"))
@@ -216,6 +228,9 @@ def generate_main_section(db: Session | None = None) -> str:
         "pid  /run/angie.pid;",
         "error_log  /dev/stderr warn;",
     ]
+    nofile = angie_tuning.worker_rlimit_nofile(db, settings.ANGIE_MAXCONN)
+    if nofile:
+        lines.append(f"worker_rlimit_nofile  {nofile};")
     lines += angie_tuning.render_knobs(db, angie_tuning.MAIN_KNOBS)
     if angie_tuning.setting_flag(db, "angie_quic_bpf"):
         # Keeps all packets of one QUIC connection on the same worker
@@ -302,10 +317,7 @@ def _json_log_fields(db: Session | None = None) -> dict:
 
 def generate_log_formats(db: Session | None = None) -> str:
     fields = _json_log_fields(db)
-    body = " ".join(
-        f'"{k}":"{v}"' if not v.startswith("$") or True else f'"{k}":{v}'
-        for k, v in fields.items()
-    )
+    body = ", ".join(f'"{k}":"{v}"' for k, v in fields.items())
     # Only suppress CSP/beacon stdout when Vector's coreX source is active
     # and will write page_protect_events.jsonl. Without that pipeline the
     # sampler falls back to dataplane stdout.
@@ -332,7 +344,7 @@ def generate_log_formats(db: Session | None = None) -> str:
         # Vector keeps ingesting via syslog on :601 — same transport today.
         # `if=` gates on the $xngin_* suppression vars — the hasher's
         # `set-log-level silent` parity plus `no_log` rule suppression.
-        "access_log  syslog:server=vector:601,severity=info corex_json if=$cx_log_write;\n"
+        f"access_log  syslog:server={_syslog_target()},severity=info corex_json if=$cx_log_write;\n"
         f"access_log  /dev/stdout corex_json{stdout_opts} if={stdout_if};"
     )
 
@@ -1028,7 +1040,17 @@ def _location_proxy_body(backend: Backend, ctx: _GenCtx, db: Session) -> str:
     lines += _emit_compression_location(backend)
     lines += _emit_webp_location(backend)
     lines += _emit_request_headers(backend, db, ctx)
-    return "\n".join(lines)
+    return _with_server_add_headers("\n".join(lines), ctx)
+
+
+def _with_server_add_headers(body: str, ctx: _GenCtx) -> str:
+    """add_header inherits all-or-nothing: a location with any add_header
+    of its own drops every server-level one (response-header rules,
+    Server-Timing), so those are repeated in that location."""
+    lines = body.splitlines()
+    if not ctx.server_add_headers or not any(l.startswith("add_header") for l in lines):
+        return body
+    return "\n".join(lines + [h for h in ctx.server_add_headers if h not in lines])
 
 
 def _fcgi_location_body(backend: Backend, app) -> str:
@@ -1152,6 +1174,9 @@ class _GenCtx:
         # Every proxy location therefore re-emits this list (filled
         # per listener by generate_server_block) alongside backend_id.
         self.cur_listener_vars: list[str] = []
+        # Server-level add_header lines of the listener being generated;
+        # see _with_server_add_headers.
+        self.server_add_headers: list[str] = []
         # When restore_client_ip is uniform across every backend reachable
         # from a listener that has src rules, it is emitted once at server
         # level so it runs before rewrite-phase routing. Location bodies then
@@ -1866,6 +1891,9 @@ def _resp_header_value(value: str) -> str:
     return value.replace("lua.ja4_fp", "")
 
 
+_ANGIE_BUILTIN_RESPONSE_HEADERS = frozenset({"server"})
+
+
 def _emit_response_headers(listener: Listener, db: Session, ctx: _GenCtx) -> list[str]:
     """ResponseHeader → proxy_hide_header + add_header over map vars.
 
@@ -1874,7 +1902,11 @@ def _emit_response_headers(listener: Listener, db: Session, ctx: _GenCtx) -> lis
       set/override → hide upstream's value, add ours (cond-fail passes
         upstream through via map default).
       add  → append alongside upstream's (cond-fail → no header).
-      del  → hide upstream's (cond → hide only when matched)."""
+      del  → hide upstream's (cond → hide only when matched).
+
+    Angie writes its own Server header after the filters run whenever
+    the upstream's is hidden, so set/del of Server go through
+    headers_more, which replaces or clears that one too."""
     from app.models.routing import ResponseHeader
 
     out: list[str] = []
@@ -1885,6 +1917,7 @@ def _emit_response_headers(listener: Listener, db: Session, ctx: _GenCtx) -> lis
         if not name:
             continue
         value = _resp_header_value(_safe_token(h.value or ""))
+        builtin = name.lower() in _ANGIE_BUILTIN_RESPONSE_HEADERS and h.action != "add"
         cond_src = _format_condition_source(h.condition)
         if cond_src:
             ast = haproxy_acl_to_ast(cond_src)
@@ -1906,12 +1939,21 @@ def _emit_response_headers(listener: Listener, db: Session, ctx: _GenCtx) -> lis
             ctx.http_maps.append(
                 _block(f'map { _map_quote(src) } {var}',
                        f'~{_map_pattern(pat)} {_map_quote(result)};\ndefault {_map_quote(default)};'))
+            if builtin:
+                # an empty map result clears the header
+                out.append(f"more_set_headers  {_map_quote(f'{name}: {var}')};")
+                continue
             if h.action != "add":
                 out.append(f"proxy_hide_header  {name};")
             out.append(f"add_header  {name} {var} always;")
             continue
         # unconditional
-        if h.action == "del":
+        if builtin:
+            if h.action == "del":
+                out.append(f"more_clear_headers  {name};")
+            else:
+                out.append(f"more_set_headers  {_map_quote(f'{name}: {value}')};")
+        elif h.action == "del":
             out.append(f"proxy_hide_header  {name};")
         elif h.action == "add":
             out.append(f'add_header  {name} {_map_quote(value)} always;')
@@ -1984,18 +2026,22 @@ def _emit_server_timing(listener: Listener, db: Session, ctx: _GenCtx) -> list[s
 
     nginx upstream timers are seconds with ms precision ("0.123") —
     the spec wants integer ms, so named-capture maps splice
-    "0.123" → "0123". cxid comes from the agent's verdict vars
-    (`$xngin_cxid`); empty until Page Protect's trust stage lands."""
+    "0.123" → "0123". Responses with no upstream leg (local returns,
+    static files) leave the upstream timers empty; those report dur=0.
+    cxid comes from the agent's verdict vars (`$xngin_cxid`); empty
+    until Page Protect's trust stage lands."""
     if not (ctx.beacon_trust or ctx.server_timing_metrics):
         return []
     if ctx.server_timing_metrics:
+        # $upstream_response_time is only set once the body finishes, after
+        # headers are sent; $upstream_header_time is HAProxy's %Tr.
         for src, tag in (("$request_time", "tt"), ("$upstream_connect_time", "tc"),
-                         ("$upstream_response_time", "tr")):
+                         ("$upstream_header_time", "tr")):
             # \d\d\d not \d{3} — the config lexer rejects "{" inside map
             # patterns (angie -t: unexpected "{").
             ctx.http_maps.append(_block(
                 f"map {src} $cx_st_{tag}",
-                '~^(?<s>\\d+)\\.(?<ms>\\d\\d\\d) "${s}${ms}";\ndefault "-";'))
+                '~^(?<s>\\d+)\\.(?<ms>\\d\\d\\d) "${s}${ms}";\ndefault "0";'))
         timing = 'total;dur=$cx_st_tt, connect;dur=$cx_st_tc, response;dur=$cx_st_tr'
     out: list[str] = []
     if ctx.beacon_trust and ctx.server_timing_metrics:
@@ -3023,7 +3069,7 @@ def generate_page_protect_sink_server(db: Session) -> str:
     ]))
 
 
-def _emit_page_protect_locations(listener: Listener, db: Session) -> list[str]:
+def _emit_page_protect_locations(listener: Listener, db: Session, ctx: _GenCtx) -> list[str]:
     """Page Protect endpoints — paths HAProxy answered inline.
     CSP-report, beacon-POST and client-hash endpoints proxy to the
     loopback sink's 204 so the agent inspects them first (it captures
@@ -3062,9 +3108,10 @@ def _emit_page_protect_locations(listener: Listener, db: Session) -> list[str]:
     if client_hash["active"]:
         out.append(_block(
             f"location = {_safe_token(client_hash['query_path'])}",
-            "limit_except  POST  { deny all; }\n"
-            + _pp_sink_lines(body_max)
-            + '\nadd_header  Cache-Control  "no-store"  always;'))
+            _with_server_add_headers(
+                "limit_except  POST  { deny all; }\n"
+                + _pp_sink_lines(body_max)
+                + '\nadd_header  Cache-Control  "no-store"  always;', ctx)))
         upload_max = min(int(client_hash["upload_max_bytes"]), CLIENT_UPLOAD_MAX_BYTES_CAP)
         if upload_max > 0:
             out.append(_block(
@@ -3077,10 +3124,11 @@ def _emit_page_protect_locations(listener: Listener, db: Session) -> list[str]:
             "limit_except  POST  { deny all; }\n" + _pp_sink_lines(body_max)))
         out.append(_block(
             f"location = {_safe_token(beacon['beacon_script_path'])}",
-            f"alias  {settings.PAGE_PROTECT_BEACON_JS_PATH};\n"
-            "types { }\n"
-            "default_type  application/javascript;\n"
-            'add_header  Cache-Control "public,max-age=300,must-revalidate" always;'))
+            _with_server_add_headers(
+                f"alias  {settings.PAGE_PROTECT_BEACON_JS_PATH};\n"
+                "types { }\n"
+                "default_type  application/javascript;\n"
+                'add_header  Cache-Control "public,max-age=300,must-revalidate" always;', ctx)))
     return out
 
 
@@ -3106,6 +3154,7 @@ def _fingerprint_inspect_lines(db: Session, has_tls: bool, listen_line: str) -> 
 
 def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
     ctx.server_realip_active = False
+    ctx.server_add_headers = []
     if not listener.enabled:
         return ""
     name = _safe_name(listener.name)
@@ -3233,9 +3282,11 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
 
     # Response headers (server level — apply to every response on the
     # listener, incl. upstream and local errors via `always`).
-    lines += _emit_response_headers(listener, db, ctx)
-    lines += _emit_alt_svc(listener, db, ctx, has_tls)
-    lines += _emit_server_timing(listener, db, ctx)
+    header_lines = (_emit_response_headers(listener, db, ctx)
+                    + _emit_alt_svc(listener, db, ctx, has_tls)
+                    + _emit_server_timing(listener, db, ctx))
+    lines += header_lines
+    ctx.server_add_headers = [l for l in header_lines if l.startswith("add_header")]
 
     # Legacy ownership model: plaintext force-HTTPS rows are redirect-only.
     # They never proxy their default backend or evaluate routing rules; ACME
@@ -3305,7 +3356,7 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
     # Page Protect endpoints — exact-match locations win over the
     # backend prefixes regardless of order, but emit them first for
     # readability (they're the proxy's own paths).
-    lines += _emit_page_protect_locations(listener, db)
+    lines += _emit_page_protect_locations(listener, db, ctx)
     # CAPTCHA challenge/verify/service proxy — same internal-path class
     # as page protect; exact matches win over user regex locations and
     # `^~` keeps the service prefix ahead of them (use_backend ordering
@@ -3575,7 +3626,7 @@ def _stream_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
         if any(s.send_proxy_v2 for s in be.servers):
             lines.append("proxy_protocol_version  2;")
     lines += _emit_upstream_tls_profile(be, db, "stream")
-    lines.append("access_log  syslog:server=vector:601,severity=info corex_tcp;")
+    lines.append(f"access_log  syslog:server={_syslog_target()},severity=info corex_tcp;")
     return _block("server", "\n".join(lines))
 
 
@@ -3599,10 +3650,10 @@ def generate_stream_section(db: Session) -> str:
     resolver = _resolver_directive() if needs_resolver else ""
     log_fmt = (
         'log_format corex_tcp '
-        'escape=json \'{ "ts":"$time_iso8601" "client_ip":"$remote_addr" '
-        '"listener_addr":"$server_addr" "listener_port":"$server_port" '
-        '"upstream":"$upstream_addr" "status":"$status" '
-        '"bytes_in":"$bytes_received" "bytes_out":"$bytes_sent" '
+        'escape=json \'{ "ts":"$time_iso8601", "client_ip":"$remote_addr", '
+        '"listener_addr":"$server_addr", "listener_port":"$server_port", '
+        '"upstream":"$upstream_addr", "status":"$status", '
+        '"bytes_in":"$bytes_received", "bytes_out":"$bytes_sent", '
         '"session_time":"$session_time" }\';')
     stream_tuning = angie_tuning.render_knobs(db, angie_tuning.STREAM_KNOBS)
     parts = [log_fmt, "", *stream_tuning, "", resolver, "", *upstreams, "",
