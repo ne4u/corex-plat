@@ -282,13 +282,13 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   return (
     <div className="flex h-screen bg-background text-foreground">
       <aside className={`${open ? 'translate-x-0' : '-translate-x-full rtl:translate-x-full'} fixed inset-y-0 start-0 rtl:end-0 rtl:left-auto z-50 w-64 transform bg-card border-r rtl:border-r-0 rtl:border-l border-border transition-transform lg:translate-x-0 rtl:lg:translate-x-0 lg:static flex flex-col`}>
-        <div className="relative flex items-center justify-center px-6 py-4 border-b border-border shrink-0">
-          <Logo className="h-[150px] w-auto" />
+        <div className="relative flex items-center justify-center px-6 py-2 border-b border-border shrink-0">
+          <Logo className="h-[104px] w-auto" />
           <button onClick={() => setOpen(false)} className="absolute end-6 rtl:right-auto rtl:start-6 lg:hidden"><X /></button>
         </div>
-        <nav className="p-4 space-y-1 overflow-y-auto flex-1">
+        <nav className="px-3 py-3 space-y-0.5 overflow-y-auto flex-1">
           {/* Search input */}
-          <div className="relative mb-3">
+          <div className="relative mb-2">
             <Search className="absolute start-2 rtl:left-auto rtl:end-2 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
             <input
               type="search"
@@ -306,9 +306,9 @@ export default function Layout({ children }: { children: React.ReactNode }) {
               .filter(item => !query || t(item.labelKey).toLowerCase().includes(query))
             if (items.length === 0) return null
             return (
-              <div key={group.labelKey ?? `group-${gi}`} className="space-y-1">
+              <div key={group.labelKey ?? `group-${gi}`} className="space-y-0.5">
                 {group.labelKey && !query && (
-                  <p className="px-4 pt-4 pb-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                  <p className="px-3 pt-3 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
                     {t(group.labelKey)}
                   </p>
                 )}
@@ -319,7 +319,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
                     end={item.to !== '/' && !item.to.endsWith('/*')}
                     onClick={() => setOpen(false)}
                     className={({ isActive }) =>
-                      `flex items-center gap-3 px-4 py-2 rounded-lg text-sm font-medium transition-colors ${
+                      `flex items-center gap-3 px-3 py-1.5 rounded-lg text-sm font-medium transition-colors ${
                         isActive ? 'bg-primary/10 text-primary' : 'text-secondary-foreground hover:bg-muted'
                       }`
                     }
@@ -332,7 +332,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
             )
           })}
         </nav>
-        <div className="p-4 border-t border-border shrink-0">
+        <div className="p-3 border-t border-border shrink-0">
           <button onClick={logout} className="btn-secondary w-full">
             <LogOut className="w-4 h-4 me-2 rtl:me-0 rtl:ms-2" /> {t('nav:logout')}
           </button>
