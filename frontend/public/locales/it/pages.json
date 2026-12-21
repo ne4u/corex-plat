@@ -25,6 +25,8 @@
     "systemHealth": "Salute del sistema",
     "configPreview": "Anteprima configurazione",
     "healthChecks": {
+      "database": "Database",
+      "databaseLatency": "{{latency}} ms",
       "valkeyRedis": "Valkey/Redis",
       "docker": "Docker",
       "vector": "Vector",

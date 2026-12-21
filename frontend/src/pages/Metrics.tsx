@@ -11,14 +11,11 @@ import {
   CartesianGrid,
   AreaChart,
   Area,
-  BarChart,
-  Bar,
 } from 'recharts'
-import { Activity, Shield, Globe, Gauge } from 'lucide-react'
-import { ComposableMap, Geographies } from 'react-simple-maps'
-import { numericToAlpha2, alpha2ToName } from '../countryCodes'
-import { metrics, wafMetrics, cache } from '../services/api'
+import { Activity, Shield, Gauge } from 'lucide-react'
+import { metrics, cache } from '../services/api'
 import { Tabs } from '../components/ui'
+import WafOverview from '../components/metrics/WafOverview'
 import { useDateTime } from '../contexts/DateTimeContext'
 import { chartTooltipContentStyle, chartTooltipLabelStyle } from '../lib/utils'
 
@@ -32,8 +29,6 @@ interface MetricPoint {
   process: Record<string, number>
   stick_tables?: Record<string, number>
 }
-
-const GEO_URL = 'https://cdn.jsdelivr.net/npm/world-atlas@2/countries-110m.json'
 
 const RANGES = [
   { label: '5m', seconds: 300 },
@@ -149,13 +144,6 @@ const PROCESS_METRICS: ChartDef[] = [
 
 const PROXY_PALETTE = ['#22c55e', '#3b82f6', '#f59e0b', '#ef4444', '#a855f7', '#06b6d4', '#ec4899', '#8b5cf6', '#f43f5e', '#84cc16', '#14b8a6', '#eab308']
 
-interface WafMetricData {
-  time: string[]
-  series: { key: string; data: { time: string; count: number }[] }[]
-  breakdown: string
-  totals: Record<string, number>
-}
-
 interface BandwidthSnapshot {
   timestamp: string
   memory_cache_bytes_saved: number
@@ -199,10 +187,7 @@ export default function Metrics() {
   const [data, setData] = useState<MetricPoint[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [wafData, setWafData] = useState<WafMetricData | null>(null)
-  const [wafBreakdown, setWafBreakdown] = useState('action')
   const [wafLoading, setWafLoading] = useState(false)
-  const [countryData, setCountryData] = useState<WafMetricData | null>(null)
   const [visibleCodes, setVisibleCodes] = useState<Record<string, Record<string, boolean>>>({})
   const [cardWidths, setCardWidths] = useState<Record<string, number>>({})
   const [bandwidthData, setBandwidthData] = useState<BandwidthMetricData | null>(null)
@@ -230,43 +215,6 @@ export default function Metrics() {
     const id = setInterval(load, 30000)
     return () => clearInterval(id)
   }, [range, tab, t])
-
-  useEffect(() => {
-    if (tab !== 'waf') return
-    const load = async () => {
-      setWafLoading(true)
-      const to = new Date().toISOString()
-      const from = new Date(Date.now() - range * 1000).toISOString()
-      try {
-        const res = await wafMetrics.get(from, to, undefined, wafBreakdown)
-        setWafData(res.data)
-      } catch (err) {
-        console.error(err)
-      } finally {
-        setWafLoading(false)
-      }
-    }
-    load()
-    const id = setInterval(load, 30000)
-    return () => clearInterval(id)
-  }, [range, wafBreakdown, tab])
-
-  useEffect(() => {
-    if (tab !== 'waf') return
-    const load = async () => {
-      const to = new Date().toISOString()
-      const from = new Date(Date.now() - range * 1000).toISOString()
-      try {
-        const res = await wafMetrics.get(from, to, undefined, 'country')
-        setCountryData(res.data)
-      } catch (err) {
-        console.error(err)
-      }
-    }
-    load()
-    const id = setInterval(load, 30000)
-    return () => clearInterval(id)
-  }, [range, tab])
 
   useEffect(() => {
     if (tab !== 'bandwidth') return
@@ -699,184 +647,7 @@ export default function Metrics() {
       )}
 
       {tab === 'waf' && (
-        <>
-          {wafData && wafData.time.length > 0 ? (
-            <>
-              <div className="rounded-lg border border-border bg-card shadow-sm p-4 space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-4">
-                  <div className="flex items-center gap-2">
-                    <Shield className="h-5 w-5 text-amber-400" />
-                    <h3 className="text-lg font-semibold text-secondary-foreground">{t('pages:metrics.waf.events')}</h3>
-                  </div>
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <select
-                      value={wafBreakdown}
-                      onChange={(e) => setWafBreakdown(e.target.value)}
-                      className="bg-muted text-secondary-foreground text-xs rounded border border-subtle px-2 py-1"
-                    >
-                      <option value="action">{t('pages:metrics.waf.byAction')}</option>
-                      <option value="rule_id">{t('pages:metrics.waf.byRuleId')}</option>
-                      <option value="severity">{t('pages:metrics.waf.bySeverity')}</option>
-                      <option value="msg">{t('pages:metrics.waf.byMessage')}</option>
-                      <option value="country">{t('pages:metrics.waf.byCountry')}</option>
-                    </select>
-                    {wafLoading && <span className="text-xs text-muted-foreground">{t('pages:metrics.loading')}</span>}
-                  </div>
-                </div>
-
-                <div className="h-56">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={wafData.time.map((t, i) => {
-                      const row: Record<string, number | string> = { time: formatTimeCompact(t) }
-                      for (const s of wafData.series) {
-                        row[s.key] = s.data[i]?.count ?? 0
-                      }
-                      return row
-                    })}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="rgb(var(--color-border-subtle))" />
-                      <XAxis dataKey="time" tick={{ fontSize: 10 }} stroke="rgb(var(--color-text-tertiary))" />
-                      <YAxis tick={{ fontSize: 10 }} stroke="rgb(var(--color-text-tertiary))" />
-                      <Tooltip contentStyle={chartTooltipContentStyle} labelStyle={chartTooltipLabelStyle} />
-                      <Legend wrapperStyle={{ fontSize: 10 }} />
-                      {wafData.series.map((s, i) => (
-                        <Bar
-                          key={s.key}
-                          dataKey={s.key}
-                          stackId="waf"
-                          fill={['#10b981', '#3b82f6', '#f59e0b', '#ef4444', '#a855f7', '#06b6d4', '#ec4899', '#22c55e'][i % 8]}
-                          isAnimationActive={false}
-                        />
-                      ))}
-                    </BarChart>
-                  </ResponsiveContainer>
-                </div>
-
-                <div className="overflow-x-auto max-h-64 overflow-y-auto">
-                  <table className="w-full text-sm text-start">
-                    <thead className="text-muted-foreground border-b border-border sticky top-0 bg-card">
-                      <tr>
-                        <th className="py-2">{wafData.breakdown}</th>
-                        <th className="py-2">{t('pages:metrics.waf.count')}</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {(() => {
-                        const totalValues = Object.values(wafData.totals).map(Number)
-                        const max = Math.max(1, ...totalValues)
-                        return Object.entries(wafData.totals)
-                          .sort(([, a], [, b]) => (b as number) - (a as number))
-                          .map(([key, count]) => {
-                            const ratio = (count as number) / max
-                            return (
-                              <tr key={key} className="border-b border-border last:border-0">
-                                <td className="py-1 break-all max-w-md">{key}</td>
-                                <td className="py-1">
-                                  <div className="flex items-center gap-2">
-                                    <span className="w-10 text-end tabular-nums">{count}</span>
-                                    <div className="h-2 rounded bg-rose-500" style={{ width: `${ratio * 100}%`, opacity: Math.max(0.25, ratio) }} />
-                                  </div>
-                                </td>
-                              </tr>
-                            )
-                          })
-                      })()}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              <div className="rounded-lg border border-border bg-card shadow-sm p-4 space-y-4">
-                <div className="flex items-center gap-2">
-                  <Globe className="h-5 w-5 text-sky-400" />
-                  <h3 className="text-lg font-semibold text-secondary-foreground">{t('pages:metrics.waf.eventsByCountry')}</h3>
-                  <div className="flex items-center gap-2 ms-auto text-xs text-muted-foreground">
-                    <span>{t('pages:metrics.waf.low')}</span>
-                    <div className="flex h-3 w-32 rounded overflow-hidden">
-                      {[0.2, 0.4, 0.6, 0.8, 1.0].map((o) => (
-                        <div key={o} className="flex-1" style={{ background: `rgba(239,68,68,${o})` }} />
-                      ))}
-                    </div>
-                    <span>{t('pages:metrics.waf.high')}</span>
-                  </div>
-                </div>
-                <div className="h-[36rem] w-full overflow-hidden">
-                  <ComposableMap
-                    projection="geoMercator"
-                    width={1200}
-                    height={750}
-                    projectionConfig={{ scale: 210 }}
-                    style={{ width: '100%', height: '100%' }}
-                  >
-                    <Geographies geography={GEO_URL}>
-                      {({ geographies }: any) => {
-                        const totals = (countryData?.totals || {}) as Record<string, number>
-                        const max = Math.max(1, ...Object.values(totals).map(Number))
-                        return geographies.map((geo: any) => {
-                          const code = numericToAlpha2(geo.id ?? geo.properties?.id)
-                          const count = (code && totals[code]) || 0
-                          const ratio = count / max
-                          const fill = count ? `rgba(239,68,68,${0.2 + ratio * 0.8})` : 'rgb(var(--color-border-subtle))'
-                          const name = geo.properties?.name || code || ''
-                          return (
-                            <path
-                              key={geo.rsmKey}
-                              d={geo.svgPath}
-                              fill={fill}
-                              stroke="rgb(var(--color-bg-tertiary))"
-                              strokeWidth={0.5}
-                            >
-                              {count > 0 && <title>{`${name} (${code}): ${count}`}</title>}
-                            </path>
-                          )
-                        })
-                      }}
-                    </Geographies>
-                  </ComposableMap>
-                </div>
-                <div className="overflow-x-auto max-h-48 overflow-y-auto">
-                  <table className="w-full text-sm text-start">
-                    <thead className="text-muted-foreground border-b border-border sticky top-0 bg-card">
-                      <tr><th className="py-2">{t('pages:metrics.waf.country')}</th><th className="py-2">{t('pages:metrics.waf.code')}</th><th className="py-2">{t('pages:metrics.waf.count')}</th></tr>
-                    </thead>
-                    <tbody>
-                      {(() => {
-                        const totals = (countryData?.totals || {}) as Record<string, number>
-                        const entries = Object.entries(totals)
-                          .filter(([k]) => k !== 'unknown' && k !== 'None' && k !== '')
-                          .sort(([, a], [, b]) => (b as number) - (a as number))
-                        const max = Math.max(1, ...entries.map(([, v]) => Number(v)))
-                        return entries.map(([code, count]) => {
-                          const ratio = Number(count) / max
-                          const name = alpha2ToName(code) || code
-                          return (
-                            <tr key={code} className="border-b border-border last:border-0">
-                              <td className="py-1">{name}</td>
-                              <td className="py-1 text-muted-foreground">{code}</td>
-                              <td className="py-1">
-                                <div className="flex items-center gap-2">
-                                  <span className="w-12 text-end tabular-nums">{count}</span>
-                                  <div className="h-2 rounded bg-rose-500" style={{ width: `${ratio * 100}%`, opacity: Math.max(0.25, ratio) }} />
-                                </div>
-                              </td>
-                            </tr>
-                          )
-                        })
-                      })()}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            </>
-          ) : (
-            <div className="rounded-lg border border-border bg-card shadow-sm p-4">
-              <div className="flex items-center gap-2 mb-2">
-                <Shield className="h-5 w-5 text-amber-400" />
-                <h3 className="text-lg font-semibold text-secondary-foreground">{t('pages:metrics.waf.events')}</h3>
-              </div>
-              <p className="text-muted-foreground text-sm">{t('pages:metrics.waf.noEvents')}</p>
-            </div>
-          )}
-        </>
+        <WafOverview range={range} rangeLabel={RANGES.find((r) => r.seconds === range)?.label ?? ''} onLoadingChange={setWafLoading} />
       )}
 
       {tab === 'bandwidth' && (

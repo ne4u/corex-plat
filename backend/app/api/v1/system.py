@@ -31,6 +31,7 @@ from ...schemas.stats import (
     ValkeyNamespaceSummary,
     ValkeyServerInfo,
     WafMetricsResponse,
+    WafSummaryResponse,
 )
 from ...services import stick_tables, valkey_inspect
 from ...services.geoip import download_maxmind_dbs
@@ -38,7 +39,7 @@ from ...services.metrics import get_metrics
 from ...services.runtime import get_runtime
 from ...services.settings import get_maxmind_license_key, get_setting, set_setting
 from ...services.stats import get_stats
-from ...services.waf_metrics import get_waf_metrics
+from ...services.waf_metrics import get_waf_metrics, get_waf_summary
 from ..deps import get_current_user, get_db, rate_limit, require_admin
 
 router = APIRouter()
@@ -69,6 +70,23 @@ def _angie_reachable() -> tuple[bool, str | None]:
         return False, str(exc)
     except Exception as exc:
         return False, str(exc)
+
+
+def _database_health(db: Session) -> dict[str, Any]:
+    """Live round-trip to the app database."""
+    import time
+
+    from sqlalchemy import text
+
+    dialect = db.get_bind().dialect.name
+    start = time.perf_counter()
+    try:
+        db.execute(text("SELECT 1"))
+    except Exception as exc:
+        db.rollback()
+        return {"available": False, "dialect": dialect, "latency_ms": None, "error": str(exc)}
+    latency_ms = round((time.perf_counter() - start) * 1000, 1)
+    return {"available": True, "dialect": dialect, "latency_ms": latency_ms, "error": None}
 
 
 @router.get("/health")
@@ -131,6 +149,7 @@ def system_health(
 
     return {
         "angie_api": {"available": angie_ok, "url": settings.ANGIE_API_URL},
+        "database": _database_health(db),
         "valkey": valkey,
         "docker": {"available": rt_desc.get("available", False), "error": rt_desc.get("error")},
         "vector": {
@@ -289,6 +308,19 @@ def waf_metrics(
     end = to or datetime.now(UTC)
     start = from_ or (end - timedelta(minutes=5))
     return WafMetricsResponse(**get_waf_metrics(db, start, end, step, breakdown))
+
+
+@router.get("/waf/summary", response_model=WafSummaryResponse)
+def waf_summary(
+    from_: datetime | None = Query(None, alias="from"),
+    to: datetime | None = Query(None),
+    db: Session = Depends(get_db),
+    user=Depends(get_current_user),
+    _=Depends(rate_limit),
+):
+    end = to or datetime.now(UTC)
+    start = from_ or (end - timedelta(minutes=5))
+    return WafSummaryResponse(**get_waf_summary(db, start, end))
 
 
 # Log Viewer

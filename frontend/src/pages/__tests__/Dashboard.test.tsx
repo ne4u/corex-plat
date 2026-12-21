@@ -14,6 +14,7 @@ vi.mock('../../services/api', () => ({
   getTask: vi.fn(() => Promise.resolve({ data: { status: 'success', result: {} } })),
   getSystemHealth: vi.fn(() => Promise.resolve({ data: {
     angie_api: { available: true, path: '/status/' },
+    database: { available: true, dialect: 'postgresql', latency_ms: 1.2, error: null },
     valkey: { available: true },
     docker: { available: true, error: null },
     geoip: { country_db_exists: true, city_db_exists: false, asn_db_exists: true },
@@ -24,6 +25,9 @@ vi.mock('../../services/api', () => ({
       servers: { total: 1, healthy: 1, unhealthy: 0, unknown: 0 },
     },
   } })),
+  metrics: {
+    get: vi.fn(() => Promise.resolve({ data: { data: [] } })),
+  },
   cache: {
     metrics: vi.fn(() => Promise.resolve({ data: { summary: { total_bandwidth_saved: 0 } } })),
   },
@@ -167,6 +171,26 @@ describe('Dashboard', () => {
     expect(screen.getByLabelText('Site name')).toBeInTheDocument()
   })
 
+  test('stays collapsed into the Quick site setup button for manual sites on custom ports or with unapplied changes', async () => {
+    ;(api.backends.list as any).mockImplementationOnce(() => Promise.resolve({
+      data: [{ id: 7, name: 'manual-app', servers: [{ id: 1, name: 'origin-1', address: '10.0.0.9', port: 8080 }] }],
+    }))
+    ;(api.listeners.list as any).mockImplementationOnce(() => Promise.resolve({
+      data: [{ id: 3, name: 'custom-8443', bind_port: 8443, ssl_enabled: true, enabled: true, default_backend_id: null }],
+    }))
+    ;(api.backendRules.list as any).mockImplementationOnce(() => Promise.resolve({
+      data: [{ id: 11, listener_id: 3, backend_id: 7, enabled: true }],
+    }))
+    ;(api.getConfigStatus as any).mockImplementationOnce(() => Promise.resolve({ data: { unapplied: true } }))
+
+    renderDashboard()
+    const button = await screen.findByRole('button', { name: /Quick site setup/ })
+    expect(screen.queryByText('Set up your first site')).not.toBeInTheDocument()
+    fireEvent.click(button)
+    expect(await screen.findByRole('heading', { name: 'Quick site setup' })).toBeInTheDocument()
+    expect(screen.getByLabelText('Site name')).toBeInTheDocument()
+  })
+
   test('cancelling after HTTP apply and restarting in modal resumes without nameTaken', async () => {
     vi.clearAllMocks()
     let applied = false
@@ -252,5 +276,60 @@ describe('Dashboard', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     await waitFor(() => expect(screen.queryByRole('heading', { name: 'Quick site setup' })).not.toBeInTheDocument())
     expect(api.backends.create).toHaveBeenCalledTimes(1)
+  })
+
+  test('renders database health row and aligns MCP Servers in the same subgrid', async () => {
+    renderDashboard()
+    await waitFor(() => expect(screen.getByText('Database')).toBeInTheDocument())
+    const dbRow = screen.getByText('Database').parentElement
+    const mcpRow = screen.getByText('MCP Servers').parentElement
+    expect(dbRow).toHaveTextContent('Available · 1.2 ms')
+    expect(dbRow?.className).toContain('grid-cols-subgrid')
+    expect(mcpRow?.className).toContain('grid-cols-subgrid')
+    expect(dbRow?.parentElement).toBe(mcpRow?.parentElement)
+  })
+
+  test('sorts coreX Servers by Status table by column ascending and descending', async () => {
+    ;(api.metrics.get as any).mockImplementationOnce(() => Promise.resolve({
+      data: {
+        data: [{
+          frontend: { requests_rate: 12, bytes_in_rate: 100, bytes_out_rate: 200 },
+          servers: {
+            beta: {
+              'srv-2': { status: 'DOWN', scur: 1, rtime_ms: 45, requests_rate: 2.5, bytes_in_rate: 50, bytes_out_rate: 80 },
+            },
+            alpha: {
+              'srv-1': { status: 'UP', scur: 10, rtime_ms: 12, requests_rate: 9.5, bytes_in_rate: 500, bytes_out_rate: 900 },
+            },
+            gamma: {
+              'srv-3': { status: 'UP', scur: 4, rtime_ms: 20, requests_rate: 5.0, bytes_in_rate: 200, bytes_out_rate: 300 },
+            },
+          },
+        }],
+      },
+    }))
+
+    renderDashboard()
+    await waitFor(() => expect(screen.getByText('srv-1')).toBeInTheDocument())
+
+    const getRowBackends = () =>
+      Array.from(document.querySelectorAll('tbody tr')).map((tr) => tr.querySelector('td')?.textContent)
+
+    // Sort by Backend (string): asc then desc
+    const backendBtn = screen.getByRole('button', { name: 'Backend' })
+    fireEvent.click(backendBtn)
+    expect(getRowBackends()).toEqual(['alpha', 'beta', 'gamma'])
+    expect(backendBtn.closest('th')).toHaveAttribute('aria-sort', 'ascending')
+
+    fireEvent.click(backendBtn)
+    expect(getRowBackends()).toEqual(['gamma', 'beta', 'alpha'])
+    expect(backendBtn.closest('th')).toHaveAttribute('aria-sort', 'descending')
+
+    // Sort by Response (ms) (numeric): asc (12, 20, 45) then desc (45, 20, 12)
+    const rtimeBtn = screen.getByRole('button', { name: 'Response (ms)' })
+    fireEvent.click(rtimeBtn)
+    expect(getRowBackends()).toEqual(['alpha', 'gamma', 'beta'])
+    fireEvent.click(rtimeBtn)
+    expect(getRowBackends()).toEqual(['beta', 'gamma', 'alpha'])
   })
 })

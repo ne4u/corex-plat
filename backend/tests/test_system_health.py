@@ -108,3 +108,11 @@ def test_system_health_xdp_hidden_until_enabled(client, monkeypatch):
     )
     xdp = client.get("/api/v1/system/health").json()["xdp"]
     assert xdp["ok"] is True and xdp["error"] is None and xdp["mode"] == "monitor"
+
+
+def test_system_health_includes_database(client):
+    db = client.get("/api/v1/system/health").json()["database"]
+    assert db["available"] is True
+    assert db["error"] is None
+    assert db["dialect"]
+    assert db["latency_ms"] >= 0

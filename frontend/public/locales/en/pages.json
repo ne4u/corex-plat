@@ -25,6 +25,8 @@
     "systemHealth": "System Health",
     "configPreview": "Config Preview",
     "healthChecks": {
+      "database": "Database",
+      "databaseLatency": "{{latency}} ms",
       "valkeyRedis": "Valkey/Redis",
       "docker": "Docker",
       "vector": "Vector",
@@ -315,8 +317,8 @@
       "backDenials": "Back denials"
     },
     "processCharts": {
-      "dataplaneCpuLoad": "Angie CPU load",
-      "dataplaneMemoryUsage": "Angie memory usage"
+      "dataplaneCpuLoad": "coreX CPU load",
+      "dataplaneMemoryUsage": "coreX memory usage"
     },
     "serverStatusTable": {
       "title": "Server Status",
@@ -384,18 +386,76 @@
     },
     "waf": {
       "events": "WAF events",
-      "byAction": "By action",
-      "byRuleId": "By rule ID",
-      "bySeverity": "By severity",
-      "byMessage": "By message",
-      "byCountry": "By country",
-      "count": "Count",
       "eventsByCountry": "WAF events by country",
       "low": "Low",
       "high": "High",
-      "country": "Country",
-      "code": "Code",
-      "noEvents": "No WAF events captured in the selected time range."
+      "noEvents": "No WAF events captured in the selected time range.",
+      "noData": "No data in this range.",
+      "kpis": {
+        "blocked": "Blocked requests",
+        "detected": "Detected only",
+        "blockShare": "Block share",
+        "attackers": "Attacker IPs",
+        "rules": "Rules triggered",
+        "countries": "Countries"
+      },
+      "kpiHints": {
+        "blocked": "Requests the WAF denied, dropped or redirected.",
+        "detected": "Requests that matched WAF rules but were allowed through.",
+        "blockShare": "Share of WAF-flagged requests that were blocked.",
+        "attackers": "Distinct client IPs that triggered the WAF.",
+        "rules": "Distinct rules that matched, excluding CRS anomaly scoring rules.",
+        "countries": "Distinct source countries of WAF-flagged requests."
+      },
+      "vsPrevious": "{{value}} vs previous {{range}}",
+      "pointsChange": "{{value}} pts vs previous {{range}}",
+      "newSincePrevious": "New vs previous {{range}}",
+      "noChange": "No change vs previous {{range}}",
+      "timeline": "Blocked vs detected",
+      "series": {
+        "blocked": "Blocked",
+        "detected": "Detected"
+      },
+      "categoriesTitle": "Attack categories",
+      "categories": {
+        "sqli": "SQL injection",
+        "xss": "Cross-site scripting",
+        "rce": "Remote code execution",
+        "lfi": "Local file inclusion",
+        "rfi": "Remote file inclusion",
+        "php": "PHP injection",
+        "nodejs": "Node.js injection",
+        "java": "Java injection",
+        "session_fixation": "Session fixation",
+        "protocol": "Protocol violations",
+        "scanner": "Scanners and bots",
+        "custom": "Custom rules",
+        "other": "Other CRS rules"
+      },
+      "topRules": "Top rules",
+      "topPaths": "Top targeted paths",
+      "topSources": "Top source IPs",
+      "topCountries": "Top countries",
+      "requests": "Requests",
+      "rule": "Rule",
+      "path": "Path",
+      "sourceIp": "Source IP",
+      "distinctIps_one": "{{count}} distinct IP",
+      "distinctIps_other": "{{count}} distinct IPs",
+      "unknownCountry": "Unknown country",
+      "severityTitle": "Severity",
+      "severity": {
+        "EMERGENCY": "Emergency",
+        "ALERT": "Alert",
+        "CRITICAL": "Critical",
+        "ERROR": "Error",
+        "WARNING": "Warning",
+        "NOTICE": "Notice",
+        "INFO": "Info",
+        "DEBUG": "Debug"
+      },
+      "heatmapTitle": "When attacks happen",
+      "heatmapHint": "WAF-flagged requests by weekday and hour ({{tz}})."
     },
     "loadingBandwidth": "Loading bandwidth metrics…"
   },
@@ -1646,10 +1706,9 @@
     "applyFailed": "Failed to apply config",
     "configApplied": "Config applied",
     "seedBaselineTitle": "Baseline Rules",
-    "seedBaselineResult": "Loaded {{rules}} rules, {{lists}} lists, {{rulesets}} rulesets ({{skipped}} skipped).{{disabled}} disabled for budget.",
     "confirmSeedBaseline": "Load the baseline risk rules? This will create default, human, api, and mobile rulesets with pre-configured rules.",
     "baselineLoaded": "Loaded {{rules}} rules, {{lists}} lists, {{rulesets}} rulesets ({{skipped}} skipped).",
-    "baselineDisabled": " {{disabled}} rules disabled due to budget.",
+    "baselineDisabled": " {{disabled}} disabled by default.",
     "executionOrder": "Execution order:",
     "allListeners": "All Listeners",
     "noRulesYet": "No risk rules yet. Click \"Add Rule\" or \"Load Baseline Rules\" to get started.",

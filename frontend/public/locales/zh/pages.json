@@ -25,6 +25,8 @@
     "systemHealth": "系统健康",
     "configPreview": "配置预览",
     "healthChecks": {
+      "database": "数据库",
+      "databaseLatency": "{{latency}} ms",
       "valkeyRedis": "Valkey/Redis",
       "docker": "Docker",
       "vector": "Vector",

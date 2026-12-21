@@ -27,6 +27,73 @@ class WafMetricsResponse(BaseModel):
     totals: dict[str, int]
 
 
+class WafSummaryKpis(BaseModel):
+    flagged: int = 0
+    blocked: int = 0
+    detected: int = 0
+    block_share: float = 0.0
+    unique_clients: int = 0
+    unique_rules: int = 0
+    countries: int = 0
+
+
+class WafTimelinePoint(BaseModel):
+    time: str
+    blocked: int
+    detected: int
+
+
+class WafCountItem(BaseModel):
+    key: str
+    count: int
+
+
+class WafTopRule(BaseModel):
+    rule_id: str
+    msg: str | None = None
+    category: str | None = None
+    hits: int
+    blocked: int
+
+
+class WafTopUri(BaseModel):
+    uri: str
+    hits: int
+    clients: int
+    blocked: int
+
+
+class WafTopClient(BaseModel):
+    client: str
+    country: str | None = None
+    hits: int
+    blocked: int
+
+
+class WafHourBucket(BaseModel):
+    time: str
+    count: int
+
+
+class WafSummaryResponse(BaseModel):
+    """Metrics → WAF tab overview. Counts are distinct requests where the
+    request ID is known, otherwise individual WAF decisions."""
+
+    start: str
+    end: str
+    step: int
+    kpis: WafSummaryKpis
+    previous_kpis: WafSummaryKpis
+    timeline: list[WafTimelinePoint] = []
+    categories: list[WafCountItem] = []
+    severity: list[WafCountItem] = []
+    top_rules: list[WafTopRule] = []
+    top_uris: list[WafTopUri] = []
+    top_clients: list[WafTopClient] = []
+    countries: dict[str, int] = {}
+    heatmap: list[WafHourBucket] | None = None
+
+
 # ---------------------------------------------------------------------------
 # HAProxy stick-table viewer (System → Tables tab)
 # ---------------------------------------------------------------------------
@@ -111,6 +178,7 @@ __all__ = [
     "MetricsResponse",
     "StatsResponse",
     "WafMetricsResponse",
+    "WafSummaryResponse",
     "StickTableSummary",
     "StickTableEntry",
     "StickTableDetail",

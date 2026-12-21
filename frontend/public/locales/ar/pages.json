@@ -25,6 +25,8 @@
     "systemHealth": "صحة النظام",
     "configPreview": "معاينة التهيئة",
     "healthChecks": {
+      "database": "قاعدة البيانات",
+      "databaseLatency": "{{latency}} ms",
       "valkeyRedis": "Valkey/Redis",
       "docker": "Docker",
       "vector": "Vector",

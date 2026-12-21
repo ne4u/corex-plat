@@ -50,27 +50,26 @@ function routesToOrigin(listener: any, backends: any[], rules: any[]): boolean {
 }
 
 /**
- * A site is configured once an enabled plaintext port 80 or TLS port 443
- * listener routes to a pool with an origin and the config has been applied.
+ * A site is configured once any enabled, non-redirect-only listener routes
+ * traffic to a pool with an origin server (or to the built-in MCP gateway),
+ * independent of port, certificate provider, or unrelated unapplied edits.
  */
-export function hasConfiguredSite(listeners: any[], backends: any[], rules: any[], applied: boolean): boolean {
-  if (!applied) return false
+export function hasConfiguredSite(listeners: any[], backends: any[], rules: any[]): boolean {
   return listeners.some((listener) => {
     if (!enabled(listener)) return false
     if (listener.force_https && !listener.ssl_enabled) return false
-    const port = Number(listener.bind_port)
-    const entry = listener.ssl_enabled ? port === 443 : port === 80
-    return entry && routesToOrigin(listener, backends, rules)
+    if (listener.protocol === 'mcp') return true
+    return routesToOrigin(listener, backends, rules)
   })
 }
 
 /**
- * A working HTTPS listener terminates TLS on 443, presents an issued
- * Let's Encrypt certificate, and sends traffic to a pool that has an origin.
+ * A working HTTPS listener terminates TLS on 443, presents an issued or
+ * uploaded certificate, and sends traffic to a pool that has an origin.
  */
 export function hasWorkingHttpsListener(listeners: any[], backends: any[], certs: any[], rules: any[]): boolean {
   const issued = new Set(
-    certs.filter((cert) => cert.provider === 'letsencrypt' && cert.not_after).map((cert) => cert.id),
+    certs.filter((cert) => cert.provider === 'custom' || Boolean(cert.not_after)).map((cert) => cert.id),
   )
   return listeners.some((listener) => {
     if (!enabled(listener) || !listener.ssl_enabled || Number(listener.bind_port) !== 443) return false

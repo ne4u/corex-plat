@@ -25,6 +25,8 @@
     "systemHealth": "시스템 상태",
     "configPreview": "설정 미리보기",
     "healthChecks": {
+      "database": "데이터베이스",
+      "databaseLatency": "{{latency}} ms",
       "valkeyRedis": "Valkey/Redis",
       "docker": "Docker",
       "vector": "Vector",

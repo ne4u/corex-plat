@@ -172,7 +172,7 @@ class TestDataFile:
 
 class TestBaselineSeeding:
     def test_seed_creates_rules_and_lists(self, db):
-        created_rules, created_lists, created_rulesets, skipped = risk_scoring.seed_baseline_rules(db)
+        created_rules, created_lists, created_rulesets, skipped, _disabled = risk_scoring.seed_baseline_rules(db)
         # default ruleset was created by the db fixture, so 0 new rulesets
         assert created_rulesets == 0
         assert created_lists == 5
@@ -191,7 +191,7 @@ class TestBaselineSeeding:
 
     def test_seed_idempotent(self, db):
         risk_scoring.seed_baseline_rules(db)
-        created_rules, created_lists, created_rulesets, skipped = risk_scoring.seed_baseline_rules(db)
+        created_rules, created_lists, created_rulesets, skipped, _disabled = risk_scoring.seed_baseline_rules(db)
         assert created_rules == 0
         assert created_lists == 0
         assert created_rulesets == 0

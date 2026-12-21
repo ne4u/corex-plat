@@ -90,6 +90,7 @@ export const metrics = {
 export const wafMetrics = {
   get: (from?: string, to?: string, step?: number, breakdown?: string) =>
     api.get('/waf/haproxy-stats', { params: { from, to, step, breakdown } }),
+  summary: (from?: string, to?: string) => api.get('/waf/summary', { params: { from, to } }),
 }
 
 export const getErrorDetail = (err: unknown, fallback = 'Request failed'): string => {
