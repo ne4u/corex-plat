@@ -2777,6 +2777,9 @@ class TerraformExporter:
             '  corex = try(var.vector_sources["corex"], false)\n'
             '  waf   = try(var.vector_sources["waf"], false)\n'
             '  mcp   = try(var.vector_sources["mcp"], false)\n'
+            "\n"
+            "  # Sources follow enabled sinks; this resource checks that after the sinks apply.\n"
+            "  depends_on = [corex_vector_sink.this]\n"
             "}"
         )
 
