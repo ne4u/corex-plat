@@ -289,10 +289,10 @@ export default function Layout({ children }: { children: React.ReactNode }) {
         <nav className="px-3 py-3 space-y-0.5 overflow-y-auto flex-1">
           {/* Search input */}
           <div className="relative mb-2">
-            <Search className="absolute start-2 rtl:left-auto rtl:end-2 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+            <Search className="absolute start-2 rtl:left-auto rtl:end-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-muted-foreground" />
             <input
               type="search"
-              className="input !ps-8 rtl:!ps-3 rtl:!pe-8 py-1.5 text-sm w-full"
+              className="input !ps-7 rtl:!ps-3 rtl:!pe-7 !py-1 !px-2 text-xs w-full"
               placeholder={t('nav:searchPlaceholder')}
               value={navSearch}
               onChange={e => setNavSearch(e.target.value)}
@@ -332,9 +332,9 @@ export default function Layout({ children }: { children: React.ReactNode }) {
             )
           })}
         </nav>
-        <div className="p-3 border-t border-border shrink-0">
-          <button onClick={logout} className="btn-secondary w-full">
-            <LogOut className="w-4 h-4 me-2 rtl:me-0 rtl:ms-2" /> {t('nav:logout')}
+        <div className="px-3 py-2 border-t border-border shrink-0">
+          <button onClick={logout} className="btn-secondary w-full !py-1 !text-xs">
+            <LogOut className="w-3.5 h-3.5 me-1.5 rtl:me-0 rtl:ms-1.5" /> {t('nav:logout')}
           </button>
         </div>
       </aside>
