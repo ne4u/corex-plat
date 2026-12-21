@@ -6,7 +6,7 @@ ARG XNGIN_REF=8a0a9e41f05fe0c2efed780ae930f8ab6ac487d7
 # Build context is the REPOSITORY ROOT (docker-compose / CI set
 # `context: .` + `dockerfile: policy-agent/Dockerfile`) because the agent
 # depends on the shared in-repo crates under crates/ (corex-jwks, corex-ssrf, corex-xdp).
-FROM rust:1.100-bookworm AS build
+FROM rust:1.100-trixie AS build
 ARG XNGIN_REF
 WORKDIR /build/policy-agent
 # The vendored SDK is a PATH dependency carrying coreX-local extensions
@@ -19,7 +19,7 @@ COPY policy-agent/Cargo.loc[k] ./
 COPY policy-agent/src ./src
 RUN cargo build --release
 
-FROM debian:bookworm-slim
+FROM debian:trixie-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates curl && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /run/xngin /app/data
