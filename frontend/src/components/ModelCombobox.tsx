@@ -65,9 +65,10 @@ export default function ModelCombobox({
     } else if (e.key === 'ArrowUp') {
       e.preventDefault()
       if (open) setActive((i) => Math.max(0, i - 1))
-    } else if (e.key === 'Enter' && open && active >= 0 && visible[active]) {
+    } else if (e.key === 'Enter' && open) {
       e.preventDefault()
-      select(visible[active])
+      if (active >= 0 && visible[active]) select(visible[active])
+      else setOpen(false)
     } else if (e.key === 'Escape' && open) {
       e.stopPropagation()
       setOpen(false)
@@ -92,7 +93,9 @@ export default function ModelCombobox({
         onChange={(e) => {
           onChange(e.target.value)
           setFiltering(true)
-          setActive(0)
+          // Nothing is highlighted while typing, so Enter keeps a custom model
+          // instead of swapping in the first suggestion that contains it.
+          setActive(-1)
           if (hasOptions) setOpen(true)
         }}
         onKeyDown={onKeyDown}

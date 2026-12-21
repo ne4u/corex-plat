@@ -134,6 +134,44 @@ def test_dropped_connections_alert_only_when_rising(monkeypatch):
     assert not any(i["kind"] == "connections_dropped" for i in third["alerts"]["items"])
 
 
+def _conns(dropped):
+    return _tree(connections={"accepted": 1, "dropped": dropped, "active": 1, "idle": 0})
+
+
+def _dropped_alerts(live):
+    return [i for i in live["alerts"]["items"] if i["kind"] == "connections_dropped"]
+
+
+def test_dropped_counter_reset_rebaselines_without_alert(monkeypatch):
+    _live(monkeypatch, _conns(50))
+    # Angie restarted: the cumulative counter fell back towards zero.
+    assert not _dropped_alerts(_live(monkeypatch, _conns(2)))
+    rising = _dropped_alerts(_live(monkeypatch, _conns(6)))
+    assert rising and rising[0]["value"] == 4
+
+
+def test_dropped_baseline_is_shared_across_workers(monkeypatch):
+    store: dict[str, object] = {}
+    monkeypatch.setattr(stats, "cache_get", lambda key: store.get(key))
+    monkeypatch.setattr(stats, "cache_set", lambda key, value, ttl=60: store.__setitem__(key, value) or True)
+
+    _live(monkeypatch, _conns(5))
+    # A different worker has no process-local baseline but reads the shared one.
+    stats._last_dropped.clear()
+    rising = _dropped_alerts(_live(monkeypatch, _conns(9)))
+    assert rising and rising[0]["value"] == 4
+
+
+def test_cache_misses_count_only_the_miss_bucket(monkeypatch):
+    root = _tree()
+    root["http"]["caches"]["web"]["bypass"] = {"responses": 10, "bytes": 0}
+    root["http"]["caches"]["web"]["expired"] = {"responses": 5, "bytes": 0}
+    cache_zone = _live(monkeypatch, root)["caches"][0]
+    assert cache_zone["hits"] == 75
+    assert cache_zone["misses"] == 25
+    assert cache_zone["hit_ratio"] == round(75 * 100 / 115, 1)
+
+
 def test_live_endpoint(client, monkeypatch):
     from app.api.v1 import system as system_module
 

@@ -196,6 +196,29 @@ def test_summary_previous_period(db):
     assert result["heatmap"] is None
 
 
+def test_summary_counts_allowed_decisions_as_detected(db):
+    _event(db, rule_id="942100", action="allow", unique_id="allow-1", msg="Access allowed")
+    _event(db, rule_id="941100", action="deny", unique_id="deny-1", client="10.0.0.2")
+    db.commit()
+    now = datetime.now(UTC)
+    result = _summary(db, now - timedelta(minutes=5), now)
+    assert result["kpis"]["flagged"] == 2
+    assert result["kpis"]["blocked"] == 1
+    assert result["kpis"]["detected"] == 1
+    assert {c["key"] for c in result["categories"]} == {"sqli", "xss"}
+    assert "942100" in {r["rule_id"] for r in result["top_rules"]}
+
+
+def test_summary_event_at_window_start_counts_only_in_current_period(db):
+    end = _naive_now()
+    start = end - timedelta(hours=1)
+    db.add(WafMetric(captured_at=start, action="deny", rule_id="942100", unique_id="edge", client="10.0.0.9"))
+    db.commit()
+    result = _summary(db, start.replace(tzinfo=UTC), end.replace(tzinfo=UTC))
+    assert result["kpis"]["flagged"] == 1
+    assert result["previous_kpis"]["flagged"] == 0
+
+
 def test_summary_severity_order_and_heatmap(db):
     _event(db, rule_id="920350", severity="WARNING", unique_id="s-1")
     _event(db, rule_id="942100", severity="CRITICAL", unique_id="s-2")

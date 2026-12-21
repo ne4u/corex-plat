@@ -19,7 +19,7 @@ import urllib.request
 from typing import Any
 
 from ..core.config import get_settings
-from ..core.valkey_client import cache
+from ..core.valkey_client import cache, cache_get, cache_set
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -347,8 +347,25 @@ LIVE_CONN_WARN_PCT = 80
 _CACHE_BUCKETS = ("hit", "miss", "bypass", "expired", "stale", "updating", "revalidated")
 
 # Last cumulative dropped-connection count seen, so a *rising* counter (rather
-# than a stale historic total) raises the alert. Per-process, best-effort.
+# than a stale historic total) raises the alert. The baseline is shared through
+# Valkey so every worker compares against the same previous snapshot; the
+# process-local copy only covers a Valkey outage.
+_DROPPED_BASELINE_KEY = "angie:live:dropped_baseline"
 _last_dropped: dict[str, int] = {}
+
+
+def _dropped_rise(dropped: int) -> int:
+    """Increase in Angie's dropped-connection counter since the last snapshot.
+
+    A counter that went down (Angie restart) re-baselines without alerting.
+    """
+    shared = cache_get(_DROPPED_BASELINE_KEY)
+    previous = shared if isinstance(shared, int) else _last_dropped.get("value")
+    _last_dropped["value"] = dropped
+    cache_set(_DROPPED_BASELINE_KEY, dropped, ttl=3600)
+    if previous is None or dropped <= previous:
+        return 0
+    return dropped - previous
 
 
 def _pct(used: float, total: float) -> int:
@@ -476,6 +493,7 @@ def _live_caches(root: dict[str, Any], http: dict[str, Any]) -> list[dict[str, A
         if not isinstance(zone, dict):
             continue
         hits = _to_int((zone.get("hit") or {}).get("responses"))
+        misses = _to_int((zone.get("miss") or {}).get("responses"))
         total = sum(_to_int((zone.get(b) or {}).get("responses")) for b in _CACHE_BUCKETS)
         size = _to_int(zone.get("size"))
         max_size = _to_int(zone.get("max_size") or zone.get("limit_size"))
@@ -486,7 +504,7 @@ def _live_caches(root: dict[str, Any], http: dict[str, Any]) -> list[dict[str, A
             "max_size": max_size,
             "percent_used": _pct(size, max_size),
             "hits": hits,
-            "misses": total - hits,
+            "misses": misses,
             "hit_ratio": round(hits * 100 / total, 1) if total else None,
             "bytes_served": sum(_to_int((zone.get(b) or {}).get("bytes")) for b in _CACHE_BUCKETS),
         })
@@ -531,11 +549,9 @@ def _live_alerts(
         if cache_zone["max_size"] and cache_zone["percent_used"] >= LIVE_CACHE_WARN_PCT:
             add("warning", "cache_full", cache_zone["name"], cache_zone["percent_used"])
 
-    dropped = _to_int(connections.get("dropped"))
-    previous = _last_dropped.get("value")
-    _last_dropped["value"] = dropped
-    if previous is not None and dropped > previous:
-        add("warning", "connections_dropped", "connections", dropped - previous)
+    rise = _dropped_rise(_to_int(connections.get("dropped")))
+    if rise:
+        add("warning", "connections_dropped", "connections", rise)
     max_conns = _to_int(connections.get("max"))
     if max_conns and _pct(_to_int(connections.get("active")), max_conns) >= LIVE_CONN_WARN_PCT:
         add("warning", "connections_high", "connections", _to_int(connections.get("active")))

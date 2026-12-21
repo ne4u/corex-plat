@@ -247,3 +247,13 @@ class TestEnsureMcpTokens:
             check=True,
         )
         assert "MCP secrets already present in .env" in res2.stdout
+
+    def test_incremental_deploy_reconciles_mcp_containers(self, deploy_module):
+        """Incremental deploys must reconcile MCP containers with .env every run.
+
+        Gating this on "secrets generated this run" would skip recreation on a
+        retry after an earlier run wrote the secrets but failed to apply them.
+        """
+        src = inspect.getsource(deploy_module._deploy_docker)
+        assert "up -d --no-deps api mcp-gateway-rs mcp-server" in src
+        assert "mcp_tokens_generated" not in src

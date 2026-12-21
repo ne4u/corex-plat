@@ -565,6 +565,8 @@ def get_waf_metrics(
 
 # Disruptive actions: the request did not reach the origin as sent.
 _BLOCKING_ACTIONS = ("deny", "drop", "redirect")
+# Rule matches that let the request through: Coraza "Warning" and "Access allowed".
+_DETECTED_ACTIONS = ("pass", "allow")
 
 # OWASP CRS rule-file prefixes (first three digits of the six-digit rule ID).
 _CRS_CATEGORIES: dict[str, str] = {
@@ -624,6 +626,7 @@ def _sql_list(values: tuple[str, ...]) -> str:
 
 
 _BLOCKED_SQL = _sql_list(_BLOCKING_ACTIONS)
+_FLAGGED_SQL = _sql_list(_BLOCKING_ACTIONS + _DETECTED_ACTIONS)
 _CRS_ID_SQL = "(LENGTH(rule_id) = 6 AND SUBSTR(rule_id, 1, 1) = '9')"
 _ANOMALY_SQL = f"({_CRS_ID_SQL} AND SUBSTR(rule_id, 1, 3) IN ({_sql_list(_CRS_ANOMALY_PREFIXES)}))"
 _RULE_SQL = f"(rule_id IS NOT NULL AND rule_id <> '' AND NOT {_ANOMALY_SQL})"
@@ -644,7 +647,7 @@ _BASE_CTE = (
     "SELECT action, rule_id, severity, msg, client, country, uri, captured_at, "
     "COALESCE(NULLIF(unique_id, ''), 'row-' || CAST(id AS TEXT)) AS req "
     "FROM waf_metrics "
-    f"WHERE captured_at >= :start AND captured_at <= :end AND action IN ({_BLOCKED_SQL}, 'pass')"
+    f"WHERE captured_at >= :start AND captured_at <= :end AND action IN ({_FLAGGED_SQL})"
     "), blocked AS ("
     f"SELECT DISTINCT req FROM base WHERE action IN ({_BLOCKED_SQL})"
     ") "
@@ -704,7 +707,9 @@ def get_waf_summary(db: Session, start: datetime, end: datetime | None = None) -
     params = {"start": start, "end": end}
 
     kpis = _summary_kpis(db, start, end)
-    previous_kpis = _summary_kpis(db, start - duration, start)
+    # Both bounds are inclusive, so end the previous window just before `start`
+    # or an event sampled exactly at `start` would count in both periods.
+    previous_kpis = _summary_kpis(db, start - duration, start - timedelta(microseconds=1))
 
     timeline_rows = db.execute(
         text(

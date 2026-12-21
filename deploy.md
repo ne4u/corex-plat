@@ -619,6 +619,16 @@ After a successful deployment the services are available at:
 
 The stack includes an optional MCP gateway (policy/DLP/guardrails proxy) and the coreX Manager MCP server (exposes the control plane as MCP tools).
 
+`MCP_SECRETS_KEY`, `MCP_ADMIN_TOKEN`, `COREX_MCP_TOKEN`, and `MCP_SERVICE_TOKEN`
+are required by `docker-compose.yml` and `docker-swarm.yml` even while the
+gateway is disabled: `mcp-gateway-rs` always runs, and an empty admin token
+makes its `/status` endpoint reject the control plane with HTTP 403.
+`install.sh` and `deploy.py` generate any missing values. If you upgrade by
+running `docker compose up` by hand and compose stops with
+`MCP_ADMIN_TOKEN is required`, generate each missing value with
+`python -c "import secrets; print(secrets.token_urlsafe(32))"`, add it to `.env`,
+and re-run `docker compose up -d`.
+
 ### Enabling
 
 1. Set in `.env`:

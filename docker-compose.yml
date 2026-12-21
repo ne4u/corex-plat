@@ -58,8 +58,8 @@ services:
       # In-UI AI chat calls mcp-server with this bearer token.
       - COREX_MCP_TOKEN=${COREX_MCP_TOKEN:?COREX_MCP_TOKEN is required}
       - AI_SECRETS_KEY=${AI_SECRETS_KEY:-}
-      - MCP_SECRETS_KEY=${MCP_SECRETS_KEY:?MCP_SECRETS_KEY is required}
-      - MCP_ADMIN_TOKEN=${MCP_ADMIN_TOKEN:?MCP_ADMIN_TOKEN is required}
+      - MCP_SECRETS_KEY=${MCP_SECRETS_KEY:?MCP_SECRETS_KEY is required - run install.sh update or set it in .env (see .env.example)}
+      - MCP_ADMIN_TOKEN=${MCP_ADMIN_TOKEN:?MCP_ADMIN_TOKEN is required - run install.sh update or set it in .env (see .env.example)}
       - VECTOR_CONFIG_PATH=/app/data/vector/vector.toml
       - VECTOR_SYSLOG_TARGET=${VECTOR_SYSLOG_TARGET:-vector:601}
       - VECTOR_SECRETS_KEY=${VECTOR_SECRETS_KEY:-}
@@ -366,8 +366,8 @@ services:
       - MCP_GATEWAY_BIND=0.0.0.0:8089
       - MCP_CONFIG_PATH=/app/data/mcp/config.bundle.json
       - MCP_EVENTS_LOG_PATH=/app/data/mcp/events.ndjson
-      - MCP_SECRETS_KEY=${MCP_SECRETS_KEY:?MCP_SECRETS_KEY is required}
-      - MCP_ADMIN_TOKEN=${MCP_ADMIN_TOKEN:?MCP_ADMIN_TOKEN is required}
+      - MCP_SECRETS_KEY=${MCP_SECRETS_KEY:?MCP_SECRETS_KEY is required - run install.sh update or set it in .env (see .env.example)}
+      - MCP_ADMIN_TOKEN=${MCP_ADMIN_TOKEN:?MCP_ADMIN_TOKEN is required - run install.sh update or set it in .env (see .env.example)}
       - VALKEY_HOST=valkey
       - VALKEY_PORT=6379
       - VALKEY_PASSWORD=${VALKEY_PASSWORD:-}
