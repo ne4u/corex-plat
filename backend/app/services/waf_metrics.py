@@ -698,10 +698,17 @@ def get_waf_summary(db: Session, start: datetime, end: datetime | None = None) -
     """High-level WAF overview: KPIs vs the previous window, blocked/detected
     timeline, attack categories, severity, top rules/paths/sources, countries,
     and (for 24h+ windows) hourly buckets for a weekday/hour heatmap."""
-    end = _naive_utc(end or datetime.now(UTC))
+    # Rows older than the retention window are pruned, so a wider range only
+    # inflates the zero-filled timeline (one entry per bucket) without adding
+    # data. Clamping both ends bounds the response for any client-supplied range.
+    now = _naive_utc(datetime.now(UTC))
+    max_span = timedelta(days=max(1, settings.WAF_METRICS_RETENTION_DAYS))
+    end = min(_naive_utc(end) if end else now, now)
+    end = max(end, now - max_span)
     start = _naive_utc(start) if start else (end - timedelta(minutes=5))
     if start >= end:
         start = end - timedelta(minutes=5)
+    start = max(start, end - max_span)
     duration = end - start
     step = _auto_step(start, end)
     params = {"start": start, "end": end}

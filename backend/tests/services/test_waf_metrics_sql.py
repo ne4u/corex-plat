@@ -219,6 +219,23 @@ def test_summary_event_at_window_start_counts_only_in_current_period(db):
     assert result["previous_kpis"]["flagged"] == 0
 
 
+def test_summary_clamps_unbounded_ranges_to_retention(db, monkeypatch):
+    monkeypatch.setattr(waf_metrics.settings, "WAF_METRICS_RETENTION_DAYS", 7)
+    _event(db, rule_id="942100", action="deny", unique_id="recent")
+    db.commit()
+    result = _summary(
+        db,
+        datetime(1900, 1, 1, tzinfo=UTC),
+        datetime(9999, 1, 1, tzinfo=UTC),
+    )
+    first = datetime.fromisoformat(result["timeline"][0]["time"])
+    last = datetime.fromisoformat(result["timeline"][-1]["time"])
+    # Clamped to the 7-day retention span, not the requested millennia.
+    assert last - first <= timedelta(days=7)
+    assert len(result["timeline"]) <= 30
+    assert result["kpis"]["flagged"] == 1
+
+
 def test_summary_severity_order_and_heatmap(db):
     _event(db, rule_id="920350", severity="WARNING", unique_id="s-1")
     _event(db, rule_id="942100", severity="CRITICAL", unique_id="s-2")
