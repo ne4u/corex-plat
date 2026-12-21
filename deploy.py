@@ -399,6 +399,18 @@ def _remote_docker(host: str, user: str, ssh_pass: str, sudo_prefix: str, remote
     return _ssh_cmd(host, user, command, ssh_pass)
 
 
+def _ensure_remote_mcp_tokens(host: str, user: str, ssh_pass: str, sudo_prefix: str, remote_path: str) -> bool:
+    """Populate any missing MCP secrets in remote .env; return True if modified."""
+    if sudo_prefix:
+        command = f"{sudo_prefix}bash -c {shlex.quote(f'cd {shlex.quote(remote_path)} && {_ENSURE_MCP_TOKENS_CMD}')}"
+    else:
+        command = f"cd {shlex.quote(remote_path)} && {_ENSURE_MCP_TOKENS_CMD}"
+    rc, out = _ssh_capture(host, user, command, ssh_pass)
+    if out:
+        print(out, end="")
+    return rc == 0 and "Generated missing MCP secrets in .env" in out
+
+
 def _remote_postgres_migration_state(
     host: str, user: str, ssh_pass: str, sudo_prefix: str, remote_path: str
 ) -> str:
@@ -1192,9 +1204,8 @@ def _deploy_docker(args: argparse.Namespace) -> int:
         "test -f .env || cp .env.example .env",
     )
     print("Ensuring MCP tokens are set (required by compose)...")
-    _remote_docker(
+    mcp_tokens_generated = _ensure_remote_mcp_tokens(
         host, user, ssh_password, sudo_prefix, remote_path,
-        _ENSURE_MCP_TOKENS_CMD,
     )
 
     # ------------------------------------------------------------------
@@ -1238,6 +1249,17 @@ def _deploy_docker(args: argparse.Namespace) -> int:
         rc = _remote_docker(
             host, user, ssh_password, sudo_prefix, remote_path,
             _compose_cmd(ha_enabled, f"restart {restart_targets}"),
+        )
+
+    # `docker compose restart` preserves existing container environments. When
+    # newly generated MCP secrets were written to .env during an incremental
+    # deploy, recreate the MCP-bearing containers so api and mcp-gateway-rs
+    # share the new MCP_ADMIN_TOKEN / MCP_SECRETS_KEY immediately.
+    if rc == 0 and mcp_tokens_generated and not full_redeploy and (services_to_rebuild or services_to_restart):
+        print("\nApplying newly generated MCP secrets to containers...")
+        rc = _remote_docker(
+            host, user, ssh_password, sudo_prefix, remote_path,
+            _compose_cmd(ha_enabled, "up -d --no-deps api mcp-gateway-rs mcp-server"),
         )
 
     if failed_builds:

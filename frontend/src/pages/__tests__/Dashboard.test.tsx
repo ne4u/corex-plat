@@ -121,6 +121,28 @@ describe('Dashboard', () => {
     expect(screen.getByText('XDP Guard').parentElement).toHaveTextContent('No xdp-guard status.')
   })
 
+  test('hides MCP health rows and their restart when the MCP gateway sidecar is not deployed', async () => {
+    const base = (await (api.getSystemHealth as any)()).data
+    ;(api.getSystemHealth as any).mockImplementationOnce(() =>
+      Promise.resolve({
+        data: {
+          ...base,
+          mcp: {
+            enabled: false,
+            gateway: { available: false, error: null },
+            servers: { total: 0, healthy: 0, unhealthy: 0, unknown: 0 },
+          },
+        },
+      }),
+    )
+    renderDashboard()
+    await waitFor(() => expect(screen.getByText('Vector')).toBeInTheDocument())
+    expect(screen.queryByText('MCP Gateway')).not.toBeInTheDocument()
+    expect(screen.queryByText('MCP Servers')).not.toBeInTheDocument()
+    expect(screen.queryByText('HTTP 403')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Restart unhealthy/i })).not.toBeInTheDocument()
+  })
+
   test('shows the first-site checklist when no site is configured', async () => {
     renderDashboard()
     await waitFor(() => expect(screen.getByText('Set up your first site')).toBeInTheDocument())

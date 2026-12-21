@@ -27,7 +27,12 @@ const RESTARTABLE_ROWS: { service: string; labelKey: string; isOk: (h: any) => b
   { service: 'valkey', labelKey: 'pages:dashboard.healthChecks.valkeyRedis', isOk: (h) => !!h.valkey?.available },
   { service: 'vector', labelKey: 'pages:dashboard.healthChecks.vector', isOk: (h) => !!h.vector?.running },
   { service: 'policy-agent', labelKey: 'pages:dashboard.healthChecks.policyAgent', isOk: (h) => !!h.policy_agent?.available },
-  { service: 'mcp-gateway-rs', labelKey: 'pages:dashboard.healthChecks.mcpGateway', isOk: (h) => !!h.mcp?.gateway?.available },
+  {
+    service: 'mcp-gateway-rs',
+    labelKey: 'pages:dashboard.healthChecks.mcpGateway',
+    isOk: (h) => !!h.mcp?.gateway?.available,
+    visible: (h) => h.mcp?.enabled !== false,
+  },
   // Opt-in sidecar: only shown (and only restarted in bulk) once XDP is enabled.
   {
     service: 'xdp-guard',
@@ -199,6 +204,8 @@ export default function Dashboard() {
     }
   }
 
+  // Older backends omit `enabled`; treat that as on so the rows still show.
+  const mcpEnabled = health?.mcp?.enabled !== false
   const unhealthyServices = health
     ? RESTARTABLE_ROWS.filter((row) => (row.visible ? row.visible(health) : true) && !row.isOk(health))
     : []
@@ -512,15 +519,17 @@ export default function Dashboard() {
                   restarting={restarting['policy-agent']}
                   restartLabel={t('pages:dashboard.healthChecks.restart')}
                 />
-                <HealthRow
-                  label={t('pages:dashboard.healthChecks.mcpGateway')}
-                  ok={health.mcp?.gateway?.available}
-                  okText={t('pages:dashboard.healthChecks.available')}
-                  failText={health.mcp?.gateway?.error || t('pages:dashboard.healthChecks.notAvailable')}
-                  onRestart={() => restartSvc('mcp-gateway-rs', t('pages:dashboard.healthChecks.mcpGateway'))}
-                  restarting={restarting['mcp-gateway-rs']}
-                  restartLabel={t('pages:dashboard.healthChecks.restart')}
-                />
+                {mcpEnabled && (
+                  <HealthRow
+                    label={t('pages:dashboard.healthChecks.mcpGateway')}
+                    ok={health.mcp?.gateway?.available}
+                    okText={t('pages:dashboard.healthChecks.available')}
+                    failText={health.mcp?.gateway?.error || t('pages:dashboard.healthChecks.notAvailable')}
+                    onRestart={() => restartSvc('mcp-gateway-rs', t('pages:dashboard.healthChecks.mcpGateway'))}
+                    restarting={restarting['mcp-gateway-rs']}
+                    restartLabel={t('pages:dashboard.healthChecks.restart')}
+                  />
+                )}
                 {health.xdp?.enabled && (
                   <HealthRow
                     label={t('pages:dashboard.healthChecks.xdpGuard')}
@@ -532,6 +541,7 @@ export default function Dashboard() {
                     restartLabel={t('pages:dashboard.healthChecks.restart')}
                   />
                 )}
+                {mcpEnabled && (
                 <div className="col-span-3 grid grid-cols-subgrid items-center py-1">
                   <span className="text-sm text-secondary-foreground">{t('pages:dashboard.healthChecks.mcpServers')}</span>
                   {!health.mcp?.servers || health.mcp.servers.total === 0 ? (
@@ -553,6 +563,7 @@ export default function Dashboard() {
                   )}
                   <span className="w-6 h-6" aria-hidden="true" />
                 </div>
+                )}
               </div>
               <div className="pt-2 border-t border-border">
                 <p className="text-xs text-muted-foreground mb-2">{t('pages:dashboard.healthChecks.geoipDatabases')}</p>

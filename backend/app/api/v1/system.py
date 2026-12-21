@@ -185,7 +185,18 @@ def _mcp_health(db: Session) -> dict[str, Any]:
     from .mcp import _read_server_health_from_valkey
 
     st = _get_settings()
-    url = f"http://{st.MCP_GATEWAY_RS_INTERNAL_HOST}:{st.MCP_GATEWAY_RS_INTERNAL_PORT}/status"
+    host = (st.MCP_GATEWAY_RS_INTERNAL_HOST or "").strip()
+    # When no internal gateway host is configured (e.g. Helm chart with
+    # mcpGateway.enabled=false where the sidecar is not deployed), report the
+    # subsystem as disabled instead of probing a bogus URL.
+    if not host:
+        return {
+            "enabled": False,
+            "gateway": {"available": False, "error": None},
+            "servers": {"total": 0, "healthy": 0, "unhealthy": 0, "unknown": 0},
+        }
+
+    url = f"http://{host}:{st.MCP_GATEWAY_RS_INTERNAL_PORT}/status"
 
     gateway_ok = False
     gateway_error: str | None = None
@@ -216,6 +227,7 @@ def _mcp_health(db: Session) -> dict[str, Any]:
         pass
 
     return {
+        "enabled": True,
         "gateway": {"available": gateway_ok, "error": gateway_error},
         "servers": {"total": total, "healthy": healthy, "unhealthy": unhealthy, "unknown": unknown},
     }

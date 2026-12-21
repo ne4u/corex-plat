@@ -209,3 +209,41 @@ class TestSwarmBuildContexts:
         ci = self._ci_images()
         for key, dockerfile, ctx in rows:
             assert (ctx, dockerfile) == ci[key], key
+
+
+class TestEnsureMcpTokens:
+    """Verify remote MCP secret bootstrap populates all compose-required keys."""
+
+    def test_ensure_mcp_tokens_populates_blank_env_example_keys(self, deploy_module, tmp_path):
+        import subprocess
+
+        repo_root = Path(__file__).resolve().parents[2]
+        env_file = tmp_path / ".env"
+        env_file.write_text((repo_root / ".env.example").read_text())
+
+        res = subprocess.run(
+            ["bash", "-c", deploy_module._ENSURE_MCP_TOKENS_CMD],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert "Generated missing MCP secrets in .env" in res.stdout
+
+        kv = dict(
+            line.split("=", 1)
+            for line in env_file.read_text().splitlines()
+            if "=" in line and not line.startswith("#")
+        )
+        for key in ("COREX_MCP_TOKEN", "MCP_SERVICE_TOKEN", "MCP_SECRETS_KEY", "MCP_ADMIN_TOKEN"):
+            assert kv.get(key, "").strip(), f"{key} must be populated"
+
+        # Second run is idempotent and reports no modifications.
+        res2 = subprocess.run(
+            ["bash", "-c", deploy_module._ENSURE_MCP_TOKENS_CMD],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert "MCP secrets already present in .env" in res2.stdout
