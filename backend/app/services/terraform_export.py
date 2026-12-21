@@ -431,8 +431,8 @@ KEEPALIVED_KEYS: list[str] = [
     "keepalived_preempt",
     "keepalived_track_script",
 ]
-# keepalived secrets travel in the ha_config_secrets map (dev.secrets.tfvars),
-# never inside ha_config (dev.tfvars).
+# keepalived secrets travel in the ha_config_secrets map (dev.secrets.tfvars,
+# commented-out placeholders), never inside ha_config (dev.tfvars).
 KEEPALIVED_SECRET_KEYS: list[str] = [k for k in KEEPALIVED_KEYS if k in SECRET_SETTING_KEYS]
 API_ARMOR_SETTING_KEYS: list[str] = [
     "api_armor_enabled",
@@ -1358,6 +1358,22 @@ class TerraformExporter:
         mod.add_variable(var_name, hcl_type, description, "{}", sensitive=True)
         self.always_secret_vars[var_name] = (hcl_type, description, mod.name)
         self.secret_var_placeholders[var_name] = placeholder_lines
+
+    def _add_singleton_secret_var(self, mod: Module, var_name: str, description: str) -> None:
+        """Declare a singleton's secret map with commented placeholders.
+
+        The stored secrets are not exported, and an unset key sends null, which
+        the API treats as "keep the current value". A live "change-me" here
+        would overwrite the real secret on the first apply.
+        """
+        keys = self._singleton_secret_keys.get(var_name, [])
+        placeholder = [
+            f"{var_name} = {{",
+            "  # Not exported; the current values are kept. Uncomment to change them:",
+            *(f'  # {_hcl_string(k)} = "change-me"' for k in keys),
+            "}",
+        ]
+        self._add_always_secret_var(mod, var_name, "map(string)", description, placeholder)
 
     def _api_key_entry_placeholders(self, api_key_lists) -> list[str]:
         """Commented dev.secrets.tfvars lines for api_key_list_entries."""
@@ -3168,10 +3184,13 @@ class TerraformExporter:
             k: _coerce_setting_value(k, v) for k in CAPTCHA_NONSECRET_KEYS if (v := get_setting(db, k)) is not None
         }
         captcha_secrets = {k: v for k in CAPTCHA_SECRET_KEYS if (v := get_setting(db, k)) is not None}
+        # Secret keys that are not inlined only get commented placeholders in
+        # dev.secrets.tfvars (see _singleton_secret_placeholder).
+        self._singleton_secret_keys: dict[str, list[str]] = {}
         if inline:
             captcha.update(captcha_secrets)
         elif captcha_secrets:
-            out["captcha_secrets"] = {k: "change-me" for k in captcha_secrets}
+            self._singleton_secret_keys["captcha_secrets"] = sorted(captcha_secrets)
         if captcha:
             out["captcha_settings"] = captcha
 
@@ -3190,13 +3209,13 @@ class TerraformExporter:
             if v is not None:
                 ha[k] = _coerce_setting_value(k, v)
         keepalived: dict[str, Any] = {}
-        ha_secrets: dict[str, str] = {}
+        ha_secrets: list[str] = []
         for k in KEEPALIVED_KEYS:
             v = get_setting(db, k)
             if v is None:
                 continue
             if k in KEEPALIVED_SECRET_KEYS and not inline:
-                ha_secrets[k] = "change-me"
+                ha_secrets.append(k)
             else:
                 keepalived[k.removeprefix("keepalived_")] = _coerce_setting_value(k, v)
         if keepalived:
@@ -3204,7 +3223,7 @@ class TerraformExporter:
         if ha:
             out["ha_config"] = ha
         if ha_secrets:
-            out["ha_config_secrets"] = ha_secrets
+            self._singleton_secret_keys["ha_config_secrets"] = ha_secrets
 
         # API Armor — backend IDs are exported as backend names.
         api_armor = {}
@@ -3252,7 +3271,7 @@ class TerraformExporter:
         # the captcha_secrets map (dev.secrets.tfvars).
         captcha = data.get("captcha_settings", {})
         if not inline:
-            self._add_secret_map_var(
+            self._add_singleton_secret_var(
                 mod, "captcha_secrets", "Captcha secret keys (cap_secret, recaptcha_secret, turnstile_secret)"
             )
         if captcha:
@@ -3281,9 +3300,9 @@ class TerraformExporter:
         # HA config — singleton with flat attributes + nested keepalived object.
         # keepalived secrets come from ha_config_secrets (dev.secrets.tfvars).
         ha = data.get("ha_config", {})
-        has_ha_secrets = "ha_config_secrets" in data
+        has_ha_secrets = "ha_config_secrets" in self._singleton_secret_keys
         if has_ha_secrets:
-            self._add_secret_map_var(mod, "ha_config_secrets", "HA secrets (keepalived_auth_password)")
+            self._add_singleton_secret_var(mod, "ha_config_secrets", "HA secrets (keepalived_auth_password)")
         if ha or has_ha_secrets:
             mod.add_section("HA Configuration")
             ha_lines = ['resource "corex_ha_config" "this" {']
@@ -3782,6 +3801,8 @@ commented-out placeholders. Uncomment and fill in only the ones you need:
 - `api_key_list_entries` — API keys are stored hashed. Supply raw keys for lists
   Terraform creates; after creation Terraform leaves entries alone.
 - `settings_secrets` — secret settings such as CrowdSec API keys.
+- `captcha_secrets`, `ha_config_secrets` — CAPTCHA secrets and the keepalived
+  password. Left unset, coreX keeps its current values.
 
 Per-instance secrets (Policy Agent debug token, Beacon Trust signing key, cookie
 secrets) are generated by each coreX instance and are never exported.

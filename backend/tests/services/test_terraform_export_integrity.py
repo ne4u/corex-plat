@@ -148,6 +148,25 @@ class TestSecretSettings:
         assert '"crowdsec_api_key" = "LAPI-KEY-123"' in tv
         assert "enc:" not in tv
 
+    def test_singleton_secret_placeholders_are_commented(self, db):
+        """An unedited secrets file must not overwrite live captcha or keepalived secrets."""
+        db.add(Setting(key="captcha_provider", value="turnstile"))
+        db.add(Setting(key="turnstile_secret", value="REAL-TURNSTILE"))
+        db.add(Setting(key="ha_enabled", value="true"))
+        db.add(Setting(key="keepalived_auth_password", value="REAL-VRRP"))
+        db.commit()
+        zf = _export(db)
+        secrets = _read(zf, "environments/dev.secrets.tfvars")
+        for key in ("turnstile_secret", "keepalived_auth_password"):
+            assert f'  # "{key}" = "change-me"' in secrets
+            assert f'\n  "{key}" = ' not in secrets, f"{key} has a live placeholder"
+        text = _all_text(zf)
+        assert "REAL-TURNSTILE" not in text and "REAL-VRRP" not in text
+        root_vars = _read(zf, "variables.tf")
+        for var in ("captcha_secrets", "ha_config_secrets"):
+            decl = root_vars[root_vars.index(f'variable "{var}"') :].split("\n}\n", 1)[0]
+            assert "default     = {}" in decl and "sensitive   = true" in decl, var
+
     def test_client_hash_settings_exported(self, db):
         db.add(Setting(key="page_protect_client_hash_enabled", value="true"))
         db.add(Setting(key="page_protect_client_hash_sample_percent", value="25"))

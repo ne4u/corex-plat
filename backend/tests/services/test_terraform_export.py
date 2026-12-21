@@ -1164,7 +1164,9 @@ class TestSecretPlaceholderFormat:
         zf = _export(db)  # all flags off
         tv = _tfvars(zf)
         secrets = _read(zf, "environments/dev.secrets.tfvars")
-        assert '"keepalived_auth_password" = "change-me"' in secrets
+        # Commented out: an unedited file must not overwrite the live password.
+        assert '  # "keepalived_auth_password" = "change-me"' in secrets
+        assert '\n  "keepalived_auth_password" = ' not in secrets
         # A placeholder in the committable file would overwrite the real password on apply.
         assert "auth_password" not in tv
         assert "SECRET_HA_PASSWORD" not in tv
