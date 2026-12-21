@@ -31,7 +31,7 @@ from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.orm import Session
 
 from ..core.config import get_settings
-from ..models.api_armor import ApiKeyList, ApiKeyListEntry, ApiSchema, AuthPolicy, OpenApiSpec
+from ..models.api_armor import ApiKeyList, ApiKeyListEntry, AuthPolicy, OpenApiSpec
 from ..models.auth import Setting, User
 from ..models.cache import CacheConfig, CacheRule
 from ..models.logging import CustomErrorPage, VectorSink
@@ -72,6 +72,7 @@ from ..models.waf import WafException, WafRule
 from ..services.page_protect import get_page_protect_settings
 from ..services.settings import get_maxmind_license_key, get_setting
 from .provider_schema import get_computed_fields, get_provider_field_names
+from .secret_settings import INSTANCE_SECRET_SETTING_KEYS, SECRET_SETTING_KEYS, is_secret_setting
 
 # ─── Configuration ──────────────────────────────────────────────────────────
 
@@ -387,13 +388,81 @@ SECRET_CATEGORIES: dict[str, str] = {
     "mcp_servers": "system_secrets",
 }
 
-# Setting keys that are sensitive.
-SENSITIVE_SETTING_KEYS: set[str] = {
-    "maxmind_license_key",
-    "recaptcha_secret",
-    "cap_secret",
-    "turnstile_secret",
+# Setting keys that are sensitive (shared with the backup exporter).
+SENSITIVE_SETTING_KEYS: set[str] = set(SECRET_SETTING_KEYS)
+
+# ─── Singleton setting groups ───────────────────────────────────────────────
+# Each singleton resource is backed by a group of setting keys. These lists
+# are the single source of truth: the module builder, the tfvars builder and
+# SKIP_SETTING_KEYS all derive from them.
+CAPTCHA_NONSECRET_KEYS: list[str] = [
+    "captcha_provider",
+    "captcha_valid_seconds",
+    "cap_site_key",
+    "recaptcha_site_key",
+    "turnstile_site_key",
+    "challenge_url",
+    "proxy_path",
+]
+CAPTCHA_SECRET_KEYS: list[str] = ["cap_secret", "recaptcha_secret", "turnstile_secret"]
+HA_CONFIG_KEYS: list[str] = [
+    "ha_enabled",
+    "ha_topology",
+    "haproxy_ha_replicas",
+    "valkey_ha_replicas",
+    "agent_ha_replicas",
+    "haproxy_instances",
+    "haproxy_peer_port",
+    "valkey_sentinel_enabled",
+    "valkey_sentinel_hosts",
+    "valkey_sentinel_service",
+]
+KEEPALIVED_KEYS: list[str] = [
+    "keepalived_vip",
+    "keepalived_virtual_router_id",
+    "keepalived_priority",
+    "keepalived_interface",
     "keepalived_auth_password",
+    "keepalived_peer_addresses",
+    "keepalived_advert_int",
+    "keepalived_preempt",
+    "keepalived_track_script",
+]
+# keepalived secrets travel in the ha_config_secrets map (dev.secrets.tfvars),
+# never inside ha_config (dev.tfvars).
+KEEPALIVED_SECRET_KEYS: list[str] = [k for k in KEEPALIVED_KEYS if k in SECRET_SETTING_KEYS]
+API_ARMOR_SETTING_KEYS: list[str] = [
+    "api_armor_enabled",
+    "api_armor_max_body_bytes",
+    "api_armor_module_enabled",
+    "api_armor_schema_learning_enabled",
+    "api_armor_profiling_learning_enabled",
+    "api_armor_profile_retention_days",
+    "api_armor_scope",
+    "api_armor_backend_ids",
+    "api_armor_path_patterns",
+]
+# corex_page_protect_settings attributes, in emission order.
+PAGE_PROTECT_SETTING_FIELDS: list[str] = [
+    "monitoring_enabled",
+    "change_detection_enabled",
+    "change_detection_interval_hours",
+    "report_retention_days",
+    "report_path",
+    "beacon_injection_enabled",
+    "beacon_trust_enabled",
+    "beacon_paths",
+    "beacon_content_types",
+    "beacon_patterns",
+    "backend_ids",
+    "auto_prune_stale_days",
+]
+
+# Generic settings whose value is a JSON list of row IDs. Raw IDs differ per
+# instance, so they are exported as names (setting_refs) and resolved back to
+# IDs at apply time. Maps setting key → name-map/collection key.
+SETTING_ID_REFS: dict[str, str] = {
+    "leak_watch_listener_ids": "listeners",
 }
 
 # Setting keys that are runtime/internal and should be skipped.
@@ -404,9 +473,10 @@ SKIP_SETTING_KEYS: set[str] = {
     "rule_set_download_poll_last_run_at",  # runtime state
     "auto_renew_last_run_at",  # runtime state
     "security_list_feeds_poll_last_run_at",  # runtime state
-    # Auto-generated secrets/tokens (regenerated on first boot, not user config)
-    "captcha_cookie_secret",
-    "pp_hasher_bypass_token",
+    # Per-instance secrets/tokens (generated on first use, not user config)
+    *INSTANCE_SECRET_SETTING_KEYS,
+    # Exported as setting_refs (ID lists resolved to names)
+    *SETTING_ID_REFS,
     "page_protect_monitoring_enabled",
     "page_protect_change_detection_enabled",
     "page_protect_change_detection_interval_hours",
@@ -423,11 +493,6 @@ SKIP_SETTING_KEYS: set[str] = {
     "page_protect_beacon_path_patterns",
     "page_protect_beacon_backend_ids",
     "page_protect_auto_prune_stale_days",
-    "page_protect_client_hash_enabled",
-    "page_protect_client_hash_sample_percent",
-    "page_protect_client_upload_max_bytes",
-    "page_protect_client_min_reporters",
-    "page_protect_client_tickets_per_ip_per_hour",
     # Runtime state: auto-disabled rule IDs (set when ja4/req_fp toggled off)
     "ja4_auto_disabled_rule_ids",
     "ja4_risk_auto_disabled_rule_ids",
@@ -443,51 +508,17 @@ SKIP_SETTING_KEYS: set[str] = {
     "api_armor_schema_learn_interval",
     # Runtime state: CRS version auto-set by downloader (crs_pinned_version is user-configurable)
     "crs_active_version",
-    # API Armor settings (exported as corex_api_armor_settings singleton)
-    "api_armor_enabled",
-    "api_armor_max_body_bytes",
-    "api_armor_module_enabled",
     # Vector log pipeline sources (exported as corex_vector_sources singleton)
     "vector_sources",
-    "api_armor_schema_learning_enabled",
-    "api_armor_profiling_learning_enabled",
-    "api_armor_profile_retention_days",
-    "api_armor_scope",
-    "api_armor_backend_ids",
-    "api_armor_path_patterns",
-    # Captcha settings (exported as corex_captcha_settings singleton)
-    "captcha_provider",
-    "captcha_valid_seconds",
-    "cap_site_key",
-    "cap_secret",
-    "recaptcha_site_key",
-    "recaptcha_secret",
-    "recaptcha_version",
-    "recaptcha_min_score",
-    "turnstile_site_key",
-    "turnstile_secret",
-    # MaxMind license key (exported as corex_maxmind_license_key singleton)
+    # Singleton groups (exported as corex_api_armor_settings, corex_captcha_settings,
+    # corex_ha_config and corex_maxmind_license_key). Keys a singleton does not
+    # carry (e.g. recaptcha_version) stay exportable as generic settings.
+    *API_ARMOR_SETTING_KEYS,
+    *CAPTCHA_NONSECRET_KEYS,
+    *CAPTCHA_SECRET_KEYS,
     "maxmind_license_key",
-    # HA config (exported as corex_ha_config singleton)
-    "ha_enabled",
-    "ha_topology",
-    "haproxy_ha_replicas",
-    "valkey_ha_replicas",
-    "agent_ha_replicas",
-    "haproxy_instances",
-    "haproxy_peer_port",
-    "keepalived_vip",
-    "keepalived_virtual_router_id",
-    "keepalived_priority",
-    "keepalived_interface",
-    "keepalived_auth_password",
-    "keepalived_peer_addresses",
-    "keepalived_advert_int",
-    "keepalived_preempt",
-    "keepalived_track_script",
-    "valkey_sentinel_enabled",
-    "valkey_sentinel_hosts",
-    "valkey_sentinel_service",
+    *HA_CONFIG_KEYS,
+    *KEEPALIVED_KEYS,
     # SSL Labs settings (exported as corex_ssl_labs_settings singleton per cert)
     "ssllabs_max_scans_per_host",
     # MCP alert config (exported as corex_mcp_alert_config singleton)
@@ -511,6 +542,157 @@ EXCLUDED_TABLES: set[str] = {
     "cache_metric_snapshots",
     "user_preferences",
     "api_profiles",
+    # API discovery inventory and posture findings (observed traffic)
+    "api_endpoints",
+    "api_findings",
+    # Page Protect inventory/analysis state (observed scripts, hashes, AI verdicts)
+    "page_protect_script_variants",
+    "page_protect_script_analyses",
+    "page_protect_hash_observations",
+    "page_protect_asset_contents",
+    # AI chat: one-time confirmation nonces, and per-user/org provider keys
+    # (encrypted with an instance-local key; re-enter keys on the target)
+    "ai_confirm_uses",
+    "ai_credentials",
+}
+
+# Configuration the provider cannot express yet. Listed explicitly (instead of
+# being dropped silently by the schema filter) so the export README can name
+# them and the drift test fails when a new table or column appears that is
+# neither exported nor acknowledged here. Remove an entry once the provider
+# grows support and the schema JSON is regenerated.
+AWAITING_PROVIDER_SUPPORT_TABLES: dict[str, str] = {
+    "verified_bots": "Bot management: verified bots",
+    "waf_vpatch_states": "WAF: CVE virtual-patch pack enablement",
+    "page_protect_exclusions": "Page Protect: script exclusions",
+    "page_protect_domain_rules": "Page Protect: domain trust rules",
+    "api_schemas": "API Armor: manual/learned API schemas (no corex_api_armor_api_schema resource)",
+}
+AWAITING_PROVIDER_SUPPORT_COLUMNS: dict[str, set[str]] = {
+    "certificate": {"extra_domains"},
+    "fcgi_app": {"index_file", "log_stderr_enabled", "log_stderr_target"},
+    "backend": {
+        "upstream_tls_enabled",
+        "upstream_tls_verify",
+        "upstream_tls_ca_certificate_id",
+        "upstream_tls_sni",
+        "upstream_tls_client_certificate_id",
+        "upstream_tls_ciphers",
+        "upstream_tls_alpn",
+    },
+    "listener": {"cipher_suite_id"},
+    "rate_limit": {
+        "api_armor_scoped",
+        "enabled",
+        "log",
+        "match_status_code",
+        "method",
+        "no_log",
+        "path_pattern",
+        "priority",
+        "rate_header",
+        "response_code",
+        "url_path",
+        "user_agent",
+        "waf_block_duration",
+        "waf_event_threshold",
+        "waf_window_seconds",
+    },
+    "response_header": {"name"},
+    "request_header": {"name"},
+    "redirect": {"error_page_id", "error_page_query"},
+    "response_transform": {
+        "content_types",
+        "detector",
+        "detokenize_query",
+        "encrypt_key_env",
+        "inject_position",
+        "inject_string",
+        "mask_mode",
+        "max_body_size",
+        "token_mode",
+        "token_prefix",
+        "token_ttl",
+    },
+    "security_rule": {"challenge_mode"},
+    "waf_rule": {"priority"},
+    "waf_exception": {"priority"},
+}
+# Columns the schema filter drops on purpose (runtime state, or config with
+# no provider resource by design). Kept separate from the list above so it is
+# clear which gaps are deliberate.
+INTENTIONALLY_UNEXPORTED_COLUMNS: dict[str, set[str]] = {
+    # Threat-feed catalog subscriptions are not exported (see _exported_feeds);
+    # the rest is fetch bookkeeping.
+    "dynamic_feed": {
+        "catalog_id",
+        "catalog_version",
+        "parser",
+        "extra_urls",
+        "max_shrink_pct",
+        "etag",
+        "last_modified",
+        "last_attempt_at",
+        "next_attempt_at",
+        "consecutive_failures",
+    },
+    # Observed-inventory state on manually added scripts
+    "page_protect_script": {
+        "url_key",
+        "variant_count",
+        "last_variant_at",
+        "backend_names",
+        "client_keys",
+        "client_hash",
+        "client_hash_at",
+        "client_hash_mismatch",
+    },
+}
+
+# Collection/singleton variables each module receives from the root module.
+# Shared by the root variables.tf and main.tf generators. Secret variables are
+# wired separately (see _wire_module_secret_vars / always_secret_vars).
+MODULE_COLLECTIONS: dict[str, list[str]] = {
+    "ssl": ["certificates", "cipher_suites", "ssl_labs_settings"],
+    "routing": ["fcgi_apps", "backends", "servers", "listeners", "backend_rules"],
+    "traffic": [
+        "error_pages",
+        "rate_limits",
+        "response_headers",
+        "request_headers",
+        "redirects",
+        "rewrites",
+        "response_transforms",
+    ],
+    "security-lists": [
+        "network_lists",
+        "asn_lists",
+        "geo_lists",
+        "ja4_lists",
+        "pattern_lists",
+        "dynamic_feeds",
+    ],
+    "security-rules": ["security_rules"],
+    "waf": ["waf_rules", "waf_exceptions"],
+    "cache": ["cache_configs"],
+    "observability": ["vector_sinks", "vector_sources"],
+    "page-protect": ["page_protect_policies", "page_protect_scripts", "page_protect_settings"],
+    "api-armor": ["api_armor_settings", "auth_policies", "api_key_lists", "openapi_specs"],
+    "risk-scoring": ["risk_rulesets", "risk_rules"],
+    "management": ["users", "settings", "setting_refs", "haproxy_global_options", "captcha_settings", "ha_config"],
+    "mcp-gateway": [
+        "mcp_teams",
+        "mcp_team_members",
+        "mcp_servers",
+        "mcp_server_replicas",
+        "mcp_identities",
+        "mcp_policies",
+        "mcp_dlp_rules",
+        "mcp_guardrails",
+        "mcp_skills",
+        "mcp_skill_versions",
+        "mcp_alert_config",
+    ],
 }
 
 # Singleton setting keys that the provider expects as bool/int/list (not string).
@@ -688,6 +870,37 @@ def _hcl_value(val: Any, allow_heredoc: bool = True) -> str:
     if isinstance(val, dict):
         return _hcl_map(val)
     return _hcl_string(str(val), allow_heredoc=allow_heredoc)
+
+
+def _append_to_block(block: str, lines: list[str]) -> str:
+    """Insert lines just before a resource block's final closing brace.
+
+    Unlike str.replace("}", ...), braces inside the block (for expressions,
+    object literals, nested blocks) are left alone.
+    """
+    head, sep, tail = block.rpartition("}")
+    if not sep:
+        raise ValueError("block has no closing brace")
+    return head + "\n".join(lines) + "\n}" + tail
+
+
+def _unique_keys(rows, key_fn: Callable[[Any], str]) -> dict[int, str]:
+    """Map row.id → sanitized Terraform key, disambiguating collisions.
+
+    Sanitizing lowercases and folds punctuation to "_", so distinct names such
+    as "API-Partners" and "api_partners" would collide and one row would
+    silently overwrite the other. The first row (lowest id) keeps the plain
+    key; later ones get an "_<id>" suffix.
+    """
+    mapping: dict[int, str] = {}
+    used: set[str] = set()
+    for row in sorted(rows, key=lambda r: r.id):
+        key = _sanitize_name(str(key_fn(row)))
+        if key in used:
+            key = f"{key}_{row.id}"
+        used.add(key)
+        mapping[row.id] = key
+    return mapping
 
 
 def _format_resource_block(resource_type: str, name: str, attributes: list[tuple[str, str]], indent: str = "  ") -> str:
@@ -1027,6 +1240,15 @@ class TerraformExporter:
         self.extra_files: dict[str, str] = {}
         # Typed variable schemas: var_name → HCL type string (e.g. map(object({...})))
         self.collection_types: dict[str, str] = {}
+        # Sensitive variables declared in every export, whatever the secret
+        # flags (values that can never be exported, e.g. hashed API keys).
+        # var_name → (hcl_type, description, module_name)
+        self.always_secret_vars: dict[str, tuple[str, str, str]] = {}
+        # var_name → lines written to dev.secrets.tfvars / tfvars.example
+        # in place of generated placeholders (commented out, so an unedited
+        # file never overwrites live secrets).
+        self.secret_var_placeholders: dict[str, list[str]] = {}
+        self._tfvars_cache: dict[str, Any] | None = None
 
     def _should_inline_secret(self, table_name: str, field_name: str = None) -> bool:
         """Decide whether sensitive fields for a table should be inlined or var placeholders.
@@ -1075,12 +1297,12 @@ class TerraformExporter:
         return attrs
 
     def _register_names(self, resource_key: str, rows, name_col: str = "name"):
-        """Build a map of id → sanitized_name for a set of rows."""
-        mapping = {}
-        for row in rows:
-            name = getattr(row, name_col, None) or f"id_{row.id}"
-            mapping[row.id] = _sanitize_name(str(name))
-        self.name_maps[resource_key] = mapping
+        """Build a map of id → sanitized (collision-free) name for a set of rows."""
+        self.name_maps[resource_key] = _unique_keys(rows, lambda r: getattr(r, name_col, None) or f"id_{r.id}")
+
+    def _key(self, map_key: str, row, fallback: str) -> str:
+        """Terraform map key for a row: its registered name, else `fallback` sanitized."""
+        return self.name_maps.get(map_key, {}).get(row.id) or _sanitize_name(fallback)
 
     def _add_secret_map_var(
         self, mod: Module, var_name: str, description: str, name_map_key: str = None, var_type: str = None
@@ -1116,6 +1338,44 @@ class TerraformExporter:
         if var_name not in self.secret_vars:
             self.secret_vars[var_name] = description
             self.secret_var_types[var_name] = "string"
+
+    def _add_always_secret_var(
+        self,
+        mod: Module,
+        var_name: str,
+        hcl_type: str,
+        description: str,
+        placeholder_lines: list[str],
+    ) -> None:
+        """Declare a sensitive map variable in the module and root, in every export.
+
+        Its value only ever comes from dev.secrets.tfvars, where
+        placeholder_lines (commented out) show what to fill in.
+        """
+        mod.add_variable(var_name, hcl_type, description, "{}", sensitive=True)
+        self.always_secret_vars[var_name] = (hcl_type, description, mod.name)
+        self.secret_var_placeholders[var_name] = placeholder_lines
+
+    def _api_key_entry_placeholders(self, api_key_lists) -> list[str]:
+        """Commented dev.secrets.tfvars lines for api_key_list_entries."""
+        notes_by_list: dict[int, list[str]] = {}
+        for ent in self._query_all(ApiKeyListEntry):
+            notes_by_list.setdefault(ent.list_id, []).append(ent.note or "")
+        lines = [
+            "api_key_list_entries = {",
+            "  # Stored API keys are hashed and cannot be exported. When Terraform",
+            "  # creates a list on a new instance, supply its raw keys here; after",
+            "  # creation Terraform leaves entries alone (lifecycle.ignore_changes).",
+        ]
+        for lst in api_key_lists:
+            key = self._key("api_key_lists", lst, lst.name)
+            items = ", ".join(
+                f"{{ value = {_hcl_string('<api-key>')}, note = {_hcl_string(note, allow_heredoc=False)} }}"
+                for note in notes_by_list.get(lst.id, [])
+            )
+            lines.append(f"  # {_hcl_string(key)} = [{items}]")
+        lines.append("}")
+        return lines
 
     def _query_all(self, model_cls) -> list:
         return self.db.query(model_cls).order_by(model_cls.id).all()
@@ -1313,11 +1573,7 @@ class TerraformExporter:
         # Register names - use name_fn if provided, else name_attr.
         # Always register (even when empty) so name_maps has an entry.
         if name_fn:
-            mapping = {}
-            for row in rows:
-                key = _sanitize_name(str(name_fn(row)))
-                mapping[row.id] = key
-            self.name_maps[var_name] = mapping
+            self.name_maps[var_name] = _unique_keys(rows, name_fn)
         else:
             self._register_names(var_name, rows, name_attr)
 
@@ -1422,7 +1678,13 @@ class TerraformExporter:
         data = {}
         for row in rows:
             row_dict = _row_to_dict(row)
-            if name_fn:
+            # Prefer the key the module builder registered for this row so
+            # tfvars keys, FK references and import addresses always agree
+            # (including collision suffixes).
+            registered = self.name_maps.get(var_name, {}).get(row.id)
+            if registered:
+                key = registered
+            elif name_fn:
                 key = str(name_fn(row))
             else:
                 key = _sanitize_name(str(getattr(row, name_attr)))
@@ -1480,7 +1742,7 @@ class TerraformExporter:
         sink_data: dict[str, Any] = {}
         secrets_data: dict[str, Any] = {}
         for row in self._query_all(VectorSink):
-            key = _sanitize_name(str(row.name))
+            key = self._key("vector_sinks", row, str(row.name))
             options = dict(row.options or {})
 
             secret_opts: dict[str, str] = {}
@@ -1745,7 +2007,7 @@ class TerraformExporter:
             for cert in certs:
                 if cert.provider != "custom":
                     continue
-                cert_slug = _sanitize_name(cert.name)
+                cert_slug = self._key("certificates", cert, cert.name)
                 if self.include_certs:
                     if cert.cert_path:
                         pem = self._read_file(cert.cert_path)
@@ -1812,7 +2074,7 @@ class TerraformExporter:
             ]
             # Insert before the closing brace of the last block
             last_block = mod.blocks[-1]
-            mod.blocks[-1] = last_block.replace("}", "\n".join(pem_lines) + "\n}")
+            mod.blocks[-1] = _append_to_block(last_block, pem_lines)
             mod.add_map_output("certificate_ids", "certificate", "Map of certificate name to ID")
 
         # Cipher suites - tls_options is a list in the provider but a string in the DB
@@ -1833,7 +2095,7 @@ class TerraformExporter:
         max_scans = get_max_scans_per_host(self.db)
         ssl_labs_data = {}
         for cert in certs:
-            cert_slug = _sanitize_name(cert.name)
+            cert_slug = self._key("certificates", cert, cert.name)
             ssl_labs_data[cert_slug] = {
                 "max_scans_per_host": max_scans,
             }
@@ -1917,7 +2179,7 @@ class TerraformExporter:
                 "  content = var.error_page_contents[each.key]",
             ]
             last_block = mod.blocks[-1]
-            mod.blocks[-1] = last_block.replace("}", "\n".join(content_lines) + "\n}")
+            mod.blocks[-1] = _append_to_block(last_block, content_lines)
 
         # Rate limits - listener_id cross-module FK (nullable)
         self._add_for_each_collection(
@@ -2048,7 +2310,7 @@ class TerraformExporter:
                 "  }",
             ]
             last_block = mod.blocks[-1]
-            mod.blocks[-1] = last_block.replace("}", "\n".join(prevent_destroy_lines) + "\n}")
+            mod.blocks[-1] = _append_to_block(last_block, prevent_destroy_lines)
 
         # Backend rules - listener_id and backend_id are same-module FKs
         self._add_for_each_collection(
@@ -2135,7 +2397,7 @@ class TerraformExporter:
                     f"  entries = try(var.{type_key}_list_entries[each.key], [])",
                 ]
                 last_block = mod.blocks[-1]
-                mod.blocks[-1] = last_block.replace("}", "\n".join(entries_lines) + "\n}")
+                mod.blocks[-1] = _append_to_block(last_block, entries_lines)
                 # Exclude feed-managed from .this (they go to .feed_managed below)
                 mod.blocks[-1] = mod.blocks[-1].replace(
                     f"for_each = var.{type_key}_lists",
@@ -2177,7 +2439,7 @@ class TerraformExporter:
             feed_managed_keys = set()
             for lst in lists:
                 if (type_key, lst.id) in feed_managed_list_ids:
-                    feed_managed_keys.add(_sanitize_name(lst.name))
+                    feed_managed_keys.add(self._key(f"{type_key}_lists", lst, lst.name))
 
             # Export entries JSON files only for lists you own (not feed-managed).
             # Feed-managed lists get entries from the feed, not from Terraform.
@@ -2185,7 +2447,7 @@ class TerraformExporter:
                 if (type_key, lst.id) in feed_managed_list_ids:
                     continue  # Feed-managed: skip the snapshot file
                 entries_data = [{"value": ent.value, "note": ent.note} for ent in lst.entries]
-                filename = f"{type_key}_{_sanitize_name(lst.name)}.json"
+                filename = f"{type_key}_{self._key(f'{type_key}_lists', lst, lst.name)}.json"
                 self.extra_files[f"environments/dev/files/security-lists/{filename}"] = json.dumps(
                     entries_data, indent=2
                 )
@@ -2205,7 +2467,7 @@ class TerraformExporter:
                 f"  entries = try(var.{type_key}_list_entries[each.key], [])",
             ]
             last_block = mod.blocks[-1]
-            mod.blocks[-1] = last_block.replace("}", "\n".join(entries_lines) + "\n}")
+            mod.blocks[-1] = _append_to_block(last_block, entries_lines)
 
             # Always split .this vs .feed_managed and always emit the
             # .feed_managed resource block (empty for_each = no instances).
@@ -2432,11 +2694,12 @@ class TerraformExporter:
             )
             # Append provider-only fields not in the DB model (optional, null when unset)
             block = mod.blocks[-1]
-            block = block.replace(
-                "}",
-                "  haproxy_cache_vary = try(each.value.haproxy_cache_vary, null)\n"
-                "  disk_cache_max_size = try(each.value.disk_cache_max_size, null)\n"
-                "}",
+            block = _append_to_block(
+                block,
+                [
+                    "  haproxy_cache_vary = try(each.value.haproxy_cache_vary, null)",
+                    "  disk_cache_max_size = try(each.value.disk_cache_max_size, null)",
+                ],
             )
             mod.blocks[-1] = block
 
@@ -2488,9 +2751,10 @@ class TerraformExporter:
         # they land in *.secrets.tfvars.
         sink_type = (
             "map(object({"
-            " type = string"
-            " source = optional(string)"
-            " options = optional(map(string))"
+            " name = optional(string),"
+            " type = string,"
+            " source = optional(string),"
+            " options = optional(map(string)),"
             " enabled = optional(bool)"
             " }))"
         )
@@ -2520,7 +2784,7 @@ class TerraformExporter:
         mod.blocks.append(
             'resource "corex_vector_sink" "this" {\n'
             "  for_each = var.vector_sinks\n"
-            "  name     = each.key\n"
+            "  name     = try(each.value.name, each.key)\n"
             "  type     = each.value.type\n"
             '  source   = try(each.value.source, "corex")\n'
             "  enabled  = try(each.value.enabled, true)\n"
@@ -2561,82 +2825,41 @@ class TerraformExporter:
         # Page protect settings — singleton with flat attributes
         mod.add_variable("page_protect_settings", "any", "Page protection configuration (singleton)", "{}")
 
-        db = self.db
-        pp_settings = get_page_protect_settings(db)
-        # Map DB setting names to provider field names and coerce types
-        pp_data = {}
-        pp_data["monitoring_enabled"] = pp_settings.get("monitoring_enabled", False)
-        pp_data["change_detection_enabled"] = pp_settings.get("change_detection_enabled", False)
-        pp_data["change_detection_interval_hours"] = pp_settings.get("change_detection_interval_hours", 24)
-        pp_data["report_retention_days"] = pp_settings.get("report_retention_days", 7)
-        pp_data["report_path"] = pp_settings.get("report_path", "")
-        pp_data["beacon_injection_enabled"] = pp_settings.get("beacon_injection_enabled", False)
-        pp_data["beacon_trust_enabled"] = pp_settings.get("beacon_trust_enabled", False)
-        # beacon_path (string) → beacon_paths (list)
-        beacon_path = pp_settings.get("beacon_path", "")
-        pp_data["beacon_paths"] = [beacon_path] if beacon_path else []
-        # beacon_content_types (comma-separated) → list
-        ct = pp_settings.get("beacon_content_types", "")
-        pp_data["beacon_content_types"] = [c.strip() for c in ct.split(",") if c.strip()] if ct else []
-        # beacon_path_patterns (comma-separated) → beacon_patterns (list)
-        pp_patterns = pp_settings.get("beacon_path_patterns", "")
-        pp_data["beacon_patterns"] = [p.strip() for p in pp_patterns.split(",") if p.strip()] if pp_patterns else []
-        # beacon_backend_ids (JSON list) → backend_ids (list of int)
-        pp_data["backend_ids"] = pp_settings.get("beacon_backend_ids", [])
-        pp_data["auto_prune_stale_days"] = pp_settings.get("auto_prune_stale_days", 7)
-
-        if pp_data:
-            mod.add_section("Page Protect Settings")
-            pp_lines = ['resource "corex_page_protect_settings" "this" {']
-            for k in [
-                "monitoring_enabled",
-                "change_detection_enabled",
-                "change_detection_interval_hours",
-                "report_retention_days",
-                "report_path",
-                "beacon_injection_enabled",
-                "beacon_trust_enabled",
-                "beacon_paths",
-                "beacon_content_types",
-                "beacon_patterns",
-                "backend_ids",
-                "auto_prune_stale_days",
-            ]:
+        mod.add_section("Page Protect Settings")
+        pp_lines = ['resource "corex_page_protect_settings" "this" {']
+        for k in PAGE_PROTECT_SETTING_FIELDS:
+            if k == "backend_ids":
+                # Exported as backend names; resolved to this instance's IDs.
+                pp_lines.append(
+                    '  backend_ids = try([for n in var.page_protect_settings["backend_ids"] : var.backend_ids[n]], null)'
+                )
+            else:
                 pp_lines.append(f'  {k} = try(var.page_protect_settings["{k}"], null)')
-            pp_lines.append("}")
-            mod.blocks.append("\n".join(pp_lines))
+        pp_lines.append("}")
+        mod.blocks.append("\n".join(pp_lines))
 
         return mod
 
     def _build_api_armor_module(self) -> Module:
-        mod = Module("api-armor", "API Armor: settings, auth policies, API key lists, OpenAPI specs, schemas")
+        mod = Module("api-armor", "API Armor: settings, auth policies, API key lists, OpenAPI specs")
         mod.add_variable("listener_ids", "map(number)", "Map of listener name to ID from the routing module", "{}")
         mod.add_variable("backend_ids", "map(number)", "Map of backend name to ID from the routing module", "{}")
 
         # API Armor settings — singleton with flat attributes (lives in api-armor, not management)
         mod.add_variable("api_armor_settings", "any", "API Armor configuration (singleton)", "{}")
-        db = self.db
-        api_armor_keys = [
-            "api_armor_enabled",
-            "api_armor_max_body_bytes",
-            "api_armor_module_enabled",
-            "api_armor_schema_learning_enabled",
-            "api_armor_profiling_learning_enabled",
-            "api_armor_profile_retention_days",
-            "api_armor_scope",
-            "api_armor_backend_ids",
-            "api_armor_path_patterns",
-        ]
-        api_armor_data = {}
-        for k in api_armor_keys:
-            v = get_setting(db, k)
-            if v is not None:
-                api_armor_data[k] = v
+        api_armor_data = {k: v for k in API_ARMOR_SETTING_KEYS if (v := get_setting(self.db, k)) is not None}
         if api_armor_data:
             mod.add_section("API Armor Settings")
             aa_lines = ['resource "corex_api_armor_settings" "this" {']
-            for k in api_armor_keys:
-                if k in api_armor_data:
+            for k in API_ARMOR_SETTING_KEYS:
+                if k not in api_armor_data:
+                    continue
+                if k == "api_armor_backend_ids":
+                    # Exported as backend names; resolved to this instance's IDs.
+                    aa_lines.append(
+                        f'  {k} = try([for n in var.api_armor_settings["{k}"] : var.backend_ids[n]], null)'
+                    )
+                else:
                     aa_lines.append(f'  {k} = try(var.api_armor_settings["{k}"], null)')
             aa_lines.append("}")
             mod.blocks.append("\n".join(aa_lines))
@@ -2655,43 +2878,45 @@ class TerraformExporter:
             add_output=False,
         )
 
-        # API key lists - with entries as nested blocks
+        # API key lists. Entries are stored as SHA-256 digests, so the raw keys
+        # cannot be exported. They come from the sensitive api_key_list_entries
+        # variable (dev.secrets.tfvars) on create, and Terraform ignores entry
+        # changes afterwards so an apply never replaces live keys. Never export
+        # a masked placeholder: the API would hash it and accept it as a key.
         api_key_lists = self._query_all(ApiKeyList)
         list_fields = self._get_model_fields(ApiKeyList)
         ak_simple = [f for f in list_fields if f not in SKIP_FIELDS and f != "name"]
-        # Include name and entries in the variable type so the resource can
-        # read each.value.name and each.value.entries
-        akl_type = self._build_object_type(
-            ApiKeyList,
-            skip_fields={"name"},
-            extra_fields={
-                "name": "string",
-                "entries": "list(object({\n      value = string\n      note = optional(string)\n    }))",
-            },
-        )
+        akl_type = self._build_object_type(ApiKeyList, skip_fields={"name"}, extra_fields={"name": "string"})
         self.collection_types["api_key_lists"] = akl_type
         # Always declare the collection variable, even when empty
         mod.add_collection_variable("api_key_lists", "Map of API key list name to configuration", var_type=akl_type)
-        if api_key_lists:
-            self._register_names("api_key_lists", api_key_lists)
+        self._register_names("api_key_lists", api_key_lists)
+        self._add_always_secret_var(
+            mod,
+            "api_key_list_entries",
+            "map(list(object({ value = string, note = optional(string) })))",
+            "Raw API keys per API key list, used only when Terraform creates the list",
+            placeholder_lines=self._api_key_entry_placeholders(api_key_lists),
+        )
         mod.add_section("API Key Lists")
         mod.add_for_each_resource(
             resource_type="api_armor_api_key_list",
             var_name="api_key_lists",
             fields=ak_simple,
         )
-        # Append nested entries block
-        entries_lines = [
-            "",
-            "  # Entries from the api_key_list_entries variable",
-            "  entries = try(each.value.entries, [])",
-        ]
-        last_block = mod.blocks[-1]
-        mod.blocks[-1] = last_block.replace("}", "\n".join(entries_lines) + "\n}")
-
-        # API key list entries - exported as nested entries inside each list
-        # They're included in the api_key_lists tfvars as a nested "entries" list
-        # (handled in _build_tfvars_data)
+        mod.blocks[-1] = _append_to_block(
+            mod.blocks[-1],
+            [
+                "",
+                "  # Raw keys from dev.secrets.tfvars; stored keys are hashed and not exported.",
+                "  entries = try(var.api_key_list_entries[each.key], [])",
+                "",
+                "  lifecycle {",
+                "    # Keys are managed in coreX after creation; never replace them on apply.",
+                "    ignore_changes = [entries]",
+                "  }",
+            ],
+        )
 
         # OpenAPI specs
         self._add_for_each_collection(
@@ -2707,16 +2932,9 @@ class TerraformExporter:
             add_output=False,
         )
 
-        # API schemas - spec_id is same-module FK to openapi_spec
-        self._add_for_each_collection(
-            mod,
-            "api_armor_api_schema",
-            "api_schemas",
-            ApiSchema,
-            "Map of API schema name to configuration",
-            same_module_fks={"spec_id": ("api_armor_openapi_spec", True)},
-            add_output=False,
-        )
+        # API schemas are not exported: the provider has no corex_api_armor_api_schema
+        # resource (see AWAITING_PROVIDER_SUPPORT_TABLES). Schemas derived from an
+        # OpenAPI spec are regenerated from the exported spec on the target.
 
         return mod
 
@@ -2745,6 +2963,7 @@ class TerraformExporter:
 
     def _build_management_module(self) -> Module:
         mod = Module("management", "Management: users, settings, and singleton configurations")
+        mod.add_variable("listener_ids", "map(number)", "Map of listener name to ID from the routing module", "{}")
 
         # Users — the provider's user resource has a write-only `password` field
         # but no `hashed_password` or `totp_secret`. Existing password hashes
@@ -2759,322 +2978,311 @@ class TerraformExporter:
             name_attr="username",
         )
 
-        # Settings (key-value pairs)
-        settings = self._query_all(Setting)
-        exportable = [s for s in settings if s.key not in SKIP_SETTING_KEYS]
-        # Always declare the collection variable so the root module can pass it
-        mod.add_collection_variable("settings", "Map of setting key to value")
-        if exportable:
-            mod.add_section("Settings")
-            lines = [
-                'resource "corex_setting" "this" {',
-                "  for_each = var.settings",
-                "",
-                "  key   = each.key",
-                "  value = each.value",
-                "}",
-            ]
-            mod.blocks.append("\n".join(lines))
+        _values, secret_keys, _refs = self._generic_settings_data()
 
-        # Singleton resources: global_options, captcha, maxmind, ha_config, api_armor_settings
+        # Settings (key-value pairs). Always declared and emitted so settings
+        # added to another environment's tfvars are applied too.
+        mod.add_collection_variable("settings", "Map of setting key to value")
+        mod.add_section("Settings")
+        mod.blocks.append(
+            'resource "corex_setting" "this" {\n'
+            "  for_each = var.settings\n"
+            "\n"
+            "  key   = each.key\n"
+            "  value = each.value\n"
+            "}"
+        )
+
+        # Secret generic settings (e.g. CrowdSec API keys). Values only come
+        # from dev.secrets.tfvars; the placeholders there are commented out so
+        # an unedited file never overwrites a live secret.
+        placeholder = [
+            "settings_secrets = {",
+            "  # Secret settings are not exported. Uncomment and fill in to set them:",
+        ]
+        placeholder += [f'  # {_hcl_string(k)} = "change-me"' for k in secret_keys]
+        placeholder.append("}")
+        self._add_always_secret_var(
+            mod, "settings_secrets", "map(string)", "Secret setting values keyed by setting key", placeholder
+        )
+        mod.blocks.append(
+            '\nresource "corex_setting" "secret" {\n'
+            "  for_each = toset(nonsensitive(keys(var.settings_secrets)))\n"
+            "\n"
+            "  key   = each.key\n"
+            "  value = var.settings_secrets[each.key]\n"
+            "}"
+        )
+
+        # Settings holding row-ID lists, exported by name and resolved to this
+        # instance's IDs at apply time (IDs differ between instances).
+        refs_type = "map(object({ kind = string, names = list(string) }))"
+        self.collection_types["setting_refs"] = refs_type
+        mod.add_collection_variable(
+            "setting_refs", "Settings whose value is a list of resource IDs, given by name", var_type=refs_type
+        )
+        mod.locals_blocks.append("locals {\n  setting_ref_ids = {\n    listeners = var.listener_ids\n  }\n}")
+        mod.blocks.append(
+            '\nresource "corex_setting" "ref" {\n'
+            "  for_each = var.setting_refs\n"
+            "\n"
+            "  key   = each.key\n"
+            "  value = jsonencode([for n in each.value.names : local.setting_ref_ids[each.value.kind][n]])\n"
+            "}"
+        )
+
+        # Singleton resources: global_options, captcha, maxmind, ha_config.
         # These are stored as settings (key-value pairs) and exported as singleton resources.
-        self._export_singleton_settings(mod, self.db)
+        self._export_singleton_settings(mod)
 
         return mod
 
-    def _add_singleton_tfvars(self, tfvars: dict, db) -> None:
-        """Add singleton configuration data to tfvars."""
-        # HAProxy global options — stored as a JSON string in the DB,
-        # but the provider expects a list of objects. Parse it here so
-        # the tfvars contains a real list, not a JSON string.
+    @property
+    def _inline_system_secrets(self) -> bool:
+        return self.include_secrets or self.include_system_secrets
+
+    @staticmethod
+    def _decrypt_setting(value: str) -> str | None:
+        """Plaintext for a stored setting secret, or None if it can't be decrypted here."""
+        from .crowdsec_secrets import load_secret
+
+        try:
+            return load_secret(value)
+        except Exception:
+            return None
+
+    def _generic_settings_data(self) -> tuple[dict[str, str], list[str], dict[str, Any]]:
+        """Split generic settings into (exported values, secret keys left as placeholders, ID refs).
+
+        Computed once per export; the module builder and tfvars builder share it.
+        """
+        cached = getattr(self, "_generic_settings_cache", None)
+        if cached is not None:
+            return cached
+        inline = self._inline_system_secrets
+        values: dict[str, str] = {}
+        secret_keys: list[str] = []
+        for s in self._query_all(Setting):
+            if s.key in SKIP_SETTING_KEYS:
+                continue
+            if is_secret_setting(s.key, s.value):
+                plain = self._decrypt_setting(s.value) if inline else None
+                if plain is not None:
+                    values[s.key] = plain
+                elif s.value:
+                    secret_keys.append(s.key)
+                continue
+            values[s.key] = s.value or ""
+
+        refs: dict[str, Any] = {}
+        for key, kind in SETTING_ID_REFS.items():
+            raw = get_setting(self.db, key)
+            if raw is None:
+                continue
+            ids = _try_json_parse(raw)
+            ids = ids if isinstance(ids, list) else []
+            name_map = self.name_maps.get(kind, {})
+            names = [name_map[int(i)] for i in ids if str(i).isdigit() and int(i) in name_map]
+            if ids and not names:
+                # An explicit scope that resolves to nothing must not be
+                # exported as [] — for leak-watch that means "every listener".
+                continue
+            refs[key] = {"kind": kind, "names": names}
+        self._generic_settings_cache = (values, secret_keys, refs)
+        return self._generic_settings_cache
+
+    def _backend_names(self, ids) -> list[str]:
+        """Resolve a list (or JSON list) of backend IDs to backend keys, dropping unknown IDs."""
+        ids = _try_json_parse(ids) if isinstance(ids, str) else ids
+        name_map = self.name_maps.get("backends", {})
+        return [name_map[int(i)] for i in (ids or []) if str(i).isdigit() and int(i) in name_map]
+
+    def _page_protect_settings_data(self) -> dict[str, Any]:
+        """corex_page_protect_settings values, mapped from the stored settings."""
+        pp = get_page_protect_settings(self.db)
+
+        def _csv(value) -> list[str]:
+            return [v.strip() for v in value.split(",") if v.strip()] if value else []
+
+        beacon_path = pp.get("beacon_path", "")
+        return {
+            "monitoring_enabled": pp.get("monitoring_enabled", False),
+            "change_detection_enabled": pp.get("change_detection_enabled", False),
+            "change_detection_interval_hours": pp.get("change_detection_interval_hours", 24),
+            "report_retention_days": pp.get("report_retention_days", 7),
+            "report_path": pp.get("report_path", ""),
+            "beacon_injection_enabled": pp.get("beacon_injection_enabled", False),
+            "beacon_trust_enabled": pp.get("beacon_trust_enabled", False),
+            "beacon_paths": [beacon_path] if beacon_path else [],
+            "beacon_content_types": _csv(pp.get("beacon_content_types", "")),
+            "beacon_patterns": _csv(pp.get("beacon_path_patterns", "")),
+            # Exported as backend names; the module resolves them to IDs.
+            "backend_ids": self._backend_names(pp.get("beacon_backend_ids", [])),
+            "auto_prune_stale_days": pp.get("auto_prune_stale_days", 7),
+        }
+
+    def _singleton_data(self) -> dict[str, Any]:
+        """Values for the singleton resources, keyed by their tfvars variable.
+
+        Secret keys are inlined only when system secrets are requested;
+        otherwise they become "change-me" entries in a *_secrets map that
+        lands in dev.secrets.tfvars (never in dev.tfvars).
+        """
+        db = self.db
+        inline = self._inline_system_secrets
+        out: dict[str, Any] = {}
+
+        # Global options — stored as a JSON string; the provider expects a list of objects.
         global_opts = get_setting(db, "haproxy_global_options")
         if global_opts:
             parsed = _try_json_parse(global_opts)
-            if isinstance(parsed, list):
-                tfvars["haproxy_global_options"] = parsed
-            else:
-                tfvars["haproxy_global_options"] = []
+            out["haproxy_global_options"] = parsed if isinstance(parsed, list) else []
 
-        # Captcha settings — split non-secret and secret keys when secrets excluded.
-        # Non-secret keys go in captcha_settings (dev.tfvars).
-        # Secret keys go in captcha_secrets (dev.secrets.tfvars).
-        # When secrets are included, all keys go in captcha_settings.
-        captcha_nonsecret_keys = [
-            "captcha_provider",
-            "captcha_valid_seconds",
-            "cap_site_key",
-            "recaptcha_site_key",
-            "turnstile_site_key",
-            "challenge_url",
-            "proxy_path",
-        ]
-        captcha_secret_keys = [
-            "cap_secret",
-            "recaptcha_secret",
-            "turnstile_secret",
-        ]
-        captcha_data = {}
-        for k in captcha_nonsecret_keys:
-            v = get_setting(db, k)
-            if v is not None:
-                captcha_data[k] = _coerce_setting_value(k, v)
-        if self.include_secrets or self.include_system_secrets:
-            # Include all keys in captcha_settings
-            for k in captcha_secret_keys:
-                v = get_setting(db, k)
-                if v is not None:
-                    captcha_data[k] = v
-            if captcha_data:
-                tfvars["captcha_settings"] = captcha_data
-        else:
-            # Split: non-secret in captcha_settings, secret in captcha_secrets
-            if captcha_data:
-                tfvars["captcha_settings"] = captcha_data
-            captcha_secret_data = {}
-            for k in captcha_secret_keys:
-                v = get_setting(db, k)
-                if v is not None:
-                    captcha_secret_data[k] = "change-me"
-            if captcha_secret_data:
-                tfvars["captcha_secrets"] = captcha_secret_data
+        # Captcha
+        captcha = {
+            k: _coerce_setting_value(k, v) for k in CAPTCHA_NONSECRET_KEYS if (v := get_setting(db, k)) is not None
+        }
+        captcha_secrets = {k: v for k in CAPTCHA_SECRET_KEYS if (v := get_setting(db, k)) is not None}
+        if inline:
+            captcha.update(captcha_secrets)
+        elif captcha_secrets:
+            out["captcha_secrets"] = {k: "change-me" for k in captcha_secrets}
+        if captcha:
+            out["captcha_settings"] = captcha
 
-        # MaxMind license key
+        # MaxMind license key (a string variable; placeholder handled as a secret var)
         maxmind_key = get_maxmind_license_key(db)
-        if maxmind_key:
-            if self.include_secrets or self.include_system_secrets:
-                tfvars["maxmind_license_key"] = maxmind_key
+        if maxmind_key and inline:
+            out["maxmind_license_key"] = maxmind_key
 
-        # HA config — nest keepalived fields under keepalived key
-        ha_config_keys = [
-            "ha_enabled",
-            "ha_topology",
-            "haproxy_ha_replicas",
-            "valkey_ha_replicas",
-            "agent_ha_replicas",
-            "haproxy_instances",
-            "haproxy_peer_port",
-            "valkey_sentinel_enabled",
-            "valkey_sentinel_hosts",
-            "valkey_sentinel_service",
-        ]
-        keepalived_keys = [
-            "keepalived_vip",
-            "keepalived_virtual_router_id",
-            "keepalived_priority",
-            "keepalived_interface",
-            "keepalived_auth_password",
-            "keepalived_peer_addresses",
-            "keepalived_advert_int",
-            "keepalived_preempt",
-            "keepalived_track_script",
-        ]
-        ha_data = {}
-        keepalived_data = {}
-        for k in ha_config_keys:
+        # HA config — keepalived fields nest under "keepalived" without the prefix
+        ha: dict[str, Any] = {}
+        for k in HA_CONFIG_KEYS:
             v = get_setting(db, k)
             if v is None and k == "agent_ha_replicas":
                 # Pre-migration DBs may still store it under the old key.
                 v = get_setting(db, "coraza_ha_replicas")
             if v is not None:
-                is_sensitive = k in SENSITIVE_SETTING_KEYS
-                if not is_sensitive or self.include_secrets or self.include_system_secrets:
-                    ha_data[k] = _coerce_setting_value(k, v)
-                else:
-                    ha_data[k] = "change-me"
-        for k in keepalived_keys:
+                ha[k] = _coerce_setting_value(k, v)
+        keepalived: dict[str, Any] = {}
+        ha_secrets: dict[str, str] = {}
+        for k in KEEPALIVED_KEYS:
             v = get_setting(db, k)
-            if v is not None:
-                is_sensitive = k in SENSITIVE_SETTING_KEYS
-                if not is_sensitive or self.include_secrets or self.include_system_secrets:
-                    keepalived_data[k.replace("keepalived_", "")] = _coerce_setting_value(k, v)
-                else:
-                    keepalived_data[k.replace("keepalived_", "")] = "change-me"
-        if keepalived_data:
-            ha_data["keepalived"] = keepalived_data
-        if ha_data:
-            tfvars["ha_config"] = ha_data
+            if v is None:
+                continue
+            if k in KEEPALIVED_SECRET_KEYS and not inline:
+                ha_secrets[k] = "change-me"
+            else:
+                keepalived[k.removeprefix("keepalived_")] = _coerce_setting_value(k, v)
+        if keepalived:
+            ha["keepalived"] = keepalived
+        if ha:
+            out["ha_config"] = ha
+        if ha_secrets:
+            out["ha_config_secrets"] = ha_secrets
 
-        # API Armor settings
-        api_armor_keys = [
-            "api_armor_enabled",
-            "api_armor_max_body_bytes",
-            "api_armor_module_enabled",
-            "api_armor_schema_learning_enabled",
-            "api_armor_profiling_learning_enabled",
-            "api_armor_profile_retention_days",
-            "api_armor_scope",
-            "api_armor_backend_ids",
-            "api_armor_path_patterns",
-        ]
-        api_armor_data = {}
-        for k in api_armor_keys:
+        # API Armor — backend IDs are exported as backend names.
+        api_armor = {}
+        for k in API_ARMOR_SETTING_KEYS:
             v = get_setting(db, k)
-            if v is not None:
-                api_armor_data[k] = _coerce_setting_value(k, v)
-        if api_armor_data:
-            tfvars["api_armor_settings"] = api_armor_data
+            if v is None:
+                continue
+            api_armor[k] = self._backend_names(v) if k == "api_armor_backend_ids" else _coerce_setting_value(k, v)
+        if api_armor:
+            out["api_armor_settings"] = api_armor
 
-    def _export_singleton_settings(self, mod: Module, db) -> None:
+        return out
+
+    def _export_singleton_settings(self, mod: Module) -> None:
         """Export singleton configurations as singleton Terraform resources.
 
         These are NOT for_each collections — the provider defines them as
         singleton resources (corex_captcha_settings, corex_ha_config, etc.)
         with flat attributes, not key/value maps.
         """
-        # HAProxy global options — provider expects a list of objects
-        # with target/directive/value/enabled fields. The setting is stored
-        # as JSON in the DB; the tfvars builder parses it to a real list,
-        # so the module variable is list(object({...})) and the resource
-        # block passes it through directly (no jsondecode()).
-        global_opts = get_setting(db, "haproxy_global_options")
+        data = self._singleton_data()
+        inline = self._inline_system_secrets
+
+        # Global options — the tfvars builder parses the stored JSON to a real
+        # list, so the variable is list(object({...})) and passed through.
         global_opts_type = (
-            "list(object({ target = optional(string) "
-            "directive = optional(string) "
-            "value = optional(string) "
+            "list(object({ target = optional(string), "
+            "directive = optional(string), "
+            "value = optional(string), "
             "enabled = optional(bool) }))"
         )
         # Register the type so the root variables.tf uses it instead of `any`
         self.collection_types["haproxy_global_options"] = global_opts_type
         mod.add_variable("haproxy_global_options", global_opts_type, "HAProxy global options (list of objects)", "[]")
-        if global_opts:
+        if "haproxy_global_options" in data:
             mod.add_section("HAProxy Global Options")
             mod.blocks.append('resource "corex_global_options" "this" {\n  options = var.haproxy_global_options\n}')
 
-        # Captcha settings — singleton with flat attributes.
-        # When secrets are excluded, secret keys (cap_secret, recaptcha_secret,
-        # turnstile_secret) are split into a separate captcha_secrets map so they
-        # can live in *.secrets.tfvars. When secrets are included, all keys go
-        # in captcha_settings.
-        captcha_nonsecret_keys = [
-            "captcha_provider",
-            "captcha_valid_seconds",
-            "cap_site_key",
-            "recaptcha_site_key",
-            "turnstile_site_key",
-            "challenge_url",
-            "proxy_path",
-        ]
-        captcha_secret_keys = ["cap_secret", "recaptcha_secret", "turnstile_secret"]
-        captcha_data = {}
-        for k in captcha_nonsecret_keys:
-            v = get_setting(db, k)
-            if v is not None:
-                captcha_data[k] = _coerce_setting_value(k, v)
         # Always declare singleton setting variables so the root module can pass them
         mod.add_variable("captcha_settings", "any", "Captcha configuration (singleton)", "{}")
         mod.add_variable("ha_config", "any", "HA configuration (singleton)", "{}")
         # api_armor_settings lives in the api-armor module, not management.
 
-        if not (self.include_secrets or self.include_system_secrets):
-            # Split secrets into a separate map variable
+        # Captcha settings — when secrets are excluded, secret keys come from
+        # the captcha_secrets map (dev.secrets.tfvars).
+        captcha = data.get("captcha_settings", {})
+        if not inline:
             self._add_secret_map_var(
                 mod, "captcha_secrets", "Captcha secret keys (cap_secret, recaptcha_secret, turnstile_secret)"
             )
-            if captcha_data:
-                mod.add_section("Captcha Settings")
-                captcha_lines = ['resource "corex_captcha_settings" "this" {']
-                for k in captcha_nonsecret_keys:
-                    if k in captcha_data:
-                        captcha_lines.append(f'  {k} = try(var.captcha_settings["{k}"], null)')
-                for k in captcha_secret_keys:
+        if captcha:
+            mod.add_section("Captcha Settings")
+            captcha_lines = ['resource "corex_captcha_settings" "this" {']
+            for k in CAPTCHA_NONSECRET_KEYS:
+                if k in captcha:
+                    captcha_lines.append(f'  {k} = try(var.captcha_settings["{k}"], null)')
+            for k in CAPTCHA_SECRET_KEYS:
+                if not inline:
                     captcha_lines.append(f'  {k} = try(var.captcha_secrets["{k}"], null)')
-                captcha_lines.append("}")
-                mod.blocks.append("\n".join(captcha_lines))
-        else:
-            # Include all keys (secrets too) in captcha_settings
-            for k in captcha_secret_keys:
-                v = get_setting(db, k)
-                if v is not None:
-                    captcha_data[k] = v
-            if captcha_data:
-                mod.add_section("Captcha Settings")
-                captcha_lines = ['resource "corex_captcha_settings" "this" {']
-                for k in captcha_nonsecret_keys + captcha_secret_keys:
-                    if k in captcha_data:
-                        captcha_lines.append(f'  {k} = try(var.captcha_settings["{k}"], null)')
-                captcha_lines.append("}")
-                mod.blocks.append("\n".join(captcha_lines))
+                elif k in captcha:
+                    captcha_lines.append(f'  {k} = try(var.captcha_settings["{k}"], null)')
+            captcha_lines.append("}")
+            mod.blocks.append("\n".join(captcha_lines))
 
         # MaxMind license key
-        maxmind_key = get_maxmind_license_key(db)
-        if maxmind_key:
-            if self.include_secrets or self.include_system_secrets:
+        if get_maxmind_license_key(self.db):
+            if inline:
                 mod.add_variable("maxmind_license_key", "string", "MaxMind license key", '""')
-                mod.add_section("MaxMind License Key")
-                mod.blocks.append('resource "corex_maxmind_license_key" "this" {\n  value = var.maxmind_license_key\n}')
             else:
                 self._add_secret_string_var(mod, "maxmind_license_key", "MaxMind license key")
-                mod.add_section("MaxMind License Key")
-                mod.blocks.append('resource "corex_maxmind_license_key" "this" {\n  value = var.maxmind_license_key\n}')
+            mod.add_section("MaxMind License Key")
+            mod.blocks.append('resource "corex_maxmind_license_key" "this" {\n  value = var.maxmind_license_key\n}')
 
-        # HA config — singleton with flat attributes + nested keepalived block
-        ha_config_keys = [
-            "ha_enabled",
-            "ha_topology",
-            "haproxy_ha_replicas",
-            "valkey_ha_replicas",
-            "agent_ha_replicas",
-            "haproxy_instances",
-            "haproxy_peer_port",
-            "valkey_sentinel_enabled",
-            "valkey_sentinel_hosts",
-            "valkey_sentinel_service",
-        ]
-        keepalived_keys = [
-            "keepalived_vip",
-            "keepalived_virtual_router_id",
-            "keepalived_priority",
-            "keepalived_interface",
-            "keepalived_auth_password",
-            "keepalived_peer_addresses",
-            "keepalived_advert_int",
-            "keepalived_preempt",
-            "keepalived_track_script",
-        ]
-        ha_data = {}
-        keepalived_data = {}
-        for k in ha_config_keys:
-            v = get_setting(db, k)
-            if v is None and k == "agent_ha_replicas":
-                # Pre-migration DBs may still store it under the old key.
-                v = get_setting(db, "coraza_ha_replicas")
-            if v is not None:
-                is_sensitive = k in SENSITIVE_SETTING_KEYS
-                if not is_sensitive or self.include_secrets or self.include_system_secrets:
-                    ha_data[k] = _coerce_setting_value(k, v)
-                else:
-                    ha_data[k] = "change-me"
-        for k in keepalived_keys:
-            v = get_setting(db, k)
-            if v is not None:
-                is_sensitive = k in SENSITIVE_SETTING_KEYS
-                if not is_sensitive or self.include_secrets or self.include_system_secrets:
-                    keepalived_data[k.replace("keepalived_", "")] = _coerce_setting_value(k, v)
-                else:
-                    keepalived_data[k.replace("keepalived_", "")] = "change-me"
-        if keepalived_data:
-            ha_data["keepalived"] = keepalived_data
-        if ha_data:
+        # HA config — singleton with flat attributes + nested keepalived object.
+        # keepalived secrets come from ha_config_secrets (dev.secrets.tfvars).
+        ha = data.get("ha_config", {})
+        has_ha_secrets = "ha_config_secrets" in data
+        if has_ha_secrets:
+            self._add_secret_map_var(mod, "ha_config_secrets", "HA secrets (keepalived_auth_password)")
+        if ha or has_ha_secrets:
             mod.add_section("HA Configuration")
-            # Singleton resource — no for_each, flat attributes from var
             ha_lines = ['resource "corex_ha_config" "this" {']
-            for k in ha_config_keys:
-                if k in ha_data:
-                    if k == "agent_ha_replicas":
-                        # tfvars generated by older coreX Manager exports carry
-                        # the legacy coraza_ha_replicas key — read it as fallback.
-                        ha_lines.append(
-                            '  agent_ha_replicas = try(var.ha_config["agent_ha_replicas"], var.ha_config["coraza_ha_replicas"], null)'
-                        )
-                    else:
-                        ha_lines.append(f'  {k} = try(var.ha_config["{k}"], null)')
-            if "keepalived" in ha_data:
-                # keepalived is a SingleNestedAttribute (assignment, not a block)
+            for k in HA_CONFIG_KEYS:
+                if k not in ha:
+                    continue
+                if k == "agent_ha_replicas":
+                    # tfvars generated by older coreX Manager exports carry
+                    # the legacy coraza_ha_replicas key — read it as fallback.
+                    ha_lines.append(
+                        '  agent_ha_replicas = try(var.ha_config["agent_ha_replicas"], var.ha_config["coraza_ha_replicas"], null)'
+                    )
+                else:
+                    ha_lines.append(f'  {k} = try(var.ha_config["{k}"], null)')
+            # keepalived is a SingleNestedAttribute (assignment, not a block)
+            if has_ha_secrets:
+                ha_lines.append(
+                    '  keepalived = try(merge(try(var.ha_config["keepalived"], {}), '
+                    '{ for k, v in var.ha_config_secrets : trimprefix(k, "keepalived_") => v }), null)'
+                )
+            elif "keepalived" in ha:
                 ha_lines.append('  keepalived = try(var.ha_config["keepalived"], null)')
             ha_lines.append("}")
             mod.blocks.append("\n".join(ha_lines))
-
-        # API Armor settings singleton lives in the api-armor module, not management.
 
     def _build_mcp_gateway_module(self) -> Module:
         mod = Module("mcp-gateway", "MCP Gateway: teams, servers, identities, policies, DLP, guardrails, skills")
@@ -3272,7 +3480,7 @@ class TerraformExporter:
             "  frontmatter = try(var.mcp_skill_frontmatters[each.key], null)",
         ]
         last_block = mod.blocks[-1]
-        mod.blocks[-1] = last_block.replace("}", "\n".join(file_lines) + "\n}")
+        mod.blocks[-1] = _append_to_block(last_block, file_lines)
 
         # Export skill version body/frontmatter as files (only for non-self-registered)
         skill_versions = [sv for sv in self._query_all(McpSkillVersion) if sv.skill_id not in self_reg_skill_ids]
@@ -3280,9 +3488,8 @@ class TerraformExporter:
             for sv in skill_versions:
                 row = _row_to_dict(sv)
                 skill_name = skill_map.get(sv.skill_id, "unknown")
-                skill_slug = _sanitize_name(skill_name)
                 # Use the same key as tfvars: version_{skill_slug}_v{version}
-                sv_key = f"version_{skill_slug}_v{sv.version}"
+                sv_key = self._key("mcp_skill_versions", sv, f"version_{skill_name}_v{sv.version}")
                 if row.get("body"):
                     fname = f"skills/{sv_key}.md"
                     self.extra_files[f"environments/dev/files/mcp-gateway/{fname}"] = row["body"]
@@ -3522,22 +3729,16 @@ The file is gitignored via `*.secrets.tfvars` so it won't be committed.
 
 ### Option 2: Secrets manager (recommended for production)
 
-Replace the secrets tfvars file with a Terraform data source that pulls
-secrets from your secrets manager at plan/apply time:
+`.tfvars` files can only hold literal values (no data sources or functions),
+so generate the secrets file from your secrets manager at deploy time and
+delete it afterwards:
 
-```hcl
-# secrets.tf — data sources for secrets (commit this)
-data "vault_generic_secret" "corex" {
-  path = "secret/corex"
-}
-
-# Then pass values via -var-file or terraform.tfvars:
-# dev.tfvars (non-secret, committable):
-#   corex_host = "https://corex.prod.example.com"
-#
-# dev.secrets.tfvars (gitignored, or use TF_VAR_ env vars):
-#   corex_password                = data.vault_generic_secret.corex.data["password"]
-#   certificates_dns_credentials  = jsondecode(data.vault_generic_secret.corex.data["cert_dns_credentials"])
+```bash
+# Example with Vault: render prod.secrets.tfvars just before plan/apply
+vault kv get -format=json secret/corex | jq -r '.data.data | to_entries[] | "\(.key) = \(.value | tojson)"' \
+  > environments/prod.secrets.tfvars
+terraform apply -var-file=environments/prod.tfvars -var-file=environments/prod.secrets.tfvars
+rm environments/prod.secrets.tfvars
 ```
 
 ### Option 3: Environment variables
@@ -3548,15 +3749,26 @@ export TF_VAR_certificates_dns_credentials='{"wildcard":{"api_key":"..."}}'
 terraform apply -var-file=environments/dev.tfvars
 ```
 
-### Sensitive keys inside map variables
+### Secrets that are never exported
 
-Some secrets are embedded inside map variables (`captcha_settings`, `ha_config`)
-and shown as `"change-me"` placeholders in `dev.tfvars`. These can't be split into
-a separate file because Terraform maps are single variables. For production,
-replace the `"change-me"` values with real secrets or secrets manager references.
+Some values can't be exported at all, so `dev.secrets.tfvars` lists them as
+commented-out placeholders. Uncomment and fill in only the ones you need:
+
+- `api_key_list_entries` — API keys are stored hashed. Supply raw keys for lists
+  Terraform creates; after creation Terraform leaves entries alone.
+- `settings_secrets` — secret settings such as CrowdSec API keys.
+
+Per-instance secrets (Policy Agent debug token, Beacon Trust signing key, cookie
+secrets) are generated by each coreX instance and are never exported.
 """
 
     def _build_tfvars_data(self) -> dict[str, Any]:
+        """Build (once per export) the tfvars data for environments/dev.tfvars."""
+        if self._tfvars_cache is None:
+            self._tfvars_cache = self._collect_tfvars_data()
+        return self._tfvars_cache
+
+    def _collect_tfvars_data(self) -> dict[str, Any]:
         """Build tfvars data structure from database for environments/dev.tfvars.
 
         Uses the generic _add_tfvars_collection helper to include ALL model fields
@@ -3579,7 +3791,11 @@ replace the `"change-me"` values with real secrets or secrets manager references
             },
         )
         self._add_tfvars_collection(
-            tfvars, "cipher_suites", CipherSuite, value_transforms={"tls_options": lambda v: v.split() if v else []}
+            tfvars,
+            "cipher_suites",
+            CipherSuite,
+            resource_type="cipher_suite",
+            value_transforms={"tls_options": lambda v: v.split() if v else []}
         )
 
         # SSL Labs settings — singleton per certificate.
@@ -3590,7 +3806,7 @@ replace the `"change-me"` values with real secrets or secrets manager references
         max_scans = get_max_scans_per_host(self.db)
         ssl_labs_data = {}
         for cert in self._query_all(Certificate):
-            cert_slug = _sanitize_name(cert.name)
+            cert_slug = self._key("certificates", cert, cert.name)
             ssl_labs_data[cert_slug] = {
                 "max_scans_per_host": max_scans,
             }
@@ -3632,19 +3848,23 @@ replace the `"change-me"` values with real secrets or secrets manager references
             "backend_rules",
             BackendRule,
             same_module_fk_maps={"listener_id": "listeners", "backend_id": "backends"},
+            resource_type="backend_rule",
         )
 
         # Traffic module
         self._add_tfvars_collection(
             tfvars, "error_pages", CustomErrorPage, name_fn=lambda ep: str(ep.code), skip_fields={"content"}
         )
-        self._add_tfvars_collection(tfvars, "rate_limits", RateLimit, cross_module_fks={"listener_id": "listeners"})
+        self._add_tfvars_collection(
+            tfvars, "rate_limits", RateLimit, cross_module_fks={"listener_id": "listeners"}, resource_type="rate_limit"
+        )
         self._add_tfvars_collection(
             tfvars,
             "response_headers",
             ResponseHeader,
             cross_module_fks={"listener_id": "listeners"},
             fk_list_fields={"listener_ids": "listeners"},
+            resource_type="response_header",
         )
         self._add_tfvars_collection(
             tfvars,
@@ -3652,6 +3872,7 @@ replace the `"change-me"` values with real secrets or secrets manager references
             RequestHeader,
             cross_module_fks={"backend_id": "backends"},
             fk_list_fields={"backend_ids": "backends"},
+            resource_type="request_header",
         )
         self._add_tfvars_collection(
             tfvars,
@@ -3659,6 +3880,7 @@ replace the `"change-me"` values with real secrets or secrets manager references
             Redirect,
             cross_module_fks={"listener_id": "listeners"},
             fk_list_fields={"listener_ids": "listeners"},
+            resource_type="redirect",
         )
         self._add_tfvars_collection(
             tfvars,
@@ -3666,6 +3888,7 @@ replace the `"change-me"` values with real secrets or secrets manager references
             Rewrite,
             cross_module_fks={"listener_id": "listeners"},
             fk_list_fields={"listener_ids": "listeners"},
+            resource_type="rewrite",
         )
         self._add_tfvars_collection(
             tfvars,
@@ -3673,6 +3896,7 @@ replace the `"change-me"` values with real secrets or secrets manager references
             ResponseTransform,
             cross_module_fks={"backend_id": "backends"},
             fk_list_fields={"backend_ids": "backends"},
+            resource_type="response_transform",
         )
 
         # Security lists
@@ -3694,26 +3918,10 @@ replace the `"change-me"` values with real secrets or secrets manager references
             lt = (feed.list_type or "").strip().lower()
             for var_name, type_key in feed_managed_map.items():
                 if lt == type_key and var_name in tfvars:
-                    # Find the sanitized key for this list
-                    for list_cls in [NetworkList, AsnList, GeoList, Ja4List, PatternList]:
-                        # Match by type_key and target_list_id
-                        pass
-                    # We need to find the list name by (type_key, target_list_id)
-                    # and mark it feed_managed in tfvars.
-                    list_cls_map = {
-                        "network": NetworkList,
-                        "asn": AsnList,
-                        "geo": GeoList,
-                        "ja4": Ja4List,
-                        "pattern": PatternList,
-                    }
-                    cls = list_cls_map.get(type_key)
-                    if cls:
-                        lst = self.db.query(cls).filter(cls.id == feed.target_list_id).first()
-                        if lst:
-                            skey = _sanitize_name(lst.name)
-                            if skey in tfvars[var_name]:
-                                tfvars[var_name][skey]["feed_managed"] = True
+                    # The list's registered key, by (type, target_list_id)
+                    skey = self.name_maps.get(var_name, {}).get(feed.target_list_id)
+                    if skey in tfvars[var_name]:
+                        tfvars[var_name][skey]["feed_managed"] = True
         # Dynamic feeds: target_list_id is polymorphic — use list_type to resolve
         # against the correct list type's name map. Without this, IDs from
         # different tables would collide (each table has its own auto-increment).
@@ -3731,7 +3939,7 @@ replace the `"change-me"` values with real secrets or secrets manager references
             }
             for row in df_rows:
                 row_dict = _row_to_dict(row)
-                key = _sanitize_name(str(getattr(row, "name")))
+                key = self._key("dynamic_feeds", row, str(row.name))
                 # Get list_type from row_dict (more reliable than row attribute
                 # in case the object is detached from the session).
                 # Normalize to lowercase for case-insensitive matching.
@@ -3845,7 +4053,11 @@ replace the `"change-me"` values with real secrets or secrets manager references
 
         # Page protect
         self._add_tfvars_collection(
-            tfvars, "page_protect_policies", PageProtectPolicy, fk_list_fields={"backend_ids": "backends"}
+            tfvars,
+            "page_protect_policies",
+            PageProtectPolicy,
+            fk_list_fields={"backend_ids": "backends"},
+            resource_type="page_protect_policy",
         )
         self._add_tfvars_collection(
             tfvars,
@@ -3857,24 +4069,7 @@ replace the `"change-me"` values with real secrets or secrets manager references
         )
 
         # Page protect settings (singleton)
-        pp_settings = get_page_protect_settings(self.db)
-        pp_data = {}
-        pp_data["monitoring_enabled"] = pp_settings.get("monitoring_enabled", False)
-        pp_data["change_detection_enabled"] = pp_settings.get("change_detection_enabled", False)
-        pp_data["change_detection_interval_hours"] = pp_settings.get("change_detection_interval_hours", 24)
-        pp_data["report_retention_days"] = pp_settings.get("report_retention_days", 7)
-        pp_data["report_path"] = pp_settings.get("report_path", "")
-        pp_data["beacon_injection_enabled"] = pp_settings.get("beacon_injection_enabled", False)
-        pp_data["beacon_trust_enabled"] = pp_settings.get("beacon_trust_enabled", False)
-        beacon_path = pp_settings.get("beacon_path", "")
-        pp_data["beacon_paths"] = [beacon_path] if beacon_path else []
-        ct = pp_settings.get("beacon_content_types", "")
-        pp_data["beacon_content_types"] = [c.strip() for c in ct.split(",") if c.strip()] if ct else []
-        pp_patterns = pp_settings.get("beacon_path_patterns", "")
-        pp_data["beacon_patterns"] = [p.strip() for p in pp_patterns.split(",") if p.strip()] if pp_patterns else []
-        pp_data["backend_ids"] = pp_settings.get("beacon_backend_ids", [])
-        pp_data["auto_prune_stale_days"] = pp_settings.get("auto_prune_stale_days", 7)
-        tfvars["page_protect_settings"] = pp_data
+        tfvars["page_protect_settings"] = self._page_protect_settings_data()
 
         # API Armor
         self._add_tfvars_collection(
@@ -3883,36 +4078,24 @@ replace the `"change-me"` values with real secrets or secrets manager references
             AuthPolicy,
             fk_list_fields={"listener_ids": "listeners", "backend_ids": "backends"},
             same_module_fk_maps={"api_key_list_id": "api_key_lists"},
+            resource_type="api_armor_auth_policy",
         )
-        # API key lists - with nested entries
+        # API key lists. Entries are never exported (keys are stored hashed);
+        # see api_key_list_entries in dev.secrets.tfvars.
         self._add_tfvars_collection(tfvars, "api_key_lists", ApiKeyList)
-        # Add entries as nested data inside each api_key_list
-        api_key_entries = self._query_all(ApiKeyListEntry)
-        if api_key_entries:
-            list_map = self.name_maps.get("api_key_lists", {})
-            entries_by_list = {}
-            for ent in api_key_entries:
-                list_key = list_map.get(ent.list_id)
-                if list_key:
-                    # Never export key material, including short-key prefixes.
-                    entries_by_list.setdefault(list_key, []).append(
-                        {"value": "****", "note": ent.note, "redacted": True}
-                    )
-            if "api_key_lists" in tfvars and entries_by_list:
-                for lk, entries in entries_by_list.items():
-                    if lk in tfvars["api_key_lists"]:
-                        tfvars["api_key_lists"][lk]["entries"] = entries
         self._add_tfvars_collection(
             tfvars,
             "openapi_specs",
             OpenApiSpec,
             fk_list_fields={"listener_ids": "listeners", "backend_ids": "backends"},
+            resource_type="api_armor_openapi_spec",
         )
-        self._add_tfvars_collection(tfvars, "api_schemas", ApiSchema, same_module_fk_maps={"spec_id": "openapi_specs"})
 
         # Risk scoring
-        self._add_tfvars_collection(tfvars, "risk_rulesets", RiskRuleset)
-        self._add_tfvars_collection(tfvars, "risk_rules", RiskRule, same_module_fk_maps={"ruleset_id": "risk_rulesets"})
+        self._add_tfvars_collection(tfvars, "risk_rulesets", RiskRuleset, resource_type="risk_ruleset")
+        self._add_tfvars_collection(
+            tfvars, "risk_rules", RiskRule, same_module_fk_maps={"ruleset_id": "risk_rulesets"}, resource_type="risk_rule"
+        )
 
         # Management - users
         user_secret_fields = set()
@@ -3922,24 +4105,20 @@ replace the `"change-me"` values with real secrets or secrets manager references
             tfvars, "users", User, name_attr="username", secret_fields=user_secret_fields, resource_type="user"
         )
 
-        # Management - settings (key-value pairs)
-        settings = self._query_all(Setting)
-        exportable = [s for s in settings if s.key not in SKIP_SETTING_KEYS]
-        if exportable:
-            settings_data = {}
-            for s in exportable:
-                is_sensitive = s.key in SENSITIVE_SETTING_KEYS
-                if not is_sensitive or self.include_secrets or self.include_system_secrets:
-                    settings_data[s.key] = s.value or ""
-            if settings_data:
-                tfvars["settings"] = settings_data
+        # Management - settings (key-value pairs); secret ones go to
+        # settings_secrets placeholders, ID lists to setting_refs.
+        settings_data, _secret_keys, setting_refs = self._generic_settings_data()
+        if settings_data:
+            tfvars["settings"] = settings_data
+        if setting_refs:
+            tfvars["setting_refs"] = setting_refs
 
         # Singleton configurations (global_options, captcha, maxmind, ha_config, api_armor_settings)
-        self._add_singleton_tfvars(tfvars, self.db)
+        tfvars.update(self._singleton_data())
 
         # MCP Gateway — export all teams (including platform). Self-registered
         # server/skill are filtered individually by namespace/name.
-        self._add_tfvars_collection(tfvars, "mcp_teams", Team)
+        self._add_tfvars_collection(tfvars, "mcp_teams", Team, resource_type="mcp_team")
         mcp_team_map = self.name_maps.get("mcp_teams", {})
         valid_team_ids = set(mcp_team_map.keys())
         user_map = self.name_maps.get("users", {})
@@ -4122,9 +4301,9 @@ replace the `"change-me"` values with real secrets or secrets manager references
             "# WARNING: This file contains sensitive values.",
             "# This file is gitignored — do NOT commit real secrets to version control.",
             "#",
-            "# For production, replace this file with secrets manager references, e.g.:",
-            '#   corex_password = data.vault_generic_secret.corex.data["password"]',
-            '#   certificates_dns_credentials = jsondecode(data.vault_generic_secret.corex.data["cert_dns_credentials"])',
+            "# For production, don't keep secrets in a file: generate it from your secrets",
+            "# manager at deploy time, or set TF_VAR_<name> environment variables instead",
+            "# (see environments/README.md).",
             "",
             "# Provider connection",
             'corex_password = "change-me"',
@@ -4141,35 +4320,52 @@ replace the `"change-me"` values with real secrets or secrets manager references
                     "",
                 ]
             )
-            for var_name in sorted(self.secret_vars.keys()):
-                vtype = self.secret_var_types.get(var_name, "map")
-                if vtype == "string":
-                    lines.append(f'{var_name} = "change-me"')
-                elif var_name in tfvars_data and isinstance(tfvars_data[var_name], dict):
-                    # Secret map with pre-populated keys (e.g. captcha_secrets)
-                    lines.append(f"{var_name} = {{")
-                    for k, v in sorted(tfvars_data[var_name].items()):
-                        lines.append(f"  {_hcl_string(k)} = {_hcl_value(v)}")
-                    lines.append("}")
-                else:
-                    lines.append(f"{var_name} = {{")
-                    # Pre-populate with actual resource names from the name map
-                    name_map_key = self.secret_var_name_maps.get(var_name)
-                    name_map = self.name_maps.get(name_map_key, {}) if name_map_key else {}
-                    hcl_type = self.secret_var_hcl_types.get(var_name)
-                    if name_map:
-                        for resource_name in sorted(name_map.values()):
-                            if hcl_type == "map(map(string))":
-                                # dns_credentials is a map per cert, not a string
-                                lines.append(f"  {_hcl_string(resource_name)} = {{}}")
-                            else:
-                                lines.append(f'  {_hcl_string(resource_name)} = "change-me"')
-                    else:
-                        lines.append(f'  # "<resource_name>" = "<secret_value>"')
-                    lines.append("}")
-                lines.append("")
+            lines.extend(self._secret_var_lines(tfvars_data))
 
+        lines.extend(self._always_secret_placeholder_lines())
         return "\n".join(lines)
+
+    def _secret_var_lines(self, tfvars_data: dict[str, Any]) -> list[str]:
+        """Placeholder assignments for every secret variable, typed to match its declaration."""
+        lines: list[str] = []
+        for var_name in sorted(self.secret_vars.keys()):
+            vtype = self.secret_var_types.get(var_name, "map")
+            if vtype == "string":
+                lines.append(f'{var_name} = "change-me"')
+            elif var_name in tfvars_data and isinstance(tfvars_data[var_name], dict):
+                # Secret map with pre-populated keys (e.g. captcha_secrets)
+                lines.append(f"{var_name} = {{")
+                for k, v in sorted(tfvars_data[var_name].items()):
+                    lines.append(f"  {_hcl_string(k)} = {_hcl_value(v)}")
+                lines.append("}")
+            else:
+                lines.append(f"{var_name} = {{")
+                # Pre-populate with actual resource names from the name map
+                name_map_key = self.secret_var_name_maps.get(var_name)
+                name_map = self.name_maps.get(name_map_key, {}) if name_map_key else {}
+                hcl_type = self.secret_var_hcl_types.get(var_name)
+                if name_map:
+                    for resource_name in sorted(name_map.values()):
+                        if hcl_type == "map(map(string))":
+                            # dns_credentials is a map per cert, not a string
+                            lines.append(f"  {_hcl_string(resource_name)} = {{}}")
+                        else:
+                            lines.append(f'  {_hcl_string(resource_name)} = "change-me"')
+                else:
+                    lines.append(f'  # "<resource_name>" = "<secret_value>"')
+                lines.append("}")
+            lines.append("")
+        return lines
+
+    def _always_secret_placeholder_lines(self) -> list[str]:
+        """Commented placeholders for secrets that are never exported."""
+        out: list[str] = []
+        for var_name in sorted(self.always_secret_vars):
+            placeholder = self.secret_var_placeholders.get(var_name)
+            if placeholder:
+                out.extend(placeholder)
+                out.append("")
+        return out
 
     def _generate_provider_tf(self) -> str:
         return """# Terraform provider configuration for coreX Manager
@@ -4239,9 +4435,9 @@ provider "corex" {
             "cipher_suites": "TLS cipher suites",
             # Routing module
             "fcgi_apps": "FastCGI applications",
-            "backends": "HAProxy backends",
+            "backends": "Backends",
             "servers": "Backend servers",
-            "listeners": "HAProxy listeners",
+            "listeners": "Listeners",
             "backend_rules": "Backend routing rules",
             # Traffic module
             "error_pages": "Custom error pages",
@@ -4277,13 +4473,13 @@ provider "corex" {
             "auth_policies": "API authentication policies",
             "api_key_lists": "API key lists",
             "openapi_specs": "OpenAPI specifications",
-            "api_schemas": "API schemas",
             # Risk scoring module
             "risk_rulesets": "Risk scoring rulesets",
             "risk_rules": "Risk scoring rules",
             # Management module
             "users": "User accounts",
             "settings": "System settings",
+            "setting_refs": "Settings whose value is a list of resource IDs, given by name",
             "haproxy_global_options": "HAProxy global options (list of objects)",
             "captcha_settings": "Captcha configuration",
             "captcha_secrets": "Captcha secret keys (cap_secret, recaptcha_secret, turnstile_secret)",
@@ -4308,55 +4504,7 @@ provider "corex" {
 
         # Determine which modules were generated, and only declare variables
         # for collections belonging to those modules.
-        module_collections_map = {
-            "ssl": ["certificates", "cipher_suites", "ssl_labs_settings"],
-            "routing": ["fcgi_apps", "backends", "servers", "listeners", "backend_rules"],
-            "traffic": [
-                "error_pages",
-                "rate_limits",
-                "response_headers",
-                "request_headers",
-                "redirects",
-                "rewrites",
-                "response_transforms",
-            ],
-            "security-lists": [
-                "network_lists",
-                "asn_lists",
-                "geo_lists",
-                "ja4_lists",
-                "pattern_lists",
-                "dynamic_feeds",
-            ],
-            "security-rules": ["security_rules"],
-            "waf": ["waf_rules", "waf_exceptions"],
-            "cache": ["cache_configs"],
-            "observability": ["vector_sinks", "vector_sources", "vector_sink_secrets"],
-            "page-protect": ["page_protect_policies", "page_protect_scripts", "page_protect_settings"],
-            "api-armor": ["api_armor_settings", "auth_policies", "api_key_lists", "openapi_specs", "api_schemas"],
-            "risk-scoring": ["risk_rulesets", "risk_rules"],
-            "management": [
-                "users",
-                "settings",
-                "haproxy_global_options",
-                "captcha_settings",
-                "captcha_secrets",
-                "ha_config",
-            ],
-            "mcp-gateway": [
-                "mcp_teams",
-                "mcp_team_members",
-                "mcp_servers",
-                "mcp_server_replicas",
-                "mcp_identities",
-                "mcp_policies",
-                "mcp_dlp_rules",
-                "mcp_guardrails",
-                "mcp_skills",
-                "mcp_skill_versions",
-                "mcp_alert_config",
-            ],
-        }
+        module_collections_map = MODULE_COLLECTIONS
 
         # Collect all variable names that belong to generated modules
         declared_vars = set()
@@ -4370,6 +4518,7 @@ provider "corex" {
 
         # Remove vars that are declared as secret vars (they're declared separately)
         declared_vars -= set(self.secret_vars.keys())
+        declared_vars -= set(self.always_secret_vars.keys())
 
         if declared_vars:
             lines.extend(
@@ -4450,8 +4599,35 @@ provider "corex" {
                     ]
                 )
 
-        # Add secret variables
-        if not self.include_secrets and self.secret_vars:
+        # Sensitive variables present in every export (values never exported)
+        active_always = {
+            v: (t, d) for v, (t, d, m) in self.always_secret_vars.items() if m in modules and v not in self.secret_vars
+        }
+        if active_always:
+            lines.extend(
+                [
+                    "# ───────────────────────────────────────────────────────────",
+                    "# Secrets that are never exported (fill in dev.secrets.tfvars)",
+                    "# ───────────────────────────────────────────────────────────",
+                    "",
+                ]
+            )
+            for var_name, (vtype, desc) in sorted(active_always.items()):
+                lines.extend(
+                    [
+                        f'variable "{var_name}" {{',
+                        f"  type        = {vtype}",
+                        f"  description = {_hcl_string(desc)}",
+                        "  default     = {}",
+                        "  sensitive   = true",
+                        "}",
+                        "",
+                    ]
+                )
+
+        # Add secret variables (declared whenever a module references one, so
+        # the root wiring stays valid whatever the secret flags are)
+        if self.secret_vars:
             lines.extend(
                 [
                     "# ───────────────────────────────────────────────────────────",
@@ -4490,22 +4666,8 @@ provider "corex" {
         ]
 
         if not self.include_secrets:
-            for var_name in sorted(self.secret_vars.keys()):
-                vtype = self.secret_var_types.get(var_name, "map")
-                if vtype == "string":
-                    lines.append(f'{var_name} = "change-me"')
-                else:
-                    lines.append(f"{var_name} = {{")
-                    name_map_key = self.secret_var_name_maps.get(var_name)
-                    name_map = self.name_maps.get(name_map_key, {}) if name_map_key else {}
-                    if name_map:
-                        for resource_name in sorted(name_map.values()):
-                            lines.append(f'  {_hcl_string(resource_name)} = "change-me"')
-                    else:
-                        lines.append(f'  # "<resource_name>" = "<secret_value>"')
-                    lines.append("}")
-            if self.secret_vars:
-                lines.append("")
+            lines.extend(self._secret_var_lines(self._build_tfvars_data()))
+        lines.extend(self._always_secret_placeholder_lines())
 
         return "\n".join(lines)
 
@@ -4593,60 +4755,13 @@ provider "corex" {
             "#   api-armor ← routing (listener IDs, backend IDs)",
             "#   cache ← routing (backend IDs)",
             "#   mcp-gateway ← management (user IDs)",
-            "#   management, risk-scoring → (no cross-module deps)",
+            "#   management ← routing (listener IDs for ID-list settings)",
+            "#   risk-scoring → (no cross-module deps)",
             "",
         ]
 
         # Map module names to their collection variables
-        module_collections = {
-            "ssl": ["certificates", "cipher_suites", "ssl_labs_settings"],
-            "routing": ["fcgi_apps", "backends", "servers", "listeners", "backend_rules"],
-            "traffic": [
-                "error_pages",
-                "rate_limits",
-                "response_headers",
-                "request_headers",
-                "redirects",
-                "rewrites",
-                "response_transforms",
-            ],
-            "security-lists": [
-                "network_lists",
-                "asn_lists",
-                "geo_lists",
-                "ja4_lists",
-                "pattern_lists",
-                "dynamic_feeds",
-            ],
-            "security-rules": ["security_rules"],
-            "waf": ["waf_rules", "waf_exceptions"],
-            "cache": ["cache_configs"],
-            "observability": ["vector_sinks", "vector_sources", "vector_sink_secrets"],
-            "page-protect": ["page_protect_policies", "page_protect_scripts", "page_protect_settings"],
-            "api-armor": ["api_armor_settings", "auth_policies", "api_key_lists", "openapi_specs", "api_schemas"],
-            "risk-scoring": ["risk_rulesets", "risk_rules"],
-            "management": [
-                "users",
-                "settings",
-                "haproxy_global_options",
-                "captcha_settings",
-                "captcha_secrets",
-                "ha_config",
-            ],
-            "mcp-gateway": [
-                "mcp_teams",
-                "mcp_team_members",
-                "mcp_servers",
-                "mcp_server_replicas",
-                "mcp_identities",
-                "mcp_policies",
-                "mcp_dlp_rules",
-                "mcp_guardrails",
-                "mcp_skills",
-                "mcp_skill_versions",
-                "mcp_alert_config",
-            ],
-        }
+        module_collections = MODULE_COLLECTIONS
 
         # Cross-module dependencies (ID maps passed between modules)
         module_dependencies = {
@@ -4672,7 +4787,9 @@ provider "corex" {
                 "backend_ids": "module.routing.backend_ids",
             },
             "risk-scoring": {},
-            "management": {},
+            "management": {
+                "listener_ids": "module.routing.listener_ids",
+            },
             "routing": {
                 "certificate_ids": "module.ssl.certificate_ids",
             },
@@ -4710,8 +4827,9 @@ provider "corex" {
 
             # Pass secret map variables referenced by this module.
             # Skip any already passed as collection vars to avoid duplicates.
-            secret_vars = sorted(getattr(self, "module_secret_vars", {}).get(mod_name, set()))
-            secret_vars = [v for v in secret_vars if v not in passed_vars]
+            secret_vars = set(getattr(self, "module_secret_vars", {}).get(mod_name, set()))
+            secret_vars |= {v for v, (_t, _d, m) in self.always_secret_vars.items() if m == mod_name}
+            secret_vars = sorted(v for v in secret_vars if v not in passed_vars)
             if secret_vars:
                 lines.append("")
                 lines.append("  # Secrets")
@@ -4821,6 +4939,7 @@ provider "corex" {
             # Management
             ("users", "user", "management", "username", None),
             ("settings", "setting", "management", "key", None),
+            ("setting_refs", "setting", "management", "key_ref", None),
             # MCP gateway
             ("mcp_teams", "mcp_team", "mcp-gateway", "name", None),
             ("mcp_team_members", "mcp_team_member", "mcp-gateway", "composite", UserTeam),
@@ -4876,6 +4995,9 @@ provider "corex" {
             "",
         ]
 
+        def _q(value) -> str:
+            return _hcl_string(str(value), allow_heredoc=False)
+
         mod_keys = {m.replace("-", "_"): m for m in modules}
         import_count = 0
 
@@ -4902,8 +5024,8 @@ provider "corex" {
                         continue
                     import_id = entry.get("name", key)
                     lines.append(f"import {{")
-                    lines.append(f'  to = module.{mod_addr}.corex_{resource_type}.feed_managed["{key}"]')
-                    lines.append(f'  id = "{import_id}"')
+                    lines.append(f'  to = module.{mod_addr}.corex_{resource_type}.feed_managed[{_q(key)}]')
+                    lines.append(f"  id = {_q(import_id)}")
                     lines.append(f"}}")
                     lines.append("")
                     import_count += 1
@@ -4924,21 +5046,22 @@ provider "corex" {
                     else:
                         import_id = key
                     lines.append(f"import {{")
-                    lines.append(f'  to = module.{mod_addr}.corex_{resource_type}.this["{key}"]')
-                    lines.append(f'  id = "{import_id}"')
+                    lines.append(f'  to = module.{mod_addr}.corex_{resource_type}.this[{_q(key)}]')
+                    lines.append(f"  id = {_q(import_id)}")
                     lines.append(f"}}")
                     lines.append("")
                     import_count += 1
 
-            # ── Key-based imports (settings) ──
-            elif id_mode == "key":
+            # ── Key-based imports (settings; ID-list settings live in .ref) ──
+            elif id_mode in ("key", "key_ref"):
                 col_data = tfvars.get(var_name, {})
                 if not col_data:
                     continue
+                res_name = "ref" if id_mode == "key_ref" else "this"
                 for key in col_data:
                     lines.append(f"import {{")
-                    lines.append(f'  to = module.{mod_addr}.corex_{resource_type}.this["{key}"]')
-                    lines.append(f'  id = "{key}"')
+                    lines.append(f"  to = module.{mod_addr}.corex_{resource_type}.{res_name}[{_q(key)}]")
+                    lines.append(f"  id = {_q(key)}")
                     lines.append(f"}}")
                     lines.append("")
                     import_count += 1
@@ -4960,8 +5083,8 @@ provider "corex" {
                     if "_unknown_" in tf_key or tf_key.endswith("_unknown"):
                         continue
                     lines.append(f"import {{")
-                    lines.append(f'  to = module.{mod_addr}.corex_{resource_type}.this["{tf_key}"]')
-                    lines.append(f'  id = "{row.id}"')
+                    lines.append(f'  to = module.{mod_addr}.corex_{resource_type}.this[{_q(tf_key)}]')
+                    lines.append(f"  id = {_q(row.id)}")
                     lines.append(f"}}")
                     lines.append("")
                     import_count += 1
@@ -4986,8 +5109,8 @@ provider "corex" {
                         continue
                     import_id = backend_name_by_id.get(row.backend_id, str(row.backend_id))
                     lines.append(f"import {{")
-                    lines.append(f'  to = module.{mod_addr}.corex_{resource_type}.this["{tf_key}"]')
-                    lines.append(f'  id = "{import_id}"')
+                    lines.append(f'  to = module.{mod_addr}.corex_{resource_type}.this[{_q(tf_key)}]')
+                    lines.append(f"  id = {_q(import_id)}")
                     lines.append(f"}}")
                     lines.append("")
                     import_count += 1
@@ -5015,8 +5138,8 @@ provider "corex" {
                     user_username = user_username_by_id.get(row.user_id, str(row.user_id))
                     composite_id = f"{team_name}:{user_username}"
                     lines.append(f"import {{")
-                    lines.append(f'  to = module.{mod_addr}.corex_{resource_type}.this["{tf_key}"]')
-                    lines.append(f'  id = "{composite_id}"')
+                    lines.append(f'  to = module.{mod_addr}.corex_{resource_type}.this[{_q(tf_key)}]')
+                    lines.append(f"  id = {_q(composite_id)}")
                     lines.append(f"}}")
                     lines.append("")
                     import_count += 1
@@ -5047,8 +5170,8 @@ provider "corex" {
                         continue
                     tf_key = f"{config_key}_{row.priority}"
                     lines.append(f"import {{")
-                    lines.append(f'  to = module.{mod_addr}.corex_{resource_type}.this["{tf_key}"]')
-                    lines.append(f'  id = "{row.id}"')
+                    lines.append(f'  to = module.{mod_addr}.corex_{resource_type}.this[{_q(tf_key)}]')
+                    lines.append(f"  id = {_q(row.id)}")
                     lines.append(f"}}")
                     lines.append("")
                     import_count += 1
@@ -5063,7 +5186,7 @@ provider "corex" {
                     continue
                 lines.append(f"import {{")
                 lines.append(f"  to = module.{mod_addr}.corex_{resource_type}.this")
-                lines.append(f'  id = "{var_name}"')
+                lines.append(f"  id = {_q(var_name)}")
                 lines.append(f"}}")
                 lines.append("")
                 import_count += 1
@@ -5076,8 +5199,8 @@ provider "corex" {
                 for key, entry in col_data.items():
                     import_id = entry.get("url", key) if isinstance(entry, dict) else key
                     lines.append(f"import {{")
-                    lines.append(f'  to = module.{mod_addr}.corex_{resource_type}.this["{key}"]')
-                    lines.append(f'  id = "{import_id}"')
+                    lines.append(f'  to = module.{mod_addr}.corex_{resource_type}.this[{_q(key)}]')
+                    lines.append(f"  id = {_q(import_id)}")
                     lines.append(f"}}")
                     lines.append("")
                     import_count += 1
@@ -5091,14 +5214,16 @@ provider "corex" {
                 if not col_data:
                     continue
                 # Build cert_slug → cert_id map from DB
-                cert_id_by_slug = {_sanitize_name(c.name): c.id for c in self._query_all(Certificate)}
+                cert_id_by_slug = {
+                    self._key("certificates", c, c.name): c.id for c in self._query_all(Certificate)
+                }
                 for key in col_data:
                     cert_id = cert_id_by_slug.get(key)
                     if cert_id is None:
                         continue
                     lines.append(f"import {{")
-                    lines.append(f'  to = module.{mod_addr}.corex_{resource_type}.this["{key}"]')
-                    lines.append(f'  id = "{cert_id}"')
+                    lines.append(f'  to = module.{mod_addr}.corex_{resource_type}.this[{_q(key)}]')
+                    lines.append(f"  id = {_q(cert_id)}")
                     lines.append(f"}}")
                     lines.append("")
                     import_count += 1
@@ -5160,6 +5285,22 @@ override.tf.json
 # *.real.pem
 # *.real.key
 """
+
+    @staticmethod
+    def _unsupported_readme_section() -> str:
+        """README section naming configuration the provider can't express yet."""
+        lines = [
+            "",
+            "### Configuration not included (awaiting provider support)",
+            "",
+            "The Terraform provider cannot manage these yet, so they are not in this",
+            "export. Recreate them in the coreX Manager UI on the target instance.",
+            "",
+        ]
+        lines += [f"- {desc} (`{table}`)" for table, desc in sorted(AWAITING_PROVIDER_SUPPORT_TABLES.items())]
+        for resource_type, cols in sorted(AWAITING_PROVIDER_SUPPORT_COLUMNS.items()):
+            lines.append(f"- `corex_{resource_type}`: {', '.join(f'`{c}`' for c in sorted(cols))}")
+        return "\n".join(lines) + "\n"
 
     def _generate_readme(self, modules: dict[str, Module]) -> str:
         mod_list = "\n".join(f"- **{m.name}** — {m.description}" for m in modules.values())
@@ -5309,8 +5450,16 @@ provider expects. The exporter maps these automatically:
 - `beacon_path` (string) → `beacon_paths` (list)
 - `beacon_content_types` (comma-separated string) → `beacon_content_types` (list)
 - `beacon_path_patterns` (comma-separated string) → `beacon_patterns` (list)
-- `beacon_backend_ids` (JSON list) → `backend_ids` (list of int)
+- `beacon_backend_ids` (JSON list of IDs) → `backend_ids` (list of backend names,
+  resolved to IDs at apply time)
 
+### Settings that reference resources by ID
+
+Settings whose value is a list of row IDs (e.g. `leak_watch_listener_ids`) are
+exported in `setting_refs` as resource names and resolved to the target
+instance's IDs at apply time, because IDs differ between instances. The same
+applies to `api_armor_backend_ids` in `api_armor_settings`.
+{self._unsupported_readme_section()}
 ## Importing Existing Resources
 
 If coreX already has resources configured (e.g. via the UI or API), the export
