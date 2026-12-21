@@ -24,7 +24,7 @@ ARG AWSLC_TAG=v1.58.0
 ARG XNGIN_REF=8a0a9e41f05fe0c2efed780ae930f8ab6ac487d7
 
 # ----------------------------------------------------------------- AWS-LC --
-FROM golang:1.27-bookworm AS awslc
+FROM golang:1.27-trixie AS awslc
 ARG AWSLC_TAG
 RUN apt-get update && apt-get install -y --no-install-recommends \
         cmake ninja-build perl clang ca-certificates curl git \
@@ -47,7 +47,7 @@ RUN set -e; tag="$AWSLC_TAG"; \
     cmake --build aws-lc-build --target install -j"$(nproc)"
 
 # ---------------------------------------------------------- module sources --
-FROM debian:bookworm-slim AS modsrc
+FROM debian:trixie-slim AS modsrc
 ARG XNGIN_REF
 RUN apt-get update && apt-get install -y --no-install-recommends \
         git ca-certificates && rm -rf /var/lib/apt/lists/*
@@ -65,7 +65,7 @@ RUN git clone --depth 1 --recursive https://github.com/google/ngx_brotli ngx_bro
  && git clone --depth 1 https://github.com/nginx-modules/ngx_cache_purge ngx_cache_purge
 
 # --------------------------------------------------------------- Angie build --
-FROM debian:bookworm-slim AS angie-build
+FROM debian:trixie-slim AS angie-build
 ARG ANGIE_VERSION
 RUN apt-get update && apt-get install -y --no-install-recommends \
         build-essential curl ca-certificates patch \
@@ -139,9 +139,9 @@ RUN /usr/sbin/angie -V 2>&1 | tee /tmp/angie-v.txt \
     && ls /usr/lib/angie/modules/ngx_http_xngin_module.so
 
 # ------------------------------------------------------------------ runtime --
-FROM debian:bookworm-slim
+FROM debian:trixie-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        libgd3 libmaxminddb0 libzstd1 libhiredis0.14 \
+        libgd3 libmaxminddb0 libzstd1 libhiredis1.1.0 \
         libpcre2-8-0 zlib1g libxml2 libxslt1.1 \
         curl ca-certificates \
         python3 keepalived \
