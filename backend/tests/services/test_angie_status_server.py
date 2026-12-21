@@ -20,5 +20,8 @@ def test_status_server_monitoring_locations_disable_access_log(db):
 
 def test_generated_config_includes_unlogged_status_server(db):
     cfg = angie.generate_config(db)
+    ctx = angie._GenCtx(db)
+    # The status server is emitted inside http { }, so every line is indented once.
+    status = angie.generate_status_server(ctx, db)
 
-    assert angie.generate_status_server(angie._GenCtx(db), db) in cfg
+    assert angie._indent(status) in cfg

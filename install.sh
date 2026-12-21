@@ -28,7 +28,6 @@ IMAGE_REGISTRY="${COREX_IMAGE_REGISTRY:-ghcr.io/ne4u}"
 IMAGE_REGISTRY="${IMAGE_REGISTRY%/}"
 PREBUILT_IMAGE_NAMES=(corex-plat-api corex-plat-angie corex-plat-policy-agent corex-plat-frontend corex-plat-mcp-gateway-rs corex-plat-mcp-server)
 KEEP_RELEASES=5
-BACKUP_DIR=""
 SKIP_BUILD=0
 BUILD_LOCAL=0
 NO_CACHE=0
@@ -665,7 +664,6 @@ perform_backup() {
 
     backup_dir="$INSTALL_DIR/backups/$(date -u +%Y%m%d%H%M%S)"
     mkdir -p "$backup_dir" || die "unable to create backup directory $backup_dir"
-    BACKUP_DIR="$backup_dir"
     cp "$INSTALL_DIR/.env" "$backup_dir/.env" 2>/dev/null || true
     [ ! -f "$INSTALL_DIR/$STATE_FILENAME" ] || cp "$INSTALL_DIR/$STATE_FILENAME" "$backup_dir/$STATE_FILENAME"
 
