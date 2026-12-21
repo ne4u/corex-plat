@@ -5,7 +5,7 @@
   ],
   "timezone": "UTC",
   "schedule": [
-    "before 6am on Monday"
+    "* * * * 1"
   ],
   "dependencyDashboard": {
     "enabled": true
@@ -85,6 +85,15 @@
       ],
       "matchIsBreaking": false,
       "groupName": "container image minor and patch updates"
+    },
+    {
+      "description": "renovate publishes several releases a day; only update it on the first Monday of the month to avoid constant churn",
+      "matchDepNames": [
+        "renovate"
+      ],
+      "schedule": [
+        "* * 1-7 * 1"
+      ]
     }
   ],
   "customManagers": [

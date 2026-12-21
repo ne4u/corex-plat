@@ -2,8 +2,8 @@ name: Dependency updates
 
 on:
   schedule:
-    # Weekly on Monday at 04:00 UTC. Renovate's own schedule in renovate.json
-    # additionally limits when branches/PRs are created.
+    # Weekly on Monday at 04:00 UTC. GitHub can delay scheduled runs by hours,
+    # so renovate.json allows all of Monday (UTC) rather than a narrow window.
     - cron: "0 4 * * 1"
   workflow_dispatch:
 
