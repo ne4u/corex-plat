@@ -67,8 +67,6 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      postgres-migrate:
-        condition: service_completed_successfully
       valkey:
         condition: service_healthy
     healthcheck:
@@ -271,8 +269,6 @@ services:
       - POSTGRES_USER=${POSTGRES_USER:-haproxy}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-haproxy}
     # PostgreSQL 18+ images keep PGDATA in /var/lib/postgresql/<major>/docker.
-    # ${DATA_DIR}/postgres holds the pre-19 cluster; postgres-migrate (and
-    # install.sh) migrates it into ${DATA_DIR}/postgresql before api starts.
     volumes:
       - ${DATA_DIR:-./data}/postgresql:/var/lib/postgresql
     healthcheck:
@@ -283,103 +279,6 @@ services:
       timeout: 3s
       retries: 10
     restart: unless-stopped
-    networks:
-      - corex-net
-
-  # One-shot PG16 -> PG19 data migration for `docker compose up` upgrades (and
-  # updates run from a pre-19 corex-install.sh already on disk). Depends on
-  # `postgres` so Compose stops the old PG16 `postgres` container before this
-  # mounts ${DATA_DIR}/postgres; `api` waits for it to exit 0, however long the
-  # dump and restore take. Exits immediately once the marker exists.
-  postgres-migrate:
-    container_name: postgres-migrate
-    image: postgres:16-alpine
-    entrypoint:
-      - sh
-      - -c
-      - |
-        set -euo pipefail
-        MARKER=/corex-data/postgresql/.corex-pg19-migrated
-        LEGACY=/corex-data/postgres
-        if [ -e "$$MARKER" ] || [ ! -s "$$LEGACY/PG_VERSION" ]; then
-          exit 0
-        fi
-        VER=$$(tr -d '[:space:]' <"$$LEGACY/PG_VERSION")
-        if [ "$$VER" != "16" ]; then
-          echo "ERROR: DATA_DIR/postgres has PG_VERSION=$$VER (expected 16); run install.sh update to migrate." >&2
-          exit 1
-        fi
-        export PGPASSWORD="$$POSTGRES_PASSWORD"
-        i=0
-        until pg_isready -q -h postgres -U "$$POSTGRES_USER"; do
-          i=$$((i + 1))
-          if [ "$$i" -ge 120 ]; then
-            echo "ERROR: PostgreSQL 19 is not accepting TCP connections on postgres:5432." >&2
-            exit 1
-          fi
-          sleep 1
-        done
-        echo "Migrating PostgreSQL 16 data from DATA_DIR/postgres into PostgreSQL 19..."
-        mkdir -p /var/run/postgresql /corex-data/postgresql
-        chown postgres:postgres /var/run/postgresql
-        chmod 2775 /var/run/postgresql
-        if [ "$$(stat -c '%u' "$$LEGACY")" != "$$(id -u postgres)" ]; then
-          chown -R postgres:postgres "$$LEGACY"
-        fi
-        chmod 700 "$$LEGACY"
-        STOP_LEGACY=0
-        cleanup() {
-          if [ "$$STOP_LEGACY" = 1 ]; then
-            su-exec postgres pg_ctl -D "$$LEGACY" -m fast -w stop >/dev/null 2>&1 || true
-          fi
-        }
-        trap cleanup EXIT
-        su-exec postgres pg_ctl -D "$$LEGACY" -o "-c listen_addresses=" -w start
-        STOP_LEGACY=1
-        DUMP=/corex-data/postgresql/pg16-pre-migration.sql.gz
-        (umask 077 && su-exec postgres pg_dump -h /var/run/postgresql -U "$$POSTGRES_USER" -d "$$POSTGRES_DB" -Z gzip:6 >"$$DUMP")
-        su-exec postgres pg_ctl -D "$$LEGACY" -m fast -w stop
-        STOP_LEGACY=0
-        DB_ESC=$$(printf '%s' "$$POSTGRES_DB" | sed 's/"/""/g')
-        DB_LIT=$$(printf '%s' "$$POSTGRES_DB" | sed "s/'/''/g")
-        USER_ESC=$$(printf '%s' "$$POSTGRES_USER" | sed 's/"/""/g')
-        STAGE_DB=_corex_pg16_restore
-        MAINT_DB=postgres
-        CREATE_EXTRA=""
-        if [ "$$POSTGRES_DB" = "postgres" ]; then
-          MAINT_DB=template1
-          CREATE_EXTRA=" TEMPLATE template0"
-        fi
-        pq() { psql -h postgres -U "$$POSTGRES_USER" -X -q -v ON_ERROR_STOP=1 "$$@"; }
-        pq -d "$$MAINT_DB" \
-          -c "DROP DATABASE IF EXISTS \"$$STAGE_DB\" WITH (FORCE)" \
-          -c "CREATE DATABASE \"$$STAGE_DB\" OWNER \"$$USER_ESC\"$$CREATE_EXTRA"
-        gzip -dc "$$DUMP" | pq -d "$$STAGE_DB" >/dev/null
-        # Never drop what PostgreSQL 19 already holds: an earlier boot may
-        # have written to it. Rename it aside; any failed query aborts here.
-        EXISTS=$$(pq -d "$$MAINT_DB" -At -c "SELECT count(*) FROM pg_database WHERE datname = '$$DB_LIT'")
-        if [ "$$EXISTS" = 1 ]; then
-          KEEP="_corex_pg19_replaced_$$(date -u +%Y%m%d%H%M%S)"
-          echo "Keeping the existing PostgreSQL 19 database $$POSTGRES_DB as $$KEEP."
-          pq -d "$$MAINT_DB" \
-            -c "ALTER DATABASE \"$$DB_ESC\" WITH ALLOW_CONNECTIONS false" \
-            -c "SELECT pg_terminate_backend(pid, 10000) FROM pg_stat_activity WHERE datname = '$$DB_LIT' AND pid <> pg_backend_pid()" \
-            -c "ALTER DATABASE \"$$DB_ESC\" RENAME TO \"$$KEEP\"" \
-            -c "ALTER DATABASE \"$$KEEP\" WITH ALLOW_CONNECTIONS true" >/dev/null
-        fi
-        pq -d "$$MAINT_DB" -c "ALTER DATABASE \"$$STAGE_DB\" RENAME TO \"$$DB_ESC\""
-        printf 'from=16 at=%s\n' "$$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$$MARKER"
-        echo "PostgreSQL 16 -> 19 migration complete (backup at DATA_DIR/postgresql/pg16-pre-migration.sql.gz)."
-    environment:
-      - POSTGRES_DB=${POSTGRES_DB:-haproxy_manager}
-      - POSTGRES_USER=${POSTGRES_USER:-haproxy}
-      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-haproxy}
-    volumes:
-      - ${DATA_DIR:-./data}:/corex-data
-    depends_on:
-      postgres:
-        condition: service_healthy
-    restart: "no"
     networks:
       - corex-net
 

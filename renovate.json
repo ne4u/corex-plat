@@ -28,14 +28,6 @@
   },
   "packageRules": [
     {
-      "description": "postgres-migrate is intentionally frozen at PG16: it uses the v16 pg_ctl/pg_dump binaries to read legacy pre-19 data directories. The real postgres service (currently 19-alpine) is unaffected — this only matches the migration image's exact pin.",
-      "matchPackageNames": [
-        "postgres"
-      ],
-      "matchCurrentValue": "16-alpine",
-      "enabled": false
-    },
-    {
       "matchPackageNames": [
         "ghcr.io/ne4u/{/,}**"
       ],
