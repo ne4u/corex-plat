@@ -197,8 +197,50 @@ class TestIdSettingsExportedByName:
         pp = _read(zf, "modules/page-protect/main.tf")
         assert '[for n in var.page_protect_settings["backend_ids"] : var.backend_ids[n]]' in pp
 
+    def test_backend_name_lookups_fail_instead_of_widening(self, db):
+        """An unknown backend name must fail the plan, not become null (= every backend)."""
+        be = make_backend(db, name="shop")
+        db.add(Setting(key="api_armor_enabled", value="true"))
+        db.add(Setting(key="api_armor_backend_ids", value=json.dumps([be.id])))
+        db.commit()
+        zf = _export(db)
+        for mod in ("page-protect", "api-armor"):
+            text = _read(zf, f"modules/{mod}/main.tf")
+            assert "try([for n in" not in text, mod
+
+    def test_unresolvable_beacon_scope_fails_closed(self, db):
+        """A beacon scope naming only deleted backends exports the beacon disabled."""
+        make_backend(db, name="shop")
+        db.add(Setting(key="page_protect_beacon_backend_ids", value="[999]"))
+        db.add(Setting(key="page_protect_beacon_injection_enabled", value="true"))
+        db.add(Setting(key="page_protect_beacon_trust_enabled", value="true"))
+        db.commit()
+        tv = _read(_export(db), "environments/dev.tfvars")
+        assert '"beacon_injection_enabled" = false' in tv
+        assert '"beacon_trust_enabled" = false' in tv
+
+    def test_partially_resolvable_beacon_scope_keeps_known_backends(self, db):
+        be = make_backend(db, name="shop")
+        db.add(Setting(key="page_protect_beacon_backend_ids", value=json.dumps([be.id, 999])))
+        db.add(Setting(key="page_protect_beacon_injection_enabled", value="true"))
+        db.commit()
+        tv = _read(_export(db), "environments/dev.tfvars")
+        assert '"backend_ids" = ["shop"]' in tv
+        assert '"beacon_injection_enabled" = true' in tv
+
 
 # ─── Keys and names ─────────────────────────────────────────────────────────
+
+
+def test_keepalived_secret_merge_is_not_swallowed(db):
+    """A failed merge must surface as an error, not silently drop keepalived."""
+    db.add(Setting(key="ha_enabled", value="true"))
+    db.add(Setting(key="keepalived_vip", value="10.0.0.5"))
+    db.add(Setting(key="keepalived_auth_password", value="pw"))
+    db.commit()
+    mgmt = _read(_export(db), "modules/management/main.tf")
+    assert '  keepalived = merge(try(var.ha_config["keepalived"], {}), ' in mgmt
+    assert "keepalived = try(merge(" not in mgmt
 
 
 class TestNameCollisions:

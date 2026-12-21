@@ -22,6 +22,7 @@ point for building a robust Terraform config for production environments.
 
 import io
 import json
+import logging
 import zipfile
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -389,6 +390,8 @@ SECRET_CATEGORIES: dict[str, str] = {
 }
 
 # Setting keys that are sensitive (shared with the backup exporter).
+logger = logging.getLogger(__name__)
+
 SENSITIVE_SETTING_KEYS: set[str] = set(SECRET_SETTING_KEYS)
 
 # ─── Singleton setting groups ───────────────────────────────────────────────
@@ -2832,9 +2835,12 @@ class TerraformExporter:
         pp_lines = ['resource "corex_page_protect_settings" "this" {']
         for k in PAGE_PROTECT_SETTING_FIELDS:
             if k == "backend_ids":
-                # Exported as backend names; resolved to this instance's IDs.
+                # Exported as backend names; resolved to this instance's IDs. No try()
+                # around the lookup: an unknown name must fail the plan, because null
+                # or [] here means "every backend".
                 pp_lines.append(
-                    '  backend_ids = try([for n in var.page_protect_settings["backend_ids"] : var.backend_ids[n]], null)'
+                    '  backend_ids = contains(keys(var.page_protect_settings), "backend_ids") ? '
+                    '[for n in var.page_protect_settings["backend_ids"] : var.backend_ids[n]] : null'
                 )
             else:
                 pp_lines.append(f'  {k} = try(var.page_protect_settings["{k}"], null)')
@@ -2858,9 +2864,11 @@ class TerraformExporter:
                 if k not in api_armor_data:
                     continue
                 if k == "api_armor_backend_ids":
-                    # Exported as backend names; resolved to this instance's IDs.
+                    # Exported as backend names; an unknown name fails the plan
+                    # instead of silently clearing the scope.
                     aa_lines.append(
-                        f'  {k} = try([for n in var.api_armor_settings["{k}"] : var.backend_ids[n]], null)'
+                        f'  {k} = contains(keys(var.api_armor_settings), "{k}") ? '
+                        f'[for n in var.api_armor_settings["{k}"] : var.backend_ids[n]] : null'
                     )
                 else:
                     aa_lines.append(f'  {k} = try(var.api_armor_settings["{k}"], null)')
@@ -3108,19 +3116,33 @@ class TerraformExporter:
             return [v.strip() for v in value.split(",") if v.strip()] if value else []
 
         beacon_path = pp.get("beacon_path", "")
+        stored_ids = pp.get("beacon_backend_ids", [])
+        stored_ids = _try_json_parse(stored_ids) if isinstance(stored_ids, str) else stored_ids
+        backend_names = self._backend_names(stored_ids)
+        injection_enabled = pp.get("beacon_injection_enabled", False)
+        trust_enabled = pp.get("beacon_trust_enabled", False)
+        if stored_ids and not backend_names:
+            # The scope names only backends that no longer exist, so the beacon is
+            # injected nowhere here. An empty list would mean "every backend" on
+            # the target; turn the beacon off instead to keep the effective scope.
+            logger.warning(
+                "Terraform export: Page Protect beacon scope %s matches no backend; exporting the beacon disabled",
+                stored_ids,
+            )
+            injection_enabled = trust_enabled = False
         return {
             "monitoring_enabled": pp.get("monitoring_enabled", False),
             "change_detection_enabled": pp.get("change_detection_enabled", False),
             "change_detection_interval_hours": pp.get("change_detection_interval_hours", 24),
             "report_retention_days": pp.get("report_retention_days", 7),
             "report_path": pp.get("report_path", ""),
-            "beacon_injection_enabled": pp.get("beacon_injection_enabled", False),
-            "beacon_trust_enabled": pp.get("beacon_trust_enabled", False),
+            "beacon_injection_enabled": injection_enabled,
+            "beacon_trust_enabled": trust_enabled,
             "beacon_paths": [beacon_path] if beacon_path else [],
             "beacon_content_types": _csv(pp.get("beacon_content_types", "")),
             "beacon_patterns": _csv(pp.get("beacon_path_patterns", "")),
             # Exported as backend names; the module resolves them to IDs.
-            "backend_ids": self._backend_names(pp.get("beacon_backend_ids", [])),
+            "backend_ids": backend_names,
             "auto_prune_stale_days": pp.get("auto_prune_stale_days", 7),
         }
 
@@ -3279,8 +3301,8 @@ class TerraformExporter:
             # keepalived is a SingleNestedAttribute (assignment, not a block)
             if has_ha_secrets:
                 ha_lines.append(
-                    '  keepalived = try(merge(try(var.ha_config["keepalived"], {}), '
-                    '{ for k, v in var.ha_config_secrets : trimprefix(k, "keepalived_") => v }), null)'
+                    '  keepalived = merge(try(var.ha_config["keepalived"], {}), '
+                    '{ for k, v in var.ha_config_secrets : trimprefix(k, "keepalived_") => v })'
                 )
             elif "keepalived" in ha:
                 ha_lines.append('  keepalived = try(var.ha_config["keepalived"], null)')
