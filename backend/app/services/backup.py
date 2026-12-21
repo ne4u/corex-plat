@@ -24,6 +24,7 @@ from ..services.angie import (
     reload_angie,
     write_config,
 )
+from ..services.secret_settings import SECRET_SETTING_KEYS as _SHARED_SECRET_SETTING_KEYS
 from ..services.snapshots import (
     _parse_value,
     _serialize_row,
@@ -42,11 +43,8 @@ SECRET_FIELDS: dict[str, list[str]] = {
 }
 
 # Setting keys that are secret — filtered out when include_secrets=False.
-SECRET_SETTING_KEYS = {
-    "maxmind_license_key",
-    "crowdsec_api_key",
-    "crowdsec_cti_api_key",
-}
+# Shared with the Terraform exporter so both stay in step.
+SECRET_SETTING_KEYS = _SHARED_SECRET_SETTING_KEYS
 
 # Tables only included when include_metrics=True.
 METRICS_TABLES = {
