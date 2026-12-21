@@ -108,6 +108,7 @@ class RiskSeedBaselineResponse(BaseModel):
     created_lists: int
     created_rulesets: int
     skipped: int
+    disabled: int = 0
 
 
 # ---------------------------------------------------------------------------

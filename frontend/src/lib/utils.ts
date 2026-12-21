@@ -9,11 +9,11 @@ export function cn(...classes: (string | undefined | null | false)[]): string {
 
 /**
  * Shared Recharts tooltip styling, themed via the runtime CSS variables.
- * The background uses the card color at 95% opacity so grid lines stay
- * faintly visible beneath the popup.
+ * The background is fully opaque so the legend and grid lines beneath
+ * the popup never bleed through and hurt readability.
  */
 export const chartTooltipContentStyle: CSSProperties = {
-  backgroundColor: 'rgb(var(--color-bg-secondary) / 0.95)',
+  backgroundColor: 'rgb(var(--color-bg-secondary))',
   border: '1px solid rgb(var(--color-border-default))',
   borderRadius: '8px',
   color: 'rgb(var(--color-text-primary))',

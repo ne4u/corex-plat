@@ -25,6 +25,8 @@
     "systemHealth": "सिस्टम स्वास्थ्य",
     "configPreview": "कॉन्फ़िग पूर्वावलोकन",
     "healthChecks": {
+      "database": "डेटाबेस",
+      "databaseLatency": "{{latency}} ms",
       "valkeyRedis": "Valkey/Redis",
       "docker": "Docker",
       "vector": "Vector",
@@ -212,7 +214,8 @@
     "tabs": {
       "waf": "WAF",
       "bandwidth": "बैंडविड्थ बचत",
-      "dataplane": "coreX"
+      "dataplane": "coreX",
+      "status": "स्थिति"
     },
     "failedToLoadMetrics": "मेट्रिक्स लोड करना विफल",
     "bandwidthSaved": "बैंडविड्थ बचत",
@@ -277,7 +280,119 @@
     },
     "systemMetrics": "सिस्टम मेट्रिक्स",
     "stickTableMetrics": "स्टिक टेबल मेट्रिक्स",
-    "stickTableEntries": "स्टिक टेबल प्रविष्टि संख्या"
+    "stickTableEntries": "स्टिक टेबल प्रविष्टि संख्या",
+    "status": {
+      "refresh": "रीफ़्रेश करें",
+      "pause": "रोकें",
+      "resume": "फिर शुरू करें",
+      "interval": "रीफ़्रेश अंतराल",
+      "intervalOption": "{{seconds}} सेकंड",
+      "updated": "{{time}} को अपडेट किया गया",
+      "paused": "रुका हुआ",
+      "error": "लाइव स्थिति लोड नहीं हो सकी",
+      "unavailable": "Angie स्टेटस API उपलब्ध नहीं है, इसलिए लाइव स्थिति उपलब्ध नहीं है।",
+      "none": "कोई नहीं",
+      "exactBytes": "{{count}} बाइट",
+      "version": "संस्करण",
+      "generation": "कॉन्फ़िग जनरेशन",
+      "loadedAt": "{{time}} को लोड किया गया",
+      "connections": "कनेक्शन",
+      "connIdle": "निष्क्रिय",
+      "connAccepted": "स्वीकृत",
+      "connDropped": "छोड़े गए",
+      "alerts": {
+        "title": "अलर्ट",
+        "ok": "कोई समस्या नहीं मिली",
+        "problems": "समस्याएँ",
+        "warnings": "चेतावनियाँ",
+        "problem": "समस्या",
+        "warning": "चेतावनी",
+        "kinds": {
+          "upstream_down": "अपस्ट्रीम {{target}} में कोई स्वस्थ पीयर नहीं है",
+          "peer_down": "पीयर {{target}} डाउन है",
+          "peer_unavailable": "पीयर {{target}} उपलब्ध नहीं है",
+          "peer_busy": "पीयर {{target}} अपनी कनेक्शन सीमा तक पहुँच गया है ({{value}} सक्रिय)",
+          "zone_full": "साझा ज़ोन {{target}} {{value}}% भर चुका है",
+          "zone_high": "साझा ज़ोन {{target}} {{value}}% उपयोग में है",
+          "cache_full": "कैश {{target}} {{value}}% भर चुका है",
+          "connections_dropped": "पिछली जाँच के बाद से {{value}} कनेक्शन छोड़े गए",
+          "connections_high": "{{value}} सक्रिय कनेक्शन सीमा के करीब हैं"
+        }
+      },
+      "states": {
+        "up": "चालू",
+        "down": "डाउन",
+        "unavail": "अनुपलब्ध",
+        "busy": "व्यस्त",
+        "draining": "ड्रेनिंग",
+        "checking": "जाँच जारी",
+        "unknown": "अज्ञात"
+      },
+      "upstreamStatus": {
+        "up": "चालू",
+        "degraded": "आंशिक रूप से प्रभावित",
+        "down": "डाउन",
+        "empty": "कोई पीयर नहीं"
+      },
+      "peers": {
+        "title": "अपस्ट्रीम पीयर",
+        "search": "अपस्ट्रीम या सर्वर खोजें",
+        "filter": "पीयर फ़िल्टर करें",
+        "filters": {
+          "all": "सभी पीयर",
+          "problems": "समस्याग्रस्त",
+          "busy": "व्यस्त",
+          "draining": "ड्रेनिंग"
+        },
+        "empty": "वर्तमान फ़िल्टर से कोई पीयर मेल नहीं खाता।",
+        "peersUp": "{{up}}/{{total}} चालू",
+        "state": "स्थिति",
+        "server": "सर्वर",
+        "backup": "बैकअप",
+        "weight": "वज़न",
+        "connections": "कनेक्शन",
+        "requests": "चयनित",
+        "errors": "4xx / 5xx",
+        "fails": "विफलताएँ",
+        "headerTime": "हेडर समय",
+        "responseTime": "प्रतिक्रिया समय",
+        "traffic": "इन / आउट",
+        "downtime": "डाउनटाइम"
+      },
+      "serverZones": {
+        "title": "सर्वर ज़ोन",
+        "zone": "ज़ोन",
+        "processing": "प्रक्रियाधीन",
+        "requests": "अनुरोध",
+        "errors": "4xx / 5xx",
+        "discarded": "छोड़े गए",
+        "bytesIn": "प्राप्त",
+        "bytesOut": "भेजे गए",
+        "tls": "TLS हैंडशेक",
+        "tlsFailed": "TLS विफल"
+      },
+      "sharedZones": {
+        "title": "साझा ज़ोन",
+        "zone": "ज़ोन",
+        "pagesTotal": "कुल पेज",
+        "pagesUsed": "उपयोग किए गए पेज",
+        "memory": "मेमोरी",
+        "usage": "उपयोग"
+      },
+      "caches": {
+        "title": "कैश",
+        "zone": "ज़ोन",
+        "state": "स्थिति",
+        "cold": "ठंडा",
+        "warm": "गर्म",
+        "hitRatio": "हिट अनुपात",
+        "hits": "हिट",
+        "misses": "मिस",
+        "size": "आकार",
+        "maxSize": "अधिकतम आकार",
+        "usage": "उपयोग"
+      }
+    }
   },
   "auditLogs": {
     "title": "ऑडिट लॉग",

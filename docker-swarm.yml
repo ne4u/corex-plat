@@ -82,9 +82,11 @@ services:
       - VALKEY_HOST=${VALKEY_HOST:-valkey}
       - VALKEY_PORT=6379
       - VALKEY_PASSWORD=${VALKEY_PASSWORD:-}
-      - MCP_ADMIN_TOKEN=${MCP_ADMIN_TOKEN:-}
+      - MCP_SERVICE_TOKEN=${MCP_SERVICE_TOKEN:?MCP_SERVICE_TOKEN is required}
+      - MCP_SECRETS_KEY=${MCP_SECRETS_KEY:?MCP_SECRETS_KEY is required - run install.sh update or set it in .env (see .env.example)}
+      - MCP_ADMIN_TOKEN=${MCP_ADMIN_TOKEN:?MCP_ADMIN_TOKEN is required - run install.sh update or set it in .env (see .env.example)}
       # In-UI AI chat calls mcp-server with this bearer token.
-      - COREX_MCP_TOKEN=${COREX_MCP_TOKEN:-}
+      - COREX_MCP_TOKEN=${COREX_MCP_TOKEN:?COREX_MCP_TOKEN is required}
       - AI_SECRETS_KEY=${AI_SECRETS_KEY:-}
       - POLICY_STATE_SHARED=${POLICY_STATE_SHARED:-auto}
       - DISK_CACHE_ENABLED=${DISK_CACHE_ENABLED:-false}
@@ -243,15 +245,6 @@ services:
   # -------------------------------------------------------------------------
   postgres:
     image: postgres:19-alpine
-    entrypoint:
-      - sh
-      - -c
-      - |
-        if [ -s /corex-data/postgres/PG_VERSION ] && [ ! -e /var/lib/postgresql/.corex-pg19-migrated ]; then
-          echo "ERROR: un-migrated PostgreSQL data found in DATA_DIR/postgres; run 'corex-install.sh update' or follow the manual Swarm steps in deploy.md before deploying." >&2
-          exit 1
-        fi
-        exec docker-entrypoint.sh postgres
     ports:
       - "5432:5432"
     environment:
@@ -259,11 +252,8 @@ services:
       - POSTGRES_USER=${POSTGRES_USER:-haproxy}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-haproxy}
     # PostgreSQL 18+ images keep PGDATA in /var/lib/postgresql/<major>/docker.
-    # ${DATA_DIR}/postgres holds the pre-19 cluster; install.sh migrates it, and
-    # the entrypoint refuses to initialize an empty DB over un-migrated data.
     volumes:
       - ${DATA_DIR:-./data}/postgresql:/var/lib/postgresql
-      - ${DATA_DIR:-./data}:/corex-data:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-haproxy} -d ${POSTGRES_DB:-haproxy_manager}"]
       interval: 5s
@@ -458,8 +448,8 @@ services:
       - MCP_GATEWAY_BIND=0.0.0.0:8089
       - MCP_CONFIG_PATH=/app/data/mcp/config.bundle.json
       - MCP_EVENTS_LOG_PATH=/app/data/mcp/events.ndjson
-      - MCP_SECRETS_KEY=${MCP_SECRETS_KEY:-}
-      - MCP_ADMIN_TOKEN=${MCP_ADMIN_TOKEN:-}
+      - MCP_SECRETS_KEY=${MCP_SECRETS_KEY:?MCP_SECRETS_KEY is required - run install.sh update or set it in .env (see .env.example)}
+      - MCP_ADMIN_TOKEN=${MCP_ADMIN_TOKEN:?MCP_ADMIN_TOKEN is required - run install.sh update or set it in .env (see .env.example)}
       - VALKEY_HOST=${VALKEY_HOST:-valkey}
       - VALKEY_PORT=6379
       - VALKEY_PASSWORD=${VALKEY_PASSWORD:-}

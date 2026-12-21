@@ -92,6 +92,7 @@ class WafMetric(Base):
     client = Column(String, nullable=True)
     country = Column(String, nullable=True)
     uri = Column(String, nullable=True)
+    unique_id = Column(String, nullable=True, index=True)
 
 
 class WafRuleVersion(Base):

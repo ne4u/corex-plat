@@ -297,9 +297,6 @@ case "${1:-}" in
         exit 0
         ;;
     service)
-        if [ "${2:-}" = "inspect" ] && [ -n "${DOCKER_SHIM_PG_SERVICE_IMAGE:-}" ]; then
-            printf '%s\n' "$DOCKER_SHIM_PG_SERVICE_IMAGE"
-        fi
         exit 0
         ;;
     exec)
@@ -736,200 +733,15 @@ test_uninstall_missing_installation_is_noop() {
 }
 
 test_postgres_image_matches_compose_files() {
-    local installer_image file
-    installer_image=$(sed -n -E 's/^POSTGRES_IMAGE="([^"]+)"$/\1/p' "$REPO_ROOT/install.sh")
-    [ -n "$installer_image" ] || fail "POSTGRES_IMAGE not found in install.sh"
-    for file in docker-compose.yml docker-swarm.yml k8s/charts/corex-manager/values.yaml; do
-        grep -Eq "^[[:space:]]*image: ${installer_image}$" "$REPO_ROOT/$file" \
-            || fail "$file does not use install.sh POSTGRES_IMAGE ($installer_image)"
+    local compose_image file
+    compose_image=$(sed -n -E 's/^[[:space:]]*image: (postgres:[^[:space:]]+)$/\1/p' "$REPO_ROOT/docker-compose.yml")
+    [ -n "$compose_image" ] || fail "postgres image not found in docker-compose.yml"
+    [ "$(printf '%s\n' "$compose_image" | wc -l)" -eq 1 ] \
+        || fail "docker-compose.yml should reference exactly one postgres image"
+    for file in docker-swarm.yml k8s/charts/corex-manager/values.yaml; do
+        grep -Eq "^[[:space:]]*image: ${compose_image}$" "$REPO_ROOT/$file" \
+            || fail "$file does not use the docker-compose.yml postgres image ($compose_image)"
     done
-    grep -Fqx "POSTGRES_IMAGE = \"$installer_image\"" "$REPO_ROOT/deploy.py" \
-        || fail "deploy.py POSTGRES_IMAGE does not match install.sh ($installer_image)"
-    grep -Fqx "POSTGRES_MAJOR = \"${installer_image//[!0-9]/}\"" "$REPO_ROOT/deploy.py" \
-        || fail "deploy.py POSTGRES_MAJOR does not match install.sh ($installer_image)"
-    # shellcheck disable=SC2016
-    grep -Fqx 'POSTGRES_MIGRATION_MARKER=".corex-pg${POSTGRES_MAJOR}-migrated"' "$REPO_ROOT/install.sh" \
-        || fail "install.sh POSTGRES_MIGRATION_MARKER changed; update deploy.py and deploy.md to match"
-    grep -Fqx 'POSTGRES_MIGRATION_MARKER = f".corex-pg{POSTGRES_MAJOR}-migrated"' "$REPO_ROOT/deploy.py" \
-        || fail "deploy.py POSTGRES_MIGRATION_MARKER does not match install.sh"
-    grep -Fq 'postgres-migrate:' "$REPO_ROOT/docker-compose.yml" \
-        || fail "docker-compose.yml is missing the postgres-migrate service"
-    grep -Fq '.corex-pg19-migrated' "$REPO_ROOT/docker-compose.yml" \
-        || fail "docker-compose.yml postgres-migrate does not write .corex-pg19-migrated"
-    grep -Fq '.corex-pg19-migrated' "$REPO_ROOT/docker-swarm.yml" \
-        || fail "docker-swarm.yml postgres entrypoint does not check .corex-pg19-migrated"
-}
-
-# Print the first line number in FILE matching extended regex PATTERN.
-first_line() {
-    local line
-    line=$(grep -n -E -m 1 -- "$1" "$2" | cut -d: -f1)
-    [ -n "$line" ] || fail "no line matching '$1' in $2"
-    printf '%s' "$line"
-}
-
-# Install with the docker shim, then plant a legacy PostgreSQL 16 cluster
-# marker where pre-19 releases kept their data.
-install_with_legacy_postgres() {
-    local install_dir="$1" target="$2" shim_dir="$3" shim_log="$4" rc
-    make_docker_shim "$shim_dir"
-    : >"$shim_log"
-    run_installer_with_shim "$shim_dir" "$shim_log" 1 \
-        install --path "$install_dir" --target "$target" --skip-health-check \
-        >"$install_dir.install.log" 2>&1 && rc=0 || rc=$?
-    [ "$rc" -eq 0 ] || { cat "$install_dir.install.log" >&2; fail "$target fixture install failed"; }
-    if grep -q 'postgres:16-alpine' "$shim_log"; then
-        fail "fresh $target install attempted a PostgreSQL migration"
-    fi
-    mkdir -p "$install_dir/data/postgres"
-    printf '16\n' >"$install_dir/data/postgres/PG_VERSION"
-    : >"$shim_log"
-}
-
-test_compose_postgres_major_migration() {
-    local install_dir="$TMP_ROOT/install-pg-compose" shim_dir="$TMP_ROOT/shim-pg-compose" \
-        shim_log="$TMP_ROOT/shim-pg-compose.log" run_log="$TMP_ROOT/pg-compose-update.log" rc
-    local stop_line old_line dump_line new_line restore_line up_line dump_file
-
-    install_with_legacy_postgres "$install_dir" compose "$shim_dir" "$shim_log"
-
-    run_installer_with_shim "$shim_dir" "$shim_log" 1 \
-        update --path "$install_dir" --skip-health-check >"$run_log" 2>&1 && rc=0 || rc=$?
-    [ "$rc" -eq 0 ] || { cat "$run_log" >&2; fail "compose PostgreSQL migration update failed"; }
-
-    stop_line=$(first_line '^docker compose .* stop( |$)' "$shim_log")
-    old_line=$(first_line "^docker run -d --name corex-pg-migrate-[0-9]+ --network none -v $install_dir/data/postgres:/var/lib/postgresql/data postgres:16-alpine$" "$shim_log")
-    dump_line=$(first_line '^docker exec corex-pg-migrate-[0-9]+ pg_dump -U haproxy -d haproxy_manager$' "$shim_log")
-    new_line=$(first_line "^docker run -d --name corex-pg-migrate-[0-9]+ --network none -e POSTGRES_DB -e POSTGRES_USER -e POSTGRES_PASSWORD -v $install_dir/data/postgresql:/var/lib/postgresql postgres:19-alpine$" "$shim_log")
-    restore_line=$(first_line '^docker exec -i corex-pg-migrate-[0-9]+ psql .*-U haproxy -d haproxy_manager$' "$shim_log")
-    up_line=$(first_line '^docker compose .* up -d' "$shim_log")
-    [ "$stop_line" -lt "$old_line" ] && [ "$old_line" -lt "$dump_line" ] && [ "$dump_line" -lt "$new_line" ] \
-        && [ "$new_line" -lt "$restore_line" ] && [ "$restore_line" -lt "$up_line" ] \
-        || fail "PostgreSQL migration steps ran out of order"
-    if grep -q -- '--entrypoint rm' "$shim_log"; then
-        fail "successful migration removed the new PostgreSQL cluster"
-    fi
-
-    dump_file=$(find "$install_dir/backups" -name 'postgres-16-to-19.sql.gz' | head -n 1)
-    [ -n "$dump_file" ] || fail "migration dump file was not written to backups/"
-    [ "$(file_mode "$dump_file")" = "600" ] || fail "migration dump file is not mode 600"
-    assert_file "$install_dir/data/postgres/PG_VERSION"
-    assert_file "$install_dir/data/postgresql/.corex-pg19-migrated"
-    grep -q 'PostgreSQL 19 migration complete' "$run_log" || fail "migration completion message missing"
-
-    # Once the migration has completed, later updates must not migrate again.
-    mkdir -p "$install_dir/data/postgresql/19/docker"
-    printf '19\n' >"$install_dir/data/postgresql/19/docker/PG_VERSION"
-    : >"$shim_log"
-    run_installer_with_shim "$shim_dir" "$shim_log" 1 \
-        update --path "$install_dir" --skip-health-check >"$run_log" 2>&1 && rc=0 || rc=$?
-    [ "$rc" -eq 0 ] || { cat "$run_log" >&2; fail "post-migration update failed"; }
-    if grep -q 'corex-pg-migrate' "$shim_log"; then
-        fail "update migrated again although the PostgreSQL 19 migration completed"
-    fi
-}
-
-test_postgres_migration_rebuilds_interrupted_cluster() {
-    local install_dir="$TMP_ROOT/install-pg-interrupted" shim_dir="$TMP_ROOT/shim-pg-interrupted" \
-        shim_log="$TMP_ROOT/shim-pg-interrupted.log" run_log="$TMP_ROOT/pg-interrupted-update.log" rc
-    local stop_line remove_line new_line
-
-    install_with_legacy_postgres "$install_dir" compose "$shim_dir" "$shim_log"
-    # initdb wrote PG_VERSION, then the update died before the restore finished.
-    mkdir -p "$install_dir/data/postgresql/19/docker"
-    printf '19\n' >"$install_dir/data/postgresql/19/docker/PG_VERSION"
-
-    run_installer_with_shim "$shim_dir" "$shim_log" 1 \
-        update --path "$install_dir" --skip-health-check >"$run_log" 2>&1 && rc=0 || rc=$?
-    [ "$rc" -eq 0 ] || { cat "$run_log" >&2; fail "update after an interrupted migration failed"; }
-
-    grep -q 'discarding the incomplete PostgreSQL 19 cluster' "$run_log" \
-        || fail "interrupted PostgreSQL 19 cluster was not reported"
-    stop_line=$(first_line '^docker compose .* stop( |$)' "$shim_log")
-    remove_line=$(first_line "^docker run --rm --entrypoint rm -v $install_dir/data/postgresql:/var/lib/postgresql postgres:19-alpine -rf /var/lib/postgresql/19$" "$shim_log")
-    new_line=$(first_line '^docker run -d --name corex-pg-migrate-[0-9]+ .* postgres:19-alpine$' "$shim_log")
-    [ "$stop_line" -lt "$remove_line" ] && [ "$remove_line" -lt "$new_line" ] \
-        || fail "interrupted cluster was not removed after stopping services and before re-initializing"
-    assert_file "$install_dir/data/postgresql/.corex-pg19-migrated"
-}
-
-test_postgres_migration_refuses_skip_backup() {
-    local install_dir="$TMP_ROOT/install-pg-skip-backup" shim_dir="$TMP_ROOT/shim-pg-skip-backup" \
-        shim_log="$TMP_ROOT/shim-pg-skip-backup.log" run_log="$TMP_ROOT/pg-skip-backup-update.log" rc
-
-    install_with_legacy_postgres "$install_dir" compose "$shim_dir" "$shim_log"
-
-    run_installer_with_shim "$shim_dir" "$shim_log" 1 \
-        update --path "$install_dir" --skip-health-check --skip-backup >"$run_log" 2>&1 && rc=0 || rc=$?
-    [ "$rc" -ne 0 ] || fail "migration update unexpectedly succeeded with --skip-backup"
-    grep -q 'rerun without --skip-backup' "$run_log" || fail "--skip-backup refusal message missing"
-    if grep -q -E '^docker compose .* (stop|up)( |$)' "$shim_log"; then
-        fail "services were stopped or started despite refusing the migration"
-    fi
-}
-
-test_postgres_migration_failure_cleans_up() {
-    local install_dir="$TMP_ROOT/install-pg-fail" shim_dir="$TMP_ROOT/shim-pg-fail" \
-        shim_log="$TMP_ROOT/shim-pg-fail.log" run_log="$TMP_ROOT/pg-fail-update.log" rc
-
-    install_with_legacy_postgres "$install_dir" compose "$shim_dir" "$shim_log"
-
-    DOCKER_SHIM_FAIL_PSQL=1 run_installer_with_shim "$shim_dir" "$shim_log" 1 \
-        update --path "$install_dir" --skip-health-check >"$run_log" 2>&1 && rc=0 || rc=$?
-    [ "$rc" -ne 0 ] || fail "migration update unexpectedly succeeded after a failed restore"
-    grep -q 'restoring .* into PostgreSQL 19 failed' "$run_log" || fail "restore failure message missing"
-    grep -q "corex-install.sh update --ref $TEST_COMMIT" "$run_log" || fail "rollback hint missing"
-    # One removal is the pre-start cleanup of a stale name; the second is the exit trap.
-    [ "$(grep -c -E '^docker rm -f corex-pg-migrate-[0-9]+$' "$shim_log")" -ge 2 ] \
-        || fail "temporary PostgreSQL container was not removed after failure"
-    grep -q -E "^docker run --rm --entrypoint rm -v $install_dir/data/postgresql:/var/lib/postgresql postgres:19-alpine -rf /var/lib/postgresql/19$" "$shim_log" \
-        || fail "incomplete PostgreSQL 19 cluster was not removed after failure"
-    if grep -q -E '^docker compose .* up( |$)' "$shim_log"; then
-        fail "compose up ran after a failed migration"
-    fi
-    [ ! -e "$install_dir/data/postgresql/.corex-pg19-migrated" ] \
-        || fail "failed migration wrote the completion marker"
-    grep -q "COMMIT=$TEST_COMMIT" "$install_dir/.corex-install-state" \
-        || fail "failed migration changed installer state"
-}
-
-test_swarm_postgres_major_migration() {
-    local install_dir="$TMP_ROOT/install-pg-swarm" shim_dir="$TMP_ROOT/shim-pg-swarm" \
-        shim_log="$TMP_ROOT/shim-pg-swarm.log" run_log="$TMP_ROOT/pg-swarm-update.log" rc
-    local rm_line old_line deploy_line
-
-    install_with_legacy_postgres "$install_dir" swarm "$shim_dir" "$shim_log"
-
-    run_installer_with_shim "$shim_dir" "$shim_log" 1 \
-        update --path "$install_dir" --skip-health-check >"$run_log" 2>&1 && rc=0 || rc=$?
-    [ "$rc" -eq 0 ] || { cat "$run_log" >&2; fail "swarm PostgreSQL migration update failed"; }
-
-    rm_line=$(first_line '^docker stack rm corex$' "$shim_log")
-    old_line=$(first_line 'postgres:16-alpine$' "$shim_log")
-    deploy_line=$(first_line '^docker stack deploy ' "$shim_log")
-    [ "$rm_line" -lt "$old_line" ] && [ "$old_line" -lt "$deploy_line" ] \
-        || fail "swarm PostgreSQL migration steps ran out of order"
-}
-
-test_swarm_refuses_remote_legacy_postgres() {
-    local install_dir="$TMP_ROOT/install-pg-swarm-remote" shim_dir="$TMP_ROOT/shim-pg-swarm-remote" \
-        shim_log="$TMP_ROOT/shim-pg-swarm-remote.log" run_log="$TMP_ROOT/pg-swarm-remote-update.log" rc
-
-    install_with_legacy_postgres "$install_dir" swarm "$shim_dir" "$shim_log"
-    rm -rf "$install_dir/data/postgres"
-
-    DOCKER_SHIM_PG_SERVICE_IMAGE="postgres:16-alpine@sha256:0000" run_installer_with_shim "$shim_dir" "$shim_log" 1 \
-        update --path "$install_dir" --skip-health-check >"$run_log" 2>&1 && rc=0 || rc=$?
-    [ "$rc" -ne 0 ] || fail "swarm update unexpectedly succeeded with remote legacy PostgreSQL data"
-    grep -q 'no PostgreSQL data was found' "$run_log" || fail "remote legacy PostgreSQL refusal message missing"
-    if grep -q -E '^docker stack (rm|deploy) ' "$shim_log"; then
-        fail "swarm stack was changed despite refusing the update"
-    fi
-
-    : >"$shim_log"
-    DOCKER_SHIM_PG_SERVICE_IMAGE="postgres:19-alpine@sha256:0000" run_installer_with_shim "$shim_dir" "$shim_log" 1 \
-        update --path "$install_dir" --skip-health-check >"$run_log" 2>&1 && rc=0 || rc=$?
-    [ "$rc" -eq 0 ] || { cat "$run_log" >&2; fail "swarm update failed although postgres already runs version 19"; }
 }
 
 make_archive
@@ -946,12 +758,6 @@ test_missing_prebuilt_falls_back_to_build
 test_build_local_forces_build
 test_swarm_prebuilt_deploys_ghcr_refs
 test_skip_build_pins_previous_commit_tag
-test_compose_postgres_major_migration
-test_postgres_migration_rebuilds_interrupted_cluster
-test_postgres_migration_refuses_skip_backup
-test_postgres_migration_failure_cleans_up
-test_swarm_postgres_major_migration
-test_swarm_refuses_remote_legacy_postgres
 test_compose_uninstall_removes_installation
 test_uninstall_confirmation_prompt
 test_swarm_uninstall_removes_stack_and_volumes

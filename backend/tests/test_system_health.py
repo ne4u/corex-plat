@@ -6,9 +6,27 @@ def test_system_health_includes_mcp(client):
     assert resp.status_code == 200, resp.text
     data = resp.json()
     assert "mcp" in data
+    assert data["mcp"]["enabled"] is True
     assert "gateway" in data["mcp"]
     assert "available" in data["mcp"]["gateway"]
     assert data["mcp"]["servers"]["total"] == 0
+
+
+def test_system_health_skips_gateway_probe_when_not_deployed(client, monkeypatch):
+    import httpx
+    from app.core.config import get_settings
+
+    def _no_probe(*a, **kw):
+        raise AssertionError("gateway must not be probed when MCP_GATEWAY_RS_INTERNAL_HOST is empty")
+
+    monkeypatch.setattr(httpx, "get", _no_probe)
+    monkeypatch.setattr(get_settings(), "MCP_GATEWAY_RS_INTERNAL_HOST", "")
+    resp = client.get("/api/v1/system/health")
+    assert resp.status_code == 200, resp.text
+    mcp = resp.json()["mcp"]
+    assert mcp["enabled"] is False
+    assert mcp["gateway"] == {"available": False, "error": None}
+    assert mcp["servers"]["total"] == 0
 
 
 def test_system_health_mcp_counts(client, db):
@@ -108,3 +126,11 @@ def test_system_health_xdp_hidden_until_enabled(client, monkeypatch):
     )
     xdp = client.get("/api/v1/system/health").json()["xdp"]
     assert xdp["ok"] is True and xdp["error"] is None and xdp["mode"] == "monitor"
+
+
+def test_system_health_includes_database(client):
+    db = client.get("/api/v1/system/health").json()["database"]
+    assert db["available"] is True
+    assert db["error"] is None
+    assert db["dialect"]
+    assert db["latency_ms"] >= 0

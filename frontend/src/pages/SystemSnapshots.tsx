@@ -100,7 +100,7 @@ export default function SystemSnapshots() {
 
   return (
     <div className="space-y-6">
-      <form onSubmit={saveMaxSnapshots} className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4 max-w-2xl">
+      <form onSubmit={saveMaxSnapshots} className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
         <h2 className="text-lg font-semibold flex items-center gap-2"><History className="h-5 w-5 text-primary" /> {t('settings:snapshots.title')}</h2>
         <p className="text-sm text-muted-foreground">
           {t('settings:snapshots.description')}

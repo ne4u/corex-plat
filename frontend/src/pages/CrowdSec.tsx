@@ -196,7 +196,8 @@ function SettingsTab({ settings, onChange, onError, onSuccess }: {
   }
 
   return (
-    <div className="space-y-6 max-w-2xl">
+    <div className="space-y-6">
+      <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
       <p className="text-sm text-secondary-foreground">{t('pages:crowdsec.settings.help')}</p>
 
       <label className="flex items-center gap-2 text-sm">
@@ -248,7 +249,9 @@ function SettingsTab({ settings, onChange, onError, onSuccess }: {
         </div>
       </div>
 
-      <div className="border-t border-border pt-4 space-y-4">
+      </div>
+
+      <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
         <h2 className="text-lg font-semibold">{t('pages:crowdsec.settings.ctiTitle')}</h2>
         <p className="text-sm text-secondary-foreground">{t('pages:crowdsec.settings.ctiHelp')}</p>
         <label className="flex items-center gap-2 text-sm">
@@ -314,7 +317,7 @@ function StatusTab({ onError }: { onError: (msg: string) => void }) {
     : t('pages:crowdsec.status.never')
 
   return (
-    <div className="space-y-4 max-w-2xl">
+    <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
       <div className="flex items-center justify-between">
         <p className="text-sm text-secondary-foreground">{t('pages:crowdsec.status.help')}</p>
         <button className="btn-secondary inline-flex items-center gap-2" onClick={load} disabled={loading}>
@@ -364,7 +367,7 @@ function DecisionsTab({ onError }: { onError: (msg: string) => void }) {
   useEffect(() => { load() }, [load])
 
   return (
-    <div className="space-y-4">
+    <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
       <div className="flex items-center justify-between">
         <p className="text-sm text-secondary-foreground">{t('pages:crowdsec.decisions.help')}</p>
         <button className="btn-secondary inline-flex items-center gap-2" onClick={load} disabled={loading}>

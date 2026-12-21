@@ -57,6 +57,7 @@ interface SeedBaselineResponse {
   created_lists: number
   created_rulesets: number
   skipped: number
+  disabled: number
 }
 
 const CATEGORIES = [
@@ -380,12 +381,14 @@ export default function RiskScoring() {
       addNotification({
         type: 'success',
         title: t('riskScoring.seedBaselineTitle'),
-        message: t('riskScoring.seedBaselineResult', {
-          rules: data.created_rules,
-          lists: data.created_lists,
-          rulesets: data.created_rulesets,
-          skipped: data.skipped,
-        }),
+        message:
+          t('riskScoring.baselineLoaded', {
+            rules: data.created_rules,
+            lists: data.created_lists,
+            rulesets: data.created_rulesets,
+            skipped: data.skipped,
+          }) +
+          (data.disabled > 0 ? t('riskScoring.baselineDisabled', { disabled: data.disabled }) : ''),
       })
       reload()
       refreshRulesets()

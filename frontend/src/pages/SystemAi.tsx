@@ -5,6 +5,7 @@ import { ai, AiProvider, getErrorDetail } from '../services/api'
 import { useNotifications } from '../contexts/NotificationContext'
 import { useDateTime } from '../contexts/DateTimeContext'
 import { Badge, IconButton } from '../components/ui'
+import ModelCombobox from '../components/ModelCombobox'
 
 interface OrgCredential {
   id: number
@@ -55,6 +56,7 @@ export default function SystemAi() {
   const [settings, setSettings] = useState<AiSettingsState | null>(null)
   const [creds, setCreds] = useState<OrgCredential[]>([])
   const [providers, setProviders] = useState<ProviderInfo[]>([])
+  const [models, setModels] = useState<string[]>([])
   const [form, setForm] = useState<FormState | null>(null)
   const [saving, setSaving] = useState(false)
 
@@ -71,6 +73,19 @@ export default function SystemAi() {
   }, [notifyError, t])
 
   useEffect(load, [load])
+
+  // Model suggestions for the provider being edited (same source as the AI chat drawer).
+  const formProvider = form?.provider
+  const hasSavedKey = formProvider ? creds.some((c) => c.provider === formProvider && c.enabled) : false
+  useEffect(() => {
+    setModels([])
+    if (!formProvider || !hasSavedKey) return
+    let stale = false
+    ai.models(formProvider)
+      .then((r) => { if (!stale) setModels(r.data.models || []) })
+      .catch(() => { if (!stale) setModels([]) })
+    return () => { stale = true }
+  }, [formProvider, hasSavedKey])
 
   const providerLabel = (p: string) => providers.find((x) => x.id === p)?.label || p
 
@@ -305,12 +320,13 @@ export default function SystemAi() {
               </div>
               <div>
                 <label className="label" htmlFor="ai-form-model">{t('pages:system.ai.model')}</label>
-                <input
+                <ModelCombobox
                   id="ai-form-model"
-                  className="input w-full font-mono"
+                  inputClassName="font-mono"
+                  options={models}
                   placeholder={providers.find((p) => p.id === form.provider)?.default_model || ''}
                   value={form.default_model}
-                  onChange={(e) => setForm({ ...form, default_model: e.target.value })}
+                  onChange={(v) => setForm({ ...form, default_model: v })}
                 />
               </div>
               {form.provider === 'openai_compatible' && (

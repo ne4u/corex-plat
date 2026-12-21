@@ -89,3 +89,170 @@ def test_get_waf_metrics_country_breakdown(db):
     db.commit()
     result = waf_metrics.get_waf_metrics(db, now - timedelta(minutes=5), breakdown="country")
     assert result["totals"] == {"US": 2, "CA": 1, "DE": 1}
+
+
+# ---------------------------------------------------------------------------
+# get_waf_summary
+# ---------------------------------------------------------------------------
+
+_summary = waf_metrics.get_waf_summary.__wrapped__
+
+
+def _naive_now():
+    return datetime.now(UTC).replace(tzinfo=None)
+
+
+def _event(db, *, rule_id, action="pass", unique_id=None, ago=timedelta(seconds=30), client="10.0.0.1",
+           country="US", uri="/login", severity="CRITICAL", msg="m"):
+    db.add(
+        WafMetric(
+            captured_at=_naive_now() - ago,
+            action=action,
+            rule_id=rule_id,
+            severity=severity,
+            msg=msg,
+            client=client,
+            country=country,
+            uri=uri,
+            unique_id=unique_id,
+        )
+    )
+
+
+def test_crs_category_mapping():
+    assert waf_metrics._crs_category("942100") == "sqli"
+    assert waf_metrics._crs_category("941110") == "xss"
+    assert waf_metrics._crs_category("932160") == "rce"
+    assert waf_metrics._crs_category("930120") == "lfi"
+    assert waf_metrics._crs_category("920350") == "protocol"
+    assert waf_metrics._crs_category("913100") == "scanner"
+    assert waf_metrics._crs_category("951110") == "other"
+    assert waf_metrics._crs_category("1001") == "custom"
+    for anomaly in ("949110", "959100", "980170"):
+        assert waf_metrics._crs_category(anomaly) is None
+    assert waf_metrics._crs_category(None) is None
+    assert waf_metrics._crs_category("") is None
+
+
+def test_summary_counts_distinct_requests_and_anomaly_blocks(db):
+    # Request A: SQLi match (pass) blocked by the 949110 anomaly rule (deny).
+    _event(db, rule_id="942100", unique_id="req-a", msg="SQL Injection")
+    _event(db, rule_id="949110", action="deny", unique_id="req-a", msg="Inbound Anomaly Score Exceeded")
+    # Request B: XSS match that was only detected.
+    _event(db, rule_id="941100", unique_id="req-b", client="10.0.0.2", country="DE", uri="/search")
+    # Request C: custom rule deny, sampled without a unique_id.
+    _event(db, rule_id="1001", action="deny", client="10.0.0.3", country="FR")
+    db.commit()
+
+    now = datetime.now(UTC)
+    result = _summary(db, now - timedelta(minutes=5), now)
+    kpis = result["kpis"]
+    assert kpis["flagged"] == 3
+    assert kpis["blocked"] == 2
+    assert kpis["detected"] == 1
+    assert kpis["block_share"] == 66.7
+    assert kpis["unique_clients"] == 3
+    assert kpis["unique_rules"] == 3
+    assert kpis["countries"] == 3
+
+    rules = {r["rule_id"]: r for r in result["top_rules"]}
+    assert "949110" not in rules
+    assert rules["942100"]["blocked"] == 1
+    assert rules["942100"]["category"] == "sqli"
+    assert rules["941100"]["blocked"] == 0
+    assert rules["1001"]["category"] == "custom"
+
+    assert {c["key"]: c["count"] for c in result["categories"]} == {"sqli": 1, "xss": 1, "custom": 1}
+    assert sum(p["blocked"] for p in result["timeline"]) == 2
+    assert sum(p["detected"] for p in result["timeline"]) == 1
+
+    uris = {u["uri"]: u for u in result["top_uris"]}
+    assert uris["/login"]["hits"] == 2
+    assert uris["/login"]["clients"] == 2
+    assert result["countries"] == {"US": 1, "DE": 1, "FR": 1}
+
+
+def test_summary_without_unique_id_counts_each_row(db):
+    _event(db, rule_id="942100")
+    _event(db, rule_id="942100")
+    db.commit()
+    now = datetime.now(UTC)
+    kpis = _summary(db, now - timedelta(minutes=5), now)["kpis"]
+    assert kpis["flagged"] == 2
+    assert kpis["blocked"] == 0
+
+
+def test_summary_previous_period(db):
+    _event(db, rule_id="942100", action="deny", unique_id="now-1", ago=timedelta(minutes=10))
+    _event(db, rule_id="942100", action="deny", unique_id="now-2", ago=timedelta(minutes=20))
+    _event(db, rule_id="941100", action="pass", unique_id="old-1", ago=timedelta(minutes=90))
+    db.commit()
+    now = datetime.now(UTC)
+    result = _summary(db, now - timedelta(hours=1), now)
+    assert result["kpis"]["flagged"] == 2
+    assert result["kpis"]["blocked"] == 2
+    assert result["previous_kpis"]["flagged"] == 1
+    assert result["previous_kpis"]["blocked"] == 0
+    assert result["heatmap"] is None
+
+
+def test_summary_counts_allowed_decisions_as_detected(db):
+    _event(db, rule_id="942100", action="allow", unique_id="allow-1", msg="Access allowed")
+    _event(db, rule_id="941100", action="deny", unique_id="deny-1", client="10.0.0.2")
+    db.commit()
+    now = datetime.now(UTC)
+    result = _summary(db, now - timedelta(minutes=5), now)
+    assert result["kpis"]["flagged"] == 2
+    assert result["kpis"]["blocked"] == 1
+    assert result["kpis"]["detected"] == 1
+    assert {c["key"] for c in result["categories"]} == {"sqli", "xss"}
+    assert "942100" in {r["rule_id"] for r in result["top_rules"]}
+
+
+def test_summary_event_at_window_start_counts_only_in_current_period(db):
+    end = _naive_now()
+    start = end - timedelta(hours=1)
+    db.add(WafMetric(captured_at=start, action="deny", rule_id="942100", unique_id="edge", client="10.0.0.9"))
+    db.commit()
+    result = _summary(db, start.replace(tzinfo=UTC), end.replace(tzinfo=UTC))
+    assert result["kpis"]["flagged"] == 1
+    assert result["previous_kpis"]["flagged"] == 0
+
+
+def test_summary_clamps_unbounded_ranges_to_retention(db, monkeypatch):
+    monkeypatch.setattr(waf_metrics.settings, "WAF_METRICS_RETENTION_DAYS", 7)
+    _event(db, rule_id="942100", action="deny", unique_id="recent")
+    db.commit()
+    result = _summary(
+        db,
+        datetime(1900, 1, 1, tzinfo=UTC),
+        datetime(9999, 1, 1, tzinfo=UTC),
+    )
+    first = datetime.fromisoformat(result["timeline"][0]["time"])
+    last = datetime.fromisoformat(result["timeline"][-1]["time"])
+    # Clamped to the 7-day retention span, not the requested millennia.
+    assert last - first <= timedelta(days=7)
+    assert len(result["timeline"]) <= 30
+    assert result["kpis"]["flagged"] == 1
+
+
+def test_summary_severity_order_and_heatmap(db):
+    _event(db, rule_id="920350", severity="WARNING", unique_id="s-1")
+    _event(db, rule_id="942100", severity="CRITICAL", unique_id="s-2")
+    _event(db, rule_id="941100", severity="2", unique_id="s-3")
+    db.commit()
+    now = datetime.now(UTC)
+    result = _summary(db, now - timedelta(days=1), now)
+    assert result["severity"] == [{"key": "CRITICAL", "count": 2}, {"key": "WARNING", "count": 1}]
+    assert result["heatmap"] is not None
+    assert sum(b["count"] for b in result["heatmap"]) == 3
+
+
+def test_waf_summary_route(client, db):
+    _event(db, rule_id="942100", action="deny", unique_id="r-1")
+    db.commit()
+    resp = client.get("/api/v1/waf/summary")
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    assert data["kpis"]["blocked"] == 1
+    assert data["top_rules"][0]["rule_id"] == "942100"

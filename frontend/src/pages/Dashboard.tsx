@@ -16,7 +16,8 @@ import QuickSiteForm from '../components/QuickSiteForm'
 import ProtectSiteWizard from '../components/wizard/ProtectSiteWizard'
 import {
   LayoutDashboard, Server, Users, ArrowUpDown, Play, Eye, Cpu, MemoryStick,
-  Gauge, CheckCircle, XCircle, FileText, X, RotateCw, WandSparkles, ShieldCheck,
+  Gauge, CheckCircle, XCircle, MinusCircle, FileText, X, RotateCw, WandSparkles, ShieldCheck,
+  ChevronUp, ChevronDown,
 } from 'lucide-react'
 
 // Platform services that can be restarted from the System Health panel,
@@ -26,7 +27,12 @@ const RESTARTABLE_ROWS: { service: string; labelKey: string; isOk: (h: any) => b
   { service: 'valkey', labelKey: 'pages:dashboard.healthChecks.valkeyRedis', isOk: (h) => !!h.valkey?.available },
   { service: 'vector', labelKey: 'pages:dashboard.healthChecks.vector', isOk: (h) => !!h.vector?.running },
   { service: 'policy-agent', labelKey: 'pages:dashboard.healthChecks.policyAgent', isOk: (h) => !!h.policy_agent?.available },
-  { service: 'mcp-gateway-rs', labelKey: 'pages:dashboard.healthChecks.mcpGateway', isOk: (h) => !!h.mcp?.gateway?.available },
+  {
+    service: 'mcp-gateway-rs',
+    labelKey: 'pages:dashboard.healthChecks.mcpGateway',
+    isOk: (h) => !!h.mcp?.gateway?.available,
+    visible: (h) => h.mcp?.enabled !== false,
+  },
   // Opt-in sidecar: only shown (and only restarted in bulk) once XDP is enabled.
   {
     service: 'xdp-guard',
@@ -51,6 +57,19 @@ function fmtBytesRate(bps: number): string {
   return bps.toFixed(0) + ' B/s'
 }
 
+type ServerRow = {
+  backend: string
+  server: string
+  status: string
+  scur: number
+  rtime: number
+  requests_rate: number
+  bytes_in_rate: number
+  bytes_out_rate: number
+}
+type ServerSortKey = keyof ServerRow
+type SortDir = 'asc' | 'desc'
+
 export default function Dashboard() {
   const { t } = useTranslation(['pages', 'common'])
   const [stats, setStats] = useState<any>({})
@@ -59,7 +78,9 @@ export default function Dashboard() {
   const [loading, setLoading] = useState(false)
   const [bandwidthSaved, setBandwidthSaved] = useState<number | null>(null)
   const [health, setHealth] = useState<any>(null)
-  const [serverRows, setServerRows] = useState<{ backend: string; server: string; status: string; scur: number; rtime: number; requests_rate: number; bytes_in_rate: number; bytes_out_rate: number }[]>([])
+  const [serverRows, setServerRows] = useState<ServerRow[]>([])
+  const [serverSortKey, setServerSortKey] = useState<ServerSortKey | null>(null)
+  const [serverSortDir, setServerSortDir] = useState<SortDir>('asc')
   const [rateMetrics, setRateMetrics] = useState<{ rps: number; throughputBps: number } | null>(null)
   const [restarting, setRestarting] = useState<Record<string, boolean>>({})
   const [setup, setSetup] = useState<{ backends: any[]; listeners: any[]; certs: any[]; rules: any[]; unapplied: boolean } | null>(null)
@@ -101,10 +122,19 @@ export default function Dashboard() {
           setRateMetrics(null)
           return
         }
-        const rows: { backend: string; server: string; status: string; scur: number; rtime: number; requests_rate: number; bytes_in_rate: number; bytes_out_rate: number }[] = []
+        const rows: ServerRow[] = []
         for (const [backend, servers] of Object.entries(latest.servers || {})) {
           for (const [server, info] of Object.entries(servers as Record<string, any>)) {
-            rows.push({ backend, server, status: info.status, scur: info.scur, rtime: info.rtime_ms, requests_rate: info.requests_rate, bytes_in_rate: info.bytes_in_rate, bytes_out_rate: info.bytes_out_rate })
+            rows.push({
+              backend,
+              server,
+              status: info.status ?? '',
+              scur: info.scur ?? 0,
+              rtime: info.rtime_ms ?? 0,
+              requests_rate: info.requests_rate ?? 0,
+              bytes_in_rate: info.bytes_in_rate ?? 0,
+              bytes_out_rate: info.bytes_out_rate ?? 0,
+            })
           }
         }
         setServerRows(rows)
@@ -174,6 +204,8 @@ export default function Dashboard() {
     }
   }
 
+  // Older backends omit `enabled`; treat that as on so the rows still show.
+  const mcpEnabled = health?.mcp?.enabled !== false
   const unhealthyServices = health
     ? RESTARTABLE_ROWS.filter((row) => (row.visible ? row.visible(health) : true) && !row.isOk(health))
     : []
@@ -230,8 +262,31 @@ export default function Dashboard() {
 
   const configTabs = Object.keys(previewConfigs)
 
+  const toggleServerSort = (key: ServerSortKey) => {
+    if (serverSortKey === key) {
+      setServerSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))
+    } else {
+      setServerSortKey(key)
+      setServerSortDir('asc')
+    }
+  }
+
+  const sortedServerRows = (() => {
+    if (!serverSortKey) return serverRows
+    const dir = serverSortDir === 'asc' ? 1 : -1
+    return [...serverRows].sort((a, b) => {
+      const va = a[serverSortKey]
+      const vb = b[serverSortKey]
+      const cmp = typeof va === 'number' && typeof vb === 'number'
+        ? (va - vb) * dir
+        : String(va).localeCompare(String(vb)) * dir
+      if (cmp !== 0) return cmp
+      return a.backend.localeCompare(b.backend) || a.server.localeCompare(b.server)
+    })
+  })()
+
   const siteConfigured = setup
-    ? hasConfiguredSite(setup.listeners, setup.backends, setup.rules, !setup.unapplied)
+    ? hasConfiguredSite(setup.listeners, setup.backends, setup.rules)
     : false
   useEffect(() => {
     if (!siteConfigured) return
@@ -411,87 +466,104 @@ export default function Dashboard() {
             <p className="text-muted-foreground text-sm">N/A</p>
           ) : (
             <div className="space-y-3">
-              <HealthRow
-                label={t('pages:dashboard.healthChecks.angieApi')}
-                ok={health.angie_api?.available}
-                okText={t('pages:dashboard.healthChecks.available')}
-                failText={t('pages:dashboard.healthChecks.notAvailable')}
-                onRestart={() => restartSvc('angie', t('pages:dashboard.healthChecks.angieApi'))}
-                restarting={restarting['angie']}
-                restartLabel={t('pages:dashboard.healthChecks.restart')}
-              />
-              <HealthRow
-                label={t('pages:dashboard.healthChecks.valkeyRedis')}
-                ok={health.valkey?.available}
-                okText={t('pages:dashboard.healthChecks.available')}
-                failText={health.valkey?.error || t('pages:dashboard.healthChecks.notAvailable')}
-                onRestart={() => restartSvc('valkey', t('pages:dashboard.healthChecks.valkeyRedis'))}
-                restarting={restarting['valkey']}
-                restartLabel={t('pages:dashboard.healthChecks.restart')}
-              />
-              <HealthRow
-                label={t('pages:dashboard.healthChecks.docker')}
-                ok={health.docker?.available}
-                okText={t('pages:dashboard.healthChecks.available')}
-                failText={health.docker?.error || t('pages:dashboard.healthChecks.notAvailable')}
-              />
-              <HealthRow
-                label={t('pages:dashboard.healthChecks.vector')}
-                ok={health.vector?.running}
-                okText={t('pages:dashboard.healthChecks.available')}
-                failText={health.vector?.error || t('pages:dashboard.healthChecks.notAvailable')}
-                onRestart={() => restartSvc('vector', t('pages:dashboard.healthChecks.vector'))}
-                restarting={restarting['vector']}
-                restartLabel={t('pages:dashboard.healthChecks.restart')}
-              />
-              <HealthRow
-                label={t('pages:dashboard.healthChecks.policyAgent')}
-                ok={health.policy_agent?.available}
-                okText={t('pages:dashboard.healthChecks.available')}
-                failText={t('pages:dashboard.healthChecks.notAvailable')}
-                onRestart={() => restartSvc('policy-agent', t('pages:dashboard.healthChecks.policyAgent'))}
-                restarting={restarting['policy-agent']}
-                restartLabel={t('pages:dashboard.healthChecks.restart')}
-              />
-              <HealthRow
-                label={t('pages:dashboard.healthChecks.mcpGateway')}
-                ok={health.mcp?.gateway?.available}
-                okText={t('pages:dashboard.healthChecks.available')}
-                failText={health.mcp?.gateway?.error || t('pages:dashboard.healthChecks.notAvailable')}
-                onRestart={() => restartSvc('mcp-gateway-rs', t('pages:dashboard.healthChecks.mcpGateway'))}
-                restarting={restarting['mcp-gateway-rs']}
-                restartLabel={t('pages:dashboard.healthChecks.restart')}
-              />
-              {health.xdp?.enabled && (
+              <div className="grid grid-cols-[1fr_minmax(7rem,auto)_1.5rem] items-center gap-x-2 gap-y-3">
                 <HealthRow
-                  label={t('pages:dashboard.healthChecks.xdpGuard')}
-                  ok={health.xdp.ok}
-                  okText={t('pages:dashboard.healthChecks.xdpGuardMode', { mode: health.xdp.mode })}
-                  failText={health.xdp.error || t('pages:dashboard.healthChecks.notAvailable')}
-                  onRestart={() => restartSvc('xdp-guard', t('pages:dashboard.healthChecks.xdpGuard'))}
-                  restarting={restarting['xdp-guard']}
+                  label={t('pages:dashboard.healthChecks.angieApi')}
+                  ok={health.angie_api?.available}
+                  okText={t('pages:dashboard.healthChecks.available')}
+                  failText={t('pages:dashboard.healthChecks.notAvailable')}
+                  onRestart={() => restartSvc('angie', t('pages:dashboard.healthChecks.angieApi'))}
+                  restarting={restarting['angie']}
                   restartLabel={t('pages:dashboard.healthChecks.restart')}
                 />
-              )}
-              <div className="flex items-center justify-between py-1">
-                <span className="text-sm text-secondary-foreground">{t('pages:dashboard.healthChecks.mcpServers')}</span>
-                <span className="flex items-center gap-2">
+                <HealthRow
+                  label={t('pages:dashboard.healthChecks.database')}
+                  ok={health.database?.available}
+                  okText={
+                    typeof health.database?.latency_ms === 'number'
+                      ? `${t('pages:dashboard.healthChecks.available')} · ${t('pages:dashboard.healthChecks.databaseLatency', { latency: health.database.latency_ms })}`
+                      : t('pages:dashboard.healthChecks.available')
+                  }
+                  failText={health.database?.error || t('pages:dashboard.healthChecks.notAvailable')}
+                />
+                <HealthRow
+                  label={t('pages:dashboard.healthChecks.valkeyRedis')}
+                  ok={health.valkey?.available}
+                  okText={t('pages:dashboard.healthChecks.available')}
+                  failText={health.valkey?.error || t('pages:dashboard.healthChecks.notAvailable')}
+                  onRestart={() => restartSvc('valkey', t('pages:dashboard.healthChecks.valkeyRedis'))}
+                  restarting={restarting['valkey']}
+                  restartLabel={t('pages:dashboard.healthChecks.restart')}
+                />
+                <HealthRow
+                  label={t('pages:dashboard.healthChecks.docker')}
+                  ok={health.docker?.available}
+                  okText={t('pages:dashboard.healthChecks.available')}
+                  failText={health.docker?.error || t('pages:dashboard.healthChecks.notAvailable')}
+                />
+                <HealthRow
+                  label={t('pages:dashboard.healthChecks.vector')}
+                  ok={health.vector?.running}
+                  okText={t('pages:dashboard.healthChecks.available')}
+                  failText={health.vector?.error || t('pages:dashboard.healthChecks.notAvailable')}
+                  onRestart={() => restartSvc('vector', t('pages:dashboard.healthChecks.vector'))}
+                  restarting={restarting['vector']}
+                  restartLabel={t('pages:dashboard.healthChecks.restart')}
+                />
+                <HealthRow
+                  label={t('pages:dashboard.healthChecks.policyAgent')}
+                  ok={health.policy_agent?.available}
+                  okText={t('pages:dashboard.healthChecks.available')}
+                  failText={t('pages:dashboard.healthChecks.notAvailable')}
+                  onRestart={() => restartSvc('policy-agent', t('pages:dashboard.healthChecks.policyAgent'))}
+                  restarting={restarting['policy-agent']}
+                  restartLabel={t('pages:dashboard.healthChecks.restart')}
+                />
+                {mcpEnabled && (
+                  <HealthRow
+                    label={t('pages:dashboard.healthChecks.mcpGateway')}
+                    ok={health.mcp?.gateway?.available}
+                    okText={t('pages:dashboard.healthChecks.available')}
+                    failText={health.mcp?.gateway?.error || t('pages:dashboard.healthChecks.notAvailable')}
+                    onRestart={() => restartSvc('mcp-gateway-rs', t('pages:dashboard.healthChecks.mcpGateway'))}
+                    restarting={restarting['mcp-gateway-rs']}
+                    restartLabel={t('pages:dashboard.healthChecks.restart')}
+                  />
+                )}
+                {health.xdp?.enabled && (
+                  <HealthRow
+                    label={t('pages:dashboard.healthChecks.xdpGuard')}
+                    ok={health.xdp.ok}
+                    okText={t('pages:dashboard.healthChecks.xdpGuardMode', { mode: health.xdp.mode })}
+                    failText={health.xdp.error || t('pages:dashboard.healthChecks.notAvailable')}
+                    onRestart={() => restartSvc('xdp-guard', t('pages:dashboard.healthChecks.xdpGuard'))}
+                    restarting={restarting['xdp-guard']}
+                    restartLabel={t('pages:dashboard.healthChecks.restart')}
+                  />
+                )}
+                {mcpEnabled && (
+                <div className="col-span-3 grid grid-cols-subgrid items-center py-1">
+                  <span className="text-sm text-secondary-foreground">{t('pages:dashboard.healthChecks.mcpServers')}</span>
                   {!health.mcp?.servers || health.mcp.servers.total === 0 ? (
-                    <span className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-                      {t('pages:dashboard.healthChecks.mcpNoServers')}
+                    <span className="flex items-center gap-1.5 text-xs font-medium whitespace-nowrap text-muted-foreground">
+                      <MinusCircle className="w-4 h-4 shrink-0" />
+                      <span>{t('pages:dashboard.healthChecks.mcpNoServers')}</span>
                     </span>
                   ) : (
-                    <span className={`flex items-center gap-1.5 text-xs font-medium ${health.mcp.servers.unhealthy > 0 ? 'text-red-400' : 'text-emerald-400'}`}>
-                      {health.mcp.servers.unhealthy > 0 ? <XCircle className="w-4 h-4" /> : <CheckCircle className="w-4 h-4" />}
-                      {t('pages:dashboard.healthChecks.mcpAvailableOfTotal', {
-                        healthy: health.mcp.servers.healthy,
-                        total: health.mcp.servers.total,
-                      })}
-                      {health.mcp.servers.unhealthy > 0 && ` · ${t('pages:dashboard.healthChecks.mcpUnavailableCount', { count: health.mcp.servers.unhealthy })}`}
+                    <span className={`flex items-center gap-1.5 text-xs font-medium whitespace-nowrap ${health.mcp.servers.unhealthy > 0 ? 'text-red-400' : 'text-emerald-400'}`}>
+                      {health.mcp.servers.unhealthy > 0 ? <XCircle className="w-4 h-4 shrink-0" /> : <CheckCircle className="w-4 h-4 shrink-0" />}
+                      <span className="max-w-56 truncate">
+                        {t('pages:dashboard.healthChecks.mcpAvailableOfTotal', {
+                          healthy: health.mcp.servers.healthy,
+                          total: health.mcp.servers.total,
+                        })}
+                        {health.mcp.servers.unhealthy > 0 && ` · ${t('pages:dashboard.healthChecks.mcpUnavailableCount', { count: health.mcp.servers.unhealthy })}`}
+                      </span>
                     </span>
                   )}
                   <span className="w-6 h-6" aria-hidden="true" />
-                </span>
+                </div>
+                )}
               </div>
               <div className="pt-2 border-t border-border">
                 <p className="text-xs text-muted-foreground mb-2">{t('pages:dashboard.healthChecks.geoipDatabases')}</p>
@@ -543,19 +615,19 @@ export default function Dashboard() {
             <table className="w-full text-sm text-start">
               <thead className="text-muted-foreground border-b border-border">
                 <tr>
-                  <th>{t('pages:dashboard.serverTableHeaders.backend')}</th>
-                  <th>{t('pages:dashboard.serverTableHeaders.server')}</th>
-                  <th>{t('pages:dashboard.serverTableHeaders.status')}</th>
-                  <th>{t('pages:dashboard.serverTableHeaders.sessions')}</th>
-                  <th>{t('pages:dashboard.serverTableHeaders.responseMs')}</th>
-                  <th>{t('pages:dashboard.serverTableHeaders.rps')}</th>
-                  <th>{t('pages:dashboard.serverTableHeaders.inPerSec')}</th>
-                  <th>{t('pages:dashboard.serverTableHeaders.outPerSec')}</th>
+                  <ServerSortTh label={t('pages:dashboard.serverTableHeaders.backend')} sortKey="backend" activeKey={serverSortKey} dir={serverSortDir} onSort={toggleServerSort} />
+                  <ServerSortTh label={t('pages:dashboard.serverTableHeaders.server')} sortKey="server" activeKey={serverSortKey} dir={serverSortDir} onSort={toggleServerSort} />
+                  <ServerSortTh label={t('pages:dashboard.serverTableHeaders.status')} sortKey="status" activeKey={serverSortKey} dir={serverSortDir} onSort={toggleServerSort} />
+                  <ServerSortTh label={t('pages:dashboard.serverTableHeaders.sessions')} sortKey="scur" activeKey={serverSortKey} dir={serverSortDir} onSort={toggleServerSort} />
+                  <ServerSortTh label={t('pages:dashboard.serverTableHeaders.responseMs')} sortKey="rtime" activeKey={serverSortKey} dir={serverSortDir} onSort={toggleServerSort} />
+                  <ServerSortTh label={t('pages:dashboard.serverTableHeaders.rps')} sortKey="requests_rate" activeKey={serverSortKey} dir={serverSortDir} onSort={toggleServerSort} />
+                  <ServerSortTh label={t('pages:dashboard.serverTableHeaders.inPerSec')} sortKey="bytes_in_rate" activeKey={serverSortKey} dir={serverSortDir} onSort={toggleServerSort} />
+                  <ServerSortTh label={t('pages:dashboard.serverTableHeaders.outPerSec')} sortKey="bytes_out_rate" activeKey={serverSortKey} dir={serverSortDir} onSort={toggleServerSort} />
                 </tr>
               </thead>
               <tbody>
-                {serverRows.map((row, idx) => (
-                  <tr key={idx} className="border-b border-border last:border-0">
+                {sortedServerRows.map((row) => (
+                  <tr key={`${row.backend}:${row.server}`} className="border-b border-border last:border-0">
                     <td>{row.backend}</td>
                     <td>{row.server}</td>
                     <td>
@@ -607,6 +679,34 @@ function StatCard({ icon: Icon, label, value }: { icon: any, label: string, valu
   )
 }
 
+function ServerSortTh({ label, sortKey, activeKey, dir, onSort }: {
+  label: string
+  sortKey: ServerSortKey
+  activeKey: ServerSortKey | null
+  dir: SortDir
+  onSort: (key: ServerSortKey) => void
+}) {
+  const isActive = activeKey === sortKey
+  return (
+    <th aria-sort={isActive ? (dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+      <button
+        type="button"
+        onClick={() => onSort(sortKey)}
+        className="inline-flex items-center gap-1 hover:text-secondary-foreground cursor-pointer select-none"
+      >
+        {label}
+        {isActive ? (
+          dir === 'asc'
+            ? <ChevronUp className="w-3.5 h-3.5" />
+            : <ChevronDown className="w-3.5 h-3.5" />
+        ) : (
+          <ArrowUpDown className="w-3 h-3 opacity-40" />
+        )}
+      </button>
+    </th>
+  )
+}
+
 function HealthRow({
   label, ok, okText, failText, compact, onRestart, restarting, restartLabel,
 }: {
@@ -620,28 +720,41 @@ function HealthRow({
   restartLabel?: string
 }) {
   const isOk = !!ok
-  return (
-    <div className={`flex items-center justify-between ${compact ? '' : 'py-1'}`}>
-      <span className="text-sm text-secondary-foreground">{label}</span>
-      <span className="flex items-center gap-2">
-        <span className={`flex items-center gap-1.5 text-xs font-medium ${compact ? '' : 'min-w-28 whitespace-nowrap'} ${isOk ? 'text-emerald-400' : 'text-red-400'}`}>
-          {isOk ? <CheckCircle className="w-4 h-4" /> : <XCircle className="w-4 h-4" />}
-          {isOk ? okText : failText}
+  const statusText = isOk ? okText : failText
+  if (compact) {
+    return (
+      <div className="flex items-center justify-between">
+        <span className="text-sm text-secondary-foreground">{label}</span>
+        <span className={`flex items-center gap-1.5 text-xs font-medium ${isOk ? 'text-emerald-400' : 'text-red-400'}`}>
+          {isOk ? <CheckCircle className="w-4 h-4 shrink-0" /> : <XCircle className="w-4 h-4 shrink-0" />}
+          {statusText}
         </span>
-        {onRestart ? (
-          <button
-            className={`w-6 h-6 flex items-center justify-center rounded hover:bg-primary/10 ${isOk ? 'text-muted-foreground' : 'text-red-400'} disabled:opacity-50`}
-            onClick={onRestart}
-            disabled={restarting}
-            title={restartLabel}
-            aria-label={restartLabel}
-          >
-            <RotateCw className={`w-3.5 h-3.5 ${restarting ? 'animate-spin' : ''}`} />
-          </button>
-        ) : (
-          !compact && <span className="w-6 h-6" aria-hidden="true" />
-        )}
+      </div>
+    )
+  }
+  return (
+    <div className="col-span-3 grid grid-cols-subgrid items-center py-1">
+      <span className="text-sm text-secondary-foreground">{label}</span>
+      <span
+        className={`flex items-center gap-1.5 text-xs font-medium whitespace-nowrap ${isOk ? 'text-emerald-400' : 'text-red-400'}`}
+        title={statusText}
+      >
+        {isOk ? <CheckCircle className="w-4 h-4 shrink-0" /> : <XCircle className="w-4 h-4 shrink-0" />}
+        <span className="max-w-56 truncate">{statusText}</span>
       </span>
+      {onRestart ? (
+        <button
+          className={`w-6 h-6 flex items-center justify-center rounded hover:bg-primary/10 ${isOk ? 'text-muted-foreground' : 'text-red-400'} disabled:opacity-50`}
+          onClick={onRestart}
+          disabled={restarting}
+          title={restartLabel}
+          aria-label={restartLabel}
+        >
+          <RotateCw className={`w-3.5 h-3.5 ${restarting ? 'animate-spin' : ''}`} />
+        </button>
+      ) : (
+        <span className="w-6 h-6" aria-hidden="true" />
+      )}
     </div>
   )
 }

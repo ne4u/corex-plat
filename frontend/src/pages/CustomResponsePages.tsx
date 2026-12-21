@@ -62,7 +62,7 @@ export default function CustomResponsePages() {
         <FileText className="h-5 w-5 text-primary" /> {t('pages:customResponsePages.title')}
       </h1>
 
-      <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-3 max-w-3xl">
+      <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-3">
         <h2 className="text-lg font-semibold">{t('pages:customResponsePages.templateVars.title')}</h2>
         <p className="text-sm text-muted-foreground">
           {t('pages:customResponsePages.templateVars.description', {

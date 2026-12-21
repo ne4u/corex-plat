@@ -280,6 +280,7 @@ def _ingest_file(path: str, offset: int, db: Session, reader: geoip2.database.Re
                     client=parsed.get("client"),
                     country=parsed.get("country"),
                     uri=parsed.get("uri"),
+                    unique_id=parsed.get("unique_id") or None,
                 )
             )
         new_offset = f.tell()
@@ -555,4 +556,307 @@ def get_waf_metrics(
         "series": series,
         "breakdown": breakdown,
         "totals": totals,
+    }
+
+
+# ---------------------------------------------------------------------------
+# WAF overview summary (Metrics → WAF tab)
+# ---------------------------------------------------------------------------
+
+# Disruptive actions: the request did not reach the origin as sent.
+_BLOCKING_ACTIONS = ("deny", "drop", "redirect")
+# Rule matches that let the request through: Coraza "Warning" and "Access allowed".
+_DETECTED_ACTIONS = ("pass", "allow")
+
+# OWASP CRS rule-file prefixes (first three digits of the six-digit rule ID).
+_CRS_CATEGORIES: dict[str, str] = {
+    "911": "protocol",
+    "913": "scanner",
+    "920": "protocol",
+    "921": "protocol",
+    "922": "protocol",
+    "930": "lfi",
+    "931": "rfi",
+    "932": "rce",
+    "933": "php",
+    "934": "nodejs",
+    "941": "xss",
+    "942": "sqli",
+    "943": "session_fixation",
+    "944": "java",
+}
+# Blocking-evaluation and correlation rules: they fire because other rules
+# matched, so they count toward blocks rather than toward attack categories.
+_CRS_ANOMALY_PREFIXES = ("949", "959", "980")
+
+_SEVERITY_ORDER = ("EMERGENCY", "ALERT", "CRITICAL", "ERROR", "WARNING", "NOTICE", "INFO", "DEBUG")
+_HEATMAP_MIN_SECONDS = 86400
+_TOP_N = 10
+
+
+def _is_crs_id(rule_id: str | None) -> bool:
+    return bool(rule_id) and len(rule_id) == 6 and rule_id.isdigit() and rule_id.startswith("9")
+
+
+def _crs_category(rule_id: str | None) -> str | None:
+    """Attack category for a rule ID; None for anomaly-score rules and missing IDs."""
+    if not rule_id:
+        return None
+    if not _is_crs_id(rule_id):
+        return "custom"
+    prefix = rule_id[:3]
+    if prefix in _CRS_ANOMALY_PREFIXES:
+        return None
+    return _CRS_CATEGORIES.get(prefix, "other")
+
+
+def _normalize_severity(value: str | None) -> str | None:
+    if value is None or value == "":
+        return None
+    text_value = str(value).strip().upper()
+    if text_value.isdigit():
+        idx = int(text_value)
+        return _SEVERITY_ORDER[idx] if idx < len(_SEVERITY_ORDER) else None
+    return text_value if text_value in _SEVERITY_ORDER else None
+
+
+def _sql_list(values: tuple[str, ...]) -> str:
+    # Only ever called with the module constants above, never user input.
+    return ", ".join(f"'{v}'" for v in values)
+
+
+_BLOCKED_SQL = _sql_list(_BLOCKING_ACTIONS)
+_FLAGGED_SQL = _sql_list(_BLOCKING_ACTIONS + _DETECTED_ACTIONS)
+_CRS_ID_SQL = "(LENGTH(rule_id) = 6 AND SUBSTR(rule_id, 1, 1) = '9')"
+_ANOMALY_SQL = f"({_CRS_ID_SQL} AND SUBSTR(rule_id, 1, 3) IN ({_sql_list(_CRS_ANOMALY_PREFIXES)}))"
+_RULE_SQL = f"(rule_id IS NOT NULL AND rule_id <> '' AND NOT {_ANOMALY_SQL})"
+def _category_case_sql() -> str:
+    whens = []
+    for category in dict.fromkeys(_CRS_CATEGORIES.values()):
+        prefixes = tuple(p for p, c in _CRS_CATEGORIES.items() if c == category)
+        whens.append(f"WHEN {_CRS_ID_SQL} AND SUBSTR(rule_id, 1, 3) IN ({_sql_list(prefixes)}) THEN '{category}'")
+    return f"CASE {' '.join(whens)} WHEN {_CRS_ID_SQL} THEN 'other' ELSE 'custom' END"
+
+
+_CATEGORY_SQL = _category_case_sql()
+
+# One row per WAF decision, keyed by request. Rows sampled before the
+# unique_id column existed fall back to one "request" per row.
+_BASE_CTE = (
+    "WITH base AS ("
+    "SELECT action, rule_id, severity, msg, client, country, uri, captured_at, "
+    "COALESCE(NULLIF(unique_id, ''), 'row-' || CAST(id AS TEXT)) AS req "
+    "FROM waf_metrics "
+    f"WHERE captured_at >= :start AND captured_at <= :end AND action IN ({_FLAGGED_SQL})"
+    "), blocked AS ("
+    f"SELECT DISTINCT req FROM base WHERE action IN ({_BLOCKED_SQL})"
+    ") "
+)
+
+
+def _summary_kpis(db: Session, start: datetime, end: datetime) -> dict[str, Any]:
+    row = db.execute(
+        text(
+            _BASE_CTE + "SELECT "
+            "COUNT(DISTINCT base.req) AS flagged, "
+            "COUNT(DISTINCT blocked.req) AS blocked, "
+            "COUNT(DISTINCT base.client) AS clients, "
+            "COUNT(DISTINCT CASE WHEN base.country IS NOT NULL AND base.country NOT IN ('', 'unknown') "
+            "THEN base.country END) AS countries, "
+            f"COUNT(DISTINCT CASE WHEN {_RULE_SQL.replace('rule_id', 'base.rule_id')} "
+            "THEN base.rule_id END) AS rules "
+            "FROM base LEFT JOIN blocked ON blocked.req = base.req"
+        ),
+        {"start": start, "end": end},
+    ).one()
+    flagged = int(row.flagged or 0)
+    blocked = int(row.blocked or 0)
+    return {
+        "flagged": flagged,
+        "blocked": blocked,
+        "detected": flagged - blocked,
+        "block_share": round(blocked * 100.0 / flagged, 1) if flagged else 0.0,
+        "unique_clients": int(row.clients or 0),
+        "unique_rules": int(row.rules or 0),
+        "countries": int(row.countries or 0),
+    }
+
+
+def _naive_utc(ts: datetime) -> datetime:
+    """captured_at is stored as naive UTC."""
+    return ts.astimezone(UTC).replace(tzinfo=None) if ts.tzinfo else ts
+
+
+def _bucket_sql(db: Session, column: str = "captured_at") -> str:
+    if db.get_bind().dialect.name == "sqlite":
+        return f"(CAST(strftime('%s', {column}) AS INTEGER) / :step) * :step"
+    return f"FLOOR(EXTRACT(epoch FROM {column}) / :step) * :step"
+
+
+@cache(ttl=10, key_prefix="waf_summary")
+def get_waf_summary(db: Session, start: datetime, end: datetime | None = None) -> dict[str, Any]:
+    """High-level WAF overview: KPIs vs the previous window, blocked/detected
+    timeline, attack categories, severity, top rules/paths/sources, countries,
+    and (for 24h+ windows) hourly buckets for a weekday/hour heatmap."""
+    # Rows older than the retention window are pruned, so a wider range only
+    # inflates the zero-filled timeline (one entry per bucket) without adding
+    # data. Clamping both ends bounds the response for any client-supplied range.
+    now = _naive_utc(datetime.now(UTC))
+    max_span = timedelta(days=max(1, settings.WAF_METRICS_RETENTION_DAYS))
+    end = min(_naive_utc(end) if end else now, now)
+    end = max(end, now - max_span)
+    start = _naive_utc(start) if start else (end - timedelta(minutes=5))
+    if start >= end:
+        start = end - timedelta(minutes=5)
+    start = max(start, end - max_span)
+    duration = end - start
+    step = _auto_step(start, end)
+    params = {"start": start, "end": end}
+
+    kpis = _summary_kpis(db, start, end)
+    # Both bounds are inclusive, so end the previous window just before `start`
+    # or an event sampled exactly at `start` would count in both periods.
+    previous_kpis = _summary_kpis(db, start - duration, start - timedelta(microseconds=1))
+
+    timeline_rows = db.execute(
+        text(
+            _BASE_CTE + f"SELECT {_bucket_sql(db, 'base.captured_at')} AS bucket, "
+            "COUNT(DISTINCT base.req) AS flagged, COUNT(DISTINCT blocked.req) AS blocked "
+            "FROM base LEFT JOIN blocked ON blocked.req = base.req GROUP BY bucket"
+        ),
+        {**params, "step": step},
+    ).fetchall()
+    by_bucket = {int(r.bucket): (int(r.blocked or 0), int(r.flagged or 0)) for r in timeline_rows}
+    first = int(start.replace(tzinfo=UTC).timestamp()) // step * step
+    last = int(end.replace(tzinfo=UTC).timestamp()) // step * step
+    timeline = []
+    for ts in range(first, last + 1, step):
+        blocked, flagged = by_bucket.get(ts, (0, 0))
+        timeline.append(
+            {
+                "time": datetime.fromtimestamp(ts, tz=UTC).isoformat(),
+                "blocked": blocked,
+                "detected": flagged - blocked,
+            }
+        )
+
+    category_rows = db.execute(
+        text(
+            _BASE_CTE + f"SELECT {_CATEGORY_SQL} AS category, COUNT(DISTINCT req) AS cnt "
+            f"FROM base WHERE {_RULE_SQL} GROUP BY category"
+        ),
+        params,
+    ).fetchall()
+    categories = sorted(
+        ({"key": r.category, "count": int(r.cnt)} for r in category_rows),
+        key=lambda c: -c["count"],
+    )
+
+    severity_rows = db.execute(
+        text(
+            _BASE_CTE + "SELECT severity, COUNT(DISTINCT req) AS cnt "
+            f"FROM base WHERE {_RULE_SQL} GROUP BY severity"
+        ),
+        params,
+    ).fetchall()
+    severity_counts: dict[str, int] = {}
+    for r in severity_rows:
+        level = _normalize_severity(r.severity)
+        if level:
+            severity_counts[level] = severity_counts.get(level, 0) + int(r.cnt)
+    severity = [{"key": s, "count": severity_counts[s]} for s in _SEVERITY_ORDER if s in severity_counts]
+
+    rule_rows = db.execute(
+        text(
+            _BASE_CTE + "SELECT base.rule_id AS rule_id, MAX(base.msg) AS msg, "
+            "COUNT(DISTINCT base.req) AS hits, COUNT(DISTINCT blocked.req) AS blocked "
+            "FROM base LEFT JOIN blocked ON blocked.req = base.req "
+            f"WHERE {_RULE_SQL.replace('rule_id', 'base.rule_id')} "
+            "GROUP BY base.rule_id ORDER BY hits DESC, base.rule_id LIMIT :limit"
+        ),
+        {**params, "limit": _TOP_N},
+    ).fetchall()
+    top_rules = [
+        {
+            "rule_id": r.rule_id,
+            "msg": r.msg,
+            "category": _crs_category(r.rule_id),
+            "hits": int(r.hits),
+            "blocked": int(r.blocked or 0),
+        }
+        for r in rule_rows
+    ]
+
+    uri_rows = db.execute(
+        text(
+            _BASE_CTE + "SELECT base.uri AS uri, COUNT(DISTINCT base.req) AS hits, "
+            "COUNT(DISTINCT base.client) AS clients, COUNT(DISTINCT blocked.req) AS blocked "
+            "FROM base LEFT JOIN blocked ON blocked.req = base.req "
+            "WHERE base.uri IS NOT NULL AND base.uri <> '' "
+            "GROUP BY base.uri ORDER BY hits DESC, base.uri LIMIT :limit"
+        ),
+        {**params, "limit": _TOP_N},
+    ).fetchall()
+    top_uris = [
+        {"uri": r.uri, "hits": int(r.hits), "clients": int(r.clients or 0), "blocked": int(r.blocked or 0)}
+        for r in uri_rows
+    ]
+
+    client_rows = db.execute(
+        text(
+            _BASE_CTE + "SELECT base.client AS client, MAX(base.country) AS country, "
+            "COUNT(DISTINCT base.req) AS hits, COUNT(DISTINCT blocked.req) AS blocked "
+            "FROM base LEFT JOIN blocked ON blocked.req = base.req "
+            "WHERE base.client IS NOT NULL AND base.client <> '' "
+            "GROUP BY base.client ORDER BY hits DESC, base.client LIMIT :limit"
+        ),
+        {**params, "limit": _TOP_N},
+    ).fetchall()
+    top_clients = [
+        {
+            "client": r.client,
+            "country": r.country if r.country not in (None, "", "unknown") else None,
+            "hits": int(r.hits),
+            "blocked": int(r.blocked or 0),
+        }
+        for r in client_rows
+    ]
+
+    country_rows = db.execute(
+        text(
+            _BASE_CTE + "SELECT country, COUNT(DISTINCT req) AS cnt FROM base "
+            "WHERE country IS NOT NULL AND country NOT IN ('', 'unknown') GROUP BY country"
+        ),
+        params,
+    ).fetchall()
+    countries = {r.country: int(r.cnt) for r in country_rows}
+
+    heatmap = None
+    if duration.total_seconds() >= _HEATMAP_MIN_SECONDS:
+        hour_rows = db.execute(
+            text(
+                _BASE_CTE + f"SELECT {_bucket_sql(db)} AS bucket, COUNT(DISTINCT req) AS cnt "
+                "FROM base GROUP BY bucket"
+            ),
+            {**params, "step": 3600},
+        ).fetchall()
+        heatmap = [
+            {"time": datetime.fromtimestamp(int(r.bucket), tz=UTC).isoformat(), "count": int(r.cnt)}
+            for r in sorted(hour_rows, key=lambda r: int(r.bucket))
+        ]
+
+    return {
+        "start": start.replace(tzinfo=UTC).isoformat(),
+        "end": end.replace(tzinfo=UTC).isoformat(),
+        "step": step,
+        "kpis": kpis,
+        "previous_kpis": previous_kpis,
+        "timeline": timeline,
+        "categories": categories,
+        "severity": severity,
+        "top_rules": top_rules,
+        "top_uris": top_uris,
+        "top_clients": top_clients,
+        "countries": countries,
+        "heatmap": heatmap,
     }

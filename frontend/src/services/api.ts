@@ -81,6 +81,8 @@ export const snapshots = {
   rollback: (id: number) => api.post(`/config/snapshots/${id}/rollback`),
 }
 export const getStats = () => api.get('/stats')
+/** Structured live Angie status (peers, zones, shared memory, caches, alerts). */
+export const getLiveStats = () => api.get('/stats/live')
 
 export const metrics = {
   get: (from?: string, to?: string, step?: number) =>
@@ -90,6 +92,7 @@ export const metrics = {
 export const wafMetrics = {
   get: (from?: string, to?: string, step?: number, breakdown?: string) =>
     api.get('/waf/haproxy-stats', { params: { from, to, step, breakdown } }),
+  summary: (from?: string, to?: string) => api.get('/waf/summary', { params: { from, to } }),
 }
 
 export const getErrorDetail = (err: unknown, fallback = 'Request failed'): string => {

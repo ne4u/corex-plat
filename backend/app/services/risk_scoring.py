@@ -739,14 +739,15 @@ def retune_untouched_risk_defaults(db: Session) -> int:
     return changed
 
 
-def seed_baseline_rules(db: Session) -> tuple[int, int, int, int]:
+def seed_baseline_rules(db: Session) -> tuple[int, int, int, int, int]:
     """Create the 4 baseline rulesets + rules + 4 seed security lists.
 
     Idempotent: checks ruleset slugs, rule names, and list names before
     creating; skips existing. Also retunes untouched previous defaults so
     Load Baseline upgrades a live deployment without clobbering edits.
 
-    Returns (created_rules, created_lists, created_rulesets, skipped).
+    Returns (created_rules, created_lists, created_rulesets, skipped,
+    disabled), where disabled counts newly created rules that start disabled.
     """
     from ..models.models import (
         AsnList,
@@ -888,8 +889,9 @@ def seed_baseline_rules(db: Session) -> tuple[int, int, int, int]:
 
     db.flush()
     _park_rules_behind_off_toggles(db, new_rules)
+    disabled = sum(1 for r in new_rules if not r.enabled)
     db.commit()
-    return created_rules, created_lists, created_rulesets, skipped
+    return created_rules, created_lists, created_rulesets, skipped, disabled
 
 
 def _park_rules_behind_off_toggles(db: Session, rules: list[Any]) -> None:

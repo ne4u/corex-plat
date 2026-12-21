@@ -122,12 +122,13 @@ def seed_baseline(
 
     Idempotent: checks ruleset slugs, rule names, and list names before creating; skips existing.
     """
-    created_rules, created_lists, created_rulesets, skipped = seed_baseline_rules(db)
+    created_rules, created_lists, created_rulesets, skipped, disabled = seed_baseline_rules(db)
     return RiskSeedBaselineResponse(
         created_rules=created_rules,
         created_lists=created_lists,
         created_rulesets=created_rulesets,
         skipped=skipped,
+        disabled=disabled,
     )
 
 

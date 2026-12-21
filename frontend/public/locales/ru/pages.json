@@ -25,6 +25,8 @@
     "systemHealth": "Состояние системы",
     "configPreview": "Предпросмотр конфига",
     "healthChecks": {
+      "database": "База данных",
+      "databaseLatency": "{{latency}} ms",
       "valkeyRedis": "Valkey/Redis",
       "docker": "Docker",
       "vector": "Vector",
@@ -212,7 +214,8 @@
     "tabs": {
       "waf": "WAF",
       "bandwidth": "Сэкономленный трафик",
-      "dataplane": "coreX"
+      "dataplane": "coreX",
+      "status": "Статус"
     },
     "failedToLoadMetrics": "Не удалось загрузить метрики",
     "bandwidthSaved": "Сэкономленный трафик",
@@ -277,7 +280,119 @@
     },
     "systemMetrics": "Системные метрики",
     "stickTableMetrics": "Метрики stick-таблиц",
-    "stickTableEntries": "Количество записей в stick-таблицах"
+    "stickTableEntries": "Количество записей в stick-таблицах",
+    "status": {
+      "refresh": "Обновить",
+      "pause": "Пауза",
+      "resume": "Продолжить",
+      "interval": "Обновлять каждые",
+      "intervalOption": "{{seconds}} с",
+      "updated": "Обновлено {{time}}",
+      "paused": "Приостановлено",
+      "error": "Не удалось загрузить текущий статус",
+      "unavailable": "API статуса Angie недоступен, поэтому текущий статус недоступен.",
+      "none": "Нет",
+      "exactBytes": "{{count}} байт",
+      "version": "Версия",
+      "generation": "Поколение конфигурации",
+      "loadedAt": "Загружено {{time}}",
+      "connections": "Соединения",
+      "connIdle": "Простаивающие",
+      "connAccepted": "Принятые",
+      "connDropped": "Отброшенные",
+      "alerts": {
+        "title": "Оповещения",
+        "ok": "Проблем не обнаружено",
+        "problems": "Проблемы",
+        "warnings": "Предупреждения",
+        "problem": "Проблема",
+        "warning": "Предупреждение",
+        "kinds": {
+          "upstream_down": "В апстриме {{target}} нет работоспособных пиров",
+          "peer_down": "Пир {{target}} недоступен (down)",
+          "peer_unavailable": "Пир {{target}} временно недоступен",
+          "peer_busy": "Пир {{target}} достиг лимита соединений ({{value}} активных)",
+          "zone_full": "Общая зона {{target}} заполнена на {{value}}%",
+          "zone_high": "Общая зона {{target}} используется на {{value}}%",
+          "cache_full": "Кэш {{target}} заполнен на {{value}}%",
+          "connections_dropped": "Отброшено соединений с последней проверки: {{value}}",
+          "connections_high": "Активных соединений {{value}}, близко к лимиту"
+        }
+      },
+      "states": {
+        "up": "Работает",
+        "down": "Отключён",
+        "unavail": "Недоступен",
+        "busy": "Занят",
+        "draining": "Дренаж",
+        "checking": "Проверка",
+        "unknown": "Неизвестно"
+      },
+      "upstreamStatus": {
+        "up": "Работает",
+        "degraded": "Деградация",
+        "down": "Отключён",
+        "empty": "Нет пиров"
+      },
+      "peers": {
+        "title": "Пиры апстримов",
+        "search": "Поиск по апстриму или серверу",
+        "filter": "Фильтр пиров",
+        "filters": {
+          "all": "Все пиры",
+          "problems": "Проблемные",
+          "busy": "Занятые",
+          "draining": "Дренаж"
+        },
+        "empty": "Нет пиров, подходящих под фильтр.",
+        "peersUp": "{{up}}/{{total}} работают",
+        "state": "Состояние",
+        "server": "Сервер",
+        "backup": "Резервный",
+        "weight": "Вес",
+        "connections": "Соединения",
+        "requests": "Выбран",
+        "errors": "4xx / 5xx",
+        "fails": "Сбои",
+        "headerTime": "Время заголовка",
+        "responseTime": "Время ответа",
+        "traffic": "Вх. / Исх.",
+        "downtime": "Время простоя"
+      },
+      "serverZones": {
+        "title": "Зоны серверов",
+        "zone": "Зона",
+        "processing": "В обработке",
+        "requests": "Запросы",
+        "errors": "4xx / 5xx",
+        "discarded": "Отброшено",
+        "bytesIn": "Получено",
+        "bytesOut": "Отправлено",
+        "tls": "TLS-рукопожатия",
+        "tlsFailed": "Ошибки TLS"
+      },
+      "sharedZones": {
+        "title": "Общие зоны",
+        "zone": "Зона",
+        "pagesTotal": "Всего страниц",
+        "pagesUsed": "Занято страниц",
+        "memory": "Память",
+        "usage": "Использование"
+      },
+      "caches": {
+        "title": "Кэши",
+        "zone": "Зона",
+        "state": "Состояние",
+        "cold": "Холодный",
+        "warm": "Прогретый",
+        "hitRatio": "Доля попаданий",
+        "hits": "Попадания",
+        "misses": "Промахи",
+        "size": "Размер",
+        "maxSize": "Макс. размер",
+        "usage": "Использование"
+      }
+    }
   },
   "auditLogs": {
     "title": "Журнал аудита",

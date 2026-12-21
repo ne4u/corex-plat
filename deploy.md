@@ -196,148 +196,6 @@ inspection and manual recovery easier, but they do not provide automatic
 rollback after a database migration has run. Restore the database backup as
 well if you need to return to an earlier version.
 
-### PostgreSQL 16 to 19 upgrade
-
-PostgreSQL 19 cannot open a PostgreSQL 16 data directory, and PostgreSQL 18+
-images also changed the volume layout: the container now mounts
-`/var/lib/postgresql` and keeps its data in `/var/lib/postgresql/19/docker`.
-Releases that ship `postgres:19-alpine` therefore store the database in
-`${DATA_DIR}/postgresql` instead of `${DATA_DIR}/postgres`.
-
-**Docker Compose (`docker compose up -d`, `deploy.py`, and `install.sh`).**
-`docker-compose.yml` includes a `postgres-migrate` service (`postgres:16-alpine`)
-between `postgres` and `api`. Whenever `${DATA_DIR}/postgres/PG_VERSION` is
-`16` and `${DATA_DIR}/postgresql/.corex-pg19-migrated` does not exist — whether
-you update with `git pull && docker compose up -d`, `deploy.py`, an older
-`corex-install.sh` already on disk, or a freshly downloaded `install.sh` —
-Compose stops the old PostgreSQL 16 container first, dumps the legacy database
-to `${DATA_DIR}/postgresql/pg16-pre-migration.sql.gz` (mode 600), restores it
-into a staging database on PostgreSQL 19 with `ON_ERROR_STOP`, swaps it into
-`POSTGRES_DB`, and writes `.corex-pg19-migrated`. `postgres-migrate` is a
-one-shot job: `api` starts only after it exits 0, with no time limit on large
-databases, and on later `up` runs it exits immediately. The database PostgreSQL
-19 already created under `POSTGRES_DB` (empty on a normal upgrade, but possibly
-holding changes if an earlier `up` ran without this job) is never dropped: it
-is renamed to `_corex_pg19_replaced_<UTC timestamp>`. Inspect it and drop it
-once you have confirmed nothing in it is needed.
-
-**Installer (compose and Swarm).** When the current `install.sh update` runs
-and finds a PostgreSQL cluster in `${DATA_DIR}/postgres` without
-`${DATA_DIR}/postgresql/.corex-pg19-migrated`, it also migrates offline before
-starting the new release:
-
-1. Stops the running deployment (`docker compose stop`, or `docker stack rm`
-   for Swarm). coreX is offline until the update finishes.
-2. Starts a temporary, network-less `postgres:16-alpine` container on the old
-   directory and writes a `pg_dump` of `POSTGRES_DB` to
-   `backups/<timestamp>/postgres-16-to-19.sql.gz` (mode 600).
-3. Initializes a fresh PostgreSQL 19 cluster in `${DATA_DIR}/postgresql` with
-   the same `POSTGRES_DB`, `POSTGRES_USER`, and `POSTGRES_PASSWORD`, and
-   restores the dump with `ON_ERROR_STOP`.
-4. Writes the `.corex-pg19-migrated` marker and deploys the new release on
-   the migrated cluster.
-
-The marker, not the PostgreSQL 19 `PG_VERSION` file, is what records a
-finished migration: `initdb` writes `PG_VERSION` before the restore starts.
-If an update is interrupted mid-migration, the next update discards the
-unmarked PostgreSQL 19 cluster and migrates again from the untouched old one.
-
-`--skip-backup` is refused while this migration is pending, because the dump
-is how the data moves. If any step fails, the installer removes the temporary
-container and the partial PostgreSQL 19 cluster, leaves `${DATA_DIR}/postgres`
-untouched, and prints the `corex-install.sh update --ref <previous commit>`
-command that brings the previous release back.
-
-The old cluster is never modified or deleted. Keep it until the upgraded
-deployment is verified; it is what an earlier release needs if you roll back.
-Rolling back after the upgrade discards every write made on PostgreSQL 19
-unless you dump the new database and restore it into the old one. Once you
-no longer need it:
-
-```bash
-sudo rm -rf /opt/corex_manager/data/postgres
-```
-
-Only the `POSTGRES_DB` database is migrated; other databases you created by
-hand in the old cluster must be dumped and restored separately. Roles are not
-copied either: if you added roles that own objects or hold grants in
-`POSTGRES_DB`, the restore stops with `role "..." does not exist`. Create those
-roles in the new cluster, or reassign ownership to `POSTGRES_USER` in the old
-one, and rerun the update.
-
-**Swarm with PostgreSQL on another node.** The installer can only migrate data
-on the node it runs on. If the `<stack>_postgres` service still runs a pre-19
-image and this node has no `${DATA_DIR}/postgres` cluster, the update stops
-before changing anything. Migrate on the node that holds the data, then rerun
-the update from the manager:
-
-```bash
-# On a manager: stop the stack.
-docker stack rm corex
-
-# On the node holding the data (DATA_DIR from .env, e.g. /opt/corex_manager/data):
-D=/opt/corex_manager/data
-docker run -d --name pg-old --network none -v "$D/postgres:/var/lib/postgresql/data" postgres:16-alpine
-until docker exec pg-old pg_isready -q -h 127.0.0.1; do sleep 2; done
-docker exec pg-old pg_dump -U haproxy -d haproxy_manager | gzip > corex-pg16.sql.gz
-docker stop pg-old && docker rm pg-old
-
-mkdir -p "$D/postgresql"
-docker run -d --name pg-new --network none -v "$D/postgresql:/var/lib/postgresql" \
-  -e POSTGRES_DB=haproxy_manager -e POSTGRES_USER=haproxy -e POSTGRES_PASSWORD='<POSTGRES_PASSWORD>' \
-  postgres:19-alpine
-until docker exec pg-new pg_isready -q -h 127.0.0.1; do sleep 2; done
-gzip -dc corex-pg16.sql.gz | docker exec -i pg-new psql -X -q -v ON_ERROR_STOP=1 -U haproxy -d haproxy_manager \
-  && docker stop pg-new && docker rm pg-new \
-  && touch "$D/postgresql/.corex-pg19-migrated"
-
-# Back on the manager:
-sudo ./corex-install.sh update
-```
-
-Substitute your `POSTGRES_DB`, `POSTGRES_USER`, and `POSTGRES_PASSWORD`. Only
-create the marker after the restore succeeds; if it fails, remove
-`$D/postgresql/19` before retrying. Both `docker-swarm.yml` (in the `postgres`
-container entrypoint) and `deploy.py --target swarm` refuse to start an empty
-PostgreSQL 19 database while `${DATA_DIR}/postgres` holds a cluster and the
-marker is missing (`deploy.py` also stops if its remote probe fails). Run the
-steps above on that host, then rerun `deploy.py --target swarm`.
-
-**Helm chart.** The chart now mounts the existing PVC at `/var/lib/postgresql`.
-The PostgreSQL 19 entrypoint refuses to start while the old PostgreSQL 16
-files sit at the root of that volume, so move them aside during the upgrade:
-
-```bash
-NS=corex REL=corex
-# 1. Stop writers and dump the PostgreSQL 16 database.
-kubectl -n "$NS" scale statefulset "$REL-corex" --replicas=0
-kubectl -n "$NS" exec postgres-0 -- sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB"' | gzip > corex-pg16.sql.gz
-
-# 2. Stop PostgreSQL and move the old cluster into a subdirectory of the PVC.
-kubectl -n "$NS" scale statefulset postgres --replicas=0
-kubectl -n "$NS" run pg-move-aside --rm -i --restart=Never --image=busybox:1.37 --overrides='
-{"spec":{"containers":[{"name":"pg-move-aside","image":"busybox:1.37",
-  "command":["sh","-c","mkdir -p /pvc/pg16-old && find /pvc -mindepth 1 -maxdepth 1 ! -name pg16-old ! -name lost+found -exec mv {} /pvc/pg16-old/ \\;"],
-  "volumeMounts":[{"name":"data","mountPath":"/pvc"}]}],
-  "volumes":[{"name":"data","persistentVolumeClaim":{"claimName":"data-postgres-0"}}]}}'
-
-# 3. Upgrade; PostgreSQL 19 initializes an empty cluster in 19/docker.
-helm upgrade "$REL" k8s/charts/corex-manager -n "$NS" -f my-values.yaml
-
-# 4. Keep the app stopped, replace the empty database with the dump, restart.
-kubectl -n "$NS" scale statefulset "$REL-corex" --replicas=0
-kubectl -n "$NS" rollout status statefulset postgres
-kubectl -n "$NS" exec postgres-0 -- sh -c 'psql -U "$POSTGRES_USER" -d postgres -v ON_ERROR_STOP=1 \
-  -c "DROP DATABASE \"$POSTGRES_DB\" WITH (FORCE)" -c "CREATE DATABASE \"$POSTGRES_DB\""'
-gzip -dc corex-pg16.sql.gz | kubectl -n "$NS" exec -i postgres-0 -- \
-  sh -c 'psql -X -q -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
-kubectl -n "$NS" scale statefulset "$REL-corex" --replicas=1  # your corexPod.replicas
-```
-
-After verifying the upgrade, delete `pg16-old/` from the PVC the same way
-(`rm -rf /pvc/pg16-old`). Deployments that set `postgres.enabled: false` use
-an external database and are not affected by this chart change.
-
 ### Uninstalling
 
 `uninstall` is destructive and irreversible. It removes the Docker deployment,
@@ -760,6 +618,16 @@ After a successful deployment the services are available at:
 ## MCP Gateway + coreX Manager MCP Server
 
 The stack includes an optional MCP gateway (policy/DLP/guardrails proxy) and the coreX Manager MCP server (exposes the control plane as MCP tools).
+
+`MCP_SECRETS_KEY`, `MCP_ADMIN_TOKEN`, `COREX_MCP_TOKEN`, and `MCP_SERVICE_TOKEN`
+are required by `docker-compose.yml` and `docker-swarm.yml` even while the
+gateway is disabled: `mcp-gateway-rs` always runs, and an empty admin token
+makes its `/status` endpoint reject the control plane with HTTP 403.
+`install.sh` and `deploy.py` generate any missing values. If you upgrade by
+running `docker compose up` by hand and compose stops with
+`MCP_ADMIN_TOKEN is required`, generate each missing value with
+`python -c "import secrets; print(secrets.token_urlsafe(32))"`, add it to `.env`,
+and re-run `docker compose up -d`.
 
 ### Enabling
 

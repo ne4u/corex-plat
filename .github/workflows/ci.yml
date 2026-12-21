@@ -263,6 +263,8 @@ jobs:
             -e 's/^SECRET_KEY=.*/SECRET_KEY=ci-validation-secret/' \
             -e 's/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=ci-validation-secret/' \
             -e 's/^REMOTE_NODE_API_PASSWORD=.*/REMOTE_NODE_API_PASSWORD=ci-validation-secret/' \
+            -e 's/^MCP_SECRETS_KEY=.*/MCP_SECRETS_KEY=ci-validation-mcp-secrets-key/' \
+            -e 's/^MCP_ADMIN_TOKEN=.*/MCP_ADMIN_TOKEN=ci-validation-mcp-admin-token/' \
             -e 's/^MCP_SERVICE_TOKEN=.*/MCP_SERVICE_TOKEN=ci-validation-mcp-service-token/' \
             -e 's/^COREX_MCP_TOKEN=.*/COREX_MCP_TOKEN=ci-validation-corex-mcp-token/' \
             .env

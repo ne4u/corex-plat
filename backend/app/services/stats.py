@@ -19,7 +19,7 @@ import urllib.request
 from typing import Any
 
 from ..core.config import get_settings
-from ..core.valkey_client import cache
+from ..core.valkey_client import cache, cache_get, cache_set
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -331,3 +331,270 @@ def get_lua_module_stats() -> dict[str, Any]:
     placeholder zeroes until the agent+xngin reporting lands in Phase 2.
     """
     return {"brotli_zstd_bytes_saved": 0, "webp_bytes_saved": 0}
+
+
+# ---------------------------------------------------------------------------
+# Live status — structured (un-flattened) view of the Angie /status/ tree for
+# the Metrics → Status tab. The HAProxy-shaped rows above stay untouched for
+# their existing consumers (MCP, /haproxy-stats, snapshot sampling).
+# ---------------------------------------------------------------------------
+
+LIVE_SLAB_WARN_PCT = 80
+LIVE_SLAB_CRIT_PCT = 95
+LIVE_CACHE_WARN_PCT = 95
+LIVE_CONN_WARN_PCT = 80
+
+_CACHE_BUCKETS = ("hit", "miss", "bypass", "expired", "stale", "updating", "revalidated")
+
+# Last cumulative dropped-connection count seen, so a *rising* counter (rather
+# than a stale historic total) raises the alert. The baseline is shared through
+# Valkey so every worker compares against the same previous snapshot; the
+# process-local copy only covers a Valkey outage.
+_DROPPED_BASELINE_KEY = "angie:live:dropped_baseline"
+_last_dropped: dict[str, int] = {}
+
+
+def _dropped_rise(dropped: int) -> int:
+    """Increase in Angie's dropped-connection counter since the last snapshot.
+
+    A counter that went down (Angie restart) re-baselines without alerting.
+    """
+    shared = cache_get(_DROPPED_BASELINE_KEY)
+    previous = shared if isinstance(shared, int) else _last_dropped.get("value")
+    _last_dropped["value"] = dropped
+    cache_set(_DROPPED_BASELINE_KEY, dropped, ttl=3600)
+    if previous is None or dropped <= previous:
+        return 0
+    return dropped - previous
+
+
+def _pct(used: float, total: float) -> int:
+    if total <= 0:
+        return 0
+    return min(100, int(round(used * 100 / total)))
+
+
+def _live_peer(addr: str, peer: dict[str, Any]) -> dict[str, Any]:
+    health = peer.get("health") or {}
+    selected = peer.get("selected") or {}
+    data = peer.get("data") or {}
+    state = str(peer.get("state", "unknown")).lower()
+    max_conns = peer.get("max_conns")
+    max_conns = _to_int(max_conns) if max_conns is not None else None
+    current = _to_int(selected.get("current"))
+    busy = state == "busy" or bool(max_conns and current >= max_conns)
+    responses = _hrsp_buckets(peer.get("responses") or {})
+    return {
+        "address": addr,
+        "server": peer.get("server") or addr,
+        "service": peer.get("service") or "",
+        "state": state,
+        "backup": bool(peer.get("backup")),
+        "weight": _to_int(peer.get("weight"), 1),
+        "max_conns": max_conns,
+        "connections": current,
+        "busy": busy,
+        "selected_total": _to_int(selected.get("total")),
+        "last_selected": selected.get("last"),
+        "fails": _to_int(health.get("fails")),
+        "unavailable": _to_int(health.get("unavailable")),
+        "downtime_ms": _to_int(health.get("downtime")),
+        "downstart": health.get("downstart"),
+        "header_time_ms": _to_float(health.get("header_time")),
+        "response_time_ms": _to_float(health.get("response_time")),
+        "bytes_in": _to_int(data.get("received")),
+        "bytes_out": _to_int(data.get("sent")),
+        "responses": {k.removeprefix("hrsp_"): v for k, v in responses.items()},
+    }
+
+
+def _live_upstreams(http: dict[str, Any]) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for name, upstream in sorted((http.get("upstreams") or {}).items()):
+        if not isinstance(upstream, dict):
+            continue
+        peers = [
+            _live_peer(addr, peer)
+            for addr, peer in (upstream.get("peers") or {}).items()
+            if isinstance(peer, dict)
+        ]
+        states = [p["state"] for p in peers]
+        if not peers:
+            status = "empty"
+        elif all(s == "down" for s in states):
+            status = "down"
+        elif any(s in ("down", "unavail") for s in states):
+            status = "degraded"
+        else:
+            status = "up"
+        out.append({
+            "name": name,
+            "status": status,
+            "keepalive": _to_int(upstream.get("keepalive")),
+            "zone": upstream.get("zone") or "",
+            "peers_up": sum(1 for s in states if s == "up"),
+            "peers": peers,
+        })
+    return out
+
+
+def _live_server_zones(http: dict[str, Any]) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for name, zone in sorted((http.get("server_zones") or {}).items()):
+        if not isinstance(zone, dict):
+            continue
+        req = zone.get("requests") or {}
+        data = zone.get("data") or {}
+        ssl = zone.get("ssl") or {}
+        out.append({
+            "name": name,
+            "processing": _to_int(req.get("processing")),
+            "requests_total": _to_int(req.get("total")),
+            "discarded": _to_int(req.get("discarded")),
+            "responses": {k.removeprefix("hrsp_"): v for k, v in _hrsp_buckets(zone.get("responses") or {}).items()},
+            "bytes_in": _to_int(data.get("received")),
+            "bytes_out": _to_int(data.get("sent")),
+            "ssl": {
+                "handshaked": _to_int(ssl.get("handshaked")),
+                "reused": _to_int(ssl.get("reused")),
+                "timedout": _to_int(ssl.get("timedout")),
+                "failed": _to_int(ssl.get("failed")),
+            },
+        })
+    return out
+
+
+def _live_shared_zones(root: dict[str, Any]) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for name, zone in sorted((root.get("slabs") or {}).items()):
+        if not isinstance(zone, dict):
+            continue
+        pages = zone.get("pages") or {}
+        used = _to_int(pages.get("used"))
+        free = _to_int(pages.get("free"))
+        total = used + free
+        out.append({
+            "name": name,
+            "pages_used": used,
+            "pages_free": free,
+            "pages_total": total,
+            "percent_used": _pct(used, total),
+            "bytes_total": total * _ANGIE_PAGE_SIZE,
+        })
+    return out
+
+
+def _live_caches(root: dict[str, Any], http: dict[str, Any]) -> list[dict[str, Any]]:
+    zones = http.get("caches") or root.get("caches") or {}
+    out: list[dict[str, Any]] = []
+    if not isinstance(zones, dict):
+        return out
+    for name, zone in sorted(zones.items()):
+        if not isinstance(zone, dict):
+            continue
+        hits = _to_int((zone.get("hit") or {}).get("responses"))
+        misses = _to_int((zone.get("miss") or {}).get("responses"))
+        total = sum(_to_int((zone.get(b) or {}).get("responses")) for b in _CACHE_BUCKETS)
+        size = _to_int(zone.get("size"))
+        max_size = _to_int(zone.get("max_size") or zone.get("limit_size"))
+        out.append({
+            "name": name,
+            "cold": bool(zone.get("cold")),
+            "size": size,
+            "max_size": max_size,
+            "percent_used": _pct(size, max_size),
+            "hits": hits,
+            "misses": misses,
+            "hit_ratio": round(hits * 100 / total, 1) if total else None,
+            "bytes_served": sum(_to_int((zone.get(b) or {}).get("bytes")) for b in _CACHE_BUCKETS),
+        })
+    return out
+
+
+def _live_alerts(
+    upstreams: list[dict[str, Any]],
+    shared_zones: list[dict[str, Any]],
+    caches: list[dict[str, Any]],
+    connections: dict[str, Any],
+) -> dict[str, Any]:
+    """Problems (red) and warnings (amber) derived from the live snapshot.
+
+    Items carry a machine ``kind`` + raw ``value`` so the UI can localise them.
+    """
+    items: list[dict[str, Any]] = []
+
+    def add(severity: str, kind: str, target: str, value: Any = None) -> None:
+        items.append({"severity": severity, "kind": kind, "target": target, "value": value})
+
+    for up in upstreams:
+        if up["status"] == "down":
+            add("problem", "upstream_down", up["name"])
+            continue
+        for peer in up["peers"]:
+            target = f"{up['name']} / {peer['server']}"
+            if peer["state"] == "down":
+                add("problem", "peer_down", target)
+            elif peer["state"] == "unavail":
+                add("warning", "peer_unavailable", target)
+            if peer["busy"]:
+                add("warning", "peer_busy", target, peer["connections"])
+
+    for zone in shared_zones:
+        if zone["percent_used"] >= LIVE_SLAB_CRIT_PCT:
+            add("problem", "zone_full", zone["name"], zone["percent_used"])
+        elif zone["percent_used"] >= LIVE_SLAB_WARN_PCT:
+            add("warning", "zone_high", zone["name"], zone["percent_used"])
+
+    for cache_zone in caches:
+        if cache_zone["max_size"] and cache_zone["percent_used"] >= LIVE_CACHE_WARN_PCT:
+            add("warning", "cache_full", cache_zone["name"], cache_zone["percent_used"])
+
+    rise = _dropped_rise(_to_int(connections.get("dropped")))
+    if rise:
+        add("warning", "connections_dropped", "connections", rise)
+    max_conns = _to_int(connections.get("max"))
+    if max_conns and _pct(_to_int(connections.get("active")), max_conns) >= LIVE_CONN_WARN_PCT:
+        add("warning", "connections_high", "connections", _to_int(connections.get("active")))
+
+    problems = sum(1 for i in items if i["severity"] == "problem")
+    warnings = sum(1 for i in items if i["severity"] == "warning")
+    return {"problems": problems, "warnings": warnings, "items": items}
+
+
+@cache(ttl=5, key_prefix="angie")
+def get_live_status() -> dict[str, Any]:
+    """Structured live view of the Angie status tree (peers, zones, slabs, caches)."""
+    root = _fetch_status()
+    if not root:
+        return {"available": False}
+    http = root.get("http") or _fetch_status("http")
+    conn = root.get("connections") or {}
+    angie_info = root.get("angie") or {}
+
+    connections = {
+        "active": _to_int(conn.get("active")),
+        "idle": _to_int(conn.get("idle")),
+        "accepted": _to_int(conn.get("accepted")),
+        "dropped": _to_int(conn.get("dropped")),
+        "max": _to_int(getattr(settings, "ANGIE_MAXCONN", 65535)),
+    }
+    upstreams = _live_upstreams(http)
+    server_zones = _live_server_zones(http)
+    shared_zones = _live_shared_zones(root)
+    caches = _live_caches(root, http)
+    return {
+        "available": True,
+        "angie": {
+            "version": str(angie_info.get("version", "")),
+            "build_time": angie_info.get("build_time"),
+            "address": angie_info.get("address"),
+            "generation": _to_int(angie_info.get("generation")),
+            "load_time": angie_info.get("load_time"),
+        },
+        "connections": connections,
+        "upstreams": upstreams,
+        "server_zones": server_zones,
+        "shared_zones": shared_zones,
+        "caches": caches,
+        "alerts": _live_alerts(upstreams, shared_zones, caches, connections),
+    }

@@ -323,7 +323,7 @@ export default function SystemSettings() {
 
   return (
     <div className="space-y-6">
-      <form onSubmit={save} className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4 max-w-2xl">
+      <form onSubmit={save} className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
         <h2 className="text-lg font-semibold flex items-center gap-2"><Globe className="h-5 w-5 text-primary" /> {t('settings:geoip.title')}</h2>
         <p className="text-sm text-muted-foreground">
           {t('settings:geoip.description')}
@@ -386,7 +386,7 @@ export default function SystemSettings() {
         )}
       </form>
 
-      <form onSubmit={saveSession} className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4 max-w-2xl">
+      <form onSubmit={saveSession} className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
         <h2 className="text-lg font-semibold flex items-center gap-2"><Clock className="h-5 w-5 text-primary" /> {t('settings:session.title')}</h2>
         <p className="text-sm text-muted-foreground">
           {t('settings:session.description')}
@@ -436,7 +436,7 @@ export default function SystemSettings() {
         )}
       </form>
 
-      <form onSubmit={savePasswordPolicy} className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4 max-w-2xl">
+      <form onSubmit={savePasswordPolicy} className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
         <h2 className="text-lg font-semibold flex items-center gap-2"><KeyRound className="h-5 w-5 text-primary" /> {t('settings:passwordPolicy.title')}</h2>
         <p className="text-sm text-muted-foreground">
           {t('settings:passwordPolicy.description')}
@@ -524,7 +524,7 @@ export default function SystemSettings() {
         )}
       </form>
 
-      <form onSubmit={saveSsllabs} className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4 max-w-2xl">
+      <form onSubmit={saveSsllabs} className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
         <h2 className="text-lg font-semibold flex items-center gap-2"><Radar className="h-5 w-5 text-primary" /> {t('settings:ssllabs.title')}</h2>
         <p className="text-sm text-muted-foreground">
           {t('settings:ssllabs.description')}
@@ -558,7 +558,7 @@ export default function SystemSettings() {
         )}
       </form>
 
-      <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4 max-w-2xl">
+      <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
         <h2 className="text-lg font-semibold flex items-center gap-2"><FileCode2 className="h-5 w-5 text-primary" /> {t('settings:terraform.title')}</h2>
         <p className="text-sm text-muted-foreground">
           {t('settings:terraform.description')}
@@ -622,7 +622,7 @@ export default function SystemSettings() {
         )}
       </div>
 
-      <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4 max-w-2xl">
+      <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
         <h2 className="text-lg font-semibold flex items-center gap-2"><Package className="h-5 w-5 text-primary" /> {t('settings:backup.title')}</h2>
         <p className="text-sm text-muted-foreground">
           {t('settings:backup.description')}

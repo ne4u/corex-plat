@@ -45,7 +45,7 @@ LONG_RUNNING = [
     "mcp-server",
 ]
 # One-shot jobs that must exit 0 before their dependents start.
-ONE_SHOT = ["postgres-migrate"]
+ONE_SHOT: list[str] = []
 ALL_CONTAINERS = sorted(LONG_RUNNING + ONE_SHOT)
 
 # Terminal failure markers — a config Angie can't run dies with emerg/alert;
@@ -288,7 +288,7 @@ def dump_diagnostics(env: dict) -> None:
     print("\n[smoke] ===== docker compose ps =====", flush=True)
     compose(env, "ps", "--all", check=False)
     print("\n[smoke] ===== service logs (tail) =====", flush=True)
-    for service in ["api", "angie", "policy-agent", "vector", "postgres", "postgres-migrate", "valkey",
+    for service in ["api", "angie", "policy-agent", "vector", "postgres", "valkey",
                     "frontend", "mcp-gateway-rs", "mcp-server", "cap"]:
         print(f"\n[smoke] ----- logs: {service} -----", flush=True)
         compose(env, "logs", "--no-color", "--tail", "150", service, check=False)

@@ -25,6 +25,8 @@
     "systemHealth": "Saúde do sistema",
     "configPreview": "Pré-visualização de configuração",
     "healthChecks": {
+      "database": "Banco de dados",
+      "databaseLatency": "{{latency}} ms",
       "valkeyRedis": "Valkey/Redis",
       "docker": "Docker",
       "vector": "Vector",
@@ -212,7 +214,8 @@
     "tabs": {
       "waf": "WAF",
       "bandwidth": "Largura de banda economizada",
-      "dataplane": "coreX"
+      "dataplane": "coreX",
+      "status": "Status"
     },
     "failedToLoadMetrics": "Falha ao carregar métricas",
     "bandwidthSaved": "Largura de banda economizada",
@@ -277,7 +280,119 @@
     },
     "systemMetrics": "Métricas do sistema",
     "stickTableMetrics": "Métricas das tabelas stick",
-    "stickTableEntries": "Contagem de entradas das tabelas stick"
+    "stickTableEntries": "Contagem de entradas das tabelas stick",
+    "status": {
+      "refresh": "Atualizar",
+      "pause": "Pausar",
+      "resume": "Retomar",
+      "interval": "Atualizar a cada",
+      "intervalOption": "{{seconds}} s",
+      "updated": "Atualizado {{time}}",
+      "paused": "Em pausa",
+      "error": "Falha ao carregar o status ao vivo",
+      "unavailable": "A API de status do Angie está inacessível, então o status ao vivo não está disponível.",
+      "none": "Nenhum",
+      "exactBytes": "{{count}} bytes",
+      "version": "Versão",
+      "generation": "Geração da configuração",
+      "loadedAt": "Carregada {{time}}",
+      "connections": "Conexões",
+      "connIdle": "Ociosas",
+      "connAccepted": "Aceitas",
+      "connDropped": "Descartadas",
+      "alerts": {
+        "title": "Alertas",
+        "ok": "Nenhum problema detectado",
+        "problems": "Problemas",
+        "warnings": "Avisos",
+        "problem": "Problema",
+        "warning": "Aviso",
+        "kinds": {
+          "upstream_down": "O upstream {{target}} não tem peers saudáveis",
+          "peer_down": "O peer {{target}} está fora do ar",
+          "peer_unavailable": "O peer {{target}} está indisponível",
+          "peer_busy": "O peer {{target}} atingiu o limite de conexões ({{value}} ativas)",
+          "zone_full": "A zona compartilhada {{target}} está {{value}}% cheia",
+          "zone_high": "A zona compartilhada {{target}} está {{value}}% em uso",
+          "cache_full": "O cache {{target}} está {{value}}% cheio",
+          "connections_dropped": "{{value}} conexões descartadas desde a última verificação",
+          "connections_high": "{{value}} conexões ativas, perto do limite"
+        }
+      },
+      "states": {
+        "up": "Ativo",
+        "down": "Fora do ar",
+        "unavail": "Indisponível",
+        "busy": "Ocupado",
+        "draining": "Drenando",
+        "checking": "Verificando",
+        "unknown": "Desconhecido"
+      },
+      "upstreamStatus": {
+        "up": "Ativo",
+        "degraded": "Degradado",
+        "down": "Fora do ar",
+        "empty": "Sem peers"
+      },
+      "peers": {
+        "title": "Peers de upstream",
+        "search": "Buscar upstream ou servidor",
+        "filter": "Filtrar peers",
+        "filters": {
+          "all": "Todos os peers",
+          "problems": "Problemas",
+          "busy": "Ocupados",
+          "draining": "Drenando"
+        },
+        "empty": "Nenhum peer corresponde ao filtro atual.",
+        "peersUp": "{{up}}/{{total}} ativos",
+        "state": "Estado",
+        "server": "Servidor",
+        "backup": "Backup",
+        "weight": "Peso",
+        "connections": "Conexões",
+        "requests": "Selecionado",
+        "errors": "4xx / 5xx",
+        "fails": "Falhas",
+        "headerTime": "Tempo de cabeçalho",
+        "responseTime": "Tempo de resposta",
+        "traffic": "Entrada / Saída",
+        "downtime": "Tempo fora do ar"
+      },
+      "serverZones": {
+        "title": "Zonas de servidor",
+        "zone": "Zona",
+        "processing": "Em processamento",
+        "requests": "Requisições",
+        "errors": "4xx / 5xx",
+        "discarded": "Descartadas",
+        "bytesIn": "Recebido",
+        "bytesOut": "Enviado",
+        "tls": "Handshakes TLS",
+        "tlsFailed": "TLS com falha"
+      },
+      "sharedZones": {
+        "title": "Zonas compartilhadas",
+        "zone": "Zona",
+        "pagesTotal": "Páginas totais",
+        "pagesUsed": "Páginas usadas",
+        "memory": "Memória",
+        "usage": "Uso"
+      },
+      "caches": {
+        "title": "Caches",
+        "zone": "Zona",
+        "state": "Estado",
+        "cold": "Frio",
+        "warm": "Quente",
+        "hitRatio": "Taxa de acertos",
+        "hits": "Acertos",
+        "misses": "Erros",
+        "size": "Tamanho",
+        "maxSize": "Tamanho máximo",
+        "usage": "Uso"
+      }
+    }
   },
   "auditLogs": {
     "title": "Logs de Auditoria",

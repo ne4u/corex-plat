@@ -6,6 +6,7 @@ import {
 import { ai, streamChat, ChatEvent, ChatMessage, ChatToolCall } from '../services/api'
 import { chatHistoryKey, chatModelKey, chatPendingKey } from '../services/aiChatStorage'
 import Markdown from './chat/Markdown'
+import ModelCombobox from './ModelCombobox'
 import { displayToolCall, stripResultHeader } from './chat/toolCalls'
 
 const META_LOOKUP_TOOLS = new Set(['search_tools', 'describe_tool'])
@@ -291,17 +292,15 @@ export default function ChatDrawer() {
           <label className="text-xs text-muted-foreground shrink-0" htmlFor="ai-chat-model">
             {t('pages:aiChat.model')}
           </label>
-          <input
+          <ModelCombobox
             id="ai-chat-model"
-            className="input h-8 text-xs flex-1"
-            list="ai-chat-models"
+            className="flex-1"
+            inputClassName="h-8 text-xs"
+            options={models}
             placeholder={status.model || ''}
             value={model}
-            onChange={(e) => saveModel(e.target.value)}
+            onChange={saveModel}
           />
-          <datalist id="ai-chat-models">
-            {models.map((m) => <option key={m} value={m} />)}
-          </datalist>
         </div>
 
         <div ref={scrollRef} className="flex-1 overflow-y-auto p-4 space-y-3">

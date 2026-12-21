@@ -24,11 +24,12 @@ export default function Login({ onLogin }: { onLogin: (t: string, passwordExpire
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-background p-4">
-      <form onSubmit={submit} className="rounded-lg border border-border bg-card p-6 shadow-sm w-full max-w-md">
-        <div className="flex justify-center mb-4">
-          <Logo className="h-[225px] w-auto" />
-        </div>
-        <p className="text-muted-foreground text-sm mb-6 text-center">{t('login.subtitle')}</p>
+      <div className="w-full max-w-md">
+      <div className="flex justify-center mb-6">
+        <Logo className="h-[180px] w-auto" />
+      </div>
+      <form onSubmit={submit} className="rounded-lg border border-border bg-card p-6 shadow-sm w-full">
+        <h1 className="text-2xl font-bold text-foreground mb-6 text-center">{t('login.subtitle')}</h1>
         {error && <div className="mb-4 p-3 rounded bg-red-500/10 text-red-400 text-sm">{error}</div>}
         <div className="mb-4">
           <label className="label">{t('login.username')}</label>
@@ -64,6 +65,7 @@ export default function Login({ onLogin }: { onLogin: (t: string, passwordExpire
         </div>
         <button type="submit" className="btn-primary w-full">{t('login.signIn')}</button>
       </form>
+      </div>
     </div>
   )
 }

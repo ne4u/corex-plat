@@ -39,5 +39,12 @@
     "title": "未应用的配置变更",
     "noChanges": "无变更"
   },
-  "brand": "coreX 管理器"
+  "brand": "coreX 管理器",
+  "groups": {
+    "traffic": "流量",
+    "protection": "防护",
+    "aiGateway": "AI 网关",
+    "observability": "可观测性",
+    "administration": "管理"
+  }
 }

@@ -25,6 +25,8 @@
     "systemHealth": "Systemzustand",
     "configPreview": "Konfigurationsvorschau",
     "healthChecks": {
+      "database": "Datenbank",
+      "databaseLatency": "{{latency}} ms",
       "valkeyRedis": "Valkey/Redis",
       "docker": "Docker",
       "vector": "Vector",
@@ -212,7 +214,8 @@
     "tabs": {
       "waf": "WAF",
       "bandwidth": "Gesparte Bandbreite",
-      "dataplane": "coreX"
+      "dataplane": "coreX",
+      "status": "Status"
     },
     "failedToLoadMetrics": "Metriken konnten nicht geladen werden",
     "bandwidthSaved": "Gesparte Bandbreite",
@@ -277,7 +280,119 @@
     },
     "systemMetrics": "System-Metriken",
     "stickTableMetrics": "Stick-Tabellen-Metriken",
-    "stickTableEntries": "Stick-Tabellen-Eintragsanzahl"
+    "stickTableEntries": "Stick-Tabellen-Eintragsanzahl",
+    "status": {
+      "refresh": "Aktualisieren",
+      "pause": "Pausieren",
+      "resume": "Fortsetzen",
+      "interval": "Aktualisieren alle",
+      "intervalOption": "{{seconds}} s",
+      "updated": "Aktualisiert {{time}}",
+      "paused": "Pausiert",
+      "error": "Live-Status konnte nicht geladen werden",
+      "unavailable": "Die Angie-Status-API ist nicht erreichbar, daher ist der Live-Status nicht verfügbar.",
+      "none": "Keine",
+      "exactBytes": "{{count}} Bytes",
+      "version": "Version",
+      "generation": "Konfigurationsgeneration",
+      "loadedAt": "Geladen {{time}}",
+      "connections": "Verbindungen",
+      "connIdle": "Inaktiv",
+      "connAccepted": "Akzeptiert",
+      "connDropped": "Verworfen",
+      "alerts": {
+        "title": "Warnungen und Probleme",
+        "ok": "Keine Probleme erkannt",
+        "problems": "Probleme",
+        "warnings": "Warnungen",
+        "problem": "Problem",
+        "warning": "Warnung",
+        "kinds": {
+          "upstream_down": "Upstream {{target}} hat keine gesunden Peers",
+          "peer_down": "Peer {{target}} ist ausgefallen",
+          "peer_unavailable": "Peer {{target}} ist nicht verfügbar",
+          "peer_busy": "Peer {{target}} hat sein Verbindungslimit erreicht ({{value}} aktiv)",
+          "zone_full": "Shared Zone {{target}} ist zu {{value}} % voll",
+          "zone_high": "Shared Zone {{target}} ist zu {{value}} % belegt",
+          "cache_full": "Cache {{target}} ist zu {{value}} % voll",
+          "connections_dropped": "{{value}} Verbindungen seit der letzten Prüfung verworfen",
+          "connections_high": "{{value}} aktive Verbindungen liegen nahe am Limit"
+        }
+      },
+      "states": {
+        "up": "Aktiv",
+        "down": "Ausgefallen",
+        "unavail": "Nicht verfügbar",
+        "busy": "Ausgelastet",
+        "draining": "Wird entleert",
+        "checking": "Wird geprüft",
+        "unknown": "Unbekannt"
+      },
+      "upstreamStatus": {
+        "up": "Aktiv",
+        "degraded": "Eingeschränkt",
+        "down": "Ausgefallen",
+        "empty": "Keine Peers"
+      },
+      "peers": {
+        "title": "Upstream-Peers",
+        "search": "Upstream oder Server suchen",
+        "filter": "Peers filtern",
+        "filters": {
+          "all": "Alle Peers",
+          "problems": "Probleme",
+          "busy": "Ausgelastet",
+          "draining": "Wird entleert"
+        },
+        "empty": "Keine Peers entsprechen dem aktuellen Filter.",
+        "peersUp": "{{up}}/{{total}} aktiv",
+        "state": "Status",
+        "server": "Server",
+        "backup": "Backup",
+        "weight": "Gewicht",
+        "connections": "Verbindungen",
+        "requests": "Ausgewählt",
+        "errors": "4xx / 5xx",
+        "fails": "Fehlschläge",
+        "headerTime": "Header-Zeit",
+        "responseTime": "Antwortzeit",
+        "traffic": "Ein / Aus",
+        "downtime": "Ausfallzeit"
+      },
+      "serverZones": {
+        "title": "Server-Zonen",
+        "zone": "Zone",
+        "processing": "In Bearbeitung",
+        "requests": "Anfragen",
+        "errors": "4xx / 5xx",
+        "discarded": "Verworfen",
+        "bytesIn": "Empfangen",
+        "bytesOut": "Gesendet",
+        "tls": "TLS-Handshakes",
+        "tlsFailed": "TLS fehlgeschlagen"
+      },
+      "sharedZones": {
+        "title": "Shared Zones",
+        "zone": "Zone",
+        "pagesTotal": "Seiten gesamt",
+        "pagesUsed": "Seiten belegt",
+        "memory": "Speicher",
+        "usage": "Auslastung"
+      },
+      "caches": {
+        "title": "Caches",
+        "zone": "Zone",
+        "state": "Status",
+        "cold": "Kalt",
+        "warm": "Warm",
+        "hitRatio": "Trefferquote",
+        "hits": "Treffer",
+        "misses": "Fehlschläge",
+        "size": "Größe",
+        "maxSize": "Maximale Größe",
+        "usage": "Auslastung"
+      }
+    }
   },
   "auditLogs": {
     "title": "Audit-Logs",
