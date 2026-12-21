@@ -12,9 +12,10 @@ import {
   AreaChart,
   Area,
 } from 'recharts'
-import { Activity, Shield, Gauge } from 'lucide-react'
+import { Activity, Shield, Gauge, ListChecks } from 'lucide-react'
 import { metrics, cache } from '../services/api'
 import { Tabs } from '../components/ui'
+import LiveStatus from '../components/metrics/LiveStatus'
 import WafOverview from '../components/metrics/WafOverview'
 import { useDateTime } from '../contexts/DateTimeContext'
 import { chartTooltipContentStyle, chartTooltipLabelStyle } from '../lib/utils'
@@ -183,7 +184,7 @@ export default function Metrics() {
   const { t } = useTranslation(['pages', 'common'])
   const { formatTimeCompact } = useDateTime()
   const [range, setRange] = useState(300)
-  const [tab, setTab] = useState<'dataplane' | 'waf' | 'bandwidth'>('dataplane')
+  const [tab, setTab] = useState<'dataplane' | 'waf' | 'bandwidth' | 'status'>('dataplane')
   const [data, setData] = useState<MetricPoint[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -569,7 +570,7 @@ export default function Metrics() {
           <h2 className="text-2xl font-bold">{t('pages:metrics.title')}</h2>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
-          {RANGES.map((opt) => (
+          {tab !== 'status' && RANGES.map((opt) => (
             <button
               key={opt.seconds}
               onClick={() => setRange(opt.seconds)}
@@ -593,10 +594,13 @@ export default function Metrics() {
           { id: 'dataplane', label: t('pages:metrics.tabs.dataplane'), icon: Activity },
           { id: 'waf', label: t('pages:metrics.tabs.waf'), icon: Shield },
           { id: 'bandwidth', label: t('pages:metrics.tabs.bandwidth'), icon: Gauge },
+          { id: 'status', label: t('pages:metrics.tabs.status'), icon: ListChecks },
         ]}
         active={tab}
-        onChange={(id) => setTab(id as 'dataplane' | 'waf' | 'bandwidth')}
+        onChange={(id) => setTab(id as 'dataplane' | 'waf' | 'bandwidth' | 'status')}
       />
+
+      {tab === 'status' && <LiveStatus />}
 
       {tab === 'dataplane' && (
         <>

@@ -214,7 +214,8 @@
     "tabs": {
       "waf": "WAF",
       "bandwidth": "节省的带宽",
-      "dataplane": "coreX"
+      "dataplane": "coreX",
+      "status": "状态"
     },
     "failedToLoadMetrics": "加载指标失败",
     "bandwidthSaved": "节省的带宽",
@@ -279,7 +280,119 @@
     },
     "systemMetrics": "系统指标",
     "stickTableMetrics": "粘性表指标",
-    "stickTableEntries": "粘性表条目数"
+    "stickTableEntries": "粘性表条目数",
+    "status": {
+      "refresh": "刷新",
+      "pause": "暂停",
+      "resume": "继续",
+      "interval": "刷新间隔",
+      "intervalOption": "{{seconds}} 秒",
+      "updated": "更新于 {{time}}",
+      "paused": "已暂停",
+      "error": "无法加载实时状态",
+      "unavailable": "无法访问 Angie 状态 API，因此无法显示实时状态。",
+      "none": "无",
+      "exactBytes": "{{count}} 字节",
+      "version": "版本",
+      "generation": "配置代数",
+      "loadedAt": "加载于 {{time}}",
+      "connections": "连接",
+      "connIdle": "空闲",
+      "connAccepted": "已接受",
+      "connDropped": "已丢弃",
+      "alerts": {
+        "title": "告警",
+        "ok": "未发现问题",
+        "problems": "问题",
+        "warnings": "警告",
+        "problem": "问题",
+        "warning": "警告",
+        "kinds": {
+          "upstream_down": "上游 {{target}} 没有健康的节点",
+          "peer_down": "节点 {{target}} 已宕机",
+          "peer_unavailable": "节点 {{target}} 不可用",
+          "peer_busy": "节点 {{target}} 已达连接上限（{{value}} 个活动连接）",
+          "zone_full": "共享内存区 {{target}} 已使用 {{value}}%（接近占满）",
+          "zone_high": "共享内存区 {{target}} 使用率为 {{value}}%",
+          "cache_full": "缓存 {{target}} 已使用 {{value}}%",
+          "connections_dropped": "自上次检查以来丢弃了 {{value}} 个连接",
+          "connections_high": "活动连接数 {{value}} 已接近上限"
+        }
+      },
+      "states": {
+        "up": "正常",
+        "down": "宕机",
+        "unavail": "不可用",
+        "busy": "繁忙",
+        "draining": "排空中",
+        "checking": "检查中",
+        "unknown": "未知"
+      },
+      "upstreamStatus": {
+        "up": "正常",
+        "degraded": "降级",
+        "down": "宕机",
+        "empty": "无节点"
+      },
+      "peers": {
+        "title": "上游节点",
+        "search": "搜索上游或服务器",
+        "filter": "筛选节点",
+        "filters": {
+          "all": "全部节点",
+          "problems": "有问题",
+          "busy": "繁忙",
+          "draining": "排空中"
+        },
+        "empty": "没有符合当前筛选条件的节点。",
+        "peersUp": "{{up}}/{{total}} 正常",
+        "state": "状态",
+        "server": "服务器",
+        "backup": "备用",
+        "weight": "权重",
+        "connections": "连接",
+        "requests": "被选中次数",
+        "errors": "4xx / 5xx",
+        "fails": "失败",
+        "headerTime": "首部时间",
+        "responseTime": "响应时间",
+        "traffic": "入 / 出",
+        "downtime": "宕机时长"
+      },
+      "serverZones": {
+        "title": "服务器区域",
+        "zone": "区域",
+        "processing": "处理中",
+        "requests": "请求",
+        "errors": "4xx / 5xx",
+        "discarded": "已丢弃",
+        "bytesIn": "接收",
+        "bytesOut": "发送",
+        "tls": "TLS 握手",
+        "tlsFailed": "TLS 失败"
+      },
+      "sharedZones": {
+        "title": "共享内存区",
+        "zone": "区域",
+        "pagesTotal": "总页数",
+        "pagesUsed": "已用页数",
+        "memory": "内存",
+        "usage": "使用率"
+      },
+      "caches": {
+        "title": "缓存",
+        "zone": "区域",
+        "state": "状态",
+        "cold": "冷",
+        "warm": "热",
+        "hitRatio": "命中率",
+        "hits": "命中",
+        "misses": "未命中",
+        "size": "大小",
+        "maxSize": "最大大小",
+        "usage": "使用率"
+      }
+    }
   },
   "auditLogs": {
     "title": "审计日志",

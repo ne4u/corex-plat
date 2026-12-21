@@ -214,7 +214,8 @@
     "tabs": {
       "waf": "WAF",
       "bandwidth": "Bande passante économisée",
-      "dataplane": "coreX"
+      "dataplane": "coreX",
+      "status": "Statut"
     },
     "failedToLoadMetrics": "Échec du chargement des métriques",
     "bandwidthSaved": "Bande passante économisée",
@@ -279,7 +280,119 @@
     },
     "systemMetrics": "Métriques système",
     "stickTableMetrics": "Métriques des tables stick",
-    "stickTableEntries": "Nombre d'entrées des tables stick"
+    "stickTableEntries": "Nombre d'entrées des tables stick",
+    "status": {
+      "refresh": "Actualiser",
+      "pause": "Mettre en pause",
+      "resume": "Reprendre",
+      "interval": "Actualiser toutes les",
+      "intervalOption": "{{seconds}} s",
+      "updated": "Mis à jour {{time}}",
+      "paused": "En pause",
+      "error": "Impossible de charger le statut en direct",
+      "unavailable": "L'API de statut d'Angie est inaccessible, le statut en direct n'est donc pas disponible.",
+      "none": "Aucun",
+      "exactBytes": "{{count}} octets",
+      "version": "Version",
+      "generation": "Génération de configuration",
+      "loadedAt": "Chargée {{time}}",
+      "connections": "Connexions",
+      "connIdle": "Inactives",
+      "connAccepted": "Acceptées",
+      "connDropped": "Abandonnées",
+      "alerts": {
+        "title": "Alertes",
+        "ok": "Aucun problème détecté",
+        "problems": "Problèmes",
+        "warnings": "Avertissements",
+        "problem": "Problème",
+        "warning": "Avertissement",
+        "kinds": {
+          "upstream_down": "L'upstream {{target}} n'a aucun pair sain",
+          "peer_down": "Le pair {{target}} est hors service",
+          "peer_unavailable": "Le pair {{target}} est indisponible",
+          "peer_busy": "Le pair {{target}} a atteint sa limite de connexions ({{value}} actives)",
+          "zone_full": "La zone partagée {{target}} est pleine à {{value}} %",
+          "zone_high": "La zone partagée {{target}} est utilisée à {{value}} %",
+          "cache_full": "Le cache {{target}} est plein à {{value}} %",
+          "connections_dropped": "{{value}} connexions abandonnées depuis la dernière vérification",
+          "connections_high": "{{value}} connexions actives, proche de la limite"
+        }
+      },
+      "states": {
+        "up": "Actif",
+        "down": "Hors service",
+        "unavail": "Indisponible",
+        "busy": "Occupé",
+        "draining": "En drainage",
+        "checking": "Vérification",
+        "unknown": "Inconnu"
+      },
+      "upstreamStatus": {
+        "up": "Actif",
+        "degraded": "Dégradé",
+        "down": "Hors service",
+        "empty": "Aucun pair"
+      },
+      "peers": {
+        "title": "Pairs upstream",
+        "search": "Rechercher un upstream ou un serveur",
+        "filter": "Filtrer les pairs",
+        "filters": {
+          "all": "Tous les pairs",
+          "problems": "Problèmes",
+          "busy": "Occupés",
+          "draining": "En drainage"
+        },
+        "empty": "Aucun pair ne correspond au filtre actuel.",
+        "peersUp": "{{up}}/{{total}} actifs",
+        "state": "État",
+        "server": "Serveur",
+        "backup": "Secours",
+        "weight": "Poids",
+        "connections": "Connexions",
+        "requests": "Sélectionné",
+        "errors": "4xx / 5xx",
+        "fails": "Échecs",
+        "headerTime": "Temps d'en-tête",
+        "responseTime": "Temps de réponse",
+        "traffic": "Entrée / Sortie",
+        "downtime": "Indisponibilité"
+      },
+      "serverZones": {
+        "title": "Zones de serveur",
+        "zone": "Zone",
+        "processing": "En cours",
+        "requests": "Requêtes",
+        "errors": "4xx / 5xx",
+        "discarded": "Rejetées",
+        "bytesIn": "Reçu",
+        "bytesOut": "Envoyé",
+        "tls": "Handshakes TLS",
+        "tlsFailed": "TLS échoués"
+      },
+      "sharedZones": {
+        "title": "Zones partagées",
+        "zone": "Zone",
+        "pagesTotal": "Pages totales",
+        "pagesUsed": "Pages utilisées",
+        "memory": "Mémoire",
+        "usage": "Utilisation"
+      },
+      "caches": {
+        "title": "Caches",
+        "zone": "Zone",
+        "state": "État",
+        "cold": "Froid",
+        "warm": "Chaud",
+        "hitRatio": "Taux de succès",
+        "hits": "Succès",
+        "misses": "Échecs",
+        "size": "Taille",
+        "maxSize": "Taille maximale",
+        "usage": "Utilisation"
+      }
+    }
   },
   "auditLogs": {
     "title": "Logs d'audit",

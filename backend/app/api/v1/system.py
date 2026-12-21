@@ -21,6 +21,7 @@ from ...schemas.settings import (
     SettingResponse,
 )
 from ...schemas.stats import (
+    LiveStatusResponse,
     MetricsResponse,
     StatsResponse,
     StickTableClearResponse,
@@ -38,7 +39,7 @@ from ...services.geoip import download_maxmind_dbs
 from ...services.metrics import get_metrics
 from ...services.runtime import get_runtime
 from ...services.settings import get_maxmind_license_key, get_setting, set_setting
-from ...services.stats import get_stats
+from ...services.stats import get_live_status, get_stats
 from ...services.waf_metrics import get_waf_metrics, get_waf_summary
 from ..deps import get_current_user, get_db, rate_limit, require_admin
 
@@ -255,6 +256,15 @@ def stats(
     _=Depends(rate_limit),
 ):
     return StatsResponse(**get_stats())
+
+
+@router.get("/stats/live", response_model=LiveStatusResponse)
+def stats_live(
+    user=Depends(get_current_user),
+    _=Depends(rate_limit),
+):
+    """Un-flattened live Angie status: peers, zones, shared memory, caches, alerts."""
+    return LiveStatusResponse(**get_live_status())
 
 
 @router.get("/haproxy-stats/debug")

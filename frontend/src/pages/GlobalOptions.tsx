@@ -110,7 +110,7 @@ export default function GlobalOptions() {
 
       {tab === 'advanced' && (
       <>
-      <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4 max-w-3xl">
+      <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
         <OptionsEditor
           scope="global"
           value={options}
@@ -130,7 +130,7 @@ export default function GlobalOptions() {
         )}
       </div>
 
-      <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4 max-w-3xl">
+      <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
         <h2 className="text-lg font-semibold flex items-center gap-2"><Timer className="h-5 w-5 text-primary" /> {t('pages:globalOptions.serverTimingMetrics.title')}</h2>
         <p className="text-sm text-muted-foreground">
           {t('pages:globalOptions.serverTimingMetrics.description')}

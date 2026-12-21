@@ -214,7 +214,8 @@
     "tabs": {
       "waf": "WAF",
       "bandwidth": "النطاق الترددي المُوفّر",
-      "dataplane": "coreX"
+      "dataplane": "coreX",
+      "status": "الحالة"
     },
     "failedToLoadMetrics": "فشل تحميل المقاييس",
     "bandwidthSaved": "النطاق الترددي المُوفّر",
@@ -279,7 +280,119 @@
     },
     "systemMetrics": "مقاييس النظام",
     "stickTableMetrics": "مقاييس الجداول stick",
-    "stickTableEntries": "عدد إدخالات الجداول stick"
+    "stickTableEntries": "عدد إدخالات الجداول stick",
+    "status": {
+      "refresh": "تحديث",
+      "pause": "إيقاف مؤقت",
+      "resume": "استئناف",
+      "interval": "التحديث كل",
+      "intervalOption": "{{seconds}} ث",
+      "updated": "تم التحديث {{time}}",
+      "paused": "متوقف مؤقتًا",
+      "error": "تعذّر تحميل الحالة المباشرة",
+      "unavailable": "واجهة حالة Angie غير متاحة، لذا لا تتوفر الحالة المباشرة.",
+      "none": "لا شيء",
+      "exactBytes": "{{count}} بايت",
+      "version": "الإصدار",
+      "generation": "جيل الإعدادات",
+      "loadedAt": "تم التحميل {{time}}",
+      "connections": "الاتصالات",
+      "connIdle": "الخاملة",
+      "connAccepted": "المقبولة",
+      "connDropped": "المسقطة",
+      "alerts": {
+        "title": "التنبيهات",
+        "ok": "لم يتم اكتشاف أي مشاكل",
+        "problems": "المشاكل",
+        "warnings": "التحذيرات",
+        "problem": "مشكلة",
+        "warning": "تحذير",
+        "kinds": {
+          "upstream_down": "لا توجد أطراف سليمة في المنبع {{target}}",
+          "peer_down": "الطرف {{target}} متوقف",
+          "peer_unavailable": "الطرف {{target}} غير متاح",
+          "peer_busy": "وصل الطرف {{target}} إلى حد الاتصالات ({{value}} نشطة)",
+          "zone_full": "المنطقة المشتركة {{target}} ممتلئة بنسبة {{value}}%",
+          "zone_high": "المنطقة المشتركة {{target}} مستخدمة بنسبة {{value}}%",
+          "cache_full": "ذاكرة التخزين المؤقت {{target}} ممتلئة بنسبة {{value}}%",
+          "connections_dropped": "تم إسقاط {{value}} اتصالًا منذ آخر فحص",
+          "connections_high": "{{value}} اتصالًا نشطًا، وهو قريب من الحد"
+        }
+      },
+      "states": {
+        "up": "يعمل",
+        "down": "متوقف",
+        "unavail": "غير متاح",
+        "busy": "مشغول",
+        "draining": "قيد التفريغ",
+        "checking": "قيد الفحص",
+        "unknown": "غير معروف"
+      },
+      "upstreamStatus": {
+        "up": "يعمل",
+        "degraded": "متدهور",
+        "down": "متوقف",
+        "empty": "لا توجد أطراف"
+      },
+      "peers": {
+        "title": "أطراف المنبع",
+        "search": "ابحث عن منبع أو خادم",
+        "filter": "تصفية الأطراف",
+        "filters": {
+          "all": "كل الأطراف",
+          "problems": "بها مشاكل",
+          "busy": "مشغولة",
+          "draining": "قيد التفريغ"
+        },
+        "empty": "لا توجد أطراف تطابق عامل التصفية الحالي.",
+        "peersUp": "{{up}}/{{total}} تعمل",
+        "state": "الحالة",
+        "server": "الخادم",
+        "backup": "احتياطي",
+        "weight": "الوزن",
+        "connections": "الاتصالات",
+        "requests": "المحدد",
+        "errors": "4xx / 5xx",
+        "fails": "الإخفاقات",
+        "headerTime": "زمن الترويسة",
+        "responseTime": "زمن الاستجابة",
+        "traffic": "وارد / صادر",
+        "downtime": "مدة التوقف"
+      },
+      "serverZones": {
+        "title": "مناطق الخوادم",
+        "zone": "المنطقة",
+        "processing": "قيد المعالجة",
+        "requests": "الطلبات",
+        "errors": "4xx / 5xx",
+        "discarded": "المسقطة",
+        "bytesIn": "المستلم",
+        "bytesOut": "المرسل",
+        "tls": "مصافحات TLS",
+        "tlsFailed": "إخفاقات TLS"
+      },
+      "sharedZones": {
+        "title": "المناطق المشتركة",
+        "zone": "المنطقة",
+        "pagesTotal": "إجمالي الصفحات",
+        "pagesUsed": "الصفحات المستخدمة",
+        "memory": "الذاكرة",
+        "usage": "الاستخدام"
+      },
+      "caches": {
+        "title": "ذاكرات التخزين المؤقت",
+        "zone": "المنطقة",
+        "state": "الحالة",
+        "cold": "بارد",
+        "warm": "دافئ",
+        "hitRatio": "نسبة الإصابة",
+        "hits": "الإصابات",
+        "misses": "الإخفاقات",
+        "size": "الحجم",
+        "maxSize": "الحجم الأقصى",
+        "usage": "الاستخدام"
+      }
+    }
   },
   "auditLogs": {
     "title": "سجلات التدقيق",

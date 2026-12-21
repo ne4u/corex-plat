@@ -40,5 +40,12 @@
     "title": "Unapplied configuration changes",
     "noChanges": "No changes"
   },
-  "brand": "coreX Manager"
+  "brand": "coreX Manager",
+  "groups": {
+    "traffic": "Traffic",
+    "protection": "Protection",
+    "aiGateway": "AI Gateway",
+    "observability": "Observability",
+    "administration": "Administration"
+  }
 }

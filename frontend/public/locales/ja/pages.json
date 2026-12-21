@@ -214,7 +214,8 @@
     "tabs": {
       "waf": "WAF",
       "bandwidth": "節約帯域幅",
-      "dataplane": "coreX"
+      "dataplane": "coreX",
+      "status": "ステータス"
     },
     "failedToLoadMetrics": "メトリクスの読み込みに失敗しました",
     "bandwidthSaved": "節約帯域幅",
@@ -279,7 +280,119 @@
     },
     "systemMetrics": "システムメトリクス",
     "stickTableMetrics": "スティックテーブルメトリクス",
-    "stickTableEntries": "スティックテーブルエントリ数"
+    "stickTableEntries": "スティックテーブルエントリ数",
+    "status": {
+      "refresh": "更新",
+      "pause": "一時停止",
+      "resume": "再開",
+      "interval": "更新間隔",
+      "intervalOption": "{{seconds}}秒",
+      "updated": "更新: {{time}}",
+      "paused": "一時停止中",
+      "error": "ライブステータスの読み込みに失敗しました",
+      "unavailable": "Angie のステータス API に接続できないため、ライブステータスを表示できません。",
+      "none": "なし",
+      "exactBytes": "{{count}} バイト",
+      "version": "バージョン",
+      "generation": "設定世代",
+      "loadedAt": "読み込み: {{time}}",
+      "connections": "接続",
+      "connIdle": "アイドル",
+      "connAccepted": "受理",
+      "connDropped": "破棄",
+      "alerts": {
+        "title": "アラート",
+        "ok": "問題は検出されていません",
+        "problems": "問題",
+        "warnings": "警告",
+        "problem": "問題",
+        "warning": "警告",
+        "kinds": {
+          "upstream_down": "アップストリーム {{target}} に正常なピアがありません",
+          "peer_down": "ピア {{target}} がダウンしています",
+          "peer_unavailable": "ピア {{target}} は利用できません",
+          "peer_busy": "ピア {{target}} が接続上限に達しています（アクティブ {{value}}）",
+          "zone_full": "共有ゾーン {{target}} が {{value}}% 使用されています（満杯に近い状態）",
+          "zone_high": "共有ゾーン {{target}} の使用率は {{value}}% です",
+          "cache_full": "キャッシュ {{target}} が {{value}}% 使用されています",
+          "connections_dropped": "前回の確認以降、{{value}} 件の接続が破棄されました",
+          "connections_high": "アクティブ接続数 {{value}} が上限に近づいています"
+        }
+      },
+      "states": {
+        "up": "稼働中",
+        "down": "ダウン",
+        "unavail": "利用不可",
+        "busy": "ビジー",
+        "draining": "ドレイン中",
+        "checking": "確認中",
+        "unknown": "不明"
+      },
+      "upstreamStatus": {
+        "up": "稼働中",
+        "degraded": "劣化",
+        "down": "ダウン",
+        "empty": "ピアなし"
+      },
+      "peers": {
+        "title": "アップストリームのピア",
+        "search": "アップストリームまたはサーバーを検索",
+        "filter": "ピアを絞り込む",
+        "filters": {
+          "all": "すべてのピア",
+          "problems": "問題あり",
+          "busy": "ビジー",
+          "draining": "ドレイン中"
+        },
+        "empty": "現在のフィルターに一致するピアはありません。",
+        "peersUp": "{{up}}/{{total}} 稼働中",
+        "state": "状態",
+        "server": "サーバー",
+        "backup": "バックアップ",
+        "weight": "重み",
+        "connections": "接続",
+        "requests": "選択回数",
+        "errors": "4xx / 5xx",
+        "fails": "失敗",
+        "headerTime": "ヘッダー時間",
+        "responseTime": "応答時間",
+        "traffic": "受信 / 送信",
+        "downtime": "ダウンタイム"
+      },
+      "serverZones": {
+        "title": "サーバーゾーン",
+        "zone": "ゾーン",
+        "processing": "処理中",
+        "requests": "リクエスト",
+        "errors": "4xx / 5xx",
+        "discarded": "破棄",
+        "bytesIn": "受信",
+        "bytesOut": "送信",
+        "tls": "TLS ハンドシェイク",
+        "tlsFailed": "TLS 失敗"
+      },
+      "sharedZones": {
+        "title": "共有ゾーン",
+        "zone": "ゾーン",
+        "pagesTotal": "総ページ数",
+        "pagesUsed": "使用ページ数",
+        "memory": "メモリ",
+        "usage": "使用率"
+      },
+      "caches": {
+        "title": "キャッシュ",
+        "zone": "ゾーン",
+        "state": "状態",
+        "cold": "コールド",
+        "warm": "ウォーム",
+        "hitRatio": "ヒット率",
+        "hits": "ヒット",
+        "misses": "ミス",
+        "size": "サイズ",
+        "maxSize": "最大サイズ",
+        "usage": "使用率"
+      }
+    }
   },
   "auditLogs": {
     "title": "監査ログ",

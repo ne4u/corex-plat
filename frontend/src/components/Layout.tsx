@@ -6,7 +6,7 @@ import {
   Activity, ArrowLeftRight, Clock, AlignJustify, LogOut,
   Menu, X, ClipboardList, Settings as SettingsIcon, AlertTriangle,
   SlidersHorizontal, ListChecks, ScanEye, Database, Wand2,
-  Bot, Search, BrickWallShield, Logs, Network, Gauge, ShieldAlert, BadgeCheck
+  Bot, Search, BrickWallShield, Logs, Network, Gauge, ShieldAlert, BadgeCheck, Cable
 } from 'lucide-react'
 import { logout as logoutApi, getConfigStatus, getConfigDiff, applyConfig, revertConfig, getTask, settings as settingsApi, auth } from '../services/api'
 import { useNotifications } from '../contexts/NotificationContext'
@@ -26,38 +26,71 @@ interface NavItem {
   adminOnly?: boolean
 }
 
-const navItems: NavItem[] = [
-  // Overview
-  { to: '/', icon: LayoutDashboard, labelKey: 'nav:items.dashboard' },
-  // System Setup
-  { to: '/system', icon: SettingsIcon, labelKey: 'nav:items.system', adminOnly: true },
-  // Global Configuration
-  { to: '/global-options', icon: SlidersHorizontal, labelKey: 'nav:items.globalOptions' },
-  // Core Proxy
-  { to: '/load-balancing', icon: Network, labelKey: 'nav:items.loadBalancing' },
-  { to: '/certificates', icon: Lock, labelKey: 'nav:items.certificates' },
-  // Traffic Management
-  { to: '/caching', icon: Database, labelKey: 'nav:items.caching' },
-  { to: '/redirects', icon: ArrowLeftRight, labelKey: 'nav:items.redirects' },
-  { to: '/headers', icon: AlignJustify, labelKey: 'nav:items.headers' },
-  { to: '/response-transforms', icon: Wand2, labelKey: 'nav:items.responseTransforms', featureFlag: 'resp_transform_enabled' },
-  { to: '/risk-scoring', icon: Gauge, labelKey: 'nav:items.riskScoring' },
-  // Security
-  { to: '/security-lists', icon: ListChecks, labelKey: 'nav:items.securityLists' },
-  { to: '/security-rules', icon: BrickWallShield, labelKey: 'nav:items.securityRules' },
-  { to: '/verified-bots', icon: BadgeCheck, labelKey: 'nav:items.verifiedBots' },
-  { to: '/rate-limits', icon: Clock, labelKey: 'nav:items.rateLimits' },
-  { to: '/waf', icon: Shield, labelKey: 'nav:items.wafSignatures' },
-  { to: '/captcha', icon: Bot, labelKey: 'nav:items.captcha' },
-  { to: '/crowdsec', icon: ShieldAlert, labelKey: 'nav:items.crowdsec', featureFlag: 'crowdsec_feature_enabled' },
-  { to: '/page-armor', icon: ScanEye, labelKey: 'nav:items.pageArmor' },
-  { to: '/api-armor', icon: ShieldCheck, labelKey: 'nav:items.apiArmor', featureFlag: 'api_armor_enabled' },
-  // AI Gateway
-  { to: '/mcp-gateway', icon: Network, labelKey: 'nav:items.mcpGateway', featureFlag: 'mcp_gateway_enabled' },
-  // Observability
-  { to: '/logs', icon: Logs, labelKey: 'nav:items.logging' },
-  { to: '/metrics', icon: Activity, labelKey: 'nav:items.metrics' },
-  { to: '/audit-logs', icon: ClipboardList, labelKey: 'nav:items.auditLogs', adminOnly: true },
+interface NavGroup {
+  /** Omitted for the leading Overview group, which renders without a heading. */
+  labelKey?: string
+  items: NavItem[]
+}
+
+const navGroups: NavGroup[] = [
+  {
+    items: [
+      { to: '/', icon: LayoutDashboard, labelKey: 'nav:items.dashboard' },
+    ],
+  },
+  {
+    labelKey: 'nav:groups.traffic',
+    items: [
+      { to: '/load-balancing', icon: Network, labelKey: 'nav:items.loadBalancing' },
+      { to: '/certificates', icon: Lock, labelKey: 'nav:items.certificates' },
+      { to: '/caching', icon: Database, labelKey: 'nav:items.caching' },
+      { to: '/redirects', icon: ArrowLeftRight, labelKey: 'nav:items.redirects' },
+      { to: '/headers', icon: AlignJustify, labelKey: 'nav:items.headers' },
+      { to: '/response-transforms', icon: Wand2, labelKey: 'nav:items.responseTransforms', featureFlag: 'resp_transform_enabled' },
+    ],
+  },
+  {
+    // Ordered as a request meets each layer in the policy agent
+    // (policy-agent/src/agent.rs decide_request):
+    //   bans/lists -> API Armor -> CrowdSec + verified bots (signals)
+    //   -> risk scoring -> security rules -> rate limits -> WAF
+    // CAPTCHA is the challenge action those layers can issue, and Page Protect
+    // is client-side/response-side, so both come after the request pipeline.
+    labelKey: 'nav:groups.protection',
+    items: [
+      { to: '/security-lists', icon: ListChecks, labelKey: 'nav:items.securityLists' },
+      { to: '/api-armor', icon: ShieldCheck, labelKey: 'nav:items.apiArmor', featureFlag: 'api_armor_enabled' },
+      { to: '/crowdsec', icon: ShieldAlert, labelKey: 'nav:items.crowdsec', featureFlag: 'crowdsec_feature_enabled' },
+      { to: '/verified-bots', icon: BadgeCheck, labelKey: 'nav:items.verifiedBots' },
+      { to: '/risk-scoring', icon: Gauge, labelKey: 'nav:items.riskScoring' },
+      { to: '/security-rules', icon: BrickWallShield, labelKey: 'nav:items.securityRules' },
+      { to: '/rate-limits', icon: Clock, labelKey: 'nav:items.rateLimits' },
+      { to: '/waf', icon: Shield, labelKey: 'nav:items.wafSignatures' },
+      { to: '/captcha', icon: Bot, labelKey: 'nav:items.captcha' },
+      { to: '/page-armor', icon: ScanEye, labelKey: 'nav:items.pageArmor' },
+    ],
+  },
+  {
+    labelKey: 'nav:groups.aiGateway',
+    items: [
+      { to: '/mcp-gateway', icon: Cable, labelKey: 'nav:items.mcpGateway', featureFlag: 'mcp_gateway_enabled' },
+    ],
+  },
+  {
+    labelKey: 'nav:groups.observability',
+    items: [
+      { to: '/metrics', icon: Activity, labelKey: 'nav:items.metrics' },
+      { to: '/logs', icon: Logs, labelKey: 'nav:items.logging' },
+      { to: '/audit-logs', icon: ClipboardList, labelKey: 'nav:items.auditLogs', adminOnly: true },
+    ],
+  },
+  {
+    labelKey: 'nav:groups.administration',
+    items: [
+      { to: '/global-options', icon: SlidersHorizontal, labelKey: 'nav:items.globalOptions' },
+      { to: '/system', icon: SettingsIcon, labelKey: 'nav:items.system', adminOnly: true },
+    ],
+  },
 ]
 
 export default function Layout({ children }: { children: React.ReactNode }) {
@@ -265,26 +298,39 @@ export default function Layout({ children }: { children: React.ReactNode }) {
               onChange={e => setNavSearch(e.target.value)}
             />
           </div>
-          {navItems
-            .filter(item => !item.adminOnly || isAdmin)
-            .filter(item => !item.featureFlag || featureFlags[item.featureFlag])
-            .filter(item => !navSearch.trim() || t(item.labelKey).toLowerCase().includes(navSearch.toLowerCase()))
-            .map(item => (
-              <NavLink
-                key={item.to}
-                to={item.to}
-                end={item.to !== '/' && !item.to.endsWith('/*')}
-                onClick={() => setOpen(false)}
-                className={({ isActive }) =>
-                  `flex items-center gap-3 px-4 py-2 rounded-lg text-sm font-medium transition-colors ${
-                    isActive ? 'bg-primary/10 text-primary' : 'text-secondary-foreground hover:bg-muted'
-                  }`
-                }
-              >
-                <item.icon className="w-4 h-4" />
-                {t(item.labelKey)}
-              </NavLink>
-            ))}
+          {navGroups.map((group, gi) => {
+            const query = navSearch.trim().toLowerCase()
+            const items = group.items
+              .filter(item => !item.adminOnly || isAdmin)
+              .filter(item => !item.featureFlag || featureFlags[item.featureFlag])
+              .filter(item => !query || t(item.labelKey).toLowerCase().includes(query))
+            if (items.length === 0) return null
+            return (
+              <div key={group.labelKey ?? `group-${gi}`} className="space-y-1">
+                {group.labelKey && !query && (
+                  <p className="px-4 pt-4 pb-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                    {t(group.labelKey)}
+                  </p>
+                )}
+                {items.map(item => (
+                  <NavLink
+                    key={item.to}
+                    to={item.to}
+                    end={item.to !== '/' && !item.to.endsWith('/*')}
+                    onClick={() => setOpen(false)}
+                    className={({ isActive }) =>
+                      `flex items-center gap-3 px-4 py-2 rounded-lg text-sm font-medium transition-colors ${
+                        isActive ? 'bg-primary/10 text-primary' : 'text-secondary-foreground hover:bg-muted'
+                      }`
+                    }
+                  >
+                    <item.icon className="w-4 h-4" />
+                    {t(item.labelKey)}
+                  </NavLink>
+                ))}
+              </div>
+            )
+          })}
         </nav>
         <div className="p-4 border-t border-border shrink-0">
           <button onClick={logout} className="btn-secondary w-full">

@@ -39,5 +39,12 @@
     "title": "未適用の設定変更",
     "noChanges": "変更はありません"
   },
-  "brand": "coreXマネージャー"
+  "brand": "coreXマネージャー",
+  "groups": {
+    "traffic": "トラフィック",
+    "protection": "保護",
+    "aiGateway": "AI ゲートウェイ",
+    "observability": "オブザーバビリティ",
+    "administration": "管理"
+  }
 }

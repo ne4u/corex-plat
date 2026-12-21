@@ -39,5 +39,12 @@
     "title": "Неприменённые изменения конфигурации",
     "noChanges": "Нет изменений"
   },
-  "brand": "coreX Manager"
+  "brand": "coreX Manager",
+  "groups": {
+    "traffic": "Трафик",
+    "protection": "Защита",
+    "aiGateway": "ИИ-шлюз",
+    "observability": "Наблюдаемость",
+    "administration": "Администрирование"
+  }
 }

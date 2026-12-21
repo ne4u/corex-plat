@@ -16,6 +16,19 @@ class StatsResponse(BaseModel):
     backends: list[dict[str, Any]] = []
 
 
+class LiveStatusResponse(BaseModel):
+    """Structured live view of the Angie status tree (Metrics -> Status tab)."""
+
+    available: bool = True
+    angie: dict[str, Any] = {}
+    connections: dict[str, Any] = {}
+    upstreams: list[dict[str, Any]] = []
+    server_zones: list[dict[str, Any]] = []
+    shared_zones: list[dict[str, Any]] = []
+    caches: list[dict[str, Any]] = []
+    alerts: dict[str, Any] = {"problems": 0, "warnings": 0, "items": []}
+
+
 class MetricsResponse(BaseModel):
     data: list[dict[str, Any]]
 

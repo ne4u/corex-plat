@@ -278,7 +278,8 @@
     "tabs": {
       "waf": "WAF",
       "bandwidth": "Bandwidth Saved",
-      "dataplane": "coreX"
+      "dataplane": "coreX",
+      "status": "Status"
     },
     "failedToLoadMetrics": "Failed to load metrics",
     "bandwidthSaved": "Bandwidth Saved",
@@ -457,7 +458,119 @@
       "heatmapTitle": "When attacks happen",
       "heatmapHint": "WAF-flagged requests by weekday and hour ({{tz}})."
     },
-    "loadingBandwidth": "Loading bandwidth metrics…"
+    "loadingBandwidth": "Loading bandwidth metrics…",
+    "status": {
+      "refresh": "Refresh",
+      "pause": "Pause",
+      "resume": "Resume",
+      "interval": "Refresh every",
+      "intervalOption": "{{seconds}}s",
+      "updated": "Updated {{time}}",
+      "paused": "Paused",
+      "error": "Failed to load live status",
+      "unavailable": "The Angie status API is not reachable, so live status is unavailable.",
+      "none": "None",
+      "exactBytes": "{{count}} bytes",
+      "version": "Version",
+      "generation": "Config generation",
+      "loadedAt": "Loaded {{time}}",
+      "connections": "Connections",
+      "connIdle": "Idle",
+      "connAccepted": "Accepted",
+      "connDropped": "Dropped",
+      "alerts": {
+        "title": "Alerts",
+        "ok": "No problems detected",
+        "problems": "Problems",
+        "warnings": "Warnings",
+        "problem": "Problem",
+        "warning": "Warning",
+        "kinds": {
+          "upstream_down": "Upstream {{target}} has no healthy peers",
+          "peer_down": "Peer {{target}} is down",
+          "peer_unavailable": "Peer {{target}} is unavailable",
+          "peer_busy": "Peer {{target}} is at its connection limit ({{value}} active)",
+          "zone_full": "Shared zone {{target}} is {{value}}% full",
+          "zone_high": "Shared zone {{target}} is {{value}}% used",
+          "cache_full": "Cache {{target}} is {{value}}% full",
+          "connections_dropped": "{{value}} connections dropped since the last check",
+          "connections_high": "{{value}} active connections is close to the limit"
+        }
+      },
+      "states": {
+        "up": "Up",
+        "down": "Down",
+        "unavail": "Unavailable",
+        "busy": "Busy",
+        "draining": "Draining",
+        "checking": "Checking",
+        "unknown": "Unknown"
+      },
+      "upstreamStatus": {
+        "up": "Up",
+        "degraded": "Degraded",
+        "down": "Down",
+        "empty": "No peers"
+      },
+      "peers": {
+        "title": "Upstream peers",
+        "search": "Search upstream or server",
+        "filter": "Filter peers",
+        "filters": {
+          "all": "All peers",
+          "problems": "Problems",
+          "busy": "Busy",
+          "draining": "Draining"
+        },
+        "empty": "No peers match the current filter.",
+        "peersUp": "{{up}}/{{total}} up",
+        "state": "State",
+        "server": "Server",
+        "backup": "Backup",
+        "weight": "Weight",
+        "connections": "Connections",
+        "requests": "Selected",
+        "errors": "4xx / 5xx",
+        "fails": "Fails",
+        "headerTime": "Header time",
+        "responseTime": "Response time",
+        "traffic": "In / Out",
+        "downtime": "Downtime"
+      },
+      "serverZones": {
+        "title": "Server zones",
+        "zone": "Zone",
+        "processing": "Processing",
+        "requests": "Requests",
+        "errors": "4xx / 5xx",
+        "discarded": "Discarded",
+        "bytesIn": "Received",
+        "bytesOut": "Sent",
+        "tls": "TLS handshakes",
+        "tlsFailed": "TLS failed"
+      },
+      "sharedZones": {
+        "title": "Shared zones",
+        "zone": "Zone",
+        "pagesTotal": "Total pages",
+        "pagesUsed": "Used pages",
+        "memory": "Memory",
+        "usage": "Usage"
+      },
+      "caches": {
+        "title": "Caches",
+        "zone": "Zone",
+        "state": "State",
+        "cold": "Cold",
+        "warm": "Warm",
+        "hitRatio": "Hit ratio",
+        "hits": "Hits",
+        "misses": "Misses",
+        "size": "Size",
+        "maxSize": "Max size",
+        "usage": "Usage"
+      }
+    }
   },
   "auditLogs": {
     "title": "Audit Logs",

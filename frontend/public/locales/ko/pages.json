@@ -214,7 +214,8 @@
     "tabs": {
       "waf": "WAF",
       "bandwidth": "절약된 대역폭",
-      "dataplane": "coreX"
+      "dataplane": "coreX",
+      "status": "상태"
     },
     "failedToLoadMetrics": "메트릭 로드 실패",
     "bandwidthSaved": "절약된 대역폭",
@@ -279,7 +280,119 @@
     },
     "systemMetrics": "시스템 메트릭",
     "stickTableMetrics": "스틱 테이블 메트릭",
-    "stickTableEntries": "스틱 테이블 항목 수"
+    "stickTableEntries": "스틱 테이블 항목 수",
+    "status": {
+      "refresh": "새로 고침",
+      "pause": "일시 중지",
+      "resume": "재개",
+      "interval": "새로 고침 주기",
+      "intervalOption": "{{seconds}}초",
+      "updated": "{{time}}에 업데이트됨",
+      "paused": "일시 중지됨",
+      "error": "실시간 상태를 불러오지 못했습니다",
+      "unavailable": "Angie 상태 API에 연결할 수 없어 실시간 상태를 표시할 수 없습니다.",
+      "none": "없음",
+      "exactBytes": "{{count}} 바이트",
+      "version": "버전",
+      "generation": "구성 세대",
+      "loadedAt": "{{time}}에 로드됨",
+      "connections": "연결",
+      "connIdle": "유휴",
+      "connAccepted": "수락됨",
+      "connDropped": "삭제됨",
+      "alerts": {
+        "title": "알림",
+        "ok": "감지된 문제 없음",
+        "problems": "문제",
+        "warnings": "경고",
+        "problem": "문제",
+        "warning": "경고",
+        "kinds": {
+          "upstream_down": "업스트림 {{target}}에 정상 피어가 없습니다",
+          "peer_down": "피어 {{target}}이(가) 다운되었습니다",
+          "peer_unavailable": "피어 {{target}}을(를) 사용할 수 없습니다",
+          "peer_busy": "피어 {{target}}이(가) 연결 한도에 도달했습니다 (활성 {{value}}개)",
+          "zone_full": "공유 영역 {{target}}이(가) {{value}}% 찼습니다",
+          "zone_high": "공유 영역 {{target}} 사용률은 {{value}}%입니다",
+          "cache_full": "캐시 {{target}}이(가) {{value}}% 찼습니다",
+          "connections_dropped": "마지막 확인 이후 연결 {{value}}개가 삭제되었습니다",
+          "connections_high": "활성 연결 {{value}}개로 한도에 가깝습니다"
+        }
+      },
+      "states": {
+        "up": "정상",
+        "down": "다운",
+        "unavail": "사용 불가",
+        "busy": "바쁨",
+        "draining": "드레이닝",
+        "checking": "확인 중",
+        "unknown": "알 수 없음"
+      },
+      "upstreamStatus": {
+        "up": "정상",
+        "degraded": "성능 저하",
+        "down": "다운",
+        "empty": "피어 없음"
+      },
+      "peers": {
+        "title": "업스트림 피어",
+        "search": "업스트림 또는 서버 검색",
+        "filter": "피어 필터",
+        "filters": {
+          "all": "모든 피어",
+          "problems": "문제 있음",
+          "busy": "바쁨",
+          "draining": "드레이닝"
+        },
+        "empty": "현재 필터와 일치하는 피어가 없습니다.",
+        "peersUp": "{{up}}/{{total}} 정상",
+        "state": "상태",
+        "server": "서버",
+        "backup": "백업",
+        "weight": "가중치",
+        "connections": "연결",
+        "requests": "선택됨",
+        "errors": "4xx / 5xx",
+        "fails": "실패",
+        "headerTime": "헤더 시간",
+        "responseTime": "응답 시간",
+        "traffic": "수신 / 송신",
+        "downtime": "다운타임"
+      },
+      "serverZones": {
+        "title": "서버 영역",
+        "zone": "영역",
+        "processing": "처리 중",
+        "requests": "요청",
+        "errors": "4xx / 5xx",
+        "discarded": "삭제됨",
+        "bytesIn": "수신",
+        "bytesOut": "송신",
+        "tls": "TLS 핸드셰이크",
+        "tlsFailed": "TLS 실패"
+      },
+      "sharedZones": {
+        "title": "공유 영역",
+        "zone": "영역",
+        "pagesTotal": "전체 페이지",
+        "pagesUsed": "사용 페이지",
+        "memory": "메모리",
+        "usage": "사용률"
+      },
+      "caches": {
+        "title": "캐시",
+        "zone": "영역",
+        "state": "상태",
+        "cold": "콜드",
+        "warm": "웜",
+        "hitRatio": "적중률",
+        "hits": "적중",
+        "misses": "미스",
+        "size": "크기",
+        "maxSize": "최대 크기",
+        "usage": "사용률"
+      }
+    }
   },
   "auditLogs": {
     "title": "감사 로그",

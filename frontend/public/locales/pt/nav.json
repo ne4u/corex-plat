@@ -39,5 +39,12 @@
     "title": "Alterações de configuração não aplicadas",
     "noChanges": "Nenhuma alteração"
   },
-  "brand": "coreX Manager"
+  "brand": "coreX Manager",
+  "groups": {
+    "traffic": "Tráfego",
+    "protection": "Proteção",
+    "aiGateway": "Gateway de IA",
+    "observability": "Observabilidade",
+    "administration": "Administração"
+  }
 }

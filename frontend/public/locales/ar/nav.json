@@ -39,5 +39,12 @@
     "title": "تغييرات التكوين غير المطبّقة",
     "noChanges": "لا توجد تغييرات"
   },
-  "brand": "مدير coreX"
+  "brand": "مدير coreX",
+  "groups": {
+    "traffic": "حركة المرور",
+    "protection": "الحماية",
+    "aiGateway": "بوابة الذكاء الاصطناعي",
+    "observability": "المراقبة",
+    "administration": "الإدارة"
+  }
 }

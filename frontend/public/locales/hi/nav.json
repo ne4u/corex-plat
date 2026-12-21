@@ -39,5 +39,12 @@
     "title": "अप्रयुक्त कॉन्फ़िगरेशन परिवर्तन",
     "noChanges": "कोई परिवर्तन नहीं"
   },
-  "brand": "coreX प्रबंधक"
+  "brand": "coreX प्रबंधक",
+  "groups": {
+    "traffic": "ट्रैफ़िक",
+    "protection": "सुरक्षा",
+    "aiGateway": "AI गेटवे",
+    "observability": "निगरानी",
+    "administration": "प्रशासन"
+  }
 }

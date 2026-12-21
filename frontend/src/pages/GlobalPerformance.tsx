@@ -184,7 +184,7 @@ export default function GlobalPerformance() {
   const selectedConditions = new Set(parseNextUpstream(state.draft[NEXT_UPSTREAM_KEY] ?? ''))
 
   return (
-    <div className="space-y-6 max-w-3xl">
+    <div className="space-y-6">
       <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-2">
         <h2 className="text-lg font-semibold flex items-center gap-2">
           <Gauge className="h-5 w-5 text-primary" /> {p('title')}

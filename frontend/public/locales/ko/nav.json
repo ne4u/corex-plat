@@ -39,5 +39,12 @@
     "title": "미적용 구성 변경사항",
     "noChanges": "변경사항 없음"
   },
-  "brand": "coreX 관리자"
+  "brand": "coreX 관리자",
+  "groups": {
+    "traffic": "트래픽",
+    "protection": "보호",
+    "aiGateway": "AI 게이트웨이",
+    "observability": "관측성",
+    "administration": "관리"
+  }
 }

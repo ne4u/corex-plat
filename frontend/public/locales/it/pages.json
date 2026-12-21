@@ -214,7 +214,8 @@
     "tabs": {
       "waf": "WAF",
       "bandwidth": "Banda risparmiata",
-      "dataplane": "coreX"
+      "dataplane": "coreX",
+      "status": "Stato"
     },
     "failedToLoadMetrics": "Caricamento metriche fallito",
     "bandwidthSaved": "Banda risparmiata",
@@ -279,7 +280,119 @@
     },
     "systemMetrics": "Metriche di sistema",
     "stickTableMetrics": "Metriche delle tabelle stick",
-    "stickTableEntries": "Conteggio voci delle tabelle stick"
+    "stickTableEntries": "Conteggio voci delle tabelle stick",
+    "status": {
+      "refresh": "Aggiorna",
+      "pause": "Pausa",
+      "resume": "Riprendi",
+      "interval": "Aggiorna ogni",
+      "intervalOption": "{{seconds}} s",
+      "updated": "Aggiornato {{time}}",
+      "paused": "In pausa",
+      "error": "Impossibile caricare lo stato in tempo reale",
+      "unavailable": "L'API di stato di Angie non è raggiungibile, quindi lo stato in tempo reale non è disponibile.",
+      "none": "Nessuno",
+      "exactBytes": "{{count}} byte",
+      "version": "Versione",
+      "generation": "Generazione configurazione",
+      "loadedAt": "Caricata {{time}}",
+      "connections": "Connessioni",
+      "connIdle": "Inattive",
+      "connAccepted": "Accettate",
+      "connDropped": "Scartate",
+      "alerts": {
+        "title": "Avvisi",
+        "ok": "Nessun problema rilevato",
+        "problems": "Problemi",
+        "warnings": "Avvertimenti",
+        "problem": "Problema",
+        "warning": "Avvertimento",
+        "kinds": {
+          "upstream_down": "L'upstream {{target}} non ha peer integri",
+          "peer_down": "Il peer {{target}} è inattivo",
+          "peer_unavailable": "Il peer {{target}} non è disponibile",
+          "peer_busy": "Il peer {{target}} ha raggiunto il limite di connessioni ({{value}} attive)",
+          "zone_full": "La zona condivisa {{target}} è piena al {{value}}%",
+          "zone_high": "La zona condivisa {{target}} è usata al {{value}}%",
+          "cache_full": "La cache {{target}} è piena al {{value}}%",
+          "connections_dropped": "{{value}} connessioni scartate dall'ultimo controllo",
+          "connections_high": "{{value}} connessioni attive, vicino al limite"
+        }
+      },
+      "states": {
+        "up": "Attivo",
+        "down": "Inattivo",
+        "unavail": "Non disponibile",
+        "busy": "Occupato",
+        "draining": "In svuotamento",
+        "checking": "In verifica",
+        "unknown": "Sconosciuto"
+      },
+      "upstreamStatus": {
+        "up": "Attivo",
+        "degraded": "Degradato",
+        "down": "Inattivo",
+        "empty": "Nessun peer"
+      },
+      "peers": {
+        "title": "Peer upstream",
+        "search": "Cerca upstream o server",
+        "filter": "Filtra peer",
+        "filters": {
+          "all": "Tutti i peer",
+          "problems": "Problemi",
+          "busy": "Occupati",
+          "draining": "In svuotamento"
+        },
+        "empty": "Nessun peer corrisponde al filtro corrente.",
+        "peersUp": "{{up}}/{{total}} attivi",
+        "state": "Stato",
+        "server": "Server",
+        "backup": "Backup",
+        "weight": "Peso",
+        "connections": "Connessioni",
+        "requests": "Selezionato",
+        "errors": "4xx / 5xx",
+        "fails": "Errori",
+        "headerTime": "Tempo header",
+        "responseTime": "Tempo di risposta",
+        "traffic": "In / Out",
+        "downtime": "Tempo di inattività"
+      },
+      "serverZones": {
+        "title": "Zone server",
+        "zone": "Zona",
+        "processing": "In elaborazione",
+        "requests": "Richieste",
+        "errors": "4xx / 5xx",
+        "discarded": "Scartate",
+        "bytesIn": "Ricevuti",
+        "bytesOut": "Inviati",
+        "tls": "Handshake TLS",
+        "tlsFailed": "TLS falliti"
+      },
+      "sharedZones": {
+        "title": "Zone condivise",
+        "zone": "Zona",
+        "pagesTotal": "Pagine totali",
+        "pagesUsed": "Pagine usate",
+        "memory": "Memoria",
+        "usage": "Utilizzo"
+      },
+      "caches": {
+        "title": "Cache",
+        "zone": "Zona",
+        "state": "Stato",
+        "cold": "Fredda",
+        "warm": "Calda",
+        "hitRatio": "Percentuale di hit",
+        "hits": "Hit",
+        "misses": "Miss",
+        "size": "Dimensione",
+        "maxSize": "Dimensione massima",
+        "usage": "Utilizzo"
+      }
+    }
   },
   "auditLogs": {
     "title": "Log di Audit",

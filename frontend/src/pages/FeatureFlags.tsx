@@ -51,7 +51,7 @@ function FingerprintToggles() {
   }
 
   return (
-    <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4 max-w-3xl">
+    <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
       <h2 className="text-lg font-semibold flex items-center gap-2"><Fingerprint className="h-5 w-5 text-primary" /> {t('pages:globalOptions.fingerprints.title')}</h2>
       <p className="text-sm text-muted-foreground">{t('pages:globalOptions.fingerprints.description')}</p>
       {FINGERPRINT_TOGGLES.map((key) => (
@@ -343,7 +343,7 @@ export default function FeatureFlags() {
 
   return (
     <div className="space-y-6">
-      <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4 max-w-3xl">
+      <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
         <h2 className="text-lg font-semibold flex items-center gap-2"><Fingerprint className="h-5 w-5 text-primary" /> {t('pages:globalOptions.ja4.title')}</h2>
         <p className="text-sm text-muted-foreground" dangerouslySetInnerHTML={{ __html: t('pages:globalOptions.ja4.description') }} />
         <label className="flex items-center gap-2">
@@ -370,7 +370,7 @@ export default function FeatureFlags() {
 
       <FingerprintToggles />
 
-      <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4 max-w-3xl">
+      <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
         <h2 className="text-lg font-semibold flex items-center gap-2"><FileText className="h-5 w-5 text-primary" /> {t('pages:globalOptions.reqFp.title')}</h2>
         <p className="text-sm text-muted-foreground" dangerouslySetInnerHTML={{ __html: t('pages:globalOptions.reqFp.description') }} />
         <p className="text-xs text-muted-foreground">{t('pages:globalOptions.reqFp.requiredByApiArmor')}</p>
@@ -480,7 +480,7 @@ export default function FeatureFlags() {
       </div>
 
 
-      <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4 max-w-3xl">
+      <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
         <h2 className="text-lg font-semibold flex items-center gap-2"><HardDrive className="h-5 w-5 text-primary" /> {t('pages:globalOptions.diskCache.title')}</h2>
         <p className="text-sm text-muted-foreground">
           {t('pages:globalOptions.diskCache.description')}
@@ -510,7 +510,7 @@ export default function FeatureFlags() {
         )}
       </div>
 
-      <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4 max-w-3xl">
+      <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
         <h2 className="text-lg font-semibold flex items-center gap-2"><Wand2 className="h-5 w-5 text-primary" /> {t('pages:globalOptions.respTransform.title')}</h2>
         <p className="text-sm text-muted-foreground">
           {t('pages:globalOptions.respTransform.description')}
@@ -538,7 +538,7 @@ export default function FeatureFlags() {
       </div>
 
 
-      <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4 max-w-3xl">
+      <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
         <h2 className="text-lg font-semibold flex items-center gap-2"><ShieldAlert className="h-5 w-5 text-primary" /> {t('pages:featureFlags.crowdsec.title')}</h2>
         <p className="text-sm text-muted-foreground">
           {t('pages:featureFlags.crowdsec.description')}
@@ -565,7 +565,7 @@ export default function FeatureFlags() {
         )}
       </div>
 
-      <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4 max-w-3xl">
+      <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
         <h2 className="text-lg font-semibold flex items-center gap-2"><Network className="h-5 w-5 text-primary" /> {t('pages:featureFlags.mcpGateway.title')}</h2>
         <p className="text-sm text-muted-foreground">
           {t('pages:featureFlags.mcpGateway.description')}
@@ -592,7 +592,7 @@ export default function FeatureFlags() {
         )}
       </div>
 
-      <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4 max-w-3xl">
+      <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
         <h2 className="text-lg font-semibold flex items-center gap-2"><ShieldCheck className="h-5 w-5 text-primary" /> {t('pages:globalOptions.apiArmor.title')}</h2>
         <p className="text-sm text-muted-foreground">
           {t('pages:globalOptions.apiArmor.description')}
@@ -619,7 +619,7 @@ export default function FeatureFlags() {
         )}
       </div>
 
-      <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4 max-w-3xl">
+      <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
         <h2 className="text-lg font-semibold flex items-center gap-2"><Network className="h-5 w-5 text-primary" /> {t('pages:featureFlags.restoreClientIp.title')}</h2>
         <p className="text-sm text-muted-foreground">
           {t('pages:featureFlags.restoreClientIp.description')}

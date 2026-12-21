@@ -81,6 +81,8 @@ export const snapshots = {
   rollback: (id: number) => api.post(`/config/snapshots/${id}/rollback`),
 }
 export const getStats = () => api.get('/stats')
+/** Structured live Angie status (peers, zones, shared memory, caches, alerts). */
+export const getLiveStats = () => api.get('/stats/live')
 
 export const metrics = {
   get: (from?: string, to?: string, step?: number) =>
