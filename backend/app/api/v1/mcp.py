@@ -110,6 +110,7 @@ from ...services.mcp_policies import (
 )
 from ...services.mcp_regex import validate_rust_compatible_regex as _validate_rust_compatible_regex
 from ...services.mcp_secrets import encrypt_secret, has_secrets_key
+from ...services.mcp_url import McpEndpoint, parse_mcp_url
 from ...services.mcp_valkey_keys import catalog_keys
 from ..deps import get_current_user, get_db, get_user_team_ids, rate_limit, require_write
 
@@ -274,8 +275,26 @@ def _identity_to_response(obj: McpIdentity) -> McpIdentityResponse:
     )
 
 
-def _validate_replica_path(primary_url: str, replica_url: str) -> None:
-    """Reject if the URL path differs from the primary server's path."""
+def _validate_mcp_url(url: str | None, label: str = "URL") -> McpEndpoint:
+    try:
+        return parse_mcp_url(url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"{label} is invalid: {exc}")
+
+
+def _validate_replica_url(primary_url: str | None, replica_url: str) -> None:
+    """Reject an invalid URL, or one whose scheme or path differs from the primary server's.
+
+    Angie sends the whole pool over one scheme, so a mixed one would leave
+    the http endpoints without traffic.
+    """
+    replica_scheme = _validate_mcp_url(replica_url, "Replica URL").scheme
+    primary_scheme = _validate_mcp_url(primary_url, "Server URL").scheme
+    if primary_scheme != replica_scheme:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Replica URL scheme '{replica_scheme}' must match primary scheme '{primary_scheme}'",
+        )
     primary_path = urlparse(primary_url).path or "/"
     replica_path = urlparse(replica_url).path or "/"
     if primary_path != replica_path:
@@ -482,6 +501,8 @@ def create_server(
         raise HTTPException(status_code=400, detail="command is required for stdio transport")
     if s.transport_type != "stdio" and not s.url:
         raise HTTPException(status_code=400, detail="url is required for non-stdio transport")
+    if s.url:
+        _validate_mcp_url(s.url)
 
     obj = McpServer(
         team_id=s.team_id,
@@ -543,6 +564,8 @@ def update_server(
         raise HTTPException(status_code=403, detail="Not a member of this team")
 
     data = s_in.model_dump(exclude_unset=True)
+    if data.get("url"):
+        _validate_mcp_url(data["url"])
     # Handle secret update
     auth_secret = data.pop("auth_secret", None)
     if auth_secret is not None:
@@ -657,7 +680,7 @@ def create_replica(
     team_ids = get_user_team_ids(db, user)
     if server.team_id not in team_ids:
         raise HTTPException(status_code=403, detail="Not a member of this team")
-    _validate_replica_path(server.url, r.url)
+    _validate_replica_url(server.url, r.url)
     obj = McpServerReplica(
         server_id=sid,
         url=r.url,
@@ -696,7 +719,7 @@ def update_replica(
         raise HTTPException(status_code=404, detail="Replica not found")
     data = r_in.model_dump(exclude_unset=True)
     if "url" in data and data["url"] is not None:
-        _validate_replica_path(server.url, data["url"])
+        _validate_replica_url(server.url, data["url"])
     for k, v in data.items():
         setattr(obj, k, v)
     db.commit()

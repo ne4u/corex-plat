@@ -673,44 +673,69 @@ def generate_mcp_upstreams(db: Session) -> str:
     `stick on req.hdr(Mcp-Session-Id)` → `hash $http_mcp_session_id
     consistent` (session affinity while the pool is stable — the old
     stick-table also tracked expiry, a documented difference).
-    """
-    from urllib.parse import urlparse
 
+    One location serves the whole pool, so these are per pool, not per URL:
+    - Scheme: https as soon as one URL is https. An http endpoint cannot
+      answer a TLS handshake, so it is left out of the pool.
+    - verify_tls: on as soon as one https URL has it on.
+    - Verified name: the host of the first https URL (the server's own, then
+      its replicas'). Every endpoint needs a certificate valid for that name.
+      Angie matches DNS names only, never IP SANs, so a pool to be verified
+      needs a hostname there; replicas may still be addressed by IP.
+    """
     from app.models.mcp import McpServerReplica
     from app.services.mcp_config import get_multi_replica_servers
+    from app.services.mcp_url import parse_mcp_url
 
     multi = get_multi_replica_servers(db)
     if not multi:
         return ""
 
-    def _hostport(url: str) -> tuple[str, bool]:
-        p = urlparse(url)
-        https = p.scheme == "https"
-        host = p.hostname or "localhost"
-        port = p.port or (443 if https else 80)
-        return f"{host}:{port}", https
-
     out: list[str] = []
     locations: list[str] = []
     for server in multi:
+        if not server.url:  # stdio: the gateway never calls the pool
+            continue
+        # Marketplace installs store the namespace unchecked, and it is part
+        # of the locations below.
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+", server.namespace):
+            logger.warning("MCP server %s: replicas not used, invalid namespace", server.id)
+            continue
         ns = _safe_name(server.namespace)
         replicas = (
             db.query(McpServerReplica)
             .filter(McpServerReplica.server_id == server.id,
                     McpServerReplica.enabled.is_(True))
+            .order_by(McpServerReplica.id)
             .all()
         )
-        endpoints = [(server.url, server.verify_tls)]
-        endpoints += [(r.url, r.verify_tls) for r in replicas]
-        any_https = any(https for _, https in (_hostport(u) for u, _ in endpoints))
+        endpoints = []
         up_lines = ["hash  $http_mcp_session_id  consistent;"]
-        up_lines.append(f"server {_hostport(server.url)[0]};")
-        for r in replicas:
-            up_lines.append(f"server {_hostport(r.url)[0]};")
+        for label, row in [("server", server)] + [(f"replica {r.id}", r) for r in replicas]:
+            try:
+                endpoints.append((parse_mcp_url(row.url), row.verify_tls))
+            except ValueError:
+                # Rows older than the API check. Never write the URL itself.
+                logger.warning("MCP server %s: %s left out, invalid URL", server.id, label)
+                up_lines.append(f"# left out, invalid URL: {label}")
+        if not endpoints:
+            continue
+        https_endpoints = [(e, v) for e, v in endpoints if e.scheme == "https"]
+        scheme = "https" if https_endpoints else "http"
+        for e, _ in endpoints:
+            left_out = "" if e.scheme == scheme else "# left out, http URL in an https pool: "
+            up_lines.append(f"{left_out}server {e.host}:{e.port};")
         out.append(_block(f"upstream mcp_up_{ns}", "\n".join(up_lines)))
-        scheme = "https" if any_https else "http"
-        verify = ("proxy_ssl_verify  on;" if any(v for _, v in endpoints)
-                  else "")
+        verify = ""
+        if any(v for _, v in https_endpoints):
+            verify = "\n".join([
+                "proxy_ssl_server_name  on;",
+                f"proxy_ssl_name  {https_endpoints[0][0].host};",
+                "proxy_ssl_verify  on;",
+                # the default of 1 rejects chains with two intermediates
+                "proxy_ssl_verify_depth  4;",
+                f"proxy_ssl_trusted_certificate  {settings.MCP_UPSTREAM_CA_FILE};",
+            ])
         locations += [
             _block(f"location = /mcp-up/{server.namespace}",
                    "rewrite  ^  /  break;\n"
