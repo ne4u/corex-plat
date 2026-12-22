@@ -45,7 +45,8 @@ pub struct SessionStore {
     max_sessions_per_identity: usize,
     active_count_cache: Arc<parking_lot::Mutex<(f64, usize)>>,
     index_touches: Arc<parking_lot::Mutex<HashMap<String, f64>>>,
-    /// Web Bot Auth nonces seen without Valkey (single-replica dev setups).
+    /// Web Bot Auth nonces seen without Valkey (single-replica dev setups),
+    /// mapped to when they may be forgotten.
     nonces: Arc<parking_lot::Mutex<HashMap<String, f64>>>,
 }
 
@@ -72,10 +73,10 @@ impl SessionStore {
 
     /// True when a Web Bot Auth nonce was not seen in the replay window.
     /// Valkey errors count as a replay (fail closed).
-    pub async fn wba_nonce_fresh(&self, thumbprint: &str, nonce: &str) -> bool {
+    pub async fn wba_nonce_fresh(&self, thumbprint: &str, nonce: &str, ttl: u64) -> bool {
         if let Some(c) = &self.client {
             let mut conn = c.connection();
-            return corex_identity::wba::nonce_fresh(&mut conn, thumbprint, nonce)
+            return corex_identity::wba::nonce_fresh(&mut conn, thumbprint, nonce, ttl)
                 .await
                 .unwrap_or_else(|e| {
                     tracing::warn!("wba nonce check failed: {e}");
@@ -84,15 +85,14 @@ impl SessionStore {
         }
         let key = corex_identity::wba::nonce_key(thumbprint, nonce);
         let now = now_secs();
-        let ttl = corex_identity::wba::NONCE_TTL_SECS as f64;
         let mut seen = self.nonces.lock();
         if seen.len() > 100_000 {
-            seen.retain(|_, t| now - *t < ttl);
+            seen.retain(|_, until| *until > now);
         }
         match seen.get(&key) {
-            Some(t) if now - *t < ttl => false,
+            Some(until) if *until > now => false,
             _ => {
-                seen.insert(key, now);
+                seen.insert(key, now + ttl as f64);
                 true
             }
         }

@@ -4106,6 +4106,7 @@
       "anonymousDeny": "거부 (401)",
       "anonymousAllow": "허용(다른 모듈은 계속 적용)",
       "wbaFailClosed": "키 디렉터리를 가져오는 동안 Web Bot Auth 요청 거부",
+      "revocationFailClosed": "자격 증명 폐기 여부를 확인할 수 없을 때(Valkey 사용 불가) 에이전트 요청을 거부",
       "propagatePrincipal": "서명된 X-Corex-Principal 어설션을 업스트림에 전송",
       "approvalsTitle": "승인",
       "approvalTtl": "승인 유효 기간(초)",

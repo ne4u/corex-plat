@@ -207,11 +207,11 @@ fn opt_glob(pattern: &Option<String>, value: &str) -> bool {
 }
 
 /// Whether a binding covers a target.
+/// A team binding never covers callers outside that team, including
+/// anonymous callers.
 pub fn binding_covers(b: &ScopeBinding, team_id: Option<i64>, target: &Target<'_>) -> bool {
-    if let (Some(bt), Some(t)) = (b.team_id, team_id) {
-        if bt != t {
-            return false;
-        }
+    if b.team_id.is_some() && b.team_id != team_id {
+        return false;
     }
     match target {
         Target::Http {
@@ -261,20 +261,25 @@ pub fn binding_covers(b: &ScopeBinding, team_id: Option<i64>, target: &Target<'_
 
 /// Decide scope access for a principal (or an anonymous caller when
 /// `principal` is `None`). Bindings are tried in id order; the first covering
-/// binding whose scope the principal holds wins.
+/// binding whose scope the principal holds wins. When a global (team-less)
+/// binding covers the target, only global bindings can grant access, so a
+/// team binding can narrow an admin's governance but never widen it.
 pub fn decide_scope(
     principal: Option<&Principal>,
     target: &Target<'_>,
     bindings: &[ScopeBinding],
 ) -> ScopeDecision {
     let team = principal.map(|p| p.team_id);
+    let mut covering: Vec<&ScopeBinding> = bindings
+        .iter()
+        .filter(|b| binding_covers(b, team, target))
+        .collect();
+    if covering.iter().any(|b| b.team_id.is_none()) {
+        covering.retain(|b| b.team_id.is_none());
+    }
+    covering.sort_by_key(|b| b.id);
     let mut first_required: Option<&str> = None;
-    let mut sorted: Vec<&ScopeBinding> = bindings.iter().collect();
-    sorted.sort_by_key(|b| b.id);
-    for b in sorted {
-        if !binding_covers(b, team, target) {
-            continue;
-        }
+    for b in covering {
         if first_required.is_none() {
             first_required = Some(&b.scope);
         }
@@ -347,5 +352,59 @@ mod tests {
             path: "/v1/public/..//admin/users",
         };
         assert!(binding_covers(&b, None, &t));
+    }
+
+    fn http_binding(id: i64, team_id: Option<i64>, scope: &str, approval: bool) -> ScopeBinding {
+        ScopeBinding {
+            id,
+            team_id,
+            scope: scope.into(),
+            target_kind: TARGET_HTTP.into(),
+            path_pattern: Some("/v1/refunds".into()),
+            requires_approval: approval,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn team_bindings_cannot_widen_global_ones() {
+        let bindings = vec![
+            http_binding(1, None, "payments:refund", true),
+            http_binding(2, Some(7), "t1:refund", false),
+        ];
+        let t = Target::Http {
+            backend_id: None,
+            method: "POST",
+            path: "/v1/refunds",
+        };
+        let team_only = Principal {
+            team_id: 7,
+            scopes: vec!["t1:refund".into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            decide_scope(Some(&team_only), &t, &bindings),
+            ScopeDecision::Missing("payments:refund".into())
+        );
+        let global = Principal {
+            team_id: 7,
+            scopes: vec!["payments:refund".into()],
+            ..Default::default()
+        };
+        assert!(matches!(
+            decide_scope(Some(&global), &t, &bindings),
+            ScopeDecision::ApprovalRequired(_)
+        ));
+    }
+
+    #[test]
+    fn team_bindings_do_not_cover_anonymous_callers() {
+        let bindings = vec![http_binding(1, Some(7), "t1:refund", false)];
+        let t = Target::Http {
+            backend_id: None,
+            method: "POST",
+            path: "/v1/refunds",
+        };
+        assert_eq!(decide_scope(None, &t, &bindings), ScopeDecision::NoBinding);
     }
 }

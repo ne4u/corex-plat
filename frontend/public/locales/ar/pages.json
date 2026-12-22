@@ -4106,6 +4106,7 @@
       "anonymousDeny": "رفض (401)",
       "anonymousAllow": "سماح (تظل الوحدات الأخرى مطبّقة)",
       "wbaFailClosed": "رفض طلبات Web Bot Auth أثناء جلب دليل المفاتيح",
+      "revocationFailClosed": "رفض طلبات الوكلاء عندما يتعذر التحقق من إبطال بيانات الاعتماد (Valkey غير متاح)",
       "propagatePrincipal": "إرسال تأكيد X-Corex-Principal موقّع إلى الخوادم الأصلية",
       "approvalsTitle": "الموافقات",
       "approvalTtl": "مدة صلاحية الموافقة (ثوانٍ)",

@@ -4106,6 +4106,7 @@
       "anonymousDeny": "拒否 (401)",
       "anonymousAllow": "許可(他のモジュールは引き続き適用)",
       "wbaFailClosed": "鍵ディレクトリの取得中は Web Bot Auth リクエストを拒否する",
+      "revocationFailClosed": "認証情報の失効を確認できない場合（Valkey が利用不可）はエージェントのリクエストを拒否する",
       "propagatePrincipal": "署名付き X-Corex-Principal アサーションをアップストリームに送信する",
       "approvalsTitle": "承認",
       "approvalTtl": "承認の有効期間(秒)",

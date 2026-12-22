@@ -170,6 +170,7 @@ enum AuthFailure {
     Revoked,
     Pending,
     Replay,
+    RevocationUnavailable,
 }
 
 /// What the stage decided.
@@ -317,18 +318,17 @@ impl GovRuntime {
         json!({"auth_cache_hits": hits, "auth_cache_misses": misses, "inflight": self.inflight.len()})
     }
 
-    fn local_nonce_fresh(&self, thumbprint: &str, nonce: &str) -> bool {
+    fn local_nonce_fresh(&self, thumbprint: &str, nonce: &str, ttl: u64) -> bool {
         let key = corex_identity::wba::nonce_key(thumbprint, nonce);
-        let ttl = Duration::from_secs(corex_identity::wba::NONCE_TTL_SECS);
         let mut map = self.local_nonces.lock().unwrap();
         let now = Instant::now();
         if map.len() >= LOCAL_NONCES_MAX {
-            map.retain(|_, t| now.duration_since(*t) < ttl);
+            map.retain(|_, until| *until > now);
         }
         match map.get(&key) {
-            Some(t) if now.duration_since(*t) < ttl => false,
+            Some(until) if *until > now => false,
             _ => {
-                map.insert(key, now);
+                map.insert(key, now + Duration::from_secs(ttl));
                 true
             }
         }
@@ -369,18 +369,16 @@ impl GovRuntime {
             WbaOutcome::Pending if cfg.http.wba_pending_fail_closed => Err(AuthFailure::Pending),
             WbaOutcome::Pending => Ok(None),
             WbaOutcome::Failed(m) => Err(AuthFailure::Invalid(m)),
-            WbaOutcome::Verified { identity_id, thumbprint, nonce } => {
-                if let Some(n) = nonce.as_deref() {
-                    let fresh = match (conn, valkey) {
-                        (Some(c), Some(v)) => v
-                            .note(corex_identity::wba::nonce_fresh(c, &thumbprint, n).await)
-                            .await
-                            .unwrap_or_else(|| self.local_nonce_fresh(&thumbprint, n)),
-                        _ => self.local_nonce_fresh(&thumbprint, n),
-                    };
-                    if !fresh {
-                        return Err(AuthFailure::Replay);
-                    }
+            WbaOutcome::Verified { identity_id, thumbprint, nonce, nonce_ttl } => {
+                let fresh = match (conn, valkey) {
+                    (Some(c), Some(v)) => v
+                        .note(corex_identity::wba::nonce_fresh(c, &thumbprint, &nonce, nonce_ttl).await)
+                        .await
+                        .unwrap_or_else(|| self.local_nonce_fresh(&thumbprint, &nonce, nonce_ttl)),
+                    _ => self.local_nonce_fresh(&thumbprint, &nonce, nonce_ttl),
+                };
+                if !fresh {
+                    return Err(AuthFailure::Replay);
                 }
                 let ident = cfg
                     .identities
@@ -407,13 +405,19 @@ impl GovRuntime {
                 json!({"error": "temporarily_unavailable", "error_description": "Web Bot Auth key directory not yet available"}),
                 vec![("Retry-After".into(), "2".into())],
             ),
+            AuthFailure::RevocationUnavailable => json_deny(
+                503,
+                "governance: revocation check unavailable",
+                json!({"error": "temporarily_unavailable", "error_description": "credential revocation could not be checked"}),
+                vec![("Retry-After".into(), "2".into())],
+            ),
             other => {
                 let (code, desc) = match other {
                     AuthFailure::Missing => ("unauthorized", "credentials required".to_string()),
                     AuthFailure::Invalid(m) => ("invalid_token", m.clone()),
                     AuthFailure::Revoked => ("invalid_token", "credential revoked".into()),
                     AuthFailure::Replay => ("invalid_token", "Web Bot Auth nonce replayed".into()),
-                    AuthFailure::Pending => unreachable!(),
+                    AuthFailure::Pending | AuthFailure::RevocationUnavailable => unreachable!(),
                 };
                 let www = if code == "unauthorized" {
                     "Bearer realm=\"corex\"".to_string()
@@ -552,10 +556,21 @@ impl GovRuntime {
             }
         };
 
-        if let (Some(p), Some(c), Some(v)) = (principal.as_ref(), conn.as_mut(), valkey) {
-            if v.note(revocation::is_revoked(c, p).await).await == Some(true) {
-                record(EvAction::Deny(401), "credential revoked".into(), Some(p), "deny:revoked", "", "", Value::Null);
-                return Stage::Deny(self.auth_deny(&AuthFailure::Revoked));
+        if let (Some(p), Some(v)) = (principal.as_ref(), valkey) {
+            let revoked = match conn.as_mut() {
+                Some(c) => v.note(revocation::is_revoked(c, p).await).await,
+                None => None,
+            };
+            match revoked {
+                Some(true) => {
+                    record(EvAction::Deny(401), "credential revoked".into(), Some(p), "deny:revoked", "", "", Value::Null);
+                    return Stage::Deny(self.auth_deny(&AuthFailure::Revoked));
+                }
+                None if cfg.http.revocation_fail_closed => {
+                    record(EvAction::Deny(503), "revocation check unavailable".into(), Some(p), "deny:revocation_unavailable", "", "", Value::Null);
+                    return Stage::Deny(self.auth_deny(&AuthFailure::RevocationUnavailable));
+                }
+                _ => {}
             }
         }
 
@@ -715,13 +730,17 @@ mod tests {
     }
 
     async fn run(b: &PolicyBundle, req: &Request) -> Stage {
+        run_with(b, req, None).await
+    }
+
+    async fn run_with(b: &PolicyBundle, req: &Request, valkey: Option<&Arc<ValkeyClient>>) -> Stage {
         let compiled = CompiledGovernance::load(b).unwrap();
         let gov = GovRuntime::default();
         let jwks = crate::modules::armor::new_jwks_cache();
         let lists = crate::modules::lists::Lists::load(b);
         let geoip = crate::modules::geoip::GeoIp::load(&b.geoip_dbs);
         let events = EventLog::open(None);
-        gov.stage(b, &compiled, None, &jwks, &lists, &geoip, None, &events, req, None, "uid1").await
+        gov.stage(b, &compiled, valkey, &jwks, &lists, &geoip, None, &events, req, None, "uid1").await
     }
 
     fn pat_identity() -> (String, Value) {
@@ -828,6 +847,23 @@ mod tests {
             panic!()
         };
         assert_eq!(v.status, Some(503));
+    }
+
+    #[tokio::test]
+    async fn unreachable_revocation_store_fails_closed_by_default() {
+        let (token, ident) = pat_identity();
+        let auth = format!("Bearer {token}");
+        let req = request("GET", "/v1/invoices/1", &[("authorization", &auth)]);
+        let down = ValkeyClient::from_legacy_url("redis://127.0.0.1:1").unwrap();
+
+        let b = governed(ident.clone(), json!({}));
+        let Stage::Deny(v) = run_with(&b, &req, Some(&down)).await else { panic!("expected deny") };
+        assert_eq!(v.status, Some(503));
+        let body: Value = serde_json::from_slice(v.body.as_ref().unwrap()).unwrap();
+        assert_eq!(body["error"], "temporarily_unavailable");
+
+        let b = governed(ident, json!({"http": {"governed_backend_ids": [4], "revocation_fail_closed": false}}));
+        assert!(matches!(run_with(&b, &req, Some(&down)).await, Stage::Pass(_)));
     }
 
     #[tokio::test]

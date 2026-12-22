@@ -40,9 +40,14 @@ pub fn index_key(principal_id: i64, chain: &str, args_hash: &str) -> String {
     )
 }
 
-/// Hash binding an approval to one MCP call.
-pub fn mcp_args_hash(server: &str, tool: &str, args: &Value) -> String {
-    sha256_hex(format!("mcp\n{server}\n{tool}\n{}", canonical_json(args)))
+/// Hash binding an approval to one MCP call. `kind` ("tool", "resource" or
+/// "prompt") keeps an approval for one kind from redeeming another kind
+/// with the same name.
+pub fn mcp_args_hash(kind: &str, server: &str, name: &str, args: &Value) -> String {
+    sha256_hex(format!(
+        "mcp\n{kind}\n{server}\n{name}\n{}",
+        canonical_json(args)
+    ))
 }
 
 /// Hash binding an approval to one HTTP request (method, path, query, body).
@@ -311,11 +316,33 @@ mod tests {
 
     #[test]
     fn mcp_hash_ignores_key_order() {
-        let a = mcp_args_hash("jira", "delete_issue", &json!({"id": 1, "force": true}));
-        let b = mcp_args_hash("jira", "delete_issue", &json!({"force": true, "id": 1}));
+        let a = mcp_args_hash(
+            "tool",
+            "jira",
+            "delete_issue",
+            &json!({"id": 1, "force": true}),
+        );
+        let b = mcp_args_hash(
+            "tool",
+            "jira",
+            "delete_issue",
+            &json!({"force": true, "id": 1}),
+        );
         assert_eq!(a, b);
-        let c = mcp_args_hash("jira", "delete_issue", &json!({"id": 2, "force": true}));
+        let c = mcp_args_hash(
+            "tool",
+            "jira",
+            "delete_issue",
+            &json!({"id": 2, "force": true}),
+        );
         assert_ne!(a, c);
+        let prompt = mcp_args_hash(
+            "prompt",
+            "jira",
+            "delete_issue",
+            &json!({"id": 1, "force": true}),
+        );
+        assert_ne!(a, prompt);
     }
 
     #[test]

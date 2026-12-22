@@ -4106,6 +4106,7 @@
       "anonymousDeny": "拒绝 (401)",
       "anonymousAllow": "允许(其他模块仍然生效)",
       "wbaFailClosed": "在获取密钥目录期间拒绝 Web Bot Auth 请求",
+      "revocationFailClosed": "无法检查凭据吊销状态时（Valkey 不可用）拒绝代理请求",
       "propagatePrincipal": "向上游发送已签名的 X-Corex-Principal 断言",
       "approvalsTitle": "审批",
       "approvalTtl": "审批有效期(秒)",

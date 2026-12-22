@@ -36,8 +36,10 @@ PS256/384/512, ES256/384 or EdDSA). `exp` is required and the configured
 audience is enforced.
 
 **Web Bot Auth** requests are signed as the Web Bot Auth draft describes
-(RFC 9421 HTTP message signatures with `tag="web-bot-auth"`). Expired
-signatures and replayed nonces are rejected. The keys come from the
+(RFC 9421 HTTP message signatures with `tag="web-bot-auth"`). Signatures
+must carry a `nonce`; expired signatures, signatures without a nonce and
+replayed nonces are rejected. A nonce is remembered until its signature
+expires (at least 10 minutes). The keys come from the
 identity's inline JWKS or from the key directory at its `Signature-Agent`
 URL. While that directory is being fetched for the first time, the request
 gets `503` (with `Retry-After: 2` on the HTTP plane).
@@ -48,6 +50,17 @@ A scope (for example `orders:write`) is bound to HTTP endpoints (backend,
 methods and path pattern) and/or MCP tools (server and tool, resource or
 prompt globs). A request matching a binding needs that scope. An identity's
 scopes may use `*` suffix wildcards (`orders:*`).
+
+Global (team-less) scopes and bindings are admin-only. When a global
+binding covers a request, only global bindings can grant it: a team binding
+on the same target narrows access but never bypasses the global binding's
+scope or approval. Team bindings never apply to anonymous callers.
+
+Admins can grant any scope to an identity, including `*`. Other users can
+only grant their team's own scopes. A wildcard such as `orders:*` is
+expanded when it is saved into the team scopes it matches at that moment.
+Scopes an admin already granted stay on the identity when someone else
+edits it. Renaming a scope renames it on every identity that holds it.
 
 On the MCP plane, `tools/list`, `resources/list` and `prompts/list` are
 filtered to what the caller's scopes allow, so agents never see a tool they
@@ -113,7 +126,9 @@ Three rules apply to every hop:
    long a chain it may appear in.
 3. **The chain is verified.** Both engines verify the nested `act` claim
    against the CoreX JWKS and the identity registry, and reject revoked
-   members.
+   members. The token endpoint applies the same revocation markers, so a
+   revoked PAT, session or delegation token cannot be exchanged for a fresh
+   token.
 
 Tokens live at most 300 seconds. To verify one yourself, use the keys at
 `/.well-known/jwks.json` and audience `corex-agents`. The issuer value is
@@ -224,6 +239,7 @@ the call is refused with `deny:governance_unavailable`.
 | --- | --- | --- | --- |
 | `deny:unauthenticated` | 401 `unauthorized` / `invalid_token` | HTTP 401 | Missing, invalid, expired or replayed credential |
 | `deny:revoked` | 401 `invalid_token` | HTTP 401 | Identity or PAT revoked |
+| `deny:revocation_unavailable` | 503 `temporarily_unavailable`, `Retry-After: 2` | n/a | Valkey could not be asked about revocation, and **Deny when revocation cannot be checked** is on (the default). The MCP plane follows `MCP_REVOCATION_FAIL_CLOSED` |
 | `deny:insufficient_scope` | 403, `WWW-Authenticate: ... scope="x"` | -32010, `data.scope` | Caller lacks the bound scope |
 | `deny:no_scope_binding` | 403 | n/a | Governed HTTP route with no scope binding |
 | `deny:policy_denied` | 403 | -32010 | An agent policy denied the call |

@@ -125,11 +125,14 @@ pub async fn authenticate(
             identity_id,
             thumbprint,
             nonce,
+            nonce_ttl,
         } => {
-            if let Some(n) = nonce.as_deref() {
-                if !state.sessions.wba_nonce_fresh(&thumbprint, n).await {
-                    return Err(AuthFailure::Replay);
-                }
+            if !state
+                .sessions
+                .wba_nonce_fresh(&thumbprint, &nonce, nonce_ttl)
+                .await
+            {
+                return Err(AuthFailure::Replay);
             }
             corex_policy::auth::principal_for_identity(config, identity_id, &thumbprint)
                 .ok_or_else(|| AuthFailure::Invalid("identity vanished".into()))
@@ -188,12 +191,12 @@ pub async fn budget_fields(
     }
 }
 
-fn target_parts<'a>(t: &Target<'a>) -> (&'a str, &'a str) {
+fn target_parts<'a>(t: &Target<'a>) -> (&'static str, &'a str, &'a str) {
     match *t {
-        Target::McpTool { server, tool } => (server, tool),
-        Target::McpResource { server, uri } => (server, uri),
-        Target::McpPrompt { server, name } => (server, name),
-        Target::Http { path, .. } => ("", path),
+        Target::McpTool { server, tool } => ("tool", server, tool),
+        Target::McpResource { server, uri } => ("resource", server, uri),
+        Target::McpPrompt { server, name } => ("prompt", server, name),
+        Target::Http { path, .. } => ("http", "", path),
     }
 }
 
@@ -217,7 +220,7 @@ pub async fn gate_call(
             _ => GateOutcome::Proceed(Proceed::default()),
         };
     }
-    let (server, name) = target_parts(&target);
+    let (kind, server, name) = target_parts(&target);
     let args = args.cloned().unwrap_or(Value::Null);
     let input = GateInput {
         plane: "mcp",
@@ -225,7 +228,7 @@ pub async fn gate_call(
         governed: false,
         scope: check.scope.clone(),
         policy: check.policy.verdict(),
-        args_hash: Some(approval::mcp_args_hash(server, name, &args)),
+        args_hash: Some(approval::mcp_args_hash(kind, server, name, &args)),
         preview: approval::preview(&approval::redact(&args), PREVIEW_MAX),
         presented_approval: presented,
     };

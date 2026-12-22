@@ -22,7 +22,7 @@
      "reserve_estimate": 500, "usage_header": "X-Usage-Tokens", "usage_path": "usage.total_tokens",
      "fail_open": false, "enabled": true}
   ],
-  "http": {"governed_backend_ids": [4], "governed_listener_ids": [], "wba_pending_fail_closed": true,
+  "http": {"governed_backend_ids": [4], "governed_listener_ids": [], "wba_pending_fail_closed": true, "revocation_fail_closed": true,
            "propagate_principal": true, "anonymous": "deny"},
   "approval": {"ttl_secs": 900, "uses": 1},
   "identities": [

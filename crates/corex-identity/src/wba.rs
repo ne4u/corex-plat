@@ -191,7 +191,10 @@ pub enum WbaOutcome {
     Verified {
         identity_id: i64,
         thumbprint: String,
-        nonce: Option<String>,
+        nonce: String,
+        /// How long the nonce must be remembered: until the signature
+        /// expires, and at least [`NONCE_TTL_SECS`].
+        nonce_ttl: u64,
     },
     /// The signing identity's key directory is still being fetched.
     Pending,
@@ -332,16 +335,21 @@ impl WbaVerifier {
         if !msg.has_signature() {
             return WbaOutcome::Absent;
         }
-        let (keyid, nonce) = match WebBotAuthVerifier::parse(msg) {
+        let (keyid, nonce, expires) = match WebBotAuthVerifier::parse(msg) {
             Ok(v) => {
                 let d = &v.get_parsed_label().base.parameters.details;
-                (d.keyid.clone(), d.nonce.clone())
+                (d.keyid.clone(), d.nonce.clone(), d.expires)
             }
             Err(e) => return WbaOutcome::Failed(format!("signature parse: {e:?}")),
         };
         let Some(keyid) = keyid else {
             return WbaOutcome::Failed("signature without keyid".into());
         };
+        // Without a nonce a captured signature replays until it expires.
+        let Some(nonce) = nonce.filter(|n| !n.is_empty()) else {
+            return WbaOutcome::Failed("signature without nonce".into());
+        };
+        let nonce_ttl = nonce_ttl(expires, crate::util::now_secs());
         let candidates: Vec<&IdentityRecord> = identities
             .iter()
             .filter(|i| i.kind == KIND_WBA && i.is_active())
@@ -376,6 +384,7 @@ impl WbaVerifier {
                     identity_id: ident.id,
                     thumbprint: keyid,
                     nonce,
+                    nonce_ttl,
                 };
             }
         }
@@ -395,8 +404,20 @@ pub fn nonce_key(thumbprint: &str, nonce: &str) -> String {
     )
 }
 
+/// Replay window for a nonce: the rest of the signature's lifetime, never
+/// shorter than [`NONCE_TTL_SECS`].
+pub fn nonce_ttl(expires: Option<i64>, now: i64) -> u64 {
+    let remaining = expires.map_or(0, |e| e.saturating_sub(now).max(0) as u64);
+    remaining.max(NONCE_TTL_SECS)
+}
+
 /// `SET NX EX`: true when the nonce had not been seen in the replay window.
-pub async fn nonce_fresh<C>(conn: &mut C, thumbprint: &str, nonce: &str) -> redis::RedisResult<bool>
+pub async fn nonce_fresh<C>(
+    conn: &mut C,
+    thumbprint: &str,
+    nonce: &str,
+    ttl: u64,
+) -> redis::RedisResult<bool>
 where
     C: redis::aio::ConnectionLike + Send,
 {
@@ -405,7 +426,7 @@ where
         .arg("1")
         .arg("NX")
         .arg("EX")
-        .arg(NONCE_TTL_SECS)
+        .arg(ttl)
         .query_async(conn)
         .await?;
     Ok(res.is_some())
@@ -423,6 +444,13 @@ mod tests {
         );
         assert_eq!(origin_of("http://agent.example.com"), None);
         assert_eq!(origin_of("https://user@host"), None);
+    }
+
+    #[test]
+    fn nonces_are_kept_until_the_signature_expires() {
+        assert_eq!(nonce_ttl(None, 1_000), NONCE_TTL_SECS);
+        assert_eq!(nonce_ttl(Some(900), 1_000), NONCE_TTL_SECS);
+        assert_eq!(nonce_ttl(Some(1_000 + 3_600), 1_000), 3_600);
     }
 
     #[tokio::test]

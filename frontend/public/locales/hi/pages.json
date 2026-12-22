@@ -4106,6 +4106,7 @@
       "anonymousDeny": "अस्वीकार करें (401)",
       "anonymousAllow": "अनुमति दें (अन्य मॉड्यूल लागू रहेंगे)",
       "wbaFailClosed": "की-डायरेक्टरी लाए जाने तक Web Bot Auth अनुरोध अस्वीकार करें",
+      "revocationFailClosed": "जब क्रेडेंशियल निरसन की जाँच न हो सके (Valkey अनुपलब्ध) तो एजेंट अनुरोध अस्वीकार करें",
       "propagatePrincipal": "अपस्ट्रीम को हस्ताक्षरित X-Corex-Principal एसर्शन भेजें",
       "approvalsTitle": "स्वीकृतियाँ",
       "approvalTtl": "स्वीकृति की वैधता (सेकंड)",

@@ -4106,6 +4106,7 @@
       "anonymousDeny": "Refuser (401)",
       "anonymousAllow": "Autoriser (les autres modules s'appliquent toujours)",
       "wbaFailClosed": "Refuser les requêtes Web Bot Auth pendant la récupération du répertoire de clés",
+      "revocationFailClosed": "Refuser les requêtes d'agents lorsque la révocation des identifiants ne peut pas être vérifiée (Valkey indisponible)",
       "propagatePrincipal": "Envoyer une assertion signée X-Corex-Principal aux upstreams",
       "approvalsTitle": "Approbations",
       "approvalTtl": "Durée de validité d'une approbation (secondes)",

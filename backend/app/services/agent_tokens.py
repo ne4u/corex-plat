@@ -295,7 +295,10 @@ def _verification_material(force: bool = False) -> tuple[str, dict[str, Any]] | 
     now = time.monotonic()
     with _cache_lock:
         hit = _cache.get("v")
-        if hit and now - hit[0] < _CACHE_TTL and not (force and now - hit[0] >= _MISS_REFRESH_SECS):
+        # A failed load is retried as soon as a forced miss would be, so a
+        # DB blip does not reject every delegation token for a full TTL.
+        ttl = _CACHE_TTL if hit and hit[1] is not None else _MISS_REFRESH_SECS
+        if hit and now - hit[0] < ttl and not (force and now - hit[0] >= _MISS_REFRESH_SECS):
             return hit[1]
     try:
         from ..core.database import SessionLocal
@@ -326,7 +329,7 @@ def verify_corex_token(
     kid = header.get("kid") or ""
     if keys is None or iss is None:
         material = _verification_material()
-        if material and kid not in material[1]:
+        if not material or kid not in material[1]:
             material = _verification_material(force=True)
         if not material:
             return None
@@ -368,11 +371,33 @@ def _pat_identity(db: Session, token: str) -> AgentIdentity | None:
     return ident if ok else None
 
 
+def _ensure_not_revoked(identity_ids: list[int], **kw: Any) -> None:
+    """Revocation markers the data planes enforce also stop an exchange, so a
+    revoked credential cannot be swapped for a fresh token with a newer
+    ``iat``. Fails closed when Valkey is configured but unreachable."""
+    from ..core.valkey_client import _get_client, _reset_client
+    from .agent_governance import credential_revoked
+
+    client = _get_client()
+    if client is None:
+        return
+    try:
+        revoked = credential_revoked(client, identity_ids, **kw)
+    except Exception as exc:
+        _reset_client()
+        raise TokenExchangeError(
+            "temporarily_unavailable", "credential revocation could not be checked", 503
+        ) from exc
+    if revoked:
+        raise TokenExchangeError("invalid_grant", "credential has been revoked")
+
+
 def _subject_of(db: Session, token: str) -> dict[str, Any]:
     """Claims-shaped description of the subject: ``sub``, optional ``cx_iid``,
     ``scope`` and an existing ``act`` chain."""
     ident = _pat_identity(db, token)
     if ident is not None:
+        _ensure_not_revoked([ident.id], pat_prefix=ident.pat_prefix)
         return {
             "sub": ident.subject or ident.name,
             "cx_iid": ident.id,
@@ -386,6 +411,8 @@ def _subject_of(db: Session, token: str) -> dict[str, Any]:
             out["cx_iid"] = prior["cx_iid"]
         if "act" in prior:
             out["act"] = prior["act"]
+        ids = [m.iid for m in parse_chain(out) if m.iid is not None]
+        _ensure_not_revoked(ids, jti=prior.get("jti"), token_iat=prior.get("iat"))
         return out
     from ..core.security import decode_access_token
     from ..core.valkey_client import is_token_revoked
@@ -420,6 +447,7 @@ def exchange(
         actor = _pat_identity(db, actor_token)
         if actor is None:
             raise TokenExchangeError("invalid_grant", "actor_token must be an agent PAT")
+        _ensure_not_revoked([actor.id], pat_prefix=actor.pat_prefix)
         chain.append(Member(sub=actor.subject or actor.name, iid=actor.id))
     elif chain[-1].iid is None:
         raise TokenExchangeError("invalid_request", "a user subject needs an actor_token")

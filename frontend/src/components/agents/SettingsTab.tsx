@@ -9,6 +9,7 @@ interface GovSettings {
   http_backend_ids: number[]
   anonymous: 'allow' | 'deny'
   wba_pending_fail_closed: boolean
+  revocation_fail_closed: boolean
   propagate_principal: boolean
   approval_ttl_secs: number
   approval_uses: number
@@ -58,6 +59,7 @@ export default function SettingsTab() {
         http_backend_ids: form.http_backend_ids,
         anonymous: form.anonymous,
         wba_pending_fail_closed: form.wba_pending_fail_closed,
+        revocation_fail_closed: form.revocation_fail_closed,
         propagate_principal: form.propagate_principal,
         approval_ttl_secs: form.approval_ttl_secs,
         approval_uses: form.approval_uses,
@@ -114,6 +116,10 @@ export default function SettingsTab() {
         <label className="flex items-center gap-2 text-sm">
           <input type="checkbox" checked={form.wba_pending_fail_closed} onChange={e => setForm({ ...form, wba_pending_fail_closed: e.target.checked })} />
           {t('pages:agentGovernance.settings.wbaFailClosed')}
+        </label>
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={form.revocation_fail_closed} onChange={e => setForm({ ...form, revocation_fail_closed: e.target.checked })} />
+          {t('pages:agentGovernance.settings.revocationFailClosed')}
         </label>
         <label className="flex items-center gap-2 text-sm">
           <input type="checkbox" checked={form.propagate_principal} onChange={e => setForm({ ...form, propagate_principal: e.target.checked })} />

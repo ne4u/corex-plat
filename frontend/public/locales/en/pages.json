@@ -5625,6 +5625,7 @@
       "anonymousDeny": "Deny (401)",
       "anonymousAllow": "Allow (other modules still apply)",
       "wbaFailClosed": "Deny Web Bot Auth requests while the key directory is still being fetched",
+      "revocationFailClosed": "Deny agent requests when credential revocation cannot be checked (Valkey unavailable)",
       "propagatePrincipal": "Send a signed X-Corex-Principal assertion to upstreams",
       "approvalsTitle": "Approvals",
       "approvalTtl": "Approval lifetime (seconds)",

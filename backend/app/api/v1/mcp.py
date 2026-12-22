@@ -146,11 +146,16 @@ def _write_identity_revocation(iid: int, pat_prefix: str | None = None) -> None:
     write_identity_revocation(client, iid, pat_prefix)
 
 
-def _apply_governance_fields(obj: McpIdentity, scopes: list[str] | None) -> None:
-    from ...services.agent_governance import normalize_scopes, normalize_wba
+def _apply_governance_fields(
+    db: Session, user: User, obj: McpIdentity, scopes: list[str] | None, held: list[str] | None = None
+) -> None:
+    from ...services.agent_governance import authorize_scope_grants, normalize_scopes, normalize_wba
 
     try:
-        obj.scopes = normalize_scopes(scopes)
+        requested = normalize_scopes(scopes)
+        if not (user.is_admin or user.role == "admin"):
+            requested = authorize_scope_grants(db, obj.team_id, requested, list(held or []))
+        obj.scopes = requested
         normalize_wba(obj)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -778,7 +783,7 @@ def create_identity(
         idp_external_id=i.idp_external_id,
         idp_user_info=i.idp_user_info,
     )
-    _apply_governance_fields(obj, i.scopes)
+    _apply_governance_fields(db, user, obj, i.scopes)
     db.add(obj)
     db.commit()
     db.refresh(obj)
@@ -800,11 +805,12 @@ def update_identity(
     if obj.team_id not in team_ids:
         raise HTTPException(status_code=403, detail="Not a member of this team")
     was_enabled = obj.enabled
+    held = list(obj.scopes or [])
     updates = i_in.model_dump(exclude_unset=True)
     scopes = updates.pop("scopes", None)
     for k, v in updates.items():
         setattr(obj, k, v)
-    _apply_governance_fields(obj, scopes if "scopes" in i_in.model_fields_set else obj.scopes)
+    _apply_governance_fields(db, user, obj, scopes if "scopes" in i_in.model_fields_set else held, held)
     db.commit()
     db.refresh(obj)
     # If identity was disabled, revoke all tokens in Valkey

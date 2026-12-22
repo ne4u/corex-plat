@@ -4106,6 +4106,7 @@
       "anonymousDeny": "Negar (401)",
       "anonymousAllow": "Permitir (os demais módulos continuam valendo)",
       "wbaFailClosed": "Negar requisições Web Bot Auth enquanto o diretório de chaves ainda está sendo obtido",
+      "revocationFailClosed": "Negar solicitações de agentes quando a revogação de credenciais não puder ser verificada (Valkey indisponível)",
       "propagatePrincipal": "Enviar uma asserção assinada X-Corex-Principal aos upstreams",
       "approvalsTitle": "Aprovações",
       "approvalTtl": "Validade da aprovação (segundos)",

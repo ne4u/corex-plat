@@ -170,6 +170,74 @@ def test_revoked_session_cannot_be_exchanged(client, db, monkeypatch):
     assert "revoked" in r.json()["error_description"]
 
 
+class _MarkerValkey:
+    def __init__(self):
+        self.data: dict[str, str] = {}
+        self.down = False
+
+    def set(self, key, value, ex=None):
+        self.data[key] = value
+
+    def mget(self, keys):
+        if self.down:
+            raise ConnectionError("valkey down")
+        return [self.data.get(k) for k in keys]
+
+
+def test_revoked_credentials_cannot_be_exchanged(client, db, monkeypatch):
+    from app.services.agent_governance import write_identity_revocation, write_jti_revocation
+
+    team = _team(db)
+    root, root_tok = _pat(db, team, "rroot", ["billing:*"], depth=2)
+    actor, actor_tok = _pat(db, team, "rhelper", ["billing:read"], depth=1)
+    _enable(client)
+    fake = _MarkerValkey()
+    monkeypatch.setattr("app.core.valkey_client._get_client", lambda: fake)
+    body = {"grant_type": GRANT, "subject_token": root_tok, "actor_token": actor_tok}
+    r = client.post("/api/v1/agents/token", data=body)
+    assert r.status_code == 200, r.text
+    issued = r.json()["access_token"]
+
+    fake.down = True
+    r = client.post("/api/v1/agents/token", data=body)
+    assert r.status_code == 503 and r.json()["error"] == "temporarily_unavailable"
+    fake.down = False
+
+    # A revoked delegation token cannot be re-exchanged for a fresh one.
+    write_jti_revocation(fake, _decode(client, issued)["jti"], 300)
+    r = client.post("/api/v1/agents/token", data={**body, "subject_token": issued})
+    assert r.status_code == 400 and "revoked" in r.json()["error_description"]
+
+    write_identity_revocation(fake, actor.id, actor.pat_prefix)
+    r = client.post("/api/v1/agents/token", data=body)
+    assert r.status_code == 400 and "revoked" in r.json()["error_description"]
+
+    write_identity_revocation(fake, root.id, root.pat_prefix)
+    r = client.post("/api/v1/agents/token", data={"grant_type": GRANT, "subject_token": root_tok})
+    assert r.status_code == 400 and "revoked" in r.json()["error_description"]
+
+
+def test_failed_key_load_is_retried_quickly(monkeypatch):
+    from app.core import database
+    from app.services import agent_tokens as at
+
+    clock = [1000.0]
+    monkeypatch.setattr(at.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(at, "_cache", {})
+    monkeypatch.setattr(database, "SessionLocal", lambda: (_ for _ in ()).throw(RuntimeError("db down")))
+    assert at._verification_material() is None
+
+    class _Db:
+        def close(self):
+            pass
+
+    monkeypatch.setattr(database, "SessionLocal", _Db)
+    monkeypatch.setattr(at, "issuer_url", lambda db: "iss")
+    monkeypatch.setattr(at, "_load_keys", lambda db: [{"kid": "k1", "public_jwk": {}}])
+    clock[0] += at._MISS_REFRESH_SECS + 1
+    assert at._verification_material() == ("iss", {"k1": {}})
+
+
 def test_unknown_kid_reloads_verification_keys(monkeypatch):
     from app.services import agent_tokens as at
 

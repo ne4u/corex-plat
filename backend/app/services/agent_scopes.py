@@ -221,6 +221,8 @@ def import_suggestions(db: Session, suggestions: list[dict[str, Any]], team_id: 
             db.flush()
             by_name[scope.name] = scope
             new_scopes.append(scope.name)
+        elif scope.team_id is not None and scope.team_id != team_id:
+            raise ValueError(f"scope {scope.name!r} belongs to another team and can only be bound for that team")
         db.add(
             ScopeBinding(
                 scope_id=scope.id,

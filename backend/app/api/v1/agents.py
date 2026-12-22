@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 
 from ...models.agent_governance import AgentBudget, AgentEvent, AgentScope, ApprovalRequest, ScopeBinding
 from ...models.api_armor import OpenApiSpec
-from ...models.mcp import AgentPolicy, McpServer
+from ...models.mcp import AgentIdentity, AgentPolicy, McpServer
 from ...models.models import User
 from ...schemas.agents import (
     AgentApprovalStatus,
@@ -119,6 +119,7 @@ def _settings_response(db: Session) -> AgentGovernanceSettingsResponse:
         http_backend_ids=http["governed_backend_ids"],
         anonymous=http["anonymous"],
         wba_pending_fail_closed=http["wba_pending_fail_closed"],
+        revocation_fail_closed=http["revocation_fail_closed"],
         propagate_principal=http["propagate_principal"],
         approval_ttl_secs=approval["ttl_secs"],
         approval_uses=approval["uses"],
@@ -131,7 +132,7 @@ def _settings_response(db: Session) -> AgentGovernanceSettingsResponse:
 
 
 @router.get("/settings", response_model=AgentGovernanceSettingsResponse)
-def get_governance_settings(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def get_governance_settings(db: Session = Depends(get_db), user: User = Depends(require_admin)):
     return _settings_response(db)
 
 
@@ -156,6 +157,7 @@ def update_governance_settings(
         "http_backend_ids": ("agent_governance_http_backends", lambda v: json.dumps(sorted(set(v)))),
         "anonymous": ("agent_governance_anonymous", str),
         "wba_pending_fail_closed": ("agent_governance_wba_pending_fail_closed", _flag),
+        "revocation_fail_closed": ("agent_governance_revocation_fail_closed", _flag),
         "propagate_principal": ("agent_governance_propagate_principal", _flag),
         "approval_ttl_secs": ("agent_approval_ttl_secs", str),
         "approval_uses": ("agent_approval_uses", str),
@@ -345,14 +347,29 @@ def update_scope(
     data = body.model_dump(exclude_unset=True)
     if "team_id" in data:
         _check_team(db, user, data["team_id"])
+    renamed: tuple[str, str] | None = None
     if data.get("name") and data["name"] != obj.name:
         name = _valid_scope_name(data["name"])
         if db.query(AgentScope).filter(AgentScope.name == name, AgentScope.id != sid).first():
             raise HTTPException(status_code=409, detail=f"Scope '{name}' already exists")
+        identities = db.query(AgentIdentity).all()
+        holders = [i.name for i in identities if name in (i.scopes or [])]
+        if holders:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Identities already hold '{name}' ({', '.join(sorted(holders)[:5])}); renaming would grant them this scope",
+            )
+        renamed = (obj.name, name)
+        data["name"] = name
     for k, v in data.items():
         if k == "name" and not v:
             continue
         setattr(obj, k, v)
+    if renamed:
+        old, new = renamed
+        for ident in identities:
+            if old in (ident.scopes or []):
+                ident.scopes = sorted({new if s == old else s for s in ident.scopes})
     db.commit()
     db.refresh(obj)
     _push(db)

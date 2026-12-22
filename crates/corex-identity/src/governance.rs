@@ -176,6 +176,10 @@ pub struct HttpGovernance {
     /// (503) on governed targets instead of passing as anonymous.
     #[serde(default = "default_true")]
     pub wba_pending_fail_closed: bool,
+    /// When the revocation lookup in Valkey fails, deny (503) instead of
+    /// trusting the credential until the next bundle apply.
+    #[serde(default = "default_true")]
+    pub revocation_fail_closed: bool,
     /// Inject a signed `X-Corex-Principal` header upstream.
     #[serde(default = "default_true")]
     pub propagate_principal: bool,
@@ -191,6 +195,7 @@ impl Default for HttpGovernance {
             governed_backend_ids: Vec::new(),
             governed_listener_ids: Vec::new(),
             wba_pending_fail_closed: true,
+            revocation_fail_closed: true,
             propagate_principal: true,
             anonymous: default_deny(),
         }

@@ -16,7 +16,7 @@ vi.mock('../../services/api', () => ({
   agents: {
     settings: {
       get: ok({
-        enabled: true, http_listener_ids: [1], http_backend_ids: [], anonymous: 'deny', wba_pending_fail_closed: true,
+        enabled: true, http_listener_ids: [1], http_backend_ids: [], anonymous: 'deny', wba_pending_fail_closed: true, revocation_fail_closed: true,
         propagate_principal: true, approval_ttl_secs: 900, approval_uses: 1, approval_webhook_url: null,
         approval_link_base_url: null, version: 'abc123', has_webhook_secret: false,
       }),

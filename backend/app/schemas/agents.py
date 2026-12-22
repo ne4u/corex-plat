@@ -161,6 +161,7 @@ class AgentGovernanceSettings(BaseModel):
     http_backend_ids: list[int] = Field(default_factory=list)
     anonymous: str = Field(default="deny", pattern="^(allow|deny)$")
     wba_pending_fail_closed: bool = True
+    revocation_fail_closed: bool = True
     propagate_principal: bool = True
     approval_ttl_secs: int = Field(default=900, ge=30, le=7 * 86400)
     approval_uses: int = Field(default=1, ge=1, le=100)

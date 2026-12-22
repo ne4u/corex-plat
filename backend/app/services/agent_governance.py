@@ -201,6 +201,7 @@ def http_settings(db: Session) -> dict[str, Any]:
         "governed_backend_ids": _json_ids(get_setting(db, "agent_governance_http_backends", "[]")),
         "governed_listener_ids": _json_ids(get_setting(db, "agent_governance_http_listeners", "[]")),
         "wba_pending_fail_closed": _truthy(get_setting(db, "agent_governance_wba_pending_fail_closed", "true")),
+        "revocation_fail_closed": _truthy(get_setting(db, "agent_governance_revocation_fail_closed", "true")),
         "propagate_principal": _truthy(get_setting(db, "agent_governance_propagate_principal", "true")),
         "anonymous": "allow"
         if str(get_setting(db, "agent_governance_anonymous", "deny")).lower() == "allow"
@@ -370,6 +371,33 @@ def normalize_scopes(values: list[str] | None) -> list[str]:
     return sorted(out)
 
 
+def authorize_scope_grants(db: Session, team_id: int, scopes: list[str], held: list[str]) -> list[str]:
+    """Scopes a non-admin may grant to an identity of ``team_id``.
+
+    Only the team's own catalog scopes can be granted; ``prefix*`` expands to
+    the team scopes it matches now, so it never picks up global or other
+    teams' scopes created later. ``*`` is refused. Scopes the identity already
+    holds (granted by an admin) may be kept.
+    """
+    owned = {name for (name,) in db.query(AgentScope.name).filter(AgentScope.team_id == team_id).all()}
+    out: set[str] = set()
+    for s in scopes:
+        if s in held:
+            out.add(s)
+        elif s == "*":
+            raise ValueError("only admins can grant every scope (*)")
+        elif s.endswith("*"):
+            matched = {n for n in owned if n.startswith(s[:-1])}
+            if not matched:
+                raise ValueError(f"scope {s!r} matches none of this team's scopes")
+            out |= matched
+        elif s in owned:
+            out.add(s)
+        else:
+            raise ValueError(f"scope {s!r} is not one of this team's scopes; ask an admin to grant it")
+    return sorted(out)
+
+
 def write_identity_revocation(client, iid: int, pat_prefix: str | None = None) -> None:
     """Revocation marker read by both planes (`corex_identity::revocation`).
 
@@ -382,6 +410,61 @@ def write_identity_revocation(client, iid: int, pat_prefix: str | None = None) -
     client.set(f"{REVOCATION_PREFIX}identity:{iid}", marker)
     client.set(f"{LEGACY_MCP_REVOCATION_PREFIX}identity:{iid}", marker)
     client.set(f"{LEGACY_REVOCATION_PREFIX}identity:{iid}", str(ts))
+
+
+def _marker_revokes(marker: str, token_iat: float | None, pat_prefix: str | None) -> bool:
+    """Mirror of ``corex_identity::revocation::marker_revokes``."""
+    try:
+        ts = float(marker)
+    except ValueError:
+        pass
+    else:
+        return token_iat is None or token_iat <= ts
+    try:
+        value = json.loads(marker)
+    except ValueError:
+        return True
+    if not isinstance(value, dict):
+        return True
+    if pat_prefix is not None:
+        return value.get("pat_prefix") == pat_prefix
+    try:
+        cutoff = float(value["ts"])
+    except (KeyError, TypeError, ValueError):
+        return True
+    return token_iat is None or token_iat <= cutoff
+
+
+def credential_revoked(
+    client,
+    identity_ids: list[int],
+    *,
+    pat_prefix: str | None = None,
+    jti: str | None = None,
+    token_iat: float | None = None,
+) -> bool:
+    """Mirror of ``corex_identity::revocation::is_revoked``: identity markers
+    for every identity (``pat_prefix`` applies to the first one only) plus the
+    token's ``jti``. Valkey errors propagate so callers can fail closed."""
+    ids = list(dict.fromkeys(identity_ids))
+    keys: list[str] = []
+    for iid in ids:
+        keys += [f"{REVOCATION_PREFIX}identity:{iid}", f"{LEGACY_MCP_REVOCATION_PREFIX}identity:{iid}"]
+    if jti:
+        keys += [f"{REVOCATION_PREFIX}jti:{jti}", f"{LEGACY_MCP_REVOCATION_PREFIX}jti:{jti}"]
+    if not keys:
+        return False
+    values = client.mget(keys)
+    id_markers = len(ids) * 2
+    for i, raw in enumerate(values):
+        if raw is None:
+            continue
+        if i >= id_markers:
+            return True
+        marker = raw.decode() if isinstance(raw, bytes) else str(raw)
+        if _marker_revokes(marker, token_iat, pat_prefix if i < 2 else None):
+            return True
+    return False
 
 
 def write_jti_revocation(client, jti: str, ttl_secs: int) -> None:

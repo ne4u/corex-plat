@@ -301,3 +301,88 @@ def test_settings_roundtrip_creates_issuer_key(client, db):
     assert http_settings(db)["governed_backend_ids"] == [1, 3]
     assert client.put("/api/v1/agents/settings", json={"approval_webhook_url": "ftp://x"}).status_code == 422
     assert client.put("/api/v1/agents/settings", json={"anonymous": "maybe"}).status_code == 422
+
+
+def _as_operator(db, team):
+    from app.api.deps import get_current_user, require_write
+    from app.main import app
+    from app.models.models import User, UserTeam
+
+    op = User(username="op", role="operator", is_admin=False, hashed_password="x")
+    db.add(op)
+    db.commit()
+    db.add(UserTeam(user_id=op.id, team_id=team.id))
+    db.commit()
+    app.dependency_overrides[get_current_user] = lambda: op
+    app.dependency_overrides[require_write] = lambda: op
+    return op
+
+
+def test_non_admin_scope_grants_stay_within_their_team(client, db):
+    from app.models.agent_governance import AgentScope
+    from app.models.mcp import AgentIdentity
+
+    mine, other = _team(db, "mine"), _team(db, "other")
+    db.add_all(
+        [
+            AgentScope(name="payments:refund", team_id=None),
+            AgentScope(name="m:read", team_id=mine.id),
+            AgentScope(name="m:write", team_id=mine.id),
+            AgentScope(name="o:read", team_id=other.id),
+        ]
+    )
+    held = AgentIdentity(team_id=mine.id, name="legacy", kind="pat", scopes=["payments:refund"], enabled=True)
+    db.add(held)
+    db.commit()
+    _as_operator(db, mine)
+
+    def create(scopes):
+        return client.post("/api/v1/mcp/identities", json={"team_id": mine.id, "name": "bot", "kind": "pat", "scopes": scopes})
+
+    for refused in (["*"], ["payments:refund"], ["o:read"], ["x:*"]):
+        assert create(refused).status_code == 422, refused
+    r = create(["m:*"])
+    assert r.status_code == 200, r.text
+    assert r.json()["scopes"] == ["m:read", "m:write"]
+
+    # An admin-granted scope can be kept, but not added back once dropped.
+    r = client.put(f"/api/v1/mcp/identities/{held.id}", json={"scopes": ["payments:refund", "m:read"]})
+    assert r.status_code == 200, r.text
+    assert r.json()["scopes"] == ["m:read", "payments:refund"]
+    assert client.put(f"/api/v1/mcp/identities/{held.id}", json={"scopes": ["m:read"]}).status_code == 200
+    assert client.put(f"/api/v1/mcp/identities/{held.id}", json={"scopes": ["payments:refund"]}).status_code == 422
+
+
+def test_scope_rename_moves_identity_grants(client, db):
+    from app.models.mcp import AgentIdentity
+
+    team = _team(db)
+    sid = client.post("/api/v1/agents/scopes", json={"name": "a:read", "team_id": team.id}).json()["id"]
+    holder = AgentIdentity(team_id=team.id, name="h", kind="pat", scopes=["a:read", "b:read"], enabled=True)
+    squatter = AgentIdentity(team_id=team.id, name="s", kind="pat", scopes=["c:read"], enabled=True)
+    db.add_all([holder, squatter])
+    db.commit()
+
+    assert client.put(f"/api/v1/agents/scopes/{sid}", json={"name": "c:read"}).status_code == 409
+    r = client.put(f"/api/v1/agents/scopes/{sid}", json={"name": "a:view"})
+    assert r.status_code == 200, r.text
+    db.refresh(holder)
+    assert holder.scopes == ["a:view", "b:read"]
+
+
+def test_binding_import_cannot_reuse_another_teams_scope(client, db):
+    from app.models.agent_governance import AgentScope, ScopeBinding
+
+    mine, other = _team(db, "mine"), _team(db, "other")
+    db.add(AgentScope(name="o:write", team_id=other.id))
+    db.commit()
+    rows = [{"scope": "o:write", "target_kind": "http", "methods": ["POST"], "path_pattern": "/v1/x"}]
+    r = client.post("/api/v1/agents/bindings/import", json={"team_id": mine.id, "suggestions": rows})
+    assert r.status_code == 422, r.text
+    assert db.query(ScopeBinding).count() == 0
+
+
+def test_governance_settings_are_admin_only(client, db):
+    assert client.get("/api/v1/agents/settings").json()["revocation_fail_closed"] is True
+    _as_operator(db, _team(db))
+    assert client.get("/api/v1/agents/settings").status_code == 403

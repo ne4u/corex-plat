@@ -4106,6 +4106,7 @@
       "anonymousDeny": "Verweigern (401)",
       "anonymousAllow": "Erlauben (andere Module greifen weiterhin)",
       "wbaFailClosed": "Web-Bot-Auth-Anfragen verweigern, solange das Schlüsselverzeichnis noch abgerufen wird",
+      "revocationFailClosed": "Agentenanfragen verweigern, wenn der Widerruf von Zugangsdaten nicht geprüft werden kann (Valkey nicht verfügbar)",
       "propagatePrincipal": "Signierte X-Corex-Principal-Assertion an Upstreams senden",
       "approvalsTitle": "Freigaben",
       "approvalTtl": "Gültigkeit einer Freigabe (Sekunden)",
