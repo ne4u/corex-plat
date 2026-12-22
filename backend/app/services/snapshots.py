@@ -22,7 +22,6 @@ from sqlalchemy.orm import Session
 
 from ..core.config import get_settings
 from ..core.database import Base
-from ..models.models import Setting
 from .backend_names import refuse_restored_name_clashes
 from .settings import set_setting
 
@@ -63,9 +62,11 @@ _SNAPSHOT_EXCLUDED = {
     "logic_events",
 }
 
-# Settings about the applies and their history. They stay as they are when an
-# older configuration comes back.
+# Settings that stay as they are when an older configuration comes back: the
+# state of the applies and their history, and the keys that sign agent tokens.
+# An old copy of the keys would trust a retired one again and drop the new one.
 _KEPT_SETTINGS = (
+    "agent_issuer_keys",
     "config_applied_generation",
     "last_applied_at",
     "max_snapshots",
@@ -297,6 +298,17 @@ def _clear_excluded_table_fks(db: Session) -> None:
                 db.execute(table.delete())
 
 
+def _keep_current_settings(db: Session, snapshot: dict[str, list[dict[str, Any]]]) -> None:
+    """Replace the ``_KEPT_SETTINGS`` in a loaded snapshot with those in the database."""
+    table = Base.metadata.tables["settings"]
+    current = db.execute(select(table).where(table.c.key.in_(_KEPT_SETTINGS))).mappings().all()
+    keys = {row["key"] for row in current}
+    rows = [row for row in snapshot.get("settings", []) if row["key"] not in keys]
+    # New IDs, because the snapshot may use the current ones for other settings.
+    first_id = max((row["id"] for row in rows), default=0) + 1
+    snapshot["settings"] = rows + [{**row, "id": i} for i, row in enumerate(current, first_id)]
+
+
 def load_config_snapshot(db: Session, path: str | None = None) -> None:
     """Restore configuration tables from a saved JSON snapshot."""
     path = path or _snapshot_path()
@@ -306,7 +318,7 @@ def load_config_snapshot(db: Session, path: str | None = None) -> None:
     with open(path) as f:
         snapshot = json.load(f)
 
-    kept = db.query(Setting.key, Setting.value).filter(Setting.key.in_(_KEPT_SETTINGS)).all()
+    _keep_current_settings(db, snapshot)
     sorted_tables = list(Base.metadata.sorted_tables)
     # Clear FK references from excluded (runtime) tables to config tables that
     # are about to be deleted. Without this, PostgreSQL raises a FK violation
@@ -341,8 +353,6 @@ def load_config_snapshot(db: Session, path: str | None = None) -> None:
     refuse_restored_name_clashes(db)
     db.commit()
     _reset_sequences(db, snapshot)
-    for key, value in kept:
-        set_setting(db, key, value)
     if "verified_bots" not in snapshot:
         # Snapshot predates verified bots: restore the shipped core pack
         # (disabled) instead of leaving the catalog empty.

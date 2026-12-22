@@ -10,11 +10,11 @@ import pytest
 from app.core.config import get_settings
 from app.core.database import Base
 from app.models.agent_governance import AgentEvent, ApprovalRequest
-from app.models.auth import User, UserPreference
+from app.models.auth import Setting, User, UserPreference
 from app.models.business_logic import LogicEvent
 from app.models.mcp import Team, UserTeam
 from app.models.models import AuditEvent, Backend, ConfigSnapshot
-from app.services import angie, backup, policy_agent, snapshots
+from app.services import agent_tokens, angie, backup, policy_agent, snapshots
 from app.services.settings import get_setting, set_setting
 from tests.factories import make_backend
 
@@ -130,6 +130,49 @@ def test_a_failed_rollback_does_not_forget_the_last_apply(db, apply, monkeypatch
             angie.rollback_to_snapshot(db, _id(db, "one"))
 
     assert state() == before
+
+
+@pytest.mark.parametrize("restore", ["rollback", "revert"])
+def test_a_retired_signing_key_does_not_come_back(db, apply, monkeypatch, restore):
+    """It may have leaked. The new key was no longer published either, so agent
+    tokens signed with it stopped working."""
+    retired = agent_tokens.ensure_issuer_key(db)["kid"]
+    apply("one")
+    new = agent_tokens.rotate_issuer_key(db)["kid"]
+    # Other processes can use the keys as soon as the old configuration is saved.
+    seen = []
+    monkeypatch.setattr(snapshots, "_reset_sequences",
+                        lambda db, _: seen.append(agent_tokens.ensure_issuer_key(db)["kid"]))
+
+    if restore == "rollback":
+        angie.rollback_to_snapshot(db, _id(db, "one"))
+    else:
+        angie.revert_to_applied_config(db)
+
+    assert seen == [new]
+    assert agent_tokens.ensure_issuer_key(db)["kid"] == new
+    # Tokens from just before the rotation stay valid until they expire.
+    assert [k["kid"] for k in agent_tokens.public_jwks(db)["keys"]] == [new, retired]
+
+
+def test_kept_settings_do_not_take_the_place_of_others(db, apply):
+    """The snapshot can use the ID that a kept setting has now."""
+    set_setting(db, "crowdsec_enabled", "true")
+    apply("one")
+    agent_tokens.ensure_issuer_key(db)
+    kept_id = db.query(Setting.id).filter(Setting.key == "agent_issuer_keys").scalar()
+    path = Path(db.get(ConfigSnapshot, _id(db, "one")).snapshot_path)
+    content = json.loads(path.read_text())
+    next(r for r in content["settings"] if r["key"] == "crowdsec_enabled")["id"] = kept_id
+    path.write_text(json.dumps(content))
+    key = agent_tokens.ensure_issuer_key(db)["kid"]
+
+    angie.rollback_to_snapshot(db, _id(db, "one"))
+
+    assert get_setting(db, "crowdsec_enabled") == "true"
+    assert agent_tokens.ensure_issuer_key(db)["kid"] == key
+    set_setting(db, "a new setting", "x")
+    assert db.query(Setting.id).distinct().count() == db.query(Setting).count()
 
 
 def test_a_pruned_snapshot_is_not_restored(db, apply):
