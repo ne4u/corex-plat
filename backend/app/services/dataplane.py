@@ -34,12 +34,12 @@ def _client(
     overrides take precedence; otherwise the global settings are used.
     """
     verify = getattr(settings, "REMOTE_NODE_API_CA_BUNDLE", None)
+    user = user or settings.REMOTE_NODE_API_USER or ""
+    password = (password if password is not None else settings.REMOTE_NODE_API_PASSWORD) or ""
     return httpx.Client(
         base_url=base_url or settings.REMOTE_NODE_API_URL,
-        auth=(
-            user or settings.REMOTE_NODE_API_USER or None,
-            password if password is not None else settings.REMOTE_NODE_API_PASSWORD,
-        ),
+        # The receiver asks for no login if it has neither. httpx takes no None.
+        auth=(user, password) if user or password else None,
         timeout=30.0,
         verify=verify if verify else False,
     )
@@ -84,6 +84,19 @@ def get_stats(
         return []
 
 
+def _refusal(e: httpx.HTTPStatusError, what: str) -> dict[str, Any]:
+    """The receiver's own words. `rejected`: the node still runs its old config."""
+    try:
+        body = e.response.json()
+        detail = ": ".join(filter(None, [body["message"], body.get("output")]))
+    except Exception:
+        return {"status": "error", "message": f"{what}: {e.response.text or e}"}
+    result = {"status": "error", "message": f"{what}: {detail}"}
+    if body.get("rejected"):
+        result["rejected"] = True
+    return result
+
+
 def push_config(
     config_text: str,
     base_url: str | None = None,
@@ -117,12 +130,7 @@ def push_config(
                 "response": body,
             }
     except httpx.HTTPStatusError as e:
-        detail = ""
-        try:
-            detail = e.response.text
-        except Exception:
-            pass
-        return {"status": "error", "message": f"Remote node error: {detail or str(e)}"}
+        return _refusal(e, "Remote node error")
     except Exception as e:
         return {"status": "error", "message": f"Remote node error: {str(e)}"}
 
@@ -188,6 +196,11 @@ def reload_remote(
                     body = r.json()
                 except Exception:
                     body = r.text
-            return {"status": "ok", "message": "Remote node reloaded", "response": body}
+            result = {"status": "ok", "message": "Remote node reloaded", "response": body}
+            if isinstance(body, dict) and body.get("notice"):
+                result["notice"] = body["notice"]
+            return result
+    except httpx.HTTPStatusError as e:
+        return _refusal(e, "Remote node reload failed")
     except Exception as e:
         return {"status": "error", "message": f"Remote node reload failed: {str(e)}"}

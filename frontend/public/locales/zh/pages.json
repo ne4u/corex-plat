@@ -1119,7 +1119,7 @@
     "noServers": "未配置后端服务器。",
     "imageConversion": {
       "title": "图片转换 (WebP)",
-      "description": "实时将 JPEG/PNG/GIF 转换为 WebP。",
+      "description": "实时将 JPEG/PNG 转换为 WebP。",
       "quality": "质量 (0-100)",
       "qualityHelp": "WebP 编码质量 (0-100)。100 = 最佳，0 = 最小。",
       "maxDimension": "最大尺寸 (像素)",

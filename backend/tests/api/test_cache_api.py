@@ -171,9 +171,8 @@ def test_clear_backend_cache(client, db, monkeypatch):
 
 
 def test_clear_backend_cache_uses_zone_name(db, monkeypatch):
-    """clear_backend_cache must purge the backend's proxy_cache zone —
-    ``cache_<sanitized name>`` (the same convention the angie.py cache
-    emitter uses), not the raw backend name."""
+    """clear_backend_cache must purge the path the angie.py cache emitter
+    uses, ``cache_<_safe_name(name)>``, not the raw backend name."""
     from app.services import cache as cache_service
 
     backend = make_backend(db, name="api.example.com")
@@ -191,7 +190,7 @@ def test_clear_backend_cache_uses_zone_name(db, monkeypatch):
     result = cache_service.clear_backend_cache(db, backend.id)
     assert result["disk_cleared"] is True
     assert len(captured) == 1
-    assert captured[0] == "cache_api_example_com"
+    assert captured[0] == "cache_api.example.com"
 
 
 def test_clear_backend_cache_memory_purges_zone(db, monkeypatch):

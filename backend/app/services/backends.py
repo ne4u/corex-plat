@@ -13,6 +13,7 @@ from ..schemas.backends import (
     ServerUpdate,
 )
 from .advanced_fields import validate_backend_advanced_write, validate_server_advanced_write
+from .backend_names import validate_backend_name
 from .sticky_affinity import validate_sticky_affinity
 from .upstream_tls import validate_legacy_server_tls_write, validate_upstream_tls_profile
 
@@ -49,6 +50,7 @@ def create_backend(db: Session, b_in: BackendCreate):
     backend_data = b_in.model_dump(exclude={"servers"})
     validate_backend_advanced_write(backend_data)
     _validate_backend(db, backend_data)
+    validate_backend_name(db, backend_data["name"])
     backend_protocol = backend_data.get("protocol") or "http"
     for server in servers:
         server_data = server.model_dump()
@@ -73,7 +75,12 @@ def update_backend(db: Session, bid: int, b_in: BackendUpdate):
     data = b_in.model_dump(exclude_unset=True, exclude={"servers"})
     current = {k: getattr(b, k, None) for k in BackendBase.model_fields.keys()}
     validate_backend_advanced_write(data, current)
-    _validate_backend(db, {**current, **data})
+    merged = {**current, **data}
+    _validate_backend(db, merged)
+    # Only when the upstream changes: a backend that already clashes with
+    # another one must stay editable.
+    if (merged["name"], merged["protocol"]) != (b.name, b.protocol):
+        validate_backend_name(db, merged["name"], backend_id=b.id)
     for k, v in data.items():
         setattr(b, k, v)
     db.commit()

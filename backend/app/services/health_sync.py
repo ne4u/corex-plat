@@ -5,9 +5,10 @@ rotation at runtime via ``peer-down`` / ``peer-up`` CONTROL ops without
 rewriting ``angie.conf`` or reloading Angie, and must NOT carry config-level
 ``down``, which xngin treats as administratively down and refuses to lift.
 The applied bundle marks those checks with an ``upstream`` target. Every
-other probed upstream (TCP ``stream{}`` backends, and HTTP backends xngin
+other probed upstream (everything in ``stream{}``, and HTTP backends xngin
 cannot control, such as ``service=`` discovery) still gets ``down`` patched
-here, followed by a reload.
+here, followed by a reload. A backend used by both an HTTP and a TCP listener
+has one upstream of each kind, with the same name.
 """
 
 from __future__ import annotations
@@ -44,6 +45,7 @@ _thread: threading.Thread | None = None
 _reload_pending = False
 
 _UPSTREAM_START = re.compile(r"(?m)^(?P<indent>[ \t]*)upstream\s+(?P<name>\S+)\s*\{")
+_STREAM_START = re.compile(r"(?m)^stream\s*\{")
 
 
 def _server_tokens(line: str) -> tuple[str, list[str], str] | None:
@@ -151,12 +153,26 @@ def _peer_controlled(check: dict[str, Any]) -> bool:
     return bool(check.get("upstream"))
 
 
+def _stream_offset(config: str) -> int:
+    """Where ``stream{}`` starts. The generator emits it after ``http{}``."""
+    match = _STREAM_START.search(config)
+    return match.start() if match else len(config)
+
+
+def _needs_down_flags(config: str, checks: list[dict[str, Any]]) -> bool:
+    """True when a probed upstream is outside xngin's runtime control."""
+    if any(not _peer_controlled(check) for check in checks):
+        return True
+    probed = {_safe_name(str(check.get("backend") or "")) for check in checks}
+    return any(name in probed for name, _, _ in _upstream_spans(config[_stream_offset(config):]))
+
+
 def apply_health_down_flags(config: str, checks: list[dict[str, Any]], down_keys: set[str]) -> str:
     """Return ``config`` with probed servers' ``down`` flags matching ``down_keys``.
 
-    Upstreams whose checks carry an ``upstream`` peer-control target use
-    xngin ``peer-down``/``peer-up`` at runtime, so their config-level
-    ``down`` flags are always cleared (never set).
+    ``http{}`` upstreams whose checks carry an ``upstream`` peer-control
+    target use xngin ``peer-down``/``peer-up`` at runtime, so their
+    config-level ``down`` flags are always cleared (never set).
     ``checks`` must be the applied policy-agent health_checks, not pending
     database rows. Probe keys are ``backend/server_name`` from that bundle.
     """
@@ -168,12 +184,13 @@ def apply_health_down_flags(config: str, checks: list[dict[str, Any]], down_keys
         by_upstream.setdefault(_safe_name(backend), []).append(check)
     pieces: list[str] = []
     cursor = 0
+    stream_offset = _stream_offset(config)
     for name, start, end in _upstream_spans(config):
         pieces.append(config[cursor:start])
         block = config[start:end]
         upstream_checks = by_upstream.get(name)
         if upstream_checks:
-            peer_controlled = any(_peer_controlled(check) for check in upstream_checks)
+            peer_controlled = start < stream_offset and any(_peer_controlled(check) for check in upstream_checks)
             effective_down = set() if peer_controlled else down_keys
             block = _patch_upstream_block(block, upstream_checks, effective_down)
         pieces.append(block)
@@ -228,7 +245,7 @@ def sync_health_down_flags(db: Session) -> bool:
         preview = _read_applied_config()
         if not preview:
             return False
-        if all(_peer_controlled(check) for check in checks) and " down;" not in preview:
+        if " down;" not in preview and not _needs_down_flags(preview, checks):
             return False
 
     snapshot = _agent_health_snapshot()
@@ -268,6 +285,10 @@ def sync_health_down_flags(db: Session) -> bool:
             changed = True
         else:
             logger.warning("Health-driven Angie reload failed: %s", result.get("message"))
+            if result.get("rejected"):
+                # Angie would reject the same config every time. The next one
+                # it accepts has these flags too.
+                _reload_pending = False
     return changed
 
 

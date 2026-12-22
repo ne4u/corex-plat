@@ -3,11 +3,11 @@
 import json
 
 import pytest
-from app.models.proxy import Certificate
+from app.models.proxy import BackendRule, Certificate
 from app.models.routing import RateLimit
 from app.services import angie, policy_agent
 from app.services.upstream_tls import collapse_legacy_server_tls
-from tests.factories import make_backend, make_fcgi_app, make_listener, make_server
+from tests.factories import make_backend, make_cache_config, make_fcgi_app, make_listener, make_server
 
 
 def _server_line(block: str, address: str) -> str:
@@ -183,7 +183,7 @@ def test_sticky_learn_mode_emitted(db):
     out = angie.generate_upstream(backend)
 
     assert (
-        "sticky learn zone=sticky_learn_be_sticky:2m "
+        "sticky learn zone=0cx_sticky_sticky_learn_be:2m "
         "create=$upstream_cookie_session create=$upstream_cookie_fallback "
         "lookup=$cookie_session lookup=$arg_session header norefresh timeout=30m;"
     ) in out
@@ -449,3 +449,73 @@ def test_http_upstreams_emit_upstream_control_and_skip_static_down(db, monkeypat
     assert checks["web-app"]["port"] == 8081
     assert checks["pg_tcp"]["upstream"] is None
     assert checks["pg_tcp"]["peer"] is None
+
+
+@pytest.mark.parametrize("http_listener", [False, True])
+def test_tcp_listener_can_use_an_http_backend(db, http_listener):
+    """The backend gets an http{} and a stream{} upstream. They keep one name,
+    but not one zone (`[emerg] the shared memory zone "pool" is already declared`)."""
+    backend = make_backend(db, name="pool")
+    make_server(db, backend.id)
+    make_listener(db, backend=backend, name="tcp_in", protocol="tcp", mode="tcp", bind_port=5432)
+    if http_listener:
+        make_listener(db, backend=backend, name="web_in", bind_port=80)
+    db.flush()
+
+    http, stream = angie.generate_config(db).split("\nstream {", 1)
+
+    assert "upstream pool {" in http and "zone pool 1m;" in http
+    assert "upstream pool {" in stream and "zone 0cx_stream_pool 1m;" in stream
+    assert "zone pool " not in stream
+    assert "proxy_pass  pool;" in stream
+    assert ("proxy_pass  http://pool;" in http) is http_listener
+
+
+@pytest.mark.parametrize("via_rule", [False, True])
+def test_http_listener_can_use_a_tcp_backend(db, monkeypatch, via_rule):
+    """TCP backends had no http{} upstream (`[emerg] host not found in upstream`)."""
+    monkeypatch.setattr(angie, "_agent_down_servers", lambda: {"pool/origin"})
+    pool = make_backend(db, name="pool", protocol="tcp", mode="tcp")
+    make_server(db, pool.id, name="origin")
+    make_cache_config(db, pool.id, haproxy_enabled=True)  # left over from its time as an HTTP backend
+    site = make_backend(db, name="site")
+    listener = make_listener(db, backend=site if via_rule else pool, name="web_in", bind_port=80)
+    if via_rule:
+        db.add(BackendRule(listener_id=listener.id, backend_id=pool.id, name="to-pool", value="/pool"))
+    db.flush()
+
+    cfg = angie.generate_config(db)
+
+    assert "proxy_pass  http://pool;" in cfg
+    assert cfg.count("upstream pool {") == 1
+    upstream = cfg.split("upstream pool {", 1)[1].split("}", 1)[0]
+    assert "zone pool 1m;" in upstream
+    # xngin does not control TCP backends at runtime, so probes set `down`.
+    assert " down;" in upstream
+    assert "pool" not in angie.peer_control_upstreams(db)
+    assert "cache_pool" not in cfg
+
+
+@pytest.mark.parametrize("listener_on, rule_on", [(False, True), (True, False)])
+def test_unused_tcp_backend_has_no_http_upstream(db, listener_on, rule_on):
+    pool = make_backend(db, name="pool", protocol="tcp", mode="tcp")
+    make_server(db, pool.id)
+    listener = make_listener(db, name="web_in", bind_port=80, enabled=listener_on)
+    db.add(BackendRule(listener_id=listener.id, backend_id=pool.id, name="to-pool", value="/pool", enabled=rule_on))
+    db.flush()
+
+    assert "upstream pool {" not in angie.generate_config(db)
+
+
+def test_listener_with_mode_http_and_protocol_tcp_is_tcp_only(db):
+    """In both sections, Angie could not bind the port (`Address already in use`)."""
+    pool = make_backend(db, name="pool", protocol="tcp", mode="tcp")
+    make_server(db, pool.id)
+    make_listener(db, backend=pool, name="odd", protocol="tcp", mode="http", bind_port=5432)
+    db.flush()
+
+    http, stream = angie.generate_config(db).split("\nstream {", 1)
+
+    assert ":5432" not in http
+    assert "upstream pool {" not in http
+    assert "listen  0.0.0.0:5432" in stream

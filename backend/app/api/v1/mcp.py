@@ -99,6 +99,7 @@ from ...schemas.mcp import (
     UserTeamResponse,
 )
 from ...services.agent_scopes import parse_policy_expression
+from ...services.listener_validation import validate_mcp_upstream_port
 from ...services.mcp_auth0 import sync_auth0_identities
 from ...services.mcp_config import write_config_bundle
 from ...services.mcp_policies import (
@@ -620,8 +621,11 @@ def update_server(
         existing = db.query(McpServer).filter(McpServer.namespace == ns, McpServer.id != sid).first()
         if existing:
             raise HTTPException(status_code=409, detail="Namespace already in use")
+    enabling = data.get("enabled") and not obj.enabled
     for k, v in data.items():
         setattr(obj, k, v)
+    if enabling:
+        _check_replica_port(db)
     db.commit()
     db.refresh(obj)
 
@@ -659,6 +663,16 @@ def delete_server(
 
 
 # ==================== Server Replicas ====================
+
+
+def _check_replica_port(db: Session) -> None:
+    """400 if a listener has the port Angie needs for servers with replicas."""
+    db.flush()
+    try:
+        validate_mcp_upstream_port(db)
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @router.get("/servers/{sid}/replicas", response_model=list[McpServerReplicaResponse])
@@ -699,6 +713,8 @@ def create_replica(
         verify_tls=r.verify_tls,
     )
     db.add(obj)
+    if r.enabled:
+        _check_replica_port(db)
     db.commit()
     db.refresh(obj)
     try:
@@ -729,13 +745,16 @@ def update_replica(
     if not obj or obj.server_id != sid:
         raise HTTPException(status_code=404, detail="Replica not found")
     data = r_in.model_dump(exclude_unset=True)
+    enabling = data.get("enabled") and not obj.enabled
     if data.get("url") is not None:
         _validate_replica_url(server.url, data["url"])
-    elif data.get("enabled") and not obj.enabled:
+    elif enabling:
         # the server URL may have changed while the replica was disabled
         _validate_replica_url(server.url, obj.url)
     for k, v in data.items():
         setattr(obj, k, v)
+    if enabling:
+        _check_replica_port(db)
     db.commit()
     db.refresh(obj)
     try:

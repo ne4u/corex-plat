@@ -17,11 +17,13 @@ import os
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import DateTime, Table, text
+from sqlalchemy import DateTime, Table, select, text
 from sqlalchemy.orm import Session
 
 from ..core.config import get_settings
 from ..core.database import Base
+from .backend_names import refuse_restored_name_clashes
+from .settings import set_setting
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -29,8 +31,11 @@ settings = get_settings()
 # Runtime/observational tables — never part of a config snapshot.
 _SNAPSHOT_EXCLUDED = {
     "users",
+    "user_preferences",
     "audit_events",
     "tasks",
+    # The history itself: restoring an old one would delete all newer entries.
+    "config_snapshots",
     "metric_snapshots",
     "waf_metrics",
     "waf_rule_versions",
@@ -51,7 +56,22 @@ _SNAPSHOT_EXCLUDED = {
     "api_anomalies",
     # MCP Gateway observational data (not configuration)
     "mcp_events",
+    # Logs of agent governance and business logic rules
+    "agent_events",
+    "approval_requests",
+    "logic_events",
 }
+
+# Settings that stay as they are when an older configuration comes back: the
+# state of the applies and their history, and the keys that sign agent tokens.
+# An old copy of the keys would trust a retired one again and drop the new one.
+_KEPT_SETTINGS = (
+    "agent_issuer_keys",
+    "config_applied_generation",
+    "last_applied_at",
+    "max_snapshots",
+    "policy_agent_bundle_version",
+)
 
 
 def _snapshot_path() -> str:
@@ -124,10 +144,18 @@ def _prune_snapshots(db: Session) -> None:
 
 
 def _build_snapshot_diff(configs: dict[str, str], previous: dict[str, str]) -> str:
-    """Build a combined unified diff for all generated artifacts."""
+    """Build a combined unified diff for all generated artifacts.
+
+    Every user can read the history, so credentials are masked, as in the
+    preview and the diff of unapplied changes.
+    """
+    from .policy_agent import redact_bundle_text
+
     parts: list[str] = []
     for label, current in configs.items():
         old = previous.get(label) or ""
+        if label == "policy-agent.json":
+            old, current = redact_bundle_text(old), redact_bundle_text(current)
         diff = "\n".join(
             difflib.unified_diff(
                 old.splitlines(),
@@ -179,9 +207,7 @@ def save_config_snapshot(
     # Record the timestamp of this apply as the "last applied" marker.
     # The audit log uses this (not snapshot_id FKs) to determine which
     # events are pending vs applied — see audit_events.py.
-    from .settings import set_setting as _set_setting
-
-    _set_setting(db, "last_applied_at", (record.created_at or datetime.now(UTC)).isoformat())
+    set_setting(db, "last_applied_at", (record.created_at or datetime.now(UTC)).isoformat())
 
     try:
         _prune_snapshots(db)
@@ -189,6 +215,19 @@ def save_config_snapshot(
         logger.warning("Snapshot pruning failed (non-fatal): %s", e)
         db.rollback()
     return record
+
+
+def discard_config_snapshot(db: Session, snapshot_id: int | None) -> None:
+    """Remove the snapshot of an apply that Angie rejected."""
+    from ..models.models import ConfigSnapshot
+
+    record = db.get(ConfigSnapshot, snapshot_id) if snapshot_id else None
+    if record is None:
+        return
+    if record.snapshot_path and os.path.exists(record.snapshot_path):
+        os.remove(record.snapshot_path)
+    db.delete(record)
+    db.commit()
 
 
 def _parse_value(value: Any, col: Any) -> Any:
@@ -267,6 +306,33 @@ def _clear_excluded_table_fks(db: Session) -> None:
                 db.execute(table.delete())
 
 
+def _keep_current_settings(db: Session, snapshot: dict[str, list[dict[str, Any]]]) -> None:
+    """Replace the ``_KEPT_SETTINGS`` in a loaded snapshot with those in the database."""
+    table = Base.metadata.tables["settings"]
+    current = db.execute(select(table).where(table.c.key.in_(_KEPT_SETTINGS))).mappings().all()
+    keys = {row["key"] for row in current}
+    rows = [row for row in snapshot.get("settings", []) if row["key"] not in keys]
+    # New IDs, because the snapshot may use the current ones for other settings.
+    first_id = max((row["id"] for row in rows), default=0) + 1
+    snapshot["settings"] = rows + [{**row, "id": i} for i, row in enumerate(current, first_id)]
+
+
+def _keep_current_agent_tokens(db: Session, snapshot: dict[str, list[dict[str, Any]]]) -> None:
+    """Give the agents in a loaded snapshot the access tokens they have now.
+
+    A token that was replaced may have leaked, so it must not work again. An
+    agent that was deleted since comes back without a token.
+    """
+    table = Base.metadata.tables["agent_identities"]
+    # Another agent can have the ID by now, but not the same creation time.
+    current = {(row["id"], row["created_at"]): row for row in db.execute(select(table)).mappings()}
+    for row in snapshot.get(table.name, []):
+        created_at = _parse_value(row.get("created_at"), table.c.created_at)
+        now = current.get((row["id"], created_at), {})
+        for col in ("pat_hash", "pat_prefix"):
+            row[col] = now.get(col)
+
+
 def load_config_snapshot(db: Session, path: str | None = None) -> None:
     """Restore configuration tables from a saved JSON snapshot."""
     path = path or _snapshot_path()
@@ -276,6 +342,8 @@ def load_config_snapshot(db: Session, path: str | None = None) -> None:
     with open(path) as f:
         snapshot = json.load(f)
 
+    _keep_current_settings(db, snapshot)
+    _keep_current_agent_tokens(db, snapshot)
     sorted_tables = list(Base.metadata.sorted_tables)
     # Clear FK references from excluded (runtime) tables to config tables that
     # are about to be deleted. Without this, PostgreSQL raises a FK violation
@@ -298,9 +366,16 @@ def load_config_snapshot(db: Session, path: str | None = None) -> None:
         for row in rows:
             cleaned = {col.name: _parse_value(row.get(col.name), col) for col in table.columns if col.name in row}
             cleaned_rows.append(cleaned)
+        # A user or script that was deleted since does not come back, so rows
+        # that belong to it cannot either.
+        for fk in table.foreign_keys:
+            if fk.column.table.name in _SNAPSHOT_EXCLUDED:
+                parents = {None, *db.scalars(select(fk.column))}
+                cleaned_rows = [row for row in cleaned_rows if row.get(fk.parent.name) in parents]
         if cleaned_rows:
             db.execute(table.insert(), cleaned_rows)
 
+    refuse_restored_name_clashes(db)
     db.commit()
     _reset_sequences(db, snapshot)
     if "verified_bots" not in snapshot:

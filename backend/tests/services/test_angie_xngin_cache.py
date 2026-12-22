@@ -12,8 +12,8 @@ def test_http_emits_verdict_cache_zone_and_shared_bans(db):
 
     cfg = angie.generate_config(db)
 
-    assert "xngin_cache_zone  policy_verdicts:8m;" in cfg
-    assert "xngin_ip_bans     shared:xngin_bans:1m;" in cfg
-    assert "xngin_ja4_bans    shared:xngin_bans:1m;" in cfg
+    assert "xngin_cache_zone  0cx_policy_verdicts:8m;" in cfg
+    assert "xngin_ip_bans     shared:0cx_xngin_bans:1m;" in cfg
+    assert "xngin_ja4_bans    shared:0cx_xngin_bans:1m;" in cfg
     assert "xngin_cache_key  $binary_remote_addr;" in cfg
     assert "xngin_agent_group policy" in cfg

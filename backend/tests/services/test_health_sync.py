@@ -377,3 +377,29 @@ def test_config_status_ignores_runtime_down_flag_drift(db, tmp_path, monkeypatch
     diff = config_svc.get_config_diff(db)
     assert diff["unapplied"] is False
     assert " down" not in diff["diff"]
+
+
+@pytest.mark.parametrize("up", [True, False])
+def test_sync_covers_an_http_backend_behind_a_tcp_listener(db, tmp_path, monkeypatch, up):
+    """xngin takes servers out of the http{} upstream at runtime. It cannot
+    reach the stream{} upstream of the same backend, which needs `down`."""
+    backend = make_backend(db, name="pool")
+    make_server(db, backend.id, name="origin", address="10.1.1.16", port=8080)
+    make_listener(db, backend=backend, name="web_in", bind_port=80)
+    make_listener(db, backend=backend, name="tcp_in", protocol="tcp", mode="tcp", bind_port=5432)
+    db.flush()
+    cfg = _isolate_angie_paths(tmp_path, monkeypatch)
+    monkeypatch.setattr(angie, "_agent_health_snapshot", lambda: {"pool/origin": {"up": not up}})
+    angie._HEALTH_CACHE.update(ts=0.0, down=set())
+    _write_applied(cfg, angie.generate_config(db))
+    _write_applied_bundle(db, tmp_path)
+    monkeypatch.setattr(health_sync, "validate_config_text", lambda text: (True, "ok"))
+    monkeypatch.setattr(health_sync, "reload_angie", lambda reload_agent=True: {"status": "ok"})
+    monkeypatch.setattr(health_sync, "_agent_health_snapshot", lambda: {"pool/origin": {"up": up}})
+
+    assert health_sync.sync_health_down_flags(db) is True
+    http, stream = cfg.read_text().split("\nstream {", 1)
+    assert " down;" not in http
+    assert (" down;" in stream) is not up
+    # Nothing left to do on the next pass.
+    assert health_sync.sync_health_down_flags(db) is False

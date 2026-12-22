@@ -774,6 +774,17 @@ def redact_bundle_text(text: str) -> str:
     return json.dumps(data, indent=2, sort_keys=True) + "\n"
 
 
+_BUNDLE_SECRET_LINE_RE = re.compile(
+    rf'^([-+ ] *"(?:{"|".join(sorted(BUNDLE_SECRET_KEYS))})": )"(?:[^"\\]|\\.)+"', re.MULTILINE)
+
+
+def redact_bundle_diff(diff: str) -> str:
+    """Mask the credentials in a unified diff of bundles, which has one JSON
+    member per line. Older entries of the snapshot history contain them."""
+    diff = _BUNDLE_SECRET_LINE_RE.sub(rf'\1"{BUNDLE_REDACTED}"', diff)
+    return _URL_USERINFO_RE.sub(r"\1" + BUNDLE_REDACTED + "@", diff)
+
+
 def generate_bundle(db: Session, version: int | None = None) -> str:
     """Render the full bundle JSON (pretty-printed for config diffing).
 

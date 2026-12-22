@@ -544,3 +544,72 @@ def test_reorder_backend_rules_renumbers_from_one_per_listener(client, db):
     # Uninvolved listeners keep their priorities untouched.
     l2_rules = client.get("/api/v1/backend-rules", params={"listener_id": l2.id}).json()
     assert [(r["id"], r["priority"]) for r in l2_rules] == [(r_other["id"], 5)]
+
+
+def _named(name, protocol="http"):
+    return {"name": name, "protocol": protocol, "servers": [{"name": "s", "address": "10.0.0.1", "port": 80}]}
+
+
+@pytest.mark.parametrize("existing, new, protocol, message", [
+    ("a b", "a_b", "http", "'a_b' and 'a b' both become Angie upstream \"a_b\""),
+    ("a_b", "a/b", "http", "both become Angie upstream"),
+    ("1app", "_1app", "http", "both become Angie upstream"),
+    ("Web", "web", "http", "differ only in case"),
+    # A TCP listener puts an http backend in stream{} too, so protocols don't keep names apart.
+    ("a b", "a_b", "tcp", "both become Angie upstream"),
+    ("Web", "web", "tcp", "differ only in case"),
+    ("web", "web", "http", "a backend named 'web' already exists"),
+    ("web", "xngin_stats", "http", "reserved by Angie"),
+    ("web", "xngin_peer_marks", "tcp", "reserved by Angie"),
+    ("web", "angie_http_server_status_zone_http_in", "http", "reserved by Angie"),
+    ("web", "angie_stream_status_zone_db", "http", "reserved by Angie"),
+    ("web", "MCP_Gateway", "http", "reserved by coreX"),
+    ("web", "cap api proxy", "tcp", "reserved by coreX"),
+    ("web", "Mcp_up_files", "http", "reserved by coreX"),
+])
+def test_backend_name_angie_would_refuse(client, db, existing, new, protocol, message):
+    """Rejected on create and on rename. Terraform and the MCP tools use these endpoints."""
+    make_backend(db, name=existing)
+    other = make_backend(db, name="other")
+    db.commit()
+
+    created = client.post("/api/v1/backends", json=_named(new, protocol))
+    renamed = client.put(f"/api/v1/backends/{other.id}", json={"name": new, "protocol": protocol})
+
+    for r in (created, renamed):
+        assert r.status_code == 400
+        assert message in r.json()["detail"]
+    names = {b["name"] for b in client.get("/api/v1/backends").json()}
+    assert names == {existing, "other"}
+
+
+@pytest.mark.parametrize("name", ["SSL", "policy_verdicts", "cache_x", "xngin_bans", "x_sticky"])
+def test_former_zone_names_are_free(client, db, name):
+    assert client.post("/api/v1/backends", json=_named(name)).status_code == 200
+
+
+def test_backend_can_change_its_own_name_to_an_equivalent_one(client, db):
+    backend = make_backend(db, name="My App")
+    db.commit()
+    r = client.put(f"/api/v1/backends/{backend.id}", json={"name": "my_app"})
+    assert r.status_code == 200
+    assert r.json()["name"] == "my_app"
+
+
+def test_protocol_change_that_creates_a_clash_is_refused(client, db):
+    make_backend(db, name="Web")
+    backend = make_backend(db, name="web", protocol="tcp", mode="tcp")
+    db.commit()
+    r = client.put(f"/api/v1/backends/{backend.id}", json={"protocol": "http"})
+    assert r.status_code == 400
+    assert "differ only in case" in r.json()["detail"]
+
+
+def test_backends_that_already_clash_stay_editable(client, db):
+    """Rows from before the check: other edits work, and so does the rename that fixes them."""
+    first = make_backend(db, name="a b")
+    make_backend(db, name="a_b")
+    db.commit()
+    url = f"/api/v1/backends/{first.id}"
+    assert client.put(url, json={"name": "a b", "retries": 5}).status_code == 200
+    assert client.put(url, json={"name": "a-b"}).status_code == 200

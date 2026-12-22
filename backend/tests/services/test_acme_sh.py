@@ -774,7 +774,7 @@ def test_renew_auto_applies_when_only_cert_path_changed(db, acme_dirs, monkeypat
     writes = []
     reloads = []
 
-    def _fake_write(session, created_by=None, comment=None):
+    def _fake_write(session, created_by=None, comment=None, **_):
         writes.append((created_by, comment))
         new_cfg = angie.generate_config(session)
         (acme_dirs / "angie" / "angie.conf.applied").write_text(new_cfg)

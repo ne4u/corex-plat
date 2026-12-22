@@ -32,8 +32,10 @@ Phase map (docs/parity.md owns the full checklist):
 
 from __future__ import annotations
 
+import base64
 import fcntl
 import hashlib
+import hmac
 import ipaddress
 import itertools
 import json
@@ -42,11 +44,12 @@ import os
 import re
 import subprocess
 import tempfile
+import threading
 import time
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from sqlalchemy.orm import Session
 
@@ -62,9 +65,13 @@ from app.services.listener_validation import (
     inferred_legacy_target_port,
     is_canonical_force_https,
     is_legacy_force_https,
+    is_tcp_listener,
     normalize_bind_address,
     redirect_target,
+    shares_wildcard_socket,
+    unbindable,
     validate_listeners_in_db,
+    wildcard_ports,
 )
 from app.services.sticky_affinity import sticky_mode, token_list, validate_sticky_affinity
 from app.services.waf_directives import waf_profile_for_listener
@@ -569,7 +576,7 @@ def _sticky_upstream_lines(backend: Backend) -> list[str]:
         lines.append("sticky route " + " ".join(sources) + ";")
 
     elif mode == "learn":
-        zone = f"{_safe_name(backend.name)}_sticky"
+        zone = f"0cx_sticky_{_safe_name(backend.name)}"
         zone_size = str(opts.get("sticky_learn_zone_size") or "1m").strip()
         create = token_list(opts.get("sticky_learn_create"))
         lookup = token_list(opts.get("sticky_learn_lookup"))
@@ -618,6 +625,8 @@ def _backlog_opts(
     and nginx-family servers otherwise listen with backlog=511 regardless.
     """
     key = f"{addr}:{port}"
+    if shares_wildcard_socket(addr, port, ctx.wildcard_ports):
+        return []
     if any(o.split("=", 1)[0] == "backlog" for o in (existing or [])):
         ctx.listen_bound.add(key)
         return []
@@ -659,10 +668,28 @@ def generate_upstream(backend: Backend) -> str:
     return _block(f"upstream {name}", "\n".join(lines))
 
 
+def _http_listeners(db: Session) -> list[Listener]:
+    """Enabled listeners that get an http{} server block. Protocol `tcp` wins
+    over mode `http`: with both blocks, Angie cannot bind the port twice."""
+    rows = db.query(Listener).filter(Listener.enabled.is_(True), Listener.mode == "http").all()
+    left_out = unbindable(db)
+    return [l for l in rows if not is_tcp_listener(l) and (l.id, False) not in left_out]
+
+
+def _http_routed_backend_ids(db: Session) -> set[int]:
+    """Backends that the http{} server blocks can send traffic to."""
+    listeners = _http_listeners(db)
+    rules = db.query(BackendRule).filter(BackendRule.enabled.is_(True)).all()
+    listener_ids = {l.id for l in listeners}
+    return ({l.default_backend_id for l in listeners}
+            | {r.backend_id for r in rules if r.listener_id in listener_ids})
+
+
 def generate_upstreams(db: Session) -> str:
-    # http{} upstreams — TCP-protocol backends live in stream{} instead
-    # (their upstream + server are emitted by generate_stream_section).
-    backends = [b for b in db.query(Backend).all() if (b.protocol or "http") != "tcp"]
+    # http{} upstreams. A TCP-protocol backend normally lives in stream{} only
+    # (see generate_stream_section), but an HTTP listener may use it too.
+    routed = _http_routed_backend_ids(db)
+    backends = [b for b in db.query(Backend).all() if (b.protocol or "http") != "tcp" or b.id in routed]
     return "\n\n".join(generate_upstream(b) for b in backends)
 
 
@@ -1069,12 +1096,12 @@ def _emit_upstream_tls_profile(backend: Backend, db: Session, context: str) -> l
     return lines
 
 
-def _upstream_pass_body(backend: Backend, ctx: _GenCtx, db: Session) -> str:
+def _upstream_pass_body(backend: Backend, ctx: _GenCtx, db: Session, convert: bool = False) -> str:
     """Shared upstream pass body for proxy locations and WebP fallbacks.
 
     Includes FastCGI/proxy_pass, TLS profile, host/Connection headers,
-    real-IP, and listener vars. Omits cache, compression, WebP, and
-    request-header emitters — those belong only on the primary location.
+    real-IP, and listener vars. `convert` goes through generate_webp_server
+    instead of straight to the backend.
     """
     # FastCGI app — use-fcgi-app parity: fastcgi_pass + the app's
     # docroot/index/params. A backend is FastCGI when fcgi_app_id is
@@ -1096,8 +1123,12 @@ def _upstream_pass_body(backend: Backend, ctx: _GenCtx, db: Session) -> str:
         f"proxy_pass  {scheme}://{_safe_name(backend.name)};",
         "proxy_http_version  1.1;",
         f"proxy_next_upstream_tries  {_upstream_attempt_limit(backend)};",
+        *_emit_upstream_tls_profile(backend, db, "http"),
+    ] if not convert else [
+        f"proxy_pass  http://{settings.IMG_2_WEBP_SOCKET};",
+        "proxy_http_version  1.1;",
+        f'proxy_set_header  {_WEBP_HEADER}  "{backend.id}";',
     ]
-    lines += _emit_upstream_tls_profile(backend, db, "http")
     if backend.host_header:
         lines.append(f'proxy_set_header  Host  {_map_quote(backend.host_header)};')
     else:
@@ -1118,8 +1149,11 @@ def _upstream_pass_body(backend: Backend, ctx: _GenCtx, db: Session) -> str:
     return "\n".join(lines)
 
 
-def _location_proxy_body(backend: Backend, ctx: _GenCtx, db: Session) -> str:
-    lines = _hsts_location_set(backend, ctx) + _upstream_pass_body(backend, ctx, db).splitlines()
+def _location_proxy_body(backend: Backend, ctx: _GenCtx, db: Session, role: str = "site") -> str:
+    """`role` is "site" for a routed location, or "convert" or "raw" for the
+    two that `_webp_locations` adds."""
+    convert = role == "convert"
+    lines = _hsts_location_set(backend, ctx) + _upstream_pass_body(backend, ctx, db, convert).splitlines()
     # FastCGI backends return early from _upstream_pass_body without
     # HTTP-only edge filters; skip them when the primary pass is FastCGI.
     if backend.fcgi_app_id:
@@ -1127,9 +1161,9 @@ def _location_proxy_body(backend: Backend, ctx: _GenCtx, db: Session) -> str:
 
         if db.get(FcgiApp, backend.fcgi_app_id):
             return "\n".join(lines)
-    lines += _emit_cache_location(backend, ctx)
+    lines += _emit_cache_location(backend, ctx, convert)
     lines += _emit_compression_location(backend)
-    lines += _emit_webp_location(backend)
+    lines += _emit_webp_location(backend, role)
     lines += _emit_request_headers(backend, db, ctx)
     return _with_server_add_headers("\n".join(lines), ctx)
 
@@ -1241,9 +1275,11 @@ class _GenCtx:
         self.disk_cache_enabled = _truthy(
             _get_setting(db, "disk_cache_enabled", settings.DISK_CACHE_ENABLED))
         self.backends = {b.id: b for b in db.query(Backend).all()}
+        # A backend switched to TCP keeps its cache config, but has no cache.
         self.cache_configs = {
             cc.backend_id: cc
             for cc in db.query(CacheConfig).all()
+            if (be := self.backends.get(cc.backend_id)) and be.protocol != "tcp"
         }
         self.cache_zones: set[str] = set()
         for cc in self.cache_configs.values():
@@ -1254,6 +1290,7 @@ class _GenCtx:
         # generate (rewrite guards, conditional header values) —
         # emitted in generate_http_section before the servers.
         self.http_maps: list[str] = []
+        self.webp_backends: dict[int, Backend] = {}
         self.err_codes: set[tuple[int, int]] = set()
         # Server-Timing: metrics flag + beacon-trust (cxid) — same
         # sources haproxy.py resolved.
@@ -1284,6 +1321,7 @@ class _GenCtx:
             db, "angie_listen_backlog", settings.ANGIE_LISTEN_BACKLOG,
             lo=0, hi=1_048_576)
         self.listen_bound: set[str] = set()
+        self.wildcard_ports = wildcard_ports(db)
         # Cache-location extras (revalidate / lock timeout / min_uses) and
         # the opt-in threaded file I/O for cache reads, resolved once.
         self.cache_tuning = angie_tuning.render_knobs(db, angie_tuning.CACHE_KNOBS)
@@ -1531,8 +1569,40 @@ class _GenCtx:
         return "1m"
 
 
-def _cache_zone(backend_name: str) -> str:
+# Every backend's http{} upstream has a shared memory zone called
+# `_safe_name(backend.name)`, and Angie refuses the whole config when another
+# kind of zone has that name. `_safe_name` never returns a leading digit, so
+# zones named here start with `0cx_`: no backend can take them. Zones Angie or
+# xngin name themselves are refused as backend names (services/backend_names.py).
+
+def _cache_id(backend_name: str) -> str:
+    """Disk directory and `/_purge/<id>` path of a backend's cache."""
     return "cache_" + _safe_name(backend_name)
+
+
+def cache_purge_key() -> str:
+    """What a PURGE request must send as `X-Corex-Purge-Key`. The status port
+    is often published, and its password is optional."""
+    return hmac.new(settings.SECRET_KEY.encode(), b"corex cache purge", "sha256").hexdigest()
+
+
+def _cache_purge_key_hash() -> str:
+    """The key's hash for `secure_link`. Every user can read the config, so it
+    must not contain the key. The module only knows MD5, which is enough for a
+    random 256-bit key: it cannot be guessed from the hash."""
+    digest = hashlib.md5(cache_purge_key().encode(), usedforsecurity=False).digest()
+    return base64.urlsafe_b64encode(digest).decode().rstrip("=")
+
+
+def _cache_zone(backend_name: str) -> str:
+    """Shared memory zone (`keys_zone`) of a backend's cache."""
+    return "0cx_" + _cache_id(backend_name)
+
+
+def _cache_var(backend: Backend, kind: str) -> str:
+    """Map variable of a backend's cache rules. Uses the id: a variable name
+    ends at the first `-` or `.`, which `_safe_name` keeps."""
+    return f"$cache_{backend.id}_{kind}"
 
 
 # ------------------------------------------------------------------
@@ -1588,17 +1658,19 @@ def _cache_resp_regex(rule) -> str | None:
         for c in p.split(","):
             c = c.strip()
             alts.append(f"{c[0]}.." if c.endswith("xx") else re.escape(c))
-        return rf"\|({'|'.join(alts)})$"
+        # Angie lists the status of every try ("502, 200", "415 : 200").
+        # Only the last one belongs to this response. (`\s`: map entries are
+        # not quoted.)
+        return rf"\|(?:.*\s)?({'|'.join(alts)})$"
     return None
 
 
 def generate_cache_http(db: Session, ctx: _GenCtx) -> list[str]:
     """http{}-level cache emit: proxy_cache_path zones, ordered rule maps,
-    RFC7234 bypass maps, and the global $webp_ok Accept map."""
+    and RFC7234 bypass maps."""
     lines: list[str] = []
     backends = ctx.backends
     any_rfc7234 = False
-    any_webp = False
 
     for cc in ctx.cache_configs.values():
         backend = backends.get(cc.backend_id)
@@ -1616,7 +1688,7 @@ def generate_cache_http(db: Session, ctx: _GenCtx) -> list[str]:
         inactive_s = int(cc.disk_cache_grace or 600) if disk_on else max(
             60, int(cc.haproxy_max_age or 300))
         lines.append(
-            f"proxy_cache_path /var/cache/angie/{zone} levels=1:2 "
+            f"proxy_cache_path /var/cache/angie/{_cache_id(backend.name)} levels=1:2 "
             f"keys_zone={zone}:{keys_mb}m max_size={max_mb}m "
             f"inactive={inactive_s}s use_temp_path=off;")
 
@@ -1633,7 +1705,7 @@ def generate_cache_http(db: Session, ctx: _GenCtx) -> list[str]:
             op = "~*" if r.match_type == "extension" else "~"
             body.append(f"{op}{pat}  {1 if r.action == 'bypass' else 0};")
         lines.append(_block(
-            f'map "$request_method $uri$is_args$args" $cache_{zone}_bypass',
+            f'map "$request_method $uri$is_args$args" {_cache_var(backend, "bypass")}',
             "\n".join(body)))
 
         if resp_rules:
@@ -1643,17 +1715,15 @@ def generate_cache_http(db: Session, ctx: _GenCtx) -> list[str]:
                 if not pat:
                     continue
                 rbody.append(f"~{pat}  {1 if r.action == 'bypass' else 0};")
-            # store-gate: response-phase bypass rules → 1 (don't store)
+            # store-gate: response-phase bypass rules → 1 (don't store).
+            # volatile: @webp_raw_* must not reuse the verdict on the response
+            # that @webp_convert_* got earlier in the same request.
             lines.append(_block(
-                f'map "$upstream_http_content_type|$upstream_status" $cache_{zone}_nostore',
-                "\n".join(rbody)))
+                f'map "$upstream_http_content_type|$upstream_status" {_cache_var(backend, "nostore")}',
+                "\n".join(["volatile;", *rbody])))
 
         if cc.haproxy_rfc7234_compliance:
             any_rfc7234 = True
-
-        opts = backend.options or {}
-        if opts.get("img_2_webp_enabled"):
-            any_webp = True
 
     if any_rfc7234:
         # RFC 7234 request directives: no-cache + pragma bypass the shared
@@ -1662,13 +1732,10 @@ def generate_cache_http(db: Session, ctx: _GenCtx) -> list[str]:
                             'default 0;\n~*no-cache 1;'))
         lines.append(_block('map $http_cache_control $cc_bypass',
                             'default 0;\n~*no-cache 1;\n~*max-age=0 1;'))
-    if any_webp:
-        lines.append(_block('map $http_accept $webp_ok',
-                            'default 0;\n~*image/webp 1;'))
     return lines
 
 
-def _emit_cache_location(backend: Backend, ctx: _GenCtx) -> list[str]:
+def _emit_cache_location(backend: Backend, ctx: _GenCtx, convert: bool = False) -> list[str]:
     cc = ctx.cache_configs.get(backend.id)
     if not cc:
         return []
@@ -1678,17 +1745,20 @@ def _emit_cache_location(backend: Backend, ctx: _GenCtx) -> list[str]:
         return []
     zone = _cache_zone(backend.name)
     ttl = int(cc.disk_cache_ttl or 120) if disk_on else int(cc.haproxy_max_age or 300)
-    bypass = f"$cache_{zone}_bypass"
+    bypass = _cache_var(backend, "bypass")
     if cc.haproxy_rfc7234_compliance:
         bypass += " $pragma_bypass $cc_bypass"
-    nostore = f" $cache_{zone}_nostore" if any(
+    nostore = f" {_cache_var(backend, 'nostore')}" if any(
         r.enabled and r.match_type in _RESPONSE_MATCH_TYPES for r in (cc.rules or [])
     ) else ""
+    # process-vary parity: Accept joins the key so variants don't collide.
+    # Converted images are cached next to the originals.
+    variant = (" $http_accept" if cc.haproxy_process_vary else "") + (" webp" if convert else "")
     return [
         f"proxy_cache  {zone};",
-        # process-vary parity: the primary Vary driver (Accept — img_2_webp)
-        # joins the key so variants don't collide.
-        f'proxy_cache_key  "$host$uri$is_args$args{" $http_accept" if (cc.haproxy_process_vary or (backend.options or {}).get("img_2_webp_enabled")) else ""}";',
+        f'proxy_cache_key  "$host$uri$is_args$args{variant}";',
+        # Here a failing backend is a 502 response of the loopback server.
+        *(["proxy_cache_valid  502 504 0s;"] if convert else []),
         f"proxy_cache_valid  any {ttl}s;",
         f"proxy_cache_bypass  {bypass};",
         f"proxy_no_cache  {bypass}{nostore};",
@@ -1696,14 +1766,17 @@ def _emit_cache_location(backend: Backend, ctx: _GenCtx) -> list[str]:
         "proxy_cache_use_stale  error timeout updating http_500 http_502 http_503 http_504;",
         "proxy_cache_background_update  on;",
         "proxy_cache_lock  on;",
+        # The http-level cache also keeps cached responses open, so a purged
+        # one would still be served until open_file_cache_valid runs out.
+        "open_file_cache  off;",
         *ctx.cache_tuning,
         'add_header  X-Cache-Status  $upstream_cache_status  always;',
     ]
 
 
 def generate_purge_locations(db: Session, ctx: _GenCtx) -> list[str]:
-    """`PURGE /_purge/<zone>` locations in the status server — the
-    cache_purge zone/key form needs no proxy_pass."""
+    """`PURGE /_purge/<cache id>` locations in the status server, for requests
+    with the key only — the cache_purge zone/key form needs no proxy_pass."""
     locs: list[str] = []
     for cc in ctx.cache_configs.values():
         backend = db.get(Backend, cc.backend_id)
@@ -1713,11 +1786,17 @@ def generate_purge_locations(db: Session, ctx: _GenCtx) -> list[str]:
             continue
         zone = _cache_zone(backend.name)
         body = "\n".join([
+            # `proxy_cache_purge` purges on any method, even GET, and
+            # `limit_except` does not know PURGE.
+            "if ($request_method != PURGE) { return 405; }",
+            # $secure_link is 1 if the header's hash is the one given here
+            f'secure_link  "{_cache_purge_key_hash()}";',
+            "secure_link_md5  $http_x_corex_purge_key;",
+            "if ($secure_link != 1) { return 403; }",
             # partial-key "*" purges every entry in the zone
-            "limit_except  PURGE  { deny all; }",
             f'proxy_cache_purge  {zone}  "*";',
         ])
-        locs.append(_block(f"location = /_purge/{zone}", body))
+        locs.append(_block(f"location = /_purge/{_cache_id(backend.name)}", body))
     return locs
 
 
@@ -1783,44 +1862,97 @@ def _emit_compression_location(backend: Backend) -> list[str]:
 # Image→WebP — lua.img_2_webp parity via ngx_http_image_filter_module
 # ------------------------------------------------------------------
 
-def _emit_webp_location(backend: Backend) -> list[str]:
-    opts = backend.options or {}
-    if not opts.get("img_2_webp_enabled"):
-        return []
+# The image filter reports a problem (a palette PNG, a GIF, no image at all)
+# as a 415 while the response is already on its way. `error_page` cannot start
+# another proxied request at that point, and the client gets an empty reply.
+# So images are converted behind an extra hop: a loopback server, whose 415 is
+# an ordinary upstream response that `proxy_intercept_errors` can act on.
+#
+#   routed location --goto--> @webp_convert_x --> loopback server --> backend
+#                                    \--415--> @webp_raw_x --> backend
+_WEBP_HEADER = "X-Corex-Webp-Backend"
+# Only requests that an <img> would make: a page load also accepts image/webp,
+# and would be fetched twice. GIFs always fail, the other formats gain nothing.
+_WEBP_OK_MAP = """map "$request_method$http_range|$http_accept|$uri" $webp_ok {
+    default  0;
+    "~*^GET\\|(?![^|]*text/html)[^|]*image/webp[^|]*\\|(?!.*\\.(?:gif|svgz?|webp|avif|ico)$)"  1;
+}"""
 
-    quality = int(opts.get("img_2_webp_quality", settings.IMG_2_WEBP_DEFAULT_QUALITY)
-                  or settings.IMG_2_WEBP_DEFAULT_QUALITY)
-    max_size = int(opts.get("img_2_webp_max_size", settings.IMG_2_WEBP_MAX_FILE_SIZE)
-                   or settings.IMG_2_WEBP_MAX_FILE_SIZE)
-    # Accept-negotiation parity: only webp-capable clients get converted
-    # bodies (the $webp_ok map is emitted once in http{}). The 415 the
-    # module raises on non-image content falls through to the raw
-    # upstream location — a second fetch, same wire result.
-    lines = [
-        "proxy_intercept_errors  on;",
-        f"error_page  415  = @webp_raw_{_safe_name(backend.name)};",
-        'add_header  Vary  Accept  always;',
-        _block("if ($webp_ok)", "\n".join([
-            "image_filter  webp;",
-            f"image_filter_webp_quality  {max(0, min(100, quality))};",
-            f"image_filter_buffer  {max_size}b;",
-        ])),
-    ]
+
+def _webp_enabled(backend: Backend) -> bool:
+    return bool((backend.options or {}).get("img_2_webp_enabled")) and not backend.fcgi_app_id
+
+
+def _emit_webp_location(backend: Backend, role: str) -> list[str]:
+    if not _webp_enabled(backend):
+        return []
+    name = _safe_name(backend.name)
+    lines = ["add_header  Vary  Accept  always;"]
+    if role == "site":
+        lines.append(_block("if ($webp_ok)", f"goto  @webp_convert_{name};"))
+    elif role == "convert":
+        lines += [
+            "proxy_intercept_errors  on;",
+            f"error_page  415 502 504  = @webp_raw_{name};",
+            "recursive_error_pages  on;",
+        ]
     return lines
 
 
-def _webp_fallback_location(backend: Backend, ctx: _GenCtx, db: Session) -> str:
-    """Named location serving the unconverted body when image_filter
-    415s on a non-image response.
-
-    Reuses the same upstream pass path as the primary location (scheme,
-    TLS profile, host header, Connection, real-IP, FastCGI) but omits
-    cache/compression/webp/request-header emitters so the fallback does
-    not re-enter image conversion.
-    """
+def _webp_locations(backend: Backend, ctx: _GenCtx, db: Session) -> list[str]:
+    """The two extra locations of a server block that routes to `backend`."""
+    ctx.webp_backends[backend.id] = backend
+    if _WEBP_OK_MAP not in ctx.http_maps:
+        ctx.http_maps.append(_WEBP_OK_MAP)
     name = _safe_name(backend.name)
-    body = "\n".join(_hsts_location_set(backend, ctx) + _upstream_pass_body(backend, ctx, db).splitlines())
-    return _block(f"location @webp_raw_{name}", body)
+    return [
+        _block(f"location @webp_{role}_{name}", _location_proxy_body(backend, ctx, db, role))
+        for role in ("convert", "raw")
+    ]
+
+
+def generate_webp_server(db: Session, ctx: _GenCtx) -> str:
+    """Loopback server that fetches images from the backends and converts
+    them. Request headers arrive ready for the backend and are passed on."""
+    if not ctx.webp_backends:
+        return ""
+    lines = [
+        f"listen  {settings.IMG_2_WEBP_SOCKET};",
+        "server_name  cx-webp;",
+        "access_log  off;",
+        # ip_hash and hash $remote_addr need the client's address.
+        "set_real_ip_from  unix:;",
+        "real_ip_header  X-Real-IP;",
+    ]
+    locations = [
+        _block("location /", "return  404;"),
+        _block("location @failed", "return  502;"),
+    ]
+    for backend in ctx.webp_backends.values():
+        opts = backend.options or {}
+        quality = opts.get("img_2_webp_quality")
+        quality = settings.IMG_2_WEBP_DEFAULT_QUALITY if quality in (None, "") else int(quality)
+        max_size = int(opts.get("img_2_webp_max_size") or settings.IMG_2_WEBP_MAX_FILE_SIZE)
+        scheme = "https" if backend.upstream_tls_enabled else "http"
+        lines.append(_block(f'if ($http_{_WEBP_HEADER.lower().replace("-", "_")} = "{backend.id}")',
+                            f"goto  @backend_{backend.id};"))
+        locations.append(_block(f"location @backend_{backend.id}", "\n".join([
+            f"proxy_pass  {scheme}://{_safe_name(backend.name)};",
+            "proxy_http_version  1.1;",
+            f"proxy_next_upstream_tries  {_upstream_attempt_limit(backend)};",
+            *_emit_upstream_tls_profile(backend, db, "http"),
+            "proxy_set_header  Host  $http_host;",
+            'proxy_set_header  Connection  "";',
+            f'proxy_set_header  {_WEBP_HEADER}  "";',
+            # Past the image filter, which would make it a 415. That one is
+            # cached, and would outlast the failure.
+            "proxy_intercept_errors  on;",
+            "error_page  500 502 503 504  = @failed;",
+            "image_filter  convert webp;",
+            f"image_filter_webp_quality  {max(1, min(100, quality))};",
+            f"image_filter_buffer  {max(1, max_size)};",
+        ])))
+    return _block("server", "\n".join(lines + locations))
 
 
 # ------------------------------------------------------------------
@@ -2497,6 +2629,8 @@ def _backend_hsts_value(backend: Backend | None) -> str | None:
     """Strict-Transport-Security value for one site, or None when disabled."""
     if backend is None or not getattr(backend, "hsts_enabled", False):
         return None
+    if "tcp" in (backend.mode, backend.protocol):
+        return None  # not a site: the HSTS settings do not list it
     max_age = 31536000 if backend.hsts_max_age is None else backend.hsts_max_age
     sts = f"max-age={max_age}"
     if backend.hsts_include_subdomains:
@@ -2528,8 +2662,6 @@ def _emit_mixed_hsts_routing(rules: list[BackendRule], ctx: _GenCtx) -> list[str
     for rule in reversed(rules):
         backend = ctx.backends.get(rule.backend_id) if rule.backend_id else None
         if not backend:
-            continue
-        if (backend.mode or "http") == "tcp" or (backend.protocol or "http") == "tcp":
             continue
         conds = _rule_condition_dicts(rule)
         rid = int(rule.id)
@@ -2565,7 +2697,8 @@ def _listener_response_header_sets_hsts(listener: Listener, db: Session) -> bool
 
 
 def _listener_hsts_backends(listener: Listener, db: Session, ctx: _GenCtx) -> list[Backend]:
-    """HTTP sites reachable from this listener, default backend first."""
+    """Backends reachable from this listener, default backend first. Includes
+    TCP backends, so that they do not inherit the HSTS policy of a site."""
     ids: list[int] = []
     if listener.default_backend_id:
         ids.append(listener.default_backend_id)
@@ -2582,8 +2715,6 @@ def _listener_hsts_backends(listener: Listener, db: Session, ctx: _GenCtx) -> li
     for backend_id in ids:
         backend = ctx.backends.get(backend_id)
         if not backend:
-            continue
-        if (backend.mode or "http") == "tcp" or (backend.protocol or "http") == "tcp":
             continue
         backends.append(backend)
     return backends
@@ -3594,7 +3725,7 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
 
     backends_by_id = ctx.backends
     locations: list[str] = []
-    webp_fallbacks: dict[int, Backend] = {}
+    webp_backends: dict[int, Backend] = {}
     for rule in rules:
         # Compile/validate before consulting the target so malformed direct-DB
         # rows fail closed even when their backend reference is also stale.
@@ -3604,8 +3735,8 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
             continue
         lines += route_lines
         locations.append(_backend_rule_named_location(rule, backend, ctx, db))
-        if (backend.options or {}).get("img_2_webp_enabled"):
-            webp_fallbacks[backend.id] = backend
+        if _webp_enabled(backend):
+            webp_backends[backend.id] = backend
     mcp_on = _mcp_gateway_enabled(db)
     if mcp_on and (listener.protocol or "http") == "mcp":
         # protocol=mcp listener → `default_backend mcp_gateway` parity:
@@ -3614,8 +3745,8 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
     elif listener.default_backend_id and listener.default_backend_id in backends_by_id:
         default_be = backends_by_id[listener.default_backend_id]
         locations.append(_block("location /", _location_proxy_body(default_be, ctx, db)))
-        if (default_be.options or {}).get("img_2_webp_enabled"):
-            webp_fallbacks[default_be.id] = default_be
+        if _webp_enabled(default_be):
+            webp_backends[default_be.id] = default_be
     if not locations:
         locations.append(_block("location /", 'return  503 "no backend configured";'))
     # Shared-listener opt-in — `use_backend mcp_gateway if
@@ -3643,8 +3774,8 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
     if not listener.ssl_enabled:
         lines += _emit_acme_locations()
     lines += locations
-    for be in webp_fallbacks.values():
-        lines.append(_webp_fallback_location(be, ctx, db))
+    for be in webp_backends.values():
+        lines += _webp_locations(be, ctx, db)
     lines += listener_section_opts
 
     blocks = [_block("server", "\n".join(lines))]
@@ -3727,8 +3858,11 @@ def generate_force_https_servers(db: Session, ctx: _GenCtx | None = None) -> str
         for l in listeners if is_legacy_force_https(l)
     }
     out: list[str] = []
+    left_out = unbindable(db)
     for lsn in listeners:
         if not is_canonical_force_https(lsn):
+            continue
+        if (lsn.id, False) in left_out or (lsn.id, True) in left_out:
             continue
         addr = normalize_bind_address(lsn.bind_address)
         port = force_https_source_port(lsn)
@@ -3785,16 +3919,16 @@ def generate_xngin_http() -> str:
     Shared ban zones keep CONTROL bans coherent across workers (Compose HA).
     """
     return "\n".join([
-        "xngin_cache_zone  policy_verdicts:8m;",
-        "xngin_ip_bans     shared:xngin_bans:1m;",
-        "xngin_ja4_bans    shared:xngin_bans:1m;",
+        "xngin_cache_zone  0cx_policy_verdicts:8m;",
+        "xngin_ip_bans     shared:0cx_xngin_bans:1m;",
+        "xngin_ja4_bans    shared:0cx_xngin_bans:1m;",
     ])
 
 
 def generate_status_server(ctx: _GenCtx, db: Session) -> str:
     """Status/api endpoint on :8404 — parity with the HAProxy stats
-    listener + prometheus exporter. The /_purge/<zone> locations serve
-    the cache_purge module (PURGE method only, loopback/nets ACL)."""
+    listener + prometheus exporter. The /_purge/<cache id> locations serve
+    the cache_purge module (PURGE method and `cache_purge_key()` only)."""
     # Bootstrap parity: when stats credentials are configured the
     # entrypoint writes /etc/angie/.htpasswd — gate the status tree on it.
     # Monitoring polls (backend health/stats, Prometheus scrapes, probes)
@@ -3831,10 +3965,6 @@ _STREAM_LB_MAP = {
 }
 
 
-def _is_tcp_listener(listener: Listener) -> bool:
-    return listener.mode == "tcp" or getattr(listener, "protocol", "http") == "tcp"
-
-
 def _stream_upstream(backend: Backend) -> str:
     name = _safe_name(backend.name)
     lines: list[str] = []
@@ -3844,7 +3974,10 @@ def _stream_upstream(backend: Backend) -> str:
     if backend.sticky_sessions:
         # TCP stickiness is by client IP (no cookies at L4).
         lines.append("hash $remote_addr consistent;")
-    lines.append(f"zone {name} 1m;")
+    # http{} and stream{} share one list of zones, and a TCP listener may use a
+    # backend that also has an http{} upstream. Only the zone gets another
+    # name: stats and health sync look the upstream up by its own.
+    lines.append(f"zone 0cx_stream_{name} 1m;")
     for srv in backend.servers:
         lines.append(f"server {_server_params(srv, backend.name, include_agent_down=True)};")
     if not backend.servers:
@@ -3914,8 +4047,9 @@ def _stream_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
 
 def generate_stream_section(db: Session) -> str:
     """HAProxy `mode tcp` frontends+backends → a top-level stream{}."""
+    left_out = unbindable(db)
     listeners = [l for l in db.query(Listener).filter(Listener.enabled.is_(True)).all()
-                 if _is_tcp_listener(l)]
+                 if is_tcp_listener(l) and (l.id, False) not in left_out]
     if not listeners:
         return ""
     ctx = _GenCtx(db)
@@ -4015,7 +4149,7 @@ def generate_http_section(db: Session) -> str:
         *generate_http_tuning(db, _raw_directives(gopts)),
         # Server-side TLS session cache — tickets stay off per-listener for
         # forward secrecy; returning clients still resume via this cache.
-        "ssl_session_cache   shared:SSL:50m;",
+        "ssl_session_cache   shared:0cx_ssl:50m;",
         "ssl_session_timeout 1h;",
         "",
         generate_log_formats(db),
@@ -4037,11 +4171,7 @@ def generate_http_section(db: Session) -> str:
     # Global raw-directive escape hatch (`haproxy_global_options` setting,
     # section-target items only — there is no bind target at http scope).
     parts += _render_angie_options(gopts)[1]
-    listeners = (
-        db.query(Listener)
-        .filter(Listener.enabled.is_(True), Listener.mode == "http")
-        .all()
-    )
+    listeners = _http_listeners(db)
     # `access_log if=$cx_log_write` — hasher `set-log-level silent` +
     # `no_log` rule/rate-limit parity: any "1" in the composite kills
     # the log line. Emitted unconditionally; unset vars → default 1.
@@ -4082,6 +4212,7 @@ def generate_http_section(db: Session) -> str:
         parts.append(fh)
     parts.append(generate_status_server(ctx, db))
     parts.append(generate_page_protect_sink_server(db))
+    parts.append(generate_webp_server(db, ctx))
     return _block("http", "\n".join(p for p in parts if p))
 
 
@@ -4100,9 +4231,16 @@ def _tls_listeners_missing_certificates(db: Session) -> list[str]:
     return missing
 
 
+def left_out_listeners(db: Session) -> list[str]:
+    """One line for each listener (or its redirect) that is not in the config
+    because Angie could not bind its port. The rest of the config still works."""
+    return [" ".join(reason.split()) for reason in unbindable(db).values()]
+
+
 def generate_config(db: Session) -> str:
     validate_listeners_in_db(db)
     return "\n\n".join([
+        *(f"# Left out: {notice}" for notice in left_out_listeners(db)),
         generate_main_section(db),
         generate_http_section(db),
         generate_stream_section(db),
@@ -4136,15 +4274,98 @@ def _config_write_locked():
         fh.close()
 
 
+def _replace_file(path: Path, text: str) -> None:
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".")
+    with os.fdopen(fd, "w") as fh:
+        fh.write(text)
+    os.replace(tmp, path)
+
+
+class AppliedConfig(NamedTuple):
+    files: dict[Path, str | None]  # None: there was no such file
+    bundle_version: int
+    applied_at: str | None
+
+
+def applied_config(db: Session) -> AppliedConfig:
+    """The state that an apply replaces."""
+    from . import policy_agent, snapshots
+
+    main = [Path(settings.ANGIE_CONFIG_PATH), Path(settings.POLICY_AGENT_CONFIG_PATH)]
+    paths = [*main, *(Path(f"{path}.applied") for path in main), Path(snapshots._snapshot_path())]
+    return AppliedConfig(
+        {path: path.read_text() if path.exists() else None for path in paths},
+        policy_agent.current_bundle_version(db),
+        _get_setting(db, "last_applied_at"),
+    )
+
+
+def apply_config(db: Session, *, before: AppliedConfig | None = None, **kwargs: Any) -> dict[str, Any]:
+    """`write_config` + `reload_angie`. If Angie rejects the config, everything
+    goes back to the one it still runs: a restart then brings that one up,
+    "Revert to applied" restores it, and the changes show as not applied."""
+    before = before or applied_config(db)
+    written: dict[str, Any] = {}
+    write_config(db, written=written, **kwargs)
+    result = reload_angie()
+    # A node that refused the new config reloads its old one without an error.
+    refused = {n: r for n, r in written.get("nodes", {}).items() if r.get("status") == "error"}
+    if refused:
+        result = _nodes_result({**result.get("nodes", {}), **refused})
+    if result.get("rejected"):
+        try:
+            undo_apply(db, before, written)
+        except Exception:
+            logger.exception("Could not put back the config that Angie still runs")
+            result["message"] += (" The files of the previous configuration could not be put back, "
+                                  "so do not restart Angie before the next successful Apply.")
+    return result
+
+
+def undo_apply(db: Session, before: AppliedConfig, written: dict[str, Any]) -> None:
+    from . import policy_agent, snapshots
+    from .config import invalidate_config_status
+    from .settings import set_setting
+
+    with _config_write_locked():
+        db.expire_all()
+        if policy_agent.current_bundle_version(db) != written.get("bundle_version"):
+            return  # nothing was written, or something else was applied since
+        for path, text in before.files.items():
+            if text is None:
+                path.unlink(missing_ok=True)
+            else:
+                _replace_file(path, text)
+        policy_agent.set_bundle_version(db, before.bundle_version)
+        snapshots.discard_config_snapshot(db, written.get("snapshot_id"))
+        set_setting(db, "last_applied_at", before.applied_at)
+        invalidate_config_status()
+
+        # The policy agent has loaded the new bundle already.
+        if getattr(settings, "SWARM_MODE", False):
+            from . import ha as ha_service
+
+            if bundle := before.files[Path(settings.POLICY_AGENT_CONFIG_PATH)]:
+                ha_service.push_bundle_to_all_instances(db, bundle)
+        else:
+            from .runtime import get_runtime
+
+            get_runtime().reload_agent()
+
+
 def write_config(
     db: Session,
     created_by: str | None = None,
     previous_config: str | None = None,
     comment: str | None = None,
+    written: dict[str, Any] | None = None,
 ) -> str:
     """Generate angie.conf + the policy-agent bundle, validate, install
     atomically under a cross-process flock, snapshot, and return the config
-    text — same contract as the old haproxy.write_config."""
+    text — same contract as the old haproxy.write_config.
+
+    `written` receives what `undo_apply` needs, and the answers of the nodes.
+    Use `apply_config` to also reload Angie."""
     from app.services import policy_agent
 
     with _config_write_locked():
@@ -4166,6 +4387,8 @@ def write_config(
                 "Attach an issued certificate before applying."
             )
         config_text = generate_config(db)
+        for notice in left_out_listeners(db):
+            logger.warning("Left out of the Angie config: %s", notice)
         if angie_tuning.setting_flag(db, "angie_quic_bpf"):
             preflight_quic_bpf()
         bundle_version = policy_agent.current_bundle_version(db) + 1
@@ -4177,7 +4400,10 @@ def write_config(
 
         ok, out = validate_config_text(config_text)
         if not ok:
-            raise ValueError(f"Generated Angie configuration failed validation:\n{out}")
+            from .backend_names import explain_name_conflicts
+
+            raise ValueError(
+                f"Generated Angie configuration failed validation:\n{explain_name_conflicts(db)}{out}")
 
         # Side-artifacts that config_status compares — written alongside the
         # two main artifacts just like the haproxy flow did.
@@ -4222,15 +4448,14 @@ def write_config(
 
         # atomic-ish writes: tmp + rename inside the flock
         for path, text in ((cfg_path, config_text), (bundle_path, bundle_text)):
-            fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".")
-            with os.fdopen(fd, "w") as fh:
-                fh.write(text)
-            os.replace(tmp, path)
+            _replace_file(path, text)
             Path(f"{path}.applied").write_text(text)
 
         # Persist the bumped bundle version only after the artifacts are on
         # disk — a failed apply leaves the stored version matching .applied.
         policy_agent.set_bundle_version(db, bundle_version)
+        written = {} if written is None else written
+        written["bundle_version"] = bundle_version
 
         # Swarm/HA: the local write only lands on this node's volume —
         # push both artifacts to every instance's receiver so each
@@ -4240,20 +4465,22 @@ def write_config(
         if getattr(settings, "SWARM_MODE", False):
             from . import ha as ha_service
 
-            for name, res in ha_service.push_config_to_all_instances(db, config_text).items():
+            written["nodes"] = ha_service.push_config_to_all_instances(db, config_text)
+            for name, res in written["nodes"].items():
                 if res.get("status") == "error":
                     logger.warning("config push to %s failed: %s", name, res.get("message"))
             for name, res in ha_service.push_bundle_to_all_instances(db, bundle_text).items():
                 if res.get("status") == "error":
                     logger.warning("bundle push to %s failed: %s", name, res.get("message"))
 
-        save_config_snapshot(
+        snapshot = save_config_snapshot(
             db,
             {"angie.conf": config_text, "policy-agent.json": bundle_text},
             previous_artifacts=previous,
             created_by=created_by,
             comment=comment,
         )
+        written["snapshot_id"] = getattr(snapshot, "id", None)
 
         # Invalidate the cached /config/status flag — applied files were just
         # rewritten, so a stale cached "unapplied" would linger until the TTL.
@@ -4288,8 +4515,7 @@ def revert_to_applied_config(db: Session, created_by: str | None = None) -> dict
     from . import snapshots
 
     snapshots.load_config_snapshot(db)
-    write_config(db, created_by=created_by)
-    return reload_angie()
+    return apply_config(db, created_by=created_by)
 
 
 def rollback_to_snapshot(db: Session, snapshot_id: int, created_by: str | None = None) -> dict[str, Any]:
@@ -4300,9 +4526,11 @@ def rollback_to_snapshot(db: Session, snapshot_id: int, created_by: str | None =
     snap = db.get(ConfigSnapshot, snapshot_id)
     if not snap:
         raise ValueError(f"Snapshot {snapshot_id} not found")
+    if not snap.snapshot_path:
+        raise ValueError(f"Snapshot {snapshot_id} is only kept as a history entry. Its configuration was deleted, "
+                         "because there were more than the maximum number of snapshots.")
     snapshots.load_config_snapshot(db, snap.snapshot_path)
-    write_config(db, created_by=created_by, comment=f"Rollback to snapshot {snapshot_id}")
-    return reload_angie()
+    return apply_config(db, created_by=created_by, comment=f"Rollback to snapshot {snapshot_id}")
 
 
 # ------------------------------------------------------------------
@@ -4384,26 +4612,107 @@ def validate_config_text_local(config_text: str) -> tuple[bool, str]:
     return _stage_and_check(config_text, _angie_check_local)
 
 
+# How long Angie gets to take over a config before the reload counts as
+# rejected. It normally takes 0.2 s, and Angie retries a port it cannot bind for
+# 2.5 s. The rest is for loading the config, for which `angie -t` has 15 s too.
+_RELOAD_TIMEOUT_SECONDS = 15.0
+_reload_lock = threading.Lock()
+
+
+def _config_in_use() -> tuple[Any, Any] | None:
+    """Changes with every reload Angie accepts and with every start. None if
+    the status API does not tell."""
+    from .stats import _fetch_status
+
+    info = _fetch_status("angie")
+    if "generation" not in info or "load_time" not in info:
+        return None
+    return info["generation"], info["load_time"]
+
+
+def _rejection_reason(runtime: Any, since: datetime) -> str | None:
+    """Why Angie gave up on a config since then, from its log. None if it did not."""
+    errors = []
+    for line in runtime.dataplane_logs(since=int(since.timestamp()), timestamps=True).splitlines():
+        # Only Angie's own lines: the access log contains text from visitors.
+        m = re.match(r"(\d{4}-\d\d-\d\dT[\d:]{8})\S* [\d/]{10} [\d:]{8} \[emerg\] \d+#\d+: (.+)", line)
+        if m and datetime.fromisoformat(m[1]).replace(tzinfo=UTC) >= since.replace(microsecond=0):
+            errors.append(m[2].strip())
+    # Angie retries a failed bind() and may succeed. "still could not bind()"
+    # and any other error is final.
+    return errors[0] if any(not e.startswith("bind()") for e in errors) else None
+
+
+def _await_reload(runtime: Any, before: tuple[Any, Any] | None, since: datetime) -> tuple[bool | None, str | None]:
+    """Wait until Angie uses another config than `before`, or gives up on it.
+    → (whether it does, None if that is unknown; the reason if not)."""
+    delay = 0.1
+    start = asked = time.monotonic()
+    unchanged = None  # when the status API last showed the old config
+    next_log_check = start + 1
+    # Without the status API only the log can tell, and only about a rejection.
+    timeout = _RELOAD_TIMEOUT_SECONDS if before else min(_RELOAD_TIMEOUT_SECONDS, 4.0)
+    while time.monotonic() < start + timeout:
+        time.sleep(delay)
+        delay = min(delay * 1.5, 0.5)
+        if before:
+            asked = time.monotonic()
+            now = _config_in_use()
+            if now and now != before:
+                return True, None
+            unchanged = asked if now else unchanged
+        if time.monotonic() >= next_log_check:
+            next_log_check += 1
+            if reason := _rejection_reason(runtime, since):
+                return False, reason
+    # A missed answer or two do not hide a rejection. But a longer silence can
+    # also mean that the new config has another password for the status API.
+    return (False if unchanged is not None and asked - unchanged < 3 else None), None
+
+
 def reload_angie(*, reload_agent: bool = True) -> dict[str, Any]:
     """Graceful reload via SIGHUP through the runtime backend — replaces the
     dataplane-API reload + master-CLI socket path. Also signals the
-    policy-agent to reload its freshly written bundle."""
+    policy-agent to reload its freshly written bundle.
+
+    Angie can reject a config that passed `angie -t`. It then keeps the old one
+    (status "error" and `rejected`). `notice` says what could not be checked.
+    """
+    # One at a time, or a reload could pass for the success of another.
+    with _reload_lock:
+        return _reload_angie(reload_agent)
+
+
+def _nodes_result(nodes: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """One result for the answers of all remote nodes."""
+    errors = {n: r.get("message") for n, r in nodes.items() if r.get("status") == "error"}
+    if errors and len(errors) == len(nodes):
+        result = {"status": "error", "message": f"all remote reloads failed: {errors}"}
+        if any(r.get("rejected") for r in nodes.values()):
+            result["rejected"] = True
+        return result
+    result = {"status": "ok", "message": f"remote reloads: {nodes}", "errors": errors or None, "nodes": nodes}
+    notices = errors | {n: r["notice"] for n, r in nodes.items() if r.get("notice")}
+    if notices:
+        result["notice"] = " ".join(f"{name}: {text}" for name, text in notices.items())
+    return result
+
+
+def _reload_angie(reload_agent: bool) -> dict[str, Any]:
     if getattr(settings, "SWARM_MODE", False):
         # No shared pid namespace — each node's receiver reloads its own
         # dataplane (config/bundle pushes in write_config already did
         # this, but an explicit /reload keeps parity for revert flows).
         from . import ha as ha_service
 
-        results = ha_service.reload_all_instances(None)
-        errors = {n: r.get("message") for n, r in results.items() if r.get("status") == "error"}
-        if errors and len(errors) == len(results):
-            return {"status": "error", "message": f"all remote reloads failed: {errors}"}
-        return {"status": "ok", "message": f"remote reloads: {results}", "errors": errors or None}
+        return _nodes_result(ha_service.reload_all_instances(None))
 
     logger.info("reload_angie: runtime.reload_dataplane")
     from .runtime import get_runtime
 
     runtime = get_runtime()
+    before = _config_in_use()
+    since = datetime.now(UTC)
     if not runtime.reload_dataplane():
         return {"status": "error", "message": "angie reload failed (SIGHUP not delivered)"}
     # best-effort: agent picks up its fresh bundle
@@ -4412,4 +4721,19 @@ def reload_angie(*, reload_agent: bool = True) -> dict[str, Any]:
             runtime.reload_agent()
         except Exception as e:
             logger.warning("policy-agent reload signal failed: %s", e)
+    taken_over, reason = _await_reload(runtime, before, since)
+    if taken_over is None:
+        return {"status": "ok", "message": "Angie was told to reload", "notice": (
+            "Its status API did not answer, so it is not known whether Angie uses the new configuration. "
+            "Check ANGIE_API_URL, ANGIE_STATS_USER and ANGIE_STATS_PASS.")}
+    if not taken_over:
+        message = "Angie rejected the new configuration and still runs the previous one"
+        message += f": {reason}." if reason else ". The Angie log has the reason."
+        # Angie opens the new address before it closes the old one, and cannot
+        # have a port open on one address and on all addresses.
+        if port := re.match(r"bind\(\) to \S*:(\d+) failed \(98:", reason or ""):
+            message += (f" If you added a listener on port {port[1]} or changed its address, disable all listeners "
+                        "on that port and Apply, then enable them and Apply again.")
+        logger.error("%s", message)
+        return {"status": "error", "rejected": True, "message": message}
     return {"status": "ok", "message": "Angie reloaded"}

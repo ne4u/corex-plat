@@ -17,6 +17,7 @@ Container names within the Pod are configured via:
 from __future__ import annotations
 
 import logging
+import time
 
 from ..config import get_settings
 from .base import RuntimeBackend
@@ -226,8 +227,8 @@ class KubernetesRuntime(RuntimeBackend):
             if tail is not None:
                 kwargs["tail_lines"] = tail
             if since is not None:
-                # Kubernetes expects an int (seconds since epoch)
-                kwargs["since_seconds"] = int(since)
+                # `since` is a time (epoch), Kubernetes wants an age.
+                kwargs["since_seconds"] = max(1, int(time.time() - since) + 1)
             if timestamps:
                 kwargs["timestamps"] = True
 

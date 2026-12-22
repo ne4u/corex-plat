@@ -1119,7 +1119,7 @@
     "noServers": "バックエンドサーバーが設定されていません。",
     "imageConversion": {
       "title": "画像変換 (WebP)",
-      "description": "Convert JPEG/PNG/GIF to WebP on the fly (content-negotiated via Accept header)",
+      "description": "Convert JPEG/PNG to WebP on the fly (content-negotiated via Accept header)",
       "quality": "品質 (0-100)",
       "qualityHelp": "WebP encoding quality (0-100). 100 = best quality, 0 = smallest file.",
       "maxDimension": "最大寸法 (ピクセル)",

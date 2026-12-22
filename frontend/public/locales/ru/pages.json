@@ -1119,7 +1119,7 @@
     "noServers": "Серверы backend не настроены.",
     "imageConversion": {
       "title": "Конвертация изображений (WebP)",
-      "description": "Конвертировать JPEG/PNG/GIF в WebP на лету.",
+      "description": "Конвертировать JPEG/PNG в WebP на лету.",
       "quality": "Качество (0-100)",
       "qualityHelp": "Качество WebP (0-100). 100 = лучшее, 0 = меньше.",
       "maxDimension": "Макс размер (px)",

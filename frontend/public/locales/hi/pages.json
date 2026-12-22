@@ -1119,7 +1119,7 @@
     "noServers": "कोई बैकएंड सर्वर कॉन्फ़िगर नहीं।",
     "imageConversion": {
       "title": "छवि रूपांतरण (WebP)",
-      "description": "Convert JPEG/PNG/GIF to WebP on the fly (content-negotiated via Accept header)",
+      "description": "Convert JPEG/PNG to WebP on the fly (content-negotiated via Accept header)",
       "quality": "गुणवत्ता (0-100)",
       "qualityHelp": "WebP encoding quality (0-100). 100 = best quality, 0 = smallest file.",
       "maxDimension": "अधिकतम आयाम (px)",

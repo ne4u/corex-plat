@@ -1119,7 +1119,7 @@
     "noServers": "No hay servidores backend configurados.",
     "imageConversion": {
       "title": "Conversión de imágenes (WebP)",
-      "description": "Convertir JPEG/PNG/GIF a WebP sobre la marcha.",
+      "description": "Convertir JPEG/PNG a WebP sobre la marcha.",
       "quality": "Calidad (0-100)",
       "qualityHelp": "Calidad WebP (0-100). 100 = mejor, 0 = más pequeño.",
       "maxDimension": "Dimensión máx (px)",
