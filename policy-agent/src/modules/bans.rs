@@ -6,7 +6,7 @@
 //! enforced at the edge even if the agent restarts.
 
 use std::net::IpAddr;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use dashmap::DashMap;
@@ -43,6 +43,9 @@ pub struct BanTables {
     /// String rate-keys (user_id/header/path/asn/graphql/api_key) —
     /// the sc2 string block table the old emit used for non-src keys.
     keys: DashMap<String, Instant>,
+    /// When the last business-logic ban among `keys` ends. Checking one
+    /// takes knowing the user on every request, so it is asked first.
+    logic_until: Mutex<Option<Instant>>,
     // static configured lists (no expiry) live in `lists`, not here
 }
 
@@ -145,7 +148,18 @@ impl BanTables {
     /// `"rl:rate-name:user-42"` — namespaces stay separate like the old
     /// per-listener string tables did.
     pub fn ban_key(&self, key: impl Into<String>, ttl: Duration) {
-        self.keys.insert(key.into(), Instant::now() + ttl);
+        let (key, until) = (key.into(), Instant::now() + ttl);
+        if key.starts_with(crate::modules::logic::BAN_PREFIX) {
+            let mut last = self.logic_until.lock().unwrap_or_else(|p| p.into_inner());
+            *last = (*last).max(Some(until));
+        }
+        self.keys.insert(key, until);
+    }
+
+    /// Whether any business-logic ban is active.
+    pub fn any_logic(&self) -> bool {
+        let last = *self.logic_until.lock().unwrap_or_else(|p| p.into_inner());
+        last.is_some_and(|until| until > Instant::now())
     }
 
     pub fn is_banned_key(&self, key: &str) -> bool {

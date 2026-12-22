@@ -1,6 +1,6 @@
 /// <reference types="vitest/globals" />
 /// <reference types="@testing-library/jest-dom/vitest" />
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { vi } from 'vitest'
 import BusinessLogic from '../BusinessLogic'
@@ -10,6 +10,7 @@ const rule = {
   name: 'own invoices',
   description: null,
   enabled: true,
+  rule_type: 'claim_match',
   listener_ids: [9],
   backend_ids: null,
   methods: null,
@@ -17,14 +18,23 @@ const rule = {
   conditions: [],
   object_refs: [{ source: 'cookie', name: 'uid' }],
   claim: 'sub',
+  login_ids: null,
+  steps: null,
   missing_claim: 'violation',
+  on_unavailable: 'allow',
   ignore_case: false,
   allowed_values: ['me'],
   exempt_expression: null,
   action: 'log',
   status_code: 403,
+  ban_seconds: 0,
   events_24h: 12,
   warnings: [{ code: 'no_verified_claims', items: ['web'] }],
+}
+const login = {
+  id: 2, name: 'shop', enabled: true, listener_ids: null, backend_ids: null, methods: ['POST'], path: '/login.php',
+  conditions: [], username_field: 'user', session_cookie: 'PHPSESSID', success_statuses: [302, 303], success_location: null,
+  remember_seconds: 5400, seen: {},
 }
 const event = {
   id: 1, captured_at: '2026-12-01T10:00:00', rule_id: 7, rule_name: 'own invoices', action: 'block', reason: 'mismatch',
@@ -35,6 +45,10 @@ const event = {
 const bl = vi.hoisted(() => ({
   rules: vi.fn(),
   events: vi.fn(),
+  logins: vi.fn(),
+  createLogin: vi.fn(async (_d: Record<string, unknown>) => ({ data: {} })),
+  updateLogin: vi.fn(async (_id: number, _d: Record<string, unknown>) => ({ data: {} })),
+  removeLogin: vi.fn(async (_id: number) => ({ data: {} })),
   createRule: vi.fn(async (_d: Record<string, unknown>) => ({ data: {} })),
   updateRule: vi.fn(async (_id: number, _d: Record<string, unknown>) => ({ data: {} })),
   removeRule: vi.fn(async (_id: number) => ({ data: {} })),
@@ -53,6 +67,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   bl.rules.mockResolvedValue({ data: [rule] })
   bl.events.mockResolvedValue({ data: [event] })
+  bl.logins.mockResolvedValue({ data: [login] })
 })
 
 describe('BusinessLogic', () => {
@@ -93,7 +108,7 @@ describe('BusinessLogic', () => {
     const user = userEvent.setup()
     bl.updateRule.mockRejectedValueOnce(new Error("path must start with '/'"))
     render(<BusinessLogic />)
-    await user.click(await screen.findByRole('button', { name: 'Edit' }))
+    await user.click((await screen.findAllByRole('button', { name: 'Edit' }))[0])
     await user.click(screen.getByRole('button', { name: 'Save' }))
     expect(await screen.findByRole('alert')).toHaveTextContent("path must start with '/'")
     expect(screen.getByLabelText('Path')).toHaveValue('/invoice.php')
@@ -121,6 +136,111 @@ describe('BusinessLogic', () => {
     expect(screen.getByText('Block 403')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'jwt:alice' }))
     await waitFor(() => expect(bl.events).toHaveBeenLastCalledWith(expect.objectContaining({ identity: 'jwt:alice' })))
+  })
+
+  it('compares with the username of a login and can ban the user', async () => {
+    const user = userEvent.setup()
+    render(<BusinessLogic />)
+    await screen.findByText('shop')
+    await user.click(screen.getByRole('button', { name: 'Add rule' }))
+    await user.type(screen.getByLabelText('Name'), 'own orders')
+    await user.selectOptions(screen.getByLabelText('Rule type'), 'login_match')
+    expect(screen.queryByLabelText('JWT claim')).not.toBeInTheDocument()
+    await user.type(screen.getByLabelText('Path'), '/order.php')
+    await user.type(screen.getByLabelText('ID to check: Field name'), 'user')
+    await user.selectOptions(screen.getByLabelText('Logins'), 'shop')
+    await user.selectOptions(screen.getByLabelText('When Valkey does not answer'), 'deny')
+    expect(screen.queryByLabelText('Ban the user for')).not.toBeInTheDocument()
+    await user.selectOptions(screen.getByLabelText('Action'), 'block')
+    await user.type(screen.getByLabelText('Ban the user for'), '15')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(bl.createRule).toHaveBeenCalled())
+    expect(bl.createRule.mock.calls[0][0]).toMatchObject({
+      rule_type: 'login_match', claim: null, login_ids: [2], steps: [], on_unavailable: 'deny', ban_seconds: 900,
+      object_refs: [{ source: 'param', name: 'user' }],
+    })
+  })
+
+  it('builds a sequence and leaves out what the form hides', async () => {
+    const user = userEvent.setup()
+    render(<BusinessLogic />)
+    await screen.findByText('shop')
+    await user.click(screen.getByRole('button', { name: 'Add rule' }))
+    await user.type(screen.getByLabelText('Name'), 'recent login')
+    await user.selectOptions(screen.getByLabelText('Rule type'), 'sequence')
+    await user.type(screen.getByLabelText('Path'), '/customer.php')
+    await user.selectOptions(screen.getByLabelText('Logins'), 'shop')
+    await user.click(screen.getByRole('button', { name: 'Add step' }))
+    const step = within(screen.getByRole('group', { name: 'Step 2' }))
+    expect(step.queryByLabelText('Type')).not.toBeInTheDocument()
+    await user.type(step.getByLabelText('Path'), '/otp.php')
+    await user.click(step.getByRole('checkbox', { name: 'POST' }))
+    await user.clear(step.getByLabelText('Status of a successful request'))
+    await user.type(step.getByLabelText('Status of a successful request'), '200, 302')
+    await user.clear(step.getByLabelText('Time until the protected page'))
+    await user.type(step.getByLabelText('Time until the protected page'), '2')
+    await user.selectOptions(step.getByLabelText('Unit'), 'hours')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(bl.createRule).toHaveBeenCalled())
+    expect(bl.createRule.mock.calls[0][0]).toMatchObject({
+      rule_type: 'sequence', object_refs: [], claim: null, login_ids: [2], ban_seconds: 0,
+      steps: [
+        { kind: 'login', within_seconds: 900 },
+        { kind: 'request', within_seconds: 7200, methods: ['POST'], path: '/otp.php', conditions: [], statuses: [200, 302] },
+      ],
+    })
+  })
+
+  it('shows the steps of a rule and the step a hit was missing', async () => {
+    const steps = [{ kind: 'login', within_seconds: 900 }, { kind: 'request', within_seconds: 7200, methods: ['POST'], path: '/otp.php' }]
+    bl.rules.mockResolvedValue({ data: [{ ...rule, rule_type: 'sequence', object_refs: [], claim: null, login_ids: [2], steps, warnings: [{ code: 'login_not_seen', items: ['shop'] }] }] })
+    bl.events.mockResolvedValue({ data: [{ ...event, reason: 'step_missing', source: 'step:2', object: '/otp.php', identity: 'login:alice' }] })
+    render(<BusinessLogic />)
+    expect(await screen.findByText(/1\. Login: shop/)).toHaveTextContent('(15 min)')
+    expect(screen.getByText(/2\. POST \/otp\.php/)).toHaveTextContent('(2 hr)')
+    expect(screen.getByText(/No complete login seen yet for: shop/)).toBeInTheDocument()
+    expect(await screen.findByText('Step 2')).toBeInTheDocument()
+    expect(screen.getByText('Step missing or too long ago')).toBeInTheDocument()
+  })
+
+  it('creates a login and edits one without changing its duration', async () => {
+    const user = userEvent.setup()
+    render(<BusinessLogic />)
+    await screen.findByText('shop')
+    await user.click(screen.getByRole('button', { name: 'Add login' }))
+    await user.type(screen.getByLabelText('Name'), 'intranet')
+    await user.type(screen.getByLabelText('Path'), '/index.php')
+    await user.type(screen.getByLabelText('Session cookie'), 'SID')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(bl.createLogin).toHaveBeenCalled())
+    expect(bl.createLogin.mock.calls[0][0]).toMatchObject({
+      name: 'intranet', path: '/index.php', methods: ['POST'], username_field: null, session_cookie: 'SID',
+      success_statuses: [302, 303], success_location: null, remember_seconds: 86400, enabled: true,
+    })
+
+    await user.click(screen.getAllByRole('button', { name: 'Edit' })[1])
+    expect(screen.getByLabelText('Remember a login for')).toHaveValue(90)
+    bl.updateLogin.mockRejectedValueOnce(new Error('rule uses this login'))
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('rule uses this login')
+    expect(bl.updateLogin).toHaveBeenCalledWith(2, expect.objectContaining({ remember_seconds: 5400, username_field: 'user' }))
+  })
+
+  it.each([
+    [{}, 'No login seen yet'],
+    [{ login_failed: '2026-12-02T10:00:00' }, /none counted as successful/],
+    [{ login_ok: '2026-12-01T10:00:00', login_no_user: '2026-12-02T10:00:00' }, /username field was not found/],
+  ])('says what is wrong with a login: %j', async (seen, text) => {
+    bl.logins.mockResolvedValue({ data: [{ ...login, seen }] })
+    render(<BusinessLogic />)
+    expect(await screen.findByText(text)).toBeInTheDocument()
+  })
+
+  it('does not call a wrong password a problem', async () => {
+    bl.logins.mockResolvedValue({ data: [{ ...login, seen: { login_ok: '2026-12-01T10:00:00', login_failed: '2026-12-02T10:00:00' } }] })
+    render(<BusinessLogic />)
+    await screen.findByText('shop')
+    expect(screen.queryByText(/none counted as successful/)).not.toBeInTheDocument()
   })
 
   it('has every string in every language', async () => {

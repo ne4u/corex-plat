@@ -5,7 +5,7 @@ from datetime import timedelta
 
 import pytest
 from app.models.api_armor import AuthPolicy
-from app.models.business_logic import LogicEvent, LogicRule
+from app.models.business_logic import LogicEvent, LogicLogin, LogicRule
 from app.models.models import WafMetric
 from app.models.proxy import BackendRule
 from app.models.security import NetworkList
@@ -70,7 +70,19 @@ def test_crud_round_trip(client, db):
         {"action": "drop"},
         {"status_code": 200},
         {"methods": ["FETCH"]},
+        {"rule_type": "velocity"},
+        {"claim": None},
+        {"ban_seconds": 60},
+        {"rule_type": "login_match"},
         {"rule_type": "sequence"},
+        {"rule_type": "sequence", "steps": [{"kind": "login"}]},
+        {"rule_type": "sequence", "steps": [{"kind": "request", "path": "cart"}]},
+        {"rule_type": "sequence", "steps": [{"kind": "request", "path": "/cart", "statuses": [204]}]},
+        {"rule_type": "sequence", "steps": [{"kind": "request", "path": "/cart", "statuses": [404]}]},
+        {"rule_type": "sequence", "steps": [{"kind": "request", "path": "/cart", "methods": ["HEAD"]}]},
+        {"rule_type": "sequence", "steps": [{"kind": "request", "path": "/a"}, {"kind": "token"}]},
+        {"rule_type": "sequence", "steps": [{"kind": "request", "path": "/a"}] * 6},
+        {"rule_type": "sequence", "steps": [{"kind": "token"}], "action": "block", "ban_seconds": 60},
     ],
 )
 def test_bad_rules_are_refused(client, over):
@@ -305,6 +317,163 @@ def test_event_list_counts_and_retention(client, db):
     assert len(client.get(events, params={"since": since}).json()) == 2
     assert business_logic.prune_events(db) == 1
     assert len(client.get(events).json()) == 3
+
+
+LOGINS = "/api/v1/business-logic/logins"
+LOGIN_STEP = {"kind": "login", "within_seconds": 900}
+OTP_STEP = {"kind": "request", "methods": ["POST"], "path": "/otp.php", "statuses": [302], "within_seconds": 600}
+
+
+def login_body(**over):
+    return {"name": "shop", "path": "/login.php", "username_field": "user", "session_cookie": "PHPSESSID", **over}
+
+
+def make_login(db, **over):
+    login = LogicLogin(**login_body(**over))
+    db.add(login)
+    db.commit()
+    return login
+
+
+def test_login_crud(client, db):
+    r = client.post(LOGINS, json=login_body(success_location=" /index.php?page=home "))
+    assert r.status_code == 200, r.text
+    login = r.json()
+    assert (login["methods"], login["success_statuses"], login["remember_seconds"]) == (["POST"], [302, 303], 86400)
+    assert (login["success_location"], login["seen"], login["used_by"]) == ("/index.php?page=home", {}, [])
+    assert client.post(LOGINS, json=login_body()).status_code == 409
+
+    rule = {"rule_type": "login_match", "login_ids": [login["id"]]}
+    made = client.post(URL, json=body(**rule))
+    assert made.status_code == 200, made.text
+    assert made.json()["claim"] is None, "a claim says nothing on a login rule"
+    url = f"{LOGINS}/{login['id']}"
+    assert client.get(LOGINS).json()[0]["used_by"] == ["own invoices"]
+    # Changes that would leave the rule blocking everyone.
+    for change in ({"enabled": False}, {"username_field": ""}):
+        assert client.put(url, json=login_body(**change)).status_code == 409, change
+    assert client.delete(url).status_code == 409
+    assert client.put(url, json=login_body(success_statuses=[200])).json()["success_statuses"] == [200]
+    client.put(f"{URL}/{made.json()['id']}", json=body(**rule, enabled=False))
+    assert client.put(url, json=login_body(enabled=False)).status_code == 200
+    assert client.put(f"{URL}/{made.json()['id']}", json=body(**rule)).status_code == 400, "the login is off"
+
+    client.delete(f"{URL}/{made.json()['id']}")
+    assert client.delete(url).status_code == 200
+    assert client.delete(url).status_code == client.put(url, json=login_body()).status_code == 404
+    r = client.post(URL, json=body(**rule))
+    assert r.status_code == 400 and "no login" in r.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"path": "login.php"},
+        {"methods": ["HEAD"]},
+        {"session_cookie": "a b"},
+        {"session_cookie": ""},
+        {"success_statuses": []},
+        {"success_statuses": [204]},
+        {"success_location": "home.php"},
+        {"success_location": "/home.php", "success_statuses": [200]},
+        {"remember_seconds": 1},
+        {"conditions": [{"source": "path", "name": "a", "value": "b"}]},
+    ],
+)
+def test_bad_logins_are_refused(client, over):
+    assert client.post(LOGINS, json=login_body(**over)).status_code == 422
+
+
+def test_login_match_needs_a_username(client, db):
+    login = make_login(db, username_field=None)
+    r = client.post(URL, json=body(rule_type="login_match", login_ids=[login.id]))
+    assert r.status_code == 400 and "username" in r.json()["detail"]
+    r = client.post(URL, json=body(rule_type="sequence", login_ids=[login.id], steps=[LOGIN_STEP]))
+    assert r.status_code == 200, r.text
+
+
+def test_a_rule_keeps_only_what_its_type_uses(client, db):
+    login = make_login(db)
+    steps = [LOGIN_STEP, OTP_STEP]
+    rule = client.post(URL, json=body(rule_type="sequence", login_ids=[login.id], steps=steps)).json()
+    assert (rule["object_refs"], rule["claim"], rule["login_ids"]) == ([], None, [login.id])
+    assert [s["kind"] for s in rule["steps"]] == ["login", "request"]
+    rule = client.put(f"{URL}/{rule['id']}", json=body(login_ids=[login.id], steps=steps)).json()
+    assert (rule["steps"], rule["login_ids"], rule["claim"]) == ([], [], "sub")
+    ban = client.put(f"{URL}/{rule['id']}", json=body(action="block", ban_seconds=600))
+    assert ban.json()["ban_seconds"] == 600
+
+
+def test_bundle_carries_logins_and_sequences(db):
+    login = make_login(db, remember_seconds=600)
+    make_login(db, name="off", enabled=False)
+    broken = make_login(db, name="broken", path="login.php")
+    make_rule(db, rule_type="sequence", object_refs=[], claim=None, login_ids=[login.id], steps=[LOGIN_STEP, OTP_STEP])
+    make_rule(db, name="lost", rule_type="login_match", claim=None, login_ids=[broken.id])
+    section = json.loads(generate_bundle(db))["business_logic"]
+    [rule] = section["rules"]
+    assert (rule["rule_type"], rule["claim"], rule["login_ids"]) == ("sequence", "", [login.id])
+    assert (rule["on_unavailable"], rule["ban_seconds"]) == ("allow", 0)
+    assert rule["steps"] == [LOGIN_STEP, {**OTP_STEP, "conditions": []}]
+    [sent] = section["logins"]
+    assert (sent["id"], sent["session_cookie"], sent["success_location"]) == (login.id, "PHPSESSID", "")
+    assert sent["remember_seconds"] == 900, "as long as a rule looks back"
+
+
+def test_listener_shows_the_agent_logins_and_steps(db):
+    backend, other = make_backend(db), make_backend(db, name="other")
+    make_server(db, backend.id)
+    make_server(db, other.id)
+    listener = make_listener(db, backend=backend)
+
+    def shown():
+        db.commit()
+        config = angie.generate_config(db)
+        return "xngin_body_inspect  on;" in config, "xngin_response  on;" in config
+
+    assert shown() == (False, False)
+    login = make_login(db)
+    assert shown() == (True, True)
+    login.username_field = None
+    assert shown() == (False, True)
+    login.backend_ids = [other.id]
+    assert shown() == (False, False)
+    # A step may be served by another backend than the page it leads to.
+    rule = make_rule(db, rule_type="sequence", object_refs=[], claim=None, steps=[OTP_STEP], backend_ids=[other.id])
+    assert shown() == (False, True)
+    rule.steps = [{**OTP_STEP, "conditions": [{"source": "form", "name": "a", "value": "b"}]}]
+    assert shown() == (True, True)
+    rule.listener_ids = [listener.id + 1000]
+    assert shown() == (False, False)
+    rule.listener_ids, rule.steps = [], [{"kind": "token", "claim": "iat", "within_seconds": 60}]
+    assert shown() == (False, False)
+
+
+def test_login_outcomes_show_on_logins_and_rules_not_among_hits(client, db):
+    make_listener(db, backend=make_backend(db), name="web")
+    login = make_login(db)
+    make_rule(db, rule_type="login_match", claim=None, login_ids=[login.id])
+    make_rule(db, name="recent", rule_type="sequence", object_refs=[], login_ids=[login.id], steps=[LOGIN_STEP])
+
+    def report(reason):
+        line = json.dumps({"module": "logic", "logic_login_id": login.id, "reason": reason, "time": 1790000000})
+        db.add(business_logic.event_from_line(line))
+        db.commit()
+        return {r["name"]: r["warnings"] for r in client.get(URL).json()}
+
+    unseen = [{"code": "login_not_seen", "items": ["shop"]}]
+    assert report("login_failed") == {"own invoices": unseen, "recent": unseen}
+    # Good enough for a sequence, not for comparing names.
+    assert report("login_no_user") == {"own invoices": unseen, "recent": []}
+    assert report("login_ok") == {"own invoices": [], "recent": []}
+    assert set(client.get(LOGINS).json()[0]["seen"]) == {"login_failed", "login_no_user", "login_ok"}
+    assert client.get("/api/v1/business-logic/events").json() == []
+
+
+def test_token_steps_need_a_verified_token(client, db):
+    make_listener(db, backend=make_backend(db), name="web")
+    make_rule(db, rule_type="sequence", object_refs=[], claim=None, steps=[{"kind": "token", "claim": "iat"}])
+    assert client.get(URL).json()[0]["warnings"] == [{"code": "no_verified_claims", "items": ["web"]}]
 
 
 def test_malformed_event_lines_are_skipped():

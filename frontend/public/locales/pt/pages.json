@@ -1652,6 +1652,7 @@
         "windowSeconds": "Janela (s)",
         "rateKey": "Chave de Taxa",
         "rateKeySrc": "IP de Origem",
+        "rateKeyLogin": "Usuário conectado (Lógica de negócio)",
         "rateKeyUserId": "ID de Usuário",
         "rateKeyHeader": "Cabeçalho",
         "rateKeyPath": "Caminho",
@@ -1830,7 +1831,7 @@
       "rateBasedRule": "Ativa limite de taxa de requisição dentro desta regra.",
       "rateEvents": "Número de requisições permitidas na janela de taxa.",
       "rateWindowSeconds": "Janela de tempo para limitação de taxa.",
-      "rateKey": "Dimensão para contar requisições: IP de origem, ID de usuário, cabeçalho, caminho ou ASN (requer banco de dados ASN MaxMind).",
+      "rateKey": "Dimensão para contar requisições: IP de origem, ID de usuário, cabeçalho, caminho ou ASN (requer banco de dados ASN MaxMind). “Usuário conectado” exige um login em Lógica de negócio; quem não está conectado é contado por IP de origem.",
       "rateHeader": "Cabeçalho contendo o ID de usuário ou chave de API quando a Chave de Taxa é definida como header/user_id.",
       "rateAction": "Ação tomada quando o limite de taxa é excedido.",
       "rateDurationSeconds": "Por quanto tempo bloquear o cliente; 0 significa sem bloqueio.",
@@ -2119,6 +2120,7 @@
       "suppressRequestLog": "Suprimir Log de Requisição",
       "rateKey": "Chave de Taxa",
       "rateKeySourceIp": "IP de Origem",
+      "rateKeyLogin": "Usuário conectado (Lógica de negócio)",
       "rateKeyUserId": "ID de Usuário",
       "rateKeyPrincipal": "Principal do agente (verificado)",
       "rateKeyHeader": "Cabeçalho",
@@ -2163,7 +2165,7 @@
       "wafBlockDuration": "Por quanto tempo o cliente é bloqueado após o limite ser excedido.",
       "matchStatusCode": "Código de status do backend que incrementa o contador, ex: `404`.",
       "blockStatusCode": "Código de status retornado ao cliente quando o limite é atingido.",
-      "rateKey": "Dimensão para contar requisições: IP de origem, ID de usuário, cabeçalho, caminho ou ASN (requer banco de dados ASN MaxMind). Apenas tipos básico, avançado e acionado por WAF suportam chaves não-src; código de resposta sempre conta por IP de origem.",
+      "rateKey": "Dimensão para contar requisições: IP de origem, ID de usuário, cabeçalho, caminho ou ASN (requer banco de dados ASN MaxMind). Apenas tipos básico, avançado e acionado por WAF suportam chaves não-src; código de resposta sempre conta por IP de origem. “Usuário conectado” exige um login em Lógica de negócio; quem não está conectado é contado por IP de origem.",
       "rateHeader": "Cabeçalho contendo o ID de usuário ou chave de API quando a Chave de Taxa é definida como header/user_id.",
       "consistency": "No modo HA multiagente, regras strict usam um único contador Valkey compartilhado. Regras local mantêm deliberadamente contadores independentes por agente. Bloqueios pós-disparo ainda são replicados no modo HA.",
       "algorithm": "A janela deslizante preserva a semântica exata da janela final. O GCRA armazena um valor por chave para melhor escala, mas usa semântica de taxa estilo leaky bucket."
@@ -2531,7 +2533,7 @@
   },
   "businessLogic": {
     "title": "Lógica de negócio",
-    "description": "Impede que usuários autenticados abram registros de outras pessoas. Uma regra compara um ID da requisição (URL, campo de formulário, corpo JSON ou cookie) com uma claim do JWT verificado do usuário. Funciona para APIs e para aplicações web clássicas como PHP. Novas regras apenas registram até você escolher outra ação.",
+    "description": "Impede que usuários autenticados abram registros de outras pessoas e exige etapas, como um login recente, antes de páginas sensíveis. As regras funcionam para APIs e para aplicações web clássicas como PHP. Novas regras apenas registram até você escolher outra ação.",
     "addRule": "Adicionar regra",
     "toggleLabel": "Ativar {{name}}",
     "confirmDelete": "Excluir a regra {{name}}?",
@@ -2541,9 +2543,60 @@
       "enabled": "Ativa",
       "name": "Nome",
       "request": "Requisição",
-      "check": "Deve corresponder",
+      "check": "Exige",
       "action": "Ação",
       "hits": "Ocorrências (24 h)"
+    },
+    "usernameAt": "nome de usuário em {{logins}}",
+    "types": {
+      "claim_match": "O ID deve corresponder a uma claim do JWT",
+      "login_match": "O ID deve corresponder ao usuário do login",
+      "sequence": "Etapas devem vir antes"
+    },
+    "units": {
+      "label": "Unidade",
+      "seconds": "Segundos",
+      "minutes": "Minutos",
+      "hours": "Horas",
+      "days": "Dias"
+    },
+    "steps": {
+      "title": "Etapas, em ordem",
+      "hint": "O caminho acima é a página protegida. Ela só abre depois destas etapas, nesta ordem. Se a primeira etapa for uma requisição, o coreX acompanha o endereço IP do cliente em vez de um usuário.",
+      "add": "Adicionar etapa",
+      "number": "Etapa {{number}}",
+      "kind": "Tipo",
+      "login": "Login",
+      "token": "Idade do token",
+      "request": "Requisição",
+      "claim": "Claim de tempo",
+      "claimHint": "auth_time é o momento em que o usuário entrou no provedor de identidade. iat é o momento em que o token foi emitido, portanto uma renovação o atualiza.",
+      "statuses": "Status de uma requisição bem-sucedida",
+      "within": "Tempo até a próxima etapa",
+      "withinLast": "Tempo até a página protegida"
+    },
+    "logins": {
+      "title": "Logins",
+      "description": "Os formulários de login da sua aplicação. O coreX os observa para saber a qual usuário pertence um cookie de sessão, para que regras e limites de taxa possam acompanhar usuários em aplicações sem tokens.",
+      "add": "Adicionar login",
+      "confirmDelete": "Excluir o login {{name}}?",
+      "sessionCookie": "Cookie de sessão",
+      "sessionCookieHint": "O cookie que carrega a sessão, por exemplo PHPSESSID.",
+      "lastSeen": "Último login bem-sucedido",
+      "pathHint": "O endereço para o qual o formulário de login é enviado, sem a query string.",
+      "usernameField": "Campo do nome de usuário",
+      "usernameHint": "Nome do campo no formulário, por exemplo email. Sem ele, o coreX sabe que uma sessão está autenticada, mas não de quem ela é.",
+      "statuses": "Status de um login bem-sucedido",
+      "location": "Redirecionamento após um login bem-sucedido",
+      "locationHint": "Caminho opcional, por exemplo /account.php. Necessário apenas se um login com falha redirecionar para uma página diferente da página de login.",
+      "remember": "Lembrar um login por",
+      "rememberHint": "Contado a partir da última requisição que uma regra verificou. Use pelo menos o tempo em que sua aplicação mantém os usuários conectados. Quem volta por um cookie “lembrar de mim” pula o formulário e conta como não conectado.",
+      "seen": {
+        "never": "Nenhum login visto ainda",
+        "login_failed": "Houve tentativas, mas nenhuma foi considerada bem-sucedida. Verifique o status e o redirecionamento.",
+        "login_no_user": "Um login foi bem-sucedido, mas o campo do nome de usuário não foi encontrado.",
+        "login_no_session": "Um login foi bem-sucedido, mas o cookie de sessão não foi encontrado."
+      }
     },
     "sources": {
       "param": "Campo de consulta, formulário ou cookie",
@@ -2560,11 +2613,17 @@
     "reasons": {
       "mismatch": "Não pertence a este usuário",
       "missing_claim": "Nenhuma claim verificada",
-      "unreadable": "Não foi possível ler a requisição"
+      "unreadable": "Não foi possível ler a requisição",
+      "login_required": "Não conectado",
+      "login_expired": "Login antigo demais",
+      "step_missing": "Etapa ausente ou antiga demais",
+      "unavailable": "Não foi possível consultar o login ou a etapa",
+      "banned": "Usuário banido"
     },
     "warnings": {
       "no_verified_claims": "O API Armor não verifica um JWT para todo o tráfego em: {{items}}. Ali as requisições não têm claim para comparar, então contam como violação ou são ignoradas, conforme a regra.",
-      "capture_off": "A isenção usa dados que não estão sendo capturados, portanto nunca se aplica: {{items}}"
+      "capture_off": "A isenção usa dados que não estão sendo capturados, portanto nunca se aplica: {{items}}",
+      "login_not_seen": "Nenhum login completo visto ainda em: {{items}}. Até lá, esta regra trata todos como não conectados."
     },
     "events": {
       "title": "Ocorrências recentes",
@@ -2593,13 +2652,13 @@
       "value": "Valor",
       "objects": "ID a verificar",
       "addObject": "Adicionar ID",
-      "objectsHint": "Cada ID encontrado na requisição deve corresponder à claim. Uma requisição sem nenhum deles não é verificada.",
+      "objectsHint": "Cada ID encontrado na requisição deve corresponder. Uma requisição sem nenhum deles não é verificada.",
       "claim": "Claim do JWT",
       "claimHint": "Por exemplo sub, user_id ou org.id.",
       "missingClaim": "Quando não há claim verificada",
       "missingViolation": "Tratar como violação",
       "missingIgnore": "Pular a verificação",
-      "missingClaimHint": "Ao pular, uma requisição passa se o token for omitido; escolha isso apenas onde a própria aplicação exige login.",
+      "missingClaimHint": "Pular a verificação deixa passar uma requisição sem o token ou o cookie de sessão, portanto escolha isso apenas onde a própria aplicação exige login.",
       "allowedValues": "Valores sempre permitidos (um por linha)",
       "allowedValuesHint": "Apelidos que sua aplicação usa para o usuário atual, como me ou self.",
       "exempt": "Requisições isentas",
@@ -2610,7 +2669,18 @@
       "listeners": "Listeners",
       "backends": "Backends",
       "scopeHint": "Nenhum selecionado = todos.",
-      "enabled": "Ativado"
+      "enabled": "Ativado",
+      "type": "Tipo de regra",
+      "loginsHint": "Qualquer um dos logins selecionados vale.",
+      "noLogins": "Adicione primeiro um login na seção Logins desta página.",
+      "missingLogin": "Quando o usuário não está conectado",
+      "unavailable": "Quando o Valkey não responde",
+      "unavailableHint": "Aplica-se apenas a logins e etapas que este nó do coreX não viu diretamente.",
+      "unavailableAllow": "Deixar a requisição passar",
+      "ban": "Banir o usuário por",
+      "banHint": "Opcional. Mantém o usuário longe de tudo o que os listeners e backends da regra servem.",
+      "rolloutHint": "Sessões iniciadas antes da aplicação da configuração contam como não conectadas. Mantenha a regra em Registrar pelo tempo em que sua aplicação mantém os usuários conectados e depois mude para Bloquear.",
+      "statusesHint": "Separados por vírgulas. O coreX não vê respostas a requisições HEAD, respostas com status 204 ou 304 nem respostas acima de 1 MB."
     }
   },
   "captcha": {

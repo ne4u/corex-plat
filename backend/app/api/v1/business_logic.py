@@ -1,6 +1,6 @@
-"""Business-logic rules and their events (``/business-logic/*``).
+"""Business-logic rules, application logins and events (``/business-logic/*``).
 
-Rules take effect on the next config apply, like the other policy-agent
+Rules and logins take effect on the next config apply, like the other policy-agent
 bundle sections.
 """
 
@@ -10,8 +10,14 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
-from ...models.business_logic import LogicEvent, LogicRule
-from ...schemas.business_logic import LogicEventResponse, LogicRuleCreate, LogicRuleResponse
+from ...models.business_logic import LogicEvent, LogicLogin, LogicRule
+from ...schemas.business_logic import (
+    LogicEventResponse,
+    LogicLoginCreate,
+    LogicLoginResponse,
+    LogicRuleCreate,
+    LogicRuleResponse,
+)
 from ...services import business_logic as svc
 from ..deps import get_current_user, get_db, rate_limit, require_write
 
@@ -36,6 +42,7 @@ def _values(db: Session, body: LogicRuleCreate, rule_id: int | None = None) -> d
     data = body.model_dump()
     data["exempt_expression"] = (body.exempt_expression or "").strip() or None
     try:
+        svc.check_logins(db, body)
         data["exempt_ast"] = svc.parse_exemption(db, data["exempt_expression"])
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -95,6 +102,81 @@ def delete_business_logic_rule(
     return {"status": "ok"}
 
 
+def _login_responses(db: Session, logins: list[LogicLogin]) -> list[LogicLoginResponse]:
+    seen = svc.logins_seen(db)
+    return [
+        LogicLoginResponse.model_validate(login).model_copy(
+            update={"seen": seen.get(login.id, {}), "used_by": [r.name for r in svc.rules_using(db, login.id)]}
+        )
+        for login in logins
+    ]
+
+
+def _check_login_name(db: Session, name: str, login_id: int = 0) -> None:
+    if db.query(LogicLogin).filter(LogicLogin.name == name, LogicLogin.id != login_id).first():
+        raise HTTPException(status_code=409, detail="A login with this name already exists")
+
+
+@router.get("/business-logic/logins", response_model=list[LogicLoginResponse])
+def list_business_logic_logins(db: Session = Depends(get_db), user=Depends(get_current_user), _=Depends(rate_limit)):
+    """The applications' own login forms, and when each was last seen to work."""
+    return _login_responses(db, db.query(LogicLogin).order_by(LogicLogin.id).all())
+
+
+@router.post("/business-logic/logins", response_model=LogicLoginResponse)
+def create_business_logic_login(
+    body: LogicLoginCreate,
+    db: Session = Depends(get_db),
+    user=Depends(require_write),
+    _=Depends(rate_limit),
+):
+    _check_login_name(db, body.name)
+    login = LogicLogin(**body.model_dump())
+    db.add(login)
+    db.commit()
+    db.refresh(login)
+    return _login_responses(db, [login])[0]
+
+
+@router.put("/business-logic/logins/{login_id}", response_model=LogicLoginResponse)
+def update_business_logic_login(
+    login_id: int,
+    body: LogicLoginCreate,
+    db: Session = Depends(get_db),
+    user=Depends(require_write),
+    _=Depends(rate_limit),
+):
+    """Replace a login. Send every field: one left out goes back to its default."""
+    login = db.get(LogicLogin, login_id)
+    if login is None:
+        raise HTTPException(status_code=404, detail="Login not found")
+    _check_login_name(db, body.name, login_id)
+    if reason := svc.login_change_breaks(db, login_id, body):
+        raise HTTPException(status_code=409, detail=f"Cannot save: {reason}")
+    for key, value in body.model_dump().items():
+        setattr(login, key, value)
+    db.commit()
+    db.refresh(login)
+    return _login_responses(db, [login])[0]
+
+
+@router.delete("/business-logic/logins/{login_id}")
+def delete_business_logic_login(
+    login_id: int,
+    db: Session = Depends(get_db),
+    user=Depends(require_write),
+    _=Depends(rate_limit),
+):
+    login = db.get(LogicLogin, login_id)
+    if login is None:
+        raise HTTPException(status_code=404, detail="Login not found")
+    if reason := svc.login_change_breaks(db, login_id, None):
+        raise HTTPException(status_code=409, detail=f"Cannot delete: {reason}")
+    db.delete(login)
+    db.commit()
+    return {"status": "ok"}
+
+
 @router.get("/business-logic/events", response_model=list[LogicEventResponse])
 def list_business_logic_events(
     rule_id: int | None = None,
@@ -108,7 +190,7 @@ def list_business_logic_events(
     _=Depends(rate_limit),
 ):
     """Requests that broke a rule, newest first."""
-    q = db.query(LogicEvent)
+    q = db.query(LogicEvent).filter(LogicEvent.login_id.is_(None))
     if rule_id is not None:
         q = q.filter(LogicEvent.rule_id == rule_id)
     if identity:

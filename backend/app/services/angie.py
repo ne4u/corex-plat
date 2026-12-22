@@ -1401,9 +1401,9 @@ class _GenCtx:
         except Exception:
             logger.warning("Failed to read agent governance gates", exc_info=True)
             gov = {"listener_ids": set(), "backend_ids": set(), "response": False}
-        from app.services.business_logic import enabled_rules, reads_body, rule_covers
+        from app.services.business_logic import Gates
 
-        logic_body_rules = [r for r in enabled_rules(db) if reads_body(r)]
+        logic = Gates(db)
         pp_enabled = False
         pp_policies = False
         try:
@@ -1460,9 +1460,12 @@ class _GenCtx:
             if pp_enabled:
                 body_ids.add(lid)
 
-            # Business-logic rules that look for an identifier in the body.
-            if any(rule_covers(r, lid, bids) for r in logic_body_rules):
+            # Business-logic rules: identifiers and usernames in the body,
+            # and whether a login or an earlier step worked.
+            if logic.request_body(lid, bids):
                 body_ids.add(lid)
+            if logic.response(lid, bids):
+                resp_ids.add(lid)
 
             if resp_sec_by_listener.get(lid):
                 resp_ids.add(lid)

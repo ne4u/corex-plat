@@ -283,10 +283,16 @@ def _tool_name(operation_id: str, path: str, method: str) -> str:
 
 
 def _rewrite_component_refs(node: Any) -> Any:
-    """Copy the schema, rewriting #/components/schemas/X refs to #/$defs/X."""
+    """Copy the schema, rewriting #/components/schemas/X refs to #/$defs/X.
+
+    An OpenAPI ``discriminator`` is dropped: JSON Schema has no such keyword,
+    and its mapping points at components too.
+    """
     if isinstance(node, dict):
         out = {}
         for k, v in node.items():
+            if k == "discriminator" and isinstance(v, dict) and isinstance(v.get("propertyName"), str):
+                continue
             if k == "$ref" and isinstance(v, str) and v.startswith("#/components/schemas/"):
                 out[k] = "#/$defs/" + v.rsplit("/", 1)[-1]
             else:

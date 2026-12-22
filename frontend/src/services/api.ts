@@ -1110,6 +1110,10 @@ export const businessLogic = {
   createRule: (data: Record<string, unknown>) => api.post('/business-logic/rules', data),
   updateRule: (id: number, data: Record<string, unknown>) => api.put(`/business-logic/rules/${id}`, data),
   removeRule: (id: number) => api.delete(`/business-logic/rules/${id}`),
+  logins: () => api.get('/business-logic/logins'),
+  createLogin: (data: Record<string, unknown>) => api.post('/business-logic/logins', data),
+  updateLogin: (id: number, data: Record<string, unknown>) => api.put(`/business-logic/logins/${id}`, data),
+  removeLogin: (id: number) => api.delete(`/business-logic/logins/${id}`),
   events: (params: Record<string, unknown>) => api.get('/business-logic/events', { params }),
 }
 

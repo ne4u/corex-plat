@@ -31,7 +31,7 @@ class RateLimit(Base):
     waf_event_threshold = Column(Integer, nullable=True)
     waf_window_seconds = Column(Integer, nullable=True)
     waf_block_duration = Column(Integer, nullable=True)
-    rate_key = Column(String, default="src")  # src, user_id, header, path, asn, graphql_operation, api_key
+    rate_key = Column(String, default="src")  # src, login, user_id, header, path, asn, graphql_operation, api_key
     rate_header = Column(String, nullable=True)
     log = Column(Boolean, default=True)  # record action in request log line
     no_log = Column(Boolean, default=False)  # suppress entire request log line

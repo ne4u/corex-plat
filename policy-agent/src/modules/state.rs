@@ -55,7 +55,7 @@ fn ns_str(ns: Ns) -> &'static str {
     }
 }
 
-fn hash_parts(parts: &[&str]) -> String {
+pub(crate) fn hash_parts(parts: &[&str]) -> String {
     // Length-prefix each component. Plain delimiter concatenation is
     // ambiguous when rule names or client-controlled keys themselves
     // contain the delimiter, which could otherwise merge distinct counters.
@@ -476,6 +476,21 @@ impl ValkeyClient {
                 None
             }
         }
+    }
+
+    /// The open connection, or None at once. For callers with a few
+    /// milliseconds to spare: they must not wait for a connect, so a missing
+    /// connection is opened in the background for the next one.
+    pub async fn ready(self: &Arc<Self>) -> Option<MultiplexedConnection> {
+        if self.circuit_open() {
+            return None;
+        }
+        let open = self.conn.read().await.clone();
+        if open.is_none() && self.connect_lock.try_lock().is_ok() {
+            let client = self.clone();
+            tokio::spawn(async move { client.connection().await.is_some() });
+        }
+        open
     }
 
     /// Record the outcome of a call made on a [`connection`](Self::connection).

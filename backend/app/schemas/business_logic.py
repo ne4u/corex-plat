@@ -1,12 +1,13 @@
 import re
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 _METHODS = ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
 _PATH_PARAM = re.compile(r":[A-Za-z_][A-Za-z0-9_-]*")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+MAX_REMEMBER_SECONDS = 90 * 86400
 
 
 class LogicObjectRef(BaseModel):
@@ -30,39 +31,50 @@ class LogicCondition(LogicObjectRef):
     value: str = Field(min_length=1, max_length=256)
 
 
-class LogicRuleBase(BaseModel):
-    """``challenge`` lets anyone with a solved CAPTCHA through, so only
-    ``block`` protects the object."""
+def _clean_path(value: str) -> str:
+    """Refuse templates the agent rejects or could never match."""
+    value = value.strip()
+    if not value.startswith("/"):
+        raise ValueError("path must start with '/'")
+    if _CONTROL.search(value) or any(c in value for c in "?#%;\\"):
+        raise ValueError("path must be written decoded, without a query string")
+    segments = [s for s in value.split("/") if s]
+    seen: set[str] = set()
+    for i, seg in enumerate(segments):
+        if seg in (".", ".."):
+            raise ValueError("path must not contain '.' or '..' segments")
+        if seg == "*":
+            if i != len(segments) - 1:
+                raise ValueError("'*' is only allowed as the last path segment")
+        elif seg.startswith(":"):
+            if not _PATH_PARAM.fullmatch(seg):
+                raise ValueError(f"invalid path parameter '{seg}'")
+            if seg.lower() in seen:
+                raise ValueError(f"path parameter '{seg}' is used twice")
+            seen.add(seg.lower())
+    return "/" + "/".join(segments)
 
-    name: str = Field(min_length=1, max_length=120)
-    description: str | None = Field(default=None, max_length=1000)
-    enabled: bool = True
-    rule_type: Literal["claim_match"] = "claim_match"
-    listener_ids: list[int] = Field(default_factory=list)
-    backend_ids: list[int] = Field(default_factory=list)
+
+def _seen_statuses(value: list[int]) -> list[int]:
+    """The engine shows the agent no response without a body to inspect, so
+    one of these would never count."""
+    if unseen := sorted(set(value) & {204, 304}):
+        raise ValueError(f"coreX does not see responses with status {', '.join(map(str, unseen))}")
+    if any(not 200 <= s <= 399 for s in value):
+        raise ValueError("a success status is between 200 and 399")
+    return sorted(set(value))
+
+
+class LogicEndpoint(BaseModel):
+    """A page or API call."""
+
     methods: list[str] = Field(default_factory=list)
     path: str = Field(min_length=1, max_length=512)
     conditions: list[LogicCondition] = Field(default_factory=list, max_length=10)
-    object_refs: list[LogicObjectRef] = Field(min_length=1, max_length=10)
-    claim: str = Field(min_length=1, max_length=200)
-    missing_claim: Literal["violation", "ignore"] = "violation"
-    ignore_case: bool = False
-    allowed_values: list[str] = Field(default_factory=list, max_length=100)
-    exempt_expression: str | None = Field(default=None, max_length=8192)
-    action: Literal["log", "challenge", "block"] = "log"
-    status_code: int = Field(default=403, ge=400, le=599)
 
-    @field_validator("name", "claim")
+    @field_validator("methods", "conditions", mode="before")
     @classmethod
-    def _stripped(cls, value: str) -> str:
-        value = value.strip()
-        if not value or _CONTROL.search(value):
-            raise ValueError("must not be blank")
-        return value
-
-    @field_validator("listener_ids", "backend_ids", "methods", "allowed_values", mode="before")
-    @classmethod
-    def _null_is_empty(cls, value: Any) -> Any:
+    def _no_null_lists(cls, value: Any) -> Any:
         return [] if value is None else value
 
     @field_validator("methods")
@@ -73,6 +85,104 @@ class LogicRuleBase(BaseModel):
             raise ValueError(f"unknown method: {', '.join(sorted(unknown))}")
         return [m for m in _METHODS if m in methods]
 
+    @field_validator("path")
+    @classmethod
+    def _path(cls, value: str) -> str:
+        return _clean_path(value)
+
+
+class _Answered(LogicEndpoint):
+    """An endpoint whose response is looked at."""
+
+    @field_validator("methods")
+    @classmethod
+    def _no_head(cls, value: list[str]) -> list[str]:
+        if value == ["HEAD"]:
+            raise ValueError("coreX does not see responses to HEAD requests")
+        return value
+
+
+class LogicLoginStep(BaseModel):
+    """A successful login on one of the rule's ``login_ids``."""
+
+    kind: Literal["login"]
+    within_seconds: int = Field(default=900, ge=1, le=MAX_REMEMBER_SECONDS)
+
+
+class LogicTokenStep(BaseModel):
+    """The age of the verified JWT, for logins at an identity provider."""
+
+    kind: Literal["token"]
+    claim: Literal["auth_time", "iat"] = "auth_time"
+    within_seconds: int = Field(default=900, ge=1, le=MAX_REMEMBER_SECONDS)
+
+
+class LogicRequestStep(_Answered):
+    kind: Literal["request"]
+    statuses: list[int] = Field(default_factory=lambda: [200], min_length=1, max_length=20)
+    within_seconds: int = Field(default=900, ge=1, le=86400)
+
+    _statuses = field_validator("statuses")(_seen_statuses)
+
+
+LogicStep = Annotated[LogicLoginStep | LogicTokenStep | LogicRequestStep, Field(discriminator="kind")]
+
+
+class LogicRuleBase(LogicEndpoint):
+    """``path``, ``methods`` and ``conditions`` say what the rule protects.
+
+    - ``claim_match``: the identifiers in ``object_refs`` must equal a claim of
+      the caller's verified JWT.
+    - ``login_match``: they must equal the username typed at one of the logins
+      in ``login_ids``.
+    - ``sequence``: the ``steps`` must have been done before, in this order. A
+      ``login`` or ``token`` step comes first. Each ``within_seconds`` is the
+      time until the next step, or the protected request after the last one.
+      Without a ``login`` or ``token`` step, coreX follows the client address.
+
+    ``challenge`` lets anyone with a solved CAPTCHA through, so only ``block``
+    protects the object. ``on_unavailable`` decides when Valkey does not answer
+    and the login or step is not known locally. ``ban_seconds`` (with
+    ``block``) keeps a user who asked for someone else's object away from
+    everything the rule's listeners and backends serve.
+    """
+
+    name: str = Field(min_length=1, max_length=120)
+    description: str | None = Field(default=None, max_length=1000)
+    enabled: bool = True
+    rule_type: Literal["claim_match", "login_match", "sequence"] = "claim_match"
+    listener_ids: list[int] = Field(default_factory=list)
+    backend_ids: list[int] = Field(default_factory=list)
+    object_refs: list[LogicObjectRef] = Field(default_factory=list, max_length=10)
+    claim: str | None = Field(default=None, max_length=200)
+    login_ids: list[int] = Field(default_factory=list, max_length=20)
+    steps: list[LogicStep] = Field(default_factory=list, max_length=5)
+    missing_claim: Literal["violation", "ignore"] = "violation"
+    on_unavailable: Literal["allow", "deny"] = "allow"
+    ignore_case: bool = False
+    allowed_values: list[str] = Field(default_factory=list, max_length=100)
+    exempt_expression: str | None = Field(default=None, max_length=8192)
+    action: Literal["log", "challenge", "block"] = "log"
+    status_code: int = Field(default=403, ge=400, le=599)
+    ban_seconds: int = Field(default=0, ge=0, le=MAX_REMEMBER_SECONDS)
+
+    @field_validator("name", "claim")
+    @classmethod
+    def _stripped(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if not value or _CONTROL.search(value):
+            raise ValueError("must not be blank")
+        return value
+
+    @field_validator(
+        "listener_ids", "backend_ids", "allowed_values", "object_refs", "login_ids", "steps", mode="before"
+    )
+    @classmethod
+    def _null_is_empty(cls, value: Any) -> Any:
+        return [] if value is None else value
+
     @field_validator("allowed_values")
     @classmethod
     def _allowed(cls, value: list[str]) -> list[str]:
@@ -81,38 +191,143 @@ class LogicRuleBase(BaseModel):
             raise ValueError("an allowed value is longer than 256 characters")
         return out
 
-    @field_validator("path")
-    @classmethod
-    def _path(cls, value: str) -> str:
-        """Refuse templates the agent rejects or could never match."""
-        value = value.strip()
-        if not value.startswith("/"):
-            raise ValueError("path must start with '/'")
-        if _CONTROL.search(value) or any(c in value for c in "?#%;\\"):
-            raise ValueError("path must be written decoded, without a query string")
-        segments = [s for s in value.split("/") if s]
-        seen: set[str] = set()
-        for i, seg in enumerate(segments):
-            if seg in (".", ".."):
-                raise ValueError("path must not contain '.' or '..' segments")
-            if seg == "*":
-                if i != len(segments) - 1:
-                    raise ValueError("'*' is only allowed as the last path segment")
-            elif seg.startswith(":"):
-                if not _PATH_PARAM.fullmatch(seg):
-                    raise ValueError(f"invalid path parameter '{seg}'")
-                if seg.lower() in seen:
-                    raise ValueError(f"path parameter '{seg}' is used twice")
-                seen.add(seg.lower())
-        return "/" + "/".join(segments)
+    @property
+    def uses_login(self) -> bool:
+        return self.rule_type == "login_match" or any(s.kind == "login" for s in self.steps)
 
     @model_validator(mode="after")
-    def _path_refs_exist(self) -> LogicRuleBase:
+    def _fits_its_type(self) -> LogicRuleBase:
+        """Require what the type needs and drop what it does not use, so a
+        rule that changed its type carries nothing over."""
+        if self.rule_type == "sequence":
+            if not self.steps:
+                raise ValueError("a sequence needs at least one step")
+            if any(s.kind != "request" for s in self.steps[1:]):
+                raise ValueError("a login or token step has to come first")
+            if self.ban_seconds:
+                raise ValueError("only rules that compare identifiers can ban a user")
+            self.object_refs, self.allowed_values = [], []
+        else:
+            if not self.object_refs:
+                raise ValueError("object_refs: name at least one identifier")
+            self.steps = []
+        if self.rule_type == "claim_match":
+            if not self.claim:
+                raise ValueError("claim: name the JWT claim to compare with")
+        else:
+            self.claim = None
+        if not self.uses_login:
+            self.login_ids = []
+        elif not self.login_ids:
+            raise ValueError("login_ids: choose at least one login")
+        if self.ban_seconds and self.action != "block":
+            raise ValueError("only a blocking rule can ban a user")
         params = {s[1:].lower() for s in self.path.split("/") if s.startswith(":")}
         for ref in self.object_refs:
             if ref.source == "path" and ref.name.lower() not in params:
                 raise ValueError(f"the path has no parameter ':{ref.name}'")
         return self
+
+
+class LogicLoginBase(_Answered):
+    """An application's own login form: the request that logs in, and what the
+    response looks like when it worked.
+
+    A redirect back to the login page never counts as success. Set
+    ``success_location`` when failures redirect somewhere else, or when a
+    successful login leads back to the same page. ``remember_seconds`` counts
+    from the last request a rule looked at; make it at least as long as the
+    application keeps users logged in.
+    """
+
+    name: str = Field(min_length=1, max_length=120)
+    enabled: bool = True
+    listener_ids: list[int] = Field(default_factory=list)
+    backend_ids: list[int] = Field(default_factory=list)
+    methods: list[str] = Field(default_factory=lambda: ["POST"])
+    username_field: str | None = Field(default=None, max_length=128)
+    session_cookie: str = Field(min_length=1, max_length=128)
+    success_statuses: list[int] = Field(default_factory=lambda: [302, 303], min_length=1, max_length=20)
+    success_location: str | None = Field(default=None, max_length=512)
+    remember_seconds: int = Field(default=86400, ge=300, le=MAX_REMEMBER_SECONDS)
+
+    _statuses = field_validator("success_statuses")(_seen_statuses)
+
+    @field_validator("listener_ids", "backend_ids", mode="before")
+    @classmethod
+    def _null_is_empty(cls, value: Any) -> Any:
+        return [] if value is None else value
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, value: str) -> str:
+        value = value.strip()
+        if not value or _CONTROL.search(value):
+            raise ValueError("must not be blank")
+        return value
+
+    @field_validator("username_field")
+    @classmethod
+    def _username_field(cls, value: str | None) -> str | None:
+        value = (value or "").strip()
+        if _CONTROL.search(value):
+            raise ValueError("username_field has control characters")
+        return value or None
+
+    @field_validator("session_cookie")
+    @classmethod
+    def _session_cookie(cls, value: str) -> str:
+        value = value.strip()
+        # RFC 6265 cookie-name (an HTTP token).
+        if not re.fullmatch(r"[A-Za-z0-9!#$%&'*+.^_`|~-]+", value):
+            raise ValueError("session_cookie must be a valid cookie name")
+        return value
+
+    @field_validator("success_location")
+    @classmethod
+    def _success_location(cls, value: str | None) -> str | None:
+        value = (value or "").strip()
+        if not value:
+            return None
+        path, sep, query = value.partition("?")
+        if _CONTROL.search(query) or "#" in query:
+            raise ValueError("success_location has an invalid query string")
+        return _clean_path(path) + sep + query
+
+    @model_validator(mode="after")
+    def _location_needs_a_redirect(self) -> LogicLoginBase:
+        if self.success_location and not any(300 <= s <= 399 for s in self.success_statuses):
+            raise ValueError("success_location needs a redirect status such as 302")
+        return self
+
+
+class LogicLoginCreate(LogicLoginBase):
+    pass
+
+
+class LogicLoginResponse(BaseModel):
+    """``seen``: when the agent last reported each outcome (``login_ok``,
+    ``login_failed``, ``login_no_user``, ``login_no_session``)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    enabled: bool
+    listener_ids: list[int] | None = None
+    backend_ids: list[int] | None = None
+    methods: list[str] | None = None
+    path: str
+    conditions: list[dict[str, Any]] | None = None
+    username_field: str | None = None
+    session_cookie: str
+    success_statuses: list[int] | None = None
+    success_location: str | None = None
+    remember_seconds: int
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+    seen: dict[str, datetime] = Field(default_factory=dict)
+    used_by: list[str] = Field(default_factory=list)
 
 
 class LogicRuleCreate(LogicRuleBase):
@@ -142,12 +357,16 @@ class LogicRuleResponse(BaseModel):
     conditions: list[dict[str, Any]] | None = None
     object_refs: list[dict[str, Any]] | None = None
     claim: str | None = None
+    login_ids: list[int] | None = None
+    steps: list[dict[str, Any]] | None = None
     missing_claim: str
+    on_unavailable: str
     ignore_case: bool
     allowed_values: list[str] | None = None
     exempt_expression: str | None = None
     action: str
     status_code: int
+    ban_seconds: int
     created_at: datetime | None = None
     updated_at: datetime | None = None
     events_24h: int = 0
@@ -180,6 +399,9 @@ class LogicEventResponse(BaseModel):
 __all__ = [
     "LogicCondition",
     "LogicEventResponse",
+    "LogicLoginBase",
+    "LogicLoginCreate",
+    "LogicLoginResponse",
     "LogicObjectRef",
     "LogicRuleBase",
     "LogicRuleCreate",

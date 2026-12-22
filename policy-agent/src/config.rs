@@ -80,6 +80,72 @@ pub struct PolicyBundle {
 #[serde(default)]
 pub struct BusinessLogicCfg {
     pub rules: Vec<LogicRuleCfg>,
+    pub logins: Vec<LogicLoginCfg>,
+}
+
+/// An application's own login: how to recognise one that worked.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct LogicLoginCfg {
+    pub id: i64,
+    pub name: String,
+    pub enabled: bool,
+    /// Empty: every listener.
+    pub listener_ids: Vec<i64>,
+    /// Empty: every backend.
+    pub backend_ids: Vec<i64>,
+    pub methods: Vec<String>,
+    pub path: String,
+    pub conditions: Vec<LogicParamCfg>,
+    /// Query or body field holding the username; empty when the request does
+    /// not carry one (a single sign-on callback).
+    pub username_field: String,
+    /// The application's session cookie.
+    pub session_cookie: String,
+    pub success_statuses: Vec<u16>,
+    /// Where a successful login redirects to (`/index.php?page=home`);
+    /// empty: anywhere but back to the login page.
+    pub success_location: String,
+    /// How long a login is remembered after it was last looked up.
+    pub remember_seconds: u64,
+}
+
+impl Default for LogicLoginCfg {
+    fn default() -> Self {
+        Self {
+            id: 0,
+            name: String::new(),
+            enabled: false,
+            listener_ids: Vec::new(),
+            backend_ids: Vec::new(),
+            methods: vec!["POST".into()],
+            path: String::new(),
+            conditions: Vec::new(),
+            username_field: String::new(),
+            session_cookie: String::new(),
+            success_statuses: vec![302, 303],
+            success_location: String::new(),
+            remember_seconds: 86_400,
+        }
+    }
+}
+
+/// One step of a `sequence` rule.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct LogicStepCfg {
+    /// `login` (one of the rule's `login_ids`), `token` (age of the verified
+    /// JWT) or `request`. The first two can only come first.
+    pub kind: String,
+    /// `token` only: `auth_time` or `iat`.
+    pub claim: String,
+    pub methods: Vec<String>,
+    pub path: String,
+    pub conditions: Vec<LogicParamCfg>,
+    pub statuses: Vec<u16>,
+    /// The next step (the rule's own endpoint after the last one) has to
+    /// follow within this time.
+    pub within_seconds: u64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -88,7 +154,8 @@ pub struct LogicRuleCfg {
     pub id: i64,
     pub name: String,
     pub enabled: bool,
-    /// `claim_match`; the agent skips types it does not know.
+    /// `claim_match`, `login_match` or `sequence`; the agent skips types it
+    /// does not know.
     pub rule_type: String,
     /// Empty: every listener.
     pub listener_ids: Vec<i64>,
@@ -102,19 +169,29 @@ pub struct LogicRuleCfg {
     pub conditions: Vec<LogicParamCfg>,
     /// Where the object identifier is; every value found is checked.
     pub object_refs: Vec<LogicParamCfg>,
-    /// Verified JWT claim the identifier must equal (or be listed in).
+    /// `claim_match`: verified JWT claim the identifier must equal (or be
+    /// listed in). A `login_match` rule compares with the username instead.
     pub claim: String,
     /// `violation` or `ignore`: a request for an object without a
-    /// verified token carrying the claim.
+    /// verified token carrying the claim, or without a login.
     pub missing_claim: String,
     pub ignore_case: bool,
     /// Identifiers anyone may use (`me`, `self`).
     pub allowed_values: Vec<String>,
+    /// Logins that count for `login_match` and a `login` step.
+    pub login_ids: Vec<i64>,
+    /// `sequence`: what has to happen before this endpoint, in order.
+    pub steps: Vec<LogicStepCfg>,
+    /// `allow` or `deny` when Valkey does not answer and this agent has not
+    /// seen the login itself.
+    pub on_unavailable: String,
     /// Requests matching this expression are never checked.
     pub exempt_ast: Option<serde_json::Value>,
     /// log | challenge | block
     pub action: String,
     pub status_code: u16,
+    /// `block` only: keep the user out of the rule's scope this long; 0 off.
+    pub ban_seconds: u64,
 }
 
 impl Default for LogicRuleCfg {
@@ -134,9 +211,13 @@ impl Default for LogicRuleCfg {
             missing_claim: "violation".into(),
             ignore_case: false,
             allowed_values: Vec::new(),
+            login_ids: Vec::new(),
+            steps: Vec::new(),
+            on_unavailable: "allow".into(),
             exempt_ast: None,
             action: "log".into(),
             status_code: 403,
+            ban_seconds: 0,
         }
     }
 }

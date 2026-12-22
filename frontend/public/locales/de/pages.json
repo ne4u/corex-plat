@@ -1652,6 +1652,7 @@
         "windowSeconds": "Fenster (s)",
         "rateKey": "Rate-Key",
         "rateKeySrc": "Quell-IP",
+        "rateKeyLogin": "Angemeldeter Benutzer (Geschäftslogik)",
         "rateKeyUserId": "Benutzer-ID",
         "rateKeyHeader": "Header",
         "rateKeyPath": "Pfad",
@@ -1830,7 +1831,7 @@
       "rateBasedRule": "Anfrage-Rate-Limiting innerhalb dieser Regel aktivieren.",
       "rateEvents": "Anzahl der im Rate-Fenster erlaubten Anfragen.",
       "rateWindowSeconds": "Rate-Limiting-Zeitfenster.",
-      "rateKey": "Dimension zum Zählen von Anfragen: Quell-IP, Benutzer-ID, Header, Pfad oder ASN (erfordert MaxMind ASN-Datenbank).",
+      "rateKey": "Dimension zum Zählen von Anfragen: Quell-IP, Benutzer-ID, Header, Pfad oder ASN (erfordert MaxMind ASN-Datenbank). „Angemeldeter Benutzer“ benötigt eine Anmeldung unter Geschäftslogik; wer nicht angemeldet ist, wird nach Quell-IP gezählt.",
       "rateHeader": "Header, das die Benutzer-ID oder den API-Schlüssel enthält, wenn Rate-Key auf header/user_id gesetzt ist.",
       "rateAction": "Aktion, die ergriffen wird, wenn das Rate-Limit überschritten wird.",
       "rateDurationSeconds": "Wie lange der Client blockiert wird; 0 bedeutet kein Block.",
@@ -2119,6 +2120,7 @@
       "suppressRequestLog": "Anfrage-Log unterdrücken",
       "rateKey": "Raten-Schlüssel",
       "rateKeySourceIp": "Quell-IP",
+      "rateKeyLogin": "Angemeldeter Benutzer (Geschäftslogik)",
       "rateKeyUserId": "Benutzer-ID",
       "rateKeyPrincipal": "Agent-Prinzipal (verifiziert)",
       "rateKeyHeader": "Header",
@@ -2163,7 +2165,7 @@
       "wafBlockDuration": "Wie lange der Client nach Überschreitung des Schwellwerts blockiert bleibt.",
       "matchStatusCode": "Backend-Statuscode, der den Zähler erhöht, z.B. `404`.",
       "blockStatusCode": "Statuscode, der an den Client zurückgegeben wird, wenn das Limit erreicht wird.",
-      "rateKey": "Dimension zum Zählen von Anfragen: Quell-IP, Benutzer-ID, Header, Pfad oder ASN (erfordert MaxMind ASN-Datenbank). Nur einfache, erweiterte und WAF-ausgelöste Typen unterstützen Nicht-Src-Schlüssel; Antwortcode zählt immer nach Quell-IP.",
+      "rateKey": "Dimension zum Zählen von Anfragen: Quell-IP, Benutzer-ID, Header, Pfad oder ASN (erfordert MaxMind ASN-Datenbank). Nur einfache, erweiterte und WAF-ausgelöste Typen unterstützen Nicht-Src-Schlüssel; Antwortcode zählt immer nach Quell-IP. „Angemeldeter Benutzer“ benötigt eine Anmeldung unter Geschäftslogik; wer nicht angemeldet ist, wird nach Quell-IP gezählt.",
       "rateHeader": "Header, der die Benutzer-ID oder den API-Schlüssel enthält, wenn der Raten-Schlüssel auf Header/Benutzer-ID gesetzt ist.",
       "consistency": "Im Multi-Agent-HA-Modus verwenden strikte Regeln einen gemeinsamen Valkey-Zähler. Lokale Regeln behalten absichtlich unabhängige Zähler pro Agent. Bans nach einem Auslösen werden im HA-Modus weiterhin repliziert.",
       "algorithm": "Das Gleitfenster behält die exakte trailing-window-Semantik bei. GCRA speichert einen Wert pro Schlüssel für bessere Skalierung, verwendet jedoch eine Leaky-Bucket-artige Ratenbegrenzung."
@@ -2531,7 +2533,7 @@
   },
   "businessLogic": {
     "title": "Geschäftslogik",
-    "description": "Verhindert, dass angemeldete Benutzer Datensätze öffnen, die anderen gehören. Eine Regel vergleicht eine ID in der Anfrage (URL, Formularfeld, JSON-Body oder Cookie) mit einem Claim des geprüften JWT des Benutzers. Das funktioniert für APIs und für klassische Web-Apps wie PHP. Neue Regeln protokollieren nur, bis Sie eine andere Aktion wählen.",
+    "description": "Verhindert, dass angemeldete Benutzer Datensätze öffnen, die anderen gehören, und verlangt vor sensiblen Seiten Schritte wie eine kürzliche Anmeldung. Regeln funktionieren für APIs und für klassische Web-Apps wie PHP. Neue Regeln protokollieren nur, bis Sie eine andere Aktion wählen.",
     "addRule": "Regel hinzufügen",
     "toggleLabel": "{{name}} aktivieren",
     "confirmDelete": "Regel {{name}} löschen?",
@@ -2541,9 +2543,60 @@
       "enabled": "Ein",
       "name": "Name",
       "request": "Anfrage",
-      "check": "Muss übereinstimmen",
+      "check": "Bedingung",
       "action": "Aktion",
       "hits": "Treffer (24 Std.)"
+    },
+    "usernameAt": "Benutzername bei {{logins}}",
+    "types": {
+      "claim_match": "ID muss einem JWT-Claim entsprechen",
+      "login_match": "ID muss dem Benutzernamen der Anmeldung entsprechen",
+      "sequence": "Schritte müssen vorausgehen"
+    },
+    "units": {
+      "label": "Einheit",
+      "seconds": "Sekunden",
+      "minutes": "Minuten",
+      "hours": "Stunden",
+      "days": "Tage"
+    },
+    "steps": {
+      "title": "Schritte in Reihenfolge",
+      "hint": "Der Pfad oben ist die geschützte Seite. Sie öffnet sich erst nach diesen Schritten in dieser Reihenfolge. Ist der erste Schritt eine Anfrage, folgt coreX der Client-IP-Adresse statt einem Benutzer.",
+      "add": "Schritt hinzufügen",
+      "number": "Schritt {{number}}",
+      "kind": "Typ",
+      "login": "Anmeldung",
+      "token": "Token-Alter",
+      "request": "Anfrage",
+      "claim": "Zeit-Claim",
+      "claimHint": "auth_time ist der Zeitpunkt der Anmeldung beim Identitätsanbieter. iat ist der Zeitpunkt der Token-Ausstellung und wird bei jeder Aktualisierung erneuert.",
+      "statuses": "Status einer erfolgreichen Anfrage",
+      "within": "Zeit bis zum nächsten Schritt",
+      "withinLast": "Zeit bis zur geschützten Seite"
+    },
+    "logins": {
+      "title": "Anmeldungen",
+      "description": "Die eigenen Anmeldeformulare Ihrer App. coreX beobachtet sie, um zu erfahren, zu welchem Benutzer ein Sitzungs-Cookie gehört. So können Regeln und Rate-Limits Benutzern auch in Apps ohne Token folgen.",
+      "add": "Anmeldung hinzufügen",
+      "confirmDelete": "Anmeldung {{name}} löschen?",
+      "sessionCookie": "Sitzungs-Cookie",
+      "sessionCookieHint": "Das Cookie, das die Sitzung trägt, zum Beispiel PHPSESSID.",
+      "lastSeen": "Letzte erfolgreiche Anmeldung",
+      "pathHint": "Die Adresse, an die das Anmeldeformular gesendet wird, ohne Query-String.",
+      "usernameField": "Feld für den Benutzernamen",
+      "usernameHint": "Name des Felds im Anmeldeformular, zum Beispiel email. Ohne ihn weiß coreX zwar, dass eine Sitzung angemeldet ist, aber nicht, als wer.",
+      "statuses": "Status einer erfolgreichen Anmeldung",
+      "location": "Weiterleitung nach erfolgreicher Anmeldung",
+      "locationHint": "Optionaler Pfad, zum Beispiel /account.php. Nur nötig, wenn eine fehlgeschlagene Anmeldung auf eine andere Seite als die Anmeldeseite weiterleitet.",
+      "remember": "Anmeldung merken für",
+      "rememberHint": "Gezählt ab der letzten Anfrage, die eine Regel geprüft hat. Wählen Sie mindestens die Zeit, für die Ihre App Benutzer angemeldet lässt. Wer über ein „Angemeldet bleiben“-Cookie zurückkehrt, überspringt das Formular und gilt als nicht angemeldet.",
+      "seen": {
+        "never": "Noch keine Anmeldung gesehen",
+        "login_failed": "Es gab Anmeldeversuche, aber keiner galt als erfolgreich. Prüfen Sie Status und Weiterleitung.",
+        "login_no_user": "Eine Anmeldung war erfolgreich, aber das Feld für den Benutzernamen wurde nicht gefunden.",
+        "login_no_session": "Eine Anmeldung war erfolgreich, aber das Sitzungs-Cookie wurde nicht gefunden."
+      }
     },
     "sources": {
       "param": "Query-, Formular- oder Cookie-Feld",
@@ -2560,11 +2613,17 @@
     "reasons": {
       "mismatch": "Gehört nicht diesem Benutzer",
       "missing_claim": "Kein geprüfter Claim",
-      "unreadable": "Anfrage konnte nicht gelesen werden"
+      "unreadable": "Anfrage konnte nicht gelesen werden",
+      "login_required": "Nicht angemeldet",
+      "login_expired": "Anmeldung zu lange her",
+      "step_missing": "Schritt fehlt oder ist zu lange her",
+      "unavailable": "Anmeldung oder Schritt konnte nicht abgefragt werden",
+      "banned": "Benutzer ist gesperrt"
     },
     "warnings": {
       "no_verified_claims": "API Armor prüft nicht für den gesamten Verkehr ein JWT auf: {{items}}. Anfragen dort haben keinen Claim zum Vergleichen; je nach Regel gelten sie als Verstoß oder werden übersprungen.",
-      "capture_off": "Die Ausnahme nutzt Daten, die nicht erfasst werden, und greift daher nie: {{items}}"
+      "capture_off": "Die Ausnahme nutzt Daten, die nicht erfasst werden, und greift daher nie: {{items}}",
+      "login_not_seen": "Noch keine vollständige Anmeldung gesehen für: {{items}}. Bis dahin behandelt diese Regel alle als nicht angemeldet."
     },
     "events": {
       "title": "Letzte Treffer",
@@ -2593,13 +2652,13 @@
       "value": "Wert",
       "objects": "Zu prüfende ID",
       "addObject": "ID hinzufügen",
-      "objectsHint": "Jede in der Anfrage gefundene ID muss dem Claim entsprechen. Eine Anfrage ohne eine solche ID wird nicht geprüft.",
+      "objectsHint": "Jede in der Anfrage gefundene ID muss übereinstimmen. Eine Anfrage ohne eine solche ID wird nicht geprüft.",
       "claim": "JWT-Claim",
       "claimHint": "Zum Beispiel sub, user_id oder org.id.",
       "missingClaim": "Wenn kein geprüfter Claim vorhanden ist",
       "missingViolation": "Als Verstoß behandeln",
       "missingIgnore": "Prüfung überspringen",
-      "missingClaimHint": "Beim Überspringen kommt eine Anfrage ohne Token durch. Wählen Sie das nur, wenn die App selbst eine Anmeldung verlangt.",
+      "missingClaimHint": "Beim Überspringen kommt eine Anfrage durch, wenn das Token oder das Sitzungs-Cookie weggelassen wird. Wählen Sie dies nur, wo die App selbst eine Anmeldung verlangt.",
       "allowedValues": "Immer erlaubte Werte (einer pro Zeile)",
       "allowedValuesHint": "Aliasse, die Ihre App für den aktuellen Benutzer verwendet, etwa me oder self.",
       "exempt": "Ausgenommene Anfragen",
@@ -2610,7 +2669,18 @@
       "listeners": "Listener",
       "backends": "Backends",
       "scopeHint": "Keine ausgewählt = alle.",
-      "enabled": "Aktiviert"
+      "enabled": "Aktiviert",
+      "type": "Regeltyp",
+      "loginsHint": "Jede der ausgewählten Anmeldungen zählt.",
+      "noLogins": "Fügen Sie zuerst auf dieser Seite unter „Anmeldungen“ eine Anmeldung hinzu.",
+      "missingLogin": "Wenn der Benutzer nicht angemeldet ist",
+      "unavailable": "Wenn Valkey nicht antwortet",
+      "unavailableHint": "Gilt nur für Anmeldungen und Schritte, die dieser coreX-Knoten nicht selbst gesehen hat.",
+      "unavailableAllow": "Anfrage durchlassen",
+      "ban": "Benutzer sperren für",
+      "banHint": "Optional. Sperrt den Benutzer für alles, was die Listener und Backends der Regel ausliefern.",
+      "rolloutHint": "Sitzungen, die vor dem Anwenden der Konfiguration begonnen haben, gelten als nicht angemeldet. Lassen Sie die Regel so lange auf Protokollieren, wie Ihre App Benutzer angemeldet lässt, und wechseln Sie dann zu Blockieren.",
+      "statusesHint": "Durch Kommas getrennt. coreX sieht keine Antworten auf HEAD-Anfragen, keine Antworten mit Status 204 oder 304 und keine Antworten über 1 MB."
     }
   },
   "captcha": {

@@ -79,11 +79,13 @@ pub fn integer_field(field: &str) -> bool {
 pub struct RateWho {
     pub principal: Option<String>,
     pub user: Option<String>,
+    /// The application's logged-in user (`logins.rs`), for the `login` key.
+    pub login: Option<String>,
 }
 
 impl RateWho {
     fn of(p: &Principal) -> Self {
-        Self { principal: Some(p.rate_key()), user: Some(p.root().to_string()) }
+        Self { principal: Some(p.rate_key()), user: Some(p.root().to_string()), login: None }
     }
 }
 

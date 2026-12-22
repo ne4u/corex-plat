@@ -1652,6 +1652,7 @@
         "windowSeconds": "Ventana (s)",
         "rateKey": "Clave de tasa",
         "rateKeySrc": "IP de origen",
+        "rateKeyLogin": "Usuario conectado (Lógica de negocio)",
         "rateKeyUserId": "ID de usuario",
         "rateKeyHeader": "Cabecera",
         "rateKeyPath": "Ruta",
@@ -1830,7 +1831,7 @@
       "rateBasedRule": "Habilitar limitación de tasa de solicitudes dentro de esta regla.",
       "rateEvents": "Número de solicitudes permitidas en la ventana de tasa.",
       "rateWindowSeconds": "Ventana de tiempo de limitación de tasa.",
-      "rateKey": "Dimensión para contar solicitudes: IP de origen, ID de usuario, cabecera, ruta o ASN (requiere base de datos MaxMind ASN).",
+      "rateKey": "Dimensión para contar solicitudes: IP de origen, ID de usuario, cabecera, ruta o ASN (requiere base de datos MaxMind ASN). «Usuario conectado» necesita un inicio de sesión en Lógica de negocio; quien no ha iniciado sesión se cuenta por IP de origen.",
       "rateHeader": "Cabecera que contiene el ID de usuario o clave de API cuando la clave de tasa se establece en header/user_id.",
       "rateAction": "Acción tomada cuando se excede el límite de tasa.",
       "rateDurationSeconds": "Cuánto tiempo bloquear al cliente; 0 significa sin bloqueo.",
@@ -2119,6 +2120,7 @@
       "suppressRequestLog": "Suprimir log de solicitudes",
       "rateKey": "Clave de tasa",
       "rateKeySourceIp": "IP de origen",
+      "rateKeyLogin": "Usuario conectado (Lógica de negocio)",
       "rateKeyUserId": "ID de usuario",
       "rateKeyPrincipal": "Principal del agente (verificado)",
       "rateKeyHeader": "Cabecera",
@@ -2163,7 +2165,7 @@
       "wafBlockDuration": "Cuánto tiempo permanece bloqueado el cliente después de exceder el umbral.",
       "matchStatusCode": "Código de estado del backend que incrementa el contador, ej. `404`.",
       "blockStatusCode": "Código de estado devuelto al cliente cuando se alcanza el límite.",
-      "rateKey": "Dimensión para contar solicitudes: IP de origen, ID de usuario, cabecera, ruta o ASN (requiere base de datos MaxMind ASN). Solo los tipos básico, avanzado y activado por WAF admiten claves no-src; el código de respuesta siempre cuenta por IP de origen.",
+      "rateKey": "Dimensión para contar solicitudes: IP de origen, ID de usuario, cabecera, ruta o ASN (requiere base de datos MaxMind ASN). Solo los tipos básico, avanzado y activado por WAF admiten claves no-src; el código de respuesta siempre cuenta por IP de origen. «Usuario conectado» necesita un inicio de sesión en Lógica de negocio; quien no ha iniciado sesión se cuenta por IP de origen.",
       "rateHeader": "Cabecera que contiene el ID de usuario o la clave API cuando la clave de tasa está configurada en cabecera/ID de usuario.",
       "consistency": "En modo HA multiagente, las reglas estrictas usan un único contador Valkey compartido. Las reglas locales mantienen deliberadamente contadores independientes por agente. Los bloqueos posteriores al disparo siguen replicándose en modo HA.",
       "algorithm": "La ventana deslizante conserva la semántica exacta de la ventana final. GCRA almacena un valor por clave para escalar mejor, pero usa una semántica de tasa tipo leaky bucket."
@@ -2531,7 +2533,7 @@
   },
   "businessLogic": {
     "title": "Lógica de negocio",
-    "description": "Impide que usuarios con sesión iniciada abran registros de otras personas. Una regla compara un ID de la solicitud (URL, campo de formulario, cuerpo JSON o cookie) con un claim del JWT verificado del usuario. Sirve para API y para aplicaciones web clásicas como PHP. Las reglas nuevas solo registran hasta que elija otra acción.",
+    "description": "Impide que usuarios con sesión iniciada abran registros de otras personas y exige pasos, como un inicio de sesión reciente, antes de las páginas sensibles. Las reglas sirven para API y para aplicaciones web clásicas como PHP. Las reglas nuevas solo registran hasta que elija otra acción.",
     "addRule": "Añadir regla",
     "toggleLabel": "Activar {{name}}",
     "confirmDelete": "¿Eliminar la regla {{name}}?",
@@ -2541,9 +2543,60 @@
       "enabled": "Activa",
       "name": "Nombre",
       "request": "Solicitud",
-      "check": "Debe coincidir",
+      "check": "Requiere",
       "action": "Acción",
       "hits": "Aciertos (24 h)"
+    },
+    "usernameAt": "nombre de usuario en {{logins}}",
+    "types": {
+      "claim_match": "El ID debe coincidir con un claim del JWT",
+      "login_match": "El ID debe coincidir con el usuario que inició sesión",
+      "sequence": "Deben cumplirse pasos previos"
+    },
+    "units": {
+      "label": "Unidad",
+      "seconds": "Segundos",
+      "minutes": "Minutos",
+      "hours": "Horas",
+      "days": "Días"
+    },
+    "steps": {
+      "title": "Pasos, en orden",
+      "hint": "La ruta de arriba es la página protegida. Solo se abre después de estos pasos, en este orden. Si el primer paso es una solicitud, coreX sigue la dirección IP del cliente en lugar de a un usuario.",
+      "add": "Añadir paso",
+      "number": "Paso {{number}}",
+      "kind": "Tipo",
+      "login": "Inicio de sesión",
+      "token": "Antigüedad del token",
+      "request": "Solicitud",
+      "claim": "Claim de tiempo",
+      "claimHint": "auth_time es el momento en que el usuario inició sesión en el proveedor de identidad. iat es el momento en que se emitió el token, por lo que una renovación lo actualiza.",
+      "statuses": "Estado de una solicitud correcta",
+      "within": "Tiempo hasta el siguiente paso",
+      "withinLast": "Tiempo hasta la página protegida"
+    },
+    "logins": {
+      "title": "Inicios de sesión",
+      "description": "Los formularios de inicio de sesión de su aplicación. coreX los observa para saber a qué usuario pertenece una cookie de sesión, de modo que las reglas y los límites de tasa puedan seguir a los usuarios en aplicaciones sin tokens.",
+      "add": "Añadir inicio de sesión",
+      "confirmDelete": "¿Eliminar el inicio de sesión {{name}}?",
+      "sessionCookie": "Cookie de sesión",
+      "sessionCookieHint": "La cookie que contiene la sesión, por ejemplo PHPSESSID.",
+      "lastSeen": "Último inicio de sesión correcto",
+      "pathHint": "La dirección a la que se envía el formulario de inicio de sesión, sin la cadena de consulta.",
+      "usernameField": "Campo del nombre de usuario",
+      "usernameHint": "Nombre del campo en el formulario, por ejemplo email. Sin él, coreX sabe que una sesión está iniciada, pero no de quién es.",
+      "statuses": "Estado de un inicio de sesión correcto",
+      "location": "Redirección tras un inicio de sesión correcto",
+      "locationHint": "Ruta opcional, por ejemplo /account.php. Solo hace falta si un inicio de sesión fallido redirige a una página distinta de la de inicio de sesión.",
+      "remember": "Recordar un inicio de sesión durante",
+      "rememberHint": "Se cuenta desde la última solicitud que comprobó una regla. Use al menos el tiempo que su aplicación mantiene la sesión. Quienes vuelven mediante una cookie «recordarme» omiten el formulario y cuentan como no conectados.",
+      "seen": {
+        "never": "Aún no se ha visto ningún inicio de sesión",
+        "login_failed": "Hubo intentos, pero ninguno se consideró correcto. Revise el estado y la redirección.",
+        "login_no_user": "Un inicio de sesión fue correcto, pero no se encontró el campo del nombre de usuario.",
+        "login_no_session": "Un inicio de sesión fue correcto, pero no se encontró la cookie de sesión."
+      }
     },
     "sources": {
       "param": "Campo de consulta, formulario o cookie",
@@ -2560,11 +2613,17 @@
     "reasons": {
       "mismatch": "No pertenece a este usuario",
       "missing_claim": "Sin claim verificado",
-      "unreadable": "No se pudo leer la solicitud"
+      "unreadable": "No se pudo leer la solicitud",
+      "login_required": "Sin sesión iniciada",
+      "login_expired": "Inicio de sesión demasiado antiguo",
+      "step_missing": "Falta un paso o es demasiado antiguo",
+      "unavailable": "No se pudo consultar el inicio de sesión o el paso",
+      "banned": "Usuario bloqueado"
     },
     "warnings": {
       "no_verified_claims": "API Armor no verifica un JWT para todo el tráfico en: {{items}}. Allí las solicitudes no tienen un claim con el que comparar, así que cuentan como infracción o se omiten, según la regla.",
-      "capture_off": "La exención usa datos que no se están capturando, por lo que nunca se aplica: {{items}}"
+      "capture_off": "La exención usa datos que no se están capturando, por lo que nunca se aplica: {{items}}",
+      "login_not_seen": "Aún no se ha visto ningún inicio de sesión completo en: {{items}}. Hasta entonces, esta regla trata a todos como si no hubieran iniciado sesión."
     },
     "events": {
       "title": "Aciertos recientes",
@@ -2593,13 +2652,13 @@
       "value": "Valor",
       "objects": "ID que se comprueba",
       "addObject": "Añadir ID",
-      "objectsHint": "Cada ID encontrado en la solicitud debe coincidir con el claim. Una solicitud sin ninguno de ellos no se comprueba.",
+      "objectsHint": "Cada ID encontrado en la solicitud debe coincidir. Una solicitud sin ninguno de ellos no se comprueba.",
       "claim": "Claim del JWT",
       "claimHint": "Por ejemplo sub, user_id u org.id.",
       "missingClaim": "Cuando no hay un claim verificado",
       "missingViolation": "Tratar como infracción",
       "missingIgnore": "Omitir la comprobación",
-      "missingClaimHint": "Al omitirla, una solicitud pasa si no lleva el token; elíjalo solo donde la propia aplicación exija iniciar sesión.",
+      "missingClaimHint": "Omitir la comprobación deja pasar una solicitud si falta el token o la cookie de sesión, así que elíjalo solo donde la propia aplicación exija iniciar sesión.",
       "allowedValues": "Valores siempre permitidos (uno por línea)",
       "allowedValuesHint": "Alias que su aplicación usa para el usuario actual, como me o self.",
       "exempt": "Solicitudes exentas",
@@ -2610,7 +2669,18 @@
       "listeners": "Listeners",
       "backends": "Backends",
       "scopeHint": "Ninguno seleccionado = todos.",
-      "enabled": "Habilitado"
+      "enabled": "Habilitado",
+      "type": "Tipo de regla",
+      "loginsHint": "Cuenta cualquiera de los inicios de sesión seleccionados.",
+      "noLogins": "Añada primero un inicio de sesión en la sección Inicios de sesión de esta página.",
+      "missingLogin": "Cuando el usuario no ha iniciado sesión",
+      "unavailable": "Cuando Valkey no responde",
+      "unavailableHint": "Se aplica solo a los inicios de sesión y pasos que este nodo de coreX no ha visto por sí mismo.",
+      "unavailableAllow": "Dejar pasar la solicitud",
+      "ban": "Bloquear al usuario durante",
+      "banHint": "Opcional. Impide al usuario acceder a todo lo que sirven los listeners y backends de la regla.",
+      "rolloutHint": "Las sesiones que empezaron antes de aplicar la configuración cuentan como no iniciadas. Mantenga la regla en Registrar durante el tiempo que su aplicación conserva las sesiones y después cambie a Bloquear.",
+      "statusesHint": "Separados por comas. coreX no puede ver las respuestas a solicitudes HEAD, las de estado 204 o 304 ni las de más de 1 MB."
     }
   },
   "captcha": {

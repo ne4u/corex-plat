@@ -1652,6 +1652,7 @@
         "windowSeconds": "Finestra (s)",
         "rateKey": "Chiave Rate",
         "rateKeySrc": "IP Sorgente",
+        "rateKeyLogin": "Utente connesso (Logica di business)",
         "rateKeyUserId": "ID Utente",
         "rateKeyHeader": "Header",
         "rateKeyPath": "Percorso",
@@ -1830,7 +1831,7 @@
       "rateBasedRule": "Abilita il rate limiting delle richieste all'interno di questa regola.",
       "rateEvents": "Numero di richieste consentite nella finestra di rate.",
       "rateWindowSeconds": "Finestra temporale per il rate limiting.",
-      "rateKey": "Dimensione per contare le richieste: IP sorgente, ID utente, header, percorso, o ASN (richiede database MaxMind ASN).",
+      "rateKey": "Dimensione per contare le richieste: IP sorgente, ID utente, header, percorso, o ASN (richiede database MaxMind ASN). “Utente connesso” richiede un accesso in Logica di business; chi non è connesso viene contato per IP sorgente.",
       "rateHeader": "Header contenente l'ID utente o la chiave API quando la Chiave Rate è impostata su header/user_id.",
       "rateAction": "Azione intrapresa quando il limite di rate viene superato.",
       "rateDurationSeconds": "Per quanto tempo bloccare il client; 0 significa nessun blocco.",
@@ -2119,6 +2120,7 @@
       "suppressRequestLog": "Sopprimi log richieste",
       "rateKey": "Chiave di frequenza",
       "rateKeySourceIp": "IP sorgente",
+      "rateKeyLogin": "Utente connesso (Logica di business)",
       "rateKeyUserId": "ID utente",
       "rateKeyPrincipal": "Principal dell'agente (verificato)",
       "rateKeyHeader": "Header",
@@ -2163,7 +2165,7 @@
       "wafBlockDuration": "Per quanto tempo il client rimane bloccato dopo il superamento della soglia.",
       "matchStatusCode": "Codice di stato del backend che incrementa il contatore, es. `404`.",
       "blockStatusCode": "Codice di stato restituito al client quando il limite viene raggiunto.",
-      "rateKey": "Dimensione per contare le richieste: IP sorgente, ID utente, header, percorso o ASN (richiede database MaxMind ASN). Solo i tipi base, avanzato e attivato da WAF supportano chiavi non-src; il codice di risposta conta sempre per IP sorgente.",
+      "rateKey": "Dimensione per contare le richieste: IP sorgente, ID utente, header, percorso o ASN (richiede database MaxMind ASN). Solo i tipi base, avanzato e attivato da WAF supportano chiavi non-src; il codice di risposta conta sempre per IP sorgente. “Utente connesso” richiede un accesso in Logica di business; chi non è connesso viene contato per IP sorgente.",
       "rateHeader": "Header contenente l'ID utente o la chiave API quando la chiave di frequenza è impostata su header/ID utente.",
       "consistency": "In modalità HA multi-agente, le regole strict usano un unico contatore Valkey condiviso. Le regole local mantengono deliberatamente contatori indipendenti per agente. I ban successivi al superamento sono comunque replicati in modalità HA.",
       "algorithm": "La finestra scorrevole preserva la semantica esatta della finestra finale. GCRA memorizza un valore per chiave per scalare meglio, ma usa una semantica di rate di tipo leaky bucket."
@@ -2531,7 +2533,7 @@
   },
   "businessLogic": {
     "title": "Logica di business",
-    "description": "Impedisce agli utenti autenticati di aprire record che appartengono ad altri. Una regola confronta un ID nella richiesta (URL, campo del modulo, corpo JSON o cookie) con un claim del JWT verificato dell'utente. Funziona per le API e per le app web classiche come PHP. Le nuove regole si limitano a registrare finché non scegli un'altra azione.",
+    "description": "Impedisce agli utenti autenticati di aprire record che appartengono ad altri e richiede passaggi, come un accesso recente, prima delle pagine sensibili. Le regole funzionano per le API e per le app web classiche come PHP. Le nuove regole si limitano a registrare finché non scegli un'altra azione.",
     "addRule": "Aggiungi regola",
     "toggleLabel": "Attiva {{name}}",
     "confirmDelete": "Eliminare la regola {{name}}?",
@@ -2541,9 +2543,60 @@
       "enabled": "Attiva",
       "name": "Nome",
       "request": "Richiesta",
-      "check": "Deve corrispondere",
+      "check": "Richiede",
       "action": "Azione",
       "hits": "Rilevamenti (24 h)"
+    },
+    "usernameAt": "nome utente su {{logins}}",
+    "types": {
+      "claim_match": "L'ID deve corrispondere a un claim del JWT",
+      "login_match": "L'ID deve corrispondere all'utente che ha effettuato l'accesso",
+      "sequence": "Servono passaggi precedenti"
+    },
+    "units": {
+      "label": "Unità",
+      "seconds": "Secondi",
+      "minutes": "Minuti",
+      "hours": "Ore",
+      "days": "Giorni"
+    },
+    "steps": {
+      "title": "Passaggi, in ordine",
+      "hint": "Il percorso qui sopra è la pagina protetta. Si apre solo dopo questi passaggi, in quest'ordine. Se il primo passaggio è una richiesta, coreX segue l'indirizzo IP del client invece di un utente.",
+      "add": "Aggiungi passaggio",
+      "number": "Passaggio {{number}}",
+      "kind": "Tipo",
+      "login": "Accesso",
+      "token": "Età del token",
+      "request": "Richiesta",
+      "claim": "Claim temporale",
+      "claimHint": "auth_time è il momento in cui l'utente ha effettuato l'accesso presso il provider di identità. iat è il momento in cui è stato emesso il token, quindi un rinnovo lo aggiorna.",
+      "statuses": "Stato di una richiesta riuscita",
+      "within": "Tempo fino al passaggio successivo",
+      "withinLast": "Tempo fino alla pagina protetta"
+    },
+    "logins": {
+      "title": "Accessi",
+      "description": "I moduli di accesso della tua app. coreX li osserva per sapere a quale utente appartiene un cookie di sessione, così regole e limiti di frequenza possono seguire gli utenti anche nelle app senza token.",
+      "add": "Aggiungi accesso",
+      "confirmDelete": "Eliminare l'accesso {{name}}?",
+      "sessionCookie": "Cookie di sessione",
+      "sessionCookieHint": "Il cookie che contiene la sessione, ad esempio PHPSESSID.",
+      "lastSeen": "Ultimo accesso riuscito",
+      "pathHint": "L'indirizzo a cui viene inviato il modulo di accesso, senza la query string.",
+      "usernameField": "Campo del nome utente",
+      "usernameHint": "Nome del campo nel modulo, ad esempio email. Senza, coreX sa che una sessione ha effettuato l'accesso, ma non a nome di chi.",
+      "statuses": "Stato di un accesso riuscito",
+      "location": "Reindirizzamento dopo un accesso riuscito",
+      "locationHint": "Percorso facoltativo, ad esempio /account.php. Serve solo se un accesso non riuscito reindirizza a una pagina diversa da quella di accesso.",
+      "remember": "Ricorda un accesso per",
+      "rememberHint": "Si conta dall'ultima richiesta controllata da una regola. Usa almeno il tempo per cui la tua app mantiene gli utenti connessi. Chi torna tramite un cookie “ricordami” salta il modulo e risulta non connesso.",
+      "seen": {
+        "never": "Nessun accesso ancora rilevato",
+        "login_failed": "Ci sono stati tentativi, ma nessuno è risultato riuscito. Controlla lo stato e il reindirizzamento.",
+        "login_no_user": "Un accesso è riuscito, ma il campo del nome utente non è stato trovato.",
+        "login_no_session": "Un accesso è riuscito, ma il cookie di sessione non è stato trovato."
+      }
     },
     "sources": {
       "param": "Campo query, modulo o cookie",
@@ -2560,11 +2613,17 @@
     "reasons": {
       "mismatch": "Non appartiene a questo utente",
       "missing_claim": "Nessun claim verificato",
-      "unreadable": "Impossibile leggere la richiesta"
+      "unreadable": "Impossibile leggere la richiesta",
+      "login_required": "Accesso non effettuato",
+      "login_expired": "Accesso troppo vecchio",
+      "step_missing": "Passaggio mancante o troppo vecchio",
+      "unavailable": "Impossibile verificare l'accesso o il passaggio",
+      "banned": "Utente bloccato"
     },
     "warnings": {
       "no_verified_claims": "API Armor non verifica un JWT per tutto il traffico su: {{items}}. Lì le richieste non hanno un claim da confrontare, quindi contano come violazioni o vengono saltate, a seconda della regola.",
-      "capture_off": "L'esenzione usa dati che non vengono acquisiti, quindi non si applica mai: {{items}}"
+      "capture_off": "L'esenzione usa dati che non vengono acquisiti, quindi non si applica mai: {{items}}",
+      "login_not_seen": "Nessun accesso completo ancora rilevato per: {{items}}. Fino ad allora questa regola considera tutti come non connessi."
     },
     "events": {
       "title": "Rilevamenti recenti",
@@ -2593,13 +2652,13 @@
       "value": "Valore",
       "objects": "ID da verificare",
       "addObject": "Aggiungi ID",
-      "objectsHint": "Ogni ID trovato nella richiesta deve corrispondere al claim. Una richiesta che non ne contiene non viene verificata.",
+      "objectsHint": "Ogni ID trovato nella richiesta deve corrispondere. Una richiesta che non ne contiene non viene verificata.",
       "claim": "Claim del JWT",
       "claimHint": "Ad esempio sub, user_id o org.id.",
       "missingClaim": "Quando non c'è un claim verificato",
       "missingViolation": "Considera come violazione",
       "missingIgnore": "Salta la verifica",
-      "missingClaimHint": "Saltandola, una richiesta passa se il token viene omesso: sceglilo solo dove l'app stessa richiede l'accesso.",
+      "missingClaimHint": "Saltare il controllo lascia passare una richiesta se mancano il token o il cookie di sessione, quindi sceglilo solo dove l'app stessa richiede l'accesso.",
       "allowedValues": "Valori sempre consentiti (uno per riga)",
       "allowedValuesHint": "Alias che la tua app usa per l'utente corrente, come me o self.",
       "exempt": "Richieste esentate",
@@ -2610,7 +2669,18 @@
       "listeners": "Listener",
       "backends": "Backend",
       "scopeHint": "Nessuno selezionato = tutti.",
-      "enabled": "Abilitato"
+      "enabled": "Abilitato",
+      "type": "Tipo di regola",
+      "loginsHint": "Vale uno qualsiasi degli accessi selezionati.",
+      "noLogins": "Aggiungi prima un accesso nella sezione Accessi di questa pagina.",
+      "missingLogin": "Quando l'utente non ha effettuato l'accesso",
+      "unavailable": "Quando Valkey non risponde",
+      "unavailableHint": "Si applica solo agli accessi e ai passaggi che questo nodo coreX non ha visto direttamente.",
+      "unavailableAllow": "Lascia passare la richiesta",
+      "ban": "Blocca l'utente per",
+      "banHint": "Facoltativo. Tiene l'utente lontano da tutto ciò che servono i listener e i backend della regola.",
+      "rolloutHint": "Le sessioni iniziate prima dell'applicazione della configurazione risultano non connesse. Lascia la regola su Registra per tutto il tempo in cui la tua app mantiene gli utenti connessi, poi passa a Blocca.",
+      "statusesHint": "Separati da virgole. coreX non vede le risposte alle richieste HEAD, le risposte con stato 204 o 304 né quelle oltre 1 MB."
     }
   },
   "captcha": {

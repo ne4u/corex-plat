@@ -1652,6 +1652,7 @@
         "windowSeconds": "窗口（秒）",
         "rateKey": "速率键",
         "rateKeySrc": "源IP",
+        "rateKeyLogin": "已登录用户 (业务逻辑)",
         "rateKeyUserId": "用户ID",
         "rateKeyHeader": "头部",
         "rateKeyPath": "路径",
@@ -1830,7 +1831,7 @@
       "rateBasedRule": "在此规则内启用请求速率限制。",
       "rateEvents": "速率窗口内允许的请求数。",
       "rateWindowSeconds": "速率限制的时间窗口。",
-      "rateKey": "按维度计算请求：源IP、用户ID、头部、路径或ASN（需要MaxMind ASN数据库）。",
+      "rateKey": "按维度计算请求：源IP、用户ID、头部、路径或ASN（需要MaxMind ASN数据库）。“已登录用户”需要在 业务逻辑 中设置登录；未登录者按源IP计算。",
       "rateHeader": "当速率键设为header/user_id时包含用户ID或API密钥的头部。",
       "rateAction": "超出速率限制时采取的操作。",
       "rateDurationSeconds": "阻止客户端的时间；0表示不阻止。",
@@ -2119,6 +2120,7 @@
       "suppressRequestLog": "抑制请求日志",
       "rateKey": "速率键",
       "rateKeySourceIp": "源IP",
+      "rateKeyLogin": "已登录用户 (业务逻辑)",
       "rateKeyUserId": "用户ID",
       "rateKeyPrincipal": "代理主体（已验证）",
       "rateKeyHeader": "头部",
@@ -2163,7 +2165,7 @@
       "wafBlockDuration": "超出阈值后客户端被阻止的时间。",
       "matchStatusCode": "递增计数器的后端状态码，例如 `404`。",
       "blockStatusCode": "达到限制时返回给客户端的状态码。",
-      "rateKey": "按维度计算请求：源IP、用户ID、头部、路径或ASN（需要MaxMind ASN数据库）。只有基本、高级和WAF触发类型支持非src键；响应码始终按源IP计算。",
+      "rateKey": "按维度计算请求：源IP、用户ID、头部、路径或ASN（需要MaxMind ASN数据库）。只有基本、高级和WAF触发类型支持非src键；响应码始终按源IP计算。“已登录用户”需要在 业务逻辑 中设置登录；未登录者按源IP计算。",
       "rateHeader": "当速率键设为header/user_id时包含用户ID或API密钥的头部。",
       "consistency": "在多代理 HA 模式下，严格规则使用一个共享的 Valkey 计数器。本地规则有意保留每个代理独立的计数器。触发后的封禁在 HA 模式下仍会复制。",
       "algorithm": "滑动窗口保留精确的 trailing-window 语义。GCRA 为获得更好的扩展性，每个键只存储一个值，但使用 leaky-bucket 风格的速率语义。"
@@ -2531,7 +2533,7 @@
   },
   "businessLogic": {
     "title": "业务逻辑",
-    "description": "防止已登录用户打开属于他人的记录。规则会将请求中的 ID(URL、表单字段、JSON 正文或 Cookie)与用户已验证 JWT 中的声明进行比较。适用于 API,也适用于 PHP 等传统 Web 应用。新规则只记录日志,直到您选择其他操作。",
+    "description": "防止已登录用户打开属于他人的记录,并要求在访问敏感页面之前先完成某些步骤,例如最近登录过。规则适用于 API,也适用于 PHP 等传统 Web 应用。新规则只记录日志,直到您选择其他操作。",
     "addRule": "添加规则",
     "toggleLabel": "启用 {{name}}",
     "confirmDelete": "删除规则 {{name}}?",
@@ -2541,9 +2543,60 @@
       "enabled": "启用",
       "name": "名称",
       "request": "请求",
-      "check": "必须匹配",
+      "check": "要求",
       "action": "操作",
       "hits": "命中(24 小时)"
+    },
+    "usernameAt": "{{logins}} 的用户名",
+    "types": {
+      "claim_match": "ID 必须与 JWT 声明匹配",
+      "login_match": "ID 必须与登录用户名匹配",
+      "sequence": "必须先完成步骤"
+    },
+    "units": {
+      "label": "单位",
+      "seconds": "秒",
+      "minutes": "分钟",
+      "hours": "小时",
+      "days": "天"
+    },
+    "steps": {
+      "title": "步骤(按顺序)",
+      "hint": "上面的路径是受保护的页面,只有按此顺序完成这些步骤后才能打开。如果第一步是请求,coreX 会按客户端 IP 地址而不是用户进行跟踪。",
+      "add": "添加步骤",
+      "number": "步骤 {{number}}",
+      "kind": "类型",
+      "login": "登录",
+      "token": "令牌时长",
+      "request": "请求",
+      "claim": "时间声明",
+      "claimHint": "auth_time 是用户在身份提供商处登录的时间。iat 是令牌的签发时间,因此刷新令牌会更新它。",
+      "statuses": "成功请求的状态码",
+      "within": "到下一步的时间",
+      "withinLast": "到受保护页面的时间"
+    },
+    "logins": {
+      "title": "登录",
+      "description": "您应用自己的登录表单。coreX 通过观察它们来了解会话 Cookie 属于哪个用户,因此在没有令牌的应用中,规则和速率限制也能按用户生效。",
+      "add": "添加登录",
+      "confirmDelete": "删除登录 {{name}}?",
+      "sessionCookie": "会话 Cookie",
+      "sessionCookieHint": "承载会话的 Cookie,例如 PHPSESSID。",
+      "lastSeen": "上次成功登录",
+      "pathHint": "登录表单提交到的地址,不含查询字符串。",
+      "usernameField": "用户名字段",
+      "usernameHint": "登录表单中的字段名,例如 email。如果不填,coreX 只知道会话已登录,但不知道是谁。",
+      "statuses": "登录成功的状态码",
+      "location": "登录成功后的重定向",
+      "locationHint": "可选路径,例如 /account.php。仅当登录失败时重定向到登录页以外的页面时才需要。",
+      "remember": "记住登录的时长",
+      "rememberHint": "从规则最后一次检查的请求开始计算。请至少设置为您的应用保持用户登录的时间。通过“记住我”Cookie 返回的用户不经过表单,会被视为未登录。",
+      "seen": {
+        "never": "尚未观察到登录",
+        "login_failed": "有登录尝试,但没有一次被判定为成功。请检查状态码和重定向。",
+        "login_no_user": "登录已成功,但未找到用户名字段。",
+        "login_no_session": "登录已成功,但未找到会话 Cookie。"
+      }
     },
     "sources": {
       "param": "查询、表单或 Cookie 字段",
@@ -2560,11 +2613,17 @@
     "reasons": {
       "mismatch": "不属于该用户",
       "missing_claim": "没有已验证的声明",
-      "unreadable": "无法读取请求"
+      "unreadable": "无法读取请求",
+      "login_required": "未登录",
+      "login_expired": "登录时间过久",
+      "step_missing": "缺少步骤或步骤时间过久",
+      "unavailable": "无法查询登录或步骤",
+      "banned": "用户已被封禁"
     },
     "warnings": {
       "no_verified_claims": "API Armor 未对以下监听器的全部流量验证 JWT:{{items}}。这些请求没有可比较的声明,因此会根据规则被视为违规或跳过。",
-      "capture_off": "豁免条件使用了未采集的数据,因此永远不会生效:{{items}}"
+      "capture_off": "豁免条件使用了未采集的数据,因此永远不会生效:{{items}}",
+      "login_not_seen": "以下登录尚未观察到完整的登录:{{items}}。在此之前,此规则将所有人视为未登录。"
     },
     "events": {
       "title": "最近命中",
@@ -2593,13 +2652,13 @@
       "value": "值",
       "objects": "要检查的 ID",
       "addObject": "添加 ID",
-      "objectsHint": "请求中找到的每个 ID 都必须与声明匹配。不含任何 ID 的请求不会被检查。",
+      "objectsHint": "请求中找到的每个 ID 都必须匹配。不含任何 ID 的请求不会被检查。",
       "claim": "JWT 声明",
       "claimHint": "例如 sub、user_id 或 org.id。",
       "missingClaim": "没有已验证的声明时",
       "missingViolation": "视为违规",
       "missingIgnore": "跳过检查",
-      "missingClaimHint": "跳过后,不带令牌的请求也会通过,因此仅在应用本身要求登录时选择。",
+      "missingClaimHint": "选择跳过会放行缺少令牌或会话 Cookie 的请求,因此仅在应用本身要求登录时才选择。",
       "allowedValues": "始终允许的值(每行一个)",
       "allowedValuesHint": "应用用来表示当前用户的别名,例如 me 或 self。",
       "exempt": "豁免请求",
@@ -2610,7 +2669,18 @@
       "listeners": "监听器",
       "backends": "后端",
       "scopeHint": "未选择 = 全部。",
-      "enabled": "已启用"
+      "enabled": "已启用",
+      "type": "规则类型",
+      "loginsHint": "所选登录中的任意一个都有效。",
+      "noLogins": "请先在本页的“登录”部分添加登录。",
+      "missingLogin": "用户未登录时",
+      "unavailable": "Valkey 无响应时",
+      "unavailableHint": "仅适用于此 coreX 节点自身未观察到的登录和步骤。",
+      "unavailableAllow": "放行请求",
+      "ban": "封禁用户的时长",
+      "banHint": "可选。禁止该用户访问规则的监听器和后端所提供的一切内容。",
+      "rolloutHint": "应用配置之前开始的会话会被视为未登录。请让规则保持“记录”,时长不少于您的应用保持用户登录的时间,然后再切换为“阻止”。",
+      "statusesHint": "用逗号分隔。coreX 无法看到对 HEAD 请求的响应、状态码为 204 或 304 的响应以及超过 1 MB 的响应。"
     }
   },
   "captcha": {

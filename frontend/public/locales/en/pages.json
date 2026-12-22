@@ -2059,6 +2059,7 @@
         "windowSeconds": "Window (s)",
         "rateKey": "Rate Key",
         "rateKeySrc": "Source IP",
+        "rateKeyLogin": "Logged-in user (Business Logic)",
         "rateKeyUserId": "User ID",
         "rateKeyHeader": "Header",
         "rateKeyPath": "Path",
@@ -2237,7 +2238,7 @@
       "rateBasedRule": "Enable request-rate limiting inside this rule.",
       "rateEvents": "Number of requests allowed in the rate window.",
       "rateWindowSeconds": "Rate-limiting time window.",
-      "rateKey": "Dimension to count requests by: source IP, user ID, header, path, or ASN (requires MaxMind ASN database).",
+      "rateKey": "Dimension to count requests by: source IP, user ID, header, path, or ASN (requires MaxMind ASN database). Logged-in user needs a login under Business Logic; anyone not logged in is counted by source IP.",
       "rateHeader": "Header containing the user ID or API key when Rate Key is set to header/user_id.",
       "rateAction": "Action taken when the rate limit is exceeded.",
       "rateDurationSeconds": "How long to block the client; 0 means no block.",
@@ -2537,6 +2538,7 @@
       "suppressRequestLog": "Suppress Request Log",
       "rateKey": "Rate Key",
       "rateKeySourceIp": "Source IP",
+      "rateKeyLogin": "Logged-in user (Business Logic)",
       "rateKeyUserId": "User ID",
       "rateKeyPrincipal": "Agent principal (verified)",
       "rateKeyHeader": "Header",
@@ -2581,7 +2583,7 @@
       "wafBlockDuration": "How long the client is blocked after the threshold is exceeded.",
       "matchStatusCode": "Backend status code that increments the counter, e.g. `404`.",
       "blockStatusCode": "Status code returned to the client when the limit is hit.",
-      "rateKey": "Dimension to count requests by: source IP, user ID, header, path, or ASN (requires MaxMind ASN database). Only basic, advanced, and WAF-triggered types support non-src keys; response-code always counts by source IP.",
+      "rateKey": "Dimension to count requests by: source IP, user ID, header, path, or ASN (requires MaxMind ASN database). Only basic, advanced, and WAF-triggered types support non-src keys; response-code always counts by source IP. Logged-in user needs a login under Business Logic; anyone not logged in is counted by source IP.",
       "rateHeader": "Header containing the user ID or API key when Rate Key is set to header/user_id.",
       "consistency": "In multi-agent HA mode, strict rules use one shared Valkey counter. Local rules deliberately keep independent per-agent counters. Post-trip bans are still replicated in HA mode.",
       "algorithm": "Sliding window preserves exact trailing-window semantics. GCRA stores one value per key for better scale, but uses leaky-bucket-style rate semantics."
@@ -5071,7 +5073,7 @@
   },
   "businessLogic": {
     "title": "Business Logic",
-    "description": "Stop signed-in users from opening records that belong to someone else. A rule compares an ID in the request (URL, form field, JSON body or cookie) with a claim of the user's verified JWT. It works for APIs and for classic web apps such as PHP. New rules only log until you choose another action.",
+    "description": "Stop signed-in users from opening records that belong to someone else, and require steps such as a recent login before sensitive pages. Rules work for APIs and for classic web apps such as PHP. New rules only log until you choose another action.",
     "addRule": "Add rule",
     "toggleLabel": "Enable {{name}}",
     "confirmDelete": "Delete rule {{name}}?",
@@ -5081,9 +5083,60 @@
       "enabled": "On",
       "name": "Name",
       "request": "Request",
-      "check": "Must match",
+      "check": "Requires",
       "action": "Action",
       "hits": "Hits (24 h)"
+    },
+    "usernameAt": "username at {{logins}}",
+    "types": {
+      "claim_match": "ID must match a JWT claim",
+      "login_match": "ID must match the login username",
+      "sequence": "Steps must come first"
+    },
+    "units": {
+      "label": "Unit",
+      "seconds": "Seconds",
+      "minutes": "Minutes",
+      "hours": "Hours",
+      "days": "Days"
+    },
+    "steps": {
+      "title": "Steps, in order",
+      "hint": "The path above is the protected page. It opens only after these steps, in this order. If the first step is a request, coreX follows the client IP address instead of a user.",
+      "add": "Add step",
+      "number": "Step {{number}}",
+      "kind": "Type",
+      "login": "Login",
+      "token": "Token age",
+      "request": "Request",
+      "claim": "Time claim",
+      "claimHint": "auth_time is when the user signed in at the identity provider. iat is when the token was issued, so a refresh renews it.",
+      "statuses": "Status of a successful request",
+      "within": "Time until the next step",
+      "withinLast": "Time until the protected page"
+    },
+    "logins": {
+      "title": "Logins",
+      "description": "Your app's own login forms. coreX watches them to learn which user a session cookie belongs to, so rules and rate limits can follow users in apps without tokens.",
+      "add": "Add login",
+      "confirmDelete": "Delete login {{name}}?",
+      "sessionCookie": "Session cookie",
+      "sessionCookieHint": "The cookie that carries the session, for example PHPSESSID.",
+      "lastSeen": "Last successful login",
+      "pathHint": "The address the login form is sent to, without the query string.",
+      "usernameField": "Username field",
+      "usernameHint": "Name of the field in the login form, for example email. Without it, coreX knows that a session is logged in, but not as whom.",
+      "statuses": "Status of a successful login",
+      "location": "Redirect after a successful login",
+      "locationHint": "Optional path, for example /account.php. Needed only if a failed login redirects to a page other than the login page.",
+      "remember": "Remember a login for",
+      "rememberHint": "Counted from the last request that a rule checked. Use at least the time your app keeps users signed in. Users who return through a “remember me” cookie skip the form and count as not logged in.",
+      "seen": {
+        "never": "No login seen yet",
+        "login_failed": "Logins were tried, but none counted as successful. Check the status and redirect.",
+        "login_no_user": "A login succeeded, but its username field was not found.",
+        "login_no_session": "A login succeeded, but the session cookie was not found."
+      }
     },
     "sources": {
       "param": "Query, form or cookie field",
@@ -5100,11 +5153,17 @@
     "reasons": {
       "mismatch": "Does not belong to this user",
       "missing_claim": "No verified claim",
-      "unreadable": "Request could not be read"
+      "unreadable": "Request could not be read",
+      "login_required": "Not logged in",
+      "login_expired": "Login too long ago",
+      "step_missing": "Step missing or too long ago",
+      "unavailable": "Login or step could not be looked up",
+      "banned": "User is banned"
     },
     "warnings": {
       "no_verified_claims": "API Armor does not verify a JWT for all traffic on: {{items}}. Requests there have no claim to compare, so they count as violations or are skipped, depending on the rule.",
-      "capture_off": "The exemption uses data that is not being captured, so it never applies: {{items}}"
+      "capture_off": "The exemption uses data that is not being captured, so it never applies: {{items}}",
+      "login_not_seen": "No complete login seen yet for: {{items}}. Until then, this rule treats everyone as not logged in."
     },
     "events": {
       "title": "Recent hits",
@@ -5133,13 +5192,13 @@
       "value": "Value",
       "objects": "ID to check",
       "addObject": "Add ID",
-      "objectsHint": "Every ID found in the request must match the claim. A request without any of them is not checked.",
+      "objectsHint": "Every ID found in the request must match. A request without any of them is not checked.",
       "claim": "JWT claim",
       "claimHint": "For example sub, user_id or org.id.",
       "missingClaim": "When there is no verified claim",
       "missingViolation": "Treat as a violation",
       "missingIgnore": "Skip the check",
-      "missingClaimHint": "Skipping lets a request pass if the token is left out, so choose it only where the app itself requires sign-in.",
+      "missingClaimHint": "Skipping lets a request pass if the token or session cookie is left out, so choose it only where the app itself requires sign-in.",
       "allowedValues": "Values that are always allowed (one per line)",
       "allowedValuesHint": "Aliases your app uses for the current user, such as me or self.",
       "exempt": "Exempt requests",
@@ -5150,7 +5209,18 @@
       "listeners": "Listeners",
       "backends": "Backends",
       "scopeHint": "None selected = all.",
-      "enabled": "Enabled"
+      "enabled": "Enabled",
+      "type": "Rule type",
+      "loginsHint": "Any of the selected logins counts.",
+      "noLogins": "Add a login first, under Logins on this page.",
+      "missingLogin": "When the user is not logged in",
+      "unavailable": "When Valkey does not answer",
+      "unavailableHint": "Applies only to logins and steps that this coreX node has not seen itself.",
+      "unavailableAllow": "Let the request through",
+      "ban": "Ban the user for",
+      "banHint": "Optional. Keeps the user away from everything that the rule's listeners and backends serve.",
+      "rolloutHint": "Sessions that began before you applied the configuration count as not logged in. Keep the rule on Log for as long as your app keeps users signed in, then switch to Block.",
+      "statusesHint": "Separated by commas. coreX cannot see responses to HEAD requests, responses with status 204 or 304, or responses over 1 MB."
     }
   },
   "wizards": {

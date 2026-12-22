@@ -578,7 +578,8 @@ AWAITING_PROVIDER_SUPPORT_TABLES: dict[str, str] = {
     "agent_scopes": "Agent governance: scope catalog",
     "scope_bindings": "Agent governance: scope bindings",
     "agent_budgets": "Agent governance: principal budgets",
-    "logic_rules": "Business logic: object-ownership rules",
+    "logic_rules": "Business logic: object-ownership and sequence rules",
+    "logic_logins": "Business logic: application logins",
 }
 AWAITING_PROVIDER_SUPPORT_COLUMNS: dict[str, set[str]] = {
     "api_armor_auth_policy": {"jwt_cookie"},

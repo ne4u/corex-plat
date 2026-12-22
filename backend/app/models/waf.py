@@ -40,7 +40,7 @@ class WafRule(Base):
     rate_enabled = Column(Boolean, default=False)
     rate_events = Column(Integer, default=100)
     rate_window_seconds = Column(Integer, default=60)
-    rate_key = Column(String, default="src")  # src, user_id, header, path
+    rate_key = Column(String, default="src")  # src, login, user_id, header, path
     rate_header = Column(String, nullable=True)
     rate_action = Column(String, default="block")  # block, challenge
     rate_duration_seconds = Column(Integer, default=0)  # 0 = no block duration (sliding window only)
