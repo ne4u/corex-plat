@@ -625,7 +625,7 @@ impl GovRuntime {
             gov: Some(&fields),
         };
         let (policy, skip_ratelimit) = compiled.evaluate(&p, req, &ctx);
-        let args_hash = body_complete(req).then(|| approval::http_args_hash(&method, path, query, &req.body));
+        let args_hash = body_complete(req).then(|| approval::http_args_hash(backend_id, &method, path, query, &req.body));
         let presented = header(req, approval::HTTP_APPROVAL_HEADER)
             .or_else(|| header(req, approval::HTTP_APPROVAL_ID_HEADER))
             .map(|s| s.trim().to_string());

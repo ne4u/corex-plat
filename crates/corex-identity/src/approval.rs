@@ -50,10 +50,19 @@ pub fn mcp_args_hash(kind: &str, server: &str, name: &str, args: &Value) -> Stri
     ))
 }
 
-/// Hash binding an approval to one HTTP request (method, path, query, body).
-pub fn http_args_hash(method: &str, path: &str, query: &str, body: &[u8]) -> String {
+/// Hash binding an approval to one HTTP request (backend, method, path,
+/// query, body), so an approval for one backend cannot be spent on another
+/// that serves the same path.
+pub fn http_args_hash(
+    backend_id: Option<i64>,
+    method: &str,
+    path: &str,
+    query: &str,
+    body: &[u8],
+) -> String {
     sha256_hex(format!(
-        "http\n{}\n{path}\n{query}\n{}",
+        "http\n{}\n{}\n{path}\n{query}\n{}",
+        backend_id.map(|b| b.to_string()).unwrap_or_default(),
         method.to_ascii_uppercase(),
         sha256_hex(body)
     ))
@@ -347,13 +356,14 @@ mod tests {
 
     #[test]
     fn http_hash_binds_body_and_method() {
-        let a = http_args_hash("delete", "/v1/items/1", "", b"");
-        let b = http_args_hash("DELETE", "/v1/items/1", "", b"");
+        let a = http_args_hash(Some(1), "delete", "/v1/items/1", "", b"");
+        let b = http_args_hash(Some(1), "DELETE", "/v1/items/1", "", b"");
         assert_eq!(a, b);
-        assert_ne!(a, http_args_hash("DELETE", "/v1/items/2", "", b""));
+        assert_ne!(a, http_args_hash(Some(1), "DELETE", "/v1/items/2", "", b""));
+        assert_ne!(a, http_args_hash(Some(2), "DELETE", "/v1/items/1", "", b""));
         assert_ne!(
-            http_args_hash("POST", "/x", "", b"{\"a\":1}"),
-            http_args_hash("POST", "/x", "", b"{\"a\":2}")
+            http_args_hash(Some(1), "POST", "/x", "", b"{\"a\":1}"),
+            http_args_hash(Some(1), "POST", "/x", "", b"{\"a\":2}")
         );
     }
 
