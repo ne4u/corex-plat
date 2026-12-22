@@ -1,7 +1,7 @@
 import { useEffect, useState, useCallback } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Plus, Trash2, Pencil, Server, Package, KeyRound, Loader2, ExternalLink, BookOpen, RefreshCw } from 'lucide-react'
-import { mcp } from '../../services/api'
+import { getErrorDetail, mcp } from '../../services/api'
 import Modal from '../Modal'
 import { IconButton, Badge, Button } from '../ui'
 import { useDateTime } from '../../contexts/DateTimeContext'
@@ -158,6 +158,7 @@ export default function McpServersTab() {
   const [expandedId, setExpandedId] = useState<number | null>(null)
   const [replicas, setReplicas] = useState<Record<number, McpServerReplica[]>>({})
   const [replicaUrl, setReplicaUrl] = useState<Record<number, string>>({})
+  const [replicaError, setReplicaError] = useState<Record<number, string>>({})
   const [installations, setInstallations] = useState<Record<number, any[]>>({})
   const [catalogs, setCatalogs] = useState<Record<number, any>>({})
   const [refreshingCatalogs, setRefreshingCatalogs] = useState<Record<number, boolean>>({})
@@ -298,18 +299,27 @@ export default function McpServersTab() {
   const addReplica = async (serverId: number) => {
     const url = replicaUrl[serverId]?.trim()
     if (!url) return
+    setReplicaError(prev => ({ ...prev, [serverId]: '' }))
     try {
       await mcp.servers.replicas.create(serverId, { url, enabled: true, verify_tls: true })
       setReplicaUrl(prev => ({ ...prev, [serverId]: '' }))
       fetchReplicas(serverId)
-    } catch { /* ignore */ }
+    } catch (err) {
+      setReplicaError(prev => ({ ...prev, [serverId]: getErrorDetail(err, t('common:errors.createFailed')) }))
+    }
   }
 
   const delReplica = async (serverId: number, replicaId: number) => {
+    setReplicaError(prev => ({ ...prev, [serverId]: '' }))
     try {
       await mcp.servers.replicas.delete(serverId, replicaId)
       fetchReplicas(serverId)
-    } catch { /* ignore */ }
+    } catch (err: any) {
+      setReplicaError(prev => ({ ...prev, [serverId]: getErrorDetail(err, t('common:errors.deleteFailed')) }))
+      // Already gone: drop the stale row. Not for other errors, as a failed
+      // refresh would empty the list.
+      if (err?.response?.status === 404) fetchReplicas(serverId)
+    }
   }
 
   const fetchInstallations = async (serverId: number) => {
@@ -466,6 +476,7 @@ export default function McpServersTab() {
                         />
                         <button className="btn-secondary text-sm" onClick={() => addReplica(s.id)}>{t('pages:mcpGateway.servers.addReplica')}</button>
                       </div>
+                      {replicaError[s.id] && <p className="text-sm text-red-400" role="alert">{replicaError[s.id]}</p>}
                     </div>
                   )}
                   {/* Installation History */}
