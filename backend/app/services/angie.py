@@ -32,6 +32,7 @@ Phase map (docs/parity.md owns the full checklist):
 
 from __future__ import annotations
 
+import base64
 import fcntl
 import hashlib
 import hmac
@@ -1585,6 +1586,14 @@ def cache_purge_key() -> str:
     return hmac.new(settings.SECRET_KEY.encode(), b"corex cache purge", "sha256").hexdigest()
 
 
+def _cache_purge_key_hash() -> str:
+    """The key's hash for `secure_link`. Every user can read the config, so it
+    must not contain the key. The module only knows MD5, which is enough for a
+    random 256-bit key: it cannot be guessed from the hash."""
+    digest = hashlib.md5(cache_purge_key().encode(), usedforsecurity=False).digest()
+    return base64.urlsafe_b64encode(digest).decode().rstrip("=")
+
+
 def _cache_zone(backend_name: str) -> str:
     """Shared memory zone (`keys_zone`) of a backend's cache."""
     return "0cx_" + _cache_id(backend_name)
@@ -1780,7 +1789,10 @@ def generate_purge_locations(db: Session, ctx: _GenCtx) -> list[str]:
             # `proxy_cache_purge` purges on any method, even GET, and
             # `limit_except` does not know PURGE.
             "if ($request_method != PURGE) { return 405; }",
-            f'if ($http_x_corex_purge_key != "{cache_purge_key()}") {{ return 403; }}',
+            # $secure_link is 1 if the header's hash is the one given here
+            f'secure_link  "{_cache_purge_key_hash()}";',
+            "secure_link_md5  $http_x_corex_purge_key;",
+            "if ($secure_link != 1) { return 403; }",
             # partial-key "*" purges every entry in the zone
             f'proxy_cache_purge  {zone}  "*";',
         ])

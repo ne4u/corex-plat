@@ -1,12 +1,16 @@
 """Cache purge locations and caching on TCP backends. Reproduced with `angie -t`."""
 
+import base64
+import hashlib
 import re
 from types import SimpleNamespace
 
 import pytest
 from app.models.cache import CacheRule
+from app.models.models import ConfigSnapshot
 from app.services import angie
 from app.services import cache as cache_service
+from app.services import config as config_service
 from tests.factories import make_backend, make_cache_config, make_listener, make_server
 
 
@@ -43,11 +47,34 @@ def test_purging_needs_the_key(db, monkeypatch):
     key = sent[0][1]["X-Corex-Purge-Key"]
     assert re.fullmatch("[0-9a-f]{64}", key)
     location = angie.generate_config(db).split("location = /_purge/cache_web {", 1)[1].split("location", 1)[0]
-    guard = f'if ($http_x_corex_purge_key != "{key}") {{ return 403; }}'
-    assert location.index(guard) < location.index("proxy_cache_purge")
+    # What `secure_link_md5` calculates from the header
+    key_hash = base64.urlsafe_b64encode(hashlib.md5(key.encode()).digest()).decode().rstrip("=")
+    assert re.search(rf'secure_link +"{key_hash}";\s*secure_link_md5 +\$http_x_corex_purge_key;', location)
+    assert location.index("if ($secure_link != 1) { return 403; }") < location.index("proxy_cache_purge")
 
     monkeypatch.setattr(angie.settings, "SECRET_KEY", "x" * 32)
     assert angie.cache_purge_key() != key
+
+
+def test_users_who_can_read_the_config_do_not_learn_the_key(db, tmp_path, monkeypatch):
+    """A viewer could empty every cache with it, which needs an operator."""
+    monkeypatch.setattr(angie.settings, "ANGIE_CONFIG_PATH", str(tmp_path / "angie.conf"))
+    monkeypatch.setattr(angie.settings, "POLICY_AGENT_CONFIG_PATH", str(tmp_path / "agent.json"))
+    monkeypatch.setattr(angie.settings, "SECURITY_LISTS_DIR", str(tmp_path / "lists"))
+    monkeypatch.setattr(angie, "validate_config_text", lambda text: (True, ""))
+    _cached(db, "web")
+    db.commit()
+    angie.write_config(db)
+
+    texts = {
+        "preview": config_service.preview_config(db),
+        "preview-all": str(config_service.preview_all_configs(db)),
+        "diff": str(config_service._config_status_data(db)),
+        "history": db.query(ConfigSnapshot.diff).scalar(),
+        "file": (tmp_path / "angie.conf").read_text(),
+    }
+    assert all("/_purge/cache_web" in text for text in texts.values())
+    assert [name for name, text in texts.items() if angie.cache_purge_key() in text] == []
 
 
 def test_purged_responses_are_not_kept_open(db):
