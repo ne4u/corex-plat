@@ -26,7 +26,7 @@ use serde_json::Value;
 use corex_core::config::{ConfigBundle, ServerConfig};
 use corex_core::mcp_types::{self, split_namespace};
 use corex_identity::gate::{GateOutcome, Proceed};
-use corex_identity::scope::{ScopeDecision, Target};
+use corex_identity::scope::Target;
 use corex_policy::auth::AuthContext;
 use corex_policy::policy::{
     check_prompt_call, check_resource_call, check_tool_call, filter_prompt_list,
@@ -755,7 +755,8 @@ async fn handle_post_inner(
             resp
         }
         "resources/templates/list" => {
-            let resp = handle_resources_templates_list(&state, &msg_id, &auth_ctx).await;
+            let resp =
+                handle_resources_templates_list(&state, &msg_id, &auth_ctx, &client_ip).await;
             log_event(
                 &state,
                 &req_id,
@@ -877,7 +878,7 @@ async fn handle_post_inner(
             resp
         }
         "completion/complete" => {
-            let resp = handle_completion(
+            handle_completion(
                 &state,
                 session_id,
                 &msg_id,
@@ -886,24 +887,7 @@ async fn handle_post_inner(
                 &session_data,
                 &client_ip,
             )
-            .await;
-            log_event(
-                &state,
-                &req_id,
-                session_id,
-                &auth_ctx,
-                None,
-                "completion/complete",
-                "",
-                "",
-                "allow",
-                "ok",
-                "",
-                None,
-                None,
-                None,
-            );
-            resp
+            .await
         }
         _ => {
             log_event(
@@ -1360,10 +1344,12 @@ async fn handle_resources_templates_list(
     state: &GatewayState,
     msg_id: &Value,
     auth: &AuthContext,
+    client_ip: &str,
 ) -> Response {
     let servers = state.team_servers(auth.team_id);
     let discovery_mode = state.discovery_mode(auth.team_id);
     let visible = visible_servers(&servers, discovery_mode);
+    let policy_engine = state.policy_engine.read().clone();
 
     let mut merged: Vec<Value> = Vec::new();
     for server in &visible {
@@ -1372,6 +1358,7 @@ async fn handle_resources_templates_list(
             None => continue,
         };
         let ns = &server.namespace;
+        let mut wrapped: Vec<Value> = Vec::new();
         for res in &catalog.resources {
             if let Some(template) = res.get("uriTemplate").and_then(|v| v.as_str()) {
                 let mut prefixed = res.clone();
@@ -1383,10 +1370,21 @@ async fn handle_resources_templates_list(
                         .unwrap_or(Value::Object(Default::default())),
                 );
                 meta.insert("mcp_server".into(), Value::String(ns.to_string()));
+                meta.insert(
+                    "mcp_original_uri".into(),
+                    Value::String(template.to_string()),
+                );
                 prefixed["_meta"] = Value::Object(meta);
-                merged.push(prefixed);
+                wrapped.push(prefixed);
             }
         }
+        merged.extend(filter_resource_list(
+            &wrapped,
+            ns,
+            auth,
+            client_ip,
+            &policy_engine,
+        ));
     }
 
     success_response(msg_id, serde_json::json!({"resourceTemplates": merged}))
@@ -2645,6 +2643,29 @@ async fn handle_completion(
     };
 
     let policy_engine = state.policy_engine.read().clone();
+    let config = state.config();
+    let target = if kind == "resource" {
+        Target::McpResource {
+            server: &namespace,
+            uri: &original,
+        }
+    } else {
+        Target::McpPrompt {
+            server: &namespace,
+            name: &original,
+        }
+    };
+    let budget_fields = match config.as_deref() {
+        Some(c) => {
+            let scope = policy_engine.scope_for(auth, &target);
+            governance::budget_fields(state, c, &policy_engine, auth, &scope).await
+        }
+        None => Vec::new(),
+    };
+    let extras = CallExtras {
+        annotations: None,
+        fields: &budget_fields,
+    };
     let check = if kind == "resource" {
         check_resource_call(
             "completion/complete",
@@ -2653,7 +2674,7 @@ async fn handle_completion(
             auth,
             client_ip,
             &policy_engine,
-            CallExtras::default(),
+            extras,
         )
     } else {
         check_prompt_call(
@@ -2663,7 +2684,7 @@ async fn handle_completion(
             auth,
             client_ip,
             &policy_engine,
-            CallExtras::default(),
+            extras,
         )
     };
     let pr = &check.policy;
@@ -2693,43 +2714,12 @@ async fn handle_completion(
             StatusCode::OK,
         );
     }
-    if let ScopeDecision::Missing(scope) = &check.scope {
-        state.metrics.inc_policy_denied();
-        state.alerter.record_event("policy_denied");
-        log_event(
-            state,
-            &req_id,
-            session_id,
-            auth,
-            Some(server.id),
-            "completion/complete",
-            ref_name,
-            kind,
-            "deny",
-            "insufficient_scope",
-            &format!("insufficient_scope: {scope}"),
-            None,
-            bytes_in,
-            None,
-        );
-        return error_response_with_data(
-            msg_id,
-            MCP_POLICY_DENIED,
-            &format!("insufficient_scope: {scope}"),
-            serde_json::json!({ "error": "insufficient_scope", "scope": scope }),
-            StatusCode::OK,
-        );
-    }
 
     // Completion was not part of the legacy per-tool batch key, so enforce a
     // direct fixed-window check here using the same team quota.
     if !pr.skip_ratelimit {
-        if let Some(config) = state.config() {
-            let max_rpm = get_team_rpm(
-                &config.team_rpm_overrides,
-                auth.team_id,
-                config.default_rpm as i64,
-            );
+        if let Some(c) = config.as_deref() {
+            let max_rpm = get_team_rpm(&c.team_rpm_overrides, auth.team_id, c.default_rpm as i64);
             let decision = state
                 .rate_limiter
                 .check_rate_limit(auth.identity_id, &format!("completion:{ref_name}"), max_rpm)
@@ -2793,8 +2783,40 @@ async fn handle_completion(
             }
         };
 
-    // Strip gateway namespace/wrapping before forwarding.
+    // Scope, approval and budget (shared with normal MCP calls).
     let mut forward_params = forward_params;
+    let presented = governance::presented_approval(params);
+    governance::strip_approval_meta(&mut forward_params);
+    let gate_args = serde_json::json!({
+        "method": "completion/complete",
+        "params": forward_params,
+    });
+    let mut extra = EventExtra::default();
+    let proceed = match enforce_call_gate(
+        state,
+        config.as_deref(),
+        &req_id,
+        session_id,
+        msg_id,
+        auth,
+        Some(server.id),
+        "completion/complete",
+        ref_name,
+        kind,
+        bytes_in,
+        target,
+        &check,
+        Some(&gate_args),
+        presented,
+        &mut extra,
+    )
+    .await
+    {
+        Ok(p) => p,
+        Err(resp) => return resp,
+    };
+
+    // Strip gateway namespace/wrapping before forwarding.
     if let Some(ref_mut) = forward_params
         .get_mut("ref")
         .and_then(|v| v.as_object_mut())
@@ -2813,7 +2835,6 @@ async fn handle_completion(
         "method": "completion/complete",
         "params": forward_params,
     });
-    let config = state.config();
     let concurrent_limit = config
         .as_ref()
         .map(|c| c.concurrent_limit as i64)
@@ -2823,6 +2844,24 @@ async fn handle_completion(
         .acquire_concurrent_slot(auth.identity_id, Some(concurrent_limit))
         .await;
     if !slot_acquisition.allowed {
+        governance::refund(state, &proceed.lines).await;
+        log_event_with(
+            state,
+            &req_id,
+            session_id,
+            auth,
+            Some(server.id),
+            "completion/complete",
+            ref_name,
+            kind,
+            "rate_limited",
+            "concurrent_limit",
+            "Concurrent request limit exceeded",
+            None,
+            bytes_in,
+            None,
+            &extra,
+        );
         return error_response(
             msg_id,
             MCP_RATE_LIMITED,
@@ -2842,9 +2881,13 @@ async fn handle_completion(
         state.stdio.send_request(&server, &upstream_body).await
     } else {
         let sid = upstream_sid.as_deref().filter(|s| !s.is_empty());
+        let extra_headers = config
+            .as_deref()
+            .map(|c| governance::upstream_headers(c, &server, auth))
+            .unwrap_or_default();
         let r = state
             .upstream
-            .send_request(&server, &upstream_body, sid)
+            .send_request_with(&server, &upstream_body, sid, &extra_headers)
             .await;
         (r.status, r.body)
     };
@@ -2854,12 +2897,13 @@ async fn handle_completion(
     {
         Ok(v) => v,
         Err((code, message)) => {
+            governance::settle(state, &proceed.lines, &body).await;
             if code == MCP_DLP_BLOCKED {
                 state.metrics.inc_dlp_blocked();
             } else {
                 state.metrics.inc_guardrail_blocked();
             }
-            log_event(
+            log_event_with(
                 state,
                 &req_id,
                 session_id,
@@ -2874,13 +2918,16 @@ async fn handle_completion(
                 Some(latency_ms),
                 bytes_in,
                 None,
+                &extra,
             );
             return error_response(msg_id, code, message, StatusCode::OK);
         }
     };
 
+    governance::settle(state, &proceed.lines, &body).await;
+
     let bytes_out = serde_json::to_string(&body).map(|s| s.len() as u64).ok();
-    log_event(
+    log_event_with(
         state,
         &req_id,
         session_id,
@@ -2899,6 +2946,7 @@ async fn handle_completion(
         Some(latency_ms),
         bytes_in,
         bytes_out,
+        &extra,
     );
 
     let mut body = body;
@@ -3406,6 +3454,15 @@ mod tests {
             .unwrap();
 
         let bundle: ConfigBundle = serde_json::from_value(serde_json::json!({
+            "servers": [
+                {
+                    "id": 10,
+                    "team_id": 1,
+                    "name": "ops",
+                    "namespace": "ops",
+                    "url": "http://127.0.0.1:9"
+                }
+            ],
             "governance": {
                 "enabled": true,
                 "bindings": [
@@ -3426,6 +3483,24 @@ mod tests {
                         "mcp_server": "skill",
                         "prompt_glob": "deploy",
                         "requires_approval": true
+                    },
+                    {
+                        "id": 3,
+                        "team_id": 1,
+                        "scope": "ops:runbook",
+                        "target_kind": "mcp",
+                        "mcp_server": "ops",
+                        "prompt_glob": "runbook",
+                        "requires_approval": true
+                    }
+                ],
+                "policies": [
+                    {
+                        "id": 1,
+                        "name": "approve-secret-resource",
+                        "action": "require_approval",
+                        "applies_to": "mcp",
+                        "expression": "mcp.resource = \"secret://keys\""
                     }
                 ]
             }
@@ -3524,6 +3599,67 @@ mod tests {
         assert!(
             body.get("result").is_none(),
             "must not bypass approval gate"
+        );
+        assert_eq!(body["error"]["data"]["error"], "governance_unavailable");
+
+        // completion/complete enforces scope bindings, binding requires_approval,
+        // and require_approval policies before forwarding upstream.
+        let completion_prompt = serde_json::json!({
+            "ref": {"type": "ref/prompt", "name": "ops--runbook"},
+            "argument": {"name": "env", "value": "pr"}
+        });
+        let resp = handle_completion(
+            &state,
+            "s1",
+            &msg_id,
+            &completion_prompt,
+            &unauthed_scope,
+            &session,
+            "127.0.0.1",
+        )
+        .await;
+        let body = response_json(resp).await;
+        assert_eq!(body["error"]["code"], MCP_POLICY_DENIED);
+        assert_eq!(body["error"]["data"]["error"], "insufficient_scope");
+        assert_eq!(body["error"]["data"]["scope"], "ops:runbook");
+
+        let mut with_runbook = auth_for_team(1);
+        with_runbook.scopes = vec!["ops:runbook".into()];
+        let resp = handle_completion(
+            &state,
+            "s1",
+            &msg_id,
+            &completion_prompt,
+            &with_runbook,
+            &session,
+            "127.0.0.1",
+        )
+        .await;
+        let body = response_json(resp).await;
+        assert!(
+            body.get("result").is_none(),
+            "completion/complete must not bypass binding approval gate"
+        );
+        assert_eq!(body["error"]["data"]["error"], "governance_unavailable");
+
+        let completion_resource = serde_json::json!({
+            "ref": {"type": "ref/resource", "uri": wrap_resource_uri("ops", "secret://keys")},
+            "argument": {"name": "key", "value": "prod"}
+        });
+        let resp = handle_completion(
+            &state,
+            "s1",
+            &msg_id,
+            &completion_resource,
+            &unauthed_scope,
+            &session,
+            "127.0.0.1",
+        )
+        .await;
+        let body = response_json(resp).await;
+        assert!(
+            body.get("result").is_none(),
+            "completion/complete must not bypass require_approval policy"
         );
         assert_eq!(body["error"]["data"]["error"], "governance_unavailable");
     }
