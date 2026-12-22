@@ -562,72 +562,6 @@ pub fn check_prompt_call(
     }
 }
 
-/// Build a context for a tools/call and evaluate.
-#[allow(clippy::too_many_arguments)]
-pub fn check_tool_access(
-    method: &str,
-    tool_name: &str,
-    server_namespace: &str,
-    auth: &crate::auth::AuthContext,
-    args: Option<&Value>,
-    ip_src: &str,
-    engine: &PolicyEngine,
-) -> PolicyResult {
-    check_tool_call(
-        method,
-        tool_name,
-        server_namespace,
-        auth,
-        args,
-        ip_src,
-        engine,
-        CallExtras::default(),
-    )
-    .policy
-}
-
-/// Build a context for resources/read and evaluate.
-pub fn check_resource_access(
-    method: &str,
-    resource_uri: &str,
-    server_namespace: &str,
-    auth: &crate::auth::AuthContext,
-    ip_src: &str,
-    engine: &PolicyEngine,
-) -> PolicyResult {
-    check_resource_call(
-        method,
-        resource_uri,
-        server_namespace,
-        auth,
-        ip_src,
-        engine,
-        CallExtras::default(),
-    )
-    .policy
-}
-
-/// Build a context for prompts/get and evaluate.
-pub fn check_prompt_access(
-    method: &str,
-    prompt_name: &str,
-    server_namespace: &str,
-    auth: &crate::auth::AuthContext,
-    ip_src: &str,
-    engine: &PolicyEngine,
-) -> PolicyResult {
-    check_prompt_call(
-        method,
-        prompt_name,
-        server_namespace,
-        auth,
-        ip_src,
-        engine,
-        CallExtras::default(),
-    )
-    .policy
-}
-
 fn listable(c: &CallCheck) -> bool {
     c.policy.listable() && !matches!(c.scope, ScopeDecision::Missing(_))
 }
@@ -730,6 +664,28 @@ mod tests {
     use super::*;
     use crate::auth::AuthContext;
     use corex_core::config::PolicyConfig;
+
+    fn check_tool_access(
+        method: &str,
+        tool_name: &str,
+        server_namespace: &str,
+        auth: &AuthContext,
+        args: Option<&Value>,
+        ip_src: &str,
+        engine: &PolicyEngine,
+    ) -> PolicyResult {
+        check_tool_call(
+            method,
+            tool_name,
+            server_namespace,
+            auth,
+            args,
+            ip_src,
+            engine,
+            CallExtras::default(),
+        )
+        .policy
+    }
 
     fn policy(name: &str, expr: &str, action: &str, priority: i32) -> PolicyConfig {
         PolicyConfig {

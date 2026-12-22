@@ -371,23 +371,37 @@ def _pat_identity(db: Session, token: str) -> AgentIdentity | None:
     return ident if ok else None
 
 
-def _ensure_not_revoked(identity_ids: list[int], **kw: Any) -> None:
+def _revocation_fail_closed(db: Session) -> bool:
+    from .agent_governance import _truthy
+    from .settings import get_setting
+
+    return _truthy(get_setting(db, "agent_governance_revocation_fail_closed", "true"))
+
+
+def _ensure_not_revoked(db: Session, identity_ids: list[int], **kw: Any) -> None:
     """Revocation markers the data planes enforce also stop an exchange, so a
     revoked credential cannot be swapped for a fresh token with a newer
-    ``iat``. Fails closed when Valkey is configured but unreachable."""
+    ``iat``. Fails closed when Valkey is unreachable unless
+    ``revocation_fail_closed`` is disabled."""
     from ..core.valkey_client import _get_client, _reset_client
     from .agent_governance import credential_revoked
 
     client = _get_client()
     if client is None:
+        if _revocation_fail_closed(db):
+            raise TokenExchangeError(
+                "temporarily_unavailable", "credential revocation could not be checked", 503
+            )
         return
     try:
         revoked = credential_revoked(client, identity_ids, **kw)
     except Exception as exc:
         _reset_client()
-        raise TokenExchangeError(
-            "temporarily_unavailable", "credential revocation could not be checked", 503
-        ) from exc
+        if _revocation_fail_closed(db):
+            raise TokenExchangeError(
+                "temporarily_unavailable", "credential revocation could not be checked", 503
+            ) from exc
+        return
     if revoked:
         raise TokenExchangeError("invalid_grant", "credential has been revoked")
 
@@ -397,7 +411,7 @@ def _subject_of(db: Session, token: str) -> dict[str, Any]:
     ``scope`` and an existing ``act`` chain."""
     ident = _pat_identity(db, token)
     if ident is not None:
-        _ensure_not_revoked([ident.id], pat_prefix=ident.pat_prefix)
+        _ensure_not_revoked(db, [ident.id], pat_prefix=ident.pat_prefix)
         return {
             "sub": ident.subject or ident.name,
             "cx_iid": ident.id,
@@ -415,19 +429,37 @@ def _subject_of(db: Session, token: str) -> dict[str, Any]:
             out["_exp"] = int(prior["exp"])
         chain = parse_chain(out)
         ids = [m.iid for m in chain if m.iid is not None]
-        _ensure_not_revoked(ids, jti=prior.get("jti"), token_iat=prior.get("iat"))
+        _ensure_not_revoked(db, ids, jti=prior.get("jti"), token_iat=prior.get("iat"))
         if chain and chain[0].iid is None:
             user = db.query(User).filter(User.username == chain[0].sub).first()
             if user is None or not getattr(user, "is_active", True):
                 raise TokenExchangeError("invalid_grant", "subject user is not active")
         return out
     from ..core.security import decode_access_token
-    from ..core.valkey_client import is_token_revoked
+    from ..core.valkey_client import _get_client, _reset_client, is_token_revoked
 
     session = decode_access_token(token)
     if session and session.get("sub") and not session.get("chat"):
         if is_token_revoked(token):
             raise TokenExchangeError("invalid_grant", "subject session has been revoked")
+        client = _get_client()
+        if client is None:
+            if _revocation_fail_closed(db):
+                raise TokenExchangeError(
+                    "temporarily_unavailable", "credential revocation could not be checked", 503
+                )
+        else:
+            try:
+                if client.exists(f"revoked:token:{token}") > 0:
+                    raise TokenExchangeError("invalid_grant", "subject session has been revoked")
+            except TokenExchangeError:
+                raise
+            except Exception as exc:
+                _reset_client()
+                if _revocation_fail_closed(db):
+                    raise TokenExchangeError(
+                        "temporarily_unavailable", "credential revocation could not be checked", 503
+                    ) from exc
         user = db.query(User).filter(User.username == session["sub"]).first()
         if user is None or not getattr(user, "is_active", True):
             raise TokenExchangeError("invalid_grant", "subject user is not active")
@@ -457,7 +489,7 @@ def exchange(
         actor = _pat_identity(db, actor_token)
         if actor is None:
             raise TokenExchangeError("invalid_grant", "actor_token must be an agent PAT")
-        _ensure_not_revoked([actor.id], pat_prefix=actor.pat_prefix)
+        _ensure_not_revoked(db, [actor.id], pat_prefix=actor.pat_prefix)
         chain.append(Member(sub=actor.subject or actor.name, iid=actor.id))
     elif chain[-1].iid is None:
         raise TokenExchangeError("invalid_request", "a user subject needs an actor_token")

@@ -204,22 +204,33 @@ fn target_parts<'a>(t: &Target<'a>) -> (&'static str, &'a str, &'a str) {
 /// MCP targets are not governed here: team policies keep deciding them.
 pub async fn gate_call(
     state: &GatewayState,
-    config: &ConfigBundle,
+    config: Option<&ConfigBundle>,
     auth: &AuthContext,
     target: Target<'_>,
     check: &CallCheck,
     args: Option<&Value>,
     presented: Option<String>,
 ) -> GateOutcome {
-    let gov = &config.governance;
-    if !gov.enabled {
+    let Some(config) = config.filter(|c| c.governance.enabled) else {
+        if let corex_identity::scope::ScopeDecision::Missing(s) = &check.scope {
+            return GateOutcome::Denied(Denial::InsufficientScope(s.clone()));
+        }
+        if matches!(
+            check.scope,
+            corex_identity::scope::ScopeDecision::ApprovalRequired(_)
+        ) {
+            return GateOutcome::Denied(Denial::Unavailable(
+                "scope binding requires approval, which needs agent governance enabled".into(),
+            ));
+        }
         return match check.policy.verdict() {
             PolicyVerdict::RequireApproval(name) => GateOutcome::Denied(Denial::Unavailable(
                 format!("policy {name} requires approval, which needs agent governance enabled"),
             )),
             _ => GateOutcome::Proceed(Proceed::default()),
         };
-    }
+    };
+    let gov = &config.governance;
     let (kind, server, name) = target_parts(&target);
     let args = args.cloned().unwrap_or(Value::Null);
     let input = GateInput {
@@ -413,7 +424,7 @@ mod tests {
         );
         gate_call(
             &state,
-            config,
+            Some(config),
             a,
             Target::McpTool { server: "fs", tool },
             &check,

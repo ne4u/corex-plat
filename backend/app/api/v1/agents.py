@@ -349,27 +349,54 @@ def update_scope(
         _check_team(db, user, data["team_id"])
     renamed: tuple[str, str] | None = None
     if data.get("name") and data["name"] != obj.name:
+        from ...services.agent_tokens import scope_covers
+
+        old_name = obj.name
         name = _valid_scope_name(data["name"])
         if db.query(AgentScope).filter(AgentScope.name == name, AgentScope.id != sid).first():
             raise HTTPException(status_code=409, detail=f"Scope '{name}' already exists")
         identities = db.query(AgentIdentity).all()
-        holders = [i.name for i in identities if name in (i.scopes or [])]
+        holders = [
+            i.name
+            for i in identities
+            if any(scope_covers(s, name) for s in (i.scopes or []))
+            and not any(scope_covers(s, old_name) for s in (i.scopes or []))
+        ]
         if holders:
             raise HTTPException(
                 status_code=409,
                 detail=f"Identities already hold '{name}' ({', '.join(sorted(holders)[:5])}); renaming would grant them this scope",
             )
-        renamed = (obj.name, name)
+        budgets = db.query(AgentBudget).filter(AgentBudget.scope.isnot(None)).all()
+        escaped = [
+            b.slug
+            for b in budgets
+            if b.scope and b.scope != old_name and scope_covers(b.scope, old_name) and not scope_covers(b.scope, name)
+        ]
+        if escaped:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Budgets match '{old_name}' via a prefix ({', '.join(sorted(escaped)[:5])}); update them before renaming out of that prefix",
+            )
+        renamed = (old_name, name)
         data["name"] = name
     for k, v in data.items():
         if k == "name" and not v:
             continue
         setattr(obj, k, v)
     if renamed:
+        from ...services.agent_tokens import scope_covers
+
         old, new = renamed
         for ident in identities:
-            if old in (ident.scopes or []):
-                ident.scopes = sorted({new if s == old else s for s in ident.scopes})
+            grants = list(ident.scopes or [])
+            if old in grants:
+                ident.scopes = sorted({new if s == old else s for s in grants})
+            elif any(scope_covers(s, old) for s in grants) and not any(scope_covers(s, new) for s in grants):
+                ident.scopes = sorted({*grants, new})
+        for budget in budgets:
+            if budget.scope == old:
+                budget.scope = new
     db.commit()
     db.refresh(obj)
     _push(db)

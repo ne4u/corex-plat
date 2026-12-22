@@ -10,9 +10,31 @@ import pytest
 GRANT = "urn:ietf:params:oauth:grant-type:token-exchange"
 
 
+class _MarkerValkey:
+    def __init__(self):
+        self.data: dict[str, str] = {}
+        self.down = False
+
+    def set(self, key, value, ex=None):
+        self.data[key] = value
+
+    def exists(self, key):
+        if self.down:
+            raise ConnectionError("valkey down")
+        return int(key in self.data)
+
+    def mget(self, keys):
+        if self.down:
+            raise ConnectionError("valkey down")
+        return [self.data.get(k) for k in keys]
+
+
 @pytest.fixture(autouse=True)
 def _no_bundle_write(monkeypatch):
+    fake = _MarkerValkey()
     monkeypatch.setattr("app.services.mcp_config.write_config_bundle", lambda db: "")
+    monkeypatch.setattr("app.core.valkey_client._get_client", lambda: fake)
+    return fake
 
 
 def _team(db, slug="deleg"):
@@ -170,20 +192,6 @@ def test_revoked_session_cannot_be_exchanged(client, db, monkeypatch):
     assert "revoked" in r.json()["error_description"]
 
 
-class _MarkerValkey:
-    def __init__(self):
-        self.data: dict[str, str] = {}
-        self.down = False
-
-    def set(self, key, value, ex=None):
-        self.data[key] = value
-
-    def mget(self, keys):
-        if self.down:
-            raise ConnectionError("valkey down")
-        return [self.data.get(k) for k in keys]
-
-
 def test_revoked_credentials_cannot_be_exchanged(client, db, monkeypatch):
     from app.services.agent_governance import write_identity_revocation, write_jti_revocation
 
@@ -198,10 +206,20 @@ def test_revoked_credentials_cannot_be_exchanged(client, db, monkeypatch):
     assert r.status_code == 200, r.text
     issued = r.json()["access_token"]
 
+    # Command error fails closed, and a missing/reset client (_get_client() -> None) also fails closed.
     fake.down = True
     r = client.post("/api/v1/agents/token", data=body)
     assert r.status_code == 503 and r.json()["error"] == "temporarily_unavailable"
     fake.down = False
+
+    monkeypatch.setattr("app.core.valkey_client._get_client", lambda: None)
+    r = client.post("/api/v1/agents/token", data=body)
+    assert r.status_code == 503 and r.json()["error"] == "temporarily_unavailable"
+    # Opting out of fail-closed allows exchange when Valkey is down.
+    client.put("/api/v1/agents/settings", json={"revocation_fail_closed": False})
+    assert client.post("/api/v1/agents/token", data=body).status_code == 200
+    client.put("/api/v1/agents/settings", json={"revocation_fail_closed": True})
+    monkeypatch.setattr("app.core.valkey_client._get_client", lambda: fake)
 
     # A revoked delegation token cannot be re-exchanged for a fresh one.
     write_jti_revocation(fake, _decode(client, issued)["jti"], 300)

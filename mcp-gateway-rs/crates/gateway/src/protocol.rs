@@ -26,12 +26,11 @@ use serde_json::Value;
 use corex_core::config::{ConfigBundle, ServerConfig};
 use corex_core::mcp_types::{self, split_namespace};
 use corex_identity::gate::{GateOutcome, Proceed};
-use corex_identity::scope::Target;
+use corex_identity::scope::{ScopeDecision, Target};
 use corex_policy::auth::AuthContext;
 use corex_policy::policy::{
-    check_prompt_access, check_prompt_call, check_resource_access, check_resource_call,
-    check_tool_access, check_tool_call, filter_prompt_list, filter_resource_list, filter_tool_list,
-    CallExtras, PolicyEngine,
+    check_prompt_call, check_resource_call, check_tool_call, filter_prompt_list,
+    filter_resource_list, filter_tool_list, CallCheck, CallExtras, PolicyEngine,
 };
 use corex_policy::ratelimit::{get_team_rpm, RateLimiter, WINDOW_SECONDS};
 use corex_policy::sessions::{SessionData, SessionStore};
@@ -40,7 +39,8 @@ use corex_scan::guardrails::{self, CompiledGuardrailRule};
 
 use crate::alerting::Alerter;
 use crate::discovery::{
-    execute_meta_tool, is_meta_tool, meta_tool_definitions, visible_servers, DiscoveryMode,
+    execute_meta_tool, is_meta_tool, meta_tool_definitions, normalize_meta_tool, visible_servers,
+    DiscoveryMode,
 };
 use crate::events::{Event, EventExtra, EventLogger};
 use crate::governance;
@@ -1632,11 +1632,32 @@ async fn handle_call(
     let bytes_in = serde_json::to_string(params).map(|s| s.len() as u64).ok();
 
     // Handle meta-tools. They are gateway-local, but still subject to the
-    // same policy evaluation as upstream tools (`mcp.server = "gateway"`).
+    // same policy, scope, approval and budget evaluation as upstream tools
+    // (`mcp.server = "gateway"`).
     if kind == "tool" && is_meta_tool(name) {
         let meta_req_id = EventLogger::generate_request_id();
         let policy_engine = state.policy_engine.read().clone();
-        let pr = check_tool_access(
+        let config = state.config();
+        let canonical_meta = normalize_meta_tool(name).unwrap_or(name);
+        let meta_tool_name = split_namespace(canonical_meta)
+            .map(|(_, o)| o)
+            .unwrap_or(canonical_meta);
+        let target = Target::McpTool {
+            server: "gateway",
+            tool: meta_tool_name,
+        };
+        let annotations = meta_tool_definitions()
+            .into_iter()
+            .find(|t| t.get("name").and_then(Value::as_str) == Some(canonical_meta))
+            .and_then(|t| t.get("annotations").cloned());
+        let budget_fields = match config.as_deref() {
+            Some(c) => {
+                let scope = policy_engine.scope_for(auth, &target);
+                governance::budget_fields(state, c, &policy_engine, auth, &scope).await
+            }
+            None => Vec::new(),
+        };
+        let check = check_tool_call(
             "tools/call",
             name,
             "gateway",
@@ -1644,9 +1665,15 @@ async fn handle_call(
             params.get("arguments"),
             client_ip,
             &policy_engine,
+            CallExtras {
+                annotations: annotations.as_ref(),
+                fields: &budget_fields,
+            },
         );
+        let pr = &check.policy;
         if pr.denied() {
             state.metrics.inc_policy_denied();
+            state.alerter.record_event("policy_denied");
             log_event(
                 state,
                 &meta_req_id,
@@ -1670,8 +1697,37 @@ async fn handle_call(
                 StatusCode::OK,
             );
         }
-        let resp = handle_meta_tool_call(state, msg_id, params, auth, client_ip).await;
-        log_event(
+        let mut forward_params = params.clone();
+        let presented = governance::presented_approval(params);
+        governance::strip_approval_meta(&mut forward_params);
+        let mut extra = EventExtra::default();
+        let proceed = match enforce_call_gate(
+            state,
+            config.as_deref(),
+            &meta_req_id,
+            session_id,
+            msg_id,
+            auth,
+            None,
+            "tools/call",
+            name,
+            "tool",
+            bytes_in,
+            target,
+            &check,
+            forward_params.get("arguments"),
+            presented,
+            &mut extra,
+        )
+        .await
+        {
+            Ok(p) => p,
+            Err(resp) => return resp,
+        };
+        let body = handle_meta_tool_call(state, msg_id, &forward_params, auth, client_ip).await;
+        governance::settle(state, &proceed.lines, &body).await;
+        let bytes_out = serde_json::to_string(&body).map(|s| s.len() as u64).ok();
+        log_event_with(
             state,
             &meta_req_id,
             session_id,
@@ -1685,9 +1741,10 @@ async fn handle_call(
             "",
             None,
             bytes_in,
-            None,
+            bytes_out,
+            &extra,
         );
-        return resp;
+        return (StatusCode::OK, axum::Json(body)).into_response();
     }
 
     // Determine namespace and original name.
@@ -1727,19 +1784,37 @@ async fn handle_call(
     // Handle skill namespace — render locally.
     if namespace == "skill" && kind == "prompt" {
         // Virtual skills are gateway-local, but they are still prompts and
-        // must not bypass prompt policy enforcement.
+        // must not bypass prompt policy, scope, approval or budget enforcement.
+        let skill_req_id = EventLogger::generate_request_id();
         let policy_engine = state.policy_engine.read().clone();
-        let pr = check_prompt_access(
+        let config = state.config();
+        let target = Target::McpPrompt {
+            server: "skill",
+            name: &original_name,
+        };
+        let budget_fields = match config.as_deref() {
+            Some(c) => {
+                let scope = policy_engine.scope_for(auth, &target);
+                governance::budget_fields(state, c, &policy_engine, auth, &scope).await
+            }
+            None => Vec::new(),
+        };
+        let check = check_prompt_call(
             "prompts/get",
             name,
             "skill",
             auth,
             client_ip,
             &policy_engine,
+            CallExtras {
+                annotations: None,
+                fields: &budget_fields,
+            },
         );
+        let pr = &check.policy;
         if pr.denied() {
             state.metrics.inc_policy_denied();
-            let skill_req_id = EventLogger::generate_request_id();
+            state.alerter.record_event("policy_denied");
             log_event(
                 state,
                 &skill_req_id,
@@ -1763,8 +1838,36 @@ async fn handle_call(
                 StatusCode::OK,
             );
         }
+        let mut forward_params = params.clone();
+        let presented = governance::presented_approval(params);
+        governance::strip_approval_meta(&mut forward_params);
+        let mut extra = EventExtra::default();
+        let proceed = match enforce_call_gate(
+            state,
+            config.as_deref(),
+            &skill_req_id,
+            session_id,
+            msg_id,
+            auth,
+            None,
+            "prompts/get",
+            name,
+            "prompt",
+            bytes_in,
+            target,
+            &check,
+            forward_params.get("arguments"),
+            presented,
+            &mut extra,
+        )
+        .await
+        {
+            Ok(p) => p,
+            Err(resp) => return resp,
+        };
         if let Some(skill) = state.skills.get_skill_by_name(&original_name, auth) {
             if skill.published_version_id.is_none() {
+                governance::refund(state, &proceed.lines).await;
                 return error_response(
                     msg_id,
                     JSONRPC_METHOD_NOT_FOUND,
@@ -1774,8 +1877,30 @@ async fn handle_call(
             }
             let mut rendered = SkillsRegistry::render_skill_prompt(&skill);
             rendered["id"] = msg_id.clone();
+            governance::settle(state, &proceed.lines, &rendered).await;
+            let bytes_out = serde_json::to_string(&rendered)
+                .map(|s| s.len() as u64)
+                .ok();
+            log_event_with(
+                state,
+                &skill_req_id,
+                session_id,
+                auth,
+                None,
+                "prompts/get",
+                name,
+                "prompt",
+                "allow",
+                "ok",
+                "",
+                None,
+                bytes_in,
+                bytes_out,
+                &extra,
+            );
             return (StatusCode::OK, axum::Json(rendered)).into_response();
         }
+        governance::refund(state, &proceed.lines).await;
         return error_response(
             msg_id,
             JSONRPC_METHOD_NOT_FOUND,
@@ -2033,63 +2158,29 @@ async fn handle_call(
     // Scope, approval and budget (shared with the HTTP plane).
     let presented = governance::presented_approval(params);
     governance::strip_approval_meta(&mut forward_params);
-    let proceed = match config.as_deref() {
-        Some(c) => {
-            let outcome = governance::gate_call(
-                state,
-                c,
-                auth,
-                target,
-                &check,
-                params.get("arguments"),
-                presented,
-            )
-            .await;
-            extra.decision = Some(outcome.label());
-            if let GateOutcome::Proceed(p) = outcome {
-                p
-            } else {
-                let (code, message, data) = governance::outcome_error(&outcome);
-                if let GateOutcome::Pending { id, .. } = &outcome {
-                    extra.approval_id = Some(id.clone());
-                } else {
-                    state.metrics.inc_policy_denied();
-                    state.alerter.record_event("policy_denied");
-                }
-                extra.scope = check.scope.matched().map(|m| m.scope.clone());
-                let (action, status) = match &outcome {
-                    GateOutcome::Pending { .. } => (
-                        "approval_pending".to_string(),
-                        "approval_required".to_string(),
-                    ),
-                    GateOutcome::Denied(d) => ("deny".to_string(), d.code().to_string()),
-                    GateOutcome::Proceed(_) => unreachable!(),
-                };
-                log_event_with(
-                    state,
-                    &req_id,
-                    session_id,
-                    auth,
-                    Some(server.id),
-                    method,
-                    name,
-                    kind,
-                    &action,
-                    &status,
-                    &message,
-                    None,
-                    bytes_in,
-                    None,
-                    &extra,
-                );
-                return error_response_with_data(msg_id, code, &message, data, StatusCode::OK);
-            }
-        }
-        None => Proceed::default(),
+    let proceed = match enforce_call_gate(
+        state,
+        config.as_deref(),
+        &req_id,
+        session_id,
+        msg_id,
+        auth,
+        Some(server.id),
+        method,
+        name,
+        kind,
+        bytes_in,
+        target,
+        &check,
+        forward_params.get("arguments"),
+        presented,
+        &mut extra,
+    )
+    .await
+    {
+        Ok(p) => p,
+        Err(resp) => return resp,
     };
-    extra.scope = proceed.scope.as_ref().map(|m| m.scope.clone());
-    extra.approval_id = proceed.approval_id.clone();
-    extra.budget = governance::budget_summary(&proceed);
 
     // Strip prefix from params.
     if let Some(obj) = forward_params.as_object_mut() {
@@ -2313,6 +2404,69 @@ async fn handle_call(
     (StatusCode::OK, axum::Json(resp_body)).into_response()
 }
 
+#[allow(clippy::too_many_arguments, clippy::result_large_err)]
+async fn enforce_call_gate(
+    state: &GatewayState,
+    config: Option<&ConfigBundle>,
+    req_id: &str,
+    session_id: &str,
+    msg_id: &Value,
+    auth: &AuthContext,
+    server_id: Option<i64>,
+    method: &str,
+    name: &str,
+    kind: &str,
+    bytes_in: Option<u64>,
+    target: Target<'_>,
+    check: &CallCheck,
+    args: Option<&Value>,
+    presented: Option<String>,
+    extra: &mut EventExtra,
+) -> Result<Proceed, Response> {
+    let outcome = governance::gate_call(state, config, auth, target, check, args, presented).await;
+    if config.is_some() {
+        extra.decision = Some(outcome.label());
+    }
+    match outcome {
+        GateOutcome::Proceed(proceed) => {
+            extra.scope = proceed.scope.as_ref().map(|m| m.scope.clone());
+            extra.approval_id = proceed.approval_id.clone();
+            extra.budget = governance::budget_summary(&proceed);
+            Ok(proceed)
+        }
+        other => {
+            extra.decision = Some(other.label());
+            let (code, message, data) = governance::outcome_error(&other);
+            if let GateOutcome::Pending { id, .. } = &other {
+                extra.approval_id = Some(id.clone());
+            } else {
+                state.metrics.inc_policy_denied();
+                state.alerter.record_event("policy_denied");
+            }
+            extra.scope = check.scope.matched().map(|m| m.scope.clone());
+            let (action, status) = match &other {
+                GateOutcome::Pending { .. } => (
+                    "approval_pending".to_string(),
+                    "approval_required".to_string(),
+                ),
+                GateOutcome::Denied(d) => ("deny".to_string(), d.code().to_string()),
+                GateOutcome::Proceed(_) => unreachable!(),
+            };
+            log_event_with(
+                state, req_id, session_id, auth, server_id, method, name, kind, &action, &status,
+                &message, None, bytes_in, None, extra,
+            );
+            Err(error_response_with_data(
+                msg_id,
+                code,
+                &message,
+                data,
+                StatusCode::OK,
+            ))
+        }
+    }
+}
+
 /// Handle meta-tool calls.
 async fn handle_meta_tool_call(
     state: &GatewayState,
@@ -2320,7 +2474,7 @@ async fn handle_meta_tool_call(
     params: &Value,
     auth: &AuthContext,
     client_ip: &str,
-) -> Response {
+) -> Value {
     let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
     let args = params
         .get("arguments")
@@ -2341,7 +2495,11 @@ async fn handle_meta_tool_call(
     let result = execute_meta_tool(name, &args, &servers, &catalogs);
     let policy_engine = state.policy_engine.read().clone();
     let result = filter_meta_tool_result(result, auth, client_ip, &policy_engine);
-    success_response(msg_id, result)
+    serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": msg_id,
+        "result": result,
+    })
 }
 
 /// Meta-tools aggregate catalog entries after namespace prefixing. Filter the
@@ -2487,25 +2645,28 @@ async fn handle_completion(
     };
 
     let policy_engine = state.policy_engine.read().clone();
-    let pr = if kind == "resource" {
-        check_resource_access(
+    let check = if kind == "resource" {
+        check_resource_call(
             "completion/complete",
             &original,
             &namespace,
             auth,
             client_ip,
             &policy_engine,
+            CallExtras::default(),
         )
     } else {
-        check_prompt_access(
+        check_prompt_call(
             "completion/complete",
             ref_name,
             &namespace,
             auth,
             client_ip,
             &policy_engine,
+            CallExtras::default(),
         )
     };
+    let pr = &check.policy;
     if pr.denied() {
         state.metrics.inc_policy_denied();
         state.alerter.record_event("policy_denied");
@@ -2529,6 +2690,33 @@ async fn handle_completion(
             msg_id,
             MCP_POLICY_DENIED,
             &format!("Policy denied: {}", pr.rule_name),
+            StatusCode::OK,
+        );
+    }
+    if let ScopeDecision::Missing(scope) = &check.scope {
+        state.metrics.inc_policy_denied();
+        state.alerter.record_event("policy_denied");
+        log_event(
+            state,
+            &req_id,
+            session_id,
+            auth,
+            Some(server.id),
+            "completion/complete",
+            ref_name,
+            kind,
+            "deny",
+            "insufficient_scope",
+            &format!("insufficient_scope: {scope}"),
+            None,
+            bytes_in,
+            None,
+        );
+        return error_response_with_data(
+            msg_id,
+            MCP_POLICY_DENIED,
+            &format!("insufficient_scope: {scope}"),
+            serde_json::json!({ "error": "insufficient_scope", "scope": scope }),
             StatusCode::OK,
         );
     }
@@ -3187,5 +3375,156 @@ mod tests {
         let describe = serde_json::json!({"tool": {"name": "jira--create"}});
         let filtered = filter_meta_tool_result(describe, &auth, "", &engine);
         assert_eq!(filtered["error"], "Tool not found");
+    }
+
+    async fn response_json(resp: Response) -> Value {
+        let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn meta_tools_and_skill_prompts_enforce_governance_gate() {
+        let state = test_gateway_state();
+        state
+            .skills
+            .load(&[corex_core::config::SkillConfig {
+                id: 1,
+                team_id: 1,
+                name: "deploy".into(),
+                description: Some("deploy runbook".into()),
+                enabled: true,
+                enable_when: None,
+                enable_when_ast: None,
+                tags: None,
+                published_version_id: Some(1),
+                published_body: Some("# Deploy\nRun checks first.".into()),
+                published_frontmatter: None,
+                published_files: None,
+            }])
+            .unwrap();
+
+        let bundle: ConfigBundle = serde_json::from_value(serde_json::json!({
+            "governance": {
+                "enabled": true,
+                "bindings": [
+                    {
+                        "id": 1,
+                        "team_id": 1,
+                        "scope": "gateway:refresh",
+                        "target_kind": "mcp",
+                        "mcp_server": "gateway",
+                        "tool_glob": "refresh_tools",
+                        "requires_approval": false
+                    },
+                    {
+                        "id": 2,
+                        "team_id": 1,
+                        "scope": "skill:deploy",
+                        "target_kind": "mcp",
+                        "mcp_server": "skill",
+                        "prompt_glob": "deploy",
+                        "requires_approval": true
+                    }
+                ]
+            }
+        }))
+        .unwrap();
+        let engine = PolicyEngine::load_with_governance(
+            &[],
+            &corex_core::config::SecurityListsConfig::default(),
+            &bundle.governance,
+        )
+        .unwrap();
+        *state.config.write() = Some(Arc::new(bundle));
+        *state.policy_engine.write() = engine;
+
+        let session = SessionData {
+            identity_id: 1,
+            team_id: 1,
+            created_at: 0.0,
+            protocol_version: PROTOCOL_VERSION.into(),
+            upstreams: Default::default(),
+        };
+        let msg_id = serde_json::json!(1);
+
+        // Missing bound scope on gateway meta-tool -> insufficient_scope (-32010).
+        let unauthed_scope = auth_for_team(1);
+        let resp = handle_call(
+            &state,
+            "s1",
+            &msg_id,
+            &serde_json::json!({"name": "gateway--refresh_tools", "arguments": {}}),
+            &unauthed_scope,
+            "tool",
+            &session,
+            None,
+            "127.0.0.1",
+        )
+        .await;
+        let body = response_json(resp).await;
+        assert_eq!(body["error"]["code"], MCP_POLICY_DENIED);
+        assert_eq!(body["error"]["data"]["error"], "insufficient_scope");
+        assert_eq!(body["error"]["data"]["scope"], "gateway:refresh");
+
+        // Holding gateway:refresh allows the meta-tool call.
+        let mut with_refresh = auth_for_team(1);
+        with_refresh.scopes = vec!["gateway:refresh".into()];
+        let resp = handle_call(
+            &state,
+            "s1",
+            &msg_id,
+            &serde_json::json!({"name": "gateway--refresh_tools", "arguments": {}}),
+            &with_refresh,
+            "tool",
+            &session,
+            None,
+            "127.0.0.1",
+        )
+        .await;
+        let body = response_json(resp).await;
+        assert!(body.get("result").is_some(), "unexpected error: {body}");
+
+        // Missing bound scope on skill virtual prompt -> insufficient_scope (-32010).
+        let resp = handle_call(
+            &state,
+            "s1",
+            &msg_id,
+            &serde_json::json!({"name": "skill--deploy", "arguments": {}}),
+            &unauthed_scope,
+            "prompt",
+            &session,
+            None,
+            "127.0.0.1",
+        )
+        .await;
+        let body = response_json(resp).await;
+        assert_eq!(body["error"]["code"], MCP_POLICY_DENIED);
+        assert_eq!(body["error"]["data"]["error"], "insufficient_scope");
+        assert_eq!(body["error"]["data"]["scope"], "skill:deploy");
+
+        // Holding skill:deploy still hits requires_approval (and fails closed
+        // without Valkey instead of rendering the skill prompt).
+        let mut with_deploy = auth_for_team(1);
+        with_deploy.scopes = vec!["skill:deploy".into()];
+        let resp = handle_call(
+            &state,
+            "s1",
+            &msg_id,
+            &serde_json::json!({"name": "skill--deploy", "arguments": {}}),
+            &with_deploy,
+            "prompt",
+            &session,
+            None,
+            "127.0.0.1",
+        )
+        .await;
+        let body = response_json(resp).await;
+        assert!(
+            body.get("result").is_none(),
+            "must not bypass approval gate"
+        );
+        assert_eq!(body["error"]["data"]["error"], "governance_unavailable");
     }
 }

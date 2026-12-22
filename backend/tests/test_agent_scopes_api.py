@@ -354,20 +354,49 @@ def test_non_admin_scope_grants_stay_within_their_team(client, db):
 
 
 def test_scope_rename_moves_identity_grants(client, db):
+    from app.models.agent_governance import AgentBudget
     from app.models.mcp import AgentIdentity
 
     team = _team(db)
     sid = client.post("/api/v1/agents/scopes", json={"name": "a:read", "team_id": team.id}).json()["id"]
     holder = AgentIdentity(team_id=team.id, name="h", kind="pat", scopes=["a:read", "b:read"], enabled=True)
+    wild_holder = AgentIdentity(team_id=team.id, name="wh", kind="pat", scopes=["a:*"], enabled=True)
     squatter = AgentIdentity(team_id=team.id, name="s", kind="pat", scopes=["c:read"], enabled=True)
-    db.add_all([holder, squatter])
+    wild_squatter = AgentIdentity(team_id=team.id, name="ws", kind="pat", scopes=["billing:*"], enabled=True)
+    exact_budget = AgentBudget(
+        slug="a-read-cap", name="A read", team_id=team.id, scope="a:read", limit_value=10, enabled=True
+    )
+    prefix_budget = AgentBudget(
+        slug="a-prefix-cap", name="A prefix", team_id=team.id, scope="a:*", limit_value=50, enabled=True
+    )
+    db.add_all([holder, wild_holder, squatter, wild_squatter, exact_budget, prefix_budget])
     db.commit()
 
+    # Refused when another identity already covers the target name via exact or wildcard grant.
     assert client.put(f"/api/v1/agents/scopes/{sid}", json={"name": "c:read"}).status_code == 409
+    assert client.put(f"/api/v1/agents/scopes/{sid}", json={"name": "billing:read"}).status_code == 409
+    # Refused when renaming out of a prefix budget would drop that budget's coverage.
+    assert client.put(f"/api/v1/agents/scopes/{sid}", json={"name": "z:view"}).status_code == 409
+
+    # Renaming within a:* updates exact identity grants and exact budget selectors; wild_holder still covers a:view.
     r = client.put(f"/api/v1/agents/scopes/{sid}", json={"name": "a:view"})
     assert r.status_code == 200, r.text
     db.refresh(holder)
+    db.refresh(wild_holder)
+    db.refresh(exact_budget)
     assert holder.scopes == ["a:view", "b:read"]
+    assert wild_holder.scopes == ["a:*"]
+    assert exact_budget.scope == "a:view"
+
+    # Once the prefix budget is removed, renaming out of a:* also preserves wild_holder's grant.
+    db.delete(prefix_budget)
+    db.commit()
+    r = client.put(f"/api/v1/agents/scopes/{sid}", json={"name": "z:view"})
+    assert r.status_code == 200, r.text
+    db.refresh(wild_holder)
+    db.refresh(exact_budget)
+    assert wild_holder.scopes == ["a:*", "z:view"]
+    assert exact_budget.scope == "z:view"
 
 
 def test_binding_import_cannot_reuse_another_teams_scope(client, db):
