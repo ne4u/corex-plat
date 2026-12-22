@@ -53,7 +53,8 @@ methods and path pattern) and/or MCP tools (server and tool, resource or
 prompt globs). A request matching a binding needs that scope. An identity's
 scopes may use `*` suffix wildcards (`orders:*`).
 
-Global (team-less) scopes and bindings are admin-only. When a global
+Global (team-less) scopes and bindings are admin-only, and only admins can
+bind a global scope, including in a team binding. When a global
 binding covers a request, only global bindings can grant it: a team binding
 on the same target narrows access but never bypasses the global binding's
 scope or approval. Team bindings never apply to anonymous callers.

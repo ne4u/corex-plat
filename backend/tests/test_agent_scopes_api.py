@@ -386,3 +386,19 @@ def test_governance_settings_are_admin_only(client, db):
     assert client.get("/api/v1/agents/settings").json()["revocation_fail_closed"] is True
     _as_operator(db, _team(db))
     assert client.get("/api/v1/agents/settings").status_code == 403
+
+
+def test_non_admins_cannot_bind_global_scopes(client, db):
+    from app.models.agent_governance import AgentScope, ScopeBinding
+
+    mine = _team(db, "mine")
+    scope = AgentScope(name="payments:refund", team_id=None)
+    db.add(scope)
+    db.commit()
+    binding = {"scope_id": scope.id, "team_id": mine.id, "target_kind": "http", "path_pattern": "/v1/other"}
+    _as_operator(db, mine)
+    assert client.post("/api/v1/agents/bindings", json=binding).status_code == 403
+    rows = [{"scope": "payments:refund", "target_kind": "http", "path_pattern": "/v1/other"}]
+    r = client.post("/api/v1/agents/bindings/import", json={"team_id": mine.id, "suggestions": rows})
+    assert r.status_code == 422, r.text
+    assert db.query(ScopeBinding).count() == 0

@@ -196,8 +196,12 @@ def mcp_suggestions(db: Session, server: McpServer) -> list[dict[str, Any]]:
     return _mark_existing(db, rows)
 
 
-def import_suggestions(db: Session, suggestions: list[dict[str, Any]], team_id: int | None) -> dict[str, Any]:
-    """Create missing scopes and bindings; existing identical bindings are skipped."""
+def import_suggestions(
+    db: Session, suggestions: list[dict[str, Any]], team_id: int | None, *, allow_global_scopes: bool = True
+) -> dict[str, Any]:
+    """Create missing scopes and bindings; existing identical bindings are skipped.
+    Without ``allow_global_scopes`` a team import cannot bind an existing
+    global scope."""
     keys = _existing_keys(db)
     by_name = {s.name: s for s in db.query(AgentScope).all()}
     created = skipped = 0
@@ -223,6 +227,8 @@ def import_suggestions(db: Session, suggestions: list[dict[str, Any]], team_id: 
             new_scopes.append(scope.name)
         elif scope.team_id is not None and scope.team_id != team_id:
             raise ValueError(f"scope {scope.name!r} belongs to another team and can only be bound for that team")
+        elif scope.team_id is None and team_id is not None and not allow_global_scopes:
+            raise ValueError(f"scope {scope.name!r} is a global scope; only admins can bind it")
         db.add(
             ScopeBinding(
                 scope_id=scope.id,

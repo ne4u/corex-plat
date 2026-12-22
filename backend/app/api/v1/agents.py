@@ -411,6 +411,10 @@ def _check_binding_refs(db: Session, user: User, b: ScopeBinding) -> None:
         raise HTTPException(status_code=422, detail="Unknown scope_id")
     if scope.team_id is not None and b.team_id != scope.team_id:
         raise HTTPException(status_code=422, detail="A team scope can only be bound for its own team")
+    if scope.team_id is None and b.team_id is not None and not _is_admin(user):
+        # Otherwise a team could extend an admin-granted global scope to
+        # targets the admin never bound.
+        raise HTTPException(status_code=403, detail="Only admins can bind global scopes")
     if b.mcp_server_id is not None:
         server = db.get(McpServer, b.mcp_server_id)
         if server is None:
@@ -539,7 +543,9 @@ def import_bindings(
             if server is None or not _visible(db, user, server.team_id):
                 raise HTTPException(status_code=403, detail=f"MCP server {s.mcp_server_id} is not accessible")
     try:
-        result = agent_scopes.import_suggestions(db, [s.model_dump() for s in body.suggestions], body.team_id)
+        result = agent_scopes.import_suggestions(
+            db, [s.model_dump() for s in body.suggestions], body.team_id, allow_global_scopes=_is_admin(user)
+        )
     except ValueError as exc:
         db.rollback()
         raise HTTPException(status_code=422, detail=str(exc)) from exc
