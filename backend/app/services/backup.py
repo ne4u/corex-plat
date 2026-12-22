@@ -71,7 +71,13 @@ _JSON_SECRET_COLUMNS = {"vector_sinks": "options"}
 
 
 def _redact_json_secrets(table_name: str, row_dict: dict[str, Any]) -> None:
-    """Strip enc:-prefixed secret values from JSON columns in-place."""
+    """Strip enc:-prefixed secret values from JSON columns, and mask the agent's
+    credentials in the snapshot history, in-place."""
+    if table_name == "config_snapshots" and row_dict.get("diff"):
+        from .policy_agent import redact_bundle_diff
+
+        row_dict["diff"] = redact_bundle_diff(row_dict["diff"])
+        return
     col = _JSON_SECRET_COLUMNS.get(table_name)
     if not col:
         return

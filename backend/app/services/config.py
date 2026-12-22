@@ -13,6 +13,7 @@ from ..models.tasks import ConfigSnapshot
 from ..schemas.config import (
     ConfigApplyResponse,
     ConfigRevertResponse,
+    ConfigSnapshotResponse,
     ConfigSnapshotRollbackResponse,
 )
 from ..services.angie import generate_config
@@ -321,8 +322,15 @@ def revert_config(db: Session, username: str, confirmed: bool) -> ConfigRevertRe
     return ConfigRevertResponse(**result)
 
 
-def list_config_snapshots(db: Session):
-    return db.query(ConfigSnapshot).order_by(ConfigSnapshot.created_at.desc()).all()
+def list_config_snapshots(db: Session) -> list[ConfigSnapshotResponse]:
+    from .policy_agent import redact_bundle_diff
+
+    history = [ConfigSnapshotResponse.model_validate(snap)
+               for snap in db.query(ConfigSnapshot).order_by(ConfigSnapshot.created_at.desc())]
+    for entry in history:
+        if entry.diff:
+            entry.diff = redact_bundle_diff(entry.diff)
+    return history
 
 
 def get_max_snapshots_row(db: Session):

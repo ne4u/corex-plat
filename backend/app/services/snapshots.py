@@ -144,10 +144,18 @@ def _prune_snapshots(db: Session) -> None:
 
 
 def _build_snapshot_diff(configs: dict[str, str], previous: dict[str, str]) -> str:
-    """Build a combined unified diff for all generated artifacts."""
+    """Build a combined unified diff for all generated artifacts.
+
+    Every user can read the history, so credentials are masked, as in the
+    preview and the diff of unapplied changes.
+    """
+    from .policy_agent import redact_bundle_text
+
     parts: list[str] = []
     for label, current in configs.items():
         old = previous.get(label) or ""
+        if label == "policy-agent.json":
+            old, current = redact_bundle_text(old), redact_bundle_text(current)
         diff = "\n".join(
             difflib.unified_diff(
                 old.splitlines(),
@@ -309,6 +317,22 @@ def _keep_current_settings(db: Session, snapshot: dict[str, list[dict[str, Any]]
     snapshot["settings"] = rows + [{**row, "id": i} for i, row in enumerate(current, first_id)]
 
 
+def _keep_current_agent_tokens(db: Session, snapshot: dict[str, list[dict[str, Any]]]) -> None:
+    """Give the agents in a loaded snapshot the access tokens they have now.
+
+    A token that was replaced may have leaked, so it must not work again. An
+    agent that was deleted since comes back without a token.
+    """
+    table = Base.metadata.tables["agent_identities"]
+    # Another agent can have the ID by now, but not the same creation time.
+    current = {(row["id"], row["created_at"]): row for row in db.execute(select(table)).mappings()}
+    for row in snapshot.get(table.name, []):
+        created_at = _parse_value(row.get("created_at"), table.c.created_at)
+        now = current.get((row["id"], created_at), {})
+        for col in ("pat_hash", "pat_prefix"):
+            row[col] = now.get(col)
+
+
 def load_config_snapshot(db: Session, path: str | None = None) -> None:
     """Restore configuration tables from a saved JSON snapshot."""
     path = path or _snapshot_path()
@@ -319,6 +343,7 @@ def load_config_snapshot(db: Session, path: str | None = None) -> None:
         snapshot = json.load(f)
 
     _keep_current_settings(db, snapshot)
+    _keep_current_agent_tokens(db, snapshot)
     sorted_tables = list(Base.metadata.sorted_tables)
     # Clear FK references from excluded (runtime) tables to config tables that
     # are about to be deleted. Without this, PostgreSQL raises a FK violation

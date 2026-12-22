@@ -3,18 +3,21 @@ the snapshot history and logs used to lose everything newer than the snapshot.""
 
 import io
 import json
+import secrets
 import zipfile
 from pathlib import Path
 
+import bcrypt
 import pytest
 from app.core.config import get_settings
 from app.core.database import Base
 from app.models.agent_governance import AgentEvent, ApprovalRequest
 from app.models.auth import Setting, User, UserPreference
 from app.models.business_logic import LogicEvent
-from app.models.mcp import Team, UserTeam
+from app.models.mcp import AgentIdentity, Team, UserTeam
 from app.models.models import AuditEvent, Backend, ConfigSnapshot
 from app.services import agent_tokens, angie, backup, policy_agent, snapshots
+from app.services.config import list_config_snapshots
 from app.services.settings import get_setting, set_setting
 from tests.factories import make_backend
 
@@ -153,6 +156,114 @@ def test_a_retired_signing_key_does_not_come_back(db, apply, monkeypatch, restor
     assert agent_tokens.ensure_issuer_key(db)["kid"] == new
     # Tokens from just before the rotation stay valid until they expire.
     assert [k["kid"] for k in agent_tokens.public_jwks(db)["keys"]] == [new, retired]
+
+
+def _agent(db, name, **kw):
+    team = db.query(Team).first() or Team(name="t", slug="t")
+    db.add(team)
+    db.flush()
+    agent = AgentIdentity(team_id=team.id, name=name, kind="pat", **kw)
+    db.add(agent)
+    db.commit()
+    return agent.id
+
+
+def _new_token(db, agent_id):
+    """What the API does when it issues a token, which replaces the last one."""
+    prefix = f"mcp_{secrets.token_hex(4)}"
+    token = f"{prefix}.secret"
+    agent = db.get(AgentIdentity, agent_id)
+    agent.pat_prefix, agent.pat_hash = prefix, bcrypt.hashpw(token.encode(), bcrypt.gensalt(4)).decode()
+    db.commit()
+    return token
+
+
+def _agent_with(db, token):
+    agent = agent_tokens._pat_identity(db, token)
+    return agent and agent.name
+
+
+@pytest.mark.parametrize("restore", ["rollback", "revert"])
+def test_a_replaced_agent_token_does_not_come_back(db, apply, restore):
+    agent_id = _agent(db, "bot")
+    replaced = _new_token(db, agent_id)
+    apply("one")
+    token = _new_token(db, agent_id)
+    db.get(AgentIdentity, agent_id).name = "renamed"
+    db.commit()
+
+    if restore == "rollback":
+        apply("two")
+        angie.rollback_to_snapshot(db, _id(db, "one"))
+    else:
+        angie.revert_to_applied_config(db)
+
+    assert _agent_with(db, replaced) is None
+    assert _agent_with(db, token) == "bot"  # the rest of the agent is restored
+
+
+def test_a_deleted_agent_comes_back_without_its_token(db, apply):
+    agent_id = _agent(db, "bot")
+    token = _new_token(db, agent_id)
+    apply("one")
+    db.delete(db.get(AgentIdentity, agent_id))
+    db.commit()
+    # Without AUTOINCREMENT, SQLite gives the ID to the next agent
+    other = _new_token(db, _agent(db, "other", id=agent_id))
+    apply("two")
+
+    angie.rollback_to_snapshot(db, _id(db, "one"))
+
+    assert [(a.name, a.pat_hash, a.pat_prefix) for a in db.query(AgentIdentity)] == [("bot", None, None)]
+    # Else the other agent's token would now have the rights of this one
+    assert _agent_with(db, token) is None and _agent_with(db, other) is None
+
+
+def _secrets_in(bundle_text):
+    found = []
+
+    def walk(value):
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if key in policy_agent.BUNDLE_SECRET_KEYS and isinstance(item, str) and item:
+                    found.append(item)
+                walk(item)
+        elif isinstance(value, list):
+            for item in value:
+                walk(item)
+    walk(json.loads(bundle_text))
+    return found
+
+
+def test_the_history_does_not_show_credentials(db, apply, monkeypatch, tmp_path):
+    """Every user can read it."""
+    monkeypatch.setattr(policy_agent, "_valkey_url", lambda: "valkey://default:hunter2@valkey:6379/0")
+    _new_token(db, _agent(db, "bot"))
+    apply("one", "two")
+    bundle = (tmp_path / "agent.json").read_text()
+    credentials = [*_secrets_in(bundle), "hunter2"]
+    assert len(credentials) > 2 and all(c in bundle for c in credentials)
+
+    stored = [diff for (diff,) in db.query(ConfigSnapshot.diff)]
+    assert '"token": "********"' in stored[0]
+    assert not [c for c in credentials if c in "".join(stored)]
+
+
+def test_credentials_in_older_history_entries_are_hidden(db, apply):
+    old = ('--- policy-agent.json ---\n@@ -1,4 +1,5 @@\n {\n-      "token": "a\\"b1",\n+      "token": "b2",\n'
+           '   "password": "b3"\n+  "jwt_secret": null,\n+  "url": "valkey://u:b4@valkey:6379/0",\n+  "name": "kept"')
+    db.add(ConfigSnapshot(diff=old, snapshot_path=""))
+    db.commit()
+
+    shown = list_config_snapshots(db)[0].diff
+    exported = backup._serialize_db(db, include_secrets=False, include_metrics=False)["config_snapshots"][0]["diff"]
+
+    assert shown == exported == (
+        '--- policy-agent.json ---\n@@ -1,4 +1,5 @@\n {\n-      "token": "********",\n+      "token": "********",\n'
+        '   "password": "********"\n+  "jwt_secret": null,\n+  "url": "valkey://********@valkey:6379/0",\n+  "name": "kept"')
+    assert db.query(ConfigSnapshot.diff).scalar() == old
+    full = backup._serialize_db(db, include_secrets=True, include_metrics=False)
+    assert full["config_snapshots"][0]["diff"] == old
 
 
 def test_kept_settings_do_not_take_the_place_of_others(db, apply):
