@@ -332,7 +332,6 @@ class TestCollectionCompleteness:
             "auth_policies",
             "api_key_lists",
             "openapi_specs",
-            "api_schemas",
             "risk_rulesets",
             "risk_rules",
             "users",
@@ -659,6 +658,8 @@ class TestSecretFlags:
         db.add(Setting(key="maxmind_license_key", value="SECRET_MAXMIND_KEY"))
         db.add(Setting(key="cap_secret", value="SECRET_CAP_SECRET"))
         db.add(Setting(key="keepalived_auth_password", value="SECRET_HA_PASSWORD"))
+        db.add(Setting(key="crowdsec_api_key", value="SECRET_CROWDSEC_KEY"))
+        db.add(Setting(key="crowdsec_cti_api_key", value="SECRET_CROWDSEC_CTI_KEY"))
         db.commit()
 
     # Note: hashed_password, totp_secret, and pat_hash are not in the provider
@@ -669,6 +670,8 @@ class TestSecretFlags:
         "SECRET_MAXMIND_KEY",
         "SECRET_CAP_SECRET",
         "SECRET_HA_PASSWORD",
+        "SECRET_CROWDSEC_KEY",
+        "SECRET_CROWDSEC_CTI_KEY",
     ]
 
     def test_all_flags_off_no_secrets_leaked(self, db):
@@ -832,6 +835,8 @@ class TestSecretPlaceholderFormat:
         db.add(Setting(key="recaptcha_secret", value="SECRET_RECAPTCHA_SECRET"))
         db.add(Setting(key="turnstile_secret", value="SECRET_TURNSTILE_SECRET"))
         db.add(Setting(key="keepalived_auth_password", value="SECRET_HA_PASSWORD"))
+        db.add(Setting(key="crowdsec_api_key", value="SECRET_CROWDSEC_KEY"))
+        db.add(Setting(key="crowdsec_cti_api_key", value="SECRET_CROWDSEC_CTI_KEY"))
         db.commit()
 
     # Note: hashed_password, totp_secret, and pat_hash are not in the provider
@@ -846,6 +851,8 @@ class TestSecretPlaceholderFormat:
         "SECRET_RECAPTCHA_SECRET",
         "SECRET_TURNSTILE_SECRET",
         "SECRET_HA_PASSWORD",
+        "SECRET_CROWDSEC_KEY",
+        "SECRET_CROWDSEC_CTI_KEY",
     ]
 
     # Per-resource map secrets → must be map(string) in variables.tf
@@ -991,7 +998,8 @@ class TestSecretPlaceholderFormat:
             assert f"{var_name} = {{" in example, f"{var_name} missing map placeholder in tfvars.example"
         # Verify actual resource names are pre-populated
         # users_hashed_passwords and mcp_identities_pat_hashes are no longer exported.
-        assert '"wildcard" = "change-me"' in example, (
+        # dns_credentials is map(map(string)): each cert's placeholder is an empty map
+        assert '"wildcard" = {}' in example, (
             "tfvars.example should have 'wildcard' key in certificates_dns_credentials"
         )
         assert '"tools" = "change-me"' in example, "tfvars.example should have 'tools' key in mcp_servers secrets"
@@ -1151,15 +1159,19 @@ class TestSecretPlaceholderFormat:
         assert '"turnstile_secret"' not in tv, "turnstile_secret should not be in dev.tfvars"
 
     def test_ha_password_has_placeholder_when_off(self, db):
-        """keepalived auth_password should show 'change-me' placeholder when system secrets off."""
+        """keepalived auth_password goes to ha_config_secrets in dev.secrets.tfvars, not dev.tfvars."""
         self._populate_all_secret_categories(db)
         zf = _export(db)  # all flags off
         tv = _tfvars(zf)
-        # keepalived fields are nested under keepalived, so key is auth_password
-        assert '"auth_password" = "change-me"' in tv, (
-            "keepalived auth_password should have 'change-me' placeholder in ha_config"
-        )
+        secrets = _read(zf, "environments/dev.secrets.tfvars")
+        # Commented out: an unedited file must not overwrite the live password.
+        assert '  # "keepalived_auth_password" = "change-me"' in secrets
+        assert '\n  "keepalived_auth_password" = ' not in secrets
+        # A placeholder in the committable file would overwrite the real password on apply.
+        assert "auth_password" not in tv
         assert "SECRET_HA_PASSWORD" not in tv
+        mgmt = _read(zf, "modules/management/main.tf")
+        assert "var.ha_config_secrets" in mgmt
 
     def test_captcha_secrets_inlined_with_system_flag(self, db):
         """Captcha secrets should be inlined when include_system_secrets=True."""
@@ -1295,6 +1307,8 @@ class TestSecretPlaceholderFormat:
         )
         # MaxMind is handled separately but still a sensitive setting
         exported_keys.add("maxmind_license_key")
+        # Generic secret settings (settings_secrets placeholders)
+        exported_keys.update(["crowdsec_api_key", "crowdsec_cti_api_key"])
         for key in SENSITIVE_SETTING_KEYS:
             assert key in exported_keys, (
                 f"Sensitive setting '{key}' is in SENSITIVE_SETTING_KEYS but not exported by the exporter (dead key)"
