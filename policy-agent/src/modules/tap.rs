@@ -153,12 +153,17 @@ pub fn sink(agent: &Arc<PolicyAgent>, view: &NotifyView) -> Option<Box<dyn BodyS
         .map(String::from_utf8_lossy)
         .collect::<Vec<_>>()
         .join(",");
+    // Its own field, never in `headers` (SPEC §4.5)
+    let content_type = view
+        .header("content-type")
+        .or_else(|| view.get_bytes("content-type"))
+        .unwrap_or(b"");
     let status = view_status(view);
     let leak_on = rt.leak_watch.in_scope(view_listener(view));
     let pii = rt.discovery.tap_start(
         view_str(view, "request-id"),
         status,
-        &String::from_utf8_lossy(view.header("content-type").unwrap_or(b"")),
+        &String::from_utf8_lossy(content_type),
         StreamDecoder::new(&encoding, 1).is_ok(),
     );
     if pii.is_none() && !leak_on {
@@ -343,7 +348,8 @@ mod tests {
         xngin_rs::proto::enc_kv(out, k, v);
     }
 
-    /// An encoded response-tap NOTIFY view.
+    /// An encoded response-tap NOTIFY view. As the engine sends it,
+    /// Content-Type is its own field, never in `headers` (SPEC §4.5).
     fn tap_view(status: u64, headers: &[(&str, &str)], listener: &str) -> NotifyView {
         use xngin_rs::Value;
         let mut p = Vec::new();
@@ -358,10 +364,14 @@ mod tests {
             &Value::Kvl(
                 headers
                     .iter()
+                    .filter(|(k, _)| *k != "content-type")
                     .map(|(k, v)| (k.to_string(), Value::Str(v.to_string())))
                     .collect(),
             ),
         );
+        for (k, v) in headers.iter().filter(|(k, _)| *k == "content-type") {
+            kv(&mut p, k, &Value::Str(v.to_string()));
+        }
         kv(
             &mut p,
             "vars",

@@ -933,11 +933,9 @@ fn read_limited<R: Read>(reader: &mut R, limit: usize) -> Option<Vec<u8>> {
 /// Response-side header lookup — on `http-response` streams `headers`
 /// holds the response headers (`req-headers` the request's).
 fn resp_header(req: &Request, name: &str) -> String {
-    req.headers
-        .get(name)
-        .and_then(|v| v.last())
-        .cloned()
+    crate::modules::response_header(req, name)
         .unwrap_or_default()
+        .into_owned()
 }
 
 /// backend_id from the location's `xngin_var backend_id`.
@@ -1019,6 +1017,46 @@ mod tests {
         // garbage b64 / wrong key → None (token ambiguity resolution)
         assert_eq!(aes_decrypt(&key, "!!!"), None);
         assert_eq!(aes_decrypt(&[9u8; 32], &enc), None);
+    }
+
+    /// The engine sends Content-Type and Content-Length as their own
+    /// NOTIFY fields, never in `headers` (SPEC §4.5).
+    #[tokio::test]
+    async fn response_filters_read_wire_content_fields() {
+        use xngin_rs::Value;
+        let mut r = rule("replace");
+        r.content_types = vec!["text/html".into()];
+        r.max_body_size = 100;
+        r.find_regex = Some("secret".into());
+        r.replace_string = Some("public".into());
+        let cfg = RespTransformCfg {
+            enabled: true,
+            rules: vec![r],
+            ..Default::default()
+        };
+        let t = Transforms::load(&cfg, None);
+        let response = |ct: &str, len: u64| {
+            let mut req = Request {
+                msg: "http-response".into(),
+                ..Default::default()
+            };
+            req.fields
+                .insert("content-type".into(), Value::Str(ct.into()));
+            req.fields
+                .insert("content-length".into(), Value::Uint(len));
+            req
+        };
+
+        let html = response("Text/HTML; charset=utf-8", 8);
+        assert_eq!(
+            t.transform_response(None, &html, 200, b"a secret").await,
+            Some(b"a public".to_vec())
+        );
+        let json = response("application/json", 8);
+        assert_eq!(t.transform_response(None, &json, 200, b"a secret").await, None);
+        // Declared length over every matching rule's max: left alone.
+        let large = response("text/html", 101);
+        assert_eq!(t.transform_response(None, &large, 200, b"a secret").await, None);
     }
 
     #[tokio::test]

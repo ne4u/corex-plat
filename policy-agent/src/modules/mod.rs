@@ -41,6 +41,24 @@ pub(crate) fn request_u64(req: &xngin_rs::Request, name: &str) -> Option<u64> {
     }
 }
 
+/// Last value of response header `name` (lowercase) on an
+/// `http-response` stream. nginx keeps Content-Type and Content-Length
+/// out of its header list, so the engine sends them as their own NOTIFY
+/// fields, never in `headers` (SPEC §4.5): those two fall back to them.
+pub(crate) fn response_header<'a>(
+    req: &'a xngin_rs::Request,
+    name: &str,
+) -> Option<std::borrow::Cow<'a, str>> {
+    if let Some(v) = req.headers.get(name).and_then(|v| v.last()) {
+        return Some(v.into());
+    }
+    match name {
+        "content-type" => req.get(name).map(Into::into),
+        "content-length" => request_u64(req, name).map(|n| n.to_string().into()),
+        _ => None,
+    }
+}
+
 /// Total request-body length reported by the engine, falling back to the
 /// captured prefix length when the metadata is absent.
 pub(crate) fn request_body_len(req: &xngin_rs::Request) -> u64 {
@@ -49,7 +67,7 @@ pub(crate) fn request_body_len(req: &xngin_rs::Request) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{request_body_len, request_u64};
+    use super::{request_body_len, request_u64, response_header};
     use xngin_rs::{Request, Value};
 
     #[test]
@@ -63,6 +81,26 @@ mod tests {
         assert_eq!(request_u64(&req, "n"), Some(44));
         req.fields.insert("n".into(), Value::Int(-1));
         assert_eq!(request_u64(&req, "n"), None);
+    }
+
+    #[test]
+    fn response_header_falls_back_to_content_fields_only() {
+        let mut req = Request::default();
+        assert_eq!(response_header(&req, "content-type"), None);
+        req.fields
+            .insert("content-type".into(), Value::Str("text/html".into()));
+        req.fields.insert("content-length".into(), Value::Uint(7));
+        req.fields.insert("uri".into(), Value::Str("/".into()));
+        assert_eq!(response_header(&req, "content-type").as_deref(), Some("text/html"));
+        assert_eq!(response_header(&req, "content-length").as_deref(), Some("7"));
+        // Other NOTIFY fields are not response headers.
+        assert_eq!(response_header(&req, "uri"), None);
+        // A real `headers` entry wins, last value first.
+        req.headers.insert(
+            "content-type".into(),
+            vec!["text/plain".into(), "text/css".into()],
+        );
+        assert_eq!(response_header(&req, "content-type").as_deref(), Some("text/css"));
     }
 
     #[test]
