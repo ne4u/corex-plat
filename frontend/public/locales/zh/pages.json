@@ -2546,7 +2546,7 @@
       "hits": "命中(24 小时)"
     },
     "sources": {
-      "param": "查询或表单字段",
+      "param": "查询、表单或 Cookie 字段",
       "query": "查询字段",
       "form": "表单或 JSON 字段",
       "path": "路径参数",
@@ -2605,7 +2605,7 @@
       "exempt": "豁免请求",
       "exemptHint": "与安全规则相同的表达式。可用于客服人员或内部网络。",
       "ignoreCase": "比较时忽略大小写",
-      "actionHint": "挑战会显示 CAPTCHA 页面;通过后请求继续。",
+      "actionHint": "只有阻止才能保护记录。挑战会显示 CAPTCHA 页面;任何通过 CAPTCHA 的人都能继续访问,包括访问他人的记录。",
       "status": "状态码",
       "listeners": "监听器",
       "backends": "后端",

@@ -151,18 +151,25 @@ pub(crate) fn form(req: &Request) -> Form {
     let ct = types.last().map(String::as_str).unwrap_or("");
     let essence = ct.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
     let cut = req.body_truncated || declared > req.body.len() as u64;
+    // Applications that decode the raw body themselves (`php://input`) do
+    // not look at the type. Browsers escape a leading `{` or `[` in a form.
+    let json = matches!(req.body.trim_ascii_start().first(), Some(b'{' | b'['));
     let (fields, clean) = match essence.as_str() {
-        "application/x-www-form-urlencoded" => (
-            parse_pairs(&String::from_utf8_lossy(&req.body)),
-            readable_charset(ct),
-        ),
+        "application/x-www-form-urlencoded" => {
+            let mut fields = parse_pairs(&String::from_utf8_lossy(&req.body));
+            let mut clean = readable_charset(ct);
+            if json {
+                let (more, ok) = json_fields(&req.body);
+                fields.extend(more);
+                clean &= ok;
+            }
+            (fields, clean)
+        }
         "multipart/form-data" => multipart(&req.body, ct),
         // Laravel, Rails and others read a JSON body as form input.
         t if t == "application/json" || t.ends_with("+json") => json_fields(&req.body),
         _ if types.len() > 1 => (Vec::new(), false),
-        // Applications that decode the raw body themselves (`php://input`)
-        // do not look at the type.
-        _ if req.body.trim_ascii_start().starts_with(b"{") => json_fields(&req.body),
+        _ if json => json_fields(&req.body),
         // Not a form: the application fills no form fields from it.
         _ => return Form::default(),
     };
@@ -187,7 +194,8 @@ fn readable_charset(ct: &str) -> bool {
 }
 
 /// Scalars of a JSON object under their form names (`user[id]`), and
-/// whether it parsed. A repeated key keeps every value.
+/// whether it parsed. A repeated key keeps every value, and each entry of a
+/// top-level array (a batch) is read as if it were the whole body.
 fn json_fields(body: &[u8]) -> (Pairs, bool) {
     let mut out = Vec::new();
     let mut de = serde_json::Deserializer::from_slice(body);
@@ -254,6 +262,10 @@ impl<'de> Visitor<'de> for JsonFields<'_> {
         Ok(())
     }
     fn visit_seq<A: SeqAccess<'de>>(mut self, mut seq: A) -> Result<(), A::Error> {
+        if self.key.is_empty() {
+            while seq.next_element_seed(JsonFields { key: String::new(), out: self.out })?.is_some() {}
+            return Ok(());
+        }
         let mut i = 0usize;
         while seq.next_element_seed(self.child(&i.to_string()))?.is_some() {
             i += 1;
@@ -319,17 +331,25 @@ fn part_field(part: &[u8]) -> Option<Option<(String, String)>> {
         let (key, val) = line.split_once(':')?;
         match key.to_ascii_lowercase().as_str() {
             "content-disposition" => {
-                let mut params = val.split(';');
+                let mut quoted = false;
+                let mut params = val.split(|c| {
+                    quoted ^= c == '"';
+                    c == ';' && !quoted
+                });
                 if name.is_some() || !params.next()?.trim().eq_ignore_ascii_case("form-data") {
                     return None;
                 }
                 for p in params {
                     let (k, v) = p.trim().split_once('=')?;
                     let v = v.strip_prefix('"')?.strip_suffix('"')?;
-                    if v.contains(['"', '\\']) {
+                    let k = k.to_ascii_lowercase();
+                    // `a;b.txt` is an ordinary file name, but a parser that
+                    // splits inside quotes would take `a; name=id` apart.
+                    let splits = v.contains(';') && (k != "filename" || v.contains('='));
+                    if v.contains(['"', '\\']) || splits {
                         return None;
                     }
-                    match k.to_ascii_lowercase().as_str() {
+                    match k.as_str() {
                         "name" if name.is_none() => name = Some(v.to_string()),
                         "filename" if !file => file = true,
                         _ => return None,
@@ -433,6 +453,8 @@ mod tests {
         let f = form(&req("/", &[JSON], br#"{"id":1,"id":"2","u":{"id":3},"ids":[4,null],"b":true}"#));
         let want = pairs(&[("id", "1"), ("id", "2"), ("u[id]", "3"), ("ids[0]", "4"), ("b", "true")]);
         assert_eq!(f, Form { fields: want, partial: false });
+        let batch = form(&req("/", &[JSON], br#"[{"id":1},{"id":2,"u":{"id":3}},7]"#));
+        assert_eq!(batch, Form { fields: pairs(&[("id", "1"), ("id", "2"), ("u[id]", "3")]), partial: false });
         assert!(form(&req("/", &[JSON], br#"{"id":1,}"#)).partial);
         assert!(form(&req("/", &[JSON], br#"{"id":1} x"#)).partial);
         // Nesting past serde_json's limit is an error, not a stack overflow.
@@ -446,7 +468,15 @@ mod tests {
             assert_eq!(f, Form { fields: pairs(&[("id", "7")]), partial: false }, "{headers:?}");
             assert!(form(&req("/", headers, b"{\"id\": 7")).partial, "{headers:?}");
             assert_eq!(form(&req("/", headers, b"id=7")), Form::default(), "{headers:?}");
+            let batch = form(&req("/", headers, b"[{\"id\": 7}]"));
+            assert_eq!(batch, Form { fields: pairs(&[("id", "7")]), partial: false }, "{headers:?}");
         }
+        for body in [&b"{\"id\":7}"[..], b"[{\"id\":7}]"] {
+            let f = form(&req("/", &[FORM], body));
+            assert!(f.fields.contains(&("id".into(), "7".into())) && !f.partial, "{f:?}");
+        }
+        assert!(form(&req("/", &[FORM], b"{\"id\":7")).partial);
+        assert!(form(&req("/", &[MULTI], b"{\"id\":7}")).partial);
     }
 
     #[test]
@@ -454,6 +484,8 @@ mod tests {
         let body = b"--XX\r\nContent-Disposition: form-data; name=\"id\"\r\n\r\n42\r\n\
             --XX\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.txt\"\r\nContent-Type: text/plain\r\n\r\nid=9\r\n--XX--\r\n";
         assert_eq!(form(&req("/", &[MULTI], body)), Form { fields: pairs(&[("id", "42")]), partial: false });
+        let named = b"--XX\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a; b.txt\"\r\n\r\nx\r\n--XX--\r\n";
+        assert_eq!(form(&req("/", &[MULTI], named)), Form::default());
     }
 
     #[test]
@@ -465,6 +497,8 @@ mod tests {
             "Content-Disposition: form-data; name=\"id\"; filename =\"x\"",
             "Content-Disposition: form-data; name=\"a\"; name=\"id\"",
             "Content-Disposition: form-data; name=id",
+            "Content-Disposition: form-data; name=\"a; b\"",
+            "Content-Disposition: form-data; name=\"a\"; filename=\"x; name=id\"",
             "Content-Disposition: form-data",
             "Content-Disposition: form-data; name=\"id\"\r\nContent-Transfer-Encoding: base64",
         ] {

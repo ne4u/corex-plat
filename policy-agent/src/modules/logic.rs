@@ -6,13 +6,17 @@
 //! wherever the token says who owns the object.
 //!
 //! The stage runs after API Armor and agent governance and before risk
-//! and security rules, so an `allow` rule or a solved CAPTCHA cannot skip
-//! it. It needs no API Armor gate of its own, but without an auth policy
-//! covering the request there is no verified claim to compare with.
+//! and security rules, so an `allow` rule cannot skip it. A `challenge`
+//! rule proves the caller is human, not that the object is theirs: any
+//! solved CAPTCHA passes it. It needs no API Armor gate of its own, but
+//! without an auth policy covering the request there is no verified claim
+//! to compare with.
 //!
 //! Rules fail closed on what they cannot read: a truncated body or an
 //! encoding that parsers disagree on is a violation on a protected
 //! endpoint, not a miss, and an ambiguous path is checked in every reading.
+//! The sender picks the encoding, so a condition that cannot be read counts
+//! as met: otherwise an odd multipart part would switch the rule off.
 
 use std::cell::OnceCell;
 use std::collections::HashMap;
@@ -61,7 +65,8 @@ enum Source {
     Path,
     Query,
     Form,
-    /// Query or form.
+    /// Query, form or cookie: PHP's `$_REQUEST` holds all three unless
+    /// `request_order` says otherwise, and the cookie wins.
     Param,
     Cookie,
 }
@@ -243,13 +248,14 @@ impl LogicRule {
             "block" => Action::Block,
             other => anyhow::bail!("unknown action '{other}'"),
         };
-        let exempt = cfg
-            .exempt_ast
-            .as_ref()
-            .filter(|ast| !ast.is_null())
-            .map(PreparedAst::compile)
-            .transpose()
-            .map_err(|e| anyhow::anyhow!("exemption: {e}"))?;
+        // The control plane cannot check a pattern exactly as `regex` does.
+        // Refusing it here would hold back the whole bundle, so the rule
+        // runs without its exemption instead.
+        let exempt = cfg.exempt_ast.as_ref().filter(|ast| !ast.is_null()).and_then(|ast| {
+            PreparedAst::compile(ast)
+                .map_err(|e| tracing::error!("business-logic rule '{}': exemption not applied: {e}", cfg.name))
+                .ok()
+        });
         Ok(Self {
             id: cfg.id,
             name: cfg.name.clone(),
@@ -291,17 +297,11 @@ impl LogicRule {
 
     fn check(&self, view: &View<'_>, ctx: &RuleCtx<'_>) -> Option<Finding> {
         let captures = view.path_matches(&self.path)?;
-        // `None`: the request does not say, because part of it is missing.
-        let mut certain = true;
         for cond in &self.conditions {
             let found = view.values(cond, &captures);
-            if found.values.iter().any(|v| v.eq_ignore_ascii_case(&cond.value)) {
-                continue;
-            }
-            if !found.partial {
+            if !found.partial && !found.values.iter().any(|v| v.eq_ignore_ascii_case(&cond.value)) {
                 return None;
             }
-            certain = false;
         }
         if self.exempt.as_ref().is_some_and(|e| e.eval(view.req, ctx, false)) {
             return None;
@@ -311,7 +311,7 @@ impl LogicRule {
                 Some((p, v)) => (format!("{}:{}", p.source.as_str(), p.label), v),
                 None => Default::default(),
             };
-            Some(Finding { reason, source, object, certain })
+            Some(Finding { reason, source, object })
         };
 
         let owned = ctx.armor.map(|a| claim_values(&a.claims, &self.claim)).unwrap_or_default();
@@ -345,7 +345,6 @@ struct Finding {
     reason: Reason,
     source: String,
     object: String,
-    certain: bool,
 }
 
 /// One broken rule.
@@ -355,9 +354,6 @@ pub struct Hit<'a> {
     /// `query:id`; empty when no value could be read.
     pub source: String,
     pub object: String,
-    /// The rule's action, or `Log` when a condition could not be read and
-    /// the rule may not have applied at all.
-    pub action: Action,
 }
 
 #[derive(Default)]
@@ -406,7 +402,6 @@ impl Logic {
                     reason: f.reason,
                     source: f.source,
                     object: f.object,
-                    action: if f.certain { rule.action } else { Action::Log },
                 })
             })
             .collect()
@@ -463,6 +458,7 @@ impl<'r> View<'r> {
         };
         let query = || pick(self.query.get_or_init(|| params::query(self.req)));
         let form = || self.form.get_or_init(|| params::form(self.req));
+        let cookies = || pick(self.cookies.get_or_init(|| params::cookies(self.req)));
         match p.source {
             Source::Path => Found {
                 values: pick(captures),
@@ -479,13 +475,14 @@ impl<'r> View<'r> {
             Source::Param => {
                 let mut values = query();
                 values.extend(pick(&form().fields));
+                values.extend(cookies());
                 Found {
                     values,
-                    partial: form().partial,
+                    partial: form().partial || self.req.headers_truncated,
                 }
             }
             Source::Cookie => Found {
-                values: pick(self.cookies.get_or_init(|| params::cookies(self.req))),
+                values: cookies(),
                 partial: self.req.headers_truncated,
             },
         }
@@ -614,7 +611,7 @@ mod tests {
             gov: None,
         };
         let hits = logic.evaluate(req, Some(1), &ctx);
-        hits.into_iter().next().map(|h| (h.reason, h.object, h.action))
+        hits.into_iter().next().map(|h| (h.reason, h.object, h.rule.action))
     }
 
     fn run(over: Json, req: &Request, claims: Json) -> Option<(Reason, String)> {
@@ -696,6 +693,14 @@ mod tests {
         assert_eq!(run(over.clone(), &post(uri, "application/json", r#"{"user_id":2}"#), me()), mismatch("2"));
         let multi = "--b\r\nContent-Disposition: form-data; name=\"user_id\"\r\n\r\n2\r\n--b--\r\n";
         assert_eq!(run(over.clone(), &post(uri, "multipart/form-data; boundary=b", multi), me()), mismatch("2"));
+        // and the cookie over both, unless php.ini leaves cookies out.
+        let mut both = get(uri);
+        both.headers.insert("cookie".into(), vec!["user_id=2".into()]);
+        assert_eq!(run(over.clone(), &both, me()), mismatch("2"));
+        both.headers.insert("cookie".into(), vec!["user_id=1; id=2".into()]);
+        assert_eq!(run(over.clone(), &both, me()), None);
+        both.headers_truncated = true;
+        assert_eq!(run(over.clone(), &both, me()), Some((Reason::Unreadable, String::new())));
         // Absent or empty: the caller asked for no particular object.
         assert_eq!(run(over.clone(), &get("/invoice.php"), me()), None);
         assert_eq!(run(over, &get("/invoice.php?user_id="), me()), None);
@@ -730,11 +735,15 @@ mod tests {
         let mut cut = post("/index.php?page=invoice", FORM, "id=1");
         cut.body_truncated = true;
         assert_eq!(hit(&cut), Some((Reason::Unreadable, Action::Block)));
-        // An upload elsewhere on the same script must not be blocked just
-        // because its body was cut.
-        let mut upload = post("/index.php?page=upload", "multipart/form-data; boundary=b", "--b\r\n");
-        upload.body_truncated = true;
-        assert_eq!(hit(&upload), Some((Reason::Unreadable, Action::Log)));
+        // PHP reads this `page` as a plain field. Not being able to tell
+        // must not turn the rule off.
+        let multi = "multipart/form-data; boundary=b";
+        let page = "--b\r\nContent-Disposition: form-data; name=\"page\"; filename*=UTF-8''x\r\n\r\ninvoice\r\n--b--\r\n";
+        assert_eq!(hit(&post("/index.php?id=2", multi, page)), Some((Reason::Mismatch, Action::Block)));
+        assert_eq!(hit(&post("/index.php?page=home", multi, page)), Some((Reason::Unreadable, Action::Block)));
+        // An ordinary upload elsewhere on the same script is left alone.
+        let upload = "--b\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a;b.txt\"\r\n\r\nx\r\n--b--\r\n";
+        assert_eq!(hit(&post("/index.php?page=upload&id=2", multi, upload)), None);
     }
 
     #[test]
@@ -795,6 +804,13 @@ mod tests {
         let over = json!({"exempt_ast": ast});
         assert_eq!(run(over.clone(), &get("/users/2"), json!({"sub": "1", "aud": "staff"})), None);
         assert_eq!(run(over, &get("/users/2"), json!({"sub": "1", "aud": "web"})), mismatch("2"));
+        // One the engine cannot compile costs the exemption, not the bundle.
+        for bad in [
+            json!({"type": "nope"}),
+            json!({"type": "compare", "field": "http.request.uri.path", "op": "~", "value": "(?=/users)"}),
+        ] {
+            assert_eq!(run(json!({"exempt_ast": bad}), &get("/users/2"), json!({"sub": "1"})), mismatch("2"));
+        }
     }
 
     #[test]
@@ -807,7 +823,6 @@ mod tests {
             json!({"object_refs": [{"source": "path", "name": "other"}]}),
             json!({"object_refs": [{"source": "body", "name": "id"}]}),
             json!({"action": "drop"}),
-            json!({"exempt_ast": {"type": "nope"}}),
         ] {
             assert!(load(vec![rule(bad.clone())]).is_err(), "{bad}");
         }

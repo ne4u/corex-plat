@@ -43,13 +43,18 @@ covered yet, because nothing in the request says who the user is.
 | When there is no verified claim | A violation by default. If you skip the check instead, leaving out the token is enough to get past the rule. |
 | Values that are always allowed | Aliases such as `me` or `self`. |
 | Exempt requests | A security-rule expression, such as `auth.claim["role"] = "support"`. Response and `risk.*` fields are not available. |
-| Action | Log, Challenge (CAPTCHA) or Block. |
+| Action | Log, Challenge (CAPTCHA) or Block. Only Block protects the record: see below. |
+
+Challenge does not stop a user who changes an ID. It proves that a person is
+there, not that the record is theirs, and anyone who has already solved a
+CAPTCHA on the site gets through without seeing another one. Use it only to
+slow scripts down while you test a rule.
 
 A request without any of the IDs is not checked. IDs can come from:
 
 | Source | Reads |
 | --- | --- |
-| Query or form field | Both of the next two, like PHP's `$_REQUEST` without cookies |
+| Query, form or cookie field | The query string, the body and cookies, like PHP's `$_REQUEST`. If an unrelated cookie has the same name as the field, choose Query field and Form or JSON field instead. |
 | Query field | The query string |
 | Form or JSON field | URL-encoded, multipart and JSON bodies. A nested JSON value is written `user[id]`. |
 | Path parameter | A `:name` from the path |
@@ -64,8 +69,8 @@ A REST API where users may only read their own profile:
 
 A PHP app with one front controller:
 
-- Path `/index.php`, only when `page` = `invoice`, ID to check: query or form
-  field `customer_id`, claim `customer_id`.
+- Path `/index.php`, only when `page` = `invoice`, ID to check: query, form or
+  cookie field `customer_id`, claim `customer_id`.
 
 A multi-tenant app that keeps the tenant in a cookie:
 
@@ -75,7 +80,7 @@ A multi-tenant app that keeps the tenant in a cookie:
 
 New rules log only. Apply the configuration, use the app as usual, and look at
 **Recent hits**. Add aliases or exemptions for legitimate traffic, then switch
-the action to Challenge or Block and apply again.
+the action to Block and apply again.
 
 In log mode, identical hits (same rule, user and ID) within a minute are
 stored once; **+N similar** shows how many were left out before that entry.
@@ -95,13 +100,17 @@ spelling of the same request does not slip past:
   `/invoice.php`.
 - `user.id` and `user id` count as `user_id`, and `id[]` counts as `id`.
 - When a field is sent more than once, every value is checked.
-- A JSON body is read even if the request declares another content type.
+- A JSON body is read even if the request declares another content type. In a
+  JSON array, each entry is checked.
 
 A malformed body can hide whether an ID was sent. Such a request counts as a
-violation ("Request could not be read").
+violation ("Request could not be read"). A condition under **Only when** that
+cannot be read counts as met, so that a malformed body does not switch the
+rule off.
 
-If the ID may be in the body, listeners in scope read request bodies before
-passing them on, as they already do for API Armor and the WAF. On those
+If the ID may be in the body, listeners in scope (for a rule limited to
+backends, those that route to one of them) read request bodies before passing
+them on, as they already do for API Armor and the WAF. On those
 listeners the proxy answers `413` to any body over 1 MB, on every path. If an
 app takes larger uploads, serve them from a listener without these features.
 

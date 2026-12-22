@@ -1020,8 +1020,11 @@ fn apply_jwt(
     *auth_error = result.error;
     if result.valid {
         if let Json::Object(map) = result.claims {
-            if let Some(sub) = map.get("sub").and_then(|v| v.as_str()) {
-                *identity = format!("jwt:{sub}");
+            match map.get("sub") {
+                Some(Json::String(sub)) => *identity = format!("jwt:{sub}"),
+                // Not a string as RFC 7519 asks, but common.
+                Some(Json::Number(sub)) => *identity = format!("jwt:{sub}"),
+                _ => {}
             }
             *claims = map;
         }

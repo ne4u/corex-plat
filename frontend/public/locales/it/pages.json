@@ -2546,7 +2546,7 @@
       "hits": "Rilevamenti (24 h)"
     },
     "sources": {
-      "param": "Campo query o modulo",
+      "param": "Campo query, modulo o cookie",
       "query": "Campo query",
       "form": "Campo modulo o JSON",
       "path": "Parametro del percorso",
@@ -2605,7 +2605,7 @@
       "exempt": "Richieste esentate",
       "exemptHint": "Espressione, come nelle regole di sicurezza. Usala per il personale di supporto o le reti interne.",
       "ignoreCase": "Ignora maiuscole e minuscole nel confronto",
-      "actionHint": "Sfida mostra la pagina CAPTCHA; una volta risolta, la richiesta prosegue.",
+      "actionHint": "Solo Blocca protegge i record. Sfida mostra una pagina CAPTCHA e chiunque abbia risolto un CAPTCHA passa, anche verso i record di altri.",
       "status": "Codice di stato",
       "listeners": "Listener",
       "backends": "Backend",

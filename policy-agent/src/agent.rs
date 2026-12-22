@@ -991,7 +991,7 @@ impl PolicyAgent {
             None if enforced => 0,
             None => return,
         };
-        let action = match (enforced, hit.action) {
+        let action = match (enforced, hit.rule.action) {
             (true, Action::Challenge) => EvAction::Challenge,
             (true, _) => EvAction::Deny(hit.rule.status),
             _ => EvAction::Allow,
@@ -1744,10 +1744,10 @@ impl PolicyAgent {
         };
 
         // 1.59 business logic: before risk and security rules, so an
-        //    `allow` rule or a solved CAPTCHA cannot skip it.
+        //    `allow` rule cannot skip it.
         for hit in rt.logic.evaluate(req, listener, &ctx) {
             use crate::modules::logic::Action;
-            let mut deny = match hit.action {
+            let mut deny = match hit.rule.action {
                 Action::Log => None,
                 Action::Block => {
                     let mut v = Verdict::deny(
@@ -2758,7 +2758,7 @@ mod tests {
         .unwrap()
     }
 
-    fn logic_request(user: &str, sub: Option<&str>) -> Request {
+    fn logic_request(user: &str, sub: Option<impl serde::Serialize>) -> Request {
         let mut req = http_request();
         req.fields.insert("uri".into(), Value::Str(format!("/invoice.php?user={user}")));
         let vars = vec![("listener_id".into(), Value::Str("1".into())), ("api_armor".into(), Value::Str("1".into()))];
@@ -2783,8 +2783,8 @@ mod tests {
         assert_eq!((v.action.as_str(), v.status), ("deny", Some(404)));
         assert!(v.vars.contains(&("rule".into(), "own-invoices".into())));
         // No verified token: the application may still trust the parameter.
-        assert_eq!(agent.handle(&logic_request("bob", None)).await.action, "deny");
-        let mut forged = logic_request("bob", None);
+        assert_eq!(agent.handle(&logic_request("bob", None::<&str>)).await.action, "deny");
+        let mut forged = logic_request("bob", None::<&str>);
         forged.headers.insert("cookie".into(), vec!["sid=eyJhbGciOiJub25lIn0.eyJzdWIiOiJib2IifQ.".into()]);
         assert_eq!(agent.handle(&forged).await.action, "deny");
 
@@ -2801,6 +2801,9 @@ mod tests {
             assert_eq!(agent.handle(&logic_request("bob", Some("alice"))).await.action, "allow");
         }
         assert_eq!(agent.handle(&logic_request("carol", Some("alice"))).await.action, "allow");
+        // A numeric subject names the user just the same.
+        assert_eq!(agent.handle(&logic_request("7", Some(7))).await.action, "allow");
+        assert_eq!(agent.handle(&logic_request("8", Some(7))).await.action, "allow");
         let mut lines: Vec<serde_json::Value> = Vec::new();
         for _ in 0..200 {
             lines = std::fs::read_to_string(&path)
@@ -2809,14 +2812,15 @@ mod tests {
                 .filter_map(|l| serde_json::from_str(l).ok())
                 .filter(|l: &serde_json::Value| l["module"] == "logic")
                 .collect();
-            if lines.len() >= 2 {
+            if lines.len() >= 3 {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         std::fs::remove_file(&path).ok();
         let objects: Vec<_> = lines.iter().map(|l| l["object"].as_str().unwrap()).collect();
-        assert_eq!(objects, ["bob", "carol"]);
+        assert_eq!(objects, ["bob", "carol", "8"]);
+        assert_eq!(lines[2]["identity"], "jwt:7");
         let l = &lines[0];
         assert_eq!((l["action"].as_str(), l["reason"].as_str()), (Some("pass"), Some("mismatch")));
         assert_eq!((l["identity"].as_str(), l["issuer"].as_str()), (Some("jwt:alice"), Some("https://idp")));

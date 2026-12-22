@@ -2546,7 +2546,7 @@
       "hits": "Ocorrências (24 h)"
     },
     "sources": {
-      "param": "Campo de consulta ou formulário",
+      "param": "Campo de consulta, formulário ou cookie",
       "query": "Campo de consulta",
       "form": "Campo de formulário ou JSON",
       "path": "Parâmetro do caminho",
@@ -2605,7 +2605,7 @@
       "exempt": "Requisições isentas",
       "exemptHint": "Expressão, como nas regras de segurança. Use para a equipe de suporte ou redes internas.",
       "ignoreCase": "Ignorar maiúsculas e minúsculas na comparação",
-      "actionHint": "Desafio mostra a página de CAPTCHA; depois de resolvido, a requisição continua.",
+      "actionHint": "Somente Bloquear protege os registros. Desafio mostra uma página de CAPTCHA, e quem já resolveu um CAPTCHA passa, mesmo para registros de outra pessoa.",
       "status": "Código de status",
       "listeners": "Listeners",
       "backends": "Backends",

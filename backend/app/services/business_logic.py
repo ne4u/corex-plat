@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -18,6 +19,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from ..core.config import get_settings
+from ..models.api_armor import AuthPolicy
 from ..models.business_logic import LogicEvent, LogicRule
 from ..schemas.business_logic import LogicRuleBase, LogicRuleWarning
 
@@ -40,8 +42,12 @@ def enabled_rules(db: Session) -> list[LogicRule]:
     return db.query(LogicRule).filter(LogicRule.enabled.is_(True)).order_by(LogicRule.id).all()
 
 
-def rule_covers(rule: LogicRule, listener_id: int) -> bool:
-    return not rule.listener_ids or listener_id in rule.listener_ids
+def rule_covers(rule: LogicRule, listener_id: int, backend_ids: set[int] | None = None) -> bool:
+    """Whether a listener can receive requests the rule applies to.
+    ``backend_ids`` are the backends it routes to, when the caller knows."""
+    if rule.listener_ids and listener_id not in rule.listener_ids:
+        return False
+    return backend_ids is None or not rule.backend_ids or not backend_ids.isdisjoint(rule.backend_ids)
 
 
 def reads_body(rule: LogicRule) -> bool:
@@ -53,8 +59,10 @@ def parse_exemption(db: Session, expression: str | None) -> dict[str, Any] | Non
 
     The rules run before risk scoring and before the response exists, and a
     field that is not set yet makes ``!=`` true, so such an exemption could
-    switch the rule off for everyone.
+    switch the rule off for everyone. A pattern the agent cannot compile is
+    refused here because the agent would run the rule without the exemption.
     """
+    from .mcp_regex import validate_rust_compatible_regex
     from .security_rules import expression_ast_is_response, parse_expression, translate
 
     if not expression or not expression.strip():
@@ -65,16 +73,23 @@ def parse_exemption(db: Session, expression: str | None) -> dict[str, Any] | Non
         raise ValueError("an exemption cannot use response fields")
     if any(f.startswith("risk.") for f in _fields(ast)):
         raise ValueError("an exemption cannot use risk fields: these rules run before risk scoring")
+    for node in _nodes(ast):
+        if node.get("op") in ("~", "!~"):
+            error, _ = validate_rust_compatible_regex(str(node.get("value") or ""))
+            if error:
+                raise ValueError(f"exemption pattern {node.get('value')!r}: {error}")
     return ast
 
 
+def _nodes(ast: Any) -> Iterator[dict[str, Any]]:
+    if isinstance(ast, dict):
+        yield ast
+        for child in [*(ast.get("children") or []), ast.get("child")]:
+            yield from _nodes(child)
+
+
 def _fields(ast: Any) -> set[str]:
-    if not isinstance(ast, dict):
-        return set()
-    out = {ast["field"]} if isinstance(ast.get("field"), str) else set()
-    for child in [*(ast.get("children") or []), ast.get("child")]:
-        out |= _fields(child)
-    return out
+    return {node["field"] for node in _nodes(ast) if isinstance(node.get("field"), str)}
 
 
 def rules_exempting_list(db: Session, list_type: str, list_name: str) -> list[LogicRule]:
@@ -124,16 +139,32 @@ def _armor_path_ok(patterns: list[str], path: str) -> bool:
     return False
 
 
+def _selected_policy(policies: list[AuthPolicy], listener_id: int, backend_id: int | None) -> AuthPolicy | None:
+    """The one auth policy the agent applies (``select_policy`` in
+    ``armor/mod.rs``): listener-specific, then backend-specific, then global,
+    the first of each in bundle order."""
+
+    def rank(p: AuthPolicy) -> int:
+        return 0 if p.listener_ids else 1 if p.backend_ids else 2
+
+    matching = [
+        p
+        for p in policies
+        if (not p.listener_ids or listener_id in p.listener_ids) and (not p.backend_ids or backend_id in p.backend_ids)
+    ]
+    return min(matching, key=rank, default=None)
+
+
 def coverage(db: Session, rules: list[LogicRule]) -> dict[int, list[LogicRuleWarning]]:
     """Warnings per rule id.
 
-    - ``no_verified_claims``: listeners (by name) where API Armor verifies no
-      JWT, so there is no claim to compare with.
+    - ``no_verified_claims``: listeners (by name) where API Armor does not
+      verify a JWT for every backend the rule covers, so there may be no claim
+      to compare with.
     - ``capture_off``: fingerprint fields the exemption reads that are not
       captured, so the exemption never applies.
     """
-    from ..models.api_armor import AuthPolicy
-    from ..models.proxy import Listener
+    from ..models.proxy import BackendRule, Listener
     from .security_rules import FINGERPRINT_TOGGLE_FIELDS, fingerprint_capture_on
     from .settings import get_setting
 
@@ -151,14 +182,17 @@ def coverage(db: Session, rules: list[LogicRule]) -> dict[int, list[LogicRuleWar
         armor_paths = [str(p) for p in json.loads(raw_patterns or "[]") if p]
     except ValueError, TypeError:
         armor_paths = []
-    policies = [
-        p for p in db.query(AuthPolicy).filter(AuthPolicy.enabled.is_(True)).all() if p.auth_type in ("jwt", "both")
-    ]
+    # Same query as the bundle: order decides between equally specific ones.
+    policies = db.query(AuthPolicy).filter(AuthPolicy.enabled.is_(True)).all()
     listeners = [
         listener
         for listener in db.query(Listener).filter(Listener.enabled.is_(True)).order_by(Listener.name).all()
         if (listener.mode or "http") == "http"
     ]
+    routed = {listener.id: {listener.default_backend_id} - {None} for listener in listeners}
+    for route in db.query(BackendRule).filter(BackendRule.enabled.is_(True)).all():
+        if route.listener_id in routed:
+            routed[route.listener_id].add(route.backend_id)
     off_fields = {
         field
         for key, fields in FINGERPRINT_TOGGLE_FIELDS.items()
@@ -167,7 +201,9 @@ def coverage(db: Session, rules: list[LogicRule]) -> dict[int, list[LogicRuleWar
     }
 
     def verifies(rule: LogicRule, listener: Listener) -> bool:
-        backends = set(rule.backend_ids or [])
+        backends = routed[listener.id]
+        if rule.backend_ids:
+            backends = backends & set(rule.backend_ids)
         if not armor_on:
             return False
         if scope == "listener" and not (listener.options or {}).get("api_armor"):
@@ -177,16 +213,13 @@ def coverage(db: Session, rules: list[LogicRule]) -> dict[int, list[LogicRuleWar
         # Backend scope may be narrowed by path; path scope needs a pattern.
         if (scope == "path" or (scope == "backend" and armor_paths)) and not _armor_path_ok(armor_paths, rule.path):
             return False
-        return any(
-            (not p.listener_ids or listener.id in p.listener_ids)
-            and (not p.backend_ids or not backends or backends & set(p.backend_ids))
-            for p in policies
-        )
+        chosen = [_selected_policy(policies, listener.id, b) for b in backends or {None}]
+        return all(p is not None and (p.auth_type or "jwt") in ("jwt", "both") for p in chosen)
 
     out: dict[int, list[LogicRuleWarning]] = {}
     for rule in rules:
         found = []
-        blind = [ln.name for ln in listeners if rule_covers(rule, ln.id) and not verifies(rule, ln)]
+        blind = [ln.name for ln in listeners if rule_covers(rule, ln.id, routed[ln.id]) and not verifies(rule, ln)]
         if blind:
             found.append(LogicRuleWarning(code="no_verified_claims", items=blind))
         if dead := sorted(_fields(rule.exempt_ast) & off_fields):

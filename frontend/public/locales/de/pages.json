@@ -2546,7 +2546,7 @@
       "hits": "Treffer (24 Std.)"
     },
     "sources": {
-      "param": "Query- oder Formularfeld",
+      "param": "Query-, Formular- oder Cookie-Feld",
       "query": "Query-Feld",
       "form": "Formular- oder JSON-Feld",
       "path": "Pfadparameter",
@@ -2605,7 +2605,7 @@
       "exempt": "Ausgenommene Anfragen",
       "exemptHint": "Ausdruck wie in den Sicherheitsregeln. Nutzen Sie ihn für Support-Mitarbeiter oder interne Netzwerke.",
       "ignoreCase": "Groß- und Kleinschreibung beim Vergleich ignorieren",
-      "actionHint": "Challenge zeigt die CAPTCHA-Seite; nach dem Lösen läuft die Anfrage weiter.",
+      "actionHint": "Nur Blockieren schützt Datensätze. Challenge zeigt eine CAPTCHA-Seite, und wer ein CAPTCHA gelöst hat, kommt durch, auch zu fremden Datensätzen.",
       "status": "Statuscode",
       "listeners": "Listener",
       "backends": "Backends",

@@ -2546,7 +2546,7 @@
       "hits": "Détections (24 h)"
     },
     "sources": {
-      "param": "Champ de requête ou de formulaire",
+      "param": "Champ de requête, de formulaire ou cookie",
       "query": "Champ de requête",
       "form": "Champ de formulaire ou JSON",
       "path": "Paramètre de chemin",
@@ -2605,7 +2605,7 @@
       "exempt": "Requêtes exemptées",
       "exemptHint": "Expression, comme dans les règles de sécurité. Utilisez-la pour le support ou les réseaux internes.",
       "ignoreCase": "Ignorer la casse lors de la comparaison",
-      "actionHint": "Défi affiche la page CAPTCHA ; une fois résolu, la requête se poursuit.",
+      "actionHint": "Seul Bloquer protège les enregistrements. Défi affiche une page CAPTCHA, et toute personne ayant résolu un CAPTCHA passe, même vers les enregistrements d'autrui.",
       "status": "Code de statut",
       "listeners": "Listeners",
       "backends": "Backends",

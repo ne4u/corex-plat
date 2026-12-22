@@ -7,6 +7,7 @@ import pytest
 from app.models.api_armor import AuthPolicy
 from app.models.business_logic import LogicEvent, LogicRule
 from app.models.models import WafMetric
+from app.models.proxy import BackendRule
 from app.models.security import NetworkList
 from app.services import angie, business_logic, waf_metrics
 from app.services.policy_agent import _api_armor, generate_bundle
@@ -83,6 +84,11 @@ def test_exemption_is_parsed_and_limited(client, db):
     for bad in ("nope = 1", "http.response.status_code = 200", "ip.src = 1.2.3.4 and not risk.score > 50"):
         r = client.post(URL, json=body(name=bad, exempt_expression=bad))
         assert r.status_code == 400, bad
+    for pattern in ("(?=/api)", "["):
+        r = client.post(URL, json=body(name="rx", exempt_expression=f'not http.request.uri.path ~ "{pattern}"'))
+        assert r.status_code == 400 and "pattern" in r.json()["detail"], pattern
+    r = client.post(URL, json=body(name="rx", exempt_expression='http.request.uri.path ~ "^/api/"'))
+    assert r.status_code == 200, r.text
 
 
 def test_exemption_protects_the_list_it_reads(db):
@@ -118,6 +124,16 @@ def test_listener_reads_bodies_only_for_body_identifiers(db):
     rule.listener_ids = [listener.id + 1000]
     db.commit()
     assert "xngin_body_inspect" not in angie.generate_config(db)
+
+    # Limited to a backend: only listeners that route to it.
+    other = make_backend(db, name="other")
+    make_server(db, other.id)
+    rule.listener_ids, rule.backend_ids = [], [other.id]
+    db.commit()
+    assert "xngin_body_inspect" not in angie.generate_config(db)
+    db.add(BackendRule(name="r", listener_id=listener.id, backend_id=other.id, value="/other", enabled=True))
+    db.commit()
+    assert "xngin_body_inspect  on;" in angie.generate_config(db)
 
 
 def test_challenge_rules_get_the_challenge_page(db):
@@ -159,9 +175,39 @@ def test_warns_where_no_token_is_verified(client, db):
     assert {"code": "capture_off", "items": ["http.request.ja4h"]} in warnings()
 
 
+def test_coverage_uses_the_policy_the_agent_selects(client, db):
+    backend, other = make_backend(db), make_backend(db, name="other")
+    web = make_listener(db, backend=backend, name="web", options={"api_armor": True})
+    db.add(BackendRule(name="r", listener_id=web.id, backend_id=other.id, enabled=True))
+    rule = make_rule(db)
+    set_setting(db, "api_armor_enabled", "true")
+    db.add(AuthPolicy(name="sso", auth_type="jwt", enabled=True, listener_ids=[], backend_ids=[]))
+    db.commit()
+
+    def covered():
+        db.commit()
+        return client.get(URL).json()[0]["warnings"] == []
+
+    assert covered()
+    # A narrower API-key policy takes the place of the JWT policy.
+    keys = AuthPolicy(name="keys", auth_type="api_key", enabled=True, listener_ids=[], backend_ids=[other.id])
+    db.add(keys)
+    assert not covered(), "one of the two backends takes API keys"
+    rule.backend_ids = [backend.id]
+    assert covered()
+    keys.backend_ids, keys.listener_ids = [], [web.id]
+    assert not covered()
+    keys.auth_type = "both"
+    assert covered()
+    # Nothing to warn about where the rule's backend is not served.
+    keys.auth_type, rule.backend_ids = "api_key", [other.id + 1000]
+    assert covered()
+
+
 def test_coverage_follows_the_api_armor_scope(client, db):
-    backend = make_backend(db)
-    make_listener(db, backend=backend, name="web")
+    backend, other = make_backend(db), make_backend(db, name="other")
+    web = make_listener(db, backend=backend, name="web")
+    db.add(BackendRule(name="r", listener_id=web.id, backend_id=other.id, enabled=True))
     rule = make_rule(db, path="/api/users/:id")
     set_setting(db, "api_armor_enabled", "true")
     db.add(AuthPolicy(name="sso", auth_type="jwt", enabled=True, listener_ids=[], backend_ids=[]))

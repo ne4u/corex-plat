@@ -5086,7 +5086,7 @@
       "hits": "Hits (24 h)"
     },
     "sources": {
-      "param": "Query or form field",
+      "param": "Query, form or cookie field",
       "query": "Query field",
       "form": "Form or JSON field",
       "path": "Path parameter",
@@ -5145,7 +5145,7 @@
       "exempt": "Exempt requests",
       "exemptHint": "Expression, as in security rules. Use it for support staff or internal networks.",
       "ignoreCase": "Ignore upper and lower case when comparing",
-      "actionHint": "Challenge shows the CAPTCHA page; a solved challenge lets the request continue.",
+      "actionHint": "Only Block protects records. Challenge shows a CAPTCHA page, and anyone who has solved a CAPTCHA gets through, even to records that belong to someone else.",
       "status": "Status code",
       "listeners": "Listeners",
       "backends": "Backends",

@@ -1461,7 +1461,7 @@ class _GenCtx:
                 body_ids.add(lid)
 
             # Business-logic rules that look for an identifier in the body.
-            if any(rule_covers(r, lid) for r in logic_body_rules):
+            if any(rule_covers(r, lid, bids) for r in logic_body_rules):
                 body_ids.add(lid)
 
             if resp_sec_by_listener.get(lid):

@@ -10,8 +10,8 @@ _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
 
 class LogicObjectRef(BaseModel):
-    """Where a request names an object. ``param`` is the query string or the
-    body, like PHP's ``$_REQUEST``."""
+    """Where a request names an object. ``param`` is the query string, the
+    body or a cookie, like PHP's ``$_REQUEST``."""
 
     source: Literal["path", "query", "form", "param", "cookie"]
     name: str = Field(min_length=1, max_length=128)
@@ -31,6 +31,9 @@ class LogicCondition(LogicObjectRef):
 
 
 class LogicRuleBase(BaseModel):
+    """``challenge`` lets anyone with a solved CAPTCHA through, so only
+    ``block`` protects the object."""
+
     name: str = Field(min_length=1, max_length=120)
     description: str | None = Field(default=None, max_length=1000)
     enabled: bool = True
