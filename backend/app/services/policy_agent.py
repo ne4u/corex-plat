@@ -30,6 +30,7 @@ from urllib.parse import quote
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings, valkey_connection_params
+from app.services.agent_governance import build_governance_section
 from app.services.policy_debug import resolve_debug_token
 
 settings = get_settings()
@@ -724,6 +725,8 @@ def _resp_transform(db: Session) -> dict[str, Any]:
 BUNDLE_SECRET_KEYS = frozenset(
     {
         "password",
+        "pat_hash",
+        "assertion_secret",
         "sentinel_password",
         "token",
         "signing_key",
@@ -809,6 +812,7 @@ def generate_bundle(db: Session, version: int | None = None) -> str:
         "xdp": _xdp(db),
         "verified_bots": _verified_bots(db),
         "leak_watch": leak_watch_section(db),
+        "governance": build_governance_section(db, "http"),
     }
     return json.dumps(bundle, indent=2, sort_keys=True)
 

@@ -28,4 +28,11 @@ def decode_access_token(token: str) -> dict | None:
     try:
         return jwt.decode(token, settings.SECRET_KEY, algorithms=["HS256"])
     except InvalidTokenError:
-        return None
+        pass
+    # The built-in AI chat acts for a user with a CoreX delegation token.
+    from ..services.agent_tokens import API_AUDIENCE, CHAT_ACTOR, verify_corex_token
+
+    claims = verify_corex_token(token, API_AUDIENCE)
+    if claims and claims.get("chat") is True and (claims.get("act") or {}).get("sub") == CHAT_ACTOR:
+        return claims
+    return None

@@ -83,6 +83,10 @@ pub struct BotOutcome {
     /// Unverified only because a lookup was still running when the budget
     /// ran out — the claim is not yet known to be false.
     pub pending: bool,
+    /// Web Bot Auth: the signature's `keyid` (RFC 7638 JWK thumbprint) and
+    /// the key-directory origin that verified it.
+    pub key_id: Option<String>,
+    pub signature_agent: Option<String>,
 }
 
 impl BotOutcome {
@@ -104,6 +108,7 @@ impl BotOutcome {
                 if self.verified() { "1" } else { "0" }.into(),
             ),
             ("bot_method".into(), method.into()),
+            ("bot_key_id".into(), self.key_id.clone().unwrap_or_default()),
         ]
     }
 }
@@ -567,6 +572,8 @@ impl BotVerifier {
             category: entry.category.clone(),
             method: None,
             pending: false,
+            key_id: None,
+            signature_agent: None,
         };
         let deadline = tokio::time::Instant::now() + budget;
         let mut pending = false;
@@ -591,12 +598,16 @@ impl BotVerifier {
             && req.headers.contains_key("signature-input")
         {
             match self.wba_verified(req, entry, deadline).await {
-                Check::Pass => {
+                (Check::Pass, signer) => {
                     out.method = Some(VerifyMethod::WebBotAuth);
+                    if let Some((key_id, origin)) = signer {
+                        out.key_id = key_id;
+                        out.signature_agent = Some(origin);
+                    }
                     return Some(out);
                 }
-                Check::Pending => pending = true,
-                Check::Fail => {}
+                (Check::Pending, _) => pending = true,
+                (Check::Fail, _) => {}
             }
         }
         out.pending = pending;
@@ -653,24 +664,26 @@ impl BotVerifier {
         req: &Request,
         entry: &BotEntry,
         deadline: tokio::time::Instant,
-    ) -> Check {
-        let origins: Vec<String> = {
+    ) -> (Check, Option<(Option<String>, String)>) {
+        let (origins, key_id): (Vec<String>, Option<String>) = {
             let Ok(verifier) = WebBotAuthVerifier::parse(&RequestMessage(req)) else {
-                return Check::Fail;
+                return (Check::Fail, None);
             };
+            let key_id = verifier.get_parsed_label().base.parameters.details.keyid.clone();
             let linked: Vec<String> = verifier
                 .get_signature_agents()
                 .iter()
                 .filter_map(link_origin)
                 .collect();
-            if linked.is_empty() {
+            let origins = if linked.is_empty() {
                 entry.signature_agents.clone()
             } else {
                 linked
                     .into_iter()
                     .filter(|o| entry.signature_agents.contains(o))
                     .collect()
-            }
+            };
+            (origins, key_id)
         };
         let mut pending = false;
         for origin in origins {
@@ -686,10 +699,10 @@ impl BotVerifier {
                 .and_then(|v| v.verify(&ring, None))
                 .is_ok();
             if verified {
-                return Check::Pass;
+                return (Check::Pass, Some((key_id, origin)));
             }
         }
-        if pending { Check::Pending } else { Check::Fail }
+        (if pending { Check::Pending } else { Check::Fail }, None)
     }
 
     /// Keyring for `origin`, waiting for a fetch if none is cached.
@@ -1194,6 +1207,9 @@ mod tests {
         assert_eq!(out.slug, "chatgpt-agent");
         assert_eq!(out.method, Some(VerifyMethod::WebBotAuth));
         assert_eq!(out.method_str(), "web_bot_auth");
+        assert_eq!(out.key_id.as_deref(), Some(KEY_ID));
+        assert_eq!(out.signature_agent.as_deref(), Some("https://chatgpt.com"));
+        assert!(out.verdict_vars().iter().any(|(k, v)| k == "bot_key_id" && v == KEY_ID));
     }
 
     #[tokio::test]

@@ -25,7 +25,8 @@
     "system": "Система",
     "mcpGateway": "Шлюз MCP",
     "riskScoring": "Risk Scoring",
-    "crowdsec": "CrowdSec"
+    "crowdsec": "CrowdSec",
+    "agentGovernance": "Управление агентами"
   },
   "unapplied": {
     "title": "Неприменённые изменения конфигурации",

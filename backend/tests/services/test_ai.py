@@ -131,7 +131,9 @@ def test_confirm_token_rejects_other_user():
 def test_confirm_token_expires(monkeypatch):
     token = _issue()
     real_time = time.time
-    monkeypatch.setattr(confirm.time, "time", lambda: real_time() + 100_000)
+    from app.services import signed_tokens
+
+    monkeypatch.setattr(signed_tokens.time, "time", lambda: real_time() + 100_000)
     with pytest.raises(confirm.ConfirmError, match="expired"):
         confirm.verify(token, user_id=7, username="alice")
 

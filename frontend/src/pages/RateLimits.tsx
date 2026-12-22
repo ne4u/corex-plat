@@ -173,6 +173,7 @@ export default function RateLimits() {
                 <select className="input" value={form.rate_key} onChange={e => setForm({ ...form, rate_key: e.target.value })}>
                   <option value="src">{t('pages:rateLimits.modal.rateKeySourceIp')}</option>
                   <option value="user_id">{t('pages:rateLimits.modal.rateKeyUserId')}</option>
+                  <option value="principal">{t('pages:rateLimits.modal.rateKeyPrincipal')}</option>
                   <option value="header">{t('pages:rateLimits.modal.rateKeyHeader')}</option>
                   <option value="path">{t('pages:rateLimits.modal.rateKeyPath')}</option>
                   {asnDbAvailable && <option value="asn">{t('pages:rateLimits.modal.rateKeyAsn')}</option>}

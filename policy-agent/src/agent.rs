@@ -74,6 +74,7 @@ pub fn check_bundle(bundle: &PolicyBundle) -> anyhow::Result<BundleCheck> {
     }
     let waf = Waf::load_strict(bundle)?;
     let leak = crate::modules::leak_watch::LeakWatch::load(&bundle.leak_watch)?;
+    crate::modules::governance::CompiledGovernance::load(bundle)?;
     Ok(BundleCheck {
         version: bundle.version as i64,
         security_rules: bundle.security_rules.iter().filter(|r| r.enabled).count(),
@@ -86,6 +87,7 @@ pub fn check_bundle(bundle: &PolicyBundle) -> anyhow::Result<BundleCheck> {
 use crate::modules::bans::BanTables;
 use crate::modules::crowdsec::CrowdsecEngine;
 use crate::modules::events::{Action as EvAction, EventLog};
+use crate::modules::governance::RateWho;
 use crate::modules::geoip::GeoIp;
 use crate::modules::lists::Lists;
 use crate::modules::page_protect::{PageProtect, PageProtectState};
@@ -244,6 +246,9 @@ pub struct PolicyAgent {
     /// Verified-bot rDNS + Web Bot Auth key-directory caches — agent-owned
     /// so reloads keep them warm.
     pub bot_verifier: Arc<crate::modules::verified_bots::BotVerifier>,
+    /// Agent-governance auth caches, WBA key rings and in-flight budget
+    /// reservations — agent-owned so reloads keep them.
+    pub governance: Arc<crate::modules::governance::GovRuntime>,
     /// API discovery aggregate — agent-owned so reloads keep the inventory.
     pub discovery_core: Arc<crate::modules::armor::discovery::DiscoveryCore>,
     /// Live CONTROL channels — one per engine conn (several workers).
@@ -284,6 +289,11 @@ pub(crate) struct RuntimeBundle {
     pub(crate) rate_limits: Vec<RuntimeRateLimit>,
     pub(crate) shared: Option<SharedState>,
     pub(crate) has_waf_bypass_rules: bool,
+    /// HTTP-plane agent policies compiled from `governance`.
+    pub(crate) gov: crate::modules::governance::CompiledGovernance,
+    /// Valkey for governance state (revocation, nonces, approvals,
+    /// budgets): the shared-state client or the feature client.
+    pub(crate) valkey: Option<Arc<crate::modules::state::ValkeyClient>>,
 }
 
 pub(crate) struct RuntimeRateLimit {
@@ -360,7 +370,11 @@ impl PolicyAgent {
         let jwks = crate::modules::armor::new_jwks_cache();
         let discovery_core = crate::modules::armor::discovery::new_core();
         let bot_verifier = Arc::new(crate::modules::verified_bots::BotVerifier::from_env());
+        let governance = Arc::new(crate::modules::governance::GovRuntime::default());
+        governance.reconfigure(&bundle.governance);
         let rt = Arc::new(RuntimeBundle {
+            gov: crate::modules::governance::CompiledGovernance::load(&bundle)?,
+            valkey: feature_valkey.clone(),
             bots: crate::modules::verified_bots::CompiledBots::load(&bundle.verified_bots),
             leak_watch: crate::modules::leak_watch::LeakWatch::load(&bundle.leak_watch)?,
             waf: Waf::load(&bundle)?,
@@ -404,6 +418,7 @@ impl PolicyAgent {
             crowdsec,
             jwks,
             bot_verifier,
+            governance,
             discovery_core,
             pushers,
             health,
@@ -742,6 +757,8 @@ impl PolicyAgent {
             crate::modules::state::ValkeyClient::feature_client_from_state_cfg(&bundle.state_store)
         });
         let rt = Arc::new(RuntimeBundle {
+            gov: crate::modules::governance::CompiledGovernance::load(&bundle)?,
+            valkey: feature_valkey.clone(),
             bots: crate::modules::verified_bots::CompiledBots::load(&bundle.verified_bots),
             leak_watch,
             waf: Waf::load_reusing(&bundle, Some(&previous.waf))?,
@@ -772,6 +789,7 @@ impl PolicyAgent {
             raw: Arc::new(bundle),
         });
         self.crowdsec.reconfigure(&rt.raw.crowdsec);
+        self.governance.reconfigure(&rt.raw.governance);
         rt.armor.spawn_jwks_warmup();
         self.bot_verifier.spawn_warmup(&rt.bots);
         drop(previous);
@@ -951,6 +969,7 @@ impl PolicyAgent {
         req: &Request,
         rt: &RuntimeBundle,
         armor: Option<&ArmorData>,
+        who: &RateWho,
     ) -> String {
         let src_fallback = || {
             crate::modules::rules::src_ip(req)
@@ -966,10 +985,17 @@ impl PolicyAgent {
             }
         };
         match cfg.rate_key.as_str() {
-            "user_id" => req_header(req, cfg.rate_header.as_deref().unwrap_or("X-User-ID"))
-                .filter(|v| !v.is_empty())
-                .map(|v| format!("h:{v}"))
+            "principal" => who
+                .principal
+                .clone()
                 .unwrap_or_else(ip_fallback),
+            "user_id" => verified_user_key(
+                req,
+                cfg.rate_header.as_deref().unwrap_or("X-User-ID"),
+                armor,
+                who,
+            )
+            .unwrap_or_else(ip_fallback),
             "header" => {
                 let header_name = cfg.rate_header.as_deref().unwrap_or("X-API-Key");
                 // Prefer validated armor identity; otherwise hash so fake keys
@@ -1039,6 +1065,7 @@ impl PolicyAgent {
         req: &Request,
         rt: &RuntimeBundle,
         armor: Option<&ArmorData>,
+        who: &RateWho,
     ) -> String {
         let src_fallback = || {
             crate::modules::rules::src_ip(req)
@@ -1054,9 +1081,8 @@ impl PolicyAgent {
             }
         };
         match key {
-            "user_id" => req_header(req, header.unwrap_or("X-User-ID"))
-                .filter(|v| !v.is_empty())
-                .map(|v| format!("h:{v}"))
+            "principal" => who.principal.clone().unwrap_or_else(ip_fallback),
+            "user_id" => verified_user_key(req, header.unwrap_or("X-User-ID"), armor, who)
                 .unwrap_or_else(ip_fallback),
             "header" => {
                 let header_name = header.unwrap_or("X-API-Key");
@@ -1256,6 +1282,9 @@ impl AgentHandler for PolicyAgent {
             // Async response taps (`xngin_response async`) cannot block or
             // rewrite responses; skip CRS phases 3+4 replay and transforms.
             if req.async_mode {
+                self.governance
+                    .settle(self.snapshot().valkey.as_deref(), req, &uid)
+                    .await;
                 return Verdict::allow();
             }
             let mut v = self.handle_response(req).await;
@@ -1588,6 +1617,51 @@ impl PolicyAgent {
             None
         };
 
+        // 1.5b agent governance — opt-in per backend/listener. Authenticates
+        //    the agent (Bearer / Web Bot Auth), then scope → agent policies
+        //    → approval → budget through the shared corex-identity gate.
+        //    A client-sent X-Corex-Principal never reaches upstream.
+        if rt.raw.governance.enabled
+            && !strip_headers
+                .iter()
+                .any(|h| h.eq_ignore_ascii_case(corex_identity::assertion::HEADER))
+        {
+            strip_headers.push(corex_identity::assertion::HEADER.to_string());
+        }
+        let gov = {
+            use crate::modules::governance::Stage;
+            let uid = self.events.uids.for_request(req);
+            match self
+                .governance
+                .stage(
+                    &rt.raw,
+                    &rt.gov,
+                    rt.valkey.as_ref(),
+                    &self.jwks,
+                    &rt.lists,
+                    &rt.geoip,
+                    armor_data.as_ref(),
+                    &self.events,
+                    req,
+                    listener,
+                    &uid,
+                )
+                .await
+            {
+                Stage::Off => None,
+                Stage::Deny(mut v) => {
+                    apply_claim_headers(&mut v, &[], &strip_headers);
+                    return v;
+                }
+                Stage::Pass(p) => Some(p),
+            }
+        };
+        if let Some(g) = &gov {
+            claim_headers.extend(g.set_headers.iter().cloned());
+            skip_ratelimit |= g.skip_ratelimit;
+        }
+        let rate_who = gov.as_ref().map(|g| g.who()).unwrap_or_default();
+
         // 1.55 CrowdSec signal — LAPI/CTI lookup before risk + security rules.
         let crowdsec_hit = src_ip(req).map(|ip| self.crowdsec.lookup(ip));
 
@@ -1605,6 +1679,7 @@ impl PolicyAgent {
             beacon_trusted,
             crowdsec: crowdsec_hit.as_ref(),
             bot: bot_outcome.as_ref(),
+            gov: gov.as_ref().map(|g| &g.fields),
         };
         let risk_outcome = if rt.risk.enabled() {
             Some(rt.risk.compute(req, &ctx, &rt.raw.risk, listener))
@@ -1624,6 +1699,9 @@ impl PolicyAgent {
             }
             if let Some(b) = &bot_outcome {
                 v.vars.extend(b.verdict_vars());
+            }
+            if let Some(g) = &gov {
+                v.vars.extend(g.vars.iter().cloned());
             }
             // req_fp → `$xngin_req_fp` log field. Emitted at request
             // phase — the fingerprint carries no response data, so the
@@ -1750,7 +1828,7 @@ impl PolicyAgent {
                 if !rl_in_scope(cfg, listener, req) {
                     continue;
                 }
-                let key = Self::rate_key(cfg, req, &rt, armor_data.as_ref());
+                let key = Self::rate_key(cfg, req, &rt, armor_data.as_ref(), &rate_who);
                 if key.is_empty() {
                     continue;
                 }
@@ -1969,14 +2047,14 @@ impl PolicyAgent {
                            "rule_id": rules.split(',').next().unwrap_or(""),
                            "matched_rules": rules}),
                 );
-                self.count_waf_deny(req, &rt, listener, armor_data.as_ref())
+                self.count_waf_deny(req, &rt, listener, armor_data.as_ref(), &rate_who)
                     .await;
                 return attach_risk(v);
             }
             // WAF allowed — but a waf-type rate limit may still deny
             // (its counter only trips on past denies).
             if let Some(v) = self
-                .check_waf_rate_limits(req, &rt, listener, armor_data.as_ref())
+                .check_waf_rate_limits(req, &rt, listener, armor_data.as_ref(), &rate_who)
                 .await
             {
                 return attach_risk(v);
@@ -2006,12 +2084,13 @@ impl PolicyAgent {
         rt: &RuntimeBundle,
         listener: Option<i64>,
         armor: Option<&ArmorData>,
+        who: &RateWho,
     ) {
         for cfg in &rt.raw.rate_limits {
             if cfg.limit_type != crate::config::LimitType::Waf || !rl_in_scope(cfg, listener, req) {
                 continue;
             }
-            let key = Self::rate_key(cfg, req, rt, armor);
+            let key = Self::rate_key(cfg, req, rt, armor, who);
             self.rate_hit_event(
                 rt,
                 Ns::WafEvents,
@@ -2037,7 +2116,7 @@ impl PolicyAgent {
                 .get(&profile)
                 .and_then(|p| p.rate_limit.as_ref())
             {
-                let key = Self::waf_rate_key(&wr.key, wr.header.as_deref(), req, rt, armor);
+                let key = Self::waf_rate_key(&wr.key, wr.header.as_deref(), req, rt, armor, who);
                 self.rate_hit_event(
                     rt,
                     Ns::WafEvents,
@@ -2064,12 +2143,13 @@ impl PolicyAgent {
         rt: &RuntimeBundle,
         listener: Option<i64>,
         armor: Option<&ArmorData>,
+        who: &RateWho,
     ) -> Option<Verdict> {
         for cfg in &rt.raw.rate_limits {
             if cfg.limit_type != crate::config::LimitType::Waf || !rl_in_scope(cfg, listener, req) {
                 continue;
             }
-            let key = Self::rate_key(cfg, req, rt, armor);
+            let key = Self::rate_key(cfg, req, rt, armor, who);
             if key.is_empty() {
                 continue;
             }
@@ -2128,7 +2208,7 @@ impl PolicyAgent {
                 .get(&profile)
                 .and_then(|p| p.rate_limit.as_ref())
             {
-                let key = Self::waf_rate_key(&wr.key, wr.header.as_deref(), req, rt, armor);
+                let key = Self::waf_rate_key(&wr.key, wr.header.as_deref(), req, rt, armor, who);
                 if !key.is_empty() {
                     let ban_key = format!("waf_rlb:{profile}:{key}");
                     let banned = self.bans.is_banned_key(&ban_key);
@@ -2255,6 +2335,9 @@ impl PolicyAgent {
         let rt = self.snapshot();
         let bundle = &rt.raw;
         let listener = Self::listener_id(req);
+        let uid = self.events.uids.for_request(req);
+        let resp_who = self.governance.response_who(&uid);
+        self.governance.settle(rt.valkey.as_deref(), req, &uid).await;
 
         // Feed response_code rate-limit counters — http-after-response
         // sc-inc-gpc0(3) parity: count matching upstream statuses so
@@ -2268,7 +2351,7 @@ impl PolicyAgent {
                     continue;
                 }
                 if status == u32::from(cfg.match_status_code.unwrap_or(404)) {
-                    let key = Self::rate_key(cfg, req, &rt, None);
+                    let key = Self::rate_key(cfg, req, &rt, None, &resp_who);
                     self.rate_hit_event(
                         &rt,
                         Ns::RespCode,
@@ -2315,6 +2398,7 @@ impl PolicyAgent {
             beacon_trusted,
             crowdsec: crowdsec_hit.as_ref(),
             bot: bot_outcome.as_ref(),
+            gov: None,
         };
         if let Some((rule, hit)) =
             RuleEngine::evaluate_response_compiled(&rt.rules, listener, req, &ctx)
@@ -2431,6 +2515,36 @@ fn var_of<'a>(req: &'a Request, name: &str) -> Option<&'a str> {
         }
     }
     None
+}
+
+/// `user_id` rate key from a verified identity only: the governance
+/// principal's root subject, then the API Armor claim header it set from a
+/// validated credential. A client-sent header counts only when nothing on
+/// this request strips it (a trusted upstream proxy owns it).
+fn verified_user_key(
+    req: &Request,
+    header: &str,
+    armor: Option<&ArmorData>,
+    who: &RateWho,
+) -> Option<String> {
+    if let Some(u) = who.user.as_deref().filter(|u| !u.is_empty()) {
+        return Some(format!("u:{u}"));
+    }
+    if let Some(a) = armor {
+        if let Some((_, v)) = a
+            .claim_headers
+            .iter()
+            .find(|(k, v)| k.eq_ignore_ascii_case(header) && !v.is_empty())
+        {
+            return Some(format!("h:{v}"));
+        }
+        if a.strip_headers.iter().any(|h| h.eq_ignore_ascii_case(header)) {
+            return None;
+        }
+    }
+    req_header(req, header)
+        .filter(|v| !v.is_empty())
+        .map(|v| format!("h:{v}"))
 }
 
 /// Header lookup that stays correct on `http-response` NOTIFYs —
@@ -3095,9 +3209,103 @@ mod tests {
         };
         let rt = agent.snapshot();
         assert_eq!(
-            PolicyAgent::rate_key(&cfg, &req, &rt, None),
+            PolicyAgent::rate_key(&cfg, &req, &rt, None, &RateWho::default()),
             format!("ja4t:{fp}")
         );
+    }
+
+    fn governed_bundle() -> (PolicyBundle, String) {
+        let token = "mcp_00ffee11.agent-secret".to_string();
+        let hash = bcrypt::hash(&token, 4).unwrap();
+        let bundle: PolicyBundle = serde_json::from_value(json!({
+            "governance": {
+                "enabled": true,
+                "teams": [{"id": 1, "slug": "payments"}],
+                "identities": [{"id": 9, "team_id": 1, "name": "bot", "kind": "pat",
+                                "pat_prefix": "mcp_00ffee11", "pat_hash": hash,
+                                "scopes": ["billing:*"]}],
+                "bindings": [{"id": 1, "scope": "billing:read", "target_kind": "http",
+                              "path_pattern": "/v1/**"}],
+                "http": {"governed_listener_ids": [3]},
+                "assertion_secret": "s"
+            },
+            "security_rules": [{"name": "deny-bot", "enabled": true, "action": "block",
+                "expression_ast": {"type": "compare", "field": "principal.id", "op": "=", "value": 9}}]
+        }))
+        .unwrap();
+        (bundle, token)
+    }
+
+    fn governed_request(token: &str, uri: &str) -> Request {
+        let mut req = http_request();
+        req.fields.insert("uri".into(), Value::Str(uri.into()));
+        req.fields.insert(
+            "vars".into(),
+            Value::Kvl(vec![("listener_id".into(), Value::Str("3".into()))]),
+        );
+        req.headers
+            .insert("authorization".into(), vec![format!("Bearer {token}")]);
+        req.headers
+            .insert("x-corex-principal".into(), vec!["forged".into()]);
+        req
+    }
+
+    #[tokio::test]
+    async fn governed_request_carries_principal_into_rules_and_headers() {
+        let (mut bundle, token) = governed_bundle();
+        bundle.security_rules.clear();
+        let agent = PolicyAgent::new(bundle, None).unwrap();
+        let v = agent.handle(&governed_request(&token, "/v1/invoices")).await;
+        assert_eq!(v.action, "allow");
+        assert!(v.unset_headers.iter().any(|h| h == "x-corex-principal"));
+        let (_, tok) = v
+            .set_headers
+            .iter()
+            .find(|(k, _)| k == "x-corex-principal")
+            .expect("assertion header");
+        assert_eq!(corex_identity::assertion::verify("s", tok).unwrap()["cx_iid"], 9);
+        assert!(v.vars.iter().any(|(k, val)| k == "principal_id" && val == "9"));
+        assert!(v.vars.iter().any(|(k, val)| k == "gov_scope" && val == "billing:read"));
+
+        let (bundle, token) = governed_bundle();
+        let agent = PolicyAgent::new(bundle, None).unwrap();
+        let v = agent.handle(&governed_request(&token, "/v1/invoices")).await;
+        assert_eq!(v.action, "deny", "principal.id rule fires");
+
+        let v = agent.handle(&governed_request("mcp_00ffee11.wrong", "/v1/x")).await;
+        assert_eq!(v.status, Some(401));
+    }
+
+    #[tokio::test]
+    async fn principal_and_user_id_rate_keys_use_verified_identity() {
+        let agent = PolicyAgent::new(PolicyBundle::default(), None).unwrap();
+        let rt = agent.snapshot();
+        let mut req = http_request();
+        req.headers.insert("x-user-id".into(), vec!["victim".into()]);
+        let who = RateWho { principal: Some("p:9".into()), user: Some("alice".into()) };
+        let cfg = |k: &str| RateLimitCfg { rate_key: k.into(), ..Default::default() };
+        assert_eq!(PolicyAgent::rate_key(&cfg("principal"), &req, &rt, None, &who), "p:9");
+        assert_eq!(PolicyAgent::rate_key(&cfg("user_id"), &req, &rt, None, &who), "u:alice");
+        let anon = RateWho::default();
+        assert_eq!(
+            PolicyAgent::rate_key(&cfg("principal"), &req, &rt, None, &anon),
+            "ip:192.0.2.1"
+        );
+        // Armor strips X-User-ID (claim header) and auth failed: the
+        // client-sent value must not become the key.
+        let mut armor = ArmorData::fp_only(crate::modules::armor::fingerprint::compute(&req, false));
+        armor.strip_headers = vec!["X-User-ID".into()];
+        assert_eq!(
+            PolicyAgent::rate_key(&cfg("user_id"), &req, &rt, Some(&armor), &anon),
+            "ip:192.0.2.1"
+        );
+        armor.claim_headers = vec![("X-User-ID".into(), "bob".into())];
+        assert_eq!(
+            PolicyAgent::rate_key(&cfg("user_id"), &req, &rt, Some(&armor), &anon),
+            "h:bob"
+        );
+        // No armor on this request: legacy trusted-proxy header.
+        assert_eq!(PolicyAgent::rate_key(&cfg("user_id"), &req, &rt, None, &anon), "h:victim");
     }
 
     #[tokio::test]

@@ -1,0 +1,32 @@
+[package]
+name = "corex-identity"
+description = "Agent identity, delegation, scope, approval and budget primitives shared by the MCP gateway and the policy agent"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+corex-jwks = { path = "../corex-jwks" }
+corex-ssrf = { path = "../corex-ssrf" }
+base64 = "0.23"
+bcrypt = "0.19"
+hmac = "0.13"
+jsonwebtoken = { version = "12", default-features = false }
+parking_lot = "0.13"
+rand = "0.10"
+redis = { version = "1", default-features = false, features = ["tokio-comp", "script"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+time = { version = "0.3", features = ["formatting", "parsing"] }
+tokio = { version = "1", features = ["rt", "sync", "time"] }
+tracing = "0.1"
+web-bot-auth = "=0.9.0"
+
+[dev-dependencies]
+corex-jwks = { path = "../corex-jwks", features = ["test-util"] }
+jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs", "use_pem"] }
+time = { version = "0.3", features = ["macros"] }
+tokio = { version = "1", features = ["rt", "sync", "time", "macros", "rt-multi-thread"] }

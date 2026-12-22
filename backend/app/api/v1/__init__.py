@@ -1,5 +1,6 @@
 from fastapi import APIRouter
 
+from .agents import router as agents_router
 from .ai import router as ai_router
 from .api_armor import router as api_armor_router
 from .api_armor_discovery import router as api_armor_discovery_router
@@ -41,6 +42,7 @@ from .xdp import router as xdp_router
 def build_v1_router() -> APIRouter:
     """Assemble the /api/v1 router from all domain routers."""
     router = APIRouter()
+    router.include_router(agents_router)
     router.include_router(ai_router)
     router.include_router(api_armor_router)
     router.include_router(api_armor_discovery_router)

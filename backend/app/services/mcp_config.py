@@ -40,6 +40,7 @@ from ..models.security import (
     NetworkList,
     PatternList,
 )
+from ..services.agent_governance import build_governance_section, identity_record, mcp_team_policies, redact_section
 from ..services.mcp_regex import validate_rust_compatible_regex
 from ..services.mcp_secrets import _get_fernet, decrypt_secret, has_secrets_key
 from ..services.settings import get_setting
@@ -96,6 +97,8 @@ def _redact_bundle(bundle: dict) -> dict:
         if isinstance(env_vars, dict):
             for k, v in env_vars.items():
                 env_vars[k] = _mask_secret(v)
+    if isinstance(bundle.get("governance"), dict):
+        bundle["governance"] = redact_section(bundle["governance"])
     return bundle
 
 
@@ -204,29 +207,13 @@ def _build_server_dict(server: McpServer, replicas: list[McpServerReplica]) -> d
         "oauth_token_expires_at": _serialize_datetime(server.oauth_token_expires_at),
         "oauth_auth_server_metadata_url": server.oauth_auth_server_metadata_url,
         "oauth_protected_resource_metadata_url": server.oauth_protected_resource_metadata_url,
+        "identity_propagation": server.identity_propagation or "none",
     }
 
 
 def _build_identity_dict(identity: McpIdentity) -> dict:
     """Build an identity dict for the config bundle."""
-    return {
-        "id": identity.id,
-        "team_id": identity.team_id,
-        "name": identity.name,
-        "description": identity.description,
-        "subject": identity.subject,
-        "kind": identity.kind,
-        "pat_hash": identity.pat_hash,
-        "pat_prefix": identity.pat_prefix,
-        "jwt_issuer": identity.jwt_issuer,
-        "jwt_audience": identity.jwt_audience,
-        "jwt_jwks_url": identity.jwt_jwks_url,
-        "enabled": identity.enabled,
-        "expires_at": _serialize_datetime(identity.expires_at),
-        "idp_source": identity.idp_source,
-        "idp_external_id": identity.idp_external_id,
-        "idp_user_info": identity.idp_user_info,
-    }
+    return identity_record(identity)
 
 
 def _build_policy_dict(policy: McpPolicy) -> dict:
@@ -240,6 +227,7 @@ def _build_policy_dict(policy: McpPolicy) -> dict:
         "expression": policy.expression,
         "expression_ast": policy.expression_ast,
         "action": policy.action,
+        "applies_to": policy.applies_to or "mcp",
         "log": policy.log,
         "no_log": policy.no_log,
     }
@@ -339,7 +327,7 @@ def build_config_bundle(db: Session) -> dict:
     servers = db.query(McpServer).filter(McpServer.enabled == True).order_by(McpServer.id).all()  # noqa: E712
     identities = db.query(McpIdentity).filter(McpIdentity.enabled == True).order_by(McpIdentity.id).all()  # noqa: E712
     teams = db.query(Team).order_by(Team.id).all()
-    policies = db.query(McpPolicy).filter(McpPolicy.enabled == True).order_by(McpPolicy.id).all()  # noqa: E712
+    policies = mcp_team_policies(db)
     dlp_rules = db.query(McpDlpRule).filter(McpDlpRule.enabled == True).order_by(McpDlpRule.id).all()  # noqa: E712
     guardrails = db.query(McpGuardrail).filter(McpGuardrail.enabled == True).order_by(McpGuardrail.id).all()  # noqa: E712
     skills = db.query(McpSkill).filter(McpSkill.enabled == True).order_by(McpSkill.id).all()  # noqa: E712
@@ -409,6 +397,7 @@ def build_config_bundle(db: Session) -> dict:
         "catalog_refresh_seconds": settings.MCP_CATALOG_REFRESH_SECONDS,
         "team_rpm_overrides": _build_team_rpm_overrides(db, teams),
         "security_lists": _build_security_lists(db),
+        "governance": build_governance_section(db, "mcp"),
     }
 
     return bundle

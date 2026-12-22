@@ -1,6 +1,7 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { Network, Server, KeyRound, Shield, Eye, AlertTriangle, FileText, Activity, Store, Users, Settings, ScrollText, LayoutDashboard } from 'lucide-react'
+import { ArrowRight, UserCog, Network, Server, KeyRound, Shield, Eye, AlertTriangle, FileText, Activity, Store, Users, Settings, ScrollText, LayoutDashboard } from 'lucide-react'
 import { Tabs } from '../components/ui'
 import McpDashboardTab from '../components/mcp/McpDashboardTab'
 import McpTrafficTab from '../components/McpTrafficTab'
@@ -14,6 +15,7 @@ import McpMarketplaceTab from '../components/mcp/McpMarketplaceTab'
 import McpTeamsTab from '../components/mcp/McpTeamsTab'
 import McpSettingsTab from '../components/mcp/McpSettingsTab'
 import McpEventsTab from '../components/mcp/McpEventsTab'
+import { settings } from '../services/api'
 
 type Tab = 'dashboard' | 'teams' | 'servers' | 'marketplace' | 'identities' | 'policies' | 'dlp' | 'guardrails' | 'skills' | 'traffic' | 'events' | 'settings'
 
@@ -32,9 +34,29 @@ const TABS: { key: Tab; labelKey: string; icon: typeof Server }[] = [
   { key: 'settings', labelKey: 'pages:mcpGateway.tabs.settings', icon: Settings },
 ]
 
+function GovernanceLink({ tab }: { tab: 'identities' | 'policies' }) {
+  const { t } = useTranslation(['pages'])
+  return (
+    <div className="rounded-lg border border-border bg-card p-6 space-y-3">
+      <p className="font-medium flex items-center gap-2"><UserCog className="h-5 w-5 text-primary" /> {t(`pages:mcpGateway.governanceLink.${tab}Title`)}</p>
+      <p className="text-sm text-muted-foreground">{t('pages:mcpGateway.governanceLink.description')}</p>
+      <Link className="btn-primary inline-flex items-center gap-1 text-sm" to={`/agent-governance?tab=${tab}`}>
+        {t('pages:mcpGateway.governanceLink.open')} <ArrowRight className="h-4 w-4" />
+      </Link>
+    </div>
+  )
+}
+
 export default function McpGateway() {
   const { t } = useTranslation(['pages', 'common'])
   const [tab, setTab] = useState<Tab>('dashboard')
+  const [governance, setGovernance] = useState(false)
+
+  useEffect(() => {
+    settings.get('agent_governance_enabled')
+      .then(r => setGovernance((r.data.value || 'false').toLowerCase() === 'true'))
+      .catch(() => setGovernance(false))
+  }, [])
 
   return (
     <div className="space-y-6">
@@ -55,8 +77,8 @@ export default function McpGateway() {
       {tab === 'teams' && <McpTeamsTab />}
       {tab === 'servers' && <McpServersTab />}
       {tab === 'marketplace' && <McpMarketplaceTab />}
-      {tab === 'identities' && <McpIdentitiesTab />}
-      {tab === 'policies' && <McpPoliciesTab />}
+      {tab === 'identities' && (governance ? <GovernanceLink tab="identities" /> : <McpIdentitiesTab />)}
+      {tab === 'policies' && (governance ? <GovernanceLink tab="policies" /> : <McpPoliciesTab />)}
       {tab === 'dlp' && <McpDlpRulesTab />}
       {tab === 'guardrails' && <McpGuardrailsTab />}
       {tab === 'skills' && <McpSkillsTab />}

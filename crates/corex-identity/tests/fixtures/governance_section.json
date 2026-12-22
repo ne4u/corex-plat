@@ -1,0 +1,42 @@
+{
+  "version": "0123456789abcdef",
+  "enabled": true,
+  "teams": [{"id": 1, "slug": "payments"}],
+  "jwt_issuer": "https://idp.example/",
+  "jwt_audience": "corex",
+  "jwt_jwks_url": "https://idp.example/.well-known/jwks.json",
+  "issuer": {
+    "iss": "urn:corex:agents",
+    "audience": "corex-agents",
+    "jwks": {"keys": [{"kty": "EC", "crv": "P-256", "x": "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU", "y": "x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0", "alg": "ES256", "use": "sig", "kid": "cx-1"}]}
+  },
+  "scopes": [{"id": 1, "team_id": 1, "name": "billing:write"}],
+  "bindings": [
+    {"id": 1, "team_id": 1, "scope": "billing:write", "target_kind": "http", "backend_id": 4, "methods": ["POST"],
+     "path_pattern": "/v1/invoices/**", "mcp_server": null, "tool_glob": null, "resource_glob": null,
+     "prompt_glob": null, "requires_approval": true, "cost_units": 1}
+  ],
+  "budgets": [
+    {"id": 1, "slug": "llm_tokens", "team_id": 1, "identity_id": null, "applies_to": "both", "scope": "llm:*",
+     "metric": "tokens", "window": "day", "limit": 100000, "per": "identity", "on_exceed": "block",
+     "reserve_estimate": 500, "usage_header": "X-Usage-Tokens", "usage_path": "usage.total_tokens",
+     "fail_open": false, "enabled": true}
+  ],
+  "http": {"governed_backend_ids": [4], "governed_listener_ids": [], "wba_pending_fail_closed": true,
+           "propagate_principal": true, "anonymous": "deny"},
+  "approval": {"ttl_secs": 900, "uses": 1},
+  "identities": [
+    {"id": 1, "team_id": 1, "name": "billing-bot", "description": null, "subject": "billing-bot", "kind": "pat",
+     "pat_hash": null, "pat_prefix": "mcp_ab12cd34", "jwt_issuer": null, "jwt_audience": null, "jwt_jwks_url": null,
+     "wba_signature_agent": null, "wba_key_thumbprints": [], "wba_jwks": null, "scopes": ["billing:*"],
+     "max_delegation_depth": 1, "enabled": true, "expires_at": "2030-01-01T00:00:00+00:00", "idp_source": "manual",
+     "idp_external_id": null, "idp_user_info": null}
+  ],
+  "policies": [
+    {"id": 1, "team_id": null, "name": "no-deletes-at-night", "enabled": true, "priority": 0,
+     "expression": "http.request.method eq \"DELETE\"", "expression_ast": null, "action": "require_approval",
+     "applies_to": "both", "log": true}
+  ],
+  "policies_use_budget": false,
+  "assertion_secret": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+}

@@ -17,6 +17,11 @@ interface McpIdentity {
   jwt_issuer: string | null
   jwt_audience: string | null
   jwt_jwks_url: string | null
+  wba_signature_agent: string | null
+  wba_key_thumbprints: string[]
+  wba_jwks: Record<string, unknown> | null
+  scopes: string[]
+  max_delegation_depth: number
   enabled: boolean
   expires_at: string | null
   idp_source: string
@@ -31,7 +36,10 @@ interface Team { id: number; name: string; slug: string }
 const emptyForm = {
   team_id: 0, name: '', description: '', subject: '', kind: 'pat',
   jwt_issuer: '', jwt_audience: '', jwt_jwks_url: '', enabled: true, expires_at: '',
+  wba_signature_agent: '', wba_key_thumbprints: '', wba_jwks: '', scopes: '', max_delegation_depth: 0,
 }
+
+const splitList = (v: string) => v.split(/[\s,]+/).map(x => x.trim()).filter(Boolean)
 
 export default function McpIdentitiesTab() {
   const { t } = useTranslation(['pages', 'common'])
@@ -83,6 +91,11 @@ export default function McpIdentitiesTab() {
       jwt_issuer: i.jwt_issuer || '', jwt_audience: i.jwt_audience || '',
       jwt_jwks_url: i.jwt_jwks_url || '', enabled: i.enabled,
       expires_at: i.expires_at ? i.expires_at.slice(0, 19) : '',
+      wba_signature_agent: i.wba_signature_agent || '',
+      wba_key_thumbprints: (i.wba_key_thumbprints || []).join('\n'),
+      wba_jwks: i.wba_jwks ? JSON.stringify(i.wba_jwks, null, 2) : '',
+      scopes: (i.scopes || []).join(' '),
+      max_delegation_depth: i.max_delegation_depth || 0,
     })
     setError('')
     setModalOpen(true)
@@ -99,6 +112,26 @@ export default function McpIdentitiesTab() {
       if (!data.jwt_audience) data.jwt_audience = null
       if (!data.jwt_jwks_url) data.jwt_jwks_url = null
       if (!data.expires_at) data.expires_at = null
+      data.scopes = splitList(form.scopes)
+      if (form.kind === 'wba') {
+        data.wba_signature_agent = form.wba_signature_agent || null
+        data.wba_key_thumbprints = splitList(form.wba_key_thumbprints)
+        if (form.wba_jwks.trim()) {
+          try {
+            data.wba_jwks = JSON.parse(form.wba_jwks)
+          } catch {
+            setError(t('pages:agentGovernance.identities.wbaJwksInvalid'))
+            setSaving(false)
+            return
+          }
+        } else {
+          data.wba_jwks = null
+        }
+      } else {
+        delete data.wba_signature_agent
+        delete data.wba_key_thumbprints
+        delete data.wba_jwks
+      }
       if (editing) {
         await mcp.identities.update(editing.id, data)
       } else {
@@ -222,9 +255,19 @@ export default function McpIdentitiesTab() {
                       <Badge variant={i.enabled ? 'success' : 'default'} size="sm">{i.enabled ? t('pages:mcpGateway.identities.enabled') : t('pages:mcpGateway.identities.disabled')}</Badge>
                       <Badge variant="info" size="sm">{i.kind.toUpperCase()}</Badge>
                       {i.idp_source !== 'manual' && <Badge variant="warning" size="sm">{i.idp_source}</Badge>}
+                      {i.max_delegation_depth > 0 && <Badge variant="default" size="sm">{t('pages:agentGovernance.identities.delegates', { depth: i.max_delegation_depth })}</Badge>}
                     </div>
+                    {(i.scopes || []).length > 0 && (
+                      <div className="flex flex-wrap gap-1 mt-1">
+                        {i.scopes.map(sc => <code key={sc} className="text-[11px] rounded bg-muted px-1.5 py-0.5">{sc}</code>)}
+                      </div>
+                    )}
                     <div className="text-xs text-muted-foreground">
-                      {i.kind === 'pat' && i.pat_prefix ? t('pages:mcpGateway.identities.patPrefix', { prefix: i.pat_prefix }) : i.subject || t('pages:mcpGateway.identities.noSubject')}
+                      {i.kind === 'pat' && i.pat_prefix
+                        ? t('pages:mcpGateway.identities.patPrefix', { prefix: i.pat_prefix })
+                        : i.kind === 'wba'
+                          ? i.wba_signature_agent || t('pages:agentGovernance.identities.wbaKeys', { count: (i.wba_key_thumbprints || []).length })
+                          : i.subject || t('pages:mcpGateway.identities.noSubject')}
                       {i.last_used_at && ` · ${t('pages:mcpGateway.identities.lastUsed', { date: formatDateTime(i.last_used_at) })}`}
                       {i.expires_at && ` · ${t('pages:mcpGateway.identities.expires', { date: formatDateTime(i.expires_at) })}`}
                     </div>
@@ -295,6 +338,7 @@ export default function McpIdentitiesTab() {
               <select className="input w-full" value={form.kind} onChange={e => setForm({ ...form, kind: e.target.value })}>
                 <option value="pat">PAT</option>
                 <option value="jwt">JWT</option>
+                <option value="wba">{t('pages:agentGovernance.identities.kindWba')}</option>
               </select>
             </div>
             <div>
@@ -302,6 +346,37 @@ export default function McpIdentitiesTab() {
               <input className="input w-full" value={form.subject} onChange={e => setForm({ ...form, subject: e.target.value })} placeholder={t('pages:mcpGateway.identities.modal.subjectPlaceholder')} />
             </div>
           </div>
+          {form.kind === 'wba' && (
+            <div className="grid grid-cols-1 gap-4">
+              <div>
+                <label className="label">{t('pages:agentGovernance.identities.wbaSignatureAgent')}</label>
+                <input className="input w-full" value={form.wba_signature_agent} onChange={e => setForm({ ...form, wba_signature_agent: e.target.value })} placeholder="https://agent.example.com" />
+                <p className="text-xs text-muted-foreground mt-1">{t('pages:agentGovernance.identities.wbaSignatureAgentHelp')}</p>
+              </div>
+              <div>
+                <label className="label">{t('pages:agentGovernance.identities.wbaThumbprints')}</label>
+                <textarea className="input w-full font-mono text-xs" rows={3} value={form.wba_key_thumbprints} onChange={e => setForm({ ...form, wba_key_thumbprints: e.target.value })} />
+                <p className="text-xs text-muted-foreground mt-1">{t('pages:agentGovernance.identities.wbaThumbprintsHelp')}</p>
+              </div>
+              <div>
+                <label className="label">{t('pages:agentGovernance.identities.wbaJwks')}</label>
+                <textarea className="input w-full font-mono text-xs" rows={4} value={form.wba_jwks} onChange={e => setForm({ ...form, wba_jwks: e.target.value })} placeholder='{"keys": [{"kty": "OKP", "crv": "Ed25519", "x": "..."}]}' />
+                <p className="text-xs text-muted-foreground mt-1">{t('pages:agentGovernance.identities.wbaJwksHelp')}</p>
+              </div>
+            </div>
+          )}
+          <div className="grid grid-cols-[1fr,auto] gap-4">
+            <div>
+              <label className="label">{t('pages:agentGovernance.identities.scopes')}</label>
+              <input className="input w-full font-mono text-xs" value={form.scopes} onChange={e => setForm({ ...form, scopes: e.target.value })} placeholder="orders:read jira:write" />
+              <p className="text-xs text-muted-foreground mt-1">{t('pages:agentGovernance.identities.scopesHelp')}</p>
+            </div>
+            <div>
+              <label className="label">{t('pages:agentGovernance.identities.maxDelegationDepth')}</label>
+              <input className="input w-24" type="number" min={0} max={8} value={form.max_delegation_depth} onChange={e => setForm({ ...form, max_delegation_depth: Math.max(0, Math.min(8, Number(e.target.value) || 0)) })} />
+            </div>
+          </div>
+          <p className="text-xs text-muted-foreground -mt-2">{t('pages:agentGovernance.identities.maxDelegationDepthHelp')}</p>
           {form.kind === 'jwt' && (
             <div className="grid grid-cols-1 gap-4">
               <div>

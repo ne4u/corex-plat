@@ -321,6 +321,19 @@ impl EventLog {
     /// Emit one decision event — called once per request that produced a
     /// non-allow verdict or matched a `log`-flagged rule.
     pub fn record(&self, req: &Request, module: &str, action: Action, detail: Value) {
+        self.record_with(req, module, action, detail, None);
+    }
+
+    /// [`record`](Self::record) plus extra top-level fields (governance
+    /// events carry `principal_id`, `cred_kind`, `chain`, `decision`, …).
+    pub fn record_with(
+        &self,
+        req: &Request,
+        module: &str,
+        action: Action,
+        detail: Value,
+        extra: Option<Value>,
+    ) {
         let src = EventSource {
             unique_id: self.uids.for_request(req),
             client_ip: req.get_ip("src-ip").map(|a| a.to_string()).unwrap_or_default(),
@@ -329,17 +342,28 @@ impl EventLog {
             ja4: req.get("ja4").unwrap_or("").into(),
             ja4h: req.get("ja4h").unwrap_or("").into(),
         };
-        self.record_from(&src, module, action, detail);
+        self.record_from_with(&src, module, action, detail, extra);
     }
 
     /// [`record`](Self::record) for a stream without a `Request` (a body
     /// sink reads the NOTIFY view).
     pub fn record_from(&self, src: &EventSource, module: &str, action: Action, detail: Value) {
+        self.record_from_with(src, module, action, detail, None);
+    }
+
+    fn record_from_with(
+        &self,
+        src: &EventSource,
+        module: &str,
+        action: Action,
+        detail: Value,
+        extra: Option<Value>,
+    ) {
         let ts = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        let line = json!({
+        let mut line = json!({
             "time": ts,
             "unique_id": src.unique_id,
             "client_ip": src.client_ip,
@@ -359,9 +383,13 @@ impl EventLog {
             "ja4": src.ja4,
             "ja4h": src.ja4h,
             "detail": detail,
-        })
-        .to_string();
-        self.record_line(line);
+        });
+        if let (Some(Value::Object(extra)), Some(obj)) = (extra, line.as_object_mut()) {
+            for (k, v) in extra {
+                obj.entry(k).or_insert(v);
+            }
+        }
+        self.record_line(line.to_string());
     }
 }
 

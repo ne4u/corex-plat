@@ -28,8 +28,10 @@ def test_mcp_tables_in_metadata():
     assert "user_teams" in table_names
     assert "mcp_servers" in table_names
     assert "mcp_server_replicas" in table_names
-    assert "mcp_identities" in table_names
-    assert "mcp_policies" in table_names
+    assert "agent_identities" in table_names
+    assert "agent_policies" in table_names
+    for name in ("agent_scopes", "scope_bindings", "agent_budgets", "approval_requests", "agent_events"):
+        assert name in table_names
     assert "mcp_dlp_rules" in table_names
     assert "mcp_skills" in table_names
     assert "mcp_skill_versions" in table_names

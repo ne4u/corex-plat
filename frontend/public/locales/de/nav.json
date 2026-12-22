@@ -25,7 +25,8 @@
     "system": "System",
     "mcpGateway": "MCP-Gateway",
     "riskScoring": "Risk Scoring",
-    "crowdsec": "CrowdSec"
+    "crowdsec": "CrowdSec",
+    "agentGovernance": "Agent-Governance"
   },
   "unapplied": {
     "title": "Nicht angewendete Konfigurationsänderungen",

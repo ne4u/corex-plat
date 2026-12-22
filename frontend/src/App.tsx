@@ -33,6 +33,7 @@ const AuditLogs = lazy(() => import('./pages/AuditLogs'))
 const Metrics = lazy(() => import('./pages/Metrics'))
 const System = lazy(() => import('./pages/System'))
 const McpGateway = lazy(() => import('./pages/McpGateway'))
+const AgentGovernance = lazy(() => import('./pages/AgentGovernance'))
 
 function FeatureGate({ settingKey, children }: { settingKey: string; children: React.ReactNode }) {
   const [enabled, setEnabled] = useState<boolean | null>(null)
@@ -181,6 +182,7 @@ function App() {
             <Route path="/snapshots" element={<Navigate to="/system" replace />} />
             <Route path="/custom-response-pages" element={<Navigate to="/global-options" replace />} />
             <Route path="/mcp-gateway" element={<FeatureGate settingKey="mcp_gateway_enabled"><McpGateway /></FeatureGate>} />
+            <Route path="/agent-governance" element={<FeatureGate settingKey="agent_governance_enabled"><AgentGovernance /></FeatureGate>} />
             <Route path="*" element={<Navigate to="/" />} />
           </Routes>
         </Suspense>

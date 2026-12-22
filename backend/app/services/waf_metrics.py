@@ -15,7 +15,7 @@ from ..core.config import get_settings
 from ..core.database import SessionLocal
 from ..core.valkey_client import cache
 from ..models.models import WafMetric
-from . import tail_state
+from . import agent_events, tail_state
 
 logger = logging.getLogger(__name__)
 
@@ -257,10 +257,17 @@ def _ingest_file(path: str, offset: int, db: Session, reader: geoip2.database.Re
         logger.warning("WAF log %s shrank below sampler offset %d; resuming at 0", path, offset)
         offset = 0
     rows: list[WafMetric] = []
+    gov_rows = []
     now = datetime.now(UTC).replace(tzinfo=None)
     with open(path, encoding="utf-8", errors="replace") as f:
         f.seek(offset)
         for line in f:
+            # Agent-governance decisions belong to the agent audit trail, not WAF metrics.
+            if '"module":"governance"' in line:
+                gov = agent_events.from_http_line(line)
+                if gov is not None:
+                    gov_rows.append(gov)
+                continue
             parsed = _parse_line(line)
             if not parsed:
                 continue
@@ -287,6 +294,9 @@ def _ingest_file(path: str, offset: int, db: Session, reader: geoip2.database.Re
     if rows:
         db.bulk_save_objects(rows)
         logger.info("Stored %d WAF events from %s", len(rows), path)
+    if gov_rows:
+        db.bulk_save_objects(gov_rows)
+        logger.info("Stored %d HTTP agent-governance events from %s", len(gov_rows), path)
     return new_offset
 
 

@@ -248,6 +248,7 @@ mod tests {
             subject: "ci".into(),
             kind: "pat".into(),
             claims: Value::Null,
+            ..Default::default()
         };
         let enabled = reg.get_enabled_skills(&auth);
         assert_eq!(enabled.len(), 1);
@@ -325,6 +326,7 @@ mod tests {
             subject: "ci".into(),
             kind: "pat".into(),
             claims: Value::Null,
+            ..Default::default()
         };
         assert!(reg.get_skill_by_name("mine", &auth).is_some());
         assert!(reg.get_skill_by_name("other", &auth).is_none());

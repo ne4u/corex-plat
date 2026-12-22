@@ -407,6 +407,47 @@ def _negate_to_dnf(node: dict[str, Any]) -> list[list[dict[str, Any]]]:
 
 
 # ---------------------------------------------------------------------------
+# Agent governance fields (both planes; see crates/corex-identity)
+# ---------------------------------------------------------------------------
+
+GOVERNANCE_FIELDS = {
+    "principal.id": "int",
+    "principal.team": "string",
+    "principal.team_id": "int",
+    "principal.kind": "string",
+    "principal.subject": "string",
+    "principal.name": "string",
+    "principal.scopes": "list",
+    "principal.key_id": "string",
+    "principal.root": "string",
+    "principal.chain_depth": "int",
+    "principal.actors": "list",
+    "target.kind": "string",
+    "target.scope": "string",
+}
+# budget.<slug>.remaining_pct / budget.<slug>.used (int)
+GOVERNANCE_PREFIXES = ("principal.", "target.", "budget.")
+MCP_TOOL_BOOL_FIELDS = {"mcp.tool.destructive", "mcp.tool.read_only"}
+# Space-joined token lists: `contains` / `in` match whole tokens.
+LIST_FIELDS = {f for f, t in GOVERNANCE_FIELDS.items() if t == "list"}
+
+
+def is_governance_field(field: str) -> bool:
+    if field in GOVERNANCE_FIELDS:
+        return True
+    if field.startswith("budget."):
+        parts = field.split(".")
+        return len(parts) == 3 and bool(parts[1]) and parts[2] in ("remaining_pct", "used")
+    return False
+
+
+def _tokens(value: Any) -> list[str]:
+    if isinstance(value, (list, tuple)):
+        return [str(v) for v in value]
+    return str(value).split()
+
+
+# ---------------------------------------------------------------------------
 # Shared evaluator — runs AST against a context dict
 # ---------------------------------------------------------------------------
 
@@ -468,11 +509,18 @@ def evaluate_leaf(node: dict[str, Any], ctx: dict[str, Any]) -> bool:
         actual = resolve_field_value(field, ctx)
 
         if actual is None:
-            return negated
+            # An absent value is unequal to anything: only `!=` / `!~` hold.
+            return (op in ("!=", "!~")) != negated
+
+        if field in LIST_FIELDS and op == "contains" and isinstance(expected, str):
+            result = expected in _tokens(actual)
+            return (not result) if negated else result
 
         if isinstance(expected, bool):
             if op == "=":
                 result = bool(actual) == expected
+            elif op == "!=":
+                result = bool(actual) != expected
             else:
                 return negated
         elif isinstance(expected, int):
@@ -520,6 +568,10 @@ def evaluate_leaf(node: dict[str, Any], ctx: dict[str, Any]) -> bool:
         if actual is None:
             return negated
         values = node["values"]
+        if node["field"] in LIST_FIELDS:
+            tokens = _tokens(actual)
+            result = any(str(v) in tokens for v in values)
+            return (not result) if negated else result
         result = any(actual == v or str(actual) == str(v) for v in values)
         return (not result) if negated else result
 

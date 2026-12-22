@@ -26,7 +26,7 @@ const DEFAULT_MAX_BYTES: u64 = 100 * 1024 * 1024; // 100 MB per file
 const DEFAULT_QUEUE_SIZE: usize = 10_000;
 
 /// Event record written as one NDJSON line.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 pub struct Event {
     pub ts: String,
     pub request_id: String,
@@ -56,6 +56,56 @@ pub struct Event {
     pub params: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub result: Option<String>,
+    /// Agent-governance audit fields (shared with policy-agent events).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cred_kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub root_subject: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chain: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decision: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approval_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub budget: Option<serde_json::Value>,
+    /// W3C trace id from the request's `traceparent` (joins HTTP + MCP audit).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trace_id: Option<String>,
+}
+
+tokio::task_local! {
+    /// Trace id of the request being handled; read by every event logger.
+    pub static TRACE_ID: Option<String>;
+}
+
+pub fn current_trace_id() -> Option<String> {
+    TRACE_ID.try_with(|t| t.clone()).ok().flatten()
+}
+
+/// Per-call additions to an [`Event`] beyond the principal itself.
+#[derive(Debug, Clone, Default)]
+pub struct EventExtra {
+    pub decision: Option<String>,
+    pub scope: Option<String>,
+    pub approval_id: Option<String>,
+    pub budget: Option<serde_json::Value>,
+    pub dlp_hits: Vec<serde_json::Value>,
+    pub guardrail_hits: Vec<serde_json::Value>,
+}
+
+impl EventExtra {
+    pub fn add_dlp<T: serde::Serialize>(&mut self, hits: &[T]) {
+        self.dlp_hits.extend(hits.iter().filter_map(|h| serde_json::to_value(h).ok()));
+    }
+
+    pub fn add_guardrail<T: serde::Serialize>(&mut self, hits: &[T]) {
+        self.guardrail_hits.extend(hits.iter().filter_map(|h| serde_json::to_value(h).ok()));
+    }
 }
 
 /// Non-blocking event logger backed by a bounded channel + writer thread.
@@ -255,6 +305,7 @@ mod tests {
             guardrail_hits: None,
             params: None,
             result: None,
+            ..Default::default()
         }
     }
 

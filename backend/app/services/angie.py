@@ -311,8 +311,33 @@ def _json_log_fields(db: Session | None = None) -> dict:
         "bot_verified": "$xngin_bot_verified",
         "bot_slug": "$xngin_bot_slug",
         "bot_method": "$xngin_bot_method",
+        "bot_key_id": "$xngin_bot_key_id",
     })
+    if _governance_logging(db):
+        fields.update({
+            "principal_id": "$xngin_principal_id",
+            "principal_team": "$xngin_principal_team",
+            "principal_kind": "$xngin_principal_kind",
+            "principal_key_id": "$xngin_principal_key_id",
+            "principal_root": "$xngin_principal_root",
+            "principal_chain": "$xngin_principal_chain",
+            "gov_decision": "$xngin_gov_decision",
+            "gov_scope": "$xngin_gov_scope",
+            "gov_approval_id": "$xngin_gov_approval_id",
+        })
     return fields
+
+
+def _governance_logging(db: Session | None) -> bool:
+    if db is None:
+        return False
+    try:
+        from app.services.agent_governance import governance_enabled
+
+        return governance_enabled(db)
+    except Exception:
+        logger.warning("Failed to read agent governance flag for log format", exc_info=True)
+        return False
 
 
 def generate_log_formats(db: Session | None = None) -> str:
@@ -1369,6 +1394,13 @@ class _GenCtx:
                 resp_sec_by_listener[listener.id] = True
 
         rate_limits = db.query(RateLimit).filter(RateLimit.enabled.is_(True)).all()
+        try:
+            from app.services.agent_governance import http_gates
+
+            gov = http_gates(db)
+        except Exception:
+            logger.warning("Failed to read agent governance gates", exc_info=True)
+            gov = {"listener_ids": set(), "backend_ids": set(), "response": False}
         pp_enabled = False
         pp_policies = False
         try:
@@ -1440,6 +1472,13 @@ class _GenCtx:
 
             if pp_enabled and pp_policies:
                 resp_ids.add(lid)
+
+            # Governed agent routes: approvals bind to the body digest and
+            # HTTP budgets settle from the held response.
+            if lid in gov["listener_ids"] or bids & gov["backend_ids"]:
+                body_ids.add(lid)
+                if gov["response"]:
+                    resp_ids.add(lid)
 
         self._xngin_tap_ids = tap_ids - resp_ids
         return body_ids, resp_ids

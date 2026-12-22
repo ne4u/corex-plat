@@ -4,7 +4,7 @@
 # (`cd crates && cargo test --workspace`).
 [workspace]
 resolver = "2"
-members = ["corex-ssrf", "corex-jwks", "corex-xdp"]
+members = ["corex-ssrf", "corex-jwks", "corex-xdp", "corex-identity"]
 
 [workspace.package]
 version = "0.1.0"

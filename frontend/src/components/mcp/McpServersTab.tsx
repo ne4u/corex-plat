@@ -113,6 +113,7 @@ interface McpServer {
   oauth_auth_status: string | null
   oauth_client_id: string | null
   oauth_scopes: string | null
+  identity_propagation?: string
   created_at: string
   updated_at: string
 }
@@ -140,6 +141,7 @@ const emptyForm = {
   transport_type: 'streamable_http', command: '', args: '', env_vars: '',
   oauth_enabled: false, oauth_client_id: '', oauth_client_secret: '', oauth_scopes: '',
   oauth_auth_server_metadata_url: '',
+  identity_propagation: 'none',
 }
 
 export default function McpServersTab() {
@@ -217,6 +219,7 @@ export default function McpServersTab() {
       oauth_client_secret: '',
       oauth_scopes: s.oauth_scopes || '',
       oauth_auth_server_metadata_url: '',
+      identity_propagation: s.identity_propagation || 'none',
     })
     setError('')
     setTestResult(null)
@@ -672,6 +675,16 @@ export default function McpServersTab() {
               <input className="input w-full" type="number" value={form.max_body_bytes} onChange={e => setForm({ ...form, max_body_bytes: Number(e.target.value) })} />
             </div>
           </div>
+          {form.transport_type !== 'stdio' && (
+            <div>
+              <label className="label">{t('pages:mcpGateway.servers.modal.identityPropagation')}</label>
+              <select className="input w-full" value={form.identity_propagation} onChange={e => setForm({ ...form, identity_propagation: e.target.value })}>
+                <option value="none">{t('pages:mcpGateway.servers.modal.identityPropagationNone')}</option>
+                <option value="signed_assertion">{t('pages:mcpGateway.servers.modal.identityPropagationSigned')}</option>
+              </select>
+              <p className="text-xs text-muted-foreground mt-1">{t('pages:mcpGateway.servers.modal.identityPropagationHelp')}</p>
+            </div>
+          )}
           <div className="flex items-center gap-4">
             <label className="flex items-center gap-2">
               <input type="checkbox" checked={form.enabled} onChange={e => setForm({ ...form, enabled: e.target.checked })} />

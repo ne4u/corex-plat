@@ -25,7 +25,8 @@
     "system": "सिस्टम",
     "mcpGateway": "MCP गेटवे",
     "riskScoring": "Risk Scoring",
-    "crowdsec": "CrowdSec"
+    "crowdsec": "CrowdSec",
+    "agentGovernance": "एजेंट गवर्नेंस"
   },
   "unapplied": {
     "title": "अप्रयुक्त कॉन्फ़िगरेशन परिवर्तन",

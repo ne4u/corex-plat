@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+corex-identity = { workspace = true }
 corex-core = { workspace = true }
 corex-jwks = { workspace = true }
 corex-scan = { workspace = true }
@@ -26,3 +27,6 @@ rand = { workspace = true }
 sha2 = { workspace = true }
 ipnet = { workspace = true }
 regex = { workspace = true }
+
+[dev-dependencies]
+corex-jwks = { workspace = true, features = ["test-util"] }

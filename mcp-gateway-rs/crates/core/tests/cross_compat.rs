@@ -92,6 +92,42 @@ print("OK")
     );
 }
 
+/// The Python evaluator agrees with the shared governance expression fixture
+/// that `corex-scan` and the policy agent also run (and still emits the ASTs
+/// the policy agent evaluates).
+#[test]
+fn python_matches_governance_expression_fixture() {
+    let repo = std::path::Path::new(&backend_root()).parent().unwrap().to_path_buf();
+    let fixture = repo.join("crates/corex-identity/tests/fixtures/expr_governance.json");
+    let script = format!(
+        r#"
+import json, sys
+sys.path.insert(0, {repo:?})
+from shared.expression_core import evaluate, parse_expression
+doc = json.load(open({fixture:?}))
+bad = []
+for c in doc["cases"]:
+    ast = parse_expression(c["expression"], bool_fields=set(doc["bool_fields"]))
+    if ast != c["ast"] or evaluate(ast, dict(doc["contexts"][c["context"]])) is not c["expect"]:
+        bad.append(c["name"])
+assert not bad, bad
+print("OK")
+"#,
+        repo = repo.display().to_string(),
+        fixture = fixture.display().to_string(),
+    );
+    let out = Command::new("python")
+        .arg("-c")
+        .arg(&script)
+        .output()
+        .expect("python not available");
+    assert!(
+        out.status.success(),
+        "python expression parity failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 #[test]
 fn rust_decrypts_python_envelope() {
     let pt = br#"{"servers":[],"version":1}"#;

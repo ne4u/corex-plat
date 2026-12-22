@@ -1,0 +1,34 @@
+{
+  "identities": [
+    {"id": 1, "team_id": 1, "name": "orchestrator", "subject": "orchestrator", "kind": "pat", "enabled": true, "scopes": ["billing:*", "jira:*"], "max_delegation_depth": 2},
+    {"id": 2, "team_id": 1, "name": "planner", "subject": "planner", "kind": "jwt", "enabled": true, "scopes": ["billing:read", "jira:write"], "max_delegation_depth": 1},
+    {"id": 3, "team_id": 1, "name": "worker", "subject": "worker", "kind": "wba", "enabled": true, "scopes": ["billing:read"], "max_delegation_depth": 0},
+    {"id": 4, "team_id": 2, "name": "outsider", "subject": "outsider", "kind": "pat", "enabled": true, "scopes": ["*"], "max_delegation_depth": 5},
+    {"id": 5, "team_id": 1, "name": "disabled", "subject": "disabled", "kind": "pat", "enabled": false, "scopes": ["*"], "max_delegation_depth": 5}
+  ],
+  "cases": [
+    {"name": "two hops narrow to worker grants",
+     "claims": {"sub": "orchestrator", "cx_iid": 1, "scope": "billing:read jira:write", "cx_chain_depth": 2,
+                "act": {"sub": "worker", "cx_iid": 3, "act": {"sub": "planner", "cx_iid": 2}}},
+     "expect": {"acting": 3, "chain": ["orchestrator", "planner", "worker"], "scopes": ["billing:read"]}},
+    {"name": "one hop keeps intersection",
+     "claims": {"sub": "orchestrator", "cx_iid": 1, "scope": "billing:read jira:write billing:delete", "act": {"sub": "planner", "cx_iid": 2}},
+     "expect": {"acting": 2, "chain": ["orchestrator", "planner"], "scopes": ["billing:read", "jira:write"]}},
+    {"name": "no act means root acts",
+     "claims": {"sub": "orchestrator", "cx_iid": 1, "scope": "billing:refund"},
+     "expect": {"acting": 1, "chain": ["orchestrator"], "scopes": ["billing:refund"]}},
+    {"name": "planner cannot delegate twice",
+     "claims": {"sub": "planner", "cx_iid": 2, "scope": "billing:read",
+                "act": {"sub": "worker", "cx_iid": 3, "act": {"sub": "orchestrator", "cx_iid": 1}}},
+     "expect": {"error": true}},
+    {"name": "cross team rejected",
+     "claims": {"sub": "orchestrator", "cx_iid": 1, "scope": "billing:read", "act": {"sub": "outsider", "cx_iid": 4}},
+     "expect": {"error": true}},
+    {"name": "disabled member rejected",
+     "claims": {"sub": "disabled", "cx_iid": 5, "scope": "billing:read", "act": {"sub": "worker", "cx_iid": 3}},
+     "expect": {"error": true}},
+    {"name": "user root without identity",
+     "claims": {"sub": "alice@example.com", "scope": "jira:write billing:read", "act": {"sub": "planner", "cx_iid": 2}},
+     "expect": {"acting": 2, "chain": ["alice@example.com", "planner"], "scopes": ["jira:write", "billing:read"]}}
+  ]
+}

@@ -26,9 +26,12 @@ use serde_json::Value;
 use corex_core::config::{ConfigBundle, ServerConfig};
 use corex_core::mcp_types::{self, split_namespace};
 use corex_policy::auth::AuthContext;
+use corex_identity::gate::{GateOutcome, Proceed};
+use corex_identity::scope::Target;
 use corex_policy::policy::{
-    check_prompt_access, check_resource_access, check_tool_access, filter_prompt_list,
-    filter_resource_list, filter_tool_list, PolicyEngine,
+    check_prompt_access, check_prompt_call, check_resource_access, check_resource_call,
+    check_tool_access, check_tool_call, filter_prompt_list, filter_resource_list,
+    filter_tool_list, CallExtras, PolicyEngine,
 };
 use corex_policy::ratelimit::{get_team_rpm, RateLimiter, WINDOW_SECONDS};
 use corex_policy::sessions::{SessionData, SessionStore};
@@ -39,7 +42,8 @@ use crate::alerting::Alerter;
 use crate::discovery::{
     execute_meta_tool, is_meta_tool, meta_tool_definitions, visible_servers, DiscoveryMode,
 };
-use crate::events::{Event, EventLogger};
+use crate::events::{Event, EventExtra, EventLogger};
+use crate::governance;
 use crate::metrics::Metrics;
 use crate::skills::SkillsRegistry;
 use corex_proxy::{CatalogStore, ProcessManager, UpstreamClient};
@@ -82,6 +86,9 @@ pub struct GatewayState {
     pub events: EventLogger,
     pub alerter: Alerter,
     pub metrics: Metrics,
+    pub wba: Arc<corex_identity::wba::WbaVerifier>,
+    /// Governance state (approvals, budgets); `None` without Valkey.
+    pub valkey: Option<corex_policy::valkey::ValkeyClient>,
 }
 
 impl GatewayState {
@@ -177,6 +184,19 @@ pub fn error_response(id: &Value, code: i32, message: &str, status: StatusCode) 
         .into_response()
 }
 
+/// JSON-RPC error carrying a `data` object.
+pub fn error_response_with_data(id: &Value, code: i32, message: &str, data: Value, status: StatusCode) -> Response {
+    (
+        status,
+        axum::Json(serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": {"code": code, "message": message, "data": data}
+        })),
+    )
+        .into_response()
+}
+
 /// Build a JSON-RPC success response.
 pub fn success_response(id: &Value, result: Value) -> Response {
     (
@@ -261,8 +281,27 @@ fn map_to_obj(v: Value) -> serde_json::Map<String, Value> {
 
 /// Main POST /mcp handler.
 pub async fn handle_post(
+    state: State<GatewayState>,
+    peer: ConnectInfo<SocketAddr>,
+    http_method: axum::http::Method,
+    uri: axum::http::Uri,
+    headers: HeaderMap,
+    body: axum::Json<Value>,
+) -> Response {
+    let trace = headers
+        .get("traceparent")
+        .and_then(|v| v.to_str().ok())
+        .and_then(corex_identity::util::trace_id);
+    crate::events::TRACE_ID
+        .scope(trace, handle_post_inner(state, peer, http_method, uri, headers, body))
+        .await
+}
+
+async fn handle_post_inner(
     State(state): State<GatewayState>,
     ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
+    http_method: axum::http::Method,
+    uri: axum::http::Uri,
     headers: HeaderMap,
     axum::Json(body): axum::Json<Value>,
 ) -> Response {
@@ -341,30 +380,14 @@ pub async fn handle_post(
         );
     }
 
-    // Authenticate.
-    let auth_header = headers
-        .get("authorization")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    if !auth_header.starts_with("Bearer ") {
-        log_event_unauth(
-            &state,
-            &req_id,
-            "",
-            "auth_failed",
-            "auth_failed",
-            "Missing or invalid Authorization header",
-        );
-        return unauthorized_response(&headers);
-    }
-    let token = &auth_header[7..];
-    let auth_ctx = match corex_policy::auth::authenticate(
-        token,
+    // Authenticate: Bearer (PAT / OIDC / CoreX delegation) or Web Bot Auth.
+    let auth_ctx = match crate::governance::authenticate(
+        &state,
         &config,
+        &http_method,
+        &uri,
+        &headers,
         &client_ip,
-        &state.brute,
-        &state.jwks,
-        &state.auth_cache,
     )
     .await
     {
@@ -372,17 +395,28 @@ pub async fn handle_post(
             state.metrics.inc_auth_success();
             ctx
         }
-        Err(_) => {
-            state.metrics.inc_auth_failure();
-            state.alerter.record_event("auth_failed");
+        Err(failure) => {
+            let pending = matches!(failure, crate::governance::AuthFailure::Pending);
+            if !matches!(failure, crate::governance::AuthFailure::Missing) {
+                state.metrics.inc_auth_failure();
+                state.alerter.record_event("auth_failed");
+            }
             log_event_unauth(
                 &state,
                 &req_id,
                 "",
                 "auth_failed",
                 "auth_failed",
-                "Authentication failed",
+                &failure.detail(),
             );
+            if pending {
+                return error_response(
+                    &Value::Null,
+                    MCP_GATEWAY_ERROR,
+                    &failure.detail(),
+                    StatusCode::SERVICE_UNAVAILABLE,
+                );
+            }
             return unauthorized_response(&headers);
         }
     };
@@ -410,9 +444,10 @@ pub async fn handle_post(
     // denied calls also consume quota (documented semantic change).
     let jti = auth_ctx.claims.get("jti").and_then(|v| v.as_str());
     let token_iat = auth_ctx.claims.get("iat").and_then(|v| v.as_i64());
-    let pat_prefix = (auth_ctx.kind == "pat")
-        .then(|| token.split_once('.').map(|(prefix, _)| prefix))
+    let pat_prefix = (auth_ctx.kind == corex_identity::record::KIND_PAT)
+        .then_some(auth_ctx.key_id.as_deref())
         .flatten();
+    let chain_ids = crate::governance::chain_ids(&auth_ctx);
     let rl = call_rl(&config, method, &params, &auth_ctx);
     let sess_arg = if method != "initialize" && !session_id.is_empty() {
         Some(session_id)
@@ -427,6 +462,7 @@ pub async fn handle_post(
             jti,
             token_iat,
             pat_prefix,
+            &chain_ids,
             rl.as_ref().map(|(k, _)| (k.as_str(), WINDOW_SECONDS)),
         )
         .await;
@@ -1744,42 +1780,45 @@ async fn handle_call(
         }
     };
 
-    // Call-time policy evaluation.
+    // Call-time scope + policy evaluation.
     let policy_engine = state.policy_engine.read().clone();
+    let config = state.config();
     let call_args = if kind == "tool" {
         params.get("arguments")
     } else {
         None
     };
-    let pr = if kind == "tool" {
-        check_tool_access(
-            "tools/call",
-            name,
-            &namespace,
-            auth,
-            call_args,
-            client_ip,
-            &policy_engine,
-        )
-    } else if kind == "resource" {
-        check_resource_access(
-            "resources/read",
-            &original_name,
-            &namespace,
-            auth,
-            client_ip,
-            &policy_engine,
-        )
-    } else {
-        check_prompt_access(
-            "prompts/get",
-            name,
-            &namespace,
-            auth,
-            client_ip,
-            &policy_engine,
-        )
+    let target = match kind {
+        "tool" => Target::McpTool { server: &namespace, tool: &original_name },
+        "resource" => Target::McpResource { server: &namespace, uri: &original_name },
+        _ => Target::McpPrompt { server: &namespace, name: &original_name },
     };
+    let annotations = if kind == "tool" {
+        state.catalog_store.get(server.id).await.and_then(|c| {
+            c.tools
+                .iter()
+                .find(|t| t.get("name").and_then(Value::as_str) == Some(original_name.as_str()))
+                .and_then(|t| t.get("annotations").cloned())
+        })
+    } else {
+        None
+    };
+    let budget_fields = match config.as_deref() {
+        Some(c) => {
+            let scope = policy_engine.scope_for(auth, &target);
+            governance::budget_fields(state, c, &policy_engine, auth, &scope).await
+        }
+        None => Vec::new(),
+    };
+    let extras = CallExtras { annotations: annotations.as_ref(), fields: &budget_fields };
+    let check = if kind == "tool" {
+        check_tool_call("tools/call", name, &namespace, auth, call_args, client_ip, &policy_engine, extras)
+    } else if kind == "resource" {
+        check_resource_call("resources/read", &original_name, &namespace, auth, client_ip, &policy_engine, extras)
+    } else {
+        check_prompt_call("prompts/get", name, &namespace, auth, client_ip, &policy_engine, extras)
+    };
+    let pr = check.policy.clone();
 
     let req_id = EventLogger::generate_request_id();
 
@@ -1846,6 +1885,7 @@ async fn handle_call(
     }
 
     // DLP request scanning.
+    let mut extra = EventExtra::default();
     let mut forward_params = params.clone();
     if !pr.skip_dlp {
         let dlp_rules: Vec<_> = state
@@ -1857,10 +1897,11 @@ async fn handle_call(
             .collect();
         if !dlp_rules.is_empty() {
             let scan_result = dlp::scan_request(&forward_params, &dlp_rules, None);
+            extra.add_dlp(&scan_result.hits);
             if scan_result.blocked {
                 state.metrics.inc_dlp_blocked();
                 state.alerter.record_event("dlp_blocked");
-                log_event(
+                log_event_with(
                     state,
                     &req_id,
                     session_id,
@@ -1875,6 +1916,7 @@ async fn handle_call(
                     None,
                     bytes_in,
                     None,
+                    &extra,
                 );
                 return error_response(
                     msg_id,
@@ -1900,10 +1942,11 @@ async fn handle_call(
             .collect();
         if !gr_rules.is_empty() {
             let scan_result = guardrails::scan_request(&forward_params, &gr_rules);
+            extra.add_guardrail(&scan_result.hits);
             if scan_result.blocked {
                 state.metrics.inc_guardrail_blocked();
                 state.alerter.record_event("guardrail_blocked");
-                log_event(
+                log_event_with(
                     state,
                     &req_id,
                     session_id,
@@ -1918,6 +1961,7 @@ async fn handle_call(
                     None,
                     bytes_in,
                     None,
+                    &extra,
                 );
                 return error_response(
                     msg_id,
@@ -1931,6 +1975,43 @@ async fn handle_call(
             }
         }
     }
+
+    // Scope, approval and budget (shared with the HTTP plane).
+    let presented = governance::presented_approval(params);
+    governance::strip_approval_meta(&mut forward_params);
+    let proceed = match config.as_deref() {
+        Some(c) => {
+            let outcome =
+                governance::gate_call(state, c, auth, target, &check, params.get("arguments"), presented).await;
+            extra.decision = Some(outcome.label());
+            if let GateOutcome::Proceed(p) = outcome {
+                p
+            } else {
+                let (code, message, data) = governance::outcome_error(&outcome);
+                if let GateOutcome::Pending { id, .. } = &outcome {
+                    extra.approval_id = Some(id.clone());
+                } else {
+                    state.metrics.inc_policy_denied();
+                    state.alerter.record_event("policy_denied");
+                }
+                extra.scope = check.scope.matched().map(|m| m.scope.clone());
+                let (action, status) = match &outcome {
+                    GateOutcome::Pending { .. } => ("approval_pending".to_string(), "approval_required".to_string()),
+                    GateOutcome::Denied(d) => ("deny".to_string(), d.code().to_string()),
+                    GateOutcome::Proceed(_) => unreachable!(),
+                };
+                log_event_with(
+                    state, &req_id, session_id, auth, Some(server.id), method, name, kind, &action, &status,
+                    &message, None, bytes_in, None, &extra,
+                );
+                return error_response_with_data(msg_id, code, &message, data, StatusCode::OK);
+            }
+        }
+        None => Proceed::default(),
+    };
+    extra.scope = proceed.scope.as_ref().map(|m| m.scope.clone());
+    extra.approval_id = proceed.approval_id.clone();
+    extra.budget = governance::budget_summary(&proceed);
 
     // Strip prefix from params.
     if let Some(obj) = forward_params.as_object_mut() {
@@ -1951,7 +2032,6 @@ async fn handle_call(
 
     // Concurrent request limiting. Acquire before lazy upstream initialization
     // so excess concurrent requests cannot still fan out to upstream servers.
-    let config = state.config();
     let concurrent_limit = config
         .as_ref()
         .map(|c| c.concurrent_limit as i64)
@@ -1961,7 +2041,8 @@ async fn handle_call(
         .acquire_concurrent_slot(auth.identity_id, Some(concurrent_limit))
         .await;
     if !slot_acquisition.allowed {
-        log_event(
+        governance::refund(state, &proceed.lines).await;
+        log_event_with(
             state,
             &req_id,
             session_id,
@@ -1976,6 +2057,7 @@ async fn handle_call(
             None,
             bytes_in,
             None,
+            &extra,
         );
         return error_response(
             msg_id,
@@ -2001,9 +2083,13 @@ async fn handle_call(
     } else {
         // Some("") marks an initialized stateless upstream — send no header.
         let sid = upstream_sid.as_deref().filter(|s| !s.is_empty());
+        let extra_headers = config
+            .as_deref()
+            .map(|c| governance::upstream_headers(c, &server, auth))
+            .unwrap_or_default();
         let r = state
             .upstream
-            .send_request(&server, &upstream_body, sid)
+            .send_request_with(&server, &upstream_body, sid, &extra_headers)
             .await;
         (r.status, r.body)
     };
@@ -2029,10 +2115,11 @@ async fn handle_call(
             .collect();
         if !dlp_rules.is_empty() && body.as_object().is_some() {
             let scan_result = dlp::scan_response(&body, &dlp_rules, None);
+            extra.add_dlp(&scan_result.hits);
             if scan_result.blocked {
                 state.metrics.inc_dlp_blocked();
                 state.alerter.record_event("dlp_blocked");
-                log_event(
+                log_event_with(
                     state,
                     &req_id,
                     session_id,
@@ -2047,6 +2134,7 @@ async fn handle_call(
                     Some(latency_ms),
                     bytes_in,
                     None,
+                    &extra,
                 );
                 return error_response(
                     msg_id,
@@ -2072,10 +2160,11 @@ async fn handle_call(
             .collect();
         if !gr_rules.is_empty() && body.as_object().is_some() {
             let scan_result = guardrails::scan_response(&body, &gr_rules);
+            extra.add_guardrail(&scan_result.hits);
             if scan_result.blocked {
                 state.metrics.inc_guardrail_blocked();
                 state.alerter.record_event("guardrail_blocked");
-                log_event(
+                log_event_with(
                     state,
                     &req_id,
                     session_id,
@@ -2090,6 +2179,7 @@ async fn handle_call(
                     Some(latency_ms),
                     bytes_in,
                     None,
+                    &extra,
                 );
                 return error_response(
                     msg_id,
@@ -2104,6 +2194,8 @@ async fn handle_call(
         }
     }
 
+    governance::settle(state, &proceed.lines, &body).await;
+
     // Log the event.
     let action = if status == 200 {
         "ok"
@@ -2111,7 +2203,7 @@ async fn handle_call(
         "upstream_error"
     };
     let bytes_out = serde_json::to_string(&body).map(|s| s.len() as u64).ok();
-    log_event(
+    log_event_with(
         state,
         &req_id,
         session_id,
@@ -2126,6 +2218,7 @@ async fn handle_call(
         Some(latency_ms),
         bytes_in,
         bytes_out,
+        &extra,
     );
 
     if status >= 500 {
@@ -2635,6 +2728,52 @@ fn log_event(
     bytes_in: Option<u64>,
     bytes_out: Option<u64>,
 ) {
+    log_event_with(
+        state,
+        req_id,
+        session_id,
+        auth,
+        server_id,
+        method,
+        name,
+        kind,
+        action,
+        status,
+        error,
+        latency_ms,
+        bytes_in,
+        bytes_out,
+        &EventExtra::default(),
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn log_event_with(
+    state: &GatewayState,
+    req_id: &str,
+    session_id: &str,
+    auth: &AuthContext,
+    server_id: Option<i64>,
+    method: &str,
+    name: &str,
+    kind: &str,
+    action: &str,
+    status: &str,
+    error: &str,
+    latency_ms: Option<u64>,
+    bytes_in: Option<u64>,
+    bytes_out: Option<u64>,
+    extra: &EventExtra,
+) {
+    let hits = |v: &[Value]| (!v.is_empty()).then(|| Value::Array(v.to_vec()));
+    let chain = (!auth.chain.is_empty()).then(|| {
+        Value::Array(
+            auth.chain
+                .iter()
+                .map(|a| serde_json::json!({"sub": a.sub, "iid": a.iid}))
+                .collect(),
+        )
+    });
     let event = Event {
         ts: time::OffsetDateTime::now_utc()
             .format(&time::format_description::well_known::Rfc3339)
@@ -2673,10 +2812,19 @@ fn log_event(
         },
         bytes_in,
         bytes_out,
-        dlp_hits: None,
-        guardrail_hits: None,
+        dlp_hits: hits(&extra.dlp_hits),
+        guardrail_hits: hits(&extra.guardrail_hits),
         params: None,
         result: None,
+        cred_kind: Some(auth.kind.clone()),
+        key_id: auth.key_id.clone(),
+        root_subject: Some(auth.root().to_string()),
+        chain,
+        decision: extra.decision.clone(),
+        scope: extra.scope.clone(),
+        approval_id: extra.approval_id.clone(),
+        budget: extra.budget.clone(),
+        trace_id: crate::events::current_trace_id(),
     };
     state.events.log(event);
 }
@@ -2722,6 +2870,8 @@ fn log_event_unauth(
         guardrail_hits: None,
         params: None,
         result: None,
+        trace_id: crate::events::current_trace_id(),
+        ..Default::default()
     };
     state.events.log(event);
 }
@@ -2748,6 +2898,8 @@ pub(crate) fn test_gateway_state() -> GatewayState {
         events: EventLogger::new(),
         alerter: Alerter::new(),
         metrics: Metrics::new(),
+        wba: Arc::new(corex_identity::wba::WbaVerifier::from_env()),
+        valkey: None,
     }
 }
 
@@ -2848,6 +3000,7 @@ mod tests {
             subject: "test".into(),
             kind: "pat".into(),
             claims: serde_json::json!({}),
+            ..Default::default()
         }
     }
 
@@ -2924,6 +3077,7 @@ mod tests {
                 action: "deny".into(),
                 log: true,
                 no_log: false,
+                applies_to: "mcp".into(),
             },
             corex_core::config::PolicyConfig {
                 id: 2,
@@ -2936,6 +3090,7 @@ mod tests {
                 action: "allow".into(),
                 log: true,
                 no_log: false,
+                applies_to: "mcp".into(),
             },
         ];
         let engine =

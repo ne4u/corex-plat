@@ -2538,6 +2538,7 @@
       "rateKey": "Rate Key",
       "rateKeySourceIp": "Source IP",
       "rateKeyUserId": "User ID",
+      "rateKeyPrincipal": "Agent principal (verified)",
       "rateKeyHeader": "Header",
       "rateKeyPath": "Path",
       "rateKeyAsn": "ASN",
@@ -4285,7 +4286,11 @@
         "clientSecret": "Client Secret",
         "scopes": "Scopes (space-separated)",
         "authServerMetadataUrl": "Auth Server Metadata URL",
-        "oauthAfterSave": "After saving, use the Authorize button in the server's expanded view to complete the OAuth flow."
+        "oauthAfterSave": "After saving, use the Authorize button in the server's expanded view to complete the OAuth flow.",
+        "identityPropagation": "Caller identity upstream",
+        "identityPropagationNone": "None",
+        "identityPropagationSigned": "Signed assertion (X-Corex-Principal)",
+        "identityPropagationHelp": "Send the agent principal and delegation chain to this server as a short-lived signed JWT. Requires agent governance."
       },
       "oauth": {
         "configTitle": "OAuth Configuration",
@@ -4369,6 +4374,12 @@
       "noServers": "No MCP servers configured.",
       "circuitOpen": "CIRCUIT OPEN",
       "lastSeen": "Last seen"
+    },
+    "governanceLink": {
+      "identitiesTitle": "Agent identities are managed in Agent Governance",
+      "policiesTitle": "Agent policies are managed in Agent Governance",
+      "description": "Agent governance is on, so identities and policies apply to MCP tools and HTTP APIs alike. Manage them in one place.",
+      "open": "Open Agent Governance"
     }
   },
   "system": {
@@ -4614,6 +4625,15 @@
       "savedMsg": "Trusted source lists saved.",
       "clearedMsg": "Trusted source lists cleared — restore is now ungated.",
       "saveFailed": "Failed to save trusted source lists."
+    },
+    "agentGovernance": {
+      "title": "Agent Governance",
+      "description": "One agent identity (Web Bot Auth, PAT or OIDC) and one policy across HTTP APIs and MCP tools: per-endpoint and per-tool scopes, delegation chains, human approval for destructive actions and token/cost budgets. Turning this on also starts enforcement on the MCP gateway and on the HTTP listeners and backends chosen in Agent Governance settings.",
+      "enable": "Enable agent governance",
+      "save": "Save agent governance",
+      "enabledMsg": "Agent governance enabled.",
+      "disabledMsg": "Agent governance disabled.",
+      "saveFailed": "Failed to save agent governance setting."
     }
   },
   "ssllabs": {
@@ -5349,6 +5369,272 @@
         "feedRequired": "Choose a threat feed.",
         "expression": "The rule is not valid: {{error}}"
       }
+    }
+  },
+  "agentGovernance": {
+    "approvals": {
+      "title": "Approvals",
+      "description": "Agent calls held for a human decision. The agent retries the identical call once approved.",
+      "loadFailed": "Failed to load approval requests",
+      "decideFailed": "Could not record the decision",
+      "statusFilter": "Status",
+      "allStatuses": "All statuses",
+      "empty": "No approval requests",
+      "status": {
+        "pending": "Pending",
+        "approved": "Approved",
+        "denied": "Denied",
+        "expired": "Expired",
+        "consumed": "Used"
+      },
+      "columns": {
+        "requested": "Requested",
+        "principal": "Principal",
+        "target": "Target",
+        "reason": "Reason",
+        "status": "Status",
+        "expires": "Expires"
+      },
+      "reviewTitle": "Review approval request",
+      "approver": "Decided by",
+      "argumentsRedacted": "Arguments (credentials redacted):",
+      "note": "Note",
+      "notePlaceholder": "Optional note recorded with the decision",
+      "retryHint": "Approval applies only to these exact arguments, for this agent, until it expires.",
+      "approve": "Approve",
+      "deny": "Deny"
+    },
+    "title": "Agent Governance",
+    "description": "One identity and one policy for every AI agent, enforced on both HTTP APIs (policy agent) and MCP tools (MCP gateway).",
+    "tabs": {
+      "identities": "Identities",
+      "scopes": "Scopes & Bindings",
+      "policies": "Policies",
+      "approvals": "Approvals",
+      "budgets": "Budgets",
+      "delegations": "Delegations",
+      "activity": "Activity",
+      "settings": "Settings"
+    },
+    "common": {
+      "global": "Global (all teams)",
+      "team": "Team",
+      "allPlanes": "All planes",
+      "loadFailed": "Failed to load.",
+      "saveFailed": "Failed to save."
+    },
+    "identities": {
+      "kindWba": "Web Bot Auth",
+      "wbaSignatureAgent": "Signature-Agent URL",
+      "wbaSignatureAgentHelp": "The agent's key directory origin. Keys are fetched from /.well-known/http-message-signatures-directory.",
+      "wbaThumbprints": "Pinned key thumbprints",
+      "wbaThumbprintsHelp": "RFC 7638 JWK thumbprints, one per line. Signatures from other keys are rejected.",
+      "wbaJwks": "Inline JWKS (optional)",
+      "wbaJwksHelp": "Use instead of a key directory for agents that don't publish one.",
+      "wbaJwksInvalid": "Inline JWKS is not valid JSON.",
+      "wbaKeys_one": "{{count}} pinned key",
+      "wbaKeys_other": "{{count}} pinned keys",
+      "scopes": "Scopes",
+      "scopesHelp": "Space- or comma-separated. Delegated tokens can only narrow these.",
+      "maxDelegationDepth": "Max delegation depth",
+      "maxDelegationDepthHelp": "How many sub-agents this identity may delegate to through token exchange (0 = none).",
+      "delegates": "delegates ≤{{depth}}"
+    },
+    "scopes": {
+      "title": "Scopes",
+      "description": "Named permissions granted to identities and required by bindings.",
+      "add": "Add scope",
+      "edit": "Edit scope",
+      "name": "Name",
+      "descriptionLabel": "Description",
+      "bindings": "Bindings",
+      "empty": "No scopes yet.",
+      "deleteConfirm": "Delete scope {{name}} and its bindings?"
+    },
+    "bindings": {
+      "title": "Scope bindings",
+      "description": "Which scope an HTTP endpoint or MCP tool requires, whether it needs human approval and what it costs against budgets.",
+      "add": "Add binding",
+      "edit": "Edit binding",
+      "import": "Import suggestions",
+      "importHelp": "Propose bindings from an OpenAPI spec's security requirements or an MCP server's tool annotations (destructive tools require approval).",
+      "importSource": "Source",
+      "openapiSpecs": "OpenAPI specs",
+      "mcpServers": "MCP servers",
+      "importSelected_one": "Import {{count}} binding",
+      "importSelected_other": "Import {{count}} bindings",
+      "importResult": "Created {{created}}, skipped {{skipped}}, new scopes {{scopes}}.",
+      "noSuggestions": "Nothing to suggest from this source.",
+      "exists": "exists",
+      "scope": "Scope",
+      "target": "Target",
+      "plane": "Plane",
+      "flags": "Flags",
+      "approval": "approval",
+      "cost": "cost {{units}}",
+      "backend": "Backend",
+      "anyBackend": "Any backend",
+      "pathPattern": "Path pattern",
+      "methodsHelp": "None checked = any method.",
+      "server": "MCP server",
+      "anyServer": "Any server",
+      "toolGlob": "Tool glob",
+      "resourceGlob": "Resource glob",
+      "promptGlob": "Prompt glob",
+      "costUnits": "Cost units",
+      "requiresApproval": "Requires human approval",
+      "empty": "No bindings yet.",
+      "deleteConfirm": "Delete this binding?"
+    },
+    "policies": {
+      "title": "Agent policies",
+      "description": "Expressions evaluated in priority order on the planes they apply to. Fields: principal.*, target.*, budget.<slug>.*, mcp.* and request fields.",
+      "add": "Add policy",
+      "edit": "Edit policy",
+      "name": "Name",
+      "appliesTo": "Applies to",
+      "action": "Action",
+      "expression": "Expression",
+      "useBuilder": "Use MCP builder",
+      "validate": "Validate",
+      "valid": "Valid",
+      "invalid": "Invalid expression",
+      "templates": "Templates",
+      "fields": "Governance fields",
+      "empty": "No agent policies yet.",
+      "deleteConfirm": "Delete policy {{name}}?",
+      "planes": {
+        "both": "HTTP + MCP"
+      },
+      "actions": {
+        "allow": "Allow",
+        "deny": "Deny",
+        "require_approval": "Require approval",
+        "skip_dlp": "Skip DLP",
+        "skip_ratelimit": "Skip rate limit"
+      },
+      "template": {
+        "destructiveApproval": "Approve destructive tools",
+        "denyDeepChains": "Deny deep delegation",
+        "requireScope": "Require a scope",
+        "budgetLow": "Approve when budget is low",
+        "wbaOnly": "Web Bot Auth only"
+      }
+    },
+    "budgets": {
+      "title": "Budgets",
+      "description": "Request, token or cost limits per identity, team or delegation root, shared by both planes.",
+      "add": "Add budget",
+      "edit": "Edit budget",
+      "name": "Name",
+      "slug": "Slug",
+      "slugHelp": "Policies can read budget.{{slug}}.remaining_pct.",
+      "identity": "Identity",
+      "anyIdentity": "Any identity",
+      "scope": "Scope filter",
+      "metric": "Metric",
+      "limit": "Limit",
+      "window": "Window",
+      "per": "Counted per",
+      "onExceed": "When exceeded",
+      "reserveEstimate": "Reserve per call",
+      "usageHeader": "Usage header",
+      "usagePath": "Usage JSON path",
+      "usageHelp": "Actual usage is read from the response header or JSON path (MCP: tool result) and settled against the reservation.",
+      "failOpen": "Fail open if Valkey is unavailable",
+      "empty": "No budgets yet.",
+      "deleteConfirm": "Delete budget {{name}}?",
+      "usageTitle": "Current window usage",
+      "usageUnavailable": "Usage is unavailable (Valkey not reachable).",
+      "noUsage": "No usage recorded in the current window.",
+      "subjectIdentity": "identity #{{id}}",
+      "subjectTeam": "team #{{id}}",
+      "subjectRoot": "root {{hash}}…",
+      "metrics": {
+        "requests": "requests",
+        "tokens": "tokens",
+        "cost_micros": "cost (µ)"
+      },
+      "windows": {
+        "hour": "hour",
+        "day": "day",
+        "month": "month"
+      },
+      "perOptions": {
+        "identity": "Identity",
+        "team": "Team",
+        "root": "Delegation root"
+      },
+      "exceedOptions": {
+        "block": "Block",
+        "require_approval": "Require approval",
+        "log": "Log only"
+      }
+    },
+    "delegations": {
+      "title": "Delegations",
+      "description": "CoreX issues short-lived delegation tokens (RFC 8693 token exchange) so a sub-agent acts on behalf of a parent with an act chain both planes verify.",
+      "issuer": "Issuer",
+      "audience": "Audience",
+      "keys": "Signing keys",
+      "rotate": "Rotate key",
+      "rotateConfirm": "Rotate the issuer signing key? Existing tokens stay valid until they expire.",
+      "noKeys": "No signing key yet. One is created when governance is enabled.",
+      "verifyOnly": "verify only",
+      "exchangeTitle": "Token exchange",
+      "exchangeHelp": "A parent agent (or a user session) exchanges its token together with the sub-agent's PAT for a delegation token:",
+      "ruleNarrowing": "Scopes are the intersection of every identity in the chain; a request can only narrow them.",
+      "ruleDepth": "Each identity's max delegation depth limits how long the chain may grow.",
+      "ruleRevocation": "Revoking any identity in the chain invalidates every token derived from it."
+    },
+    "activity": {
+      "title": "Activity",
+      "description": "Governance decisions from HTTP APIs and MCP tools in one trail. Requests that send a W3C traceparent are linked across planes.",
+      "time": "Time",
+      "principal": "Principal",
+      "target": "Target",
+      "scope": "Scope",
+      "decision": "Decision",
+      "trace": "Trace",
+      "plane": "Plane",
+      "approval": "Approval",
+      "requestId": "Request ID",
+      "budget": "Budget",
+      "allDecisions": "All decisions",
+      "followTrace": "Show this trace",
+      "detailTitle": "Governance event",
+      "empty": "No governance events yet.",
+      "decisions": {
+        "allow": "Allowed",
+        "deny": "Denied (any)",
+        "approval_pending": "Approval pending",
+        "deny_insufficient_scope": "Insufficient scope",
+        "deny_budget_exceeded": "Budget exceeded"
+      }
+    },
+    "settings": {
+      "title": "Governance settings",
+      "version": "Bundle version {{version}}",
+      "enabled": "Enforce agent governance",
+      "enabledHelp": "Same switch as the Agent Governance feature flag. MCP calls are governed as soon as this is on; HTTP traffic only on the listeners and backends below.",
+      "httpTitle": "HTTP APIs",
+      "httpHelp": "Requests to these listeners or backends must carry an agent credential and are checked against scope bindings, policies, approvals and budgets.",
+      "listeners": "Governed listeners",
+      "backends": "Governed backends",
+      "anonymous": "Requests without a credential",
+      "anonymousDeny": "Deny (401)",
+      "anonymousAllow": "Allow (other modules still apply)",
+      "wbaFailClosed": "Deny Web Bot Auth requests while the key directory is still being fetched",
+      "propagatePrincipal": "Send a signed X-Corex-Principal assertion to upstreams",
+      "approvalsTitle": "Approvals",
+      "approvalTtl": "Approval lifetime (seconds)",
+      "approvalUses": "Retries allowed per approval",
+      "webhookUrl": "Approval webhook URL",
+      "webhookHelp": "New approval requests are POSTed here, signed with HMAC-SHA256 (X-Corex-Signature).",
+      "webhookSecretSet": "A signing secret is configured.",
+      "linkBaseUrl": "Decision link base URL",
+      "linkBaseUrlHelp": "Base URL for the signed approve/deny links in webhook payloads.",
+      "saved": "Settings saved."
     }
   }
 }

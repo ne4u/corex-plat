@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import logging
 import time
 from datetime import timedelta
 from typing import Any
@@ -21,6 +22,7 @@ from ...core.config import get_settings
 from ...core.security import create_access_token
 
 settings = get_settings()
+logger = logging.getLogger(__name__)
 
 DELEGATED_TOKEN_HEADER = "X-Corex-Delegated-Token"
 _CATALOG_TTL_SECONDS = 300.0
@@ -45,6 +47,23 @@ def http_client() -> httpx.AsyncClient:
 
 
 def mint_delegated_token(username: str, role: str, pwd_exp: bool = False) -> str:
+    """Delegation token from the CoreX agent issuer (``sub`` = user,
+    ``act`` = the chat agent); the legacy HS256 session-shaped token is used
+    until agent governance has an issuer key."""
+    ttl = int(settings.AI_CHAT_DELEGATED_TOKEN_MINUTES) * 60
+    try:
+        from ...core.database import SessionLocal
+        from ..agent_tokens import mint_chat_token
+
+        db = SessionLocal()
+        try:
+            token = mint_chat_token(db, username, role, pwd_exp, ttl)
+        finally:
+            db.close()
+        if token:
+            return token
+    except Exception:
+        logger.warning("agent issuer unavailable; using legacy chat token", exc_info=True)
     return create_access_token(
         {"sub": username, "role": role, "pwd_exp": pwd_exp, "chat": True},
         expires_delta=timedelta(minutes=settings.AI_CHAT_DELEGATED_TOKEN_MINUTES),

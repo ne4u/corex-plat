@@ -25,7 +25,8 @@
     "system": "시스템",
     "mcpGateway": "MCP 게이트웨이",
     "riskScoring": "Risk Scoring",
-    "crowdsec": "CrowdSec"
+    "crowdsec": "CrowdSec",
+    "agentGovernance": "에이전트 거버넌스"
   },
   "unapplied": {
     "title": "미적용 구성 변경사항",

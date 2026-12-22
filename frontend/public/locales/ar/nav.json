@@ -25,7 +25,8 @@
     "system": "النظام",
     "mcpGateway": "بوابة MCP",
     "riskScoring": "Risk Scoring",
-    "crowdsec": "CrowdSec"
+    "crowdsec": "CrowdSec",
+    "agentGovernance": "حوكمة الوكلاء"
   },
   "unapplied": {
     "title": "تغييرات التكوين غير المطبّقة",

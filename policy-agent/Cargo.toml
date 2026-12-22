@@ -17,6 +17,7 @@ xngin-rs = { path = "vendor/xngin-rs" }
 # JWT verification, and the SSRF policy that guards JWKS fetches. Path deps
 # outside this directory — the Docker build context is the repo root.
 corex-jwks = { path = "../crates/corex-jwks" }
+corex-identity = { path = "../crates/corex-identity" }
 corex-ssrf = { path = "../crates/corex-ssrf" }
 # XDP map layout + JA4T encoding + pinned-map access shared with xdp-guard.
 corex-xdp = { path = "../crates/corex-xdp" }
@@ -78,3 +79,4 @@ tokio = { version = "1", features = ["test-util"] }
 corex-jwks = { path = "../crates/corex-jwks", features = ["test-util"] }
 jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs", "use_pem"] }
 indexmap = "2"
+bcrypt = "0.19"

@@ -23,6 +23,9 @@ pub struct RevocationContext<'a> {
     pub jti: Option<&'a str>,
     pub token_iat: Option<i64>,
     pub pat_prefix: Option<&'a str>,
+    /// Other identities in a delegation chain; each one's revocation marker
+    /// also rejects the token (judged by `iat`, not the PAT prefix).
+    pub chain_ids: &'a [i64],
 }
 
 /// Results of [`ValkeyClient::session_bundle`].
@@ -34,40 +37,13 @@ pub struct SessionBundle {
     pub rl_count: Option<i64>,
 }
 
-/// Evaluate an identity revocation marker for one credential.
-///
-/// Current markers are JSON: `{"ts": <epoch>, "pat_prefix": "mcp_..."}`.
-/// The timestamp is the revocation cutoff for JWTs (compared with `iat`).
-/// PATs do not carry an issuance time, so their unguessable prefix acts as the
-/// token generation: only the prefix active at revocation time is rejected,
-/// allowing a rotated replacement PAT after the operator explicitly revokes the
-/// old one. Legacy numeric markers are retained for migration and conservatively
-/// reject credentials that cannot prove they were issued after the cutoff.
+/// Shared with the policy agent (`corex_identity::revocation`).
 fn identity_revoked_by_marker(
     marker: &str,
     token_iat: Option<i64>,
     pat_prefix: Option<&str>,
 ) -> bool {
-    if let Ok(ts) = marker.parse::<f64>() {
-        return token_iat.map(|iat| (iat as f64) <= ts).unwrap_or(true);
-    }
-
-    if let Ok(value) = serde_json::from_str::<serde_json::Value>(marker) {
-        if let Some(prefix) = pat_prefix {
-            let revoked_prefix = value.get("pat_prefix").and_then(|v| v.as_str());
-            return revoked_prefix == Some(prefix);
-        }
-        let ts = value
-            .get("ts")
-            .and_then(|v| v.as_f64().or_else(|| v.as_str()?.parse::<f64>().ok()));
-        return ts
-            .map(|ts| token_iat.map(|iat| (iat as f64) <= ts).unwrap_or(true))
-            // A structured marker without a usable cutoff is still a marker.
-            .unwrap_or(true);
-    }
-
-    // A present but malformed cutoff is still a revocation marker.
-    true
+    corex_identity::revocation::marker_revokes(marker, token_iat, pat_prefix)
 }
 
 impl ValkeyClient {
@@ -100,6 +76,11 @@ impl ValkeyClient {
     }
 
     /// Build a gateway-scoped key: `mcp:gw:{rest}`.
+    /// A handle on the shared multiplexed connection.
+    pub fn connection(&self) -> ConnectionManager {
+        self.conn.clone()
+    }
+
     pub fn key(rest: &str) -> String {
         format!("{GW_PREFIX}{rest}")
     }
@@ -222,19 +203,30 @@ impl ValkeyClient {
             i
         });
 
-        // GET (rather than EXISTS) the structured revocation marker so JWTs
+        // GET (rather than EXISTS) the structured revocation markers so JWTs
         // issued after the cutoff and PATs rotated to a new random prefix can
         // be accepted when the identity is re-enabled. Legacy numeric markers
-        // retain the conservative no-iat behavior.
-        pipe.cmd("GET").arg(Self::key(&format!(
-            "rev:identity:{}",
-            revocation.identity_id
-        )));
+        // retain the conservative no-iat behavior. Both the shared governance
+        // namespace and the gateway's own are read during migration.
+        let mut rev_ids: Vec<i64> = vec![revocation.identity_id];
+        for id in revocation.chain_ids {
+            if !rev_ids.contains(id) {
+                rev_ids.push(*id);
+            }
+        }
+        let mut rev_keys: Vec<String> = Vec::with_capacity(rev_ids.len() * 2);
+        for id in &rev_ids {
+            rev_keys.push(Self::key(&format!("rev:identity:{id}")));
+            rev_keys.push(corex_identity::revocation::identity_key(*id));
+        }
+        pipe.cmd("MGET").arg(&rev_keys);
         let rev_idx = next;
         next += 1;
 
         let jti_idx = revocation.jti.map(|j| {
-            pipe.cmd("EXISTS").arg(Self::key(&format!("rev:jti:{j}")));
+            pipe.cmd("EXISTS")
+                .arg(Self::key(&format!("rev:jti:{j}")))
+                .arg(corex_identity::revocation::jti_key(j));
             let i = next;
             next += 1;
             i
@@ -257,14 +249,15 @@ impl ValkeyClient {
         let results: Vec<redis::Value> = pipe.query_async(&mut conn).await?;
         let get_i64 = |i: usize| -> i64 { redis::from_redis_value_ref(&results[i]).unwrap_or(0) };
 
-        let rev_marker: Option<String> =
-            redis::from_redis_value_ref(&results[rev_idx]).unwrap_or(None);
-        let identity_revoked = rev_marker
-            .as_deref()
-            .map(|marker| {
-                identity_revoked_by_marker(marker, revocation.token_iat, revocation.pat_prefix)
+        let markers: Vec<Option<String>> =
+            redis::from_redis_value_ref(&results[rev_idx]).unwrap_or_default();
+        let identity_revoked = markers.iter().enumerate().any(|(i, m)| {
+            m.as_deref().is_some_and(|marker| {
+                // Only the acting identity's own credential carries a PAT prefix.
+                let prefix = if i < 2 { revocation.pat_prefix } else { None };
+                identity_revoked_by_marker(marker, revocation.token_iat, prefix)
             })
-            .unwrap_or(false);
+        });
 
         Ok(SessionBundle {
             session_json: sess_idx
@@ -788,12 +781,20 @@ mod tests {
                 format!(":{n}\r\n").into_bytes()
             }
             "EXISTS" => {
-                let n = if store.lock().contains_key(arg(1)) {
-                    1
-                } else {
-                    0
-                };
+                let m = store.lock();
+                let n = cmd.iter().skip(1).filter(|k| m.contains_key(*k)).count();
                 format!(":{n}\r\n").into_bytes()
+            }
+            "MGET" => {
+                let m = store.lock();
+                let mut out = format!("*{}\r\n", cmd.len() - 1).into_bytes();
+                for k in cmd.iter().skip(1) {
+                    match m.get(k) {
+                        Some(v) => out.extend(format!("${}\r\n{}\r\n", v.len(), v).into_bytes()),
+                        None => out.extend(b"$-1\r\n"),
+                    }
+                }
+                out
             }
             "INCR" | "DECR" => {
                 let mut m = store.lock();
@@ -874,6 +875,7 @@ mod tests {
                     jti: Some("j1"),
                     token_iat: Some(50),
                     pat_prefix: None,
+                    chain_ids: &[],
                 },
                 Some(("9:tool", 60)),
             )
@@ -893,6 +895,7 @@ mod tests {
                     jti: Some("j1"),
                     token_iat: Some(50),
                     pat_prefix: None,
+                    chain_ids: &[],
                 },
                 Some(("9:tool", 60)),
             )
@@ -911,6 +914,7 @@ mod tests {
                     jti: Some("j2"),
                     token_iat: Some(150),
                     pat_prefix: None,
+                    chain_ids: &[],
                 },
                 None,
             )
@@ -926,6 +930,7 @@ mod tests {
                     jti: None,
                     token_iat: None,
                     pat_prefix: None,
+                    chain_ids: &[],
                 },
                 None,
             )
@@ -933,7 +938,7 @@ mod tests {
             .unwrap();
         assert!(no_iat.identity_revoked);
 
-        // Command order in the initial pipeline: GET, EXPIRE, GET, EXISTS, INCR, EXPIRE.
+        // Command order in the initial pipeline: GET, EXPIRE, MGET, EXISTS, INCR, EXPIRE.
         let cmds: Vec<String> = fake
             .log
             .lock()
@@ -944,7 +949,7 @@ mod tests {
             .collect();
         assert_eq!(
             cmds,
-            vec!["GET", "EXPIRE", "GET", "EXISTS", "INCR", "EXPIRE"]
+            vec!["GET", "EXPIRE", "MGET", "EXISTS", "INCR", "EXPIRE"]
         );
     }
 
@@ -966,6 +971,7 @@ mod tests {
                     jti: None,
                     token_iat: None,
                     pat_prefix: Some("mcp_old"),
+                    chain_ids: &[],
                 },
                 None,
             )
@@ -982,6 +988,7 @@ mod tests {
                     jti: None,
                     token_iat: None,
                     pat_prefix: Some("mcp_new"),
+                    chain_ids: &[],
                 },
                 None,
             )
@@ -998,6 +1005,7 @@ mod tests {
                     jti: None,
                     token_iat: Some(50),
                     pat_prefix: None,
+                    chain_ids: &[],
                 },
                 None,
             )
@@ -1013,6 +1021,7 @@ mod tests {
                     jti: None,
                     token_iat: Some(150),
                     pat_prefix: None,
+                    chain_ids: &[],
                 },
                 None,
             )
@@ -1033,6 +1042,7 @@ mod tests {
                     jti: None,
                     token_iat: None,
                     pat_prefix: None,
+                    chain_ids: &[],
                 },
                 None,
             )
@@ -1047,7 +1057,33 @@ mod tests {
             .map(|c| c[0].clone())
             .filter(|c| c != "CLIENT")
             .collect();
-        assert_eq!(cmds, vec!["GET"]);
+        assert_eq!(cmds, vec!["MGET"]);
+    }
+
+    #[tokio::test]
+    async fn governance_namespace_and_chain_members_revoke() {
+        let (client, fake) = spawn_fake().await;
+        fake.store.lock().insert(
+            corex_identity::revocation::identity_key(4),
+            r#"{"ts":100.0,"pat_prefix":null}"#.into(),
+        );
+        let ctx = |chain: &'static [i64]| RevocationContext {
+            identity_id: 9,
+            jti: Some("j9"),
+            token_iat: Some(50),
+            pat_prefix: None,
+            chain_ids: chain,
+        };
+        let clean = client.session_bundle(None, 3600, ctx(&[]), None).await.unwrap();
+        assert!(!clean.identity_revoked);
+        let delegated = client.session_bundle(None, 3600, ctx(&[4]), None).await.unwrap();
+        assert!(delegated.identity_revoked, "a revoked delegator revokes the chain");
+
+        fake.store
+            .lock()
+            .insert(corex_identity::revocation::jti_key("j9"), "1".into());
+        let jti = client.session_bundle(None, 3600, ctx(&[]), None).await.unwrap();
+        assert!(jti.jti_revoked);
     }
 
     #[tokio::test]
@@ -1096,7 +1132,7 @@ mod tests {
         );
         let store = SessionStore::new(Some(client));
         let check = store
-            .fetch_bundle(Some("ok"), 1, None, None, None, Some(("1:t", 60)))
+            .fetch_bundle(Some("ok"), 1, None, None, None, &[], Some(("1:t", 60)))
             .await;
         assert_eq!(check.data.unwrap().identity_id, 1);
         assert!(!check.revoked);
@@ -1108,7 +1144,7 @@ mod tests {
         let (client, _fake) = spawn_fake().await;
         let store = SessionStore::new(Some(client));
         let check = store
-            .fetch_bundle(Some("nope"), 1, None, None, None, None)
+            .fetch_bundle(Some("nope"), 1, None, None, None, &[], None)
             .await;
         assert!(check.data.is_none());
         assert!(!check.revoked);

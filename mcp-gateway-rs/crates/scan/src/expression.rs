@@ -7,6 +7,7 @@
 //! bundle also carries a pre-computed `expression_ast` JSON, but re-parsing
 //! avoids coupling to the Python AST dict shape).
 
+use corex_identity::principal::is_list_field;
 use regex::{Regex, RegexBuilder};
 use serde_json::{Map, Value};
 
@@ -778,6 +779,11 @@ pub fn evaluate(expr: &Expr, ctx: &EvalContext) -> bool {
             regex,
         } => {
             let actual = resolve_field_value(field, &ctx.fields);
+            if let (Some(a), Op::Contains, Literal::Str(s), true) =
+                (actual.as_ref(), op, value, is_list_field(field))
+            {
+                return value_to_string(a).split_whitespace().any(|t| t == s);
+            }
             evaluate_compare(actual.as_ref(), *op, value, regex.as_ref())
         }
         Expr::InLiterals {
@@ -790,7 +796,13 @@ pub fn evaluate(expr: &Expr, ctx: &EvalContext) -> bool {
                 return *negated;
             }
             let actual = actual.unwrap();
-            let result = values.iter().any(|v| literal_matches(v, &actual));
+            let result = if is_list_field(field) {
+                value_to_string(&actual)
+                    .split_whitespace()
+                    .any(|t| values.iter().any(|v| literal_matches(v, &Value::String(t.into()))))
+            } else {
+                values.iter().any(|v| literal_matches(v, &actual))
+            };
             if *negated {
                 !result
             } else {
@@ -841,16 +853,15 @@ fn evaluate_compare(
         // cannot be equal to the expected literal. Positive comparisons stay
         // false. This matters for inverse deny rules such as
         // `mcp.args["tier"] != "trusted"`.
-        None => return op == Op::Neq,
+        None => return matches!(op, Op::Neq | Op::RegexNotMatch),
     };
 
     match expected {
-        Literal::Bool(b) => {
-            if op == Op::Eq {
-                return value_truthy(actual) == *b;
-            }
-            false
-        }
+        Literal::Bool(b) => match op {
+            Op::Eq => value_truthy(actual) == *b,
+            Op::Neq => value_truthy(actual) != *b,
+            _ => false,
+        },
         Literal::Int(n) => {
             let actual_int = value_to_i64(actual);
             match op {
