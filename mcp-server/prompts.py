@@ -293,6 +293,14 @@ families:
   `finalize_profile`, `update_profile_enforcement`, `ingest_profile`,
   `list_anomalies`, `ingest_anomaly`, `clear_anomalies`.
 
+### Business logic
+
+- Object-ownership rules (an ID in the request must match a JWT claim):
+  `list_business_logic_rules`, `create_business_logic_rule`,
+  `update_business_logic_rule` (replaces every field; send the merged object),
+  `delete_business_logic_rule`.
+- Hits: `list_business_logic_events`.
+
 ### Page Protect and client-side security
 
 - Policies: `list_page_protect_policies`, `create_page_protect_policy`,

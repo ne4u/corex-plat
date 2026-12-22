@@ -1401,6 +1401,9 @@ class _GenCtx:
         except Exception:
             logger.warning("Failed to read agent governance gates", exc_info=True)
             gov = {"listener_ids": set(), "backend_ids": set(), "response": False}
+        from app.services.business_logic import enabled_rules, reads_body, rule_covers
+
+        logic_body_rules = [r for r in enabled_rules(db) if reads_body(r)]
         pp_enabled = False
         pp_policies = False
         try:
@@ -1455,6 +1458,10 @@ class _GenCtx:
                 body_ids.add(lid)
 
             if pp_enabled:
+                body_ids.add(lid)
+
+            # Business-logic rules that look for an identifier in the body.
+            if any(rule_covers(r, lid) for r in logic_body_rules):
                 body_ids.add(lid)
 
             if resp_sec_by_listener.get(lid):
@@ -3097,7 +3104,8 @@ def _captcha_service_hostport() -> tuple[str, bool]:
 
 def _listener_has_challenge_action(db: Session, listener: Listener) -> bool:
     """True when any enabled rule scoped to this listener uses a challenge
-    action (WAF rule/rate, security rule, rate limit, API Armor auth policy).
+    action (WAF rule/rate, security rule, rate limit, API Armor auth policy,
+    business-logic rule).
 
     force_https plain-HTTP listeners redirect everything to HTTPS — the
     challenge must fire on the TLS listener after the redirect (the old
@@ -3141,7 +3149,10 @@ def _listener_has_challenge_action(db: Session, listener: Listener) -> bool:
                 return True
     except Exception:
         pass
-    return False
+    # Business-logic rules.
+    from app.services.business_logic import enabled_rules, rule_covers
+
+    return any(r.action == "challenge" and rule_covers(r, listener.id) for r in enabled_rules(db))
 
 
 def _any_listener_has_challenge(db: Session) -> bool:

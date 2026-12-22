@@ -929,6 +929,10 @@ def find_list_references(db: Session, list_type: str, list_id: int) -> dict[str,
 
     for rule in rules_referencing_list(db, list_type, list_name):
         refs["rule_refs"].append(f"security rule '{rule.name}'")
+    from .business_logic import rules_exempting_list
+
+    for rule in rules_exempting_list(db, list_type, list_name):
+        refs["rule_refs"].append(f"business-logic rule '{rule.name}'")
 
     # Setting-based references.
     if list_type == "network":

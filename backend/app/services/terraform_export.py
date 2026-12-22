@@ -560,6 +560,8 @@ EXCLUDED_TABLES: set[str] = {
     # Agent governance: audit trail and in-flight human approvals
     "agent_events",
     "approval_requests",
+    # Business-logic rule hits
+    "logic_events",
 }
 
 # Configuration the provider cannot express yet. Listed explicitly (instead of
@@ -576,8 +578,10 @@ AWAITING_PROVIDER_SUPPORT_TABLES: dict[str, str] = {
     "agent_scopes": "Agent governance: scope catalog",
     "scope_bindings": "Agent governance: scope bindings",
     "agent_budgets": "Agent governance: principal budgets",
+    "logic_rules": "Business logic: object-ownership rules",
 }
 AWAITING_PROVIDER_SUPPORT_COLUMNS: dict[str, set[str]] = {
+    "api_armor_auth_policy": {"jwt_cookie"},
     "certificate": {"extra_domains"},
     "fcgi_app": {"index_file", "log_stderr_enabled", "log_stderr_target"},
     "backend": {

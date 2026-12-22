@@ -8,6 +8,7 @@
     "caching": "Кэширование",
     "securityLists": "Списки безопасности",
     "securityRules": "Правила безопасности",
+    "businessLogic": "Бизнес-логика",
     "rateLimits": "Ограничения скорости",
     "wafSignatures": "Сигнатуры WAF",
     "wafLogs": "Журналы WAF",

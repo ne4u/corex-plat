@@ -8,6 +8,7 @@
     "caching": "キャッシュ",
     "securityLists": "セキュリティリスト",
     "securityRules": "セキュリティルール",
+    "businessLogic": "ビジネスロジック",
     "rateLimits": "レート制限",
     "wafSignatures": "WAFシグネチャ",
     "wafLogs": "WAFログ",

@@ -2504,7 +2504,9 @@
       "type": "Type",
       "algorithm": "Algorithme",
       "onFailure": "En cas d'échec",
-      "issuer": "Émetteur"
+      "issuer": "Émetteur",
+      "jwtCookie": "Cookie pouvant contenir le jeton (facultatif)",
+      "jwtCookieHint": "Pour les applications web qui gardent le JWT dans un cookie. L'en-tête Authorization reste accepté ; si les deux sont envoyés et diffèrent, l'authentification échoue."
     },
     "keys": {
       "title": "Listes de Clés API",
@@ -2525,6 +2527,90 @@
       "noAnomalies": "Aucune anomalie détectée.",
       "observed": "Observé :",
       "ip": "IP :"
+    }
+  },
+  "businessLogic": {
+    "title": "Logique métier",
+    "description": "Empêche les utilisateurs connectés d'ouvrir des enregistrements appartenant à d'autres. Une règle compare un identifiant de la requête (URL, champ de formulaire, corps JSON ou cookie) à un claim du JWT vérifié de l'utilisateur. Elle fonctionne pour les API et pour les applications web classiques comme PHP. Les nouvelles règles se limitent à journaliser tant que vous ne choisissez pas une autre action.",
+    "addRule": "Ajouter une règle",
+    "toggleLabel": "Activer {{name}}",
+    "confirmDelete": "Supprimer la règle {{name}} ?",
+    "empty": "Aucune règle pour l'instant.",
+    "applyHint": "Les modifications prennent effet lorsque vous appliquez la configuration.",
+    "table": {
+      "enabled": "Active",
+      "name": "Nom",
+      "request": "Requête",
+      "check": "Doit correspondre",
+      "action": "Action",
+      "hits": "Détections (24 h)"
+    },
+    "sources": {
+      "param": "Champ de requête ou de formulaire",
+      "query": "Champ de requête",
+      "form": "Champ de formulaire ou JSON",
+      "path": "Paramètre de chemin",
+      "cookie": "Cookie"
+    },
+    "actions": {
+      "log": "Journaliser",
+      "challenge": "Défi",
+      "block": "Bloquer"
+    },
+    "reasons": {
+      "mismatch": "N'appartient pas à cet utilisateur",
+      "missing_claim": "Aucun claim vérifié",
+      "unreadable": "La requête n'a pas pu être lue"
+    },
+    "warnings": {
+      "no_verified_claims": "API Armor ne vérifie pas de JWT pour tout le trafic sur : {{items}}. Les requêtes y sont sans claim à comparer ; selon la règle, elles comptent comme violations ou sont ignorées.",
+      "capture_off": "L'exemption utilise des données qui ne sont pas capturées, elle ne s'applique donc jamais : {{items}}"
+    },
+    "events": {
+      "title": "Détections récentes",
+      "rule": "Règle",
+      "allRules": "Toutes les règles",
+      "time": "Heure",
+      "user": "Utilisateur",
+      "object": "Identifiant demandé",
+      "client": "IP client",
+      "result": "Résultat",
+      "filterUser": "Afficher uniquement cet utilisateur",
+      "repeats": "+{{count}} similaires",
+      "empty": "Aucune détection enregistrée."
+    },
+    "form": {
+      "editTitle": "Modifier {{name}}",
+      "description": "Description",
+      "path": "Chemin",
+      "pathHint": "Sans la chaîne de requête. Utilisez :name pour un segment variable et * à la fin pour tout ce qui suit, par exemple /users/:id/orders/*.",
+      "methods": "Méthodes (aucune sélection = toutes)",
+      "conditions": "Seulement si",
+      "addCondition": "Ajouter une condition",
+      "conditionsHint": "Pour les applications qui routent par paramètre, par exemple index.php avec page = invoice. Toutes les conditions doivent être remplies.",
+      "source": "Source",
+      "field": "Nom du champ",
+      "value": "Valeur",
+      "objects": "Identifiant à vérifier",
+      "addObject": "Ajouter un identifiant",
+      "objectsHint": "Chaque identifiant trouvé dans la requête doit correspondre au claim. Une requête qui n'en contient aucun n'est pas vérifiée.",
+      "claim": "Claim du JWT",
+      "claimHint": "Par exemple sub, user_id ou org.id.",
+      "missingClaim": "En l'absence de claim vérifié",
+      "missingViolation": "Traiter comme une violation",
+      "missingIgnore": "Ignorer la vérification",
+      "missingClaimHint": "Ignorer la vérification laisse passer une requête sans jeton ; ne le choisissez que si l'application exige elle-même une connexion.",
+      "allowedValues": "Valeurs toujours autorisées (une par ligne)",
+      "allowedValuesHint": "Alias que votre application utilise pour l'utilisateur courant, comme me ou self.",
+      "exempt": "Requêtes exemptées",
+      "exemptHint": "Expression, comme dans les règles de sécurité. Utilisez-la pour le support ou les réseaux internes.",
+      "ignoreCase": "Ignorer la casse lors de la comparaison",
+      "actionHint": "Défi affiche la page CAPTCHA ; une fois résolu, la requête se poursuit.",
+      "status": "Code de statut",
+      "listeners": "Listeners",
+      "backends": "Backends",
+      "scopeHint": "Aucune sélection = tous.",
+      "enabled": "Activé"
     }
   },
   "captcha": {

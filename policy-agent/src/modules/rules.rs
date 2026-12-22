@@ -1405,7 +1405,7 @@ pub(crate) fn uri_path(req: &Request) -> Option<String> {
     Some(uri.split('?').next().unwrap_or(uri).to_string())
 }
 
-fn uri_query(req: &Request) -> Option<String> {
+pub(crate) fn uri_query(req: &Request) -> Option<String> {
     let uri = req.get("uri")?;
     uri.split_once('?').map(|(_, q)| q.to_string())
 }
@@ -1477,7 +1477,7 @@ fn hex_nibble(b: u8) -> Option<u8> {
     }
 }
 
-fn url_decode(s: &str) -> String {
+pub(crate) fn url_decode(s: &str) -> String {
     let mut out = Vec::with_capacity(s.len());
     let b = s.as_bytes();
     let mut i = 0;

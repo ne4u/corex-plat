@@ -2951,6 +2951,8 @@
       "onFailure": "On failure",
       "issuer": "Issuer",
       "audience": "Audience",
+      "jwtCookie": "Cookie that may carry the token (optional)",
+      "jwtCookieHint": "For web apps that keep the JWT in a cookie. The Authorization header is still accepted; if both are sent and differ, the request fails authentication.",
       "secretEnv": "JWT Secret Environment Variable",
       "jwksUrl": "JWKS URL",
       "algGroupSecret": "Shared secret (HMAC)",
@@ -5065,6 +5067,90 @@
       "verified": "Verified ({{method}})",
       "unverified": "Claimed, not verified",
       "disabledNote": "This bot is disabled, so the policy agent ignores it."
+    }
+  },
+  "businessLogic": {
+    "title": "Business Logic",
+    "description": "Stop signed-in users from opening records that belong to someone else. A rule compares an ID in the request (URL, form field, JSON body or cookie) with a claim of the user's verified JWT. It works for APIs and for classic web apps such as PHP. New rules only log until you choose another action.",
+    "addRule": "Add rule",
+    "toggleLabel": "Enable {{name}}",
+    "confirmDelete": "Delete rule {{name}}?",
+    "empty": "No rules yet.",
+    "applyHint": "Changes take effect when you apply the configuration.",
+    "table": {
+      "enabled": "On",
+      "name": "Name",
+      "request": "Request",
+      "check": "Must match",
+      "action": "Action",
+      "hits": "Hits (24 h)"
+    },
+    "sources": {
+      "param": "Query or form field",
+      "query": "Query field",
+      "form": "Form or JSON field",
+      "path": "Path parameter",
+      "cookie": "Cookie"
+    },
+    "actions": {
+      "log": "Log",
+      "challenge": "Challenge",
+      "block": "Block"
+    },
+    "reasons": {
+      "mismatch": "Does not belong to this user",
+      "missing_claim": "No verified claim",
+      "unreadable": "Request could not be read"
+    },
+    "warnings": {
+      "no_verified_claims": "API Armor does not verify a JWT for all traffic on: {{items}}. Requests there have no claim to compare, so they count as violations or are skipped, depending on the rule.",
+      "capture_off": "The exemption uses data that is not being captured, so it never applies: {{items}}"
+    },
+    "events": {
+      "title": "Recent hits",
+      "rule": "Rule",
+      "allRules": "All rules",
+      "time": "Time",
+      "user": "User",
+      "object": "Requested ID",
+      "client": "Client IP",
+      "result": "Result",
+      "filterUser": "Show only this user",
+      "repeats": "+{{count}} similar",
+      "empty": "No hits recorded."
+    },
+    "form": {
+      "editTitle": "Edit {{name}}",
+      "description": "Description",
+      "path": "Path",
+      "pathHint": "Without the query string. Use :name for a variable segment and * at the end for anything below, for example /users/:id/orders/*.",
+      "methods": "Methods (none selected = all)",
+      "conditions": "Only when",
+      "addCondition": "Add condition",
+      "conditionsHint": "For apps that route by parameter, for example index.php with page = invoice. All conditions must hold.",
+      "source": "Source",
+      "field": "Field name",
+      "value": "Value",
+      "objects": "ID to check",
+      "addObject": "Add ID",
+      "objectsHint": "Every ID found in the request must match the claim. A request without any of them is not checked.",
+      "claim": "JWT claim",
+      "claimHint": "For example sub, user_id or org.id.",
+      "missingClaim": "When there is no verified claim",
+      "missingViolation": "Treat as a violation",
+      "missingIgnore": "Skip the check",
+      "missingClaimHint": "Skipping lets a request pass if the token is left out, so choose it only where the app itself requires sign-in.",
+      "allowedValues": "Values that are always allowed (one per line)",
+      "allowedValuesHint": "Aliases your app uses for the current user, such as me or self.",
+      "exempt": "Exempt requests",
+      "exemptHint": "Expression, as in security rules. Use it for support staff or internal networks.",
+      "ignoreCase": "Ignore upper and lower case when comparing",
+      "actionHint": "Challenge shows the CAPTCHA page; a solved challenge lets the request continue.",
+      "status": "Status code",
+      "listeners": "Listeners",
+      "backends": "Backends",
+      "scopeHint": "None selected = all.",
+      "enabled": "Enabled"
     }
   },
   "wizards": {

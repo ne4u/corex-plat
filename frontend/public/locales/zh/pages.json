@@ -2504,7 +2504,9 @@
       "type": "类型",
       "algorithm": "算法",
       "onFailure": "失败时",
-      "issuer": "签发者"
+      "issuer": "签发者",
+      "jwtCookie": "可能携带令牌的 Cookie(可选)",
+      "jwtCookieHint": "适用于将 JWT 存放在 Cookie 中的 Web 应用。仍然接受 Authorization 请求头;如果两者同时发送且内容不同,则认证失败。"
     },
     "keys": {
       "title": "API密钥列表",
@@ -2525,6 +2527,90 @@
       "noAnomalies": "未检测到异常。",
       "observed": "观察到：",
       "ip": "IP："
+    }
+  },
+  "businessLogic": {
+    "title": "业务逻辑",
+    "description": "防止已登录用户打开属于他人的记录。规则会将请求中的 ID(URL、表单字段、JSON 正文或 Cookie)与用户已验证 JWT 中的声明进行比较。适用于 API,也适用于 PHP 等传统 Web 应用。新规则只记录日志,直到您选择其他操作。",
+    "addRule": "添加规则",
+    "toggleLabel": "启用 {{name}}",
+    "confirmDelete": "删除规则 {{name}}?",
+    "empty": "暂无规则。",
+    "applyHint": "应用配置后更改才会生效。",
+    "table": {
+      "enabled": "启用",
+      "name": "名称",
+      "request": "请求",
+      "check": "必须匹配",
+      "action": "操作",
+      "hits": "命中(24 小时)"
+    },
+    "sources": {
+      "param": "查询或表单字段",
+      "query": "查询字段",
+      "form": "表单或 JSON 字段",
+      "path": "路径参数",
+      "cookie": "Cookie"
+    },
+    "actions": {
+      "log": "记录",
+      "challenge": "挑战",
+      "block": "阻止"
+    },
+    "reasons": {
+      "mismatch": "不属于该用户",
+      "missing_claim": "没有已验证的声明",
+      "unreadable": "无法读取请求"
+    },
+    "warnings": {
+      "no_verified_claims": "API Armor 未对以下监听器的全部流量验证 JWT:{{items}}。这些请求没有可比较的声明,因此会根据规则被视为违规或跳过。",
+      "capture_off": "豁免条件使用了未采集的数据,因此永远不会生效:{{items}}"
+    },
+    "events": {
+      "title": "最近命中",
+      "rule": "规则",
+      "allRules": "所有规则",
+      "time": "时间",
+      "user": "用户",
+      "object": "请求的 ID",
+      "client": "客户端 IP",
+      "result": "结果",
+      "filterUser": "仅显示此用户",
+      "repeats": "另有 {{count}} 条类似",
+      "empty": "没有命中记录。"
+    },
+    "form": {
+      "editTitle": "编辑 {{name}}",
+      "description": "描述",
+      "path": "路径",
+      "pathHint": "不含查询字符串。用 :name 表示可变路径段,末尾的 * 表示其下的所有路径,例如 /users/:id/orders/*。",
+      "methods": "方法(未选择 = 全部)",
+      "conditions": "仅当",
+      "addCondition": "添加条件",
+      "conditionsHint": "适用于按参数路由的应用,例如 index.php 且 page = invoice。必须满足所有条件。",
+      "source": "来源",
+      "field": "字段名",
+      "value": "值",
+      "objects": "要检查的 ID",
+      "addObject": "添加 ID",
+      "objectsHint": "请求中找到的每个 ID 都必须与声明匹配。不含任何 ID 的请求不会被检查。",
+      "claim": "JWT 声明",
+      "claimHint": "例如 sub、user_id 或 org.id。",
+      "missingClaim": "没有已验证的声明时",
+      "missingViolation": "视为违规",
+      "missingIgnore": "跳过检查",
+      "missingClaimHint": "跳过后,不带令牌的请求也会通过,因此仅在应用本身要求登录时选择。",
+      "allowedValues": "始终允许的值(每行一个)",
+      "allowedValuesHint": "应用用来表示当前用户的别名,例如 me 或 self。",
+      "exempt": "豁免请求",
+      "exemptHint": "与安全规则相同的表达式。可用于客服人员或内部网络。",
+      "ignoreCase": "比较时忽略大小写",
+      "actionHint": "挑战会显示 CAPTCHA 页面;通过后请求继续。",
+      "status": "状态码",
+      "listeners": "监听器",
+      "backends": "后端",
+      "scopeHint": "未选择 = 全部。",
+      "enabled": "已启用"
     }
   },
   "captcha": {

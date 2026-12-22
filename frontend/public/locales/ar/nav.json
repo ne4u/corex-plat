@@ -8,6 +8,7 @@
     "caching": "التخزين المؤقت",
     "securityLists": "قوائم الأمان",
     "securityRules": "قواعد الأمان",
+    "businessLogic": "منطق الأعمال",
     "rateLimits": "حدود المعدل",
     "wafSignatures": "تواقيع WAF",
     "wafLogs": "سجلات WAF",

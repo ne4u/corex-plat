@@ -71,6 +71,86 @@ pub struct PolicyBundle {
     /// Agent governance (shared with the MCP gateway bundle): identities,
     /// scope bindings, HTTP agent policies, approvals and budgets.
     pub governance: corex_identity::GovernanceConfig,
+    /// Business-logic rules: who may ask for which object.
+    pub business_logic: BusinessLogicCfg,
+}
+
+/// `business_logic`, see `modules/logic.rs`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct BusinessLogicCfg {
+    pub rules: Vec<LogicRuleCfg>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct LogicRuleCfg {
+    pub id: i64,
+    pub name: String,
+    pub enabled: bool,
+    /// `claim_match`; the agent skips types it does not know.
+    pub rule_type: String,
+    /// Empty: every listener.
+    pub listener_ids: Vec<i64>,
+    /// Empty: every backend.
+    pub backend_ids: Vec<i64>,
+    /// Empty: every method except OPTIONS.
+    pub methods: Vec<String>,
+    /// `/users/:id`, `/invoice.php`, `/tenants/:tenant/*`.
+    pub path: String,
+    /// All must hold (`page=invoice` on a front controller).
+    pub conditions: Vec<LogicParamCfg>,
+    /// Where the object identifier is; every value found is checked.
+    pub object_refs: Vec<LogicParamCfg>,
+    /// Verified JWT claim the identifier must equal (or be listed in).
+    pub claim: String,
+    /// `violation` or `ignore`: a request for an object without a
+    /// verified token carrying the claim.
+    pub missing_claim: String,
+    pub ignore_case: bool,
+    /// Identifiers anyone may use (`me`, `self`).
+    pub allowed_values: Vec<String>,
+    /// Requests matching this expression are never checked.
+    pub exempt_ast: Option<serde_json::Value>,
+    /// log | challenge | block
+    pub action: String,
+    pub status_code: u16,
+}
+
+impl Default for LogicRuleCfg {
+    fn default() -> Self {
+        Self {
+            id: 0,
+            name: String::new(),
+            enabled: false,
+            rule_type: "claim_match".into(),
+            listener_ids: Vec::new(),
+            backend_ids: Vec::new(),
+            methods: Vec::new(),
+            path: String::new(),
+            conditions: Vec::new(),
+            object_refs: Vec::new(),
+            claim: String::new(),
+            missing_claim: "violation".into(),
+            ignore_case: false,
+            allowed_values: Vec::new(),
+            exempt_ast: None,
+            action: "log".into(),
+            status_code: 403,
+        }
+    }
+}
+
+/// A request parameter: `path` (a `:name` of the rule's path), `query`,
+/// `form` (any body field), `param` (query or body, PHP's `$_REQUEST`) or
+/// `cookie`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct LogicParamCfg {
+    pub source: String,
+    pub name: String,
+    /// Conditions only.
+    pub value: String,
 }
 
 /// `leak_watch`: phrases and secret detectors searched in decoded
@@ -810,6 +890,8 @@ pub struct AuthPolicyCfg {
     /// the SSRF-guarded shared `corex-jwks` client).
     #[serde(default)]
     pub jwt_jwks_url: Option<String>,
+    /// Cookie that may carry the token instead of `Authorization: Bearer`.
+    pub jwt_cookie: Option<String>,
     /// Missing `exp` fails validation unless this is explicitly false.
     #[serde(default = "default_true")]
     pub jwt_require_exp: bool,
@@ -840,6 +922,7 @@ impl Default for AuthPolicyCfg {
             auth_type: "jwt".into(),
             jwt_algorithm: "hs256".into(),
             jwt_jwks_url: None,
+            jwt_cookie: None,
             jwt_require_exp: true,
             jwt_secret_env: None,
             jwt_secret: None,

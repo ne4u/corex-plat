@@ -15,6 +15,7 @@ Sections map to today's artifacts:
     risk             ← risk scoring rules (port of risk_rules_data.lua)
     captcha          ← provider/settings
     transforms       ← resp_transform rules → agent response ops
+    business_logic   ← LogicRule rows (object-ownership checks)
     health_checks    ← backends with health_check_enabled
     geoip_dbs        ← MMDB paths from settings
 """
@@ -31,6 +32,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings, valkey_connection_params
 from app.services.agent_governance import build_governance_section
+from app.services.business_logic import bundle_section as business_logic_section
 from app.services.policy_debug import resolve_debug_token
 
 settings = get_settings()
@@ -587,6 +589,7 @@ def _api_armor(db: Session) -> dict[str, Any]:
                 "jwt_secret_env": env_name,
                 "jwt_secret": secret or None,
                 "jwt_jwks_url": (p.jwt_jwks_url or None) if asymmetric else None,
+                "jwt_cookie": p.jwt_cookie,
                 "jwt_issuer": p.jwt_issuer,
                 "jwt_audience": p.jwt_audience,
                 "jwt_claim_headers": p.jwt_claim_headers or [],
@@ -813,6 +816,7 @@ def generate_bundle(db: Session, version: int | None = None) -> str:
         "verified_bots": _verified_bots(db),
         "leak_watch": leak_watch_section(db),
         "governance": build_governance_section(db, "http"),
+        "business_logic": business_logic_section(db),
     }
     return json.dumps(bundle, indent=2, sort_keys=True)
 

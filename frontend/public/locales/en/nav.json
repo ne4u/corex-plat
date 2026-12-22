@@ -9,6 +9,7 @@
     "securityLists": "Security Lists",
     "securityRules": "Security Rules",
     "verifiedBots": "Verified Bots",
+    "businessLogic": "Business Logic",
     "riskScoring": "Risk Scoring",
     "rateLimits": "Rate Limits",
     "wafSignatures": "WAF Signatures",

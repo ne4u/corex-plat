@@ -6,6 +6,7 @@ protection, schema validation, auth validation, behavioral profiling).
 
 import json
 import logging
+import re
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -559,6 +560,7 @@ class AuthPolicyCreate(BaseModel):
     jwt_algorithm: str = "hs256"
     jwt_secret_env: str | None = None
     jwt_jwks_url: str | None = None
+    jwt_cookie: str | None = None
     jwt_issuer: str | None = None
     jwt_audience: str | None = None
     jwt_claim_headers: list[dict] = Field(default_factory=list)
@@ -603,6 +605,17 @@ class AuthPolicyCreate(BaseModel):
         if value is None or not value.strip():
             return None
         return normalize_https_url(value, field="jwt_jwks_url")
+
+    @field_validator("jwt_cookie")
+    @classmethod
+    def _jwt_cookie(cls, value: str | None) -> str | None:
+        name = (value or "").strip()
+        if not name:
+            return None
+        # RFC 6265 cookie-name (an HTTP token).
+        if len(name) > 128 or not re.fullmatch(r"[A-Za-z0-9!#$%&'*+.^_`|~-]+", name):
+            raise ValueError("jwt_cookie must be a valid cookie name")
+        return name
 
     @model_validator(mode="after")
     def _asymmetric_needs_jwks(self) -> AuthPolicyCreate:
@@ -654,6 +667,7 @@ class AuthPolicyResponse(BaseModel):
     jwt_algorithm: str = "hs256"
     jwt_secret_env: str | None = None
     jwt_jwks_url: str | None = None
+    jwt_cookie: str | None = None
     jwt_issuer: str | None = None
     jwt_audience: str | None = None
     jwt_claim_headers: list[dict] = Field(default_factory=list)
@@ -702,6 +716,7 @@ def list_auth_policies(
             jwt_algorithm=p.jwt_algorithm,
             jwt_secret_env=p.jwt_secret_env,
             jwt_jwks_url=p.jwt_jwks_url,
+            jwt_cookie=p.jwt_cookie,
             jwt_issuer=p.jwt_issuer,
             jwt_audience=p.jwt_audience,
             jwt_claim_headers=p.jwt_claim_headers or [],
@@ -740,6 +755,7 @@ def create_auth_policy(
         jwt_algorithm=policy.jwt_algorithm,
         jwt_secret_env=policy.jwt_secret_env,
         jwt_jwks_url=policy.jwt_jwks_url,
+        jwt_cookie=policy.jwt_cookie,
         jwt_issuer=policy.jwt_issuer,
         jwt_audience=policy.jwt_audience,
         jwt_claim_headers=policy.jwt_claim_headers or [],
@@ -777,6 +793,7 @@ def update_auth_policy(
         jwt_algorithm=policy.jwt_algorithm,
         jwt_secret_env=policy.jwt_secret_env,
         jwt_jwks_url=policy.jwt_jwks_url,
+        jwt_cookie=policy.jwt_cookie,
         jwt_issuer=policy.jwt_issuer,
         jwt_audience=policy.jwt_audience,
         jwt_claim_headers=policy.jwt_claim_headers or [],

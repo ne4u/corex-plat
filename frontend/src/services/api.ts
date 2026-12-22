@@ -1105,6 +1105,14 @@ export const leakWatch = {
   updateSettings: (data: Record<string, unknown>) => api.put('/leak-watch/settings', data),
 }
 
+export const businessLogic = {
+  rules: () => api.get('/business-logic/rules'),
+  createRule: (data: Record<string, unknown>) => api.post('/business-logic/rules', data),
+  updateRule: (id: number, data: Record<string, unknown>) => api.put(`/business-logic/rules/${id}`, data),
+  removeRule: (id: number) => api.delete(`/business-logic/rules/${id}`),
+  events: (params: Record<string, unknown>) => api.get('/business-logic/events', { params }),
+}
+
 export const policyAgentDebug = {
   overview: () => api.get('/system/policy-agent'),
 }

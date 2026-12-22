@@ -2,7 +2,7 @@
 //! Phase 2 fills these in dependency order; see docs/parity.md.
 //!
 //! Pipeline order per request (early_verdict handles fast denies):
-//!   bans → api-armor(parse+deny) → security rules → rate limits → waf → risk → allow
+//!   bans → api-armor(parse+deny) → business logic → security rules → rate limits → waf → risk → allow
 //! (armor ran before rules in the old emit so rules read its fields)
 
 pub mod armor;
@@ -17,7 +17,9 @@ pub mod geoip;
 pub mod governance;
 pub mod leak_watch;
 pub mod lists;
+pub mod logic;
 pub mod page_protect;
+pub(crate) mod params;
 pub mod prober;
 pub mod ratelimit;
 pub mod risk;

@@ -2504,7 +2504,9 @@
       "type": "Tipo",
       "algorithm": "Algoritmo",
       "onFailure": "En caso de fallo",
-      "issuer": "Emisor"
+      "issuer": "Emisor",
+      "jwtCookie": "Cookie que puede llevar el token (opcional)",
+      "jwtCookieHint": "Para aplicaciones web que guardan el JWT en una cookie. La cabecera Authorization se sigue aceptando; si se envían ambos y son distintos, la autenticación falla."
     },
     "keys": {
       "title": "Listas de API Keys",
@@ -2525,6 +2527,90 @@
       "noAnomalies": "No se detectaron anomalías.",
       "observed": "Observado:",
       "ip": "IP:"
+    }
+  },
+  "businessLogic": {
+    "title": "Lógica de negocio",
+    "description": "Impide que usuarios con sesión iniciada abran registros de otras personas. Una regla compara un ID de la solicitud (URL, campo de formulario, cuerpo JSON o cookie) con un claim del JWT verificado del usuario. Sirve para API y para aplicaciones web clásicas como PHP. Las reglas nuevas solo registran hasta que elija otra acción.",
+    "addRule": "Añadir regla",
+    "toggleLabel": "Activar {{name}}",
+    "confirmDelete": "¿Eliminar la regla {{name}}?",
+    "empty": "Aún no hay reglas.",
+    "applyHint": "Los cambios se aplican cuando aplique la configuración.",
+    "table": {
+      "enabled": "Activa",
+      "name": "Nombre",
+      "request": "Solicitud",
+      "check": "Debe coincidir",
+      "action": "Acción",
+      "hits": "Aciertos (24 h)"
+    },
+    "sources": {
+      "param": "Campo de consulta o formulario",
+      "query": "Campo de consulta",
+      "form": "Campo de formulario o JSON",
+      "path": "Parámetro de ruta",
+      "cookie": "Cookie"
+    },
+    "actions": {
+      "log": "Registrar",
+      "challenge": "Desafío",
+      "block": "Bloquear"
+    },
+    "reasons": {
+      "mismatch": "No pertenece a este usuario",
+      "missing_claim": "Sin claim verificado",
+      "unreadable": "No se pudo leer la solicitud"
+    },
+    "warnings": {
+      "no_verified_claims": "API Armor no verifica un JWT para todo el tráfico en: {{items}}. Allí las solicitudes no tienen un claim con el que comparar, así que cuentan como infracción o se omiten, según la regla.",
+      "capture_off": "La exención usa datos que no se están capturando, por lo que nunca se aplica: {{items}}"
+    },
+    "events": {
+      "title": "Aciertos recientes",
+      "rule": "Regla",
+      "allRules": "Todas las reglas",
+      "time": "Hora",
+      "user": "Usuario",
+      "object": "ID solicitado",
+      "client": "IP del cliente",
+      "result": "Resultado",
+      "filterUser": "Mostrar solo este usuario",
+      "repeats": "+{{count}} similares",
+      "empty": "No hay aciertos registrados."
+    },
+    "form": {
+      "editTitle": "Editar {{name}}",
+      "description": "Descripción",
+      "path": "Ruta",
+      "pathHint": "Sin la cadena de consulta. Use :name para un segmento variable y * al final para todo lo que haya debajo, por ejemplo /users/:id/orders/*.",
+      "methods": "Métodos (ninguno seleccionado = todos)",
+      "conditions": "Solo cuando",
+      "addCondition": "Añadir condición",
+      "conditionsHint": "Para aplicaciones que enrutan por parámetro, por ejemplo index.php con page = invoice. Deben cumplirse todas las condiciones.",
+      "source": "Origen",
+      "field": "Nombre del campo",
+      "value": "Valor",
+      "objects": "ID que se comprueba",
+      "addObject": "Añadir ID",
+      "objectsHint": "Cada ID encontrado en la solicitud debe coincidir con el claim. Una solicitud sin ninguno de ellos no se comprueba.",
+      "claim": "Claim del JWT",
+      "claimHint": "Por ejemplo sub, user_id u org.id.",
+      "missingClaim": "Cuando no hay un claim verificado",
+      "missingViolation": "Tratar como infracción",
+      "missingIgnore": "Omitir la comprobación",
+      "missingClaimHint": "Al omitirla, una solicitud pasa si no lleva el token; elíjalo solo donde la propia aplicación exija iniciar sesión.",
+      "allowedValues": "Valores siempre permitidos (uno por línea)",
+      "allowedValuesHint": "Alias que su aplicación usa para el usuario actual, como me o self.",
+      "exempt": "Solicitudes exentas",
+      "exemptHint": "Expresión, como en las reglas de seguridad. Úsela para personal de soporte o redes internas.",
+      "ignoreCase": "Ignorar mayúsculas y minúsculas al comparar",
+      "actionHint": "Desafío muestra la página CAPTCHA; al resolverla, la solicitud continúa.",
+      "status": "Código de estado",
+      "listeners": "Listeners",
+      "backends": "Backends",
+      "scopeHint": "Ninguno seleccionado = todos.",
+      "enabled": "Habilitado"
     }
   },
   "captcha": {

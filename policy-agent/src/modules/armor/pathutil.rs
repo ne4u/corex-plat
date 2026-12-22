@@ -21,9 +21,10 @@ impl std::fmt::Display for PathError {
 
 impl std::error::Error for PathError {}
 
-pub fn canonicalize_path(raw: &str) -> Result<String, PathError> {
+/// Canonical path segments with their letter case kept: identifiers such
+/// as `aB3` and `ab3` are different objects.
+pub fn path_segments(raw: &str) -> Result<Vec<String>, PathError> {
     let path = raw.split(['?', '#']).next().unwrap_or("");
-    let path = if path.is_empty() { "/" } else { path };
     if path.len() > 8192 {
         return Err(PathError);
     }
@@ -35,8 +36,13 @@ pub fn canonicalize_path(raw: &str) -> Result<String, PathError> {
     if path.contains('\u{0000}') || path.contains('\\') {
         return Err(PathError);
     }
+    Ok(resolve_segments(path.split('/')))
+}
+
+/// Drop `;` parameters and empty segments, resolve `.` and `..`.
+fn resolve_segments<'a>(parts: impl Iterator<Item = &'a str>) -> Vec<String> {
     let mut segments: Vec<String> = Vec::new();
-    for seg in path.split('/') {
+    for seg in parts {
         let seg = seg.split(';').next().unwrap_or("");
         if seg.is_empty() || seg == "." {
             continue;
@@ -45,13 +51,45 @@ pub fn canonicalize_path(raw: &str) -> Result<String, PathError> {
             segments.pop();
             continue;
         }
-        segments.push(seg.to_ascii_lowercase());
+        segments.push(seg.to_string());
     }
-    if segments.is_empty() {
-        Ok("/".to_string())
-    } else {
-        Ok(format!("/{}", segments.join("/")))
+    segments
+}
+
+/// Every way a server may read a path that [`path_segments`] rejected:
+/// an escaped `/` or a `\` taken as a separator or kept in its segment,
+/// and the path cut at an escaped NUL. A rule checks them all.
+pub fn loose_path_segments(raw: &str) -> [Vec<String>; 4] {
+    let path = raw.split(['?', '#']).next().unwrap_or("");
+    let path = path.split("%00").next().unwrap_or("");
+    let parts: Vec<String> = path.split('/').map(lossy_decode).collect();
+    [(true, true), (true, false), (false, true), (false, false)].map(|(slash, back)| {
+        resolve_segments(
+            parts
+                .iter()
+                .flat_map(|p| p.split(move |c| (slash && c == '/') || (back && c == '\\'))),
+        )
+    })
+}
+
+/// Percent-decode, leaving malformed escapes as they are.
+fn lossy_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let escape = (b[i] == b'%' && i + 2 < b.len())
+            .then(|| Some((hex_val(b[i + 1])? << 4) | hex_val(b[i + 2])?))
+            .flatten();
+        out.push(escape.unwrap_or(b[i]));
+        i += if escape.is_some() { 3 } else { 1 };
     }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+pub fn canonicalize_path(raw: &str) -> Result<String, PathError> {
+    let segments = path_segments(raw)?;
+    Ok(format!("/{}", segments.join("/").to_ascii_lowercase()))
 }
 
 fn hex_val(byte: u8) -> Option<u8> {
@@ -260,6 +298,12 @@ mod tests {
         assert!(canonicalize_path("/%5Cetc").is_err());
         // '%' followed by a multibyte character must not panic on a char boundary.
         assert!(canonicalize_path("/%€").is_err());
+        assert_eq!(path_segments("/Users/aB3;x/?q").unwrap(), ["Users", "aB3"]);
+        assert_eq!(
+            loose_path_segments("/a/1%2F2%5C3%00x"),
+            [vec!["a", "1", "2", "3"], vec!["a", "1", "2\\3"], vec!["a", "1/2", "3"], vec!["a", "1/2\\3"]]
+        );
+        assert_eq!(loose_path_segments("/a/%zz%2f%")[0], ["a", "%zz", "%"]);
         assert_eq!(learning_path("/users/%31/").unwrap(), "/users/:id");
         assert_eq!(
             learning_path("/API/users/550e8400-e29b-41d4-a716-446655440000").unwrap(),

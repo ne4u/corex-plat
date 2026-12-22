@@ -3,6 +3,7 @@ from .ai import *  # noqa: F401,F403
 from .api_armor import *  # noqa: F401,F403
 from .audit import *  # noqa: F401,F403
 from .auth import *  # noqa: F401,F403
+from .business_logic import *  # noqa: F401,F403
 from .cache import *  # noqa: F401,F403
 from .logging import *  # noqa: F401,F403
 from .mcp import *  # noqa: F401,F403
@@ -52,6 +53,8 @@ __all__ = [
     "Ja4List",
     "Ja4ListEntry",
     "Listener",
+    "LogicEvent",
+    "LogicRule",
     "McpDlpRule",
     "McpEvent",
     "McpGuardrail",
