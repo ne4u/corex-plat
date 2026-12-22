@@ -41,12 +41,11 @@ struct CompiledSecurity {
 /// Invalid rules make the whole bundle unusable rather than partially
 /// disabling enforcement.
 fn compile_security(config: &ConfigBundle) -> Result<CompiledSecurity, String> {
-    let policy_engine =
-        corex_policy::policy::PolicyEngine::load_with_governance(
-            &config.policies,
-            &config.security_lists,
-            &config.governance,
-        )?;
+    let policy_engine = corex_policy::policy::PolicyEngine::load_with_governance(
+        &config.policies,
+        &config.security_lists,
+        &config.governance,
+    )?;
     let dlp_rules = Arc::new(dlp::compile_rules(&config.dlp_rules)?);
     let guardrail_rules = Arc::new(guardrails::compile_rules(&config.guardrails)?);
 

@@ -145,7 +145,12 @@ pub fn period_bounds(window: &str, now: OffsetDateTime) -> (OffsetDateTime, Offs
 pub fn counter_key(budget: &BudgetConfig, p: &Principal, now: OffsetDateTime) -> (String, i64) {
     let (start, end) = period_bounds(&budget.window, now);
     (
-        format!("{GOV_PREFIX}bud:{}:{}:{}", budget.id, budget.subject(p), start.unix_timestamp()),
+        format!(
+            "{GOV_PREFIX}bud:{}:{}:{}",
+            budget.id,
+            budget.subject(p),
+            start.unix_timestamp()
+        ),
         end.unix_timestamp(),
     )
 }
@@ -205,12 +210,21 @@ pub fn plan_now(
     scope: Option<&str>,
     cost_units: u64,
 ) -> Vec<Line> {
-    plan(budgets, p, plane, scope, cost_units, OffsetDateTime::now_utc())
+    plan(
+        budgets,
+        p,
+        plane,
+        scope,
+        cost_units,
+        OffsetDateTime::now_utc(),
+    )
 }
 
 /// KEYS = counters. ARGV = [n, amount_1..n, limit_1..n, expire_at_1..n,
 /// enforce_1..n]. Returns {0, used_1..n} on success or {i, used_i} for the
-/// first enforced line that would overflow (nothing is incremented).
+/// first enforced line that would overflow or is already at its limit (a
+/// zero reservation must not slip past an exhausted budget); nothing is
+/// incremented then.
 pub const RESERVE_LUA: &str = r#"
 local n = tonumber(ARGV[1])
 local used = {}
@@ -219,7 +233,7 @@ for i = 1, n do
   local amt = tonumber(ARGV[1 + i])
   local lim = tonumber(ARGV[1 + n + i])
   local enforce = ARGV[1 + 3 * n + i] == '1'
-  if enforce and cur + amt > lim then
+  if enforce and (cur + amt > lim or cur >= lim) then
     return {i, cur}
   end
   used[i] = cur
@@ -248,9 +262,15 @@ return 1
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReserveOutcome {
-    Reserved { used: Vec<u64> },
+    Reserved {
+        used: Vec<u64>,
+    },
     /// The line at this index would overflow; carries its action.
-    Exceeded { index: usize, used: u64, on_exceed: String },
+    Exceeded {
+        index: usize,
+        used: u64,
+        on_exceed: String,
+    },
 }
 
 pub async fn reserve<C>(conn: &mut C, lines: &[Line]) -> redis::RedisResult<ReserveOutcome>
@@ -289,11 +309,18 @@ where
     Ok(ReserveOutcome::Exceeded {
         index,
         used: res.get(1).copied().unwrap_or(0).max(0) as u64,
-        on_exceed: lines.get(index).map(|l| l.on_exceed.clone()).unwrap_or_default(),
+        on_exceed: lines
+            .get(index)
+            .map(|l| l.on_exceed.clone())
+            .unwrap_or_default(),
     })
 }
 
-pub async fn settle<C>(conn: &mut C, lines: &[Line], actual: &[Option<u64>]) -> redis::RedisResult<()>
+pub async fn settle<C>(
+    conn: &mut C,
+    lines: &[Line],
+    actual: &[Option<u64>],
+) -> redis::RedisResult<()>
 where
     C: redis::aio::ConnectionLike + Send,
 {
@@ -352,7 +379,7 @@ pub fn expression_fields(lines: &[Line], used: &[u64]) -> Vec<(String, String)> 
             continue;
         }
         let remaining = l.limit.saturating_sub(*u);
-        let pct = if l.limit == 0 { 0 } else { remaining * 100 / l.limit };
+        let pct = (remaining * 100).checked_div(l.limit).unwrap_or(0);
         out.push((format!("budget.{}.remaining_pct", l.slug), pct.to_string()));
         out.push((format!("budget.{}.used", l.slug), u.to_string()));
     }
@@ -411,7 +438,12 @@ mod tests {
 
     #[test]
     fn subjects_and_keys() {
-        let p = Principal { identity_id: 3, team_id: 2, subject: "agent".into(), ..Default::default() };
+        let p = Principal {
+            identity_id: 3,
+            team_id: 2,
+            subject: "agent".into(),
+            ..Default::default()
+        };
         let now = datetime!(2026-12-21 10:00:00 UTC);
         let (k, _) = counter_key(&budget("day", "identity"), &p, now);
         assert!(k.starts_with("cx:gov:bud:7:i3:"));
@@ -423,7 +455,11 @@ mod tests {
 
     #[test]
     fn applicability_and_amounts() {
-        let p = Principal { identity_id: 3, team_id: 2, ..Default::default() };
+        let p = Principal {
+            identity_id: 3,
+            team_id: 2,
+            ..Default::default()
+        };
         let mut b = budget("day", "identity");
         assert!(b.applies(&p, "mcp", None));
         b.scope = Some("llm:*".into());
@@ -440,7 +476,14 @@ mod tests {
     #[test]
     fn usage_extraction() {
         let p = Principal::default();
-        let lines = plan(&[budget("day", "identity")], &p, "mcp", None, 0, OffsetDateTime::now_utc());
+        let lines = plan(
+            &[budget("day", "identity")],
+            &p,
+            "mcp",
+            None,
+            0,
+            OffsetDateTime::now_utc(),
+        );
         let body = serde_json::json!({"usage": {"total_tokens": 321}});
         let none = |_: &str| None;
         assert_eq!(actual_usage(&lines[0], Some(&body), &none), Some(321));
@@ -452,7 +495,14 @@ mod tests {
     #[test]
     fn remaining_pct_fields() {
         let p = Principal::default();
-        let lines = plan(&[budget("day", "identity")], &p, "mcp", None, 0, OffsetDateTime::now_utc());
+        let lines = plan(
+            &[budget("day", "identity")],
+            &p,
+            "mcp",
+            None,
+            0,
+            OffsetDateTime::now_utc(),
+        );
         let f = expression_fields(&lines, &[250]);
         assert!(f.contains(&("budget.llm.remaining_pct".into(), "75".into())));
         assert!(f.contains(&("budget.llm.used".into(), "250".into())));

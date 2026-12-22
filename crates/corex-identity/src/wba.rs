@@ -13,7 +13,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use parking_lot::RwLock;
-use web_bot_auth::components::{CoveredComponent, DerivedComponent, HTTPField, HTTPFieldParameters};
+use web_bot_auth::components::{
+    CoveredComponent, DerivedComponent, HTTPField, HTTPFieldParameters,
+};
 use web_bot_auth::keyring::{JSONWebKeySet, KeyRing};
 use web_bot_auth::message_signatures::SignedMessage;
 use web_bot_auth::WebBotAuthVerifier;
@@ -65,7 +67,9 @@ impl SignedMessage for HttpMessage {
                     _ => None,
                 });
                 match key {
-                    Some(key) => dictionary_member(&values.join(", "), key).into_iter().collect(),
+                    Some(key) => dictionary_member(&values.join(", "), key)
+                        .into_iter()
+                        .collect(),
                     None => values,
                 }
             }
@@ -78,9 +82,12 @@ impl SignedMessage for HttpMessage {
                 }
                 DerivedComponent::Scheme { .. } => one(self.scheme.to_ascii_lowercase()),
                 DerivedComponent::RequestTarget { .. } => one(self.target()),
-                DerivedComponent::TargetUri { .. } => {
-                    one(format!("{}://{}{}", self.scheme, self.authority, self.target()))
-                }
+                DerivedComponent::TargetUri { .. } => one(format!(
+                    "{}://{}{}",
+                    self.scheme,
+                    self.authority,
+                    self.target()
+                )),
                 _ => Vec::new(),
             },
         }
@@ -157,7 +164,10 @@ impl DirectoryFetcher for HttpDirectoryFetcher {
 /// `https://host[:port]` for an origin or URL; anything else is rejected.
 pub fn origin_of(raw: &str) -> Option<String> {
     let s = raw.trim().trim_matches('"').trim();
-    if !s.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://")) {
+    if !s
+        .get(..8)
+        .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+    {
         return None;
     }
     let authority = s[8..].split(['/', '?', '#']).next().unwrap_or("");
@@ -178,7 +188,11 @@ fn keyring_from(set_json: &[u8]) -> Option<KeyRing> {
 pub enum WbaOutcome {
     /// No `Signature` / `Signature-Input` headers.
     Absent,
-    Verified { identity_id: i64, thumbprint: String, nonce: Option<String> },
+    Verified {
+        identity_id: i64,
+        thumbprint: String,
+        nonce: Option<String>,
+    },
     /// The signing identity's key directory is still being fetched.
     Pending,
     Failed(String),
@@ -210,7 +224,9 @@ impl WbaVerifier {
 
     /// Prefetch directories of WBA identities that publish keys remotely.
     pub fn warm(self: &Arc<Self>, identities: &[IdentityRecord]) {
-        let Ok(handle) = tokio::runtime::Handle::try_current() else { return };
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
         let origins: Vec<String> = identities
             .iter()
             .filter(|i| i.kind == KIND_WBA && i.wba_jwks.is_none())
@@ -272,7 +288,11 @@ impl WbaVerifier {
                                 None
                             }
                         };
-                        let ttl = if ring.is_some() { DIR_TTL } else { DIR_NEGATIVE_TTL };
+                        let ttl = if ring.is_some() {
+                            DIR_TTL
+                        } else {
+                            DIR_NEGATIVE_TTL
+                        };
                         {
                             let mut c = this.dir_cache.write();
                             if c.len() >= CACHE_MAX {
@@ -295,7 +315,11 @@ impl WbaVerifier {
         if !finished {
             return Err(());
         }
-        Ok(self.dir_cache.read().get(origin).and_then(|(r, _)| r.clone()))
+        Ok(self
+            .dir_cache
+            .read()
+            .get(origin)
+            .and_then(|(r, _)| r.clone()))
     }
 
     /// Authenticate a signed request against the `wba` identities.
@@ -348,7 +372,11 @@ impl WbaVerifier {
                 .and_then(|v| v.verify(ring.as_ref(), Some(keyid.clone())))
                 .is_ok();
             if ok {
-                return WbaOutcome::Verified { identity_id: ident.id, thumbprint: keyid, nonce };
+                return WbaOutcome::Verified {
+                    identity_id: ident.id,
+                    thumbprint: keyid,
+                    nonce,
+                };
             }
         }
         if pending {
@@ -360,7 +388,11 @@ impl WbaVerifier {
 }
 
 pub fn nonce_key(thumbprint: &str, nonce: &str) -> String {
-    format!("{GOV_PREFIX}wba:nonce:{}:{}", thumbprint, crate::util::sha256_hex(nonce))
+    format!(
+        "{GOV_PREFIX}wba:nonce:{}:{}",
+        thumbprint,
+        crate::util::sha256_hex(nonce)
+    )
 }
 
 /// `SET NX EX`: true when the nonce had not been seen in the replay window.
@@ -385,7 +417,10 @@ mod tests {
 
     #[test]
     fn origins() {
-        assert_eq!(origin_of("https://Agent.Example.com/x"), Some("https://agent.example.com".into()));
+        assert_eq!(
+            origin_of("https://Agent.Example.com/x"),
+            Some("https://agent.example.com".into())
+        );
         assert_eq!(origin_of("http://agent.example.com"), None);
         assert_eq!(origin_of("https://user@host"), None);
     }
@@ -394,7 +429,10 @@ mod tests {
     async fn absent_and_unknown_key() {
         let v = Arc::new(WbaVerifier::from_env());
         let msg = HttpMessage::default();
-        assert_eq!(v.authenticate(&msg, &[], Duration::from_millis(5)).await, WbaOutcome::Absent);
+        assert_eq!(
+            v.authenticate(&msg, &[], Duration::from_millis(5)).await,
+            WbaOutcome::Absent
+        );
 
         let mut headers = HashMap::new();
         headers.insert("signature".into(), vec!["sig1=:AAAA:".into()]);
@@ -402,7 +440,11 @@ mod tests {
             "signature-input".into(),
             vec![r#"sig1=("@authority");created=1;keyid="k1";alg="ed25519";expires=2;tag="web-bot-auth""#.into()],
         );
-        let msg = HttpMessage { authority: "example.com".into(), headers, ..Default::default() };
+        let msg = HttpMessage {
+            authority: "example.com".into(),
+            headers,
+            ..Default::default()
+        };
         assert!(matches!(
             v.authenticate(&msg, &[], Duration::from_millis(5)).await,
             WbaOutcome::Failed(_)

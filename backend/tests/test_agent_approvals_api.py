@@ -52,6 +52,10 @@ class FakeValkey:
         self.delivered = len(self.stream)
         return [(ap.STREAM_KEY, new)] if new else []
 
+    def xautoclaim(self, stream, group, consumer, min_idle_time, start_id, count=None):
+        pending = [e for e in self.stream[: self.delivered] if e[0] not in self.acked]
+        return ["0-0", pending, []]
+
     def xack(self, stream, group, *ids):
         self.acked.extend(ids)
 
@@ -243,8 +247,31 @@ def test_webhook_signed_and_links_single_use(client, db, fake, monkeypatch):
     r = client.post("/api/v1/agents/approvals/decide", json={"token": payload["actions"]["deny"]["token"]})
     assert r.status_code == 409
     body_part, sig = approve["token"].split(".", 1)
-    assert client.post("/api/v1/agents/approvals/decide", params={"token": f"{body_part}.{sig[:-2]}xx"}).status_code == 400
+    assert client.post("/api/v1/agents/approvals/decide", json={"token": f"{body_part}.{sig[:-2]}xx"}).status_code == 400
+    # Tokens are accepted in the body only, never in a loggable URL.
+    assert client.post("/api/v1/agents/approvals/decide", params={"token": approve["token"]}).status_code == 422
     assert client.get("/api/v1/agents/approvals/decide").status_code in (401, 404, 405)
+
+
+def test_decision_link_survives_a_failed_decision(client, db, fake, monkeypatch):
+    team = _team(db)
+    fake.engine_submit(AID, principal_id=5, team_id=team.id)
+    token = ap.issue_link(AID, "approve", 600)
+    monkeypatch.setattr(ap, "_client", lambda: None)
+    assert client.post("/api/v1/agents/approvals/decide", json={"token": token}).status_code == 503
+    monkeypatch.setattr(ap, "_client", lambda: fake)
+    r = client.post("/api/v1/agents/approvals/decide", json={"token": token})
+    assert r.status_code == 200, r.text
+    assert client.post("/api/v1/agents/approvals/decide", json={"token": token}).status_code == 400
+
+
+def test_stream_entries_of_a_crashed_worker_are_reclaimed(db, fake):
+    team = _team(db)
+    fake.engine_submit(AID, principal_id=5, team_id=team.id)
+    fake.delivered = len(fake.stream)  # read by a worker that died before XACK
+    created = ap.ingest(db)
+    assert [r.id for r in created] == [AID]
+    assert fake.acked == ["1-0"]
 
 
 def test_settings_accept_link_base_url(client, db):

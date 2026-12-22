@@ -97,7 +97,10 @@ print("OK")
 /// the policy agent evaluates).
 #[test]
 fn python_matches_governance_expression_fixture() {
-    let repo = std::path::Path::new(&backend_root()).parent().unwrap().to_path_buf();
+    let repo = std::path::Path::new(&backend_root())
+        .parent()
+        .unwrap()
+        .to_path_buf();
     let fixture = repo.join("crates/corex-identity/tests/fixtures/expr_governance.json");
     let script = format!(
         r#"

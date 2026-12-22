@@ -47,10 +47,23 @@ pub struct ScopeBinding {
 
 #[derive(Debug, Clone, Copy)]
 pub enum Target<'a> {
-    Http { backend_id: Option<i64>, method: &'a str, path: &'a str },
-    McpTool { server: &'a str, tool: &'a str },
-    McpResource { server: &'a str, uri: &'a str },
-    McpPrompt { server: &'a str, name: &'a str },
+    Http {
+        backend_id: Option<i64>,
+        method: &'a str,
+        path: &'a str,
+    },
+    McpTool {
+        server: &'a str,
+        tool: &'a str,
+    },
+    McpResource {
+        server: &'a str,
+        uri: &'a str,
+    },
+    McpPrompt {
+        server: &'a str,
+        name: &'a str,
+    },
 }
 
 impl Target<'_> {
@@ -64,7 +77,11 @@ impl Target<'_> {
     /// Stable description used in audit events and approval requests.
     pub fn describe(&self) -> String {
         match self {
-            Target::Http { backend_id, method, path } => format!(
+            Target::Http {
+                backend_id,
+                method,
+                path,
+            } => format!(
                 "http:{}:{} {}",
                 backend_id.map(|b| b.to_string()).unwrap_or_default(),
                 method.to_ascii_uppercase(),
@@ -107,7 +124,7 @@ impl ScopeDecision {
 
 /// Path pattern match. Patterns containing `:name` / `{name}` segments or a
 /// `**` segment match segment-wise (`:x` and `*` = exactly one non-empty
-/// segment, `**` = the rest); other patterns are plain `*` globs.
+/// segment, `**` = zero or more segments); other patterns are plain `*` globs.
 pub fn path_matches(pattern: &str, path: &str) -> bool {
     let path = path.split('?').next().unwrap_or(path);
     let segmented = pattern
@@ -118,23 +135,26 @@ pub fn path_matches(pattern: &str, path: &str) -> bool {
     }
     let pat: Vec<&str> = pattern.trim_end_matches('/').split('/').collect();
     let segs: Vec<&str> = path.trim_end_matches('/').split('/').collect();
-    let mut i = 0usize;
-    for (pi, p) in pat.iter().enumerate() {
-        if *p == "**" {
-            return pi == pat.len() - 1 || segs.len() > i;
-        }
-        let Some(seg) = segs.get(i) else { return false };
-        let wildcard = p.starts_with(':') || (p.starts_with('{') && p.ends_with('}')) || *p == "*";
-        if wildcard {
-            if seg.is_empty() {
-                return false;
-            }
-        } else if !glob_match(p, seg) {
-            return false;
-        }
-        i += 1;
+    segments_match(&pat, &segs)
+}
+
+fn segments_match(pat: &[&str], segs: &[&str]) -> bool {
+    let Some((p, rest)) = pat.split_first() else {
+        return segs.is_empty();
+    };
+    if *p == "**" {
+        return rest.is_empty() || (0..=segs.len()).any(|k| segments_match(rest, &segs[k..]));
     }
-    i == segs.len()
+    let Some((seg, tail)) = segs.split_first() else {
+        return false;
+    };
+    let wildcard = p.starts_with(':') || (p.starts_with('{') && p.ends_with('}')) || *p == "*";
+    let ok = if wildcard {
+        !seg.is_empty()
+    } else {
+        glob_match(p, seg)
+    };
+    ok && segments_match(rest, tail)
 }
 
 /// Canonical form of a request path for binding matches: query dropped,
@@ -194,7 +214,11 @@ pub fn binding_covers(b: &ScopeBinding, team_id: Option<i64>, target: &Target<'_
         }
     }
     match target {
-        Target::Http { backend_id, method, path } => {
+        Target::Http {
+            backend_id,
+            method,
+            path,
+        } => {
             if b.target_kind != TARGET_HTTP {
                 return false;
             }
@@ -214,17 +238,23 @@ pub fn binding_covers(b: &ScopeBinding, team_id: Option<i64>, target: &Target<'_
         Target::McpTool { server, tool } => {
             b.target_kind == TARGET_MCP
                 && opt_glob(&b.mcp_server, server)
-                && b.tool_glob.as_deref().is_some_and(|g| !g.is_empty() && glob_match(g, tool))
+                && b.tool_glob
+                    .as_deref()
+                    .is_some_and(|g| !g.is_empty() && glob_match(g, tool))
         }
         Target::McpResource { server, uri } => {
             b.target_kind == TARGET_MCP
                 && opt_glob(&b.mcp_server, server)
-                && b.resource_glob.as_deref().is_some_and(|g| !g.is_empty() && glob_match(g, uri))
+                && b.resource_glob
+                    .as_deref()
+                    .is_some_and(|g| !g.is_empty() && glob_match(g, uri))
         }
         Target::McpPrompt { server, name } => {
             b.target_kind == TARGET_MCP
                 && opt_glob(&b.mcp_server, server)
-                && b.prompt_glob.as_deref().is_some_and(|g| !g.is_empty() && glob_match(g, name))
+                && b.prompt_glob
+                    .as_deref()
+                    .is_some_and(|g| !g.is_empty() && glob_match(g, name))
         }
     }
 }
@@ -271,7 +301,10 @@ pub fn decide_scope(
 /// Whether a principal could call a target (list filtering): ungoverned or
 /// scope held. Approval requirements do not hide a tool.
 pub fn visible(principal: &Principal, target: &Target<'_>, bindings: &[ScopeBinding]) -> bool {
-    !matches!(decide_scope(Some(principal), target, bindings), ScopeDecision::Missing(_))
+    !matches!(
+        decide_scope(Some(principal), target, bindings),
+        ScopeDecision::Missing(_)
+    )
 }
 
 #[cfg(test)]
@@ -287,6 +320,10 @@ mod tests {
         assert!(path_matches("/v1/{tenant}/billing", "/v1/acme/billing"));
         assert!(path_matches("/v1/*", "/v1/anything/deep"));
         assert!(path_matches("/v1/items/:id", "/v1/items/42?x=1"));
+        assert!(path_matches("/v1/**/admin", "/v1/a/b/admin"));
+        assert!(path_matches("/v1/**/admin", "/v1/admin"));
+        assert!(!path_matches("/v1/**/admin", "/v1/a/b/public"));
+        assert!(!path_matches("/v1/**/admin", "/v1/admin/extra"));
     }
 
     #[test]
@@ -304,7 +341,11 @@ mod tests {
             path_pattern: Some("/v1/admin/**".into()),
             ..Default::default()
         };
-        let t = Target::Http { backend_id: None, method: "GET", path: "/v1/public/..//admin/users" };
+        let t = Target::Http {
+            backend_id: None,
+            method: "GET",
+            path: "/v1/public/..//admin/users",
+        };
         assert!(binding_covers(&b, None, &t));
     }
 }

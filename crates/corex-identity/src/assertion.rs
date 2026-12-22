@@ -61,7 +61,8 @@ pub fn claims(p: &Principal, issuer: &str, audience: &str, ttl_secs: i64) -> Val
 }
 
 fn sign(secret: &[u8], signing_input: &str) -> String {
-    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(secret).expect("HMAC accepts any key length");
+    let mut mac =
+        <Hmac<Sha256> as KeyInit>::new_from_slice(secret).expect("HMAC accepts any key length");
     mac.update(signing_input.as_bytes());
     URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes())
 }
@@ -116,9 +117,18 @@ mod tests {
             kind: "delegated".into(),
             scopes: vec!["billing:read".into()],
             chain: vec![
-                Actor { sub: "alice".into(), iid: None },
-                Actor { sub: "agent-a".into(), iid: Some(2) },
-                Actor { sub: "agent-b".into(), iid: Some(3) },
+                Actor {
+                    sub: "alice".into(),
+                    iid: None,
+                },
+                Actor {
+                    sub: "agent-a".into(),
+                    iid: Some(2),
+                },
+                Actor {
+                    sub: "agent-b".into(),
+                    iid: Some(3),
+                },
             ],
             ..Default::default()
         };
@@ -133,7 +143,11 @@ mod tests {
 
     #[test]
     fn direct_principal_has_no_act() {
-        let p = Principal { identity_id: 1, subject: "ci".into(), ..Default::default() };
+        let p = Principal {
+            identity_id: 1,
+            subject: "ci".into(),
+            ..Default::default()
+        };
         let c = claims(&p, "i", "a", 60);
         assert!(c.get("act").is_none());
         assert_eq!(c["sub"], "ci");

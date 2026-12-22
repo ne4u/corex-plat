@@ -33,7 +33,10 @@ pub fn token_scopes(claims: &Value) -> Vec<String> {
     let raw = claims.get("scope").or_else(|| claims.get("scp"));
     match raw {
         Some(Value::String(s)) => s.split_whitespace().map(String::from).collect(),
-        Some(Value::Array(a)) => a.iter().filter_map(|v| v.as_str().map(String::from)).collect(),
+        Some(Value::Array(a)) => a
+            .iter()
+            .filter_map(|v| v.as_str().map(String::from))
+            .collect(),
         _ => Vec::new(),
     }
 }
@@ -44,7 +47,10 @@ fn actor_of(v: &Value) -> Result<Actor, DelegationError> {
         .and_then(|s| s.as_str())
         .filter(|s| !s.is_empty())
         .ok_or_else(|| DelegationError("delegation actor without sub".into()))?;
-    Ok(Actor { sub: sub.to_string(), iid: v.get("cx_iid").and_then(|i| i.as_i64()) })
+    Ok(Actor {
+        sub: sub.to_string(),
+        iid: v.get("cx_iid").and_then(|i| i.as_i64()),
+    })
 }
 
 /// Root-first chain from a token's claims. A token without `act` yields a
@@ -94,7 +100,9 @@ pub fn resolve<'a>(
     let declared = claims.get("cx_chain_depth").and_then(|v| v.as_u64());
     if let Some(d) = declared {
         if d as usize != chain.len() - 1 {
-            return Err(DelegationError("cx_chain_depth does not match act chain".into()));
+            return Err(DelegationError(
+                "cx_chain_depth does not match act chain".into(),
+            ));
         }
     }
 
@@ -105,7 +113,9 @@ pub fn resolve<'a>(
         .and_then(lookup)
         .ok_or_else(|| DelegationError("acting identity unknown".into()))?;
     if !acting.is_active() {
-        return Err(DelegationError("acting identity disabled or expired".into()));
+        return Err(DelegationError(
+            "acting identity disabled or expired".into(),
+        ));
     }
 
     let mut grants: Vec<&[String]> = Vec::new();
@@ -119,9 +129,12 @@ pub fn resolve<'a>(
             }
             return Err(DelegationError("delegated actor without identity".into()));
         };
-        let ident = lookup(iid).ok_or_else(|| DelegationError(format!("unknown identity {iid}")))?;
+        let ident =
+            lookup(iid).ok_or_else(|| DelegationError(format!("unknown identity {iid}")))?;
         if !ident.is_active() {
-            return Err(DelegationError(format!("identity {iid} disabled or expired")));
+            return Err(DelegationError(format!(
+                "identity {iid} disabled or expired"
+            )));
         }
         if ident.team_id != acting.team_id {
             return Err(DelegationError("delegation chain crosses teams".into()));
@@ -137,7 +150,11 @@ pub fn resolve<'a>(
     }
 
     let scopes = intersect_scopes(&token_scopes(claims), &grants);
-    Ok(Resolved { acting, chain, scopes })
+    Ok(Resolved {
+        acting,
+        chain,
+        scopes,
+    })
 }
 
 #[cfg(test)]
@@ -191,9 +208,11 @@ mod tests {
     #[test]
     fn cross_team_and_unknown_rejected() {
         let ids = vec![ident(1, 1, 1, &["*"]), ident(2, 2, 0, &["*"])];
-        let claims = json!({"sub": "alice", "cx_iid": 1, "scope": "x", "act": {"sub": "a", "cx_iid": 2}});
+        let claims =
+            json!({"sub": "alice", "cx_iid": 1, "scope": "x", "act": {"sub": "a", "cx_iid": 2}});
         assert!(resolve(&claims, &ids).is_err());
-        let claims = json!({"sub": "alice", "cx_iid": 1, "scope": "x", "act": {"sub": "a", "cx_iid": 9}});
+        let claims =
+            json!({"sub": "alice", "cx_iid": 1, "scope": "x", "act": {"sub": "a", "cx_iid": 9}});
         assert!(resolve(&claims, &ids).is_err());
     }
 

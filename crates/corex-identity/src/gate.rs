@@ -33,7 +33,11 @@ pub enum Denial {
     ApprovalDenied(String),
     /// Approval needed but the call cannot be bound (e.g. truncated body).
     ApprovalUnverifiable(String),
-    BudgetExceeded { slug: String, used: u64, limit: u64 },
+    BudgetExceeded {
+        slug: String,
+        used: u64,
+        limit: u64,
+    },
     /// Valkey needed and unreachable for a fail-closed check.
     Unavailable(String),
 }
@@ -79,7 +83,11 @@ pub struct Proceed {
 pub enum GateOutcome {
     Proceed(Proceed),
     Denied(Denial),
-    Pending { id: String, expires_at: i64, reason: String },
+    Pending {
+        id: String,
+        expires_at: i64,
+        reason: String,
+    },
 }
 
 impl GateOutcome {
@@ -113,7 +121,11 @@ fn chain_label(p: &Principal) -> String {
     if p.chain.is_empty() {
         p.subject.clone()
     } else {
-        p.chain.iter().map(|a| a.sub.as_str()).collect::<Vec<_>>().join(" > ")
+        p.chain
+            .iter()
+            .map(|a| a.sub.as_str())
+            .collect::<Vec<_>>()
+            .join(" > ")
     }
 }
 
@@ -134,13 +146,19 @@ where
         )));
     };
     let Some(conn) = conn else {
-        return Err(GateOutcome::Denied(Denial::Unavailable("approval store".into())));
+        return Err(GateOutcome::Denied(Denial::Unavailable(
+            "approval store".into(),
+        )));
     };
     let unavailable = |e: redis::RedisError| {
         GateOutcome::Denied(Denial::Unavailable(format!("approval store: {e}")))
     };
+    let chain = chain_label(p);
     if let Some(id) = input.presented_approval.as_deref() {
-        match approval::consume(conn, id, hash, p.identity_id).await.map_err(unavailable)? {
+        match approval::consume(conn, id, hash, p.identity_id, &chain)
+            .await
+            .map_err(unavailable)?
+        {
             ConsumeOutcome::Ok => return Ok(id.to_string()),
             ConsumeOutcome::Rejected(s) if s == "denied" => {
                 return Err(GateOutcome::Denied(Denial::ApprovalDenied(id.to_string())))
@@ -153,7 +171,7 @@ where
     let req = PendingRequest {
         principal_id: p.identity_id,
         team_id: p.team_id,
-        principal_chain: chain_label(p),
+        principal_chain: chain.clone(),
         plane: input.plane.to_string(),
         target: input.target.describe(),
         args_hash: hash.to_string(),
@@ -163,14 +181,23 @@ where
         uses: cfg.approval.uses,
     };
     match approval::submit(conn, &req).await.map_err(unavailable)? {
-        SubmitOutcome::Pending { id, expires_at } => {
-            Err(GateOutcome::Pending { id, expires_at, reason: reason.to_string() })
-        }
+        SubmitOutcome::Pending { id, expires_at } => Err(GateOutcome::Pending {
+            id,
+            expires_at,
+            reason: reason.to_string(),
+        }),
         SubmitOutcome::Denied { id } => Err(GateOutcome::Denied(Denial::ApprovalDenied(id))),
         SubmitOutcome::Approved { id } => {
-            match approval::consume(conn, &id, hash, p.identity_id).await.map_err(unavailable)? {
+            match approval::consume(conn, &id, hash, p.identity_id, &chain)
+                .await
+                .map_err(unavailable)?
+            {
                 ConsumeOutcome::Ok => Ok(id),
-                _ => Err(GateOutcome::Pending { id, expires_at: 0, reason: reason.to_string() }),
+                _ => Err(GateOutcome::Pending {
+                    id,
+                    expires_at: 0,
+                    reason: reason.to_string(),
+                }),
             }
         }
     }
@@ -187,17 +214,43 @@ pub async fn gate<C>(
 where
     C: redis::aio::ConnectionLike + Send,
 {
+    let mut spent = None;
+    let outcome = decide(conn.as_deref_mut(), cfg, p, input, &mut spent).await;
+    if let (Some(id), GateOutcome::Denied(_), Some(c)) = (spent.as_deref(), &outcome, conn) {
+        // The approval was spent on a call that was then refused.
+        let _ = approval::refund(c, id).await;
+    }
+    outcome
+}
+
+async fn decide<C>(
+    mut conn: Option<&mut C>,
+    cfg: &GovernanceConfig,
+    p: &Principal,
+    input: GateInput<'_>,
+    spent: &mut Option<String>,
+) -> GateOutcome
+where
+    C: redis::aio::ConnectionLike + Send,
+{
     let (matched, mut reason) = match &input.scope {
-        ScopeDecision::Missing(s) => return GateOutcome::Denied(Denial::InsufficientScope(s.clone())),
-        ScopeDecision::NoBinding if input.governed => return GateOutcome::Denied(Denial::Ungoverned),
+        ScopeDecision::Missing(s) => {
+            return GateOutcome::Denied(Denial::InsufficientScope(s.clone()))
+        }
+        ScopeDecision::NoBinding if input.governed => {
+            return GateOutcome::Denied(Denial::Ungoverned)
+        }
         ScopeDecision::NoBinding => (None, None),
         ScopeDecision::Allowed(m) => (Some(m.clone()), None),
-        ScopeDecision::ApprovalRequired(m) => {
-            (Some(m.clone()), Some(format!("scope {} requires approval", m.scope)))
-        }
+        ScopeDecision::ApprovalRequired(m) => (
+            Some(m.clone()),
+            Some(format!("scope {} requires approval", m.scope)),
+        ),
     };
     match &input.policy {
-        PolicyVerdict::Deny(name) => return GateOutcome::Denied(Denial::PolicyDenied(name.clone())),
+        PolicyVerdict::Deny(name) => {
+            return GateOutcome::Denied(Denial::PolicyDenied(name.clone()))
+        }
         PolicyVerdict::RequireApproval(name) => {
             reason = Some(format!("policy {name} requires approval"));
         }
@@ -207,20 +260,38 @@ where
     let mut approval_id = None;
     if let Some(r) = reason.as_deref() {
         match approve(conn.as_deref_mut(), cfg, p, &input, r).await {
-            Ok(id) => approval_id = Some(id),
+            Ok(id) => {
+                *spent = Some(id.clone());
+                approval_id = Some(id);
+            }
             Err(outcome) => return outcome,
         }
     }
 
     let scope_name = matched.as_ref().map(|m| m.scope.as_str());
     let cost = matched.as_ref().map(|m| m.cost_units).unwrap_or(0);
-    let mut lines = budget::plan(&cfg.budgets, p, input.plane, scope_name, cost, OffsetDateTime::now_utc());
+    let mut lines = budget::plan(
+        &cfg.budgets,
+        p,
+        input.plane,
+        scope_name,
+        cost,
+        OffsetDateTime::now_utc(),
+    );
     if lines.is_empty() {
-        return GateOutcome::Proceed(Proceed { scope: matched, approval_id, lines, used: Vec::new() });
+        return GateOutcome::Proceed(Proceed {
+            scope: matched,
+            approval_id,
+            lines,
+            used: Vec::new(),
+        });
     }
     if approval_id.is_some() {
         // An approved call may run over budgets that escalate to approval.
-        for l in lines.iter_mut().filter(|l| l.on_exceed == "require_approval") {
+        for l in lines
+            .iter_mut()
+            .filter(|l| l.on_exceed == "require_approval")
+        {
             l.on_exceed = "log".into();
         }
     }
@@ -228,23 +299,41 @@ where
     for _ in 0..2 {
         let Some(c) = conn.as_deref_mut() else {
             return if all_fail_open {
-                GateOutcome::Proceed(Proceed { scope: matched, approval_id, lines: Vec::new(), used: Vec::new() })
+                GateOutcome::Proceed(Proceed {
+                    scope: matched,
+                    approval_id,
+                    lines: Vec::new(),
+                    used: Vec::new(),
+                })
             } else {
                 GateOutcome::Denied(Denial::Unavailable("budget store".into()))
             };
         };
         match budget::reserve(c, &lines).await {
             Ok(ReserveOutcome::Reserved { used }) => {
-                return GateOutcome::Proceed(Proceed { scope: matched, approval_id, lines, used })
+                return GateOutcome::Proceed(Proceed {
+                    scope: matched,
+                    approval_id,
+                    lines,
+                    used,
+                })
             }
-            Ok(ReserveOutcome::Exceeded { index, used, on_exceed }) => {
+            Ok(ReserveOutcome::Exceeded {
+                index,
+                used,
+                on_exceed,
+            }) => {
                 let line = &lines[index];
                 if on_exceed == "require_approval" && approval_id.is_none() {
                     let r = format!("budget {} exhausted ({used}/{})", line.slug, line.limit);
                     match approve(conn.as_deref_mut(), cfg, p, &input, &r).await {
                         Ok(id) => {
+                            *spent = Some(id.clone());
                             approval_id = Some(id);
-                            for l in lines.iter_mut().filter(|l| l.on_exceed == "require_approval") {
+                            for l in lines
+                                .iter_mut()
+                                .filter(|l| l.on_exceed == "require_approval")
+                            {
                                 l.on_exceed = "log".into();
                             }
                             continue;
@@ -260,14 +349,21 @@ where
             }
             Err(e) => {
                 return if all_fail_open {
-                    GateOutcome::Proceed(Proceed { scope: matched, approval_id, lines: Vec::new(), used: Vec::new() })
+                    GateOutcome::Proceed(Proceed {
+                        scope: matched,
+                        approval_id,
+                        lines: Vec::new(),
+                        used: Vec::new(),
+                    })
                 } else {
                     GateOutcome::Denied(Denial::Unavailable(format!("budget store: {e}")))
                 };
             }
         }
     }
-    GateOutcome::Denied(Denial::Unavailable("budget reservation did not settle".into()))
+    GateOutcome::Denied(Denial::Unavailable(
+        "budget reservation did not settle".into(),
+    ))
 }
 
 /// Settle reserved lines with the actual usage found in a response body /
@@ -284,7 +380,10 @@ where
     if lines.is_empty() {
         return Ok(());
     }
-    let actual: Vec<Option<u64>> = lines.iter().map(|l| budget::actual_usage(l, body, header)).collect();
+    let actual: Vec<Option<u64>> = lines
+        .iter()
+        .map(|l| budget::actual_usage(l, body, header))
+        .collect();
     budget::settle(conn, lines, &actual).await
 }
 
@@ -294,13 +393,23 @@ mod tests {
     use crate::scope::Target;
 
     fn principal() -> Principal {
-        Principal { identity_id: 3, team_id: 1, subject: "bot".into(), scopes: vec!["a:*".into()], ..Default::default() }
+        Principal {
+            identity_id: 3,
+            team_id: 1,
+            subject: "bot".into(),
+            scopes: vec!["a:*".into()],
+            ..Default::default()
+        }
     }
 
     fn input(scope: ScopeDecision, policy: PolicyVerdict, governed: bool) -> GateInput<'static> {
         GateInput {
             plane: "http",
-            target: Target::Http { backend_id: Some(1), method: "GET", path: "/x" },
+            target: Target::Http {
+                backend_id: Some(1),
+                method: "GET",
+                path: "/x",
+            },
             governed,
             scope,
             policy,
@@ -317,25 +426,67 @@ mod tests {
     #[tokio::test]
     async fn scope_and_policy_denials() {
         let cfg = GovernanceConfig::default();
-        let out = run(input(ScopeDecision::Missing("a:w".into()), PolicyVerdict::NoMatch, false), &cfg).await;
-        assert!(matches!(out, GateOutcome::Denied(Denial::InsufficientScope(_))));
-        let out = run(input(ScopeDecision::NoBinding, PolicyVerdict::NoMatch, true), &cfg).await;
+        let out = run(
+            input(
+                ScopeDecision::Missing("a:w".into()),
+                PolicyVerdict::NoMatch,
+                false,
+            ),
+            &cfg,
+        )
+        .await;
+        assert!(matches!(
+            out,
+            GateOutcome::Denied(Denial::InsufficientScope(_))
+        ));
+        let out = run(
+            input(ScopeDecision::NoBinding, PolicyVerdict::NoMatch, true),
+            &cfg,
+        )
+        .await;
         assert!(matches!(out, GateOutcome::Denied(Denial::Ungoverned)));
-        let out = run(input(ScopeDecision::NoBinding, PolicyVerdict::NoMatch, false), &cfg).await;
+        let out = run(
+            input(ScopeDecision::NoBinding, PolicyVerdict::NoMatch, false),
+            &cfg,
+        )
+        .await;
         assert_eq!(out.label(), "allow");
-        let out = run(input(ScopeDecision::NoBinding, PolicyVerdict::Deny("p".into()), false), &cfg).await;
+        let out = run(
+            input(
+                ScopeDecision::NoBinding,
+                PolicyVerdict::Deny("p".into()),
+                false,
+            ),
+            &cfg,
+        )
+        .await;
         assert_eq!(out.label(), "deny:policy_denied");
     }
 
     #[tokio::test]
     async fn approval_without_store_fails_closed() {
         let cfg = GovernanceConfig::default();
-        let out = run(input(ScopeDecision::NoBinding, PolicyVerdict::RequireApproval("p".into()), false), &cfg).await;
+        let out = run(
+            input(
+                ScopeDecision::NoBinding,
+                PolicyVerdict::RequireApproval("p".into()),
+                false,
+            ),
+            &cfg,
+        )
+        .await;
         assert!(matches!(out, GateOutcome::Denied(Denial::Unavailable(_))));
-        let mut i = input(ScopeDecision::NoBinding, PolicyVerdict::RequireApproval("p".into()), false);
+        let mut i = input(
+            ScopeDecision::NoBinding,
+            PolicyVerdict::RequireApproval("p".into()),
+            false,
+        );
         i.args_hash = None;
         let out = run(i, &cfg).await;
-        assert!(matches!(out, GateOutcome::Denied(Denial::ApprovalUnverifiable(_))));
+        assert!(matches!(
+            out,
+            GateOutcome::Denied(Denial::ApprovalUnverifiable(_))
+        ));
     }
 
     #[tokio::test]
@@ -344,10 +495,18 @@ mod tests {
             "budgets": [{"id": 1, "slug": "b", "limit": 5, "fail_open": false}]
         }))
         .unwrap();
-        let out = run(input(ScopeDecision::NoBinding, PolicyVerdict::NoMatch, false), &cfg).await;
+        let out = run(
+            input(ScopeDecision::NoBinding, PolicyVerdict::NoMatch, false),
+            &cfg,
+        )
+        .await;
         assert_eq!(out.label(), "deny:governance_unavailable");
         cfg.budgets[0].fail_open = true;
-        let out = run(input(ScopeDecision::NoBinding, PolicyVerdict::NoMatch, false), &cfg).await;
+        let out = run(
+            input(ScopeDecision::NoBinding, PolicyVerdict::NoMatch, false),
+            &cfg,
+        )
+        .await;
         assert_eq!(out.label(), "allow");
     }
 }

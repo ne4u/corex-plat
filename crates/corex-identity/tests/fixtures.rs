@@ -3,11 +3,11 @@
 //! sides cannot drift.
 
 use corex_identity::delegation;
-use corex_identity::GovernanceConfig;
 use corex_identity::principal::Principal;
 use corex_identity::record::IdentityRecord;
 use corex_identity::scope::{decide_scope, ScopeBinding, ScopeDecision, Target};
 use corex_identity::util::canonical_json;
+use corex_identity::GovernanceConfig;
 use serde_json::Value;
 
 fn load(name: &str) -> Value {
@@ -29,10 +29,23 @@ fn scope_fixtures() {
         let t = &case["target"];
         let s = |k: &str| t[k].as_str().unwrap_or("");
         let target = match s("kind") {
-            "http" => Target::Http { backend_id: t["backend_id"].as_i64(), method: s("method"), path: s("path") },
-            "mcp_tool" => Target::McpTool { server: s("server"), tool: s("tool") },
-            "mcp_resource" => Target::McpResource { server: s("server"), uri: s("uri") },
-            "mcp_prompt" => Target::McpPrompt { server: s("server"), name: s("name") },
+            "http" => Target::Http {
+                backend_id: t["backend_id"].as_i64(),
+                method: s("method"),
+                path: s("path"),
+            },
+            "mcp_tool" => Target::McpTool {
+                server: s("server"),
+                tool: s("tool"),
+            },
+            "mcp_resource" => Target::McpResource {
+                server: s("server"),
+                uri: s("uri"),
+            },
+            "mcp_prompt" => Target::McpPrompt {
+                server: s("server"),
+                name: s("name"),
+            },
             other => panic!("unknown target kind {other}"),
         };
         let got = match decide_scope(principal.as_ref(), &target, &bindings) {
@@ -58,9 +71,18 @@ fn delegation_fixtures() {
             continue;
         }
         let r = got.unwrap_or_else(|e| panic!("case {name}: {e}"));
-        assert_eq!(r.acting.id, expect["acting"].as_i64().unwrap(), "case {name}");
+        assert_eq!(
+            r.acting.id,
+            expect["acting"].as_i64().unwrap(),
+            "case {name}"
+        );
         let chain: Vec<&str> = r.chain.iter().map(|a| a.sub.as_str()).collect();
-        let want: Vec<&str> = expect["chain"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+        let want: Vec<&str> = expect["chain"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
         assert_eq!(chain, want, "case {name}");
         let scopes: Vec<String> = serde_json::from_value(expect["scopes"].clone()).unwrap();
         assert_eq!(r.scopes, scopes, "case {name}");
@@ -71,7 +93,10 @@ fn delegation_fixtures() {
 fn canonical_json_fixtures() {
     let f = load("hash_cases.json");
     for case in f["canonical"].as_array().unwrap() {
-        assert_eq!(canonical_json(&case["value"]), case["expect"].as_str().unwrap());
+        assert_eq!(
+            canonical_json(&case["value"]),
+            case["expect"].as_str().unwrap()
+        );
     }
 }
 

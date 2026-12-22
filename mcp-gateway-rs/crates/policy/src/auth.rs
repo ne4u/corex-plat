@@ -105,22 +105,39 @@ mod tests {
         let hash = bcrypt::hash(token, 4).unwrap();
         let config = ConfigBundle {
             identities: vec![pat_identity("mcp_test", &hash)],
-            teams: vec![TeamConfig { id: 1, name: "Eng".into(), slug: "eng".into(), discovery_mode: None }],
+            teams: vec![TeamConfig {
+                id: 1,
+                name: "Eng".into(),
+                slug: "eng".into(),
+                discovery_mode: None,
+            }],
             ..Default::default()
         };
         let cache = AuthCache::new();
-        let ctx = authenticate(token, &config, "", &BruteForceState::new(), &JwksCache::new(), &cache)
-            .await
-            .unwrap();
+        let ctx = authenticate(
+            token,
+            &config,
+            "",
+            &BruteForceState::new(),
+            &JwksCache::new(),
+            &cache,
+        )
+        .await
+        .unwrap();
         assert_eq!(ctx.identity_id, 1);
         assert_eq!(ctx.team_slug, "eng");
         assert_eq!(ctx.kind, "pat");
         assert_eq!(ctx.key_id.as_deref(), Some("mcp_test"));
-        assert!(
-            authenticate("mcp_test.wrong", &config, "", &BruteForceState::new(), &JwksCache::new(), &AuthCache::new())
-                .await
-                .is_err()
-        );
+        assert!(authenticate(
+            "mcp_test.wrong",
+            &config,
+            "",
+            &BruteForceState::new(),
+            &JwksCache::new(),
+            &AuthCache::new()
+        )
+        .await
+        .is_err());
     }
 
     const TEST_JWK_JSON: &str = r#"{"kty":"RSA","kid":"test-key","use":"sig","n":"rVbmdqghKUdpYiJtag92dB0seKIzrFoWIsWTNG3akMquZ3RkcMTru7HmUPHLoAvzVVVw680b9LoA8tABHwwykXSvkFiNnBwiMtZ72Z8bFc043Vxx57txrl6QnAozYp6dYyS5ZUIENQYWmRfyuxT5KA-9dGJnTTI-4PEvl4tPE8xJzhcnNUVKpR59sn1V-5sTQrEfcz3ssrL6FnseZLTJce2M5PP-SFfwFIxLJgRFZJ_8XKJpJwnHuXnB2fOvxtlOpXbg08_vT4zM88l5ENYTsMycKdaVsJ3LAr37S0TUK4gKYb9CbwKWaLXi4sGfebrp3jVJuv3ZDvOt1g12pV0PHw","e":"AQAB"}"#;
@@ -144,26 +161,55 @@ mod tests {
             enabled: true,
             ..Default::default()
         };
-        let config = ConfigBundle { identities: vec![identity], ..Default::default() };
-        let enc = jsonwebtoken::EncodingKey::from_rsa_pem(corex_jwks::testkeys::RSA_PRIVATE_PEM.as_bytes()).unwrap();
+        let config = ConfigBundle {
+            identities: vec![identity],
+            ..Default::default()
+        };
+        let enc = jsonwebtoken::EncodingKey::from_rsa_pem(
+            corex_jwks::testkeys::RSA_PRIVATE_PEM.as_bytes(),
+        )
+        .unwrap();
         let now = time::OffsetDateTime::now_utc().unix_timestamp();
-        let claims = serde_json::json!({"sub": "subject", "iss": "issuer", "aud": "aud", "exp": now + 300});
-        for alg in [jsonwebtoken::Algorithm::RS256, jsonwebtoken::Algorithm::PS256] {
+        let claims =
+            serde_json::json!({"sub": "subject", "iss": "issuer", "aud": "aud", "exp": now + 300});
+        for alg in [
+            jsonwebtoken::Algorithm::RS256,
+            jsonwebtoken::Algorithm::PS256,
+        ] {
             let mut header = jsonwebtoken::Header::new(alg);
             header.kid = Some("test-key".into());
             let token = jsonwebtoken::encode(&header, &claims, &enc).unwrap();
             assert!(
-                authenticate(&token, &config, "", &BruteForceState::new(), &jwks, &AuthCache::new())
-                    .await
-                    .is_ok(),
+                authenticate(
+                    &token,
+                    &config,
+                    "",
+                    &BruteForceState::new(),
+                    &jwks,
+                    &AuthCache::new()
+                )
+                .await
+                .is_ok(),
                 "{alg:?} must verify"
             );
         }
         let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256);
         header.kid = Some("test-key".into());
-        let hs = jsonwebtoken::encode(&header, &claims, &jsonwebtoken::EncodingKey::from_secret(b"x").unwrap()).unwrap();
-        assert!(authenticate(&hs, &config, "", &BruteForceState::new(), &jwks, &AuthCache::new())
-            .await
-            .is_err());
+        let hs = jsonwebtoken::encode(
+            &header,
+            &claims,
+            &jsonwebtoken::EncodingKey::from_secret(b"x").unwrap(),
+        )
+        .unwrap();
+        assert!(authenticate(
+            &hs,
+            &config,
+            "",
+            &BruteForceState::new(),
+            &jwks,
+            &AuthCache::new()
+        )
+        .await
+        .is_err());
     }
 }

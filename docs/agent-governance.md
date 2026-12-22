@@ -71,7 +71,10 @@ fields on both planes:
   `principal.scopes`, `principal.actors`, `principal.chain_depth` and
   `principal.root`.
 - `mcp.tool.destructive` and `mcp.tool.read_only`, from the tool's
-  annotations, on the MCP plane.
+  annotations, on the MCP plane. Missing hints take the MCP defaults (not
+  read-only, destructive). The upstream server declares these hints, so a
+  rule that must hold even against a misbehaving server should use a scope
+  binding with `requires_approval` instead.
 
 Actions are `allow`, `deny` and `require_approval`. Policies can apply to
 `http`, `mcp` or `both`.

@@ -797,9 +797,11 @@ pub fn evaluate(expr: &Expr, ctx: &EvalContext) -> bool {
             }
             let actual = actual.unwrap();
             let result = if is_list_field(field) {
-                value_to_string(&actual)
-                    .split_whitespace()
-                    .any(|t| values.iter().any(|v| literal_matches(v, &Value::String(t.into()))))
+                value_to_string(&actual).split_whitespace().any(|t| {
+                    values
+                        .iter()
+                        .any(|v| literal_matches(v, &Value::String(t.into())))
+                })
             } else {
                 values.iter().any(|v| literal_matches(v, &actual))
             };

@@ -76,6 +76,19 @@ def mark_used(jti: str, ttl: int) -> bool:
         db.close()
 
 
+def was_used(jti: str) -> bool:
+    from ..core.database import SessionLocal
+    from ..models.ai import AiConfirmUse
+
+    db = SessionLocal()
+    try:
+        return db.query(AiConfirmUse.jti).filter(AiConfirmUse.jti == jti).first() is not None
+    except SQLAlchemyError as exc:
+        raise SignedTokenError("unrecorded") from exc
+    finally:
+        db.close()
+
+
 def verify(
     purpose: str,
     token: str,

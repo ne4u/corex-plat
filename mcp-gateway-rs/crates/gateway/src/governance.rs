@@ -41,19 +41,36 @@ impl AuthFailure {
     }
 }
 
-pub fn http_message(method: &Method, uri: &Uri, headers: &HeaderMap) -> HttpMessage {
+/// `X-Forwarded-Proto` / `X-Forwarded-Host` are honored only from a trusted
+/// proxy peer; otherwise a client could rebind a signature captured for
+/// another authority.
+pub fn http_message(
+    method: &Method,
+    uri: &Uri,
+    headers: &HeaderMap,
+    peer_trusted: bool,
+) -> HttpMessage {
     let mut map: HashMap<String, Vec<String>> = HashMap::new();
     for (name, value) in headers {
         if let Ok(v) = value.to_str() {
-            map.entry(name.as_str().to_ascii_lowercase()).or_default().push(v.to_string());
+            map.entry(name.as_str().to_ascii_lowercase())
+                .or_default()
+                .push(v.to_string());
         }
     }
-    let header = |n: &str| headers.get(n).and_then(|v| v.to_str().ok()).map(str::to_string);
-    let scheme = header("x-forwarded-proto")
+    let header = |n: &str| {
+        headers
+            .get(n)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string)
+    };
+    let forwarded = |n: &str| if peer_trusted { header(n) } else { None };
+    let scheme = forwarded("x-forwarded-proto")
         .and_then(|p| p.split(',').next().map(|s| s.trim().to_ascii_lowercase()))
         .filter(|p| p == "http" || p == "https")
         .unwrap_or_else(|| "https".into());
-    let authority = header("x-forwarded-host")
+    let authority = forwarded("x-forwarded-host")
+        .and_then(|h| h.split(',').next().map(|s| s.trim().to_string()))
         .or_else(|| header("host"))
         .or_else(|| uri.authority().map(|a| a.to_string()))
         .unwrap_or_default();
@@ -76,6 +93,7 @@ pub async fn authenticate(
     uri: &Uri,
     headers: &HeaderMap,
     client_ip: &str,
+    peer_trusted: bool,
 ) -> Result<AuthContext, AuthFailure> {
     let auth_header = headers
         .get("authorization")
@@ -94,7 +112,7 @@ pub async fn authenticate(
         .map_err(|e| AuthFailure::Invalid(e.to_string()));
     }
 
-    let msg = http_message(method, uri, headers);
+    let msg = http_message(method, uri, headers, peer_trusted);
     match state
         .wba
         .authenticate(&msg, &config.identities, WBA_FETCH_BUDGET)
@@ -193,9 +211,9 @@ pub async fn gate_call(
     let gov = &config.governance;
     if !gov.enabled {
         return match check.policy.verdict() {
-            PolicyVerdict::RequireApproval(name) => GateOutcome::Denied(Denial::Unavailable(format!(
-                "policy {name} requires approval, which needs agent governance enabled"
-            ))),
+            PolicyVerdict::RequireApproval(name) => GateOutcome::Denied(Denial::Unavailable(
+                format!("policy {name} requires approval, which needs agent governance enabled"),
+            )),
             _ => GateOutcome::Proceed(Proceed::default()),
         };
     }
@@ -258,7 +276,11 @@ pub fn budget_summary(p: &Proceed) -> Option<Value> {
 /// JSON-RPC error for a gate outcome other than `Proceed`.
 pub fn outcome_error(outcome: &GateOutcome) -> (i32, String, Value) {
     match outcome {
-        GateOutcome::Pending { id: aid, expires_at, reason } => (
+        GateOutcome::Pending {
+            id: aid,
+            expires_at,
+            reason,
+        } => (
             approval::MCP_APPROVAL_REQUIRED,
             format!("Approval required: {reason}"),
             serde_json::json!({
@@ -273,7 +295,9 @@ pub fn outcome_error(outcome: &GateOutcome) -> (i32, String, Value) {
         GateOutcome::Denied(d) => {
             let code = match d {
                 Denial::BudgetExceeded { .. } => budget::MCP_BUDGET_EXCEEDED,
-                Denial::ApprovalDenied(_) | Denial::ApprovalUnverifiable(_) => approval::MCP_APPROVAL_REQUIRED,
+                Denial::ApprovalDenied(_) | Denial::ApprovalUnverifiable(_) => {
+                    approval::MCP_APPROVAL_REQUIRED
+                }
                 Denial::Unavailable(_) => crate::protocol::MCP_GATEWAY_ERROR,
                 _ => crate::protocol::MCP_POLICY_DENIED,
             };
@@ -304,10 +328,17 @@ pub fn upstream_headers(
     auth: &AuthContext,
 ) -> axum::http::HeaderMap {
     let mut out = axum::http::HeaderMap::new();
-    if server.identity_propagation.as_deref() != Some("signed_assertion") || !config.governance.enabled {
+    if server.identity_propagation.as_deref() != Some("signed_assertion")
+        || !config.governance.enabled
+    {
         return out;
     }
-    let Some(secret) = config.governance.assertion_secret.as_deref().filter(|s| !s.is_empty()) else {
+    let Some(secret) = config
+        .governance
+        .assertion_secret
+        .as_deref()
+        .filter(|s| !s.is_empty())
+    else {
         return out;
     };
     let aud = format!("corex-mcp:{}", server.namespace);
@@ -359,12 +390,34 @@ mod tests {
 
     async fn run(config: &ConfigBundle, a: &AuthContext, tool: &str) -> GateOutcome {
         let state = crate::protocol::test_gateway_state();
-        let engine =
-            PolicyEngine::load_with_governance(&[], &SecurityListsConfig::default(), &config.governance).unwrap();
+        let engine = PolicyEngine::load_with_governance(
+            &[],
+            &SecurityListsConfig::default(),
+            &config.governance,
+        )
+        .unwrap();
         let canonical = format!("fs__{tool}");
         let args = serde_json::json!({"path": "/tmp/x"});
-        let check = check_tool_call("tools/call", &canonical, "fs", a, Some(&args), "", &engine, CallExtras::default());
-        gate_call(&state, config, a, Target::McpTool { server: "fs", tool }, &check, Some(&args), None).await
+        let check = check_tool_call(
+            "tools/call",
+            &canonical,
+            "fs",
+            a,
+            Some(&args),
+            "",
+            &engine,
+            CallExtras::default(),
+        );
+        gate_call(
+            &state,
+            config,
+            a,
+            Target::McpTool { server: "fs", tool },
+            &check,
+            Some(&args),
+            None,
+        )
+        .await
     }
 
     #[tokio::test]
@@ -378,11 +431,16 @@ mod tests {
         assert_eq!(data["scope"], "fs:write");
 
         let out = run(&cfg, &auth(&["fs:write"]), "write_file").await;
-        assert!(matches!(&out, GateOutcome::Proceed(p) if p.scope.as_ref().unwrap().scope == "fs:write"));
+        assert!(
+            matches!(&out, GateOutcome::Proceed(p) if p.scope.as_ref().unwrap().scope == "fs:write")
+        );
         assert_eq!(out.label(), "allow");
 
         // Unbound tools stay with team policies.
-        assert!(matches!(run(&cfg, &auth(&[]), "read").await, GateOutcome::Proceed(_)));
+        assert!(matches!(
+            run(&cfg, &auth(&[]), "read").await,
+            GateOutcome::Proceed(_)
+        ));
 
         // No approval store: never forwarded.
         let out = run(&cfg, &auth(&["fs:*"]), "rm").await;
@@ -398,14 +456,22 @@ mod tests {
     #[test]
     fn signed_assertion_only_when_configured() {
         let mut cfg = governed_config(true);
-        let mut server = corex_core::config::ServerConfig { namespace: "fs".into(), ..Default::default() };
+        let mut server = corex_core::config::ServerConfig {
+            namespace: "fs".into(),
+            ..Default::default()
+        };
         let a = auth(&["fs:write"]);
         assert!(upstream_headers(&cfg, &server, &a).is_empty());
         server.identity_propagation = Some("signed_assertion".into());
-        assert!(upstream_headers(&cfg, &server, &a).is_empty(), "no secret, no header");
+        assert!(
+            upstream_headers(&cfg, &server, &a).is_empty(),
+            "no secret, no header"
+        );
         cfg.governance.assertion_secret = Some("k".into());
         let h = upstream_headers(&cfg, &server, &a);
-        let claims = corex_identity::assertion::verify("k", h["x-corex-principal"].to_str().unwrap()).unwrap();
+        let claims =
+            corex_identity::assertion::verify("k", h["x-corex-principal"].to_str().unwrap())
+                .unwrap();
         assert_eq!(claims["aud"], "corex-mcp:fs");
         assert_eq!(claims["cx_iid"], 3);
         assert_eq!(claims["scope"], "fs:write");
@@ -416,16 +482,24 @@ mod tests {
     #[test]
     fn approval_meta_round_trip() {
         let mut params = serde_json::json!({"name": "fs__rm", "_meta": {"corex_approval_id": "apr_0123456789abcdef"}});
-        assert_eq!(presented_approval(&params).as_deref(), Some("apr_0123456789abcdef"));
+        assert_eq!(
+            presented_approval(&params).as_deref(),
+            Some("apr_0123456789abcdef")
+        );
         strip_approval_meta(&mut params);
         assert!(params.get("_meta").is_none());
 
-        let mut params = serde_json::json!({"_meta": {"corex_approval_id": "x", "progressToken": 1}});
+        let mut params =
+            serde_json::json!({"_meta": {"corex_approval_id": "x", "progressToken": 1}});
         assert_eq!(presented_approval(&params), None);
         strip_approval_meta(&mut params);
         assert_eq!(params["_meta"], serde_json::json!({"progressToken": 1}));
 
-        let pending = GateOutcome::Pending { id: "apr_1".into(), expires_at: 5, reason: "r".into() };
+        let pending = GateOutcome::Pending {
+            id: "apr_1".into(),
+            expires_at: 5,
+            reason: "r".into(),
+        };
         let (code, _, data) = outcome_error(&pending);
         assert_eq!(code, approval::MCP_APPROVAL_REQUIRED);
         assert_eq!(data["status_url"], "/api/v1/agents/approvals/apr_1");
@@ -438,13 +512,28 @@ mod tests {
         h.insert("host", "gw.internal".parse().unwrap());
         h.insert("x-forwarded-host", "api.example.com".parse().unwrap());
         h.insert("x-forwarded-proto", "https".parse().unwrap());
-        h.insert("signature-agent", "\"https://bot.example\"".parse().unwrap());
+        h.insert(
+            "signature-agent",
+            "\"https://bot.example\"".parse().unwrap(),
+        );
         let uri: Uri = "/mcp?x=1".parse().unwrap();
-        let m = http_message(&Method::POST, &uri, &h);
+        let m = http_message(&Method::POST, &uri, &h, true);
         assert_eq!(m.authority, "api.example.com");
         assert_eq!(m.scheme, "https");
         assert_eq!(m.path, "/mcp");
         assert_eq!(m.query.as_deref(), Some("x=1"));
         assert!(!m.has_signature());
+    }
+
+    #[test]
+    fn http_message_ignores_forwarded_headers_from_untrusted_peer() {
+        let mut h = HeaderMap::new();
+        h.insert("host", "gw.internal".parse().unwrap());
+        h.insert("x-forwarded-host", "api.example.com".parse().unwrap());
+        h.insert("x-forwarded-proto", "http".parse().unwrap());
+        let uri: Uri = "/mcp".parse().unwrap();
+        let m = http_message(&Method::POST, &uri, &h, false);
+        assert_eq!(m.authority, "gw.internal");
+        assert_eq!(m.scheme, "https");
     }
 }

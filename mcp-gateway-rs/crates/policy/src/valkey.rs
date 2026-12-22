@@ -1074,15 +1074,27 @@ mod tests {
             pat_prefix: None,
             chain_ids: chain,
         };
-        let clean = client.session_bundle(None, 3600, ctx(&[]), None).await.unwrap();
+        let clean = client
+            .session_bundle(None, 3600, ctx(&[]), None)
+            .await
+            .unwrap();
         assert!(!clean.identity_revoked);
-        let delegated = client.session_bundle(None, 3600, ctx(&[4]), None).await.unwrap();
-        assert!(delegated.identity_revoked, "a revoked delegator revokes the chain");
+        let delegated = client
+            .session_bundle(None, 3600, ctx(&[4]), None)
+            .await
+            .unwrap();
+        assert!(
+            delegated.identity_revoked,
+            "a revoked delegator revokes the chain"
+        );
 
         fake.store
             .lock()
             .insert(corex_identity::revocation::jti_key("j9"), "1".into());
-        let jti = client.session_bundle(None, 3600, ctx(&[]), None).await.unwrap();
+        let jti = client
+            .session_bundle(None, 3600, ctx(&[]), None)
+            .await
+            .unwrap();
         assert!(jti.jti_revoked);
     }
 

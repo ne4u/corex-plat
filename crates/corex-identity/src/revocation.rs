@@ -72,7 +72,12 @@ impl<'a> RevocationInput<'a> {
         let pat_prefix = (p.kind == crate::record::KIND_PAT)
             .then_some(p.key_id.as_deref())
             .flatten();
-        Self { identity_id: p.identity_id, jti, token_iat, pat_prefix }
+        Self {
+            identity_id: p.identity_id,
+            jti,
+            token_iat,
+            pat_prefix,
+        }
     }
 }
 
@@ -132,8 +137,16 @@ mod tests {
         assert!(marker_revokes("100", Some(50), None));
         assert!(!marker_revokes("100", Some(150), None));
         assert!(marker_revokes("100", None, None));
-        assert!(marker_revokes(r#"{"ts":100,"pat_prefix":"mcp_a"}"#, None, Some("mcp_a")));
-        assert!(!marker_revokes(r#"{"ts":100,"pat_prefix":"mcp_a"}"#, None, Some("mcp_b")));
+        assert!(marker_revokes(
+            r#"{"ts":100,"pat_prefix":"mcp_a"}"#,
+            None,
+            Some("mcp_a")
+        ));
+        assert!(!marker_revokes(
+            r#"{"ts":100,"pat_prefix":"mcp_a"}"#,
+            None,
+            Some("mcp_b")
+        ));
         assert!(!marker_revokes(r#"{"ts":100}"#, Some(200), None));
         assert!(marker_revokes("garbage", Some(200), None));
     }
@@ -143,8 +156,14 @@ mod tests {
         let p = crate::Principal {
             identity_id: 3,
             chain: vec![
-                crate::Actor { sub: "a".into(), iid: Some(1) },
-                crate::Actor { sub: "b".into(), iid: Some(3) },
+                crate::Actor {
+                    sub: "a".into(),
+                    iid: Some(1),
+                },
+                crate::Actor {
+                    sub: "b".into(),
+                    iid: Some(3),
+                },
             ],
             ..Default::default()
         };

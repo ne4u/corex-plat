@@ -213,9 +213,9 @@ impl ServerConfig {
     }
 }
 
+pub use corex_identity::GovernanceConfig;
 /// Agent identity: the record shared with the policy agent.
 pub use corex_identity::IdentityRecord as IdentityConfig;
-pub use corex_identity::GovernanceConfig;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TeamConfig {

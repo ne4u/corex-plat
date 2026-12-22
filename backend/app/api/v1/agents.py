@@ -231,7 +231,18 @@ async def _exchange_params(request: Request) -> dict[str, str]:
             body = None
         if not isinstance(body, dict):
             return {}
-        return {k: str(v) for k, v in body.items() if isinstance(v, (str, int))}
+        out: dict[str, str] = {}
+        for k, v in body.items():
+            if isinstance(v, bool) or v is None:
+                continue
+            if isinstance(v, (str, int)):
+                out[k] = str(v)
+            elif k == "scope" and isinstance(v, list) and all(isinstance(s, str) for s in v):
+                out[k] = " ".join(v)
+            else:
+                # Dropping a field such as scope would silently widen the grant.
+                raise ValueError(f"unsupported value for {k}")
+        return out
     form = await request.form()
     return {k: v for k, v in form.items() if isinstance(v, str)}
 
@@ -252,7 +263,10 @@ async def token_exchange(request: Request, db: Session = Depends(get_db)):
     from ...services.agent_governance import governance_enabled
     from ...services.agent_tokens import GRANT_TYPE, TokenExchangeError, exchange
 
-    params = await _exchange_params(request)
+    try:
+        params = await _exchange_params(request)
+    except ValueError as exc:
+        return _oauth_error("invalid_request", str(exc))
     if params.get("grant_type") != GRANT_TYPE:
         return _oauth_error("unsupported_grant_type", f"grant_type must be {GRANT_TYPE}")
     if not params.get("subject_token"):
@@ -746,21 +760,19 @@ def _decide(db: Session, user: User, aid: str, approve: bool, note: str | None) 
 
 @router.post("/approvals/decide", response_model=ApprovalResponse, dependencies=[Depends(rate_limit_by_ip)])
 def decide_by_link(
-    body: ApprovalLinkDecision | None = None,
-    token: str | None = Query(None, min_length=10, max_length=4096),
+    body: ApprovalLinkDecision,
     db: Session = Depends(get_db),
 ):
     """Decision from a webhook link: a signed, single-use, short-lived token
     naming the request and the action. POST only, so link unfurlers that
-    prefetch URLs cannot decide."""
+    prefetch URLs cannot decide; body only, so the token never lands in
+    access logs as part of a URL."""
     from ...services import agent_approvals
 
-    raw = (body.token if body else None) or token
-    if not raw:
-        raise HTTPException(status_code=422, detail="token is required")
     try:
-        aid, action = agent_approvals.verify_link(raw)
+        aid, action, link = agent_approvals.verify_link(body.token)
         row = agent_approvals.decide(db, aid, approve=action == "approve", approver="webhook-link")
+        agent_approvals.spend_link(link)
     except agent_approvals.ApprovalError as exc:
         raise HTTPException(status_code=exc.status, detail=exc.message) from exc
     logger.info("approval %s %s via webhook link", aid, action)

@@ -25,13 +25,13 @@ use serde_json::Value;
 
 use corex_core::config::{ConfigBundle, ServerConfig};
 use corex_core::mcp_types::{self, split_namespace};
-use corex_policy::auth::AuthContext;
 use corex_identity::gate::{GateOutcome, Proceed};
 use corex_identity::scope::Target;
+use corex_policy::auth::AuthContext;
 use corex_policy::policy::{
     check_prompt_access, check_prompt_call, check_resource_access, check_resource_call,
-    check_tool_access, check_tool_call, filter_prompt_list, filter_resource_list,
-    filter_tool_list, CallExtras, PolicyEngine,
+    check_tool_access, check_tool_call, filter_prompt_list, filter_resource_list, filter_tool_list,
+    CallExtras, PolicyEngine,
 };
 use corex_policy::ratelimit::{get_team_rpm, RateLimiter, WINDOW_SECONDS};
 use corex_policy::sessions::{SessionData, SessionStore};
@@ -185,7 +185,13 @@ pub fn error_response(id: &Value, code: i32, message: &str, status: StatusCode) 
 }
 
 /// JSON-RPC error carrying a `data` object.
-pub fn error_response_with_data(id: &Value, code: i32, message: &str, data: Value, status: StatusCode) -> Response {
+pub fn error_response_with_data(
+    id: &Value,
+    code: i32,
+    message: &str,
+    data: Value,
+    status: StatusCode,
+) -> Response {
     (
         status,
         axum::Json(serde_json::json!({
@@ -293,7 +299,10 @@ pub async fn handle_post(
         .and_then(|v| v.to_str().ok())
         .and_then(corex_identity::util::trace_id);
     crate::events::TRACE_ID
-        .scope(trace, handle_post_inner(state, peer, http_method, uri, headers, body))
+        .scope(
+            trace,
+            handle_post_inner(state, peer, http_method, uri, headers, body),
+        )
         .await
 }
 
@@ -388,6 +397,7 @@ async fn handle_post_inner(
         &uri,
         &headers,
         &client_ip,
+        peer_is_trusted_proxy(peer_addr),
     )
     .await
     {
@@ -1095,6 +1105,13 @@ fn trusted_proxy_config() -> (&'static [ipnet::IpNet], usize) {
     (proxies, hops)
 }
 
+fn peer_is_trusted_proxy(peer_addr: SocketAddr) -> bool {
+    let (trusted_proxies, _) = trusted_proxy_config();
+    trusted_proxies
+        .iter()
+        .any(|net| net.contains(&peer_addr.ip()))
+}
+
 fn extract_client_ip(headers: &HeaderMap, peer_addr: SocketAddr) -> String {
     let (trusted_proxies, trusted_hops) = trusted_proxy_config();
     extract_client_ip_with_trust(headers, peer_addr, trusted_proxies, trusted_hops)
@@ -1789,9 +1806,18 @@ async fn handle_call(
         None
     };
     let target = match kind {
-        "tool" => Target::McpTool { server: &namespace, tool: &original_name },
-        "resource" => Target::McpResource { server: &namespace, uri: &original_name },
-        _ => Target::McpPrompt { server: &namespace, name: &original_name },
+        "tool" => Target::McpTool {
+            server: &namespace,
+            tool: &original_name,
+        },
+        "resource" => Target::McpResource {
+            server: &namespace,
+            uri: &original_name,
+        },
+        _ => Target::McpPrompt {
+            server: &namespace,
+            name: &original_name,
+        },
     };
     let annotations = if kind == "tool" {
         state.catalog_store.get(server.id).await.and_then(|c| {
@@ -1810,13 +1836,41 @@ async fn handle_call(
         }
         None => Vec::new(),
     };
-    let extras = CallExtras { annotations: annotations.as_ref(), fields: &budget_fields };
+    let extras = CallExtras {
+        annotations: annotations.as_ref(),
+        fields: &budget_fields,
+    };
     let check = if kind == "tool" {
-        check_tool_call("tools/call", name, &namespace, auth, call_args, client_ip, &policy_engine, extras)
+        check_tool_call(
+            "tools/call",
+            name,
+            &namespace,
+            auth,
+            call_args,
+            client_ip,
+            &policy_engine,
+            extras,
+        )
     } else if kind == "resource" {
-        check_resource_call("resources/read", &original_name, &namespace, auth, client_ip, &policy_engine, extras)
+        check_resource_call(
+            "resources/read",
+            &original_name,
+            &namespace,
+            auth,
+            client_ip,
+            &policy_engine,
+            extras,
+        )
     } else {
-        check_prompt_call("prompts/get", name, &namespace, auth, client_ip, &policy_engine, extras)
+        check_prompt_call(
+            "prompts/get",
+            name,
+            &namespace,
+            auth,
+            client_ip,
+            &policy_engine,
+            extras,
+        )
     };
     let pr = check.policy.clone();
 
@@ -1981,8 +2035,16 @@ async fn handle_call(
     governance::strip_approval_meta(&mut forward_params);
     let proceed = match config.as_deref() {
         Some(c) => {
-            let outcome =
-                governance::gate_call(state, c, auth, target, &check, params.get("arguments"), presented).await;
+            let outcome = governance::gate_call(
+                state,
+                c,
+                auth,
+                target,
+                &check,
+                params.get("arguments"),
+                presented,
+            )
+            .await;
             extra.decision = Some(outcome.label());
             if let GateOutcome::Proceed(p) = outcome {
                 p
@@ -1996,13 +2058,29 @@ async fn handle_call(
                 }
                 extra.scope = check.scope.matched().map(|m| m.scope.clone());
                 let (action, status) = match &outcome {
-                    GateOutcome::Pending { .. } => ("approval_pending".to_string(), "approval_required".to_string()),
+                    GateOutcome::Pending { .. } => (
+                        "approval_pending".to_string(),
+                        "approval_required".to_string(),
+                    ),
                     GateOutcome::Denied(d) => ("deny".to_string(), d.code().to_string()),
                     GateOutcome::Proceed(_) => unreachable!(),
                 };
                 log_event_with(
-                    state, &req_id, session_id, auth, Some(server.id), method, name, kind, &action, &status,
-                    &message, None, bytes_in, None, &extra,
+                    state,
+                    &req_id,
+                    session_id,
+                    auth,
+                    Some(server.id),
+                    method,
+                    name,
+                    kind,
+                    &action,
+                    &status,
+                    &message,
+                    None,
+                    bytes_in,
+                    None,
+                    &extra,
                 );
                 return error_response_with_data(msg_id, code, &message, data, StatusCode::OK);
             }

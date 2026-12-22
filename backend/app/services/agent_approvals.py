@@ -131,6 +131,9 @@ def mirror(db: Session, client, aid: str) -> tuple[ApprovalRequest | None, bool]
     return row, created
 
 
+RECLAIM_IDLE_MS = 60_000
+
+
 def _consumer() -> str:
     return f"{socket.gethostname()}:{os.getpid()}"
 
@@ -150,9 +153,18 @@ def ingest(db: Session, client=None, count: int = 500) -> list[ApprovalRequest]:
         return []
     _ensure_group(client)
     created: list[ApprovalRequest] = []
-    resp = client.xreadgroup(GROUP, _consumer(), {STREAM_KEY: ">"}, count=count) or []
+    consumer = _consumer()
+    batches: list[list] = []
+    try:
+        # Entries a crashed worker read but never acknowledged.
+        claimed = client.xautoclaim(STREAM_KEY, GROUP, consumer, RECLAIM_IDLE_MS, "0-0", count=count)
+        batches.append(list(claimed[1]) if claimed and len(claimed) > 1 else [])
+    except Exception as exc:
+        logger.debug("approval stream reclaim skipped: %s", exc)
+    for _stream, entries in client.xreadgroup(GROUP, consumer, {STREAM_KEY: ">"}, count=count) or []:
+        batches.append(list(entries))
     acks: list[str] = []
-    for _stream, entries in resp:
+    for entries in batches:
         for entry_id, fields in entries:
             acks.append(entry_id)
             row, is_new = mirror(db, client, (fields or {}).get("id", ""))
@@ -229,14 +241,34 @@ def issue_link(aid: str, action: str, ttl_secs: int) -> str:
     return signed_tokens.issue(LINK_PURPOSE, {"aid": aid, "act": action}, ttl_secs)
 
 
-def verify_link(token: str) -> tuple[str, str]:
+def _link_error(exc: signed_tokens.SignedTokenError) -> ApprovalError:
+    return ApprovalError("invalid_link", f"decision link {exc.code}", 400 if exc.code != "unrecorded" else 503)
+
+
+def verify_link(token: str) -> tuple[str, str, dict[str, Any]]:
+    """Check a decision link without spending it; call :func:`spend_link`
+    once the decision is applied, so a failed decision can be retried."""
     try:
         payload = signed_tokens.verify(
-            LINK_PURPOSE, token, check=lambda p: valid_id(str(p.get("aid"))) and p.get("act") in ("approve", "deny")
+            LINK_PURPOSE,
+            token,
+            check=lambda p: valid_id(str(p.get("aid"))) and p.get("act") in ("approve", "deny"),
+            single_use=False,
         )
+        if signed_tokens.was_used(str(payload.get("jti"))):
+            raise signed_tokens.SignedTokenError("used")
     except signed_tokens.SignedTokenError as exc:
-        raise ApprovalError("invalid_link", f"decision link {exc.code}", 400 if exc.code != "unrecorded" else 503) from exc
-    return str(payload["aid"]), str(payload["act"])
+        raise _link_error(exc) from exc
+    return str(payload["aid"]), str(payload["act"]), payload
+
+
+def spend_link(payload: dict[str, Any]) -> None:
+    remaining = int(payload.get("exp", 0)) - int(time.time())
+    try:
+        signed_tokens.mark_used(str(payload.get("jti")), max(remaining, 1))
+    except signed_tokens.SignedTokenError:
+        # The decision is applied; a replay can no longer change the request.
+        logger.warning("decision link use for %s not recorded", payload.get("aid"))
 
 
 def view(row: ApprovalRequest) -> dict[str, Any]:

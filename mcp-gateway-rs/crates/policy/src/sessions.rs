@@ -242,6 +242,7 @@ impl SessionStore {
     /// yields `data: None`, and a Valkey outage falls back to the bounded local
     /// mirror only when the Valkey operation itself errors. An authoritative
     /// Valkey miss is never overridden by the mirror.
+    #[allow(clippy::too_many_arguments)]
     pub async fn fetch_bundle(
         &self,
         session_id: Option<&str>,

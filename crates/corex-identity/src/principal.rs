@@ -95,18 +95,21 @@ pub fn is_list_field(field: &str) -> bool {
     LIST_FIELDS.contains(&field)
 }
 
-/// `mcp.tool.destructive` / `mcp.tool.read_only` from MCP tool annotations.
-/// A read-only tool is never destructive (MCP only honours `destructiveHint`
-/// for tools that are not read-only); a missing hint counts as false.
+/// `mcp.tool.destructive` / `mcp.tool.read_only` from MCP tool annotations,
+/// with the MCP spec defaults so an upstream cannot dodge a rule by omitting
+/// hints: `readOnlyHint` defaults to false and `destructiveHint` to true, and
+/// `destructiveHint` only applies to tools that are not read-only. Hints are
+/// declared by the upstream; enforcement that must not trust it belongs in
+/// scope bindings.
 pub fn tool_hints(annotations: Option<&serde_json::Value>) -> (bool, bool) {
-    let flag = |k: &str| {
+    let flag = |k: &str, default: bool| {
         annotations
             .and_then(|a| a.get(k))
             .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false)
+            .unwrap_or(default)
     };
-    let read_only = flag("readOnlyHint");
-    (flag("destructiveHint") && !read_only, read_only)
+    let read_only = flag("readOnlyHint", false);
+    (!read_only && flag("destructiveHint", true), read_only)
 }
 
 /// Whether a granted scope covers a required one. `*` covers everything,
@@ -126,9 +129,7 @@ pub fn scope_covers(granted: &str, required: &str) -> bool {
 pub fn intersect_scopes(requested: &[String], grants: &[&[String]]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for r in requested {
-        let ok = grants
-            .iter()
-            .all(|g| g.iter().any(|s| scope_covers(s, r)));
+        let ok = grants.iter().all(|g| g.iter().any(|s| scope_covers(s, r)));
         if ok && !out.contains(r) {
             out.push(r.clone());
         }
@@ -157,7 +158,10 @@ mod tests {
     fn intersection_narrows() {
         let root = s(&["billing:*", "users:read"]);
         let actor = s(&["billing:read", "users:read", "admin"]);
-        let got = intersect_scopes(&s(&["billing:read", "admin", "users:read"]), &[&root, &actor]);
+        let got = intersect_scopes(
+            &s(&["billing:read", "admin", "users:read"]),
+            &[&root, &actor],
+        );
         assert_eq!(got, s(&["billing:read", "users:read"]));
         // A requested wildcard survives only if every grant covers it.
         let got = intersect_scopes(&s(&["billing:*"]), &[&root, &actor]);
@@ -169,16 +173,28 @@ mod tests {
         let p = Principal {
             subject: "agent-b".into(),
             chain: vec![
-                Actor { sub: "alice".into(), iid: Some(1) },
-                Actor { sub: "agent-a".into(), iid: Some(2) },
-                Actor { sub: "agent-b".into(), iid: Some(3) },
+                Actor {
+                    sub: "alice".into(),
+                    iid: Some(1),
+                },
+                Actor {
+                    sub: "agent-a".into(),
+                    iid: Some(2),
+                },
+                Actor {
+                    sub: "agent-b".into(),
+                    iid: Some(3),
+                },
             ],
             ..Default::default()
         };
         assert_eq!(p.root(), "alice");
         assert_eq!(p.chain_depth(), 2);
         assert_eq!(p.actors_joined(), "alice agent-a agent-b");
-        let direct = Principal { subject: "ci".into(), ..Default::default() };
+        let direct = Principal {
+            subject: "ci".into(),
+            ..Default::default()
+        };
         assert_eq!(direct.root(), "ci");
         assert_eq!(direct.chain_depth(), 0);
     }

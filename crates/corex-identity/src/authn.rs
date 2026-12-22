@@ -189,14 +189,21 @@ impl AuthCache {
     }
 
     pub fn stats(&self) -> (u64, u64) {
-        (self.hits.load(Ordering::Relaxed), self.misses.load(Ordering::Relaxed))
+        (
+            self.hits.load(Ordering::Relaxed),
+            self.misses.load(Ordering::Relaxed),
+        )
     }
 
     pub fn is_empty(&self) -> bool {
         self.verified.read().is_empty()
     }
 
-    pub async fn get_or_verify<F, Fut>(&self, token: &str, verify: F) -> Result<Principal, AuthError>
+    pub async fn get_or_verify<F, Fut>(
+        &self,
+        token: &str,
+        verify: F,
+    ) -> Result<Principal, AuthError>
     where
         F: FnOnce() -> Fut,
         Fut: std::future::Future<Output = Result<Principal, AuthError>>,
@@ -265,7 +272,10 @@ pub async fn authenticate(
             "Too many auth failures from {client_ip}, locked until {until}"
         )));
     }
-    match cache.get_or_verify(token, || verify_token(token, src, jwks)).await {
+    match cache
+        .get_or_verify(token, || verify_token(token, src, jwks))
+        .await
+    {
         Ok(ctx) => {
             brute.record_success(client_ip);
             Ok(ctx)
@@ -338,9 +348,11 @@ pub async fn verify_token(
 
     match verify_jwt(token, src, jwks).await {
         Some((ident, claims, kid)) => {
+            // Token claims can only narrow what an operator granted; an
+            // identity with no grants holds no scopes whatever the IdP says.
             let token_scopes = delegation::token_scopes(&claims);
             let scopes = if ident.scopes.is_empty() {
-                token_scopes
+                Vec::new()
             } else if token_scopes.is_empty() {
                 ident.scopes.clone()
             } else {
@@ -354,7 +366,11 @@ pub async fn verify_token(
 
 fn token_issuer(token: &str) -> Option<String> {
     let payload = jsonwebtoken::dangerous::insecure_decode::<serde_json::Value>(token).ok()?;
-    payload.claims.get("iss").and_then(|v| v.as_str()).map(String::from)
+    payload
+        .claims
+        .get("iss")
+        .and_then(|v| v.as_str())
+        .map(String::from)
 }
 
 /// CoreX-issued delegation token: inline issuer keys, `act` chain checks.
@@ -407,7 +423,10 @@ pub fn parse_pat(token: &str) -> (&str, &str) {
 
 /// The enabled, unexpired PAT identity for a prefix. The bcrypt check is
 /// the caller's job (it must run on the blocking pool).
-pub fn pat_candidate<'a>(prefix: &str, identities: &'a [IdentityRecord]) -> Option<&'a IdentityRecord> {
+pub fn pat_candidate<'a>(
+    prefix: &str,
+    identities: &'a [IdentityRecord],
+) -> Option<&'a IdentityRecord> {
     for ident in identities {
         if ident.kind != KIND_PAT {
             continue;
@@ -459,7 +478,10 @@ pub async fn verify_jwt(
         }
         // Subjects are only unique within an issuer namespace.
         let effective_issuer = ident.jwt_issuer.as_deref().or(global_issuer);
-        if effective_issuer.map(|expected| expected != iss).unwrap_or(false) {
+        if effective_issuer
+            .map(|expected| expected != iss)
+            .unwrap_or(false)
+        {
             continue;
         }
         if !ident.subject.is_empty() {
@@ -471,7 +493,12 @@ pub async fn verify_jwt(
             }
             continue;
         }
-        if ident.jwt_issuer.as_deref().map(|issuer| issuer == iss).unwrap_or(false) {
+        if ident
+            .jwt_issuer
+            .as_deref()
+            .map(|issuer| issuer == iss)
+            .unwrap_or(false)
+        {
             issuer_fallback_count += 1;
             if issuer_fallback.is_none() {
                 issuer_fallback = Some(ident);
@@ -568,15 +595,23 @@ mod tests {
         let token = "mcp_test.secretvalue";
         let hash = bcrypt::hash(token, 4).unwrap();
         let idents = vec![pat_identity("mcp_test", &hash, true)];
-        let p = verify_token(token, &src(&idents), &JwksCache::new()).await.unwrap();
+        let p = verify_token(token, &src(&idents), &JwksCache::new())
+            .await
+            .unwrap();
         assert_eq!(p.identity_id, 1);
         assert_eq!(p.team_slug, "team-1");
         assert_eq!(p.kind, "pat");
         assert_eq!(p.key_id.as_deref(), Some("mcp_test"));
         assert_eq!(p.scopes, vec!["billing:read".to_string()]);
-        assert!(verify_token("mcp_test.wrong", &src(&idents), &JwksCache::new()).await.is_err());
+        assert!(
+            verify_token("mcp_test.wrong", &src(&idents), &JwksCache::new())
+                .await
+                .is_err()
+        );
         let disabled = vec![pat_identity("mcp_test", &hash, false)];
-        assert!(verify_token(token, &src(&disabled), &JwksCache::new()).await.is_err());
+        assert!(verify_token(token, &src(&disabled), &JwksCache::new())
+            .await
+            .is_err());
     }
 
     #[tokio::test]
@@ -587,12 +622,18 @@ mod tests {
         let cache = AuthCache::new();
         let brute = BruteForceState::new();
         let jwks = JwksCache::new();
-        authenticate(token, &src(&idents), "", &brute, &jwks, &cache).await.unwrap();
+        authenticate(token, &src(&idents), "", &brute, &jwks, &cache)
+            .await
+            .unwrap();
         assert_eq!(cache.stats(), (0, 1));
-        authenticate(token, &src(&[]), "", &brute, &jwks, &cache).await.unwrap();
+        authenticate(token, &src(&[]), "", &brute, &jwks, &cache)
+            .await
+            .unwrap();
         assert_eq!(cache.stats(), (1, 1));
         cache.clear();
-        assert!(authenticate(token, &src(&[]), "", &brute, &jwks, &cache).await.is_err());
+        assert!(authenticate(token, &src(&[]), "", &brute, &jwks, &cache)
+            .await
+            .is_err());
     }
 
     fn issuer() -> IssuerConfig {
@@ -607,8 +648,10 @@ mod tests {
     fn delegation_token(claims: serde_json::Value) -> String {
         let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::ES256);
         header.kid = Some("p256-1".into());
-        let key = jsonwebtoken::EncodingKey::from_ec_pem(corex_jwks::testkeys::P256_PRIVATE_PEM.as_bytes())
-            .unwrap();
+        let key = jsonwebtoken::EncodingKey::from_ec_pem(
+            corex_jwks::testkeys::P256_PRIVATE_PEM.as_bytes(),
+        )
+        .unwrap();
         jsonwebtoken::encode(&header, &claims, &key).unwrap()
     }
 

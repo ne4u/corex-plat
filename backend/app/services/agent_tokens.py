@@ -286,13 +286,16 @@ def sign(db: Session, claims: dict[str, Any]) -> str:
 _cache: dict[str, Any] = {}
 _cache_lock = threading.Lock()
 _CACHE_TTL = 60.0
+# A token signed by a key this worker has not seen yet (rotation in another
+# worker) forces a reload, at most this often so forged kids cannot hammer the DB.
+_MISS_REFRESH_SECS = 5.0
 
 
-def _verification_material() -> tuple[str, dict[str, Any]] | None:
+def _verification_material(force: bool = False) -> tuple[str, dict[str, Any]] | None:
     now = time.monotonic()
     with _cache_lock:
         hit = _cache.get("v")
-        if hit and now - hit[0] < _CACHE_TTL:
+        if hit and now - hit[0] < _CACHE_TTL and not (force and now - hit[0] >= _MISS_REFRESH_SECS):
             return hit[1]
     try:
         from ..core.database import SessionLocal
@@ -320,12 +323,15 @@ def verify_corex_token(
         return None
     if header.get("alg") != "ES256":
         return None
+    kid = header.get("kid") or ""
     if keys is None or iss is None:
         material = _verification_material()
+        if material and kid not in material[1]:
+            material = _verification_material(force=True)
         if not material:
             return None
         iss, keys = material
-    jwk = keys.get(header.get("kid") or "")
+    jwk = keys.get(kid)
     if not jwk:
         return None
     try:
@@ -382,9 +388,12 @@ def _subject_of(db: Session, token: str) -> dict[str, Any]:
             out["act"] = prior["act"]
         return out
     from ..core.security import decode_access_token
+    from ..core.valkey_client import is_token_revoked
 
     session = decode_access_token(token)
     if session and session.get("sub") and not session.get("chat"):
+        if is_token_revoked(token):
+            raise TokenExchangeError("invalid_grant", "subject session has been revoked")
         user = db.query(User).filter(User.username == session["sub"]).first()
         if user is None or not getattr(user, "is_active", True):
             raise TokenExchangeError("invalid_grant", "subject user is not active")

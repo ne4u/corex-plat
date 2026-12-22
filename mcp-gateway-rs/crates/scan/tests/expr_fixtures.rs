@@ -26,14 +26,19 @@ fn governance_expression_fixtures() {
             }
         }
         let name = case["name"].as_str().unwrap();
-        let expr = parse_expression_with_bool_fields(case["expression"].as_str().unwrap(), &bool_fields)
-            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        let expr =
+            parse_expression_with_bool_fields(case["expression"].as_str().unwrap(), &bool_fields)
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
         let mut ctx = EvalContext::new();
         ctx.fields = doc["contexts"][case["context"].as_str().unwrap()]
             .as_object()
             .unwrap()
             .clone();
-        assert_eq!(evaluate(&expr, &ctx), case["expect"].as_bool().unwrap(), "{name}");
+        assert_eq!(
+            evaluate(&expr, &ctx),
+            case["expect"].as_bool().unwrap(),
+            "{name}"
+        );
         ran += 1;
     }
     assert!(ran >= 30, "only {ran} mcp cases ran");

@@ -100,11 +100,13 @@ pub struct EventExtra {
 
 impl EventExtra {
     pub fn add_dlp<T: serde::Serialize>(&mut self, hits: &[T]) {
-        self.dlp_hits.extend(hits.iter().filter_map(|h| serde_json::to_value(h).ok()));
+        self.dlp_hits
+            .extend(hits.iter().filter_map(|h| serde_json::to_value(h).ok()));
     }
 
     pub fn add_guardrail<T: serde::Serialize>(&mut self, hits: &[T]) {
-        self.guardrail_hits.extend(hits.iter().filter_map(|h| serde_json::to_value(h).ok()));
+        self.guardrail_hits
+            .extend(hits.iter().filter_map(|h| serde_json::to_value(h).ok()));
     }
 }
 

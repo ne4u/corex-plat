@@ -63,7 +63,10 @@ impl std::fmt::Debug for GovernanceConfig {
             .field("bindings", &self.bindings.len())
             .field("policies", &self.policies.len())
             .field("budgets", &self.budgets.len())
-            .field("assertion_secret", &self.assertion_secret.as_ref().map(|_| "<redacted>"))
+            .field(
+                "assertion_secret",
+                &self.assertion_secret.as_ref().map(|_| "<redacted>"),
+            )
             .finish()
     }
 }
@@ -204,7 +207,10 @@ pub struct ApprovalSettings {
 
 impl Default for ApprovalSettings {
     fn default() -> Self {
-        Self { ttl_secs: default_approval_ttl(), uses: 1 }
+        Self {
+            ttl_secs: default_approval_ttl(),
+            uses: 1,
+        }
     }
 }
 

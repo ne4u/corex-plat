@@ -139,6 +139,53 @@ def test_token_exchange_rejects_excess_depth_and_bad_requests(client, db):
     assert r.json()["error"] == "invalid_target"
 
 
+def test_json_scope_arrays_narrow_and_bad_types_are_refused(client, db):
+    team = _team(db)
+    _, root_tok = _pat(db, team, "jroot", ["billing:*"], depth=1)
+    _, actor_tok = _pat(db, team, "jhelper", ["billing:read", "billing:write"])
+    _enable(client)
+    base = {"grant_type": GRANT, "subject_token": root_tok, "actor_token": actor_tok}
+    r = client.post("/api/v1/agents/token", json={**base, "scope": ["billing:read"]})
+    assert r.status_code == 200, r.text
+    assert r.json()["scope"] == "billing:read"
+    r = client.post("/api/v1/agents/token", json={**base, "scope": {"billing:read": True}})
+    assert r.status_code == 400 and r.json()["error"] == "invalid_request"
+
+
+def test_revoked_session_cannot_be_exchanged(client, db, monkeypatch):
+    from app.core.security import create_access_token
+    from app.models.models import User
+
+    db.add(User(username="alice", role="operator", hashed_password="x"))
+    team = _team(db)
+    _, actor_tok = _pat(db, team, "chatbot", ["billing:read"])
+    _enable(client)
+    session = create_access_token({"sub": "alice"})
+    body = {"grant_type": GRANT, "subject_token": session, "actor_token": actor_tok}
+    r = client.post("/api/v1/agents/token", data=body)
+    assert r.status_code == 200, r.text
+    monkeypatch.setattr("app.core.valkey_client.is_token_revoked", lambda token: token == session)
+    r = client.post("/api/v1/agents/token", data=body)
+    assert r.status_code == 400 and r.json()["error"] == "invalid_grant"
+    assert "revoked" in r.json()["error_description"]
+
+
+def test_unknown_kid_reloads_verification_keys(monkeypatch):
+    from app.services import agent_tokens as at
+
+    loads = []
+
+    def material(force=False):
+        loads.append(force)
+        return ("iss", {"new": {}} if force else {"old": {}})
+
+    monkeypatch.setattr(at, "_verification_material", material)
+    monkeypatch.setattr(jwt, "get_unverified_header", lambda t: {"alg": "ES256", "kid": "new"})
+    monkeypatch.setattr(jwt.PyJWK, "from_dict", lambda d: (_ for _ in ()).throw(jwt.InvalidTokenError()))
+    assert at.verify_corex_token("x.y.z", "corex-agents") is None
+    assert loads == [False, True]
+
+
 def test_issuer_rotation_keeps_previous_key_published(client, db):
     first = _enable(client)["issuer_kid"]
     r = client.post("/api/v1/agents/issuer/rotate")
