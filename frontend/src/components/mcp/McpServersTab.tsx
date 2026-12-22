@@ -314,8 +314,11 @@ export default function McpServersTab() {
     try {
       await mcp.servers.replicas.delete(serverId, replicaId)
       fetchReplicas(serverId)
-    } catch (err) {
+    } catch (err: any) {
       setReplicaError(prev => ({ ...prev, [serverId]: getErrorDetail(err, t('common:errors.deleteFailed')) }))
+      // Already gone: drop the stale row. Not for other errors, as a failed
+      // refresh would empty the list.
+      if (err?.response?.status === 404) fetchReplicas(serverId)
     }
   }
 

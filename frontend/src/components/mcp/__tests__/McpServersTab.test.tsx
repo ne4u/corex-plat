@@ -84,5 +84,15 @@ describe('McpServersTab replicas', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Delete replica' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('Not a member of this team')
     expect(screen.getByText(replica.url)).toBeInTheDocument()
+    expect(h.listReplicas).toHaveBeenCalledTimes(1)
+  })
+
+  it('drops the row of a replica that is already gone', async () => {
+    h.listReplicas.mockResolvedValueOnce({ data: [replica] }).mockResolvedValue({ data: [] })
+    h.deleteReplica.mockRejectedValueOnce(refusal(404, 'Replica not found'))
+    await openServer()
+    await userEvent.click(await screen.findByRole('button', { name: 'Delete replica' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Replica not found')
+    await waitFor(() => expect(screen.queryByText(replica.url)).not.toBeInTheDocument())
   })
 })
