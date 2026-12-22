@@ -4514,6 +4514,9 @@ def rollback_to_snapshot(db: Session, snapshot_id: int, created_by: str | None =
     snap = db.get(ConfigSnapshot, snapshot_id)
     if not snap:
         raise ValueError(f"Snapshot {snapshot_id} not found")
+    if not snap.snapshot_path:
+        raise ValueError(f"Snapshot {snapshot_id} is only kept as a history entry. Its configuration was deleted, "
+                         "because there were more than the maximum number of snapshots.")
     snapshots.load_config_snapshot(db, snap.snapshot_path)
     return apply_config(db, created_by=created_by, comment=f"Rollback to snapshot {snapshot_id}")
 

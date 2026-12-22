@@ -1,0 +1,189 @@
+"""Rollback and revert bring back the configuration, not the state of the system:
+the snapshot history and logs used to lose everything newer than the snapshot."""
+
+import io
+import json
+import zipfile
+from pathlib import Path
+
+import pytest
+from app.core.config import get_settings
+from app.core.database import Base
+from app.models.agent_governance import AgentEvent, ApprovalRequest
+from app.models.auth import User, UserPreference
+from app.models.business_logic import LogicEvent
+from app.models.mcp import Team, UserTeam
+from app.models.models import AuditEvent, Backend, ConfigSnapshot
+from app.services import angie, backup, policy_agent, snapshots
+from app.services.settings import get_setting, set_setting
+from tests.factories import make_backend
+
+
+@pytest.fixture
+def apply(db, tmp_path, monkeypatch):
+    """Applies with real files. Each one adds a backend called like its comment."""
+    for key, name in {"ANGIE_CONFIG_PATH": "angie.conf", "POLICY_AGENT_CONFIG_PATH": "agent.json",
+                      "SECURITY_LISTS_DIR": "lists"}.items():
+        monkeypatch.setattr(get_settings(), key, str(tmp_path / name))
+    monkeypatch.setattr(angie, "validate_config_text", lambda text: (True, ""))
+    monkeypatch.setattr(angie, "reload_angie", lambda **kw: {"status": "ok", "message": "ok"})
+
+    def run(*names):
+        for name in names:
+            make_backend(db, name=name)
+            db.commit()
+            angie.write_config(db, comment=name)
+    return run
+
+
+def _history(db):
+    return [s.comment for s in db.query(ConfigSnapshot).order_by(ConfigSnapshot.id)]
+
+
+def _backends(db):
+    return [b.name for b in db.query(Backend).order_by(Backend.id)]
+
+
+def _id(db, comment):
+    return db.query(ConfigSnapshot.id).filter(ConfigSnapshot.comment == comment).scalar()
+
+
+def test_rollback_keeps_the_history_and_can_be_undone(db, apply):
+    apply("one", "two", "three")
+    first, last = _id(db, "one"), _id(db, "three")
+
+    angie.rollback_to_snapshot(db, first)
+    assert _backends(db) == ["one"]
+    assert _history(db) == ["one", "two", "three", f"Rollback to snapshot {first}"]
+
+    angie.rollback_to_snapshot(db, last)
+    assert _backends(db) == ["one", "two", "three"]
+    assert _history(db)[3:] == [f"Rollback to snapshot {first}", f"Rollback to snapshot {last}"]
+
+
+def test_revert_keeps_the_history(db, apply):
+    apply("one", "two")
+    make_backend(db, name="not applied")
+    db.commit()
+
+    angie.revert_to_applied_config(db)
+
+    assert _backends(db) == ["one", "two"]
+    assert _history(db) == ["one", "two", None]
+
+
+def test_snapshots_from_before_the_fix(db, apply):
+    """Their files contain the history and the logs of their time."""
+    apply("one", "two")
+    path = Path(db.get(ConfigSnapshot, _id(db, "one")).snapshot_path)
+    content = json.loads(path.read_text())
+    assert "config_snapshots" not in content
+    path.write_text(json.dumps({**content, "config_snapshots": [], "agent_events": [{"id": 9}]}))
+
+    angie.rollback_to_snapshot(db, _id(db, "one"))
+
+    assert _history(db)[:2] == ["one", "two"]
+    assert db.query(AgentEvent).count() == 0
+
+
+def test_rollback_keeps_logs(db, apply):
+    apply("one", "two")
+    last = _id(db, "two")
+    db.add_all([AgentEvent(), LogicEvent(), ApprovalRequest(id="apr_1"),
+                AuditEvent(action="create", method="POST", path="/", snapshot_id=last)])
+    db.commit()
+
+    angie.rollback_to_snapshot(db, _id(db, "one"))
+
+    assert [db.query(m).count() for m in (AgentEvent, LogicEvent, ApprovalRequest)] == [1, 1, 1]
+    assert db.query(AuditEvent.snapshot_id).scalar() == last
+
+
+def test_rollback_keeps_the_size_of_the_history(db, apply):
+    """The old limit would delete the newest snapshots that it did not know."""
+    set_setting(db, "max_snapshots", "1")
+    apply("one")
+    set_setting(db, "max_snapshots", "10")
+    apply("two", "three")
+
+    angie.rollback_to_snapshot(db, _id(db, "one"))
+
+    assert get_setting(db, "max_snapshots") == "10"
+    assert all(s.snapshot_path and Path(s.snapshot_path).exists() for s in db.query(ConfigSnapshot))
+
+
+@pytest.mark.parametrize("failure", ["refused by angie -t", "rejected on reload"])
+def test_a_failed_rollback_does_not_forget_the_last_apply(db, apply, monkeypatch, failure):
+    """The audit log would show changes as pending that Angie already uses."""
+    apply("one", "two", "three")
+
+    def state():
+        return get_setting(db, "last_applied_at"), policy_agent.current_bundle_version(db), _history(db)
+    before = state()
+    if failure == "rejected on reload":
+        monkeypatch.setattr(angie, "reload_angie", lambda **kw: {"status": "error", "rejected": True, "message": ""})
+        monkeypatch.setattr("app.services.runtime.get_runtime", lambda: type("R", (), {"reload_agent": bool})())
+        assert angie.rollback_to_snapshot(db, _id(db, "one"))["rejected"]
+    else:
+        monkeypatch.setattr(angie, "validate_config_text", lambda text: (False, "no"))
+        with pytest.raises(ValueError, match="failed validation"):
+            angie.rollback_to_snapshot(db, _id(db, "one"))
+
+    assert state() == before
+
+
+def test_a_pruned_snapshot_is_not_restored(db, apply):
+    """It has no file any more. The last applied one was restored instead."""
+    set_setting(db, "max_snapshots", "1")
+    apply("one", "two")
+    make_backend(db, name="not applied")
+    db.commit()
+
+    with pytest.raises(ValueError, match="only kept as a history entry"):
+        angie.rollback_to_snapshot(db, _id(db, "one"))
+
+    assert _backends(db) == ["one", "two", "not applied"]
+
+
+def test_new_applies_after_a_rollback_get_new_ids(db, apply):
+    apply("one", "two")
+    angie.rollback_to_snapshot(db, _id(db, "one"))
+    apply("three")
+    ids = [i for (i,) in db.query(ConfigSnapshot.id).order_by(ConfigSnapshot.created_at)]
+    assert ids == sorted(set(ids)) and len(ids) == 4
+
+
+def test_users_that_were_deleted_since(db, apply):
+    """PostgreSQL refused the whole rollback, because their rows came back."""
+    team = Team(name="t", slug="t")
+    stays, goes = User(username="stays", hashed_password="x"), User(username="goes", hashed_password="x")
+    db.add_all([team, stays, goes])
+    db.flush()
+    db.add_all([UserTeam(user_id=u.id, team_id=team.id) for u in (stays, goes)])
+    db.add(UserPreference(user_id=stays.id, theme="light"))
+    apply("one", "two")
+    db.query(UserTeam).delete()
+    db.delete(goes)
+    db.query(UserPreference).update({"theme": "dark"})
+    db.commit()
+
+    angie.rollback_to_snapshot(db, _id(db, "one"))
+
+    assert [m.user_id for m in db.query(UserTeam)] == [stays.id]
+    assert [p.theme for p in db.query(UserPreference)] == ["dark"]
+
+
+def test_a_full_export_still_contains_the_history(db, apply):
+    apply("one")
+    with zipfile.ZipFile(io.BytesIO(), "w") as zf:
+        backup._stream_db_json_to_zip(zf, db, include_secrets=False, include_metrics=False)
+        with zf.open("db.json") as f:
+            assert [row["comment"] for row in json.load(f)["config_snapshots"]] == ["one"]
+
+
+def test_log_tables_do_not_depend_on_the_configuration():
+    """Excluded rows with a required link to the configuration are deleted on
+    every rollback, so nothing that has to be kept may have one."""
+    for name in ("config_snapshots", "agent_events", "logic_events", "approval_requests", "user_preferences"):
+        assert name in snapshots._SNAPSHOT_EXCLUDED
+        assert {fk.column.table.name for fk in Base.metadata.tables[name].foreign_keys} <= {"users"}

@@ -17,12 +17,14 @@ import os
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import DateTime, Table, text
+from sqlalchemy import DateTime, Table, select, text
 from sqlalchemy.orm import Session
 
 from ..core.config import get_settings
 from ..core.database import Base
+from ..models.models import Setting
 from .backend_names import refuse_restored_name_clashes
+from .settings import set_setting
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -30,8 +32,11 @@ settings = get_settings()
 # Runtime/observational tables — never part of a config snapshot.
 _SNAPSHOT_EXCLUDED = {
     "users",
+    "user_preferences",
     "audit_events",
     "tasks",
+    # The history itself: restoring an old one would delete all newer entries.
+    "config_snapshots",
     "metric_snapshots",
     "waf_metrics",
     "waf_rule_versions",
@@ -52,7 +57,20 @@ _SNAPSHOT_EXCLUDED = {
     "api_anomalies",
     # MCP Gateway observational data (not configuration)
     "mcp_events",
+    # Logs of agent governance and business logic rules
+    "agent_events",
+    "approval_requests",
+    "logic_events",
 }
+
+# Settings about the applies and their history. They stay as they are when an
+# older configuration comes back.
+_KEPT_SETTINGS = (
+    "config_applied_generation",
+    "last_applied_at",
+    "max_snapshots",
+    "policy_agent_bundle_version",
+)
 
 
 def _snapshot_path() -> str:
@@ -180,9 +198,7 @@ def save_config_snapshot(
     # Record the timestamp of this apply as the "last applied" marker.
     # The audit log uses this (not snapshot_id FKs) to determine which
     # events are pending vs applied — see audit_events.py.
-    from .settings import set_setting as _set_setting
-
-    _set_setting(db, "last_applied_at", (record.created_at or datetime.now(UTC)).isoformat())
+    set_setting(db, "last_applied_at", (record.created_at or datetime.now(UTC)).isoformat())
 
     try:
         _prune_snapshots(db)
@@ -290,6 +306,7 @@ def load_config_snapshot(db: Session, path: str | None = None) -> None:
     with open(path) as f:
         snapshot = json.load(f)
 
+    kept = db.query(Setting.key, Setting.value).filter(Setting.key.in_(_KEPT_SETTINGS)).all()
     sorted_tables = list(Base.metadata.sorted_tables)
     # Clear FK references from excluded (runtime) tables to config tables that
     # are about to be deleted. Without this, PostgreSQL raises a FK violation
@@ -312,12 +329,20 @@ def load_config_snapshot(db: Session, path: str | None = None) -> None:
         for row in rows:
             cleaned = {col.name: _parse_value(row.get(col.name), col) for col in table.columns if col.name in row}
             cleaned_rows.append(cleaned)
+        # A user or script that was deleted since does not come back, so rows
+        # that belong to it cannot either.
+        for fk in table.foreign_keys:
+            if fk.column.table.name in _SNAPSHOT_EXCLUDED:
+                parents = {None, *db.scalars(select(fk.column))}
+                cleaned_rows = [row for row in cleaned_rows if row.get(fk.parent.name) in parents]
         if cleaned_rows:
             db.execute(table.insert(), cleaned_rows)
 
     refuse_restored_name_clashes(db)
     db.commit()
     _reset_sequences(db, snapshot)
+    for key, value in kept:
+        set_setting(db, key, value)
     if "verified_bots" not in snapshot:
         # Snapshot predates verified bots: restore the shipped core pack
         # (disabled) instead of leaving the catalog empty.
