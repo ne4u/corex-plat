@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import fcntl
 import hashlib
+import hmac
 import ipaddress
 import itertools
 import json
@@ -47,7 +48,7 @@ import time
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from sqlalchemy.orm import Session
 
@@ -1560,6 +1561,12 @@ def _cache_id(backend_name: str) -> str:
     return "cache_" + _safe_name(backend_name)
 
 
+def cache_purge_key() -> str:
+    """What a PURGE request must send as `X-Corex-Purge-Key`. The status port
+    is often published, and its password is optional."""
+    return hmac.new(settings.SECRET_KEY.encode(), b"corex cache purge", "sha256").hexdigest()
+
+
 def _cache_zone(backend_name: str) -> str:
     """Shared memory zone (`keys_zone`) of a backend's cache."""
     return "0cx_" + _cache_id(backend_name)
@@ -1741,8 +1748,8 @@ def _emit_cache_location(backend: Backend, ctx: _GenCtx, convert: bool = False) 
 
 
 def generate_purge_locations(db: Session, ctx: _GenCtx) -> list[str]:
-    """`PURGE /_purge/<cache id>` locations in the status server — the
-    cache_purge zone/key form needs no proxy_pass."""
+    """`PURGE /_purge/<cache id>` locations in the status server, for requests
+    with the key only — the cache_purge zone/key form needs no proxy_pass."""
     locs: list[str] = []
     for cc in ctx.cache_configs.values():
         backend = db.get(Backend, cc.backend_id)
@@ -1755,6 +1762,7 @@ def generate_purge_locations(db: Session, ctx: _GenCtx) -> list[str]:
             # `proxy_cache_purge` purges on any method, even GET, and
             # `limit_except` does not know PURGE.
             "if ($request_method != PURGE) { return 405; }",
+            f'if ($http_x_corex_purge_key != "{cache_purge_key()}") {{ return 403; }}',
             # partial-key "*" purges every entry in the zone
             f'proxy_cache_purge  {zone}  "*";',
         ])
@@ -3890,7 +3898,7 @@ def generate_xngin_http() -> str:
 def generate_status_server(ctx: _GenCtx, db: Session) -> str:
     """Status/api endpoint on :8404 — parity with the HAProxy stats
     listener + prometheus exporter. The /_purge/<cache id> locations serve
-    the cache_purge module (PURGE method only, loopback/nets ACL)."""
+    the cache_purge module (PURGE method and `cache_purge_key()` only)."""
     # Bootstrap parity: when stats credentials are configured the
     # entrypoint writes /etc/angie/.htpasswd — gate the status tree on it.
     # Monitoring polls (backend health/stats, Prometheus scrapes, probes)
@@ -4236,15 +4244,98 @@ def _config_write_locked():
         fh.close()
 
 
+def _replace_file(path: Path, text: str) -> None:
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".")
+    with os.fdopen(fd, "w") as fh:
+        fh.write(text)
+    os.replace(tmp, path)
+
+
+class AppliedConfig(NamedTuple):
+    files: dict[Path, str | None]  # None: there was no such file
+    bundle_version: int
+    applied_at: str | None
+
+
+def applied_config(db: Session) -> AppliedConfig:
+    """The state that an apply replaces."""
+    from . import policy_agent, snapshots
+
+    main = [Path(settings.ANGIE_CONFIG_PATH), Path(settings.POLICY_AGENT_CONFIG_PATH)]
+    paths = [*main, *(Path(f"{path}.applied") for path in main), Path(snapshots._snapshot_path())]
+    return AppliedConfig(
+        {path: path.read_text() if path.exists() else None for path in paths},
+        policy_agent.current_bundle_version(db),
+        _get_setting(db, "last_applied_at"),
+    )
+
+
+def apply_config(db: Session, *, before: AppliedConfig | None = None, **kwargs: Any) -> dict[str, Any]:
+    """`write_config` + `reload_angie`. If Angie rejects the config, everything
+    goes back to the one it still runs: a restart then brings that one up,
+    "Revert to applied" restores it, and the changes show as not applied."""
+    before = before or applied_config(db)
+    written: dict[str, Any] = {}
+    write_config(db, written=written, **kwargs)
+    result = reload_angie()
+    # A node that refused the new config reloads its old one without an error.
+    refused = {n: r for n, r in written.get("nodes", {}).items() if r.get("status") == "error"}
+    if refused:
+        result = _nodes_result({**result.get("nodes", {}), **refused})
+    if result.get("rejected"):
+        try:
+            undo_apply(db, before, written)
+        except Exception:
+            logger.exception("Could not put back the config that Angie still runs")
+            result["message"] += (" The files of the previous configuration could not be put back, "
+                                  "so do not restart Angie before the next successful Apply.")
+    return result
+
+
+def undo_apply(db: Session, before: AppliedConfig, written: dict[str, Any]) -> None:
+    from . import policy_agent, snapshots
+    from .config import invalidate_config_status
+    from .settings import set_setting
+
+    with _config_write_locked():
+        db.expire_all()
+        if policy_agent.current_bundle_version(db) != written.get("bundle_version"):
+            return  # nothing was written, or something else was applied since
+        for path, text in before.files.items():
+            if text is None:
+                path.unlink(missing_ok=True)
+            else:
+                _replace_file(path, text)
+        policy_agent.set_bundle_version(db, before.bundle_version)
+        snapshots.discard_config_snapshot(db, written.get("snapshot_id"))
+        set_setting(db, "last_applied_at", before.applied_at)
+        invalidate_config_status()
+
+        # The policy agent has loaded the new bundle already.
+        if getattr(settings, "SWARM_MODE", False):
+            from . import ha as ha_service
+
+            if bundle := before.files[Path(settings.POLICY_AGENT_CONFIG_PATH)]:
+                ha_service.push_bundle_to_all_instances(db, bundle)
+        else:
+            from .runtime import get_runtime
+
+            get_runtime().reload_agent()
+
+
 def write_config(
     db: Session,
     created_by: str | None = None,
     previous_config: str | None = None,
     comment: str | None = None,
+    written: dict[str, Any] | None = None,
 ) -> str:
     """Generate angie.conf + the policy-agent bundle, validate, install
     atomically under a cross-process flock, snapshot, and return the config
-    text — same contract as the old haproxy.write_config."""
+    text — same contract as the old haproxy.write_config.
+
+    `written` receives what `undo_apply` needs, and the answers of the nodes.
+    Use `apply_config` to also reload Angie."""
     from app.services import policy_agent
 
     with _config_write_locked():
@@ -4327,15 +4418,14 @@ def write_config(
 
         # atomic-ish writes: tmp + rename inside the flock
         for path, text in ((cfg_path, config_text), (bundle_path, bundle_text)):
-            fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".")
-            with os.fdopen(fd, "w") as fh:
-                fh.write(text)
-            os.replace(tmp, path)
+            _replace_file(path, text)
             Path(f"{path}.applied").write_text(text)
 
         # Persist the bumped bundle version only after the artifacts are on
         # disk — a failed apply leaves the stored version matching .applied.
         policy_agent.set_bundle_version(db, bundle_version)
+        written = {} if written is None else written
+        written["bundle_version"] = bundle_version
 
         # Swarm/HA: the local write only lands on this node's volume —
         # push both artifacts to every instance's receiver so each
@@ -4345,20 +4435,22 @@ def write_config(
         if getattr(settings, "SWARM_MODE", False):
             from . import ha as ha_service
 
-            for name, res in ha_service.push_config_to_all_instances(db, config_text).items():
+            written["nodes"] = ha_service.push_config_to_all_instances(db, config_text)
+            for name, res in written["nodes"].items():
                 if res.get("status") == "error":
                     logger.warning("config push to %s failed: %s", name, res.get("message"))
             for name, res in ha_service.push_bundle_to_all_instances(db, bundle_text).items():
                 if res.get("status") == "error":
                     logger.warning("bundle push to %s failed: %s", name, res.get("message"))
 
-        save_config_snapshot(
+        snapshot = save_config_snapshot(
             db,
             {"angie.conf": config_text, "policy-agent.json": bundle_text},
             previous_artifacts=previous,
             created_by=created_by,
             comment=comment,
         )
+        written["snapshot_id"] = getattr(snapshot, "id", None)
 
         # Invalidate the cached /config/status flag — applied files were just
         # rewritten, so a stale cached "unapplied" would linger until the TTL.
@@ -4393,8 +4485,7 @@ def revert_to_applied_config(db: Session, created_by: str | None = None) -> dict
     from . import snapshots
 
     snapshots.load_config_snapshot(db)
-    write_config(db, created_by=created_by)
-    return reload_angie()
+    return apply_config(db, created_by=created_by)
 
 
 def rollback_to_snapshot(db: Session, snapshot_id: int, created_by: str | None = None) -> dict[str, Any]:
@@ -4406,8 +4497,7 @@ def rollback_to_snapshot(db: Session, snapshot_id: int, created_by: str | None =
     if not snap:
         raise ValueError(f"Snapshot {snapshot_id} not found")
     snapshots.load_config_snapshot(db, snap.snapshot_path)
-    write_config(db, created_by=created_by, comment=f"Rollback to snapshot {snapshot_id}")
-    return reload_angie()
+    return apply_config(db, created_by=created_by, comment=f"Rollback to snapshot {snapshot_id}")
 
 
 # ------------------------------------------------------------------
@@ -4523,9 +4613,9 @@ def _rejection_reason(runtime: Any, since: datetime) -> str | None:
 def _await_reload(runtime: Any, before: tuple[Any, Any] | None, since: datetime) -> tuple[bool | None, str | None]:
     """Wait until Angie uses another config than `before`, or gives up on it.
     → (whether it does, None if that is unknown; the reason if not)."""
-    now = None
     delay = 0.1
-    start = time.monotonic()
+    start = asked = time.monotonic()
+    unchanged = None  # when the status API last showed the old config
     next_log_check = start + 1
     # Without the status API only the log can tell, and only about a rejection.
     timeout = _RELOAD_TIMEOUT_SECONDS if before else min(_RELOAD_TIMEOUT_SECONDS, 4.0)
@@ -4533,14 +4623,18 @@ def _await_reload(runtime: Any, before: tuple[Any, Any] | None, since: datetime)
         time.sleep(delay)
         delay = min(delay * 1.5, 0.5)
         if before:
+            asked = time.monotonic()
             now = _config_in_use()
             if now and now != before:
                 return True, None
+            unchanged = asked if now else unchanged
         if time.monotonic() >= next_log_check:
             next_log_check += 1
             if reason := _rejection_reason(runtime, since):
                 return False, reason
-    return (False if now else None), None
+    # A missed answer or two do not hide a rejection. But a longer silence can
+    # also mean that the new config has another password for the status API.
+    return (False if unchanged is not None and asked - unchanged < 3 else None), None
 
 
 def reload_angie(*, reload_agent: bool = True) -> dict[str, Any]:
@@ -4556,6 +4650,21 @@ def reload_angie(*, reload_agent: bool = True) -> dict[str, Any]:
         return _reload_angie(reload_agent)
 
 
+def _nodes_result(nodes: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """One result for the answers of all remote nodes."""
+    errors = {n: r.get("message") for n, r in nodes.items() if r.get("status") == "error"}
+    if errors and len(errors) == len(nodes):
+        result = {"status": "error", "message": f"all remote reloads failed: {errors}"}
+        if any(r.get("rejected") for r in nodes.values()):
+            result["rejected"] = True
+        return result
+    result = {"status": "ok", "message": f"remote reloads: {nodes}", "errors": errors or None, "nodes": nodes}
+    notices = errors | {n: r["notice"] for n, r in nodes.items() if r.get("notice")}
+    if notices:
+        result["notice"] = " ".join(f"{name}: {text}" for name, text in notices.items())
+    return result
+
+
 def _reload_angie(reload_agent: bool) -> dict[str, Any]:
     if getattr(settings, "SWARM_MODE", False):
         # No shared pid namespace — each node's receiver reloads its own
@@ -4563,15 +4672,7 @@ def _reload_angie(reload_agent: bool) -> dict[str, Any]:
         # this, but an explicit /reload keeps parity for revert flows).
         from . import ha as ha_service
 
-        results = ha_service.reload_all_instances(None)
-        errors = {n: r.get("message") for n, r in results.items() if r.get("status") == "error"}
-        if errors and len(errors) == len(results):
-            return {"status": "error", "message": f"all remote reloads failed: {errors}"}
-        result = {"status": "ok", "message": f"remote reloads: {results}", "errors": errors or None}
-        notices = errors | {n: r["notice"] for n, r in results.items() if r.get("notice")}
-        if notices:
-            result["notice"] = " ".join(f"{name}: {text}" for name, text in notices.items())
-        return result
+        return _nodes_result(ha_service.reload_all_instances(None))
 
     logger.info("reload_angie: runtime.reload_dataplane")
     from .runtime import get_runtime
@@ -4595,10 +4696,11 @@ def _reload_angie(reload_agent: bool) -> dict[str, Any]:
     if not taken_over:
         message = "Angie rejected the new configuration and still runs the previous one"
         message += f": {reason}." if reason else ". The Angie log has the reason."
-        # Only then: after any other error, a restart would stop every site.
-        if reason and reason.startswith("bind()") and "(98:" in reason:
-            message += (" If a listener on this port only changed its address, Angie still has the old one "
-                        "open: restart Angie to apply the change.")
+        # Angie opens the new address before it closes the old one, and cannot
+        # have a port open on one address and on all addresses.
+        if port := re.match(r"bind\(\) to \S*:(\d+) failed \(98:", reason or ""):
+            message += (f" If you added a listener on port {port[1]} or changed its address, disable all listeners "
+                        "on that port and Apply, then enable them and Apply again.")
         logger.error("%s", message)
         return {"status": "error", "rejected": True, "message": message}
     return {"status": "ok", "message": "Angie reloaded"}

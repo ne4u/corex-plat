@@ -10,8 +10,10 @@ import re
 import zipfile
 
 import pytest
+from app.models.mcp import McpServer, McpServerReplica, Team
 from app.models.models import Backend
 from app.services import angie, cache
+from app.services.backend_names import validate_backend_name
 from app.services.backup import restore_export
 from app.services.snapshots import load_config_snapshot
 from tests.factories import make_backend, make_cache_config, make_cache_rule, make_listener, make_server
@@ -107,6 +109,27 @@ def test_cached_backend_name(db, name):
     assert f"location = /_purge/{cache._zone_for_backend(backend)} {{" in cfg
 
 
+def test_builtin_upstreams_are_reserved(db, monkeypatch):
+    """Everything that the generator adds itself, with all features on."""
+    team = Team(name="t", slug="t")
+    db.add(team)
+    db.flush()
+    server = McpServer(team_id=team.id, name="files", namespace="files", url="http://files", enabled=True)
+    db.add(server)
+    db.flush()
+    db.add(McpServerReplica(server_id=server.id, url="http://files2", enabled=True))
+    db.commit()
+    monkeypatch.setattr(angie, "_mcp_gateway_enabled", lambda db: True)
+    monkeypatch.setattr(angie, "_any_listener_has_challenge", lambda db: True)
+
+    names = re.findall(r"^\s*upstream (\S+) \{", angie.generate_config(db), re.M)
+
+    assert sorted(names) == ["cap_api_proxy", "cap_service_proxy", "mcp_gateway", "mcp_up_files"]
+    for name in names:
+        with pytest.raises(ValueError, match="reserved by coreX"):
+            validate_backend_name(db, name.upper())
+
+
 # ------------------------------------------------------------------
 # Restore: archive and snapshot
 # ------------------------------------------------------------------
@@ -127,6 +150,9 @@ def _web_listener(backend_id, enabled=True):
 
 def _web_rule(backend_id, enabled=True):
     return {"id": 1, "listener_id": 5, "backend_id": backend_id, "name": "r", "value": "/x", "enabled": enabled}
+
+
+_GATEWAY_ON = {"id": 1, "key": "mcp_gateway_enabled", "value": "true"}
 
 
 def _restore_archive(db, tables, tmp_path):
@@ -166,6 +192,9 @@ def restore(request, db, tmp_path, monkeypatch):
     ({"backends": [_row(1, "Web"), _row(2, "web", "tcp")], "listeners": [_web_listener(1)],
       "backend_rules": [_web_rule(2)]}, "'Web' and 'web'"),
     ({"backends": [_row(1, "xngin_stats")]}, "'xngin_stats' is reserved"),
+    ({"backends": [_row(1, "angie_http_server_status_zone_w")], "listeners": [_web_listener(None)]}, "is reserved"),
+    ({"backends": [_row(1, "angie_stream_status_zone_t")], "listeners": [_tcp_listener(None)]}, "is reserved"),
+    ({"backends": [_row(1, "MCP_Gateway")], "settings": [_GATEWAY_ON]}, "'MCP_Gateway' is reserved by coreX"),
 ])
 def test_restore_refuses_clashing_backends(db, restore, tables, message):
     make_backend(db, name="existing")
@@ -188,6 +217,12 @@ def test_restore_refuses_clashing_backends(db, restore, tables, message):
     {"backends": [_row(1, "a b"), _row(2, "a_b", "tcp")], "listeners": [{**_web_listener(2), "protocol": "tcp"}]},
     {"backends": [_row(1, "a b"), _row(2, "a_b", "tcp")], "listeners": [_web_listener(1)],
      "backend_rules": [_web_rule(2, enabled=False)]},
+    # Listeners without a free port are left out of the config.
+    {"backends": [_row(1, "a b"), _row(2, "a_b", "tcp")], "listeners": [{**_web_listener(2), "bind_port": 8404}]},
+    # These names are only taken while something else has them.
+    {"backends": [_row(1, "angie_http_server_status_zone_x")], "listeners": [_web_listener(1)]},
+    {"backends": [_row(1, "mcp_gateway"), _row(2, "cap_api_proxy"), _row(3, "mcp_up_x")],
+     "settings": [{**_GATEWAY_ON, "value": "false"}]},
 ])
 def test_restore_accepts_what_angie_accepts(db, restore, tables):
     restore(tables)

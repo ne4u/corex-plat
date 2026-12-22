@@ -84,6 +84,19 @@ def get_stats(
         return []
 
 
+def _refusal(e: httpx.HTTPStatusError, what: str) -> dict[str, Any]:
+    """The receiver's own words. `rejected`: the node still runs its old config."""
+    try:
+        body = e.response.json()
+        detail = ": ".join(filter(None, [body["message"], body.get("output")]))
+    except Exception:
+        return {"status": "error", "message": f"{what}: {e.response.text or e}"}
+    result = {"status": "error", "message": f"{what}: {detail}"}
+    if body.get("rejected"):
+        result["rejected"] = True
+    return result
+
+
 def push_config(
     config_text: str,
     base_url: str | None = None,
@@ -117,12 +130,7 @@ def push_config(
                 "response": body,
             }
     except httpx.HTTPStatusError as e:
-        detail = ""
-        try:
-            detail = e.response.text
-        except Exception:
-            pass
-        return {"status": "error", "message": f"Remote node error: {detail or str(e)}"}
+        return _refusal(e, "Remote node error")
     except Exception as e:
         return {"status": "error", "message": f"Remote node error: {str(e)}"}
 
@@ -193,10 +201,6 @@ def reload_remote(
                 result["notice"] = body["notice"]
             return result
     except httpx.HTTPStatusError as e:
-        try:
-            detail = e.response.json()["message"]
-        except Exception:
-            detail = str(e)
-        return {"status": "error", "message": f"Remote node reload failed: {detail}"}
+        return _refusal(e, "Remote node reload failed")
     except Exception as e:
         return {"status": "error", "message": f"Remote node reload failed: {str(e)}"}

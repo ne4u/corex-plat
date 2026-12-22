@@ -68,7 +68,24 @@ def test_ports_of_the_angie_container_are_refused(db, protocol, address, port, u
 def test_the_reserved_ports_are_the_real_ones(db):
     receiver = Path(__file__).resolve().parents[3] / "angie" / "receiver.py"
     assert _listens(angie.generate_config(db), listener_validation.STATUS_PORT)
-    assert f'"0.0.0.0:{listener_validation.RECEIVER_PORT}"' in receiver.read_text()
+    assert f'"REMOTE_NODE_API_LISTEN", "{settings.REMOTE_NODE_API_LISTEN}"' in receiver.read_text()
+
+
+def test_the_receiver_can_have_another_port(db, monkeypatch):
+    monkeypatch.setattr(settings, "REMOTE_NODE_API_LISTEN", "127.0.0.1:9200")
+    assert _create(db, port=9100).id
+    with pytest.raises(ValueError, match="port 9200 is already used by .*configuration updates"):
+        _create(db, port=9200, name="second")
+
+
+@pytest.mark.parametrize("address", ["[::]", "[::1]"])
+@pytest.mark.parametrize("port", [8404, 9100, settings.MCP_UPSTREAM_PORT])
+def test_ipv6_listeners_can_have_those_ports(db, address, port):
+    """Angie and the receiver listen on them on IPv4 only, so both can bind."""
+    _mcp_server(db)
+    assert _create(db, address=address, port=port).id
+    assert not angie.left_out_listeners(db)
+    assert all(":" not in host for host, _ in _listens(angie.generate_config(db), port) if host.strip("[]") not in ("::", "::1"))
 
 
 def test_receiver_port_is_free_without_the_receiver(db, monkeypatch):

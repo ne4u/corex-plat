@@ -20,11 +20,9 @@ from sqlalchemy.orm import Session
 
 from ..core.config import get_settings
 from ..core.database import Base, SessionLocal
-from ..services.angie import (
-    reload_angie,
-    write_config,
-)
-from ..services.backend_names import validate_snapshot_backend_names
+from ..services.angie import applied_config
+from ..services.angie import apply_config as apply_angie_config
+from ..services.backend_names import refuse_restored_name_clashes
 from ..services.secret_settings import SECRET_SETTING_KEYS as _SHARED_SECRET_SETTING_KEYS
 from ..services.snapshots import (
     _parse_value,
@@ -234,6 +232,7 @@ def _restore_db_from_snapshot(db: Session, snapshot: dict[str, list[dict[str, An
             db.execute(table.insert(), cleaned_rows)
         count += 1
 
+    refuse_restored_name_clashes(db)
     db.commit()
     _reset_sequences(db, snapshot)
     return count
@@ -558,7 +557,8 @@ def restore_export(
     except KeyError:
         raise ValueError("Invalid archive: db.json not found.")
 
-    validate_snapshot_backend_names(db_snapshot)
+    # What Angie runs now. The archive replaces these files and settings.
+    before = applied_config(db)
 
     # Restore DB.
     tables_restored = _restore_db_from_snapshot(db, db_snapshot)
@@ -609,9 +609,8 @@ def restore_export(
     reload_result: dict[str, Any] | None = None
     if apply_config:
         try:
-            write_config(db, created_by="system-restore")
-            reload_result = reload_angie()
-            config_applied = True
+            reload_result = apply_angie_config(db, before=before, created_by="system-restore")
+            config_applied = not reload_result.get("rejected")
         except Exception as exc:
             reload_result = {"error": str(exc)}
 

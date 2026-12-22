@@ -30,6 +30,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -48,6 +49,8 @@ STATUS_PASSWORD = os.environ.get("ANGIE_STATS_PASS") or ""
 # rejected. Angie retries a port it cannot bind for 2.5 s. The backend waits
 # 30 s for an answer, and `angie -t` may use 15 s of that.
 RELOAD_TIMEOUT = 10.0
+# One at a time, or a reload could pass for the success of another.
+_reload_lock = threading.Lock()
 
 STARTED = time.time()
 
@@ -92,36 +95,60 @@ def _config_in_use():
         return None
 
 
-def _reload() -> tuple[bool, str, str | None]:
-    """→ (ok, message, notice about what could not be checked)."""
+def _reload() -> dict:
+    """The answer to the backend. `rejected`: Angie does not use the config file.
+    `notice`: what could not be checked."""
     ok, out = _validate(CONFIG_PATH)
     if not ok:
-        return False, f"config test failed: {out}", None
+        return {"status": "error", "rejected": True, "message": f"config test failed: {out}"}
     pid = _master_pid()
     if pid is None:
-        return False, f"no master pid at {PID_PATH}", None
+        return {"status": "error", "message": f"no master pid at {PID_PATH}"}
     before = _config_in_use()
     try:
         os.kill(pid, signal.SIGHUP)
     except OSError as e:
-        return False, f"SIGHUP failed: {e}", None
+        return {"status": "error", "message": f"SIGHUP failed: {e}"}
     # Angie can still reject a config that passed the test, and then keeps the
     # old one.
-    now = None
-    deadline = time.monotonic() + RELOAD_TIMEOUT
+    asked = time.monotonic()
+    deadline = asked + RELOAD_TIMEOUT
+    unchanged = None  # when the status API last showed the old config
     while before is not None and time.monotonic() < deadline:
         time.sleep(0.2)
+        asked = time.monotonic()
         now = _config_in_use()
         if now is not None and now != before:
-            return True, "reloaded", None
-    if now is None:
-        return True, "told to reload", (
+            return {"status": "ok", "message": "reloaded"}
+        if now is not None:
+            unchanged = asked
+    # A missed answer or two do not hide a rejection. But a longer silence can
+    # also mean that the new config has another password for the status API.
+    if unchanged is None or asked - unchanged >= 3:
+        return {"status": "ok", "message": "told to reload", "notice": (
             "Angie's status API did not answer, so it is not known whether Angie uses the new "
-            "configuration. Check ANGIE_STATUS_URL, ANGIE_STATS_USER and ANGIE_STATS_PASS.")
-    return False, (
+            "configuration. Check ANGIE_STATUS_URL, ANGIE_STATS_USER and ANGIE_STATS_PASS.")}
+    return {"status": "error", "rejected": True, "message": (
         "Angie rejected the new configuration and still runs the previous one. The Angie log on this "
-        "node has the reason. If it says that an address is already in use, and a listener on that port "
-        "only changed its address, restart Angie to apply the change."), None
+        "node has the reason. If it says that an address is already in use, disable all listeners on "
+        "that port and Apply, then enable them and Apply again.")}
+
+
+def _install(tmp: str) -> dict:
+    """Make this checked file the config and reload Angie. If Angie rejects it,
+    the old file comes back, so that the next start works."""
+    try:
+        with open(CONFIG_PATH, "rb") as f:
+            previous = f.read()
+    except FileNotFoundError:
+        previous = None
+    os.replace(tmp, CONFIG_PATH)
+    result = _reload()
+    if result.get("rejected") and previous is not None:
+        with open(tmp, "wb") as f:
+            f.write(previous)
+        os.replace(tmp, CONFIG_PATH)
+    return result
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -149,12 +176,9 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _send_reload(self):
-        ok, message, notice = _reload()
-        body = {"status": "ok" if ok else "error", "message": message}
-        if notice:
-            body["notice"] = notice
-        self._send(200 if ok else 500, body)
+    def _send_result(self, result: dict):
+        ok = result["status"] == "ok"
+        self._send(200 if ok else 400 if "output" in result else 500, result)
 
     def _guard(self) -> bool:
         if not self._auth_ok():
@@ -199,26 +223,21 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(400, {"status": "error", "message": "empty config"})
                 return
             tmp = CONFIG_PATH + ".receiver-new"
-            try:
-                with open(tmp, "wb") as f:
-                    f.write(text)
-                ok, out = _validate(tmp)
-                if not ok:
-                    self._send(400, {
-                        "status": "error",
-                        "message": "angie -t failed",
-                        "output": out,
-                    })
-                    return
-                os.replace(tmp, CONFIG_PATH)
-                self._send_reload()
-            except Exception as e:
-                self._send(500, {"status": "error", "message": str(e)})
-            finally:
+            with _reload_lock:
                 try:
-                    os.unlink(tmp)
-                except OSError:
-                    pass
+                    with open(tmp, "wb") as f:
+                        f.write(text)
+                    ok, out = _validate(tmp)
+                    result = _install(tmp) if ok else {
+                        "status": "error", "rejected": True, "message": "angie -t failed", "output": out}
+                except Exception as e:
+                    result = {"status": "error", "message": str(e)}
+                finally:
+                    try:
+                        os.unlink(tmp)
+                    except OSError:
+                        pass
+            self._send_result(result)
         elif self.path == "/bundle":
             # Policy-agent bundle — written next to angie.conf; the
             # agent's mtime watcher picks it up (no signal needed).
@@ -246,7 +265,9 @@ class Handler(BaseHTTPRequestHandler):
                 except OSError:
                     pass
         elif self.path == "/reload":
-            self._send_reload()
+            with _reload_lock:
+                result = _reload()
+            self._send_result(result)
         else:
             self._send(404, {"status": "error", "message": "not found"})
 

@@ -4,7 +4,11 @@ Its status API shows that: `generation` and `load_time` do not change.
 """
 
 import importlib.util
+import io
 import threading
+import time as real_time
+import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,9 +16,12 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from app.core.config import get_settings
-from app.models.models import Task
-from app.services import angie, dataplane, ha, health_sync, runtime, stats
+from app.models.models import Backend, ConfigSnapshot, Task
+from app.services import angie, backup, dataplane, ha, health_sync, policy_agent, runtime, stats
 from app.services import tasks as tasks_mod
+from app.services.config import get_config_status
+from app.services.settings import get_setting
+from tests.factories import make_backend
 
 OLD = {"generation": 4, "load_time": "2026-12-22T10:00:00.000Z"}
 NEW = {"generation": 5, "load_time": "2026-12-22T11:00:00.000Z"}
@@ -101,7 +108,8 @@ def test_rejected_reload_is_an_error_with_the_reason(container):
     assert result["status"] == "error"
     assert result["message"].startswith(
         f"Angie rejected the new configuration and still runs the previous one: {BIND_ERROR}.")
-    assert "restart Angie" in result["message"]
+    assert "disable all listeners on that port and Apply, then enable them" in result["message"]
+    assert "port 7000" in result["message"]
 
 
 @pytest.mark.parametrize("log, reason", [
@@ -109,12 +117,22 @@ def test_rejected_reload_is_an_error_with_the_reason(container):
     (['{"user_agent": "2026/12/22 10:00:00 [emerg] 1#1: bind() (98: x)"}'], "The Angie log has the reason"),
     ([], "The Angie log has the reason"),
 ])
-def test_no_advice_to_restart_after_other_errors(container, log, reason):
-    """A restart would stop every site."""
+def test_no_advice_about_ports_after_other_errors(container, log, reason):
     container([OLD], log=[_log(text) for text in log])
     message = angie.reload_angie()["message"]
     assert reason in message
-    assert "restart" not in message
+    assert "disable" not in message
+
+
+def test_a_missed_answer_at_the_end_does_not_hide_a_rejection(container):
+    fake = container([OLD] * 31 + [{}])
+    assert angie.reload_angie()["rejected"]
+    assert fake.after == [{}]  # the last answers were missing
+
+
+def test_the_new_config_can_have_another_status_password(container):
+    container([OLD, OLD, {}])
+    assert "not known" in angie.reload_angie()["notice"]
 
 
 def test_a_failed_bind_can_still_succeed(container):
@@ -178,6 +196,102 @@ def test_apply_fails_when_angie_rejects_the_config(container, db, monkeypatch):
     assert "Left out of the configuration: listener 'a'." in task.result["notice"]
 
 
+# ------------------------------------------- what a rejected apply leaves ----
+
+@pytest.fixture
+def files(monkeypatch, tmp_path):
+    """Real applies into a directory of their own. Returns its content."""
+    for key, name in {"ANGIE_CONFIG_PATH": "angie.conf", "POLICY_AGENT_CONFIG_PATH": "agent.json",
+                      "SECURITY_LISTS_DIR": "lists"}.items():
+        monkeypatch.setattr(get_settings(), key, str(tmp_path / name))
+    monkeypatch.setattr(angie, "validate_config_text", lambda text: (True, ""))
+    return lambda: {
+        str(f.relative_to(tmp_path)): f.read_text() for f in tmp_path.rglob("*")
+        if f.is_file() and "lists" not in f.parts and f.name not in (".config_write.lock", ".config_generation")
+    }
+
+
+def _state(db):
+    return (policy_agent.current_bundle_version(db), get_setting(db, "last_applied_at"),
+            [i for (i,) in db.query(ConfigSnapshot.id).order_by(ConfigSnapshot.id)])
+
+
+def test_a_rejected_apply_leaves_the_config_that_runs(container, db, files):
+    make_backend(db, name="one")
+    db.commit()
+    container([NEW])
+    assert angie.apply_config(db)["status"] == "ok"
+    running, state = files(), _state(db)
+    assert get_config_status(db) is False
+
+    make_backend(db, name="two")
+    db.commit()
+    fake = container([OLD])
+    seen = []
+    fake.reload_agent = lambda: seen.append("two" in files()["angie.conf"])
+    assert angie.apply_config(db)["rejected"]
+
+    assert files() == running
+    assert _state(db) == state
+    assert get_config_status(db) is True  # not applied
+    assert seen == [True, False]  # the agent also gets its old bundle back
+
+    container([NEW])
+    assert angie.revert_to_applied_config(db)["status"] == "ok"
+    assert [b.name for b in db.query(Backend)] == ["one"]
+
+
+def test_the_first_apply_can_be_rejected(container, db, files):
+    container([OLD])
+    assert angie.apply_config(db)["rejected"]
+    assert files() == {}
+    assert _state(db)[2] == []
+
+
+def test_a_rejected_apply_does_not_undo_a_later_one(container, db, files):
+    fake = container([OLD])
+    later = []
+
+    def other_apply():
+        if not later:
+            later.append(None)
+            angie.write_config(db)
+            later[0] = files()
+        return True
+    fake.reload_agent = other_apply
+
+    assert angie.apply_config(db)["rejected"]
+    assert files() == later[0]
+
+
+def test_a_failed_undo_warns_about_restarts(container, db, files, monkeypatch):
+    container([OLD])
+    monkeypatch.setattr(angie, "undo_apply", lambda *a: 1 / 0)
+    result = angie.apply_config(db)
+    assert result["rejected"]
+    assert "do not restart Angie before the next successful Apply" in result["message"]
+
+
+def test_a_rejected_restore_keeps_the_files_that_run(container, db, files, monkeypatch, tmp_path):
+    for key in ("CERT_DIR", "CRS_DIR", "CUSTOM_RULES_DIR"):
+        monkeypatch.setattr(get_settings(), key, str(tmp_path / "lists" / key))
+    container([NEW])
+    angie.apply_config(db)
+    running = files()["angie.conf"]
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("manifest.json", "{}")
+        zf.writestr("db.json", '{"backends": [{"id": 1, "name": "restored", "protocol": "http"}]}')
+        zf.writestr("config/angie.conf", "# from the archive")
+
+    container([OLD])
+    result = backup.restore_export(db, archive.getvalue())
+
+    assert result["config_applied"] is False
+    assert result["reload_result"]["rejected"]
+    assert files()["angie.conf"] == files()["angie.conf.applied"] == running
+
+
 @pytest.mark.parametrize("result, pending", [
     ({"status": "ok"}, False),
     ({"status": "error", "rejected": True}, False),
@@ -228,20 +342,68 @@ def _answers(monkeypatch, receiver, *infos):
 
 def test_receiver_tells_an_accepted_from_a_rejected_reload(receiver, monkeypatch):
     _answers(monkeypatch, receiver, OLD, OLD, NEW)
-    assert receiver._reload() == (True, "reloaded", None)
+    assert receiver._reload() == {"status": "ok", "message": "reloaded"}
 
-    _answers(monkeypatch, receiver, OLD)
-    ok, message, notice = receiver._reload()
-    assert (ok, notice) == (False, None)
-    assert "still runs the previous one" in message
+    for infos in ([OLD], [OLD] * 48 + [None]):
+        _answers(monkeypatch, receiver, *infos)
+        result = receiver._reload()
+        assert (result["status"], result["rejected"]) == ("error", True)
+        assert "still runs the previous one" in result["message"]
 
 
 @pytest.mark.parametrize("infos", [[None], [OLD, None], [None, NEW]])
 def test_receiver_says_when_it_cannot_check(receiver, monkeypatch, infos):
     _answers(monkeypatch, receiver, *infos)
-    ok, _, notice = receiver._reload()
-    assert ok
-    assert "not known whether Angie uses the new configuration" in notice
+    result = receiver._reload()
+    assert result["status"] == "ok"
+    assert "not known whether Angie uses the new configuration" in result["notice"]
+
+
+@pytest.fixture
+def node(receiver, monkeypatch, tmp_path):
+    """The receiver as a running server, seen through the backend's client."""
+    monkeypatch.setattr(receiver, "CONFIG_PATH", str(tmp_path / "node.conf"))
+    monkeypatch.setattr(receiver.Handler, "log_message", lambda *a: None)
+    server = receiver.ThreadingHTTPServer(("127.0.0.1", 0), receiver.Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield SimpleNamespace(url=f"http://127.0.0.1:{server.server_port}", config=tmp_path / "node.conf")
+    server.shutdown()
+    server.server_close()
+
+
+def test_a_node_keeps_the_config_that_runs(receiver, node, monkeypatch):
+    _answers(monkeypatch, receiver, OLD, NEW)
+    assert dataplane.push_config("one", base_url=node.url)["status"] == "ok"
+
+    _answers(monkeypatch, receiver, OLD)
+    result = dataplane.push_config("two", base_url=node.url)
+    assert (result["status"], result["rejected"]) == ("error", True)
+    assert "still runs the previous one" in result["message"]
+
+    monkeypatch.setattr(receiver, "_validate", lambda path: (False, "unknown directive"))
+    result = dataplane.push_config("three", base_url=node.url)
+    assert result == {"status": "error", "rejected": True,
+                      "message": "Remote node error: angie -t failed: unknown directive"}
+    assert node.config.read_text() == "one"
+    assert [p.name for p in node.config.parent.iterdir()] == ["node.conf"]
+
+
+def test_a_node_reloads_once_at_a_time(receiver, node, monkeypatch):
+    """Two at once would each see the other's new `generation`."""
+    active, most = [], []
+
+    def reload():
+        active.append(1)
+        most.append(len(active))
+        real_time.sleep(0.05)
+        active.pop()
+        return {"status": "ok", "message": "reloaded"}
+    monkeypatch.setattr(receiver, "_reload", reload)
+
+    calls = [lambda: dataplane.push_config("x", base_url=node.url), lambda: dataplane.reload_remote(node.url)] * 2
+    with ThreadPoolExecutor(4) as pool:
+        assert all(f.result()["status"] == "ok" for f in [pool.submit(c) for c in calls])
+    assert most == [1, 1, 1, 1]
 
 
 def test_receiver_uses_the_status_password(receiver, monkeypatch):
@@ -293,31 +455,70 @@ def test_backend_and_receiver_agree_on_the_login(receiver, monkeypatch, tmp_path
 
 
 def _nodes(monkeypatch, **answers):
-    """`answers`: node name → (HTTP status, JSON body) of its receiver."""
+    """`answers`: node name → (HTTP status, JSON body) of its receiver, or a
+    dict of those per path. Returns the list of requests."""
+    requests = []
+
     def handle(request):
-        code, body = answers[request.url.host]
+        requests.append((request.url.host, request.url.path, request.content.decode()))
+        answer = answers[request.url.host]
+        code, body = answer.get(request.url.path, OK) if isinstance(answer, dict) else answer
         return httpx.Response(code, json=body)
     monkeypatch.setattr(dataplane, "_client", lambda base_url, user, password: httpx.Client(
         base_url=base_url, transport=httpx.MockTransport(handle)))
     monkeypatch.setattr(ha, "get_haproxy_instances", lambda db: [
         ha.HaproxyInstance(name, f"http://{name}") for name in answers])
     monkeypatch.setattr(get_settings(), "SWARM_MODE", True)
-    return angie.reload_angie()
+    return requests
 
 
 OK = (200, {"status": "ok", "message": "reloaded"})
-REJECTED = (500, {"status": "error", "message": "Angie rejected the new configuration"})
+REJECTED = (500, {"status": "error", "rejected": True, "message": "Angie rejected the new configuration"})
 UNKNOWN = (200, {"status": "ok", "message": "told to reload", "notice": "not known"})
 
 
 def test_remote_nodes(monkeypatch):
-    assert "notice" not in _nodes(monkeypatch, n1=OK, n2=OK)
+    _nodes(monkeypatch, n1=OK, n2=OK)
+    assert "notice" not in angie.reload_angie()
 
-    result = _nodes(monkeypatch, n1=REJECTED, n2=REJECTED)
-    assert result["status"] == "error"
+    _nodes(monkeypatch, n1=REJECTED, n2=REJECTED)
+    result = angie.reload_angie()
+    assert (result["status"], result["rejected"]) == ("error", True)
     assert "Angie rejected the new configuration" in result["message"]
 
-    result = _nodes(monkeypatch, n1=OK, n2=REJECTED, n3=UNKNOWN)
+    _nodes(monkeypatch, n1=OK, n2=REJECTED, n3=UNKNOWN)
+    result = angie.reload_angie()
     assert result["status"] == "ok"
     assert result["notice"] == (
         "n2: Remote node reload failed: Angie rejected the new configuration n3: not known")
+
+
+# A node that refused the config has put its old one back, and reloads that.
+REFUSES = {"/config": REJECTED}
+
+
+@pytest.mark.parametrize("api", [False, True])
+def test_a_config_that_every_node_refuses_is_undone(db, client, files, monkeypatch, api):
+    apply = (lambda: client.post("/api/v1/ha/apply").json()) if api else (lambda: angie.apply_config(db))
+    _nodes(monkeypatch, n1=OK, n2=OK)
+    assert apply()["status"] == "ok"
+    running = files()
+
+    make_backend(db, name="two")
+    db.commit()
+    requests = _nodes(monkeypatch, n1=REFUSES, n2=REFUSES)
+    result = apply()
+
+    if not api:
+        assert (result["status"], result["rejected"]) == ("error", True)
+    assert files() == running
+    assert [r for r in requests if r[1] == "/bundle"][-2:] == [
+        (name, "/bundle", running["agent.json"]) for name in ("n1", "n2")]
+
+
+def test_a_config_that_one_node_refuses_is_reported(db, files, monkeypatch):
+    _nodes(monkeypatch, n1=OK, n2=REFUSES)
+    result = angie.apply_config(db)
+    assert result["status"] == "ok"
+    assert result["notice"] == "n2: Remote node error: Angie rejected the new configuration"
+    assert files()["angie.conf"]

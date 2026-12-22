@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session
 
 from ..core.config import get_settings
 from ..core.database import Base
-from .backend_names import validate_snapshot_backend_names
+from .backend_names import refuse_restored_name_clashes
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -192,6 +192,19 @@ def save_config_snapshot(
     return record
 
 
+def discard_config_snapshot(db: Session, snapshot_id: int | None) -> None:
+    """Remove the snapshot of an apply that Angie rejected."""
+    from ..models.models import ConfigSnapshot
+
+    record = db.get(ConfigSnapshot, snapshot_id) if snapshot_id else None
+    if record is None:
+        return
+    if record.snapshot_path and os.path.exists(record.snapshot_path):
+        os.remove(record.snapshot_path)
+    db.delete(record)
+    db.commit()
+
+
 def _parse_value(value: Any, col: Any) -> Any:
     if value is None:
         return None
@@ -277,8 +290,6 @@ def load_config_snapshot(db: Session, path: str | None = None) -> None:
     with open(path) as f:
         snapshot = json.load(f)
 
-    validate_snapshot_backend_names(snapshot)
-
     sorted_tables = list(Base.metadata.sorted_tables)
     # Clear FK references from excluded (runtime) tables to config tables that
     # are about to be deleted. Without this, PostgreSQL raises a FK violation
@@ -304,6 +315,7 @@ def load_config_snapshot(db: Session, path: str | None = None) -> None:
         if cleaned_rows:
             db.execute(table.insert(), cleaned_rows)
 
+    refuse_restored_name_clashes(db)
     db.commit()
     _reset_sequences(db, snapshot)
     if "verified_bots" not in snapshot:

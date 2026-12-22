@@ -220,8 +220,8 @@ def _renew_and_reload(db) -> dict[str, Any]:
                 needs_apply, can_auto_apply = cert_path_changes_state(db, dir_swaps)
 
         if needs_apply and can_auto_apply:
-            angie.write_config(db, created_by="system", comment="Auto-apply: renewed certificate path update")
-            reload_result = angie.reload_angie()
+            reload_result = angie.apply_config(
+                db, created_by="system", comment="Auto-apply: renewed certificate path update")
             message = (
                 f"Renewed {len(renewed)} certificate(s); applied updated certificate path(s); "
                 f"reload: {reload_result.get('message')}"
@@ -288,14 +288,12 @@ def _run_task(task: Task, db) -> None:
     try:
         result: dict[str, Any] = {}
         if task.task_type == "apply_config":
-            print(f"[TASK] Task {task.id}: starting write_config", flush=True)
-            logger.info("Task %s: starting write_config", task.id)
-            angie.write_config(db, created_by=task.payload.get("created_by"), comment=task.payload.get("comment"))
-            print(f"[TASK] Task {task.id}: write_config complete, starting reload_angie", flush=True)
-            logger.info("Task %s: write_config complete, starting reload_angie", task.id)
-            result = angie.reload_angie()
-            print(f"[TASK] Task {task.id}: reload_angie complete: {result.get('status')}", flush=True)
-            logger.info("Task %s: reload_angie complete: %s", task.id, result.get("status"))
+            print(f"[TASK] Task {task.id}: starting apply_config", flush=True)
+            logger.info("Task %s: starting apply_config", task.id)
+            result = angie.apply_config(
+                db, created_by=task.payload.get("created_by"), comment=task.payload.get("comment"))
+            print(f"[TASK] Task {task.id}: apply_config complete: {result.get('status')}", flush=True)
+            logger.info("Task %s: apply_config complete: %s", task.id, result.get("status"))
         elif task.task_type == "revert_config":
             result = angie.revert_to_applied_config(db, created_by=task.payload.get("created_by"))
         elif task.task_type == "rollback_snapshot":

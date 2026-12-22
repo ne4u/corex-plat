@@ -1,6 +1,7 @@
 """Cache purge locations and caching on TCP backends. Reproduced with `angie -t`."""
 
 import re
+from types import SimpleNamespace
 
 import pytest
 from app.models.cache import CacheRule
@@ -28,6 +29,25 @@ def test_purge_location_only_accepts_purge(db):
     assert guard in location
     assert location.index(guard) < location.index("proxy_cache_purge")
     assert not re.search(r"limit_except\s+PURGE", cfg)
+
+
+def test_purging_needs_the_key(db, monkeypatch):
+    """The status port is often published, and its password is optional."""
+    backend = _cached(db, "web")
+    sent = []
+    monkeypatch.setattr(cache_service.requests, "request", lambda method, url, headers, timeout: (
+        sent.append((method, headers)) or SimpleNamespace(status_code=200)))
+
+    assert cache_service._purge_zone(cache_service._zone_for_backend(backend))
+
+    key = sent[0][1]["X-Corex-Purge-Key"]
+    assert re.fullmatch("[0-9a-f]{64}", key)
+    location = angie.generate_config(db).split("location = /_purge/cache_web {", 1)[1].split("location", 1)[0]
+    guard = f'if ($http_x_corex_purge_key != "{key}") {{ return 403; }}'
+    assert location.index(guard) < location.index("proxy_cache_purge")
+
+    monkeypatch.setattr(angie.settings, "SECRET_KEY", "x" * 32)
+    assert angie.cache_purge_key() != key
 
 
 def test_purged_responses_are_not_kept_open(db):

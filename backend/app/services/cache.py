@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 
 from ..core.config import get_settings
 from ..models.models import Backend, CacheConfig
-from .angie import _cache_id
+from .angie import _cache_id, cache_purge_key
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -35,7 +35,8 @@ def _purge_zone(cache_id: str) -> bool:
         base = base[: -len("/status")]
     url = f"{base}/_purge/{cache_id}"
     try:
-        resp = requests.request("PURGE", url, timeout=_PURGE_TIMEOUT)
+        resp = requests.request(
+            "PURGE", url, headers={"X-Corex-Purge-Key": cache_purge_key()}, timeout=_PURGE_TIMEOUT)
     except requests.RequestException as exc:
         logger.warning("Cache purge request to %s failed: %s", url, exc)
         return False

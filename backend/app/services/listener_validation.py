@@ -20,9 +20,7 @@ _LISTENER_ATTRS = (
     "force_https", "options", "mode", "protocol",
 )
 
-# Ports in the Angie container that are always (8404) or usually (9100) taken.
 STATUS_PORT = 8404
-RECEIVER_PORT = 9100
 
 _WILDCARDS = frozenset({"0.0.0.0", "*", "::", "[::]"})
 
@@ -204,14 +202,16 @@ def _overlap(a: str, b: str) -> bool:
 
 
 def _reserved_ports(db: Session) -> dict[int, str]:
-    """Ports that something else in the Angie container listens on (all IPv4
-    addresses), and what that is."""
+    """Ports that something else in the Angie container listens on, and what
+    that is. Only on IPv4: `listen 8404;` does not include `[::]:8404`."""
     from .mcp_config import get_multi_replica_servers
 
     settings = get_settings()
     ports = {STATUS_PORT: "Angie's status page"}
     if not settings.REMOTE_NODE_API_DISABLED:
-        ports[RECEIVER_PORT] = "the receiver for configuration updates"
+        port = settings.REMOTE_NODE_API_LISTEN.rpartition(":")[2]
+        if port.isdigit():
+            ports[int(port)] = "the receiver for configuration updates"
     if get_multi_replica_servers(db):
         ports[settings.MCP_UPSTREAM_PORT] = "MCP servers with replicas"
     return ports

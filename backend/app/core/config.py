@@ -62,8 +62,9 @@ class Settings(BaseSettings):
     REMOTE_NODE_API_USER: str | None = None
     REMOTE_NODE_API_PASSWORD: str | None = None
     REMOTE_NODE_API_ENABLED: bool = True
-    # Any value makes angie/entrypoint.sh start no receiver, which leaves port
-    # 9100 free for listeners.
+    # Read by angie/entrypoint.sh and angie/receiver.py. Listeners cannot have
+    # the port of the receiver. Any value in DISABLED means there is none.
+    REMOTE_NODE_API_LISTEN: str = "0.0.0.0:9100"
     REMOTE_NODE_API_DISABLED: str = ""
     # Optional CA bundle path for verifying the remote node API TLS cert.
     # If unset, TLS verification is skipped (self-signed internal cert).

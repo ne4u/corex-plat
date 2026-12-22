@@ -563,6 +563,9 @@ def _named(name, protocol="http"):
     ("web", "xngin_peer_marks", "tcp", "reserved by Angie"),
     ("web", "angie_http_server_status_zone_http_in", "http", "reserved by Angie"),
     ("web", "angie_stream_status_zone_db", "http", "reserved by Angie"),
+    ("web", "MCP_Gateway", "http", "reserved by coreX"),
+    ("web", "cap api proxy", "tcp", "reserved by coreX"),
+    ("web", "Mcp_up_files", "http", "reserved by coreX"),
 ])
 def test_backend_name_angie_would_refuse(client, db, existing, new, protocol, message):
     """Rejected on create and on rename. Terraform and the MCP tools use these endpoints."""
