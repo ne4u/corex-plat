@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 
 from ..core.config import get_settings
 from ..core.database import Base
+from .backend_names import validate_snapshot_backend_names
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -275,6 +276,8 @@ def load_config_snapshot(db: Session, path: str | None = None) -> None:
 
     with open(path) as f:
         snapshot = json.load(f)
+
+    validate_snapshot_backend_names(snapshot)
 
     sorted_tables = list(Base.metadata.sorted_tables)
     # Clear FK references from excluded (runtime) tables to config tables that

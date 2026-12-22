@@ -351,6 +351,11 @@ def _run_task(task: Task, db) -> None:
         else:
             result = {"status": "error", "message": f"Unknown task type {task.task_type}"}
 
+        if task.task_type in ("apply_config", "revert_config", "rollback_snapshot") and result.get("status") == "ok":
+            if left_out := angie.left_out_listeners(db):
+                notice = f"Left out of the configuration: {'; '.join(left_out)}."
+                result["notice"] = " ".join(filter(None, [result.get("notice"), notice]))
+
         task.status = "success" if result.get("status") == "ok" else "failed"
         task.result = _json_safe(result)
     except Exception as e:

@@ -62,6 +62,9 @@ class Settings(BaseSettings):
     REMOTE_NODE_API_USER: str | None = None
     REMOTE_NODE_API_PASSWORD: str | None = None
     REMOTE_NODE_API_ENABLED: bool = True
+    # Any value makes angie/entrypoint.sh start no receiver, which leaves port
+    # 9100 free for listeners.
+    REMOTE_NODE_API_DISABLED: str = ""
     # Optional CA bundle path for verifying the remote node API TLS cert.
     # If unset, TLS verification is skipped (self-signed internal cert).
     REMOTE_NODE_API_CA_BUNDLE: str | None = None
@@ -271,6 +274,9 @@ class Settings(BaseSettings):
     # Performs content negotiation on the Accept header (Vary: Accept keeps
     # WebP vs original as separate cache entries).
     IMG_2_WEBP_DEFAULT_QUALITY: int = 80
+    # Angie's internal server that converts the images. A TCP port could clash
+    # with a listener. See PAGE_PROTECT_SINK_SOCKET for the file name.
+    IMG_2_WEBP_SOCKET: str = "unix:/run/xngin/cx-webp.sock"
     # Minimum response body size to attempt converting. Below ~1KB the WebP
     # container/bitstream overhead means conversion rarely wins, and the
     # decode+encode CPU is pure waste. 0 disables the floor.
@@ -372,6 +378,8 @@ class Settings(BaseSettings):
     PAGE_PROTECT_EVENTS_MAX_BYTES: int = 8 * 1024 * 1024
     # Loopback server that answers Page Protect POST endpoints after the
     # agent has inspected them (a rewrite-phase `return` skips the agent).
+    # Sockets Angie listens on must match /run/xngin/cx-*.sock: a killed Angie
+    # leaves them behind, and angie/entrypoint.sh clears those before a start.
     PAGE_PROTECT_SINK_SOCKET: str = "unix:/run/xngin/cx-pp-sink.sock"
     # Beacon Trust — IP trust via Page Protect beacon + Server-Timing cxid
     BEACON_TRUST_TTL_SECONDS: int = 900  # 15 min sliding window, refreshed on every request

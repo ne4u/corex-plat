@@ -1,5 +1,7 @@
 """Listener API validation for strict bind ownership."""
 
+import pytest
+
 
 def _payload(name, port, **kw):
     data = {
@@ -149,3 +151,39 @@ def test_listener_rejects_control_characters_in_alt_svc(client):
 
     assert r.status_code == 400
     assert "alt_svc" in r.json()["detail"]
+
+
+@pytest.mark.parametrize("fields, mode", [
+    ({"protocol": "tcp"}, "tcp"),
+    # Would be an HTTP and a TCP listener on one port.
+    ({"protocol": "tcp", "mode": "http"}, "tcp"),
+    # A TCP listener already, so it stays one.
+    ({"mode": "tcp"}, "tcp"),
+    ({"protocol": "grpc"}, "http"),
+])
+def test_listener_mode_follows_tcp_protocol(client, fields, mode):
+    r = client.post("/api/v1/listeners", json={"name": "l", "bind_port": 5432, **fields})
+    assert r.status_code == 200
+    assert r.json()["mode"] == mode
+
+
+def test_listener_mode_follows_a_protocol_update(client):
+    lid = client.post("/api/v1/listeners", json=_payload("l", 5432)).json()["id"]
+
+    def update(**fields):
+        r = client.put(f"/api/v1/listeners/{lid}", json=fields)
+        assert r.status_code == 200
+        return r.json()["protocol"], r.json()["mode"]
+
+    assert update(protocol="tcp") == ("tcp", "tcp")
+    assert update(name="renamed") == ("tcp", "tcp")
+    assert update(protocol="http") == ("http", "http")
+
+
+def test_saving_an_old_mismatched_listener_repairs_it(client, db):
+    from tests.factories import make_listener
+
+    lid = make_listener(db, name="old", protocol="tcp", mode="http", bind_port=5432).id
+    db.commit()
+    r = client.put(f"/api/v1/listeners/{lid}", json={"name": "old"})
+    assert r.json()["mode"] == "tcp"

@@ -64,10 +64,14 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
         setTracked((prev) => prev.filter((x) => x.notificationId !== t.notificationId))
 
         if (task.status === 'success') {
+          const message = t.successMessage || task.result?.message || `${t.title} completed successfully.`
+          // Applied, but the user should know something, e.g. a listener that
+          // had to be left out of the config.
+          const notice = task.result?.notice
           updateNotification(t.notificationId, {
-            type: 'success',
+            type: notice ? 'warning' : 'success',
             title: `${t.title} Complete`,
-            message: t.successMessage || task.result?.message || `${t.title} completed successfully.`,
+            message: notice ? `${message} ${notice}` : message,
           })
         } else {
           updateNotification(t.notificationId, {

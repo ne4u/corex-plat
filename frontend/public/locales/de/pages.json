@@ -1119,7 +1119,7 @@
     "noServers": "Keine Backend-Server konfiguriert.",
     "imageConversion": {
       "title": "Bildkonvertierung (WebP)",
-      "description": "JPEG/PNG/GIF on-the-fly in WebP konvertieren (via Accept-Header verhandelt)",
+      "description": "JPEG/PNG on-the-fly in WebP konvertieren (via Accept-Header verhandelt)",
       "quality": "Qualität (0-100)",
       "qualityHelp": "WebP-Codierungsqualität (0-100). 100 = beste Qualität, 0 = kleinste Datei.",
       "maxDimension": "Max Dimension (px)",

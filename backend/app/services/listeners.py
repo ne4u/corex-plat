@@ -69,6 +69,19 @@ def _normalize_cipher_suite_reference(db: Session, data: dict, existing: Listene
         data["options"] = options
 
 
+def _match_mode_to_protocol(data: dict, existing: Listener | None = None) -> None:
+    """Keep `mode` in step with `protocol`, as the UI does.
+
+    API clients often send only the protocol. With protocol `tcp` and the
+    default mode `http`, the listener would be both an HTTP and a TCP one.
+    """
+    protocol = data.get("protocol", existing.protocol if existing else None)
+    if protocol == "tcp":
+        data["mode"] = "tcp"
+    elif existing is not None and existing.protocol == "tcp" and "mode" not in data:
+        data["mode"] = "http"
+
+
 def _normalize_listener_alpn(data: dict) -> None:
     if "alpn" in data:
         data["alpn"] = normalize_alpn(data.get("alpn"))
@@ -85,6 +98,7 @@ def _validate_listener_options(data: dict) -> None:
 
 def create_listener(db: Session, l_in: ListenerCreate):
     data = l_in.model_dump()
+    _match_mode_to_protocol(data)
     _normalize_cipher_suite_reference(db, data)
     _normalize_listener_alpn(data)
     _validate_listener_options(data)
@@ -101,6 +115,7 @@ def update_listener(db: Session, lid: int, l_in: ListenerUpdate):
     if not obj:
         return None
     data = l_in.model_dump(exclude_unset=True)
+    _match_mode_to_protocol(data, existing=obj)
     _normalize_cipher_suite_reference(db, data, existing=obj)
     _normalize_listener_alpn(data)
     _validate_listener_options(data)

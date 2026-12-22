@@ -34,12 +34,12 @@ def _client(
     overrides take precedence; otherwise the global settings are used.
     """
     verify = getattr(settings, "REMOTE_NODE_API_CA_BUNDLE", None)
+    user = user or settings.REMOTE_NODE_API_USER or ""
+    password = (password if password is not None else settings.REMOTE_NODE_API_PASSWORD) or ""
     return httpx.Client(
         base_url=base_url or settings.REMOTE_NODE_API_URL,
-        auth=(
-            user or settings.REMOTE_NODE_API_USER or None,
-            password if password is not None else settings.REMOTE_NODE_API_PASSWORD,
-        ),
+        # The receiver asks for no login if it has neither. httpx takes no None.
+        auth=(user, password) if user or password else None,
         timeout=30.0,
         verify=verify if verify else False,
     )
@@ -188,6 +188,15 @@ def reload_remote(
                     body = r.json()
                 except Exception:
                     body = r.text
-            return {"status": "ok", "message": "Remote node reloaded", "response": body}
+            result = {"status": "ok", "message": "Remote node reloaded", "response": body}
+            if isinstance(body, dict) and body.get("notice"):
+                result["notice"] = body["notice"]
+            return result
+    except httpx.HTTPStatusError as e:
+        try:
+            detail = e.response.json()["message"]
+        except Exception:
+            detail = str(e)
+        return {"status": "error", "message": f"Remote node reload failed: {detail}"}
     except Exception as e:
         return {"status": "error", "message": f"Remote node reload failed: {str(e)}"}

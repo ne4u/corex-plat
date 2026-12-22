@@ -63,6 +63,12 @@ if [ ! -f /app/data/angie.conf ]; then
     create_minimal_config
 fi
 
+# Angie removes the sockets it listens on when it stops, but not when it is
+# killed. /run/xngin is a volume, so they would still be there, and Angie
+# refuses to start ("bind() failed (98: Address already in use)"). Nothing
+# listens on them yet. The policy agent's policy.sock is not ours to remove.
+rm -f /run/xngin/cx-*.sock
+
 # Remote-node receiver — the backend's dataplane client pushes config
 # and reloads over HTTP on :9100 (HA peers + "apply" pushes). Runs as
 # a sidecar; only a process in this container can `angie -t` + signal

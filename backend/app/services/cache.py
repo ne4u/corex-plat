@@ -3,7 +3,7 @@
 Angie's ``proxy_cache`` zones are purged through the ``ngx_http_cache_purge``
 module, which exposes a PURGE endpoint inside the dataplane (emitted by
 ``services/angie.py`` alongside the ``proxy_cache_path`` zones — one literal
-``proxy_cache_purge`` location per zone, under ``/_purge/<zone>``).
+``proxy_cache_purge`` location per zone, under ``/_purge/cache_<backend>``).
 
 Per-backend purges target ``/_purge/cache_<backend>`` (whole-zone wildcard);
 the global purge clears every zone. Until the caching config is emitted, the
@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 
 from ..core.config import get_settings
 from ..models.models import Backend, CacheConfig
+from .angie import _cache_id
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -26,13 +27,13 @@ settings = get_settings()
 _PURGE_TIMEOUT = 10
 
 
-def _purge_zone(zone: str) -> bool:
+def _purge_zone(cache_id: str) -> bool:
     """PURGE a whole cache zone via the dataplane's /_purge endpoint."""
     base = getattr(settings, "ANGIE_API_URL", "http://127.0.0.1:8404/status/").rstrip("/")
     # ANGIE_API_URL points at the /status/ tree; purge lives next to it.
     if base.endswith("/status"):
         base = base[: -len("/status")]
-    url = f"{base}/_purge/{zone}"
+    url = f"{base}/_purge/{cache_id}"
     try:
         resp = requests.request("PURGE", url, timeout=_PURGE_TIMEOUT)
     except requests.RequestException as exc:
@@ -46,8 +47,8 @@ def _purge_zone(zone: str) -> bool:
 
 
 def _zone_for_backend(backend: Backend) -> str:
-    """Zone naming convention used by the angie.py cache emitter."""
-    return "cache_" + "".join(c if c.isalnum() or c in "-_" else "_" for c in backend.name)
+    """The backend's cache in `/_purge/<id>`, as the angie.py emitter names it."""
+    return _cache_id(backend.name)
 
 
 def clear_backend_cache(db: Session, backend_id: int) -> dict[str, Any]:
@@ -72,7 +73,8 @@ def clear_backend_cache(db: Session, backend_id: int) -> dict[str, Any]:
     disk_cleared = False
     messages = []
 
-    if cc.disk_cache_enabled or cc.haproxy_enabled:
+    # A backend switched to TCP keeps its cache config, but has no cache.
+    if backend.protocol != "tcp" and (cc.disk_cache_enabled or cc.haproxy_enabled):
         if _purge_zone(_zone_for_backend(backend)):
             disk_cleared = cc.disk_cache_enabled
             memory_cleared = cc.haproxy_enabled
@@ -107,7 +109,9 @@ def clear_all_caches(db: Session) -> dict[str, Any]:
     )
     if configs:
         backend_ids = {cc.backend_id for cc in configs}
-        backends = {b.id: b for b in db.query(Backend).filter(Backend.id.in_(backend_ids)).all()}
+        backends = {
+            b.id: b for b in db.query(Backend).filter(Backend.id.in_(backend_ids)).all() if b.protocol != "tcp"
+        }
         failures = []
         for cc in configs:
             backend = backends.get(cc.backend_id)
@@ -118,7 +122,7 @@ def clear_all_caches(db: Session) -> dict[str, Any]:
                 disk_cleared = disk_cleared or cc.disk_cache_enabled
             else:
                 failures.append(backend.name)
-        cleared = len(backend_ids) - len(failures)
+        cleared = len(backends) - len(failures)
         if cleared:
             messages.append(f"Cleared {cleared} cache zone(s)")
         if failures:

@@ -1119,7 +1119,7 @@
     "noServers": "Nessun server backend configurato.",
     "imageConversion": {
       "title": "Conversione immagini (WebP)",
-      "description": "Converti JPEG/PNG/GIF in WebP al volo.",
+      "description": "Converti JPEG/PNG in WebP al volo.",
       "quality": "Qualità (0-100)",
       "qualityHelp": "Qualità WebP (0-100). 100 = migliore, 0 = più piccolo.",
       "maxDimension": "Dimensione max (px)",

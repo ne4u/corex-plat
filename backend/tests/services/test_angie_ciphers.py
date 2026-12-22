@@ -709,3 +709,29 @@ def test_secondary_expired_multi_san_cert_does_not_claim_later_valid_san(db, tmp
     assert "server_name  blog.example.com;" in blog_block
     assert "docs.example.com" not in blog_block
     assert f"ssl_certificate      {expired_combo.cert_path};" in blog_block
+
+
+@pytest.mark.parametrize("tcp_is_default", [True, False])
+def test_tcp_backend_does_not_inherit_hsts_from_a_site(db, tcp_is_default):
+    """The HSTS settings do not list TCP backends, so nobody could turn it off."""
+    from app.models.proxy import BackendRule
+
+    site = make_backend(db, name="site")
+    pool = make_backend(db, name="pool", protocol="tcp", mode="tcp")
+    make_server(db, site.id)
+    make_server(db, pool.id)
+    default, routed = (pool, site) if tcp_is_default else (site, pool)
+    listener = make_listener(db, backend=default, ssl_enabled=True, bind_port=443)
+    db.add(BackendRule(
+        listener_id=listener.id, backend_id=routed.id, name="other-host",
+        condition_type="host", operator="eq", value="other.example",
+    ))
+    db.flush()
+
+    cfg = angie.generate_config(db)
+
+    assert 'more_set_headers  "Strict-Transport-Security: $cx_hsts";' in cfg
+    assert "Strict-Transport-Security: max-age" not in cfg
+    policies = {name: cfg.split(f"proxy_pass  http://{name};")[0].rsplit("set $cx_hsts ", 1)[1].split(";\n")[0]
+                for name in ("site", "pool")}
+    assert policies == {"site": '"max-age=31536000; includeSubDomains"', "pool": '""'}

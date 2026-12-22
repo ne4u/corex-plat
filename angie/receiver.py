@@ -20,6 +20,8 @@ Env:
     ANGIE_BINARY_PATH          angie binary (default /usr/sbin/angie)
     ANGIE_STATUS_URL           /status/ endpoint (default
                                http://127.0.0.1:8404/status/)
+    ANGIE_STATS_USER           basic-auth user of that endpoint (empty = no auth)
+    ANGIE_STATS_PASS           basic-auth password of that endpoint
 """
 
 import base64
@@ -40,6 +42,12 @@ BUNDLE_PATH = os.environ.get("POLICY_AGENT_CONFIG_PATH", "/app/data/policy-agent
 PID_PATH = os.environ.get("ANGIE_PID_PATH", "/run/angie.pid")
 ANGIE = os.environ.get("ANGIE_BINARY_PATH", "/usr/sbin/angie")
 STATUS_URL = os.environ.get("ANGIE_STATUS_URL", "http://127.0.0.1:8404/status/")
+STATUS_USER = os.environ.get("ANGIE_STATS_USER") or None
+STATUS_PASSWORD = os.environ.get("ANGIE_STATS_PASS") or ""
+# How long Angie gets to take over a config before the reload counts as
+# rejected. Angie retries a port it cannot bind for 2.5 s. The backend waits
+# 30 s for an answer, and `angie -t` may use 15 s of that.
+RELOAD_TIMEOUT = 10.0
 
 STARTED = time.time()
 
@@ -64,18 +72,56 @@ def _master_pid() -> int | None:
         return None
 
 
-def _reload() -> tuple[bool, str]:
+def _status(path: str = "", timeout: float = 5):
+    """A branch of Angie's /status/ API."""
+    req = urllib.request.Request(STATUS_URL.rstrip("/") + "/" + path)
+    if STATUS_USER:
+        cred = base64.b64encode(f"{STATUS_USER}:{STATUS_PASSWORD}".encode()).decode()
+        req.add_header("Authorization", f"Basic {cred}")
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read())
+
+
+def _config_in_use():
+    """Changes with every reload Angie accepts and with every start. None if
+    the status API does not tell."""
+    try:
+        info = _status("angie", timeout=2)
+        return info["generation"], info["load_time"]
+    except Exception:
+        return None
+
+
+def _reload() -> tuple[bool, str, str | None]:
+    """→ (ok, message, notice about what could not be checked)."""
     ok, out = _validate(CONFIG_PATH)
     if not ok:
-        return False, f"config test failed: {out}"
+        return False, f"config test failed: {out}", None
     pid = _master_pid()
     if pid is None:
-        return False, f"no master pid at {PID_PATH}"
+        return False, f"no master pid at {PID_PATH}", None
+    before = _config_in_use()
     try:
         os.kill(pid, signal.SIGHUP)
-        return True, "reloaded"
     except OSError as e:
-        return False, f"SIGHUP failed: {e}"
+        return False, f"SIGHUP failed: {e}", None
+    # Angie can still reject a config that passed the test, and then keeps the
+    # old one.
+    now = None
+    deadline = time.monotonic() + RELOAD_TIMEOUT
+    while before is not None and time.monotonic() < deadline:
+        time.sleep(0.2)
+        now = _config_in_use()
+        if now is not None and now != before:
+            return True, "reloaded", None
+    if now is None:
+        return True, "told to reload", (
+            "Angie's status API did not answer, so it is not known whether Angie uses the new "
+            "configuration. Check ANGIE_STATUS_URL, ANGIE_STATS_USER and ANGIE_STATS_PASS.")
+    return False, (
+        "Angie rejected the new configuration and still runs the previous one. The Angie log on this "
+        "node has the reason. If it says that an address is already in use, and a listener on that port "
+        "only changed its address, restart Angie to apply the change."), None
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -103,6 +149,13 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _send_reload(self):
+        ok, message, notice = _reload()
+        body = {"status": "ok" if ok else "error", "message": message}
+        if notice:
+            body["notice"] = notice
+        self._send(200 if ok else 500, body)
+
     def _guard(self) -> bool:
         if not self._auth_ok():
             self.send_response(401)
@@ -128,8 +181,7 @@ class Handler(BaseHTTPRequestHandler):
             })
         elif self.path == "/stats":
             try:
-                with urllib.request.urlopen(STATUS_URL, timeout=5) as r:
-                    self._send(200, {"status": "ok", "data": json.loads(r.read())})
+                self._send(200, {"status": "ok", "data": _status()})
             except Exception as e:
                 self._send(502, {"status": "error", "message": str(e)})
         elif self.path in ("/healthz", "/health"):
@@ -159,12 +211,7 @@ class Handler(BaseHTTPRequestHandler):
                     })
                     return
                 os.replace(tmp, CONFIG_PATH)
-                ok, out = _reload()
-                code = 200 if ok else 500
-                self._send(code, {
-                    "status": "ok" if ok else "error",
-                    "message": out,
-                })
+                self._send_reload()
             except Exception as e:
                 self._send(500, {"status": "error", "message": str(e)})
             finally:
@@ -199,11 +246,7 @@ class Handler(BaseHTTPRequestHandler):
                 except OSError:
                     pass
         elif self.path == "/reload":
-            ok, out = _reload()
-            self._send(200 if ok else 500, {
-                "status": "ok" if ok else "error",
-                "message": out,
-            })
+            self._send_reload()
         else:
             self._send(404, {"status": "error", "message": "not found"})
 

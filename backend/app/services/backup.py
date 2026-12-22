@@ -24,6 +24,7 @@ from ..services.angie import (
     reload_angie,
     write_config,
 )
+from ..services.backend_names import validate_snapshot_backend_names
 from ..services.secret_settings import SECRET_SETTING_KEYS as _SHARED_SECRET_SETTING_KEYS
 from ..services.snapshots import (
     _parse_value,
@@ -556,6 +557,8 @@ def restore_export(
         db_snapshot = json.loads(zf.read("db.json"))
     except KeyError:
         raise ValueError("Invalid archive: db.json not found.")
+
+    validate_snapshot_backend_names(db_snapshot)
 
     # Restore DB.
     tables_restored = _restore_db_from_snapshot(db, db_snapshot)
