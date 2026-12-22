@@ -826,7 +826,7 @@ impl Discovery {
         let Some(status) = response_status(req) else {
             return true;
         };
-        let ct = media_type(req.header("content-type").unwrap_or(""));
+        let ct = media_type(&crate::modules::response_header(req, "content-type").unwrap_or_default());
         let encoded = req
             .header("content-encoding")
             .is_some_and(|e| !e.trim().is_empty() && !e.eq_ignore_ascii_case("identity"));
@@ -865,7 +865,7 @@ impl Discovery {
         };
         let mut acc = PiiAcc::default();
         if p.scan_resp && !matches!(status, 100..=199 | 204 | 304) {
-            let ct = media_type(req.header("content-type").unwrap_or(""));
+            let ct = media_type(&crate::modules::response_header(req, "content-type").unwrap_or_default());
             let encoded = req
                 .header("content-encoding")
                 .is_some_and(|e| !e.trim().is_empty() && !e.eq_ignore_ascii_case("identity"));
@@ -1219,6 +1219,25 @@ mod tests {
         assert_eq!(by_path("/page")["status"]["2xx"], 1);
         assert_eq!(by_path("/item")["status"]["2xx"], 1);
         assert_eq!(by_path("/data")["pii"][0]["class"], "email");
+    }
+
+    #[test]
+    fn response_pii_scan_reads_wire_content_type_field() {
+        // Content-Type is its own NOTIFY field, not in `headers` (SPEC §4.5).
+        let d = Discovery::load(&cfg(), new_core());
+        let req = mk_req("http-request", "GET", "/data", "r-wire", &[]);
+        let rec = d.begin(&req, None, None).unwrap();
+        d.finish(rec, &req, Outcome::Forwarded);
+        let mut resp = mk_req("http-response", "GET", "/data", "r-wire", &[]);
+        resp.fields.insert("status".into(), Value::Uint(200));
+        resp.fields.insert(
+            "content-type".into(),
+            Value::Str("application/json; charset=utf-8".into()),
+        );
+        assert!(!d.on_response_early(&resp), "JSON must stay open for the scan");
+        resp.body = br#"{"email":"bob@example.com"}"#.to_vec();
+        d.on_response(&resp);
+        assert_eq!(lines(&d)[0]["pii"][0]["class"], "email");
     }
 
     #[test]

@@ -1079,7 +1079,10 @@ fn resolve(field: &str, req: &Request, ctx: &RuleCtx<'_>, response: bool) -> Opt
             "http.request.headers" => req_header_last(req, key, response).map(Val::S),
             "http.request.cookies" => cookie(req, key, response).map(Val::S),
             "http.request.uri.query" => query_param(req, key).map(Val::S),
-            "http.response.headers" if response => header_last(req, key).map(Val::S),
+            "http.response.headers" if response => {
+                crate::modules::response_header(req, &key.to_ascii_lowercase())
+                    .map(|v| Val::S(v.into_owned()))
+            }
             // API Armor JWT claims — auth.claim_sub/iss/aud var parity.
             "auth.claim" => ctx.armor.and_then(|a| {
                 a.claims.get(key).map(|v| {
@@ -1956,6 +1959,31 @@ mod tests {
         let compiled_skip = Rules::load(&[skip_rule]).unwrap();
         let (_, hit) = RuleEngine::evaluate_compiled(&compiled_skip, None, &r, &c).unwrap();
         assert!(matches!(hit, RuleHit::Skip { ratelimit: false, waf: false, all: false }));
+    }
+
+    #[test]
+    fn response_headers_read_wire_content_fields() {
+        let (lists, geo) = ctx();
+        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None, bot: None, gov: None };
+        // Own NOTIFY fields on the wire, never in `headers` (SPEC §4.5).
+        let r = req(
+            &[
+                ("content-type", Value::Str("text/html; charset=utf-8".into())),
+                ("content-length", Value::Uint(512)),
+            ],
+            &[("server", "nginx")],
+        );
+        for (name, op, value, want) in [
+            ("Content-Type", "starts_with", "text/html", true),
+            ("content-type", "!=", "text/html; charset=utf-8", false),
+            ("content-length", "=", "512", true),
+            ("server", "=", "nginx", true),
+            ("x-absent", "=", "nginx", false),
+        ] {
+            let ast = json!({"type":"compare","field":format!("http.response.headers[\"{name}\"]"),"op":op,"value":value});
+            assert_eq!(eval_prepared(&ast, &r, &c, true), want, "compiled: {name} {op} {value}");
+            assert_eq!(eval(&ast, &r, &c, true), want, "interpreted: {name} {op} {value}");
+        }
     }
 
     #[test]

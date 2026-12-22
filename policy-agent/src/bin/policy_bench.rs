@@ -249,11 +249,8 @@ fn fixture(name: &str, body_len: usize) -> Fixture {
             msg: "http-response",
             method: "GET",
             uri: "/index.html".into(),
-            headers: vec![
-                ("content-type".into(), "text/html; charset=utf-8".into()),
-                ("content-length".into(), body_len.to_string()),
-                ("server".into(), "bench-upstream".into()),
-            ],
+            // content-type and content-length: see field_kvs
+            headers: vec![("server".into(), "bench-upstream".into())],
             body: b"<html><body>ok</body></html>"
                 .iter()
                 .copied()
@@ -350,6 +347,9 @@ fn field_kvs(fx: &Fixture, ip: Ipv4Addr, seq: u64, extra: &[(String, String)]) -
             .map(|(k, v)| (k, Value::Str(v)))
             .collect();
         kvs.push(("req-headers".into(), Value::Kvl(req_headers)));
+        // own fields on the wire, never in the response `headers`
+        kvs.push(("content-type".into(), Value::Str("text/html; charset=utf-8".into())));
+        kvs.push(("content-length".into(), Value::Uint(fx.body.len() as u64)));
     }
     kvs
 }
