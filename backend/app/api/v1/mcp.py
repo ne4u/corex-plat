@@ -98,12 +98,12 @@ from ...schemas.mcp import (
     UserTeamCreate,
     UserTeamResponse,
 )
+from ...services.agent_scopes import parse_policy_expression
 from ...services.mcp_auth0 import sync_auth0_identities
 from ...services.mcp_config import write_config_bundle
 from ...services.mcp_policies import (
     _refreshing_server_ids,
     build_policy_builder_metadata,
-    parse_mcp_expression,
     refresh_server_catalog,
     trigger_background_catalog_refresh,
     validate_mcp_expression,
@@ -138,15 +138,27 @@ def _write_identity_revocation(iid: int, pat_prefix: str | None = None) -> None:
     token. The legacy namespace keeps the historic numeric marker because older
     readers only understand timestamp/presence semantics.
     """
-    import time
+    from ...services.agent_governance import write_identity_revocation
 
     client = get_valkey_client()
     if not client:
         return
-    ts = time.time()
-    rust_marker = _json.dumps({"ts": ts, "pat_prefix": pat_prefix}, separators=(",", ":"))
-    client.set(f"{MCP_GW_REVOCATION_PREFIX}identity:{iid}", rust_marker)
-    client.set(f"{MCP_LEGACY_REVOCATION_PREFIX}identity:{iid}", str(ts))
+    write_identity_revocation(client, iid, pat_prefix)
+
+
+def _apply_governance_fields(
+    db: Session, user: User, obj: McpIdentity, scopes: list[str] | None, held: list[str] | None = None
+) -> None:
+    from ...services.agent_governance import authorize_scope_grants, normalize_scopes, normalize_wba
+
+    try:
+        requested = normalize_scopes(scopes)
+        if not (user.is_admin or user.role == "admin"):
+            requested = authorize_scope_grants(db, obj.team_id, requested, list(held or []))
+        obj.scopes = requested
+        normalize_wba(obj)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 def _session_timestamp(value: Any) -> str:
@@ -229,6 +241,7 @@ def _server_to_response(obj: McpServer) -> McpServerResponse:
         oauth_scopes=obj.oauth_scopes,
         oauth_auth_server_metadata_url=obj.oauth_auth_server_metadata_url,
         oauth_protected_resource_metadata_url=obj.oauth_protected_resource_metadata_url,
+        identity_propagation=obj.identity_propagation or "none",
         created_at=obj.created_at,
         updated_at=obj.updated_at,
     )
@@ -246,6 +259,11 @@ def _identity_to_response(obj: McpIdentity) -> McpIdentityResponse:
         jwt_issuer=obj.jwt_issuer,
         jwt_audience=obj.jwt_audience,
         jwt_jwks_url=obj.jwt_jwks_url,
+        wba_signature_agent=obj.wba_signature_agent,
+        wba_key_thumbprints=obj.wba_key_thumbprints or [],
+        wba_jwks=obj.wba_jwks,
+        scopes=obj.scopes or [],
+        max_delegation_depth=obj.max_delegation_depth or 0,
         enabled=obj.enabled,
         expires_at=obj.expires_at,
         idp_source=obj.idp_source,
@@ -492,6 +510,7 @@ def create_server(
         oauth_auth_status="not_configured" if s.oauth_enabled else None,
         oauth_auth_server_metadata_url=s.oauth_auth_server_metadata_url,
         oauth_protected_resource_metadata_url=s.oauth_protected_resource_metadata_url,
+        identity_propagation=s.identity_propagation,
     )
     db.add(obj)
     db.commit()
@@ -754,12 +773,17 @@ def create_identity(
         jwt_issuer=i.jwt_issuer,
         jwt_audience=i.jwt_audience,
         jwt_jwks_url=i.jwt_jwks_url,
+        wba_signature_agent=i.wba_signature_agent,
+        wba_key_thumbprints=i.wba_key_thumbprints,
+        wba_jwks=i.wba_jwks,
+        max_delegation_depth=i.max_delegation_depth,
         enabled=i.enabled,
         expires_at=i.expires_at,
         idp_source=i.idp_source,
         idp_external_id=i.idp_external_id,
         idp_user_info=i.idp_user_info,
     )
+    _apply_governance_fields(db, user, obj, i.scopes)
     db.add(obj)
     db.commit()
     db.refresh(obj)
@@ -781,16 +805,34 @@ def update_identity(
     if obj.team_id not in team_ids:
         raise HTTPException(status_code=403, detail="Not a member of this team")
     was_enabled = obj.enabled
-    for k, v in i_in.model_dump(exclude_unset=True).items():
+    held = list(obj.scopes or [])
+    updates = i_in.model_dump(exclude_unset=True)
+    if "team_id" in updates and updates["team_id"] is None:
+        updates.pop("team_id")
+    team_changed = "team_id" in updates and updates["team_id"] != obj.team_id
+    if team_changed:
+        if not (user.is_admin or user.role == "admin"):
+            raise HTTPException(status_code=403, detail="Only admins can move an identity to another team")
+        if updates["team_id"] not in team_ids:
+            raise HTTPException(status_code=422, detail="Target team not found")
+        held = []
+    scopes = updates.pop("scopes", None)
+    for k, v in updates.items():
         setattr(obj, k, v)
+    _apply_governance_fields(db, user, obj, scopes if "scopes" in i_in.model_fields_set else held, held)
     db.commit()
     db.refresh(obj)
-    # If identity was disabled, revoke all tokens in Valkey
-    if was_enabled and not obj.enabled:
+    # If identity was disabled or moved to another team, revoke existing tokens in Valkey
+    if (was_enabled and not obj.enabled) or team_changed:
         try:
             _write_identity_revocation(iid, obj.pat_prefix)
         except Exception:
             pass
+    if team_changed:
+        try:
+            write_config_bundle(db)
+        except Exception as e:
+            logger.error("Failed to write MCP config bundle after identity team move: %s", e)
     return _identity_to_response(obj)
 
 
@@ -876,7 +918,7 @@ def create_policy(
     if p.team_id not in team_ids:
         raise HTTPException(status_code=403, detail="Not a member of this team")
     try:
-        expression_ast = parse_mcp_expression(p.expression)
+        expression_ast, _ = parse_policy_expression(p.expression, p.applies_to, p.action)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     max_priority = db.query(McpPolicy).order_by(McpPolicy.priority.desc()).first()
@@ -889,6 +931,7 @@ def create_policy(
         expression=p.expression,
         expression_ast=expression_ast,
         action=p.action,
+        applies_to=p.applies_to,
         log=p.log,
         no_log=p.no_log,
     )
@@ -912,12 +955,17 @@ def update_policy(
     team_ids = get_user_team_ids(db, user)
     if obj.team_id not in team_ids:
         raise HTTPException(status_code=403, detail="Not a member of this team")
-    data = p_in.model_dump(exclude_unset=True)
-    if "expression" in data and data["expression"] is not None:
-        try:
-            data["expression_ast"] = parse_mcp_expression(data["expression"])
-        except ValueError as e:
-            raise HTTPException(status_code=400, detail=str(e))
+    data = {k: v for k, v in p_in.model_dump(exclude_unset=True).items() if v is not None}
+    if "team_id" in data and data["team_id"] != obj.team_id and data["team_id"] not in team_ids:
+        raise HTTPException(status_code=403, detail="Not a member of the target team")
+    try:
+        data["expression_ast"], _ = parse_policy_expression(
+            data.get("expression", obj.expression),
+            data.get("applies_to", obj.applies_to or "mcp"),
+            data.get("action", obj.action or "allow"),
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     for k, v in data.items():
         setattr(obj, k, v)
     db.commit()

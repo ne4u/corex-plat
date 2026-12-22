@@ -25,7 +25,8 @@
     "system": "システム",
     "mcpGateway": "MCPゲートウェイ",
     "riskScoring": "Risk Scoring",
-    "crowdsec": "CrowdSec"
+    "crowdsec": "CrowdSec",
+    "agentGovernance": "エージェントガバナンス"
   },
   "unapplied": {
     "title": "未適用の設定変更",

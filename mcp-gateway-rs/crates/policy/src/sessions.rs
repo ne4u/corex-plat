@@ -45,6 +45,9 @@ pub struct SessionStore {
     max_sessions_per_identity: usize,
     active_count_cache: Arc<parking_lot::Mutex<(f64, usize)>>,
     index_touches: Arc<parking_lot::Mutex<HashMap<String, f64>>>,
+    /// Web Bot Auth nonces seen without Valkey (single-replica dev setups),
+    /// mapped to when they may be forgotten.
+    nonces: Arc<parking_lot::Mutex<HashMap<String, f64>>>,
 }
 
 impl SessionStore {
@@ -59,6 +62,39 @@ impl SessionStore {
             max_sessions_per_identity,
             active_count_cache: Arc::new(parking_lot::Mutex::new((0.0, 0))),
             index_touches: Arc::new(parking_lot::Mutex::new(HashMap::new())),
+            nonces: Arc::new(parking_lot::Mutex::new(HashMap::new())),
+        }
+    }
+
+    /// The shared Valkey client, when configured.
+    pub fn valkey(&self) -> Option<&ValkeyClient> {
+        self.client.as_ref()
+    }
+
+    /// True when a Web Bot Auth nonce was not seen in the replay window.
+    /// Valkey errors count as a replay (fail closed).
+    pub async fn wba_nonce_fresh(&self, thumbprint: &str, nonce: &str, ttl: u64) -> bool {
+        if let Some(c) = &self.client {
+            let mut conn = c.connection();
+            return corex_identity::wba::nonce_fresh(&mut conn, thumbprint, nonce, ttl)
+                .await
+                .unwrap_or_else(|e| {
+                    tracing::warn!("wba nonce check failed: {e}");
+                    false
+                });
+        }
+        let key = corex_identity::wba::nonce_key(thumbprint, nonce);
+        let now = now_secs();
+        let mut seen = self.nonces.lock();
+        if seen.len() > 100_000 {
+            seen.retain(|_, until| *until > now);
+        }
+        match seen.get(&key) {
+            Some(until) if *until > now => false,
+            _ => {
+                seen.insert(key, now + ttl as f64);
+                true
+            }
         }
     }
 
@@ -206,6 +242,7 @@ impl SessionStore {
     /// yields `data: None`, and a Valkey outage falls back to the bounded local
     /// mirror only when the Valkey operation itself errors. An authoritative
     /// Valkey miss is never overridden by the mirror.
+    #[allow(clippy::too_many_arguments)]
     pub async fn fetch_bundle(
         &self,
         session_id: Option<&str>,
@@ -213,6 +250,7 @@ impl SessionStore {
         jti: Option<&str>,
         token_iat: Option<i64>,
         pat_prefix: Option<&str>,
+        chain_ids: &[i64],
         rl: Option<(&str, u64)>,
     ) -> SessionCheck {
         let Some(c) = &self.client else {
@@ -244,6 +282,7 @@ impl SessionStore {
                     jti,
                     token_iat,
                     pat_prefix,
+                    chain_ids,
                 },
                 rl,
             )

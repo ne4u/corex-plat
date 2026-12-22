@@ -22,6 +22,7 @@ use corex_scan::guardrails::{self, CompiledGuardrailRule};
 mod alerting;
 mod discovery;
 mod events;
+mod governance;
 mod metrics;
 mod protocol;
 mod server;
@@ -40,8 +41,11 @@ struct CompiledSecurity {
 /// Invalid rules make the whole bundle unusable rather than partially
 /// disabling enforcement.
 fn compile_security(config: &ConfigBundle) -> Result<CompiledSecurity, String> {
-    let policy_engine =
-        corex_policy::policy::PolicyEngine::load_sorted(&config.policies, &config.security_lists)?;
+    let policy_engine = corex_policy::policy::PolicyEngine::load_with_governance(
+        &config.policies,
+        &config.security_lists,
+        &config.governance,
+    )?;
     let dlp_rules = Arc::new(dlp::compile_rules(&config.dlp_rules)?);
     let guardrail_rules = Arc::new(guardrails::compile_rules(&config.guardrails)?);
 
@@ -158,7 +162,12 @@ async fn main() {
             .with_alerter(alerter.clone()),
         alerter,
         metrics: metrics_registry,
+        wba: Arc::new(corex_identity::wba::WbaVerifier::from_env()),
+        valkey: valkey.clone(),
     };
+    if let Some(c) = state.config() {
+        state.wba.warm(&c.identities);
+    }
 
     let shutdown = Arc::new(tokio::sync::Notify::new());
 
@@ -329,7 +338,8 @@ async fn watch_config(
         state.upstream.clear_clients();
         let config = Arc::new(config);
         *state.config.write() = Some(config.clone());
+        state.wba.warm(&config.identities);
         state.stdio.reconcile(&config.servers).await;
-        tracing::info!("Config hot-reload committed");
+        tracing::info!(governance = %config.governance.version, "Config hot-reload committed");
     }
 }

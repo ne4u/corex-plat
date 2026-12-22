@@ -64,6 +64,11 @@ pub struct ConfigBundle {
     #[serde(default)]
     pub security_lists: SecurityListsConfig,
 
+    /// Unified agent governance (scopes, delegation, approvals, budgets),
+    /// the same section the policy agent receives.
+    #[serde(default)]
+    pub governance: GovernanceConfig,
+
     /// HMAC signature (removed after verification).
     #[serde(default, rename = "_sig")]
     pub sig: Option<String>,
@@ -135,6 +140,10 @@ pub struct ServerConfig {
     /// Discovery: expose this server's tools directly in meta-tools mode.
     #[serde(default)]
     pub expose: Option<bool>,
+    /// Caller identity forwarded upstream: "none" (default) |
+    /// "signed_assertion" (short-lived HS256 `X-Corex-Principal`).
+    #[serde(default)]
+    pub identity_propagation: Option<String>,
     // OAuth fields are carried for completeness but the gateway does not broker.
     #[serde(default)]
     pub oauth_enabled: bool,
@@ -198,57 +207,15 @@ impl std::fmt::Debug for ServerConfig {
     }
 }
 
-impl std::fmt::Debug for IdentityConfig {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("IdentityConfig")
-            .field("id", &self.id)
-            .field("team_id", &self.team_id)
-            .field("name", &self.name)
-            .field("subject", &self.subject)
-            .field("kind", &self.kind)
-            .field("pat_hash", &self.pat_hash.as_ref().map(|_| "<redacted>"))
-            .field("enabled", &self.enabled)
-            .finish()
-    }
-}
-
 impl ServerConfig {
     pub fn is_stdio(&self) -> bool {
         self.transport_type == "stdio"
     }
 }
 
-#[derive(Clone, Default, Serialize, Deserialize)]
-pub struct IdentityConfig {
-    pub id: i64,
-    pub team_id: i64,
-    pub name: String,
-    #[serde(default)]
-    pub description: Option<String>,
-    pub subject: String,
-    /// "pat" | "jwt"
-    pub kind: String,
-    #[serde(default)]
-    pub pat_hash: Option<String>,
-    #[serde(default)]
-    pub pat_prefix: Option<String>,
-    #[serde(default)]
-    pub jwt_issuer: Option<String>,
-    #[serde(default)]
-    pub jwt_audience: Option<String>,
-    #[serde(default)]
-    pub jwt_jwks_url: Option<String>,
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-    #[serde(default)]
-    pub expires_at: Option<String>,
-    #[serde(default)]
-    pub idp_source: Option<String>,
-    #[serde(default)]
-    pub idp_external_id: Option<String>,
-    #[serde(default)]
-    pub idp_user_info: Option<Value>,
-}
+pub use corex_identity::GovernanceConfig;
+/// Agent identity: the record shared with the policy agent.
+pub use corex_identity::IdentityRecord as IdentityConfig;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TeamConfig {
@@ -286,12 +253,19 @@ pub struct PolicyConfig {
     pub expression: String,
     #[serde(default)]
     pub expression_ast: Option<Value>,
-    /// "allow" | "deny" | "skip_dlp" | "skip_ratelimit"
+    /// "allow" | "deny" | "require_approval" | "skip_dlp" | "skip_ratelimit"
     pub action: String,
+    /// "mcp" | "both" (team policies shared with the HTTP plane)
+    #[serde(default = "default_applies_to")]
+    pub applies_to: String,
     #[serde(default = "default_true")]
     pub log: bool,
     #[serde(default)]
     pub no_log: bool,
+}
+
+fn default_applies_to() -> String {
+    "mcp".into()
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

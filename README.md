@@ -48,6 +48,7 @@ agent for WAF/rate limiting/bans, Valkey, CAPTCHA) via Docker Compose.
 - **Users & auth** — JWT sessions, TOTP two-factor, per-user preferences
 - **Theming & i18n** — built-in and custom themes; English, Arabic, German, Spanish, and French translations
 - **MCP** — a built-in MCP server for managing coreX with AI agents, plus an optional multi-tenant MCP gateway with team-based access control, DLP/guardrails, and skill versioning
+- **Agent governance** — one agent identity (PAT, OIDC JWT, or Web Bot Auth) and one policy across both HTTP APIs and MCP tools: per-endpoint and per-tool scopes, delegation chains via RFC 8693 token exchange, human approval for destructive calls, token/cost budgets, and a unified audit trail linked by `traceparent` (see the [agent developer guide](docs/agent-governance.md))
 
 ## Quick Start (Docker Compose)
 

@@ -18,7 +18,7 @@ from ..core.config import get_settings
 from ..core.database import SessionLocal
 from ..core.valkey_client import cache
 from ..models.mcp import McpEvent
-from . import tail_state
+from . import agent_events, tail_state
 
 logger = logging.getLogger(__name__)
 
@@ -64,12 +64,19 @@ def _ingest_file(path: str, offset: int, db: Session) -> tuple[int, int]:
     if current_size < offset:
         logger.warning("MCP events file %s shrank below sampler offset %d; resuming at 0", path, offset)
         offset = 0
+    governed: bool | None = None
     with open(path, encoding="utf-8", errors="replace") as f:
         f.seek(offset)
         for line in f:
             parsed = _parse_event_line(line)
             if not parsed:
                 continue
+            if parsed.get("decision"):
+                if governed is None:
+                    governed = agent_events.governance_enabled(db)
+                gov = agent_events.from_mcp_event(parsed) if governed else None
+                if gov is not None:
+                    db.add(gov)
 
             ts_str = parsed.get("ts")
             try:
@@ -149,6 +156,7 @@ def prune_mcp_metrics(db: Session) -> int:
     """Delete McpEvent rows older than retention period."""
     cutoff = (datetime.now(UTC) - timedelta(days=settings.MCP_METRICS_RETENTION_DAYS)).replace(tzinfo=None)
     result = db.query(McpEvent).filter(McpEvent.captured_at < cutoff).delete()
+    agent_events.prune(db)
     db.commit()
     return result
 

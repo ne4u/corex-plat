@@ -78,6 +78,7 @@ class McpServerBase(BaseModel):
     oauth_scopes: str | None = None
     oauth_auth_server_metadata_url: str | None = None
     oauth_protected_resource_metadata_url: str | None = None
+    identity_propagation: str = Field(default="none", pattern="^(none|signed_assertion)$")
 
 
 class McpServerCreate(McpServerBase):
@@ -120,6 +121,7 @@ class McpServerResponse(BaseModel):
     oauth_scopes: str | None = None
     oauth_auth_server_metadata_url: str | None = None
     oauth_protected_resource_metadata_url: str | None = None
+    identity_propagation: str = "none"
     created_at: datetime
     updated_at: datetime
     model_config = ConfigDict(from_attributes=True)
@@ -160,10 +162,15 @@ class McpIdentityBase(BaseModel):
     name: str
     description: str | None = None
     subject: str | None = None
-    kind: str = Field(default="pat", pattern="^(pat|jwt)$")
+    kind: str = Field(default="pat", pattern="^(pat|jwt|wba)$")
     jwt_issuer: str | None = None
     jwt_audience: str | None = None
     jwt_jwks_url: str | None = None
+    wba_signature_agent: str | None = None
+    wba_key_thumbprints: list[str] | None = None
+    wba_jwks: dict[str, Any] | None = None
+    scopes: list[str] | None = None
+    max_delegation_depth: int = Field(default=0, ge=0, le=8)
     enabled: bool = True
     expires_at: datetime | None = None
     idp_source: str = Field(default="manual", pattern="^(manual|auth0)$")
@@ -189,6 +196,11 @@ class McpIdentityResponse(BaseModel):
     jwt_issuer: str | None = None
     jwt_audience: str | None = None
     jwt_jwks_url: str | None = None
+    wba_signature_agent: str | None = None
+    wba_key_thumbprints: list[str] = []
+    wba_jwks: dict[str, Any] | None = None
+    scopes: list[str] = []
+    max_delegation_depth: int = 0
     enabled: bool
     expires_at: datetime | None = None
     idp_source: str
@@ -232,7 +244,8 @@ class McpPolicyBase(BaseModel):
     name: str
     enabled: bool = True
     expression: str
-    action: str = Field(default="allow", pattern="^(allow|deny|skip_dlp|skip_ratelimit)$")
+    action: str = Field(default="allow", pattern="^(allow|deny|require_approval|skip_dlp|skip_ratelimit)$")
+    applies_to: str = Field(default="mcp", pattern="^(mcp|both)$")
     log: bool = True
     no_log: bool = False
 
@@ -253,6 +266,7 @@ class McpPolicyResponse(BaseModel):
     expression: str
     expression_ast: dict[str, Any] | None = None
     action: str
+    applies_to: str = "mcp"
     log: bool
     no_log: bool
     created_at: datetime

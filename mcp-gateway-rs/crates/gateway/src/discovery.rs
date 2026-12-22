@@ -251,6 +251,7 @@ mod tests {
             source_package_name: None,
             installed_version: None,
             expose,
+            identity_propagation: None,
             oauth_enabled: false,
             oauth_client_id: None,
             oauth_client_secret: None,

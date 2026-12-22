@@ -6,7 +6,7 @@ import {
   Activity, ArrowLeftRight, Clock, AlignJustify, LogOut,
   Menu, X, ClipboardList, Settings as SettingsIcon, AlertTriangle,
   SlidersHorizontal, ListChecks, ScanEye, Database, Wand2,
-  Bot, Search, BrickWallShield, Logs, Network, Gauge, ShieldAlert, BadgeCheck, Cable
+  Bot, Search, BrickWallShield, Logs, Network, Gauge, ShieldAlert, BadgeCheck, Cable, UserCog
 } from 'lucide-react'
 import { logout as logoutApi, getConfigStatus, getConfigDiff, applyConfig, revertConfig, getTask, settings as settingsApi, auth } from '../services/api'
 import { useNotifications } from '../contexts/NotificationContext'
@@ -74,6 +74,7 @@ const navGroups: NavGroup[] = [
     labelKey: 'nav:groups.aiGateway',
     items: [
       { to: '/mcp-gateway', icon: Cable, labelKey: 'nav:items.mcpGateway', featureFlag: 'mcp_gateway_enabled' },
+      { to: '/agent-governance', icon: UserCog, labelKey: 'nav:items.agentGovernance', featureFlag: 'agent_governance_enabled' },
     ],
   },
   {
@@ -157,7 +158,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     // Fetch feature flags that gate nav entry visibility.
     const fetchFlags = () => {
-      const flags = ['resp_transform_enabled', 'api_armor_enabled', 'mcp_gateway_enabled', 'crowdsec_feature_enabled']
+      const flags = ['resp_transform_enabled', 'api_armor_enabled', 'mcp_gateway_enabled', 'agent_governance_enabled', 'crowdsec_feature_enabled']
       Promise.all(
         flags.map((key) =>
           settingsApi.get(key)

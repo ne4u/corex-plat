@@ -557,6 +557,9 @@ EXCLUDED_TABLES: set[str] = {
     # (encrypted with an instance-local key; re-enter keys on the target)
     "ai_confirm_uses",
     "ai_credentials",
+    # Agent governance: audit trail and in-flight human approvals
+    "agent_events",
+    "approval_requests",
 }
 
 # Configuration the provider cannot express yet. Listed explicitly (instead of
@@ -570,6 +573,9 @@ AWAITING_PROVIDER_SUPPORT_TABLES: dict[str, str] = {
     "page_protect_exclusions": "Page Protect: script exclusions",
     "page_protect_domain_rules": "Page Protect: domain trust rules",
     "api_schemas": "API Armor: manual/learned API schemas (no corex_api_armor_api_schema resource)",
+    "agent_scopes": "Agent governance: scope catalog",
+    "scope_bindings": "Agent governance: scope bindings",
+    "agent_budgets": "Agent governance: principal budgets",
 }
 AWAITING_PROVIDER_SUPPORT_COLUMNS: dict[str, set[str]] = {
     "certificate": {"extra_domains"},
@@ -620,6 +626,15 @@ AWAITING_PROVIDER_SUPPORT_COLUMNS: dict[str, set[str]] = {
     "security_rule": {"challenge_mode"},
     "waf_rule": {"priority"},
     "waf_exception": {"priority"},
+    "mcp_identity": {
+        "max_delegation_depth",
+        "scopes",
+        "wba_jwks",
+        "wba_key_thumbprints",
+        "wba_signature_agent",
+    },
+    "mcp_policy": {"applies_to"},
+    "mcp_server": {"identity_propagation"},
 }
 # Columns the schema filter drops on purpose (runtime state, or config with
 # no provider resource by design). Kept separate from the list above so it is

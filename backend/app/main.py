@@ -59,6 +59,9 @@ def _start_leader_services() -> None:
     start_cache_metrics_sampler()
     start_mcp_sampler()
     start_mcp_catalog_sync()
+    from .services.agent_approvals import start_approval_sync
+
+    start_approval_sync()
     if getattr(_settings, "WAF_ENABLED", True):
         start_waf_sampler()
     start_task_worker()
@@ -321,6 +324,11 @@ app.add_middleware(
 
 app.include_router(api_router, prefix="/api/v1")
 app.include_router(build_v1_router(), prefix="/api/v1")
+
+
+from .api.v1.agents import issuer_jwks  # noqa: E402
+
+app.add_api_route("/.well-known/jwks.json", issuer_jwks, methods=["GET"], include_in_schema=False)
 
 # Serve static frontend build if available
 _project_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

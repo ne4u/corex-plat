@@ -1,6 +1,11 @@
 from . import *  # noqa: F401,F403
 
 __all__ = [
+    "AgentBudget",
+    "AgentEvent",
+    "AgentIdentity",
+    "AgentPolicy",
+    "AgentScope",
     "AiConfirmUse",
     "AiCredential",
     "ApiAnomaly",
@@ -8,6 +13,7 @@ __all__ = [
     "ApiKeyListEntry",
     "ApiProfile",
     "ApiSchema",
+    "ApprovalRequest",
     "AsnList",
     "AsnListEntry",
     "AuditEvent",
@@ -62,6 +68,7 @@ __all__ = [
     "Rewrite",
     "RiskRule",
     "RiskRuleset",
+    "ScopeBinding",
     "SecurityRule",
     "Server",
     "Setting",

@@ -61,6 +61,9 @@ pub struct RuleCtx<'a> {
     /// Verified-bot claim + verification result; `None` when the request
     /// claimed no enabled bot.
     pub bot: Option<&'a crate::modules::verified_bots::BotOutcome>,
+    /// Agent-governance fields (`principal.*`, `target.*`, `budget.*`);
+    /// `None` outside governed targets (fields read as unset).
+    pub gov: Option<&'a crate::modules::governance::GovFields>,
 }
 
 /// Resolved field value — typed to match the Python evaluator's
@@ -774,6 +777,11 @@ fn eval_compiled_leaf(leaf: &CompiledLeaf, req: &Request, ctx: &RuleCtx<'_>, res
                     return matches!(op, CompareOp::Ne | CompareOp::NotRegex) != *negated
                 }
             };
+            if let (CompareOp::Contains, CompareExpected::Str(e), true) =
+                (op, expected, corex_identity::principal::is_list_field(field))
+            {
+                return actual.as_str().split_whitespace().any(|t| t == e) != *negated;
+            }
             let result = compare_compiled(&actual, *op, expected);
             match result {
                 Some(r) => r != *negated,
@@ -789,7 +797,11 @@ fn eval_compiled_leaf(leaf: &CompiledLeaf, req: &Request, ctx: &RuleCtx<'_>, res
                 Some(v) => v.as_str(),
                 None => return *negated,
             };
-            let hit = values.contains(&actual);
+            let hit = if corex_identity::principal::is_list_field(field) {
+                actual.split_whitespace().any(|t| values.iter().any(|v| v == t))
+            } else {
+                values.contains(&actual)
+            };
             hit != *negated
         }
         CompiledLeaf::InList {
@@ -891,6 +903,13 @@ fn eval_leaf(node: &Json, req: &Request, ctx: &RuleCtx<'_>, response: bool) -> b
             };
             let op = node.get("op").and_then(Json::as_str).unwrap_or("");
             let expected = node.get("value").cloned().unwrap_or(Json::Null);
+            if let (true, "contains", Some(e)) = (
+                corex_identity::principal::is_list_field(field),
+                op,
+                expected.as_str(),
+            ) {
+                return actual.as_str().split_whitespace().any(|t| t == e) != neg;
+            }
             let result = compare(&actual, op, &expected);
             match result {
                 Some(r) => r != neg,
@@ -903,10 +922,19 @@ fn eval_leaf(node: &Json, req: &Request, ctx: &RuleCtx<'_>, response: bool) -> b
                 Some(v) => v.as_str(),
                 None => return neg,
             };
+            let list = corex_identity::principal::is_list_field(field);
             let hit = node
                 .get("values")
                 .and_then(Json::as_array)
-                .is_some_and(|vs| vs.iter().any(|v| json_eq(&actual, v)));
+                .is_some_and(|vs| {
+                    vs.iter().any(|v| {
+                        if list {
+                            actual.split_whitespace().any(|t| json_eq(t, v))
+                        } else {
+                            json_eq(&actual, v)
+                        }
+                    })
+                });
             hit != neg
         }
 
@@ -1186,9 +1214,24 @@ fn resolve(field: &str, req: &Request, ctx: &RuleCtx<'_>, response: bool) -> Opt
         "bot.category" => Some(Val::S(
             ctx.bot.map(|b| b.category.clone()).unwrap_or_default(),
         )),
+        "bot.key_id" => Some(Val::S(
+            ctx.bot.and_then(|b| b.key_id.clone()).unwrap_or_default(),
+        )),
         "bot.verification_method" => Some(Val::S(
             ctx.bot.map(|b| b.method_str().to_string()).unwrap_or_default(),
         )),
+
+        _ if field.starts_with("principal.")
+            || field.starts_with("target.")
+            || field.starts_with("budget.") =>
+        {
+            let v = ctx.gov?.get(field)?;
+            if crate::modules::governance::integer_field(field) {
+                v.parse().ok().map(Val::I)
+            } else {
+                Some(Val::S(v.to_string()))
+            }
+        }
 
         // risk.<slug>.<what> + default aliases — populated by the risk
         // stage between armor and rules (missing → unset-var semantics).
@@ -1567,10 +1610,40 @@ mod tests {
         PreparedAst(compile_ast_complete(node).ast).eval(req, ctx, response)
     }
 
+    /// Shared parity fixture with `shared/expression_core.py` and the MCP
+    /// gateway's evaluator (`crates/corex-identity/tests/fixtures`).
+    #[test]
+    fn governance_expression_fixtures() {
+        use crate::modules::governance::GovFields;
+
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../crates/corex-identity/tests/fixtures/expr_governance.json");
+        let doc: Json = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let (lists, geo) = ctx();
+        let r = req(&[], &[]);
+        let mut ran = 0;
+        for case in doc["cases"].as_array().unwrap() {
+            let planes = case.get("planes").and_then(Json::as_array);
+            if planes.is_some_and(|p| !p.iter().any(|v| v == "http")) {
+                continue;
+            }
+            let name = case["name"].as_str().unwrap();
+            let fields = doc["contexts"][case["context"].as_str().unwrap()].as_object().unwrap();
+            let gov = GovFields::from_pairs(fields.iter().map(|(k, v)| {
+                (k.clone(), v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()))
+            }));
+            let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None, bot: None, gov: Some(&gov) };
+            let want = case["expect"].as_bool().unwrap();
+            assert_eq!(eval_prepared(&case["ast"], &r, &c, false), want, "compiled: {name}");
+            assert_eq!(eval(&case["ast"], &r, &c, false), want, "interpreted: {name}");
+            ran += 1;
+        }
+        assert!(ran >= 30, "only {ran} http cases ran");
+    }
+
     #[test]
     fn compare_ops() {
         let (lists, geo) = ctx();
-        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None, bot: None };
+        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None, bot: None, gov: None };
         let r = req(
             &[
                 ("method", Value::Str("POST".into())),
@@ -1593,7 +1666,7 @@ mod tests {
     #[test]
     fn missing_field_negation_semantics() {
         let (lists, geo) = ctx();
-        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None, bot: None };
+        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None, bot: None, gov: None };
         let r = req(&[], &[]);
         let t = |node| eval_prepared(&node, &r, &c, false);
         // Python evaluate_leaf: missing field + `!=` → true, `=` → false.
@@ -1616,7 +1689,7 @@ mod tests {
         let golden: Json =
             serde_json::from_str(include_str!("../../../shared/pseudo-order-golden.json")).unwrap();
         let (lists, geo) = ctx();
-        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None, bot: None };
+        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None, bot: None, gov: None };
         let rules = golden["rules"].as_object().unwrap();
         for case in golden["cases"].as_array().unwrap() {
             let mut fields = Vec::new();
@@ -1643,7 +1716,7 @@ mod tests {
     #[test]
     fn xngin_fingerprint_fields_read_notify_keys() {
         let (lists, geo) = ctx();
-        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None, bot: None };
+        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None, bot: None, gov: None };
         let r = req(
             &[
                 ("ja4h", Value::Str("ge11cn04enus_abc".into())),
@@ -1664,7 +1737,7 @@ mod tests {
     #[test]
     fn bool_and_int_expected() {
         let (lists, geo) = ctx();
-        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None, bot: None };
+        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None, bot: None, gov: None };
         let r = req(&[
             ("scheme", Value::Str("https".into())),
             ("tls", Value::Bool(true)),
@@ -1679,7 +1752,7 @@ mod tests {
     #[test]
     fn composite_nodes() {
         let (lists, geo) = ctx();
-        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None, bot: None };
+        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None, bot: None, gov: None };
         let r = req(&[("method", Value::Str("GET".into()))], &[]);
         let t = |node| eval_prepared(&node, &r, &c, false);
         assert!(t(json!({"type":"and","children":[
@@ -1714,7 +1787,7 @@ mod tests {
         .unwrap();
         let lists = Lists::load(&bundle);
         let geo = GeoIp::load(&Default::default());
-        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None, bot: None };
+        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None, bot: None, gov: None };
         let r = req(
             &[
                 ("ja4", Value::Str("t13d190900_9dc949149365_97f8aa674fd9".into())),
@@ -1745,7 +1818,7 @@ mod tests {
     #[test]
     fn in_net_and_src() {
         let (lists, geo) = ctx();
-        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None, bot: None };
+        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None, bot: None, gov: None };
         let r = req(&[("src-ip", Value::Ipv4(Ipv4Addr::new(10, 1, 2, 3)))], &[]);
         let t = |node| eval_prepared(&node, &r, &c, false);
         assert!(t(json!({"type":"compare","field":"ip.src","op":"in_net","value":"10.0.0.0/8"})));
@@ -1758,10 +1831,10 @@ mod tests {
         use crate::modules::verified_bots::{BotOutcome, VerifyMethod};
         let (lists, geo) = ctx();
         let r = req(&[], &[]);
-        let none = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None, bot: None };
+        let none = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None, bot: None, gov: None };
         assert!(!eval_prepared(&json!({"type":"bool_field","field":"bot.matched"}), &r, &none, false));
         assert!(!eval_prepared(&json!({"type":"bool_field","field":"bot.verified"}), &r, &none, false));
-        let spoof = BotOutcome { slug: "googlebot".into(), name: "Googlebot".into(), category: "search".into(), method: None, pending: false };
+        let spoof = BotOutcome { slug: "googlebot".into(), name: "Googlebot".into(), category: "search".into(), method: None, pending: false, key_id: None, signature_agent: None };
         let c = RuleCtx { bot: Some(&spoof), ..none };
         let failed = json!({"type":"and","children":[
             {"type":"bool_field","field":"bot.matched"},
@@ -1783,7 +1856,7 @@ mod tests {
     #[test]
     fn rule_first_match_and_scope() {
         let (lists, geo) = ctx();
-        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None, bot: None };
+        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None, bot: None, gov: None };
         let r = req(&[("method", Value::Str("POST".into()))], &[]);
         let rules = vec![
             SecurityRuleCfg {
@@ -1837,6 +1910,7 @@ mod tests {
             beacon_trusted: false,
             crowdsec: None,
             bot: None,
+            gov: None,
         };
 
         // Case-insensitive header lookup
@@ -1895,6 +1969,7 @@ mod tests {
             beacon_trusted: false,
             crowdsec: None,
             bot: None,
+            gov: None,
         };
         let r = req(
             &[
@@ -1944,6 +2019,7 @@ mod tests {
             beacon_trusted: false,
             crowdsec: None,
             bot: None,
+            gov: None,
         };
         let r = req(&[("method", Value::Str("GET".into()))], &[]);
         for node in [

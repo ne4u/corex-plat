@@ -71,6 +71,8 @@ class McpServer(Base):
     oauth_token_expires_at = Column(DateTime, nullable=True)
     oauth_auth_server_metadata_url = Column(String, nullable=True)
     oauth_protected_resource_metadata_url = Column(String, nullable=True)
+    # Caller identity sent upstream: none | signed_assertion (X-Corex-Principal)
+    identity_propagation = Column(String, nullable=True)
     created_at = Column(DateTime, default=utcnow)
     updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
 
@@ -93,20 +95,29 @@ class McpServerReplica(Base):
     server = relationship("McpServer", back_populates="replicas")
 
 
-class McpIdentity(Base):
-    __tablename__ = "mcp_identities"
+class AgentIdentity(Base):
+    """One agent identity for both data planes (MCP gateway and HTTP APIs)."""
+
+    __tablename__ = "agent_identities"
 
     id = Column(Integer, primary_key=True, index=True)
     team_id = Column(Integer, ForeignKey("teams.id", ondelete="CASCADE"), nullable=False, index=True)
     name = Column(String, nullable=False)
     description = Column(Text, nullable=True)
     subject = Column(String, nullable=True)  # JWT sub or PAT label
-    kind = Column(String, default="pat")  # pat | jwt
+    kind = Column(String, default="pat")  # pat | jwt | wba
     pat_hash = Column(String, nullable=True)  # bcrypt/argon2 hash
     pat_prefix = Column(String, nullable=True)  # first 8 chars for UI
     jwt_issuer = Column(String, nullable=True)
     jwt_audience = Column(String, nullable=True)
     jwt_jwks_url = Column(String, nullable=True)
+    # Web Bot Auth: signing keys come from this origin's key directory or
+    # from the inline JWK Set; the signature keyid must be an allowed thumbprint.
+    wba_signature_agent = Column(String, nullable=True)
+    wba_key_thumbprints = Column(JSON, nullable=True)
+    wba_jwks = Column(JSON, nullable=True)
+    scopes = Column(JSON, nullable=True)  # granted scopes, e.g. ["billing:read", "jira:*"]
+    max_delegation_depth = Column(Integer, default=0)
     enabled = Column(Boolean, default=True)
     expires_at = Column(DateTime, nullable=True)
     # IdP integration
@@ -118,22 +129,32 @@ class McpIdentity(Base):
     team = relationship("Team")
 
 
-class McpPolicy(Base):
-    __tablename__ = "mcp_policies"
+McpIdentity = AgentIdentity
+
+
+class AgentPolicy(Base):
+    """First-match-wins governance policy evaluated by the MCP gateway, the
+    HTTP policy agent, or both (``applies_to``)."""
+
+    __tablename__ = "agent_policies"
 
     id = Column(Integer, primary_key=True, index=True)
-    team_id = Column(Integer, ForeignKey("teams.id", ondelete="CASCADE"), nullable=False, index=True)
+    team_id = Column(Integer, ForeignKey("teams.id", ondelete="CASCADE"), nullable=True, index=True)
     name = Column(String, unique=True, nullable=False)
     enabled = Column(Boolean, default=True)
     priority = Column(Integer, default=0)
     expression = Column(Text, nullable=False)
     expression_ast = Column(JSON, nullable=True)
-    action = Column(String, default="allow")  # allow | deny | skip_dlp | skip_ratelimit
+    action = Column(String, default="allow")  # allow | deny | require_approval | skip_dlp | skip_ratelimit
+    applies_to = Column(String, default="mcp")  # mcp | http | both
     log = Column(Boolean, default=True)
     no_log = Column(Boolean, default=False)
     created_at = Column(DateTime, default=utcnow)
     updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
     team = relationship("Team")
+
+
+McpPolicy = AgentPolicy
 
 
 class McpDlpRule(Base):
@@ -264,7 +285,9 @@ __all__ = [
     "UserTeam",
     "McpServer",
     "McpServerReplica",
+    "AgentIdentity",
     "McpIdentity",
+    "AgentPolicy",
     "McpPolicy",
     "McpDlpRule",
     "McpSkill",

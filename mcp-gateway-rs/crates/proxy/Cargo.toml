@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+corex-identity = { workspace = true }
 corex-core = { workspace = true }
 corex-policy = { workspace = true }
 tokio = { workspace = true }

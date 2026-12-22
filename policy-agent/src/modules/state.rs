@@ -462,6 +462,37 @@ impl ValkeyClient {
         self.fallback_ops.fetch_add(1, Ordering::Relaxed);
     }
 
+    /// A live connection for callers that drive their own scripts (the
+    /// shared governance helpers take any `ConnectionLike`). Responses
+    /// are bounded by the configured command timeout.
+    pub async fn connection(&self) -> Option<MultiplexedConnection> {
+        if self.circuit_open() {
+            return None;
+        }
+        match self.connect().await {
+            Ok(c) => Some(c),
+            Err(e) => {
+                self.mark_failure(e);
+                None
+            }
+        }
+    }
+
+    /// Record the outcome of a call made on a [`connection`](Self::connection).
+    pub async fn note<T>(&self, r: redis::RedisResult<T>) -> Option<T> {
+        match r {
+            Ok(v) => {
+                self.mark_success();
+                Some(v)
+            }
+            Err(e) => {
+                self.mark_failure(&e);
+                self.reset_connection().await;
+                None
+            }
+        }
+    }
+
     pub async fn command<T>(&self, cmd: &redis::Cmd) -> Option<T>
     where
         T: redis::FromRedisValue,

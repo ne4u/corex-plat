@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Fingerprint, FileText, HardDrive, Wand2, ShieldCheck, ShieldAlert, Network } from 'lucide-react'
-import { settings, apiArmor, securityLists, getConfigStatus } from '../services/api'
+import { Fingerprint, FileText, HardDrive, Wand2, ShieldCheck, ShieldAlert, Network, UserCog } from 'lucide-react'
+import { settings, apiArmor, securityLists, getConfigStatus, agents, getErrorDetail } from '../services/api'
 
 // Fetch config status immediately and pass the result to Layout via event
 // detail so the apply banner appears without waiting for the 10s poll.
@@ -15,6 +15,49 @@ async function notifyConfigChanged() {
     unapplied = true
   }
   window.dispatchEvent(new CustomEvent('config-status-changed', { detail: { unapplied } }))
+}
+
+// `agent_governance_enabled` is also the engines' enforcement switch, so it goes
+// through the governance settings API (bundle push + issuer key bootstrap).
+function AgentGovernanceToggle() {
+  const { t } = useTranslation(['pages', 'common'])
+  const [enabled, setEnabled] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null)
+
+  useEffect(() => {
+    agents.settings.get().then((r) => setEnabled(!!r.data.enabled)).catch(() => setEnabled(false))
+  }, [])
+
+  const save = async () => {
+    setSaving(true)
+    setMessage(null)
+    try {
+      await agents.settings.update({ enabled })
+      setMessage({ ok: true, text: enabled ? t('pages:featureFlags.agentGovernance.enabledMsg') : t('pages:featureFlags.agentGovernance.disabledMsg') })
+      void notifyConfigChanged()
+      window.dispatchEvent(new Event('feature-flags-changed'))
+    } catch (err) {
+      setMessage({ ok: false, text: getErrorDetail(err, t('pages:featureFlags.agentGovernance.saveFailed')) })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
+      <h2 className="text-lg font-semibold flex items-center gap-2"><UserCog className="h-5 w-5 text-primary" /> {t('pages:featureFlags.agentGovernance.title')}</h2>
+      <p className="text-sm text-muted-foreground">{t('pages:featureFlags.agentGovernance.description')}</p>
+      <label className="flex items-center gap-2">
+        <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
+        <span className="text-sm">{t('pages:featureFlags.agentGovernance.enable')}</span>
+      </label>
+      <button className="btn-primary" onClick={save} disabled={saving}>
+        {saving ? t('common:actions.saving') : t('pages:featureFlags.agentGovernance.save')}
+      </button>
+      {message && <p className={`text-sm ${message.ok ? 'text-green-400' : 'text-red-400'}`}>{message.text}</p>}
+    </div>
+  )
 }
 
 const FINGERPRINT_TOGGLES = ['ja4h', 'ja4t', 'h2fp'] as const
@@ -591,6 +634,8 @@ export default function FeatureFlags() {
           </p>
         )}
       </div>
+
+      <AgentGovernanceToggle />
 
       <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-4">
         <h2 className="text-lg font-semibold flex items-center gap-2"><ShieldCheck className="h-5 w-5 text-primary" /> {t('pages:globalOptions.apiArmor.title')}</h2>

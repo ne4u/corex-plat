@@ -908,6 +908,55 @@ export const apiArmor = {
   },
 }
 
+export const agents = {
+  settings: {
+    get: () => api.get('/agents/settings'),
+    update: (data: Record<string, unknown>) => api.put('/agents/settings', data),
+  },
+  issuer: {
+    get: () => api.get('/agents/issuer'),
+    rotate: () => api.post('/agents/issuer/rotate'),
+  },
+  scopes: {
+    list: (params?: Record<string, unknown>) => api.get('/agents/scopes', { params }),
+    create: (data: Record<string, unknown>) => api.post('/agents/scopes', data),
+    update: (id: number, data: Record<string, unknown>) => api.put(`/agents/scopes/${id}`, data),
+    delete: (id: number) => api.delete(`/agents/scopes/${id}`),
+  },
+  bindings: {
+    list: (params?: Record<string, unknown>) => api.get('/agents/bindings', { params }),
+    create: (data: Record<string, unknown>) => api.post('/agents/bindings', data),
+    update: (id: number, data: Record<string, unknown>) => api.put(`/agents/bindings/${id}`, data),
+    delete: (id: number) => api.delete(`/agents/bindings/${id}`),
+    suggestions: (params: { openapi_spec_id?: number; mcp_server_id?: number }) =>
+      api.get('/agents/bindings/suggestions', { params }),
+    import: (data: Record<string, unknown>) => api.post('/agents/bindings/import', data),
+  },
+  policies: {
+    list: (params?: Record<string, unknown>) => api.get('/agents/policies', { params }),
+    create: (data: Record<string, unknown>) => api.post('/agents/policies', data),
+    update: (id: number, data: Record<string, unknown>) => api.put(`/agents/policies/${id}`, data),
+    delete: (id: number) => api.delete(`/agents/policies/${id}`),
+    validate: (data: Record<string, unknown>) => api.post('/agents/policies/validate', data),
+  },
+  approvals: {
+    list: (params?: { status?: string; limit?: number }) => api.get('/agents/approvals', { params }),
+    get: (id: string) => api.get(`/agents/approvals/${id}`),
+    approve: (id: string, note?: string) => api.post(`/agents/approvals/${id}/approve`, { note: note || null }),
+    deny: (id: string, note?: string) => api.post(`/agents/approvals/${id}/deny`, { note: note || null }),
+  },
+  budgets: {
+    list: () => api.get('/agents/budgets'),
+    create: (data: Record<string, unknown>) => api.post('/agents/budgets', data),
+    update: (id: number, data: Record<string, unknown>) => api.put(`/agents/budgets/${id}`, data),
+    delete: (id: number) => api.delete(`/agents/budgets/${id}`),
+    usage: () => api.get('/agents/budgets/usage'),
+  },
+  events: {
+    list: (params?: Record<string, unknown>) => api.get('/agents/events', { params }),
+  },
+}
+
 export const mcp = {
   teams: {
     list: () => api.get('/mcp/teams'),

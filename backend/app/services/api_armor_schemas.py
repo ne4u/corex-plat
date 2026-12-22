@@ -221,6 +221,96 @@ def resolve_nested_refs(
     return schema
 
 
+_HTTP_METHODS = ("get", "post", "put", "patch", "delete", "head", "options")
+_READ_METHODS = {"GET", "HEAD", "OPTIONS"}
+
+
+def _requirement_scopes(requirement: Any, schemes: dict) -> list[str]:
+    """OAuth2/OIDC scopes named by one security requirement object.
+
+    Schemes without scopes (apiKey, http bearer) contribute nothing; the caller
+    derives a resource scope for those.
+    """
+    out: list[str] = []
+    if not isinstance(requirement, dict):
+        return out
+    for name, scopes in requirement.items():
+        kind = (schemes.get(name) or {}).get("type") if isinstance(schemes.get(name), dict) else None
+        if kind not in (None, "oauth2", "openIdConnect"):
+            continue
+        for s in scopes if isinstance(scopes, list) else []:
+            if isinstance(s, str) and s.strip() and s.strip() not in out:
+                out.append(s.strip())
+    return out
+
+
+def _resource_name(path: str, operation: dict) -> str:
+    tags = operation.get("tags")
+    if isinstance(tags, list) and tags and isinstance(tags[0], str) and tags[0].strip():
+        raw = tags[0]
+    else:
+        segments = [s for s in path.split("/") if s and not s.startswith("{") and not re.fullmatch(r"v\d+", s)]
+        raw = segments[0] if segments else "api"
+    return re.sub(r"[^a-z0-9_.-]+", "-", raw.strip().lower()).strip("-") or "api"
+
+
+def extract_security_bindings(spec: dict) -> list[dict]:
+    """Per-operation scope requirements from an OpenAPI spec.
+
+    Each returned dict is ``{method, path, scopes, requires_all, operation,
+    cost_units}``. Alternative requirement objects (OR) each contribute their
+    scopes; scopes inside one object are all required, which a binding cannot
+    express, so ``requires_all`` flags it for review. Operations whose
+    effective ``security`` is ``[]`` are public and omitted; secured operations
+    without OAuth scopes get ``<resource>:read`` / ``<resource>:write``.
+    ``x-corex-cost-units`` sets the budget weight.
+    """
+    out: list[dict] = []
+    paths = spec.get("paths") if isinstance(spec.get("paths"), dict) else {}
+    components = spec.get("components") if isinstance(spec.get("components"), dict) else {}
+    schemes = components.get("securitySchemes") if isinstance(components.get("securitySchemes"), dict) else {}
+    if not schemes and isinstance(spec.get("securityDefinitions"), dict):
+        schemes = spec["securityDefinitions"]
+    global_security = spec.get("security")
+    for path, item in paths.items():
+        if not isinstance(item, dict) or not isinstance(path, str):
+            continue
+        for method in _HTTP_METHODS:
+            op = item.get(method)
+            if not isinstance(op, dict):
+                continue
+            security = op.get("security", global_security)
+            if security is None or (isinstance(security, list) and not security):
+                continue
+            if not isinstance(security, list):
+                continue
+            if any(isinstance(r, dict) and not r for r in security):
+                # `{}` is an anonymous alternative: the operation is public.
+                continue
+            scopes: list[str] = []
+            requires_all = False
+            for req in security:
+                found = _requirement_scopes(req, schemes)
+                requires_all = requires_all or len(found) > 1
+                scopes.extend(s for s in found if s not in scopes)
+            upper = method.upper()
+            if not scopes:
+                verb = "read" if upper in _READ_METHODS else "write"
+                scopes = [f"{_resource_name(path, op)}:{verb}"]
+            cost = op.get("x-corex-cost-units", item.get("x-corex-cost-units", 0))
+            out.append(
+                {
+                    "method": upper,
+                    "path": re.sub(r"\{([^}]+)\}", r":\1", path),
+                    "scopes": scopes,
+                    "requires_all": requires_all,
+                    "operation": op.get("operationId") or f"{upper} {path}",
+                    "cost_units": cost if isinstance(cost, int) and cost >= 0 else 0,
+                }
+            )
+    return out
+
+
 def normalize_path(path: str) -> str:
     """Normalize an OpenAPI path for matching.
 

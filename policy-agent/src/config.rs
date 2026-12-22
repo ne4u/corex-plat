@@ -68,6 +68,9 @@ pub struct PolicyBundle {
     /// Response-body data-leak scan (SQL errors, stack traces, keys) on
     /// async taps and held responses.
     pub leak_watch: LeakWatchCfg,
+    /// Agent governance (shared with the MCP gateway bundle): identities,
+    /// scope bindings, HTTP agent policies, approvals and budgets.
+    pub governance: corex_identity::GovernanceConfig,
 }
 
 /// `leak_watch`: phrases and secret detectors searched in decoded

@@ -663,6 +663,40 @@ del(.timestamp)
 
 ._doc_id = uuid_v4()
 .corex_source = "waf"
+
+# Agent-governance decisions (module "governance") carry the principal flat;
+# group it under .agent — the same shape the MCP index gets — so HTTP and MCP
+# events join on agent.trace_id / agent.identity_id.
+if .module == "governance" {
+  .agent = compact({
+    "plane": "http",
+    "identity_id": .principal_id,
+    "identity_name": .principal_name,
+    "team_id": .team_id,
+    "cred_kind": .cred_kind,
+    "key_id": .key_id,
+    "root_subject": .root_subject,
+    "chain": .chain,
+    "decision": .decision,
+    "scope": .scope,
+    "approval_id": .approval_id,
+    "budget": .budget,
+    "trace_id": .trace_id
+  })
+  del(.plane)
+  del(.principal_id)
+  del(.principal_name)
+  del(.team_id)
+  del(.cred_kind)
+  del(.key_id)
+  del(.root_subject)
+  del(.chain)
+  del(.decision)
+  del(.scope)
+  del(.approval_id)
+  del(.budget)
+  del(.trace_id)
+}
 """
 
 _MCP_PARSE_JSON = r"""
@@ -694,6 +728,34 @@ if exists(.request_id) && .request_id != null && .request_id != "" {
   ._doc_id = uuid_v4()
 }
 .corex_source = "mcp"
+
+# Governance decision fields, shaped like the WAF index's .agent object.
+if exists(.decision) || exists(.cred_kind) {
+  .agent = compact({
+    "plane": "mcp",
+    "identity_id": .identity_id,
+    "identity_name": .identity_name,
+    "team_id": .team_id,
+    "cred_kind": .cred_kind,
+    "key_id": .key_id,
+    "root_subject": .root_subject,
+    "chain": .chain,
+    "decision": .decision,
+    "scope": .scope,
+    "approval_id": .approval_id,
+    "budget": .budget,
+    "trace_id": .trace_id
+  })
+  del(.cred_kind)
+  del(.key_id)
+  del(.root_subject)
+  del(.chain)
+  del(.decision)
+  del(.scope)
+  del(.approval_id)
+  del(.budget)
+  del(.trace_id)
+}
 """
 
 

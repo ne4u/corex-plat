@@ -22,6 +22,13 @@ vi.mock('../../services/api', () => ({
       list: vi.fn(() => Promise.resolve({ data: [] })),
     },
   },
+  agents: {
+    settings: {
+      get: vi.fn(() => Promise.resolve({ data: { enabled: false } })),
+      update: vi.fn(() => Promise.resolve({ data: { enabled: false } })),
+    },
+  },
+  getErrorDetail: (_err: unknown, fallback: string) => fallback,
   getConfigStatus: vi.fn(() => Promise.resolve({ data: { unapplied: false } })),
 }))
 

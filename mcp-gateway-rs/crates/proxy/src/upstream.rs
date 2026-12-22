@@ -198,6 +198,18 @@ impl UpstreamClient {
         message: &Value,
         upstream_session_id: Option<&str>,
     ) -> UpstreamResponse {
+        self.send_request_with(server, message, upstream_session_id, &HeaderMap::new())
+            .await
+    }
+
+    /// `send_request` plus per-call headers (e.g. a principal assertion).
+    pub async fn send_request_with(
+        &self,
+        server: &ServerConfig,
+        message: &Value,
+        upstream_session_id: Option<&str>,
+        extra_headers: &HeaderMap,
+    ) -> UpstreamResponse {
         let url = match server.url.as_deref() {
             Some(u) => u,
             None => {
@@ -239,7 +251,10 @@ impl UpstreamClient {
                 gateway_error: true,
             };
         };
-        let headers = self.build_headers(server, upstream_session_id);
+        let mut headers = self.build_headers(server, upstream_session_id);
+        for (k, v) in extra_headers {
+            headers.insert(k.clone(), v.clone());
+        }
         match self
             .post_with_redirect(
                 &client,

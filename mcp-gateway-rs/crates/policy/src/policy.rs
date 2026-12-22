@@ -2,10 +2,15 @@
 //!
 //! Mirrors `mcp-gateway/policy.py`, with tenant isolation and fail-closed
 //! configuration semantics:
-//! - policies are compiled per team and only same-team rules are evaluated;
-//! - no policies for the caller's team → allow;
-//! - same-team policies configured but no match → deny;
+//! - global agent policies (governance section, no team) run first, then the
+//!   caller's same-team policies, each by priority;
+//! - a team with no MCP-only policies → allow on no match (policies shared
+//!   with the HTTP plane, `applies_to = "both"`, never close a team);
+//! - same-team MCP policies configured but no match → deny;
 //! - unknown actions and invalid expressions reject the whole config bundle.
+//!
+//! Scope bindings from the governance section are decided alongside the
+//! policy (`check_*_call`) and feed `target.scope` into the expression context.
 //!
 //! JSON-RPC error for deny: -32010 "policy denied".
 
@@ -17,14 +22,24 @@ use ipnet::IpNet;
 
 use corex_core::config::{PolicyConfig, SecurityListsConfig};
 use corex_core::mcp_types::canonical_namespaced;
-use corex_scan::expression::{build_mcp_context, evaluate, parse_expression, EvalContext, Expr};
+use corex_identity::gate::PolicyVerdict;
+use corex_identity::governance::GovernanceConfig;
+use corex_identity::scope::{decide_scope, ScopeBinding, ScopeDecision, Target};
+use corex_scan::expression::{
+    build_mcp_context, evaluate, parse_expression_with_bool_fields, EvalContext, Expr,
+};
+use serde_json::Value;
 
 pub const MCP_POLICY_DENIED: i32 = -32010;
+
+/// Bare boolean fields in MCP policy expressions (from tool annotations).
+pub const MCP_BOOL_FIELDS: &[&str] = &["mcp.tool.destructive", "mcp.tool.read_only"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PolicyAction {
     Allow,
     Deny,
+    RequireApproval,
     SkipDlp,
     SkipRateLimit,
 }
@@ -34,6 +49,7 @@ impl PolicyAction {
         match s {
             "allow" => Ok(PolicyAction::Allow),
             "deny" => Ok(PolicyAction::Deny),
+            "require_approval" => Ok(PolicyAction::RequireApproval),
             "skip_dlp" => Ok(PolicyAction::SkipDlp),
             "skip_ratelimit" => Ok(PolicyAction::SkipRateLimit),
             other => Err(format!("unknown policy action {other:?}")),
@@ -47,6 +63,8 @@ pub struct PolicyResult {
     pub rule_name: String,
     pub skip_dlp: bool,
     pub skip_ratelimit: bool,
+    /// A policy matched (false for the no-policies / no-match defaults).
+    pub matched: bool,
 }
 
 impl PolicyResult {
@@ -56,11 +74,34 @@ impl PolicyResult {
     pub fn allowed(&self) -> bool {
         self.action == PolicyAction::Allow
     }
+    /// Whether the caller may see the target in a list (approval does not hide).
+    pub fn listable(&self) -> bool {
+        !self.denied()
+    }
+    /// The verdict handed to the shared governance gate.
+    pub fn verdict(&self) -> PolicyVerdict {
+        match (self.matched, self.action) {
+            (false, _) => PolicyVerdict::NoMatch,
+            (true, PolicyAction::Deny) => PolicyVerdict::Deny(self.rule_name.clone()),
+            (true, PolicyAction::RequireApproval) => {
+                PolicyVerdict::RequireApproval(self.rule_name.clone())
+            }
+            (true, _) => PolicyVerdict::Allow(self.rule_name.clone()),
+        }
+    }
+}
+
+/// Policy result plus the scope-binding decision for the same target.
+#[derive(Debug, Clone)]
+pub struct CallCheck {
+    pub policy: PolicyResult,
+    pub scope: ScopeDecision,
 }
 
 #[derive(Debug, Clone)]
 struct CompiledPolicy {
-    team_id: i64,
+    /// `None` = global agent policy (every team).
+    team_id: Option<i64>,
     name: String,
     ast: Expr,
     action: PolicyAction,
@@ -132,6 +173,16 @@ pub struct PolicyEngine {
     policies: Arc<Vec<CompiledPolicy>>,
     teams_with_policies: Arc<HashSet<i64>>,
     security_lists: Arc<CompiledSecurityLists>,
+    /// Enabled MCP scope bindings (empty while governance is off).
+    bindings: Arc<Vec<ScopeBinding>>,
+    uses_budget: bool,
+}
+
+fn compile(name: &str, expression: &str, action: &str) -> Result<(Expr, PolicyAction), String> {
+    let ast = parse_expression_with_bool_fields(expression, MCP_BOOL_FIELDS)
+        .map_err(|e| format!("policy {name}: invalid expression: {e}"))?;
+    let action = PolicyAction::parse(action).map_err(|e| format!("policy {name}: {e}"))?;
+    Ok((ast, action))
 }
 
 impl PolicyEngine {
@@ -140,25 +191,58 @@ impl PolicyEngine {
         Self::load_sorted(raw, &SecurityListsConfig::default())
     }
 
-    /// Load and compile policies with explicit priority ordering. Invalid
-    /// enabled rules are configuration errors rather than silently dropped.
+    /// Load and compile team policies with explicit priority ordering.
+    /// Invalid enabled rules are configuration errors rather than silently
+    /// dropped.
     pub fn load_sorted(
         raw: &[PolicyConfig],
         security_lists: &SecurityListsConfig,
     ) -> Result<Self, String> {
-        let mut sorted: Vec<&PolicyConfig> = raw.iter().filter(|p| p.enabled).collect();
-        sorted.sort_by_key(|p| p.priority);
+        Self::load_with_governance(raw, security_lists, &GovernanceConfig::default())
+    }
 
+    /// Team policies plus the governance section's global MCP policies and
+    /// scope bindings (only while governance is enabled).
+    pub fn load_with_governance(
+        raw: &[PolicyConfig],
+        security_lists: &SecurityListsConfig,
+        gov: &GovernanceConfig,
+    ) -> Result<Self, String> {
         let mut compiled = Vec::new();
+        let mut uses_budget = false;
+        if gov.enabled {
+            for p in gov
+                .policies_for("mcp")
+                .into_iter()
+                .filter(|p| p.team_id.is_none())
+            {
+                let (ast, action) = compile(&p.name, &p.expression, &p.action)?;
+                uses_budget |= p.expression.contains("budget.");
+                compiled.push(CompiledPolicy {
+                    team_id: None,
+                    name: p.name.clone(),
+                    ast,
+                    action,
+                    log: p.log,
+                    no_log: false,
+                });
+            }
+        }
+
+        let mut sorted: Vec<&PolicyConfig> = raw
+            .iter()
+            .filter(|p| p.enabled && p.applies_to != "http")
+            .collect();
+        sorted.sort_by_key(|p| (p.priority, p.id));
         let mut teams_with_policies = HashSet::new();
         for p in sorted {
-            teams_with_policies.insert(p.team_id);
-            let ast = parse_expression(&p.expression)
-                .map_err(|e| format!("policy {}: invalid expression: {e}", p.name))?;
-            let action =
-                PolicyAction::parse(&p.action).map_err(|e| format!("policy {}: {e}", p.name))?;
+            if p.applies_to == "mcp" {
+                teams_with_policies.insert(p.team_id);
+            }
+            let (ast, action) = compile(&p.name, &p.expression, &p.action)?;
+            uses_budget |= p.expression.contains("budget.");
             compiled.push(CompiledPolicy {
-                team_id: p.team_id,
+                team_id: Some(p.team_id),
                 name: p.name.clone(),
                 ast,
                 action,
@@ -166,21 +250,48 @@ impl PolicyEngine {
                 no_log: p.no_log,
             });
         }
+        let bindings = if gov.enabled {
+            gov.bindings
+                .iter()
+                .filter(|b| b.target_kind == corex_identity::scope::TARGET_MCP)
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
         Ok(Self {
             policies: Arc::new(compiled),
             teams_with_policies: Arc::new(teams_with_policies),
             security_lists: Arc::new(CompiledSecurityLists::from_config(security_lists)),
+            bindings: Arc::new(bindings),
+            uses_budget,
         })
     }
 
-    /// Evaluate same-team policies against the MCP context. First match wins.
+    /// Some enabled policy reads `budget.*` (callers peek usage first).
+    pub fn uses_budget(&self) -> bool {
+        self.uses_budget
+    }
+
+    /// Scope-binding decision for a target (no bindings → `NoBinding`).
+    pub fn scope_for(&self, auth: &crate::auth::AuthContext, target: &Target<'_>) -> ScopeDecision {
+        if self.bindings.is_empty() {
+            return ScopeDecision::NoBinding;
+        }
+        decide_scope(Some(auth), target, &self.bindings)
+    }
+
+    /// Evaluate global then same-team policies against the MCP context.
+    /// First match wins.
     pub fn evaluate(&self, ctx: &EvalContext, team_id: i64) -> PolicyResult {
-        if !self.teams_with_policies.contains(&team_id) {
+        let applicable = |p: &&CompiledPolicy| p.team_id.is_none_or(|t| t == team_id);
+        if !self.policies.iter().any(|p| applicable(&p)) {
             return PolicyResult {
                 action: PolicyAction::Allow,
                 rule_name: "<default: no policies>".into(),
                 skip_dlp: false,
                 skip_ratelimit: false,
+                matched: false,
             };
         }
 
@@ -195,26 +306,24 @@ impl PolicyEngine {
             resolve_security_list(&lists, list_type, list_name, value)
         }));
 
-        for p in self.policies.iter().filter(|p| p.team_id == team_id) {
+        for p in self.policies.iter().filter(applicable) {
             if evaluate(&p.ast, &ctx) {
                 let action = p.action;
                 if p.log && !p.no_log {
+                    let field = |k: &str| {
+                        ctx.fields
+                            .get(k)
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string()
+                    };
                     tracing::info!(
                         "Policy {} {:?} on tool={} server={} identity={}",
                         p.name,
                         action,
-                        ctx.fields
-                            .get("mcp.tool")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or(""),
-                        ctx.fields
-                            .get("mcp.server")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or(""),
-                        ctx.fields
-                            .get("mcp.identity")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or(""),
+                        field("mcp.tool"),
+                        field("mcp.server"),
+                        field("mcp.identity"),
                     );
                 }
                 return PolicyResult {
@@ -222,14 +331,25 @@ impl PolicyEngine {
                     rule_name: p.name.clone(),
                     skip_dlp: action == PolicyAction::SkipDlp,
                     skip_ratelimit: action == PolicyAction::SkipRateLimit,
+                    matched: true,
                 };
             }
         }
+        if self.teams_with_policies.contains(&team_id) {
+            return PolicyResult {
+                action: PolicyAction::Deny,
+                rule_name: "<default: no match>".into(),
+                skip_dlp: false,
+                skip_ratelimit: false,
+                matched: false,
+            };
+        }
         PolicyResult {
-            action: PolicyAction::Deny,
+            action: PolicyAction::Allow,
             rule_name: "<default: no match>".into(),
             skip_dlp: false,
             skip_ratelimit: false,
+            matched: false,
         }
     }
 }
@@ -275,6 +395,15 @@ fn normalize_asn(value: &str) -> String {
     trimmed.to_string()
 }
 
+/// What is being called, for scope bindings and `target.*` / `mcp.tool.*`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CallExtras<'a> {
+    /// Tool annotations from the catalog (`readOnlyHint`, `destructiveHint`).
+    pub annotations: Option<&'a Value>,
+    /// Extra expression fields (`budget.*`).
+    pub fields: &'a [(String, String)],
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_context(
     method: &str,
@@ -283,10 +412,12 @@ fn build_context(
     resource: &str,
     prompt: &str,
     auth: &crate::auth::AuthContext,
-    args: Option<&serde_json::Value>,
+    args: Option<&Value>,
     ip_src: &str,
+    scope: &ScopeDecision,
+    extras: CallExtras<'_>,
 ) -> EvalContext {
-    build_mcp_context(
+    let mut ctx = build_mcp_context(
         method,
         server_namespace,
         tool,
@@ -298,22 +429,53 @@ fn build_context(
         args,
         Some(&auth.claims),
         ip_src,
-    )
+    );
+    let f = &mut ctx.fields;
+    for (k, v) in auth.expression_fields() {
+        f.insert(k.into(), Value::String(v));
+    }
+    f.insert("target.kind".into(), Value::String("mcp".into()));
+    if let Some(m) = scope.matched() {
+        f.insert("target.scope".into(), Value::String(m.scope.clone()));
+    }
+    if !tool.is_empty() {
+        let (destructive, read_only) = corex_identity::principal::tool_hints(extras.annotations);
+        f.insert("mcp.tool.destructive".into(), Value::Bool(destructive));
+        f.insert("mcp.tool.read_only".into(), Value::Bool(read_only));
+    }
+    for (k, v) in extras.fields {
+        f.insert(k.clone(), Value::String(v.clone()));
+    }
+    ctx
 }
 
-/// Build a context for a tools/call and evaluate.
+/// The upstream (un-namespaced) name scope bindings match against.
+fn original_name<'a>(canonical: &'a str, namespace: &str) -> &'a str {
+    canonical
+        .strip_prefix(namespace)
+        .and_then(|rest| rest.strip_prefix("__"))
+        .unwrap_or(canonical)
+}
+
+/// Scope + policy decision for a tools/call.
 #[allow(clippy::too_many_arguments)]
-pub fn check_tool_access(
+pub fn check_tool_call(
     method: &str,
     tool_name: &str,
     server_namespace: &str,
     auth: &crate::auth::AuthContext,
-    args: Option<&serde_json::Value>,
+    args: Option<&Value>,
     ip_src: &str,
     engine: &PolicyEngine,
-) -> PolicyResult {
+    extras: CallExtras<'_>,
+) -> CallCheck {
     // Policies keep the `__` spelling. `ns--tool` and `ns__tool` both match.
     let tool_name = canonical_namespaced(tool_name);
+    let target = Target::McpTool {
+        server: server_namespace,
+        tool: original_name(&tool_name, server_namespace),
+    };
+    let scope = engine.scope_for(auth, &target);
     let ctx = build_context(
         method,
         server_namespace,
@@ -323,19 +485,31 @@ pub fn check_tool_access(
         auth,
         args,
         ip_src,
+        &scope,
+        extras,
     );
-    engine.evaluate(&ctx, auth.team_id)
+    CallCheck {
+        policy: engine.evaluate(&ctx, auth.team_id),
+        scope,
+    }
 }
 
-/// Build a context for resources/read and evaluate.
-pub fn check_resource_access(
+/// Scope + policy decision for resources/read (`resource_uri` is the
+/// upstream URI).
+pub fn check_resource_call(
     method: &str,
     resource_uri: &str,
     server_namespace: &str,
     auth: &crate::auth::AuthContext,
     ip_src: &str,
     engine: &PolicyEngine,
-) -> PolicyResult {
+    extras: CallExtras<'_>,
+) -> CallCheck {
+    let target = Target::McpResource {
+        server: server_namespace,
+        uri: resource_uri,
+    };
+    let scope = engine.scope_for(auth, &target);
     let ctx = build_context(
         method,
         server_namespace,
@@ -345,20 +519,31 @@ pub fn check_resource_access(
         auth,
         None,
         ip_src,
+        &scope,
+        extras,
     );
-    engine.evaluate(&ctx, auth.team_id)
+    CallCheck {
+        policy: engine.evaluate(&ctx, auth.team_id),
+        scope,
+    }
 }
 
-/// Build a context for prompts/get and evaluate.
-pub fn check_prompt_access(
+/// Scope + policy decision for prompts/get.
+pub fn check_prompt_call(
     method: &str,
     prompt_name: &str,
     server_namespace: &str,
     auth: &crate::auth::AuthContext,
     ip_src: &str,
     engine: &PolicyEngine,
-) -> PolicyResult {
+    extras: CallExtras<'_>,
+) -> CallCheck {
     let prompt_name = canonical_namespaced(prompt_name);
+    let target = Target::McpPrompt {
+        server: server_namespace,
+        name: original_name(&prompt_name, server_namespace),
+    };
+    let scope = engine.scope_for(auth, &target);
     let ctx = build_context(
         method,
         server_namespace,
@@ -368,27 +553,47 @@ pub fn check_prompt_access(
         auth,
         None,
         ip_src,
+        &scope,
+        extras,
     );
-    engine.evaluate(&ctx, auth.team_id)
+    CallCheck {
+        policy: engine.evaluate(&ctx, auth.team_id),
+        scope,
+    }
 }
 
-/// Filter a tool list using policy evaluation at list time.
-/// Clients must not see tools they cannot invoke.
+fn listable(c: &CallCheck) -> bool {
+    c.policy.listable() && !matches!(c.scope, ScopeDecision::Missing(_))
+}
+
+/// Filter a tool list using policy evaluation at list time. Clients must not
+/// see tools they cannot invoke: policy-denied or lacking a bound scope.
+/// Tools needing approval stay visible.
 pub fn filter_tool_list(
-    tools: &[serde_json::Value],
+    tools: &[Value],
     namespace: &str,
     auth: &crate::auth::AuthContext,
     ip_src: &str,
     engine: &PolicyEngine,
-) -> Vec<serde_json::Value> {
+) -> Vec<Value> {
     tools
         .iter()
         .filter(|tool| {
             let name = tool.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            let pr = check_tool_access("tools/call", name, namespace, auth, None, ip_src, engine);
-            pr.allowed()
-                || pr.action == PolicyAction::SkipDlp
-                || pr.action == PolicyAction::SkipRateLimit
+            let extras = CallExtras {
+                annotations: tool.get("annotations"),
+                fields: &[],
+            };
+            listable(&check_tool_call(
+                "tools/call",
+                name,
+                namespace,
+                auth,
+                None,
+                ip_src,
+                engine,
+                extras,
+            ))
         })
         .cloned()
         .collect()
@@ -396,12 +601,12 @@ pub fn filter_tool_list(
 
 /// Filter a resource list using policy evaluation at list time.
 pub fn filter_resource_list(
-    resources: &[serde_json::Value],
+    resources: &[Value],
     namespace: &str,
     auth: &crate::auth::AuthContext,
     ip_src: &str,
     engine: &PolicyEngine,
-) -> Vec<serde_json::Value> {
+) -> Vec<Value> {
     resources
         .iter()
         .filter(|res| {
@@ -414,10 +619,15 @@ pub fn filter_resource_list(
             let uri = original
                 .or_else(|| res.get("uri").and_then(|v| v.as_str()))
                 .unwrap_or("");
-            let pr = check_resource_access("resources/read", uri, namespace, auth, ip_src, engine);
-            pr.allowed()
-                || pr.action == PolicyAction::SkipDlp
-                || pr.action == PolicyAction::SkipRateLimit
+            listable(&check_resource_call(
+                "resources/read",
+                uri,
+                namespace,
+                auth,
+                ip_src,
+                engine,
+                CallExtras::default(),
+            ))
         })
         .cloned()
         .collect()
@@ -425,20 +635,25 @@ pub fn filter_resource_list(
 
 /// Filter a prompt list using policy evaluation at list time.
 pub fn filter_prompt_list(
-    prompts: &[serde_json::Value],
+    prompts: &[Value],
     namespace: &str,
     auth: &crate::auth::AuthContext,
     ip_src: &str,
     engine: &PolicyEngine,
-) -> Vec<serde_json::Value> {
+) -> Vec<Value> {
     prompts
         .iter()
         .filter(|prompt| {
             let name = prompt.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            let pr = check_prompt_access("prompts/get", name, namespace, auth, ip_src, engine);
-            pr.allowed()
-                || pr.action == PolicyAction::SkipDlp
-                || pr.action == PolicyAction::SkipRateLimit
+            listable(&check_prompt_call(
+                "prompts/get",
+                name,
+                namespace,
+                auth,
+                ip_src,
+                engine,
+                CallExtras::default(),
+            ))
         })
         .cloned()
         .collect()
@@ -450,6 +665,28 @@ mod tests {
     use crate::auth::AuthContext;
     use corex_core::config::PolicyConfig;
 
+    fn check_tool_access(
+        method: &str,
+        tool_name: &str,
+        server_namespace: &str,
+        auth: &AuthContext,
+        args: Option<&Value>,
+        ip_src: &str,
+        engine: &PolicyEngine,
+    ) -> PolicyResult {
+        check_tool_call(
+            method,
+            tool_name,
+            server_namespace,
+            auth,
+            args,
+            ip_src,
+            engine,
+            CallExtras::default(),
+        )
+        .policy
+    }
+
     fn policy(name: &str, expr: &str, action: &str, priority: i32) -> PolicyConfig {
         PolicyConfig {
             id: 1,
@@ -460,6 +697,7 @@ mod tests {
             expression: expr.into(),
             expression_ast: None,
             action: action.into(),
+            applies_to: "mcp".into(),
             log: true,
             no_log: false,
         }
@@ -474,6 +712,7 @@ mod tests {
             subject: "ci".into(),
             kind: "pat".into(),
             claims: serde_json::Value::Null,
+            ..Default::default()
         }
     }
 
@@ -655,5 +894,279 @@ mod tests {
             &engine,
         );
         assert!(pr.allowed());
+    }
+
+    fn gov(policies: serde_json::Value, bindings: serde_json::Value) -> GovernanceConfig {
+        serde_json::from_value(serde_json::json!({
+            "enabled": true,
+            "policies": policies,
+            "bindings": bindings,
+        }))
+        .unwrap()
+    }
+
+    fn scoped_auth(scopes: &[&str]) -> AuthContext {
+        AuthContext {
+            scopes: scopes.iter().map(|s| s.to_string()).collect(),
+            ..auth()
+        }
+    }
+
+    #[test]
+    fn global_policies_run_first_and_do_not_close_teams() {
+        let g = gov(
+            serde_json::json!([{"id": 9, "name": "no-wba", "expression": "principal.kind = \"wba\"",
+                                "action": "deny", "applies_to": "both"}]),
+            serde_json::json!([]),
+        );
+        let raw = vec![policy("allow_all", "true", "allow", 0)];
+        let engine =
+            PolicyEngine::load_with_governance(&raw, &SecurityListsConfig::default(), &g).unwrap();
+        let wba = AuthContext {
+            kind: "wba".into(),
+            ..auth()
+        };
+        let pr = check_tool_access("tools/call", "jira__x", "jira", &wba, None, "", &engine);
+        assert!(pr.denied() && pr.rule_name == "no-wba");
+        assert!(
+            check_tool_access("tools/call", "jira__x", "jira", &auth(), None, "", &engine)
+                .allowed()
+        );
+
+        // A team with no MCP-only policy stays open when nothing matches.
+        let engine =
+            PolicyEngine::load_with_governance(&[], &SecurityListsConfig::default(), &g).unwrap();
+        let pr = check_tool_access("tools/call", "jira__x", "jira", &auth(), None, "", &engine);
+        assert!(pr.allowed() && !pr.matched);
+        let mut both = policy("both", "principal.id = 99", "deny", 0);
+        both.applies_to = "both".into();
+        let engine = PolicyEngine::load_sorted(&[both], &SecurityListsConfig::default()).unwrap();
+        assert!(
+            check_tool_access("tools/call", "jira__x", "jira", &auth(), None, "", &engine)
+                .allowed()
+        );
+    }
+
+    #[test]
+    fn disabled_governance_ignores_global_policies_and_bindings() {
+        let mut g = gov(
+            serde_json::json!([{"id": 1, "name": "deny", "expression": "true", "action": "deny", "applies_to": "mcp"}]),
+            serde_json::json!([{"id": 1, "scope": "jira:write", "target_kind": "mcp", "tool_glob": "*"}]),
+        );
+        g.enabled = false;
+        let engine =
+            PolicyEngine::load_with_governance(&[], &SecurityListsConfig::default(), &g).unwrap();
+        let c = check_tool_call(
+            "tools/call",
+            "jira__x",
+            "jira",
+            &auth(),
+            None,
+            "",
+            &engine,
+            CallExtras::default(),
+        );
+        assert!(c.policy.allowed());
+        assert_eq!(c.scope, ScopeDecision::NoBinding);
+    }
+
+    #[test]
+    fn require_approval_and_tool_hints() {
+        let raw = vec![
+            policy(
+                "approve",
+                "mcp.tool.destructive and principal.chain_depth = 0",
+                "require_approval",
+                0,
+            ),
+            policy("rest", "true", "allow", 1),
+        ];
+        let engine = PolicyEngine::load_sorted(&raw, &SecurityListsConfig::default()).unwrap();
+        let ann = serde_json::json!({"destructiveHint": true});
+        let extras = CallExtras {
+            annotations: Some(&ann),
+            fields: &[],
+        };
+        let c = check_tool_call(
+            "tools/call",
+            "fs__rm",
+            "fs",
+            &auth(),
+            None,
+            "",
+            &engine,
+            extras,
+        );
+        assert_eq!(
+            c.policy.verdict(),
+            PolicyVerdict::RequireApproval("approve".into())
+        );
+        assert!(c.policy.listable());
+        let ro = serde_json::json!({"readOnlyHint": true});
+        let extras = CallExtras {
+            annotations: Some(&ro),
+            fields: &[],
+        };
+        let c = check_tool_call(
+            "tools/call",
+            "fs__ls",
+            "fs",
+            &auth(),
+            None,
+            "",
+            &engine,
+            extras,
+        );
+        assert_eq!(c.policy.verdict(), PolicyVerdict::Allow("rest".into()));
+        // Omitting hints cannot dodge the rule: MCP defaults destructiveHint to true.
+        let c = check_tool_call(
+            "tools/call",
+            "fs__mv",
+            "fs",
+            &auth(),
+            None,
+            "",
+            &engine,
+            CallExtras::default(),
+        );
+        assert_eq!(
+            c.policy.verdict(),
+            PolicyVerdict::RequireApproval("approve".into())
+        );
+
+        let tools =
+            vec![serde_json::json!({"name": "fs__rm", "annotations": {"destructiveHint": true}})];
+        assert_eq!(
+            filter_tool_list(&tools, "fs", &auth(), "", &engine).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn scope_bindings_gate_calls_and_lists() {
+        let g = gov(
+            serde_json::json!([]),
+            serde_json::json!([
+                {"id": 1, "scope": "fs:write", "target_kind": "mcp", "mcp_server": "fs", "tool_glob": "write_*"},
+                {"id": 2, "scope": "fs:admin", "target_kind": "mcp", "mcp_server": "fs", "tool_glob": "rm",
+                 "requires_approval": true},
+                {"id": 3, "scope": "http:x", "target_kind": "http", "path_pattern": "/"}
+            ]),
+        );
+        let raw = vec![
+            policy("scoped", "target.scope = \"fs:write\"", "deny", 0),
+            policy("rest", "true", "allow", 1),
+        ];
+        let engine =
+            PolicyEngine::load_with_governance(&raw, &SecurityListsConfig::default(), &g).unwrap();
+
+        let none = scoped_auth(&[]);
+        let c = check_tool_call(
+            "tools/call",
+            "fs__write_file",
+            "fs",
+            &none,
+            None,
+            "",
+            &engine,
+            CallExtras::default(),
+        );
+        assert_eq!(c.scope, ScopeDecision::Missing("fs:write".into()));
+        let c = check_tool_call(
+            "tools/call",
+            "fs--read",
+            "fs",
+            &none,
+            None,
+            "",
+            &engine,
+            CallExtras::default(),
+        );
+        assert_eq!(c.scope, ScopeDecision::NoBinding);
+
+        let admin = scoped_auth(&["fs:*"]);
+        let c = check_tool_call(
+            "tools/call",
+            "fs__rm",
+            "fs",
+            &admin,
+            None,
+            "",
+            &engine,
+            CallExtras::default(),
+        );
+        assert!(matches!(c.scope, ScopeDecision::ApprovalRequired(ref m) if m.scope == "fs:admin"));
+        // target.scope reaches the expression context.
+        let c = check_tool_call(
+            "tools/call",
+            "fs__write_file",
+            "fs",
+            &admin,
+            None,
+            "",
+            &engine,
+            CallExtras::default(),
+        );
+        assert!(c.policy.denied() && c.policy.rule_name == "scoped");
+
+        let tools = vec![
+            serde_json::json!({"name": "fs__write_file"}),
+            serde_json::json!({"name": "fs__rm"}),
+            serde_json::json!({"name": "fs__read"}),
+        ];
+        let names = |a: &AuthContext| -> Vec<String> {
+            filter_tool_list(&tools, "fs", a, "", &engine)
+                .iter()
+                .map(|t| t["name"].as_str().unwrap().to_string())
+                .collect()
+        };
+        assert_eq!(names(&none), vec!["fs__read"]);
+        assert_eq!(
+            names(&scoped_auth(&["fs:admin"])),
+            vec!["fs__rm", "fs__read"]
+        );
+    }
+
+    #[test]
+    fn principal_and_budget_fields_in_context() {
+        let raw = vec![
+            policy("low", "budget.llm.remaining_pct < 10", "deny", 0),
+            policy(
+                "scoped",
+                "principal.scopes contains \"a:b\" and principal.team = \"engineering\"",
+                "allow",
+                1,
+            ),
+        ];
+        let engine = PolicyEngine::load_sorted(&raw, &SecurityListsConfig::default()).unwrap();
+        assert!(engine.uses_budget());
+        let a = scoped_auth(&["a:b", "c:d"]);
+        assert!(check_tool_access("tools/call", "x__y", "x", &a, None, "", &engine).allowed());
+        let fields = vec![("budget.llm.remaining_pct".to_string(), "4".to_string())];
+        let c = check_tool_call(
+            "tools/call",
+            "x__y",
+            "x",
+            &a,
+            None,
+            "",
+            &engine,
+            CallExtras {
+                annotations: None,
+                fields: &fields,
+            },
+        );
+        assert!(c.policy.denied() && c.policy.rule_name == "low");
+        // Token semantics: "a:b:c" does not satisfy contains "a:b".
+        assert!(check_tool_access(
+            "tools/call",
+            "x__y",
+            "x",
+            &scoped_auth(&["a:b:c"]),
+            None,
+            "",
+            &engine
+        )
+        .denied());
     }
 }

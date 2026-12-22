@@ -26,7 +26,8 @@
     "metrics": "Metrics",
     "auditLogs": "Audit Logs",
     "mcpGateway": "MCP Gateway",
-    "system": "System"
+    "system": "System",
+    "agentGovernance": "Agent Governance"
   },
   "unapplied": {
     "title": "Unapplied configuration changes",

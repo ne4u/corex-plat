@@ -25,10 +25,12 @@ use serde_json::Value;
 
 use corex_core::config::{ConfigBundle, ServerConfig};
 use corex_core::mcp_types::{self, split_namespace};
+use corex_identity::gate::{GateOutcome, Proceed};
+use corex_identity::scope::Target;
 use corex_policy::auth::AuthContext;
 use corex_policy::policy::{
-    check_prompt_access, check_resource_access, check_tool_access, filter_prompt_list,
-    filter_resource_list, filter_tool_list, PolicyEngine,
+    check_prompt_call, check_resource_call, check_tool_call, filter_prompt_list,
+    filter_resource_list, filter_tool_list, CallCheck, CallExtras, PolicyEngine,
 };
 use corex_policy::ratelimit::{get_team_rpm, RateLimiter, WINDOW_SECONDS};
 use corex_policy::sessions::{SessionData, SessionStore};
@@ -37,9 +39,11 @@ use corex_scan::guardrails::{self, CompiledGuardrailRule};
 
 use crate::alerting::Alerter;
 use crate::discovery::{
-    execute_meta_tool, is_meta_tool, meta_tool_definitions, visible_servers, DiscoveryMode,
+    execute_meta_tool, is_meta_tool, meta_tool_definitions, normalize_meta_tool, visible_servers,
+    DiscoveryMode,
 };
-use crate::events::{Event, EventLogger};
+use crate::events::{Event, EventExtra, EventLogger};
+use crate::governance;
 use crate::metrics::Metrics;
 use crate::skills::SkillsRegistry;
 use corex_proxy::{CatalogStore, ProcessManager, UpstreamClient};
@@ -82,6 +86,9 @@ pub struct GatewayState {
     pub events: EventLogger,
     pub alerter: Alerter,
     pub metrics: Metrics,
+    pub wba: Arc<corex_identity::wba::WbaVerifier>,
+    /// Governance state (approvals, budgets); `None` without Valkey.
+    pub valkey: Option<corex_policy::valkey::ValkeyClient>,
 }
 
 impl GatewayState {
@@ -177,6 +184,25 @@ pub fn error_response(id: &Value, code: i32, message: &str, status: StatusCode) 
         .into_response()
 }
 
+/// JSON-RPC error carrying a `data` object.
+pub fn error_response_with_data(
+    id: &Value,
+    code: i32,
+    message: &str,
+    data: Value,
+    status: StatusCode,
+) -> Response {
+    (
+        status,
+        axum::Json(serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": {"code": code, "message": message, "data": data}
+        })),
+    )
+        .into_response()
+}
+
 /// Build a JSON-RPC success response.
 pub fn success_response(id: &Value, result: Value) -> Response {
     (
@@ -261,8 +287,30 @@ fn map_to_obj(v: Value) -> serde_json::Map<String, Value> {
 
 /// Main POST /mcp handler.
 pub async fn handle_post(
+    state: State<GatewayState>,
+    peer: ConnectInfo<SocketAddr>,
+    http_method: axum::http::Method,
+    uri: axum::http::Uri,
+    headers: HeaderMap,
+    body: axum::Json<Value>,
+) -> Response {
+    let trace = headers
+        .get("traceparent")
+        .and_then(|v| v.to_str().ok())
+        .and_then(corex_identity::util::trace_id);
+    crate::events::TRACE_ID
+        .scope(
+            trace,
+            handle_post_inner(state, peer, http_method, uri, headers, body),
+        )
+        .await
+}
+
+async fn handle_post_inner(
     State(state): State<GatewayState>,
     ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
+    http_method: axum::http::Method,
+    uri: axum::http::Uri,
     headers: HeaderMap,
     axum::Json(body): axum::Json<Value>,
 ) -> Response {
@@ -341,30 +389,15 @@ pub async fn handle_post(
         );
     }
 
-    // Authenticate.
-    let auth_header = headers
-        .get("authorization")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    if !auth_header.starts_with("Bearer ") {
-        log_event_unauth(
-            &state,
-            &req_id,
-            "",
-            "auth_failed",
-            "auth_failed",
-            "Missing or invalid Authorization header",
-        );
-        return unauthorized_response(&headers);
-    }
-    let token = &auth_header[7..];
-    let auth_ctx = match corex_policy::auth::authenticate(
-        token,
+    // Authenticate: Bearer (PAT / OIDC / CoreX delegation) or Web Bot Auth.
+    let auth_ctx = match crate::governance::authenticate(
+        &state,
         &config,
+        &http_method,
+        &uri,
+        &headers,
         &client_ip,
-        &state.brute,
-        &state.jwks,
-        &state.auth_cache,
+        peer_is_trusted_proxy(peer_addr),
     )
     .await
     {
@@ -372,17 +405,28 @@ pub async fn handle_post(
             state.metrics.inc_auth_success();
             ctx
         }
-        Err(_) => {
-            state.metrics.inc_auth_failure();
-            state.alerter.record_event("auth_failed");
+        Err(failure) => {
+            let pending = matches!(failure, crate::governance::AuthFailure::Pending);
+            if !matches!(failure, crate::governance::AuthFailure::Missing) {
+                state.metrics.inc_auth_failure();
+                state.alerter.record_event("auth_failed");
+            }
             log_event_unauth(
                 &state,
                 &req_id,
                 "",
                 "auth_failed",
                 "auth_failed",
-                "Authentication failed",
+                &failure.detail(),
             );
+            if pending {
+                return error_response(
+                    &Value::Null,
+                    MCP_GATEWAY_ERROR,
+                    &failure.detail(),
+                    StatusCode::SERVICE_UNAVAILABLE,
+                );
+            }
             return unauthorized_response(&headers);
         }
     };
@@ -410,9 +454,10 @@ pub async fn handle_post(
     // denied calls also consume quota (documented semantic change).
     let jti = auth_ctx.claims.get("jti").and_then(|v| v.as_str());
     let token_iat = auth_ctx.claims.get("iat").and_then(|v| v.as_i64());
-    let pat_prefix = (auth_ctx.kind == "pat")
-        .then(|| token.split_once('.').map(|(prefix, _)| prefix))
+    let pat_prefix = (auth_ctx.kind == corex_identity::record::KIND_PAT)
+        .then_some(auth_ctx.key_id.as_deref())
         .flatten();
+    let chain_ids = crate::governance::chain_ids(&auth_ctx);
     let rl = call_rl(&config, method, &params, &auth_ctx);
     let sess_arg = if method != "initialize" && !session_id.is_empty() {
         Some(session_id)
@@ -427,6 +472,7 @@ pub async fn handle_post(
             jti,
             token_iat,
             pat_prefix,
+            &chain_ids,
             rl.as_ref().map(|(k, _)| (k.as_str(), WINDOW_SECONDS)),
         )
         .await;
@@ -709,7 +755,8 @@ pub async fn handle_post(
             resp
         }
         "resources/templates/list" => {
-            let resp = handle_resources_templates_list(&state, &msg_id, &auth_ctx).await;
+            let resp =
+                handle_resources_templates_list(&state, &msg_id, &auth_ctx, &client_ip).await;
             log_event(
                 &state,
                 &req_id,
@@ -831,7 +878,7 @@ pub async fn handle_post(
             resp
         }
         "completion/complete" => {
-            let resp = handle_completion(
+            handle_completion(
                 &state,
                 session_id,
                 &msg_id,
@@ -840,24 +887,7 @@ pub async fn handle_post(
                 &session_data,
                 &client_ip,
             )
-            .await;
-            log_event(
-                &state,
-                &req_id,
-                session_id,
-                &auth_ctx,
-                None,
-                "completion/complete",
-                "",
-                "",
-                "allow",
-                "ok",
-                "",
-                None,
-                None,
-                None,
-            );
-            resp
+            .await
         }
         _ => {
             log_event(
@@ -1057,6 +1087,13 @@ fn trusted_proxy_config() -> (&'static [ipnet::IpNet], usize) {
             .unwrap_or(0)
     });
     (proxies, hops)
+}
+
+fn peer_is_trusted_proxy(peer_addr: SocketAddr) -> bool {
+    let (trusted_proxies, _) = trusted_proxy_config();
+    trusted_proxies
+        .iter()
+        .any(|net| net.contains(&peer_addr.ip()))
 }
 
 fn extract_client_ip(headers: &HeaderMap, peer_addr: SocketAddr) -> String {
@@ -1307,10 +1344,12 @@ async fn handle_resources_templates_list(
     state: &GatewayState,
     msg_id: &Value,
     auth: &AuthContext,
+    client_ip: &str,
 ) -> Response {
     let servers = state.team_servers(auth.team_id);
     let discovery_mode = state.discovery_mode(auth.team_id);
     let visible = visible_servers(&servers, discovery_mode);
+    let policy_engine = state.policy_engine.read().clone();
 
     let mut merged: Vec<Value> = Vec::new();
     for server in &visible {
@@ -1319,6 +1358,7 @@ async fn handle_resources_templates_list(
             None => continue,
         };
         let ns = &server.namespace;
+        let mut wrapped: Vec<Value> = Vec::new();
         for res in &catalog.resources {
             if let Some(template) = res.get("uriTemplate").and_then(|v| v.as_str()) {
                 let mut prefixed = res.clone();
@@ -1330,10 +1370,21 @@ async fn handle_resources_templates_list(
                         .unwrap_or(Value::Object(Default::default())),
                 );
                 meta.insert("mcp_server".into(), Value::String(ns.to_string()));
+                meta.insert(
+                    "mcp_original_uri".into(),
+                    Value::String(template.to_string()),
+                );
                 prefixed["_meta"] = Value::Object(meta);
-                merged.push(prefixed);
+                wrapped.push(prefixed);
             }
         }
+        merged.extend(filter_resource_list(
+            &wrapped,
+            ns,
+            auth,
+            client_ip,
+            &policy_engine,
+        ));
     }
 
     success_response(msg_id, serde_json::json!({"resourceTemplates": merged}))
@@ -1579,11 +1630,32 @@ async fn handle_call(
     let bytes_in = serde_json::to_string(params).map(|s| s.len() as u64).ok();
 
     // Handle meta-tools. They are gateway-local, but still subject to the
-    // same policy evaluation as upstream tools (`mcp.server = "gateway"`).
+    // same policy, scope, approval and budget evaluation as upstream tools
+    // (`mcp.server = "gateway"`).
     if kind == "tool" && is_meta_tool(name) {
         let meta_req_id = EventLogger::generate_request_id();
         let policy_engine = state.policy_engine.read().clone();
-        let pr = check_tool_access(
+        let config = state.config();
+        let canonical_meta = normalize_meta_tool(name).unwrap_or(name);
+        let meta_tool_name = split_namespace(canonical_meta)
+            .map(|(_, o)| o)
+            .unwrap_or(canonical_meta);
+        let target = Target::McpTool {
+            server: "gateway",
+            tool: meta_tool_name,
+        };
+        let annotations = meta_tool_definitions()
+            .into_iter()
+            .find(|t| t.get("name").and_then(Value::as_str) == Some(canonical_meta))
+            .and_then(|t| t.get("annotations").cloned());
+        let budget_fields = match config.as_deref() {
+            Some(c) => {
+                let scope = policy_engine.scope_for(auth, &target);
+                governance::budget_fields(state, c, &policy_engine, auth, &scope).await
+            }
+            None => Vec::new(),
+        };
+        let check = check_tool_call(
             "tools/call",
             name,
             "gateway",
@@ -1591,9 +1663,15 @@ async fn handle_call(
             params.get("arguments"),
             client_ip,
             &policy_engine,
+            CallExtras {
+                annotations: annotations.as_ref(),
+                fields: &budget_fields,
+            },
         );
+        let pr = &check.policy;
         if pr.denied() {
             state.metrics.inc_policy_denied();
+            state.alerter.record_event("policy_denied");
             log_event(
                 state,
                 &meta_req_id,
@@ -1617,8 +1695,37 @@ async fn handle_call(
                 StatusCode::OK,
             );
         }
-        let resp = handle_meta_tool_call(state, msg_id, params, auth, client_ip).await;
-        log_event(
+        let mut forward_params = params.clone();
+        let presented = governance::presented_approval(params);
+        governance::strip_approval_meta(&mut forward_params);
+        let mut extra = EventExtra::default();
+        let proceed = match enforce_call_gate(
+            state,
+            config.as_deref(),
+            &meta_req_id,
+            session_id,
+            msg_id,
+            auth,
+            None,
+            "tools/call",
+            name,
+            "tool",
+            bytes_in,
+            target,
+            &check,
+            forward_params.get("arguments"),
+            presented,
+            &mut extra,
+        )
+        .await
+        {
+            Ok(p) => p,
+            Err(resp) => return resp,
+        };
+        let body = handle_meta_tool_call(state, msg_id, &forward_params, auth, client_ip).await;
+        governance::settle(state, &proceed.lines, &body).await;
+        let bytes_out = serde_json::to_string(&body).map(|s| s.len() as u64).ok();
+        log_event_with(
             state,
             &meta_req_id,
             session_id,
@@ -1632,9 +1739,10 @@ async fn handle_call(
             "",
             None,
             bytes_in,
-            None,
+            bytes_out,
+            &extra,
         );
-        return resp;
+        return (StatusCode::OK, axum::Json(body)).into_response();
     }
 
     // Determine namespace and original name.
@@ -1674,19 +1782,37 @@ async fn handle_call(
     // Handle skill namespace — render locally.
     if namespace == "skill" && kind == "prompt" {
         // Virtual skills are gateway-local, but they are still prompts and
-        // must not bypass prompt policy enforcement.
+        // must not bypass prompt policy, scope, approval or budget enforcement.
+        let skill_req_id = EventLogger::generate_request_id();
         let policy_engine = state.policy_engine.read().clone();
-        let pr = check_prompt_access(
+        let config = state.config();
+        let target = Target::McpPrompt {
+            server: "skill",
+            name: &original_name,
+        };
+        let budget_fields = match config.as_deref() {
+            Some(c) => {
+                let scope = policy_engine.scope_for(auth, &target);
+                governance::budget_fields(state, c, &policy_engine, auth, &scope).await
+            }
+            None => Vec::new(),
+        };
+        let check = check_prompt_call(
             "prompts/get",
             name,
             "skill",
             auth,
             client_ip,
             &policy_engine,
+            CallExtras {
+                annotations: None,
+                fields: &budget_fields,
+            },
         );
+        let pr = &check.policy;
         if pr.denied() {
             state.metrics.inc_policy_denied();
-            let skill_req_id = EventLogger::generate_request_id();
+            state.alerter.record_event("policy_denied");
             log_event(
                 state,
                 &skill_req_id,
@@ -1710,8 +1836,36 @@ async fn handle_call(
                 StatusCode::OK,
             );
         }
+        let mut forward_params = params.clone();
+        let presented = governance::presented_approval(params);
+        governance::strip_approval_meta(&mut forward_params);
+        let mut extra = EventExtra::default();
+        let proceed = match enforce_call_gate(
+            state,
+            config.as_deref(),
+            &skill_req_id,
+            session_id,
+            msg_id,
+            auth,
+            None,
+            "prompts/get",
+            name,
+            "prompt",
+            bytes_in,
+            target,
+            &check,
+            forward_params.get("arguments"),
+            presented,
+            &mut extra,
+        )
+        .await
+        {
+            Ok(p) => p,
+            Err(resp) => return resp,
+        };
         if let Some(skill) = state.skills.get_skill_by_name(&original_name, auth) {
             if skill.published_version_id.is_none() {
+                governance::refund(state, &proceed.lines).await;
                 return error_response(
                     msg_id,
                     JSONRPC_METHOD_NOT_FOUND,
@@ -1721,8 +1875,30 @@ async fn handle_call(
             }
             let mut rendered = SkillsRegistry::render_skill_prompt(&skill);
             rendered["id"] = msg_id.clone();
+            governance::settle(state, &proceed.lines, &rendered).await;
+            let bytes_out = serde_json::to_string(&rendered)
+                .map(|s| s.len() as u64)
+                .ok();
+            log_event_with(
+                state,
+                &skill_req_id,
+                session_id,
+                auth,
+                None,
+                "prompts/get",
+                name,
+                "prompt",
+                "allow",
+                "ok",
+                "",
+                None,
+                bytes_in,
+                bytes_out,
+                &extra,
+            );
             return (StatusCode::OK, axum::Json(rendered)).into_response();
         }
+        governance::refund(state, &proceed.lines).await;
         return error_response(
             msg_id,
             JSONRPC_METHOD_NOT_FOUND,
@@ -1744,15 +1920,51 @@ async fn handle_call(
         }
     };
 
-    // Call-time policy evaluation.
+    // Call-time scope + policy evaluation.
     let policy_engine = state.policy_engine.read().clone();
+    let config = state.config();
     let call_args = if kind == "tool" {
         params.get("arguments")
     } else {
         None
     };
-    let pr = if kind == "tool" {
-        check_tool_access(
+    let target = match kind {
+        "tool" => Target::McpTool {
+            server: &namespace,
+            tool: &original_name,
+        },
+        "resource" => Target::McpResource {
+            server: &namespace,
+            uri: &original_name,
+        },
+        _ => Target::McpPrompt {
+            server: &namespace,
+            name: &original_name,
+        },
+    };
+    let annotations = if kind == "tool" {
+        state.catalog_store.get(server.id).await.and_then(|c| {
+            c.tools
+                .iter()
+                .find(|t| t.get("name").and_then(Value::as_str) == Some(original_name.as_str()))
+                .and_then(|t| t.get("annotations").cloned())
+        })
+    } else {
+        None
+    };
+    let budget_fields = match config.as_deref() {
+        Some(c) => {
+            let scope = policy_engine.scope_for(auth, &target);
+            governance::budget_fields(state, c, &policy_engine, auth, &scope).await
+        }
+        None => Vec::new(),
+    };
+    let extras = CallExtras {
+        annotations: annotations.as_ref(),
+        fields: &budget_fields,
+    };
+    let check = if kind == "tool" {
+        check_tool_call(
             "tools/call",
             name,
             &namespace,
@@ -1760,26 +1972,30 @@ async fn handle_call(
             call_args,
             client_ip,
             &policy_engine,
+            extras,
         )
     } else if kind == "resource" {
-        check_resource_access(
+        check_resource_call(
             "resources/read",
             &original_name,
             &namespace,
             auth,
             client_ip,
             &policy_engine,
+            extras,
         )
     } else {
-        check_prompt_access(
+        check_prompt_call(
             "prompts/get",
             name,
             &namespace,
             auth,
             client_ip,
             &policy_engine,
+            extras,
         )
     };
+    let pr = check.policy.clone();
 
     let req_id = EventLogger::generate_request_id();
 
@@ -1846,6 +2062,7 @@ async fn handle_call(
     }
 
     // DLP request scanning.
+    let mut extra = EventExtra::default();
     let mut forward_params = params.clone();
     if !pr.skip_dlp {
         let dlp_rules: Vec<_> = state
@@ -1857,10 +2074,11 @@ async fn handle_call(
             .collect();
         if !dlp_rules.is_empty() {
             let scan_result = dlp::scan_request(&forward_params, &dlp_rules, None);
+            extra.add_dlp(&scan_result.hits);
             if scan_result.blocked {
                 state.metrics.inc_dlp_blocked();
                 state.alerter.record_event("dlp_blocked");
-                log_event(
+                log_event_with(
                     state,
                     &req_id,
                     session_id,
@@ -1875,6 +2093,7 @@ async fn handle_call(
                     None,
                     bytes_in,
                     None,
+                    &extra,
                 );
                 return error_response(
                     msg_id,
@@ -1900,10 +2119,11 @@ async fn handle_call(
             .collect();
         if !gr_rules.is_empty() {
             let scan_result = guardrails::scan_request(&forward_params, &gr_rules);
+            extra.add_guardrail(&scan_result.hits);
             if scan_result.blocked {
                 state.metrics.inc_guardrail_blocked();
                 state.alerter.record_event("guardrail_blocked");
-                log_event(
+                log_event_with(
                     state,
                     &req_id,
                     session_id,
@@ -1918,6 +2138,7 @@ async fn handle_call(
                     None,
                     bytes_in,
                     None,
+                    &extra,
                 );
                 return error_response(
                     msg_id,
@@ -1931,6 +2152,33 @@ async fn handle_call(
             }
         }
     }
+
+    // Scope, approval and budget (shared with the HTTP plane).
+    let presented = governance::presented_approval(params);
+    governance::strip_approval_meta(&mut forward_params);
+    let proceed = match enforce_call_gate(
+        state,
+        config.as_deref(),
+        &req_id,
+        session_id,
+        msg_id,
+        auth,
+        Some(server.id),
+        method,
+        name,
+        kind,
+        bytes_in,
+        target,
+        &check,
+        forward_params.get("arguments"),
+        presented,
+        &mut extra,
+    )
+    .await
+    {
+        Ok(p) => p,
+        Err(resp) => return resp,
+    };
 
     // Strip prefix from params.
     if let Some(obj) = forward_params.as_object_mut() {
@@ -1951,7 +2199,6 @@ async fn handle_call(
 
     // Concurrent request limiting. Acquire before lazy upstream initialization
     // so excess concurrent requests cannot still fan out to upstream servers.
-    let config = state.config();
     let concurrent_limit = config
         .as_ref()
         .map(|c| c.concurrent_limit as i64)
@@ -1961,7 +2208,8 @@ async fn handle_call(
         .acquire_concurrent_slot(auth.identity_id, Some(concurrent_limit))
         .await;
     if !slot_acquisition.allowed {
-        log_event(
+        governance::refund(state, &proceed.lines).await;
+        log_event_with(
             state,
             &req_id,
             session_id,
@@ -1976,6 +2224,7 @@ async fn handle_call(
             None,
             bytes_in,
             None,
+            &extra,
         );
         return error_response(
             msg_id,
@@ -2001,9 +2250,13 @@ async fn handle_call(
     } else {
         // Some("") marks an initialized stateless upstream — send no header.
         let sid = upstream_sid.as_deref().filter(|s| !s.is_empty());
+        let extra_headers = config
+            .as_deref()
+            .map(|c| governance::upstream_headers(c, &server, auth))
+            .unwrap_or_default();
         let r = state
             .upstream
-            .send_request(&server, &upstream_body, sid)
+            .send_request_with(&server, &upstream_body, sid, &extra_headers)
             .await;
         (r.status, r.body)
     };
@@ -2029,10 +2282,11 @@ async fn handle_call(
             .collect();
         if !dlp_rules.is_empty() && body.as_object().is_some() {
             let scan_result = dlp::scan_response(&body, &dlp_rules, None);
+            extra.add_dlp(&scan_result.hits);
             if scan_result.blocked {
                 state.metrics.inc_dlp_blocked();
                 state.alerter.record_event("dlp_blocked");
-                log_event(
+                log_event_with(
                     state,
                     &req_id,
                     session_id,
@@ -2047,6 +2301,7 @@ async fn handle_call(
                     Some(latency_ms),
                     bytes_in,
                     None,
+                    &extra,
                 );
                 return error_response(
                     msg_id,
@@ -2072,10 +2327,11 @@ async fn handle_call(
             .collect();
         if !gr_rules.is_empty() && body.as_object().is_some() {
             let scan_result = guardrails::scan_response(&body, &gr_rules);
+            extra.add_guardrail(&scan_result.hits);
             if scan_result.blocked {
                 state.metrics.inc_guardrail_blocked();
                 state.alerter.record_event("guardrail_blocked");
-                log_event(
+                log_event_with(
                     state,
                     &req_id,
                     session_id,
@@ -2090,6 +2346,7 @@ async fn handle_call(
                     Some(latency_ms),
                     bytes_in,
                     None,
+                    &extra,
                 );
                 return error_response(
                     msg_id,
@@ -2104,6 +2361,8 @@ async fn handle_call(
         }
     }
 
+    governance::settle(state, &proceed.lines, &body).await;
+
     // Log the event.
     let action = if status == 200 {
         "ok"
@@ -2111,7 +2370,7 @@ async fn handle_call(
         "upstream_error"
     };
     let bytes_out = serde_json::to_string(&body).map(|s| s.len() as u64).ok();
-    log_event(
+    log_event_with(
         state,
         &req_id,
         session_id,
@@ -2126,6 +2385,7 @@ async fn handle_call(
         Some(latency_ms),
         bytes_in,
         bytes_out,
+        &extra,
     );
 
     if status >= 500 {
@@ -2142,6 +2402,69 @@ async fn handle_call(
     (StatusCode::OK, axum::Json(resp_body)).into_response()
 }
 
+#[allow(clippy::too_many_arguments, clippy::result_large_err)]
+async fn enforce_call_gate(
+    state: &GatewayState,
+    config: Option<&ConfigBundle>,
+    req_id: &str,
+    session_id: &str,
+    msg_id: &Value,
+    auth: &AuthContext,
+    server_id: Option<i64>,
+    method: &str,
+    name: &str,
+    kind: &str,
+    bytes_in: Option<u64>,
+    target: Target<'_>,
+    check: &CallCheck,
+    args: Option<&Value>,
+    presented: Option<String>,
+    extra: &mut EventExtra,
+) -> Result<Proceed, Response> {
+    let outcome = governance::gate_call(state, config, auth, target, check, args, presented).await;
+    if config.is_some() {
+        extra.decision = Some(outcome.label());
+    }
+    match outcome {
+        GateOutcome::Proceed(proceed) => {
+            extra.scope = proceed.scope.as_ref().map(|m| m.scope.clone());
+            extra.approval_id = proceed.approval_id.clone();
+            extra.budget = governance::budget_summary(&proceed);
+            Ok(proceed)
+        }
+        other => {
+            extra.decision = Some(other.label());
+            let (code, message, data) = governance::outcome_error(&other);
+            if let GateOutcome::Pending { id, .. } = &other {
+                extra.approval_id = Some(id.clone());
+            } else {
+                state.metrics.inc_policy_denied();
+                state.alerter.record_event("policy_denied");
+            }
+            extra.scope = check.scope.matched().map(|m| m.scope.clone());
+            let (action, status) = match &other {
+                GateOutcome::Pending { .. } => (
+                    "approval_pending".to_string(),
+                    "approval_required".to_string(),
+                ),
+                GateOutcome::Denied(d) => ("deny".to_string(), d.code().to_string()),
+                GateOutcome::Proceed(_) => unreachable!(),
+            };
+            log_event_with(
+                state, req_id, session_id, auth, server_id, method, name, kind, &action, &status,
+                &message, None, bytes_in, None, extra,
+            );
+            Err(error_response_with_data(
+                msg_id,
+                code,
+                &message,
+                data,
+                StatusCode::OK,
+            ))
+        }
+    }
+}
+
 /// Handle meta-tool calls.
 async fn handle_meta_tool_call(
     state: &GatewayState,
@@ -2149,7 +2472,7 @@ async fn handle_meta_tool_call(
     params: &Value,
     auth: &AuthContext,
     client_ip: &str,
-) -> Response {
+) -> Value {
     let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
     let args = params
         .get("arguments")
@@ -2170,7 +2493,11 @@ async fn handle_meta_tool_call(
     let result = execute_meta_tool(name, &args, &servers, &catalogs);
     let policy_engine = state.policy_engine.read().clone();
     let result = filter_meta_tool_result(result, auth, client_ip, &policy_engine);
-    success_response(msg_id, result)
+    serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": msg_id,
+        "result": result,
+    })
 }
 
 /// Meta-tools aggregate catalog entries after namespace prefixing. Filter the
@@ -2316,25 +2643,51 @@ async fn handle_completion(
     };
 
     let policy_engine = state.policy_engine.read().clone();
-    let pr = if kind == "resource" {
-        check_resource_access(
+    let config = state.config();
+    let target = if kind == "resource" {
+        Target::McpResource {
+            server: &namespace,
+            uri: &original,
+        }
+    } else {
+        Target::McpPrompt {
+            server: &namespace,
+            name: &original,
+        }
+    };
+    let budget_fields = match config.as_deref() {
+        Some(c) => {
+            let scope = policy_engine.scope_for(auth, &target);
+            governance::budget_fields(state, c, &policy_engine, auth, &scope).await
+        }
+        None => Vec::new(),
+    };
+    let extras = CallExtras {
+        annotations: None,
+        fields: &budget_fields,
+    };
+    let check = if kind == "resource" {
+        check_resource_call(
             "completion/complete",
             &original,
             &namespace,
             auth,
             client_ip,
             &policy_engine,
+            extras,
         )
     } else {
-        check_prompt_access(
+        check_prompt_call(
             "completion/complete",
             ref_name,
             &namespace,
             auth,
             client_ip,
             &policy_engine,
+            extras,
         )
     };
+    let pr = &check.policy;
     if pr.denied() {
         state.metrics.inc_policy_denied();
         state.alerter.record_event("policy_denied");
@@ -2365,12 +2718,8 @@ async fn handle_completion(
     // Completion was not part of the legacy per-tool batch key, so enforce a
     // direct fixed-window check here using the same team quota.
     if !pr.skip_ratelimit {
-        if let Some(config) = state.config() {
-            let max_rpm = get_team_rpm(
-                &config.team_rpm_overrides,
-                auth.team_id,
-                config.default_rpm as i64,
-            );
+        if let Some(c) = config.as_deref() {
+            let max_rpm = get_team_rpm(&c.team_rpm_overrides, auth.team_id, c.default_rpm as i64);
             let decision = state
                 .rate_limiter
                 .check_rate_limit(auth.identity_id, &format!("completion:{ref_name}"), max_rpm)
@@ -2434,8 +2783,40 @@ async fn handle_completion(
             }
         };
 
-    // Strip gateway namespace/wrapping before forwarding.
+    // Scope, approval and budget (shared with normal MCP calls).
     let mut forward_params = forward_params;
+    let presented = governance::presented_approval(params);
+    governance::strip_approval_meta(&mut forward_params);
+    let gate_args = serde_json::json!({
+        "method": "completion/complete",
+        "params": forward_params,
+    });
+    let mut extra = EventExtra::default();
+    let proceed = match enforce_call_gate(
+        state,
+        config.as_deref(),
+        &req_id,
+        session_id,
+        msg_id,
+        auth,
+        Some(server.id),
+        "completion/complete",
+        ref_name,
+        kind,
+        bytes_in,
+        target,
+        &check,
+        Some(&gate_args),
+        presented,
+        &mut extra,
+    )
+    .await
+    {
+        Ok(p) => p,
+        Err(resp) => return resp,
+    };
+
+    // Strip gateway namespace/wrapping before forwarding.
     if let Some(ref_mut) = forward_params
         .get_mut("ref")
         .and_then(|v| v.as_object_mut())
@@ -2454,7 +2835,6 @@ async fn handle_completion(
         "method": "completion/complete",
         "params": forward_params,
     });
-    let config = state.config();
     let concurrent_limit = config
         .as_ref()
         .map(|c| c.concurrent_limit as i64)
@@ -2464,6 +2844,24 @@ async fn handle_completion(
         .acquire_concurrent_slot(auth.identity_id, Some(concurrent_limit))
         .await;
     if !slot_acquisition.allowed {
+        governance::refund(state, &proceed.lines).await;
+        log_event_with(
+            state,
+            &req_id,
+            session_id,
+            auth,
+            Some(server.id),
+            "completion/complete",
+            ref_name,
+            kind,
+            "rate_limited",
+            "concurrent_limit",
+            "Concurrent request limit exceeded",
+            None,
+            bytes_in,
+            None,
+            &extra,
+        );
         return error_response(
             msg_id,
             MCP_RATE_LIMITED,
@@ -2483,9 +2881,13 @@ async fn handle_completion(
         state.stdio.send_request(&server, &upstream_body).await
     } else {
         let sid = upstream_sid.as_deref().filter(|s| !s.is_empty());
+        let extra_headers = config
+            .as_deref()
+            .map(|c| governance::upstream_headers(c, &server, auth))
+            .unwrap_or_default();
         let r = state
             .upstream
-            .send_request(&server, &upstream_body, sid)
+            .send_request_with(&server, &upstream_body, sid, &extra_headers)
             .await;
         (r.status, r.body)
     };
@@ -2495,12 +2897,13 @@ async fn handle_completion(
     {
         Ok(v) => v,
         Err((code, message)) => {
+            governance::settle(state, &proceed.lines, &body).await;
             if code == MCP_DLP_BLOCKED {
                 state.metrics.inc_dlp_blocked();
             } else {
                 state.metrics.inc_guardrail_blocked();
             }
-            log_event(
+            log_event_with(
                 state,
                 &req_id,
                 session_id,
@@ -2515,13 +2918,16 @@ async fn handle_completion(
                 Some(latency_ms),
                 bytes_in,
                 None,
+                &extra,
             );
             return error_response(msg_id, code, message, StatusCode::OK);
         }
     };
 
+    governance::settle(state, &proceed.lines, &body).await;
+
     let bytes_out = serde_json::to_string(&body).map(|s| s.len() as u64).ok();
-    log_event(
+    log_event_with(
         state,
         &req_id,
         session_id,
@@ -2540,6 +2946,7 @@ async fn handle_completion(
         Some(latency_ms),
         bytes_in,
         bytes_out,
+        &extra,
     );
 
     let mut body = body;
@@ -2635,6 +3042,52 @@ fn log_event(
     bytes_in: Option<u64>,
     bytes_out: Option<u64>,
 ) {
+    log_event_with(
+        state,
+        req_id,
+        session_id,
+        auth,
+        server_id,
+        method,
+        name,
+        kind,
+        action,
+        status,
+        error,
+        latency_ms,
+        bytes_in,
+        bytes_out,
+        &EventExtra::default(),
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn log_event_with(
+    state: &GatewayState,
+    req_id: &str,
+    session_id: &str,
+    auth: &AuthContext,
+    server_id: Option<i64>,
+    method: &str,
+    name: &str,
+    kind: &str,
+    action: &str,
+    status: &str,
+    error: &str,
+    latency_ms: Option<u64>,
+    bytes_in: Option<u64>,
+    bytes_out: Option<u64>,
+    extra: &EventExtra,
+) {
+    let hits = |v: &[Value]| (!v.is_empty()).then(|| Value::Array(v.to_vec()));
+    let chain = (!auth.chain.is_empty()).then(|| {
+        Value::Array(
+            auth.chain
+                .iter()
+                .map(|a| serde_json::json!({"sub": a.sub, "iid": a.iid}))
+                .collect(),
+        )
+    });
     let event = Event {
         ts: time::OffsetDateTime::now_utc()
             .format(&time::format_description::well_known::Rfc3339)
@@ -2673,10 +3126,19 @@ fn log_event(
         },
         bytes_in,
         bytes_out,
-        dlp_hits: None,
-        guardrail_hits: None,
+        dlp_hits: hits(&extra.dlp_hits),
+        guardrail_hits: hits(&extra.guardrail_hits),
         params: None,
         result: None,
+        cred_kind: Some(auth.kind.clone()),
+        key_id: auth.key_id.clone(),
+        root_subject: Some(auth.root().to_string()),
+        chain,
+        decision: extra.decision.clone(),
+        scope: extra.scope.clone(),
+        approval_id: extra.approval_id.clone(),
+        budget: extra.budget.clone(),
+        trace_id: crate::events::current_trace_id(),
     };
     state.events.log(event);
 }
@@ -2722,6 +3184,8 @@ fn log_event_unauth(
         guardrail_hits: None,
         params: None,
         result: None,
+        trace_id: crate::events::current_trace_id(),
+        ..Default::default()
     };
     state.events.log(event);
 }
@@ -2748,6 +3212,8 @@ pub(crate) fn test_gateway_state() -> GatewayState {
         events: EventLogger::new(),
         alerter: Alerter::new(),
         metrics: Metrics::new(),
+        wba: Arc::new(corex_identity::wba::WbaVerifier::from_env()),
+        valkey: None,
     }
 }
 
@@ -2848,6 +3314,7 @@ mod tests {
             subject: "test".into(),
             kind: "pat".into(),
             claims: serde_json::json!({}),
+            ..Default::default()
         }
     }
 
@@ -2924,6 +3391,7 @@ mod tests {
                 action: "deny".into(),
                 log: true,
                 no_log: false,
+                applies_to: "mcp".into(),
             },
             corex_core::config::PolicyConfig {
                 id: 2,
@@ -2936,6 +3404,7 @@ mod tests {
                 action: "allow".into(),
                 log: true,
                 no_log: false,
+                applies_to: "mcp".into(),
             },
         ];
         let engine =
@@ -2954,5 +3423,244 @@ mod tests {
         let describe = serde_json::json!({"tool": {"name": "jira--create"}});
         let filtered = filter_meta_tool_result(describe, &auth, "", &engine);
         assert_eq!(filtered["error"], "Tool not found");
+    }
+
+    async fn response_json(resp: Response) -> Value {
+        let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn meta_tools_and_skill_prompts_enforce_governance_gate() {
+        let state = test_gateway_state();
+        state
+            .skills
+            .load(&[corex_core::config::SkillConfig {
+                id: 1,
+                team_id: 1,
+                name: "deploy".into(),
+                description: Some("deploy runbook".into()),
+                enabled: true,
+                enable_when: None,
+                enable_when_ast: None,
+                tags: None,
+                published_version_id: Some(1),
+                published_body: Some("# Deploy\nRun checks first.".into()),
+                published_frontmatter: None,
+                published_files: None,
+            }])
+            .unwrap();
+
+        let bundle: ConfigBundle = serde_json::from_value(serde_json::json!({
+            "servers": [
+                {
+                    "id": 10,
+                    "team_id": 1,
+                    "name": "ops",
+                    "namespace": "ops",
+                    "url": "http://127.0.0.1:9"
+                }
+            ],
+            "governance": {
+                "enabled": true,
+                "bindings": [
+                    {
+                        "id": 1,
+                        "team_id": 1,
+                        "scope": "gateway:refresh",
+                        "target_kind": "mcp",
+                        "mcp_server": "gateway",
+                        "tool_glob": "refresh_tools",
+                        "requires_approval": false
+                    },
+                    {
+                        "id": 2,
+                        "team_id": 1,
+                        "scope": "skill:deploy",
+                        "target_kind": "mcp",
+                        "mcp_server": "skill",
+                        "prompt_glob": "deploy",
+                        "requires_approval": true
+                    },
+                    {
+                        "id": 3,
+                        "team_id": 1,
+                        "scope": "ops:runbook",
+                        "target_kind": "mcp",
+                        "mcp_server": "ops",
+                        "prompt_glob": "runbook",
+                        "requires_approval": true
+                    }
+                ],
+                "policies": [
+                    {
+                        "id": 1,
+                        "name": "approve-secret-resource",
+                        "action": "require_approval",
+                        "applies_to": "mcp",
+                        "expression": "mcp.resource = \"secret://keys\""
+                    }
+                ]
+            }
+        }))
+        .unwrap();
+        let engine = PolicyEngine::load_with_governance(
+            &[],
+            &corex_core::config::SecurityListsConfig::default(),
+            &bundle.governance,
+        )
+        .unwrap();
+        *state.config.write() = Some(Arc::new(bundle));
+        *state.policy_engine.write() = engine;
+
+        let session = SessionData {
+            identity_id: 1,
+            team_id: 1,
+            created_at: 0.0,
+            protocol_version: PROTOCOL_VERSION.into(),
+            upstreams: Default::default(),
+        };
+        let msg_id = serde_json::json!(1);
+
+        // Missing bound scope on gateway meta-tool -> insufficient_scope (-32010).
+        let unauthed_scope = auth_for_team(1);
+        let resp = handle_call(
+            &state,
+            "s1",
+            &msg_id,
+            &serde_json::json!({"name": "gateway--refresh_tools", "arguments": {}}),
+            &unauthed_scope,
+            "tool",
+            &session,
+            None,
+            "127.0.0.1",
+        )
+        .await;
+        let body = response_json(resp).await;
+        assert_eq!(body["error"]["code"], MCP_POLICY_DENIED);
+        assert_eq!(body["error"]["data"]["error"], "insufficient_scope");
+        assert_eq!(body["error"]["data"]["scope"], "gateway:refresh");
+
+        // Holding gateway:refresh allows the meta-tool call.
+        let mut with_refresh = auth_for_team(1);
+        with_refresh.scopes = vec!["gateway:refresh".into()];
+        let resp = handle_call(
+            &state,
+            "s1",
+            &msg_id,
+            &serde_json::json!({"name": "gateway--refresh_tools", "arguments": {}}),
+            &with_refresh,
+            "tool",
+            &session,
+            None,
+            "127.0.0.1",
+        )
+        .await;
+        let body = response_json(resp).await;
+        assert!(body.get("result").is_some(), "unexpected error: {body}");
+
+        // Missing bound scope on skill virtual prompt -> insufficient_scope (-32010).
+        let resp = handle_call(
+            &state,
+            "s1",
+            &msg_id,
+            &serde_json::json!({"name": "skill--deploy", "arguments": {}}),
+            &unauthed_scope,
+            "prompt",
+            &session,
+            None,
+            "127.0.0.1",
+        )
+        .await;
+        let body = response_json(resp).await;
+        assert_eq!(body["error"]["code"], MCP_POLICY_DENIED);
+        assert_eq!(body["error"]["data"]["error"], "insufficient_scope");
+        assert_eq!(body["error"]["data"]["scope"], "skill:deploy");
+
+        // Holding skill:deploy still hits requires_approval (and fails closed
+        // without Valkey instead of rendering the skill prompt).
+        let mut with_deploy = auth_for_team(1);
+        with_deploy.scopes = vec!["skill:deploy".into()];
+        let resp = handle_call(
+            &state,
+            "s1",
+            &msg_id,
+            &serde_json::json!({"name": "skill--deploy", "arguments": {}}),
+            &with_deploy,
+            "prompt",
+            &session,
+            None,
+            "127.0.0.1",
+        )
+        .await;
+        let body = response_json(resp).await;
+        assert!(
+            body.get("result").is_none(),
+            "must not bypass approval gate"
+        );
+        assert_eq!(body["error"]["data"]["error"], "governance_unavailable");
+
+        // completion/complete enforces scope bindings, binding requires_approval,
+        // and require_approval policies before forwarding upstream.
+        let completion_prompt = serde_json::json!({
+            "ref": {"type": "ref/prompt", "name": "ops--runbook"},
+            "argument": {"name": "env", "value": "pr"}
+        });
+        let resp = handle_completion(
+            &state,
+            "s1",
+            &msg_id,
+            &completion_prompt,
+            &unauthed_scope,
+            &session,
+            "127.0.0.1",
+        )
+        .await;
+        let body = response_json(resp).await;
+        assert_eq!(body["error"]["code"], MCP_POLICY_DENIED);
+        assert_eq!(body["error"]["data"]["error"], "insufficient_scope");
+        assert_eq!(body["error"]["data"]["scope"], "ops:runbook");
+
+        let mut with_runbook = auth_for_team(1);
+        with_runbook.scopes = vec!["ops:runbook".into()];
+        let resp = handle_completion(
+            &state,
+            "s1",
+            &msg_id,
+            &completion_prompt,
+            &with_runbook,
+            &session,
+            "127.0.0.1",
+        )
+        .await;
+        let body = response_json(resp).await;
+        assert!(
+            body.get("result").is_none(),
+            "completion/complete must not bypass binding approval gate"
+        );
+        assert_eq!(body["error"]["data"]["error"], "governance_unavailable");
+
+        let completion_resource = serde_json::json!({
+            "ref": {"type": "ref/resource", "uri": wrap_resource_uri("ops", "secret://keys")},
+            "argument": {"name": "key", "value": "prod"}
+        });
+        let resp = handle_completion(
+            &state,
+            "s1",
+            &msg_id,
+            &completion_resource,
+            &unauthed_scope,
+            &session,
+            "127.0.0.1",
+        )
+        .await;
+        let body = response_json(resp).await;
+        assert!(
+            body.get("result").is_none(),
+            "completion/complete must not bypass require_approval policy"
+        );
+        assert_eq!(body["error"]["data"]["error"], "governance_unavailable");
     }
 }

@@ -1,0 +1,6 @@
+{
+  "canonical": [
+    {"value": {"b": 1, "a": [true, null, {"y": "é", "x": 1.5}]}, "expect": "{\"a\":[true,null,{\"x\":1.5,\"y\":\"é\"}],\"b\":1}"},
+    {"value": {"id": 42, "force": false}, "expect": "{\"force\":false,\"id\":42}"}
+  ]
+}

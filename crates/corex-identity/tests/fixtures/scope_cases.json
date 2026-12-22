@@ -1,0 +1,25 @@
+{
+  "bindings": [
+    {"id": 1, "team_id": null, "scope": "billing:write", "target_kind": "http", "backend_id": 7, "methods": ["POST", "PUT", "DELETE"], "path_pattern": "/v1/invoices/**", "cost_units": 2},
+    {"id": 2, "team_id": null, "scope": "billing:read", "target_kind": "http", "backend_id": 7, "methods": ["GET"], "path_pattern": "/v1/invoices/**"},
+    {"id": 3, "team_id": null, "scope": "admin", "target_kind": "http", "backend_id": 7, "methods": ["DELETE"], "path_pattern": "/v1/invoices/:id", "requires_approval": true},
+    {"id": 10, "team_id": 1, "scope": "jira:write", "target_kind": "mcp", "mcp_server": "jira", "tool_glob": "create_*"},
+    {"id": 11, "team_id": 1, "scope": "jira:admin", "target_kind": "mcp", "mcp_server": "jira", "tool_glob": "delete_*", "requires_approval": true, "cost_units": 5},
+    {"id": 12, "team_id": 2, "scope": "jira:read", "target_kind": "mcp", "mcp_server": "jira", "tool_glob": "get_*"},
+    {"id": 13, "team_id": null, "scope": "docs:read", "target_kind": "mcp", "mcp_server": "", "resource_glob": "docs://*"}
+  ],
+  "cases": [
+    {"name": "http write allowed", "principal": {"team_id": 1, "scopes": ["billing:*"]}, "target": {"kind": "http", "backend_id": 7, "method": "POST", "path": "/v1/invoices/1/lines"}, "expect": "allowed:billing:write"},
+    {"name": "http read missing", "principal": {"team_id": 1, "scopes": ["users:read"]}, "target": {"kind": "http", "backend_id": 7, "method": "GET", "path": "/v1/invoices"}, "expect": "missing:billing:read"},
+    {"name": "http delete prefers first held binding", "principal": {"team_id": 1, "scopes": ["billing:write"]}, "target": {"kind": "http", "backend_id": 7, "method": "DELETE", "path": "/v1/invoices/9"}, "expect": "allowed:billing:write"},
+    {"name": "http delete via admin needs approval", "principal": {"team_id": 1, "scopes": ["admin"]}, "target": {"kind": "http", "backend_id": 7, "method": "DELETE", "path": "/v1/invoices/9"}, "expect": "approval:admin"},
+    {"name": "http other backend ungoverned", "principal": {"team_id": 1, "scopes": []}, "target": {"kind": "http", "backend_id": 8, "method": "DELETE", "path": "/v1/invoices/9"}, "expect": "none"},
+    {"name": "http anonymous governed", "principal": null, "target": {"kind": "http", "backend_id": 7, "method": "GET", "path": "/v1/invoices/1"}, "expect": "missing:billing:read"},
+    {"name": "mcp create allowed", "principal": {"team_id": 1, "scopes": ["jira:write"]}, "target": {"kind": "mcp_tool", "server": "jira", "tool": "create_issue"}, "expect": "allowed:jira:write"},
+    {"name": "mcp delete approval", "principal": {"team_id": 1, "scopes": ["jira:*"]}, "target": {"kind": "mcp_tool", "server": "jira", "tool": "delete_issue"}, "expect": "approval:jira:admin"},
+    {"name": "mcp other team binding ignored", "principal": {"team_id": 1, "scopes": []}, "target": {"kind": "mcp_tool", "server": "jira", "tool": "get_issue"}, "expect": "none"},
+    {"name": "mcp team 2 read missing", "principal": {"team_id": 2, "scopes": []}, "target": {"kind": "mcp_tool", "server": "jira", "tool": "get_issue"}, "expect": "missing:jira:read"},
+    {"name": "mcp resource any server", "principal": {"team_id": 3, "scopes": ["docs:read"]}, "target": {"kind": "mcp_resource", "server": "wiki", "uri": "docs://handbook"}, "expect": "allowed:docs:read"},
+    {"name": "mcp other server ungoverned", "principal": {"team_id": 1, "scopes": []}, "target": {"kind": "mcp_tool", "server": "github", "tool": "delete_repo"}, "expect": "none"}
+  ]
+}

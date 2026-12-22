@@ -52,6 +52,7 @@ futures = "0.3"
 # Internal crates
 corex-ssrf = { path = "../crates/corex-ssrf" }
 corex-jwks = { path = "../crates/corex-jwks" }
+corex-identity = { path = "../crates/corex-identity" }
 corex-core = { path = "crates/core" }
 corex-scan = { path = "crates/scan" }
 corex-policy = { path = "crates/policy" }
