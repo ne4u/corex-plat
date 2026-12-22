@@ -8,6 +8,7 @@
     "caching": "कैशिंग",
     "securityLists": "सुरक्षा सूचियां",
     "securityRules": "सुरक्षा नियम",
+    "businessLogic": "बिज़नेस लॉजिक",
     "rateLimits": "रेट सीमा",
     "wafSignatures": "WAF सिग्नेचर",
     "wafLogs": "WAF लॉग",

@@ -93,6 +93,7 @@ class AuthPolicy(Base):
     jwt_algorithm = Column(String, default="hs256")  # hs* | rs* | ps* | es256/384 | eddsa
     jwt_secret_env = Column(String, nullable=True)  # env var name for HS256 secret
     jwt_jwks_url = Column(String, nullable=True)  # JWKS URL for asymmetric algorithms
+    jwt_cookie = Column(String, nullable=True)  # cookie that may carry the JWT (web apps)
     jwt_issuer = Column(String, nullable=True)  # expected iss claim
     jwt_audience = Column(String, nullable=True)  # expected aud claim
     jwt_claim_headers = Column(JSON, default=list, nullable=True)  # [{claim, header}] to inject

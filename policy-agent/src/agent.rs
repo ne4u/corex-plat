@@ -60,6 +60,7 @@ pub struct BundleCheck {
     pub rate_limits: usize,
     pub waf_profiles: usize,
     pub leak_watch_patterns: usize,
+    pub business_logic_rules: usize,
 }
 
 /// Compile everything in `bundle` that a reload could fail on (security
@@ -75,12 +76,14 @@ pub fn check_bundle(bundle: &PolicyBundle) -> anyhow::Result<BundleCheck> {
     let waf = Waf::load_strict(bundle)?;
     let leak = crate::modules::leak_watch::LeakWatch::load(&bundle.leak_watch)?;
     crate::modules::governance::CompiledGovernance::load(bundle)?;
+    let logic = crate::modules::logic::Logic::load(&bundle.business_logic)?;
     Ok(BundleCheck {
         version: bundle.version as i64,
         security_rules: bundle.security_rules.iter().filter(|r| r.enabled).count(),
         rate_limits: bundle.rate_limits.iter().filter(|r| r.enabled).count(),
         waf_profiles: waf.profile_count(),
         leak_watch_patterns: leak.pattern_count(),
+        business_logic_rules: logic.len(),
     })
 }
 
@@ -249,6 +252,8 @@ pub struct PolicyAgent {
     /// Agent-governance auth caches, WBA key rings and in-flight budget
     /// reservations — agent-owned so reloads keep them.
     pub governance: Arc<crate::modules::governance::GovRuntime>,
+    /// Repeat windows of log-only business-logic findings.
+    logic_repeats: crate::modules::logic::Repeats,
     /// API discovery aggregate — agent-owned so reloads keep the inventory.
     pub discovery_core: Arc<crate::modules::armor::discovery::DiscoveryCore>,
     /// Live CONTROL channels — one per engine conn (several workers).
@@ -286,6 +291,7 @@ pub(crate) struct RuntimeBundle {
     pub(crate) risk: CompiledRisk,
     pub(crate) bots: crate::modules::verified_bots::CompiledBots,
     pub(crate) leak_watch: crate::modules::leak_watch::LeakWatch,
+    pub(crate) logic: crate::modules::logic::Logic,
     pub(crate) rate_limits: Vec<RuntimeRateLimit>,
     pub(crate) shared: Option<SharedState>,
     pub(crate) has_waf_bypass_rules: bool,
@@ -377,6 +383,7 @@ impl PolicyAgent {
             valkey: feature_valkey.clone(),
             bots: crate::modules::verified_bots::CompiledBots::load(&bundle.verified_bots),
             leak_watch: crate::modules::leak_watch::LeakWatch::load(&bundle.leak_watch)?,
+            logic: crate::modules::logic::Logic::load(&bundle.business_logic)?,
             waf: Waf::load(&bundle)?,
             lists: Lists::load(&bundle),
             geoip: GeoIp::load(&bundle.geoip_dbs),
@@ -419,6 +426,7 @@ impl PolicyAgent {
             jwks,
             bot_verifier,
             governance,
+            logic_repeats: Default::default(),
             discovery_core,
             pushers,
             health,
@@ -733,6 +741,7 @@ impl PolicyAgent {
         let rules = Rules::load(&bundle.security_rules)?;
         let risk = CompiledRisk::load(&bundle.risk)?;
         let leak_watch = crate::modules::leak_watch::LeakWatch::load(&bundle.leak_watch)?;
+        let logic = crate::modules::logic::Logic::load(&bundle.business_logic)?;
         let rate_limits = bundle
             .rate_limits
             .iter()
@@ -761,6 +770,7 @@ impl PolicyAgent {
             valkey: feature_valkey.clone(),
             bots: crate::modules::verified_bots::CompiledBots::load(&bundle.verified_bots),
             leak_watch,
+            logic,
             waf: Waf::load_reusing(&bundle, Some(&previous.waf))?,
             lists: Lists::load(&bundle),
             geoip: GeoIp::load(&bundle.geoip_dbs),
@@ -958,6 +968,57 @@ impl PolicyAgent {
 
     fn listener_id(req: &Request) -> Option<i64> {
         var_of(req, "listener_id")?.parse().ok()
+    }
+
+    /// One `"module":"logic"` event line; the control plane stores these in
+    /// `logic_events`, not in the WAF metrics.
+    fn record_logic(
+        &self,
+        req: &Request,
+        listener: Option<i64>,
+        armor: Option<&ArmorData>,
+        hit: &crate::modules::logic::Hit<'_>,
+        enforced: bool,
+    ) {
+        use crate::modules::logic::Action;
+        let identity = armor.map(|a| a.identity.as_str()).unwrap_or_default();
+        let ip = req.get_ip("src-ip").map(|a| a.to_string()).unwrap_or_default();
+        let who = if identity.is_empty() { ip.as_str() } else { identity };
+        // An enforced hit is always written: support looks it up by the id
+        // on the block page.
+        let repeats = match self.logic_repeats.admit(who, hit) {
+            Some(n) => n,
+            None if enforced => 0,
+            None => return,
+        };
+        let action = match (enforced, hit.rule.action) {
+            (true, Action::Challenge) => EvAction::Challenge,
+            (true, _) => EvAction::Deny(hit.rule.status),
+            _ => EvAction::Allow,
+        };
+        let claim = |name: &str| armor.and_then(|a| a.claims.get(name)).and_then(|v| v.as_str());
+        self.events.record_with(
+            req,
+            "logic",
+            action,
+            json!({
+                "rule_id": hit.rule.id.to_string(),
+                "msg": format!("business logic rule '{}': {}", hit.rule.name, hit.reason.as_str()),
+            }),
+            Some(json!({
+                "logic_rule_id": hit.rule.id,
+                "logic_rule": hit.rule.name,
+                "reason": hit.reason.as_str(),
+                "identity": identity,
+                "issuer": claim("iss"),
+                "claim": hit.rule.claim,
+                "source": hit.source,
+                "object": hit.object.chars().take(128).collect::<String>(),
+                "method": req.get("method").unwrap_or(""),
+                "listener_id": listener,
+                "repeats": repeats,
+            })),
+        );
     }
 
     /// Resolve a rate-limit tracking key — `_rate_key_track_expr`
@@ -1681,6 +1742,46 @@ impl PolicyAgent {
             bot: bot_outcome.as_ref(),
             gov: gov.as_ref().map(|g| &g.fields),
         };
+
+        // 1.59 business logic: before risk and security rules, so an
+        //    `allow` rule cannot skip it.
+        for hit in rt.logic.evaluate(req, listener, &ctx) {
+            use crate::modules::logic::Action;
+            let mut deny = match hit.rule.action {
+                Action::Log => None,
+                Action::Block => {
+                    let mut v = Verdict::deny(
+                        hit.rule.status as i32,
+                        &format!("policy: business logic rule {}", hit.rule.name),
+                    );
+                    v.vars.push(("rule".into(), hit.rule.name.clone()));
+                    Some(v)
+                }
+                Action::Challenge => match rt
+                    .captcha
+                    .challenge_verdict(req, hit.rule.id, "business_logic", &hit.rule.name, None)
+                    .await
+                {
+                    Challenge::Solved => None,
+                    Challenge::Verdict(v) => Some(*v),
+                },
+            };
+            self.record_logic(req, listener, armor_data.as_ref(), &hit, deny.is_some());
+            if let Some(v) = &mut deny {
+                v.vars.extend(pp_vars.iter().cloned());
+                if let Some(g) = &gov {
+                    v.vars.extend(g.vars.iter().cloned());
+                }
+                if let Some(a) = &armor_data {
+                    v.vars.push(("req_fp".into(), a.fp.partial.clone()));
+                }
+                apply_claim_headers(v, &[], &strip_headers);
+            }
+            if let Some(v) = deny {
+                return v;
+            }
+        }
+
         let risk_outcome = if rt.risk.enabled() {
             Some(rt.risk.compute(req, &ctx, &rt.raw.risk, listener))
         } else {
@@ -2636,6 +2737,94 @@ mod tests {
             fields,
             ..Default::default()
         }
+    }
+
+    fn logic_bundle(action: &str) -> PolicyBundle {
+        serde_json::from_value(json!({
+            "api_armor": {"enabled": true, "auth_policies": [{
+                "id": 1, "name": "web", "enabled": true, "auth_type": "jwt", "on_failure": "log_only",
+                "jwt_secret": "s3cret", "jwt_cookie": "sid", "jwt_require_exp": false,
+            }]},
+            "business_logic": {"rules": [{
+                "id": 5, "name": "own-invoices", "enabled": true, "path": "/invoice.php", "claim": "sub",
+                "object_refs": [{"source": "query", "name": "user"}], "action": action, "status_code": 404,
+            }]},
+            // An allow-everything rule must not switch the check off.
+            "security_rules": [{
+                "id": 1, "name": "allow-all", "enabled": true, "action": "allow",
+                "expression_ast": {"type": "literal", "value": true},
+            }],
+        }))
+        .unwrap()
+    }
+
+    fn logic_request(user: &str, sub: Option<impl serde::Serialize>) -> Request {
+        let mut req = http_request();
+        req.fields.insert("uri".into(), Value::Str(format!("/invoice.php?user={user}")));
+        let vars = vec![("listener_id".into(), Value::Str("1".into())), ("api_armor".into(), Value::Str("1".into()))];
+        req.fields.insert("vars".into(), Value::Kvl(vars));
+        if let Some(sub) = sub {
+            let token = jsonwebtoken::encode(
+                &jsonwebtoken::Header::default(),
+                &json!({"sub": sub, "iss": "https://idp"}),
+                &jsonwebtoken::EncodingKey::from_secret(b"s3cret").unwrap(),
+            )
+            .unwrap();
+            req.headers.insert("cookie".into(), vec![format!("sid={token}")]);
+        }
+        req
+    }
+
+    #[tokio::test]
+    async fn business_logic_runs_before_allow_rules() {
+        let agent = PolicyAgent::new(logic_bundle("block"), None).unwrap();
+        assert_eq!(agent.handle(&logic_request("alice", Some("alice"))).await.action, "allow");
+        let v = agent.handle(&logic_request("bob", Some("alice"))).await;
+        assert_eq!((v.action.as_str(), v.status), ("deny", Some(404)));
+        assert!(v.vars.contains(&("rule".into(), "own-invoices".into())));
+        // No verified token: the application may still trust the parameter.
+        assert_eq!(agent.handle(&logic_request("bob", None::<&str>)).await.action, "deny");
+        let mut forged = logic_request("bob", None::<&str>);
+        forged.headers.insert("cookie".into(), vec!["sid=eyJhbGciOiJub25lIn0.eyJzdWIiOiJib2IifQ.".into()]);
+        assert_eq!(agent.handle(&forged).await.action, "deny");
+
+        // Reload keeps the rule; a bundle without it lets the request through.
+        agent.reload(PolicyBundle::default()).unwrap();
+        assert_eq!(agent.handle(&logic_request("bob", Some("alice"))).await.action, "allow");
+    }
+
+    #[tokio::test]
+    async fn business_logic_log_mode_writes_one_event_per_window() {
+        let path = std::env::temp_dir().join(format!("pa-logic-{}.log", rand::random::<u64>()));
+        let agent = PolicyAgent::new(logic_bundle("log"), path.to_str()).unwrap();
+        for _ in 0..3 {
+            assert_eq!(agent.handle(&logic_request("bob", Some("alice"))).await.action, "allow");
+        }
+        assert_eq!(agent.handle(&logic_request("carol", Some("alice"))).await.action, "allow");
+        // A numeric subject names the user just the same.
+        assert_eq!(agent.handle(&logic_request("7", Some(7))).await.action, "allow");
+        assert_eq!(agent.handle(&logic_request("8", Some(7))).await.action, "allow");
+        let mut lines: Vec<serde_json::Value> = Vec::new();
+        for _ in 0..200 {
+            lines = std::fs::read_to_string(&path)
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|l| serde_json::from_str(l).ok())
+                .filter(|l: &serde_json::Value| l["module"] == "logic")
+                .collect();
+            if lines.len() >= 3 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        std::fs::remove_file(&path).ok();
+        let objects: Vec<_> = lines.iter().map(|l| l["object"].as_str().unwrap()).collect();
+        assert_eq!(objects, ["bob", "carol", "8"]);
+        assert_eq!(lines[2]["identity"], "jwt:7");
+        let l = &lines[0];
+        assert_eq!((l["action"].as_str(), l["reason"].as_str()), (Some("pass"), Some("mismatch")));
+        assert_eq!((l["identity"].as_str(), l["issuer"].as_str()), (Some("jwt:alice"), Some("https://idp")));
+        assert_eq!((l["logic_rule_id"].as_i64(), l["source"].as_str()), (Some(5), Some("query:user")));
     }
 
     fn json_body_request() -> Request {

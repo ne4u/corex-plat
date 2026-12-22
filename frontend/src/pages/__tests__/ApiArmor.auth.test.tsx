@@ -76,4 +76,11 @@ describe('ApiArmor auth policy JWKS support', () => {
       jwt_secret_env: null,
     })
   })
+
+  it('submits the cookie that carries the token', async () => {
+    await openNewPolicy()
+    await userEvent.type(screen.getByLabelText(/^Cookie that may carry the token/), 'access_token')
+    await userEvent.click(screen.getByRole('button', { name: 'Save Policy' }))
+    await waitFor(() => expect(auth.create).toHaveBeenCalledWith(expect.objectContaining({ jwt_cookie: 'access_token' })))
+  })
 })

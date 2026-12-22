@@ -7,6 +7,7 @@ from .api_armor_discovery import router as api_armor_discovery_router
 from .audit import router as audit_router
 from .auth import router as auth_router
 from .backends import router as backends_router
+from .business_logic import router as business_logic_router
 from .cache import router as cache_router
 from .captcha import router as captcha_router
 from .certificates import router as certificates_router
@@ -49,6 +50,7 @@ def build_v1_router() -> APIRouter:
     router.include_router(audit_router)
     router.include_router(auth_router)
     router.include_router(backends_router)
+    router.include_router(business_logic_router)
     router.include_router(certificates_router)
     router.include_router(cache_router)
     router.include_router(captcha_router)

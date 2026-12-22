@@ -15,7 +15,7 @@ from ..core.config import get_settings
 from ..core.database import SessionLocal
 from ..core.valkey_client import cache
 from ..models.models import WafMetric
-from . import agent_events, tail_state
+from . import agent_events, business_logic, tail_state
 
 logger = logging.getLogger(__name__)
 
@@ -258,6 +258,7 @@ def _ingest_file(path: str, offset: int, db: Session, reader: geoip2.database.Re
         offset = 0
     rows: list[WafMetric] = []
     gov_rows = []
+    logic_rows = []
     now = datetime.now(UTC).replace(tzinfo=None)
     with open(path, encoding="utf-8", errors="replace") as f:
         f.seek(offset)
@@ -267,6 +268,12 @@ def _ingest_file(path: str, offset: int, db: Session, reader: geoip2.database.Re
                 gov = agent_events.from_http_line(line)
                 if gov is not None:
                     gov_rows.append(gov)
+                continue
+            # Neither do business-logic rule hits.
+            if '"module":"logic"' in line:
+                event = business_logic.event_from_line(line)
+                if event is not None:
+                    logic_rows.append(event)
                 continue
             parsed = _parse_line(line)
             if not parsed:
@@ -297,6 +304,9 @@ def _ingest_file(path: str, offset: int, db: Session, reader: geoip2.database.Re
     if gov_rows:
         db.bulk_save_objects(gov_rows)
         logger.info("Stored %d HTTP agent-governance events from %s", len(gov_rows), path)
+    if logic_rows:
+        db.bulk_save_objects(logic_rows)
+        logger.info("Stored %d business-logic events from %s", len(logic_rows), path)
     return new_offset
 
 
@@ -456,6 +466,7 @@ def _waf_sampler_loop() -> None:
                 try:
                     db = SessionLocal()
                     prune_waf_metrics(db)
+                    business_logic.prune_events(db)
                     db.close()
                 except Exception:
                     pass

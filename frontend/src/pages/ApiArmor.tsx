@@ -558,6 +558,7 @@ const defaultAuth: any = {
   jwt_algorithm: 'hs256',
   jwt_secret_env: '',
   jwt_jwks_url: '',
+  jwt_cookie: '',
   jwt_issuer: '',
   jwt_audience: '',
   api_key_header: 'X-Api-Key',
@@ -724,6 +725,11 @@ function AuthTab() {
                 <input className="input" placeholder={t('pages:apiArmor.auth.issuer')} value={editing.jwt_issuer || ''} onChange={(e) => setEditing({ ...editing, jwt_issuer: e.target.value })} />
                 <input className="input" placeholder={t('pages:apiArmor.auth.audience')} value={editing.jwt_audience || ''} onChange={(e) => setEditing({ ...editing, jwt_audience: e.target.value })} />
               </div>
+              <div>
+                <label className="text-xs text-muted-foreground block mb-1" htmlFor="auth-jwt-cookie">{t('pages:apiArmor.auth.jwtCookie')}</label>
+                <input id="auth-jwt-cookie" className="input" placeholder="access_token" value={editing.jwt_cookie || ''} onChange={(e) => setEditing({ ...editing, jwt_cookie: e.target.value })} />
+                <p className="text-xs text-muted-foreground mt-1">{t('pages:apiArmor.auth.jwtCookieHint')}</p>
+              </div>
               {isJwksAlg(editing.jwt_algorithm) && (
                 <div className="flex items-center gap-3">
                   <button type="button" className="btn" disabled={!editing.jwt_issuer || discovering} onClick={discover}>
@@ -765,6 +771,7 @@ function AuthTab() {
                   {t('pages:apiArmor.auth.type')}: {p.auth_type} • {t('pages:apiArmor.auth.algorithm')}: {p.jwt_algorithm ? algLabel(p.jwt_algorithm.toLowerCase()) : '-'} • {t('pages:apiArmor.auth.onFailure')}: {p.on_failure}
                 </div>
                 {p.jwt_issuer && <div className="text-xs text-muted-foreground">{t('pages:apiArmor.auth.issuer')}: {p.jwt_issuer}</div>}
+                {p.jwt_cookie && <div className="text-xs text-muted-foreground">{t('pages:apiArmor.auth.jwtCookie')}: {p.jwt_cookie}</div>}
                 {p.jwt_jwks_url && <div className="text-xs text-muted-foreground">{t('pages:apiArmor.auth.jwksUrl')}: {p.jwt_jwks_url}</div>}
               </div>
               <div className="flex items-center gap-2">

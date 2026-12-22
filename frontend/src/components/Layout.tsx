@@ -6,7 +6,7 @@ import {
   Activity, ArrowLeftRight, Clock, AlignJustify, LogOut,
   Menu, X, ClipboardList, Settings as SettingsIcon, AlertTriangle,
   SlidersHorizontal, ListChecks, ScanEye, Database, Wand2,
-  Bot, Search, BrickWallShield, Logs, Network, Gauge, ShieldAlert, BadgeCheck, Cable, UserCog
+  Bot, Search, BrickWallShield, Logs, Network, Gauge, ShieldAlert, BadgeCheck, Cable, UserCog, Workflow
 } from 'lucide-react'
 import { logout as logoutApi, getConfigStatus, getConfigDiff, applyConfig, revertConfig, getTask, settings as settingsApi, auth } from '../services/api'
 import { useNotifications } from '../contexts/NotificationContext'
@@ -53,7 +53,7 @@ const navGroups: NavGroup[] = [
     // Ordered as a request meets each layer in the policy agent
     // (policy-agent/src/agent.rs decide_request):
     //   bans/lists -> API Armor -> CrowdSec + verified bots (signals)
-    //   -> risk scoring -> security rules -> rate limits -> WAF
+    //   -> business logic -> risk scoring -> security rules -> rate limits -> WAF
     // CAPTCHA is the challenge action those layers can issue, and Page Protect
     // is client-side/response-side, so both come after the request pipeline.
     labelKey: 'nav:groups.protection',
@@ -62,6 +62,7 @@ const navGroups: NavGroup[] = [
       { to: '/api-armor', icon: ShieldCheck, labelKey: 'nav:items.apiArmor', featureFlag: 'api_armor_enabled' },
       { to: '/crowdsec', icon: ShieldAlert, labelKey: 'nav:items.crowdsec', featureFlag: 'crowdsec_feature_enabled' },
       { to: '/verified-bots', icon: BadgeCheck, labelKey: 'nav:items.verifiedBots' },
+      { to: '/business-logic', icon: Workflow, labelKey: 'nav:items.businessLogic' },
       { to: '/risk-scoring', icon: Gauge, labelKey: 'nav:items.riskScoring' },
       { to: '/security-rules', icon: BrickWallShield, labelKey: 'nav:items.securityRules' },
       { to: '/rate-limits', icon: Clock, labelKey: 'nav:items.rateLimits' },

@@ -1830,6 +1830,7 @@ dependencies = [
  "ipnet",
  "jsonwebtoken",
  "maxminddb",
+ "memchr",
  "rand",
  "redis",
  "regex",

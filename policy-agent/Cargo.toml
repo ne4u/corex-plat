@@ -37,6 +37,8 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 regex = "1"
 # leak_watch phrase lists (already in the tree through `regex`).
 aho-corasick = "1"
+# multipart form fields for business-logic rules (same: already in the tree).
+memchr = "2"
 ipnet = "2"
 maxminddb = "0.34"
 

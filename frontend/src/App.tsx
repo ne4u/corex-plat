@@ -17,6 +17,7 @@ const Certificates = lazy(() => import('./pages/Certificates'))
 const CertificateSslLabs = lazy(() => import('./pages/CertificateSslLabs'))
 const SecurityLists = lazy(() => import('./pages/SecurityLists'))
 const SecurityRules = lazy(() => import('./pages/SecurityRules'))
+const BusinessLogic = lazy(() => import('./pages/BusinessLogic'))
 const RiskScoring = lazy(() => import('./pages/RiskScoring'))
 const VerifiedBots = lazy(() => import('./pages/VerifiedBots'))
 const Waf = lazy(() => import('./pages/Waf'))
@@ -162,6 +163,7 @@ function App() {
             <Route path="/certificates/:id/ssllabs" element={<CertificateSslLabs />} />
             <Route path="/security-lists" element={<SecurityLists />} />
             <Route path="/security-rules" element={<SecurityRules />} />
+            <Route path="/business-logic" element={<BusinessLogic />} />
             <Route path="/verified-bots" element={<VerifiedBots />} />
             <Route path="/risk-scoring" element={<RiskScoring />} />
             <Route path="/waf" element={<Waf />} />

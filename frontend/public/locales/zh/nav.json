@@ -8,6 +8,7 @@
     "caching": "缓存",
     "securityLists": "安全列表",
     "securityRules": "安全规则",
+    "businessLogic": "业务逻辑",
     "rateLimits": "速率限制",
     "wafSignatures": "WAF 签名",
     "wafLogs": "WAF 日志",

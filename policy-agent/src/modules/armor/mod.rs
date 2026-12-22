@@ -330,7 +330,7 @@ impl Armor {
         let Some(url) = p.jwt_jwks_url.as_deref().filter(|u| !u.trim().is_empty()) else {
             return;
         };
-        let Some(token) = jwt::extract_bearer_token(req.header("authorization").unwrap_or("")) else {
+        let Ok(token) = policy_token(req, p) else {
             return;
         };
         let kid = jwt::token_kid(token);
@@ -744,7 +744,7 @@ pub(crate) fn request_backend_id(req: &Request) -> Option<i64> {
     None
 }
 
-fn effective_methods(req: &Request) -> Vec<String> {
+pub(crate) fn effective_methods(req: &Request) -> Vec<String> {
     let wire = req.get("method").unwrap_or("GET").to_ascii_uppercase();
     let mut methods = vec![wire.clone()];
     for name in ["x-http-method-override", "x-http-method", "x-method-override"] {
@@ -943,6 +943,26 @@ fn policy_secret(policy: &crate::config::AuthPolicyCfg) -> String {
     std::env::var(name).unwrap_or_default()
 }
 
+/// The request's JWT: the bearer token, or the policy's cookie. Two
+/// different tokens are an error: the application might trust the one
+/// that was not verified here.
+fn policy_token<'r>(
+    req: &'r Request,
+    policy: &crate::config::AuthPolicyCfg,
+) -> Result<&'r str, &'static str> {
+    let bearer = jwt::extract_bearer_token(req.header("authorization").unwrap_or(""));
+    let Some(cookie) = policy.jwt_cookie.as_deref().filter(|c| !c.is_empty()) else {
+        return bearer.ok_or("invalid authorization header");
+    };
+    let mut tokens = crate::modules::params::cookie_values(req, cookie);
+    tokens.extend(bearer.filter(|b| !tokens.contains(b)));
+    match tokens[..] {
+        [token] => Ok(token),
+        [] => Err("missing token"),
+        _ => Err("conflicting tokens"),
+    }
+}
+
 fn apply_jwt(
     armor: &Armor,
     req: &Request,
@@ -952,11 +972,13 @@ fn apply_jwt(
     claims: &mut Map<String, Json>,
     identity: &mut String,
 ) {
-    let auth_hdr = req.header("authorization").unwrap_or("");
-    let Some(token) = jwt::extract_bearer_token(auth_hdr) else {
-        *auth_valid = false;
-        *auth_error = "invalid authorization header".into();
-        return;
+    let token = match policy_token(req, policy) {
+        Ok(token) => token,
+        Err(error) => {
+            *auth_valid = false;
+            *auth_error = error.into();
+            return;
+        }
     };
     let result = if jwt::is_asymmetric_alg(&policy.jwt_algorithm) {
         let Some(url) = policy.jwt_jwks_url.as_deref().filter(|u| !u.trim().is_empty()) else {
@@ -998,8 +1020,11 @@ fn apply_jwt(
     *auth_error = result.error;
     if result.valid {
         if let Json::Object(map) = result.claims {
-            if let Some(sub) = map.get("sub").and_then(|v| v.as_str()) {
-                *identity = format!("jwt:{sub}");
+            match map.get("sub") {
+                Some(Json::String(sub)) => *identity = format!("jwt:{sub}"),
+                // Not a string as RFC 7519 asks, but common.
+                Some(Json::Number(sub)) => *identity = format!("jwt:{sub}"),
+                _ => {}
             }
             *claims = map;
         }
@@ -1439,6 +1464,50 @@ mod tests {
 
     fn bearer(token: &str) -> Request {
         make_req(&[("authorization", &format!("Bearer {token}"))])
+    }
+
+    #[test]
+    fn jwt_may_come_from_the_policy_cookie() {
+        use corex_jwks::testkeys::*;
+        let mut armor = jwks_armor("rs256", Some(JWKS_URL));
+        seed_all(&armor);
+        let alg = jsonwebtoken::Algorithm::RS256;
+        let good = sign_jwt(alg, RSA_PRIVATE_PEM, "rsa-1", 600);
+        let other = sign_jwt(alg, RSA_PRIVATE_PEM, "rsa-1", 900);
+        let cookie = |c: String| make_req(&[("cookie", &c)]);
+        let run = |armor: &Armor, req: &Request| {
+            let d = armor.analyze(req, None);
+            assert_eq!(d.auth_valid, d.identity == "jwt:user-1", "{}", d.auth_error);
+            (d.auth_valid, d.auth_error)
+        };
+
+        // Not configured: a cookie is no credential.
+        let r = cookie(format!("access_token={good}"));
+        assert_eq!(run(&armor, &r), (false, "invalid authorization header".into()));
+
+        armor.policies[0].jwt_cookie = Some("access_token".into());
+        assert!(run(&armor, &r).0);
+        assert!(run(&armor, &bearer(&good)).0, "the header still works");
+        let same = make_req(&[
+            ("authorization", &format!("Bearer {good}")),
+            ("cookie", &format!("x=1; access_token={good}")),
+        ]);
+        assert!(run(&armor, &same).0);
+        assert_eq!(run(&armor, &cookie("other=1".into())), (false, "missing token".into()));
+        assert!(!run(&armor, &cookie("access_token=not.a.jwt".into())).0);
+
+        // The application may trust whichever token was not verified here.
+        let conflict = (false, "conflicting tokens".to_string());
+        for req in [
+            cookie(format!("access_token={good}; access_token=forged")),
+            cookie(format!("access.token=forged; access_token={good}")),
+            make_req(&[
+                ("authorization", &format!("Bearer {good}")),
+                ("cookie", &format!("access_token={other}")),
+            ]),
+        ] {
+            assert_eq!(run(&armor, &req), conflict);
+        }
     }
 
     async fn wait_for_jwks_hits(hits: &std::sync::atomic::AtomicUsize, expected: usize) {

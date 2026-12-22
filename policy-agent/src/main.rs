@@ -255,8 +255,13 @@ fn check_config(path: &str) -> ! {
     match policy_agent::agent::check_bundle(&bundle) {
         Ok(c) => {
             println!(
-                "{path}: ok v{} ({} security rules, {} rate limits, {} WAF profiles, {} leak-watch patterns)",
-                c.version, c.security_rules, c.rate_limits, c.waf_profiles, c.leak_watch_patterns
+                "{path}: ok v{} ({} security rules, {} rate limits, {} WAF profiles, {} leak-watch patterns, {} business-logic rules)",
+                c.version,
+                c.security_rules,
+                c.rate_limits,
+                c.waf_profiles,
+                c.leak_watch_patterns,
+                c.business_logic_rules
             );
             exit(0);
         }

@@ -8,6 +8,7 @@
     "caching": "Cache",
     "securityLists": "Listes de sécurité",
     "securityRules": "Règles de sécurité",
+    "businessLogic": "Logique métier",
     "rateLimits": "Limites de débit",
     "wafSignatures": "Signatures WAF",
     "wafLogs": "Logs WAF",
