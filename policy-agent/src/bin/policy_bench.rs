@@ -340,7 +340,7 @@ fn field_kvs(fx: &Fixture, ip: Ipv4Addr, seq: u64, extra: &[(String, String)]) -
         ("vars".into(), Value::Kvl(vars_kvl(extra))),
     ];
     if let Some(status) = fx.resp_status {
-        kvs.push(("status".into(), Value::Str(status.to_string())));
+        kvs.push(("status".into(), Value::Uint(status.into())));
         // request headers the engine replays on response streams
         let req_headers: Vec<(String, Value)> = browser_headers()
             .into_iter()

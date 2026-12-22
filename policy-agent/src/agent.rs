@@ -2342,15 +2342,14 @@ impl PolicyAgent {
         // Feed response_code rate-limit counters — http-after-response
         // sc-inc-gpc0(3) parity: count matching upstream statuses so
         // the request-time deny check trips on later requests.
-        let status: Option<u32> = req.get("status").and_then(|s| s.parse().ok());
-        if let Some(status) = status {
+        if let Some(status) = crate::modules::request_u64(req, "status") {
             for cfg in &rt.raw.rate_limits {
                 if cfg.limit_type != crate::config::LimitType::ResponseCode
                     || !rl_in_scope(cfg, listener, req)
                 {
                     continue;
                 }
-                if status == u32::from(cfg.match_status_code.unwrap_or(404)) {
+                if status == u64::from(cfg.match_status_code.unwrap_or(404)) {
                     let key = Self::rate_key(cfg, req, &rt, None, &resp_who);
                     self.rate_hit_event(
                         &rt,
@@ -2455,7 +2454,9 @@ impl PolicyAgent {
         // transform → compression): the transformed body goes out as
         // res_body, content-encoding preserved via de/recompress.
         if v.action == "allow" && !v.body_stream && !req.body.is_empty() && !req.body_truncated {
-            if let Some(status) = req.get("status").and_then(|s| s.parse::<u16>().ok()) {
+            if let Some(status) =
+                crate::modules::request_u64(req, "status").and_then(|s| u16::try_from(s).ok())
+            {
                 if let Some(b) = rt
                     .transforms
                     .transform_response(transforms::backend_id(req), req, status, &req.body)
@@ -2749,6 +2750,65 @@ mod tests {
         let v = agent.handle(&response("Googlebot/2.1")).await;
         assert_eq!((v.action.as_str(), v.status), ("deny", Some(410)));
         assert_eq!(agent.handle(&response("Mozilla/5.0")).await.action, "allow");
+    }
+
+    /// A held `http-response` as the engine sends it: `status` is a
+    /// UINT32 on the wire, which the SDK decodes to `Value::Uint`.
+    fn http_response(status: u64) -> Request {
+        let mut r = http_request();
+        r.msg = "http-response".into();
+        r.fields.insert("status".into(), Value::Uint(status));
+        r
+    }
+
+    #[tokio::test]
+    async fn response_code_limit_counts_wire_uint_status() {
+        let bundle = PolicyBundle {
+            rate_limits: vec![RateLimitCfg {
+                enabled: true,
+                name: "rl-401".into(),
+                limit_type: crate::config::LimitType::ResponseCode,
+                match_status_code: Some(401),
+                events: 1,
+                window_secs: 60,
+                action: "block".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let agent = PolicyAgent::new(bundle, None).expect("agent");
+
+        // Other statuses never count.
+        for _ in 0..3 {
+            agent.handle(&http_response(200)).await;
+        }
+        agent.handle(&http_response(401)).await;
+        assert_eq!(agent.handle(&http_request()).await.action, "allow");
+
+        agent.handle(&http_response(401)).await;
+        let v = agent.handle(&http_request()).await;
+        assert_eq!((v.action.as_str(), v.status), ("deny", Some(429)));
+    }
+
+    #[tokio::test]
+    async fn response_transform_runs_on_wire_uint_status() {
+        let bundle: PolicyBundle = serde_json::from_value(json!({
+            "resp_transform": {"enabled": true, "rules": [{
+                "name": "redact", "enabled": true, "transform_type": "replace",
+                "find_regex": "secret", "replace_string": "public"}]}
+        }))
+        .unwrap();
+        let agent = PolicyAgent::new(bundle, None).expect("agent");
+        let response = |status: u64| Request {
+            body: b"a secret".to_vec(),
+            ..http_response(status)
+        };
+
+        let v = agent.handle(&response(200)).await;
+        assert_eq!(v.action, "allow");
+        assert_eq!(v.res_body.as_deref(), Some(b"a public".as_slice()));
+        // Only 2xx bodies are transformed.
+        assert_eq!(agent.handle(&response(500)).await.res_body, None);
     }
 
     #[tokio::test]

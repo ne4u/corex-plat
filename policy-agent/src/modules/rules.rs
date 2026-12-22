@@ -1321,9 +1321,8 @@ fn resolve(field: &str, req: &Request, ctx: &RuleCtx<'_>, response: bool) -> Opt
         }),
 
         // Response-phase fields
-        "http.response.status_code" if response => req
-            .get("status")
-            .and_then(|s| s.parse().ok())
+        "http.response.status_code" if response => crate::modules::request_u64(req, "status")
+            .and_then(|s| i64::try_from(s).ok())
             .map(Val::I),
 
         // risk.* — computed by the risk module (Phase 2 tail); rules
@@ -1892,6 +1891,21 @@ mod tests {
         }];
         let compiled_resp = Rules::load(&resp_rules).unwrap();
         assert!(RuleEngine::evaluate_compiled(&compiled_resp, Some(1), &r, &c).is_none());
+    }
+
+    #[test]
+    fn response_status_code_reads_wire_uint() {
+        let (lists, geo) = ctx();
+        let c = RuleCtx { lists: &lists, geoip: &geo, armor: None, risk: None, beacon_trusted: false, crowdsec: None, bot: None, gov: None };
+        // UINT32 on the wire; strings stay accepted for older producers.
+        for status in [Value::Uint(404), Value::Str("404".into())] {
+            let r = req(&[("status", status.clone())], &[]);
+            for (op, value, want) in [("=", 404, true), ("=", 200, false), (">=", 400, true), ("<", 400, false)] {
+                let ast = json!({"type":"compare","field":"http.response.status_code","op":op,"value":value});
+                assert_eq!(eval_prepared(&ast, &r, &c, true), want, "compiled: {status:?} {op} {value}");
+                assert_eq!(eval(&ast, &r, &c, true), want, "interpreted: {status:?} {op} {value}");
+            }
+        }
     }
 
     #[test]
