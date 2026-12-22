@@ -295,3 +295,11 @@ def test_server_identity_propagation_round_trips_into_bundle(client, db):
     assert r.status_code == 200
     assert r.json()["identity_propagation"] == "none"
     assert json.loads(json.dumps(_build_server_dict(db.get(McpServer, sid), [])))["identity_propagation"] == "none"
+
+
+def test_credential_bearing_agent_routes_are_not_audited():
+    from app.services.audit import should_capture_payload
+
+    for path in ("/api/v1/agents/token", "/api/v1/agents/approvals/decide"):
+        assert not should_capture_payload(path, "application/json")
+    assert should_capture_payload("/api/v1/agents/scopes", "application/json")

@@ -39,7 +39,9 @@ audience is enforced.
 (RFC 9421 HTTP message signatures with `tag="web-bot-auth"`). Signatures
 must carry a `nonce`; expired signatures, signatures without a nonce and
 replayed nonces are rejected. A nonce is remembered until its signature
-expires (at least 10 minutes). The keys come from the
+expires (at least 10 minutes). When Valkey is configured but cannot be
+reached, signed requests are rejected rather than checked against one
+replica's memory. The keys come from the
 identity's inline JWKS or from the key directory at its `Signature-Agent`
 URL. While that directory is being fetched for the first time, the request
 gets `503` (with `Retry-After: 2` on the HTTP plane).

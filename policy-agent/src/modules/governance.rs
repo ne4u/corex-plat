@@ -370,12 +370,15 @@ impl GovRuntime {
             WbaOutcome::Pending => Ok(None),
             WbaOutcome::Failed(m) => Err(AuthFailure::Invalid(m)),
             WbaOutcome::Verified { identity_id, thumbprint, nonce, nonce_ttl } => {
+                // Only a deployment without Valkey uses the local map: another
+                // replica cannot see it, so a Valkey failure counts as a replay.
                 let fresh = match (conn, valkey) {
                     (Some(c), Some(v)) => v
                         .note(corex_identity::wba::nonce_fresh(c, &thumbprint, &nonce, nonce_ttl).await)
                         .await
-                        .unwrap_or_else(|| self.local_nonce_fresh(&thumbprint, &nonce, nonce_ttl)),
-                    _ => self.local_nonce_fresh(&thumbprint, &nonce, nonce_ttl),
+                        .unwrap_or(false),
+                    (None, Some(_)) => false,
+                    (_, None) => self.local_nonce_fresh(&thumbprint, &nonce, nonce_ttl),
                 };
                 if !fresh {
                     return Err(AuthFailure::Replay);

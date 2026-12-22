@@ -32,6 +32,9 @@ _PAYLOAD_SKIP_PATHS = {
     # MCP Gateway — server secrets and PAT issuance
     "/mcp/servers",
     "/mcp/identities",
+    # Agent governance — token exchange (PATs, session JWTs) and approval links
+    "/agents/token",
+    "/agents/approvals/decide",
     # Vector log pipeline — sink create/test payloads contain plaintext secrets
     "/vector/sinks",
     "/vector/sinks/test",
