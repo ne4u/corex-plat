@@ -566,6 +566,17 @@ def update_server(
     data = s_in.model_dump(exclude_unset=True)
     if data.get("url"):
         _validate_mcp_url(data["url"])
+        if data["url"] != obj.url:
+            for r in db.query(McpServerReplica).filter_by(server_id=sid, enabled=True):
+                try:
+                    _validate_replica_url(data["url"], r.url)
+                except HTTPException as exc:
+                    # A replica cannot change first, as it is checked against
+                    # the current server URL.
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"{exc.detail}. Disable or delete replica {r.id} ({r.url}) first.",
+                    )
     # Handle secret update
     auth_secret = data.pop("auth_secret", None)
     if auth_secret is not None:
@@ -718,8 +729,11 @@ def update_replica(
     if not obj or obj.server_id != sid:
         raise HTTPException(status_code=404, detail="Replica not found")
     data = r_in.model_dump(exclude_unset=True)
-    if "url" in data and data["url"] is not None:
+    if data.get("url") is not None:
         _validate_replica_url(server.url, data["url"])
+    elif data.get("enabled") and not obj.enabled:
+        # the server URL may have changed while the replica was disabled
+        _validate_replica_url(server.url, obj.url)
     for k, v in data.items():
         setattr(obj, k, v)
     db.commit()

@@ -18,6 +18,7 @@ import os
 import stat
 import tempfile
 from datetime import UTC
+from urllib.parse import urlparse
 
 from sqlalchemy.orm import Session
 
@@ -43,6 +44,7 @@ from ..models.security import (
 from ..services.agent_governance import build_governance_section, identity_record, mcp_team_policies, redact_section
 from ..services.mcp_regex import validate_rust_compatible_regex
 from ..services.mcp_secrets import _get_fernet, decrypt_secret, has_secrets_key
+from ..services.mcp_url import mcp_pool
 from ..services.settings import get_setting
 
 logger = logging.getLogger(__name__)
@@ -158,15 +160,13 @@ def _build_server_dict(server: McpServer, replicas: list[McpServerReplica]) -> d
         except (json.JSONDecodeError, TypeError):
             logger.error("Failed to parse args_json for server %s", server.name)
 
-    # If replicas exist, rewrite URL to the internal HAProxy upstream frontend
+    # If Angie runs a replica pool for the server, send the gateway there
     url = server.url
     has_replicas = len(replicas) > 0
-    if has_replicas and url:
-        # Rewrite to internal HAProxy upstream path
-        from urllib.parse import urlparse
-
-        parsed = urlparse(server.url)
-        path = parsed.path or "/"
+    pool = mcp_pool(server, replicas)
+    if pool:
+        # Replicas share the server's path, and its own URL may be invalid
+        path = urlparse(next(m.url for m in pool if m.endpoint)).path or "/"
         url = f"http://angie:{settings.MCP_UPSTREAM_PORT}/mcp-up/{server.namespace}{path}"
 
     return {

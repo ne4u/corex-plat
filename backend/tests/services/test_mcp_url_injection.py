@@ -10,6 +10,7 @@ import re
 import pytest
 from app.models.mcp import McpServer, McpServerReplica, Team
 from app.services import angie
+from app.services.mcp_config import build_config_bundle
 from app.services.mcp_url import parse_mcp_url
 
 BAD_URLS = [
@@ -111,6 +112,25 @@ def test_stored_bad_namespace_gets_no_location(db):
     assert "return 200" not in angie.generate_mcp_upstreams(db)
 
 
+@pytest.mark.parametrize(
+    "server, namespace, gateway_url",
+    [
+        # Angie runs a pool: the gateway goes there
+        ("http://10.0.0.8/mcp", "srv", "http://angie:8090/mcp-up/srv/mcp"),
+        ("http://a;b/mcp", "srv", "http://angie:8090/mcp-up/srv/mcp"),
+        ("http://[bad/mcp", "srv", "http://angie:8090/mcp-up/srv/mcp"),
+        # no pool: the gateway keeps the server's own URL
+        ("http://10.0.0.8/mcp", "a+b", "http://10.0.0.8/mcp"),
+        (None, "srv", None),
+    ],
+)
+def test_gateway_is_sent_to_the_pool_only_if_angie_has_one(db, server, namespace, gateway_url):
+    _pool(db, server, "http://10.0.0.9/mcp", namespace=namespace)
+    assert build_config_bundle(db)["servers"][0]["url"] == gateway_url
+    has_pool = f"location /mcp-up/{namespace}/" in angie.generate_mcp_upstreams(db)
+    assert has_pool == (gateway_url or "").startswith("http://angie:")
+
+
 @pytest.fixture
 def servers(client):
     """URL of the servers endpoint, and a payload that creates a valid one."""
@@ -147,3 +167,25 @@ def test_api_still_accepts_stdio_servers(client, servers):
     resp = client.post(f"{server}/replicas", json={"url": "http://10.0.0.9/"})
     assert resp.status_code == 400
     assert "Server URL" in resp.json()["detail"]
+
+
+@pytest.mark.parametrize("new_url", ["https://10.0.0.8/mcp", "http://10.0.0.8/other"])
+def test_api_server_url_must_keep_matching_its_replicas(client, servers, new_url):
+    path, payload = servers
+    server = f"{path}/{client.post(path, json=payload).json()['id']}"
+    rid = client.post(f"{server}/replicas", json={"url": "http://10.0.0.9/mcp"}).json()["id"]
+    replica = f"{server}/replicas/{rid}"
+
+    resp = client.put(server, json={"url": new_url})
+    assert resp.status_code == 400
+    assert f"Disable or delete replica {rid}" in resp.json()["detail"]
+    # another host, or the unchanged URL that the UI sends along, is fine
+    assert client.put(server, json={"url": "http://10.0.0.7/mcp"}).status_code == 200
+    assert client.put(server, json={"url": "http://10.0.0.7/mcp", "description": "d"}).status_code == 200
+
+    # the way through: disable the replica, change the server, then the replica
+    assert client.put(replica, json={"enabled": False}).status_code == 200
+    assert client.put(server, json={"url": new_url}).status_code == 200
+    assert client.put(replica, json={"enabled": True}).status_code == 400
+    moved = new_url.replace("10.0.0.8", "10.0.0.9")
+    assert client.put(replica, json={"enabled": True, "url": moved}).status_code == 200

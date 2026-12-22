@@ -44,7 +44,7 @@ def test_verified_https_pool_has_ca_and_name(db):
     for body in _locations(cfg):
         assert "proxy_pass https://" in body
         assert "proxy_ssl_verify on;" in body
-        assert "proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;" in body
+        assert "proxy_ssl_trusted_certificate \"/etc/ssl/certs/ca-certificates.crt\";" in body
         # default depth 1 rejects public chains with two intermediates
         assert "proxy_ssl_verify_depth 4;" in body
         # without these Angie checks the certificate against the upstream's
@@ -54,10 +54,10 @@ def test_verified_https_pool_has_ca_and_name(db):
 
 
 def test_ca_file_is_configurable(db, monkeypatch):
-    monkeypatch.setattr(get_settings(), "MCP_UPSTREAM_CA_FILE", "/app/certs/private-ca.pem")
+    monkeypatch.setattr(get_settings(), "MCP_UPSTREAM_CA_FILE", "/app/certs/my ca;1.pem")
     _pool(db, ("https://mcp.example.com/mcp", True), ("https://10.0.0.9/mcp", True))
     for body in _locations(angie.generate_mcp_upstreams(db)):
-        assert "proxy_ssl_trusted_certificate /app/certs/private-ca.pem;" in body
+        assert "proxy_ssl_trusted_certificate \"/app/certs/my ca;1.pem\";" in body
 
 
 @pytest.mark.parametrize("server_verify, replica_verify", [(True, False), (False, True)])

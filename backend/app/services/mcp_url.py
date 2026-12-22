@@ -10,8 +10,14 @@ import re
 from typing import NamedTuple
 from urllib.parse import urlparse
 
+from ..models.mcp import McpServer, McpServerReplica
+
 # `_` is not valid in DNS names, but Docker service names may contain it.
 _HOST_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
+
+# The namespace is part of Angie location names, and marketplace installs
+# store it unchecked.
+_NAMESPACE_RE = re.compile(r"[A-Za-z0-9_.-]+")
 
 
 class McpEndpoint(NamedTuple):
@@ -51,3 +57,28 @@ def _safe_host(host: str) -> str:
     if ip.scope_id is not None:
         raise ValueError("IPv6 zone IDs are not supported")
     return f"[{ip}]"
+
+
+class McpPoolMember(NamedTuple):
+    label: str
+    url: str | None
+    endpoint: McpEndpoint | None  # None: invalid URL, not used
+    verify_tls: bool
+
+
+def mcp_pool(server: McpServer, replicas: list[McpServerReplica]) -> list[McpPoolMember] | None:
+    """Members of the pool Angie runs for this server, or None if it runs none.
+
+    Both the Angie config and the URL given to the gateway follow this, so the
+    gateway is never sent to a pool that does not exist.
+    """
+    if not server.url or not replicas or not _NAMESPACE_RE.fullmatch(server.namespace):
+        return None
+    pool = []
+    for label, row in [("server", server), *((f"replica {r.id}", r) for r in replicas)]:
+        try:
+            endpoint = parse_mcp_url(row.url)
+        except ValueError:  # stored before the API checked URLs
+            endpoint = None
+        pool.append(McpPoolMember(label, row.url, endpoint, row.verify_tls))
+    return pool if any(m.endpoint for m in pool) else None

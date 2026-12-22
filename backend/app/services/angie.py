@@ -685,7 +685,7 @@ def generate_mcp_upstreams(db: Session) -> str:
     """
     from app.models.mcp import McpServerReplica
     from app.services.mcp_config import get_multi_replica_servers
-    from app.services.mcp_url import parse_mcp_url
+    from app.services.mcp_url import mcp_pool
 
     multi = get_multi_replica_servers(db)
     if not multi:
@@ -694,14 +694,6 @@ def generate_mcp_upstreams(db: Session) -> str:
     out: list[str] = []
     locations: list[str] = []
     for server in multi:
-        if not server.url:  # stdio: the gateway never calls the pool
-            continue
-        # Marketplace installs store the namespace unchecked, and it is part
-        # of the locations below.
-        if not re.fullmatch(r"[A-Za-z0-9_.-]+", server.namespace):
-            logger.warning("MCP server %s: replicas not used, invalid namespace", server.id)
-            continue
-        ns = _safe_name(server.namespace)
         replicas = (
             db.query(McpServerReplica)
             .filter(McpServerReplica.server_id == server.id,
@@ -709,17 +701,18 @@ def generate_mcp_upstreams(db: Session) -> str:
             .order_by(McpServerReplica.id)
             .all()
         )
-        endpoints = []
-        up_lines = ["hash  $http_mcp_session_id  consistent;"]
-        for label, row in [("server", server)] + [(f"replica {r.id}", r) for r in replicas]:
-            try:
-                endpoints.append((parse_mcp_url(row.url), row.verify_tls))
-            except ValueError:
-                # Rows older than the API check. Never write the URL itself.
-                logger.warning("MCP server %s: %s left out, invalid URL", server.id, label)
-                up_lines.append(f"# left out, invalid URL: {label}")
-        if not endpoints:
+        pool = mcp_pool(server, replicas)
+        if not pool:
+            if server.url:  # a stdio server has none, and needs no pool
+                logger.warning("MCP server %s: replicas not used, invalid namespace or URLs", server.id)
             continue
+        ns = _safe_name(server.namespace)
+        up_lines = ["hash  $http_mcp_session_id  consistent;"]
+        for m in pool:
+            if not m.endpoint:  # never write the URL itself
+                logger.warning("MCP server %s: %s left out, invalid URL", server.id, m.label)
+                up_lines.append(f"# left out, invalid URL: {m.label}")
+        endpoints = [(m.endpoint, m.verify_tls) for m in pool if m.endpoint]
         https_endpoints = [(e, v) for e, v in endpoints if e.scheme == "https"]
         scheme = "https" if https_endpoints else "http"
         for e, _ in endpoints:
@@ -734,7 +727,7 @@ def generate_mcp_upstreams(db: Session) -> str:
                 "proxy_ssl_verify  on;",
                 # the default of 1 rejects chains with two intermediates
                 "proxy_ssl_verify_depth  4;",
-                f"proxy_ssl_trusted_certificate  {settings.MCP_UPSTREAM_CA_FILE};",
+                f"proxy_ssl_trusted_certificate  {_nginx_string(settings.MCP_UPSTREAM_CA_FILE)};",
             ])
         locations += [
             _block(f"location = /mcp-up/{server.namespace}",
