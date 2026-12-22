@@ -405,9 +405,10 @@ def test_binding_import_cannot_reuse_another_teams_scope(client, db):
     mine, other = _team(db, "mine"), _team(db, "other")
     db.add(AgentScope(name="o:write", team_id=other.id))
     db.commit()
-    rows = [{"scope": "o:write", "target_kind": "http", "methods": ["POST"], "path_pattern": "/v1/x"}]
+    rows = [{"source": "openapi", "scope": "o:write", "target_kind": "http", "methods": ["POST"], "path_pattern": "/v1/x"}]
     r = client.post("/api/v1/agents/bindings/import", json={"team_id": mine.id, "suggestions": rows})
     assert r.status_code == 422, r.text
+    assert "belongs to another team" in r.json()["detail"]
     assert db.query(ScopeBinding).count() == 0
 
 
@@ -419,18 +420,100 @@ def test_governance_settings_are_admin_only(client, db):
 
 def test_non_admins_cannot_bind_global_scopes(client, db):
     from app.models.agent_governance import AgentScope, ScopeBinding
+    from app.models.mcp import McpServer
 
     mine = _team(db, "mine")
+    server = McpServer(team_id=mine.id, name="files", namespace="files", url="http://files", enabled=True)
     scope = AgentScope(name="payments:refund", team_id=None)
-    db.add(scope)
+    db.add_all([server, scope])
     db.commit()
-    binding = {"scope_id": scope.id, "team_id": mine.id, "target_kind": "http", "path_pattern": "/v1/other"}
+    binding = {
+        "scope_id": scope.id,
+        "team_id": mine.id,
+        "target_kind": "mcp",
+        "mcp_server_id": server.id,
+        "tool_glob": "charge_*",
+    }
     _as_operator(db, mine)
     assert client.post("/api/v1/agents/bindings", json=binding).status_code == 403
-    rows = [{"scope": "payments:refund", "target_kind": "http", "path_pattern": "/v1/other"}]
+    rows = [
+        {
+            "source": "mcp_annotations",
+            "scope": "payments:refund",
+            "target_kind": "mcp",
+            "mcp_server_id": server.id,
+            "tool_glob": "charge_*",
+        }
+    ]
     r = client.post("/api/v1/agents/bindings/import", json={"team_id": mine.id, "suggestions": rows})
     assert r.status_code == 422, r.text
+    assert "global scope" in r.json()["detail"]
     assert db.query(ScopeBinding).count() == 0
+
+
+def test_non_admins_cannot_manage_http_bindings(client, db):
+    from app.models.agent_governance import AgentScope
+    from app.models.mcp import McpServer
+
+    mine = _team(db, "mine")
+    server = McpServer(team_id=mine.id, name="files", namespace="files", url="http://files", enabled=True)
+    team_scope = AgentScope(name="m:api", team_id=mine.id)
+    db.add_all([server, team_scope])
+    db.commit()
+
+    # Admin can create a team-scoped HTTP binding on a governed backend; unknown backend_id is rejected.
+    assert (
+        client.post(
+            "/api/v1/agents/bindings",
+            json={"scope_id": team_scope.id, "team_id": mine.id, "target_kind": "http", "backend_id": 999999},
+        ).status_code
+        == 422
+    )
+    admin_http = client.post(
+        "/api/v1/agents/bindings",
+        json={"scope_id": team_scope.id, "team_id": mine.id, "target_kind": "http", "path_pattern": "/v1/orders"},
+    )
+    assert admin_http.status_code == 200, admin_http.text
+    http_bid = admin_http.json()["id"]
+
+    _as_operator(db, mine)
+
+    # Team operator cannot create, import, modify, or delete HTTP bindings (nor cascade-delete via scope).
+    assert (
+        client.post(
+            "/api/v1/agents/bindings",
+            json={"scope_id": team_scope.id, "team_id": mine.id, "target_kind": "http"},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            "/api/v1/agents/bindings/import",
+            json={
+                "team_id": mine.id,
+                "suggestions": [{"source": "openapi", "scope": "m:api", "target_kind": "http", "path_pattern": "/"}],
+            },
+        ).status_code
+        == 403
+    )
+    assert client.put(f"/api/v1/agents/bindings/{http_bid}", json={"path_pattern": "/**"}).status_code == 403
+    assert client.delete(f"/api/v1/agents/bindings/{http_bid}").status_code == 403
+    assert client.delete(f"/api/v1/agents/scopes/{team_scope.id}").status_code == 403
+
+    # Team operator can still create MCP bindings on their own team's server, and cannot flip them to HTTP.
+    mcp_r = client.post(
+        "/api/v1/agents/bindings",
+        json={
+            "scope_id": team_scope.id,
+            "team_id": mine.id,
+            "target_kind": "mcp",
+            "mcp_server_id": server.id,
+            "tool_glob": "read_*",
+        },
+    )
+    assert mcp_r.status_code == 200, mcp_r.text
+    mcp_bid = mcp_r.json()["id"]
+    assert client.put(f"/api/v1/agents/bindings/{mcp_bid}", json={"target_kind": "http"}).status_code == 403
 
 
 def test_identity_team_move_requires_admin_and_revokes_prior_tokens(client, db, monkeypatch):

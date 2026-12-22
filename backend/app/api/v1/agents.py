@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 from ...models.agent_governance import AgentBudget, AgentEvent, AgentScope, ApprovalRequest, ScopeBinding
 from ...models.api_armor import OpenApiSpec
 from ...models.mcp import AgentIdentity, AgentPolicy, McpServer
-from ...models.models import User
+from ...models.models import Backend, User
 from ...schemas.agents import (
     AgentApprovalStatus,
     AgentBudgetCreate,
@@ -414,6 +414,12 @@ def delete_scope(
     if not obj:
         raise HTTPException(status_code=404, detail="Scope not found")
     _check_team(db, user, obj.team_id)
+    if (
+        not _is_admin(user)
+        and db.query(ScopeBinding.id).filter(ScopeBinding.scope_id == sid, ScopeBinding.target_kind == "http").first()
+        is not None
+    ):
+        raise HTTPException(status_code=403, detail="Scope has HTTP bindings; only admins can delete it")
     db.query(ScopeBinding).filter(ScopeBinding.scope_id == sid).delete(synchronize_session=False)
     db.delete(obj)
     db.commit()
@@ -433,6 +439,10 @@ def _binding_response(db: Session, b: ScopeBinding) -> ScopeBindingResponse:
 
 
 def _check_binding_refs(db: Session, user: User, b: ScopeBinding) -> None:
+    if b.target_kind == "http" and not _is_admin(user):
+        # HTTP backends/listeners are shared across teams and default-deny
+        # when unbound; only admins may open or modify HTTP scope bindings.
+        raise HTTPException(status_code=403, detail="Only admins can manage HTTP scope bindings")
     scope = db.get(AgentScope, b.scope_id)
     if scope is None:
         raise HTTPException(status_code=422, detail="Unknown scope_id")
@@ -442,12 +452,16 @@ def _check_binding_refs(db: Session, user: User, b: ScopeBinding) -> None:
         # Otherwise a team could extend an admin-granted global scope to
         # targets the admin never bound.
         raise HTTPException(status_code=403, detail="Only admins can bind global scopes")
+    if b.backend_id is not None and db.get(Backend, b.backend_id) is None:
+        raise HTTPException(status_code=422, detail="Unknown backend_id")
     if b.mcp_server_id is not None:
         server = db.get(McpServer, b.mcp_server_id)
         if server is None:
             raise HTTPException(status_code=422, detail="Unknown mcp_server_id")
         if not _visible(db, user, server.team_id):
             raise HTTPException(status_code=403, detail="Not a member of the MCP server's team")
+        if b.team_id is not None and server.team_id != b.team_id:
+            raise HTTPException(status_code=422, detail="MCP server belongs to a different team")
     try:
         agent_scopes.validate_binding(b)
     except ValueError as exc:
@@ -498,6 +512,8 @@ def update_binding(
     if not obj:
         raise HTTPException(status_code=404, detail="Binding not found")
     _check_team(db, user, obj.team_id)
+    if obj.target_kind == "http" and not _is_admin(user):
+        raise HTTPException(status_code=403, detail="Only admins can manage HTTP scope bindings")
     data = body.model_dump(exclude_unset=True)
     if "team_id" in data:
         _check_team(db, user, data["team_id"])
@@ -523,6 +539,8 @@ def delete_binding(
     if not obj:
         raise HTTPException(status_code=404, detail="Binding not found")
     _check_team(db, user, obj.team_id)
+    if obj.target_kind == "http" and not _is_admin(user):
+        raise HTTPException(status_code=403, detail="Only admins can manage HTTP scope bindings")
     db.delete(obj)
     db.commit()
     _push(db)
@@ -565,10 +583,16 @@ def import_bindings(
 ):
     _check_team(db, user, body.team_id)
     for s in body.suggestions:
+        if s.target_kind == "http" and not _is_admin(user):
+            raise HTTPException(status_code=403, detail="Only admins can manage HTTP scope bindings")
+        if s.backend_id is not None and db.get(Backend, s.backend_id) is None:
+            raise HTTPException(status_code=422, detail=f"Unknown backend_id {s.backend_id}")
         if s.mcp_server_id is not None:
             server = db.get(McpServer, s.mcp_server_id)
             if server is None or not _visible(db, user, server.team_id):
                 raise HTTPException(status_code=403, detail=f"MCP server {s.mcp_server_id} is not accessible")
+            if body.team_id is not None and server.team_id != body.team_id:
+                raise HTTPException(status_code=422, detail="MCP server belongs to a different team")
     try:
         result = agent_scopes.import_suggestions(
             db, [s.model_dump() for s in body.suggestions], body.team_id, allow_global_scopes=_is_admin(user)

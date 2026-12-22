@@ -54,7 +54,9 @@ prompt globs). A request matching a binding needs that scope. An identity's
 scopes may use `*` suffix wildcards (`orders:*`).
 
 Global (team-less) scopes and bindings are admin-only, and only admins can
-bind a global scope, including in a team binding. When a global
+bind a global scope, including in a team binding. HTTP scope bindings are also
+admin-only because HTTP backends and listeners are shared across teams and
+default-deny when unbound. When a global
 binding covers a request, only global bindings can grant it: a team binding
 on the same target narrows access but never bypasses the global binding's
 scope or approval. Team bindings never apply to anonymous callers.
