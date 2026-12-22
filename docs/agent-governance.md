@@ -133,7 +133,8 @@ Three rules apply to every hop:
    revoked PAT, session or delegation token cannot be exchanged for a fresh
    token.
 
-Tokens live at most 300 seconds. To verify one yourself, use the keys at
+Tokens live at most 300 seconds, and exchanging a delegation token (or
+session) never extends the original token's expiry. To verify one yourself, use the keys at
 `/.well-known/jwks.json` and audience `corex-agents`. The issuer value is
 returned by `GET /api/v1/agents/issuer`.
 

@@ -402,3 +402,51 @@ def test_non_admins_cannot_bind_global_scopes(client, db):
     r = client.post("/api/v1/agents/bindings/import", json={"team_id": mine.id, "suggestions": rows})
     assert r.status_code == 422, r.text
     assert db.query(ScopeBinding).count() == 0
+
+
+def test_identity_team_move_requires_admin_and_revokes_prior_tokens(client, db, monkeypatch):
+    from app.models.agent_governance import AgentScope
+    from app.models.mcp import AgentIdentity
+    from app.models.models import UserTeam
+
+    revoked: list[tuple[int, str | None]] = []
+    monkeypatch.setattr(
+        "app.api.v1.mcp._write_identity_revocation",
+        lambda iid, prefix=None: revoked.append((iid, prefix)),
+    )
+
+    mine, other = _team(db, "mine"), _team(db, "other")
+    db.add_all([AgentScope(name="m:read", team_id=mine.id), AgentScope(name="o:payments", team_id=other.id)])
+    admin_moved = AgentIdentity(
+        team_id=mine.id, name="movable", kind="pat", pat_prefix="mcp_move0001", scopes=["m:read"], enabled=True
+    )
+    op_ident = AgentIdentity(
+        team_id=mine.id, name="op-bot", kind="pat", pat_prefix="mcp_op000001", scopes=["m:read"], enabled=True
+    )
+    db.add_all([admin_moved, op_ident])
+    db.commit()
+
+    # Admin moving an identity without explicit scopes drops old team grants and writes revocation.
+    r = client.put(f"/api/v1/mcp/identities/{admin_moved.id}", json={"team_id": other.id})
+    assert r.status_code == 200, r.text
+    assert r.json()["team_id"] == other.id
+    assert r.json()["scopes"] == []
+    assert revoked == [(admin_moved.id, "mcp_move0001")]
+
+    # Non-admin cannot move an identity to another team (even if added to both teams) to acquire its scopes.
+    op = _as_operator(db, mine)
+    r = client.put(
+        f"/api/v1/mcp/identities/{op_ident.id}",
+        json={"team_id": other.id, "scopes": ["o:payments"]},
+    )
+    assert r.status_code == 403
+    db.add(UserTeam(user_id=op.id, team_id=other.id))
+    db.commit()
+    r = client.put(
+        f"/api/v1/mcp/identities/{op_ident.id}",
+        json={"team_id": other.id, "scopes": ["o:payments"]},
+    )
+    assert r.status_code == 403
+    db.refresh(op_ident)
+    assert op_ident.team_id == mine.id and op_ident.scopes == ["m:read"]
+

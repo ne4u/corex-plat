@@ -303,3 +303,58 @@ def test_credential_bearing_agent_routes_are_not_audited():
     for path in ("/api/v1/agents/token", "/api/v1/agents/approvals/decide"):
         assert not should_capture_payload(path, "application/json")
     assert should_capture_payload("/api/v1/agents/scopes", "application/json")
+
+
+def test_delegation_reexchange_caps_expiry_and_rechecks_root_user(client, db, monkeypatch):
+    import time as real_time
+
+    from app.core.security import create_access_token
+    from app.models.models import User
+    from app.services import agent_tokens as at
+
+    alice = User(username="alice", role="operator", hashed_password="x")
+    db.add(alice)
+    team = _team(db)
+    _, actor_tok = _pat(db, team, "chatbot", ["billing:read", "billing:write"], depth=1)
+    _enable(client)
+    session = create_access_token({"sub": "alice"})
+
+    base_now = int(real_time.time())
+    clock = [base_now - 40]
+    monkeypatch.setattr(at.time, "time", lambda: clock[0])
+
+    r = client.post(
+        "/api/v1/agents/token",
+        data={"grant_type": GRANT, "subject_token": session, "actor_token": actor_tok, "expires_in": 60},
+    )
+    assert r.status_code == 200, r.text
+    first_tok = r.json()["access_token"]
+    first_exp = _decode(client, first_tok)["exp"]
+    assert first_exp == base_now + 20
+
+    # Re-exchanging 40s later cannot extend expiry past the original token's exp.
+    clock[0] = base_now
+    r = client.post(
+        "/api/v1/agents/token",
+        data={"grant_type": GRANT, "subject_token": first_tok, "scope": "billing:read", "expires_in": 300},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["expires_in"] == 20
+    second_claims = _decode(client, r.json()["access_token"])
+    assert second_claims["exp"] == first_exp
+    assert second_claims["scope"] == "billing:read"
+
+    # Once the original expiry is reached, re-exchange fails even inside JWT leeway.
+    clock[0] = first_exp
+    r = client.post("/api/v1/agents/token", data={"grant_type": GRANT, "subject_token": first_tok})
+    assert r.status_code == 400 and r.json()["error"] == "invalid_grant"
+    assert "expired" in r.json()["error_description"]
+
+    # Removing the root user also stops re-exchange before expiry.
+    clock[0] = base_now
+    db.delete(alice)
+    db.commit()
+    r = client.post("/api/v1/agents/token", data={"grant_type": GRANT, "subject_token": first_tok})
+    assert r.status_code == 400 and r.json()["error"] == "invalid_grant"
+    assert "not active" in r.json()["error_description"]
+

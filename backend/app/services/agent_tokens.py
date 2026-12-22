@@ -406,13 +406,20 @@ def _subject_of(db: Session, token: str) -> dict[str, Any]:
     keys = {k["kid"]: k["public_jwk"] for k in _load_keys(db)}
     prior = verify_corex_token(token, AGENT_AUDIENCE, keys=keys, iss=issuer_url(db))
     if prior is not None:
-        out = {"sub": prior["sub"], "scope": " ".join(token_scopes(prior))}
+        out: dict[str, Any] = {"sub": prior["sub"], "scope": " ".join(token_scopes(prior))}
         if "cx_iid" in prior:
             out["cx_iid"] = prior["cx_iid"]
         if "act" in prior:
             out["act"] = prior["act"]
-        ids = [m.iid for m in parse_chain(out) if m.iid is not None]
+        if "exp" in prior:
+            out["_exp"] = int(prior["exp"])
+        chain = parse_chain(out)
+        ids = [m.iid for m in chain if m.iid is not None]
         _ensure_not_revoked(ids, jti=prior.get("jti"), token_iat=prior.get("iat"))
+        if chain and chain[0].iid is None:
+            user = db.query(User).filter(User.username == chain[0].sub).first()
+            if user is None or not getattr(user, "is_active", True):
+                raise TokenExchangeError("invalid_grant", "subject user is not active")
         return out
     from ..core.security import decode_access_token
     from ..core.valkey_client import is_token_revoked
@@ -426,7 +433,10 @@ def _subject_of(db: Session, token: str) -> dict[str, Any]:
             raise TokenExchangeError("invalid_grant", "subject user is not active")
         # A CoreX user holds no agent grants of its own; the actor's grants
         # bound the delegation.
-        return {"sub": user.username, "scope": "*"}
+        res: dict[str, Any] = {"sub": user.username, "scope": "*"}
+        if "exp" in session:
+            res["_exp"] = int(session["exp"])
+        return res
     raise TokenExchangeError("invalid_grant", "subject_token is not a recognised CoreX credential")
 
 
@@ -465,13 +475,18 @@ def exchange(
 
     now = int(time.time())
     ttl = max(30, min(MAX_TTL_SECS, int(ttl_secs or MAX_TTL_SECS)))
+    exp = now + ttl
+    if subject.get("_exp") is not None:
+        exp = min(exp, int(subject["_exp"]))
+    if exp <= now:
+        raise TokenExchangeError("invalid_grant", "subject_token has expired")
     claims: dict[str, Any] = {
         "iss": issuer_url(db),
         "aud": AGENT_AUDIENCE,
         "sub": chain[0].sub,
         "iat": now,
         "nbf": now,
-        "exp": now + ttl,
+        "exp": exp,
         "jti": uuid.uuid4().hex,
         "scope": " ".join(narrowed),
         "cx_chain_depth": len(chain) - 1,
@@ -489,7 +504,7 @@ def exchange(
         "access_token": token,
         "issued_token_type": TOKEN_TYPE_JWT,
         "token_type": "Bearer",
-        "expires_in": ttl,
+        "expires_in": exp - now,
         "scope": claims["scope"],
         "chain": [m.sub for m in resolved.chain],
     }

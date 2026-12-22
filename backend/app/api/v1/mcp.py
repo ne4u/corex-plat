@@ -807,18 +807,32 @@ def update_identity(
     was_enabled = obj.enabled
     held = list(obj.scopes or [])
     updates = i_in.model_dump(exclude_unset=True)
+    if "team_id" in updates and updates["team_id"] is None:
+        updates.pop("team_id")
+    team_changed = "team_id" in updates and updates["team_id"] != obj.team_id
+    if team_changed:
+        if not (user.is_admin or user.role == "admin"):
+            raise HTTPException(status_code=403, detail="Only admins can move an identity to another team")
+        if updates["team_id"] not in team_ids:
+            raise HTTPException(status_code=422, detail="Target team not found")
+        held = []
     scopes = updates.pop("scopes", None)
     for k, v in updates.items():
         setattr(obj, k, v)
     _apply_governance_fields(db, user, obj, scopes if "scopes" in i_in.model_fields_set else held, held)
     db.commit()
     db.refresh(obj)
-    # If identity was disabled, revoke all tokens in Valkey
-    if was_enabled and not obj.enabled:
+    # If identity was disabled or moved to another team, revoke existing tokens in Valkey
+    if (was_enabled and not obj.enabled) or team_changed:
         try:
             _write_identity_revocation(iid, obj.pat_prefix)
         except Exception:
             pass
+    if team_changed:
+        try:
+            write_config_bundle(db)
+        except Exception as e:
+            logger.error("Failed to write MCP config bundle after identity team move: %s", e)
     return _identity_to_response(obj)
 
 
@@ -942,6 +956,8 @@ def update_policy(
     if obj.team_id not in team_ids:
         raise HTTPException(status_code=403, detail="Not a member of this team")
     data = {k: v for k, v in p_in.model_dump(exclude_unset=True).items() if v is not None}
+    if "team_id" in data and data["team_id"] != obj.team_id and data["team_id"] not in team_ids:
+        raise HTTPException(status_code=403, detail="Not a member of the target team")
     try:
         data["expression_ast"], _ = parse_policy_expression(
             data.get("expression", obj.expression),
