@@ -2594,7 +2594,7 @@
       "seen": {
         "never": "Nenhum login visto ainda",
         "login_failed": "Houve tentativas, mas nenhuma foi considerada bem-sucedida. Verifique o status e o redirecionamento.",
-        "login_no_user": "Um login foi bem-sucedido, mas o campo do nome de usuário não foi encontrado.",
+        "login_no_user": "Um login foi bem-sucedido, mas o campo de nome de usuário estava ausente ou tinha mais de um valor.",
         "login_no_session": "Um login foi bem-sucedido, mas o cookie de sessão não foi encontrado."
       }
     },
@@ -2664,6 +2664,7 @@
       "exempt": "Requisições isentas",
       "exemptHint": "Expressão, como nas regras de segurança. Use para a equipe de suporte ou redes internas.",
       "ignoreCase": "Ignorar maiúsculas e minúsculas na comparação",
+      "ignoreCaseHint": "Muitas aplicações aceitam qualquer combinação de maiúsculas e minúsculas no login. Com esta opção desativada, um usuário que digita Alice tem os registros de alice negados. Deixe-a desativada se a aplicação os trata como dois usuários.",
       "actionHint": "Somente Bloquear protege os registros. Desafio mostra uma página de CAPTCHA, e quem já resolveu um CAPTCHA passa, mesmo para registros de outra pessoa.",
       "status": "Código de status",
       "listeners": "Listeners",

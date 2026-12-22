@@ -250,19 +250,22 @@ impl<'r> View<'r> {
     /// The name typed into a login form, if there is no doubt about it. Which
     /// of two values the application used cannot be told from outside, and
     /// the wrong one would hand the caller someone else's identity.
+    ///
+    /// PHP's `$_REQUEST` prefers a cookie to the form, so a cookie that says
+    /// something else is such a doubt. It never supplies the name itself: the
+    /// form may have carried the real one in a field we do not know.
     pub fn username(&self, name: &ParamName) -> Option<String> {
         let form = self.form.get_or_init(|| params::form(self.req));
-        if form.partial {
+        if form.partial || self.req.headers_truncated {
             return None;
         }
         let query = self.query.get_or_init(|| params::query(self.req));
-        let mut values = query
-            .iter()
-            .chain(&form.fields)
-            .filter(|(k, _)| name.matches(k))
-            .map(|(_, v)| v.trim());
-        let first = values.next().filter(|v| !v.is_empty() && v.len() <= USERNAME_MAX)?;
-        values.all(|v| v == first).then(|| first.to_string())
+        let cookies = self.cookies.get_or_init(|| params::cookies(self.req));
+        let named = |(k, _): &&(String, String)| name.matches(k);
+        let mut typed = query.iter().chain(&form.fields).filter(named).map(|(_, v)| v.trim());
+        let first = typed.next().filter(|v| !v.is_empty() && v.len() <= USERNAME_MAX)?;
+        let mut sent = cookies.iter().filter(named).map(|(_, v)| v.trim());
+        (typed.all(|v| v == first) && sent.all(|v| v == first)).then(|| first.to_string())
     }
 }
 

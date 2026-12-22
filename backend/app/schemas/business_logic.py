@@ -140,6 +140,11 @@ class LogicRuleBase(LogicEndpoint):
       time until the next step, or the protected request after the last one.
       Without a ``login`` or ``token`` step, coreX follows the client address.
 
+    ``missing_claim: ignore`` skips callers without a verified token or login; a
+    login that showed no clear username still counts as a violation. Set
+    ``ignore_case`` for ``login_match`` if the application's login accepts any
+    spelling: else a user who types ``Alice`` is refused ``alice``.
+
     ``challenge`` lets anyone with a solved CAPTCHA through, so only ``block``
     protects the object. ``on_unavailable`` decides when Valkey does not answer
     and the login or step is not known locally. ``ban_seconds`` (with

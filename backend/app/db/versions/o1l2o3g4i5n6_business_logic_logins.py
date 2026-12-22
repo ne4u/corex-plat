@@ -70,6 +70,7 @@ def upgrade() -> None:
     if "login_id" not in _columns("logic_events"):
         with op.batch_alter_table("logic_events", schema=None) as batch_op:
             batch_op.add_column(sa.Column("login_id", sa.Integer(), nullable=True))
+            batch_op.add_column(sa.Column("login_rev", sa.String(), nullable=True))
             batch_op.create_index("ix_logic_events_login_id", ["login_id"])
 
 
@@ -79,6 +80,7 @@ def downgrade() -> None:
     op.execute(sa.text("DELETE FROM logic_events WHERE login_id IS NOT NULL"))
     with op.batch_alter_table("logic_events", schema=None) as batch_op:
         batch_op.drop_index("ix_logic_events_login_id")
+        batch_op.drop_column("login_rev")
         batch_op.drop_column("login_id")
     with op.batch_alter_table("logic_rules", schema=None) as batch_op:
         for column in _rule_columns():

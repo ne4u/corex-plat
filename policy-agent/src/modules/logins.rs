@@ -11,12 +11,13 @@
 //!
 //! - `p:<hash of the cookie>`: `<record id><username>`, the name encrypted
 //!   with a key made from the cookie's value. The store alone gives away
-//!   neither sessions nor users.
+//!   neither sessions nor users: hashes of names and addresses, which could
+//!   be guessed, are keyed (see [`Names`]).
 //! - `r:<record id>`: one login: when, which form, and the sequence steps
 //!   done since. Applications that change the session ID get another `p`
 //!   for the same record, so parallel requests share their progress.
 //! - `k:<record id>`: that record's cookies; `u:<hash of the user>`: that
-//!   user's records.
+//!   user's records by login time.
 //! - `s:<hash>`: sequence steps of a token subject or a client address.
 //!
 //! Every write also goes to a local copy. It answers while Valkey does not,
@@ -25,7 +26,7 @@
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use aes_gcm::aead::{Aead, KeyInit};
@@ -33,11 +34,12 @@ use aes_gcm::{Aes256Gcm, Key, Nonce};
 use base64::engine::general_purpose::STANDARD_NO_PAD as B64;
 use base64::Engine;
 use dashmap::DashMap;
+use hmac::{Hmac, Mac};
 use redis::Script;
 use sha2::{Digest, Sha256};
 
 use crate::modules::logic::{Login, Step};
-use crate::modules::state::{hash_parts, ValkeyClient};
+use crate::modules::state::ValkeyClient;
 
 const PREFIX: &str = "cx:login:v1:";
 /// The engine waits 50 ms for a verdict, and this is one stage of many.
@@ -49,7 +51,8 @@ const RID_LEN: usize = 32;
 const COOKIES_PER_LOGIN: usize = 64;
 const LOGINS_PER_USER: usize = 200;
 const LOCAL_MAX: usize = 50_000;
-const PENDING_MAX: usize = 50_000;
+/// Half of what each table of requests under way holds.
+const PENDING_HALF: usize = 25_000;
 const PENDING_TTL: Duration = Duration::from_secs(120);
 const NOTE_WINDOW: Duration = Duration::from_secs(60);
 
@@ -61,6 +64,33 @@ pub fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64
+}
+
+/// Hashes names and addresses for Valkey. There are few enough of those to
+/// try them all, so the hash takes a key that Valkey never sees.
+#[derive(Clone)]
+pub struct Names(Hmac<Sha256>);
+
+impl Names {
+    pub fn new(key: &str) -> Self {
+        Self(hmac::KeyInit::new_from_slice(key.as_bytes()).expect("HMAC takes a key of any length"))
+    }
+
+    pub fn hash(&self, parts: &[&str]) -> String {
+        let mut mac = self.0.clone();
+        for part in parts {
+            // Lengths keep ("a", "bc") and ("ab", "c") apart.
+            mac.update(&(part.len() as u64).to_be_bytes());
+            mac.update(part.as_bytes());
+        }
+        mac.finalize().into_bytes().iter().map(|b| format!("{b:02x}")).collect()
+    }
+}
+
+impl Default for Names {
+    fn default() -> Self {
+        Self::new("")
+    }
 }
 
 /// One login the agent saw succeed.
@@ -86,7 +116,7 @@ impl Session {
             at_ms,
             user: user.map(Into::into),
             marks: Marks::new(),
-            owner: hash_parts(&["user", &login.to_string(), user.unwrap_or_default()]),
+            owner: Names::default().hash(&["user", &login.to_string(), user.unwrap_or_default()]),
             ttl_ms: 60_000,
         }
     }
@@ -165,7 +195,7 @@ pub struct Wanted {
 }
 
 /// The subject an address stands for. One IPv6 host owns a whole /64.
-pub fn ip_subject(ip: IpAddr) -> String {
+pub fn ip_subject(names: &Names, ip: IpAddr) -> String {
     let net = match ip.to_canonical() {
         IpAddr::V6(a) => {
             let s = a.segments();
@@ -173,11 +203,11 @@ pub fn ip_subject(ip: IpAddr) -> String {
         }
         v4 => v4.to_string(),
     };
-    hash_parts(&["ip", &net])
+    names.hash(&["ip", &net])
 }
 
 fn pointer_key(cookie: &str, value: &str) -> String {
-    format!("{PREFIX}p:{}", hash_parts(&["cookie", cookie, value]))
+    format!("{PREFIX}p:{}", crate::modules::state::hash_parts(&["cookie", cookie, value]))
 }
 
 fn cipher(cookie: &str, value: &str) -> Option<Aes256Gcm> {
@@ -224,10 +254,11 @@ for i, key in ipairs(KEYS) do
       local record = ARGV[2] .. 'r:' .. rid
       fields = redis.call('HGETALL', record)
       if #fields > 0 then
-        local ttl = redis.call('HGET', record, 'x')
-        redis.call('PEXPIRE', key, ttl)
-        redis.call('PEXPIRE', record, ttl)
-        redis.call('PEXPIRE', ARGV[2] .. 'k:' .. rid, ttl)
+        local own = redis.call('HMGET', record, 'x', 'o')
+        redis.call('PEXPIRE', key, own[1])
+        redis.call('PEXPIRE', record, own[1])
+        redis.call('PEXPIRE', ARGV[2] .. 'k:' .. rid, own[1])
+        redis.call('PEXPIRE', ARGV[2] .. 'u:' .. own[2], own[1])
       end
     end
   end
@@ -240,34 +271,36 @@ return out
 }
 
 /// KEYS: cookie, record, its cookies, the user's records. ARGV: pointer,
-/// record id, ttl, prefix, cap on records, then the record's fields.
+/// record id, ttl, prefix, caps on records and cookies, login time, then the
+/// record's fields. Also puts back what Valkey lost; returns 0 for what a
+/// cap removed, which stays removed. The oldest login goes first, so putting
+/// one back never costs the user a newer one.
 fn login_script() -> &'static Script {
     static S: OnceLock<Script> = OnceLock::new();
     S.get_or_init(|| {
         Script::new(
             r#"
 local rid, ttl = ARGV[2], ARGV[3]
-local new = redis.call('EXISTS', KEYS[2]) == 0
-redis.call('SET', KEYS[1], ARGV[1], 'PX', ttl)
-redis.call('HSET', KEYS[2], unpack(ARGV, 6))
-redis.call('PEXPIRE', KEYS[2], ttl)
+redis.call('ZADD', KEYS[4], ARGV[7], rid)
+redis.call('PEXPIRE', KEYS[4], ttl)
+while redis.call('ZCARD', KEYS[4]) > tonumber(ARGV[5]) do
+  local old = redis.call('ZPOPMIN', KEYS[4])[1]
+  local cookies = ARGV[4] .. 'k:' .. old
+  for _, key in ipairs(redis.call('LRANGE', cookies, 0, -1)) do
+    if string.sub(redis.call('GET', key) or '', 1, 32) == old then
+      redis.call('DEL', key)
+    end
+  end
+  redis.call('DEL', cookies, ARGV[4] .. 'r:' .. old)
+  if old == rid then return 0 end
+end
 redis.call('LREM', KEYS[3], 0, KEYS[1])
+if redis.call('LLEN', KEYS[3]) >= tonumber(ARGV[6]) then return 0 end
+redis.call('SET', KEYS[1], ARGV[1], 'PX', ttl)
+redis.call('HSET', KEYS[2], unpack(ARGV, 8))
+redis.call('PEXPIRE', KEYS[2], ttl)
 redis.call('LPUSH', KEYS[3], KEYS[1])
 redis.call('PEXPIRE', KEYS[3], ttl)
-if new then
-  redis.call('LPUSH', KEYS[4], rid)
-  redis.call('PEXPIRE', KEYS[4], ttl)
-  while redis.call('LLEN', KEYS[4]) > tonumber(ARGV[5]) do
-    local old = redis.call('RPOP', KEYS[4])
-    local cookies = ARGV[4] .. 'k:' .. old
-    for _, key in ipairs(redis.call('LRANGE', cookies, 0, -1)) do
-      if string.sub(redis.call('GET', key) or '', 1, 32) == old then
-        redis.call('DEL', key)
-      end
-    end
-    redis.call('DEL', cookies, ARGV[4] .. 'r:' .. old)
-  end
-end
 return 1
 "#,
         )
@@ -316,12 +349,17 @@ return 1
     })
 }
 
-/// Run a script and give it [`WRITE_BUDGET`] to finish. It goes on in the
-/// background after that, bounded by the client's own timeouts.
-async fn write(valkey: Option<&Arc<ValkeyClient>>, script: &'static Script, keys: Vec<String>, args: Vec<String>) {
-    let Some(v) = valkey.cloned() else { return };
+/// Run a script and give it `budget` to answer. It goes on in the background
+/// after that, bounded by the client's own timeouts.
+async fn write(
+    valkey: Option<&Arc<ValkeyClient>>,
+    budget: Duration,
+    script: &'static Script,
+    (keys, args): (Vec<String>, Vec<String>),
+) -> Option<i64> {
+    let v = valkey?.clone();
     let task = tokio::spawn(async move { v.invoke_script::<i64>(script, &keys, &args).await });
-    let _ = tokio::time::timeout(WRITE_BUDGET, task).await;
+    tokio::time::timeout(budget, task).await.ok()?.ok()?
 }
 
 fn login_args(s: &Session, cookie: &str, value: &str) -> (Vec<String>, Vec<String>) {
@@ -338,6 +376,8 @@ fn login_args(s: &Session, cookie: &str, value: &str) -> (Vec<String>, Vec<Strin
         s.ttl_ms.to_string(),
         PREFIX.into(),
         LOGINS_PER_USER.to_string(),
+        COOKIES_PER_LOGIN.to_string(),
+        s.at_ms.to_string(),
     ];
     let fields = [("t", s.at_ms.to_string()), ("l", s.login.to_string()), ("o", s.owner.clone()), ("x", s.ttl_ms.to_string())];
     for (k, v) in fields {
@@ -420,6 +460,10 @@ impl Local {
         put(&self.sessions, &s.rid, s.clone(), s.ttl_ms);
     }
 
+    fn forget(&self, cookie_key: &str) {
+        self.cookies.remove(cookie_key);
+    }
+
     fn mark(&self, subject: &Subject, marks: &Marks, ttl_ms: u64) {
         match subject {
             Subject::Session(rid) => {
@@ -457,6 +501,39 @@ impl Pending {
     }
 }
 
+/// Requests whose response is still to come. Some never come back to the
+/// agent (a client that hangs up, a 304), and a client can send those on
+/// purpose. When it is full, the older half goes, so nobody can keep a new
+/// request out.
+struct Awaited {
+    newer: HashMap<String, Pending>,
+    older: HashMap<String, Pending>,
+    since: Instant,
+}
+
+impl Default for Awaited {
+    fn default() -> Self {
+        Self { newer: HashMap::new(), older: HashMap::new(), since: Instant::now() }
+    }
+}
+
+impl Awaited {
+    /// Returns what went, to be dropped outside the lock.
+    fn turn(&mut self) -> HashMap<String, Pending> {
+        self.since = Instant::now();
+        std::mem::replace(&mut self.older, std::mem::take(&mut self.newer))
+    }
+
+    fn take(&mut self, uid: &str) -> Option<Pending> {
+        let older = self.older.remove(uid);
+        self.newer.remove(uid).or(older)
+    }
+
+    fn len(&self) -> usize {
+        self.newer.len() + self.older.len()
+    }
+}
+
 /// How a login attempt went, for the control plane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Outcome {
@@ -479,18 +556,23 @@ impl Outcome {
     }
 }
 
+fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
 /// Agent-owned, so a bundle reload forgets nobody.
 #[derive(Default)]
 pub struct Logins {
     local: Local,
-    pending: DashMap<String, (Pending, Instant)>,
-    notes: Mutex<HashMap<(i64, Outcome), Instant>>,
+    /// Login attempts, and the rest: other traffic takes no room from logins.
+    awaited: [Mutex<Awaited>; 2],
+    notes: Mutex<HashMap<(i64, String, Outcome), Instant>>,
     probing: Arc<AtomicBool>,
 }
 
 impl Logins {
-    /// Who sent this request. One round trip to Valkey at most, and never
-    /// more than [`READ_BUDGET`].
+    /// Who sent this request. One round trip to Valkey, and never more than
+    /// [`READ_BUDGET`]; the same again for a login that has to be put back.
     pub async fn lookup(&self, valkey: Option<&Arc<ValkeyClient>>, wanted: Wanted) -> Caller {
         let mut caller = Caller {
             now_ms: now_ms(),
@@ -522,14 +604,18 @@ impl Logins {
                     f
                 }
                 (Some(f), near) if near.as_ref().is_none_or(|n| n.at_ms <= f.at_ms) => f,
-                (_, Some(n)) => {
+                (far, Some(n)) => {
                     // Valkey was down when they logged in, or lost its data.
-                    if let (Some(v), true) = (valkey, found.is_some()) {
-                        let (keys, args) = login_args(&n, cookie, value);
-                        let v = v.clone();
-                        tokio::spawn(async move { v.invoke_script::<i64>(login_script(), &keys, &args).await });
+                    // Or a cap removed this login, and that has to hold here
+                    // as well.
+                    let restore = valkey.filter(|_| found.is_some());
+                    if write(restore, READ_BUDGET, login_script(), login_args(&n, cookie, value)).await == Some(0) {
+                        self.local.forget(&keys[i]);
+                        let Some(far) = far else { continue };
+                        far
+                    } else {
+                        n
                     }
-                    n
                 }
                 (_, None) => continue,
             };
@@ -598,8 +684,11 @@ impl Logins {
     ) {
         let id = login.id.to_string();
         let owner = match (&user, ip) {
-            (Some(u), _) => hash_parts(&["user", &id, &u.to_lowercase()]),
-            (None, ip) => hash_parts(&["address", &id, &ip.map(ip_subject).unwrap_or_default()]),
+            (Some(u), _) => login.names.hash(&["user", &id, &u.to_lowercase()]),
+            (None, ip) => {
+                let ip = ip.map(|ip| ip_subject(&login.names, ip)).unwrap_or_default();
+                login.names.hash(&["address", &id, &ip])
+            }
         };
         let session = Session {
             rid: format!("{:032x}", rand::random::<u128>()),
@@ -611,8 +700,7 @@ impl Logins {
             ttl_ms: login.remember.as_millis() as u64,
         };
         self.local.keep(&pointer_key(&login.cookie, value), &session);
-        let (keys, args) = login_args(&session, &login.cookie, value);
-        write(valkey, login_script(), keys, args).await;
+        write(valkey, WRITE_BUDGET, login_script(), login_args(&session, &login.cookie, value)).await;
     }
 
     /// The application replaced a session cookie: the new one belongs to
@@ -634,7 +722,7 @@ impl Logins {
             s.rid.clone(),
             COOKIES_PER_LOGIN.to_string(),
         ];
-        write(valkey, renew_script(), keys, args).await;
+        write(valkey, WRITE_BUDGET, renew_script(), (keys, args)).await;
     }
 
     /// Record finished steps.
@@ -657,49 +745,56 @@ impl Logins {
             for (step, at) in marks {
                 args.extend([step, at.to_string()]);
             }
-            write(valkey, mark_script(), vec![key], args).await;
+            write(valkey, WRITE_BUDGET, mark_script(), (vec![key], args)).await;
         }
     }
 
     /// Keep what the response will decide. The request body, and with it the
     /// username, is not in the response NOTIFY.
     pub fn expect(&self, uid: &str, pending: Pending) {
-        // Some responses never come back (304 has no body to inspect), so
-        // the table can fill up. Losing a login locks a user out; keep room.
-        let max = if pending.attempts.is_empty() { PENDING_MAX } else { 2 * PENDING_MAX };
-        if pending.is_empty() || self.pending.len() >= max {
+        if pending.is_empty() {
             return;
         }
-        self.pending.insert(uid.to_string(), (pending, Instant::now() + PENDING_TTL));
+        let mut table = locked(&self.awaited[usize::from(pending.attempts.is_empty())]);
+        let gone = (table.newer.len() >= PENDING_HALF).then(|| table.turn());
+        table.newer.insert(uid.to_string(), pending);
+        drop(table);
+        drop(gone);
     }
 
     pub fn take(&self, uid: &str) -> Option<Pending> {
-        self.pending.remove(uid).map(|(_, (p, _))| p)
+        self.awaited.iter().find_map(|t| locked(t).take(uid))
     }
 
     /// Whether to write an event for this outcome: one a minute per login is
     /// enough to show that the definition works.
-    pub fn note(&self, login: i64, outcome: Outcome) -> bool {
-        let mut notes = self.notes.lock().unwrap_or_else(|p| p.into_inner());
+    pub fn note(&self, login: &Login, outcome: Outcome) -> bool {
+        let mut notes = locked(&self.notes);
         let now = Instant::now();
-        if notes.get(&(login, outcome)).is_some_and(|at| now.duration_since(*at) < NOTE_WINDOW) {
+        let key = (login.id, login.rev.clone(), outcome);
+        if notes.get(&key).is_some_and(|at| now.duration_since(*at) < NOTE_WINDOW) {
             return false;
         }
-        notes.insert((login, outcome), now);
+        notes.insert(key, now);
         true
     }
 
     pub fn sweep(&self) {
         self.local.sweep();
-        let now = Instant::now();
-        self.pending.retain(|_, e| e.1 > now);
+        locked(&self.notes).retain(|_, at| at.elapsed() < NOTE_WINDOW);
+        for table in &self.awaited {
+            let mut table = locked(table);
+            let gone = (table.since.elapsed() >= PENDING_TTL).then(|| table.turn());
+            drop(table);
+            drop(gone);
+        }
     }
 
     pub fn stats_json(&self) -> serde_json::Value {
         serde_json::json!({
             "sessions": self.local.sessions.len(),
             "subjects": self.local.subjects.len(),
-            "pending": self.pending.len(),
+            "pending": self.awaited.iter().map(|t| locked(t).len()).sum::<usize>(),
         })
     }
 }
@@ -756,7 +851,7 @@ mod tests {
 
     #[test]
     fn one_ipv6_host_is_one_subject() {
-        let s = |a: &str| ip_subject(a.parse().unwrap());
+        let s = |a: &str| ip_subject(&Names::default(), a.parse().unwrap());
         assert_eq!(s("2001:db8:1:2::1"), s("2001:db8:1:2:ffff::9"));
         assert_ne!(s("2001:db8:1:2::1"), s("2001:db8:1:3::1"));
         assert_eq!(s("::ffff:192.0.2.1"), s("192.0.2.1"));
@@ -766,7 +861,7 @@ mod tests {
     #[test]
     fn users_have_one_key_however_they_type_their_name() {
         let session = |login, user: &str| Session {
-            owner: hash_parts(&["user", &format!("{login}"), &user.to_lowercase()]),
+            owner: Names::default().hash(&["user", &format!("{login}"), &user.to_lowercase()]),
             ..Session::for_test(login, 0, Some(user))
         };
         assert_eq!(session(3, "Alice").user_key(), session(3, "alice").user_key());
@@ -815,26 +910,56 @@ mod tests {
     }
 
     #[test]
-    fn pending_responses_are_bounded_and_keep_room_for_logins() {
+    fn unanswered_requests_cannot_keep_a_login_out() {
         let (logins, logic) = (Logins::default(), logic());
+        let web = login(&logic);
+        let attempt = || Pending { attempts: vec![(web.clone(), None)], proofs: vec![], user_key: None };
         let counted = || Pending { attempts: vec![], proofs: vec![], user_key: Some("login:x".into()) };
-        for i in 0..PENDING_MAX + 5 {
+        let pending = || logins.stats_json()["pending"].as_u64().unwrap() as usize;
+        // Login attempts that are never answered: the oldest go, not the new.
+        for i in 0..3 * PENDING_HALF {
+            logins.expect(&format!("a{i}"), attempt());
+        }
+        assert_eq!(pending(), 2 * PENDING_HALF);
+        logins.expect("login", attempt());
+        for i in 0..PENDING_HALF - 1 {
+            logins.expect(&format!("b{i}"), attempt());
+        }
+        // Other traffic has a table of its own.
+        for i in 0..3 * PENDING_HALF {
             logins.expect(&format!("r{i}"), counted());
         }
-        assert_eq!(logins.pending.len(), PENDING_MAX);
-        let attempt = Pending { attempts: vec![(login(&logic), None)], proofs: vec![], user_key: None };
-        logins.expect("login", attempt);
         assert!(logins.take("login").is_some() && logins.take("login").is_none());
+        assert!(logins.take("a0").is_none() && logins.take("r0").is_none());
+        assert!(pending() <= 4 * PENDING_HALF);
         logins.expect("nothing", Pending { attempts: vec![], proofs: vec![], user_key: None });
         assert!(logins.take("nothing").is_none());
     }
 
     #[test]
-    fn outcomes_are_noted_once_a_minute() {
+    fn outcomes_are_noted_once_a_minute_per_settings() {
         let l = Logins::default();
-        assert!(l.note(3, Outcome::Ok));
-        assert!(!l.note(3, Outcome::Ok));
-        assert!(l.note(3, Outcome::Failed) && l.note(4, Outcome::Ok));
+        let web = |id: i64, rev: &str| {
+            let cfg = json!({"logins": [{"id": id, "rev": rev, "name": "web", "enabled": true, "path": "/login.php",
+                "session_cookie": "PHPSESSID"}]});
+            login(&Logic::load(&serde_json::from_value(cfg).unwrap()).unwrap())
+        };
+        assert!(l.note(&web(3, "a"), Outcome::Ok));
+        assert!(!l.note(&web(3, "a"), Outcome::Ok));
+        assert!(l.note(&web(3, "a"), Outcome::Failed) && l.note(&web(4, "a"), Outcome::Ok));
+        assert!(l.note(&web(3, "b"), Outcome::Ok));
+    }
+
+    #[test]
+    fn hashes_of_names_depend_on_the_key() {
+        let (a, b) = (Names::new("key one"), Names::new("key two"));
+        assert_eq!(a.hash(&["user", "3", "alice"]), Names::new("key one").hash(&["user", "3", "alice"]));
+        assert_ne!(a.hash(&["user", "3", "alice"]), b.hash(&["user", "3", "alice"]));
+        assert_ne!(a.hash(&["a", "bc"]), a.hash(&["ab", "c"]));
+        let ip = "192.0.2.1".parse().unwrap();
+        assert_ne!(ip_subject(&a, ip), ip_subject(&b, ip));
+        let cfg: BusinessLogicCfg = serde_json::from_value(json!({"hash_key": "key one"})).unwrap();
+        assert!(!format!("{cfg:?}").contains("key one"));
     }
 
     fn store(host: &str, port: u16) -> Arc<ValkeyClient> {
@@ -940,6 +1065,10 @@ mod tests {
         let web = login(&logic);
         let run = format!("{:x}", rand::random::<u64>());
         for i in 0..LOGINS_PER_USER + 3 {
+            if i == 3 {
+                // Clearly later than the three that have to go.
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
             logins.logged_in(Some(&v), &web, &format!("{run}-{i}"), Some(run.clone()), None).await;
         }
         let fresh = Logins::default();
@@ -949,6 +1078,13 @@ mod tests {
         };
         assert!(!known(0).await && !known(2).await);
         assert!(known(3).await && known(LOGINS_PER_USER + 2).await);
+        // The agent that saw them all does not bring the removed ones back.
+        assert!(logins.lookup(Some(&v), wanted(&format!("{run}-0"))).await.sessions.is_empty());
+        assert!(logins.lookup(None, wanted(&format!("{run}-0"))).await.sessions.is_empty());
+        assert!(!known(0).await && known(3).await);
+        let owner = logins.lookup(Some(&v), wanted(&format!("{run}-3"))).await.sessions.pop().unwrap().owner;
+        let logins_of: usize = v.command(redis::cmd("ZCARD").arg(format!("{PREFIX}u:{owner}"))).await.unwrap();
+        assert_eq!(logins_of, LOGINS_PER_USER);
 
         // A new cookie value with every response (Laravel).
         let last = |i: usize| format!("{run}-r{i}");
@@ -957,6 +1093,7 @@ mod tests {
             logins.renewed(Some(&v), "PHPSESSID", &last(i), &last(i + 1)).await;
         }
         assert!(fresh.lookup(Some(&v), wanted(&last(0))).await.sessions.is_empty());
+        assert!(logins.lookup(Some(&v), wanted(&last(0))).await.sessions.is_empty());
         let s = fresh.lookup(Some(&v), wanted(&last(COOKIES_PER_LOGIN + 2))).await.sessions.pop().unwrap();
         let listed: usize = v.command(redis::cmd("LLEN").arg(format!("{PREFIX}k:{}", s.rid))).await.unwrap();
         assert_eq!(listed, COOKIES_PER_LOGIN);

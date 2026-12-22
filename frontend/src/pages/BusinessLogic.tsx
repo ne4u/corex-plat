@@ -461,10 +461,15 @@ export default function BusinessLogic() {
               )}
             </div>
             {form.rule_type !== 'sequence' && (
-              <label className="flex items-center gap-2 text-sm">
-                <input type="checkbox" checked={form.ignore_case} onChange={(e) => set('ignore_case', e.target.checked)} />
-                {t('pages:businessLogic.form.ignoreCase')}
-              </label>
+              <div className="space-y-1">
+                <label className="flex items-center gap-2 text-sm">
+                  <input type="checkbox" checked={form.ignore_case} onChange={(e) => set('ignore_case', e.target.checked)} />
+                  {t('pages:businessLogic.form.ignoreCase')}
+                </label>
+                {form.rule_type === 'login_match' && (
+                  <p className="text-xs text-muted-foreground">{t('pages:businessLogic.form.ignoreCaseHint')}</p>
+                )}
+              </div>
             )}
 
             <div className="grid grid-cols-2 gap-4 border-t border-border pt-4">

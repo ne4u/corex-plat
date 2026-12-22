@@ -8,6 +8,8 @@ WAF log sampler and land in ``logic_events``.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import logging
 import re
@@ -126,17 +128,32 @@ def login_change_breaks(db: Session, login_id: int, login: LogicLoginBase | None
     return None
 
 
+def login_revision(login: LogicLoginBase) -> str:
+    """Names the settings that decide how a login is recognised."""
+    settings = login.model_dump(mode="json", exclude={"name", "enabled", "remember_seconds"})
+    return hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()[:12]
+
+
 def logins_seen(db: Session) -> dict[int, dict[str, datetime]]:
-    """When each outcome was last reported, per login id."""
+    """When each outcome was last reported, per login id. Only outcomes under
+    the login's present settings count: earlier ones say nothing about them,
+    and agents go on with the earlier ones until the configuration is applied."""
+    current = {}
+    for row in db.query(LogicLogin).all():
+        try:
+            current[row.id] = login_revision(LogicLoginBase.model_validate(row, from_attributes=True))
+        except ValidationError:
+            continue  # Not followed, see bundle_section.
     rows = (
-        db.query(LogicEvent.login_id, LogicEvent.reason, func.max(LogicEvent.captured_at))
+        db.query(LogicEvent.login_id, LogicEvent.login_rev, LogicEvent.reason, func.max(LogicEvent.captured_at))
         .filter(LogicEvent.login_id.isnot(None), LogicEvent.reason.isnot(None))
-        .group_by(LogicEvent.login_id, LogicEvent.reason)
+        .group_by(LogicEvent.login_id, LogicEvent.login_rev, LogicEvent.reason)
         .all()
     )
     out: dict[int, dict[str, datetime]] = {}
-    for login_id, reason, at in rows:
-        out.setdefault(login_id, {})[reason] = at
+    for login_id, rev, reason, at in rows:
+        if rev is not None and rev == current.get(login_id):
+            out.setdefault(login_id, {})[reason] = at
     return out
 
 
@@ -189,6 +206,13 @@ def rules_exempting_list(db: Session, list_type: str, list_name: str) -> list[Lo
     ]
 
 
+def _hash_key() -> str:
+    """Key for the agents' hashes of users and addresses in Valkey. Without it
+    a copy of Valkey could be searched for known names."""
+    secret = get_settings().SECRET_KEY.encode()
+    return hmac.new(secret, b"business-logic:names", hashlib.sha256).hexdigest()
+
+
 def bundle_section(db: Session) -> dict[str, Any]:
     """``business_logic`` for the agent. A row the agent would refuse is left
     out: one bad section makes it keep the whole previous bundle."""
@@ -221,6 +245,7 @@ def bundle_section(db: Session) -> dict[str, Any]:
             {
                 **login.model_dump(),
                 "id": row.id,
+                "rev": login_revision(login),
                 "username_field": login.username_field or "",
                 "success_location": login.success_location or "",
                 "remember_seconds": max([login.remember_seconds, *windows]),
@@ -231,7 +256,7 @@ def bundle_section(db: Session) -> dict[str, Any]:
     for rule in [r for r in rules if r["login_ids"] and known.isdisjoint(r["login_ids"])]:
         logger.error("Business-logic rule %r has no working login and is NOT enforced", rule["name"])
         rules.remove(rule)
-    return {"rules": rules, "logins": logins}
+    return {"rules": rules, "logins": logins, "hash_key": _hash_key()}
 
 
 # ------------------------------------------------------------------
@@ -381,6 +406,7 @@ def event_from_line(line: str) -> LogicEvent | None:
         rule_id=_i(obj.get("logic_rule_id")),
         rule_name=_s(obj.get("logic_rule")),
         login_id=_i(obj.get("logic_login_id")),
+        login_rev=_s(obj.get("logic_login_rev"), 32),
         action=_ACTIONS.get(str(obj.get("action")), _s(obj.get("action"), 32)),
         reason=_s(obj.get("reason"), 32),
         identity=_s(obj.get("identity")),

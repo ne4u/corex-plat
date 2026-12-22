@@ -36,7 +36,7 @@ use xngin_rs::Request;
 use crate::config::{BusinessLogicCfg, LogicLoginCfg, LogicRuleCfg};
 use crate::modules::armor::{request_backend_id, ArmorData};
 use crate::modules::endpoint::{Endpoint, Param, Source, Success, View};
-use crate::modules::logins::{Caller, Proof, Session, Subject};
+use crate::modules::logins::{Caller, Names, Proof, Session, Subject};
 use crate::modules::params::{Pairs, ParamName};
 use crate::modules::rules::{PreparedAst, RuleCtx};
 use crate::modules::state::hash_parts;
@@ -101,9 +101,11 @@ impl Scope {
 /// An application's login form.
 pub struct Login {
     pub id: i64,
+    pub rev: String,
     pub name: String,
     pub cookie: String,
     pub remember: Duration,
+    pub names: Names,
     scope: Scope,
     endpoint: Endpoint,
     username: Option<ParamName>,
@@ -111,13 +113,15 @@ pub struct Login {
 }
 
 impl Login {
-    fn load(cfg: &LogicLoginCfg) -> anyhow::Result<Self> {
+    fn load(cfg: &LogicLoginCfg, names: &Names) -> anyhow::Result<Self> {
         anyhow::ensure!(!cfg.session_cookie.is_empty(), "no session cookie");
         Ok(Self {
             id: cfg.id,
+            rev: cfg.rev.clone(),
             name: cfg.name.clone(),
             cookie: cfg.session_cookie.clone(),
             remember: Duration::from_secs(cfg.remember_seconds.clamp(60, 90 * 86_400)),
+            names: names.clone(),
             scope: Scope {
                 listener_ids: cfg.listener_ids.clone(),
                 backend_ids: cfg.backend_ids.clone(),
@@ -200,6 +204,7 @@ enum Check {
 
 /// The caller as one rule sees them: their session on one of its logins.
 struct Who<'a> {
+    names: &'a Names,
     armor: Option<&'a ArmorData>,
     session: Option<&'a Session>,
     caller: &'a Caller,
@@ -218,10 +223,11 @@ pub struct LogicRule {
     login_ids: Vec<i64>,
     deny_unavailable: bool,
     exempt: Option<PreparedAst>,
+    names: Names,
 }
 
 impl LogicRule {
-    fn load(cfg: &LogicRuleCfg) -> anyhow::Result<Self> {
+    fn load(cfg: &LogicRuleCfg, names: &Names) -> anyhow::Result<Self> {
         let endpoint = Endpoint::load(&cfg.methods, &cfg.path, &cfg.conditions)?;
         let check = match cfg.rule_type.as_str() {
             "sequence" => Check::Sequence(Self::load_sequence(cfg)?),
@@ -256,6 +262,7 @@ impl LogicRule {
             login_ids: cfg.login_ids.clone(),
             deny_unavailable: cfg.on_unavailable == "deny",
             exempt,
+            names: names.clone(),
         };
         anyhow::ensure!(!rule.uses_login() || !rule.login_ids.is_empty(), "no login to check");
         Ok(rule)
@@ -316,9 +323,9 @@ impl LogicRule {
         }
     }
 
-    fn who<'a>(&self, armor: Option<&'a ArmorData>, caller: &'a Caller) -> Who<'a> {
+    fn who<'a>(&'a self, armor: Option<&'a ArmorData>, caller: &'a Caller) -> Who<'a> {
         let session = self.uses_login().then(|| caller.session(&self.login_ids)).flatten();
-        Who { armor, session, caller }
+        Who { names: &self.names, armor, session, caller }
     }
 
     /// Whose requests a ban would hold back; None when nobody is known. Bans
@@ -327,7 +334,7 @@ impl LogicRule {
         let who = if self.uses_login() {
             self.who(armor, caller).session?.user_key()
         } else {
-            token_subject(armor)?
+            token_subject(&self.names, armor)?
         };
         Some(format!("{BAN_PREFIX}{}:{}", self.id, hash_parts(&[&who])))
     }
@@ -377,7 +384,10 @@ impl Objects {
             (Owner::Login, None) if who.caller.unknown => (Vec::new(), Reason::Unavailable),
             (Owner::Login, None) => (Vec::new(), Reason::LoginRequired),
         };
-        if owned.is_empty() && missing != Reason::Unavailable && !self.missing_is_violation {
+        // Skipping is for visitors. A session whose login left its name in
+        // doubt is someone's, and the doubt may be of their own making.
+        let visitor = who.session.is_none() && missing != Reason::Unavailable;
+        if owned.is_empty() && visitor && !self.missing_is_violation {
             return None;
         }
         let mut partial = false;
@@ -475,17 +485,17 @@ impl Sequence {
     fn subject(&self, who: &Who<'_>) -> Option<Subject> {
         match self.start {
             Start::Login(_) => who.session.map(|s| Subject::Session(s.rid.clone())),
-            Start::Token(..) => token_subject(who.armor).map(Subject::Other),
+            Start::Token(..) => token_subject(who.names, who.armor).map(Subject::Other),
             Start::Anyone => who.caller.ip_subject.clone().map(Subject::Other),
         }
     }
 }
 
 /// A verified token's subject. The same `sub` from two issuers is two users.
-pub fn token_subject(armor: Option<&ArmorData>) -> Option<String> {
+pub fn token_subject(names: &Names, armor: Option<&ArmorData>) -> Option<String> {
     let a = armor.filter(|a| a.auth_valid && !a.identity.is_empty())?;
     let issuer = a.claims.get("iss").and_then(Json::as_str).unwrap_or("");
-    Some(hash_parts(&["token", issuer, &a.identity]))
+    Some(names.hash(&["token", issuer, &a.identity]))
 }
 
 struct Finding {
@@ -518,6 +528,7 @@ pub struct Logic {
     logins: Vec<Arc<Login>>,
     /// Session cookies of the logins, each name once.
     cookies: Vec<String>,
+    pub names: Names,
 }
 
 /// What one request has to do with the rules, found before anything is
@@ -537,6 +548,7 @@ pub struct Plan<'a> {
 
 impl Logic {
     pub fn load(cfg: &BusinessLogicCfg) -> anyhow::Result<Self> {
+        let names = Names::new(&cfg.hash_key);
         let mut rules = Vec::new();
         for r in cfg.rules.iter().filter(|r| r.enabled) {
             if !matches!(r.rule_type.as_str(), "claim_match" | "login_match" | "sequence") {
@@ -544,7 +556,7 @@ impl Logic {
                 continue;
             }
             rules.push(
-                LogicRule::load(r)
+                LogicRule::load(r, &names)
                     .map_err(|e| anyhow::anyhow!("business-logic rule '{}' (id {}): {e}", r.name, r.id))?,
             );
         }
@@ -553,7 +565,7 @@ impl Logic {
             .iter()
             .filter(|l| l.enabled)
             .map(|l| {
-                Login::load(l)
+                Login::load(l, &names)
                     .map(Arc::new)
                     .map_err(|e| anyhow::anyhow!("login '{}' (id {}): {e}", l.name, l.id))
             })
@@ -564,7 +576,7 @@ impl Logic {
                 cookies.push(l.cookie.clone());
             }
         }
-        Ok(Self { rules, logins, cookies })
+        Ok(Self { rules, logins, cookies, names })
     }
 
     pub fn len(&self) -> usize {
@@ -769,7 +781,7 @@ mod tests {
     }
 
     fn load(rules: Vec<LogicRuleCfg>) -> anyhow::Result<Logic> {
-        Logic::load(&BusinessLogicCfg { rules, logins: Vec::new() })
+        Logic::load(&BusinessLogicCfg { rules, ..Default::default() })
     }
 
     fn get(uri: &str) -> Request {
@@ -1087,7 +1099,12 @@ mod tests {
         assert_eq!(ask(&strict, "bob", &known), Some(Reason::Mismatch));
         let mut lenient = over;
         lenient["missing_claim"] = json!("ignore");
-        assert_eq!(ask(&load(vec![rule(lenient)]).unwrap(), "alice", &caller(vec![])), None);
+        // Skipping lets visitors through, not a login that hides its name.
+        let lenient = load(vec![rule(lenient)]).unwrap();
+        assert_eq!(ask(&lenient, "alice", &caller(vec![])), None);
+        let nameless = Session::for_test(3, NOW, None);
+        assert_eq!(ask(&lenient, "alice", &caller(vec![nameless])), Some(Reason::MissingClaim));
+        assert_eq!(ask(&lenient, "bob", &caller(vec![alice()])), Some(Reason::Mismatch));
     }
 
     #[test]
@@ -1209,6 +1226,20 @@ mod tests {
         assert_eq!(attempt(&post("/login.php?user=bob", FORM, "user=alice")), Some(None));
         assert_eq!(form("password=x"), Some(None));
         assert_eq!(form(&format!("user={}", "a".repeat(300))), Some(None));
+        // PHP's $_REQUEST may take the cookie instead: it can cast doubt on
+        // the name, but not supply it.
+        let with_cookie = |cookie: &str, body: &str| {
+            let mut r = post("/login.php", FORM, body);
+            r.headers.insert("cookie".into(), vec![cookie.into()]);
+            attempt(&r)
+        };
+        assert_eq!(with_cookie("user=bob", "user=alice"), Some(None));
+        assert_eq!(with_cookie("user[]=bob", "user=alice"), Some(None));
+        assert_eq!(with_cookie("user=alice; theme=dark", "user=alice"), Some(Some("alice".into())));
+        assert_eq!(with_cookie("user=bob", "email=alice&password=x"), Some(None));
+        let mut cut = post("/login.php", FORM, "user=alice");
+        cut.headers_truncated = true;
+        assert_eq!(attempt(&cut), Some(None));
 
         assert!(logic(json!({"session_cookie": ""})).is_err());
         assert!(logic(json!({"success_statuses": []})).is_err());

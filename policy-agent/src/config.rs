@@ -76,11 +76,24 @@ pub struct PolicyBundle {
 }
 
 /// `business_logic`, see `modules/logic.rs`.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct BusinessLogicCfg {
     pub rules: Vec<LogicRuleCfg>,
     pub logins: Vec<LogicLoginCfg>,
+    /// Keys the hashes of users and addresses in Valkey. The same for all
+    /// agents, and never stored in Valkey.
+    pub hash_key: String,
+}
+
+impl std::fmt::Debug for BusinessLogicCfg {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BusinessLogicCfg")
+            .field("rules", &self.rules)
+            .field("logins", &self.logins)
+            .field("hash_key", &"<redacted>")
+            .finish()
+    }
 }
 
 /// An application's own login: how to recognise one that worked.
@@ -88,6 +101,9 @@ pub struct BusinessLogicCfg {
 #[serde(default)]
 pub struct LogicLoginCfg {
     pub id: i64,
+    /// Names these settings; reported with each outcome, so that a success
+    /// under earlier settings does not vouch for changed ones.
+    pub rev: String,
     pub name: String,
     pub enabled: bool,
     /// Empty: every listener.
@@ -114,6 +130,7 @@ impl Default for LogicLoginCfg {
     fn default() -> Self {
         Self {
             id: 0,
+            rev: String::new(),
             name: String::new(),
             enabled: false,
             listener_ids: Vec::new(),

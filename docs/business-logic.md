@@ -51,7 +51,14 @@ remembers which user each session cookie belongs to.
 
 **Last successful login** shows whether the settings are right. If a login
 works in the app but not in the list, the list says what was missing: the
-success status or redirect, the username field, or the cookie.
+success status or redirect, the username field, or the cookie. After a change
+to these settings, only logins that agents saw with the new settings count, so
+apply the configuration and log in once.
+
+If the login request holds more than one name, coreX cannot tell which one the
+app used, and the session counts as logged in without a name. That includes a
+cookie with the name of the username field and another value, because PHP's
+`$_REQUEST` may prefer the cookie.
 
 The cookie alone proves nothing. A session counts only after coreX has seen a
 login succeed with it, so an invented cookie is "not logged in". If the app
@@ -75,7 +82,8 @@ request steps.
 | ID to check | Where the ID is. If the request has several, each must match. |
 | Logins | The logins that count. |
 | JWT claim | `sub`, a custom claim such as `user_id`, or a nested one such as `org.id`. If the claim is a list, any entry may match. |
-| When there is no verified claim, or the user is not logged in | A violation by default. If you skip the check instead, leaving out the token or cookie is enough to get past the rule. |
+| When there is no verified claim, or the user is not logged in | A violation by default. If you skip the check instead, leaving out the token or cookie is enough to get past the rule. A login that showed no clear username is always a violation. |
+| Ignore upper and lower case | Off by default. Many apps accept any spelling at login, so a user who types `Alice` would be refused, or even banned, when asking for the records of `alice`. Turn it on for such apps. Leave it off if the app treats the two as different users: otherwise someone could register `Alice` to read the records of `alice`. |
 | Values that are always allowed | Aliases such as `me` or `self`. |
 | Exempt requests | A security-rule expression, such as `auth.claim["role"] = "support"`. Response and `risk.*` fields are not available. |
 | Action | Log, Challenge (CAPTCHA) or Block. Only Block protects the record: see below. |
@@ -177,9 +185,13 @@ Requests without a login are counted by source IP.
 
 Logins and steps are kept in Valkey, where all policy agents share them. Every
 entry expires. Session cookies are stored only as hashes, and usernames are
-encrypted with a key that is derived from the cookie, so a copy of the database
-gives away neither. Events in coreX do show the username, for example
-`login:alice`.
+encrypted with a key that is derived from the cookie. Hashes of usernames and
+addresses use a key that comes from the `SECRET_KEY` of coreX and is not in
+Valkey, so a copy of Valkey cannot be searched for known names either. Changing
+`SECRET_KEY` ends bans and starts per-user counters over. Events in coreX do show
+the username, for example `login:alice`.
+
+At most 200 logins per user are kept, the newest ones.
 
 ### When Valkey is down
 

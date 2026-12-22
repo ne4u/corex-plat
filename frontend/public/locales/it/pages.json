@@ -2594,7 +2594,7 @@
       "seen": {
         "never": "Nessun accesso ancora rilevato",
         "login_failed": "Ci sono stati tentativi, ma nessuno è risultato riuscito. Controlla lo stato e il reindirizzamento.",
-        "login_no_user": "Un accesso è riuscito, ma il campo del nome utente non è stato trovato.",
+        "login_no_user": "Un accesso è riuscito, ma il suo campo del nome utente mancava o aveva più di un valore.",
         "login_no_session": "Un accesso è riuscito, ma il cookie di sessione non è stato trovato."
       }
     },
@@ -2664,6 +2664,7 @@
       "exempt": "Richieste esentate",
       "exemptHint": "Espressione, come nelle regole di sicurezza. Usala per il personale di supporto o le reti interne.",
       "ignoreCase": "Ignora maiuscole e minuscole nel confronto",
+      "ignoreCaseHint": "Molte app accettano qualsiasi combinazione di maiuscole e minuscole all'accesso. Se è disattivata, a un utente che digita Alice vengono negati i record di alice. Lasciala disattivata se l'app li considera due utenti.",
       "actionHint": "Solo Blocca protegge i record. Sfida mostra una pagina CAPTCHA e chiunque abbia risolto un CAPTCHA passa, anche verso i record di altri.",
       "status": "Codice di stato",
       "listeners": "Listener",

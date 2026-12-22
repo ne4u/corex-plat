@@ -1066,10 +1066,10 @@ impl PolicyAgent {
         }
         if let Some(plan) = plan {
             if plan.needs_token {
-                wanted.token = crate::modules::logic::token_subject(armor);
+                wanted.token = crate::modules::logic::token_subject(&rt.logic.names, armor);
             }
             if plan.needs_ip {
-                wanted.ip = src_ip(req).map(crate::modules::logins::ip_subject);
+                wanted.ip = src_ip(req).map(|ip| crate::modules::logins::ip_subject(&rt.logic.names, ip));
             }
         }
         wanted
@@ -1111,7 +1111,7 @@ impl PolicyAgent {
                         None => Outcome::NoSession,
                     }
                 };
-                if self.logins.note(login.id, outcome) {
+                if self.logins.note(login, outcome) {
                     self.record_login(req, login, outcome);
                 }
             }
@@ -1137,6 +1137,7 @@ impl PolicyAgent {
             json!({"msg": format!("login '{}': {}", login.name, outcome.as_str())}),
             Some(json!({
                 "logic_login_id": login.id,
+                "logic_login_rev": login.rev,
                 "reason": outcome.as_str(),
                 "method": req.get("method").unwrap_or(""),
                 "listener_id": Self::listener_id(req),

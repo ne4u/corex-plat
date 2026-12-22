@@ -144,7 +144,9 @@ describe('BusinessLogic', () => {
     await screen.findByText('shop')
     await user.click(screen.getByRole('button', { name: 'Add rule' }))
     await user.type(screen.getByLabelText('Name'), 'own orders')
+    expect(screen.queryByText(/accept any spelling at login/)).toBeNull()
     await user.selectOptions(screen.getByLabelText('Rule type'), 'login_match')
+    expect(screen.getByText(/accept any spelling at login/)).toBeInTheDocument()
     expect(screen.queryByLabelText('JWT claim')).not.toBeInTheDocument()
     await user.type(screen.getByLabelText('Path'), '/order.php')
     await user.type(screen.getByLabelText('ID to check: Field name'), 'user')
@@ -229,7 +231,7 @@ describe('BusinessLogic', () => {
   it.each([
     [{}, 'No login seen yet'],
     [{ login_failed: '2026-12-02T10:00:00' }, /none counted as successful/],
-    [{ login_ok: '2026-12-01T10:00:00', login_no_user: '2026-12-02T10:00:00' }, /username field was not found/],
+    [{ login_ok: '2026-12-01T10:00:00', login_no_user: '2026-12-02T10:00:00' }, /username field was missing/],
   ])('says what is wrong with a login: %j', async (seen, text) => {
     bl.logins.mockResolvedValue({ data: [{ ...login, seen }] })
     render(<BusinessLogic />)

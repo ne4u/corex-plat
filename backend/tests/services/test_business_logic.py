@@ -420,6 +420,17 @@ def test_bundle_carries_logins_and_sequences(db):
     assert sent["remember_seconds"] == 900, "as long as a rule looks back"
 
 
+def test_the_key_for_names_is_derived_and_masked(db):
+    from app.core.config import get_settings
+    from app.services.policy_agent import redact_bundle_text
+
+    text = generate_bundle(db)
+    key = json.loads(text)["business_logic"]["hash_key"]
+    assert len(key) == 64 and key == json.loads(generate_bundle(db))["business_logic"]["hash_key"]
+    assert get_settings().SECRET_KEY not in text
+    assert key not in redact_bundle_text(text)
+
+
 def test_listener_shows_the_agent_logins_and_steps(db):
     backend, other = make_backend(db), make_backend(db, name="other")
     make_server(db, backend.id)
@@ -455,9 +466,12 @@ def test_login_outcomes_show_on_logins_and_rules_not_among_hits(client, db):
     make_rule(db, rule_type="login_match", claim=None, login_ids=[login.id])
     make_rule(db, name="recent", rule_type="sequence", object_refs=[], login_ids=[login.id], steps=[LOGIN_STEP])
 
-    def report(reason):
-        line = json.dumps({"module": "logic", "logic_login_id": login.id, "reason": reason, "time": 1790000000})
-        db.add(business_logic.event_from_line(line))
+    def sent_rev():
+        return json.loads(generate_bundle(db))["business_logic"]["logins"][0]["rev"]
+
+    def report(reason, rev=None):
+        line = {"module": "logic", "logic_login_id": login.id, "logic_login_rev": rev or sent_rev(), "reason": reason}
+        db.add(business_logic.event_from_line(json.dumps({**line, "time": 1790000000})))
         db.commit()
         return {r["name"]: r["warnings"] for r in client.get(URL).json()}
 
@@ -468,6 +482,17 @@ def test_login_outcomes_show_on_logins_and_rules_not_among_hits(client, db):
     assert report("login_ok") == {"own invoices": [], "recent": []}
     assert set(client.get(LOGINS).json()[0]["seen"]) == {"login_failed", "login_no_user", "login_ok"}
     assert client.get("/api/v1/business-logic/events").json() == []
+
+    # A success under other settings does not vouch for the present ones, even
+    # when an agent that has not got them yet reports it after the change.
+    before = sent_rev()
+    changed = login_body(session_cookie="SID")
+    assert client.put(f"{LOGINS}/{login.id}", json=changed).json()["seen"] == {}
+    assert report("login_ok", rev=before) == {"own invoices": unseen, "recent": unseen}
+    assert report("login_ok") == {"own invoices": [], "recent": []}
+    # What does not change how a login is recognised changes nothing here.
+    renamed = client.put(f"{LOGINS}/{login.id}", json={**changed, "name": "store", "remember_seconds": 600}).json()
+    assert set(renamed["seen"]) == {"login_ok"}
 
 
 def test_token_steps_need_a_verified_token(client, db):

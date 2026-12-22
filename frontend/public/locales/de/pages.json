@@ -2594,7 +2594,7 @@
       "seen": {
         "never": "Noch keine Anmeldung gesehen",
         "login_failed": "Es gab Anmeldeversuche, aber keiner galt als erfolgreich. Prüfen Sie Status und Weiterleitung.",
-        "login_no_user": "Eine Anmeldung war erfolgreich, aber das Feld für den Benutzernamen wurde nicht gefunden.",
+        "login_no_user": "Eine Anmeldung war erfolgreich, aber ihr Feld für den Benutzernamen fehlte oder hatte mehr als einen Wert.",
         "login_no_session": "Eine Anmeldung war erfolgreich, aber das Sitzungs-Cookie wurde nicht gefunden."
       }
     },
@@ -2664,6 +2664,7 @@
       "exempt": "Ausgenommene Anfragen",
       "exemptHint": "Ausdruck wie in den Sicherheitsregeln. Nutzen Sie ihn für Support-Mitarbeiter oder interne Netzwerke.",
       "ignoreCase": "Groß- und Kleinschreibung beim Vergleich ignorieren",
+      "ignoreCaseHint": "Viele Apps akzeptieren bei der Anmeldung jede Schreibweise. Ist dies aus, wird einem Benutzer, der sich als Alice anmeldet, der Zugriff auf die Datensätze von alice verweigert. Lassen Sie es aus, wenn die App darin zwei Benutzer sieht.",
       "actionHint": "Nur Blockieren schützt Datensätze. Challenge zeigt eine CAPTCHA-Seite, und wer ein CAPTCHA gelöst hat, kommt durch, auch zu fremden Datensätzen.",
       "status": "Statuscode",
       "listeners": "Listener",

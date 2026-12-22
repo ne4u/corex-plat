@@ -2594,7 +2594,7 @@
       "seen": {
         "never": "Aún no se ha visto ningún inicio de sesión",
         "login_failed": "Hubo intentos, pero ninguno se consideró correcto. Revise el estado y la redirección.",
-        "login_no_user": "Un inicio de sesión fue correcto, pero no se encontró el campo del nombre de usuario.",
+        "login_no_user": "Un inicio de sesión se completó, pero su campo de nombre de usuario faltaba o tenía más de un valor.",
         "login_no_session": "Un inicio de sesión fue correcto, pero no se encontró la cookie de sesión."
       }
     },
@@ -2664,6 +2664,7 @@
       "exempt": "Solicitudes exentas",
       "exemptHint": "Expresión, como en las reglas de seguridad. Úsela para personal de soporte o redes internas.",
       "ignoreCase": "Ignorar mayúsculas y minúsculas al comparar",
+      "ignoreCaseHint": "Muchas aplicaciones aceptan cualquier combinación de mayúsculas y minúsculas al iniciar sesión. Con esta opción desactivada, a un usuario que escribe Alice se le niegan los registros de alice. Déjela desactivada si la aplicación los trata como dos usuarios.",
       "actionHint": "Solo Bloquear protege los registros. Desafío muestra una página CAPTCHA, y quien haya resuelto un CAPTCHA pasa, incluso a registros de otra persona.",
       "status": "Código de estado",
       "listeners": "Listeners",

@@ -5134,7 +5134,7 @@
       "seen": {
         "never": "No login seen yet",
         "login_failed": "Logins were tried, but none counted as successful. Check the status and redirect.",
-        "login_no_user": "A login succeeded, but its username field was not found.",
+        "login_no_user": "A login succeeded, but its username field was missing or had more than one value.",
         "login_no_session": "A login succeeded, but the session cookie was not found."
       }
     },
@@ -5204,6 +5204,7 @@
       "exempt": "Exempt requests",
       "exemptHint": "Expression, as in security rules. Use it for support staff or internal networks.",
       "ignoreCase": "Ignore upper and lower case when comparing",
+      "ignoreCaseHint": "Many apps accept any spelling at login. With this off, a user who types Alice at login is refused the records of alice. Leave it off if the app treats those as two users.",
       "actionHint": "Only Block protects records. Challenge shows a CAPTCHA page, and anyone who has solved a CAPTCHA gets through, even to records that belong to someone else.",
       "status": "Status code",
       "listeners": "Listeners",

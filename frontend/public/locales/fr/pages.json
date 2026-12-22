@@ -2594,7 +2594,7 @@
       "seen": {
         "never": "Aucune connexion observée pour l'instant",
         "login_failed": "Des tentatives ont eu lieu, mais aucune n'a été considérée comme réussie. Vérifiez le statut et la redirection.",
-        "login_no_user": "Une connexion a réussi, mais le champ du nom d'utilisateur est introuvable.",
+        "login_no_user": "Une connexion a réussi, mais son champ de nom d'utilisateur était absent ou avait plusieurs valeurs.",
         "login_no_session": "Une connexion a réussi, mais le cookie de session est introuvable."
       }
     },
@@ -2664,6 +2664,7 @@
       "exempt": "Requêtes exemptées",
       "exemptHint": "Expression, comme dans les règles de sécurité. Utilisez-la pour le support ou les réseaux internes.",
       "ignoreCase": "Ignorer la casse lors de la comparaison",
+      "ignoreCaseHint": "Beaucoup d'applications acceptent n'importe quelle casse à la connexion. Sans cette option, un utilisateur qui saisit Alice se voit refuser les données de alice. Laissez-la désactivée si l'application y voit deux utilisateurs.",
       "actionHint": "Seul Bloquer protège les enregistrements. Défi affiche une page CAPTCHA, et toute personne ayant résolu un CAPTCHA passe, même vers les enregistrements d'autrui.",
       "status": "Code de statut",
       "listeners": "Listeners",

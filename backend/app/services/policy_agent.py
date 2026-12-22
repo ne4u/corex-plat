@@ -734,6 +734,7 @@ BUNDLE_SECRET_KEYS = frozenset(
         "sentinel_password",
         "token",
         "signing_key",
+        "hash_key",
         "jwt_secret",
         "api_key",
         "cti_api_key",

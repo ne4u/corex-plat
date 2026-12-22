@@ -79,6 +79,7 @@ class LogicEvent(Base):
     rule_id = Column(Integer, nullable=True, index=True)  # no FK: events outlive the rule
     rule_name = Column(String, nullable=True)
     login_id = Column(Integer, nullable=True, index=True)  # no FK, as above
+    login_rev = Column(String, nullable=True)  # the login settings in force at the time
     action = Column(String, nullable=True)  # log | challenge | block
     # mismatch | missing_claim | unreadable | login_required | login_expired |
     # step_missing | unavailable | banned; login_* outcomes with a login_id
