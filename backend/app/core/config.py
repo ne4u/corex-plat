@@ -491,6 +491,9 @@ class Settings(BaseSettings):
     MCP_CONFIG_PATH: str = "data/mcp/config.json"
     MCP_CATALOG_REFRESH_SECONDS: int = 60
     MCP_UPSTREAM_PORT: int = 8090
+    # CA bundle (path inside the Angie container) that verifies https MCP
+    # servers with replicas. The default is the image's public CA bundle.
+    MCP_UPSTREAM_CA_FILE: str = "/etc/ssl/certs/ca-certificates.crt"
     MCP_METRICS_SAMPLE_INTERVAL_SECONDS: int = 30
     MCP_METRICS_RETENTION_DAYS: int = 7
     MCP_SECRETS_KEY: str | None = None  # 32+ byte key for Fernet; separate from SECRET_KEY
