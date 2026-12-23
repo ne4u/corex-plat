@@ -43,6 +43,7 @@
       "mcpGateway": "MCP-Gateway",
       "mcpServers": "MCP-Server",
       "mcpAvailableOfTotal": "{{healthy}}/{{total}} Verfügbar",
+      "mcpConfigRejected": "Konfiguration abgelehnt",
       "mcpUnavailableCount": "{{count}} Nicht verfügbar",
       "mcpNoServers": "Keine Server konfiguriert",
       "restart": "Neu starten",
@@ -1582,6 +1583,8 @@
     }
   },
   "waf": {
+    "updateWaits": "Installiert. Wirksam wird es erst mit dem nächsten Anwenden, weil es weitere noch nicht angewendete Änderungen gibt.",
+    "updateFailed": "Der Regelsatz konnte nicht aktualisiert werden.",
     "title": "WAF-Signaturen",
     "tabs": {
       "rules": "Regeln",
@@ -3548,6 +3551,7 @@
       "perIpLimitHelp": "Pro-IP-Anforderungslimit vor der Authentifizierung. 0 deaktiviert.",
       "concurrentLimitHelp": "Max. gleichzeitige Anfragen pro Identität. 0 deaktiviert.",
       "gatewayStatus": "Gateway Live-Status",
+      "configRejected": "Das Gateway hat seine Konfigurationsdatei abgelehnt. Die letzten Änderungen sind nicht aktiv, und nach einem Neustart hätte das Gateway gar keine Konfiguration.",
       "gatewayUnreachable": "Gateway ist nicht erreichbar. Stellen Sie sicher, dass der Gateway-Dienst läuft.",
       "reachable": "Erreichbar",
       "unreachable": "Nicht erreichbar",

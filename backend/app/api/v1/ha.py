@@ -92,18 +92,19 @@ def apply_ha_config(
     writes files to disk, and pushes to every instance's Data Plane API.
     Returns per-instance push results.
     """
-    from ...services.angie import applied_config, undo_apply, write_config
+    from ...services.angie import applied_config, apply_locked, undo_apply, write_config
 
     try:
-        before = applied_config(db)
-        written = {}
-        config = write_config(db, created_by=getattr(user, "username", None), written=written)
-        # write_config already pushed to all instances; collect results
         from ...services import ha as _ha
 
-        push_results = _ha.push_config_to_all_instances(db, config)
-        if push_results and all(r.get("rejected") for r in push_results.values()):
-            undo_apply(db, before, written)
+        with apply_locked():
+            before = applied_config(db)
+            written = {}
+            config = write_config(db, created_by=getattr(user, "username", None), written=written)
+            # write_config already pushed to all instances; collect results
+            push_results = _ha.push_config_to_all_instances(db, config)
+            if push_results and all(r.get("rejected") for r in push_results.values()):
+                undo_apply(db, before, written)
         return HaApplyResponse(
             status="ok",
             results=push_results,

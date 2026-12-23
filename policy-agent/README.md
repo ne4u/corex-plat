@@ -79,7 +79,9 @@ emits (note zentinel-modsec has no `@coraza.conf-recommended` /
 
 A couple of stock CRS rules carry PCRE-only regexes (`{{.*?}}`) the
 Rust engine rejects — they're logged as warnings and skipped; the rest
-of the ruleset loads.
+of the ruleset loads. A profile that does not compile at all is skipped
+too, and its listeners answer 500. If it compiled before, the reload is
+refused instead, and the running rules stay.
 
 WAF verdicts follow the `crs_waf` sample: CRS v4 reports
 `TX:blocking_inbound_anomaly_score` / `TX:blocking_outbound_anomaly_score`
@@ -177,8 +179,14 @@ reloads it atomically (in-flight requests finish on the old snapshot).
 A bundle that fails to compile leaves the running one in place; its
 hash is remembered so the mtime watcher and SIGHUP do not recompile
 the same bad bytes. `/debug/stats` `reloads` reports `errors`,
-`last_error`, `running_sha256` and `pending_bad_sha256`. To check a
-bundle offline (CI, before a push):
+`last_error`, `running_sha256` and `pending_bad_sha256`. Apply reads
+them before it reloads Angie: after a refusal it fails with
+`last_error` and puts the previous files back, because an agent that
+starts on a refused bundle exits, or runs without rules if the file
+cannot be parsed. Then only its log has the reason: the debug token is
+part of the bundle, so the debug API answers 401 until one loads. The
+agents of remote nodes (swarm mode) are not checked. To check a bundle
+offline (CI, before a push):
 
 ```sh
 policy-agent --check-config policy-agent.json   # exit 0 ok, 1 unreadable, 2 invalid

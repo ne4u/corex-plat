@@ -1,5 +1,7 @@
 """Tests for /system/health MCP section."""
 
+import pytest
+
 
 def test_system_health_includes_mcp(client):
     resp = client.get("/api/v1/system/health")
@@ -27,6 +29,70 @@ def test_system_health_skips_gateway_probe_when_not_deployed(client, monkeypatch
     assert mcp["enabled"] is False
     assert mcp["gateway"] == {"available": False, "error": None}
     assert mcp["servers"]["total"] == 0
+
+
+REASON = "DLP rule cards: invalid regex"
+REFUSED = {"running_sha256": "a1", "pending_bad_sha256": "b2", "last_error": REASON, "last_error_at": 1797983772}
+
+
+def _gateway(monkeypatch, body, status=200):
+    """What the gateway's /status says; None: it does not run."""
+    import httpx
+
+    def get(url, **kw):
+        if body is None:
+            raise httpx.ConnectError("refused")
+        return httpx.Response(status, json=body, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(httpx, "get", get)
+
+
+def _health(client):
+    return client.get("/api/v1/system/health").json()["mcp"]["gateway"]
+
+
+def _status(client):
+    return client.get("/api/v1/mcp/gateway/status").json()
+
+
+@pytest.mark.parametrize("reloads, rejected, error", [
+    (REFUSED, True, REASON),
+    # Not readable, so there is no hash.
+    ({**REFUSED, "pending_bad_sha256": ""}, True, REASON),
+    # Right again: the last error stays in the statistics.
+    ({**REFUSED, "pending_bad_sha256": None}, False, None),
+    ({"running_sha256": "a1", "pending_bad_sha256": None, "last_error": None, "last_error_at": None}, False, None),
+    # An older gateway.
+    (None, False, None),
+])
+def test_a_config_that_the_gateway_rejects_is_shown(client, monkeypatch, reloads, rejected, error):
+    _gateway(monkeypatch, {"status": "ok", "configured": True} | ({"reloads": reloads} if reloads else {}))
+    # It still answers, and a restart would leave it without a config, so it does not count as down.
+    assert _health(client) == {"available": True, "error": None, "config_rejected": rejected, "config_error": error}
+    status = _status(client)
+    assert status["reachable"] is True and status["error"] is None
+    assert (status["config_rejected"], status["config_error"]) == (rejected, error)
+
+
+def test_only_admins_see_why(client, monkeypatch):
+    """The reason can name the rules of another team."""
+    from app.core.dependencies import get_current_user
+    from app.main import app
+    from app.models.auth import User
+
+    _gateway(monkeypatch, {"status": "ok", "reloads": REFUSED})
+    viewer = User(username="viewer", role="viewer", is_admin=False, hashed_password="x")
+    monkeypatch.setitem(app.dependency_overrides, get_current_user, lambda: viewer)
+    for answer in (_health(client), _status(client)):
+        assert answer["config_rejected"] is True and answer["config_error"] is None
+
+
+@pytest.mark.parametrize("body, status", [(None, 200), ({"reloads": REFUSED}, 403)])
+def test_a_gateway_that_does_not_tell(client, monkeypatch, body, status):
+    _gateway(monkeypatch, body, status)
+    health = _health(client)
+    assert health["available"] is False and health["error"]
+    assert health["config_rejected"] is False and _status(client)["config_rejected"] is False
 
 
 def test_system_health_mcp_counts(client, db):

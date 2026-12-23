@@ -1342,6 +1342,7 @@ class _GenCtx:
         except Exception:
             self.waf_index = None
         self._xngin_tap_ids: set[int] = set()
+        self._xngin_governed_ids: set[int] = set()
         self._xngin_tap_body_max: str = "4k"
         # Leak-watch scope: None when off, empty set for every listener.
         self._xngin_leak_ids: set[int] | None = None
@@ -1539,6 +1540,7 @@ class _GenCtx:
             # Governed agent routes: approvals bind to the body digest and
             # HTTP budgets settle from the held response.
             if lid in gov["listener_ids"] or bids & gov["backend_ids"]:
+                self._xngin_governed_ids.add(lid)
                 body_ids.add(lid)
                 if gov["response"]:
                     resp_ids.add(lid)
@@ -1549,6 +1551,10 @@ class _GenCtx:
     def listener_needs_body_inspect(self, listener: Listener) -> bool:
         body_ids, _ = self._xngin_gates
         return listener.id in body_ids
+
+    def listener_is_governed(self, listener: Listener) -> bool:
+        """Whether it can route a request that needs an agent credential."""
+        return listener.id in self._xngin_governed_ids
 
     def listener_needs_response_hook(self, listener: Listener) -> bool:
         _, resp_ids = self._xngin_gates
@@ -3626,10 +3632,11 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
         "xngin_cache_key  $binary_remote_addr;",
     ]
     lines += _fingerprint_inspect_lines(db, has_tls, listen_line)
-    if _tarpit_rate_limits_enabled(db, listener.id):
+    if _tarpit_rate_limits_enabled(db, listener.id) or ctx.listener_is_governed(listener):
         # xngin's 50ms default would fail the stream long before the
-        # policy agent's 5s tarpit hold finishes. Only opt into the
-        # longer agent wait when a tarpit action is configured.
+        # policy agent's 5s tarpit hold finishes, or while it verifies an
+        # agent credential (bcrypt ~200ms, a JWKS fetch up to 5s). Only
+        # opt into the longer agent wait where one of them can happen.
         lines.append("xngin_timeout  6s;")
     lines += list(ctx.cur_listener_vars)
     # Gate body/response XNAP hooks — unconditional on forces a second
@@ -4256,8 +4263,8 @@ def _config_dir() -> Path:
     return Path(settings.ANGIE_CONFIG_PATH).parent
 
 
-def _config_write_lock():
-    lock_path = _config_dir() / _CONFIG_LOCK_PATH
+def _config_write_lock(name: str = _CONFIG_LOCK_PATH):
+    lock_path = _config_dir() / name
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     fh = open(lock_path, "a+")
     fcntl.flock(fh, fcntl.LOCK_EX)
@@ -4265,13 +4272,20 @@ def _config_write_lock():
 
 
 @contextmanager
-def _config_write_locked():
-    fh = _config_write_lock()
+def _config_write_locked(name: str = _CONFIG_LOCK_PATH):
+    fh = _config_write_lock(name)
     try:
         yield fh
     finally:
         fcntl.flock(fh, fcntl.LOCK_UN)
         fh.close()
+
+
+def apply_locked():
+    """For everything that replaces the bundle: one at a time, until it is known
+    whether the config is accepted. Or an apply gets the verdict on the bundle of
+    another one, and goes back to files that are refused later. Not reentrant."""
+    return _config_write_locked(".config_apply.lock")
 
 
 def _replace_file(path: Path, text: str) -> None:
@@ -4285,6 +4299,7 @@ class AppliedConfig(NamedTuple):
     files: dict[Path, str | None]  # None: there was no such file
     bundle_version: int
     applied_at: str | None
+    beacon_js: str | None
 
 
 def applied_config(db: Session) -> AppliedConfig:
@@ -4293,21 +4308,44 @@ def applied_config(db: Session) -> AppliedConfig:
 
     main = [Path(settings.ANGIE_CONFIG_PATH), Path(settings.POLICY_AGENT_CONFIG_PATH)]
     paths = [*main, *(Path(f"{path}.applied") for path in main), Path(snapshots._snapshot_path())]
+    beacon_js = Path(settings.PAGE_PROTECT_BEACON_JS_PATH)
     return AppliedConfig(
         {path: path.read_text() if path.exists() else None for path in paths},
         policy_agent.current_bundle_version(db),
         _get_setting(db, "last_applied_at"),
+        beacon_js.read_text() if beacon_js.exists() else None,
     )
 
 
 def apply_config(db: Session, *, before: AppliedConfig | None = None, **kwargs: Any) -> dict[str, Any]:
-    """`write_config` + `reload_angie`. If Angie rejects the config, everything
-    goes back to the one it still runs: a restart then brings that one up,
-    "Revert to applied" restores it, and the changes show as not applied."""
+    """`write_config` + reload of the policy agent and Angie. If one of them
+    rejects the config, everything goes back to the one that still runs: a
+    restart then brings that one up, "Revert to applied" restores it, and the
+    changes show as not applied."""
+    with apply_locked():
+        return _apply_config(db, before, **kwargs)
+
+
+def _apply_config(db: Session, before: AppliedConfig | None, **kwargs: Any) -> dict[str, Any]:
+    from . import policy_agent
+
     before = before or applied_config(db)
     written: dict[str, Any] = {}
     write_config(db, written=written, **kwargs)
-    result = reload_angie()
+    refusal = notice = None
+    # The agents of remote nodes cannot be asked from here.
+    if not getattr(settings, "SWARM_MODE", False):
+        # Before Angie, which then does not have to go back if the agent refuses.
+        refusal, notice = policy_agent.reload_and_wait()
+    if refusal:
+        result = {"status": "error", "rejected": True, "message": (
+            "The policy agent rejected the new configuration, so Angie was not reloaded. "
+            f"Both still run the previous one: {refusal}.")}
+        logger.error("%s", result["message"])
+    else:
+        result = reload_angie(reload_agent=False)
+        if notice:
+            result["notice"] = " ".join(filter(None, [notice, result.get("notice")]))
     # A node that refused the new config reloads its old one without an error.
     refused = {n: r for n, r in written.get("nodes", {}).items() if r.get("status") == "error"}
     if refused:
@@ -4316,9 +4354,9 @@ def apply_config(db: Session, *, before: AppliedConfig | None = None, **kwargs: 
         try:
             undo_apply(db, before, written)
         except Exception:
-            logger.exception("Could not put back the config that Angie still runs")
-            result["message"] += (" The files of the previous configuration could not be put back, "
-                                  "so do not restart Angie before the next successful Apply.")
+            logger.exception("Could not put back the config that still runs")
+            result["message"] += (" The files of the previous configuration could not be put back, so do not "
+                                  "restart Angie or the policy agent before the next successful Apply.")
     return result
 
 
@@ -4336,12 +4374,14 @@ def undo_apply(db: Session, before: AppliedConfig, written: dict[str, Any]) -> N
                 path.unlink(missing_ok=True)
             else:
                 _replace_file(path, text)
+        if before.beacon_js is not None:
+            policy_agent.write_beacon_js(before.beacon_js)
         policy_agent.set_bundle_version(db, before.bundle_version)
         snapshots.discard_config_snapshot(db, written.get("snapshot_id"))
         set_setting(db, "last_applied_at", before.applied_at)
         invalidate_config_status()
 
-        # The policy agent has loaded the new bundle already.
+        # The policy agent has loaded or refused the new bundle already.
         if getattr(settings, "SWARM_MODE", False):
             from . import ha as ha_service
 
@@ -4366,7 +4406,7 @@ def write_config(
 
     `written` receives what `undo_apply` needs, and the answers of the nodes.
     Use `apply_config` to also reload Angie."""
-    from app.services import policy_agent
+    from app.services import page_protect, policy_agent
 
     with _config_write_locked():
         # .lst files feed generation (the real_ip emit reads them) AND the
@@ -4445,6 +4485,9 @@ def write_config(
             previous[label] = previous_config if previous_config is not None else (
                 applied.read_text() if applied.exists() else ""
             )
+
+        # Before the bundle, which has its hash in the URL.
+        policy_agent.write_beacon_js(page_protect.beacon_js_for(db))
 
         # atomic-ish writes: tmp + rename inside the flock
         for path, text in ((cfg_path, config_text), (bundle_path, bundle_text)):

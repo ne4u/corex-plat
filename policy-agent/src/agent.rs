@@ -14,7 +14,7 @@ use arc_swap::ArcSwap;
 use async_trait::async_trait;
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use tracing::debug;
+use tracing::{debug, error, info};
 use xngin_rs::server::ServerStats;
 use xngin_rs::{AgentHandler, Request, Verdict};
 
@@ -231,6 +231,8 @@ pub struct PolicyAgent {
     /// mtime watcher skip a full CRS rebuild when Apply wrote identical
     /// content (or when HUP races the watcher after the same write).
     bundle_hash: Mutex<Option<[u8; 32]>>,
+    /// Held during [`PolicyAgent::reload_from_path`].
+    reloading: Mutex<()>,
     reload_stats: ReloadStats,
     /// Async response taps streamed through `body_sink`.
     pub(crate) taps: Arc<crate::modules::tap::TapCounters>,
@@ -341,6 +343,47 @@ fn has_waf_bypass_rules(bundle: &PolicyBundle) -> bool {
 }
 
 impl PolicyAgent {
+    /// The agent at startup, with the bundle at `path`. It starts empty if
+    /// there is none yet, and also if it cannot be read, which counts as a
+    /// failed reload. Rules that do not compile are an error.
+    ///
+    /// Reads the file once: a reload skips the bytes of `bundle_hash`, so they
+    /// must be the ones that run, even if the file has changed since.
+    pub fn from_path(path: &Path, events_path: Option<&str>) -> anyhow::Result<Self> {
+        let raw = std::fs::read(path);
+        let missing = matches!(&raw, Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+        let hash: Option<[u8; 32]> = raw.as_ref().ok().map(|b| Sha256::digest(b).into());
+        let bundle = raw
+            .map_err(anyhow::Error::from)
+            .and_then(|b| PolicyBundle::from_slice(&b));
+        match bundle {
+            Ok(bundle) => {
+                info!(
+                    "loaded policy bundle v{} from {}",
+                    bundle.version,
+                    path.display()
+                );
+                let agent = Self::new(bundle, events_path)?;
+                *agent.bundle_hash.lock().unwrap() = hash;
+                Ok(agent)
+            }
+            Err(e) => {
+                let agent = Self::new(PolicyBundle::default(), events_path)?;
+                if missing {
+                    info!("no policy bundle at {} yet; starting empty", path.display());
+                } else {
+                    *agent.reload_stats.bad_hash.lock().unwrap() = hash;
+                    let e = agent.reload_failed(e);
+                    error!(
+                        "policy bundle {} failed to load; starting without rules: {e}",
+                        path.display()
+                    );
+                }
+                Ok(agent)
+            }
+        }
+    }
+
     pub fn new(bundle: PolicyBundle, events_path: Option<&str>) -> anyhow::Result<Self> {
         let rules = Rules::load(&bundle.security_rules)?;
         let risk = CompiledRisk::load(&bundle.risk)?;
@@ -416,6 +459,7 @@ impl PolicyAgent {
         let agent = Self {
             bundle: ArcSwap::from(rt),
             bundle_hash: Mutex::new(None),
+            reloading: Mutex::new(()),
             reload_stats: ReloadStats::default(),
             taps: Arc::default(),
             events: EventLog::open(events_path),
@@ -651,27 +695,22 @@ impl PolicyAgent {
         self.events.reopen();
     }
 
-    /// Record the on-disk bundle hash after bootstrap without recompiling.
-    pub fn seed_bundle_hash_from_path(&self, path: &Path) {
-        if let Ok(bytes) = std::fs::read(path) {
-            let hash: [u8; 32] = Sha256::digest(&bytes).into();
-            *self.bundle_hash.lock().unwrap() = Some(hash);
-        }
-    }
-
     /// Load bundle bytes from `path`, skip reload when sha256 matches the
     /// last applied content, otherwise swap the runtime bundle.
     ///
     /// A failure keeps the running bundle, counts in `reloads.errors` and
     /// remembers the bytes: the same broken bundle is not compiled again
     /// on every SIGHUP / mtime tick ([`ReloadOutcome::KnownBad`]).
+    ///
+    /// One at a time: SIGHUP and the watcher often come together. Both would
+    /// load the same bundle, or the one that read an older file finish last.
     pub fn reload_from_path(&self, path: &Path) -> anyhow::Result<ReloadOutcome> {
+        // A reload that panicked must not prevent the next ones.
+        let _reloading = self.reloading.lock().unwrap_or_else(|e| e.into_inner());
         let bytes = match std::fs::read(path) {
             Ok(b) => b,
             Err(e) => {
-                let e = anyhow::Error::from(e);
-                self.reload_failed(&e);
-                return Err(e);
+                return Err(self.reload_failed(e.into()));
             }
         };
         let hash: [u8; 32] = Sha256::digest(&bytes).into();
@@ -697,20 +736,22 @@ impl PolicyAgent {
             }
             Err(e) => {
                 *st.bad_hash.lock().unwrap() = Some(hash);
-                self.reload_failed(&e);
-                Err(e)
+                Err(self.reload_failed(e))
             }
         }
     }
 
-    fn reload_failed(&self, e: &anyhow::Error) {
+    /// Returns the error as it may be shown and logged.
+    fn reload_failed(&self, e: anyhow::Error) -> anyhow::Error {
         let st = &self.reload_stats;
         st.errors.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
         let msg = format!("{e:#}").replace(['\n', '\r'], " ");
-        *st.last_error.lock().unwrap() = Some((now, msg));
+        let msg = corex_identity::util::without_strings(&msg);
+        *st.last_error.lock().unwrap() = Some((now, msg.clone()));
+        anyhow::Error::msg(msg)
     }
 
     /// `/debug/stats` `reloads`: the control plane reads `errors` /
@@ -2708,6 +2749,113 @@ mod tests {
 
         let ok = with("ok", profile(Some("SecRuleEngine On"), None));
         assert_eq!(check_bundle(&ok).unwrap().waf_profiles, 1);
+    }
+
+    #[tokio::test]
+    async fn a_reload_does_not_lose_a_running_waf_profile() {
+        let bundle = |profiles: &[(&str, &str)]| {
+            let profiles: serde_json::Map<_, _> = profiles
+                .iter()
+                .map(|(name, rules)| (name.to_string(), json!({ "directives": rules })))
+                .collect();
+            PolicyBundle::from_slice(json!({ "waf_profiles": profiles }).to_string().as_bytes())
+                .unwrap()
+        };
+        let (good, broken) = ("SecRuleEngine On", "SecRule BROKEN \"@rx (\" \"id:1\"");
+        let agent = PolicyAgent::new(bundle(&[("a", good), ("b", broken)]), None).unwrap();
+
+        let e = agent.reload(bundle(&[("a", broken), ("b", broken)])).unwrap_err();
+        let e = e.to_string();
+        assert!(e.contains("profile 'a'") && !e.contains("profile 'b'"), "{e}");
+        assert_eq!(agent.bundle.load().waf.profile_count(), 1);
+
+        // One that never ran is skipped, and one that is gone is not lost.
+        agent.reload(bundle(&[("a", good), ("b", broken)])).unwrap();
+        agent.reload(bundle(&[("b", broken)])).unwrap();
+        assert_eq!(agent.bundle.load().waf.profile_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn the_bundle_at_startup() {
+        let path = std::env::temp_dir().join(format!("cxpa-startup-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let start = |text: Option<&str>| {
+            if let Some(text) = text {
+                std::fs::write(&path, text).unwrap();
+            }
+            let agent = PolicyAgent::from_path(&path, None).unwrap();
+            let stats = agent.reload_stats_json();
+            (agent, stats)
+        };
+        let sha = |text: &str| hex32(&Sha256::digest(text).into());
+        let (one, two) = (r#"{"version":1}"#, r#"{"version":2}"#);
+
+        // Not written yet: nothing failed.
+        let (agent, stats) = start(None);
+        assert_eq!(stats["running_sha256"], json!(null));
+        assert_eq!(stats["errors"], 0);
+        std::fs::write(&path, one).unwrap();
+        let loaded = agent.reload_from_path(&path).unwrap();
+        assert_eq!(loaded, ReloadOutcome::Reloaded { version: 1 });
+
+        let (agent, stats) = start(Some(one));
+        assert_eq!(stats["running_sha256"], sha(one));
+        assert_eq!(stats["pending_bad_sha256"], json!(null));
+        let again = agent.reload_from_path(&path).unwrap();
+        assert_eq!(again, ReloadOutcome::Unchanged);
+
+        let broken = r#"{"version":"s3cret \" s3cret"}"#;
+        let (agent, stats) = start(Some(broken));
+        assert_eq!(stats["running_sha256"], json!(null));
+        assert_eq!(stats["pending_bad_sha256"], sha(broken));
+        assert_eq!(stats["errors"], 1);
+        let error = stats["last_error"].as_str().unwrap();
+        assert!(error.contains("invalid type: string"), "{error}");
+        assert!(!error.contains("s3cret"), "{error}");
+        let again = agent.reload_from_path(&path).unwrap();
+        assert_eq!(again, ReloadOutcome::KnownBad);
+        std::fs::write(&path, two).unwrap();
+        let repaired = agent.reload_from_path(&path).unwrap();
+        assert_eq!(repaired, ReloadOutcome::Reloaded { version: 2 });
+        let stats = agent.reload_stats_json();
+        assert_eq!(stats["running_sha256"], sha(two));
+        assert_eq!(stats["pending_bad_sha256"], json!(null));
+
+        // The error of a reload goes to the log.
+        std::fs::write(&path, r#"{"rate_limits":"s3cret"}"#).unwrap();
+        let error = agent.reload_from_path(&path).unwrap_err().to_string();
+        assert!(error.contains("expected a sequence"), "{error}");
+        let shown = agent.reload_stats_json()["last_error"].to_string();
+        assert!(!error.contains("s3cret") && !shown.contains("s3cret"), "{error} {shown}");
+
+        // There, but not readable as a file.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let (_, stats) = start(None);
+        std::fs::remove_dir(&path).unwrap();
+        assert_eq!(stats["running_sha256"], json!(null));
+        assert_eq!(stats["errors"], 1);
+    }
+
+    #[tokio::test]
+    async fn reloads_at_the_same_time_load_a_bundle_once() {
+        let path = std::env::temp_dir().join(format!("cxpa-reloads-{}.json", std::process::id()));
+        let agent = PolicyAgent::new(PolicyBundle::default(), None).unwrap();
+        for version in 1..=50 {
+            std::fs::write(&path, format!(r#"{{"version":{version}}}"#)).unwrap();
+            let start = std::sync::Barrier::new(4);
+            let reload = || {
+                start.wait();
+                agent.reload_from_path(&path).unwrap()
+            };
+            let outcomes: Vec<_> = std::thread::scope(|s| {
+                let threads: Vec<_> = (0..4).map(|_| s.spawn(reload)).collect();
+                threads.into_iter().map(|t| t.join().unwrap()).collect()
+            });
+            let loaded = outcomes.iter().filter(|o| **o != ReloadOutcome::Unchanged);
+            assert_eq!(loaded.count(), 1, "{outcomes:?}");
+        }
+        std::fs::remove_file(&path).unwrap();
     }
 
     fn rate_limited_agent(action: &str) -> Arc<PolicyAgent> {

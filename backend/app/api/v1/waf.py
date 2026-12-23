@@ -546,7 +546,7 @@ def get_waf_health(user=Depends(get_current_user), _=Depends(rate_limit)):
 
     from ...core.config import get_settings
     from ...core.database import SessionLocal
-    from ...services.policy_agent import write_bundle
+    from ...services.policy_agent import generate_bundle
 
     cfg = get_settings()
     config_ok = os.path.exists(cfg.POLICY_AGENT_CONFIG_PATH)
@@ -576,7 +576,7 @@ def get_waf_health(user=Depends(get_current_user), _=Depends(rate_limit)):
     last_log_line = None
     try:
         db = SessionLocal()
-        write_bundle(db, restart=False)
+        generate_bundle(db)  # not written: the agent would load changes that are not applied
         generated = True
         counts = {
             "waf_rules": db.query(WafRule).filter(WafRule.enabled == True).count(),
@@ -778,12 +778,7 @@ def refresh_rule_set(rid: int, db: Session = Depends(get_db), user=Depends(requi
         raise HTTPException(status_code=400, detail="No rule set URL configured")
     from ...services.rule_set_downloader import download_rule_set
 
-    ok = download_rule_set(db, rule)
-    if ok:
-        from ...services import policy_agent
-
-        policy_agent.write_bundle(db)
-    return {"ok": ok, "error": rule.rule_set_last_error}
+    return download_rule_set(db, rule, created_by=user.username if user else "system")
 
 
 @router.post("/waf/rules/{rid}/snapshot", response_model=WafRuleVersionResponse)

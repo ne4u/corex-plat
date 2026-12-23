@@ -113,6 +113,14 @@ mod tests {
     }
 
     #[test]
+    fn null_subject_is_refused() {
+        // Reading it as "" would turn a JWT identity into a match for every
+        // login of its issuer. The backend sends the identity name instead.
+        let raw = r#"{"id":1,"team_id":1,"name":"ci","subject":null,"kind":"jwt"}"#;
+        assert!(serde_json::from_str::<IdentityRecord>(raw).is_err());
+    }
+
+    #[test]
     fn expired_identity_is_inactive() {
         let r = IdentityRecord {
             enabled: true,

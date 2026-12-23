@@ -172,6 +172,10 @@ _NON_CONFIG_PATHS: list[tuple[str, str]] = [
     ("DELETE", r"^/waf/rule-versions/\d+$"),
     # "New in this release" acknowledgement only
     ("POST", r"^/waf/vpatches/seen$"),
+    # --- Rule set updates (applied at once, or they mark the config as pending) ---
+    ("POST", r"^/waf/crs/download$"),
+    ("POST", r"^/waf/crs/rollback/\d+$"),
+    ("POST", r"^/waf/rules/\d+/refresh-rule-set$"),
     # --- Vector operational endpoints (no DB write) ---
     ("POST", r"^/vector/sinks/test$"),
     ("POST", r"^/vector/validate$"),

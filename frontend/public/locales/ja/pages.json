@@ -43,6 +43,7 @@
       "mcpGateway": "MCP ゲートウェイ",
       "mcpServers": "MCP サーバー",
       "mcpAvailableOfTotal": "{{healthy}}/{{total}} 利用可能",
+      "mcpConfigRejected": "設定が拒否されました",
       "mcpUnavailableCount": "{{count}} 利用不可",
       "mcpNoServers": "サーバーが設定されていません",
       "restart": "再起動",
@@ -1582,6 +1583,8 @@
     }
   },
   "waf": {
+    "updateWaits": "インストールしました。未適用の変更が他にあるため、次回の適用時に有効になります。",
+    "updateFailed": "ルールセットを更新できませんでした。",
     "title": "WAFシグネチャ",
     "tabs": {
       "rules": "ルール",
@@ -3548,6 +3551,7 @@
       "perIpLimitHelp": "認証前のIPごとの要求制限。0で無効。",
       "concurrentLimitHelp": "IDごとの最大同時リクエスト数。0で無効。",
       "gatewayStatus": "ゲートウェイライブステータス",
+      "configRejected": "ゲートウェイが設定ファイルを拒否しました。最近の変更は反映されておらず、再起動するとゲートウェイは設定がまったくない状態になります。",
       "gatewayUnreachable": "ゲートウェイに到達できません。ゲートウェイサービスが実行されていることを確認してください。",
       "reachable": "到達可能",
       "unreachable": "到達不能",

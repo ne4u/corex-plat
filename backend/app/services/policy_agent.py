@@ -22,9 +22,13 @@ Sections map to today's artifacts:
 
 from __future__ import annotations
 
+import hashlib
 import json
+import logging
 import os
 import re
+import time
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
@@ -35,6 +39,7 @@ from app.services.agent_governance import build_governance_section
 from app.services.business_logic import bundle_section as business_logic_section
 from app.services.policy_debug import resolve_debug_token
 
+logger = logging.getLogger(__name__)
 settings = get_settings()
 
 
@@ -1209,17 +1214,21 @@ def _error_pages(db: Session) -> dict[str, dict[str, dict[str, str]]]:
     return out
 
 
-def write_bundle(db: Session, restart: bool = True) -> str:
-    """Write ``policy-agent.json`` and optionally signal the agent to reload.
+def write_bundle(db: Session) -> str:
+    """Write ``policy-agent.json`` without an Apply. The agent loads it when it
+    changes, so nothing may be pending.
 
-    Replaces ``waf_directives.write_bundle`` — same call contract
-    (returns the rendered text), different artifact and reload mechanism.
     Writes atomically (0600 temp → fsync → rename) so a crash mid-write
     cannot leave a truncated bundle and so permissions stay tight.
     """
-    import os
+    from .angie import apply_locked
+
+    with apply_locked():
+        return _write_bundle(db)
+
+
+def _write_bundle(db: Session) -> str:
     import tempfile
-    from pathlib import Path
 
     bundle = generate_bundle(db)
     path = Path(settings.POLICY_AGENT_CONFIG_PATH)
@@ -1238,19 +1247,31 @@ def write_bundle(db: Session, restart: bool = True) -> str:
         except OSError:
             pass
         raise
-    # Page Protect beacon JS → the shared data volume; angie serves it
-    # via `location = <script_path> { alias … }` (lf-file parity).
-    try:
-        from .page_protect import beacon_js_for
+    from .page_protect import beacon_js_for
 
-        beacon_dest = Path(settings.PAGE_PROTECT_BEACON_JS_PATH)
-        beacon_dest.parent.mkdir(parents=True, exist_ok=True)
-        beacon_dest.write_text(beacon_js_for(db))
+    write_beacon_js(beacon_js_for(db))
+    return bundle
+
+
+def write_beacon_js(text: str) -> None:
+    """Page Protect beacon JS → the shared data volume; angie serves it
+    via `location = <script_path> { alias … }` (lf-file parity)."""
+    try:
+        dest = Path(settings.PAGE_PROTECT_BEACON_JS_PATH)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(text)
     except OSError as e:
         logger.warning("Failed to write beacon JS file: %s", e)
-    if restart:
-        trigger_reload()
-    return bundle
+
+
+def write_startup_bundle(db: Session) -> None:
+    """Pick up new code and environment variables when the API starts, but no
+    changes that are not applied yet: the agent loads the file when it changes,
+    and may have refused them."""
+    from .config import get_config_status
+
+    if not Path(settings.POLICY_AGENT_CONFIG_PATH).exists() or not get_config_status(db):
+        write_bundle(db)
 
 
 def trigger_reload() -> dict[str, Any]:
@@ -1263,3 +1284,41 @@ def trigger_reload() -> dict[str, Any]:
         return {"ok": bool(ok)}
     except Exception as e:
         return {"ok": False, "error": str(e)}
+
+
+# How long the agent gets to load a bundle, and to not answer (it may be
+# restarting, and `get_debug_token` can be 5 s behind). It loads 2,700 WAF
+# rules in 0.3 s and answers meanwhile.
+_LOAD_TIMEOUT_SECONDS = 15.0
+_SILENCE_SECONDS = 6.0
+
+
+def reload_and_wait() -> tuple[str | None, str | None]:
+    """Make the agent load the bundle on disk. If it refuses, it keeps the old
+    one. → (why it refused, or None; a notice if that is not known, or None)."""
+    from .stick_tables import _agent_get
+
+    trigger_reload()
+    path = Path(settings.POLICY_AGENT_CONFIG_PATH)
+    unknown = "so it is not known whether it uses the new configuration. The System → Policy Agent page shows that."
+    delay = 0.05
+    start = answered = time.monotonic()
+    while time.monotonic() < min(start + _LOAD_TIMEOUT_SECONDS, answered + _SILENCE_SECONDS):
+        time.sleep(delay)
+        delay = min(delay * 1.5, 0.5)
+        stats = _agent_get("/debug/stats")
+        if not isinstance(stats, dict):
+            continue
+        answered = time.monotonic()
+        reloads = stats.get("reloads") or {}
+        if "running_sha256" not in reloads:
+            return None, f"The policy agent is too old to report what it runs, {unknown}"
+        # Read again each time: restoring a backup replaces it at any time, and the agent may skip this one.
+        on_disk = hashlib.sha256(path.read_bytes()).hexdigest()
+        if reloads["running_sha256"] == on_disk:
+            return None, None
+        if reloads.get("pending_bad_sha256") == on_disk:
+            return str(reloads.get("last_error") or "its log has the reason")[:1000], None
+    if time.monotonic() >= answered + _SILENCE_SECONDS:
+        return None, f"The policy agent did not answer, {unknown}"
+    return None, f"The policy agent is still loading its new rules, {unknown}"

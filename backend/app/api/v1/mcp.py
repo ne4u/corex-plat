@@ -131,6 +131,14 @@ MCP_LEGACY_REVOCATION_PREFIX = "mcp:rev:"
 MCP_REVOCATION_PREFIXES = (MCP_GW_REVOCATION_PREFIX, MCP_LEGACY_REVOCATION_PREFIX)
 
 
+def _push_identities(db: Session, action: str) -> None:
+    """The gateway knows identities and tokens only from its bundle, so every change is pushed at once."""
+    try:
+        write_config_bundle(db)
+    except Exception as e:
+        logger.error("Failed to write MCP config bundle after %s: %s", action, e)
+
+
 def _write_identity_revocation(iid: int, pat_prefix: str | None = None) -> None:
     """Write identity revocation markers for Rust and legacy gateway readers.
 
@@ -843,6 +851,7 @@ def create_identity(
     db.add(obj)
     db.commit()
     db.refresh(obj)
+    _push_identities(db, "identity create")
     return _identity_to_response(obj)
 
 
@@ -873,6 +882,8 @@ def update_identity(
             raise HTTPException(status_code=422, detail="Target team not found")
         held = []
     scopes = updates.pop("scopes", None)
+    if "subject" in updates and not updates["subject"]:
+        updates["subject"] = updates.get("name") or obj.name
     for k, v in updates.items():
         setattr(obj, k, v)
     _apply_governance_fields(db, user, obj, scopes if "scopes" in i_in.model_fields_set else held, held)
@@ -884,11 +895,7 @@ def update_identity(
             _write_identity_revocation(iid, obj.pat_prefix)
         except Exception:
             pass
-    if team_changed:
-        try:
-            write_config_bundle(db)
-        except Exception as e:
-            logger.error("Failed to write MCP config bundle after identity team move: %s", e)
+    _push_identities(db, "identity update")
     return _identity_to_response(obj)
 
 
@@ -914,6 +921,7 @@ def delete_identity(
         _write_identity_revocation(iid, pat_prefix)
     except Exception:
         pass
+    _push_identities(db, "identity delete")
     return {"ok": True}
 
 
@@ -924,7 +932,7 @@ def issue_pat(
     user: User = Depends(require_write),
     _=Depends(rate_limit),
 ):
-    """Issue a PAT for a PAT-kind identity. Plaintext is shown once."""
+    """Issue a PAT for a PAT-kind identity, revoking the previous one. Plaintext is shown once."""
     from ..deps import get_current_user as _gcu  # noqa
 
     obj = db.get(McpIdentity, iid)
@@ -942,9 +950,17 @@ def issue_pat(
     # Hash the full PAT for storage
     from ...core.security import get_password_hash
 
+    replaced = obj.pat_prefix
     obj.pat_hash = get_password_hash(pat)
     obj.pat_prefix = f"mcp_{prefix}"
     db.commit()
+    if replaced:
+        # The HTTP plane keeps accepting the token of the last Apply otherwise.
+        try:
+            _write_identity_revocation(iid, replaced)
+        except Exception as e:
+            logger.error("Failed to revoke the replaced token of identity %s: %s", iid, e)
+    _push_identities(db, "token issue")
     return PatCreateResponse(identity_id=iid, pat=pat, prefix=obj.pat_prefix)
 
 
@@ -2768,6 +2784,15 @@ def _gateway_status_url(db: Session) -> str:
     return f"http://{settings.MCP_GATEWAY_RS_INTERNAL_HOST}:{settings.MCP_GATEWAY_RS_INTERNAL_PORT}/status", "rust"
 
 
+def rejected_config(status: dict, user: User) -> dict[str, Any]:
+    """Whether the gateway rejected the config file, from its /status. The
+    reason can name rules of any team, so only admins get it."""
+    reloads = status.get("reloads") or {}  # not there in older gateways
+    rejected = reloads.get("pending_bad_sha256") is not None
+    reason = reloads.get("last_error") if rejected and (user.is_admin or user.role == "admin") else None
+    return {"config_rejected": rejected, "config_error": reason}
+
+
 @router.get("/gateway/status", response_model=GatewayStatusResponse)
 def gateway_status(
     db: Session = Depends(get_db),
@@ -2837,6 +2862,7 @@ def gateway_status(
             open_circuits=[GatewayCircuitState(**c) for c in data.get("open_circuits", [])],
             catalog_freshness=[GatewayCatalogFreshness(**c) for c in data.get("catalog_freshness", [])],
             alerts=[GatewayAlertState(**a) for a in data.get("alerts", [])],
+            **rejected_config(data, user),
         )
     except httpx.ConnectError:
         return GatewayStatusResponse(

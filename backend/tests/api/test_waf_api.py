@@ -251,7 +251,7 @@ def test_waf_rule_refresh_rule_set_success(client, db, tmp_path, monkeypatch):
     mock_resp.raise_for_status = MagicMock()
 
     with patch("app.services.rule_set_downloader.requests.get", return_value=mock_resp):
-        with patch("app.services.policy_agent.write_bundle"):
+        with patch("app.services.rule_set_downloader.has_unapplied_changes", return_value=True):
             res = client.post(f"/api/v1/waf/rules/{rule.id}/refresh-rule-set")
 
     assert res.status_code == 200
@@ -272,12 +272,19 @@ def test_waf_rule_refresh_rule_set_no_url(client, db):
     assert res.status_code == 400
 
 
-def test_waf_health(client, db, temp_agent_paths, monkeypatch):
-    from app.services import policy_agent
-    monkeypatch.setattr(policy_agent, "write_bundle", lambda db, restart=False: "")
+def test_waf_health(client, db, temp_agent_paths, tmp_path, monkeypatch):
+    from app.core.config import get_settings
+    monkeypatch.setattr("app.core.database.SessionLocal", lambda: db)
+    monkeypatch.setattr(get_settings(), "ANGIE_CONFIG_PATH", str(tmp_path / "angie.conf"))
+    with open(temp_agent_paths["cfg"], "w") as f:
+        f.write("applied")
     res = client.get("/api/v1/waf/health")
     assert res.status_code == 200
     data = res.json()
+    # The agent loads the file when it changes, so this would apply every pending change.
+    with open(temp_agent_paths["cfg"]) as f:
+        assert f.read() == "applied"
+    assert data["config_generated"] is True
     assert data["status"] in ("ok", "degraded")
     assert "agent_reachable" in data
     assert "config_present" in data
@@ -783,7 +790,7 @@ def test_crs_download_success(client, db, tmp_path, monkeypatch):
         "app.services.crs_downloader.requests.get",
         side_effect=[_mock_github_api("v4.0.0"), _mock_zip_response(zip_bytes)],
     ):
-        with patch("app.services.policy_agent.write_bundle"):
+        with patch("app.services.config.has_unapplied_changes", return_value=True):
             res = client.post("/api/v1/waf/crs/download")
 
     assert res.status_code == 200
@@ -879,7 +886,7 @@ def test_crs_rollback_success(client, db, tmp_path, monkeypatch):
     )
     set_setting(db, "crs_active_version", "4.0.0")
 
-    with patch("app.services.policy_agent.write_bundle"):
+    with patch("app.services.config.has_unapplied_changes", return_value=True):
         res = client.post("/api/v1/waf/crs/rollback/1")
 
     assert res.status_code == 200

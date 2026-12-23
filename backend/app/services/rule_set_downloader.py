@@ -10,6 +10,8 @@ import hashlib
 import logging
 import os
 from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
 
 import requests
 from sqlalchemy.orm import Session
@@ -17,6 +19,7 @@ from sqlalchemy.orm import Session
 from ..core.config import get_settings
 from ..core.database import SessionLocal
 from ..models.models import WafRule
+from .config import apply_unless_pending, get_config_status, has_unapplied_changes, invalidate_config_status
 from .rx_normalize import normalize_rx_text
 from .scheduler import PeriodicTask
 
@@ -40,16 +43,58 @@ def _agent_include_path(rule_name: str) -> str:
     return f"/app/data/custom-rules/{safe_name}.conf"
 
 
-def download_rule_set(db: Session, rule: WafRule) -> bool:
-    """Download a single rule set from its URL. Returns True on success.
+# SHA256 of the content that was rejected, by rule id: the updater does not try it again.
+_refused: dict[int, str] = {}
+
+
+def download_rule_set(db: Session, rule: WafRule, created_by: str = "system", retry: bool = True) -> dict[str, Any]:
+    """Download a single rule set from its URL and load it. If other changes are
+    not applied yet, the next Apply loads it.
 
     On success: writes the file, updates rule_set_last_updated_at, clears error.
     On failure: sets rule_set_last_error, keeps the old file if it exists.
+    ``retry``: also apply content that was rejected before.
+    Returns: {ok, error, applied}
     """
+    content = _fetch(db, rule)
+    if content is None:
+        return {"ok": False, "error": rule.rule_set_last_error, "applied": False}
+
+    # Write to the shared volume
+    path = Path(_rule_file_path(rule.name))
+    old = path.read_bytes() if path.exists() else None
+    digest = hashlib.sha256(content).hexdigest()
+    if content != old:
+        if not retry and _refused.get(rule.id) == digest:
+            return {"ok": False, "error": rule.rule_set_last_error, "applied": False}
+        pending = has_unapplied_changes(db)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+        applied, refusal = apply_unless_pending(
+            db, pending, lambda: path.unlink() if old is None else path.write_bytes(old),
+            created_by=created_by, comment=f"Auto-apply: update of rule set '{rule.name}'")
+        if refusal:
+            _refused[rule.id] = digest
+            rule.rule_set_last_error = refusal
+            db.commit()
+            logger.warning("Rule set '%s' was rejected: %s", rule.name, refusal)
+            return {"ok": False, "error": refusal, "applied": False}
+        logger.info("Downloaded rule set for '%s' to %s", rule.name, path)
+    else:
+        applied = not get_config_status(db)
+
+    _refused.pop(rule.id, None)
+    rule.rule_set_last_updated_at = _utcnow().replace(tzinfo=None)
+    rule.rule_set_last_error = None
+    db.commit()
+    return {"ok": True, "error": None, "applied": applied}
+
+
+def _fetch(db: Session, rule: WafRule) -> bytes | None:
     if not rule.rule_set_url:
         rule.rule_set_last_error = "No URL configured"
         db.commit()
-        return False
+        return None
 
     try:
         resp = requests.get(rule.rule_set_url, timeout=60)
@@ -58,7 +103,7 @@ def download_rule_set(db: Session, rule: WafRule) -> bool:
         rule.rule_set_last_error = str(exc)
         db.commit()
         logger.warning("Failed to download rule set for '%s': %s", rule.name, exc)
-        return False
+        return None
 
     content = resp.text
 
@@ -69,24 +114,13 @@ def download_rule_set(db: Session, rule: WafRule) -> bool:
             rule.rule_set_last_error = f"SHA256 mismatch: expected {rule.rule_set_sha256}, got {actual}"
             db.commit()
             logger.warning("SHA256 mismatch for rule set '%s'", rule.name)
-            return False
+            return None
 
     # Normalize PCRE-isms the Rust rule engine rejects (see crs_downloader)
     content, rx_subs = normalize_rx_text(content)
-
-    # Write to the shared volume
-    path = _rule_file_path(rule.name)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(content)
     if rx_subs:
         logger.info("normalized %d @rx pattern(s) for the Rust rule engine in '%s'", rx_subs, rule.name)
-
-    rule.rule_set_last_updated_at = _utcnow().replace(tzinfo=None)
-    rule.rule_set_last_error = None
-    db.commit()
-    logger.info("Downloaded rule set for '%s' to %s", rule.name, path)
-    return True
+    return content.encode("utf-8")
 
 
 class RuleSetUpdater(PeriodicTask):
@@ -128,13 +162,11 @@ class RuleSetUpdater(PeriodicTask):
             .all()
         )
 
-        changed = False
         for rule in rules:
             file_exists = os.path.exists(_rule_file_path(rule.name))
             if not file_exists:
                 # First download
-                if download_rule_set(db, rule):
-                    changed = True
+                download_rule_set(db, rule, retry=False)
                 continue
 
             if not rule.rule_set_auto_update:
@@ -150,12 +182,10 @@ class RuleSetUpdater(PeriodicTask):
                 now_naive = now.replace(tzinfo=None)
                 due = (now_naive - last).total_seconds() >= interval * 3600
 
-            if due:
-                if download_rule_set(db, rule):
-                    changed = True
-
-        if changed:
-            # Regenerate the agent bundle to pick up the new Include
-            from . import policy_agent
-
-            policy_agent.write_bundle(db)
+            if due and has_unapplied_changes(db):
+                # Those must not go live with it, nor their Apply fail because of it.
+                rule.rule_set_last_error = "The update waits, because other changes are not applied yet"
+                db.commit()
+                invalidate_config_status()
+            elif due:
+                download_rule_set(db, rule, retry=False)

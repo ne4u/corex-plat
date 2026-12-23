@@ -302,8 +302,21 @@ impl Waf {
 
     /// Like [`load`], but reuses unchanged `Arc<Profile>` instances
     /// from `previous` when the directive/conf content hash matches.
+    ///
+    /// It is an error if a profile that runs in `previous` does not compile
+    /// anymore: without it, its listener answers every request with 500.
     pub fn load_reusing(bundle: &PolicyBundle, previous: Option<&Waf>) -> anyhow::Result<Self> {
-        Self::build(bundle, previous, &mut Vec::new())
+        let mut problems = Vec::new();
+        let waf = Self::build(bundle, previous, &mut problems)?;
+        let running = previous.map(|p| &p.engines);
+        problems.retain(|p| {
+            running.is_some_and(|r| r.keys().any(|n| p.starts_with(&format!("profile '{n}'"))))
+        });
+        if !problems.is_empty() {
+            problems.sort();
+            anyhow::bail!("waf: {}", problems.join("; "));
+        }
+        Ok(waf)
     }
 
     /// Like [`load`], but a profile the runtime would drop (no source,

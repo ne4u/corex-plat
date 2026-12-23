@@ -43,6 +43,7 @@
       "mcpGateway": "MCP 게이트웨이",
       "mcpServers": "MCP 서버",
       "mcpAvailableOfTotal": "{{healthy}}/{{total}} 사용 가능",
+      "mcpConfigRejected": "구성이 거부됨",
       "mcpUnavailableCount": "{{count}} 사용 불가",
       "mcpNoServers": "구성된 서버 없음",
       "restart": "재시작",
@@ -1582,6 +1583,8 @@
     }
   },
   "waf": {
+    "updateWaits": "설치되었습니다. 아직 적용되지 않은 다른 변경 사항이 있어 다음 적용 시 반영됩니다.",
+    "updateFailed": "규칙 세트를 업데이트할 수 없습니다.",
     "title": "WAF 시그니처",
     "tabs": {
       "rules": "규칙",
@@ -3548,6 +3551,7 @@
       "perIpLimitHelp": "인증 전 IP당 요청 한도. 0은 비활성화.",
       "concurrentLimitHelp": "ID당 최대 동시 요청 수. 0은 비활성화.",
       "gatewayStatus": "게이트웨이 실시간 상태",
+      "configRejected": "게이트웨이가 구성 파일을 거부했습니다. 최근 변경 사항이 적용되지 않았으며, 다시 시작하면 게이트웨이에 구성이 전혀 없게 됩니다.",
       "gatewayUnreachable": "게이트웨이에 연결할 수 없습니다. 게이트웨이 서비스가 실행 중인지 확인하세요.",
       "reachable": "접근 가능",
       "unreachable": "접근 불가",

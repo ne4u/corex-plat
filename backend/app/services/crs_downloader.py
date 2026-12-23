@@ -127,9 +127,9 @@ def download_crs(db: Session, created_by: str | None = None) -> dict[str, Any]:
     4. Extract to data/crs/{version}/
     5. Save a CRS snapshot to the settings table
     6. Set the active version to the new version
-    7. Regenerate the agent bundle
+    7. Apply it, unless other changes are not applied yet
 
-    Returns: {ok, version, file_hash, error?}
+    Returns: {ok, version, file_hash, applied, error?}
     """
     try:
         version, zip_url = _resolve_version(db)
@@ -180,15 +180,22 @@ def download_crs(db: Session, created_by: str | None = None) -> dict[str, Any]:
     }
     set_setting(db, f"crs_snapshot_{snapshot_id}", json.dumps(snapshot_data))
 
-    set_setting(db, "crs_active_version", dir_version)
-
     _prune_crs_snapshots(db)
 
-    from . import policy_agent
+    applied, refusal = _activate(db, dir_version, created_by)
+    return {"ok": not refusal, "version": version, "file_hash": file_hash, "applied": applied, "error": refusal}
 
-    policy_agent.write_bundle(db)
 
-    return {"ok": True, "version": version, "file_hash": file_hash, "error": None}
+def _activate(db: Session, dir_version: str, created_by: str | None) -> tuple[bool, str | None]:
+    """→ (does it run already, why it was rejected)"""
+    from .config import apply_unless_pending, has_unapplied_changes
+
+    previous = get_active_crs_version(db) or ""
+    pending = has_unapplied_changes(db)
+    set_setting(db, "crs_active_version", dir_version)
+    return apply_unless_pending(
+        db, pending, lambda: set_setting(db, "crs_active_version", previous),
+        created_by=created_by, comment=f"Auto-apply: CRS {dir_version}")
 
 
 def list_crs_snapshots(db: Session) -> list[dict[str, Any]]:
@@ -208,7 +215,7 @@ def list_crs_snapshots(db: Session) -> list[dict[str, Any]]:
 def rollback_crs(db: Session, snapshot_id: int, created_by: str | None = None) -> dict[str, Any]:
     """Rollback to a previous CRS version by switching the active version.
 
-    Returns: {ok, version, error?}
+    Returns: {ok, version, applied, error?}
     """
     row = db.query(Setting).filter(Setting.key == f"crs_snapshot_{snapshot_id}").first()
     if not row:
@@ -227,13 +234,8 @@ def rollback_crs(db: Session, snapshot_id: int, created_by: str | None = None) -
     if not os.path.exists(dest):
         return {"ok": False, "version": dir_version, "error": f"CRS version {dir_version} not found on disk"}
 
-    set_setting(db, "crs_active_version", dir_version)
-
-    from . import policy_agent
-
-    policy_agent.write_bundle(db)
-
-    return {"ok": True, "version": dir_version, "error": None}
+    applied, refusal = _activate(db, dir_version, created_by)
+    return {"ok": not refusal, "version": dir_version, "applied": applied, "error": refusal}
 
 
 def delete_crs_snapshot(db: Session, snapshot_id: int) -> dict[str, Any]:
@@ -252,6 +254,8 @@ def delete_crs_snapshot(db: Session, snapshot_id: int) -> dict[str, Any]:
 
     if dir_version and active and dir_version == active:
         return {"ok": False, "error": "Cannot delete the active CRS version snapshot"}
+    if dir_version and _is_applied(dir_version):
+        return {"ok": False, "error": "This CRS version is in use until the next Apply"}
 
     if dir_version:
         other_refs = [
@@ -265,6 +269,12 @@ def delete_crs_snapshot(db: Session, snapshot_id: int) -> dict[str, Any]:
     db.delete(row)
     db.commit()
     return {"ok": True, "error": None}
+
+
+def _is_applied(dir_version: str) -> bool:
+    from .config import _read_current_config
+
+    return f"{_agent_crs_path(dir_version)}/" in _read_current_config(settings.POLICY_AGENT_CONFIG_PATH)
 
 
 def _next_snapshot_id(db: Session) -> int:

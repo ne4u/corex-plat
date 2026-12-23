@@ -340,6 +340,8 @@ def apply_config(token: str) -> None:
 # ---- agent governance (one PAT across the HTTP and MCP planes) ----
 
 MCP_GATEWAY = "http://localhost:8089/mcp"
+# The gateway lists tools as `{namespace}--{tool}` (NAMESPACE_SEP in mcp_types.rs).
+MANAGER_PREFIX = "corex-manager--"
 GOV_TRACE_ID = "4bf92f3577b34da6a3ce929d0e0e4736"
 GOV_TRACEPARENT = f"00-{GOV_TRACE_ID}-00f067aa0ba902b7-01"
 
@@ -459,7 +461,7 @@ def _pick_tools(tools: list[dict]) -> list[str]:
     names = []
     for t in tools:
         name = t.get("name", "")
-        if not name.startswith("corex-manager__"):
+        if not name.startswith(MANAGER_PREFIX):
             continue
         if (t.get("inputSchema") or {}).get("required"):
             continue
@@ -501,9 +503,9 @@ def governance_smoke(token: str, backend_id: int, listener_id: int) -> None:
         {"scope_id": write_scope["id"], "target_kind": "http", "backend_id": backend_id,
          "methods": ["POST"], "path_pattern": "/api/v1/health", "requires_approval": True},
         {"scope_id": read_scope["id"], "target_kind": "mcp", "mcp_server_id": server["id"],
-         "tool_glob": read_tool.split("__", 1)[1]},
+         "tool_glob": read_tool.removeprefix(MANAGER_PREFIX)},
         {"scope_id": write_scope["id"], "target_kind": "mcp", "mcp_server_id": server["id"],
-         "tool_glob": approve_tool.split("__", 1)[1], "requires_approval": True},
+         "tool_glob": approve_tool.removeprefix(MANAGER_PREFIX), "requires_approval": True},
     ):
         api_json("agents/bindings", method="POST", token=token, json_body=body)
     api_json("agents/settings", method="PUT", token=token,

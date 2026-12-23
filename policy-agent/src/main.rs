@@ -11,6 +11,7 @@
 //! the event log after rotation without rebuilding CRS engines.
 
 use std::env;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::exit;
 use std::sync::Arc;
@@ -76,24 +77,31 @@ async fn main() -> anyhow::Result<()> {
         i += 1;
     }
 
+    // From here on, a signal waits for its task below. Without a handler it
+    // would stop the agent, and an Apply can send one at any time.
+    #[cfg(unix)]
+    let (mut hangup, mut reopen) = {
+        use tokio::signal::unix::{signal, SignalKind};
+        (
+            signal(SignalKind::hangup())?,
+            signal(SignalKind::user_defined1())?,
+        )
+    };
+
     // An absent bundle is not fatal at bootstrap — the control plane may
     // not have applied yet (same as coraza-spoa-init today). Start empty
     // and SIGHUP in the first real bundle.
-    let bundle = match PolicyBundle::load(Path::new(&config_path)) {
-        Ok(b) => {
-            info!("loaded policy bundle v{} from {config_path}", b.version);
-            b
-        }
-        Err(e) => {
-            info!("no usable bundle at {config_path} ({e}); starting empty");
-            PolicyBundle::default()
-        }
+    // The state of the file is from before it is read, so that the watcher
+    // below also sees a bundle that is written while this one compiles. Files
+    // that are written right after each other can have the same mtime, but a
+    // file that replaces another one has its own inode.
+    let file_state = |p: &Path| {
+        let meta = std::fs::metadata(p).ok()?;
+        Some((meta.modified().ok()?, meta.ino()))
     };
-
-    let agent = Arc::new(PolicyAgent::new(bundle, events_path.as_deref())?);
-    // Seed hash from the on-disk bytes so the first SIGHUP / watcher tick
-    // after an identical Apply write skips a second CRS compile.
-    agent.seed_bundle_hash_from_path(Path::new(&config_path));
+    let mut last = file_state(Path::new(&config_path));
+    let agent = PolicyAgent::from_path(Path::new(&config_path), events_path.as_deref())?;
+    let agent = Arc::new(agent);
 
     // Bundle mtime watcher — remote pushes (receiver /bundle, swarm, k8s
     // configmap swaps) can't SIGHUP a container they don't share a
@@ -102,16 +110,10 @@ async fn main() -> anyhow::Result<()> {
         let agent = Arc::clone(&agent);
         let path = PathBuf::from(&config_path);
         tokio::spawn(async move {
-            let mtime = |p: &PathBuf| {
-                std::fs::metadata(p)
-                    .and_then(|m| m.modified())
-                    .ok()
-            };
-            let mut last = mtime(&path);
             let mut tick = tokio::time::interval(std::time::Duration::from_secs(2));
             loop {
                 tick.tick().await;
-                let now = mtime(&path);
+                let now = file_state(&path);
                 if now == last {
                     continue;
                 }
@@ -146,10 +148,7 @@ async fn main() -> anyhow::Result<()> {
         let agent = Arc::clone(&agent);
         let path = PathBuf::from(&config_path);
         tokio::spawn(async move {
-            let mut sig =
-                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
-                    .expect("signal handler");
-            while sig.recv().await.is_some() {
+            while hangup.recv().await.is_some() {
                 let a = Arc::clone(&agent);
                 let p = path.clone();
                 let res = tokio::task::spawn_blocking(move || a.reload_from_path(&p)).await;
@@ -177,11 +176,7 @@ async fn main() -> anyhow::Result<()> {
     {
         let agent = Arc::clone(&agent);
         tokio::spawn(async move {
-            let mut sig = tokio::signal::unix::signal(
-                tokio::signal::unix::SignalKind::user_defined1(),
-            )
-            .expect("SIGUSR1 handler");
-            while sig.recv().await.is_some() {
+            while reopen.recv().await.is_some() {
                 agent.reopen_events();
                 info!("reopened policy-agent event log (SIGUSR1)");
             }

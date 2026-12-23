@@ -284,6 +284,90 @@ def test_delete_identity_preserves_revoked_pat_generation(client, monkeypatch):
     assert marker["pat_prefix"] == prefix
 
 
+def _pat_identity(client):
+    client.post("/api/v1/mcp/teams", json={"name": "Push Team", "slug": "push-team"})
+    tid = client.get("/api/v1/mcp/teams").json()[0]["id"]
+    resp = client.post("/api/v1/mcp/identities", json={"team_id": tid, "name": "bot", "kind": "pat"})
+    assert resp.status_code == 200, resp.text
+    return resp.json()["id"]
+
+
+def test_identity_changes_reach_the_gateway_without_apply(client, monkeypatch):
+    """The gateway knows tokens only from its bundle: a new one must not wait for an unrelated push."""
+    from app.api.v1 import mcp as mcp_api
+    from app.core.security import verify_password
+    from app.services.mcp_config import build_config_bundle
+
+    pushed = []
+    monkeypatch.setattr(mcp_api, "write_config_bundle", lambda db: pushed.append(build_config_bundle(db)))
+
+    def in_gateway(iid):
+        return next((i for i in pushed[-1]["identities"] if i["id"] == iid), None)
+
+    iid = _pat_identity(client)
+    assert len(pushed) == 1 and in_gateway(iid)
+
+    token = client.post(f"/api/v1/mcp/identities/{iid}/tokens").json()
+    assert len(pushed) == 2
+    assert in_gateway(iid)["pat_prefix"] == token["prefix"]
+    assert verify_password(token["pat"], in_gateway(iid)["pat_hash"])
+
+    assert client.put(f"/api/v1/mcp/identities/{iid}", json={"enabled": False}).status_code == 200
+    assert len(pushed) == 3 and not (in_gateway(iid) or {}).get("enabled")
+
+    assert client.delete(f"/api/v1/mcp/identities/{iid}").status_code == 200
+    assert len(pushed) == 4 and in_gateway(iid) is None
+
+
+def test_token_is_issued_when_the_gateway_push_fails(client, monkeypatch):
+    from app.api.v1 import mcp as mcp_api
+
+    def fail(db):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(mcp_api, "write_config_bundle", fail)
+    iid = _pat_identity(client)
+    resp = client.post(f"/api/v1/mcp/identities/{iid}/tokens")
+    # The plaintext is shown once, so a failed push must not lose it.
+    assert resp.status_code == 200 and resp.json()["pat"].startswith("mcp_")
+
+
+def test_replacing_a_token_revokes_every_earlier_one(client, monkeypatch):
+    """The HTTP plane keeps the token of the last Apply, which may be several replacements old."""
+    from app.api.v1 import mcp as mcp_api
+    from app.services.agent_governance import _marker_revokes
+
+    fake = _FakeValkey()
+    monkeypatch.setattr(mcp_api, "get_valkey_client", lambda: fake)
+    monkeypatch.setattr(mcp_api, "write_config_bundle", lambda db: "")
+    iid = _pat_identity(client)
+
+    def issue():
+        return client.post(f"/api/v1/mcp/identities/{iid}/tokens").json()["prefix"]
+
+    first = issue()
+    assert not [k for k in fake.values if "rev:" in k], "a first token replaces nothing"
+    second, third = issue(), issue()
+    for key in (f"cx:gov:rev:identity:{iid}", f"mcp:gw:rev:identity:{iid}"):
+        marker = fake.values[key]
+        assert _marker_revokes(marker, None, first)
+        assert _marker_revokes(marker, None, second)
+        assert not _marker_revokes(marker, None, third)
+        # Gateways on an older image only read the latest one.
+        assert json.loads(marker)["pat_prefix"] == second
+
+
+@pytest.mark.parametrize("before", ["1700000000.5", b"1700000000.5", "garbage", "[1]", '{"ts":1,"pat_prefixes":"x"}'])
+def test_revocation_marker_replaces_unreadable_older_markers(before):
+    from app.services.agent_governance import _marker_revokes, write_identity_revocation
+
+    fake = _FakeValkey()
+    fake.values["cx:gov:rev:identity:5"] = before
+    write_identity_revocation(fake, 5, "mcp_old")
+    marker = fake.values["cx:gov:rev:identity:5"]
+    assert _marker_revokes(marker, None, "mcp_old") and not _marker_revokes(marker, None, "mcp_new")
+
+
 def test_identity_revocation_writes_rust_gateway_key(monkeypatch):
     import app.api.v1.mcp as mcp_api
 

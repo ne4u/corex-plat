@@ -30,6 +30,10 @@ the decision is recorded as `allow:anonymous`.
 
 **PATs** are issued from **Agent Governance → Identities**. They are shown
 once. Rotating a PAT revokes the previous one in both engines within seconds.
+The new PAT works at the MCP gateway within seconds, and on governed HTTP
+listeners after the next **Apply**, so apply right after rotating a PAT that an
+agent uses there. Rotating also revokes the delegation tokens issued before
+that with this identity in their chain; exchange again to get new ones.
 
 **OIDC JWTs** must be signed with an asymmetric algorithm (RS256/384/512,
 PS256/384/512, ES256/384 or EdDSA). `exp` is required and the configured

@@ -6,12 +6,13 @@
 //! reloads retain the last known-good configuration.
 
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use axum::serve::ListenerExt;
 use parking_lot::RwLock;
 use tracing_subscriber::EnvFilter;
 
-use corex_core::config::{load_config_bundle, ConfigBundle};
+use corex_core::config::{parse_config_bundle, ConfigBundle};
 use corex_policy::auth::{AuthCache, BruteForceState, JwksCache};
 use corex_policy::ratelimit::{RateLimitConfig, RateLimiter};
 use corex_policy::sessions::SessionStore;
@@ -25,6 +26,7 @@ mod events;
 mod governance;
 mod metrics;
 mod protocol;
+mod reload;
 mod server;
 mod skills;
 
@@ -61,14 +63,23 @@ fn compile_security(config: &ConfigBundle) -> Result<CompiledSecurity, String> {
     })
 }
 
+/// The hash of the file (empty if it cannot be read), and what is in it.
+/// Reads it once, so that both are about the same content.
 fn load_validated_config(
     path: &str,
     secrets_key: &str,
-) -> Result<(ConfigBundle, CompiledSecurity), String> {
-    let config = load_config_bundle(path, Some(secrets_key), Some(secrets_key))
-        .map_err(|e| e.to_string())?;
-    let security = compile_security(&config)?;
-    Ok((config, security))
+) -> (String, Result<(ConfigBundle, CompiledSecurity), String>) {
+    let raw = match std::fs::read(path) {
+        Ok(raw) => raw,
+        Err(e) => return (String::new(), Err(format!("read config {path}: {e}"))),
+    };
+    let loaded = parse_config_bundle(&raw, Some(secrets_key), Some(secrets_key))
+        .map_err(|e| e.message)
+        .and_then(|config| {
+            let security = compile_security(&config)?;
+            Ok((config, security))
+        });
+    (reload::sha256(&raw), loaded)
 }
 
 fn empty_security() -> CompiledSecurity {
@@ -94,9 +105,17 @@ async fn main() {
         std::env::var("MCP_CONFIG_PATH").unwrap_or_else(|_| "data/mcp/config.bundle.json".into());
     let secrets_key = std::env::var("MCP_SECRETS_KEY").expect("MCP_SECRETS_KEY required");
 
-    let (initial_config, initial_security) = match load_validated_config(&config_path, &secrets_key)
-    {
+    let reloads = reload::Reloads::default();
+    let skills = skills::SkillsRegistry::new();
+    let modified = modified_at(&config_path);
+    let (sha256, loaded) = load_validated_config(&config_path, &secrets_key);
+    let loaded = loaded.and_then(|loaded| {
+        skills.load(&loaded.0.skills)?;
+        Ok(loaded)
+    });
+    let (initial_config, initial_security) = match loaded {
         Ok((config, security)) => {
+            reloads.accepted(sha256);
             tracing::info!(
                 "Loaded authenticated config bundle: {} servers, {} identities",
                 config.servers.len(),
@@ -105,6 +124,11 @@ async fn main() {
             (Some(Arc::new(config)), security)
         }
         Err(e) => {
+            // Without a file the control plane has not written one yet.
+            let e = match std::path::Path::new(&config_path).exists() {
+                true => reloads.refused(sha256, &e),
+                false => e,
+            };
             tracing::error!(
                 "No valid config bundle available at startup: {e}; gateway starts explicitly unconfigured"
             );
@@ -115,17 +139,6 @@ async fn main() {
 
     // Connect to Valkey (optional — degrades gracefully).
     let valkey = corex_policy::valkey::ValkeyClient::connect().await.ok();
-
-    let skills = skills::SkillsRegistry::new();
-    if let Some(config) = config_arc.read().as_deref() {
-        // Startup validation already compiled the same input, so this cannot
-        // normally fail. If it does, remain unconfigured rather than partially
-        // enabling skills.
-        if let Err(e) = skills.load(&config.skills) {
-            tracing::error!("Validated skill config unexpectedly failed to load: {e}");
-            *config_arc.write() = None;
-        }
-    }
 
     let ssrf = corex_core::ssrf::SsrfPolicy::from_env();
     let breaker = CircuitBreaker::new();
@@ -142,6 +155,7 @@ async fn main() {
 
     let state = GatewayState {
         config: config_arc,
+        reloads,
         policy_engine: Arc::new(RwLock::new(initial_security.policy_engine)),
         dlp_rules: Arc::new(RwLock::new(initial_security.dlp_rules)),
         guardrail_rules: Arc::new(RwLock::new(initial_security.guardrail_rules)),
@@ -218,6 +232,7 @@ async fn main() {
             secrets_key_clone,
             watch_state,
             watch_shutdown,
+            modified,
         )
         .await;
     });
@@ -285,61 +300,66 @@ async fn wait_for_shutdown_signal() {
 /// Watch the config file for changes and atomically hot-reload validated
 /// configuration. Any read/decrypt/signature/parse/compile failure keeps the
 /// last known-good bundle and engines active.
+///
+/// `last_modified` is from before the file was read at startup: it may have
+/// changed since, for example while the gateway connected to Valkey.
 async fn watch_config(
     path: String,
     secrets_key: String,
     state: GatewayState,
     shutdown: Arc<tokio::sync::Notify>,
+    mut last_modified: Option<SystemTime>,
 ) {
-    let mut last_mtime = std::fs::metadata(&path)
-        .map(|m| m.modified().ok())
-        .ok()
-        .flatten();
     loop {
         tokio::select! {
             _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => {}
             _ = shutdown.notified() => break,
         }
-        let current_mtime = match std::fs::metadata(&path)
-            .map(|m| m.modified().ok())
-            .ok()
-            .flatten()
-        {
-            Some(m) => m,
-            None => continue,
-        };
-        if Some(current_mtime) == last_mtime {
+        let modified = modified_at(&path);
+        if modified.is_none() || modified == last_modified {
             continue;
         }
-        last_mtime = Some(current_mtime);
+        last_modified = modified;
         tracing::info!("Config file changed, reloading: {path}");
-
-        let (config, security) = match load_validated_config(&path, &secrets_key) {
-            Ok(validated) => validated,
-            Err(e) => {
-                tracing::error!("Config reload rejected; keeping last known-good config: {e}");
-                continue;
-            }
-        };
-
-        // All compilation succeeded. Commit engines first and the config last;
-        // request handlers always read coherent snapshots of each individual
-        // cell, and a newly visible config never references invalid engines.
-        if let Err(e) = state.skills.load(&config.skills) {
-            tracing::error!("Validated skills unexpectedly failed during reload: {e}");
-            continue;
-        }
-        *state.policy_engine.write() = security.policy_engine;
-        *state.dlp_rules.write() = security.dlp_rules;
-        *state.guardrail_rules.write() = security.guardrail_rules;
-        // Drop memoized verifies so a disabled identity or rotated PAT hash
-        // cannot keep authenticating.
-        state.auth_cache.clear();
-        state.upstream.clear_clients();
-        let config = Arc::new(config);
-        *state.config.write() = Some(config.clone());
-        state.wba.warm(&config.identities);
-        state.stdio.reconcile(&config.servers).await;
-        tracing::info!(governance = %config.governance.version, "Config hot-reload committed");
+        reload_config(&path, &secrets_key, &state).await;
     }
+}
+
+fn modified_at(path: &str) -> Option<SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+/// Take over the bundle at `path`, or keep the running one and note why.
+async fn reload_config(path: &str, secrets_key: &str, state: &GatewayState) {
+    let (sha256, loaded) = load_validated_config(path, secrets_key);
+    let (config, security) = match loaded {
+        Ok(validated) => validated,
+        Err(e) => {
+            let e = state.reloads.refused(sha256, &e);
+            tracing::error!("Config reload rejected; keeping last known-good config: {e}");
+            return;
+        }
+    };
+
+    // All compilation succeeded. Commit engines first and the config last;
+    // request handlers always read coherent snapshots of each individual
+    // cell, and a newly visible config never references invalid engines.
+    if let Err(e) = state.skills.load(&config.skills) {
+        let e = state.reloads.refused(sha256, &e);
+        tracing::error!("Validated skills unexpectedly failed during reload: {e}");
+        return;
+    }
+    *state.policy_engine.write() = security.policy_engine;
+    *state.dlp_rules.write() = security.dlp_rules;
+    *state.guardrail_rules.write() = security.guardrail_rules;
+    // Drop memoized verifies so a disabled identity or rotated PAT hash
+    // cannot keep authenticating.
+    state.auth_cache.clear();
+    state.upstream.clear_clients();
+    let config = Arc::new(config);
+    *state.config.write() = Some(config.clone());
+    state.reloads.accepted(sha256);
+    state.wba.warm(&config.identities);
+    state.stdio.reconcile(&config.servers).await;
+    tracing::info!(governance = %config.governance.version, "Config hot-reload committed");
 }

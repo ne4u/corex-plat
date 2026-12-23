@@ -27,7 +27,7 @@ def test_download_rule_set_success(db, tmp_path, monkeypatch):
     mock_resp.raise_for_status = MagicMock()
 
     with patch("app.services.rule_set_downloader.requests.get", return_value=mock_resp):
-        ok = download_rule_set(db, rule)
+        ok = download_rule_set(db, rule)["ok"]
 
     assert ok is True
     assert rule.rule_set_last_error is None
@@ -59,7 +59,7 @@ def test_download_rule_set_sha256_mismatch(db, tmp_path, monkeypatch):
     mock_resp.raise_for_status = MagicMock()
 
     with patch("app.services.rule_set_downloader.requests.get", return_value=mock_resp):
-        ok = download_rule_set(db, rule)
+        ok = download_rule_set(db, rule)["ok"]
 
     assert ok is False
     assert "SHA256 mismatch" in (rule.rule_set_last_error or "")
@@ -88,7 +88,7 @@ def test_download_rule_set_sha256_match(db, tmp_path, monkeypatch):
     mock_resp.raise_for_status = MagicMock()
 
     with patch("app.services.rule_set_downloader.requests.get", return_value=mock_resp):
-        ok = download_rule_set(db, rule)
+        ok = download_rule_set(db, rule)["ok"]
 
     assert ok is True
     assert rule.rule_set_last_error is None
@@ -110,7 +110,7 @@ def test_download_rule_set_network_error(db, tmp_path, monkeypatch):
     import requests as req
 
     with patch("app.services.rule_set_downloader.requests.get", side_effect=req.RequestException("timeout")):
-        ok = download_rule_set(db, rule)
+        ok = download_rule_set(db, rule)["ok"]
 
     assert ok is False
     assert "timeout" in (rule.rule_set_last_error or "")
@@ -129,7 +129,7 @@ def test_download_rule_set_no_url(db, tmp_path, monkeypatch):
         rule_set_url=None,
     )
 
-    ok = download_rule_set(db, rule)
+    ok = download_rule_set(db, rule)["ok"]
     assert ok is False
     assert "No URL" in (rule.rule_set_last_error or "")
 
@@ -155,7 +155,7 @@ def test_rule_set_updater_tick_downloads_missing_file(db, tmp_path, monkeypatch)
 
     updater = RuleSetUpdater()
     with patch("app.services.rule_set_downloader.requests.get", return_value=mock_resp):
-        with patch("app.services.policy_agent.write_bundle"):
+        with patch("app.services.rule_set_downloader.has_unapplied_changes", return_value=True):
             with patch("app.services.rule_set_downloader.SessionLocal") as mock_session:
                 mock_session.return_value.__enter__.return_value = db
                 updater._tick()

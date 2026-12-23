@@ -207,7 +207,7 @@ def files(monkeypatch, tmp_path):
     monkeypatch.setattr(angie, "validate_config_text", lambda text: (True, ""))
     return lambda: {
         str(f.relative_to(tmp_path)): f.read_text() for f in tmp_path.rglob("*")
-        if f.is_file() and "lists" not in f.parts and f.name not in (".config_write.lock", ".config_generation")
+        if f.is_file() and "lists" not in f.parts and not f.name.startswith(".config_")
     }
 
 
@@ -269,7 +269,7 @@ def test_a_failed_undo_warns_about_restarts(container, db, files, monkeypatch):
     monkeypatch.setattr(angie, "undo_apply", lambda *a: 1 / 0)
     result = angie.apply_config(db)
     assert result["rejected"]
-    assert "do not restart Angie before the next successful Apply" in result["message"]
+    assert "do not restart Angie or the policy agent before the next successful Apply" in result["message"]
 
 
 def test_a_rejected_restore_keeps_the_files_that_run(container, db, files, monkeypatch, tmp_path):

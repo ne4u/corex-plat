@@ -173,7 +173,8 @@ async fn handle_oauth_protected_resource(headers: axum::http::HeaderMap) -> impl
 }
 
 /// JSON status endpoint — returns metrics snapshot, active sessions, circuit
-/// breaker state, catalog freshness, and alert state for UI consumption.
+/// breaker state, catalog freshness, alert state, and the outcome of the last
+/// config reload for UI consumption.
 async fn handle_status(
     State(state): State<GatewayState>,
     headers: axum::http::HeaderMap,
@@ -223,6 +224,7 @@ async fn handle_status(
     axum::Json(serde_json::json!({
         "status": "ok",
         "configured": configured,
+        "reloads": state.reloads.snapshot(),
         "metrics": metrics,
         "active_sessions": active_sessions,
         "open_circuits": circuits,
@@ -260,7 +262,10 @@ mod tests {
     async fn status_and_metrics_require_admin_bearer() {
         let _guard = ADMIN_ENV_LOCK.lock().await;
         std::env::set_var("MCP_ADMIN_TOKEN", "test-admin-token");
-        let app = build_router(crate::protocol::test_gateway_state());
+        let state = crate::protocol::test_gateway_state();
+        state.reloads.accepted("a1".into());
+        state.reloads.refused("b2".into(), "why");
+        let app = build_router(state);
 
         let unauth = app
             .clone()
@@ -286,6 +291,13 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(auth.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(auth.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let reloads = &serde_json::from_slice::<serde_json::Value>(&body).unwrap()["reloads"];
+        assert_eq!(reloads["running_sha256"], "a1");
+        assert_eq!(reloads["pending_bad_sha256"], "b2");
+        assert_eq!(reloads["last_error"], "why");
 
         let metrics = app
             .oneshot(

@@ -43,6 +43,7 @@
       "mcpGateway": "MCP Gateway",
       "mcpServers": "MCP Servers",
       "mcpAvailableOfTotal": "{{healthy}}/{{total}} Available",
+      "mcpConfigRejected": "Configuration rejected",
       "mcpUnavailableCount": "{{count}} Not Available",
       "mcpNoServers": "No servers configured",
       "restart": "Restart",
@@ -1989,6 +1990,8 @@
     }
   },
   "waf": {
+    "updateWaits": "Installed. It takes effect with the next Apply, because there are other changes that are not applied yet.",
+    "updateFailed": "The rule set could not be updated.",
     "title": "WAF Signatures",
     "tabs": {
       "rules": "Rules",
@@ -4347,6 +4350,7 @@
       "webhookStatus": "Webhook {{status}}",
       "noWebhook": "No webhook",
       "gatewayStatus": "Gateway Live Status",
+      "configRejected": "The gateway rejected its configuration file. Recent changes are not active, and after a restart the gateway would have no configuration at all.",
       "gatewayUnreachable": "Gateway is not reachable. Ensure the gateway service is running.",
       "reachable": "Reachable",
       "unreachable": "Unreachable",

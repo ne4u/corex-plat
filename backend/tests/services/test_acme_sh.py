@@ -543,7 +543,7 @@ def test_renew_and_reload_reloads_when_renewed(db, monkeypatch):
         },
     )
     reloads = []
-    monkeypatch.setattr(tasks.angie, "reload_angie", lambda: reloads.append(1) or {"status": "ok", "message": "ok"})
+    monkeypatch.setattr(tasks.angie, "reload_angie", lambda **kw: reloads.append(1) or {"status": "ok", "message": "ok"})
     monkeypatch.setattr(tasks.angie, "write_config", lambda *a, **k: pytest.fail("must not regenerate config"))
     res = tasks._renew_and_reload(db)
     assert reloads == [1]
@@ -780,7 +780,7 @@ def test_renew_auto_applies_when_only_cert_path_changed(db, acme_dirs, monkeypat
         (acme_dirs / "angie" / "angie.conf.applied").write_text(new_cfg)
 
     monkeypatch.setattr(tasks.angie, "write_config", _fake_write)
-    monkeypatch.setattr(tasks.angie, "reload_angie", lambda: reloads.append(1) or {"status": "ok", "message": "ok"})
+    monkeypatch.setattr(tasks.angie, "reload_angie", lambda **kw: reloads.append(1) or {"status": "ok", "message": "ok"})
 
     res = tasks._renew_and_reload(db)
     assert res["status"] == "ok", res

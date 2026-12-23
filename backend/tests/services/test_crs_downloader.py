@@ -64,7 +64,7 @@ def test_download_crs_success(db, tmp_path, monkeypatch):
     zip_resp.raise_for_status = MagicMock()
 
     with patch("app.services.crs_downloader.requests.get", side_effect=[api_resp, zip_resp]):
-        with patch("app.services.policy_agent.write_bundle") as mock_write:
+        with patch("app.services.config.has_unapplied_changes", return_value=True):
             result = download_crs(db, created_by="tester")
 
     assert result["ok"] is True
@@ -87,9 +87,6 @@ def test_download_crs_success(db, tmp_path, monkeypatch):
     assert snapshots[0]["dir_version"] == "4.0.0"
     assert snapshots[0]["created_by"] == "tester"
 
-    # Coraza config regenerated
-    mock_write.assert_called_once_with(db)
-
 
 def test_download_crs_pinned_version(db, tmp_path, monkeypatch):
     """Pinned version fetches the specific release tag."""
@@ -107,7 +104,7 @@ def test_download_crs_pinned_version(db, tmp_path, monkeypatch):
     zip_resp.raise_for_status = MagicMock()
 
     with patch("app.services.crs_downloader.requests.get", side_effect=[api_resp, zip_resp]):
-        with patch("app.services.policy_agent.write_bundle"):
+        with patch("app.services.config.has_unapplied_changes", return_value=True):
             result = download_crs(db)
 
     assert result["ok"] is True
@@ -233,7 +230,7 @@ def test_rollback_crs_switches_active_version(db, tmp_path, monkeypatch):
     )
     set_setting(db, "crs_active_version", "4.0.0")
 
-    with patch("app.services.policy_agent.write_bundle"):
+    with patch("app.services.config.has_unapplied_changes", return_value=True):
         result = rollback_crs(db, 1)
 
     assert result["ok"] is True
@@ -417,7 +414,7 @@ def test_download_crs_replaces_existing_directory(db, tmp_path, monkeypatch):
     zip_resp.raise_for_status = MagicMock()
 
     with patch("app.services.crs_downloader.requests.get", side_effect=[api_resp, zip_resp]):
-        with patch("app.services.policy_agent.write_bundle"):
+        with patch("app.services.config.has_unapplied_changes", return_value=True):
             result = download_crs(db)
 
     assert result["ok"] is True

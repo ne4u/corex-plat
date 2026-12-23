@@ -68,6 +68,7 @@ pub const MCP_GUARDRAIL_BLOCKED: i32 = -32021;
 pub struct GatewayState {
     /// The live config bundle, behind `Arc` so a snapshot is a pointer clone.
     pub config: Arc<parking_lot::RwLock<Option<Arc<ConfigBundle>>>>,
+    pub reloads: crate::reload::Reloads,
     pub policy_engine: Arc<parking_lot::RwLock<PolicyEngine>>,
     pub dlp_rules: Arc<parking_lot::RwLock<Arc<Vec<CompiledDlpRule>>>>,
     pub guardrail_rules: Arc<parking_lot::RwLock<Arc<Vec<CompiledGuardrailRule>>>>,
@@ -3196,6 +3197,7 @@ pub(crate) fn test_gateway_state() -> GatewayState {
     let breaker = corex_proxy::CircuitBreaker::new();
     GatewayState {
         config: Arc::new(parking_lot::RwLock::new(None)),
+        reloads: Default::default(),
         policy_engine: Arc::new(parking_lot::RwLock::new(PolicyEngine::default())),
         dlp_rules: Arc::new(parking_lot::RwLock::new(Arc::new(Vec::new()))),
         guardrail_rules: Arc::new(parking_lot::RwLock::new(Arc::new(Vec::new()))),

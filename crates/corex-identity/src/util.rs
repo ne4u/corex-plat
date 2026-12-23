@@ -154,6 +154,29 @@ pub fn json_path<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
     Some(cur)
 }
 
+/// An error about a config bundle, as it may be shown and logged. serde quotes a
+/// string that it found in the wrong place. The bundle holds credentials, so
+/// leave such strings out, and limit the length.
+pub fn without_strings(error: &str) -> String {
+    const START: &str = "string \"";
+    let mut out = String::new();
+    let mut rest = error;
+    while let Some(at) = rest.find(START) {
+        let (before, quoted) = rest.split_at(at + START.len());
+        out.push_str(before);
+        out.push_str("…\"");
+        let mut escaped = false;
+        let end = quoted.find(|c| {
+            let closing = c == '"' && !escaped;
+            escaped = c == '\\' && !escaped;
+            closing
+        });
+        rest = end.map_or("", |end| &quoted[end + 1..]);
+    }
+    out.push_str(rest);
+    out.chars().take(1000).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -215,5 +238,24 @@ mod tests {
         assert!(a.starts_with("apr_"));
         assert_ne!(a, b);
         assert_eq!(a.len(), 4 + 12 + 24);
+    }
+
+    #[test]
+    fn strings_are_left_out() {
+        for (error, shown) in [
+            ("plain", "plain"),
+            (
+                r#"type: string "a", expected u32"#,
+                r#"type: string "…", expected u32"#,
+            ),
+            (
+                r#"string "a\\", x string "b\"c" y"#,
+                r#"string "…", x string "…" y"#,
+            ),
+            (r#"string "never closed"#, r#"string "…""#),
+        ] {
+            assert_eq!(without_strings(error), shown);
+        }
+        assert_eq!(without_strings(&"é".repeat(2000)).chars().count(), 1000);
     }
 }

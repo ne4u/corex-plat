@@ -43,6 +43,7 @@
       "mcpGateway": "Gateway MCP",
       "mcpServers": "Server MCP",
       "mcpAvailableOfTotal": "{{healthy}}/{{total}} Disponibile",
+      "mcpConfigRejected": "Configurazione rifiutata",
       "mcpUnavailableCount": "{{count}} Non disponibile",
       "mcpNoServers": "Nessun server configurato",
       "restart": "Riavvia",
@@ -1582,6 +1583,8 @@
     }
   },
   "waf": {
+    "updateWaits": "Installato. Avrà effetto alla prossima applicazione, perché ci sono altre modifiche non ancora applicate.",
+    "updateFailed": "Impossibile aggiornare il set di regole.",
     "title": "Firme WAF",
     "tabs": {
       "rules": "Regole",
@@ -3548,6 +3551,7 @@
       "perIpLimitHelp": "Limite di richieste per IP prima dell'autenticazione. 0 disabilita.",
       "concurrentLimitHelp": "Numero massimo di richieste simultanee per identità. 0 disabilita.",
       "gatewayStatus": "Stato gateway in tempo reale",
+      "configRejected": "Il gateway ha rifiutato il suo file di configurazione. Le modifiche recenti non sono attive e, dopo un riavvio, il gateway non avrebbe alcuna configurazione.",
       "gatewayUnreachable": "Il gateway non è raggiungibile. Assicurarsi che il servizio gateway sia in esecuzione.",
       "reachable": "Raggiungibile",
       "unreachable": "Non raggiungibile",
