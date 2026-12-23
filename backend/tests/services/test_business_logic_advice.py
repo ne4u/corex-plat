@@ -165,11 +165,36 @@ def test_field_counts_add_up_and_stay_bounded(db):
     listener = make_listener(db, name="web")
     for values in (3, 9, 2):
         ep = seen(db, listener, "/order.php", [("", "id", values)])
-    assert ep.id_fields == {"|id": {"n": 150, "values": 9}}
-    ep = seen(db, listener, "/order.php", [(f"page=x{i}", "id", 1) for i in range(60)])
-    assert len(ep.id_fields) == 32 and ep.id_fields["|id"]["values"] == 9
+    today = utcnow().date().isoformat()
+    assert ep.id_fields == {"|id": {"n": 150, "values": 9, "last": today}}
+    ep = seen(db, listener, "/order.php", [(f"page=x{i}", "id", 1) for i in range(300)])
+    assert len(ep.id_fields) == 256 and ep.id_fields["|id"]["values"] == 9
     for junk in ("x", [1, {"name": ""}, {"n": "a", "name": "b"}], None):
         ingest_discovery_entry(db, {"v": 1, "method": "GET", "path": "/junk", "ids": junk})
+
+
+def test_a_new_page_gets_in_when_the_fields_are_full(db, monkeypatch):
+    monkeypatch.setattr(advice, "MAX_PAGES", 1000)
+    listener = make_listener(db, name="web")
+
+    def report(names, values=20, n=12, ago=0):
+        last = int((utcnow() - timedelta(days=ago)).timestamp())
+        return seen(db, listener, "/index.php", [(f"page={x}", "id", values) for x in names], n=n, last_seen=last)
+
+    def shown():
+        return {p.conditions[0].value for p in advice.pages_with_ids(db).pages}
+
+    report(["old1", "old2"], n=9000, ago=31)
+    report([f"p{i}" for i in range(254)], n=9000, ago=1)
+    # Pages that are not used any more are not suggested, and make room.
+    assert len(shown()) == 254 and not {"old1", "old2"} & shown()
+    ep = report(["new"])
+    assert "new" in shown() and not any("old" in key for key in ep.id_fields)
+    # Then all are in use: a busier past does not keep a page in.
+    report(["new2", "new3"])
+    ep = report(["junk"], values=2, n=9000)
+    assert {"new", "new2", "new3"} <= shown() and len(ep.id_fields) == 256
+    assert not any("junk" in key for key in ep.id_fields)
 
 
 def test_pages_with_ids_and_no_rule(client, db):

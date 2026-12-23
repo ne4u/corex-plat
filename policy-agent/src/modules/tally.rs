@@ -15,6 +15,9 @@
 //! - `cx:usual:v1:<rule and settings>:<day>`: a hash that says in how many
 //!   sets the count reached 1, 2, 3 and so on, and in how many the cap. One
 //!   script call sees each increase, so agents sharing a set count it once.
+//! - `cx:usual:v1:<rule and settings>`: when counting under these settings
+//!   began. Sets from before then are left out: they have passed the first
+//!   numbers already, and would only add to the high ones.
 //!
 //! Every count also goes to a local copy. It answers while Valkey does not,
 //! and knows which identifiers Valkey has not confirmed: only those are sent,
@@ -108,9 +111,10 @@ impl Ask {
     }
 }
 
-/// KEYS, for each set: its key, and that of the day's hash or its own again.
-/// ARGV: time to live of the hashes, then for each set: cap, time to live,
-/// number of identifiers, the identifiers. Returns (size, time left) per set.
+/// KEYS, for each set: its key, that of the day's hash and that of the hash's
+/// beginning, or its own in place of these. ARGV: time to live of the last two,
+/// then for each set: cap, time to live, window, number of identifiers, the
+/// identifiers. Returns (size, time left) per set.
 fn script() -> &'static Script {
     static S: OnceLock<Script> = OnceLock::new();
     S.get_or_init(|| {
@@ -119,12 +123,12 @@ fn script() -> &'static Script {
 local marks = {1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 40, 50, 60, 80, 100, 120, 150, 200, 250, 300, 400,
   500, 600, 800, 1000, 1200, 1500, 2000, 2500, 3000, 4000, 5000, 6000, 8000, 10000}
 local out, at = {}, 2
-for i = 1, #KEYS, 2 do
-  local key, usual = KEYS[i], KEYS[i + 1]
-  local cap, last = tonumber(ARGV[at]), at + 2 + tonumber(ARGV[at + 2])
+for i = 1, #KEYS, 3 do
+  local key, usual, since = KEYS[i], KEYS[i + 1], KEYS[i + 2]
+  local cap, last = tonumber(ARGV[at]), at + 3 + tonumber(ARGV[at + 3])
   local before = redis.call('SCARD', key)
   local size = before
-  for j = at + 3, last do
+  for j = at + 4, last do
     if size >= cap then break end
     size = size + redis.call('SADD', key, ARGV[j])
   end
@@ -134,12 +138,23 @@ for i = 1, #KEYS, 2 do
     redis.call('PEXPIRE', key, left)
   end
   if size > before and usual ~= key then
-    for _, mark in ipairs(marks) do
-      if mark > size or mark >= cap then break end
-      if mark > before then redis.call('HINCRBY', usual, mark, 1) end
+    local start = redis.call('PEXPIRETIME', key) - tonumber(ARGV[at + 2])
+    local first = start
+    if before > 0 then
+      local now = redis.call('TIME')
+      first = now[1] * 1000 + math.floor(now[2] / 1000)
     end
-    if before < cap and size >= cap then redis.call('HINCRBY', usual, 'over', 1) end
-    redis.call('PEXPIRE', usual, ARGV[1])
+    redis.call('SET', since, string.format('%.0f', first), 'NX')
+    redis.call('PEXPIRE', since, ARGV[1])
+    -- Requests take a moment to get here, and not all the same.
+    if before == 0 or start + 50 >= tonumber(redis.call('GET', since)) then
+      for _, mark in ipairs(marks) do
+        if mark > size or mark >= cap then break end
+        if mark > before then redis.call('HINCRBY', usual, mark, 1) end
+      end
+      if before < cap and size >= cap then redis.call('HINCRBY', usual, 'over', 1) end
+      redis.call('PEXPIRE', usual, ARGV[1])
+    end
   end
   out[#out + 1] = {size, left}
   at = last + 1
@@ -155,6 +170,7 @@ struct Part {
     key: String,
     usual: String,
     cap: usize,
+    window: Duration,
     level: Level,
     ids: Vec<u64>,
 }
@@ -162,10 +178,16 @@ struct Part {
 fn script_args<'a>(parts: impl IntoIterator<Item = &'a Part>) -> (Vec<String>, Vec<String>) {
     let (mut keys, mut args) = (Vec::new(), vec![USUAL_TTL.as_millis().to_string()]);
     let today = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() / 86_400);
-    for Part { key, usual, cap, level, ids } in parts {
+    for Part { key, usual, cap, window, level, ids } in parts {
         let key = format!("{PREFIX}{key}");
-        keys.extend([key.clone(), if usual.is_empty() { key } else { format!("{USUAL}{usual}:{today}") }]);
-        args.extend([cap.to_string(), level.left.as_millis().max(1).to_string(), ids.len().to_string()]);
+        let [day, since] = if usual.is_empty() {
+            [key.clone(), key.clone()]
+        } else {
+            [format!("{USUAL}{usual}:{today}"), format!("{USUAL}{usual}")]
+        };
+        keys.extend([key, day, since]);
+        let millis = |d: Duration| d.as_millis().max(1).to_string();
+        args.extend([cap.to_string(), millis(level.left), millis(*window), ids.len().to_string()]);
         // Valkey packs a set of whole numbers that fit in 64 bits with a sign.
         args.extend(ids.iter().map(|id| id.cast_signed().to_string()));
     }
@@ -266,7 +288,7 @@ impl Tally {
             }
             Entry::Vacant(e) if room && !ids.is_empty() => e.insert(Set::new(now, now + window)),
             // Valkey holds the rest: a full table only costs the fallback.
-            Entry::Vacant(_) => return Part { key, usual, cap, level: Level { n: 0, left: window }, ids: ids.to_vec() },
+            Entry::Vacant(_) => return Part { key, usual, cap, window, level: Level { n: 0, left: window }, ids: ids.to_vec() },
         };
         let set = &mut *entry;
         for id in ids {
@@ -284,7 +306,7 @@ impl Tally {
             let earlier: Vec<u64> = set.unsent.iter().copied().filter(|id| !send.contains(id)).take(CATCH_UP).collect();
             send.extend(earlier);
         }
-        Part { key, usual, cap, level: set.level(now), ids: send }
+        Part { key, usual, cap, window, level: set.level(now), ids: send }
     }
 
     pub fn sweep(&self) {
@@ -525,11 +547,12 @@ mod tests {
         // How far the counts went, whichever agent they went to.
         let name = format!("7:{user}");
         let usual = Arc::new(Usual { objects: format!("{name}:o"), denied: format!("{name}:d") });
-        let ask_of = |who: &str, ids: std::ops::Range<u64>| Ask {
+        let ask_as = |usual: &Arc<Usual>, who: &str, ids: std::ops::Range<u64>| Ask {
             usual: usual.clone(),
             max_objects: Some(20),
             ..ask(&format!("{user}-{who}"), ids)
         };
+        let ask_of = |who: &str, ids: std::ops::Range<u64>| ask_as(&usual, who, ids);
         for (t, who, ids) in [(&a, "x", 0..1), (&b, "x", 0..4), (&a, "x", 2..5), (&a, "y", 0..2), (&b, "z", 0..90), (&a, "z", 0..90)] {
             count(t, shared, &ask_of(who, ids)).await;
         }
@@ -546,6 +569,16 @@ mod tests {
         let reached = [("1", 3), ("2", 3), ("3", 2), ("4", 2), ("5", 2), ("6", 1), ("8", 1), ("10", 1), ("12", 1), ("15", 1), ("20", 1), ("over", 1)];
         assert_eq!(marks("o").await, reached.map(|(mark, n)| (mark.to_string(), n)));
         eventually("no refusal noted", async || marks("d").await == [("1".to_string(), 1)]).await;
+
+        // After a change of settings, windows that began before it are left
+        // out, on every agent. Others count as usual.
+        let changed = Arc::new(Usual { objects: format!("{name}:changed"), denied: String::new() });
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        count(&b, shared, &ask_as(&changed, "y", 0..12)).await;
+        for (t, who, ids) in [(&a, "new", 0..1), (&a, "y", 0..90), (&b, "new", 0..3), (&b, "x", 0..9), (&a, "new", 0..4)] {
+            count(t, shared, &ask_as(&changed, who, ids)).await;
+        }
+        assert_eq!(marks("changed").await, [("1", 1), ("2", 1), ("3", 1), ("4", 1)].map(|(mark, n)| (mark.to_string(), n)));
 
         // The next window starts empty, also for an agent that knows the last.
         let user = format!("{user}-3");

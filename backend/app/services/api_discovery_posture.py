@@ -16,7 +16,7 @@ import json
 import logging
 import os
 import threading
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -33,7 +33,8 @@ logger = logging.getLogger(__name__)
 HTTP_METHODS = ("get", "post", "put", "patch", "delete", "head", "options", "trace")
 MAX_ENDPOINTS_TOTAL = 200_000
 MAX_PII_KEYS = 64
-MAX_ID_FIELDS = 32
+MAX_ID_FIELDS = 256
+ID_FIELDS_DAYS = 30
 HIGH_SENSITIVITY = {
     "card",
     "ssn",
@@ -84,21 +85,26 @@ def _int(value: Any) -> int:
         return 0
 
 
-def _add_id_fields(current: dict | None, items: Any) -> dict:
-    """Query fields that held identifiers. Agents report up to 20 different
-    values per field and count on from one report to the next."""
+def _add_id_fields(current: dict | None, items: Any, day: date) -> dict:
+    """Query fields that held identifiers, with the day of the last report.
+    Agents tell up to 20 different values of a field apart and count on from
+    one report to the next."""
     fields = dict(current or {})
+    known = len(fields)
     for item in items if isinstance(items, list) else []:
         if not isinstance(item, dict) or not item.get("name"):
             continue
         key = f"{str(item.get('when') or '')[:256]}|{str(item['name'])[:64]}"
         seen = fields.get(key) or {"n": 0, "values": 0}
         values = max(_int(seen.get("values")), _int(item.get("values")))
-        fields[key] = {"n": _int(seen.get("n")) + _int(item.get("n")), "values": values}
-    if len(fields) > MAX_ID_FIELDS:
-        # Scanners leave fields with one or two values behind.
-        best = sorted(fields, key=lambda k: (fields[k]["values"], fields[k]["n"]), reverse=True)
-        fields = {key: fields[key] for key in best[:MAX_ID_FIELDS]}
+        last = max(str(seen.get("last") or ""), day.isoformat())
+        fields[key] = {"n": _int(seen.get("n")) + _int(item.get("n")), "values": values, "last": last}
+    if len(fields) > known:
+        oldest = (day - timedelta(days=ID_FIELDS_DAYS)).isoformat()
+        # Scanners leave fields with one or two values behind. Among the others,
+        # a page that is new goes before one that is no longer used.
+        best = sorted(fields, key=lambda k: [fields[k][x] for x in ("values", "last", "n")], reverse=True)
+        fields = {key: fields[key] for key in best[:MAX_ID_FIELDS] if fields[key]["last"] >= oldest}
     return fields
 
 
@@ -185,7 +191,7 @@ def ingest_discovery_entry(db: Session, entry: dict) -> ApiEndpoint | None:
         cur["unauth"] = int(cur["unauth"]) + _int(item.get("unauth"))
         pii[key] = cur
     ep.pii = pii
-    ep.id_fields = _add_id_fields(ep.id_fields, entry.get("ids"))
+    ep.id_fields = _add_id_fields(ep.id_fields, entry.get("ids"), last.date())
     if ep.first_seen is None or first < ep.first_seen:
         ep.first_seen = first
     if ep.last_seen is None or last > ep.last_seen:

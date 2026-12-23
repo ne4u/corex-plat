@@ -190,6 +190,7 @@ def pages_with_ids(db: Session) -> LogicPages:
     listeners = {
         row.id for row in db.query(Listener).filter(Listener.enabled.is_(True)).all() if (row.mode or "http") == "http"
     }
+    oldest = (utcnow() - _SEEN_WITHIN).date().isoformat()
     # The same page on another host, backend or with another method is one page.
     found: dict[tuple, dict[str, Any]] = {}
     rows = db.query(ApiEndpoint).filter(
@@ -203,6 +204,8 @@ def pages_with_ids(db: Session) -> LogicPages:
         path, in_path = _rule_path(ep.path_template)
         uses = [("", "path", in_path, _answered(ep), _MIN_VALUES)] if in_path else []
         for key, seen in (ep.id_fields or {}).items():
+            if str(seen.get("last", "")) < oldest:
+                continue  # One script may serve many pages, and this one is gone.
             when, _, name = key.rpartition("|")
             uses.append((when, "param", name, int(seen.get("n", 0)), int(seen.get("values", 0))))
         for when, source, name, requests, values in uses:

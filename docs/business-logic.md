@@ -122,7 +122,9 @@ as it was used within the last 30 days. An ID can be:
 
 If one script serves several pages, as in `index.php?page=invoice&id=5012`, each page
 is listed on its own. coreX recognizes such scripts by fields such as `page`,
-`action` or `route`.
+`action` or `route`. For each script and method, it remembers up to 256 pages and
+fields. When there are more, those with the fewest different values go first, then
+those that have not been used for longest.
 
 Discovery stores the names of these fields and the words that pick the page, but not
 the IDs. It does not look for IDs in forms and JSON bodies. Not every page in the
@@ -210,7 +212,8 @@ with a limit that leaves room above it, about twice as high.
   stops counting there. If that was normal use, raise the limit first.
 - What was noted belongs to the settings that were saved. After a change to a limit,
   the time window, the path or anything else that decides what counts, it starts over.
-  Name, action, status code and ban make no difference.
+  Name, action, status code and ban make no difference. Time windows that were open
+  at the time of the change are left out.
 
 A suggestion shows what was usual, not what was legitimate. If someone was already
 collecting records in many windows, that is part of it. Compare it with

@@ -37,7 +37,7 @@ const MAX_PII_PER_ENDPOINT: usize = 32;
 const MAX_TRACKED_PREFIXES: usize = 4096;
 /// Query fields with identifiers: per endpoint, over all endpoints, per
 /// request, and how many different values are told apart.
-const MAX_ID_FIELDS: usize = 32;
+const MAX_ID_FIELDS: usize = 256;
 const MAX_TRACKED_FIELDS: usize = 4096;
 const MAX_REQUEST_FIELDS: usize = 8;
 const MAX_VALUES: usize = 20;
