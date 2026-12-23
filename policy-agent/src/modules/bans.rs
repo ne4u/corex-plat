@@ -176,7 +176,8 @@ impl BanTables {
 
     /// Remaining TTL for a string-key ban, if still active.
     pub fn remaining_key_secs(&self, key: &str) -> Option<u32> {
-        let deadline = self.keys.get(key)?;
+        // Copied: the entry it is read from must be let go before the removal.
+        let deadline = *self.keys.get(key)?;
         let secs = deadline
             .saturating_duration_since(Instant::now())
             .as_secs();
@@ -299,3 +300,22 @@ impl BanTables {
 // engine drops its shm ban zone on reload, so the agent re-pushes.
 // TODO(phase-2): track TTL remaining and emit ("ban-ip"|"ban-ja4", key,
 // ttl_secs) tuples for Server::push_control on agent reconnect.
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn asking_about_a_ban_that_is_about_to_end_does_not_hang() {
+        let (done, finished) = std::sync::mpsc::channel();
+        // On its own thread: this used to wait for a lock that it held itself.
+        std::thread::spawn(move || {
+            let t = BanTables::default();
+            t.ban_key("rlb:login:203.0.113.7", Duration::from_millis(900));
+            let banned = t.is_banned_key("rlb:login:203.0.113.7");
+            done.send((banned, t.remaining_key_secs("rlb:login:203.0.113.7"))).unwrap();
+        });
+        let answer = finished.recv_timeout(Duration::from_secs(5));
+        assert_eq!(answer.expect("hangs in the last second of a ban"), (true, None));
+    }
+}

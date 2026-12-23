@@ -904,7 +904,9 @@ impl SharedState {
         // Bound memory under scan load: CLOCK-style eviction of one slot
         // instead of wiping the whole negative cache at the cap.
         if self.inner.trust_misses.len() >= TRUST_MISS_CACHE_MAX {
-            if let Some(evict) = self.inner.trust_misses.iter().next().map(|e| *e.key()) {
+            // A statement of its own, so that the iterator is gone by the removal.
+            let evict = self.inner.trust_misses.iter().next().map(|e| *e.key());
+            if let Some(evict) = evict {
                 self.inner.trust_misses.remove(&evict);
             }
         }
@@ -978,8 +980,10 @@ impl SharedState {
             _ => return true,
         };
         let deadline = Instant::now() + Duration::from_secs(ttl_secs);
-        match self.inner.control_sent.get(&key) {
-            Some(old) if *old > Instant::now() && deadline <= *old + Duration::from_secs(1) => {
+        // Copied: the entry must be let go before the insert.
+        let sent = self.inner.control_sent.get(&key).map(|old| *old);
+        match sent {
+            Some(old) if old > Instant::now() && deadline <= old + Duration::from_secs(1) => {
                 false
             }
             _ => {
@@ -2060,6 +2064,44 @@ mod tests {
             shutdown.load(Ordering::Relaxed),
             "dropping the final clone must stop generation tasks"
         );
+    }
+
+    #[tokio::test]
+    async fn a_longer_ban_is_pushed_to_the_engine_again() {
+        let mut cfg = StateStoreCfg { enabled: true, mode: "direct".into(), ..Default::default() };
+        (cfg.direct.host, cfg.direct.port) = ("127.0.0.1".into(), 1);
+        let pushed = Arc::new(AtomicU64::new(0));
+        let count = pushed.clone();
+        let hook = Arc::new(move |_: &StateEvent| _ = count.fetch_add(1, Ordering::Relaxed));
+        let state = SharedState::start(&cfg, Default::default(), Default::default(), hook).unwrap();
+        let (done, finished) = std::sync::mpsc::channel();
+        // On its own thread: this used to wait for a lock that it held itself.
+        std::thread::spawn(move || {
+            let ip = IpAddr::from([192, 0, 2, 1]);
+            for ttl_secs in [60, 60, 600] {
+                state.apply(StateEvent::BanIp { ip, ttl_secs });
+                state.apply(StateEvent::BanJa4 { fingerprint: "fp".into(), ttl_secs });
+            }
+            done.send(()).unwrap();
+        });
+        finished.recv_timeout(Duration::from_secs(5)).expect("applying a longer ban hangs");
+        assert_eq!(pushed.load(Ordering::Relaxed), 4);
+    }
+
+    #[tokio::test]
+    async fn more_untrusted_addresses_than_are_remembered_do_not_hang() {
+        let mut cfg = StateStoreCfg { enabled: true, mode: "direct".into(), ..Default::default() };
+        (cfg.direct.host, cfg.direct.port) = ("127.0.0.1".into(), 1);
+        let state = SharedState::start(&cfg, Default::default(), Default::default(), Arc::new(|_| {})).unwrap();
+        let (done, finished) = std::sync::mpsc::channel();
+        // On its own thread: this used to wait for a lock that it held itself.
+        std::thread::spawn(move || {
+            for n in 0..TRUST_MISS_CACHE_MAX as u32 + 100 {
+                state.cache_trust_miss(IpAddr::from(n.to_be_bytes()));
+            }
+            done.send(()).unwrap();
+        });
+        finished.recv_timeout(Duration::from_secs(20)).expect("a full table hangs");
     }
 
     #[tokio::test]
