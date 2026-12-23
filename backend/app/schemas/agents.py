@@ -80,7 +80,7 @@ class BindingSuggestion(BaseModel):
     mcp_server_id: int | None = None
     tool_glob: str | None = None
     requires_approval: bool = False
-    cost_units: int = 0
+    cost_units: int = Field(default=0, ge=0)
     description: str | None = None
     exists: bool = False
 

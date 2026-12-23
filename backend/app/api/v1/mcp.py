@@ -882,6 +882,8 @@ def update_identity(
             raise HTTPException(status_code=422, detail="Target team not found")
         held = []
     scopes = updates.pop("scopes", None)
+    if "subject" in updates and not updates["subject"]:
+        updates["subject"] = updates.get("name") or obj.name
     for k, v in updates.items():
         setattr(obj, k, v)
     _apply_governance_fields(db, user, obj, scopes if "scopes" in i_in.model_fields_set else held, held)

@@ -79,14 +79,19 @@ def _dt(value) -> str | None:
 
 
 def identity_record(identity: AgentIdentity) -> dict[str, Any]:
-    """Serialize an identity as ``corex_identity::IdentityRecord``."""
+    """Serialize an identity as ``corex_identity::IdentityRecord``.
+
+    A null where that has no ``Option`` makes the engines refuse the whole
+    bundle. A missing subject becomes the name, as on creation, and not "":
+    for a JWT identity that matches every login of its issuer.
+    """
     return {
         "id": identity.id,
         "team_id": identity.team_id,
         "name": identity.name,
         "description": identity.description,
-        "subject": identity.subject,
-        "kind": identity.kind,
+        "subject": identity.name if identity.subject is None else identity.subject,
+        "kind": identity.kind or "pat",
         "pat_hash": identity.pat_hash,
         "pat_prefix": identity.pat_prefix,
         "jwt_issuer": identity.jwt_issuer,
@@ -143,7 +148,7 @@ def binding_records(db: Session) -> list[dict[str, Any]]:
                 "resource_glob": b.resource_glob or None,
                 "prompt_glob": b.prompt_glob or None,
                 "requires_approval": bool(b.requires_approval),
-                "cost_units": int(b.cost_units or 0),
+                "cost_units": max(0, int(b.cost_units or 0)),
             }
         )
     return out

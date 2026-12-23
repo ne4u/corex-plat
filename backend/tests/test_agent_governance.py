@@ -173,6 +173,105 @@ def test_section_shape_matches_rust_fixture(db):
     assert section["bindings"][0]["methods"] == ["POST"]
 
 
+# Fields the engines read as `Option`: any other null makes them refuse the whole bundle.
+_OPTIONAL = {
+    "identities": {
+        "description", "pat_hash", "pat_prefix", "jwt_issuer", "jwt_audience", "jwt_jwks_url", "wba_signature_agent",
+        "wba_jwks", "expires_at", "idp_source", "idp_external_id", "idp_user_info",
+    },
+    "policies": {"team_id", "expression_ast"},
+    "bindings": {
+        "team_id", "backend_id", "path_pattern", "mcp_server", "tool_glob", "resource_glob", "prompt_glob",
+    },
+    "budgets": {"team_id", "identity_id", "scope", "usage_header", "usage_path"},
+    "teams": set(),
+    "scopes": {"team_id"},
+}
+
+
+def test_empty_columns_never_reach_the_engines_as_null(db):
+    from app.models.agent_governance import AgentBudget, AgentScope, ScopeBinding
+    from app.models.mcp import AgentIdentity, AgentPolicy
+    from app.services.agent_governance import build_governance_section
+    from app.services.mcp_config import build_config_bundle
+
+    team = _team(db)
+    _enable(db)
+    scope = AgentScope(team_id=team.id, name="billing:write")
+    db.add(scope)
+    db.flush()
+    rows = [
+        AgentIdentity(team_id=team.id, name="bot"),
+        ScopeBinding(scope_id=scope.id, target_kind="http"),
+        AgentBudget(slug="b", name="b", limit_value=10),
+        AgentPolicy(name="p", expression="true", applies_to="http"),
+    ]
+    db.add_all(rows)
+    db.commit()
+    for row in rows:
+        for col in row.__table__.columns:
+            if col.nullable and col.name not in ("enabled", "applies_to"):
+                setattr(row, col.name, None)
+    db.commit()
+
+    section = build_governance_section(db, "http")
+    section["identities"] += build_config_bundle(db)["identities"]
+    for key, optional in _OPTIONAL.items():
+        assert section[key], key
+        for record in section[key]:
+            assert {k for k, v in record.items() if v is None} <= optional, key
+    assert [i["subject"] for i in section["identities"]] == ["bot", "bot"]
+
+
+@pytest.mark.parametrize("empty", [None, ""])
+@pytest.mark.parametrize("kind", ["pat", "jwt"])
+def test_clearing_the_subject_falls_back_to_the_name(client, db, kind, empty):
+    """As on creation. For a JWT identity an empty subject would let every login of its issuer in."""
+    from app.services.mcp_config import build_config_bundle
+    from app.services.policy_agent import generate_bundle
+
+    team = _team(db)
+    body = {"team_id": team.id, "name": "bot", "kind": kind, "subject": "auth0|1", "jwt_issuer": "https://idp.example.com/"}
+    iid = client.post("/api/v1/mcp/identities", json=body).json()["id"]
+
+    def subjects():
+        db.expire_all()
+        agent = json.loads(generate_bundle(db))["governance"]["identities"]
+        return {i["subject"] for i in [*agent, *build_config_bundle(db)["identities"]]}
+
+    assert subjects() == {"auth0|1"}
+    # The UI sends null for an empty field.
+    r = client.put(f"/api/v1/mcp/identities/{iid}", json={**body, "subject": empty})
+    assert r.status_code == 200 and r.json()["subject"] == "bot"
+    assert subjects() == {"bot"}
+    r = client.put(f"/api/v1/mcp/identities/{iid}", json={"name": "renamed", "subject": empty})
+    assert r.json()["subject"] == "renamed" and subjects() == {"renamed"}
+    # Leaving the field out changes nothing.
+    assert client.put(f"/api/v1/mcp/identities/{iid}", json={"name": "bot"}).json()["subject"] == "renamed"
+
+
+def test_negative_cost_units_cannot_be_imported_or_reach_the_engines(client, db):
+    from app.models.agent_governance import AgentScope, ScopeBinding
+    from app.services.agent_governance import binding_records
+
+    from tests.factories import make_backend
+
+    backend = make_backend(db, name="api")
+    db.commit()
+    suggestion = {
+        "source": "openapi", "scope": "billing:read", "target_kind": "http", "backend_id": backend.id,
+        "methods": ["GET"], "path_pattern": "/v1", "cost_units": -1,
+    }
+    r = client.post("/api/v1/agents/bindings/import", json={"suggestions": [suggestion]})
+    assert r.status_code == 422, r.text
+    scope = AgentScope(name="billing:write")
+    db.add(scope)
+    db.flush()
+    db.add(ScopeBinding(scope_id=scope.id, target_kind="http", cost_units=-1))
+    db.commit()
+    assert [b["cost_units"] for b in binding_records(db)] == [0]
+
+
 def test_canonical_json_fixtures():
     cases = json.loads((FIXTURES / "hash_cases.json").read_text())["canonical"]
     for case in cases:
