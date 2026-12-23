@@ -51,7 +51,7 @@ use crate::modules::page;
 use crate::modules::rules::{PreparedAst, RuleCtx};
 use crate::modules::shown::{Look, Slot, Unseen};
 use crate::modules::state::hash_parts;
-use crate::modules::tally::{Ask, Count, Denied};
+use crate::modules::tally::{Ask, Count, Denied, Usual};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -236,6 +236,7 @@ struct Enumeration {
     window: Duration,
     max_objects: Option<usize>,
     denied: Option<Arc<Denied>>,
+    usual: Arc<Usual>,
 }
 
 /// Objects a user may ask for once a page has shown them.
@@ -417,6 +418,7 @@ impl LogicRule {
             window: e.window,
             max_objects: e.max_objects,
             denied: e.denied.clone(),
+            usual: e.usual.clone(),
             ids: self.objects(found.iter().map(|(_, id)| id.as_str()), limit + 1),
         })
     }
@@ -541,6 +543,7 @@ impl Enumeration {
             window: Duration::from_secs(cfg.window_seconds.min(86_400)),
             max_objects: (cfg.max_objects > 0).then(|| cfg.max_objects.min(MAX_LIMIT)),
             denied,
+            usual: Arc::new(Usual { objects: cfg.objects_usage.clone(), denied: cfg.denied_usage.clone() }),
         })
     }
 

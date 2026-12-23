@@ -52,6 +52,8 @@ const bl = vi.hoisted(() => ({
   createRule: vi.fn(async (_d: Record<string, unknown>) => ({ data: {} })),
   updateRule: vi.fn(async (_id: number, _d: Record<string, unknown>) => ({ data: {} })),
   removeRule: vi.fn(async (_id: number) => ({ data: {} })),
+  usage: vi.fn(),
+  pages: vi.fn(),
 }))
 
 vi.mock('../../services/api', () => ({
@@ -68,7 +70,18 @@ beforeEach(() => {
   bl.rules.mockResolvedValue({ data: [rule] })
   bl.events.mockResolvedValue({ data: [event] })
   bl.logins.mockResolvedValue({ data: [login] })
+  bl.pages.mockResolvedValue({ data: { discovery: 'all', pages: [] } })
+  bl.usage.mockResolvedValue({ data: { windows_needed: 100, since: null, objects: null, denied: null } })
 })
+
+const enumeration = {
+  ...rule, name: 'few invoices', rule_type: 'enumeration', claim: null, login_ids: [2], object_refs: [{ source: 'param', name: 'id' }],
+  window_seconds: 3600, max_objects: 100, max_denied: 20, denied_statuses: [404], denied_texts: [], warnings: [],
+}
+const page = {
+  listener_id: 3, hosts: ['shop.example'], path: '/index.php', conditions: [{ source: 'param', name: 'page', value: 'invoice' }],
+  object_ref: { source: 'param', name: 'id' }, requests: 1300, login_ids: [2], verified_tokens: false,
+}
 
 describe('BusinessLogic', () => {
   it('creates a rule that starts in log mode and reads the query or form', async () => {
@@ -101,6 +114,88 @@ describe('BusinessLogic', () => {
       action: 'log',
       listener_ids: [3],
       enabled: true,
+    })
+  })
+
+  it('suggests a limit from what is usual and fills it in', async () => {
+    const user = userEvent.setup()
+    bl.rules.mockResolvedValue({ data: [enumeration] })
+    bl.usage.mockResolvedValue({ data: {
+      windows_needed: 100, since: '2026-12-01',
+      objects: { windows: 1200, over: 3, usual: 7, suggested: 15 },
+      denied: { windows: 40, over: 0, usual: null, suggested: null },
+    } })
+    render(<BusinessLogic />)
+    await user.click((await screen.findAllByRole('button', { name: 'Edit' }))[0])
+    expect(await screen.findByText(/^99% of 1,200 time windows since.* stayed at 7 or below. Over the limit: 3.$/)).toBeInTheDocument()
+    expect(screen.getByText('Too early to suggest a limit: 40 of 100 time windows counted.')).toBeInTheDocument()
+    expect(bl.usage).toHaveBeenCalledWith(7)
+    await user.click(screen.getByRole('button', { name: 'Use 15' }))
+    expect(screen.getByLabelText('Different IDs allowed')).toHaveValue(15)
+    expect(screen.queryByRole('button', { name: 'Use 15' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(bl.updateRule).toHaveBeenCalled())
+    expect(bl.updateRule.mock.calls[0][1]).toMatchObject({ max_objects: 15, max_denied: 20 })
+  })
+
+  it('suggests no limit while many go over it, and asks only for rules that count', async () => {
+    const user = userEvent.setup()
+    bl.rules.mockResolvedValue({ data: [enumeration, { ...rule, id: 8 }] })
+    bl.usage.mockResolvedValue({ data: {
+      windows_needed: 100, since: '2026-12-01', objects: { windows: 200, over: 30, usual: null, suggested: null }, denied: null,
+    } })
+    render(<BusinessLogic />)
+    const edit = await screen.findAllByRole('button', { name: 'Edit' })
+    await user.click(edit[0])
+    expect(await screen.findByText(/^30 of 200 time windows since.* went over the limit/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Use/ })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    await user.click(edit[1])
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    await user.click(screen.getByRole('button', { name: 'Add rule' }))
+    expect(bl.usage).toHaveBeenCalledTimes(1)
+  })
+
+  it('turns a page from discovery into a rule in log mode', async () => {
+    const user = userEvent.setup()
+    bl.pages.mockResolvedValue({ data: { discovery: 'armor', pages: [page] } })
+    render(<BusinessLogic />)
+    expect(await screen.findByText(/looks only at API Armor traffic/)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Add rule for /index.php page=invoice id' }))
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(bl.createRule).toHaveBeenCalled())
+    expect(bl.createRule.mock.calls[0][0]).toMatchObject({
+      name: '/index.php page=invoice id', rule_type: 'enumeration', path: '/index.php', methods: [], action: 'log',
+      conditions: page.conditions, object_refs: [page.object_ref], listener_ids: [3], login_ids: [2], max_objects: 100,
+    })
+    // The list is asked for again: the page has a rule now.
+    await waitFor(() => expect(bl.pages).toHaveBeenCalledTimes(2))
+  })
+
+  it('counts by token where discovery saw only tokens', async () => {
+    const user = userEvent.setup()
+    bl.pages.mockResolvedValue({ data: { discovery: 'all', pages: [{ ...page, login_ids: [], verified_tokens: true }] } })
+    render(<BusinessLogic />)
+    await user.click(await screen.findByRole('button', { name: /^Add rule for/ }))
+    expect(screen.getByLabelText('Recognize users by')).toHaveValue('token')
+  })
+
+  it('fills in the login form of a known app', async () => {
+    const user = userEvent.setup()
+    render(<BusinessLogic />)
+    await user.click(await screen.findByRole('button', { name: 'Add login' }))
+    await user.selectOptions(screen.getByLabelText('App'), 'Symfony')
+    expect(screen.getByLabelText('Session cookie')).toHaveValue('PHPSESSID')
+    // Named after the installation, so there is nothing to fill in.
+    await user.selectOptions(screen.getByLabelText('App'), 'WordPress')
+    expect(screen.getByLabelText('Session cookie')).toHaveValue('')
+    expect(screen.getByText(/^Looks like wordpress_logged_in_/)).toBeInTheDocument()
+    await user.type(screen.getByLabelText('Session cookie'), 'wordpress_logged_in_ab12')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(bl.createLogin).toHaveBeenCalled())
+    expect(bl.createLogin.mock.calls[0][0]).toMatchObject({
+      name: 'WordPress', path: '/wp-login.php', username_field: 'log', session_cookie: 'wordpress_logged_in_ab12',
+      methods: ['POST'], success_statuses: [302, 303],
     })
   })
 

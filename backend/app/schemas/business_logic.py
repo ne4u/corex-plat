@@ -1,5 +1,5 @@
 import re
-from datetime import datetime
+from datetime import date, datetime
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -478,6 +478,52 @@ class LogicEventResponse(BaseModel):
     repeats: int = 0
 
 
+class LogicUsage(BaseModel):
+    """How far one of a rule's counts goes. ``windows``: how many time windows
+    of users were counted, ``over``: in how many the limit was passed.
+    ``usual``: 99 % of them stayed at or below this; ``suggested``: a limit
+    that leaves room above it. Both are None while there are too few windows,
+    or while more than 1 % pass the limit, which hides how far they would go."""
+
+    windows: int
+    over: int
+    usual: int | None = None
+    suggested: int | None = None
+
+
+class LogicRuleUsage(BaseModel):
+    """Usage in the last four weeks under the rule's present settings. A part
+    is None without that limit, or when Valkey does not answer."""
+
+    windows_needed: int
+    since: date | None = None
+    objects: LogicUsage | None = None
+    denied: LogicUsage | None = None
+
+
+class LogicPage(BaseModel):
+    """An endpoint that takes an identifier no rule looks at. ``login_ids``:
+    logins on its listener. ``verified_tokens``: whether API Armor has verified
+    a token there."""
+
+    listener_id: int
+    hosts: list[str] = Field(default_factory=list)
+    path: str
+    conditions: list[LogicCondition] = Field(default_factory=list)
+    object_ref: LogicObjectRef
+    requests: int
+    login_ids: list[int] = Field(default_factory=list)
+    verified_tokens: bool = False
+
+
+class LogicPages(BaseModel):
+    """``discovery``: which requests API discovery looks at. With ``off`` the
+    pages are those it saw before."""
+
+    discovery: Literal["off", "armor", "all"]
+    pages: list[LogicPage] = Field(default_factory=list)
+
+
 __all__ = [
     "LogicCondition",
     "LogicEventResponse",
@@ -485,8 +531,12 @@ __all__ = [
     "LogicLoginCreate",
     "LogicLoginResponse",
     "LogicObjectRef",
+    "LogicPage",
+    "LogicPages",
     "LogicRuleBase",
     "LogicRuleCreate",
     "LogicRuleResponse",
+    "LogicRuleUsage",
     "LogicRuleWarning",
+    "LogicUsage",
 ]

@@ -25,6 +25,7 @@ from ..core.config import get_settings
 from ..models.api_armor import AuthPolicy
 from ..models.business_logic import LogicEvent, LogicLogin, LogicRule
 from ..schemas.business_logic import LogicLoginBase, LogicRuleBase, LogicRuleWarning
+from .business_logic_advice import usage_names
 
 logger = logging.getLogger(__name__)
 
@@ -241,7 +242,8 @@ def bundle_section(db: Session) -> dict[str, Any]:
         data = rule.model_dump(exclude={"description", "exempt_expression"})
         # The agent's schema has no null strings.
         texts = {"claim": rule.claim or "", "denied_location": rule.denied_location or ""}
-        rules.append({**data, **texts, "id": row.id, "exempt_ast": row.exempt_ast})
+        usage = {f"{kind}_usage": name for kind, name in usage_names(rule, row.id).items()}
+        rules.append({**data, **texts, **usage, "id": row.id, "exempt_ast": row.exempt_ast})
 
     logins = []
     for row in db.query(LogicLogin).filter(LogicLogin.enabled.is_(True)).order_by(LogicLogin.id).all():

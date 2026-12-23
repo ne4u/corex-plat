@@ -322,6 +322,9 @@ families:
 - Application logins those rules rely on: `list_business_logic_logins`,
   `create_business_logic_login`, `update_business_logic_login` (replaces every
   field), `delete_business_logic_login`.
+- Advice: `list_business_logic_pages` (pages with an ID and no rule, from API
+  discovery), `get_business_logic_rule_usage` (how many IDs users usually ask
+  for under a limit, and a limit that would fit).
 - Hits: `list_business_logic_events`. Risk and security rules can use
   `bola.flagged`, `bola.distinct_objects` and `sequence.violated`.
 

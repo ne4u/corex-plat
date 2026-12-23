@@ -2605,6 +2605,25 @@
       "objectsHint": "Chaque identifiant différent de la requête compte une fois. Une requête qui n'en contient aucun n'est pas comptée.",
       "rolloutHint": "Laissez la règle sur Journaliser pendant au moins une semaine, fixez les limites au-dessus des besoins habituels de vos utilisateurs, puis passez à Bloquer."
     },
+    "usage": {
+      "usual": "99 % des {{windows}} fenêtres de temps depuis le {{since}} n'ont pas dépassé {{usual}}. Au-dessus de la limite : {{over}}.",
+      "few": "Trop tôt pour suggérer une limite : {{windows}} fenêtres de temps comptées sur {{needed}}.",
+      "over": "{{over}} des {{windows}} fenêtres de temps depuis le {{since}} ont dépassé la limite. S'il s'agissait d'un usage normal, augmentez la limite pour voir jusqu'où il va.",
+      "use": "Utiliser {{limit}}"
+    },
+    "pages": {
+      "title": "Pages sans règle",
+      "description": "Pages et appels d'API qui reçoivent un identifiant qu'aucune règle n'examine. Ils proviennent d'API Discovery, qui conserve les noms des champs, mais pas les identifiants. Ajoutez une règle pour ceux qui affichent les données d'un seul client.",
+      "id": "Identifiant",
+      "host": "Hôte et listener",
+      "requests": "Requêtes",
+      "addFor": "Ajouter une règle pour {{page}}",
+      "empty": "Rien trouvé pour l'instant. Une page apparaît après au moins 10 requêtes réussies avec 5 identifiants différents.",
+      "discovery": {
+        "off": "API Discovery est désactivé, coreX ne trouve donc aucune nouvelle page. Activez-le dans API Armor et réglez sa portée sur « All HTTP listeners ».",
+        "armor": "API Discovery n'examine que le trafic d'API Armor. Pour trouver des pages ailleurs, réglez sa portée sur « All HTTP listeners »."
+      }
+    },
     "shown": {
       "window": "Mémoriser un identifiant montré pendant",
       "windowHint": "Compté à partir de la dernière page qui a montré l'identifiant ou de la dernière requête qui l'a demandé. Choisissez au moins la durée pendant laquelle vos utilisateurs laissent une page ouverte.",
@@ -2617,9 +2636,13 @@
       "title": "Connexions",
       "description": "Les formulaires de connexion de votre application. coreX les observe pour savoir à quel utilisateur appartient un cookie de session ; les règles et les limites de débit peuvent ainsi suivre les utilisateurs dans les applications sans jeton.",
       "add": "Ajouter une connexion",
+      "app": "Application",
+      "appHint": "Remplit ce qui est habituel pour cette application. Comparez avec votre propre formulaire de connexion.",
+      "otherApp": "Autre application",
       "confirmDelete": "Supprimer la connexion {{name}} ?",
       "sessionCookie": "Cookie de session",
       "sessionCookieHint": "Le cookie qui porte la session, par exemple PHPSESSID.",
+      "cookieLike": "Ressemble à {{example}} dans cette application. Copiez le nom exact depuis les cookies de votre navigateur.",
       "lastSeen": "Dernière connexion réussie",
       "pathHint": "L'adresse à laquelle le formulaire de connexion est envoyé, sans la chaîne de requête.",
       "usernameField": "Champ du nom d'utilisateur",

@@ -2605,6 +2605,25 @@
       "objectsHint": "Ogni ID diverso nella richiesta conta una volta. Una richiesta che non ne contiene non viene contata.",
       "rolloutHint": "Lascia la regola su Registra per almeno una settimana, imposta i limiti al di sopra di ciò che serve normalmente ai tuoi utenti, poi passa a Blocca."
     },
+    "usage": {
+      "usual": "Il 99% di {{windows}} finestre temporali dal {{since}} non ha superato {{usual}}. Oltre il limite: {{over}}.",
+      "few": "È presto per suggerire un limite: contate {{windows}} finestre temporali su {{needed}}.",
+      "over": "{{over}} finestre temporali su {{windows}} dal {{since}} hanno superato il limite. Se era uso normale, alza il limite per vedere fin dove arriva.",
+      "use": "Usa {{limit}}"
+    },
+    "pages": {
+      "title": "Pagine senza regola",
+      "description": "Pagine e chiamate API che ricevono un ID che nessuna regola esamina. Provengono da API Discovery, che conserva i nomi dei campi ma non gli ID. Aggiungi una regola per quelle che mostrano i dati di un singolo cliente.",
+      "id": "ID",
+      "host": "Host e listener",
+      "requests": "Richieste",
+      "addFor": "Aggiungi regola per {{page}}",
+      "empty": "Ancora nessun risultato. Una pagina compare dopo almeno 10 richieste riuscite con 5 ID diversi.",
+      "discovery": {
+        "off": "API Discovery è disattivato, quindi coreX non trova nuove pagine. Attivalo in API Armor e imposta l'ambito su “All HTTP listeners”.",
+        "armor": "API Discovery esamina solo il traffico di API Armor. Per trovare pagine altrove, imposta l'ambito su “All HTTP listeners”."
+      }
+    },
     "shown": {
       "window": "Ricorda un ID mostrato per",
       "windowHint": "Si conta dall'ultima pagina che ha mostrato l'ID o dall'ultima richiesta che lo riguarda. Usa almeno il tempo per cui i tuoi utenti lasciano aperta una pagina.",
@@ -2617,9 +2636,13 @@
       "title": "Accessi",
       "description": "I moduli di accesso della tua app. coreX li osserva per sapere a quale utente appartiene un cookie di sessione, così regole e limiti di frequenza possono seguire gli utenti anche nelle app senza token.",
       "add": "Aggiungi accesso",
+      "app": "Applicazione",
+      "appHint": "Inserisce i valori abituali di questa applicazione. Confrontali con il tuo modulo di accesso.",
+      "otherApp": "Altra applicazione",
       "confirmDelete": "Eliminare l'accesso {{name}}?",
       "sessionCookie": "Cookie di sessione",
       "sessionCookieHint": "Il cookie che contiene la sessione, ad esempio PHPSESSID.",
+      "cookieLike": "In questa applicazione somiglia a {{example}}. Copia il nome esatto dai cookie del tuo browser.",
       "lastSeen": "Ultimo accesso riuscito",
       "pathHint": "L'indirizzo a cui viene inviato il modulo di accesso, senza la query string.",
       "usernameField": "Campo del nome utente",

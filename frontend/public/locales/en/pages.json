@@ -3023,7 +3023,7 @@
     },
     "discovery": {
       "title": "API Discovery",
-      "intro": "Path-templated inventory of the endpoints observed in live traffic. Request values are never stored; PII is recorded as class and location only. Enabling discovery adds a non-blocking async response tap per in-scope request to record upstream status classes.",
+      "intro": "Path-templated inventory of the endpoints observed in live traffic. Request values are not stored, except for words that pick a page, such as page=invoice; PII is recorded as class and location only. Enabling discovery adds a non-blocking async response tap per in-scope request to record upstream status classes.",
       "settings": "Collection settings",
       "enabled": "Enable API discovery",
       "scope": "Scope",
@@ -5146,6 +5146,25 @@
       "objectsHint": "Every different ID in the request counts once. A request without any of them is not counted.",
       "rolloutHint": "Keep the rule on Log for at least a week, set the limits above what your users normally need, then switch to Block."
     },
+    "usage": {
+      "usual": "99% of {{windows}} time windows since {{since}} stayed at {{usual}} or below. Over the limit: {{over}}.",
+      "few": "Too early to suggest a limit: {{windows}} of {{needed}} time windows counted.",
+      "over": "{{over}} of {{windows}} time windows since {{since}} went over the limit. If that was normal use, set the limit higher to see how far it goes.",
+      "use": "Use {{limit}}"
+    },
+    "pages": {
+      "title": "Pages without a rule",
+      "description": "Pages and API calls that take an ID but have no rule that looks at it. They come from API Discovery, which keeps the names of the fields but not the IDs. Add a rule for those that show one customer's data.",
+      "id": "ID",
+      "host": "Host and listener",
+      "requests": "Requests",
+      "addFor": "Add rule for {{page}}",
+      "empty": "Nothing found yet. A page shows up after at least 10 successful requests with 5 different IDs.",
+      "discovery": {
+        "off": "API Discovery is off, so coreX finds no new pages. Turn it on in API Armor and set its scope to “All HTTP listeners”.",
+        "armor": "API Discovery looks only at API Armor traffic. To find pages elsewhere, set its scope to “All HTTP listeners”."
+      }
+    },
     "shown": {
       "window": "Remember a shown ID for",
       "windowHint": "Counted from the last page that showed the ID, or the last request for it. Use at least the time that your users leave a page open.",
@@ -5158,9 +5177,13 @@
       "title": "Logins",
       "description": "Your app's own login forms. coreX watches them to learn which user a session cookie belongs to, so rules and rate limits can follow users in apps without tokens.",
       "add": "Add login",
+      "app": "App",
+      "appHint": "Fills in what is usual for this app. Compare it with your own login form.",
+      "otherApp": "Other app",
       "confirmDelete": "Delete login {{name}}?",
       "sessionCookie": "Session cookie",
       "sessionCookieHint": "The cookie that carries the session, for example PHPSESSID.",
+      "cookieLike": "Looks like {{example}} in this app. Copy the exact name from the cookies in your browser.",
       "lastSeen": "Last successful login",
       "pathHint": "The address the login form is sent to, without the query string.",
       "usernameField": "Username field",

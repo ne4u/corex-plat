@@ -219,6 +219,8 @@ class ApiEndpoint(Base):
     policy_ids = Column(JSON, nullable=False, default=list)
     on_failure = Column(JSON, nullable=False, default=list)
     pii = Column(JSON, nullable=False, default=dict)  # {"class|loc": {"n": n, "unauth": n}}
+    # Query fields with identifiers: {"page=invoice|id": {"n": n, "values": n, "last": "2026-12-01"}}
+    id_fields = Column(JSON, nullable=True, default=dict)
     state = Column(String, nullable=False, default="active")  # active | ignored
     first_seen = Column(DateTime, default=utcnow)
     last_seen = Column(DateTime, default=utcnow, index=True)
