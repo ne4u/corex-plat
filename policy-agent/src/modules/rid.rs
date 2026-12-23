@@ -9,10 +9,22 @@ use std::hash::{BuildHasher, BuildHasherDefault, Hash, Hasher};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use xngin_rs::Request;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Rid(u64, u64);
 
 impl Rid {
+    /// The id of this request, or of the one that this is the response to.
+    pub(crate) fn of(req: &Request) -> Option<Self> {
+        Self::new(req.get("request-id")?)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn numbered(connection: u64, sequence: u64) -> Self {
+        Self(connection, sequence)
+    }
+
     /// `None` for a request without an id. An id that is not two numbers is
     /// hashed.
     pub(crate) fn new(id: &str) -> Option<Self> {
@@ -138,12 +150,12 @@ where
 
     /// The value of `id`, or `v` if there is none. Either way it is
     /// remembered as long as a new one.
-    pub(crate) fn get_or_insert(&self, id: K, v: V) -> V {
+    pub(crate) fn get_or_insert(&self, id: K, v: impl FnOnce() -> V) -> V {
         let mut g = self.shard(id);
         if let Some(v) = g.new.get(&id) {
             return *v;
         }
-        let v = g.old.remove(&id).unwrap_or(v);
+        let v = g.old.remove(&id).unwrap_or_else(v);
         if g.new.len() >= self.cap {
             g.turn();
         }
@@ -231,8 +243,8 @@ mod tests {
             recent.insert(id(n), n);
             assert!(recent.len() <= 2 * cap);
         }
-        assert_eq!(recent.get_or_insert(id(9_999), 0), 9_999);
-        assert_eq!(recent.get_or_insert(id(1), 42), 42);
+        assert_eq!(recent.get_or_insert(id(9_999), || 0), 9_999);
+        assert_eq!(recent.get_or_insert(id(1), || 42), 42);
         assert!(recent.contains(id(1)) && !recent.contains(id(2)));
         assert_eq!((recent.remove(id(1)), recent.remove(id(1))), (Some(42), None));
     }
@@ -244,7 +256,7 @@ mod tests {
         recent.insert(Rid(1, 2), 'b');
         for _ in 0..5 {
             recent.sweep(Duration::ZERO);
-            assert_eq!(recent.get_or_insert(Rid(1, 1), 'x'), 'a');
+            assert_eq!(recent.get_or_insert(Rid(1, 1), || 'x'), 'a');
         }
         assert!(!recent.contains(Rid(1, 2)));
         recent.sweep(Duration::from_secs(60));

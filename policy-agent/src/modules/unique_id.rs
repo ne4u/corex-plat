@@ -19,11 +19,17 @@ use xngin_rs::{Request, Value};
 use super::rid::{Recent, Rid};
 
 /// Requests whose uid is remembered at least, so that their response gets
-/// the same. A response takes its request out ([`UniqueIds::forget`]).
+/// the same. That takes up to 100 MB, and lasts for 5 seconds at 100,000
+/// requests a second, if none is taken out before ([`UniqueIds::forget`]):
+/// the engine does not say whether a response will come here.
 const REMEMBERED: usize = 512 * 1024;
+/// The same for those that are [kept](UniqueIds::keep).
+const KEPT: usize = 64 * 1024;
 
 pub struct UniqueIds {
     recent: Recent<Rid, Mint>,
+    /// Apart, so that no other traffic can push them out.
+    kept: Recent<Rid, Mint>,
     /// `%rt` stand-in — monotonically increasing mint counter.
     counter: AtomicU64,
     pid: u64,
@@ -43,6 +49,7 @@ impl Default for UniqueIds {
     fn default() -> Self {
         Self {
             recent: Recent::new(REMEMBERED),
+            kept: Recent::new(KEPT),
             counter: AtomicU64::new(0),
             pid: std::process::id().into(),
         }
@@ -81,13 +88,21 @@ impl UniqueIds {
             count: self.counter.fetch_add(1, Ordering::Relaxed),
         };
         let mint = match Rid::new(rid) {
-            Some(rid) => self.recent.get_or_insert(rid, mint),
+            Some(rid) => self.recent.get_or_insert(rid, || self.kept.get(rid).unwrap_or(mint)),
             None => mint,
         };
         mint.text(self.pid)
     }
 
-    /// The request is over: its response was the last to ask for its uid.
+    /// Something waits for this request's response, which may take minutes:
+    /// keep its uid until then, however many other requests come.
+    pub fn keep(&self, req: &Request) {
+        if let Some((rid, mint)) = Rid::of(req).and_then(|rid| Some((rid, self.recent.get(rid)?))) {
+            self.kept.insert(rid, mint);
+        }
+    }
+
+    /// The request is over: nothing will ask for its uid any more.
     pub fn forget(&self, req: &Request) {
         self.forget_id(req.get("request-id").unwrap_or(""));
     }
@@ -95,6 +110,7 @@ impl UniqueIds {
     pub fn forget_id(&self, rid: &str) {
         if let Some(rid) = Rid::new(rid) {
             self.recent.remove(rid);
+            self.kept.remove(rid);
         }
     }
 
@@ -102,6 +118,21 @@ impl UniqueIds {
     /// tick calls this alongside the other table sweeps.
     pub fn sweep(&self, max_age: Duration) {
         self.recent.sweep(max_age);
+        self.kept.sweep(max_age);
+    }
+
+    /// As many other requests as it takes to push out all that is not kept.
+    #[cfg(test)]
+    pub(crate) fn flood(&self) {
+        let mint = Mint { ip: None, port: 0, at: 0, count: 0 };
+        for n in 0..5 * REMEMBERED / 2 {
+            self.recent.insert(Rid::numbered(u64::MAX, n as u64), mint);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.recent.len() + self.kept.len()
     }
 }
 
@@ -212,6 +243,19 @@ mod tests {
         uids.forget(&req("12-345"));
         assert_eq!(uids.recent.len(), 0);
         assert_ne!(uids.for_request(&req("12-345")), first);
+    }
+
+    #[test]
+    fn a_kept_uid_outlives_all_other_traffic() {
+        let uids = UniqueIds::default();
+        let (slow, other) = (req("7-1"), req("7-2"));
+        let (uid, lost) = (uids.for_request(&slow), uids.for_request(&other));
+        uids.keep(&slow);
+        uids.flood();
+        assert_eq!(uids.for_request(&slow), uid);
+        assert_ne!(uids.for_request(&other), lost);
+        uids.forget(&slow);
+        assert_ne!(uids.for_request(&slow), uid);
     }
 
     #[test]

@@ -54,13 +54,19 @@ CrowdSec polls, reloads and the 30-second sweep build their result on the
 side as well, and a governed response is released before its budget is
 settled.
 
+The events of a response have the same `unique_id` as those of its request. The
+agent remembers it for at least the last 524,288 allowed requests that have had
+no response yet, which is 5 seconds at 100,000 requests a second; a response
+that comes later gets an ID of its own. Logins and requests with an agent
+budget are remembered apart, so that other traffic does not push them out.
+
 These do hold up the request that needs them:
 
 - The WAF, also with `SecRuleEngine DetectionOnly`: its matches go into the
   access log with the verdict. `SecRuleEngine Off` costs nothing.
 - Strict `basic` and `advanced` rate limits: one Valkey call each, for at most
-  25ms, and up to 25ms more while the connection is being opened. Without an
-  answer by then the agent's own count decides.
+  25ms, also when the connection has to be opened first. Without an answer by
+  then the agent's own count decides, and at once while Valkey is away.
 - With shared state: logins and business-logic records that this agent does
   not have, for 10ms each (20ms for a login that has to be put back), and in
   the first moments after a start also beacon trust and tripped limits.

@@ -6,7 +6,7 @@
 //! Auth signature) → `Principal` → revocation → scope binding → agent
 //! policies (`applies_to` http|both) → approval → budget reservation, the
 //! last four through the shared `corex_identity::gate`. Budget lines are
-//! settled from the response (`settle`), keyed by `unique_id`.
+//! settled from the response (`settle`), found by the engine's request id.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -28,6 +28,7 @@ use corex_identity::{assertion, revocation, GovernanceConfig, Principal};
 
 use crate::config::PolicyBundle;
 use crate::modules::events::{Action as EvAction, EventLog};
+use crate::modules::rid::Rid;
 use crate::modules::rules::{PreparedAst, RuleCtx};
 use crate::modules::state::ValkeyClient;
 
@@ -203,7 +204,7 @@ pub struct GovRuntime {
     auth_cache: AuthCache,
     brute: BruteForceState,
     local_nonces: Mutex<HashMap<String, Instant>>,
-    inflight: DashMap<String, InFlight>,
+    inflight: DashMap<Rid, InFlight>,
 }
 
 impl Default for GovRuntime {
@@ -478,27 +479,25 @@ impl GovRuntime {
         }
     }
 
-    fn remember(&self, uid: &str, lines: Vec<Line>, who: RateWho) {
-        if uid.is_empty() {
-            return;
-        }
+    fn remember(&self, req: &Request, lines: Vec<Line>, who: RateWho) {
+        let Some(id) = Rid::of(req) else { return };
         if self.inflight.len() >= INFLIGHT_MAX {
             let now = Instant::now();
             self.inflight.retain(|_, f| now.duration_since(f.at) < INFLIGHT_TTL);
         }
-        self.inflight.insert(uid.to_string(), InFlight { lines, who, at: Instant::now() });
+        self.inflight.insert(id, InFlight { lines, who, at: Instant::now() });
     }
 
     /// Identity of a governed request seen on its response stream.
-    pub fn response_who(&self, uid: &str) -> RateWho {
-        self.inflight.get(uid).map(|f| f.who.clone()).unwrap_or_default()
+    pub fn response_who(&self, req: &Request) -> RateWho {
+        Rid::of(req).and_then(|id| self.inflight.get(&id).map(|f| f.who.clone())).unwrap_or_default()
     }
 
     /// Settle budget lines reserved for this request with the usage in
     /// the response headers / JSON body. The response does not wait for it:
     /// until it is done, the reservation counts.
-    pub fn settle(&self, valkey: Option<&Arc<ValkeyClient>>, req: &Request, uid: &str) {
-        let Some((_, f)) = self.inflight.remove(uid) else { return };
+    pub fn settle(&self, valkey: Option<&Arc<ValkeyClient>>, req: &Request) {
+        let Some((_, f)) = Rid::of(req).and_then(|id| self.inflight.remove(&id)) else { return };
         let Some(v) = valkey.filter(|_| !f.lines.is_empty()).cloned() else { return };
         let headers: HashMap<String, String> = f
             .lines
@@ -529,7 +528,6 @@ impl GovRuntime {
         events: &EventLog,
         req: &Request,
         listener: Option<i64>,
-        uid: &str,
     ) -> Stage {
         let cfg = &bundle.governance;
         let backend_id = crate::modules::armor::request_backend_id(req);
@@ -682,7 +680,8 @@ impl GovRuntime {
                 let needs_settle = pr.lines.iter().any(|l| l.metric != "requests");
                 if needs_settle || compiled.response_needs_who {
                     let lines = if needs_settle { pr.lines.clone() } else { Vec::new() };
-                    self.remember(uid, lines, RateWho::of(&p));
+                    self.remember(req, lines, RateWho::of(&p));
+                    events.uids.keep(req);
                 }
                 let vars = principal_vars(Some(&p), &decision, &scope_name, &apr);
                 Stage::Pass(Box::new(Passed { principal: Some(p), fields, vars, set_headers, skip_ratelimit }))
@@ -756,7 +755,7 @@ mod tests {
         let lists = crate::modules::lists::Lists::load(b);
         let geoip = crate::modules::geoip::GeoIp::load(&b.geoip_dbs);
         let events = EventLog::open(None);
-        gov.stage(b, &compiled, valkey, &jwks, &lists, &geoip, None, &events, req, None, "uid1").await
+        gov.stage(b, &compiled, valkey, &jwks, &lists, &geoip, None, &events, req, None).await
     }
 
     fn pat_identity() -> (String, Value) {

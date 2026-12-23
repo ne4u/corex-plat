@@ -23,7 +23,7 @@ use redis::{
 };
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use tokio::sync::{watch, Mutex as AsyncMutex, Notify, Semaphore};
+use tokio::sync::{watch, Mutex as AsyncMutex, Notify, OwnedMutexGuard, Semaphore};
 use tracing::{debug, info, warn};
 
 use crate::config::{DirectStateStoreCfg, RateAlgorithm, StateStoreCfg};
@@ -298,7 +298,8 @@ enum Topology {
 pub struct ValkeyClient {
     topology: Topology,
     conn: ArcSwapOption<MultiplexedConnection>,
-    connect_lock: AsyncMutex<()>,
+    /// Held by whoever opens the connection, for as long as that takes.
+    connect_lock: Arc<AsyncMutex<()>>,
     connect_timeout: Duration,
     command_timeout: Duration,
     epoch: Instant,
@@ -404,7 +405,7 @@ impl ValkeyClient {
         Self {
             topology,
             conn: ArcSwapOption::empty(),
-            connect_lock: AsyncMutex::new(()),
+            connect_lock: Arc::default(),
             connect_timeout,
             command_timeout,
             epoch: Instant::now(),
@@ -442,20 +443,29 @@ impl ValkeyClient {
         self.conn.load().as_deref().cloned()
     }
 
-    async fn connect(&self) -> RedisResult<MultiplexedConnection> {
-        match self.open_connection() {
-            Some(conn) => Ok(conn),
-            // Boxed: requests that find it open should not carry the state of
-            // opening one.
-            None => Box::pin(self.open()).await,
+    /// Open the connection, unless another caller has while this one waited
+    /// for the lock, or has just found that it cannot be opened.
+    async fn open(&self, _alone: OwnedMutexGuard<()>) -> Option<MultiplexedConnection> {
+        if let Some(conn) = self.open_connection() {
+            return Some(conn);
+        }
+        if self.circuit_open() {
+            return None;
+        }
+        match self.dial().await {
+            Ok(conn) => {
+                self.conn.store(Some(Arc::new(conn.clone())));
+                self.mark_success();
+                Some(conn)
+            }
+            Err(e) => {
+                self.mark_failure(e);
+                None
+            }
         }
     }
 
-    async fn open(&self) -> RedisResult<MultiplexedConnection> {
-        let _guard = self.connect_lock.lock().await;
-        if let Some(conn) = self.open_connection() {
-            return Ok(conn);
-        }
+    async fn dial(&self) -> RedisResult<MultiplexedConnection> {
         // Sentinel master discovery itself performs network IO. Bound it
         // by the same connect timeout so a Sentinel partition cannot turn
         // every strict request into an unbounded wait.
@@ -468,12 +478,7 @@ impl ValkeyClient {
         let cfg = AsyncConnectionConfig::new()
             .set_connection_timeout(Some(self.connect_timeout))
             .set_response_timeout(Some(self.command_timeout));
-        let conn = client
-            .get_multiplexed_async_connection_with_config(&cfg)
-            .await?;
-        self.conn.store(Some(Arc::new(conn.clone())));
-        self.mark_success();
-        Ok(conn)
+        client.get_multiplexed_async_connection_with_config(&cfg).await
     }
 
     fn reset_connection(&self) {
@@ -518,13 +523,13 @@ impl ValkeyClient {
         if self.circuit_open() {
             return None;
         }
-        match self.connect().await {
-            Ok(c) => Some(c),
-            Err(e) => {
-                self.mark_failure(e);
-                None
-            }
+        if let Some(conn) = self.open_connection() {
+            return Some(conn);
         }
+        // Boxed: requests that find it open should not carry the state of
+        // opening one.
+        let open = async { self.open(self.connect_lock.clone().lock_owned().await).await };
+        Box::pin(open).await
     }
 
     /// The open connection, or None at once. For callers with a few
@@ -535,19 +540,24 @@ impl ValkeyClient {
             return None;
         }
         let open = self.open_connection();
-        if open.is_none() && self.connect_lock.try_lock().is_ok() {
-            let client = self.clone();
-            tokio::spawn(async move { client.connection().await.is_some() });
+        if open.is_none() {
+            if let Ok(alone) = self.connect_lock.clone().try_lock_owned() {
+                let client = self.clone();
+                tokio::spawn(async move { client.open(alone).await.is_some() });
+            }
         }
         open
     }
 
     /// Wait for the first connection. It is opened even if the caller gives
-    /// up waiting.
+    /// up waiting. Once an attempt has failed nobody waits any more, and
+    /// [`ready`](Self::ready) goes on trying.
     async fn opened(self: &Arc<Self>) {
-        if self.conn.load().is_none() && !self.circuit_open() {
-            let client = self.clone();
-            let _ = tokio::spawn(async move { client.connection().await.is_some() }).await;
+        let away = self.circuit_open_until.load(Ordering::Relaxed) != 0;
+        if self.conn.load().is_none() && !away {
+            self.ready();
+            // Free again once it is open, or cannot be opened.
+            drop(self.connect_lock.lock().await);
         }
     }
 
@@ -581,16 +591,7 @@ impl ValkeyClient {
     where
         T: redis::FromRedisValue,
     {
-        if self.circuit_open() {
-            return None;
-        }
-        let mut conn = match self.connect().await {
-            Ok(c) => c,
-            Err(e) => {
-                self.mark_failure(e);
-                return None;
-            }
-        };
+        let mut conn = self.connection().await?;
         let out = match tokio::time::timeout(self.command_timeout, cmds.query_async::<T>(&mut conn))
             .await
         {
@@ -661,16 +662,7 @@ impl ValkeyClient {
     where
         T: redis::FromRedisValue,
     {
-        if self.circuit_open() {
-            return None;
-        }
-        let mut conn = match self.connect().await {
-            Ok(c) => c,
-            Err(e) => {
-                self.mark_failure(e);
-                return None;
-            }
-        };
+        let mut conn = self.connection().await?;
         let mut invoke = script.prepare_invoke();
         for k in keys {
             invoke.key(k);
@@ -748,16 +740,7 @@ impl ValkeyClient {
     where
         T: redis::FromRedisValue,
     {
-        if self.circuit_open() {
-            return None;
-        }
-        let mut conn = match self.connect().await {
-            Ok(c) => c,
-            Err(e) => {
-                self.mark_failure(e);
-                return None;
-            }
-        };
+        let mut conn = self.connection().await?;
         let mut invoke = script.prepare_invoke();
         for a in args {
             invoke.arg(*a);
@@ -2037,8 +2020,10 @@ impl SharedState {
             args.extend([id, trip, event]);
             client.invoke_script(script, &keys, &args).await?
         } else {
+            let began = Instant::now();
             let _ = tokio::time::timeout(DECISION_BUDGET, client.opened()).await;
-            client.ask(DECISION_BUDGET, script, &keys, &args).await?
+            let left = DECISION_BUDGET.saturating_sub(began.elapsed());
+            client.ask(left, script, &keys, &args).await?
         };
         match reply[..] {
             [0, _] => Some(None),
@@ -2481,32 +2466,85 @@ mod tests {
         finished.recv_timeout(Duration::from_secs(20)).expect("a full table hangs");
     }
 
-    #[tokio::test]
-    async fn a_dead_valkey_does_not_hold_up_requests() {
-        // Accepts connections and never answers.
+    /// A server that completes the handshake of a connection after the given
+    /// time, or never, and answers nothing else. Counts its connections.
+    async fn mute_server(handshake: Option<Duration>, timeout_ms: u64) -> (StateStoreCfg, Arc<AtomicU64>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
+        let mut cfg = StateStoreCfg { enabled: true, mode: "direct".into(), ..Default::default() };
+        (cfg.direct.host, cfg.direct.port) = ("127.0.0.1".into(), listener.local_addr().unwrap().port());
+        (cfg.connect_timeout_ms, cfg.command_timeout_ms) = (timeout_ms, timeout_ms);
+        cfg.reconcile_interval_secs = 60;
+        let calls = Arc::new(AtomicU64::new(0));
+        let count = calls.clone();
         tokio::spawn(async move {
-            let mut open = Vec::new();
-            while let Ok((conn, _)) = listener.accept().await {
-                open.push(conn);
+            while let Ok((mut conn, _)) = listener.accept().await {
+                count.fetch_add(1, Ordering::Relaxed);
+                tokio::spawn(async move {
+                    let mut buf = [0; 4096];
+                    if let Some(delay) = handshake {
+                        let n = conn.read(&mut buf).await.unwrap_or(0);
+                        tokio::time::sleep(delay).await;
+                        let commands = buf[..n].split(|b| *b == b'\n').filter(|line| line.starts_with(b"*"));
+                        let _ = conn.write_all("+OK\r\n".repeat(commands.count()).as_bytes()).await;
+                    }
+                    while conn.read(&mut buf).await.is_ok_and(|n| n > 0) {}
+                });
             }
         });
-        let cfg = StateStoreCfg {
-            enabled: true,
-            mode: "direct".into(),
-            direct: DirectStateStoreCfg {
-                host: "127.0.0.1".into(),
-                port,
-                db: 0,
-                password: None,
-                username: None,
-            },
-            sentinel: None,
-            connect_timeout_ms: 400,
-            command_timeout_ms: 400,
-            reconcile_interval_secs: 60,
-        };
+        (cfg, calls)
+    }
+
+    #[tokio::test]
+    async fn one_attempt_at_a_time_reaches_for_a_valkey_that_is_away() {
+        let (cfg, calls) = mute_server(None, 100).await;
+        let client = ValkeyClient::from_state_cfg(&cfg).unwrap();
+        let waiting: Vec<_> = (0..200)
+            .map(|_| {
+                let client = client.clone();
+                tokio::spawn(async move { tokio::time::timeout(DECISION_BUDGET, client.opened()).await })
+            })
+            .collect();
+        for wait in waiting {
+            assert!(wait.await.unwrap().is_err(), "gives up");
+        }
+        // Their attempt goes on and fails, and none of them left another.
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        assert!(client.circuit_open());
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        // From then on nobody waits, also not for the next attempt.
+        tokio::time::sleep(Duration::from_millis(CIRCUIT_OPEN_MS)).await;
+        assert!(!client.circuit_open());
+        let began = Instant::now();
+        client.opened().await;
+        assert!(client.ready().is_none());
+        assert!(began.elapsed() < Duration::from_millis(100), "{:?}", began.elapsed());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
+    }
+
+    #[tokio::test]
+    async fn opening_the_connection_takes_from_the_same_budget() {
+        // On a busy machine it may not be open in time at first.
+        let mut took = Vec::new();
+        for _ in 0..20 {
+            let (cfg, _) = mute_server(Some(DECISION_BUDGET * 3 / 5), 400).await;
+            let state = SharedState::start(&cfg, Default::default(), Default::default(), Arc::new(|_| {})).unwrap();
+            let began = Instant::now();
+            let check = state.rate_check(Ns::Req, "r", "k", 60, 1, 1, RateAlgorithm::Sliding).await;
+            took.push((began.elapsed(), state.inner.client.conn.load().is_some()));
+            assert!(check.is_none());
+            // A budget of its own for the question makes it 8/5.
+            if took.last().is_some_and(|(took, opened)| *opened && *took < DECISION_BUDGET * 7 / 5) {
+                return;
+            }
+        }
+        panic!("{took:?}");
+    }
+
+    #[tokio::test]
+    async fn a_dead_valkey_does_not_hold_up_requests() {
+        let (cfg, _) = mute_server(None, 400).await;
         let state = SharedState::start(&cfg, Default::default(), Default::default(), Arc::new(|_| {})).unwrap();
         let ip = IpAddr::from([192, 0, 2, 1]);
         let began = Instant::now();

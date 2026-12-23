@@ -100,6 +100,7 @@ use crate::modules::geoip::GeoIp;
 use crate::modules::lists::Lists;
 use crate::modules::page_protect::{PageProtect, PageProtectState};
 use crate::modules::ratelimit::{Ns, RateDecision, RateLimiter};
+use crate::modules::rid::Rid;
 use crate::modules::risk::CompiledRisk;
 use crate::modules::rules::{src_ip, PreparedAst, RuleEngine, RuleHit, Rules};
 use crate::modules::state::{SharedState, StateEvent};
@@ -1143,9 +1144,9 @@ impl PolicyAgent {
     /// The response side of business logic: did the login or the step work,
     /// did the application refuse the object, and which session cookie does
     /// the user have now? Returns the sender's `login` rate-limit key.
-    async fn settle_logic(&self, rt: &RuntimeBundle, req: &Request, uid: &str) -> Option<String> {
+    async fn settle_logic(&self, rt: &RuntimeBundle, req: &Request) -> Option<String> {
         use crate::modules::params::{cookie_values, set_cookie};
-        let pending = self.logins.take(uid);
+        let pending = self.logins.take(Rid::of(req));
         if pending.is_none() && rt.logic.cookies().is_empty() {
             return None;
         }
@@ -1502,7 +1503,7 @@ impl PolicyAgent {
         let rt = self.snapshot();
         if req.msg == "http-response" {
             if req.async_mode && rt.discovery.on_response_early(req) {
-                self.settle_logic(&rt, req, &self.events.uids.for_request(req)).await;
+                self.settle_logic(&rt, req).await;
                 self.events.uids.forget(req);
                 return Some(Verdict::allow());
             }
@@ -1516,7 +1517,7 @@ impl PolicyAgent {
         let finalize = |mut v: Verdict| {
             let uid = self.events.uids.for_request(req);
             crate::modules::error_pages::apply(&rt.raw.error_pages, req, &mut v, &uid);
-            tag_edge(v, &uid)
+            self.answered(req, v, &uid)
         };
         if req.headers_truncated {
             self.events.record(
@@ -1627,11 +1628,11 @@ impl PolicyAgent {
             // Async response taps (`xngin_response async`) cannot block or
             // rewrite responses; skip CRS phases 3+4 replay and transforms.
             let v = if req.async_mode {
-                self.governance.settle(rt.valkey.as_ref(), req, &uid);
-                self.settle_logic(&rt, req, &uid).await;
+                self.governance.settle(rt.valkey.as_ref(), req);
+                self.settle_logic(&rt, req).await;
                 Verdict::allow()
             } else {
-                let mut v = Box::pin(self.handle_response(&rt, req, &uid)).await;
+                let mut v = Box::pin(self.handle_response(&rt, req)).await;
                 crate::modules::error_pages::apply(&rt.raw.error_pages, req, &mut v, &uid);
                 tag_edge(v, &uid)
             };
@@ -1656,13 +1657,13 @@ impl PolicyAgent {
             None
         };
         let mut armor = None;
-        let mut v = self.decide_request(&rt, req, &uid, &mut disc, &mut armor).await;
+        let mut v = self.decide_request(&rt, req, &mut disc, &mut armor).await;
         if let Some(data) = armor {
             rt.armor.learn(req, data, Self::listener_id(req));
         }
         if v.action != "allow" {
             // The application never sees it, so no response will settle it.
-            self.logins.take(&uid);
+            self.logins.take(Rid::of(req));
         }
         if let Some(rec) = disc.take() {
             use crate::modules::armor::discovery::Outcome;
@@ -1702,7 +1703,16 @@ impl PolicyAgent {
             v.res_body = None;
             v.body_stream = false;
         }
-        tag_edge(v, &uid)
+        self.answered(req, v, &uid)
+    }
+
+    /// The finished verdict on a request.
+    fn answered(&self, req: &Request, v: Verdict, uid: &str) -> Verdict {
+        if v.action != "allow" {
+            // The engine answers by itself, and opens no response stream.
+            self.events.uids.forget(req);
+        }
+        tag_edge(v, uid)
     }
 }
 
@@ -1744,7 +1754,6 @@ impl PolicyAgent {
         &self,
         rt: &RuntimeBundle,
         req: &Request,
-        uid: &str,
         disc: &mut Option<crate::modules::armor::discovery::DiscRecord>,
         armor: &mut Option<ArmorData>,
     ) -> Verdict {
@@ -1993,7 +2002,6 @@ impl PolicyAgent {
                 &self.events,
                 req,
                 listener,
-                uid,
             ));
             match stage.await {
                 Stage::Off => None,
@@ -2116,7 +2124,9 @@ impl PolicyAgent {
             let has_session =
                 || rt.logic.cookies().iter().any(|c| !crate::modules::params::cookie_values(req, c).is_empty());
             let learn = (!plan.attempts.is_empty() || has_session()).then(|| rt.logic.learn(&plan)).flatten();
-            self.logins.expect(uid, Pending { attempts: plan.attempts, proofs, asks, learn, user_key });
+            if self.logins.expect(Rid::of(req), Pending { attempts: plan.attempts, proofs, asks, learn, user_key }) {
+                self.events.uids.keep(req);
+            }
         }
 
         let risk_outcome = if rt.risk.enabled() {
@@ -2770,11 +2780,11 @@ impl PolicyAgent {
         }
     }
 
-    async fn handle_response(&self, rt: &RuntimeBundle, req: &Request, uid: &str) -> Verdict {
+    async fn handle_response(&self, rt: &RuntimeBundle, req: &Request) -> Verdict {
         let listener = Self::listener_id(req);
-        let mut resp_who = self.governance.response_who(uid);
-        resp_who.login = self.settle_logic(rt, req, uid).await;
-        self.governance.settle(rt.valkey.as_ref(), req, uid);
+        let mut resp_who = self.governance.response_who(req);
+        resp_who.login = self.settle_logic(rt, req).await;
+        self.governance.settle(rt.valkey.as_ref(), req);
 
         // Feed response_code rate-limit counters — http-after-response
         // sc-inc-gpc0(3) parity: count matching upstream statuses so
@@ -3314,6 +3324,10 @@ mod tests {
         /// What the application's pages say.
         page: &'static str,
         n: u64,
+        /// So many others send requests that each response comes late.
+        busy: bool,
+        /// Of the last request that was answered.
+        uid: String,
     }
 
     impl Browser<'_> {
@@ -3343,7 +3357,12 @@ mod tests {
 
         /// A request and the application's answer to it.
         async fn exchange(&mut self, req: Request, status: u64, headers: &[(&str, &str)], tap: bool) {
-            assert_eq!(self.agent.handle(&req).await.action, "allow");
+            let v = self.agent.handle(&req).await;
+            assert_eq!(v.action, "allow");
+            self.uid = v.vars.iter().find(|(k, _)| k == "unique_id").unwrap().1.to_string();
+            if self.busy {
+                self.agent.events.uids.flood();
+            }
             let mut resp = Request { msg: "http-response".into(), async_mode: tap, ..Default::default() };
             for f in ["method", "uri", "request-id", "src-ip", "vars"] {
                 resp.fields.insert(f.into(), req.fields[f].clone());
@@ -3378,7 +3397,25 @@ mod tests {
     }
 
     fn browser(agent: &PolicyAgent) -> Browser<'_> {
-        Browser { agent, cookie: None, page: "", n: 0 }
+        Browser { agent, cookie: None, page: "", n: 0, busy: false, uid: String::new() }
+    }
+
+    #[tokio::test]
+    async fn a_login_counts_however_late_its_response_comes() {
+        for tap in [false, true] {
+            let path = std::env::temp_dir().join(format!("pa-late-{}.log", rand::random::<u64>()));
+            let bundle = login_bundle(json!([own_records("block")]), json!({}));
+            let agent = PolicyAgent::new(bundle, path.to_str()).unwrap();
+            let mut b = browser(&agent);
+            b.busy = true;
+            let req = b.request("POST", "/login.php", "user=alice&password=x");
+            b.exchange(req, 302, &[("location", "/home.php"), ("set-cookie", "PHPSESSID=s1")], tap).await;
+            let events = logic_events(&path, 1).await;
+            assert_eq!(events[0]["reason"], "login_ok");
+            assert_eq!(events[0]["unique_id"], b.uid, "the event of the response joins its request");
+            assert_eq!(b.get("/customer.php?name=alice").await, "allow");
+            assert_eq!(b.get("/customer.php?name=bob").await, "deny");
+        }
     }
 
     #[tokio::test]
@@ -4526,6 +4563,72 @@ mod tests {
 
         let v = agent.handle(&governed_request("mcp_00ffee11.wrong", "/v1/x")).await;
         assert_eq!(v.status, Some(401));
+    }
+
+    #[tokio::test]
+    async fn a_governed_response_finds_its_request_however_late_it_comes() {
+        let (mut bundle, token) = governed_bundle();
+        bundle.security_rules.clear();
+        bundle.rate_limits = vec![RateLimitCfg {
+            enabled: true,
+            name: "errors".into(),
+            limit_type: crate::config::LimitType::ResponseCode,
+            rate_key: "principal".into(),
+            match_status_code: Some(500),
+            events: 1,
+            window_secs: 60,
+            action: "block".into(),
+            ..Default::default()
+        }];
+        let agent = PolicyAgent::new(bundle, None).unwrap();
+        let request = |id: &str| {
+            let mut req = governed_request(&token, "/v1/invoices");
+            req.fields.insert("request-id".into(), Value::Str(id.to_string().into()));
+            req
+        };
+        for id in ["4-1", "4-2"] {
+            let req = request(id);
+            assert_eq!(agent.handle(&req).await.action, "allow", "{id}");
+            agent.events.uids.flood();
+            let mut resp = http_response(500);
+            for f in ["request-id", "vars", "src-ip"] {
+                resp.fields.insert(f.into(), req.fields[f].clone());
+            }
+            assert_eq!(agent.governance.stats_json()["inflight"], 1);
+            agent.handle(&resp).await;
+            assert_eq!(agent.governance.stats_json()["inflight"], 0, "settled");
+        }
+        // Both errors count for this principal.
+        assert_eq!(agent.handle(&request("4-3")).await.status, Some(429));
+    }
+
+    #[tokio::test]
+    async fn only_requests_that_may_get_a_response_are_remembered() {
+        let bundle: PolicyBundle = serde_json::from_value(json!({
+            "security_rules": [{"name": "no", "enabled": true, "action": "block",
+                "expression_ast": {"type": "compare", "field": "http.request.uri.path", "op": "=", "value": "/no"}}]
+        }))
+        .unwrap();
+        let agent = PolicyAgent::new(bundle, None).unwrap();
+        let request = |id: &str, uri: &str| {
+            let mut req = http_request();
+            req.fields.insert("request-id".into(), Value::Str(id.to_string().into()));
+            req.fields.insert("uri".into(), Value::Str(uri.to_string().into()));
+            req
+        };
+        assert_eq!(agent.handle(&request("5-1", "/no")).await.action, "deny");
+        assert_eq!(agent.events.uids.len(), 0);
+        let req = request("5-2", "/yes");
+        assert_eq!(agent.handle(&req).await.action, "allow");
+        assert_eq!(agent.events.uids.len(), 1);
+        let mut resp = http_response(200);
+        resp.fields.insert("request-id".into(), req.fields["request-id"].clone());
+        agent.handle(&resp).await;
+        assert_eq!(agent.events.uids.len(), 0);
+        // Refused before its body is there.
+        agent.bans.ban_ip("192.0.2.1".parse().unwrap(), Duration::from_secs(60));
+        assert_eq!(agent.early_verdict(&request("5-3", "/yes")).await.unwrap().action, "deny");
+        assert_eq!(agent.events.uids.len(), 0);
     }
 
     #[tokio::test]
