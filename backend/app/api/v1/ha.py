@@ -104,16 +104,17 @@ def apply_ha_config(
             config = write_config(db, created_by=getattr(user, "username", None), written=written)
             # write_config already pushed to all instances; collect results
             swarm = getattr(_ha.settings, "SWARM_MODE", False)
-            if not swarm:
-                node_sync.send_files(db)
-            push_results = _ha.push_config_to_all_instances(db, config)
-            if push_results and all(r.get("rejected") for r in push_results.values()):
+            # A node without the files must not get the config.
+            failed = written.get("files_failed", {}) if swarm else node_sync.send_files(db)
+            push_results = _ha.push_config_to_all_instances(db, config, failed)
+            results = [r for name, r in push_results.items() if name not in failed]
+            if results and all(r.get("rejected") for r in results):
                 undo_apply(db, before, written)
             elif not swarm:
                 # The policy bundle, for the nodes that took the config.
-                for name, error in node_sync.sync_nodes(db, in_apply=True).items():
-                    if push_results.get(name, {}).get("status") == "ok":
-                        push_results[name] = {"status": "error", "message": error}
+                skip = {name for name, r in push_results.items() if r.get("status") != "ok"}
+                for name, error in node_sync.sync_nodes(db, in_apply=True, skip=skip).items():
+                    push_results[name] = {"status": "error", "message": error}
         return HaApplyResponse(
             status="ok",
             results=push_results,

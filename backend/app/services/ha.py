@@ -283,17 +283,23 @@ def write_keepalived_configs(db: Session | None = None) -> None:
 def push_config_to_all_instances(
     db: Session | None,
     config_text: str,
+    failed: dict[str, str] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Push generated HAProxy config to every instance via its Data Plane API.
 
     Returns a dict mapping instance name → push result dict.
     When HA is disabled, pushes to the single default instance (preserving
     the original ``dataplane.push_config(config)`` behavior).
+    Instances in ``failed`` (name → error) did not get the files the config
+    refers to: they keep their old config, and the result has the error.
     """
     instances = get_haproxy_instances(db)
     results: dict[str, dict[str, Any]] = {}
 
     for inst in instances:
+        if failed and inst.name in failed:
+            results[inst.name] = {"status": "error", "message": failed[inst.name]}
+            continue
         try:
             result = dataplane.push_config(
                 config_text,
@@ -311,11 +317,16 @@ def push_config_to_all_instances(
 def push_bundle_to_all_instances(
     db: Session | None,
     bundle_text: str,
+    failed: dict[str, str] | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """Push the policy-agent bundle to every instance's receiver."""
+    """Push the policy-agent bundle to every instance's receiver, but not to
+    those in ``failed`` (name → error)."""
     instances = get_haproxy_instances(db)
     results: dict[str, dict[str, Any]] = {}
     for inst in instances:
+        if failed and inst.name in failed:
+            results[inst.name] = {"status": "error", "message": failed[inst.name]}
+            continue
         try:
             results[inst.name] = dataplane.push_bundle(
                 bundle_text,

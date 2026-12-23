@@ -4561,12 +4561,12 @@ def write_config(
             from . import node_sync
 
             # First what the two refer to.
-            node_sync.send_files(db)
-            written["nodes"] = ha_service.push_config_to_all_instances(db, config_text)
+            failed = written["files_failed"] = node_sync.send_files(db)
+            written["nodes"] = ha_service.push_config_to_all_instances(db, config_text, failed)
             for name, res in written["nodes"].items():
                 if res.get("status") == "error":
                     logger.warning("config push to %s failed: %s", name, res.get("message"))
-            for name, res in ha_service.push_bundle_to_all_instances(db, bundle_text).items():
+            for name, res in ha_service.push_bundle_to_all_instances(db, bundle_text, failed).items():
                 if res.get("status") == "error":
                     logger.warning("bundle push to %s failed: %s", name, res.get("message"))
 
@@ -4782,7 +4782,10 @@ def reload_angie(*, reload_agent: bool = True) -> dict[str, Any]:
     if reload_agent and result["status"] == "ok" and not getattr(settings, "SWARM_MODE", False):
         from . import node_sync
 
-        node_sync.request_reload()
+        try:
+            node_sync.request_reload()
+        except Exception:
+            logger.exception("Could not ask the other nodes to reload")
     return result
 
 

@@ -72,6 +72,8 @@ _KEPT_SETTINGS = (
     "config_applied_generation",
     "last_applied_at",
     "max_snapshots",
+    "node_reload_done",
+    "node_reload_wanted",
     "policy_agent_bundle_version",
 )
 

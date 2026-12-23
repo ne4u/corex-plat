@@ -11,13 +11,17 @@ has no TLS. Nodes need CERT_DIR on shared storage.
 """
 
 import hashlib
+import json
 import logging
 import os
+import re
 import socket
 import threading
 import time
 import uuid
+from collections.abc import Collection
 from contextlib import nullcontext
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlsplit
@@ -30,6 +34,7 @@ from ..core.config import get_settings
 from ..core.database import SessionLocal
 from . import dataplane
 from . import ha as ha_service
+from .settings import get_setting, set_setting
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -38,6 +43,14 @@ INTERVAL_SECONDS = 30
 # A config that a node rejected is not sent again before this, unless it or
 # another file changes: every try costs a config test.
 RETRY_REJECTED_SECONDS = 600
+# What the receiver takes next to the config (its SYNC_FILES).
+SYNC_FILES = re.compile(r"[\w-][\w.-]*\.mmdb|page-protect-beacon\.js")
+
+# Settings: when Angie was last reloaded here without a new config, and up to
+# which of these reloads each node has done them (JSON). Any API worker can
+# reload, and the job runs in only one.
+RELOAD_WANTED = "node_reload_wanted"
+RELOAD_DONE = "node_reload_done"
 
 _stop = threading.Event()
 _wake = threading.Event()
@@ -46,8 +59,7 @@ _thread: threading.Thread | None = None
 # Of the background job and the Applies in this process, by node name.
 _rejected: dict[str, tuple[str, float, dict[str, Any]]] = {}
 _reported: dict[str, str | None] = {}
-_reloads_wanted = 0
-_reloads_done: dict[str, int] = {}
+_not_sent: set[Path] = set()  # logged already
 
 _hashes: dict[str, tuple[tuple[int, int, int], str]] = {}
 
@@ -64,25 +76,23 @@ def active(db: Session) -> bool:
     return dataplane._enabled() and (_swarm() or ha_service.is_ha_enabled(db))
 
 
-def _nodes(db: Session) -> list[ha_service.HaproxyInstance]:
-    """The configured nodes. In Swarm one name can stand for all replicas."""
-    nodes = []
-    for inst in ha_service.get_haproxy_instances(db):
-        url = urlsplit(inst.url)
-        addresses: set[str] = set()
-        if _swarm() and url.scheme == "http" and url.hostname:
-            try:
-                found = socket.getaddrinfo(url.hostname, url.port or 80, socket.AF_INET, socket.SOCK_STREAM)
-                addresses = {str(info[4][0]) for info in found}
-            except OSError:
-                pass  # the request says what is wrong
-        if len(addresses) < 2:
-            nodes.append(inst)
-            continue
-        for ip in sorted(addresses):
-            nodes.append(ha_service.HaproxyInstance(
-                f"{inst.name} ({ip})", f"http://{ip}:{url.port or 80}", inst.user, inst.password))
-    return nodes
+def _replicas(inst: ha_service.HaproxyInstance) -> list[ha_service.HaproxyInstance]:
+    """The nodes behind a configured one: in Swarm a name can stand for all
+    replicas."""
+    url = urlsplit(inst.url)
+    addresses: set[str] = set()
+    if _swarm() and url.scheme == "http" and url.hostname:
+        try:
+            found = socket.getaddrinfo(url.hostname, url.port or 80, socket.AF_INET, socket.SOCK_STREAM)
+            addresses = {str(info[4][0]) for info in found}
+        except OSError:
+            pass  # the request says what is wrong
+    if len(addresses) < 2:
+        return [inst]
+    return [
+        ha_service.HaproxyInstance(f"{inst.name} ({ip})", f"http://{ip}:{url.port or 80}", inst.user, inst.password)
+        for ip in sorted(addresses)
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -131,8 +141,13 @@ def _local_files() -> dict[str, Path]:
         settings.PAGE_PROTECT_BEACON_JS_PATH,
     ):
         path = Path(os.path.abspath(file))
-        if path.is_relative_to(_data_dir()) and path.is_file() and path.stat().st_size:
-            files[path.relative_to(_data_dir()).as_posix()] = path
+        if not path.is_file() or not path.stat().st_size:
+            continue
+        if path.parent == _data_dir() and SYNC_FILES.fullmatch(path.name):
+            files[path.name] = path
+        elif path not in _not_sent:
+            _not_sent.add(path)
+            logger.warning("%s is not sent to other nodes: only files directly in %s are", path, _data_dir())
     return files
 
 
@@ -218,10 +233,9 @@ def _send_config(node: ha_service.HaproxyInstance, state: dict[str, Any], retry:
     return reloaded
 
 
-def _sync_node(node: ha_service.HaproxyInstance, *, in_apply: bool) -> None:
+def _sync_node(node: ha_service.HaproxyInstance, *, in_apply: bool, reload: bool) -> None:
     from .angie import apply_locked
 
-    wanted = _reloads_wanted
     with _client(node) as client:
         state = _node_state(client)
         if state.get("shared"):
@@ -230,16 +244,16 @@ def _sync_node(node: ha_service.HaproxyInstance, *, in_apply: bool) -> None:
         # Files that an Apply is still trying out may go back.
         with nullcontext() if in_apply else apply_locked():
             reloaded = _send_config(node, state, retry=in_apply or bool(sent))
-        if not reloaded and _reloads_done.get(node.name, 0) < wanted:
+            # After it: until now the node's policy could refer to them. And
+            # before the next Apply, which can drop files that this one needs.
+            here = _local_files()
+            for name in extra:
+                if name not in here:
+                    _checked(client.delete(f"/files/{quote(name)}"), f"could not delete {name}")
+        if reload and not reloaded:
             result = dataplane.reload_remote(node.url, node.user, node.password)
             if result.get("status") == "error":
                 raise NodeError(result["message"])
-        _reloads_done[node.name] = wanted
-        # Last: until now the node's policy could refer to them.
-        here = _local_files()
-        for name in extra:
-            if name not in here:
-                _checked(client.delete(f"/files/{quote(name)}"), f"could not delete {name}")
 
 
 # ---------------------------------------------------------------------------
@@ -264,33 +278,48 @@ def _each(nodes: list[ha_service.HaproxyInstance], work) -> dict[str, str]:
     return errors
 
 
-def sync_nodes(db: Session, *, in_apply: bool = False) -> dict[str, str]:
-    """Bring all nodes to what is applied here. Returns the errors by node name.
-    `in_apply`: the caller holds `apply_locked`."""
+def sync_nodes(db: Session, *, in_apply: bool = False, skip: Collection[str] = ()) -> dict[str, str]:
+    """Bring all nodes, but not those in `skip`, to what is applied here.
+    Returns the errors by node name. `in_apply`: the caller holds
+    `apply_locked`."""
     if not active(db):
         return {}
-    nodes = _nodes(db)
+    nodes = [node for inst in ha_service.get_haproxy_instances(db) if inst.name not in skip
+             for node in _replicas(inst)]
+    # From before the nodes reload: a later request is for the next time.
+    wanted = get_setting(db, RELOAD_WANTED)
+    done = json.loads(get_setting(db, RELOAD_DONE) or "{}")
     if not in_apply:
         db.rollback()  # do not hold a transaction while files are sent
-    return _each(nodes, lambda node: _sync_node(node, in_apply=in_apply))
+    errors = _each(nodes, lambda node: _sync_node(
+        node, in_apply=in_apply, reload=bool(wanted) and done.get(node.name) != wanted))
+    now_done = done | {node.name: wanted for node in nodes if node.name not in errors}
+    if wanted and now_done != done:
+        set_setting(db, RELOAD_DONE, json.dumps(now_done))
+    return errors
 
 
 def send_files(db: Session) -> dict[str, str]:
-    """Only the files that config and bundle refer to, before these are sent."""
+    """Only the files that config and bundle refer to, before these are sent.
+    Returns the errors by the name of the configured instance."""
     def work(node: ha_service.HaproxyInstance) -> None:
         with _client(node) as client:
             state = _node_state(client)
             if not state.get("shared"):
                 _send_files(client, state["files"])
 
-    return _each(_nodes(db), work) if active(db) else {}
+    if not active(db):
+        return {}
+    failed = {inst.name: _each(_replicas(inst), work) for inst in ha_service.get_haproxy_instances(db)}
+    return {name: "; ".join(errors.values()) for name, errors in failed.items() if errors}
 
 
 def request_reload() -> None:
     """Angie was reloaded here without an Apply, for example for a new
     certificate: the other nodes need that too."""
-    global _reloads_wanted
-    _reloads_wanted += 1
+    with SessionLocal() as db:
+        if active(db):
+            set_setting(db, RELOAD_WANTED, datetime.now(UTC).isoformat())
     _wake.set()
 
 

@@ -364,6 +364,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             length = int(self.headers["Content-Length"])
+            if length < 0:
+                raise ValueError("invalid Content-Length")
             _receive(self.rfile, length, self.headers.get("X-Sha256", ""), path)
         except (TypeError, ValueError) as e:
             self._send(400, {"status": "error", "message": str(e)})
@@ -460,6 +462,10 @@ def main():
         _clean_up()
     except OSError as e:
         sys.stderr.write(f"receiver: clean-up failed: {e}\n")
+    if not (USER or PASSWORD):
+        sys.stderr.write(
+            "receiver: WARNING: REMOTE_NODE_API_USER and REMOTE_NODE_API_PASSWORD are not set. Anyone who "
+            "can reach this port can replace the configuration and the policy files.\n")
     host, _, port = LISTEN.rpartition(":")
     srv = ThreadingHTTPServer((host or "0.0.0.0", int(port)), Handler)
     sys.stderr.write(f"receiver: listening on {host or '0.0.0.0'}:{port}\n")

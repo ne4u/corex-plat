@@ -69,9 +69,8 @@ def cluster(db, tmp_path, monkeypatch):
         "CRS_DIR": "crs", "CUSTOM_RULES_DIR": "custom-rules", "SECURITY_LISTS_DIR": "lists",
     }.items():
         monkeypatch.setattr(s, name, str(home / value))
-    for state in ("_rejected", "_reported", "_reloads_done", "_hashes"):
+    for state in ("_rejected", "_reported", "_hashes"):
         monkeypatch.setattr(node_sync, state, {})
-    monkeypatch.setattr(node_sync, "_reloads_wanted", 0)
 
     one, two = _start_receiver(monkeypatch, home), _start_receiver(monkeypatch, tmp_path / "two")
     set_setting(db, "ha_enabled", "true")
@@ -83,7 +82,7 @@ def cluster(db, tmp_path, monkeypatch):
 
 
 def _expected(home: Path) -> dict[str, str]:
-    skip = ("policy-agent.log", ".config_apply.lock")
+    skip = ("policy-agent.log", ".config_apply.lock", ".config_generation")
     return {p.relative_to(home).as_posix(): p.read_text() for p in home.rglob("*")
             if p.is_file() and p.name not in skip}
 
@@ -184,10 +183,73 @@ def test_an_old_receiver_is_named_as_the_reason(db, cluster, monkeypatch):
 def test_nodes_reload_for_a_new_certificate(db, cluster):
     node_sync.sync_nodes(db)
     before = cluster.two.reloads
-    node_sync.request_reload()
+    for n in (1, 2):
+        # Any API worker can ask, and it may restart: this is in the database.
+        node_sync.request_reload()
+        db.expire_all()
+        node_sync.sync_nodes(db)
+        node_sync.sync_nodes(db)
+        assert (cluster.two.reloads, cluster.one.reloads) == (before + n, 0)
+
+
+def test_ha_apply_gives_no_config_to_a_node_without_the_files(client, db, cluster, monkeypatch):
+    def write_config(db, written=None, **kwargs):
+        (cluster.home / "policy-agent.json").write_text('{"version": 2}')
+        (cluster.home / "angie.conf").write_text("config 2")
+        return "config 2"
+
     node_sync.sync_nodes(db)
-    node_sync.sync_nodes(db)
-    assert (cluster.two.reloads, cluster.one.reloads) == (before + 1, 0)
+    monkeypatch.setattr(angie, "write_config", write_config)
+    apply = lambda: client.post("/api/v1/ha/apply").json()["results"]  # noqa: E731
+    (cluster.home / "custom-rules/new.conf").write_text("new")
+    monkeypatch.setattr(cluster.two.module, "MIN_FREE", 1 << 62)
+    results = apply()
+    assert results["one"]["status"] == "ok"
+    assert "almost full" in results["two"]["message"]
+    files = cluster.two.files()
+    assert (files["angie.conf"], files["policy-agent.json"]) == ("config 1\n", '{"version": 1}')
+
+    monkeypatch.setattr(cluster.two.module, "MIN_FREE", 0)
+    cluster.two.valid = (False, "unknown directive")
+    cluster.two.requests.clear()
+    assert "unknown directive" in apply()["two"]["message"]
+    assert sum("/config" in r for r in cluster.two.requests) == 1, "not sent again to a node that refused it"
+
+    cluster.two.valid = (True, "")
+    assert apply()["two"]["status"] == "ok"
+    assert cluster.two.files() == _expected(cluster.home)
+
+
+def test_a_database_in_a_subfolder_does_not_stop_the_sync(db, cluster, monkeypatch, caplog):
+    path = cluster.home / "geoip" / "x.mmdb"
+    path.parent.mkdir()
+    path.write_text("x")
+    monkeypatch.setattr(node_sync, "_not_sent", set())
+    monkeypatch.setattr(node_sync.settings, "GEOIP_DB_PATH", str(path))
+    assert node_sync.sync_nodes(db) == {} and node_sync.sync_nodes(db) == {}
+    assert "angie.conf" in cluster.two.files()
+    assert caplog.text.count("is not sent to other nodes") == 1
+
+
+def test_files_are_deleted_before_another_apply_can_start(db, cluster, monkeypatch):
+    import fcntl
+
+    (cluster.two.data / "crs").mkdir()
+    (cluster.two.data / "crs" / "old.conf").write_text("old")
+    locked, delete = [], cluster.two.module._delete
+
+    def _delete(path):
+        with open(cluster.home / ".config_apply.lock", "w") as fh:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locked.append(False)
+            except BlockingIOError:
+                locked.append(True)
+        delete(path)
+
+    monkeypatch.setattr(cluster.two.module, "_delete", _delete)
+    assert node_sync.sync_nodes(db) == {}
+    assert locked == [True]
 
 
 def test_nothing_is_sent_without_ha(db, cluster):
@@ -202,7 +264,7 @@ def test_swarm_replicas_behind_one_name(db, monkeypatch):
         ha.HaproxyInstance("angie", "http://tasks.angie:9100", "u", "p")])
     monkeypatch.setattr(node_sync.socket, "getaddrinfo", lambda *a: [
         (0, 0, 0, "", (ip, 9100)) for ip in ("10.0.0.3", "10.0.0.2")])
-    assert [(n.name, n.url, n.user) for n in node_sync._nodes(db)] == [
+    assert [(n.name, n.url, n.user) for n in node_sync._replicas(ha.get_haproxy_instances(db)[0])] == [
         ("angie (10.0.0.2)", "http://10.0.0.2:9100", "u"), ("angie (10.0.0.3)", "http://10.0.0.3:9100", "u")]
 
 
@@ -244,6 +306,16 @@ def test_only_policy_files_can_be_written(cluster, name):
 def test_files_need_the_login(cluster):
     for method in ("GET", "PUT", "DELETE"):
         assert httpx.request(method, f"{cluster.two.url}/files/a.mmdb").status_code == 401
+
+
+def test_an_upload_needs_a_valid_length(cluster):
+    import http.client
+
+    c = http.client.HTTPConnection("127.0.0.1", cluster.two.server.server_port, timeout=5)
+    c.request("PUT", "/files/a.mmdb", headers={
+        "Authorization": httpx.BasicAuth("node", "secret")._auth_header, "Content-Length": "-1"})
+    assert c.getresponse().status == 400
+    c.close()
 
 
 def test_a_broken_upload_keeps_the_old_file(cluster, monkeypatch):

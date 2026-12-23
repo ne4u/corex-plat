@@ -502,6 +502,8 @@ its result, and the API log names the node and the reason.
   receiver on port 9100 accepts a config from anyone who can reach it.
 - Certificates and keys are not sent. Nodes on different hosts need the
   certificate folder on shared storage.
+- The GeoIP databases must be directly in the data folder, as they are by
+  default; from a subfolder they are not sent.
 - A node refuses a file that would leave less than 256 MB free on its disk.
 - The security events of a node with its own data folder stay in its own
   `policy-agent.log`; the dashboard does not show them. The agent rotates that

@@ -473,6 +473,8 @@ SKIP_SETTING_KEYS: set[str] = {
     "haproxy_global_options",  # exported as corex_global_options separately
     "last_applied_at",  # runtime state set by config apply
     "geoip_download_last_run_at",  # runtime state set by geoip download
+    "node_reload_wanted",  # runtime state of node_sync
+    "node_reload_done",  # runtime state of node_sync
     "rule_set_download_poll_last_run_at",  # runtime state
     "auto_renew_last_run_at",  # runtime state
     "security_list_feeds_poll_last_run_at",  # runtime state
