@@ -11,7 +11,8 @@
 //! the window ends, so whoever went over the limit stays over it until then.
 //!
 //! Every count also goes to a local copy. It answers while Valkey does not,
-//! and puts back what Valkey has lost.
+//! and knows which identifiers Valkey has not confirmed: only those are sent,
+//! so that a long list costs no more per request than a short one.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -30,6 +31,8 @@ const PREFIX: &str = "cx:ids:v1:";
 /// Bounds of the local copy: sets, and identifiers in all of them.
 const LOCAL_SETS: usize = 100_000;
 const LOCAL_IDS: usize = 2_000_000;
+/// Identifiers from earlier requests that one request sends along at most.
+const CATCH_UP: usize = 100;
 
 /// When a refused object counts, and how many are allowed.
 #[derive(Debug)]
@@ -115,28 +118,44 @@ return out
     })
 }
 
-fn script_args<'a>(adds: impl IntoIterator<Item = (&'a Add<'a>, Duration)>) -> (Vec<String>, Vec<String>) {
+/// One set of the script: what to add to it, and the level without Valkey.
+struct Part {
+    key: String,
+    cap: usize,
+    level: Level,
+    ids: Vec<u64>,
+}
+
+fn script_args<'a>(parts: impl IntoIterator<Item = &'a Part>) -> (Vec<String>, Vec<String>) {
     let (mut keys, mut args) = (Vec::new(), Vec::new());
-    for (add, left) in adds {
-        keys.push(format!("{PREFIX}{}", add.key));
-        args.extend([add.cap.to_string(), left.as_millis().max(1).to_string(), add.ids.len().to_string()]);
+    for Part { key, cap, level, ids } in parts {
+        keys.push(format!("{PREFIX}{key}"));
+        args.extend([cap.to_string(), level.left.as_millis().max(1).to_string(), ids.len().to_string()]);
         // Valkey packs a set of whole numbers that fit in 64 bits with a sign.
-        args.extend(add.ids.iter().map(|id| id.cast_signed().to_string()));
+        args.extend(ids.iter().map(|id| id.cast_signed().to_string()));
     }
     (keys, args)
 }
+
+/// What the script returns for each set.
+type Sizes = Vec<(usize, i64)>;
 
 /// One set as this agent knows it.
 struct Set {
     ids: HashSet<u64>,
     /// Its size in Valkey, where other agents add to it as well.
     shared: usize,
-    /// Whether Valkey may have missed some of `ids`.
-    behind: bool,
+    /// Those of `ids` that Valkey has not confirmed, and when it last did.
+    unsent: HashSet<u64>,
+    confirmed: Instant,
     until: Instant,
 }
 
 impl Set {
+    fn new(now: Instant, until: Instant) -> Self {
+        Set { ids: HashSet::new(), shared: 0, unsent: HashSet::new(), confirmed: now, until }
+    }
+
     fn level(&self, now: Instant) -> Level {
         Level { n: self.ids.len().max(self.shared), left: self.until.duration_since(now) }
     }
@@ -145,7 +164,7 @@ impl Set {
 /// Agent-owned, so a bundle reload does not restart the counting.
 #[derive(Default)]
 pub struct Tally {
-    sets: DashMap<String, Set>,
+    sets: Arc<DashMap<String, Set>>,
     /// Identifiers in all sets.
     held: AtomicUsize,
 }
@@ -156,38 +175,27 @@ impl Tally {
     /// is told the next time.
     pub async fn count(&self, valkey: Option<&Arc<ValkeyClient>>, asks: &[Ask]) -> HashMap<i64, Count> {
         let start = Instant::now();
-        // (rule, whether these are the refused ones, set, level)
-        let mut adds: Vec<(i64, bool, Add<'_>, Level)> = Vec::new();
+        // (rule, whether these are the refused ones, set)
+        let mut parts: Vec<(i64, bool, Part)> = Vec::new();
         for ask in asks {
             let sets = [(false, ask.objects()), (true, ask.refused(&[]))];
             for (refused, add) in sets.into_iter().filter_map(|(refused, add)| Some((refused, add?))) {
-                let level = self.add(&add, start);
-                adds.push((ask.rule, refused, add, level));
+                parts.push((ask.rule, refused, self.add(add, start)));
             }
         }
-        let known = |add: &Add<'_>| self.sets.get(&add.key).is_some_and(|set| set.shared >= add.cap);
-        let mut open: Vec<_> = adds.iter_mut().filter(|(.., add, _)| !known(add)).collect();
-        let found: Option<Vec<(usize, i64)>> = match valkey {
-            Some(v) if !open.is_empty() => {
-                let (keys, args) = script_args(open.iter().map(|(.., add, level)| (add, level.left)));
-                v.ask(READ_BUDGET, script(), &keys, &args).await
+        let known = |part: &Part| self.sets.get(&part.key).is_some_and(|set| set.shared >= part.cap);
+        let mut open: Vec<_> = parts.iter_mut().map(|(.., part)| part).filter(|part| !known(part)).collect();
+        if let (Some(v), false) = (valkey, open.is_empty()) {
+            let (keys, args) = script_args(open.iter().map(|part| &**part));
+            let found: Option<Sizes> = v.ask(READ_BUDGET, script(), &keys, &args).await;
+            for (part, found) in open.iter_mut().zip(found.unwrap_or_default()) {
+                part.level = learn(&self.sets, part, found, start);
             }
-            _ => None,
-        };
-        if let (Some(v), Some(found)) = (valkey, found) {
-            for ((.., add, level), (size, left_ms)) in open.iter_mut().zip(found) {
-                // Counted from before the call, so that the local copy never
-                // outlives the set and carries objects into the next window.
-                let until = start + Duration::from_millis(u64::try_from(left_ms).unwrap_or(0));
-                *level = self.learn(v, add, size, until);
-            }
-        } else {
-            open.iter().for_each(|(.., add, _)| self.fell_behind(add));
         }
         let mut out: HashMap<i64, Count> = HashMap::new();
-        for (rule, refused, _, level) in adds {
+        for (rule, refused, part) in parts {
             let count = out.entry(rule).or_default();
-            *(if refused { &mut count.denied } else { &mut count.objects }) = level;
+            *(if refused { &mut count.denied } else { &mut count.objects }) = part.level;
         }
         out
     }
@@ -195,74 +203,52 @@ impl Tally {
     /// The application refused what this request asked for. The response does
     /// not wait for Valkey: the next request reads the local copy as well.
     pub fn refused(&self, valkey: Option<&Arc<ValkeyClient>>, ask: &Ask) {
-        let Some(add) = ask.refused(&ask.ids) else { return };
-        let level = self.add(&add, Instant::now());
-        if let Some(v) = valkey {
-            Self::send(v, script_args([(&add, level.left)]));
-        }
-        // Nobody waits to see whether that worked.
-        self.fell_behind(&add);
-    }
-
-    fn fell_behind(&self, add: &Add<'_>) {
-        if let Some(mut set) = self.sets.get_mut(&add.key) {
-            set.behind = true;
-        }
-    }
-
-    fn send(valkey: &Arc<ValkeyClient>, (keys, args): (Vec<String>, Vec<String>)) {
-        let v = valkey.clone();
-        tokio::spawn(async move { v.invoke_script::<redis::Value>(script(), &keys, &args).await });
+        let start = Instant::now();
+        let Some(part) = ask.refused(&ask.ids).map(|add| self.add(add, start)) else { return };
+        let Some(v) = valkey.filter(|_| !part.ids.is_empty()).cloned() else { return };
+        let sets = self.sets.clone();
+        tokio::spawn(async move {
+            let (keys, args) = script_args([&part]);
+            let found: Option<Sizes> = v.invoke_script(script(), &keys, &args).await;
+            if let Some([found]) = found.as_deref() {
+                learn(&sets, &part, *found, start);
+            }
+        });
     }
 
     /// Add to the local copy.
-    fn add(&self, add: &Add<'_>, now: Instant) -> Level {
-        let fresh = || Set { ids: HashSet::new(), shared: 0, behind: false, until: now + add.window };
+    fn add(&self, add: Add<'_>, now: Instant) -> Part {
+        let Add { key, cap, window, ids } = add;
         // Before the entry is locked: `len` takes every lock in turn.
         let room = self.sets.len() < LOCAL_SETS;
-        let mut set = match self.sets.entry(add.key.clone()) {
+        let mut entry = match self.sets.entry(key.clone()) {
             Entry::Occupied(mut e) => {
                 if e.get().until <= now {
-                    self.held.fetch_sub(e.insert(fresh()).ids.len(), Ordering::Relaxed);
+                    self.held.fetch_sub(e.insert(Set::new(now, now + window)).ids.len(), Ordering::Relaxed);
                 }
                 e.into_ref()
             }
-            Entry::Vacant(e) if room && !add.ids.is_empty() => e.insert(fresh()),
+            Entry::Vacant(e) if room && !ids.is_empty() => e.insert(Set::new(now, now + window)),
             // Valkey holds the rest: a full table only costs the fallback.
-            Entry::Vacant(_) => return Level { n: 0, left: add.window },
+            Entry::Vacant(_) => return Part { key, cap, level: Level { n: 0, left: window }, ids: ids.to_vec() },
         };
-        for id in add.ids {
-            if set.ids.len() >= add.cap || self.held.load(Ordering::Relaxed) >= LOCAL_IDS {
+        let set = &mut *entry;
+        for id in ids {
+            if set.ids.len() >= cap || self.held.load(Ordering::Relaxed) >= LOCAL_IDS {
                 break;
             }
             if set.ids.insert(*id) {
+                set.unsent.insert(*id);
                 self.held.fetch_add(1, Ordering::Relaxed);
             }
         }
-        set.level(now)
-    }
-
-    /// Take over what Valkey says about a set.
-    fn learn(&self, valkey: &Arc<ValkeyClient>, add: &Add<'_>, size: usize, until: Instant) -> Level {
-        let now = Instant::now();
-        let level = Level { n: size, left: until.saturating_duration_since(now) };
-        let room = self.sets.len() < LOCAL_SETS;
-        let mut set = match self.sets.entry(add.key.clone()) {
-            Entry::Occupied(e) => e.into_ref(),
-            Entry::Vacant(_) if size == 0 || !room => return level,
-            Entry::Vacant(e) => e.insert(Set { ids: HashSet::new(), shared: 0, behind: false, until }),
-        };
-        set.shared = size;
-        if size > 0 {
-            set.until = until;
+        let sent = |id: &u64| set.ids.contains(id) && !set.unsent.contains(id);
+        let mut send: Vec<u64> = ids.iter().copied().filter(|id| !sent(id)).collect();
+        if send.len() < CATCH_UP {
+            let earlier: Vec<u64> = set.unsent.iter().copied().filter(|id| !send.contains(id)).take(CATCH_UP).collect();
+            send.extend(earlier);
         }
-        if std::mem::take(&mut set.behind) || size < set.ids.len() {
-            // Valkey was down when they were counted, or lost its data.
-            let ids: Vec<u64> = set.ids.iter().copied().collect();
-            let all = Add { key: add.key.clone(), cap: add.cap, window: add.window, ids: &ids };
-            Self::send(valkey, script_args([(&all, set.level(now).left)]));
-        }
-        set.level(now)
+        Part { key, cap, level: set.level(now), ids: send }
     }
 
     pub fn sweep(&self) {
@@ -279,6 +265,39 @@ impl Tally {
     pub fn stats_json(&self) -> serde_json::Value {
         serde_json::json!({"sets": self.sets.len(), "ids": self.held.load(Ordering::Relaxed)})
     }
+}
+
+/// Take over what Valkey says about a set, asked at `start`.
+fn learn(sets: &DashMap<String, Set>, part: &Part, (size, left_ms): (usize, i64), start: Instant) -> Level {
+    let now = Instant::now();
+    // Counted from before the call, so that the local copy never outlives the
+    // set and carries objects into the next window.
+    let until = start + Duration::from_millis(u64::try_from(left_ms).unwrap_or(0));
+    let room = sets.len() < LOCAL_SETS;
+    let mut entry = match sets.entry(part.key.clone()) {
+        Entry::Occupied(e) => e.into_ref(),
+        Entry::Vacant(_) if size == 0 || !room => {
+            return Level { n: size, left: until.saturating_duration_since(now) };
+        }
+        Entry::Vacant(e) => e.insert(Set::new(now, until)),
+    };
+    let set = &mut *entry;
+    set.shared = size;
+    if size > 0 {
+        set.until = until;
+    }
+    // An answer older than the last one may not include what that confirmed.
+    if start >= set.confirmed && size < set.ids.len() - set.unsent.len() {
+        // Valkey has lost its data.
+        set.unsent.clone_from(&set.ids);
+    }
+    if !part.ids.is_empty() {
+        part.ids.iter().for_each(|id| {
+            set.unsent.remove(id);
+        });
+        set.confirmed = now;
+    }
+    set.level(now)
 }
 
 #[cfg(test)]
@@ -348,6 +367,47 @@ mod tests {
         assert_eq!(t.stats_json(), serde_json::json!({"sets": 0, "ids": 0}));
     }
 
+    #[test]
+    fn only_what_valkey_has_not_confirmed_is_sent() {
+        let t = Tally::default();
+        let add = |ids: std::ops::Range<u64>| {
+            let ids: Vec<u64> = ids.collect();
+            let add = Add { key: "o:1".into(), cap: 5000, window: Duration::from_secs(60), ids: &ids };
+            let mut part = t.add(add, Instant::now());
+            part.ids.sort_unstable();
+            part
+        };
+        let learn = |part: &Part, size, start| learn(&t.sets, part, (size, 50_000), start).n;
+        let first = add(0..300);
+        assert_eq!(first.ids.len(), 300);
+        let early = Instant::now();
+        assert_eq!(learn(&first, 300, early), 300);
+        // Nothing again, however long the list has become.
+        assert!(add(7..8).ids.is_empty() && add(0..300).ids.is_empty());
+        // Without an answer they go along with the next request, a few at a time.
+        assert_eq!(add(300..301).ids, [300]);
+        assert_eq!(add(301..302).ids, [300, 301]);
+        assert_eq!(add(302..802).ids.len(), 500);
+        let some = add(802..803);
+        assert!(some.ids.len() == 1 + CATCH_UP && some.ids.contains(&802));
+        // An answer from before the last one says nothing about a loss.
+        let late = Instant::now();
+        assert_eq!(learn(&some, 401, late), 803);
+        let left = |t: &Tally| t.sets.get("o:1").unwrap().unsent.len();
+        assert_eq!(learn(&add(0..0), 300, early), 803);
+        assert_eq!(left(&t), 803 - 401 - CATCH_UP);
+        // A later one does: all of them are sent again, and only once.
+        assert_eq!(learn(&add(0..0), CATCH_UP, Instant::now()), 803);
+        assert_eq!(left(&t), 803 - CATCH_UP);
+        let mut size = CATCH_UP;
+        while left(&t) > 0 {
+            let part = add(0..0);
+            size += part.ids.len();
+            learn(&part, size, Instant::now());
+        }
+        assert_eq!(size, 803);
+    }
+
     #[tokio::test]
     async fn without_an_answer_the_agent_counts_alone() {
         let (t, down) = (Tally::default(), store("127.0.0.1", 1));
@@ -404,7 +464,8 @@ mod tests {
         assert_eq!(count(&a, shared, &half).await, (2, 0));
         v.del(&key).await;
         assert_eq!(count(&a, shared, &ask(&user, [1])).await, (2, 0));
-        eventually("not put back", async || count(&Tally::default(), shared, &ask(&user, [1])).await == (2, 0)).await;
+        count(&a, shared, &ask(&user, [1])).await;
+        assert_eq!(count(&Tally::default(), shared, &ask(&user, [1])).await, (2, 0));
         assert!(v.command::<i64>(redis::cmd("PTTL").arg(&key)).await.unwrap() <= 30_000);
 
         // What one agent counted while Valkey was down is added to what others

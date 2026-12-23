@@ -267,7 +267,7 @@ request through (the default) or treat it as a violation. A request waits at
 most about 10 ms for Valkey.
 
 Limits keep working, but each agent counts only what it sees itself. IDs counted
-in the meantime are added to the shared count with the user's next request to
+in the meantime are added to the shared count with the user's next requests to
 the same agent.
 
 ## How requests are read
