@@ -609,7 +609,7 @@ impl Transforms {
 // Pure helpers — ported 1:1
 // ---------------------------------------------------------------------------
 
-fn get_aes_key(env_var: &str) -> Option<[u8; 32]> {
+pub(crate) fn get_aes_key(env_var: &str) -> Option<[u8; 32]> {
     let key_str = std::env::var(env_var).ok()?;
     let key_bytes = key_str.as_bytes();
     if key_bytes.len() < 32 {
@@ -620,7 +620,7 @@ fn get_aes_key(env_var: &str) -> Option<[u8; 32]> {
     Some(key)
 }
 
-fn aes_encrypt(key: &[u8; 32], plaintext: &[u8]) -> Option<String> {
+pub(crate) fn aes_encrypt(key: &[u8; 32], plaintext: &[u8]) -> Option<String> {
     let cipher = Aes256Gcm::new(&Key::<Aes256Gcm>::try_from(key.as_slice()).ok()?);
     let mut nonce_bytes = [0u8; 12];
     rand::rng().fill_bytes(&mut nonce_bytes);

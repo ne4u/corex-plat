@@ -32,10 +32,15 @@ const EDGE_IPS_MAX: usize = 200_000;
 pub struct BanTables {
     ips: DashMap<IpAddr, Instant>,
     ja4s: DashMap<String, Instant>,
-    /// TCP-SYN fingerprints (canonical JA4T strings). Not matched by the
-    /// agent itself unless the engine reports `ja4t` on the NOTIFY; they
-    /// exist so the XDP guard can drop the handshake before TLS.
+    /// The last of `ja4s` to end. Asked first, as mostly there is none.
+    ja4s_until: Until,
+    /// TCP-SYN fingerprints (canonical JA4T strings). The agent matches them
+    /// if the engine reports `ja4t` on the NOTIFY; the XDP guard drops the
+    /// handshake before TLS.
     ja4ts: DashMap<String, Instant>,
+    /// The last of `ja4ts` to end. Asked first: mostly there is none, and a
+    /// fingerprint has to be brought into its canonical form to look it up.
+    ja4ts_until: Until,
     /// Source addresses banned only at the edge (IP-keyed rate-limit trips).
     /// The agent keeps answering those with its own per-rule verdict, so
     /// they never feed `is_banned_ip`; the XDP mirror reads them.
@@ -87,7 +92,9 @@ impl BanTables {
     }
 
     pub fn ban_ja4(&self, fp: impl Into<String>, ttl: Duration) {
-        self.ja4s.insert(fp.into(), Instant::now() + ttl);
+        let until = Instant::now() + ttl;
+        self.ja4s_until.at_least(until);
+        self.ja4s.insert(fp.into(), until);
     }
 
     /// Record a JA4T ban. The fingerprint is canonicalised so every spelling
@@ -96,7 +103,9 @@ impl BanTables {
         let Ok(canon) = corex_xdp::ja4t::canonical(fp.as_ref().trim()) else {
             return false;
         };
-        self.ja4ts.insert(canon.clone(), Instant::now() + ttl);
+        let until = Instant::now() + ttl;
+        self.ja4ts_until.at_least(until);
+        self.ja4ts.insert(canon.clone(), until);
         if let Some(o) = self.observer.get() {
             o.ja4t_banned(&canon, ttl);
         }
@@ -104,6 +113,9 @@ impl BanTables {
     }
 
     pub fn is_banned_ja4t(&self, fp: &str) -> bool {
+        if !self.ja4ts_until.is_ahead() {
+            return false;
+        }
         let Ok(canon) = corex_xdp::ja4t::canonical(fp.trim()) else {
             return false;
         };
@@ -155,6 +167,9 @@ impl BanTables {
     }
 
     pub fn is_banned_ja4(&self, fp: &str) -> bool {
+        if !self.ja4s_until.is_ahead() {
+            return false;
+        }
         let expired = match self.ja4s.get(fp) {
             Some(d) => *d <= Instant::now(),
             None => return false,
@@ -340,6 +355,23 @@ mod tests {
         });
         let answer = finished.recv_timeout(Duration::from_secs(5));
         assert_eq!(answer.expect("hangs in the last second of a ban"), (true, None));
+    }
+
+    #[test]
+    fn a_fingerprint_is_banned_until_its_ban_ends() {
+        const JA4T: &str = "64240_2-4-8-1-3_1460_7";
+        let t = BanTables::default();
+        let banned = |t: &BanTables| (t.is_banned_ja4("a"), t.is_banned_ja4("b"), t.is_banned_ja4t(JA4T));
+        assert_eq!(banned(&t), (false, false, false));
+        t.ban_ja4("a", Duration::from_secs(60));
+        t.ban_ja4("b", Duration::from_millis(30));
+        t.ban_ja4t(JA4T, Duration::from_millis(30));
+        assert!(t.is_banned_ja4("a"));
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(banned(&t), (true, false, false), "a shorter ban ends no other");
+        t.clear_all();
+        t.ban_ja4("b", Duration::from_secs(60));
+        assert_eq!(banned(&t), (false, true, false));
     }
 
     #[test]
