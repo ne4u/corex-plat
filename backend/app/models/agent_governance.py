@@ -118,10 +118,24 @@ class AgentEvent(Base):
     detail = Column(JSON, nullable=True)
 
 
+class CredentialRevocation(Base):
+    """A revoked identity or session (`services/revocations.py`). It outlives
+    the identity, so there is no foreign key."""
+
+    __tablename__ = "credential_revocations"
+
+    key = Column(String, primary_key=True)  # identity:<id> | token:<sha256 of the session token>
+    identity_id = Column(Integer, nullable=True, index=True)
+    marker = Column(Text, nullable=True)  # what the data planes read, for identities
+    expires_at = Column(DateTime, nullable=True, index=True)  # for sessions
+    created_at = Column(DateTime, default=utcnow)
+
+
 __all__ = [
     "AgentScope",
     "ScopeBinding",
     "AgentBudget",
     "ApprovalRequest",
     "AgentEvent",
+    "CredentialRevocation",
 ]

@@ -122,8 +122,9 @@ def totp_disable(
 def logout_endpoint(
     token: str = Depends(oauth2_scheme),
     _=Depends(get_current_user),
+    db: Session = Depends(get_db),
 ):
-    return logout(token)
+    return logout(db, token)
 
 
 @router.get("/auth/me", response_model=UserResponse)

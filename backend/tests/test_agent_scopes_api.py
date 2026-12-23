@@ -516,16 +516,10 @@ def test_non_admins_cannot_manage_http_bindings(client, db):
     assert client.put(f"/api/v1/agents/bindings/{mcp_bid}", json={"target_kind": "http"}).status_code == 403
 
 
-def test_identity_team_move_requires_admin_and_revokes_prior_tokens(client, db, monkeypatch):
-    from app.models.agent_governance import AgentScope
+def test_identity_team_move_requires_admin_and_revokes_prior_tokens(client, db):
+    from app.models.agent_governance import AgentScope, CredentialRevocation
     from app.models.mcp import AgentIdentity
     from app.models.models import UserTeam
-
-    revoked: list[tuple[int, str | None]] = []
-    monkeypatch.setattr(
-        "app.api.v1.mcp._write_identity_revocation",
-        lambda iid, prefix=None: revoked.append((iid, prefix)),
-    )
 
     mine, other = _team(db, "mine"), _team(db, "other")
     db.add_all([AgentScope(name="m:read", team_id=mine.id), AgentScope(name="o:payments", team_id=other.id)])
@@ -543,7 +537,9 @@ def test_identity_team_move_requires_admin_and_revokes_prior_tokens(client, db, 
     assert r.status_code == 200, r.text
     assert r.json()["team_id"] == other.id
     assert r.json()["scopes"] == []
-    assert revoked == [(admin_moved.id, "mcp_move0001")]
+    revoked = db.query(CredentialRevocation).one()
+    assert revoked.identity_id == admin_moved.id
+    assert json.loads(revoked.marker)["pat_prefix"] == "mcp_move0001"
 
     # Non-admin cannot move an identity to another team (even if added to both teams) to acquire its scopes.
     op = _as_operator(db, mine)

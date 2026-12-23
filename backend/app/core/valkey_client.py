@@ -464,20 +464,8 @@ def queued_task_ids(queue_name: str) -> set[int]:
 # ---------------------------------------------------------------------------
 
 
-def revoke_token(token: str, ttl: int) -> bool:
-    """Add a JWT token to the deny-list until it expires."""
-    client = _get_client()
-    if not client:
-        return False
-    try:
-        client.set(f"revoked:token:{token}", "1", ex=ttl)
-        return True
-    except Exception:
-        _reset_client()
-        return False
-
-
 def is_token_revoked(token: str) -> bool:
+    """Sessions ended before `services/revocations.py` saved them in the database."""
     client = _get_client()
     if not client:
         return False

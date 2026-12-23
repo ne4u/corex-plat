@@ -3195,6 +3195,7 @@
       "noActiveSessions": "कोई सक्रिय सत्र नहीं.",
       "sessionCreated": "बनाया गया: {{date}}",
       "deleteConfirm": "इस पहचान को हटाएं?",
+      "revokeFailed": "टोकन और सत्र रद्द नहीं किए जा सके",
       "revokeIdentityConfirm": "सभी टोकन और सत्र रद्द करें?",
       "saveFailed": "पहचान सहेजना विफल",
       "tooltips": {

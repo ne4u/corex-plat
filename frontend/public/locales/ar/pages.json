@@ -3195,6 +3195,7 @@
       "noActiveSessions": "لا توجد جلسات نشطة.",
       "sessionCreated": "أُنشئ: {{date}}",
       "deleteConfirm": "حذف هذه الهوية؟",
+      "revokeFailed": "تعذّر إلغاء الرموز والجلسات",
       "revokeIdentityConfirm": "إلغاء كل الرموز والجلسات؟",
       "saveFailed": "فشل حفظ الهوية",
       "tooltips": {

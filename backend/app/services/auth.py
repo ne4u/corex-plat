@@ -11,7 +11,6 @@ from sqlalchemy.orm import Session
 
 from ..core.config import get_settings
 from ..core.security import create_access_token, get_password_hash, verify_password
-from ..core.valkey_client import revoke_token
 from ..models.auth import User
 from ..schemas.users import (
     SessionSettingsResponse,
@@ -127,14 +126,15 @@ def change_password(db: Session, user: User, current_password: str, new_password
     user.password_changed_at = datetime.now(UTC)
 
 
-def logout(token: str):
+def logout(db: Session, token: str):
     from ..core.security import decode_access_token
+    from .revocations import revoke_token
 
     payload = decode_access_token(token)
     if payload:
         exp = payload.get("exp")
         ttl = max(1, int(exp - datetime.now(UTC).timestamp())) if exp else 3600
-        revoke_token(token, ttl)
+        revoke_token(db, token, ttl)
     return {"status": "ok"}
 
 

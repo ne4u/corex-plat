@@ -3195,6 +3195,7 @@
       "noActiveSessions": "Aucune session active.",
       "sessionCreated": "Créé le: {{date}}",
       "deleteConfirm": "Supprimer cette identité ?",
+      "revokeFailed": "Échec de la révocation des tokens et sessions",
       "revokeIdentityConfirm": "Révoquer tous les tokens et sessions ?",
       "saveFailed": "Échec de sauvegarde de l'identité",
       "tooltips": {

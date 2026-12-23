@@ -3195,6 +3195,7 @@
       "noActiveSessions": "Keine aktiven Sitzungen.",
       "sessionCreated": "Erstellt: {{date}}",
       "deleteConfirm": "Diese Identität löschen?",
+      "revokeFailed": "Tokens und Sitzungen konnten nicht widerrufen werden",
       "revokeIdentityConfirm": "Alle Tokens und Sitzungen widerrufen?",
       "saveFailed": "Identität konnte nicht gespeichert werden",
       "tooltips": {

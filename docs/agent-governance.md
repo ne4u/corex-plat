@@ -35,6 +35,13 @@ listeners after the next **Apply**, so apply right after rotating a PAT that an
 agent uses there. Rotating also revokes the delegation tokens issued before
 that with this identity in their chain; exchange again to get new ones.
 
+Revocations are saved in the coreX database and published to Valkey, where
+both engines look them up. If Valkey is away or has lost its data, coreX
+publishes them again within about 5 seconds of its return. **Revoke all
+tokens** (`POST /api/v1/mcp/identities/{id}/revoke`) answers 503 if it could
+only save the revocation. Disabling, moving or deleting an identity and
+rotating its PAT succeed in that case, and the revocation follows.
+
 **OIDC JWTs** must be signed with an asymmetric algorithm (RS256/384/512,
 PS256/384/512, ES256/384 or EdDSA). `exp` is required and the configured
 audience is enforced.

@@ -3195,6 +3195,7 @@
       "noActiveSessions": "アクティブセッションがありません.",
       "sessionCreated": "作成: {{date}}",
       "deleteConfirm": "このアイデンティティを削除？",
+      "revokeFailed": "トークンとセッションを取り消せませんでした",
       "revokeIdentityConfirm": "すべてのトークンとセッションを取り消し？",
       "saveFailed": "アイデンティティの保存に失敗",
       "tooltips": {

@@ -44,6 +44,7 @@ __all__ = [
     "CipherSuite",
     "ChallengeEvent",
     "ConfigSnapshot",
+    "CredentialRevocation",
     "CspReport",
     "CustomErrorPage",
     "DynamicFeed",

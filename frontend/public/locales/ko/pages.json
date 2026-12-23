@@ -3195,6 +3195,7 @@
       "noActiveSessions": "활성 세션이 없습니다.",
       "sessionCreated": "생성: {{date}}",
       "deleteConfirm": "이 ID를 삭제하시겠습니까?",
+      "revokeFailed": "토큰과 세션을 취소하지 못했습니다",
       "revokeIdentityConfirm": "모든 토큰과 세션을 취소하시겠습니까?",
       "saveFailed": "ID 저장 실패",
       "tooltips": {

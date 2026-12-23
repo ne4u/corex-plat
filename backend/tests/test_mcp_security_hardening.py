@@ -358,23 +358,28 @@ def test_replacing_a_token_revokes_every_earlier_one(client, monkeypatch):
 
 
 @pytest.mark.parametrize("before", ["1700000000.5", b"1700000000.5", "garbage", "[1]", '{"ts":1,"pat_prefixes":"x"}'])
-def test_revocation_marker_replaces_unreadable_older_markers(before):
-    from app.services.agent_governance import _marker_revokes, write_identity_revocation
+def test_revocation_marker_replaces_unreadable_older_markers(db, before):
+    from app.services.agent_governance import _marker_revokes
+    from app.services.revocations import publish_identity, save_identity
 
     fake = _FakeValkey()
     fake.values["cx:gov:rev:identity:5"] = before
-    write_identity_revocation(fake, 5, "mcp_old")
+    save_identity(db, 5, "mcp_old")
+    db.commit()
+    publish_identity(db, fake, 5)
     marker = fake.values["cx:gov:rev:identity:5"]
     assert _marker_revokes(marker, None, "mcp_old") and not _marker_revokes(marker, None, "mcp_new")
 
 
-def test_identity_revocation_writes_rust_gateway_key(monkeypatch):
+def test_identity_revocation_writes_rust_gateway_key(db, monkeypatch):
     import app.api.v1.mcp as mcp_api
 
     fake = _FakeValkey()
     monkeypatch.setattr(mcp_api, "get_valkey_client", lambda: fake)
 
-    mcp_api._write_identity_revocation(42, "mcp_oldpat")
+    mcp_api.save_identity(db, 42, "mcp_oldpat")
+    db.commit()
+    assert mcp_api._publish_revocation(db, 42)
 
     rust_marker = fake.values["mcp:gw:rev:identity:42"]
     import json

@@ -3195,6 +3195,7 @@
       "noActiveSessions": "Нет активных сессий.",
       "sessionCreated": "Создано: {{date}}",
       "deleteConfirm": "Удалить эту идентичность?",
+      "revokeFailed": "Не удалось отозвать токены и сессии",
       "revokeIdentityConfirm": "Отозвать все токены и сессии?",
       "saveFailed": "Не удалось сохранить идентичность",
       "tooltips": {

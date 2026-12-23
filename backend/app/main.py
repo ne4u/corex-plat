@@ -62,6 +62,9 @@ def _start_leader_services() -> None:
     from .services.agent_approvals import start_approval_sync
 
     start_approval_sync()
+    from .services.revocations import start_revocation_sync
+
+    start_revocation_sync()
     if getattr(_settings, "WAF_ENABLED", True):
         start_waf_sampler()
     start_task_worker()

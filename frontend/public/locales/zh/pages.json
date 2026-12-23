@@ -3195,6 +3195,7 @@
       "noActiveSessions": "无活跃会话.",
       "sessionCreated": "创建: {{date}}",
       "deleteConfirm": "删除此身份？",
+      "revokeFailed": "撤销令牌和会话失败",
       "revokeIdentityConfirm": "撤销所有令牌和会话？",
       "saveFailed": "保存身份失败",
       "tooltips": {

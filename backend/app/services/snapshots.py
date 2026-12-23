@@ -60,6 +60,8 @@ _SNAPSHOT_EXCLUDED = {
     "agent_events",
     "approval_requests",
     "logic_events",
+    # An older configuration must not bring revoked credentials back
+    "credential_revocations",
 }
 
 # Settings that stay as they are when an older configuration comes back: the

@@ -3871,6 +3871,7 @@
       "noActiveSessions": "No active sessions.",
       "sessionCreated": "Created: {{date}}",
       "deleteConfirm": "Delete this identity?",
+      "revokeFailed": "Failed to revoke tokens and sessions",
       "revokeIdentityConfirm": "Revoke all tokens and sessions for this identity?",
       "saveFailed": "Failed to save identity",
       "tooltips": {
