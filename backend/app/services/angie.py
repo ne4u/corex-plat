@@ -3632,6 +3632,13 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
         'xngin_var     waf_profile  "'
         + waf_profile_for_listener(listener.id, db, index=ctx.waf_index)
         + '";',
+        # Each proxy counts its request ids from its own start, so proxies
+        # that share an agent (Swarm HA) send the same ones: the agent tells
+        # them apart by this name. In a container it is the container's ID.
+        'xngin_var     proxy        "$hostname";',
+        # Empty in the request NOTIFY; the response NOTIFY brings back the
+        # ID that the agent gave the request, however late it comes.
+        'xngin_var     unique_id    "$xngin_unique_id";',
     ]
     # API Armor per-listener opt-in — the agent's scope=listener gate
     # reads vars.api_armor from the NOTIFY (is_api_armor ACL parity).

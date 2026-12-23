@@ -901,7 +901,7 @@ mod tests {
         let attempt = || Pending { attempts: vec![(web.clone(), None)], proofs: vec![], asks: vec![], learn: None, user_key: None };
         let counted = || Pending { attempts: vec![], proofs: vec![], asks: vec![], learn: None, user_key: Some("login:x".into()) };
         let pending = || logins.stats_json()["pending"].as_u64().unwrap() as usize;
-        let id = |id: &str| Rid::new(id);
+        let id = |id: &str| Rid::new("", id);
         // Login attempts that are never answered: the oldest go, not the new.
         for i in 0..3 * PENDING_HALF {
             logins.expect(id(&format!("1-{i}")), attempt());

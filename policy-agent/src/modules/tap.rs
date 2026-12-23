@@ -31,6 +31,7 @@ use crate::agent::{PolicyAgent, RuntimeBundle};
 use crate::modules::armor::discovery::TapScan;
 use crate::modules::events::{Action as EvAction, EventSource};
 use crate::modules::leak_watch::{LeakHit, LeakScan};
+use crate::modules::rid::Rid;
 
 /// Response-body scan counters (`/debug/stats` `response_taps`).
 #[derive(Default)]
@@ -113,7 +114,7 @@ fn event_source(agent: &PolicyAgent, v: &NotifyView) -> EventSource {
     };
     let port = v.get("src-port").and_then(|p| p.as_u64()).unwrap_or(0);
     EventSource {
-        unique_id: agent.events.uids.for_ids(view_str(v, "request-id"), ip, port),
+        unique_id: agent.events.uids.for_response_view(v, ip, port),
         client_ip: ip.map(|a: std::net::IpAddr| a.to_string()).unwrap_or_default(),
         uri: view_str(v, "uri").into(),
         host: view_str(v, "host").into(),
@@ -169,7 +170,7 @@ pub fn sink(agent: &Arc<PolicyAgent>, view: &NotifyView) -> Option<Box<dyn BodyS
     let status = view_status(view);
     let leak_on = rt.leak_watch.in_scope(view_listener(view));
     let pii = rt.discovery.tap_start(
-        view_str(view, "request-id"),
+        Rid::of_view(view),
         status,
         &String::from_utf8_lossy(content_type),
         decodable(&encoding),
@@ -522,7 +523,7 @@ fn decoder<'a>(dec: &'a mut Option<StreamDecoder>, encoding: &str, cons: &Consum
 impl Drop for Scan {
     fn drop(&mut self) {
         // The last that is heard of the request.
-        self.agent.events.uids.forget_id(view_str(&self.view, "request-id"));
+        self.agent.events.uids.forget_id(Rid::of_view(&self.view));
     }
 }
 
@@ -540,6 +541,10 @@ mod tests {
     /// An encoded response-tap NOTIFY view. As the engine sends it,
     /// Content-Type is its own field, never in `headers` (SPEC §4.5).
     fn tap_view(status: u64, headers: &[(&str, &str)], listener: &str) -> NotifyView {
+        tap_view_with(status, headers, &[("listener_id", listener)])
+    }
+
+    fn tap_view_with(status: u64, headers: &[(&str, &str)], vars: &[(&str, &str)]) -> NotifyView {
         use xngin_rs::Value;
         let mut p = Vec::new();
         xngin_rs::enc_varint(&mut p, "http-response".len() as u64);
@@ -564,7 +569,7 @@ mod tests {
         kv(
             &mut p,
             "vars",
-            &Value::Kvl(vec![("listener_id".into(), Value::Str(listener.to_string().into()))]),
+            &Value::Kvl(vars.iter().map(|(k, v)| (k.to_string().into(), Value::Str(v.to_string().into()))).collect()),
         );
         NotifyView::parse(&p, FL_NOTIFY_ASYNC | FL_NOTIFY_HAS_BODY).expect("a valid NOTIFY")
     }
@@ -667,12 +672,18 @@ mod tests {
 
     /// Register the request `rid-1` that `tap_view` answers.
     fn pending_request(a: &PolicyAgent) {
+        pending_request_with(a, &[]);
+    }
+
+    fn pending_request_with(a: &PolicyAgent, vars: &[(&str, &str)]) {
         use crate::modules::armor::discovery::Outcome as DiscOutcome;
         use xngin_rs::Request;
         let mut fields = xngin_rs::Map::new();
         fields.insert("method".into(), xngin_rs::Value::Str("GET".into()));
         fields.insert("uri".into(), xngin_rs::Value::Str("/api/x".into()));
         fields.insert("request-id".into(), xngin_rs::Value::Str("rid-1".into()));
+        let vars = vars.iter().map(|(k, v)| (k.to_string().into(), xngin_rs::Value::Str(v.to_string().into())));
+        fields.insert("vars".into(), xngin_rs::Value::Kvl(vars.collect()));
         let req = Request {
             msg: "http-request".into(),
             async_mode: false,
@@ -708,6 +719,40 @@ mod tests {
         let out = discovered_pii(&a);
         assert!(out.contains(r#""class":"email""#), "no email finding: {out}");
         assert!(!out.contains("jane"), "a value leaked: {out}");
+    }
+
+    #[test]
+    fn a_tap_belongs_to_the_request_of_its_proxy() {
+        let a = agent_with_discovery_and_leak(1024);
+        pending_request_with(&a, &[("proxy", "angie-a")]);
+        for (proxy, found) in [("angie-b", 0), ("angie-a", 1)] {
+            let v = tap_view_with(200, &[("content-type", "application/json")], &[("proxy", proxy)]);
+            let mut s = sink(&a, &v).expect("a sink for the leak scan at least");
+            assert!(matches!(s.chunk(br#"{"email":"jane@example.com"}"#), Flow::Continue));
+            assert!(s.finish(false).is_none());
+            assert_eq!(scanned(&a)["pii_scanned"], found, "{proxy}");
+        }
+    }
+
+    #[test]
+    fn the_event_of_a_tap_has_the_unique_id_that_the_response_brings() {
+        let path = std::env::temp_dir().join(format!("pa-tap-uid-{}.log", rand::random::<u64>()));
+        let leak_watch = LeakWatchCfg { enabled: true, phrases: vec!["secret".into()], ..Default::default() };
+        let bundle = PolicyBundle { leak_watch, ..Default::default() };
+        let a = Arc::new(PolicyAgent::new(bundle, path.to_str()).unwrap());
+        let uid = "4A07F20E:8C04_6A9889FC_14FD:0012";
+        let mut s = sink(&a, &tap_view_with(200, &[], &[("proxy", "angie-a"), ("unique_id", uid)])).unwrap();
+        s.chunk(b"a secret");
+        assert!(s.finish(false).is_none());
+        assert_eq!(scanned(&a)["leak_hits"], 1);
+        let log = (0..200).find_map(|_| {
+            std::thread::sleep(Duration::from_millis(5));
+            std::fs::read_to_string(&path).ok().filter(|log| log.ends_with('\n'))
+        });
+        std::fs::remove_file(&path).ok();
+        let event: Value = serde_json::from_str(log.expect("an event").lines().next().unwrap()).unwrap();
+        assert_eq!(event["unique_id"], uid);
+        assert_eq!(a.events.uids.len(), 0);
     }
 
     #[test]

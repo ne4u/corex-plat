@@ -4,7 +4,7 @@ api_armor per-listener opt-in xngin_var."""
 
 from app.services import angie
 from app.services.settings import set_setting
-from tests.factories import make_backend, make_listener, make_server
+from tests.factories import make_backend, make_fcgi_app, make_listener, make_server
 
 
 def _web_listener(db, name="in", **kw):
@@ -83,3 +83,35 @@ def test_api_armor_opt_out_emits_no_var(db):
     _web_listener(db)
     cfg = angie.generate_config(db)
     assert "api_armor" not in cfg
+
+
+def test_every_xngin_var_list_names_the_proxy_and_returns_the_unique_id(db):
+    # A location's own xngin_var replaces the server's list, and without
+    # these two the agent cannot tell apart the requests of two proxies.
+    set_setting(db, "mcp_gateway_enabled", "true")
+    _web_listener(db, options={"mcp_route_enabled": True})
+    webp = make_backend(db, name="be-webp")
+    webp.options = {"img_2_webp_enabled": True}
+    make_server(db, webp.id)
+    make_listener(db, backend=webp, name="in-webp", bind_port=8081)
+    fcgi = make_backend(db, name="be-fcgi", fcgi_app_id=make_fcgi_app(db).id)
+    make_server(db, fcgi.id)
+    make_listener(db, backend=fcgi, name="in-fcgi", bind_port=8082)
+    db.flush()
+
+    blocks: list[list[str]] = [[]]
+    checked = 0
+    for line in angie.generate_config(db).splitlines():
+        words = line.split()
+        if line.rstrip().endswith("{"):
+            blocks.append([])
+        elif words[:1] == ["}"]:
+            names = blocks.pop()
+            if names:
+                assert names.count('proxy "$hostname";') == 1
+                assert names.count('unique_id "$xngin_unique_id";') == 1
+                checked += 1
+        elif words[:1] == ["xngin_var"]:
+            blocks[-1].append(" ".join(words[1:]))
+    # Three servers, and at least a location in each and the MCP route.
+    assert checked >= 7

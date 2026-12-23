@@ -130,6 +130,9 @@ services:
   # Swarm's ingress mesh provides the VIP and load balancing. dnsrr
   # endpoint mode gives each task its own DNS entry so the api can
   # enumerate replicas (tasks.<stack>-angie) for per-node config pushes.
+  #
+  # Do not set a fixed `hostname:` here: the policy agents tell the requests
+  # of the replicas apart by it (default: the container's ID).
   # -------------------------------------------------------------------------
   angie:
     image: ${SWARM_ANGIE_IMAGE:-corex-plat-angie:latest}

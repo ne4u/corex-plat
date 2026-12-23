@@ -1181,7 +1181,7 @@ impl Discovery {
             }
         }
         let body = if rec.scan_req { self.request_body(rec.body_json.take(), req) } else { None };
-        let id = Rid::new(req.get("request-id").unwrap_or(""));
+        let id = Rid::of(req);
         let replied = match outcome {
             Outcome::Replied(status) => Some(status),
             Outcome::Forwarded => None,
@@ -1264,7 +1264,7 @@ impl Discovery {
         if !self.cfg.enabled {
             return None;
         }
-        Some((Rid::new(req.get("request-id")?)?, response_status(req)?))
+        Some((Rid::of(req)?, response_status(req)?))
     }
 
     /// Async response tap streamed through a body sink, at its NOTIFY.
@@ -1272,9 +1272,9 @@ impl Discovery {
     /// `None` when the body need not be scanned (the status is recorded
     /// now); otherwise the scan, ended by [`TapScan::finish`] with the
     /// decoded body.
-    pub fn tap_start(
+    pub(crate) fn tap_start(
         &self,
-        rid: &str,
+        id: Option<Rid>,
         status: Option<u16>,
         content_type: &str,
         decodable: bool,
@@ -1282,7 +1282,7 @@ impl Discovery {
         if !self.cfg.enabled {
             return None;
         }
-        let (id, status) = (Rid::new(rid)?, status?);
+        let (id, status) = (id?, status?);
         let wanted = self.cfg.pii.response && self.core.wanted.remove(id).is_some();
         if wanted && has_body(status) && decodable && is_json(content_type) {
             return Some(TapScan {
@@ -1664,7 +1664,7 @@ mod tests {
     #[test]
     fn pending_is_bounded() {
         let mut p = Pending::default();
-        let id = |i: usize| Rid::new(&format!("{}-{}", 1 + i / 7, 1 + i)).unwrap();
+        let id = |i: usize| Rid::new("", &format!("{}-{}", 1 + i / 7, 1 + i)).unwrap();
         let now = Instant::now();
         let add = |p: &mut Pending, i: usize, at: Instant| {
             let key = Arc::new(EndpointKey::overflow());

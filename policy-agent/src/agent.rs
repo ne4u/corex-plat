@@ -1711,6 +1711,8 @@ impl PolicyAgent {
         if v.action != "allow" {
             // The engine answers by itself, and opens no response stream.
             self.events.uids.forget(req);
+        } else if v.cache_ttl.is_none() {
+            self.events.uids.sent(req);
         }
         tag_edge(v, uid)
     }
@@ -4600,6 +4602,186 @@ mod tests {
         }
         // Both errors count for this principal.
         assert_eq!(agent.handle(&request("4-3")).await.status, Some(429));
+    }
+
+    /// The same request as another proxy sends it, which gives it the same id.
+    fn through(proxy: &str, mut req: Request) -> Request {
+        req.fields.insert("request-id".into(), Value::Str("17-1".into()));
+        set_var(&mut req, "proxy", proxy);
+        req
+    }
+
+    fn set_var(req: &mut Request, name: &str, value: &str) {
+        let mut vars = match req.fields.remove("vars") {
+            Some(Value::Kvl(vars)) => vars,
+            _ => Vec::new(),
+        };
+        vars.retain(|(k, _)| k.as_str() != name);
+        vars.push((name.to_string().into(), Value::Str(value.to_string().into())));
+        req.fields.insert("vars".into(), Value::Kvl(vars));
+    }
+
+    fn uid_of(v: &Verdict) -> String {
+        v.vars.iter().find(|(k, _)| k == "unique_id").unwrap().1.to_string()
+    }
+
+    fn response_to(req: &Request, status: u64, headers: &[(&str, &str)]) -> Request {
+        let mut resp = http_response(status);
+        for (k, v) in req.fields.iter() {
+            resp.fields.insert(k.clone(), v.clone());
+        }
+        for (k, v) in headers {
+            resp.headers.entry(k.to_string().into()).or_default().push(v.to_string().into());
+        }
+        resp
+    }
+
+    #[tokio::test]
+    async fn requests_of_two_proxies_keep_unique_ids_of_their_own() {
+        let agent = PolicyAgent::new(PolicyBundle::default(), None).unwrap();
+        let (a, b) = (through("angie-a", http_request()), through("angie-b", http_request()));
+        let (id_a, id_b) = (uid_of(&agent.handle(&a).await), uid_of(&agent.handle(&b).await));
+        assert_ne!(id_a, id_b);
+        assert_eq!(uid_of(&agent.handle(&response_to(&a, 200, &[])).await), id_a);
+        assert_eq!(uid_of(&agent.handle(&response_to(&b, 200, &[])).await), id_b);
+    }
+
+    #[tokio::test]
+    async fn logins_through_two_proxies_are_not_mixed_up() {
+        let agent = PolicyAgent::new(login_bundle(json!([own_records("block")]), json!({})), None).unwrap();
+        let mut b = browser(&agent);
+        let mut attempt = |proxy: &str, user: &str| {
+            through(proxy, b.request("POST", "/login.php", &format!("user={user}&password=x")))
+        };
+        let (alice, bob) = (attempt("angie-a", "alice"), attempt("angie-b", "bob"));
+        for req in [&alice, &bob] {
+            assert_eq!(agent.handle(req).await.action, "allow");
+        }
+        for (req, cookie) in [(&alice, "PHPSESSID=s-a"), (&bob, "PHPSESSID=s-b")] {
+            agent.handle(&response_to(req, 302, &[("location", "/home.php"), ("set-cookie", cookie)])).await;
+        }
+        for (session, user, other) in [("s-a", "alice", "bob"), ("s-b", "bob", "alice")] {
+            b.cookie = Some(session.into());
+            assert_eq!(b.get(&format!("/customer.php?name={user}")).await, "allow", "{user}");
+            assert_eq!(b.get(&format!("/customer.php?name={other}")).await, "deny", "{user}");
+        }
+    }
+
+    #[tokio::test]
+    async fn budgets_of_two_proxies_are_settled_apart() {
+        let (mut bundle, token) = governed_bundle();
+        bundle.security_rules.clear();
+        bundle.rate_limits = vec![RateLimitCfg {
+            enabled: true,
+            limit_type: crate::config::LimitType::ResponseCode,
+            rate_key: "principal".into(),
+            match_status_code: Some(500),
+            events: 100,
+            window_secs: 60,
+            action: "block".into(),
+            ..Default::default()
+        }];
+        let agent = PolicyAgent::new(bundle, None).unwrap();
+        let inflight = || agent.governance.stats_json()["inflight"].as_u64().unwrap();
+        let [a, b] = ["angie-a", "angie-b"].map(|p| through(p, governed_request(&token, "/v1/invoices")));
+        for req in [&a, &b] {
+            assert_eq!(agent.handle(req).await.action, "allow");
+        }
+        assert_eq!(inflight(), 2);
+        agent.handle(&response_to(&a, 200, &[])).await;
+        assert_eq!(inflight(), 1);
+        // Its own is settled, so nothing of the other one's is left to take.
+        agent.handle(&response_to(&a, 200, &[])).await;
+        assert_eq!(inflight(), 1);
+        agent.handle(&response_to(&b, 200, &[])).await;
+        assert_eq!(inflight(), 0);
+    }
+
+    #[tokio::test]
+    async fn api_discovery_tells_two_proxies_apart() {
+        let mut bundle = PolicyBundle::default();
+        bundle.api_armor.api_discovery = crate::config::ApiDiscoveryCfg {
+            enabled: true,
+            scope: "all".into(),
+            ..Default::default()
+        };
+        let agent = PolicyAgent::new(bundle, None).unwrap();
+        let get = |proxy: &str, uri: &'static str| {
+            let mut req = http_request();
+            req.fields.insert("uri".into(), Value::Str(uri.into()));
+            through(proxy, req)
+        };
+        let (a, b) = (get("angie-a", "/found"), get("angie-b", "/missing"));
+        for req in [&a, &b] {
+            assert_eq!(agent.handle(req).await.action, "allow");
+        }
+        agent.handle(&response_to(&a, 200, &[])).await;
+        agent.handle(&response_to(&b, 404, &[])).await;
+        let mut seen: Vec<_> = agent
+            .discovery_core
+            .drain_lines()
+            .iter()
+            .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+            .map(|l| (l["path"].as_str().unwrap().to_string(), l["status"].clone()))
+            .collect();
+        seen.sort_by(|x, y| x.0.cmp(&y.0));
+        assert_eq!(seen.len(), 2);
+        assert_eq!((seen[0].0.as_str(), &seen[0].1["2xx"]), ("/found", &json!(1)));
+        assert_eq!((seen[1].0.as_str(), &seen[1].1["4xx"]), ("/missing", &json!(1)));
+    }
+
+    #[tokio::test]
+    async fn a_response_brings_its_unique_id_back() {
+        for tap in [false, true] {
+            let path = std::env::temp_dir().join(format!("pa-echo-{}.log", rand::random::<u64>()));
+            let bundle = login_bundle(json!([own_records("block")]), json!({}));
+            let agent = PolicyAgent::new(bundle, path.to_str()).unwrap();
+            let mut b = browser(&agent);
+            // As the proxy sends it before there is an ID.
+            let mut page = through("angie-a", http_request());
+            set_var(&mut page, "unique_id", "");
+            let uid = uid_of(&agent.handle(&page).await);
+            assert_eq!(agent.events.uids.len(), 0, "nothing to remember");
+            let mut resp = response_to(&page, 200, &[]);
+            set_var(&mut resp, "unique_id", &uid);
+            assert_eq!(uid_of(&agent.handle(&resp).await), uid);
+            assert_eq!(agent.events.uids.len(), 0);
+
+            let mut login = through("angie-a", b.request("POST", "/login.php", "user=alice&password=x"));
+            set_var(&mut login, "unique_id", "");
+            let uid = uid_of(&agent.handle(&login).await);
+            agent.events.uids.flood();
+            agent.events.uids.sweep(Duration::ZERO);
+            agent.events.uids.sweep(Duration::ZERO);
+            let mut resp = response_to(&login, 302, &[("location", "/home.php"), ("set-cookie", "PHPSESSID=s1")]);
+            set_var(&mut resp, "unique_id", &uid);
+            resp.async_mode = tap;
+            if tap {
+                assert!(agent.early_verdict(&resp).await.is_some());
+            } else {
+                agent.handle(&resp).await;
+            }
+            let events = logic_events(&path, 1).await;
+            assert_eq!(events[0]["reason"], "login_ok");
+            assert_eq!(events[0]["unique_id"], uid);
+        }
+    }
+
+    #[tokio::test]
+    async fn only_an_id_of_the_agent_is_taken_from_a_response() {
+        let agent = PolicyAgent::new(PolicyBundle::default(), None).unwrap();
+        // The proxy did not wait for the verdict, or something else is in there.
+        for other in ["", "-", "x\" y", "0A000001:1F90_6A98_1:12\n"] {
+            let req = through("angie-a", http_request());
+            let uid = uid_of(&agent.handle(&req).await);
+            let mut resp = response_to(&req, 200, &[]);
+            set_var(&mut resp, "unique_id", other);
+            assert_eq!(uid_of(&agent.handle(&resp).await), uid, "{other:?}");
+        }
+        // A request gets an ID of its own, whatever it brings.
+        let mut req = through("angie-a", http_request());
+        set_var(&mut req, "unique_id", "0A000001:1F90_6A98_1:0012");
+        assert_ne!(uid_of(&agent.handle(&req).await), "0A000001:1F90_6A98_1:0012");
     }
 
     #[tokio::test]
