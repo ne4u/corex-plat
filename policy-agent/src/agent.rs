@@ -730,6 +730,12 @@ impl PolicyAgent {
         self.events.reopen();
     }
 
+    /// Load the GeoIP databases whose file changed. Reads whole files: not on
+    /// a thread that requests need.
+    pub fn refresh_geoip(&self) {
+        self.snapshot().geoip.refresh();
+    }
+
     /// Load bundle bytes from `path`, skip reload when sha256 matches the
     /// last applied content, otherwise swap the runtime bundle.
     ///

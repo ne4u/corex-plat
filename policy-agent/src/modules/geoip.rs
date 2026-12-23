@@ -8,18 +8,71 @@
 //!      in-place MMDB reload (replaces GEOIP_LUA_RELOAD_INTERVAL).
 
 use std::net::IpAddr;
-use std::path::Path;
-use std::sync::Arc;
+use std::os::unix::fs::MetadataExt;
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
-use arc_swap::ArcSwap;
-use maxminddb::{path, PathElement, Reader};
+use arc_swap::ArcSwapOption;
+use maxminddb::{path, MaxMindDbError, PathElement, Reader};
 use serde::Deserialize;
-use tracing::warn;
+use tracing::{info, warn};
 
 use crate::config::GeoIpDbs;
 
-/// Swapped as a whole when the file changes.
-type Db = ArcSwap<Reader<Vec<u8>>>;
+/// Modification time, inode and size: a changed file differs in one of them.
+type Stamp = (SystemTime, u64, u64);
+
+/// A database in memory. The file is closed once it is read, so a file that
+/// was replaced does not keep its disk space.
+struct Db {
+    path: String,
+    /// The file that was read last.
+    seen: Mutex<Option<Stamp>>,
+    /// Swapped as a whole when the file changes. Empty until there is a
+    /// readable file.
+    reader: ArcSwapOption<Reader<Vec<u8>>>,
+}
+
+impl Db {
+    fn load(path: Option<&str>) -> Option<Self> {
+        let db = Self {
+            path: path?.to_string(),
+            seen: Mutex::new(None),
+            reader: ArcSwapOption::empty(),
+        };
+        if !db.refresh() {
+            warn!("geoip: {} is not loaded — lookups fail closed until it is", db.path);
+        }
+        Some(db)
+    }
+
+    /// Reads the file if it is not the one read last. A file that is missing
+    /// or broken leaves the loaded database in use. Returns whether a new one
+    /// was loaded.
+    fn refresh(&self) -> bool {
+        let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+        // From before the read: a file replaced meanwhile is read next time.
+        let now = stamp(&self.path);
+        if now.is_none() || now == *seen {
+            return false;
+        }
+        match Reader::open_readfile(&self.path) {
+            Ok(reader) => {
+                self.reader.store(Some(Arc::new(reader)));
+                *seen = now;
+                true
+            }
+            Err(e) => {
+                warn!("geoip: cannot load {}: {e}", self.path);
+                // Reading may work next time. A broken file stays broken.
+                if !matches!(e, MaxMindDbError::Io(_)) {
+                    *seen = now;
+                }
+                false
+            }
+        }
+    }
+}
 
 pub struct GeoIp {
     city: Option<Db>,
@@ -30,18 +83,21 @@ pub struct GeoIp {
 impl GeoIp {
     pub fn load(dbs: &GeoIpDbs) -> Self {
         Self {
-            city: cell(dbs.city.as_deref()),
-            asn: cell(dbs.asn.as_deref()),
-            country: cell(dbs.country.as_deref()),
+            city: Db::load(dbs.city.as_deref()),
+            asn: Db::load(dbs.asn.as_deref()),
+            country: Db::load(dbs.country.as_deref()),
         }
     }
 
-    /// In-place reload — MaxMind downloader updates files underneath us;
-    /// swap the reader without restarting (geoip hot-reload parity).
-    pub fn reload(&self, dbs: &GeoIpDbs) {
-        swap(&self.city, dbs.city.as_deref());
-        swap(&self.asn, dbs.asn.as_deref());
-        swap(&self.country, dbs.country.as_deref());
+    /// Loads the databases whose file changed: the MaxMind downloader and a
+    /// restore replace them, and the bundle stays the same. Reads whole files,
+    /// so not on a thread that requests need. Lookups go on meanwhile.
+    pub fn refresh(&self) {
+        for db in [&self.city, &self.asn, &self.country].into_iter().flatten() {
+            if db.refresh() {
+                info!("geoip: loaded the new {}", db.path);
+            }
+        }
     }
 
     /// Country code for an IP (country DB, city DB fallback).
@@ -92,29 +148,13 @@ fn field<T>(db: &Option<Db>, ip: &IpAddr, path: &[PathElement<'_>]) -> Option<T>
 where
     T: for<'de> Deserialize<'de>,
 {
-    db.as_ref()?.load().lookup(*ip).ok()?.decode_path(path).ok()?
+    db.as_ref()?.reader.load().as_ref()?.lookup(*ip).ok()?.decode_path(path).ok()?
 }
 
-fn cell(path: Option<&str>) -> Option<Db> {
-    open(path?).map(|r| ArcSwap::new(Arc::new(r)))
-}
-
-fn swap(cell: &Option<Db>, path: Option<&str>) {
-    if let (Some(cell), Some(p)) = (cell, path) {
-        if let Some(r) = open(p) {
-            cell.store(Arc::new(r));
-        }
-    }
-}
-
-fn open(path: &str) -> Option<Reader<Vec<u8>>> {
-    match Reader::open_readfile(Path::new(path)) {
-        Ok(r) => Some(r),
-        Err(e) => {
-            warn!("geoip: cannot open {path}: {e} — lookups fail closed");
-            None
-        }
-    }
+/// `None` when there is no such file.
+fn stamp(path: &str) -> Option<Stamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.ino(), meta.len()))
 }
 
 #[cfg(test)]
@@ -196,7 +236,48 @@ mod tests {
 
     fn db(record: Json) -> Option<Db> {
         let reader = Reader::from_source(database([1, 2, 3], &record)).unwrap();
-        Some(ArcSwap::new(Arc::new(reader)))
+        Some(Db {
+            path: String::new(),
+            seen: Mutex::new(None),
+            reader: ArcSwapOption::from_pointee(reader),
+        })
+    }
+
+    #[test]
+    fn a_replaced_file_is_loaded() {
+        let path = std::env::temp_dir().join(format!("pa-geoip-{}.mmdb", rand::random::<u64>()));
+        let tmp = path.with_extension("tmp");
+        let replace = |bytes: &[u8]| {
+            std::fs::write(&tmp, bytes).unwrap();
+            std::fs::rename(&tmp, &path).unwrap();
+        };
+        let country = |code: &str| database([1, 2, 3], &json!({"country": {"iso_code": code}}));
+        let geo = GeoIp::load(&GeoIpDbs {
+            country: Some(path.to_str().unwrap().into()),
+            ..Default::default()
+        });
+        let ip = "1.2.3.4".parse().unwrap();
+        let loaded = || geo.country.as_ref().unwrap().refresh();
+
+        assert!(!loaded());
+        assert_eq!(geo.country_code(&ip), None, "no file yet");
+        replace(&country("DE"));
+        geo.refresh();
+        assert_eq!(geo.country_code(&ip).as_deref(), Some("DE"), "the first download");
+        assert!(!loaded(), "the same file is not read again");
+        replace(&country("AT"));
+        geo.refresh();
+        assert_eq!(geo.country_code(&ip).as_deref(), Some("AT"), "an update");
+        replace(b"broken");
+        geo.refresh();
+        assert_eq!(geo.country_code(&ip).as_deref(), Some("AT"), "a broken file");
+        std::fs::remove_file(&path).unwrap();
+        geo.refresh();
+        assert_eq!(geo.country_code(&ip).as_deref(), Some("AT"), "no file any more");
+        replace(&country("CH"));
+        geo.refresh();
+        assert_eq!(geo.country_code(&ip).as_deref(), Some("CH"), "a good file again");
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

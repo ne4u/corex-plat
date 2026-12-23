@@ -214,6 +214,20 @@ async fn run() -> anyhow::Result<Option<Arc<PolicyAgent>>> {
         });
     }
 
+    // GeoIP databases are replaced without a change to the bundle, so a
+    // reload does not load them.
+    {
+        let agent = Arc::clone(&agent);
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(30));
+            loop {
+                tick.tick().await;
+                let agent = Arc::clone(&agent);
+                let _ = tokio::task::spawn_blocking(move || agent.refresh_geoip()).await;
+            }
+        });
+    }
+
     // Periodic maintenance: expiry sweeps for bans/rate windows.
     {
         let agent = Arc::clone(&agent);
