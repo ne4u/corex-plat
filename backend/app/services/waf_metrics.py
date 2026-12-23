@@ -11,6 +11,7 @@ import geoip2.database
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from ..core import leader
 from ..core.config import get_settings
 from ..core.database import SessionLocal
 from ..core.valkey_client import cache
@@ -459,6 +460,7 @@ def _waf_sampler_loop() -> None:
     while True:
         try:
             time.sleep(settings.WAF_METRICS_SAMPLE_INTERVAL_SECONDS)
+            leader.pause_while_lost()
             sample_waf_metrics()
             now = time.monotonic()
             if now - _last_prune_at >= 3600:

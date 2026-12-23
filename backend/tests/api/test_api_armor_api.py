@@ -81,7 +81,7 @@ def test_settings_update_syncs_learners_only_on_leader(client, db, monkeypatch):
 
     set_setting(db, "req_fp_enabled", "true")
     calls = []
-    monkeypatch.setattr("app.core.valkey_client.holds_leader_lock", lambda: False)
+    monkeypatch.setattr("app.core.leader.holds_leader_lock", lambda: False)
     monkeypatch.setattr(
         "app.services.api_armor_profiler.sync_api_armor_learners",
         lambda db=None: calls.append(db),
@@ -97,7 +97,7 @@ def test_settings_update_syncs_learners_only_on_leader(client, db, monkeypatch):
     assert resp.status_code == 200
     assert calls == []
 
-    monkeypatch.setattr("app.core.valkey_client.holds_leader_lock", lambda: True)
+    monkeypatch.setattr("app.core.leader.holds_leader_lock", lambda: True)
     resp = client.put(
         "/api/v1/api-armor/settings",
         json={

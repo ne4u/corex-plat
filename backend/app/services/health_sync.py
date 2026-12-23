@@ -24,6 +24,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from ..core import leader
 from ..core.config import get_settings
 from ..core.database import SessionLocal
 from .angie import (
@@ -294,6 +295,7 @@ def sync_health_down_flags(db: Session) -> bool:
 
 def _loop() -> None:
     while not _stop.wait(HEALTH_SYNC_INTERVAL_SECONDS):
+        leader.pause_while_lost(_stop)
         db = SessionLocal()
         try:
             sync_health_down_flags(db)

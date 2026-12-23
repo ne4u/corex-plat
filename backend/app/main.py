@@ -8,10 +8,11 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
+from .core import leader
 from .core.config import get_settings
 from .core.database import init_db
+from .core.leader import acquire_leader_lock, release_leader_lock, renew_leader_lock
 from .core.orjson_response import OrjsonResponse
-from .core.valkey_client import acquire_leader_lock, release_leader_lock, renew_leader_lock
 
 _settings = get_settings()
 logging.basicConfig(
@@ -106,8 +107,7 @@ def _start_leader_services() -> None:
         logging.getLogger(__name__).warning("API Armor learner sync failed: %s", exc)
 
 
-def _stop_leader_services() -> None:
-    """Stop leader services that expose a stop operation (best-effort)."""
+def _stop_api_armor_learners() -> None:
     from .services.api_armor_profiler import stop_profiler as stop_api_armor_profiler
     from .services.api_armor_schema_learner import stop_schema_learner
 
@@ -119,6 +119,11 @@ def _stop_leader_services() -> None:
     except Exception:
         pass
     stop_schema_learner()
+
+
+def _stop_leader_services() -> None:
+    """Stop leader services that expose a stop operation (best-effort)."""
+    _stop_api_armor_learners()
     stop_health_sync()
     _rule_set_updater.stop()
     _security_list_feed_updater.stop()
@@ -134,8 +139,7 @@ async def lifespan(app: FastAPI):
     # concurrently → deadlocks/errors on PostgreSQL. Non-leader workers skip
     # migrations and proceed to serve HTTP (on steady-state restarts the DB
     # is already at head, so skipping is a no-op).
-    _LEADER_LOCK_TTL = 30
-    initial_leader = acquire_leader_lock(_LEADER_LOCK_TTL)
+    initial_leader = acquire_leader_lock()
     leader_state = {"active": initial_leader, "services_started": False}
     leader_state_lock = threading.Lock()
     leader_manager_stop = threading.Event()
@@ -154,48 +158,51 @@ async def lifespan(app: FastAPI):
         _start_leader_services()
 
     def manage_leadership() -> None:
-        """Renew leadership, or acquire it later if the startup attempt lost.
+        """Check the leader lock, or keep trying to get it.
 
-        A quick container restart can otherwise leave the replacement process
-        permanently non-leader: the old leader lock has not expired yet when
-        startup runs, so no task worker or sampler is ever started. Retrying
-        here lets the sole surviving process take over once the stale lease
-        expires, while a live leader keeps renewing and blocks failover.
+        A worker that loses the lock pauses its jobs (``leader.pause_while_lost``)
+        and competes for it again like the others.
         """
-        if leader_manager_stop.wait(8):
+        log = logging.getLogger(__name__)
+        if leader_manager_stop.wait(leader.CHECK_SECONDS):
             return
         while not leader_manager_stop.is_set():
             with leader_state_lock:
                 active = leader_state["active"]
 
             if not active:
-                if acquire_leader_lock(_LEADER_LOCK_TTL):
-                    with leader_state_lock:
-                        leader_state["active"] = True
-                    logging.getLogger(__name__).info("Acquired leader lock after retry; starting background services")
-                    if startup_complete.is_set():
-                        try:
-                            start_leader_services_once()
-                        except Exception as exc:
-                            logging.getLogger(__name__).warning("Failed to start leader services after failover: %s", exc)
-                if leader_manager_stop.wait(_LEADER_LOCK_TTL / 3):
+                if not acquire_leader_lock():
+                    if leader_manager_stop.wait(leader.CHECK_SECONDS):
+                        break
+                    continue
+                # The previous leader may not have noticed yet.
+                if leader_manager_stop.wait(leader.HANDOVER_SECONDS):
                     break
-                continue
+                if not renew_leader_lock():
+                    continue
+                log.info("Acquired the leader lock; starting background services")
+                try:
+                    # The previous leader may have been an older version.
+                    init_db()
+                except Exception as exc:
+                    log.exception("Migrations failed after a change of leader: %s", exc)
+                with leader_state_lock:
+                    leader_state["active"] = True
+                leader.allow_work()
+                if startup_complete.is_set():
+                    try:
+                        start_leader_services_once()
+                    except Exception as exc:
+                        log.warning("Failed to start leader services after a change of leader: %s", exc)
 
-            if not renew_leader_lock(_LEADER_LOCK_TTL):
+            if not renew_leader_lock():
                 with leader_state_lock:
                     leader_state["active"] = False
-                logging.getLogger(__name__).warning("Lost leader lock; stopping API Armor learners")
+                log.warning("Lost the leader lock; background services are paused")
                 try:
-                    from .services.api_armor_profiler import stop_profiler as _stop_profiler
-                    from .services.api_armor_schema_learner import stop_schema_learner as _stop_learner
-
-                    _stop_profiler()
-                    _stop_learner()
+                    _stop_api_armor_learners()
                 except Exception as exc:
-                    logging.getLogger(__name__).warning("Failed to stop API Armor learners: %s", exc)
-                if leader_manager_stop.wait(_LEADER_LOCK_TTL / 3):
-                    break
+                    log.warning("Failed to stop API Armor learners: %s", exc)
                 continue
 
             # A settings save that landed on a non-leader is picked up here.
@@ -205,7 +212,7 @@ async def lifespan(app: FastAPI):
                 sync_api_armor_learners()
             except Exception as exc:
                 logging.getLogger(__name__).warning("API Armor learner sync failed: %s", exc)
-            if leader_manager_stop.wait(_LEADER_LOCK_TTL / 3):
+            if leader_manager_stop.wait(leader.CHECK_SECONDS):
                 break
 
     threading.Thread(target=manage_leadership, daemon=True, name="leader-manager").start()

@@ -14,6 +14,7 @@ import time
 
 from sqlalchemy.orm import Session
 
+from ..core import leader
 from ..core.config import get_settings
 from ..core.database import SessionLocal
 from ..core.valkey_client import _get_client
@@ -113,6 +114,7 @@ def _catalog_sync_loop() -> None:
     while True:
         try:
             time.sleep(interval)
+            leader.pause_while_lost()
             db = SessionLocal()
             try:
                 servers = db.query(McpServer).filter(McpServer.enabled == True).all()  # noqa: E712

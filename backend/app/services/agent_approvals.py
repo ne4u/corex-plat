@@ -23,6 +23,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from ..core import leader
 from ..models.agent_governance import ApprovalRequest
 from ..models.base import utcnow
 from . import signed_tokens
@@ -358,6 +359,7 @@ def _loop() -> None:
 
     while True:
         time.sleep(SYNC_INTERVAL_SECONDS)
+        leader.pause_while_lost()
         db = SessionLocal()
         try:
             sync(db)

@@ -24,6 +24,7 @@ from typing import Any
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from ..core import leader
 from ..models.agent_governance import CredentialRevocation
 from ..models.base import utcnow
 from .agent_governance import (
@@ -239,6 +240,7 @@ def _loop() -> None:
 
     imported = failing = False
     while True:
+        leader.pause_while_lost()
         db = SessionLocal()
         try:
             prune(db)

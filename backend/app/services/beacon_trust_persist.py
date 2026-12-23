@@ -22,7 +22,7 @@ import time
 
 import httpx
 
-from ..core import valkey_client
+from ..core import leader, valkey_client
 from ..core.config import get_settings
 from .policy_debug import debug_auth_headers
 
@@ -216,6 +216,7 @@ def _persist_loop() -> None:
     while True:
         try:
             time.sleep(settings.BEACON_TRUST_PERSIST_INTERVAL_SECONDS)
+            leader.pause_while_lost()
             boot_id = _fetch_boot_id()
             if boot_id and _last_boot_id and boot_id != _last_boot_id:
                 logger.info(

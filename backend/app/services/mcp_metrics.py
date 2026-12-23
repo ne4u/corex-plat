@@ -14,6 +14,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from ..core import leader
 from ..core.config import get_settings
 from ..core.database import SessionLocal
 from ..core.valkey_client import cache
@@ -165,6 +166,7 @@ def _mcp_sampler_loop() -> None:
     while True:
         try:
             time.sleep(settings.MCP_METRICS_SAMPLE_INTERVAL_SECONDS)
+            leader.pause_while_lost()
             sample_mcp_metrics()
             try:
                 db = SessionLocal()

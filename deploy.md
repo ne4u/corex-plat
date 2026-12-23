@@ -567,6 +567,10 @@ Operational caveats:
   (`VALKEY_SENTINEL_*`), not from System → HA. If `CAP_VALKEY_URL` points to a
   separate Valkey, set `CAP_VALKEY_SENTINELS=` (empty), or Cap switches to the
   HA one.
+- One API worker at a time runs migrations and background jobs. It holds a
+  PostgreSQL advisory lock for this; Valkey is not involved. Another worker
+  takes over about 20 seconds after the leader is lost. If a pooler such as
+  PgBouncer sits in front of PostgreSQL, it must use session mode.
 - The single-host Compose HA override uses one Sentinel/quorum 1 for local
   bring-up. Production Sentinel deployments should use three independent
   Sentinel instances and quorum 2.
