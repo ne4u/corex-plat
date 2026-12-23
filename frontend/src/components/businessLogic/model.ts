@@ -33,6 +33,56 @@ export interface Limits {
   denied_texts: string
 }
 
+/** How far one of the counts goes: no suggestion while there is too little to
+ *  go by, or while normal use may be over the limit. */
+export interface Usage { windows: number; over: number; usual: number | null; suggested: number | null }
+
+/** Usage of a rule under the settings it is saved with. */
+export interface RuleUsage {
+  windows_needed: number
+  since: string | null
+  objects: Usage | null
+  denied: Usage | null
+}
+
+/** An endpoint with an ID that no rule looks at, from API discovery. */
+export interface Page {
+  listener_id: number
+  hosts: string[]
+  path: string
+  conditions: Condition[]
+  object_ref: ObjectRef
+  requests: number
+  login_ids: number[]
+  verified_tokens: boolean
+}
+
+/** `/index.php page=invoice id`: also tells apart two fields of one page. */
+export const pageName = (p: Page) => [p.path, ...p.conditions.map((c) => `${c.name}=${c.value}`), p.object_ref.name].join(' ')
+
+export interface Pages { discovery: 'off' | 'armor' | 'all'; pages: Page[] }
+
+/** Login forms as these ship. Where the cookie is named after the
+ *  installation, `cookie_like` shows what to look for. */
+export interface LoginPreset {
+  name: string
+  path: string
+  username_field: string
+  session_cookie?: string
+  cookie_like?: string
+}
+
+export const LOGIN_PRESETS: LoginPreset[] = [
+  { name: 'ASP.NET Core Identity', path: '/Identity/Account/Login', username_field: 'Input.Email', session_cookie: '.AspNetCore.Identity.Application' },
+  { name: 'Django', path: '/accounts/login', username_field: 'username', session_cookie: 'sessionid' },
+  { name: 'Drupal', path: '/user/login', username_field: 'name', cookie_like: 'SSESS5f4dcc3b5aa765d6…' },
+  { name: 'Laravel', path: '/login', username_field: 'email', cookie_like: 'laravel_session' },
+  { name: 'PHP', path: '/login.php', username_field: 'username', session_cookie: 'PHPSESSID' },
+  { name: 'Ruby on Rails (Devise)', path: '/users/sign_in', username_field: 'user[email]', cookie_like: '_myapp_session' },
+  { name: 'Symfony', path: '/login', username_field: '_username', session_cookie: 'PHPSESSID' },
+  { name: 'WordPress', path: '/wp-login.php', username_field: 'log', cookie_like: 'wordpress_logged_in_5f4dcc3b…' },
+]
+
 export type StepKind = 'login' | 'token' | 'request'
 
 /** A step as the API returns it: only a request step has an endpoint. */

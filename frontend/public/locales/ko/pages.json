@@ -2605,6 +2605,25 @@
       "objectsHint": "요청에 있는 서로 다른 ID를 각각 한 번씩 셉니다. ID가 하나도 없는 요청은 세지 않습니다.",
       "rolloutHint": "최소 일주일 동안 규칙을 기록으로 두고, 사용자가 평소에 필요한 수보다 높게 한도를 정한 다음 차단으로 바꾸세요."
     },
+    "usage": {
+      "usual": "{{since}} 이후 시간 범위 {{windows}}개 중 99%가 {{usual}} 이하였습니다. 한도 초과: {{over}}.",
+      "few": "한도를 제안하기에는 아직 이릅니다. 시간 범위 {{needed}}개 중 {{windows}}개를 집계했습니다.",
+      "over": "{{since}} 이후 시간 범위 {{windows}}개 중 {{over}}개가 한도를 넘었습니다. 정상적인 사용이었다면 한도를 높여 실제로 얼마나 되는지 확인하세요.",
+      "use": "{{limit}} 사용"
+    },
+    "pages": {
+      "title": "규칙이 없는 페이지",
+      "description": "ID를 받지만 그 ID를 살펴보는 규칙이 없는 페이지와 API 호출입니다. API Discovery가 찾은 것으로, 필드 이름은 저장하지만 ID는 저장하지 않습니다. 한 고객의 데이터를 보여 주는 항목에 규칙을 추가하세요.",
+      "id": "ID",
+      "host": "호스트 및 리스너",
+      "requests": "요청 수",
+      "addFor": "{{page}}에 대한 규칙 추가",
+      "empty": "아직 찾은 항목이 없습니다. 서로 다른 ID 5개로 성공한 요청이 10개 이상이면 페이지가 표시됩니다.",
+      "discovery": {
+        "off": "API Discovery가 꺼져 있어 coreX가 새 페이지를 찾지 못합니다. API Armor에서 켜고 범위를 “All HTTP listeners”로 설정하세요.",
+        "armor": "API Discovery는 API Armor 트래픽만 살펴봅니다. 다른 곳의 페이지도 찾으려면 범위를 “All HTTP listeners”로 설정하세요."
+      }
+    },
     "shown": {
       "window": "표시된 ID를 기억하는 시간",
       "windowHint": "ID를 마지막으로 표시한 페이지 또는 그 ID에 대한 마지막 요청부터 계산합니다. 사용자가 페이지를 열어 두는 시간 이상으로 설정하세요.",
@@ -2617,9 +2636,13 @@
       "title": "로그인",
       "description": "앱 자체의 로그인 폼입니다. coreX는 이를 관찰해 세션 쿠키가 어느 사용자의 것인지 파악하므로, 토큰이 없는 앱에서도 규칙과 속도 제한을 사용자별로 적용할 수 있습니다.",
       "add": "로그인 추가",
+      "app": "앱",
+      "appHint": "이 앱에서 일반적으로 쓰는 값을 채웁니다. 실제 로그인 양식과 비교해 보세요.",
+      "otherApp": "다른 앱",
       "confirmDelete": "로그인 {{name}}을(를) 삭제할까요?",
       "sessionCookie": "세션 쿠키",
       "sessionCookieHint": "세션을 담는 쿠키입니다. 예: PHPSESSID",
+      "cookieLike": "이 앱에서는 {{example}}와 비슷합니다. 브라우저의 쿠키에서 정확한 이름을 복사하세요.",
       "lastSeen": "마지막 로그인 성공",
       "pathHint": "로그인 폼이 전송되는 주소(쿼리 문자열 제외)입니다.",
       "usernameField": "사용자 이름 필드",

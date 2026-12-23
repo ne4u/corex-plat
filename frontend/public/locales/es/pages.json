@@ -2605,6 +2605,25 @@
       "objectsHint": "Cada ID distinto de la solicitud cuenta una vez. Una solicitud sin ninguno de ellos no se cuenta.",
       "rolloutHint": "Mantenga la regla en Registrar al menos una semana, fije los límites por encima de lo que sus usuarios necesitan normalmente y después cambie a Bloquear."
     },
+    "usage": {
+      "usual": "El 99 % de {{windows}} ventanas de tiempo desde el {{since}} no pasó de {{usual}}. Por encima del límite: {{over}}.",
+      "few": "Aún es pronto para sugerir un límite: {{windows}} de {{needed}} ventanas de tiempo contadas.",
+      "over": "{{over}} de {{windows}} ventanas de tiempo desde el {{since}} superaron el límite. Si fue uso normal, suba el límite para ver hasta dónde llega.",
+      "use": "Usar {{limit}}"
+    },
+    "pages": {
+      "title": "Páginas sin regla",
+      "description": "Páginas y llamadas a la API que reciben un ID y no tienen ninguna regla que lo examine. Proceden de API Discovery, que guarda los nombres de los campos, pero no los ID. Añada una regla para las que muestran datos de un solo cliente.",
+      "id": "ID",
+      "host": "Host y listener",
+      "requests": "Solicitudes",
+      "addFor": "Añadir regla para {{page}}",
+      "empty": "Todavía no se ha encontrado nada. Una página aparece tras al menos 10 solicitudes correctas con 5 ID distintos.",
+      "discovery": {
+        "off": "API Discovery está desactivado, así que coreX no encuentra páginas nuevas. Actívelo en API Armor y ponga su ámbito en «All HTTP listeners».",
+        "armor": "API Discovery solo examina el tráfico de API Armor. Para encontrar páginas en otros sitios, ponga su ámbito en «All HTTP listeners»."
+      }
+    },
     "shown": {
       "window": "Recordar un ID mostrado durante",
       "windowHint": "Se cuenta desde la última página que mostró el ID o la última solicitud que lo pidió. Use al menos el tiempo que sus usuarios dejan una página abierta.",
@@ -2617,9 +2636,13 @@
       "title": "Inicios de sesión",
       "description": "Los formularios de inicio de sesión de su aplicación. coreX los observa para saber a qué usuario pertenece una cookie de sesión, de modo que las reglas y los límites de tasa puedan seguir a los usuarios en aplicaciones sin tokens.",
       "add": "Añadir inicio de sesión",
+      "app": "Aplicación",
+      "appHint": "Rellena lo habitual en esta aplicación. Compárelo con su propio formulario de inicio de sesión.",
+      "otherApp": "Otra aplicación",
       "confirmDelete": "¿Eliminar el inicio de sesión {{name}}?",
       "sessionCookie": "Cookie de sesión",
       "sessionCookieHint": "La cookie que contiene la sesión, por ejemplo PHPSESSID.",
+      "cookieLike": "En esta aplicación se parece a {{example}}. Copie el nombre exacto de las cookies de su navegador.",
       "lastSeen": "Último inicio de sesión correcto",
       "pathHint": "La dirección a la que se envía el formulario de inicio de sesión, sin la cadena de consulta.",
       "usernameField": "Campo del nombre de usuario",

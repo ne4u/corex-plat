@@ -15,10 +15,13 @@ from ...schemas.business_logic import (
     LogicEventResponse,
     LogicLoginCreate,
     LogicLoginResponse,
+    LogicPages,
     LogicRuleCreate,
     LogicRuleResponse,
+    LogicRuleUsage,
 )
 from ...services import business_logic as svc
+from ...services import business_logic_advice as advice
 from ..deps import get_current_user, get_db, rate_limit, require_write
 
 router = APIRouter()
@@ -100,6 +103,25 @@ def delete_business_logic_rule(
     db.delete(rule)
     db.commit()
     return {"status": "ok"}
+
+
+@router.get("/business-logic/rules/{rule_id}/usage", response_model=LogicRuleUsage)
+def get_business_logic_rule_usage(
+    rule_id: int, db: Session = Depends(get_db), user=Depends(get_current_user), _=Depends(rate_limit)
+):
+    """How many different identifiers users usually ask for under an
+    ``enumeration`` rule, and limits that would fit."""
+    rule = db.get(LogicRule, rule_id)
+    if rule is None:
+        raise HTTPException(status_code=404, detail="Business-logic rule not found")
+    return advice.rule_usage(rule)
+
+
+@router.get("/business-logic/pages", response_model=LogicPages)
+def list_business_logic_pages(db: Session = Depends(get_db), user=Depends(get_current_user), _=Depends(rate_limit)):
+    """Endpoints that take an identifier and have no rule for it yet, from API
+    discovery."""
+    return advice.pages_with_ids(db)
 
 
 def _login_responses(db: Session, logins: list[LogicLogin]) -> list[LogicLoginResponse]:

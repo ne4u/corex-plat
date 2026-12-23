@@ -10,6 +10,12 @@
 //! rule's limit. Its window starts with the first object and it expires when
 //! the window ends, so whoever went over the limit stays over it until then.
 //!
+//! What is usual, to suggest limits by, without a trace of who it was:
+//!
+//! - `cx:usual:v1:<rule and settings>:<day>`: a hash that says in how many
+//!   sets the count reached 1, 2, 3 and so on, and in how many the cap. One
+//!   script call sees each increase, so agents sharing a set count it once.
+//!
 //! Every count also goes to a local copy. It answers while Valkey does not,
 //! and knows which identifiers Valkey has not confirmed: only those are sent,
 //! so that a long list costs no more per request than a short one.
@@ -17,7 +23,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use dashmap::mapref::entry::Entry;
 use dashmap::DashMap;
@@ -28,6 +34,9 @@ use crate::modules::logins::READ_BUDGET;
 use crate::modules::state::ValkeyClient;
 
 const PREFIX: &str = "cx:ids:v1:";
+const USUAL: &str = "cx:usual:v1:";
+/// The backend reads four weeks (`USAGE_DAYS`).
+const USUAL_TTL: Duration = Duration::from_secs(29 * 86_400);
 /// Bounds of the local copy: sets, and identifiers in all of them.
 const LOCAL_SETS: usize = 100_000;
 const LOCAL_IDS: usize = 2_000_000;
@@ -41,6 +50,14 @@ pub struct Denied {
     pub(crate) refusal: Refusal,
 }
 
+/// Where to note how far each count goes; empty for nowhere. The backend
+/// names them, with everything in it that the counts depend on.
+#[derive(Debug, Default)]
+pub struct Usual {
+    pub(crate) objects: String,
+    pub(crate) denied: String,
+}
+
 /// The objects one request asks for, as one rule counts them.
 #[derive(Debug)]
 pub struct Ask {
@@ -51,6 +68,7 @@ pub struct Ask {
     /// None: only refused objects count.
     pub(crate) max_objects: Option<usize>,
     pub(crate) denied: Option<Arc<Denied>>,
+    pub(crate) usual: Arc<Usual>,
     pub(crate) ids: Vec<u64>,
 }
 
@@ -74,32 +92,38 @@ struct Add<'a> {
     key: String,
     cap: usize,
     window: Duration,
+    usual: &'a str,
     ids: &'a [u64],
 }
 
 impl Ask {
     fn objects(&self) -> Option<Add<'_>> {
         let cap = self.max_objects? + 1;
-        Some(Add { key: format!("o:{}", self.key), cap, window: self.window, ids: &self.ids })
+        Some(Add { key: format!("o:{}", self.key), cap, window: self.window, usual: &self.usual.objects, ids: &self.ids })
     }
 
     fn refused<'a>(&'a self, ids: &'a [u64]) -> Option<Add<'a>> {
         let cap = self.denied.as_ref()?.max + 1;
-        Some(Add { key: format!("d:{}", self.key), cap, window: self.window, ids })
+        Some(Add { key: format!("d:{}", self.key), cap, window: self.window, usual: &self.usual.denied, ids })
     }
 }
 
-/// KEYS: sets. ARGV, for each: cap, time to live, number of identifiers, the
-/// identifiers. Returns (size, time left) per set.
+/// KEYS, for each set: its key, and that of the day's hash or its own again.
+/// ARGV: time to live of the hashes, then for each set: cap, time to live,
+/// number of identifiers, the identifiers. Returns (size, time left) per set.
 fn script() -> &'static Script {
     static S: OnceLock<Script> = OnceLock::new();
     S.get_or_init(|| {
         Script::new(
             r#"
-local out, at = {}, 1
-for i, key in ipairs(KEYS) do
+local marks = {1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 40, 50, 60, 80, 100, 120, 150, 200, 250, 300, 400,
+  500, 600, 800, 1000, 1200, 1500, 2000, 2500, 3000, 4000, 5000, 6000, 8000, 10000}
+local out, at = {}, 2
+for i = 1, #KEYS, 2 do
+  local key, usual = KEYS[i], KEYS[i + 1]
   local cap, last = tonumber(ARGV[at]), at + 2 + tonumber(ARGV[at + 2])
-  local size = redis.call('SCARD', key)
+  local before = redis.call('SCARD', key)
+  local size = before
   for j = at + 3, last do
     if size >= cap then break end
     size = size + redis.call('SADD', key, ARGV[j])
@@ -109,7 +133,15 @@ for i, key in ipairs(KEYS) do
     left = tonumber(ARGV[at + 1])
     redis.call('PEXPIRE', key, left)
   end
-  out[i] = {size, left}
+  if size > before and usual ~= key then
+    for _, mark in ipairs(marks) do
+      if mark > size or mark >= cap then break end
+      if mark > before then redis.call('HINCRBY', usual, mark, 1) end
+    end
+    if before < cap and size >= cap then redis.call('HINCRBY', usual, 'over', 1) end
+    redis.call('PEXPIRE', usual, ARGV[1])
+  end
+  out[#out + 1] = {size, left}
   at = last + 1
 end
 return out
@@ -121,15 +153,18 @@ return out
 /// One set of the script: what to add to it, and the level without Valkey.
 struct Part {
     key: String,
+    usual: String,
     cap: usize,
     level: Level,
     ids: Vec<u64>,
 }
 
 fn script_args<'a>(parts: impl IntoIterator<Item = &'a Part>) -> (Vec<String>, Vec<String>) {
-    let (mut keys, mut args) = (Vec::new(), Vec::new());
-    for Part { key, cap, level, ids } in parts {
-        keys.push(format!("{PREFIX}{key}"));
+    let (mut keys, mut args) = (Vec::new(), vec![USUAL_TTL.as_millis().to_string()]);
+    let today = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() / 86_400);
+    for Part { key, usual, cap, level, ids } in parts {
+        let key = format!("{PREFIX}{key}");
+        keys.extend([key.clone(), if usual.is_empty() { key } else { format!("{USUAL}{usual}:{today}") }]);
         args.extend([cap.to_string(), level.left.as_millis().max(1).to_string(), ids.len().to_string()]);
         // Valkey packs a set of whole numbers that fit in 64 bits with a sign.
         args.extend(ids.iter().map(|id| id.cast_signed().to_string()));
@@ -218,7 +253,8 @@ impl Tally {
 
     /// Add to the local copy.
     fn add(&self, add: Add<'_>, now: Instant) -> Part {
-        let Add { key, cap, window, ids } = add;
+        let Add { key, cap, window, usual, ids } = add;
+        let usual = usual.to_string();
         // Before the entry is locked: `len` takes every lock in turn.
         let room = self.sets.len() < LOCAL_SETS;
         let mut entry = match self.sets.entry(key.clone()) {
@@ -230,7 +266,7 @@ impl Tally {
             }
             Entry::Vacant(e) if room && !ids.is_empty() => e.insert(Set::new(now, now + window)),
             // Valkey holds the rest: a full table only costs the fallback.
-            Entry::Vacant(_) => return Part { key, cap, level: Level { n: 0, left: window }, ids: ids.to_vec() },
+            Entry::Vacant(_) => return Part { key, usual, cap, level: Level { n: 0, left: window }, ids: ids.to_vec() },
         };
         let set = &mut *entry;
         for id in ids {
@@ -248,7 +284,7 @@ impl Tally {
             let earlier: Vec<u64> = set.unsent.iter().copied().filter(|id| !send.contains(id)).take(CATCH_UP).collect();
             send.extend(earlier);
         }
-        Part { key, cap, level: set.level(now), ids: send }
+        Part { key, usual, cap, level: set.level(now), ids: send }
     }
 
     pub fn sweep(&self) {
@@ -313,6 +349,7 @@ mod tests {
             window: Duration::from_secs(60),
             max_objects: Some(3),
             denied: Some(Arc::new(Denied { max: 2, refusal })),
+            usual: Default::default(),
             ids: ids.into_iter().collect(),
         }
     }
@@ -372,7 +409,7 @@ mod tests {
         let t = Tally::default();
         let add = |ids: std::ops::Range<u64>| {
             let ids: Vec<u64> = ids.collect();
-            let add = Add { key: "o:1".into(), cap: 5000, window: Duration::from_secs(60), ids: &ids };
+            let add = Add { key: "o:1".into(), cap: 5000, window: Duration::from_secs(60), usual: "", ids: &ids };
             let mut part = t.add(add, Instant::now());
             part.ids.sort_unstable();
             part
@@ -484,6 +521,31 @@ mod tests {
             })
             .await;
         }
+
+        // How far the counts went, whichever agent they went to.
+        let name = format!("7:{user}");
+        let usual = Arc::new(Usual { objects: format!("{name}:o"), denied: format!("{name}:d") });
+        let ask_of = |who: &str, ids: std::ops::Range<u64>| Ask {
+            usual: usual.clone(),
+            max_objects: Some(20),
+            ..ask(&format!("{user}-{who}"), ids)
+        };
+        for (t, who, ids) in [(&a, "x", 0..1), (&b, "x", 0..4), (&a, "x", 2..5), (&a, "y", 0..2), (&b, "z", 0..90), (&a, "z", 0..90)] {
+            count(t, shared, &ask_of(who, ids)).await;
+        }
+        a.refused(shared, &ask_of("x", 0..1));
+        let marks = async |kind: &str| -> Vec<(String, u64)> {
+            let days: Vec<String> = v.command(redis::cmd("KEYS").arg(format!("{USUAL}{name}:{kind}:*"))).await.unwrap();
+            let Some(day) = days.first() else { return Vec::new() };
+            assert!(v.command::<i64>(redis::cmd("TTL").arg(day)).await.unwrap() > 28 * 86_400);
+            let all: HashMap<String, u64> = v.command(redis::cmd("HGETALL").arg(day)).await.unwrap();
+            let mut all: Vec<_> = all.into_iter().collect();
+            all.sort_by_key(|(mark, _)| mark.parse::<u64>().unwrap_or(u64::MAX));
+            all
+        };
+        let reached = [("1", 3), ("2", 3), ("3", 2), ("4", 2), ("5", 2), ("6", 1), ("8", 1), ("10", 1), ("12", 1), ("15", 1), ("20", 1), ("over", 1)];
+        assert_eq!(marks("o").await, reached.map(|(mark, n)| (mark.to_string(), n)));
+        eventually("no refusal noted", async || marks("d").await == [("1".to_string(), 1)]).await;
 
         // The next window starts empty, also for an agent that knows the last.
         let user = format!("{user}-3");

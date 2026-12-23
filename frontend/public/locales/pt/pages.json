@@ -2605,6 +2605,25 @@
       "objectsHint": "Cada ID diferente na requisição conta uma vez. Uma requisição sem nenhum deles não é contada.",
       "rolloutHint": "Mantenha a regra em Registrar por pelo menos uma semana, defina os limites acima do que seus usuários normalmente precisam e depois mude para Bloquear."
     },
+    "usage": {
+      "usual": "99% de {{windows}} janelas de tempo desde {{since}} não passaram de {{usual}}. Acima do limite: {{over}}.",
+      "few": "Ainda é cedo para sugerir um limite: {{windows}} de {{needed}} janelas de tempo contadas.",
+      "over": "{{over}} de {{windows}} janelas de tempo desde {{since}} passaram do limite. Se foi uso normal, aumente o limite para ver até onde vai.",
+      "use": "Usar {{limit}}"
+    },
+    "pages": {
+      "title": "Páginas sem regra",
+      "description": "Páginas e chamadas de API que recebem um ID que nenhuma regra examina. Elas vêm do API Discovery, que guarda os nomes dos campos, mas não os IDs. Adicione uma regra para as que mostram dados de um único cliente.",
+      "id": "ID",
+      "host": "Host e listener",
+      "requests": "Requisições",
+      "addFor": "Adicionar regra para {{page}}",
+      "empty": "Nada encontrado ainda. Uma página aparece após pelo menos 10 requisições bem-sucedidas com 5 IDs diferentes.",
+      "discovery": {
+        "off": "O API Discovery está desativado, por isso o coreX não encontra novas páginas. Ative-o no API Armor e defina o escopo como “All HTTP listeners”.",
+        "armor": "O API Discovery examina apenas o tráfego do API Armor. Para encontrar páginas em outros lugares, defina o escopo como “All HTTP listeners”."
+      }
+    },
     "shown": {
       "window": "Lembrar um ID mostrado por",
       "windowHint": "Contado a partir da última página que mostrou o ID ou da última requisição que o pediu. Use pelo menos o tempo em que seus usuários deixam uma página aberta.",
@@ -2617,9 +2636,13 @@
       "title": "Logins",
       "description": "Os formulários de login da sua aplicação. O coreX os observa para saber a qual usuário pertence um cookie de sessão, para que regras e limites de taxa possam acompanhar usuários em aplicações sem tokens.",
       "add": "Adicionar login",
+      "app": "Aplicativo",
+      "appHint": "Preenche o que é comum neste aplicativo. Compare com o seu próprio formulário de login.",
+      "otherApp": "Outro aplicativo",
       "confirmDelete": "Excluir o login {{name}}?",
       "sessionCookie": "Cookie de sessão",
       "sessionCookieHint": "O cookie que carrega a sessão, por exemplo PHPSESSID.",
+      "cookieLike": "Neste aplicativo, parece-se com {{example}}. Copie o nome exato dos cookies do seu navegador.",
       "lastSeen": "Último login bem-sucedido",
       "pathHint": "O endereço para o qual o formulário de login é enviado, sem a query string.",
       "usernameField": "Campo do nome de usuário",

@@ -7,8 +7,9 @@
 //! the profiling log); the backend ingests and merges them.
 //!
 //! Per endpoint we keep counters only — status classes, auth outcome, content
-//! types, matched policy ids and PII findings (class + location + count,
-//! never values). Nothing here blocks or alters a request.
+//! types, matched policy ids, PII findings (class + location + count, never
+//! values) and the query fields that hold a record's identifier, by name, for
+//! suggesting business-logic rules. Nothing here blocks or alters a request.
 //!
 //! The templating rules are mirrored in `backend/app/services/api_armor_paths.py`
 //! (`discovery_template`); both are tested against
@@ -34,6 +35,12 @@ const MAX_POLICY_IDS: usize = 8;
 const MAX_PII_PER_ENDPOINT: usize = 32;
 /// Prefix positions tracked for cardinality promotion, across all hosts.
 const MAX_TRACKED_PREFIXES: usize = 4096;
+/// Query fields with identifiers: per endpoint, over all endpoints, per
+/// request, and how many different values are told apart.
+const MAX_ID_FIELDS: usize = 32;
+const MAX_TRACKED_FIELDS: usize = 4096;
+const MAX_REQUEST_FIELDS: usize = 8;
+const MAX_VALUES: usize = 20;
 const PENDING_CAP: usize = 16_384;
 const PENDING_TTL: Duration = Duration::from_secs(120);
 const OVERFLOW_TEMPLATE: &str = "*overflow*";
@@ -171,6 +178,73 @@ impl Cardinality {
 }
 
 // ---------------------------------------------------------------------------
+// Query fields with identifiers
+// ---------------------------------------------------------------------------
+
+/// A query field that seems to hold the identifier of a record.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct IdField {
+    /// Which page this is, where one script serves many: `page=invoice`.
+    pub when: String,
+    pub name: String,
+}
+
+/// Fields by which a script picks the page, if a word is in them.
+const ROUTE_FIELDS: [&str; 17] = [
+    "page", "action", "act", "do", "mod", "module", "controller", "view", "task", "option", "op", "cmd", "route", "r",
+    "section", "area", "func",
+];
+
+/// Fields with numbers or codes that are not a record's identifier.
+const OTHER_FIELDS: [&str; 62] = [
+    "page", "paged", "pg", "p", "start", "offset", "skip", "limit", "per_page", "perpage", "pagesize", "page_size",
+    "size", "count", "num", "rows", "top", "from", "to", "since", "until", "year", "month", "week", "day", "date",
+    "hour", "time", "timestamp", "t", "ts", "_", "v", "ver", "version", "rev", "cb", "cache", "rand", "random", "w",
+    "h", "width", "height", "lat", "lng", "lon", "zoom", "min", "max", "price", "qty", "quantity", "amount", "tab",
+    "step", "token", "csrf", "_token", "sid", "phpsessid", "code",
+];
+
+/// `1001`, a UUID, a hash, or a number behind a few letters: `INV-1001`.
+fn looks_like_id(value: &str) -> bool {
+    if matches!(classify_segment(value), Some(":id" | ":uuid" | ":hash")) {
+        return value.len() <= 64;
+    }
+    let digits = value.trim_start_matches(|c: char| c.is_ascii_alphabetic());
+    let letters = value.len() - digits.len();
+    let digits = digits.strip_prefix(['-', '_']).unwrap_or(digits);
+    (1..=6).contains(&letters) && (3..=20).contains(&digits.len()) && digits.bytes().all(|c| c.is_ascii_digit())
+}
+
+fn is_word(value: &str) -> bool {
+    value.len() <= 40
+        && value.starts_with(|c: char| c.is_ascii_alphabetic())
+        && value.bytes().all(|c| c.is_ascii_alphanumeric() || b"_-./".contains(&c))
+        && !looks_like_id(value)
+}
+
+fn is_field_name(name: &str) -> bool {
+    (1..=64).contains(&name.len()) && name.bytes().all(|c| c.is_ascii_alphanumeric() || b"_-.[]".contains(&c))
+}
+
+/// The fields of a query string that seem to hold identifiers, each with a
+/// hash of its value.
+fn id_fields(query: &str) -> Vec<(IdField, u64)> {
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let pairs = crate::modules::params::pairs(query);
+    let listed = |list: &[&str], name: &str| list.iter().any(|n| name.eq_ignore_ascii_case(n));
+    let route = pairs.iter().filter(|(name, value)| listed(&ROUTE_FIELDS, name) && is_word(value));
+    let when = route.take(3).map(|(name, value)| format!("{name}={value}")).collect::<Vec<_>>().join("&");
+    pairs
+        .iter()
+        .filter(|(name, value)| is_field_name(name) && !listed(&OTHER_FIELDS, name) && looks_like_id(value))
+        .take(MAX_REQUEST_FIELDS)
+        .map(|(name, value)| (IdField { when: when.clone(), name: name.clone() }, hash_seg(value)))
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
 // Aggregate
 // ---------------------------------------------------------------------------
 
@@ -214,6 +288,9 @@ pub struct EndpointAgg {
     pub on_failure: BTreeSet<String>,
     /// (class, location) → (count, count while not authenticated).
     pub pii: BTreeMap<(String, String), (u64, u64)>,
+    /// Answered requests with this field, and how many different values it
+    /// had, up to [`MAX_VALUES`].
+    pub ids: BTreeMap<IdField, (u64, u64)>,
 }
 
 fn bump(map: &mut BTreeMap<String, u64>, key: &str, n: u64, cap: usize) {
@@ -281,6 +358,16 @@ impl EndpointAgg {
             e.0 += n;
             e.1 += u;
         }
+        for (field, (n, values)) in o.ids {
+            self.add_ids(field, n, values);
+        }
+    }
+
+    fn add_ids(&mut self, field: IdField, n: u64, values: u64) {
+        if self.ids.len() < MAX_ID_FIELDS || self.ids.contains_key(&field) {
+            let e = self.ids.entry(field).or_insert((0, 0));
+            *e = (e.0 + n, e.1.max(values));
+        }
     }
 
     fn to_json(&self, key: &EndpointKey, ts: u64) -> Json {
@@ -288,6 +375,11 @@ impl EndpointAgg {
             .pii
             .iter()
             .map(|((class, loc), (n, unauth))| json!({"class": class, "loc": loc, "n": n, "unauth": unauth}))
+            .collect();
+        let ids: Vec<Json> = self
+            .ids
+            .iter()
+            .map(|(f, (n, values))| json!({"when": f.when, "name": f.name, "n": n, "values": values}))
             .collect();
         json!({
             "v": 1,
@@ -310,6 +402,7 @@ impl EndpointAgg {
             "policy_ids": self.policy_ids,
             "on_failure": self.on_failure,
             "pii": pii,
+            "ids": ids,
         })
     }
 }
@@ -318,9 +411,25 @@ impl EndpointAgg {
 struct Agg {
     endpoints: HashMap<EndpointKey, EndpointAgg>,
     card: Cardinality,
+    /// Hashes of the values each field had, kept from one flush to the next.
+    values: HashMap<(EndpointKey, IdField), HashSet<u64>>,
 }
 
 impl Agg {
+    /// Take note of a field's value. Returns how many it has had.
+    fn value(&mut self, key: &EndpointKey, field: &IdField, value: u64) -> u64 {
+        let of = (key.clone(), field.clone());
+        if self.values.len() >= MAX_TRACKED_FIELDS && !self.values.contains_key(&of) {
+            // Start over: what was counted has been reported.
+            self.values.clear();
+        }
+        let seen = self.values.entry(of).or_default();
+        if seen.len() < MAX_VALUES {
+            seen.insert(value);
+        }
+        seen.len() as u64
+    }
+
     /// Template `path` for `host` (static rules + cardinality promotion),
     /// re-keying existing aggregates when a position gets promoted.
     fn templatize(&mut self, host: &str, raw_path: &str, threshold: usize) -> (String, usize) {
@@ -377,6 +486,7 @@ struct PendingReq {
     key: EndpointKey,
     auth: &'static str,
     scan_resp: bool,
+    ids: Vec<(IdField, u64)>,
 }
 
 #[derive(Default)]
@@ -740,6 +850,7 @@ impl Discovery {
                 pii::scan_json(&json, "req", &mut acc);
             }
         }
+        let ids = id_fields(&rec.query);
         let authed = rec.auth == "ok";
         let now = now_secs();
         let core = &self.core;
@@ -796,6 +907,7 @@ impl Discovery {
                                 key,
                                 auth: rec.auth,
                                 scan_resp: rec.scan_resp,
+                                ids,
                             },
                         );
                     }
@@ -919,7 +1031,13 @@ impl Discovery {
         let class = status_class(status);
         self.core.stats.responses.fetch_add(1, Ordering::Relaxed);
         let mut agg = self.core.agg.lock().unwrap();
+        // Scanners make up fields and values. Few of those are answered.
+        let found = if (200..400).contains(&status) { p.ids } else { Vec::new() };
+        let found: Vec<_> = found.into_iter().map(|(field, v)| (agg.value(&p.key, &field, v), field)).collect();
         let (e, _) = self.core.entry(&mut agg, p.key, self.cfg.max_endpoints);
+        for (values, field) in found {
+            e.add_ids(field, 1, values);
+        }
         e.touch(now_secs());
         bump(&mut e.status, class, 1, 16);
         bump(&mut e.auth_status, &format!("{}:{class}", p.auth), 1, 64);
@@ -1066,6 +1184,60 @@ mod tests {
         assert_eq!(out[1]["path"], "/users/:id/orders/:date");
         // Delta semantics: a second drain is empty.
         assert!(lines(&d).is_empty());
+    }
+
+    #[test]
+    fn finds_the_query_fields_with_identifiers() {
+        let found = |query: &str| -> Vec<String> {
+            id_fields(query).into_iter().map(|(f, _)| format!("{}|{}", f.when, f.name)).collect()
+        };
+        for (query, want) in [
+            ("id=1001", vec!["|id"]),
+            ("page=invoice&id=1001&print=yes", vec!["page=invoice|id"]),
+            ("id=INV-1001&option=com_shop&View=order", vec!["option=com_shop&View=order|id"]),
+            ("order%5Bid%5D=7&doc=0f8fad5b-d9cb-469f-a165-70867728950e", vec!["|order[id]", "|doc"]),
+            ("a=1&b=2&c=3&d=4&e=5&f=6&g=7&i=8&j=9&k=10", vec!["|a", "|b", "|c", "|d", "|e", "|f", "|g", "|i"]),
+            // Not a page, not an identifier, not a name.
+            ("page=2&limit=50&year=2026&csrf=0123456789abcdef0123", vec![]),
+            ("q=shoes&name=alice&day=2026-12-01&file=a1.pdf&x=ab12", vec![]),
+            ("%3Cscript%3E=1001&=5&page=%3Cx%3E", vec![]),
+            ("", vec![]),
+        ] {
+            assert_eq!(found(query), want, "{query}");
+        }
+    }
+
+    #[test]
+    fn identifier_fields_are_reported_by_name_and_only_if_answered() {
+        let d = Discovery::load(&cfg(), new_core());
+        let n = std::cell::Cell::new(0);
+        let get = |uri: &str, status: &str| {
+            n.set(n.get() + 1);
+            let rid = format!("r{}", n.get());
+            let req = mk_req("http-request", "GET", uri, &rid, &[]);
+            d.finish(d.begin(&req, Some(7), Some(3)).unwrap(), &req, Outcome::Forwarded);
+            let mut resp = mk_req("http-response", "GET", uri, &rid, &[]);
+            resp.fields.insert("status".into(), Value::Str(status.into()));
+            d.on_response(&resp);
+        };
+        for i in 0..30 {
+            get(&format!("/index.php?page=invoice&id=INV-{}", 98_100 + i % 25), "200");
+        }
+        get("/index.php?page=order&id=INV-98100", "302");
+        get("/index.php?page=admin&id=INV-98100", "404");
+        let out = d.core().drain_lines().concat();
+        assert!(!out.contains("INV"), "{out}");
+        let ids = |line: &str| serde_json::from_str::<Json>(line).unwrap()["ids"].clone();
+        assert_eq!(
+            ids(&out),
+            json!([
+                {"when": "page=invoice", "name": "id", "n": 30, "values": MAX_VALUES},
+                {"when": "page=order", "name": "id", "n": 1, "values": 1},
+            ])
+        );
+        // How many values there are is remembered from flush to flush.
+        get("/index.php?page=order&id=INV-98101", "200");
+        assert_eq!(ids(&d.core().drain_lines()[0]), json!([{"when": "page=order", "name": "id", "n": 1, "values": 2}]));
     }
 
     #[test]
@@ -1250,6 +1422,7 @@ mod tests {
                     key: EndpointKey::overflow(),
                     auth: "none",
                     scan_resp: false,
+                    ids: Vec::new(),
                 },
             );
         }

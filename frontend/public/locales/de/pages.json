@@ -2605,6 +2605,25 @@
       "objectsHint": "Jede verschiedene ID in der Anfrage zählt einmal. Eine Anfrage ohne eine solche ID wird nicht gezählt.",
       "rolloutHint": "Lassen Sie die Regel mindestens eine Woche auf Protokollieren, setzen Sie die Grenzen über den normalen Bedarf Ihrer Benutzer und wechseln Sie dann zu Blockieren."
     },
+    "usage": {
+      "usual": "99 % von {{windows}} Zeitfenstern seit {{since}} blieben bei höchstens {{usual}}. Über dem Limit: {{over}}.",
+      "few": "Noch zu früh für einen Vorschlag: {{windows}} von {{needed}} Zeitfenstern gezählt.",
+      "over": "{{over}} von {{windows}} Zeitfenstern seit {{since}} lagen über dem Limit. Falls das normale Nutzung war, setzen Sie das Limit höher, um zu sehen, wie weit sie geht.",
+      "use": "{{limit}} verwenden"
+    },
+    "pages": {
+      "title": "Seiten ohne Regel",
+      "description": "Seiten und API-Aufrufe, die eine ID entgegennehmen, für die es aber keine Regel gibt. Sie stammen aus API Discovery, das die Namen der Felder speichert, nicht aber die IDs. Fügen Sie eine Regel für diejenigen hinzu, die Daten eines einzelnen Kunden zeigen.",
+      "id": "ID",
+      "host": "Host und Listener",
+      "requests": "Anfragen",
+      "addFor": "Regel für {{page}} hinzufügen",
+      "empty": "Noch nichts gefunden. Eine Seite erscheint nach mindestens 10 erfolgreichen Anfragen mit 5 verschiedenen IDs.",
+      "discovery": {
+        "off": "API Discovery ist ausgeschaltet, daher findet coreX keine neuen Seiten. Schalten Sie es unter API Armor ein und stellen Sie den Bereich auf „All HTTP listeners“.",
+        "armor": "API Discovery betrachtet nur den Datenverkehr von API Armor. Um Seiten auch anderswo zu finden, stellen Sie den Bereich auf „All HTTP listeners“."
+      }
+    },
     "shown": {
       "window": "Angezeigte ID merken für",
       "windowHint": "Gezählt ab der letzten Seite, die die ID angezeigt hat, oder der letzten Anfrage danach. Wählen Sie mindestens die Zeit, die Ihre Benutzer eine Seite geöffnet lassen.",
@@ -2617,9 +2636,13 @@
       "title": "Anmeldungen",
       "description": "Die eigenen Anmeldeformulare Ihrer App. coreX beobachtet sie, um zu erfahren, zu welchem Benutzer ein Sitzungs-Cookie gehört. So können Regeln und Rate-Limits Benutzern auch in Apps ohne Token folgen.",
       "add": "Anmeldung hinzufügen",
+      "app": "Anwendung",
+      "appHint": "Trägt ein, was bei dieser Anwendung üblich ist. Vergleichen Sie es mit Ihrem eigenen Anmeldeformular.",
+      "otherApp": "Andere Anwendung",
       "confirmDelete": "Anmeldung {{name}} löschen?",
       "sessionCookie": "Sitzungs-Cookie",
       "sessionCookieHint": "Das Cookie, das die Sitzung trägt, zum Beispiel PHPSESSID.",
+      "cookieLike": "Sieht bei dieser Anwendung aus wie {{example}}. Kopieren Sie den genauen Namen aus den Cookies in Ihrem Browser.",
       "lastSeen": "Letzte erfolgreiche Anmeldung",
       "pathHint": "Die Adresse, an die das Anmeldeformular gesendet wird, ohne Query-String.",
       "usernameField": "Feld für den Benutzernamen",

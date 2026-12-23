@@ -7,10 +7,12 @@ import useApiList from '../hooks/useApiList'
 import Modal from '../components/Modal'
 import { DurationInput, EndpointFields, EndpointSummary, Field, RefRows, ScopeSelect, TABLE } from '../components/businessLogic/fields'
 import {
-  Condition, formatSeconds, Limits, ObjectRef, parseLines, parseStatuses, Scope, Source, Step, toStep, toStepForm,
+  Condition, formatSeconds, Limits, ObjectRef, Page, pageName, Pages, parseLines, parseStatuses, RuleUsage, Scope, Source, Step, toStep,
+  toStepForm,
 } from '../components/businessLogic/model'
 import LimitsEditor from '../components/businessLogic/LimitsEditor'
 import LoginsCard, { LogicLogin } from '../components/businessLogic/LoginsCard'
+import PagesCard from '../components/businessLogic/PagesCard'
 import StepsEditor from '../components/businessLogic/StepsEditor'
 import { Badge, IconButton } from '../components/ui'
 
@@ -148,6 +150,19 @@ const toForm = (r: LogicRule): Form => ({
   backend_ids: r.backend_ids || [],
 })
 
+/** A rule for an endpoint from discovery: who opens how many IDs there. */
+const fromPage = (p: Page): Form => ({
+  ...emptyForm(),
+  name: pageName(p).slice(0, 120),
+  rule_type: 'enumeration',
+  path: p.path,
+  conditions: p.conditions,
+  object_refs: [p.object_ref],
+  count_by: !p.login_ids.length && p.verified_tokens ? 'token' : 'login',
+  login_ids: p.login_ids,
+  listener_ids: [p.listener_id],
+})
+
 const usesLogin = (f: Pick<Form, 'rule_type' | 'steps' | 'count_by'>) =>
   f.rule_type === 'login_match'
   || f.rule_type === 'unseen'
@@ -196,6 +211,8 @@ export default function BusinessLogic() {
   const { items: logins, reload: reloadLogins } = useApiList<LogicLogin>(businessLogic.logins)
   const [events, setEvents] = useState<LogicEvent[]>([])
   const [filter, setFilter] = useState({ rule: '', identity: '' })
+  const [found, setFound] = useState<Pages | null>(null)
+  const [usage, setUsage] = useState<RuleUsage | null>(null)
   const [scopes, setScopes] = useState<{ listeners: Scope[]; backends: Scope[] }>({ listeners: [], backends: [] })
   const [editing, setEditing] = useState<LogicRule | null>(null)
   const [form, setForm] = useState<Form | null>(null)
@@ -207,7 +224,12 @@ export default function BusinessLogic() {
   const reload = () => {
     reloadRules()
     reloadLogins()
+    loadPages()
   }
+
+  const loadPages = useCallback(() => {
+    businessLogic.pages().then((r) => setFound(r.data)).catch(() => {})
+  }, [])
 
   const loadEvents = useCallback(() => {
     businessLogic
@@ -217,6 +239,7 @@ export default function BusinessLogic() {
   }, [filter])
 
   useEffect(loadEvents, [loadEvents])
+  useEffect(loadPages, [loadPages])
   useEffect(() => {
     listeners.list()
       .then((r) => setScopes((s) => ({ ...s, listeners: r.data.filter((l: Scope) => (l.mode || 'http') === 'http') })))
@@ -233,11 +256,21 @@ export default function BusinessLogic() {
     object_refs: f.object_refs.map((r) => (rule_type === 'unseen' && r.source === 'cookie' ? { ...r, source: 'param' } : r)),
   } : f))
 
-  const open = (rule: LogicRule | null) => {
+  const open = (rule: LogicRule | null, page?: Page) => {
     setEditing(rule)
-    setForm(rule ? toForm(rule) : emptyForm())
+    setForm(rule ? toForm(rule) : page ? fromPage(page) : emptyForm())
     setFormError('')
   }
+
+  // Suggestions are extra: without them the form works as it is.
+  const counting = editing?.rule_type === 'enumeration' ? editing.id : null
+  useEffect(() => {
+    setUsage(null)
+    if (!counting) return undefined
+    let current = true
+    businessLogic.usage(counting).then((r) => { if (current) setUsage(r.data) }).catch(() => {})
+    return () => { current = false }
+  }, [counting, editing])
 
   const save = async (e: FormEvent) => {
     e.preventDefault()
@@ -366,6 +399,8 @@ export default function BusinessLogic() {
 
       <LoginsCard logins={logins} scopes={scopes} onChanged={reload} />
 
+      {found && <PagesCard found={found} listeners={scopes.listeners} onAdd={(page) => open(null, page)} />}
+
       <div className="rounded-lg border border-border bg-card p-6 shadow-sm space-y-3 overflow-x-auto">
         <div className="flex flex-wrap items-center gap-3">
           <h3 className="text-lg font-semibold me-auto">{t('pages:businessLogic.events.title')}</h3>
@@ -483,7 +518,7 @@ export default function BusinessLogic() {
                 </>
               )}
             </div>
-            {form.rule_type === 'enumeration' && <LimitsEditor value={form} onChange={(change) => setForm({ ...form, ...change })} />}
+            {form.rule_type === 'enumeration' && <LimitsEditor value={form} usage={usage} onChange={(change) => setForm({ ...form, ...change })} />}
             <div className="grid grid-cols-2 gap-4">
               {form.rule_type === 'claim_match' && (
                 <Field label={t('pages:businessLogic.form.claim')} htmlFor="bl-claim" hint={t('pages:businessLogic.form.claimHint')}>

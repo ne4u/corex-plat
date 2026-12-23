@@ -211,6 +211,10 @@ pub struct LogicRuleCfg {
     pub denied_statuses: Vec<u16>,
     pub denied_location: String,
     pub denied_texts: Vec<String>,
+    /// `enumeration`: names under which to note how far these counts usually
+    /// go, for suggesting limits. Empty: not at all.
+    pub objects_usage: String,
+    pub denied_usage: String,
     /// `allow` or `deny` when Valkey does not answer and this agent has not
     /// seen the login itself.
     pub on_unavailable: String,
@@ -248,6 +252,8 @@ impl Default for LogicRuleCfg {
             denied_statuses: vec![401, 403, 404],
             denied_location: String::new(),
             denied_texts: Vec::new(),
+            objects_usage: String::new(),
+            denied_usage: String::new(),
             on_unavailable: "allow".into(),
             exempt_ast: None,
             action: "log".into(),

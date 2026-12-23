@@ -9,7 +9,8 @@ that the app never offered them.
 
 Rules live under **Business Logic** and work on every HTTP listener, for JSON
 APIs and for classic web apps served over FastCGI/PHP. They do not need API
-Armor schemas or discovery. There are five types:
+Armor schemas or discovery, but discovery can
+[suggest pages to protect](#finding-pages-to-protect). There are five types:
 
 | Type | The request passes when | coreX knows the user from |
 | --- | --- | --- |
@@ -60,6 +61,24 @@ remembers which user each session cookie belongs to.
 | Redirect after a successful login | A redirect back to the login page counts as a failure. Fill this in only if a failed login redirects somewhere else, or a successful one returns to the login page. |
 | Remember a login for | One day by default, counted from the last request a rule checked. Use at least the time the app keeps users signed in. |
 
+**App** fills in what is usual for a known app. Compare it with your own login
+form, because many installations change these settings. For all of them, the
+status of a successful login is 302 or 303.
+
+| App | Path | Username field | Session cookie |
+| --- | --- | --- | --- |
+| ASP.NET Core Identity | `/Identity/Account/Login` | `Input.Email` | `.AspNetCore.Identity.Application` |
+| Django | `/accounts/login` | `username` | `sessionid` |
+| Drupal | `/user/login` | `name` | `SSESS` and a hash, or `SESS` and a hash without HTTPS |
+| Laravel | `/login` | `email` | the app's name and `_session` or `-session`, for example `laravel_session` |
+| PHP | `/login.php` | `username` | `PHPSESSID` |
+| Ruby on Rails with Devise | `/users/sign_in` | `user[email]` | `_`, the app's name and `_session` |
+| Symfony | `/login` | `_username` | `PHPSESSID` |
+| WordPress | `/wp-login.php` | `log` | `wordpress_logged_in_` and a hash |
+
+Where the name of the cookie depends on the installation, copy it from the
+cookies in your browser after you have logged in.
+
 **Last successful login** shows whether the settings are right. If a login
 works in the app but not in the list, the list says what was missing: the
 success status or redirect, the username field, or the cookie. After a change
@@ -81,6 +100,33 @@ coreX learns about a login from the response, so it must be able to see one.
 Not visible are responses to `HEAD`, responses with status 204 or 304, streamed
 responses, and responses that declare a length over 1 MB. The same applies to
 request steps, to refusals and to pages that show IDs.
+
+## Finding pages to protect
+
+**Pages without a rule** lists pages and API calls that take an ID no rule looks
+at, the busiest first. **Add rule** opens a new rule for one of them: a limit on
+the number of IDs per user, on Log. Change its type if another one fits better.
+
+The list comes from **API Discovery**, which is off by default. Turn it on under
+**API Armor**. With the scope **API Armor traffic only** it sees only the listeners
+and backends that API Armor checks. For other apps, choose **All HTTP listeners**.
+
+A page is listed once it has had 10 successful requests (status 2xx or 3xx), as long
+as it was used within the last 30 days. An ID can be:
+
+- a number, UUID or hash in the path, such as `/orders/5012`, or a part of the path
+  that has had many different values;
+- a query field with such values, or with a number behind a few letters, such as
+  `INV-5012`. It must have had at least 5 different values. Fields that usually
+  hold something else, such as `page`, `limit` or `year`, are left out.
+
+If one script serves several pages, as in `index.php?page=invoice&id=5012`, each page
+is listed on its own. coreX recognizes such scripts by fields such as `page`,
+`action` or `route`.
+
+Discovery stores the names of these fields and the words that pick the page, but not
+the IDs. It does not look for IDs in forms and JSON bodies. Not every page in the
+list needs a rule: a product page is meant for everyone.
 
 ## Writing a rule
 
@@ -149,6 +195,26 @@ without an ID are not affected. A refusal counts from the next request on. The
 count belongs to the user, so logging in again, or from another address, does
 not reset it. Neither does lifting a ban. To let someone continue sooner, raise
 the limit or add an exemption.
+
+#### Suggested limits
+
+coreX notes how many different IDs users ask for in a time window, and how many of
+them are refused. Open the rule again to see it below each limit: the number that
+99% of the time windows stayed at or below in the last four weeks, and a button
+with a limit that leaves room above it, about twice as high.
+
+- One time window of one user counts once. For refused IDs, only windows with at
+  least one refusal count.
+- A suggestion needs 100 time windows.
+- There is none while more than 1% of the windows go over the limit, because coreX
+  stops counting there. If that was normal use, raise the limit first.
+- What was noted belongs to the settings that were saved. After a change to a limit,
+  the time window, the path or anything else that decides what counts, it starts over.
+  Name, action, status code and ban make no difference.
+
+A suggestion shows what was usual, not what was legitimate. If someone was already
+collecting records in many windows, that is part of it. Compare it with
+**Recent hits**.
 
 Support staff may open hundreds of records a day. Give them a higher limit in a
 rule of their own, and exempt them from the general one.
@@ -280,7 +346,8 @@ rules that use logins on Log for as long as the app keeps users signed in.
 Otherwise, everyone who is already signed in is blocked.
 
 For limits, watch **Recent hits** for at least a week, including busy days such
-as the end of a month, and set the limits above what your users normally need.
+as the end of a month, and set the limits above what your users normally need. The
+rule then [suggests a limit](#suggested-limits).
 For IDs that must have been shown, look for hits from normal use, such as links in
 emails. If they are too common to block, leave the rule on Log and add
 `bola.flagged` to the risk score.
@@ -326,6 +393,9 @@ window. Measured with 100,000 users: 20 MB when each asks for 10 different IDs,
 and 100 MB for 100. Sets of more than 512 IDs take far more room, about 4 GB for
 100,000 users with 1,000 IDs each, so keep the limit at 500 or below if you have
 many users. No more than one ID over the limit is stored.
+
+For the suggested limits, Valkey also keeps how many time windows reached which
+number, per rule and day, for 29 days. This holds no users and no IDs.
 
 IDs that were shown to a user take about the same room per ID, in one or two sets
 per user and rule. At most 10,000 are kept in each set, which takes about 0.4 MB.
@@ -387,6 +457,8 @@ such as server-sent events, are not affected.
 | --- | --- |
 | `GET`, `POST /api/v1/business-logic/rules` | List and create rules |
 | `PUT`, `DELETE /api/v1/business-logic/rules/{id}` | Replace and delete a rule. `PUT` needs every field. |
+| `GET /api/v1/business-logic/rules/{id}/usage` | How many IDs users usually ask for, and suggested limits |
+| `GET /api/v1/business-logic/pages` | Pages with an ID and no rule, from API Discovery |
 | `GET`, `POST /api/v1/business-logic/logins` | List and create logins |
 | `PUT`, `DELETE /api/v1/business-logic/logins/{id}` | Replace and delete a login. Refused with `409` while a rule depends on it. |
 | `GET /api/v1/business-logic/events` | Hits, newest first. Filters: `rule_id`, `identity`, `unique_id`, `action`, `since`, `limit` |

@@ -6,7 +6,7 @@ import { useDateTime } from '../../contexts/DateTimeContext'
 import Modal from '../Modal'
 import { IconButton } from '../ui'
 import { DurationInput, EndpointFields, EndpointSummary, Field, ScopeSelect, TABLE } from './fields'
-import { Condition, parseStatuses, Scope } from './model'
+import { Condition, LOGIN_PRESETS, parseStatuses, Scope } from './model'
 
 type Outcome = 'login_ok' | 'login_failed' | 'login_no_user' | 'login_no_session'
 
@@ -72,6 +72,8 @@ export default function LoginsCard({ logins, scopes, onChanged }: {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [formError, setFormError] = useState('')
+  const [app, setApp] = useState('')
+  const cookieLike = LOGIN_PRESETS.find((p) => p.name === app)?.cookie_like
 
   const patch = (change: Partial<Form>) => setForm((f) => (f ? { ...f, ...change } : f))
 
@@ -79,6 +81,15 @@ export default function LoginsCard({ logins, scopes, onChanged }: {
     setEditing(login)
     setForm(toForm(login || undefined))
     setFormError('')
+    setApp('')
+  }
+
+  const startFrom = (name: string) => {
+    const preset = LOGIN_PRESETS.find((p) => p.name === name)
+    setApp(name)
+    if (!preset) return
+    const { path, username_field, session_cookie = '' } = preset
+    setForm((f) => (f ? { ...f, path, username_field, session_cookie, name: !f.name || f.name === app ? name : f.name } : f))
   }
 
   const save = async (e: FormEvent) => {
@@ -175,6 +186,14 @@ export default function LoginsCard({ logins, scopes, onChanged }: {
       >
         {form && (
           <form onSubmit={save} className="space-y-5">
+            {!editing && (
+              <Field label={t('pages:businessLogic.logins.app')} htmlFor="bl-login-app" hint={t('pages:businessLogic.logins.appHint')}>
+                <select id="bl-login-app" className="input" value={app} onChange={(e) => startFrom(e.target.value)}>
+                  <option value="">{t('pages:businessLogic.logins.otherApp')}</option>
+                  {LOGIN_PRESETS.map((p) => <option key={p.name}>{p.name}</option>)}
+                </select>
+              </Field>
+            )}
             <Field label={t('pages:businessLogic.table.name')} htmlFor="bl-login-name">
               <input id="bl-login-name" className="input" required maxLength={120} value={form.name} onChange={(e) => patch({ name: e.target.value })} />
             </Field>
@@ -189,7 +208,13 @@ export default function LoginsCard({ logins, scopes, onChanged }: {
               <Field label={t('pages:businessLogic.logins.usernameField')} htmlFor="bl-login-user" hint={t('pages:businessLogic.logins.usernameHint')}>
                 <input id="bl-login-user" className="input font-mono" value={form.username_field} onChange={(e) => patch({ username_field: e.target.value })} />
               </Field>
-              <Field label={t('pages:businessLogic.logins.sessionCookie')} htmlFor="bl-login-cookie" hint={t('pages:businessLogic.logins.sessionCookieHint')}>
+              <Field
+                label={t('pages:businessLogic.logins.sessionCookie')}
+                htmlFor="bl-login-cookie"
+                hint={cookieLike
+                  ? t('pages:businessLogic.logins.cookieLike', { example: cookieLike })
+                  : t('pages:businessLogic.logins.sessionCookieHint')}
+              >
                 <input id="bl-login-cookie" className="input font-mono" required value={form.session_cookie} onChange={(e) => patch({ session_cookie: e.target.value })} />
               </Field>
               <Field label={t('pages:businessLogic.logins.statuses')} htmlFor="bl-login-statuses" hint={t('pages:businessLogic.form.statusesHint')}>

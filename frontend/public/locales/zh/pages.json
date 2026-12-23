@@ -2605,6 +2605,25 @@
       "objectsHint": "请求中每个不同的 ID 计一次。不含任何 ID 的请求不计数。",
       "rolloutHint": "请让规则至少保持“记录”一周,将上限设置得高于用户的正常需要,然后再切换为“阻止”。"
     },
+    "usage": {
+      "usual": "自 {{since}} 以来的 {{windows}} 个时间窗口中,99% 不超过 {{usual}}。超出限制:{{over}}。",
+      "few": "现在建议限制还为时过早:已统计 {{windows}} 个时间窗口,需要 {{needed}} 个。",
+      "over": "自 {{since}} 以来的 {{windows}} 个时间窗口中,有 {{over}} 个超出限制。如果这是正常使用,请提高限制,看看实际会达到多少。",
+      "use": "使用 {{limit}}"
+    },
+    "pages": {
+      "title": "没有规则的页面",
+      "description": "接收 ID 但没有规则检查该 ID 的页面和 API 调用。它们来自 API Discovery,它只保存字段名称,不保存 ID。请为显示单个客户数据的页面添加规则。",
+      "id": "ID",
+      "host": "主机和监听器",
+      "requests": "请求数",
+      "addFor": "为 {{page}} 添加规则",
+      "empty": "尚未发现任何页面。页面在至少 10 次成功请求且包含 5 个不同 ID 后显示。",
+      "discovery": {
+        "off": "API Discovery 已关闭,因此 coreX 不会发现新页面。请在 API Armor 中将其开启,并把范围设为“All HTTP listeners”。",
+        "armor": "API Discovery 仅查看 API Armor 的流量。要发现其他位置的页面,请把范围设为“All HTTP listeners”。"
+      }
+    },
     "shown": {
       "window": "记住已显示 ID 的时长",
       "windowHint": "从最后一次显示该 ID 的页面或最后一次对它的请求开始计算。请至少设置为用户保持页面打开的时间。",
@@ -2617,9 +2636,13 @@
       "title": "登录",
       "description": "您应用自己的登录表单。coreX 通过观察它们来了解会话 Cookie 属于哪个用户,因此在没有令牌的应用中,规则和速率限制也能按用户生效。",
       "add": "添加登录",
+      "app": "应用",
+      "appHint": "填入该应用的常用设置。请与您自己的登录表单进行核对。",
+      "otherApp": "其他应用",
       "confirmDelete": "删除登录 {{name}}?",
       "sessionCookie": "会话 Cookie",
       "sessionCookieHint": "承载会话的 Cookie,例如 PHPSESSID。",
+      "cookieLike": "在该应用中类似 {{example}}。请从浏览器的 Cookie 中复制准确名称。",
       "lastSeen": "上次成功登录",
       "pathHint": "登录表单提交到的地址,不含查询字符串。",
       "usernameField": "用户名字段",
