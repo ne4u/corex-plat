@@ -308,6 +308,9 @@ async def lifespan(app: FastAPI):
     if services_started:
         _stop_leader_services()
     release_leader_lock()
+    from .services.ai.corex_mcp import close_client as _close_mcp_client
+
+    await _close_mcp_client()
 
 
 app = FastAPI(

@@ -2,7 +2,6 @@
 
 Resources are fetched via the shared HTTPS client and MCP service credential.
 """
-import json
 import logging
 
 logger = logging.getLogger(__name__)
@@ -81,11 +80,10 @@ async def read_resource(uri: str) -> dict | None:
         return None
 
     try:
-        from .tools import _backend_headers, _get_client
+        from .tools import _backend_headers, backend_request, compact_json
     except ImportError:
-        from tools import _backend_headers, _get_client
+        from tools import _backend_headers, backend_request, compact_json
 
-    client = _get_client()
     try:
         headers = _backend_headers()
     except RuntimeError as e:
@@ -100,7 +98,7 @@ async def read_resource(uri: str) -> dict | None:
         }
 
     try:
-        resp = await client.get(res["path"], headers=headers)
+        resp = await backend_request("GET", res["path"], headers=headers)
     except Exception:
         logger.exception("Resource read failed: %s", uri)
         return {
@@ -127,7 +125,7 @@ async def read_resource(uri: str) -> dict | None:
     content_type = resp.headers.get("content-type", "")
     if "application/json" in content_type:
         try:
-            text = json.dumps(resp.json(), indent=2, default=str)
+            text = compact_json(resp.json())
         except Exception:
             text = resp.text
     else:

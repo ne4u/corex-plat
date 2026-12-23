@@ -211,7 +211,7 @@ async def test_call_tool_via_asgi_transport(db, monkeypatch, openapi_spec):
     db.commit()
 
     asgi_client = httpx.AsyncClient(transport=httpx.ASGITransport(app=backend_app), base_url="http://test")
-    monkeypatch.setattr(mcp_tools, "_get_client", lambda: asgi_client)
+    monkeypatch.setattr(mcp_tools, "backend_request", asgi_client.request)
 
     discovered = await mcp_tools.discover_tools(spec=openapi_spec)
     tool = next(t for t in discovered if t["_method"] == "GET" and t["_path"] == "/api/v1/backends")
@@ -324,11 +324,10 @@ async def test_read_resource_surfaces_http_error(monkeypatch):
         def json(self):
             return {"detail": "boom"}
 
-    class _Client:
-        async def get(self, path, headers=None):
-            return _Resp()
+    async def _request(method, path, headers=None):
+        return _Resp()
 
-    monkeypatch.setattr(mcp_tools, "_get_client", lambda: _Client())
+    monkeypatch.setattr(mcp_tools, "backend_request", _request)
     monkeypatch.setattr(mcp_tools, "_backend_headers", lambda: {"X-MCP-Service-Token": "t"})
     result = await mcp_resources.read_resource("corex://health")
     assert result is not None
@@ -1074,7 +1073,7 @@ async def test_delegated_token_enforces_user_role_end_to_end(client, db, monkeyp
     api_app.dependency_overrides.pop(get_current_user, None)
 
     api_client = httpx.AsyncClient(transport=httpx.ASGITransport(app=api_app), base_url="http://api")
-    monkeypatch.setattr(mcp_tools, "_get_client", lambda: api_client)
+    monkeypatch.setattr(mcp_tools, "backend_request", api_client.request)
     tools = {t["name"]: t for t in await mcp_tools.discover_tools(_DELEGATION_SPEC, scope="write")}
     list_tool = next(t for n, t in tools.items() if "list_backends" in n)
     create_tool = next(t for n, t in tools.items() if "create_backend" in n)
