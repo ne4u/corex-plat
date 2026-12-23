@@ -92,7 +92,9 @@ remains 1 for small/local clusters). `env.POLICY_STATE_SHARED` defaults to `auto
 per-agent by design. Valkey replication is asynchronous, so Sentinel
 failover can lose very recent writes; this state is short-lived enforcement
 state rather than a zero-loss store. Size Valkey memory for strict sliding
-counters and keep the policy dataset `noeviction`. If replicas are enabled
+counters and keep the policy dataset `noeviction`. `valkey.maxmemory` caps the
+data (by default three quarters of `valkey.resources.limits.memory`); at the
+cap Valkey refuses writes, and the dashboard warns from 80%. If replicas are enabled
 without Sentinel, the direct endpoint is pinned to the initial primary pod's
 stable headless-service DNS name so writes are not load-balanced onto
 read-only replicas; that mode does not provide automatic Valkey failover.

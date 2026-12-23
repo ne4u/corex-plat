@@ -13,6 +13,8 @@ interface ValkeyServerInfo {
   connected_clients: number
   used_memory_human: string
   used_memory_peak_human: string
+  maxmemory_human?: string
+  memory_warning?: boolean
   total_keys: number
   db_count: number
   role: string
@@ -205,6 +207,7 @@ function ServerInfoCard({ info, loading }: { info: ValkeyServerInfo | null; load
     { label: t('pages:systemValkey.connectedClients'), value: info.connected_clients.toLocaleString() },
     { label: t('pages:systemValkey.usedMemory'), value: info.used_memory_human || '-' },
     { label: t('pages:systemValkey.peakMemory'), value: info.used_memory_peak_human || '-' },
+    { label: t('pages:systemValkey.memoryLimit'), value: info.maxmemory_human || t('pages:systemValkey.noMemoryLimit') },
     { label: t('pages:systemValkey.totalKeys'), value: info.total_keys.toLocaleString() },
     { label: t('pages:systemValkey.databases'), value: info.db_count.toLocaleString() },
   ]
@@ -220,6 +223,9 @@ function ServerInfoCard({ info, loading }: { info: ValkeyServerInfo | null; load
           </div>
         ))}
       </div>
+      {info.memory_warning && (
+        <p className="mt-3 text-sm text-amber-300">{t('pages:dashboard.healthChecks.valkeyMemoryDetail')}</p>
+      )}
     </div>
   )
 }

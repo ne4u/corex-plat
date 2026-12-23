@@ -177,6 +177,10 @@ valkey:
   enabled: true
   image: valkey/valkey:9-alpine
   password: ""  # -- set a strong password (optional)
+  # -- Most memory Valkey uses for data, e.g. "2gb". At the limit it refuses
+  # writes instead of being killed. Empty means three quarters of
+  # resources.limits.memory (or 1gb without a limit).
+  maxmemory: ""
   # -- Number of Valkey replicas. When ha.enabled is true, set to 2+ for
   # primary/replica failover via Sentinel. The first pod is the primary;
   # subsequent pods are replicas.

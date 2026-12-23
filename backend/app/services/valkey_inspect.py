@@ -160,6 +160,8 @@ def server_info() -> dict[str, Any]:
         "connected_clients": int(info.get("connected_clients", 0) or 0),
         "used_memory_human": info.get("used_memory_human", "") or "",
         "used_memory_peak_human": info.get("used_memory_peak_human", "") or "",
+        "maxmemory_human": (info.get("maxmemory_human", "") or "") if info.get("maxmemory") else "",
+        "memory_warning": valkey_client.memory_usage(info)["warning"],
         "total_keys": int(dbsize),
         "db_count": db_count,
         "role": info.get("role", "") or "",

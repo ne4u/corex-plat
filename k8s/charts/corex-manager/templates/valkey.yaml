@@ -25,12 +25,6 @@ spec:
       containers:
         - name: valkey
           image: {{ .Values.valkey.image }}
-          {{- if and .Values.valkey.password (not $haReplicas) }}
-          args: ["--requirepass", {{ .Values.valkey.password | quote }}]
-          {{- end }}
-          {{- if $haReplicas }}
-          # In HA mode with replicas > 1, pods after the first are replicas.
-          # The first pod (ordinal 0) is the primary; others use --replicaof.
           env:
             - name: POD_NAME
               valueFrom:
@@ -38,25 +32,45 @@ spec:
                   fieldPath: metadata.name
             - name: VALKEY_PASSWORD
               value: {{ .Values.valkey.password | quote }}
+            - name: VALKEY_MAXMEMORY
+              value: {{ .Values.valkey.maxmemory | default "" | quote }}
           command:
             - sh
             - -c
             - |
-              ORDINAL=${POD_NAME##*-}
-              if [ "$ORDINAL" = "0" ]; then
-                if [ -n "$VALKEY_PASSWORD" ]; then
-                  exec valkey-server --save 60 1 --loglevel warning --maxmemory-policy noeviction --requirepass "$VALKEY_PASSWORD"
-                else
-                  exec valkey-server --save 60 1 --loglevel warning --maxmemory-policy noeviction
-                fi
-              else
-                if [ -n "$VALKEY_PASSWORD" ]; then
-                  exec valkey-server --save 60 1 --loglevel warning --maxmemory-policy noeviction --replicaof valkey-0.valkey-headless.{{ include "corex-manager.namespace" . }}.svc.cluster.local 6379 --requirepass "$VALKEY_PASSWORD" --replicaauth "$VALKEY_PASSWORD"
-                else
-                  exec valkey-server --save 60 1 --loglevel warning --maxmemory-policy noeviction --replicaof valkey-0.valkey-headless.{{ include "corex-manager.namespace" . }}.svc.cluster.local 6379
-                fi
+              set -e
+              # An append-only file alone would start empty next to an older
+              # snapshot, so the first start copies the snapshot into it.
+              if [ -s dump.rdb ] && [ ! -e appendonlydir/appendonly.aof.manifest ]; then
+                mkdir -p appendonlydir
+                cp dump.rdb appendonlydir/appendonly.aof.1.base.rdb
+                echo "file appendonly.aof.1.base.rdb seq 1 type b" > appendonlydir/manifest.tmp
+                sync
+                mv appendonlydir/manifest.tmp appendonlydir/appendonly.aof.manifest
               fi
-          {{- end }}
+              # By default use three quarters of the container's memory limit; the
+              # rest is for copies made while the append-only file is rewritten.
+              if [ -z "$VALKEY_MAXMEMORY" ]; then
+                LIMIT=$(cat /sys/fs/cgroup/memory.max 2>/dev/null || cat /sys/fs/cgroup/memory/memory.limit_in_bytes 2>/dev/null || echo max)
+                case "$LIMIT" in
+                  # cgroup v1 reports "no limit" as a 19-digit number.
+                  max|???????????????????*) VALKEY_MAXMEMORY=1gb ;;
+                  *) VALKEY_MAXMEMORY=$((LIMIT / 4 * 3)) ;;
+                esac
+              fi
+              set -- --appendonly yes --appendfsync everysec --save 60 1 --loglevel warning
+              set -- "$@" --maxmemory "$VALKEY_MAXMEMORY" --maxmemory-policy noeviction
+              {{- if $haReplicas }}
+              # The first pod starts as the primary, the others follow it.
+              if [ "${POD_NAME##*-}" != "0" ]; then
+                set -- "$@" --replicaof valkey-0.valkey-headless.{{ include "corex-manager.namespace" . }}.svc.cluster.local 6379
+              fi
+              {{- end }}
+              # primaryauth lets any pod follow another after a failover.
+              if [ -n "$VALKEY_PASSWORD" ]; then
+                set -- "$@" --requirepass "$VALKEY_PASSWORD" --primaryauth "$VALKEY_PASSWORD"
+              fi
+              exec docker-entrypoint.sh valkey-server "$@"
           ports:
             - name: valkey
               containerPort: 6379

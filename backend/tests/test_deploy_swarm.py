@@ -12,10 +12,15 @@ Covers:
 import inspect
 import os
 import sys
+from pathlib import Path
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+import pytest
+
 import deploy
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 class TestSwarmDeployFunction:
@@ -155,3 +160,23 @@ class TestSwarmDeployFlow:
         assert "VALKEY_SENTINEL_ENABLED=true" in src
         assert "VALKEY_SENTINEL_HOSTS=${VALKEY_SENTINEL_HOSTS:-valkey-sentinel:26379}" in src
         assert "VALKEY_SENTINEL_SERVICE=${VALKEY_SENTINEL_SERVICE:-mymaster}" in src
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "docker-compose.yml",
+        "docker-compose.ha.yml",
+        "docker-swarm.yml",
+        "k8s/charts/corex-manager/templates/valkey.yaml",
+    ],
+)
+def test_valkey_keeps_its_data_and_has_a_memory_limit(path):
+    src = (REPO_ROOT / path).read_text()
+    # Without the copied snapshot, the append-only file would start empty.
+    seed = src.index("cp dump.rdb appendonlydir/appendonly.aof.1.base.rdb")
+    assert seed < src.index("--appendonly yes --appendfsync everysec")
+    assert '_MAXMEMORY" --maxmemory-policy noeviction' in src
+    # Valkey does not start with an option it does not know.
+    assert "--replicaauth" not in src
+    assert "--primaryauth" in src

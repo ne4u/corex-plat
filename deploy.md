@@ -548,6 +548,15 @@ Operational caveats:
   leave them running next to newer ones.
 - Keep Valkey memory sized for strict sliding windows and use `noeviction`
   for the policy-state dataset. Evicted counters or bans cannot be enforced.
+  `VALKEY_MAXMEMORY` (default `1gb`) caps the data. At the cap Valkey refuses
+  writes; the dashboard and the API log warn from 80%. Before an upgrade from
+  a version without the cap, check used memory on System → Valkey and set a
+  higher value if it is close to 1 GB.
+- Valkey writes an append-only file and flushes it every second, so a crash
+  loses about one second of changes. The first start after an upgrade copies
+  the existing snapshot (`dump.rdb`) into it. If you go back to an older
+  version and later upgrade again, remove `data/valkey/appendonlydir` while
+  Valkey is stopped; otherwise it starts from the older append-only file.
 - Clearing agent bans clears local and central state, but already-pushed
   xngin CONTROL fast-path bans cannot be retracted because the engine
   protocol exposes ban operations but no unban operation; they age out at

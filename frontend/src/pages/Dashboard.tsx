@@ -491,6 +491,8 @@ export default function Dashboard() {
                   ok={health.valkey?.available}
                   okText={t('pages:dashboard.healthChecks.available')}
                   failText={health.valkey?.error || t('pages:dashboard.healthChecks.notAvailable')}
+                  warnText={health.valkey?.memory?.warning ? t('pages:dashboard.healthChecks.valkeyMemory', { percent: health.valkey.memory.used_percent }) : undefined}
+                  warnDetail={t('pages:dashboard.healthChecks.valkeyMemoryDetail')}
                   onRestart={() => restartSvc('valkey', t('pages:dashboard.healthChecks.valkeyRedis'))}
                   restarting={restarting['valkey']}
                   restartLabel={t('pages:dashboard.healthChecks.restart')}

@@ -121,6 +121,24 @@ def test_queued_task_ids_returns_empty_when_valkey_down(monkeypatch):
     assert valkey_client.queued_task_ids("corex_tasks") == set()
 
 # ---------------------------------------------------------------------------
+# Memory limit
+# ---------------------------------------------------------------------------
+
+
+def test_nearly_full_valkey_is_reported_and_logged_once(monkeypatch, caplog):
+    client = MagicMock()
+    client.info.return_value = {"used_memory": 90, "maxmemory": 100}
+    monkeypatch.setattr(valkey_client, "_get_client", lambda: client)
+    monkeypatch.setattr(valkey_client, "_memory_logged_at", None)
+
+    memory = valkey_client.health()["memory"]
+    assert memory == {"used_bytes": 90, "max_bytes": 100, "used_percent": 90.0, "warning": True}
+
+    valkey_client.log_memory_pressure()
+    valkey_client.log_memory_pressure()
+    assert caplog.text.count("Valkey uses 90.0% of its memory limit") == 1
+
+# ---------------------------------------------------------------------------
 # Leader election lock
 # ---------------------------------------------------------------------------
 

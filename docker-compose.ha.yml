@@ -155,13 +155,27 @@ services:
       - sh
       - -c
       - |
-        if [ -n "$$VALKEY_PASSWORD" ]; then
-          exec valkey-server --save 60 1 --loglevel warning --maxmemory-policy noeviction --replicaof valkey 6379 --requirepass "$$VALKEY_PASSWORD" --replicaauth "$$VALKEY_PASSWORD"
-        else
-          exec valkey-server --save 60 1 --loglevel warning --maxmemory-policy noeviction --replicaof valkey 6379
+        set -e
+        # An append-only file alone would start empty next to an older
+        # snapshot, so the first start copies the snapshot into it.
+        if [ -s dump.rdb ] && [ ! -e appendonlydir/appendonly.aof.manifest ]; then
+          mkdir -p appendonlydir
+          cp dump.rdb appendonlydir/appendonly.aof.1.base.rdb
+          echo "file appendonly.aof.1.base.rdb seq 1 type b" > appendonlydir/manifest.tmp
+          sync
+          mv appendonlydir/manifest.tmp appendonlydir/appendonly.aof.manifest
         fi
+        set -- --appendonly yes --appendfsync everysec --save 60 1 --loglevel warning
+        set -- "$$@" --maxmemory "$$VALKEY_MAXMEMORY" --maxmemory-policy noeviction
+        set -- "$$@" --replicaof valkey 6379
+        # primaryauth lets either server follow the other after a failover.
+        if [ -n "$$VALKEY_PASSWORD" ]; then
+          set -- "$$@" --requirepass "$$VALKEY_PASSWORD" --primaryauth "$$VALKEY_PASSWORD"
+        fi
+        exec valkey-server "$$@"
     environment:
       - VALKEY_PASSWORD=${VALKEY_PASSWORD:-}
+      - VALKEY_MAXMEMORY=${VALKEY_MAXMEMORY:-1gb}
     healthcheck:
       test:
         - CMD-SHELL

@@ -251,6 +251,55 @@ def is_available() -> bool:
     return _get_client() is not None
 
 
+# Valkey evicts nothing here: at its memory limit it refuses writes, so new
+# bans, counters and sessions are lost. Warn well before that.
+MEMORY_WARN_RATIO = 0.8
+_MEMORY_LOG_INTERVAL_SECONDS = 3600
+_memory_logged_at: float | None = None
+
+
+def memory_usage(info: dict[str, Any]) -> dict[str, Any]:
+    """Memory use against ``maxmemory`` from an INFO reply.
+
+    ``used_percent`` is None when no limit is set.
+    """
+    used = int(info.get("used_memory", 0) or 0)
+    limit = int(info.get("maxmemory", 0) or 0)
+    return {
+        "used_bytes": used,
+        "max_bytes": limit,
+        "used_percent": round(used * 100 / limit, 1) if limit else None,
+        "warning": bool(limit) and used >= limit * MEMORY_WARN_RATIO,
+    }
+
+
+def log_memory_pressure() -> None:
+    """Log a warning, at most once an hour, when Valkey is nearly full."""
+    global _memory_logged_at
+    client = _get_client()
+    if client is None:
+        return
+    try:
+        memory = memory_usage(client.info("memory"))
+    except Exception:
+        _reset_client()
+        return
+    if not memory["warning"]:
+        _memory_logged_at = None
+        return
+    now = time.monotonic()
+    if _memory_logged_at is not None and now - _memory_logged_at < _MEMORY_LOG_INTERVAL_SECONDS:
+        return
+    _memory_logged_at = now
+    logger.warning(
+        "Valkey uses %s%% of its memory limit (%d of %d bytes). At the limit it refuses writes. "
+        "Raise VALKEY_MAXMEMORY.",
+        memory["used_percent"],
+        memory["used_bytes"],
+        memory["max_bytes"],
+    )
+
+
 def health() -> dict[str, Any]:
     """Live health probe — ping the server and report topology mode.
 
@@ -265,7 +314,7 @@ def health() -> dict[str, Any]:
         return {"available": False, "error": "could not connect", "mode": mode}
     try:
         client.ping()
-        return {"available": True, "error": None, "mode": mode}
+        return {"available": True, "error": None, "mode": mode, "memory": memory_usage(client.info("memory"))}
     except Exception as exc:
         _reset_client()
         return {"available": False, "error": str(exc), "mode": mode}
