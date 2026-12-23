@@ -2536,12 +2536,13 @@
   },
   "businessLogic": {
     "title": "业务逻辑",
-    "description": "防止已登录用户打开属于他人的记录,并要求在访问敏感页面之前先完成某些步骤,例如最近登录过。规则适用于 API,也适用于 PHP 等传统 Web 应用。新规则只记录日志,直到您选择其他操作。",
+    "description": "防止已登录用户打开属于他人的记录或批量收集记录,并要求在访问敏感页面之前先完成某些步骤,例如最近登录过。规则适用于 API,也适用于 PHP 等传统 Web 应用。新规则只记录日志,直到您选择其他操作。",
     "addRule": "添加规则",
     "toggleLabel": "启用 {{name}}",
     "confirmDelete": "删除规则 {{name}}?",
     "empty": "暂无规则。",
     "applyHint": "应用配置后更改才会生效。",
+    "fieldsHint": "由业务逻辑规则设置,即使规则只记录日志。bola.distinct_objects 是设有此类上限的规则为该用户统计到的不同 ID 的最大数量。",
     "table": {
       "enabled": "启用",
       "name": "名称",
@@ -2554,6 +2555,7 @@
     "types": {
       "claim_match": "ID 必须与 JWT 声明匹配",
       "login_match": "ID 必须与登录用户名匹配",
+      "enumeration": "限制每个用户的 ID 数量",
       "sequence": "必须先完成步骤"
     },
     "units": {
@@ -2577,6 +2579,30 @@
       "statuses": "成功请求的状态码",
       "within": "到下一步的时间",
       "withinLast": "到受保护页面的时间"
+    },
+    "limits": {
+      "objects": "{{time}}内最多 {{limit}} 个 ID",
+      "denied": "{{time}}内最多 {{limit}} 个被拒绝的 ID",
+      "countBy": "识别用户的方式",
+      "by": {
+        "login": "登录",
+        "token": "已验证的 JWT"
+      },
+      "countByHint": "其他人的请求不计数。",
+      "window": "时间窗口",
+      "windowHint": "从用户的第一个 ID 开始。结束后重新计数。",
+      "maxObjects": "允许的不同 ID 数量",
+      "maxObjectsHint": "0 = 不限制。需要打开大量记录的员工应设置更高的上限或豁免。",
+      "maxDenied": "允许的被拒绝 ID 数量",
+      "maxDeniedHint": "0 = 不限制。统计被您的应用拒绝的不同 ID,数量多说明有人在猜测。",
+      "deniedStatuses": "拒绝时的状态码",
+      "deniedStatusesHint": "用逗号分隔。coreX 无法看到对 HEAD 请求的响应以及超过 1 MB 的响应。",
+      "deniedLocation": "拒绝后的重定向",
+      "deniedLocationHint": "可选路径,例如 /error.php?code=403。",
+      "deniedTexts": "拒绝页面上的文本(每行一个)",
+      "deniedTextsHint": "适用于以状态码 200 返回“拒绝访问”的应用。coreX 搜索页面的前 256 KB,不区分大小写。",
+      "objectsHint": "请求中每个不同的 ID 计一次。不含任何 ID 的请求不计数。",
+      "rolloutHint": "请让规则至少保持“记录”一周,将上限设置得高于用户的正常需要,然后再切换为“阻止”。"
     },
     "logins": {
       "title": "登录",
@@ -2620,11 +2646,14 @@
       "login_required": "未登录",
       "login_expired": "登录时间过久",
       "step_missing": "缺少步骤或步骤时间过久",
+      "too_many_objects": "不同 ID 过多",
+      "too_many_denied": "被拒绝的 ID 过多",
       "unavailable": "无法查询登录或步骤",
       "banned": "用户已被封禁"
     },
     "warnings": {
       "no_verified_claims": "API Armor 未对以下监听器的全部流量验证 JWT:{{items}}。这些请求没有可比较的声明,因此会根据规则被视为违规或跳过。",
+      "no_verified_users": "API Armor 未对以下监听器的全部流量验证 JWT:{{items}}。没有已验证 JWT 的请求不计数。",
       "capture_off": "豁免条件使用了未采集的数据,因此永远不会生效:{{items}}",
       "login_not_seen": "以下登录尚未观察到完整的登录:{{items}}。在此之前,此规则将所有人视为未登录。"
     },

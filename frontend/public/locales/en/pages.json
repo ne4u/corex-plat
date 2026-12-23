@@ -5077,12 +5077,13 @@
   },
   "businessLogic": {
     "title": "Business Logic",
-    "description": "Stop signed-in users from opening records that belong to someone else, and require steps such as a recent login before sensitive pages. Rules work for APIs and for classic web apps such as PHP. New rules only log until you choose another action.",
+    "description": "Stop signed-in users from opening records that belong to someone else or collecting records in bulk, and require steps such as a recent login before sensitive pages. Rules work for APIs and for classic web apps such as PHP. New rules only log until you choose another action.",
     "addRule": "Add rule",
     "toggleLabel": "Enable {{name}}",
     "confirmDelete": "Delete rule {{name}}?",
     "empty": "No rules yet.",
     "applyHint": "Changes take effect when you apply the configuration.",
+    "fieldsHint": "Set by Business Logic rules, even if they only log. bola.distinct_objects is the highest number of different IDs that a rule with such a limit has counted for this user.",
     "table": {
       "enabled": "On",
       "name": "Name",
@@ -5095,6 +5096,7 @@
     "types": {
       "claim_match": "ID must match a JWT claim",
       "login_match": "ID must match the login username",
+      "enumeration": "Limited number of IDs per user",
       "sequence": "Steps must come first"
     },
     "units": {
@@ -5118,6 +5120,30 @@
       "statuses": "Status of a successful request",
       "within": "Time until the next step",
       "withinLast": "Time until the protected page"
+    },
+    "limits": {
+      "objects": "At most {{limit}} IDs in {{time}}",
+      "denied": "At most {{limit}} refused IDs in {{time}}",
+      "countBy": "Recognize users by",
+      "by": {
+        "login": "Login",
+        "token": "Verified JWT"
+      },
+      "countByHint": "Requests from anyone else are not counted.",
+      "window": "Time window",
+      "windowHint": "Starts with a user's first ID. The count starts over when it ends.",
+      "maxObjects": "Different IDs allowed",
+      "maxObjectsHint": "0 = no limit. Staff who open many records need a higher limit or an exemption.",
+      "maxDenied": "Refused IDs allowed",
+      "maxDeniedHint": "0 = no limit. Counts the different IDs that your app refused, a sign of guessing.",
+      "deniedStatuses": "Status of a refusal",
+      "deniedStatusesHint": "Separated by commas. coreX cannot see responses to HEAD requests or responses over 1 MB.",
+      "deniedLocation": "Redirect after a refusal",
+      "deniedLocationHint": "Optional path, for example /error.php?code=403.",
+      "deniedTexts": "Text on a refusal page (one per line)",
+      "deniedTextsHint": "For apps that answer “Access denied” with status 200. coreX searches the first 256 KB of the page and ignores upper and lower case.",
+      "objectsHint": "Every different ID in the request counts once. A request without any of them is not counted.",
+      "rolloutHint": "Keep the rule on Log for at least a week, set the limits above what your users normally need, then switch to Block."
     },
     "logins": {
       "title": "Logins",
@@ -5161,11 +5187,14 @@
       "login_required": "Not logged in",
       "login_expired": "Login too long ago",
       "step_missing": "Step missing or too long ago",
+      "too_many_objects": "Too many different IDs",
+      "too_many_denied": "Too many refused IDs",
       "unavailable": "Login or step could not be looked up",
       "banned": "User is banned"
     },
     "warnings": {
       "no_verified_claims": "API Armor does not verify a JWT for all traffic on: {{items}}. Requests there have no claim to compare, so they count as violations or are skipped, depending on the rule.",
+      "no_verified_users": "API Armor does not verify a JWT for all traffic on: {{items}}. Requests without one are not counted.",
       "capture_off": "The exemption uses data that is not being captured, so it never applies: {{items}}",
       "login_not_seen": "No complete login seen yet for: {{items}}. Until then, this rule treats everyone as not logged in."
     },

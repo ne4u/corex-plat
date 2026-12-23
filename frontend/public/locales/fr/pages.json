@@ -2536,12 +2536,13 @@
   },
   "businessLogic": {
     "title": "Logique métier",
-    "description": "Empêche les utilisateurs connectés d'ouvrir des enregistrements appartenant à d'autres et exige des étapes, comme une connexion récente, avant les pages sensibles. Les règles fonctionnent pour les API et pour les applications web classiques comme PHP. Les nouvelles règles se limitent à journaliser tant que vous ne choisissez pas une autre action.",
+    "description": "Empêche les utilisateurs connectés d'ouvrir des enregistrements appartenant à d'autres ou d'en collecter en masse, et exige des étapes, comme une connexion récente, avant les pages sensibles. Les règles fonctionnent pour les API et pour les applications web classiques comme PHP. Les nouvelles règles se limitent à journaliser tant que vous ne choisissez pas une autre action.",
     "addRule": "Ajouter une règle",
     "toggleLabel": "Activer {{name}}",
     "confirmDelete": "Supprimer la règle {{name}} ?",
     "empty": "Aucune règle pour l'instant.",
     "applyHint": "Les modifications prennent effet lorsque vous appliquez la configuration.",
+    "fieldsHint": "Défini par les règles de logique métier, même si elles se limitent à journaliser. bola.distinct_objects est le plus grand nombre d'identifiants différents qu'une règle avec une telle limite a compté pour cet utilisateur.",
     "table": {
       "enabled": "Active",
       "name": "Nom",
@@ -2554,6 +2555,7 @@
     "types": {
       "claim_match": "L'identifiant doit correspondre à un claim du JWT",
       "login_match": "L'identifiant doit correspondre à l'utilisateur connecté",
+      "enumeration": "Nombre limité d'identifiants par utilisateur",
       "sequence": "Des étapes doivent précéder"
     },
     "units": {
@@ -2577,6 +2579,30 @@
       "statuses": "Statut d'une requête réussie",
       "within": "Délai jusqu'à l'étape suivante",
       "withinLast": "Délai jusqu'à la page protégée"
+    },
+    "limits": {
+      "objects": "Au plus {{limit}} identifiants en {{time}}",
+      "denied": "Au plus {{limit}} identifiants refusés en {{time}}",
+      "countBy": "Reconnaître les utilisateurs par",
+      "by": {
+        "login": "Connexion",
+        "token": "JWT vérifié"
+      },
+      "countByHint": "Les requêtes des autres ne sont pas comptées.",
+      "window": "Fenêtre de temps",
+      "windowHint": "Commence au premier identifiant d'un utilisateur. À la fin, le décompte repart de zéro.",
+      "maxObjects": "Identifiants différents autorisés",
+      "maxObjectsHint": "0 = aucune limite. Le personnel qui ouvre beaucoup d'enregistrements a besoin d'une limite plus élevée ou d'une exemption.",
+      "maxDenied": "Identifiants refusés autorisés",
+      "maxDeniedHint": "0 = aucune limite. Compte les différents identifiants que votre application a refusés, signe de tâtonnement.",
+      "deniedStatuses": "Statut d'un refus",
+      "deniedStatusesHint": "Séparés par des virgules. coreX ne voit pas les réponses aux requêtes HEAD ni celles de plus de 1 Mo.",
+      "deniedLocation": "Redirection après un refus",
+      "deniedLocationHint": "Chemin facultatif, par exemple /error.php?code=403.",
+      "deniedTexts": "Texte d'une page de refus (un par ligne)",
+      "deniedTextsHint": "Pour les applications qui répondent « Accès refusé » avec le statut 200. coreX cherche dans les 256 premiers Ko de la page, sans tenir compte de la casse.",
+      "objectsHint": "Chaque identifiant différent de la requête compte une fois. Une requête qui n'en contient aucun n'est pas comptée.",
+      "rolloutHint": "Laissez la règle sur Journaliser pendant au moins une semaine, fixez les limites au-dessus des besoins habituels de vos utilisateurs, puis passez à Bloquer."
     },
     "logins": {
       "title": "Connexions",
@@ -2620,11 +2646,14 @@
       "login_required": "Non connecté",
       "login_expired": "Connexion trop ancienne",
       "step_missing": "Étape manquante ou trop ancienne",
+      "too_many_objects": "Trop d'identifiants différents",
+      "too_many_denied": "Trop d'identifiants refusés",
       "unavailable": "Impossible de vérifier la connexion ou l'étape",
       "banned": "Utilisateur banni"
     },
     "warnings": {
       "no_verified_claims": "API Armor ne vérifie pas de JWT pour tout le trafic sur : {{items}}. Les requêtes y sont sans claim à comparer ; selon la règle, elles comptent comme violations ou sont ignorées.",
+      "no_verified_users": "API Armor ne vérifie pas de JWT pour tout le trafic sur : {{items}}. Les requêtes sans JWT vérifié ne sont pas comptées.",
       "capture_off": "L'exemption utilise des données qui ne sont pas capturées, elle ne s'applique donc jamais : {{items}}",
       "login_not_seen": "Aucune connexion complète observée pour l'instant sur : {{items}}. D'ici là, cette règle considère que personne n'est connecté."
     },

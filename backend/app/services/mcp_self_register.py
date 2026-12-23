@@ -313,14 +313,16 @@ families:
 ### Business logic
 
 - Rules (an ID in the request must match a JWT claim or the username of the
-  login; or steps such as a recent login must come first):
+  login; a user may ask for only so many different IDs in a time window; or
+  steps such as a recent login must come first):
   `list_business_logic_rules`, `create_business_logic_rule`,
   `update_business_logic_rule` (replaces every field; send the merged object),
   `delete_business_logic_rule`.
 - Application logins those rules rely on: `list_business_logic_logins`,
   `create_business_logic_login`, `update_business_logic_login` (replaces every
   field), `delete_business_logic_login`.
-- Hits: `list_business_logic_events`.
+- Hits: `list_business_logic_events`. Risk and security rules can use
+  `bola.flagged`, `bola.distinct_objects` and `sequence.violated`.
 
 ### Page Protect and client-side security
 

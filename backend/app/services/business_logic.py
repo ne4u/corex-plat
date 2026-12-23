@@ -1,8 +1,8 @@
 """Business-logic rules and the application logins they rely on: validation,
 bundle section, coverage and events.
 
-The policy agent (``policy-agent/src/modules/logic.rs`` and ``logins.rs``)
-enforces the rules; its ``"module":"logic"`` log lines come back through the
+The policy agent (``policy-agent/src/modules/logic.rs``, ``logins.rs`` and
+``tally.rs``) enforces the rules; its ``"module":"logic"`` log lines come back through the
 WAF log sampler and land in ``logic_events``.
 """
 
@@ -90,7 +90,11 @@ class Gates:
     def response(self, listener_id: int, backend_ids: set[int]) -> bool:
         """Held, not tapped: a client may send its next request as soon as it
         has the answer, and by then the login must be on record."""
-        return bool(self._logins(listener_id, backend_ids) or self._steps(listener_id))
+        return bool(
+            self._logins(listener_id, backend_ids)
+            or self._steps(listener_id)
+            or any(r.max_denied and rule_covers(r, listener_id, backend_ids) for r in self.rules)
+        )
 
 
 # ------------------------------------------------------------------
@@ -176,6 +180,8 @@ def parse_exemption(db: Session, expression: str | None) -> dict[str, Any] | Non
         raise ValueError("an exemption cannot use response fields")
     if any(f.startswith("risk.") for f in _fields(ast)):
         raise ValueError("an exemption cannot use risk fields: these rules run before risk scoring")
+    if any(f.startswith(("bola.", "sequence.")) for f in _fields(ast)):
+        raise ValueError("an exemption cannot use bola or sequence fields: these rules set them")
     for node in _nodes(ast):
         if node.get("op") in ("~", "!~"):
             error, _ = validate_rust_compatible_regex(str(node.get("value") or ""))
@@ -226,8 +232,9 @@ def bundle_section(db: Session) -> dict[str, Any]:
         if rule.exempt_expression and not isinstance(row.exempt_ast, dict):
             logger.error("Business-logic rule %r has an unparsed exemption; the exemption is not applied", row.name)
         data = rule.model_dump(exclude={"description", "exempt_expression"})
-        # The agent's schema has no null claim.
-        rules.append({**data, "claim": rule.claim or "", "id": row.id, "exempt_ast": row.exempt_ast})
+        # The agent's schema has no null strings.
+        texts = {"claim": rule.claim or "", "denied_location": rule.denied_location or ""}
+        rules.append({**data, **texts, "id": row.id, "exempt_ast": row.exempt_ast})
 
     logins = []
     for row in db.query(LogicLogin).filter(LogicLogin.enabled.is_(True)).order_by(LogicLogin.id).all():
@@ -300,6 +307,7 @@ def coverage(db: Session, rules: list[LogicRule]) -> dict[int, list[LogicRuleWar
     - ``no_verified_claims``: listeners (by name) where API Armor does not
       verify a JWT for every backend the rule covers, so there may be no claim
       to compare with.
+    - ``no_verified_users``: the same, for a rule that counts per user.
     - ``login_not_seen``: logins that never succeeded as far as the agent can
       tell, so a blocking rule would lock everyone out.
     - ``capture_off``: fingerprint fields the exemption reads that are not
@@ -362,10 +370,12 @@ def coverage(db: Session, rules: list[LogicRule]) -> dict[int, list[LogicRuleWar
     out: dict[int, list[LogicRuleWarning]] = {}
     for rule in rules:
         found = []
-        if rule.rule_type == "claim_match" or any(s.get("kind") == "token" for s in rule.steps or []):
+        counts_tokens = rule.rule_type == "enumeration" and not rule.login_ids
+        if counts_tokens or rule.rule_type == "claim_match" or any(s.get("kind") == "token" for s in rule.steps or []):
             blind = [ln.name for ln in listeners if rule_covers(rule, ln.id, routed[ln.id]) and not verifies(rule, ln)]
             if blind:
-                found.append(LogicRuleWarning(code="no_verified_claims", items=blind))
+                code = "no_verified_users" if counts_tokens else "no_verified_claims"
+                found.append(LogicRuleWarning(code=code, items=blind))
         # Without a name a login proves the session, not whose it is.
         proofs = {"login_ok"} if rule.rule_type == "login_match" else {"login_ok", "login_no_user"}
         unseen = [names[i] for i in rule.login_ids or [] if i in names and proofs.isdisjoint(seen.get(i, {}))]

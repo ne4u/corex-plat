@@ -2536,12 +2536,13 @@
   },
   "businessLogic": {
     "title": "Lógica de negócio",
-    "description": "Impede que usuários autenticados abram registros de outras pessoas e exige etapas, como um login recente, antes de páginas sensíveis. As regras funcionam para APIs e para aplicações web clássicas como PHP. Novas regras apenas registram até você escolher outra ação.",
+    "description": "Impede que usuários autenticados abram registros de outras pessoas ou coletem registros em massa, e exige etapas, como um login recente, antes de páginas sensíveis. As regras funcionam para APIs e para aplicações web clássicas como PHP. Novas regras apenas registram até você escolher outra ação.",
     "addRule": "Adicionar regra",
     "toggleLabel": "Ativar {{name}}",
     "confirmDelete": "Excluir a regra {{name}}?",
     "empty": "Nenhuma regra ainda.",
     "applyHint": "As alterações entram em vigor quando você aplica a configuração.",
+    "fieldsHint": "Definido pelas regras de lógica de negócio, mesmo que apenas registrem. bola.distinct_objects é o maior número de IDs diferentes que uma regra com esse limite contou para este usuário.",
     "table": {
       "enabled": "Ativa",
       "name": "Nome",
@@ -2554,6 +2555,7 @@
     "types": {
       "claim_match": "O ID deve corresponder a uma claim do JWT",
       "login_match": "O ID deve corresponder ao usuário do login",
+      "enumeration": "Número limitado de IDs por usuário",
       "sequence": "Etapas devem vir antes"
     },
     "units": {
@@ -2577,6 +2579,30 @@
       "statuses": "Status de uma requisição bem-sucedida",
       "within": "Tempo até a próxima etapa",
       "withinLast": "Tempo até a página protegida"
+    },
+    "limits": {
+      "objects": "No máximo {{limit}} IDs em {{time}}",
+      "denied": "No máximo {{limit}} IDs recusados em {{time}}",
+      "countBy": "Reconhecer usuários por",
+      "by": {
+        "login": "Login",
+        "token": "JWT verificado"
+      },
+      "countByHint": "Requisições de qualquer outra pessoa não são contadas.",
+      "window": "Janela de tempo",
+      "windowHint": "Começa com o primeiro ID de um usuário. Quando termina, a contagem recomeça.",
+      "maxObjects": "IDs diferentes permitidos",
+      "maxObjectsHint": "0 = sem limite. Funcionários que abrem muitos registros precisam de um limite maior ou de uma isenção.",
+      "maxDenied": "IDs recusados permitidos",
+      "maxDeniedHint": "0 = sem limite. Conta os diferentes IDs que sua aplicação recusou, sinal de tentativas às cegas.",
+      "deniedStatuses": "Status de uma recusa",
+      "deniedStatusesHint": "Separados por vírgulas. O coreX não vê respostas a requisições HEAD nem respostas acima de 1 MB.",
+      "deniedLocation": "Redirecionamento após uma recusa",
+      "deniedLocationHint": "Caminho opcional, por exemplo /error.php?code=403.",
+      "deniedTexts": "Texto de uma página de recusa (um por linha)",
+      "deniedTextsHint": "Para aplicações que respondem “Acesso negado” com status 200. O coreX procura nos primeiros 256 KB da página e ignora maiúsculas e minúsculas.",
+      "objectsHint": "Cada ID diferente na requisição conta uma vez. Uma requisição sem nenhum deles não é contada.",
+      "rolloutHint": "Mantenha a regra em Registrar por pelo menos uma semana, defina os limites acima do que seus usuários normalmente precisam e depois mude para Bloquear."
     },
     "logins": {
       "title": "Logins",
@@ -2620,11 +2646,14 @@
       "login_required": "Não conectado",
       "login_expired": "Login antigo demais",
       "step_missing": "Etapa ausente ou antiga demais",
+      "too_many_objects": "IDs diferentes demais",
+      "too_many_denied": "IDs recusados demais",
       "unavailable": "Não foi possível consultar o login ou a etapa",
       "banned": "Usuário banido"
     },
     "warnings": {
       "no_verified_claims": "O API Armor não verifica um JWT para todo o tráfego em: {{items}}. Ali as requisições não têm claim para comparar, então contam como violação ou são ignoradas, conforme a regra.",
+      "no_verified_users": "O API Armor não verifica um JWT para todo o tráfego em: {{items}}. Requisições sem um JWT verificado não são contadas.",
       "capture_off": "A isenção usa dados que não estão sendo capturados, portanto nunca se aplica: {{items}}",
       "login_not_seen": "Nenhum login completo visto ainda em: {{items}}. Até lá, esta regra trata todos como não conectados."
     },

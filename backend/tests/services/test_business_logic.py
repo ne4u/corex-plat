@@ -83,6 +83,14 @@ def test_crud_round_trip(client, db):
         {"rule_type": "sequence", "steps": [{"kind": "request", "path": "/a"}, {"kind": "token"}]},
         {"rule_type": "sequence", "steps": [{"kind": "request", "path": "/a"}] * 6},
         {"rule_type": "sequence", "steps": [{"kind": "token"}], "action": "block", "ban_seconds": 60},
+        {"rule_type": "enumeration"},
+        {"rule_type": "enumeration", "max_objects": 5, "object_refs": []},
+        {"rule_type": "enumeration", "max_objects": 5, "window_seconds": 10},
+        {"rule_type": "enumeration", "max_objects": 10_001},
+        {"rule_type": "enumeration", "max_denied": 5, "denied_statuses": []},
+        {"rule_type": "enumeration", "max_denied": 5, "denied_statuses": [302]},
+        {"rule_type": "enumeration", "max_denied": 5, "denied_location": "error.php"},
+        {"rule_type": "enumeration", "max_denied": 5, "denied_texts": ["x" * 257]},
     ],
 )
 def test_bad_rules_are_refused(client, over):
@@ -93,7 +101,14 @@ def test_exemption_is_parsed_and_limited(client, db):
     r = client.post(URL, json=body(exempt_expression='auth.claim["role"] = "staff"'))
     assert r.status_code == 200, r.text
     assert db.query(LogicRule).one().exempt_ast["op"] == "="
-    for bad in ("nope = 1", "http.response.status_code = 200", "ip.src = 1.2.3.4 and not risk.score > 50"):
+    for bad in (
+        "nope = 1",
+        "http.response.status_code = 200",
+        "ip.src = 1.2.3.4 and not risk.score > 50",
+        "not bola.flagged",
+        "bola.distinct_objects < 9",
+        "sequence.violated",
+    ):
         r = client.post(URL, json=body(name=bad, exempt_expression=bad))
         assert r.status_code == 400, bad
     for pattern in ("(?=/api)", "["):
@@ -420,6 +435,51 @@ def test_bundle_carries_logins_and_sequences(db):
     assert sent["remember_seconds"] == 900, "as long as a rule looks back"
 
 
+def test_enumeration_rules(client, db):
+    login = make_login(db, username_field=None)
+    limits = {"max_objects": 100, "max_denied": 20, "window_seconds": 600}
+    how = {"denied_location": " /error.php?code=403 ", "denied_texts": [" No access ", "No access", ""]}
+    over = {**limits, **how, "rule_type": "enumeration", "login_ids": [login.id], "ignore_case": True}
+    r = client.post(URL, json=body(**over, action="block", ban_seconds=600))
+    assert r.status_code == 200, r.text
+    rule = r.json()
+    assert {k: rule[k] for k in limits} == limits
+    assert (rule["claim"], rule["ignore_case"], rule["login_ids"]) == (None, False, [login.id])
+    assert (rule["denied_location"], rule["denied_texts"]) == ("/error.php?code=403", ["No access"])
+    [sent] = json.loads(generate_bundle(db))["business_logic"]["rules"]
+    assert {k: sent[k] for k in limits} == limits
+    assert (sent["denied_statuses"], sent["denied_texts"]) == ([401, 403, 404], ["No access"])
+
+    def put(**changed):
+        r = client.put(f"{URL}/{rule['id']}", json=body(**{**over, **changed}))
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    # Without that limit there is nothing to recognise, and without logins it
+    # goes by the token. The agent's settings have no null strings.
+    plain = put(max_denied=0, login_ids=[])
+    assert (plain["denied_location"], plain["denied_texts"], plain["login_ids"]) == (None, [], [])
+    [sent] = json.loads(generate_bundle(db))["business_logic"]["rules"]
+    assert (sent["denied_location"], sent["claim"]) == ("", "")
+    other = put(rule_type="claim_match", claim="sub")
+    assert (other["max_objects"], other["max_denied"], other["window_seconds"]) == (0, 0, 3600)
+    r = client.post(URL, json=body(**{**over, "login_ids": [login.id + 1]}, name="lost"))
+    assert r.status_code == 400 and "no login" in r.json()["detail"]
+
+
+def test_enumeration_needs_to_know_the_user(client, db):
+    make_listener(db, backend=make_backend(db), name="web")
+    rule = make_rule(db, rule_type="enumeration", claim=None, max_objects=9)
+
+    def warnings():
+        db.commit()
+        return client.get(URL).json()[0]["warnings"]
+
+    assert warnings() == [{"code": "no_verified_users", "items": ["web"]}]
+    rule.login_ids = [make_login(db).id]
+    assert warnings() == [{"code": "login_not_seen", "items": ["shop"]}]
+
+
 def test_the_key_for_names_is_derived_and_masked(db):
     from app.core.config import get_settings
     from app.services.policy_agent import redact_bundle_text
@@ -458,6 +518,24 @@ def test_listener_shows_the_agent_logins_and_steps(db):
     assert shown() == (False, False)
     rule.listener_ids, rule.steps = [], [{"kind": "token", "claim": "iat", "within_seconds": 60}]
     assert shown() == (False, False)
+    # Refusals are in the response, what was asked for is not.
+    refs = [{"source": "query", "name": "id"}]
+    rule = make_rule(db, name="scan", rule_type="enumeration", claim=None, object_refs=refs, max_objects=9)
+    assert shown() == (False, False)
+    rule.max_denied = 5
+    assert shown() == (False, True)
+    rule.backend_ids = [other.id]
+    assert shown() == (False, False)
+
+
+def test_other_rules_can_use_what_was_found(client, db):
+    from app.services.risk_scoring import derive_category
+    from app.services.security_rules import parse_expression, translate
+
+    for expression in ("bola.flagged", "bola.distinct_objects >= 50", "not sequence.violated"):
+        ast = parse_expression(expression)
+        translate(ast, db)
+        assert derive_category(ast) == "behavioral", expression
 
 
 def test_login_outcomes_show_on_logins_and_rules_not_among_hits(client, db):

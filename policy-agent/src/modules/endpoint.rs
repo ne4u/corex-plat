@@ -8,6 +8,7 @@
 
 use std::cell::OnceCell;
 
+use aho_corasick::AhoCorasick;
 use xngin_rs::Request;
 
 use crate::config::LogicParamCfg;
@@ -337,18 +338,14 @@ impl Endpoint {
 #[derive(Debug)]
 pub(crate) struct Success {
     statuses: Vec<u16>,
-    /// Where a redirect has to lead: path and query parameters.
-    location: Option<(Template, Pairs)>,
+    /// Where a redirect has to lead.
+    location: Option<Destination>,
 }
 
 impl Success {
     pub fn load(statuses: &[u16], location: &str) -> anyhow::Result<Self> {
         anyhow::ensure!(!statuses.is_empty(), "no success status");
-        let location = match location.split_once('?').unwrap_or((location, "")) {
-            ("", _) => None,
-            (path, query) => Some((Template::compile(path)?, params::pairs(query))),
-        };
-        Ok(Self { statuses: statuses.to_vec(), location })
+        Ok(Self { statuses: statuses.to_vec(), location: Destination::load(location)? })
     }
 
     /// `uri` is the request's target, `location` the response header.
@@ -363,18 +360,8 @@ impl Success {
         if !(300..400).contains(&status) {
             return self.location.is_none();
         }
-        let Some(target) = location.map(|l| resolve(uri, l.trim())) else {
+        let Some(target) = location.and_then(|l| Target::of(uri, l)) else {
             return false;
-        };
-        let Ok(path) = path_segments(&target) else {
-            return false;
-        };
-        let query = target.split('#').next().unwrap_or("").split_once('?').map_or("", |(_, q)| q);
-        let query = params::pairs(query);
-        let has = |name: &ParamName, value: &str| {
-            let mut found = query.iter().filter(|(k, _)| name.matches(k)).peekable();
-            found.peek()?;
-            Some(found.any(|(_, v)| v.eq_ignore_ascii_case(value)))
         };
         // `?page=login` on a front controller: Some(false) is another page,
         // None does not say.
@@ -382,18 +369,104 @@ impl Success {
             .conditions
             .iter()
             .filter(|c| matches!(c.source, Source::Query | Source::Param))
-            .map(|c| has(&c.name, &c.value))
+            .map(|c| target.has(&c.name, &c.value))
             .collect();
         match &self.location {
-            Some((want, params)) => {
+            Some(want) => {
                 let same_page = !conditions.is_empty() && conditions.iter().all(|c| *c == Some(true));
-                let back = same_page && at.path.capture(&path).is_some();
-                want.capture(&path).is_some()
-                    && params.iter().all(|(k, v)| has(&ParamName::new(k), v) == Some(true))
-                    && !back
+                let back = same_page && at.path.capture(&target.path).is_some();
+                want.is(&target) && !back
             }
-            None => at.path.capture(&path).is_none() || conditions.contains(&Some(false)),
+            None => at.path.capture(&target.path).is_none() || conditions.contains(&Some(false)),
         }
+    }
+}
+
+/// A page to be redirected to: a path and, if any, query parameters.
+#[derive(Debug)]
+struct Destination {
+    path: Template,
+    params: Vec<(ParamName, String)>,
+}
+
+impl Destination {
+    fn load(location: &str) -> anyhow::Result<Option<Self>> {
+        let (path, query) = location.split_once('?').unwrap_or((location, ""));
+        if path.is_empty() {
+            return Ok(None);
+        }
+        let params = params::pairs(query).into_iter().map(|(k, v)| (ParamName::new(&k), v)).collect();
+        Ok(Some(Self { path: Template::compile(path)?, params }))
+    }
+
+    fn is(&self, target: &Target) -> bool {
+        self.path.capture(&target.path).is_some() && self.params.iter().all(|(k, v)| target.has(k, v) == Some(true))
+    }
+}
+
+/// Where a response redirects to.
+struct Target {
+    path: Vec<String>,
+    query: Pairs,
+}
+
+impl Target {
+    /// `uri` is the request's target, `location` the response header.
+    fn of(uri: &str, location: &str) -> Option<Self> {
+        let target = resolve(uri, location.trim());
+        let path = path_segments(&target).ok()?;
+        let query = target.split('#').next().unwrap_or("").split_once('?').map_or("", |(_, q)| q);
+        Some(Self { path, query: params::pairs(query) })
+    }
+
+    /// Whether a parameter has this value; None when it is not there.
+    fn has(&self, name: &ParamName, value: &str) -> Option<bool> {
+        let mut found = self.query.iter().filter(|(k, _)| name.matches(k)).peekable();
+        found.peek()?;
+        Some(found.any(|(_, v)| v.eq_ignore_ascii_case(value)))
+    }
+}
+
+/// How the application says no: with a status, by sending the user to
+/// another page, or in the text of an ordinary one.
+#[derive(Debug)]
+pub(crate) struct Refusal {
+    statuses: Vec<u16>,
+    location: Option<Destination>,
+    texts: Option<AhoCorasick>,
+}
+
+impl Refusal {
+    pub fn load(statuses: &[u16], location: &str, texts: &[String]) -> anyhow::Result<Self> {
+        let texts: Vec<&String> = texts.iter().filter(|t| !t.is_empty()).collect();
+        let refusal = Self {
+            statuses: statuses.to_vec(),
+            location: Destination::load(location)?,
+            texts: (!texts.is_empty())
+                .then(|| AhoCorasick::builder().ascii_case_insensitive(true).build(&texts))
+                .transpose()?,
+        };
+        anyhow::ensure!(
+            !statuses.is_empty() || refusal.location.is_some() || refusal.texts.is_some(),
+            "nothing says when a request was refused"
+        );
+        Ok(refusal)
+    }
+
+    /// `body` is only read when a text has to be looked for.
+    pub fn met<B: AsRef<[u8]>>(
+        &self,
+        uri: &str,
+        status: u16,
+        location: Option<&str>,
+        body: impl FnOnce() -> B,
+    ) -> bool {
+        let sent_to = |want: &Destination| {
+            (300..400).contains(&status) && location.and_then(|l| Target::of(uri, l)).is_some_and(|t| want.is(&t))
+        };
+        self.statuses.contains(&status)
+            || self.location.as_ref().is_some_and(sent_to)
+            || self.texts.as_ref().is_some_and(|t| t.is_match(body().as_ref()))
     }
 }
 
@@ -466,6 +539,29 @@ mod tests {
         // Told where it goes, a page without a redirect is not it.
         assert!(!met(&home, 200, None));
         assert!(Success::load(&[], "").is_err());
+    }
+
+    #[test]
+    fn an_application_has_several_ways_to_say_no() {
+        let no_body = || -> Vec<u8> { panic!("not needed") };
+        let by_status = Refusal::load(&[401, 403, 404], "", &[]).unwrap();
+        assert!(by_status.met("/a", 404, None, no_body));
+        assert!(!by_status.met("/a", 200, None, no_body) && !by_status.met("/a", 302, Some("/login"), no_body));
+
+        let by_page = Refusal::load(&[], "/error.php?code=403", &[]).unwrap();
+        let sent = |status, location| by_page.met("/app/invoice.php?id=1", status, Some(location), no_body);
+        assert!(sent(302, "/error.php?code=403&back=1") && sent(303, "https://shop.example/error.php?code=403"));
+        assert!(!sent(302, "/error.php") && !sent(302, "/error.php?code=500") && !sent(302, "error.php?code=403"));
+        assert!(!sent(200, "/error.php?code=403"));
+
+        let by_text = Refusal::load(&[403], "", &["Access denied".into(), "Kein Zugriff".into(), String::new()]).unwrap();
+        let shows = |body: &str| by_text.met("/a", 200, None, || body.to_string());
+        assert!(shows("<h1>ACCESS DENIED</h1>") && shows("Kein Zugriff!"));
+        assert!(!shows("<h1>Invoice 7</h1>") && !shows(""));
+        assert!(by_text.met("/a", 403, None, no_body));
+
+        assert!(Refusal::load(&[], "", &[String::new()]).is_err());
+        assert!(Refusal::load(&[], "error.php", &[]).is_err());
     }
 
     #[test]

@@ -35,6 +35,7 @@ class LogicRule(Base):
     ``claim_match`` requires the object identifier found in ``object_refs`` to
     equal a claim of the caller's verified JWT, ``login_match`` the username of
     their login. ``sequence`` requires ``steps`` to have been done before.
+    ``enumeration`` limits how many different objects a user may ask for.
     """
 
     __tablename__ = "logic_rules"
@@ -53,6 +54,12 @@ class LogicRule(Base):
     claim = Column(String, nullable=True)
     login_ids = Column(JSON, default=list, nullable=True)  # LogicLogin ids that count
     steps = Column(JSON, default=list, nullable=True)  # [{kind, within_seconds, ...}]
+    window_seconds = Column(Integer, default=3600, nullable=False)  # enumeration, as the next five
+    max_objects = Column(Integer, default=0, nullable=False)  # different ones asked for; 0 = no limit
+    max_denied = Column(Integer, default=0, nullable=False)  # refused by the application; 0 = no limit
+    denied_statuses = Column(JSON, default=lambda: [401, 403, 404], nullable=True)
+    denied_location = Column(String, nullable=True)  # /error.php?code=403
+    denied_texts = Column(JSON, default=list, nullable=True)  # Access denied
     on_unavailable = Column(String, default="allow", nullable=False)  # allow | deny, when Valkey is down
     missing_claim = Column(String, default="violation", nullable=False)  # violation | ignore
     ignore_case = Column(Boolean, default=False, nullable=False)
@@ -82,7 +89,8 @@ class LogicEvent(Base):
     login_rev = Column(String, nullable=True)  # the login settings in force at the time
     action = Column(String, nullable=True)  # log | challenge | block
     # mismatch | missing_claim | unreadable | login_required | login_expired |
-    # step_missing | unavailable | banned; login_* outcomes with a login_id
+    # step_missing | too_many_objects | too_many_denied | unavailable | banned;
+    # login_* outcomes with a login_id
     reason = Column(String, nullable=True)
     identity = Column(String, nullable=True, index=True)  # jwt:<sub>, login:<username>
     issuer = Column(String, nullable=True)
@@ -94,7 +102,7 @@ class LogicEvent(Base):
     object = Column(String, nullable=True)
     status = Column(Integer, nullable=True)
     listener_id = Column(Integer, nullable=True)
-    repeats = Column(Integer, default=0)  # identical log-only findings left out before this one
+    repeats = Column(Integer, default=0)  # identical findings left out before this one
 
 
 __all__ = ["LogicEvent", "LogicLogin", "LogicRule"]

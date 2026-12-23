@@ -281,6 +281,8 @@ pub struct ValkeyClient {
     pub(crate) fallback_ops: AtomicU64,
     pub(crate) replication_failures: AtomicU64,
     last_error: Mutex<Option<String>>,
+    /// A ping is finding out whether the server is slow or gone.
+    probing: AtomicBool,
 }
 
 impl ValkeyClient {
@@ -383,6 +385,7 @@ impl ValkeyClient {
             fallback_ops: AtomicU64::new(0),
             replication_failures: AtomicU64::new(0),
             last_error: Mutex::new(None),
+            probing: AtomicBool::new(false),
         }
     }
 
@@ -626,6 +629,51 @@ impl ValkeyClient {
                 None
             }
         }
+    }
+
+    /// Run a script for a request that has only `budget` to spare. None when
+    /// there is no answer by then; the caller goes by what it knows itself.
+    pub async fn ask<T>(
+        self: &Arc<Self>,
+        budget: Duration,
+        script: &redis::Script,
+        keys: &[String],
+        args: &[String],
+    ) -> Option<T>
+    where
+        T: redis::FromRedisValue,
+    {
+        let answer = async {
+            let mut conn = self.ready().await?;
+            let mut call = script.prepare_invoke();
+            call.key(keys).arg(args);
+            match tokio::time::timeout(budget, call.invoke_async(&mut conn)).await {
+                Ok(reply) => self.note(reply).await,
+                Err(_) => {
+                    self.probe();
+                    None
+                }
+            }
+        }
+        .await;
+        if answer.is_none() {
+            self.mark_fallback();
+        }
+        answer
+    }
+
+    /// Too slow for a request is not yet broken, so the breaker and the
+    /// connection other features share are left alone. One ping with the
+    /// client's own, longer timeout finds out which it is.
+    fn probe(self: &Arc<Self>) {
+        if self.probing.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let client = self.clone();
+        tokio::spawn(async move {
+            client.command::<String>(&redis::cmd("PING")).await;
+            client.probing.store(false, Ordering::Relaxed);
+        });
     }
 
     /// Like [`invoke_script`](Self::invoke_script) but with binary-safe

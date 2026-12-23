@@ -2536,12 +2536,13 @@
   },
   "businessLogic": {
     "title": "Geschäftslogik",
-    "description": "Verhindert, dass angemeldete Benutzer Datensätze öffnen, die anderen gehören, und verlangt vor sensiblen Seiten Schritte wie eine kürzliche Anmeldung. Regeln funktionieren für APIs und für klassische Web-Apps wie PHP. Neue Regeln protokollieren nur, bis Sie eine andere Aktion wählen.",
+    "description": "Verhindert, dass angemeldete Benutzer Datensätze öffnen, die anderen gehören, oder Datensätze massenhaft abrufen, und verlangt vor sensiblen Seiten Schritte wie eine kürzliche Anmeldung. Regeln funktionieren für APIs und für klassische Web-Apps wie PHP. Neue Regeln protokollieren nur, bis Sie eine andere Aktion wählen.",
     "addRule": "Regel hinzufügen",
     "toggleLabel": "{{name}} aktivieren",
     "confirmDelete": "Regel {{name}} löschen?",
     "empty": "Noch keine Regeln.",
     "applyHint": "Änderungen werden wirksam, wenn Sie die Konfiguration anwenden.",
+    "fieldsHint": "Wird von Geschäftslogik-Regeln gesetzt, auch wenn sie nur protokollieren. bola.distinct_objects ist die höchste Anzahl verschiedener IDs, die eine Regel mit einer solchen Grenze für diesen Benutzer gezählt hat.",
     "table": {
       "enabled": "Ein",
       "name": "Name",
@@ -2554,6 +2555,7 @@
     "types": {
       "claim_match": "ID muss einem JWT-Claim entsprechen",
       "login_match": "ID muss dem Benutzernamen der Anmeldung entsprechen",
+      "enumeration": "Begrenzte Anzahl von IDs pro Benutzer",
       "sequence": "Schritte müssen vorausgehen"
     },
     "units": {
@@ -2577,6 +2579,30 @@
       "statuses": "Status einer erfolgreichen Anfrage",
       "within": "Zeit bis zum nächsten Schritt",
       "withinLast": "Zeit bis zur geschützten Seite"
+    },
+    "limits": {
+      "objects": "Höchstens {{limit}} IDs in {{time}}",
+      "denied": "Höchstens {{limit}} abgelehnte IDs in {{time}}",
+      "countBy": "Benutzer erkennen an",
+      "by": {
+        "login": "Anmeldung",
+        "token": "Geprüftes JWT"
+      },
+      "countByHint": "Anfragen von allen anderen werden nicht gezählt.",
+      "window": "Zeitfenster",
+      "windowHint": "Beginnt mit der ersten ID eines Benutzers. Nach dem Ende beginnt die Zählung von vorn.",
+      "maxObjects": "Erlaubte verschiedene IDs",
+      "maxObjectsHint": "0 = keine Grenze. Mitarbeiter, die viele Datensätze öffnen, brauchen eine höhere Grenze oder eine Ausnahme.",
+      "maxDenied": "Erlaubte abgelehnte IDs",
+      "maxDeniedHint": "0 = keine Grenze. Zählt die verschiedenen IDs, die Ihre App abgelehnt hat, ein Zeichen für Ausprobieren.",
+      "deniedStatuses": "Status einer Ablehnung",
+      "deniedStatusesHint": "Durch Kommas getrennt. coreX sieht keine Antworten auf HEAD-Anfragen und keine Antworten über 1 MB.",
+      "deniedLocation": "Weiterleitung nach einer Ablehnung",
+      "deniedLocationHint": "Optionaler Pfad, zum Beispiel /error.php?code=403.",
+      "deniedTexts": "Text auf einer Ablehnungsseite (einer pro Zeile)",
+      "deniedTextsHint": "Für Apps, die „Zugriff verweigert“ mit Status 200 antworten. coreX durchsucht die ersten 256 KB der Seite und ignoriert Groß- und Kleinschreibung.",
+      "objectsHint": "Jede verschiedene ID in der Anfrage zählt einmal. Eine Anfrage ohne eine solche ID wird nicht gezählt.",
+      "rolloutHint": "Lassen Sie die Regel mindestens eine Woche auf Protokollieren, setzen Sie die Grenzen über den normalen Bedarf Ihrer Benutzer und wechseln Sie dann zu Blockieren."
     },
     "logins": {
       "title": "Anmeldungen",
@@ -2620,11 +2646,14 @@
       "login_required": "Nicht angemeldet",
       "login_expired": "Anmeldung zu lange her",
       "step_missing": "Schritt fehlt oder ist zu lange her",
+      "too_many_objects": "Zu viele verschiedene IDs",
+      "too_many_denied": "Zu viele abgelehnte IDs",
       "unavailable": "Anmeldung oder Schritt konnte nicht abgefragt werden",
       "banned": "Benutzer ist gesperrt"
     },
     "warnings": {
       "no_verified_claims": "API Armor prüft nicht für den gesamten Verkehr ein JWT auf: {{items}}. Anfragen dort haben keinen Claim zum Vergleichen; je nach Regel gelten sie als Verstoß oder werden übersprungen.",
+      "no_verified_users": "API Armor prüft nicht für den gesamten Verkehr ein JWT auf: {{items}}. Anfragen ohne geprüftes JWT werden nicht gezählt.",
       "capture_off": "Die Ausnahme nutzt Daten, die nicht erfasst werden, und greift daher nie: {{items}}",
       "login_not_seen": "Noch keine vollständige Anmeldung gesehen für: {{items}}. Bis dahin behandelt diese Regel alle als nicht angemeldet."
     },

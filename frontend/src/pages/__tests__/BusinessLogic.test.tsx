@@ -193,6 +193,55 @@ describe('BusinessLogic', () => {
     })
   })
 
+  it('limits how many IDs a user opens and says what a refusal looks like', async () => {
+    const user = userEvent.setup()
+    render(<BusinessLogic />)
+    await screen.findByText('shop')
+    await user.click(screen.getByRole('button', { name: 'Add rule' }))
+    await user.type(screen.getByLabelText('Name'), 'no bulk')
+    await user.selectOptions(screen.getByLabelText('Rule type'), 'enumeration')
+    await user.type(screen.getByLabelText('Path'), '/order.php')
+    await user.type(screen.getByLabelText('ID to check: Field name'), 'id')
+    // IDs are counted, not compared with the user's own.
+    expect(screen.queryByLabelText('JWT claim')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText(/^When the user is not logged in/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/accept any spelling at login/)).not.toBeInTheDocument()
+    await user.selectOptions(screen.getByLabelText('Logins'), 'shop')
+    await user.clear(screen.getByLabelText('Refused IDs allowed'))
+    expect(screen.queryByLabelText('Status of a refusal')).not.toBeInTheDocument()
+    await user.type(screen.getByLabelText('Refused IDs allowed'), '5')
+    await user.clear(screen.getByLabelText('Status of a refusal'))
+    await user.type(screen.getByLabelText('Status of a refusal'), '403')
+    await user.type(screen.getByLabelText(/^Text on a refusal page/), 'Access denied{enter} No access ')
+    await user.selectOptions(screen.getByLabelText('Action'), 'block')
+    await user.type(screen.getByLabelText('Ban the user for'), '15')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(bl.createRule).toHaveBeenCalled())
+    const sent = bl.createRule.mock.calls[0][0]
+    expect(sent).toMatchObject({
+      rule_type: 'enumeration', claim: null, login_ids: [2], steps: [], window_seconds: 3600, max_objects: 100, max_denied: 5,
+      denied_statuses: [403], denied_location: null, denied_texts: ['Access denied', 'No access'], ban_seconds: 900,
+    })
+    expect(sent).not.toHaveProperty('count_by')
+  })
+
+  it('shows the limits of a rule and keeps them when it is switched off', async () => {
+    const limits = { window_seconds: 7200, max_objects: 50, max_denied: 0, denied_statuses: [401, 403, 404], denied_location: null, denied_texts: null }
+    bl.rules.mockResolvedValue({ data: [{ ...rule, ...limits, rule_type: 'enumeration', claim: null, warnings: [{ code: 'no_verified_users', items: ['web'] }] }] })
+    bl.events.mockResolvedValue({ data: [{ ...event, reason: 'too_many_objects' }] })
+    const user = userEvent.setup()
+    render(<BusinessLogic />)
+    expect(await screen.findByText('At most 50 IDs in 2 hr')).toBeInTheDocument()
+    expect(screen.queryByText(/refused IDs in/)).not.toBeInTheDocument()
+    expect(screen.getByText(/Requests without one are not counted/)).toBeInTheDocument()
+    expect(await screen.findByText('Too many different IDs')).toBeInTheDocument()
+    await user.click(screen.getByRole('checkbox', { name: 'Enable own invoices' }))
+    await waitFor(() => expect(bl.updateRule).toHaveBeenCalled())
+    expect(bl.updateRule.mock.calls[0][1]).toMatchObject({
+      enabled: false, rule_type: 'enumeration', login_ids: [], window_seconds: 7200, max_objects: 50, max_denied: 0,
+    })
+  })
+
   it('shows the steps of a rule and the step a hit was missing', async () => {
     const steps = [{ kind: 'login', within_seconds: 900 }, { kind: 'request', within_seconds: 7200, methods: ['POST'], path: '/otp.php' }]
     bl.rules.mockResolvedValue({ data: [{ ...rule, rule_type: 'sequence', object_refs: [], claim: null, login_ids: [2], steps, warnings: [{ code: 'login_not_seen', items: ['shop'] }] }] })

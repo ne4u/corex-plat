@@ -140,6 +140,10 @@ _FIELD_MAP: dict[str, tuple[str, str, str]] = {
     "risk.rules_hit": ("var(txn.risk.rules_hit)", "request", "string"),
     "risk.rules_hit_count": ("var(txn.risk.rules_hit_count)", "request", "int"),
     "risk.hit_density": ("var(txn.risk.hit_density)", "request", "int"),
+    # --- Business-logic rules (set by policy-agent logic module) ---
+    "bola.flagged": ("var(txn.bola.flagged)", "request", "bool"),
+    "bola.distinct_objects": ("var(txn.bola.distinct_objects)", "request", "int"),
+    "sequence.violated": ("var(txn.sequence.violated)", "request", "bool"),
     # --- CrowdSec LAPI/CTI signals (set by policy-agent crowdsec module) ---
     "crowdsec.matched": ("var(txn.crowdsec.matched)", "request", "bool"),
     "crowdsec.decision": ("var(txn.crowdsec.decision)", "request", "string"),
