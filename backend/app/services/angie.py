@@ -4263,8 +4263,8 @@ def _config_dir() -> Path:
     return Path(settings.ANGIE_CONFIG_PATH).parent
 
 
-def _config_write_lock():
-    lock_path = _config_dir() / _CONFIG_LOCK_PATH
+def _config_write_lock(name: str = _CONFIG_LOCK_PATH):
+    lock_path = _config_dir() / name
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     fh = open(lock_path, "a+")
     fcntl.flock(fh, fcntl.LOCK_EX)
@@ -4272,13 +4272,20 @@ def _config_write_lock():
 
 
 @contextmanager
-def _config_write_locked():
-    fh = _config_write_lock()
+def _config_write_locked(name: str = _CONFIG_LOCK_PATH):
+    fh = _config_write_lock(name)
     try:
         yield fh
     finally:
         fcntl.flock(fh, fcntl.LOCK_UN)
         fh.close()
+
+
+def apply_locked():
+    """For everything that replaces the bundle: one at a time, until it is known
+    whether the config is accepted. Or an apply gets the verdict on the bundle of
+    another one, and goes back to files that are refused later. Not reentrant."""
+    return _config_write_locked(".config_apply.lock")
 
 
 def _replace_file(path: Path, text: str) -> None:
@@ -4312,6 +4319,11 @@ def apply_config(db: Session, *, before: AppliedConfig | None = None, **kwargs: 
     rejects the config, everything goes back to the one that still runs: a
     restart then brings that one up, "Revert to applied" restores it, and the
     changes show as not applied."""
+    with apply_locked():
+        return _apply_config(db, before, **kwargs)
+
+
+def _apply_config(db: Session, before: AppliedConfig | None, **kwargs: Any) -> dict[str, Any]:
     from . import policy_agent
 
     before = before or applied_config(db)

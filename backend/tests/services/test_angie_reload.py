@@ -207,7 +207,7 @@ def files(monkeypatch, tmp_path):
     monkeypatch.setattr(angie, "validate_config_text", lambda text: (True, ""))
     return lambda: {
         str(f.relative_to(tmp_path)): f.read_text() for f in tmp_path.rglob("*")
-        if f.is_file() and "lists" not in f.parts and f.name not in (".config_write.lock", ".config_generation")
+        if f.is_file() and "lists" not in f.parts and not f.name.startswith(".config_")
     }
 
 

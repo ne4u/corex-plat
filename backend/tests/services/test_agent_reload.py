@@ -4,12 +4,14 @@ Its debug API shows that: `reloads` has the hashes of the running and of the ref
 """
 
 import hashlib
+import threading
 from pathlib import Path
 
 import pytest
+from app.api.v1 import ha as ha_api
 from app.core.config import get_settings
 from app.models.models import ConfigSnapshot, Task
-from app.services import angie, policy_agent, runtime, stick_tables
+from app.services import angie, ha, page_protect, policy_agent, runtime, stick_tables
 from app.services import tasks as tasks_mod
 from app.services.config import get_config_status
 from app.services.policy_agent import reload_and_wait  # before conftest.py replaces it
@@ -78,7 +80,7 @@ def files(monkeypatch, tmp_path):
     monkeypatch.setattr(angie, "validate_config_text", lambda text: (True, ""))
     return lambda: {
         str(f.relative_to(tmp_path)): f.read_text() for f in tmp_path.rglob("*")
-        if f.is_file() and "lists" not in f.parts and f.name not in (".config_write.lock", ".config_generation")
+        if f.is_file() and "lists" not in f.parts and not f.name.startswith(".config_")
     }
 
 
@@ -184,8 +186,40 @@ def test_notices_of_angie_and_the_agent_are_both_shown(db, agent, monkeypatch):
     assert "policy agent did not answer" in notice.lower() and "ANGIE_STATS_PASS" in notice
 
 
-def test_a_later_apply_counts_for_an_earlier_one(db, agent, files):
-    """The agent skips the bundle of the first if the second comes before it has read that."""
+@pytest.mark.parametrize("other", [
+    lambda: angie.apply_config("second"),
+    lambda: ha_api.apply_ha_config(db="second", user=None),
+    lambda: policy_agent.write_bundle("second"),
+])
+def test_other_writers_wait_for_the_end_of_an_apply(agent, monkeypatch, tmp_path, other):
+    """Or the refusal of their bundle counts for that apply, and they go back to files that are not settled yet."""
+    events, threads = [], []
+
+    def refuse():
+        if not threads:
+            threads.append(threading.Thread(target=other, daemon=True))
+            threads[0].start()
+            threads[0].join(0.3)
+        return REASON, None
+
+    monkeypatch.setattr(policy_agent, "reload_and_wait", refuse)
+    monkeypatch.setattr(angie, "applied_config", lambda db: events.append(f"{db} starts"))
+    monkeypatch.setattr(angie, "write_config", lambda db, **k: events.append(f"{db} writes"))
+    monkeypatch.setattr(angie, "undo_apply", lambda db, *a: events.append(f"{db} is undone"))
+    monkeypatch.setattr(ha, "push_config_to_all_instances", lambda *a: {})
+    monkeypatch.setattr(policy_agent, "generate_bundle", lambda db: events.append(f"{db} writes") or "{}")
+    monkeypatch.setattr(page_protect, "beacon_js_for", lambda db: "")
+    monkeypatch.setattr(get_settings(), "PAGE_PROTECT_BEACON_JS_PATH", str(tmp_path / "beacon.js"))
+
+    angie.apply_config("first")
+    threads[0].join(10)
+
+    assert events[:3] == ["first starts", "first writes", "first is undone"]
+    assert "second writes" in events
+
+
+def test_a_bundle_that_is_replaced_while_it_waits(db, agent, files):
+    """Restoring a backup does that. The agent may skip the replaced one."""
     _applied(db, agent)
     later = []
 

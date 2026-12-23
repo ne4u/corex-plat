@@ -1220,6 +1220,13 @@ def write_bundle(db: Session, restart: bool = True) -> str:
     Writes atomically (0600 temp → fsync → rename) so a crash mid-write
     cannot leave a truncated bundle and so permissions stay tight.
     """
+    from .angie import apply_locked
+
+    with apply_locked():
+        return _write_bundle(db, restart)
+
+
+def _write_bundle(db: Session, restart: bool) -> str:
     import tempfile
 
     bundle = generate_bundle(db)
@@ -1293,7 +1300,7 @@ def reload_and_wait() -> tuple[str | None, str | None]:
         reloads = stats.get("reloads") or {}
         if "running_sha256" not in reloads:
             return None, f"The policy agent is too old to report what it runs, {unknown}"
-        # Read again each time: if a later apply replaced the bundle, the agent may skip this one.
+        # Read again each time: restoring a backup replaces it at any time, and the agent may skip this one.
         on_disk = hashlib.sha256(path.read_bytes()).hexdigest()
         if reloads["running_sha256"] == on_disk:
             return None, None
