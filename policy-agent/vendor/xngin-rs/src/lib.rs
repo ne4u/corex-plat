@@ -9,11 +9,13 @@ pub mod server;
 pub mod decode;
 pub mod sink;
 mod stream_decode;
+mod text;
 
 pub use proto::*;
 pub use server::*;
 pub use decode::*;
 pub use sink::{BodySink, Flow, NotifyView};
+pub use text::{Map, Text, Values};
 
 #[cfg(test)]
 #[path = "proto_tests.rs"]
@@ -38,3 +40,7 @@ mod sink_tests;
 #[cfg(test)]
 #[path = "stream_decode_tests.rs"]
 mod stream_decode_tests;
+
+#[cfg(test)]
+#[path = "text_tests.rs"]
+mod text_tests;

@@ -26,11 +26,11 @@ fn expect_to_value(j: &J) -> Value {
         J::Null => Value::Null,
         J::Bool(b) => Value::Bool(*b),
         J::Number(n) => Value::Int(n.as_i64().unwrap()),
-        J::String(s) => Value::Str(s.clone()),
+        J::String(s) => Value::Str(s.clone().into()),
         J::Array(arr) => {
-            let items: Vec<String> = arr
+            let items = arr
                 .iter()
-                .map(|e| e.as_str().unwrap().to_string())
+                .map(|e| e.as_str().unwrap().to_string().into())
                 .collect();
             Value::StrList(items)
         }
@@ -46,13 +46,13 @@ fn expect_to_value(j: &J) -> Value {
                 return Value::Bin(unhex(h.as_str().unwrap()));
             }
             if let Some(ps) = o.get("$pairs") {
-                let kvl: Vec<(String, Value)> = ps
+                let kvl = ps
                     .as_array()
                     .unwrap()
                     .iter()
                     .map(|p| {
                         let a = p.as_array().unwrap();
-                        (a[0].as_str().unwrap().to_string(),
+                        (a[0].as_str().unwrap().to_string().into(),
                          expect_to_value(&a[1]))
                     })
                     .collect();

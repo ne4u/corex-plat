@@ -12,18 +12,41 @@
 
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use dashmap::DashMap;
 use xngin_rs::{Request, Value};
 
-#[derive(Default)]
+use super::rid::{Recent, Rid};
+
+/// Requests whose uid is remembered at least, so that their response gets
+/// the same. A response takes its request out ([`UniqueIds::forget`]).
+const REMEMBERED: usize = 512 * 1024;
+
 pub struct UniqueIds {
-    /// request-id → (uid, last touch). Sliding TTL — the response
-    /// NOTIFY refreshes the entry, so a long request isn't re-minted.
-    map: DashMap<String, (String, Instant)>,
+    recent: Recent<Rid, Mint>,
     /// `%rt` stand-in — monotonically increasing mint counter.
     counter: AtomicU64,
+    pid: u64,
+}
+
+/// What a uid says.
+#[derive(Clone, Copy)]
+struct Mint {
+    ip: Option<IpAddr>,
+    port: u16,
+    /// Unix time in seconds.
+    at: u32,
+    count: u64,
+}
+
+impl Default for UniqueIds {
+    fn default() -> Self {
+        Self {
+            recent: Recent::new(REMEMBERED),
+            counter: AtomicU64::new(0),
+            pid: std::process::id().into(),
+        }
+    }
 }
 
 impl UniqueIds {
@@ -46,52 +69,82 @@ impl UniqueIds {
     /// `request-id`, `src-ip` and `src-port` (a body sink has no
     /// `Request`).
     pub fn for_ids(&self, rid: &str, ip: Option<IpAddr>, port: u64) -> String {
-        if !rid.is_empty() {
-            if let Some(mut e) = self.map.get_mut(rid) {
-                e.1 = Instant::now();
-                return e.0.clone();
-            }
-        }
-        let uid = self.mint(ip, port);
-        if !rid.is_empty() {
-            self.map
-                .insert(rid.to_string(), (uid.clone(), Instant::now()));
-        }
-        uid
+        // Also when it has one already, rather than reading the clock while
+        // others wait for the table.
+        let mint = Mint {
+            ip,
+            port: port as u16,
+            at: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs() as u32,
+            count: self.counter.fetch_add(1, Ordering::Relaxed),
+        };
+        let mint = match Rid::new(rid) {
+            Some(rid) => self.recent.get_or_insert(rid, mint),
+            None => mint,
+        };
+        mint.text(self.pid)
     }
 
-    fn mint(&self, ip: Option<IpAddr>, port: u64) -> String {
-        let ip = match ip {
-            Some(IpAddr::V4(a)) => a.octets().map(|o| format!("{o:02X}")).concat(),
-            Some(IpAddr::V6(a)) => a.octets().map(|o| format!("{o:02X}")).concat(),
-            None => "00000000".into(),
-        };
-        let ts = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        let ctr = self.counter.fetch_add(1, Ordering::Relaxed);
-        format!("{ip}:{port:04X}_{ts:X}_{ctr:X}:{:04X}", std::process::id())
+    /// The request is over: its response was the last to ask for its uid.
+    pub fn forget(&self, req: &Request) {
+        self.forget_id(req.get("request-id").unwrap_or(""));
+    }
+
+    pub fn forget_id(&self, rid: &str) {
+        if let Some(rid) = Rid::new(rid) {
+            self.recent.remove(rid);
+        }
     }
 
     /// Drop entries whose request is surely past — the maintenance
     /// tick calls this alongside the other table sweeps.
     pub fn sweep(&self, max_age: Duration) {
-        let now = Instant::now();
-        self.map
-            .retain(|_, (_, touched)| now.duration_since(*touched) < max_age);
+        self.recent.sweep(max_age);
+    }
+}
+
+impl Mint {
+    fn text(&self, pid: u64) -> String {
+        let mut out = String::with_capacity(72);
+        match self.ip {
+            Some(IpAddr::V4(a)) => hex(&mut out, u32::from(a).into(), 8),
+            Some(IpAddr::V6(a)) => {
+                hex(&mut out, (u128::from(a) >> 64) as u64, 16);
+                hex(&mut out, u128::from(a) as u64, 16);
+            }
+            None => hex(&mut out, 0, 8),
+        }
+        out.push(':');
+        hex(&mut out, self.port.into(), 4);
+        out.push('_');
+        hex(&mut out, self.at.into(), 1);
+        out.push('_');
+        hex(&mut out, self.count, 1);
+        out.push(':');
+        hex(&mut out, pid, 4);
+        out
+    }
+}
+
+/// `n` in upper-case hex, with at least `width` digits. Every request has a
+/// uid, and `format!` takes several times as long.
+fn hex(out: &mut String, n: u64, width: usize) {
+    let digits = (64 - n.leading_zeros() as usize).div_ceil(4).max(width);
+    for i in (0..digits).rev() {
+        out.push(b"0123456789ABCDEF"[(n >> (4 * i)) as usize & 15] as char);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashMap;
     use std::net::Ipv4Addr;
 
     fn req(rid: &str) -> Request {
-        let mut fields = HashMap::new();
-        fields.insert("request-id".into(), Value::Str(rid.into()));
+        let mut fields = xngin_rs::Map::new();
+        fields.insert("request-id".into(), Value::Str(rid.to_string().into()));
         fields.insert("src-ip".into(), Value::Ipv4(Ipv4Addr::new(74, 7, 242, 14)));
         fields.insert("src-port".into(), Value::Uint(35844));
         Request {
@@ -140,12 +193,43 @@ mod tests {
     fn sweep_drops_only_stale_entries() {
         let uids = UniqueIds::default();
         let old = uids.for_request(&req("gone"));
-        let fresh = uids.for_request(&req("kept"));
-        // Age the "gone" entry by hand — a >600s-old request id re-mints.
-        *uids.map.get_mut("gone").unwrap().value_mut() =
-            (old.clone(), Instant::now() - Duration::from_secs(700));
+        let kept = uids.for_request(&req("kept"));
         uids.sweep(Duration::from_secs(600));
+        assert_eq!(uids.for_request(&req("gone")), old);
+        // Two sweeps with nothing newer than their age, but one still asks.
+        for _ in 0..2 {
+            uids.sweep(Duration::ZERO);
+            assert_eq!(uids.for_request(&req("kept")), kept);
+        }
         assert_ne!(uids.for_request(&req("gone")), old);
-        assert_eq!(uids.for_request(&req("kept")), fresh);
+    }
+
+    #[test]
+    fn a_finished_request_is_forgotten() {
+        let uids = UniqueIds::default();
+        let first = uids.for_request(&req("12-345"));
+        assert_eq!(uids.for_ids("12-345", None, 0), first);
+        uids.forget(&req("12-345"));
+        assert_eq!(uids.recent.len(), 0);
+        assert_ne!(uids.for_request(&req("12-345")), first);
+    }
+
+    #[test]
+    fn text_is_padded_hex() {
+        for (ip, port, at, count, pid) in [
+            (Some("74.7.242.14".parse().unwrap()), 35844, 0x6A98_89FC, 0x14FD, 0x12),
+            (Some("2001:db8::1".parse().unwrap()), 0, 1, 0, 0),
+            (Some("::".parse().unwrap()), 65535, u32::MAX, u64::MAX, 0x12_3456),
+            (None, 80, 16, 15, 0xFFFF),
+        ] {
+            let bytes: Vec<u8> = match ip {
+                Some(IpAddr::V4(a)) => a.octets().into(),
+                Some(IpAddr::V6(a)) => a.octets().into(),
+                None => vec![0; 4],
+            };
+            let ip_hex: String = bytes.iter().map(|b| format!("{b:02X}")).collect();
+            let want = format!("{ip_hex}:{port:04X}_{at:X}_{count:X}:{pid:04X}");
+            assert_eq!(Mint { ip, port, at, count }.text(pid), want);
+        }
     }
 }

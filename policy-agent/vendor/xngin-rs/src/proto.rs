@@ -3,6 +3,8 @@
 use std::fmt;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
+use crate::text::{Cutter, Text, TextBuf};
+
 pub const VERSION: u32 = 2;
 /// Default `max-frame-size` (SPEC.md §3).
 pub const DEFAULT_MAX_FRAME: u32 = 16384;
@@ -63,10 +65,10 @@ pub enum Value {
     Uint(u64),
     Ipv4(Ipv4Addr),
     Ipv6(Ipv6Addr),
-    Str(String),
+    Str(Text),
     Bin(Vec<u8>),
-    Kvl(Vec<(String, Value)>),
-    StrList(Vec<String>),
+    Kvl(Vec<(Text, Value)>),
+    StrList(Vec<Text>),
 }
 
 /// Borrowed value: scalars decoded, byte-ish values as slices into the
@@ -163,16 +165,103 @@ impl<'a> ValueRef<'a> {
 
 // ---------- varint ----------
 
-pub fn enc_varint(dst: &mut Vec<u8>, mut v: u64) {
-    while v >= 0x80 {
-        dst.push((v as u8) | 0x80);
-        v >>= 7;
+pub fn enc_varint(dst: &mut Vec<u8>, v: u64) {
+    put_varint(dst, v);
+}
+
+/// What a payload is written to: a buffer, or [`Count`], which only
+/// takes its length.
+pub(crate) trait Put {
+    fn put(&mut self, bytes: &[u8]);
+}
+
+impl Put for Vec<u8> {
+    fn put(&mut self, bytes: &[u8]) {
+        self.extend_from_slice(bytes);
     }
-    dst.push(v as u8);
+}
+
+#[derive(Default)]
+pub(crate) struct Count(pub(crate) usize);
+
+impl Put for Count {
+    fn put(&mut self, bytes: &[u8]) {
+        self.0 += bytes.len();
+    }
+}
+
+fn put_varint(dst: &mut impl Put, mut v: u64) {
+    let mut bytes = [0; MAX_VARINT_LEN];
+    let mut n = 0;
+    while v >= 0x80 {
+        bytes[n] = (v as u8) | 0x80;
+        v >>= 7;
+        n += 1;
+    }
+    bytes[n] = v as u8;
+    dst.put(&bytes[..=n]);
+}
+
+fn put_len(dst: &mut impl Put, bytes: &[u8]) {
+    put_varint(dst, bytes.len() as u64);
+    dst.put(bytes);
+}
+
+// The KVs of a verdict, as `enc_kv` writes them, but from borrowed values.
+
+pub(crate) fn put_uint(dst: &mut impl Put, name: &str, v: u64) {
+    put_len(dst, name.as_bytes());
+    dst.put(&[0x06]);
+    put_varint(dst, v);
+}
+
+pub(crate) fn put_int(dst: &mut impl Put, name: &str, v: i64) {
+    put_len(dst, name.as_bytes());
+    dst.put(&[0x04]);
+    put_varint(dst, zigzag(v));
+}
+
+pub(crate) fn put_str(dst: &mut impl Put, name: &str, v: &str) {
+    put_len(dst, name.as_bytes());
+    dst.put(&[0x09]);
+    put_len(dst, v.as_bytes());
+}
+
+pub(crate) fn put_bin(dst: &mut impl Put, name: &str, v: &[u8]) {
+    put_len(dst, name.as_bytes());
+    dst.put(&[0x0a]);
+    put_len(dst, v);
+}
+
+pub(crate) fn put_kvl<S: AsRef<str>>(dst: &mut impl Put, name: &str, kvs: &[(S, S)]) {
+    fn entries<S: AsRef<str>>(dst: &mut impl Put, kvs: &[(S, S)]) {
+        for (k, v) in kvs {
+            put_str(dst, k.as_ref(), v.as_ref());
+        }
+    }
+    let mut len = Count::default();
+    entries(&mut len, kvs);
+    put_len(dst, name.as_bytes());
+    dst.put(&[0x0b]);
+    put_varint(dst, len.0 as u64);
+    entries(dst, kvs);
+}
+
+pub(crate) fn put_str_list(dst: &mut impl Put, name: &str, items: &[String]) {
+    put_len(dst, name.as_bytes());
+    dst.put(&[0x0c]);
+    put_varint(dst, items.len() as u64);
+    for item in items {
+        put_len(dst, item.as_bytes());
+    }
+}
+
+fn zigzag(v: i64) -> u64 {
+    ((v << 1) ^ (v >> 63)) as u64
 }
 
 pub fn enc_svarint(dst: &mut Vec<u8>, v: i64) {
-    enc_varint(dst, ((v << 1) ^ (v >> 63)) as u64)
+    enc_varint(dst, zigzag(v))
 }
 
 // ---------- value encode ----------
@@ -240,8 +329,8 @@ pub fn enc_kv(dst: &mut Vec<u8>, name: &str, v: &Value) {
 /// values, URI) are passed as received and need not be UTF-8: decode
 /// invalid sequences as U+FFFD rather than failing the whole frame,
 /// which would leave the request uninspected.
-fn lossy(b: &[u8]) -> String {
-    String::from_utf8_lossy(b).into_owned()
+fn lossy(b: &[u8]) -> Text {
+    String::from_utf8_lossy(b).into_owned().into()
 }
 
 pub struct Reader<'a> {
@@ -362,23 +451,23 @@ impl<'a> Reader<'a> {
     }
 
     /// Next (name, value) or None at end of payload.
-    pub fn kv(&mut self) -> Result<(String, Value), ProtoError> {
+    pub fn kv(&mut self) -> Result<(Text, Value), ProtoError> {
         self.kv_in(0)
     }
 
-    fn kv_in(&mut self, depth: usize) -> Result<(String, Value), ProtoError> {
+    fn kv_in(&mut self, depth: usize) -> Result<(Text, Value), ProtoError> {
         // a header name inside a KVL is wire bytes too
         let name = lossy(self.take_len()?);
         let v = self.value_in(depth)?;
         Ok((name, v))
     }
 
-    pub fn kv_list(&mut self) -> Result<Vec<(String, Value)>, ProtoError> {
+    pub fn kv_list(&mut self) -> Result<Vec<(Text, Value)>, ProtoError> {
         self.kv_list_in(0)
     }
 
     /// The KVs up to the end, each value inside `depth` enclosing KVLs.
-    fn kv_list_in(&mut self, depth: usize) -> Result<Vec<(String, Value)>, ProtoError> {
+    fn kv_list_in(&mut self, depth: usize) -> Result<Vec<(Text, Value)>, ProtoError> {
         let mut out = Vec::new();
         while !self.eof() {
             out.push(self.kv_in(depth)?);
@@ -417,11 +506,11 @@ impl Frame {
     }
 
     /// Parse the NOTIFY payload: (msg-name, kv pairs)
-    pub fn notify(&self) -> Result<(String, Vec<(String, Value)>), ProtoError> {
+    pub fn notify(&self) -> Result<(String, Vec<(Text, Value)>), ProtoError> {
         parse_notify(&self.payload)
     }
 
-    pub fn kvs(&self) -> Result<Vec<(String, Value)>, ProtoError> {
+    pub fn kvs(&self) -> Result<Vec<(Text, Value)>, ProtoError> {
         Reader::new(&self.payload).kv_list()
     }
 }
@@ -455,7 +544,20 @@ pub(crate) fn encode_frame_into(
     fid: u64,
     payload: &[u8],
 ) {
-    let flen = frame_len(sid, fid, payload.len());
+    push_frame_head(out, typ, flags, sid, fid, payload.len());
+    out.extend_from_slice(payload);
+}
+
+/// Everything of a frame before its payload, with room made for that.
+pub(crate) fn push_frame_head(
+    out: &mut Vec<u8>,
+    typ: u8,
+    flags: u32,
+    sid: u64,
+    fid: u64,
+    payload_len: usize,
+) {
+    let flen = frame_len(sid, fid, payload_len);
     // the length varint, then the frame
     out.reserve(MAX_VARINT_LEN + flen);
     enc_varint(out, flen as u64);
@@ -463,7 +565,6 @@ pub(crate) fn encode_frame_into(
     out.extend_from_slice(&flags.to_be_bytes());
     enc_varint(out, sid);
     enc_varint(out, fid);
-    out.extend_from_slice(payload);
 }
 
 /// The payload of a plain `allow` verdict: `action = "allow"`.
@@ -545,11 +646,109 @@ pub(crate) fn next_frame(buf: &[u8], max_frame: u32)
 
 /// Parse a NOTIFY payload into (msg-name, kv pairs).
 pub(crate) fn parse_notify(payload: &[u8])
-    -> Result<(String, Vec<(String, Value)>), ProtoError>
+    -> Result<(String, Vec<(Text, Value)>), ProtoError>
 {
     let mut r = Reader::new(payload);
     let msg = String::from_utf8(r.take_len()?.to_vec()).map_err(|_| ProtoError("utf8"))?;
     Ok((msg, r.kv_list()?))
+}
+
+/// The KVs of a NOTIFY as [`parse_notify`] returns them, one at a time, and
+/// with all their text in one allocation. [`new`](Self::new) checks and
+/// reads the whole payload, so that nothing after it can fail.
+pub(crate) struct NotifyKvs<'p> {
+    r: Reader<'p>,
+    text: Cutter<'p>,
+    pub(crate) msg: Text,
+    pub(crate) len: usize,
+}
+
+impl<'p> NotifyKvs<'p> {
+    pub(crate) fn new(payload: &'p [u8], text: &'p mut TextBuf) -> Result<Self, ProtoError> {
+        let mut r = Reader::new(payload);
+        let msg = match r.take_len()? {
+            b"http-request" => Text::constant("http-request"),
+            b if b == MSG_HTTP_RESPONSE.as_bytes() => Text::constant(MSG_HTTP_RESPONSE),
+            b => std::str::from_utf8(b)
+                .map_err(|_| ProtoError("utf8"))?
+                .to_owned()
+                .into(),
+        };
+        let mut all = Reader::new(&payload[r.pos..]);
+        text.clear();
+        let mut len = 0;
+        while !all.eof() {
+            read_text(&mut all, 0, text)?;
+            len += 1;
+        }
+        Ok(NotifyKvs { r, text: text.cutter(), msg, len })
+    }
+}
+
+impl Iterator for NotifyKvs<'_> {
+    type Item = (Text, Value);
+    fn next(&mut self) -> Option<Self::Item> {
+        cut_kv(&mut self.r, &mut self.text)
+    }
+}
+
+/// Check the next KV, which sits inside `depth` enclosing KVLs, and take its
+/// text.
+fn read_text(r: &mut Reader<'_>, depth: usize, text: &mut TextBuf) -> Result<(), ProtoError> {
+    text.push_name(r.take_len()?);
+    match r.value_ref()? {
+        ValueRef::Str(s) => text.push(s),
+        ValueRef::Kvl(b) => {
+            if depth >= MAX_KVL_DEPTH {
+                return Err(ProtoError("kvl nested too deep"));
+            }
+            let mut inner = Reader::new(b);
+            text.push_list(|text| {
+                let mut n = 0;
+                while !inner.eof() {
+                    read_text(&mut inner, depth + 1, text)?;
+                    n += 1;
+                }
+                Ok(n)
+            })?;
+        }
+        ValueRef::StrList(b) => {
+            let mut r = Reader::new(b);
+            text.push_list(|text| {
+                let mut n = 0;
+                for _ in 0..r.varint()? {
+                    text.push(r.take_len()?);
+                    n += 1;
+                }
+                Ok(n)
+            })?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// The next KV of a payload [`read_text`] went over, in the same order.
+fn cut_kv(r: &mut Reader<'_>, text: &mut Cutter<'_>) -> Option<(Text, Value)> {
+    if r.eof() {
+        return None;
+    }
+    r.take_len().ok()?;
+    let name = text.cut();
+    let value = match r.value_ref().ok()? {
+        ValueRef::Str(_) => Value::Str(text.cut()),
+        ValueRef::Kvl(b) => {
+            let mut inner = Reader::new(b);
+            let mut kvl = Vec::with_capacity(text.count());
+            kvl.extend(std::iter::from_fn(|| cut_kv(&mut inner, text)));
+            Value::Kvl(kvl)
+        }
+        ValueRef::StrList(_) => {
+            Value::StrList((0..text.count()).map(|_| text.cut()).collect())
+        }
+        scalar => scalar.to_value().ok()?,
+    };
+    Some((name, value))
 }
 
 /// Drain complete frames from `buf`, leaving the partial tail in place.

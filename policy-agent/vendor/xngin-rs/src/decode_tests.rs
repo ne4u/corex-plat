@@ -147,7 +147,7 @@ fn decoded_over_cap() {
 
 #[test]
 fn request_decoded_body_header_rules() {
-    use std::collections::HashMap;
+    use crate::Map;
 
     let mut req = Request {
         body: b"plain".to_vec(),
@@ -155,8 +155,8 @@ fn request_decoded_body_header_rules() {
     };
     assert_eq!(req.decoded_body(CAP).unwrap(), b"plain");
 
-    req.headers = HashMap::from([(
-        "content-encoding".to_string(),
+    req.headers = Map::from_iter([(
+        "content-encoding",
         vec!["gzip".into(), "gzip".into()],
     )]);
     assert!(matches!(
@@ -164,8 +164,8 @@ fn request_decoded_body_header_rules() {
         Err(DecodeError::Undecodable(_))
     ));
 
-    req.headers = HashMap::from([(
-        "content-encoding".to_string(),
+    req.headers = Map::from_iter([(
+        "content-encoding",
         vec!["gzip".into()],
     )]);
     req.body = gz(b"via header");
@@ -337,11 +337,11 @@ fn empty_body_with_an_unknown_coding_undecodable() {
 
 #[test]
 fn request_empty_coded_body_is_empty() {
-    use std::collections::HashMap;
+    use crate::Map;
 
     let req = Request {
-        headers: HashMap::from([(
-            "content-encoding".to_string(),
+        headers: Map::from_iter([(
+            "content-encoding",
             vec!["gzip".into()],
         )]),
         ..Default::default()
@@ -868,7 +868,7 @@ fn prefix_with_no_limit_cap() {
 
 #[test]
 fn request_decoded_prefix_header_rules() {
-    use std::collections::HashMap;
+    use crate::Map;
 
     let p = page();
     let mut req = Request {
@@ -877,16 +877,16 @@ fn request_decoded_prefix_header_rules() {
     };
     want_prefix(req.decoded_prefix(100), &p, false, "no header");
 
-    req.headers = HashMap::from([(
-        "content-encoding".to_string(),
+    req.headers = Map::from_iter([(
+        "content-encoding",
         vec!["gzip".into()],
     )]);
     req.body = gz(&p);
     want_prefix(req.decoded_prefix(100), &p[..100], true, "gzip");
     want_prefix(req.decoded_prefix(p.len()), &p, false, "gzip cap n");
 
-    req.headers = HashMap::from([(
-        "content-encoding".to_string(),
+    req.headers = Map::from_iter([(
+        "content-encoding",
         vec!["gzip".into(), "gzip".into()],
     )]);
     want_prefix_undecodable(req.decoded_prefix(CAP), "duplicated");

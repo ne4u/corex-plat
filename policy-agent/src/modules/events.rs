@@ -7,34 +7,131 @@
 //! plus our extra fields (module, rule name, fingerprints) under
 //! names it ignores.
 //!
-//! Writes are batched on a dedicated writer thread. A decision never
-//! waits for the log: when the queue is full (a slow or full disk) or the
-//! writer is gone, the event is dropped and counted in `dropped`.
+//! A dedicated writer thread turns events into lines and writes them in
+//! batches. A decision never waits for the log: when the queue is full (a
+//! slow or full disk) or the writer is gone, the event is dropped and
+//! counted in `dropped`.
 
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::os::unix::fs::{FileExt, MetadataExt};
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::{self, SyncSender};
 use std::sync::Arc;
 use std::thread;
+use std::time::Duration;
 
-use serde_json::{json, Value};
+use serde::Serialize;
+use serde_json::{json, Map, Value};
 use tracing::warn;
 use xngin_rs::Request;
 
 use crate::modules::unique_id::UniqueIds;
 
-/// Lines queued for the writer; more are dropped.
-const QUEUE: usize = 1024;
+/// Events queued for the writer; more are dropped.
+const QUEUE: usize = 16_384;
+
+/// Memory they may take up: a request can have a long URI.
+const QUEUE_BYTES: usize = 64 * 1024 * 1024;
 
 /// Most lines the writer takes before it flushes and looks for a
 /// reopen: a queue that never runs empty still lets a rotation through.
 const BATCH: usize = 256;
 
+/// How long the writer lets events gather once it has caught up. Waking it
+/// costs a request more than the event does, so not every one should.
+const GATHER: Duration = Duration::from_millis(5);
+
 enum WriterCmd {
+    #[cfg(test)]
     Line(String),
+    Event(Box<Event>),
     Reopen,
+}
+
+/// A decision as the request left it. The writer makes the line.
+struct Event {
+    /// seconds since 1970
+    time: u64,
+    src: EventSource,
+    module: &'static str,
+    action: Action,
+    detail: Value,
+    /// more top-level fields; they never replace one of [`Line`]
+    extra: Option<Map<String, Value>>,
+    /// what it counts for in `Counters::queued`
+    size: usize,
+}
+
+/// Roughly the memory a value takes up.
+fn held_by(v: &Value) -> usize {
+    size_of_val(v)
+        + match v {
+            Value::String(s) => s.len(),
+            Value::Array(a) => a.iter().map(held_by).sum(),
+            Value::Object(o) => o.iter().map(|(k, v)| k.len() + held_by(v)).sum(),
+            _ => 0,
+        }
+}
+
+#[derive(Serialize)]
+struct Line<'a> {
+    action: &'static str,
+    client_ip: &'a str,
+    detail: &'a Value,
+    host: &'a str,
+    ja4: &'a str,
+    ja4h: &'a str,
+    module: &'static str,
+    msg: &'a Value,
+    rule_id: &'a Value,
+    severity: &'a Value,
+    status: u16,
+    time: u64,
+    unique_id: &'a str,
+    uri: &'a str,
+    #[serde(flatten)]
+    extra: Option<&'a Map<String, Value>>,
+}
+
+impl Event {
+    fn line(&mut self) -> String {
+        const OWN: [&str; 14] = [
+            "action", "client_ip", "detail", "host", "ja4", "ja4h", "module", "msg", "rule_id",
+            "severity", "status", "time", "unique_id", "uri",
+        ];
+        if let Some(extra) = &mut self.extra {
+            extra.retain(|k, _| !OWN.contains(&k.as_str()));
+        }
+        let of = |field: &str| self.detail.get(field).unwrap_or(&Value::Null);
+        let line = Line {
+            action: match self.action {
+                Action::Allow => "pass",
+                Action::Deny(_) => "deny",
+                Action::Redirect => "redirect",
+                Action::Challenge => "challenge",
+            },
+            client_ip: &self.src.client_ip,
+            detail: &self.detail,
+            host: &self.src.host,
+            ja4: &self.src.ja4,
+            ja4h: &self.src.ja4h,
+            module: self.module,
+            msg: of("msg"),
+            rule_id: of("rule_id"),
+            severity: of("severity"),
+            status: match self.action {
+                Action::Deny(status) => status,
+                _ => 0,
+            },
+            time: self.time,
+            unique_id: &self.src.unique_id,
+            uri: &self.src.uri,
+            extra: self.extra.as_ref(),
+        };
+        // Strings, numbers and string keys only: this cannot fail.
+        serde_json::to_string(&line).unwrap_or_default()
+    }
 }
 
 #[derive(Default)]
@@ -45,6 +142,8 @@ struct Counters {
     dropped: AtomicU64,
     /// failed write/flush/open attempts (the first one is logged)
     write_errors: AtomicU64,
+    /// bytes of the events in the queue, see [`QUEUE_BYTES`]
+    queued: AtomicUsize,
 }
 
 impl Counters {
@@ -218,25 +317,29 @@ fn reopen(file: &mut Option<Writer>, path: &std::path::Path, c: &Counters) {
 
 fn writer_loop(path: std::path::PathBuf, rx: mpsc::Receiver<WriterCmd>, c: Arc<Counters>) {
     let mut file = open_writer(&path, &c);
-    while let Ok(cmd) = rx.recv() {
-        let first = match cmd {
-            WriterCmd::Reopen => {
-                reopen(&mut file, &path, &c);
-                continue;
-            }
-            WriterCmd::Line(l) => l,
-        };
+    let mut batch: Vec<String> = Vec::with_capacity(BATCH);
+    while let Ok(first) = rx.recv() {
+        batch.clear();
         let mut reopen_after = false;
-        let mut batch = vec![first];
-        while batch.len() < BATCH {
-            match rx.try_recv() {
-                Ok(WriterCmd::Line(line)) => batch.push(line),
-                Ok(WriterCmd::Reopen) => {
+        let mut next = Some(first);
+        while let Some(cmd) = next {
+            match cmd {
+                #[cfg(test)]
+                WriterCmd::Line(line) => batch.push(line),
+                WriterCmd::Event(mut event) => {
+                    c.queued.fetch_sub(event.size, Relaxed);
+                    batch.push(event.line());
+                }
+                WriterCmd::Reopen => {
                     reopen_after = true;
                     break;
                 }
-                Err(_) => break,
             }
+            next = if batch.len() < BATCH { rx.try_recv().ok() } else { None };
+        }
+        if batch.is_empty() {
+            reopen(&mut file, &path, &c);
+            continue;
         }
         if file.is_none() {
             file = open_writer(&path, &c);
@@ -257,6 +360,8 @@ fn writer_loop(path: std::path::PathBuf, rx: mpsc::Receiver<WriterCmd>, c: Arc<C
         }
         if reopen_after {
             reopen(&mut file, &path, &c);
+        } else if batch.len() < BATCH {
+            thread::sleep(GATHER);
         }
     }
     if let Some(mut f) = file {
@@ -310,7 +415,8 @@ impl EventLog {
     }
 
     /// Queue one already-serialized JSON line (no newline).
-    pub fn record_line(&self, line: String) {
+    #[cfg(test)]
+    fn record_line(&self, line: String) {
         if let Some(tx) = &self.tx {
             if tx.try_send(WriterCmd::Line(line)).is_err() {
                 self.c.dropped.fetch_add(1, Relaxed);
@@ -320,7 +426,7 @@ impl EventLog {
 
     /// Emit one decision event — called once per request that produced a
     /// non-allow verdict or matched a `log`-flagged rule.
-    pub fn record(&self, req: &Request, module: &str, action: Action, detail: Value) {
+    pub fn record(&self, req: &Request, module: &'static str, action: Action, detail: Value) {
         self.record_with(req, module, action, detail, None);
     }
 
@@ -329,11 +435,14 @@ impl EventLog {
     pub fn record_with(
         &self,
         req: &Request,
-        module: &str,
+        module: &'static str,
         action: Action,
         detail: Value,
         extra: Option<Value>,
     ) {
+        if self.tx.is_none() {
+            return;
+        }
         let src = EventSource {
             unique_id: self.uids.for_request(req),
             client_ip: req.get_ip("src-ip").map(|a| a.to_string()).unwrap_or_default(),
@@ -342,54 +451,45 @@ impl EventLog {
             ja4: req.get("ja4").unwrap_or("").into(),
             ja4h: req.get("ja4h").unwrap_or("").into(),
         };
-        self.record_from_with(&src, module, action, detail, extra);
+        self.queue(src, module, action, detail, extra);
     }
 
     /// [`record`](Self::record) for a stream without a `Request` (a body
     /// sink reads the NOTIFY view).
-    pub fn record_from(&self, src: &EventSource, module: &str, action: Action, detail: Value) {
-        self.record_from_with(src, module, action, detail, None);
+    pub fn record_from(&self, src: &EventSource, module: &'static str, action: Action, detail: Value) {
+        self.queue(src.clone(), module, action, detail, None);
     }
 
-    fn record_from_with(
+    fn queue(
         &self,
-        src: &EventSource,
-        module: &str,
+        src: EventSource,
+        module: &'static str,
         action: Action,
         detail: Value,
         extra: Option<Value>,
     ) {
-        let ts = std::time::SystemTime::now()
+        let Some(tx) = &self.tx else { return };
+        let time = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        let mut line = json!({
-            "time": ts,
-            "unique_id": src.unique_id,
-            "client_ip": src.client_ip,
-            "uri": src.uri,
-            "host": src.host,
-            "module": module,
-            "action": match action {
-                Action::Allow => "pass",
-                Action::Deny(_) => "deny",
-                Action::Redirect => "redirect",
-                Action::Challenge => "challenge",
-            },
-            "status": match action { Action::Deny(s) => s, _ => 0 },
-            "rule_id": detail.get("rule_id").cloned().unwrap_or(Value::Null),
-            "severity": detail.get("severity").cloned().unwrap_or(Value::Null),
-            "msg": detail.get("msg").cloned().unwrap_or(Value::Null),
-            "ja4": src.ja4,
-            "ja4h": src.ja4h,
-            "detail": detail,
-        });
-        if let (Some(Value::Object(extra)), Some(obj)) = (extra, line.as_object_mut()) {
-            for (k, v) in extra {
-                obj.entry(k).or_insert(v);
-            }
+        let size = size_of::<Event>()
+            + [&src.unique_id, &src.client_ip, &src.uri, &src.host, &src.ja4, &src.ja4h]
+                .iter()
+                .map(|s| s.len())
+                .sum::<usize>()
+            + held_by(&detail)
+            + extra.as_ref().map_or(0, held_by);
+        let extra = match extra {
+            Some(Value::Object(fields)) => Some(fields),
+            _ => None,
+        };
+        let event = Box::new(Event { time, src, module, action, detail, extra, size });
+        let fits = self.c.queued.fetch_add(size, Relaxed) + size <= QUEUE_BYTES;
+        if !fits || tx.try_send(WriterCmd::Event(event)).is_err() {
+            self.c.queued.fetch_sub(size, Relaxed);
+            self.c.dropped.fetch_add(1, Relaxed);
         }
-        self.record_line(line.to_string());
     }
 }
 
@@ -441,6 +541,70 @@ mod tests {
             log.record_line(format!("{i}"));
         }
         assert_eq!(log.stats_json()["dropped"], 3);
+    }
+
+    #[test]
+    fn an_event_becomes_a_line_with_all_fields() {
+        let dir = std::env::temp_dir().join(format!("pa-events-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("events.log");
+        let log = EventLog::open(Some(path.to_str().unwrap()));
+        let src = EventSource {
+            unique_id: "id-1".into(),
+            client_ip: "192.0.2.1".into(),
+            uri: "/a?q=\"x\"\n".into(),
+            host: "example.com".into(),
+            ja4: "t13d".into(),
+            ja4h: "ge11".into(),
+        };
+        let detail = json!({"msg": "why", "rule_id": "942100", "matched_rules": "942100,949110"});
+        log.record_from(&src, "waf", Action::Deny(403), detail.clone());
+        log.queue(
+            src.clone(),
+            "governance",
+            Action::Allow,
+            json!({}),
+            Some(json!({"principal_id": "p1", "chain": ["a", "b"], "uri": "not this one"})),
+        );
+        wait_for(&log, 2);
+        let text = std::fs::read_to_string(&path).unwrap();
+        let mut lines = text.lines().map(|l| serde_json::from_str::<Value>(l).unwrap());
+        let (mut first, mut second) = (lines.next().unwrap(), lines.next().unwrap());
+        for line in [&mut first, &mut second] {
+            let time = line.as_object_mut().unwrap().remove("time").unwrap();
+            assert!(time.as_u64().unwrap() > 1_700_000_000);
+        }
+        let own = json!({
+            "unique_id": "id-1", "client_ip": "192.0.2.1", "uri": "/a?q=\"x\"\n",
+            "host": "example.com", "ja4": "t13d", "ja4h": "ge11",
+        });
+        let with = |more: Value| {
+            let mut line = own.clone();
+            line.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            line
+        };
+        assert_eq!(first, with(json!({
+            "module": "waf", "action": "deny", "status": 403, "rule_id": "942100",
+            "severity": null, "msg": "why", "detail": detail,
+        })));
+        assert_eq!(second, with(json!({
+            "module": "governance", "action": "pass", "status": 0, "rule_id": null,
+            "severity": null, "msg": null, "detail": {}, "principal_id": "p1", "chain": ["a", "b"],
+        })));
+        assert_eq!(log.c.queued.load(Relaxed), 0);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn long_requests_cannot_fill_the_memory() {
+        let (tx, _rx) = mpsc::sync_channel::<WriterCmd>(QUEUE);
+        let log = EventLog { tx: Some(tx), c: Arc::default(), uids: UniqueIds::default() };
+        let src = EventSource { uri: "x".repeat(1024 * 1024), ..Default::default() };
+        for _ in 0..70 {
+            log.record_from(&src, "waf", Action::Deny(403), json!({"msg": "long"}));
+        }
+        assert_eq!(log.stats_json()["dropped"], 7);
+        assert!(log.c.queued.load(Relaxed) <= QUEUE_BYTES);
     }
 
     #[test]

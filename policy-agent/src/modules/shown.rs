@@ -337,7 +337,7 @@ impl Memory {
         if let Some(v) = valkey.filter(|_| !down) {
             if asks {
                 let (keys, args) = script_args(&parts);
-                found = v.ask(READ_BUDGET, list_script(), &keys, &args).await;
+                found = Box::pin(v.ask(READ_BUDGET, list_script(), &keys, &args)).await;
                 if found.is_some() {
                     told(&self.lists, &parts, now);
                 }

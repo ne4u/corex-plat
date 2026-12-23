@@ -51,7 +51,7 @@ impl BodyStream {
         let mut p = Vec::new();
         enc_varint(&mut p, "http-request".len() as u64);
         p.extend_from_slice(b"http-request");
-        let s = |v: &str| Value::Str(v.into());
+        let s = |v: &str| Value::Str(v.to_string().into());
         enc_kv(&mut p, "method", &s("POST"));
         enc_kv(&mut p, "uri", &s("/api/v1/orders?id=12345&page=2"));
         enc_kv(&mut p, "version", &s("1.1"));
@@ -69,7 +69,7 @@ impl BodyStream {
             ("x-request-id", "5f1c2e7a-8d3b-4a6e-9c0f-1b2d3e4f5a6b"),
         ]
         .iter()
-        .map(|(k, v)| (k.to_string(), s(v)))
+        .map(|(k, v)| (k.to_string().into(), s(v)))
         .collect();
         enc_kv(&mut p, "headers", &Value::Kvl(headers));
         let chunk = (max_frame as usize).saturating_sub(FRAME_OVERHEAD);

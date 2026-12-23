@@ -25,6 +25,7 @@ pub mod page_protect;
 pub(crate) mod params;
 pub mod prober;
 pub mod ratelimit;
+pub(crate) mod rid;
 pub mod risk;
 pub mod rules;
 pub mod shown;
@@ -36,6 +37,51 @@ pub mod unique_id;
 pub mod verified_bots;
 pub mod waf;
 pub mod xdp;
+
+use std::collections::BTreeSet;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Mutex;
+
+/// What a verdict tells the log format and the response phase, as
+/// `$xngin_<name>`.
+pub(crate) type Vars = Vec<(xngin_rs::Text, xngin_rs::Text)>;
+
+/// `Box::pin`, except that it has the memory first. The compiler can then
+/// build the future right there, instead of copying a few KB per request.
+#[inline]
+pub(crate) fn boxed<F: Future>(make: impl FnOnce() -> F) -> Pin<Box<F>> {
+    Box::into_pin(Box::write(Box::new_uninit(), make()))
+}
+
+/// `n` as text. Most are small, and those are constants.
+pub(crate) fn number(n: i64) -> xngin_rs::Text {
+    static TWO: &str = "0001020304050607080910111213141516171819\
+                        2021222324252627282930313233343536373839\
+                        4041424344454647484950515253545556575859\
+                        6061626364656667686970717273747576777879\
+                        8081828384858687888990919293949596979899";
+    match n {
+        0..=9 => TWO[2 * n as usize + 1..][..1].into(),
+        10..=99 => TWO[2 * n as usize..][..2].into(),
+        _ => n.to_string().into(),
+    }
+}
+
+/// `s` for as long as the process runs, and once however often it is asked
+/// for: for names that the configuration makes up and every verdict has.
+pub(crate) fn interned(s: String) -> &'static str {
+    static ALL: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
+    let mut all = ALL.lock().unwrap_or_else(|e| e.into_inner());
+    match all.get(s.as_str()) {
+        Some(known) => known,
+        None => {
+            let s: &'static str = s.leak();
+            all.insert(s);
+            s
+        }
+    }
+}
 
 /// Numeric request field as u64. XNAP numeric KVs arrive as Int/Uint,
 /// while some older producers encode them as strings.
@@ -57,7 +103,7 @@ pub(crate) fn response_header<'a>(
     name: &str,
 ) -> Option<std::borrow::Cow<'a, str>> {
     if let Some(v) = req.headers.get(name).and_then(|v| v.last()) {
-        return Some(v.into());
+        return Some(v.as_str().into());
     }
     match name {
         "content-type" => req.get(name).map(Into::into),
@@ -74,8 +120,17 @@ pub(crate) fn request_body_len(req: &xngin_rs::Request) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{request_body_len, request_u64, response_header};
+    use super::{interned, number, request_body_len, request_u64, response_header};
     use xngin_rs::{Request, Value};
+
+    #[test]
+    fn numbers_and_names() {
+        for n in (-3..1003).chain([i64::MIN, i64::MAX]) {
+            assert_eq!(number(n), n.to_string());
+        }
+        let (a, b) = (interned("a name".into()), interned("a name".into()));
+        assert!(a == "a name" && std::ptr::eq(a, b));
+    }
 
     #[test]
     fn request_u64_accepts_numeric_and_string_fields() {

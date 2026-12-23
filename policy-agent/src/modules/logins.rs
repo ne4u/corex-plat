@@ -608,7 +608,7 @@ impl Logins {
         keys.extend(subjects.iter().map(|h| format!("{PREFIX}s:{h}")));
         let args = [wanted.cookies.len().to_string(), PREFIX.into()];
         let found: Option<Vec<(String, Vec<String>)>> = match valkey {
-            Some(v) => v.ask(READ_BUDGET, lookup_script(), &keys, &args).await,
+            Some(v) => Box::pin(v.ask(READ_BUDGET, lookup_script(), &keys, &args)).await,
             None => None,
         };
         // Without Valkey this agent is alone and its own copy is complete.
@@ -631,7 +631,8 @@ impl Logins {
                     // Or a cap removed this login, and that has to hold here
                     // as well.
                     let restore = valkey.filter(|_| found.is_some());
-                    if write(restore, READ_BUDGET, login_script(), login_args(&n, cookie, value)).await == Some(0) {
+                    let put_back = write(restore, READ_BUDGET, login_script(), login_args(&n, cookie, value));
+                    if Box::pin(put_back).await == Some(0) {
                         self.local.forget(&keys[i]);
                         let Some(far) = far else { continue };
                         far

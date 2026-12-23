@@ -1,5 +1,6 @@
 //! XNAP agent server: listener, handshake, stream demux, verdict writeback.
 
+use std::any::Any;
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -9,7 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use bytes::{Bytes, BytesMut};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::{TcpListener, UnixListener};
+use tokio::net::{TcpListener, TcpStream, UnixListener, UnixStream};
 use tokio::sync::oneshot::error::TryRecvError;
 use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit, Semaphore, SemaphorePermit};
 use tokio_rustls::rustls::ServerConfig;
@@ -17,6 +18,7 @@ use tokio_rustls::TlsAcceptor;
 
 use crate::proto::*;
 use crate::sink::{BodySink, Flow, NotifyView};
+use crate::text::{Map, Text, TextBuf, Values};
 
 /// One NOTIFY stream, as [`AgentHandler::handle`] gets it. A stream
 /// with a body that a [`BodySink`] took (see
@@ -38,10 +40,10 @@ use crate::sink::{BodySink, Flow, NotifyView};
 pub struct Request {
     /// The NOTIFY message name: "http-request", or "http-response"
     /// (response inspection or a tap).
-    pub msg: String,
-    pub fields: HashMap<String, Value>,
+    pub msg: Text,
+    pub fields: Map<Value>,
     /// lowercased header name -> values
-    pub headers: HashMap<String, Vec<String>>,
+    pub headers: Map<Values>,
     /// The BODY frames, concatenated (empty without HAS_BODY).
     pub body: Vec<u8>,
     /// The engine flagged the NOTIFY ASYNC.
@@ -87,7 +89,7 @@ impl Request {
         self.headers
             .get(name)
             .and_then(|v| v.first())
-            .map(String::as_str)
+            .map(Text::as_str)
     }
 }
 
@@ -112,7 +114,7 @@ impl Request {
 /// status.
 #[derive(Debug, Default)]
 pub struct Verdict {
-    pub action: String, // "allow" | "deny" | "redirect"
+    pub action: Text, // "allow" | "deny" | "redirect"
     pub status: Option<i32>,
     /// deny body (page); streamed when it does not fit the VERDICT
     /// frame (see [`Verdict`])
@@ -141,7 +143,7 @@ pub struct Verdict {
     /// [`body_stream`](Self::body_stream) on an `http-response` stream
     /// it is streamed as BODY frames instead
     pub res_body: Option<Vec<u8>>,
-    pub vars: Vec<(String, String)>,
+    pub vars: Vec<(Text, Text)>,
     pub cache_ttl: Option<u32>,
     /// Send the replacement body as BODY frames after the VERDICT
     /// instead of inline in it: the path for a replacement larger than
@@ -234,77 +236,72 @@ impl Verdict {
     }
 
     pub fn marshal(&self) -> Vec<u8> {
-        let mut out = Vec::new();
-        enc_kv(&mut out, "action", &Value::Str(self.action.clone()));
+        let mut out = Vec::with_capacity(self.encoded_len());
+        self.encode(&mut out);
+        out
+    }
+
+    /// Bytes of the VERDICT payload.
+    pub(crate) fn encoded_len(&self) -> usize {
+        let mut len = Count::default();
+        self.encode(&mut len);
+        len.0
+    }
+
+    /// Write the VERDICT payload.
+    pub(crate) fn encode(&self, out: &mut impl Put) {
+        put_str(out, "action", &self.action);
         if let Some(s) = self.status {
-            enc_kv(&mut out, "status", &Value::Int(s as i64));
+            put_int(out, "status", s as i64);
         }
         if let Some(b) = &self.body {
-            enc_kv(&mut out, "body", &Value::Bin(b.clone()));
+            put_bin(out, "body", b);
         }
         if let Some(ct) = &self.content_type {
-            enc_kv(&mut out, "content-type", &Value::Str(ct.clone()));
+            put_str(out, "content-type", ct);
         }
         if let Some(l) = &self.location {
-            enc_kv(&mut out, "location", &Value::Str(l.clone()));
+            put_str(out, "location", l);
         }
         if !self.set_headers.is_empty() {
-            let kvl: Vec<(String, Value)> = self
-                .set_headers
-                .iter()
-                .map(|(k, v)| (k.clone(), Value::Str(v.clone())))
-                .collect();
-            enc_kv(&mut out, "hdr-set", &Value::Kvl(kvl));
+            put_kvl(out, "hdr-set", &self.set_headers);
         }
         if !self.unset_headers.is_empty() {
-            enc_kv(&mut out, "hdr-unset",
-                   &Value::StrList(self.unset_headers.clone()));
+            put_str_list(out, "hdr-unset", &self.unset_headers);
         }
         if let Some(b) = &self.req_body {
-            enc_kv(&mut out, "req-body", &Value::Bin(b.clone()));
+            put_bin(out, "req-body", b);
         }
         if let Some(u) = &self.req_uri {
-            enc_kv(&mut out, "req-uri", &Value::Str(u.clone()));
+            put_str(out, "req-uri", u);
         }
         if let Some(a) = &self.req_args {
-            enc_kv(&mut out, "req-args", &Value::Str(a.clone()));
+            put_str(out, "req-args", a);
         }
         if !self.res_set_headers.is_empty() {
-            let kvl: Vec<(String, Value)> = self
-                .res_set_headers
-                .iter()
-                .map(|(k, v)| (k.clone(), Value::Str(v.clone())))
-                .collect();
-            enc_kv(&mut out, "res-hdr-set", &Value::Kvl(kvl));
+            put_kvl(out, "res-hdr-set", &self.res_set_headers);
         }
         if !self.res_unset_headers.is_empty() {
-            enc_kv(&mut out, "res-hdr-unset",
-                   &Value::StrList(self.res_unset_headers.clone()));
+            put_str_list(out, "res-hdr-unset", &self.res_unset_headers);
         }
         if let Some(b) = &self.res_body {
-            enc_kv(&mut out, "res-body", &Value::Bin(b.clone()));
+            put_bin(out, "res-body", b);
         }
         if !self.vars.is_empty() {
-            let kvl: Vec<(String, Value)> = self
-                .vars
-                .iter()
-                .map(|(k, v)| (k.clone(), Value::Str(v.clone())))
-                .collect();
-            enc_kv(&mut out, "vars", &Value::Kvl(kvl));
+            put_kvl(out, "vars", &self.vars);
         }
         if let Some(t) = self.cache_ttl {
-            enc_kv(&mut out, "cache-ttl", &Value::Uint(t as u64));
+            put_uint(out, "cache-ttl", t as u64);
         }
         if self.body_stream {
-            enc_kv(&mut out, "body-stream", &Value::Uint(1));
+            put_uint(out, "body-stream", 1);
         }
         if let Some(r) = &self.reason {
-            enc_kv(&mut out, "reason", &Value::Str(r.clone()));
+            put_str(out, "reason", r);
         }
         if let Some(s) = self.score {
-            enc_kv(&mut out, "score", &Value::Int(s));
+            put_int(out, "score", s);
         }
-        out
     }
 }
 
@@ -384,7 +381,7 @@ impl ControlSender {
     pub fn ban_ip(&self, ip: &str, ttl: u32) -> bool {
         self.send(
             "ban-ip",
-            &[("ip", Value::Str(ip.into())), ("ttl", Value::Uint(ttl as u64))],
+            &[("ip", Value::Str(ip.to_string().into())), ("ttl", Value::Uint(ttl as u64))],
         )
     }
 
@@ -392,7 +389,7 @@ impl ControlSender {
     pub fn ban_ja4(&self, ja4: &str, ttl: u32) -> bool {
         self.send(
             "ban-ja4",
-            &[("ja4", Value::Str(ja4.into())), ("ttl", Value::Uint(ttl as u64))],
+            &[("ja4", Value::Str(ja4.to_string().into())), ("ttl", Value::Uint(ttl as u64))],
         )
     }
 
@@ -401,8 +398,8 @@ impl ControlSender {
         self.send(
             "peer-down",
             &[
-                ("upstream", Value::Str(upstream.into())),
-                ("server", Value::Str(server.into())),
+                ("upstream", Value::Str(upstream.to_string().into())),
+                ("server", Value::Str(server.to_string().into())),
                 ("ttl", Value::Uint(ttl as u64)),
             ],
         )
@@ -413,8 +410,8 @@ impl ControlSender {
         self.send(
             "peer-up",
             &[
-                ("upstream", Value::Str(upstream.into())),
-                ("server", Value::Str(server.into())),
+                ("upstream", Value::Str(upstream.to_string().into())),
+                ("server", Value::Str(server.to_string().into())),
             ],
         )
     }
@@ -464,7 +461,7 @@ impl ControlSender {
 /// on another connection or leaving them to `xngin_fail`.
 pub fn control_frame(op: &str, fields: &[(&str, Value)]) -> Vec<u8> {
     let mut payload = Vec::new();
-    enc_kv(&mut payload, "op", &Value::Str(op.into()));
+    enc_kv(&mut payload, "op", &Value::Str(op.to_string().into()));
     for (k, v) in fields {
         enc_kv(&mut payload, k, v);
     }
@@ -1085,8 +1082,35 @@ where
 }
 
 /// Object-safe stream type for plaintext or TLS connections.
-pub trait Io: AsyncRead + AsyncWrite + Unpin + Send + 'static {}
-impl<T> Io for T where T: AsyncRead + AsyncWrite + Unpin + Send + 'static {}
+pub trait Io: AsyncRead + AsyncWrite + Unpin + Send + 'static {
+    /// Split for a reader and a writer task. `tokio::io::split` locks the
+    /// stream for each call, so that a read holds up the writes: a plain
+    /// socket is split without it.
+    fn halves(self: Box<Self>) -> (Reading, Writing);
+}
+
+type Reading = Box<dyn AsyncRead + Unpin + Send>;
+type Writing = Box<dyn AsyncWrite + Unpin + Send>;
+
+impl<T> Io for T
+where
+    T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    fn halves(self: Box<Self>) -> (Reading, Writing) {
+        let mut sock = Some(*self);
+        let any: &mut dyn Any = &mut sock;
+        if let Some(unix) = any.downcast_mut::<Option<UnixStream>>().and_then(Option::take) {
+            let (rd, wr) = unix.into_split();
+            return (Box::new(rd), Box::new(wr));
+        }
+        if let Some(tcp) = any.downcast_mut::<Option<TcpStream>>().and_then(Option::take) {
+            let (rd, wr) = tcp.into_split();
+            return (Box::new(rd), Box::new(wr));
+        }
+        let (rd, wr) = tokio::io::split(sock.expect("neither of the two took it"));
+        (Box::new(rd), Box::new(wr))
+    }
+}
 
 /// The capacity the writer's batch buffer keeps between batches.
 const WRITE_BATCH: usize = 64 * 1024;
@@ -1344,8 +1368,14 @@ pub(crate) fn push_verdict(
         push_allow_verdict(out, sid);
         return None;
     }
+    let len = v.encoded_len();
+    let flen = frame_len(sid, 0, len);
+    if body.is_none() && flen <= max as usize {
+        push_frame_head(out, FT_VERDICT, FL_FIN, sid, 0, len);
+        v.encode(out);
+        return None;
+    }
     let mut payload = v.marshal();
-    let flen = frame_len(sid, 0, payload.len());
     let mut line = None;
     if flen > max as usize {
         if let Some((p, b)) = deny_page(&mut v, sid, to, max) {
@@ -1491,7 +1521,7 @@ async fn decide_task<H>(
     tx: Arc<VerdictTx>,
     rs: Option<ReqStream>,
     tap: Option<TapSlot>,
-    req: Request,
+    req: Box<Request>,
     sid: u64,
 ) where
     H: AgentHandler,
@@ -1549,7 +1579,7 @@ async fn stream_task<H>(
     streams: Streams,
     tx: Arc<VerdictTx>,
     rs: Option<ReqStream>,
-    mut req: Request,
+    mut req: Box<Request>,
     mut rx: oneshot::Receiver<Body>,
     sid: u64,
 ) where
@@ -1979,7 +2009,7 @@ pub(crate) async fn conn_with_streams<H>(
         }
         None => sock,
     };
-    let (mut rd, wr) = tokio::io::split(sock);
+    let (mut rd, wr) = sock.halves();
 
     let (wtx, wrx) = mpsc::unbounded_channel::<Vec<u8>>();
     let (stx, mut srx) = oneshot::channel::<()>();
@@ -2013,6 +2043,7 @@ pub(crate) async fn conn_with_streams<H>(
     // once `out` went to the writer
     let mut answered: Vec<Held> = Vec::new();
     let mut buf = BytesMut::with_capacity(READ_CHUNK);
+    let mut text = TextBuf::default();
 
     loop {
         // keep reads large: after split_to the buffer's spare capacity
@@ -2078,7 +2109,7 @@ pub(crate) async fn conn_with_streams<H>(
                             (CAP_BODY | CAP_ASYNC | CAP_VCACHE | CAP_RESP | CAP_PUSH) as u64,
                         ),
                     );
-                    enc_kv(&mut p, "agent-id", &Value::Str(cfg.agent_id.clone()));
+                    enc_kv(&mut p, "agent-id", &Value::Str(cfg.agent_id.clone().into()));
                     encode_frame_into(&mut out.frames, FT_AGENT_HELLO, 0, 0, 0, &p);
                 }
                 FT_PING => {
@@ -2121,8 +2152,8 @@ pub(crate) async fn conn_with_streams<H>(
                         Admit::Done => continue,
                         Admit::Buffered(pending) => pending,
                     };
-                    let req = match parse_notify(payload) {
-                        Ok((msg, kvs)) => build_request(msg, kvs, h.flags),
+                    let req = match read_request(payload, h.flags, &mut text) {
+                        Ok(req) => req,
                         Err(_) => {
                             // a tap's slot is freed here
                             cfg.stats.count_notify_error();
@@ -2203,18 +2234,28 @@ pub(crate) async fn conn_with_streams<H>(
     }
 }
 
-fn build_request(msg: String, kvs: Vec<(String, Value)>,
-                 flags: u32) -> Request {
-    let mut req = Request {
-        msg,
+/// The [`Request`] of a NOTIFY. Boxed, as it moves into a task, which
+/// itself moves several times until it runs.
+pub(crate) fn read_request(
+    payload: &[u8],
+    flags: u32,
+    text: &mut TextBuf,
+) -> Result<Box<Request>, ProtoError> {
+    let kvs = NotifyKvs::new(payload, text)?;
+    let mut req = Box::new(Request {
+        msg: kvs.msg.clone(),
+        fields: Map::with_capacity(kvs.len),
         async_mode: flags & FL_NOTIFY_ASYNC != 0,
         full_body: flags & FL_NOTIFY_FULL_BODY != 0,
         ..Default::default()
-    };
+    });
     for (k, v) in kvs {
         match k.as_str() {
             "headers" => {
                 if let Value::Kvl(pairs) = v {
+                    if req.headers.is_empty() {
+                        req.headers = Map::with_capacity(pairs.len());
+                    }
                     for (hk, hv) in pairs {
                         if let Value::Str(s) = hv {
                             req.headers.entry(hk).or_default().push(s);
@@ -2235,7 +2276,5 @@ fn build_request(msg: String, kvs: Vec<(String, Value)>,
             }
         }
     }
-    req
+    Ok(req)
 }
-
-

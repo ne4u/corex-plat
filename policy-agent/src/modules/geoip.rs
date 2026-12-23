@@ -12,15 +12,19 @@ use std::path::Path;
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
-use maxminddb::Reader;
+use maxminddb::{path, PathElement, Reader};
+use serde::Deserialize;
 use tracing::warn;
 
 use crate::config::GeoIpDbs;
 
+/// Swapped as a whole when the file changes.
+type Db = ArcSwap<Reader<Vec<u8>>>;
+
 pub struct GeoIp {
-    city: Option<ArcSwap<Reader<Vec<u8>>>>,
-    asn: Option<ArcSwap<Reader<Vec<u8>>>>,
-    country: Option<ArcSwap<Reader<Vec<u8>>>>,
+    city: Option<Db>,
+    asn: Option<Db>,
+    country: Option<Db>,
 }
 
 impl GeoIp {
@@ -42,89 +46,60 @@ impl GeoIp {
 
     /// Country code for an IP (country DB, city DB fallback).
     pub fn country_code(&self, ip: &IpAddr) -> Option<String> {
-        for cell in [&self.country, &self.city].into_iter().flatten() {
-            let r = cell.load();
-            if let Some(rec) = decode::<maxminddb::geoip2::Country>(&r, *ip) {
-                if let Some(code) = rec.country.iso_code {
-                    return Some(code.to_string());
-                }
-            }
-        }
-        None
+        let code = |db| field(db, ip, &path!["country", "iso_code"]);
+        code(&self.country).or_else(|| code(&self.city))
     }
 
     pub fn asn_number(&self, ip: &IpAddr) -> Option<u32> {
-        let cell = self.asn.as_ref()?;
-        let r = cell.load();
-        let rec = decode::<maxminddb::geoip2::Asn>(&r, *ip)?;
-        rec.autonomous_system_number
-    }
-
-    /// One City-DB walk shared by the city-level accessors below (the
-    /// same "one lookup per request" trick the txn.geo_* capture used).
-    fn city_rec<R>(&self, ip: &IpAddr, f: impl FnOnce(&maxminddb::geoip2::City) -> Option<R>) -> Option<R> {
-        let cell = self.city.as_ref()?;
-        let r = cell.load();
-        let rec = decode::<maxminddb::geoip2::City>(&r, *ip)?;
-        f(&rec)
+        field(&self.asn, ip, &path!["autonomous_system_number"])
     }
 
     pub fn continent_code(&self, ip: &IpAddr) -> Option<String> {
         // Both DB types carry the continent object.
-        for cell in [&self.city, &self.country].into_iter().flatten() {
-            let r = cell.load();
-            if let Some(rec) = decode::<maxminddb::geoip2::Country>(&r, *ip) {
-                if let Some(code) = rec.continent.code {
-                    return Some(code.to_string());
-                }
-            }
-        }
-        None
+        let code = |db| field(db, ip, &path!["continent", "code"]);
+        code(&self.city).or_else(|| code(&self.country))
     }
 
     pub fn city_name(&self, ip: &IpAddr) -> Option<String> {
-        self.city_rec(ip, |c| c.city.names.english.map(str::to_string))
+        field(&self.city, ip, &path!["city", "names", "en"])
     }
 
     pub fn region_code(&self, ip: &IpAddr) -> Option<String> {
-        self.city_rec(ip, |c| {
-            c.subdivisions
-                .first()
-                .and_then(|d| d.iso_code.map(str::to_string))
-        })
+        field(&self.city, ip, &path!["subdivisions", 0, "iso_code"])
     }
 
     pub fn postal_code(&self, ip: &IpAddr) -> Option<String> {
-        self.city_rec(ip, |c| c.postal.code.map(str::to_string))
+        field(&self.city, ip, &path!["postal", "code"])
     }
 
     pub fn time_zone(&self, ip: &IpAddr) -> Option<String> {
-        self.city_rec(ip, |c| c.location.time_zone.map(str::to_string))
+        field(&self.city, ip, &path!["location", "time_zone"])
     }
 
     pub fn latitude(&self, ip: &IpAddr) -> Option<String> {
-        self.city_rec(ip, |c| c.location.latitude.map(|v| v.to_string()))
+        field(&self.city, ip, &path!["location", "latitude"]).map(|v: f64| v.to_string())
     }
 
     pub fn longitude(&self, ip: &IpAddr) -> Option<String> {
-        self.city_rec(ip, |c| c.location.longitude.map(|v| v.to_string()))
+        field(&self.city, ip, &path!["location", "longitude"]).map(|v: f64| v.to_string())
     }
 }
 
-/// Lookup + typed decode. Errors and missing records fail closed (None),
-/// matching the previous `lookup::<T>().ok()??` behavior.
-fn decode<'a, T>(reader: &'a Reader<Vec<u8>>, ip: IpAddr) -> Option<T>
+/// One field of the address's record, without reading the rest: most of a
+/// record is the names of its places in every language. Errors and missing
+/// records fail closed (None).
+fn field<T>(db: &Option<Db>, ip: &IpAddr, path: &[PathElement<'_>]) -> Option<T>
 where
-    T: serde::Deserialize<'a>,
+    T: for<'de> Deserialize<'de>,
 {
-    reader.lookup(ip).ok()?.decode().ok()?
+    db.as_ref()?.load().lookup(*ip).ok()?.decode_path(path).ok()?
 }
 
-fn cell(path: Option<&str>) -> Option<ArcSwap<Reader<Vec<u8>>>> {
+fn cell(path: Option<&str>) -> Option<Db> {
     open(path?).map(|r| ArcSwap::new(Arc::new(r)))
 }
 
-fn swap(cell: &Option<ArcSwap<Reader<Vec<u8>>>>, path: Option<&str>) {
+fn swap(cell: &Option<Db>, path: Option<&str>) {
     if let (Some(cell), Some(p)) = (cell, path) {
         if let Some(r) = open(p) {
             cell.store(Arc::new(r));
@@ -139,5 +114,129 @@ fn open(path: &str) -> Option<Reader<Vec<u8>>> {
             warn!("geoip: cannot open {path}: {e} — lookups fail closed");
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{json, Value as Json};
+
+    fn head(out: &mut Vec<u8>, kind: u8, len: usize) {
+        let short = len.min(29) as u8;
+        match kind {
+            0..8 => out.push(kind << 5 | short),
+            _ => out.extend([short, kind - 7]),
+        }
+        out.extend(len.checked_sub(29).map(|more| more as u8));
+    }
+
+    fn put(out: &mut Vec<u8>, v: &Json) {
+        match v {
+            Json::Object(fields) => {
+                head(out, 7, fields.len());
+                for (name, v) in fields {
+                    put(out, &json!(name));
+                    put(out, v);
+                }
+            }
+            Json::Array(all) => {
+                head(out, 11, all.len());
+                all.iter().for_each(|v| put(out, v));
+            }
+            Json::String(s) => {
+                head(out, 2, s.len());
+                out.extend(s.as_bytes());
+            }
+            Json::Number(n) if n.is_u64() => {
+                head(out, 6, 4);
+                out.extend((n.as_u64().unwrap() as u32).to_be_bytes());
+            }
+            other => {
+                head(out, 3, 8);
+                out.extend(other.as_f64().unwrap().to_be_bytes());
+            }
+        }
+    }
+
+    /// An IPv4 database in which `net`/24 has `record` and no other
+    /// address has any.
+    fn database(net: [u8; 3], record: &Json) -> Vec<u8> {
+        const NODES: u32 = 24;
+        let mut out = Vec::new();
+        for node in 0..NODES {
+            let next = if node + 1 < NODES { node + 1 } else { NODES + 16 };
+            let right = net[node as usize / 8] >> (7 - node % 8) & 1 == 1;
+            for side in if right { [NODES, next] } else { [next, NODES] } {
+                out.extend(&side.to_be_bytes()[1..]);
+            }
+        }
+        out.extend([0; 16]);
+        put(&mut out, record);
+        out.extend(b"\xab\xcd\xefMaxMind.com");
+        head(&mut out, 7, 8);
+        for (name, kind, n) in [
+            ("binary_format_major_version", 5, 2),
+            ("binary_format_minor_version", 5, 0),
+            ("build_epoch", 9, 1),
+            ("ip_version", 5, 4),
+            ("node_count", 6, NODES),
+            ("record_size", 5, 24),
+        ] {
+            put(&mut out, &json!(name));
+            head(&mut out, kind, 4 - n.leading_zeros() as usize / 8);
+            out.extend(&n.to_be_bytes()[n.leading_zeros() as usize / 8..]);
+        }
+        put(&mut out, &json!("database_type"));
+        put(&mut out, &json!("Test"));
+        put(&mut out, &json!("description"));
+        put(&mut out, &json!({}));
+        out
+    }
+
+    fn db(record: Json) -> Option<Db> {
+        let reader = Reader::from_source(database([1, 2, 3], &record)).unwrap();
+        Some(ArcSwap::new(Arc::new(reader)))
+    }
+
+    #[test]
+    fn every_field_of_a_record() {
+        let geo = GeoIp {
+            country: db(json!({"country": {"iso_code": "DE", "names": {"en": "Germany"}}})),
+            asn: db(json!({"autonomous_system_number": 3320, "autonomous_system_organization": "x"})),
+            city: db(json!({
+                "city": {"names": {"de": "München", "en": "Munich"}},
+                "continent": {"code": "EU"},
+                "country": {"iso_code": "AT"},
+                "location": {"latitude": 48.1374, "longitude": -11.5, "time_zone": "Europe/Berlin"},
+                "postal": {"code": "80331"},
+                "subdivisions": [{"iso_code": "BY"}, {"iso_code": "no"}],
+            })),
+        };
+        let ip = "1.2.3.4".parse().unwrap();
+        let some = |s: &str| Some(s.to_string());
+        assert_eq!(geo.country_code(&ip), some("DE"), "the country database comes first");
+        assert_eq!(geo.asn_number(&ip), Some(3320));
+        assert_eq!(geo.continent_code(&ip), some("EU"));
+        assert_eq!(geo.city_name(&ip), some("Munich"));
+        assert_eq!(geo.region_code(&ip), some("BY"));
+        assert_eq!(geo.postal_code(&ip), some("80331"));
+        assert_eq!(geo.time_zone(&ip), some("Europe/Berlin"));
+        assert_eq!(geo.latitude(&ip), some("48.1374"));
+        assert_eq!(geo.longitude(&ip), some("-11.5"));
+
+        for other in ["1.2.4.4", "::1"] {
+            let other = other.parse().unwrap();
+            assert_eq!(geo.country_code(&other), None, "{other}");
+            assert_eq!(geo.asn_number(&other), None, "{other}");
+        }
+        // What one database does not have, the other may.
+        let geo = GeoIp { country: db(json!({"continent": {"code": "NA"}})), ..geo };
+        assert_eq!(geo.country_code(&ip), some("AT"));
+        let geo = GeoIp { city: db(json!({"subdivisions": []})), ..geo };
+        assert_eq!(geo.country_code(&ip), None);
+        assert_eq!(geo.continent_code(&ip), some("NA"));
+        assert_eq!(geo.region_code(&ip), None);
+        assert_eq!(geo.city_name(&ip), None);
     }
 }

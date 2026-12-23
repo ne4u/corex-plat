@@ -71,7 +71,7 @@ fn page(n: usize) -> Vec<u8> {
 }
 
 fn notify_payload(page_len: usize) -> Vec<u8> {
-    let s = |v: &str| Value::Str(v.into());
+    let s = |v: &str| Value::Str(v.to_string().into());
     let mut p = Vec::new();
     enc_varint(&mut p, "http-response".len() as u64);
     p.extend_from_slice(b"http-response");

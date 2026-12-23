@@ -1,24 +1,27 @@
 //! Async response taps (`xngin_response async`) streamed through an SDK
 //! body sink instead of the buffered `early_verdict` → `handle` path.
 //!
-//! The sink decodes the body per Content-Encoding (gzip, deflate, br,
-//! zstd) as BODY frames arrive and feeds the decoded bytes to two
-//! consumers:
+//! The body is decoded per Content-Encoding (gzip, deflate, br, zstd) as
+//! BODY frames arrive, and the decoded bytes go to two consumers:
 //! - API discovery's response PII scan: the decoded JSON body, buffered
-//!   up to `pii.max_bytes`, is parsed and scanned on a tokio task at the
-//!   body's end, off the connection's read loop. Compressed JSON is
-//!   scanned too (the buffered path skips it);
+//!   up to `pii.max_bytes`, goes to discovery's worker at the body's end.
+//!   Compressed JSON is scanned too (the buffered path skips it);
 //! - the leak-watch scan, which stops the copy at its first hit.
 //!
 //! A tap neither consumer wants gets no sink: `early_verdict` answers it
 //! at its NOTIFY and the engine copies no body. A tap cannot block, so a
 //! leak hit is only logged, whatever `leak_watch.action` says.
 //!
-//! Sinks run inline on the connection's read loop (see `xngin_rs::sink`):
-//! the work per frame is one decode step, a buffer append and one scan.
+//! Sinks run inline on the connection's read loop (see `xngin_rs::sink`),
+//! which all requests of that engine worker go through. So the sink only
+//! copies each frame; a few scan threads decode and scan. When they cannot
+//! keep up, taps are given up (`skipped`) and traffic goes on.
 
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::sync::Arc;
+use std::panic::AssertUnwindSafe;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::Duration;
 
 use serde_json::{json, Value};
 use xngin_rs::decode::{Outcome, Progress, StreamDecoder};
@@ -38,6 +41,8 @@ pub struct TapCounters {
     pub ended: AtomicU64,
     /// taps dropped before their end (engine ABORT, lost conn)
     pub aborted: AtomicU64,
+    /// taps given up because the scan threads were behind
+    pub skipped: AtomicU64,
     /// not scanned whole: the engine cut the copy, or a scan cap
     pub truncated: AtomicU64,
     /// a list of codings or an unknown one: not decoded
@@ -52,6 +57,8 @@ pub struct TapCounters {
     pub held_leak_hits: AtomicU64,
     /// held responses leak-watch denied
     pub held_leak_denies: AtomicU64,
+    /// body bytes waiting for the scan threads
+    waiting: AtomicUsize,
 }
 
 impl TapCounters {
@@ -61,6 +68,7 @@ impl TapCounters {
             "sinks": g(&self.sinks),
             "ended": g(&self.ended),
             "aborted": g(&self.aborted),
+            "skipped": g(&self.skipped),
             "truncated": g(&self.truncated),
             "unsupported": g(&self.unsupported),
             "decode_errors": g(&self.decode_errors),
@@ -164,40 +172,219 @@ pub fn sink(agent: &Arc<PolicyAgent>, view: &NotifyView) -> Option<Box<dyn BodyS
         view_str(view, "request-id"),
         status,
         &String::from_utf8_lossy(content_type),
-        StreamDecoder::new(&encoding, 1).is_ok(),
+        decodable(&encoding),
     );
     if pii.is_none() && !leak_on {
         return None;
     }
-    let pii_max = pii.as_ref().map_or(0, |p| p.max_bytes);
-    let leak_max = if leak_on { rt.leak_watch.max_decoded } else { 0 };
-    // one byte over the larger cap, so that output past it reaches the
-    // consumers and a body of exactly the cap stays whole
-    let dec = StreamDecoder::new(&encoding, pii_max.max(leak_max).saturating_add(1))
-        .ok()
-        .map(|d| d.with_overlap(0));
-    let c = &agent.taps;
-    inc(&c.sinks);
-    if dec.is_none() {
-        inc(&c.unsupported);
+    inc(&agent.taps.sinks);
+    let tap = Arc::new(Tap {
+        mail: Mutex::default(),
+        over: AtomicBool::new(false),
+        scan: Mutex::new(Scan {
+            agent: agent.clone(),
+            view: view.clone(),
+            status,
+            encoding,
+            dec: None,
+            cons: Consumer {
+                rt,
+                pii_buf: pii.as_ref().map(|_| Vec::new()),
+                pii_max: pii.as_ref().map_or(0, |p| p.max_bytes),
+                pii_over: false,
+                leak: leak_on.then(LeakScan::default),
+                hit: None,
+            },
+            pii,
+            ended: false,
+        }),
+    });
+    Some(Box::new(TapSink { tap, taps: agent.taps.clone() }))
+}
+
+/// Whether [`StreamDecoder::new`] takes this Content-Encoding, without the
+/// cost of making one.
+fn decodable(encoding: &str) -> bool {
+    ["", "identity", "gzip", "x-gzip", "deflate", "br", "zstd"]
+        .iter()
+        .any(|coding| encoding.trim().eq_ignore_ascii_case(coding))
+}
+
+/// Taps waiting for a scan thread; more are given up.
+const QUEUE: usize = 4096;
+/// Body bytes waiting for the scan threads, over all taps.
+const WAITING_BYTES: usize = 64 * 1024 * 1024;
+/// How long taps gather once a scan thread has caught up, so that few
+/// frames have to wake it.
+const GATHER: Duration = Duration::from_millis(1);
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A piece of a body that waits to be scanned.
+struct Part {
+    data: Vec<u8>,
+    taps: Arc<TapCounters>,
+}
+
+impl Part {
+    /// None when too much is waiting already.
+    fn new(data: &[u8], taps: &Arc<TapCounters>) -> Option<Self> {
+        if taps.waiting.fetch_add(data.len(), Relaxed) + data.len() > WAITING_BYTES {
+            taps.waiting.fetch_sub(data.len(), Relaxed);
+            return None;
+        }
+        Some(Part { data: data.to_vec(), taps: taps.clone() })
     }
-    Some(Box::new(TapSink {
-        agent: agent.clone(),
-        view: view.clone(),
-        status,
-        encoding,
-        dec,
-        cons: Consumer {
-            rt,
-            pii_buf: pii.as_ref().map(|_| Vec::new()),
-            pii_max,
-            pii_over: false,
-            leak: leak_on.then(LeakScan::default),
-            hit: None,
-        },
-        pii,
-        ended: false,
-    }))
+}
+
+impl Drop for Part {
+    fn drop(&mut self) {
+        self.taps.waiting.fetch_sub(self.data.len(), Relaxed);
+    }
+}
+
+/// How the body ended.
+enum End {
+    /// `LAST`; `truncated`: the engine cut the copy
+    Last { truncated: bool },
+    Aborted,
+    /// Given up, there was no room for more of it.
+    Skipped,
+}
+
+#[derive(Default)]
+struct Mail {
+    parts: Vec<Part>,
+    end: Option<End>,
+    /// The end was sent.
+    closed: bool,
+    /// A scan thread has the tap, or will get it.
+    queued: bool,
+}
+
+/// A response body on its way from the read loop to a scan thread. One
+/// thread at a time has it, so its parts are scanned in order.
+struct Tap {
+    mail: Mutex<Mail>,
+    /// No consumer wants more of the body.
+    over: AtomicBool,
+    scan: Mutex<Scan>,
+}
+
+impl Tap {
+    /// False when no scan thread has room for the tap.
+    fn send(self: &Arc<Self>, part: Option<Part>, end: Option<End>) -> bool {
+        let mut mail = lock(&self.mail);
+        mail.parts.extend(part);
+        mail.end = end;
+        if !mail.queued {
+            mail.queued = scan_queue().try_send(self.clone()).is_ok();
+        }
+        mail.queued
+    }
+
+    /// The first end counts: a sink is dropped after its last frame as well.
+    fn end(self: &Arc<Self>, end: End) {
+        if std::mem::replace(&mut lock(&self.mail).closed, true) || self.send(None, Some(end)) {
+            return;
+        }
+        let mut scan = lock(&self.scan);
+        if !scan.ended {
+            scan.drop_it(|c| &c.skipped);
+        }
+    }
+
+    /// Scan what has come so far.
+    fn work(&self) {
+        let mut scan = lock(&self.scan);
+        loop {
+            let (parts, end) = {
+                let mut mail = lock(&self.mail);
+                if mail.parts.is_empty() && mail.end.is_none() {
+                    mail.queued = false;
+                    return;
+                }
+                (std::mem::take(&mut mail.parts), mail.end.take())
+            };
+            for part in parts {
+                if !scan.ended && !scan.chunk(&part.data) {
+                    self.over.store(true, Relaxed);
+                }
+            }
+            match end {
+                Some(_) if scan.ended => return,
+                Some(End::Last { truncated }) => return scan.finish(truncated),
+                Some(End::Aborted) => return scan.drop_it(|c| &c.aborted),
+                Some(End::Skipped) => return scan.drop_it(|c| &c.skipped),
+                None => {}
+            }
+        }
+    }
+}
+
+/// The queue of one of the scan threads, which start with the first tap.
+fn scan_queue() -> &'static SyncSender<Arc<Tap>> {
+    static THREADS: OnceLock<Vec<SyncSender<Arc<Tap>>>> = OnceLock::new();
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let threads = THREADS.get_or_init(|| {
+        // Decoding is all CPU: most of it stays with the traffic.
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let count = (cores / 4).clamp(1, 8);
+        let start = |i| {
+            let (tx, rx) = sync_channel(QUEUE / count);
+            let thread = std::thread::Builder::new().name(format!("tap-scan-{i}"));
+            // Without a thread its queue is closed: those taps are skipped.
+            if let Err(e) = thread.spawn(move || scan_loop(rx)) {
+                tracing::warn!("response taps: cannot start a scan thread: {e}");
+            }
+            tx
+        };
+        (0..count).map(start).collect()
+    });
+    &threads[NEXT.fetch_add(1, Relaxed) % threads.len()]
+}
+
+fn scan_loop(rx: Receiver<Arc<Tap>>) {
+    while let Ok(first) = rx.recv() {
+        for tap in std::iter::once(first).chain(rx.try_iter()) {
+            // What breaks on one body goes on with the next.
+            if std::panic::catch_unwind(AssertUnwindSafe(|| tap.work())).is_err() {
+                tap.over.store(true, Relaxed);
+            }
+        }
+        std::thread::sleep(GATHER);
+    }
+}
+
+struct TapSink {
+    tap: Arc<Tap>,
+    taps: Arc<TapCounters>,
+}
+
+impl BodySink for TapSink {
+    fn chunk(&mut self, data: &[u8]) -> Flow {
+        if self.tap.over.load(Relaxed) {
+            return Flow::Stop;
+        }
+        if Part::new(data, &self.taps).is_some_and(|part| self.tap.send(Some(part), None)) {
+            return Flow::Continue;
+        }
+        self.tap.end(End::Skipped);
+        Flow::Stop
+    }
+
+    fn finish(self: Box<Self>, truncated: bool) -> Option<Verdict> {
+        self.tap.end(End::Last { truncated });
+        None
+    }
+}
+
+impl Drop for TapSink {
+    fn drop(&mut self) {
+        self.tap.end(End::Aborted);
+    }
 }
 
 /// The decoded side: what each consumer took so far.
@@ -236,25 +423,49 @@ impl Consumer {
     }
 }
 
-struct TapSink {
+/// The scan of one body.
+struct Scan {
     agent: Arc<PolicyAgent>,
     view: NotifyView,
     status: Option<u16>,
     encoding: String,
-    /// None: unsupported coding, nothing decoded
+    /// made when the first part is there
     dec: Option<StreamDecoder>,
     cons: Consumer,
     pii: Option<TapScan>,
     ended: bool,
 }
 
-impl TapSink {
+impl Scan {
+    /// False once no consumer wants more.
+    fn chunk(&mut self, data: &[u8]) -> bool {
+        let Some(dec) = decoder(&mut self.dec, &self.encoding, &self.cons) else {
+            self.unsupported();
+            return false;
+        };
+        let cons = &mut self.cons;
+        match dec.push(data, &mut |b, at| cons.take(&b[at..])) {
+            Progress::More => return true,
+            Progress::Stopped => self.end(false, Outcome::Ok, false),
+            Progress::Done(o) => self.end(false, o, false),
+        }
+        false
+    }
+
+    fn finish(&mut self, truncated: bool) {
+        let Some(dec) = decoder(&mut self.dec, &self.encoding, &self.cons) else {
+            return self.unsupported();
+        };
+        let cons = &mut self.cons;
+        let o = dec.finish(&mut |b, at| cons.take(&b[at..]));
+        self.end(truncated, o, true);
+    }
+
     /// The tap is over. `engine_cut`: BODY `LAST|TRUNCATED`; `o`: how
     /// decoding ended; `whole`: the decoder saw the body's end.
     fn end(&mut self, engine_cut: bool, o: Outcome, whole: bool) {
         self.ended = true;
         let c = &self.agent.taps;
-        inc(&c.ended);
         let truncated = engine_cut || o == Outcome::Capped || self.cons.leak_cut();
         if truncated || self.cons.pii_over {
             inc(&c.truncated);
@@ -278,62 +489,40 @@ impl TapSink {
             if body.is_some() {
                 inc(&c.pii_scanned);
             }
-            finish_pii(scan, body);
+            scan.finish(body);
         }
+        inc(&c.ended);
+        self.dec = None;
     }
 
-    fn unsupported(&mut self) -> Flow {
+    fn unsupported(&mut self) {
+        inc(&self.agent.taps.unsupported);
         self.end(false, Outcome::Ok, false);
-        Flow::Stop
+    }
+
+    /// Ended without its last frame.
+    fn drop_it(&mut self, counter: fn(&TapCounters) -> &AtomicU64) {
+        self.ended = true;
+        inc(counter(&self.agent.taps));
     }
 }
 
-/// Parse and scan off the read loop when a runtime is there.
-fn finish_pii(scan: TapScan, body: Option<Vec<u8>>) {
-    match (body, tokio::runtime::Handle::try_current()) {
-        (Some(b), Ok(h)) => {
-            h.spawn(async move { scan.finish(Some(&b)) });
-        }
-        (body, _) => scan.finish(body.as_deref()),
+/// None for a list of codings or an unknown one.
+fn decoder<'a>(dec: &'a mut Option<StreamDecoder>, encoding: &str, cons: &Consumer) -> Option<&'a mut StreamDecoder> {
+    if dec.is_none() {
+        let leak_max = if cons.leak.is_some() { cons.rt.leak_watch.max_decoded } else { 0 };
+        // one byte over the larger cap, so that output past it reaches the
+        // consumers and a body of exactly the cap stays whole
+        let max = cons.pii_max.max(leak_max).saturating_add(1);
+        *dec = StreamDecoder::new(encoding, max).ok().map(|d| d.with_overlap(0));
     }
+    dec.as_mut()
 }
 
-impl BodySink for TapSink {
-    fn chunk(&mut self, data: &[u8]) -> Flow {
-        let Some(dec) = &mut self.dec else {
-            return self.unsupported();
-        };
-        let cons = &mut self.cons;
-        match dec.push(data, &mut |b, at| cons.take(&b[at..])) {
-            Progress::More => Flow::Continue,
-            Progress::Stopped => {
-                self.end(false, Outcome::Ok, false);
-                Flow::Stop
-            }
-            Progress::Done(o) => {
-                self.end(false, o, false);
-                Flow::Stop
-            }
-        }
-    }
-
-    fn finish(mut self: Box<Self>, truncated: bool) -> Option<Verdict> {
-        let Some(dec) = &mut self.dec else {
-            self.unsupported();
-            return None;
-        };
-        let cons = &mut self.cons;
-        let o = dec.finish(&mut |b, at| cons.take(&b[at..]));
-        self.end(truncated, o, true);
-        None
-    }
-}
-
-impl Drop for TapSink {
+impl Drop for Scan {
     fn drop(&mut self) {
-        if !self.ended {
-            inc(&self.agent.taps.aborted);
-        }
+        // The last that is heard of the request.
+        self.agent.events.uids.forget_id(view_str(&self.view, "request-id"));
     }
 }
 
@@ -365,17 +554,17 @@ mod tests {
                 headers
                     .iter()
                     .filter(|(k, _)| *k != "content-type")
-                    .map(|(k, v)| (k.to_string(), Value::Str(v.to_string())))
+                    .map(|(k, v)| (k.to_string().into(), Value::Str(v.to_string().into())))
                     .collect(),
             ),
         );
         for (k, v) in headers.iter().filter(|(k, _)| *k == "content-type") {
-            kv(&mut p, k, &Value::Str(v.to_string()));
+            kv(&mut p, k, &Value::Str(v.to_string().into()));
         }
         kv(
             &mut p,
             "vars",
-            &Value::Kvl(vec![("listener_id".into(), Value::Str(listener.into()))]),
+            &Value::Kvl(vec![("listener_id".into(), Value::Str(listener.to_string().into()))]),
         );
         NotifyView::parse(&p, FL_NOTIFY_ASYNC | FL_NOTIFY_HAS_BODY).expect("a valid NOTIFY")
     }
@@ -393,6 +582,19 @@ mod tests {
         Arc::new(PolicyAgent::new(bundle, None).unwrap())
     }
 
+    /// The counters once the scan threads are done with every tap.
+    fn scanned(a: &PolicyAgent) -> Value {
+        for _ in 0..1000 {
+            let t = a.taps.json();
+            let of = |k: &str| t[k].as_u64().unwrap();
+            if of("ended") + of("aborted") + of("skipped") == of("sinks") {
+                return t;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("taps are not done: {}", a.taps.json());
+    }
+
     fn gzip(b: &[u8]) -> Vec<u8> {
         let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         e.write_all(b).unwrap();
@@ -406,22 +608,15 @@ mod tests {
         let v = tap_view(500, &[("content-encoding", "gzip")], "3");
         let mut s = sink(&a, &v).expect("a sink for an in-scope tap");
         let (h1, h2) = body.split_at(body.len() / 2);
-        let mut stopped = false;
-        for part in [h1, h2] {
-            if !matches!(s.chunk(part), Flow::Continue) {
-                stopped = true;
-                break;
-            }
-        }
-        if !stopped {
-            assert!(s.finish(false).is_none());
-        } else {
-            drop(s);
-        }
-        let t = a.taps.json();
+        assert!(matches!(s.chunk(h1), Flow::Continue));
+        assert!(matches!(s.chunk(h2), Flow::Continue));
+        let t = scanned(&a);
         assert_eq!(t["leak_hits"], 1);
         assert_eq!(t["ended"], 1);
-        assert_eq!(t["aborted"], 0);
+        // Not wanted any more, so the engine is told to stop.
+        assert!(matches!(s.chunk(b"more"), Flow::Stop));
+        drop(s);
+        assert_eq!(scanned(&a), t);
     }
 
     #[test]
@@ -437,10 +632,13 @@ mod tests {
         let a = agent_with_leak(&["secret"]);
         let v = tap_view(200, &[("content-encoding", "gzip, br")], "3");
         let mut s = sink(&a, &v).unwrap();
-        assert!(matches!(s.chunk(b"secret"), Flow::Stop));
-        drop(s);
-        let t = a.taps.json();
+        assert!(matches!(s.chunk(b"secret"), Flow::Continue));
+        let t = scanned(&a);
         assert_eq!((t["unsupported"].as_u64(), t["leak_hits"].as_u64()), (Some(1), Some(0)));
+        assert!(matches!(s.chunk(b"secret"), Flow::Stop));
+        for coding in ["", " identity", "GZIP", "x-gzip", "deflate", "br ", "zstd", "gzip, br", "gzip,", "compress", ","] {
+            assert_eq!(decodable(coding), StreamDecoder::new(coding, 1).is_ok(), "{coding:?}");
+        }
     }
 
     /// Discovery (PII on responses, 4 KiB cap) and leak-watch (`leak_max`).
@@ -471,7 +669,7 @@ mod tests {
     fn pending_request(a: &PolicyAgent) {
         use crate::modules::armor::discovery::Outcome as DiscOutcome;
         use xngin_rs::Request;
-        let mut fields = std::collections::HashMap::new();
+        let mut fields = xngin_rs::Map::new();
         fields.insert("method".into(), xngin_rs::Value::Str("GET".into()));
         fields.insert("uri".into(), xngin_rs::Value::Str("/api/x".into()));
         fields.insert("request-id".into(), xngin_rs::Value::Str("rid-1".into()));
@@ -502,13 +700,9 @@ mod tests {
         pending_request(&a);
         let v = tap_view(200, &[("content-type", "application/json")], "3");
         let mut s = sink(&a, &v).expect("a sink");
-        let flow = s.chunk(br#"{"email":"jane@example.com"}"#);
-        if matches!(flow, Flow::Continue) {
-            assert!(s.finish(false).is_none());
-        } else {
-            drop(s);
-        }
-        let t = a.taps.json();
+        assert!(matches!(s.chunk(br#"{"email":"jane@example.com"}"#), Flow::Continue));
+        assert!(s.finish(false).is_none());
+        let t = scanned(&a);
         assert_eq!(t["pii_scanned"], 1, "{t}");
         assert_eq!(t["truncated"], 1, "the leak scan was cut");
         let out = discovered_pii(&a);
@@ -524,7 +718,7 @@ mod tests {
         let mut s = sink(&a, &v).unwrap();
         assert!(matches!(s.chunk(br#"{"email":"jane@exa"#), Flow::Continue));
         assert!(s.finish(true).is_none());
-        assert_eq!(a.taps.json()["pii_scanned"], 0);
+        assert_eq!(scanned(&a)["pii_scanned"], 0);
         assert!(!discovered_pii(&a).contains(r#""class":"email""#));
     }
 
@@ -534,6 +728,28 @@ mod tests {
         let mut s = sink(&a, &tap_view(200, &[], "3")).unwrap();
         assert!(matches!(s.chunk(b"nothing here"), Flow::Continue));
         drop(s);
-        assert_eq!(a.taps.json()["aborted"], 1);
+        assert_eq!(scanned(&a)["aborted"], 1);
+    }
+
+    #[test]
+    fn traffic_does_not_wait_for_a_scan() {
+        let a = agent_with_leak(&["secret"]);
+        // More than the scan threads get done in time, and than may wait.
+        let body = vec![b'x'; 4 << 20];
+        let mut busy: Vec<_> = (0..64).map(|_| sink(&a, &tap_view(200, &[], "3")).unwrap()).collect();
+        let began = std::time::Instant::now();
+        let stopped = busy.iter_mut().filter_map(|s| matches!(s.chunk(&body), Flow::Stop).then_some(())).count();
+        // Copying them is all it takes.
+        assert!(began.elapsed() < Duration::from_secs(1), "{:?}", began.elapsed());
+        assert!(stopped > 0, "all of 256 MB was taken");
+        drop(busy);
+        let t = scanned(&a);
+        assert_eq!(t["skipped"].as_u64(), Some(stopped as u64), "{t}");
+        // Nothing is left behind, and the next one is scanned again.
+        let mut s = sink(&a, &tap_view(200, &[], "3")).unwrap();
+        assert!(matches!(s.chunk(b"a secret"), Flow::Continue));
+        assert!(s.finish(false).is_none());
+        assert_eq!(scanned(&a)["leak_hits"], 1);
+        assert_eq!(a.taps.waiting.load(Relaxed), 0);
     }
 }

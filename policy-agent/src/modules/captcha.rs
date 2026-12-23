@@ -114,7 +114,8 @@ impl Captcha {
     /// Full challenge flow for a matched rule: solved users get an
     /// allow (pipeline bypass); everyone else gets the cid redirect.
     /// `redirect_to` is the stored `u` — scheme://host/pathq of the
-    /// original request.
+    /// original request. Boxed, as few requests are challenged and the
+    /// others should not carry the state for it.
     pub async fn challenge_verdict(
         &self,
         req: &Request,
@@ -123,14 +124,25 @@ impl Captcha {
         rule_name: &str,
         url_override: Option<&str>,
     ) -> Challenge {
-        self.challenge_verdict_mode(req, rule_id, rule_type, rule_name, url_override, ChallengeMode::Captcha)
-            .await
+        self.challenge_verdict_mode(req, rule_id, rule_type, rule_name, url_override, ChallengeMode::Captcha).await
     }
 
     /// `challenge_verdict` with an explicit page mode; pow stores `"m":"pow"`
     /// in the cid context and the backend renders the invisible PoW page.
     /// Solving either mode mints the same `_cv`, so the exemption is shared.
     pub async fn challenge_verdict_mode(
+        &self,
+        req: &Request,
+        rule_id: i64,
+        rule_type: &str,
+        rule_name: &str,
+        url_override: Option<&str>,
+        mode: ChallengeMode,
+    ) -> Challenge {
+        Box::pin(self.challenge(req, rule_id, rule_type, rule_name, url_override, mode)).await
+    }
+
+    async fn challenge(
         &self,
         req: &Request,
         rule_id: i64,
@@ -166,10 +178,10 @@ impl Captcha {
             ..Default::default()
         };
         v.vars.push(("challenge".into(), "1".into()));
-        v.vars.push(("challenge_source".into(), rule_type.into()));
+        v.vars.push(("challenge_source".into(), rule_type.to_string().into()));
         if !rule_name.is_empty() {
             v.vars
-                .push(("challenge_source_id".into(), rule_name.into()));
+                .push(("challenge_source_id".into(), rule_name.to_string().into()));
         }
         Challenge::Verdict(Box::new(v))
     }
@@ -254,12 +266,8 @@ fn cookie(req: &Request, name: &str) -> Option<String> {
     })
 }
 
-fn header_last(req: &Request, name: &str) -> String {
-    req.headers
-        .get(name)
-        .and_then(|v| v.last())
-        .cloned()
-        .unwrap_or_default()
+fn header_last<'r>(req: &'r Request, name: &str) -> &'r str {
+    crate::modules::rules::header_last(req, name).unwrap_or_default()
 }
 
 #[cfg(test)]

@@ -27,7 +27,7 @@ use tap::{
     event, event_of, matched, pm_watch, pm_watch_action, watch_with, Notify, LIST,
 };
 use watch::{Action, Watch};
-use xngin_rs::{AgentHandler, NotifyView, Request, FL_NOTIFY_FULL_BODY};
+use xngin_rs::{AgentHandler, NotifyView, Request, Text, FL_NOTIFY_FULL_BODY};
 
 fn keys(e: &serde_json::Value) -> BTreeSet<String> {
     e.as_object().unwrap().keys().cloned().collect()
@@ -783,7 +783,7 @@ async fn header_only_held_response_counted_like_an_empty_body() {
             ..Default::default()
         };
         if !ce.is_empty() {
-            let v = ce.iter().map(|s| s.to_string()).collect();
+            let v: Vec<Text> = ce.iter().map(|s| s.to_string().into()).collect();
             r.headers.insert("content-encoding".into(), v);
         }
         assert_eq!(by_handle.handle(&r).await.action, "allow");
@@ -849,7 +849,7 @@ async fn header_only_tap_counted_like_an_empty_body() {
             ..Default::default()
         };
         if !ce.is_empty() {
-            let v = ce.iter().map(|s| s.to_string()).collect();
+            let v: Vec<Text> = ce.iter().map(|s| s.to_string().into()).collect();
             r.headers.insert("content-encoding".into(), v);
         }
         assert_eq!(by_handle.handle(&r).await.action, "allow");

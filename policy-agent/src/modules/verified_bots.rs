@@ -28,7 +28,7 @@ use web_bot_auth::components::{
 use web_bot_auth::keyring::{JSONWebKeySet, KeyRing};
 use web_bot_auth::message_signatures::SignedMessage;
 use web_bot_auth::{SignatureAgentLink, WebBotAuthVerifier};
-use xngin_rs::Request;
+use xngin_rs::{Map, Request, Text, Values};
 
 use crate::config::VerifiedBotCfg;
 use crate::modules::lists::Lists;
@@ -99,16 +99,16 @@ impl BotOutcome {
     }
 
     /// `$xngin_bot_*` log vars.
-    pub fn verdict_vars(&self) -> Vec<(String, String)> {
+    pub fn verdict_vars(&self) -> crate::modules::Vars {
         let method = if self.pending { "pending" } else { self.method_str() };
         vec![
-            ("bot_slug".into(), self.slug.clone()),
+            ("bot_slug".into(), self.slug.clone().into()),
             (
                 "bot_verified".into(),
                 if self.verified() { "1" } else { "0" }.into(),
             ),
             ("bot_method".into(), method.into()),
-            ("bot_key_id".into(), self.key_id.clone().unwrap_or_default()),
+            ("bot_key_id".into(), self.key_id.clone().unwrap_or_default().into()),
         ]
     }
 }
@@ -281,7 +281,7 @@ fn link_origin(link: &SignatureAgentLink) -> Option<String> {
 }
 
 fn header_last<'a>(req: &'a Request, name: &str) -> Option<&'a str> {
-    req.headers.get(name).and_then(|v| v.last()).map(String::as_str)
+    req.headers.get(name).and_then(|v| v.last()).map(Text::as_str)
 }
 
 /// RFC 9421 component lookup over an engine NOTIFY.
@@ -298,14 +298,14 @@ impl SignedMessage for RequestMessage<'_> {
         let one = |s: Option<String>| s.into_iter().collect::<Vec<_>>();
         match component {
             CoveredComponent::HTTP(HTTPField { name, parameters }) => {
-                let values = req.headers.get(name.as_str()).cloned().unwrap_or_default();
+                let values = req.headers.get(name.as_str()).map(|vs| &**vs).unwrap_or_default();
                 let key = parameters.0.iter().find_map(|p| match p {
                     HTTPFieldParameters::Key(k) => Some(k.as_str()),
                     _ => None,
                 });
                 match key {
                     Some(key) => one(dictionary_member(&values.join(", "), key)),
-                    None => values,
+                    None => values.iter().map(|v| v.to_string()).collect(),
                 }
             }
             CoveredComponent::Derived(d) => match d {
@@ -583,7 +583,7 @@ impl BotVerifier {
                 return Some(out);
             }
             if !entry.rdns_suffixes.is_empty() {
-                match self.rdns_confirmed(ip, entry, deadline).await {
+                match Box::pin(self.rdns_confirmed(ip, entry, deadline)).await {
                     Check::Pass => {
                         out.method = Some(VerifyMethod::Rdns);
                         return Some(out);
@@ -597,7 +597,7 @@ impl BotVerifier {
             && req.headers.contains_key("signature")
             && req.headers.contains_key("signature-input")
         {
-            match self.wba_verified(req, entry, deadline).await {
+            match Box::pin(self.wba_verified(req, entry, deadline)).await {
                 (Check::Pass, signer) => {
                     out.method = Some(VerifyMethod::WebBotAuth);
                     if let Some((key_id, origin)) = signer {
@@ -835,11 +835,11 @@ async fn rdns_lookup(dns: &dyn DnsLookup, ip: IpAddr, suffixes: &[String]) -> Op
 /// The request as the request phase saw it, rebuilt from an
 /// `http-response` NOTIFY (whose `headers` are the response's).
 fn request_view(resp: &Request) -> Request {
-    let mut headers: std::collections::HashMap<String, Vec<String>> = Default::default();
+    let mut headers: Map<Values> = Map::new();
     if let Some(xngin_rs::Value::Kvl(pairs)) = resp.fields.get("req-headers") {
         for (k, v) in pairs {
             if let xngin_rs::Value::Str(s) = v {
-                headers.entry(k.to_ascii_lowercase()).or_default().push(s.clone());
+                headers.entry(k.to_ascii_lowercase().into()).or_default().push(s.clone());
             }
         }
     }
@@ -972,18 +972,17 @@ mod tests {
         Request {
             msg: "http-request".into(),
             fields: [
-                ("src-ip", Value::Str(ip.into())),
+                ("src-ip", Value::Str(ip.to_string().into())),
                 ("host", Value::Str("example.com".into())),
                 ("method", Value::Str("GET".into())),
                 ("uri", Value::Str("/page?x=1".into())),
                 ("scheme", Value::Str("https".into())),
             ]
             .into_iter()
-            .map(|(k, v)| (k.to_string(), v))
             .collect(),
             headers: headers
                 .iter()
-                .map(|(k, v)| (k.to_string(), vec![v.to_string()]))
+                .map(|(k, v)| (k.to_string(), vec![v.to_string().into()]))
                 .collect(),
             body: Vec::new(),
             async_mode: false,

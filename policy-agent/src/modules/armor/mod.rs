@@ -23,6 +23,7 @@ pub mod pathutil;
 pub mod pii;
 pub mod schema;
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -97,7 +98,7 @@ pub struct Armor {
     /// `(METHOD, learning_path)` → profile index for O(1) lookup.
     profiles_by_key: HashMap<(String, String), usize>,
     profiling: bool, // learning_enabled || schema_learning_enabled
-    profiling_path: String,
+    profiling_path: Arc<str>,
     profiling_max_body: usize,
     profiling_max_bytes: u64,
     backend_ids: Vec<i64>,
@@ -234,7 +235,7 @@ impl Armor {
             profiles,
             profiles_by_key,
             profiling,
-            profiling_path: cfg.profiling_log_path.clone(),
+            profiling_path: cfg.profiling_log_path.as_str().into(),
             profiling_max_body: cfg.profile_log_max_body_bytes.max(1),
             profiling_max_bytes: if cfg.profile_log_max_bytes == 0 {
                 100 * 1024 * 1024
@@ -480,7 +481,6 @@ impl Armor {
     /// The full analyze pass — api_body_parse parity. Called only after
     /// `gated()` returns true.
     pub fn analyze(&self, req: &Request, listener_id: Option<i64>) -> ArmorData {
-        let fp = fingerprint::compute(req, true);
         let backend_id = request_backend_id(req);
         let methods = effective_methods(req);
         let header_ct = req.header("content-type").unwrap_or("");
@@ -493,6 +493,11 @@ impl Armor {
         };
         let body_str = String::from_utf8_lossy(&req.body);
         let body_json = parse_json_body(media, &body_str);
+        let fp = fingerprint::compute(req, match (&body_json, &body_str) {
+            // The same bytes: read them once.
+            (Some(json), Cow::Borrowed(_)) => fingerprint::Body::Parsed(json),
+            _ => fingerprint::Body::Parse,
+        });
         let json_invalid = media == pathutil::MediaKind::Json && !body_str.trim().is_empty() && body_json.is_none();
 
         let gql = analyze_graphql(req, &path, media, body_json.as_ref(), &body_str);
@@ -663,10 +668,10 @@ impl Armor {
     /// Profiling-log emit — one JSON line per armored request, appended
     /// to `profiling_log_path` when either learning flag is on
     /// (`write_profiling_log` parity; the backend profiler tails it).
-    /// Called before deny checks — the original emitted inside the parse
-    /// action regardless of the ACL outcome.
-    pub fn write_profiling_line(&self, req: &Request, data: &ArmorData, listener: Option<i64>) {
-        if !self.profiling || self.profiling_path.is_empty() {
+    /// Takes what the decision was based on once it is made: the log's own
+    /// thread makes the line. Without room there, the sample is dropped.
+    pub fn learn(&self, req: &Request, data: ArmorData, listener: Option<i64>) {
+        if !self.profiling || self.profiling_path.is_empty() || !data.armored {
             return;
         }
         // Denied and unauthenticated traffic is not a learning sample.
@@ -676,16 +681,27 @@ impl Armor {
         if data.path_rejected || data.unsupported_media || !data.schema_valid {
             return;
         }
-        let line = match serde_json::to_string(&profiling_record(req, data, listener, self.profiling_max_body)) {
-            Ok(line) => line,
-            Err(_) => return,
-        };
-        if let Err(e) = enqueue_profiling_line(&self.profiling_path, self.profiling_max_bytes, &line) {
-            warn_profiling_log_once(&format!(
-                "API Armor profiling log write failed ({}): {e}",
-                self.profiling_path
-            ));
+        let uri = req.get("uri").unwrap_or("/");
+        // A parsed body takes up several times what it was sent as.
+        let size = 2048 + uri.len() + 8 * req.body.len();
+        if !samples::room(size) {
+            return;
         }
+        samples::send(samples::Sample {
+            time: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs(),
+            method: req.get("method").unwrap_or("GET").to_ascii_uppercase(),
+            uri: uri.to_string(),
+            content_type: req.header("content-type").unwrap_or("").to_string(),
+            listener,
+            data,
+            path: Arc::clone(&self.profiling_path),
+            max_bytes: self.profiling_max_bytes,
+            max_body: self.profiling_max_body,
+            size,
+        });
     }
 }
 
@@ -1102,9 +1118,9 @@ fn dimension_token(
                 Some(pathutil::python_json_string_list(keys))
             }
         }
-        "req_fp" if !fp.partial.is_empty() => Some(fp.partial.clone()),
-        "req_fp_param_keys" if !fp.param_keys.is_empty() => Some(fp.param_keys.clone()),
-        "req_fp_param_types" if !fp.param_types.is_empty() => Some(fp.param_types.clone()),
+        "req_fp" => Some(fp.partial().to_string()).filter(|v| !v.is_empty()),
+        "req_fp_param_keys" => Some(fp.param_keys().to_string()).filter(|v| !v.is_empty()),
+        "req_fp_param_types" => Some(fp.param_types().to_string()).filter(|v| !v.is_empty()),
         "graphql" => gql.filter(|g| !g.operation.is_empty()).map(|g| {
             pathutil::python_json_graphql(&g.operation, g.depth, &g.query_hash)
         }),
@@ -1120,35 +1136,30 @@ fn token_in_values(token: &str, allowed: &Json) -> bool {
     }
 }
 
-fn profiling_record(req: &Request, data: &ArmorData, listener: Option<i64>, max_body: usize) -> Json {
+fn profiling_record(sample: &samples::Sample) -> Json {
+    let data = &sample.data;
     let fp = &data.fp;
-    let methods = effective_methods(req);
-    let method = methods.first().map(String::as_str).unwrap_or("GET");
-    let raw_path = req.get("uri").unwrap_or("/");
+    let raw_path = sample.uri.as_str();
     let path = pathutil::learning_path(raw_path)
         .or_else(|_| pathutil::canonicalize_path(raw_path))
         .unwrap_or_else(|_| raw_path.split(['?', '#']).next().unwrap_or("/").to_string());
     let mut entry = serde_json::json!({
-        "ts": std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs()
-            .to_string(),
-        "method": method,
+        "ts": sample.time.to_string(),
+        "method": sample.method,
         "path": path,
-        "content_type": pathutil::canonical_media_type(req.header("content-type").unwrap_or("")),
+        "content_type": pathutil::canonical_media_type(&sample.content_type),
         "auth_type": data.auth_kind,
         "auth_valid": data.auth_valid,
         "schema_valid": data.schema_valid,
         "profile_anomaly": data.profile_anomaly,
-        "req_fp": fp.partial,
-        "req_fp_ctype": fp.ctype,
-        "req_fp_param_keys": fp.param_keys,
-        "req_fp_param_types": fp.param_types,
-        "req_fp_path_depth": fp.path_depth,
-        "req_fp_hdr_count": fp.hdr_count,
+        "req_fp": fp.partial(),
+        "req_fp_ctype": fp.ctype(),
+        "req_fp_param_keys": fp.param_keys(),
+        "req_fp_param_types": fp.param_types(),
+        "req_fp_path_depth": fp.path_depth(),
+        "req_fp_hdr_count": fp.hdr_count(),
         "req_fp_body_depth": fp.body_depth.to_string(),
-        "listener_id": listener,
+        "listener_id": sample.listener,
     });
     if let Some(g) = &data.gql {
         if !g.operation.is_empty() {
@@ -1173,7 +1184,7 @@ fn profiling_record(req: &Request, data: &ArmorData, listener: Option<i64>, max_
         }
         entry["body_sample"] = serde_json::json!({
             "__armor_shape": true,
-            "node": structural_shape(json, 0, max_body),
+            "node": structural_shape(json, 0, sample.max_body),
         });
     }
     entry
@@ -1204,69 +1215,91 @@ fn structural_shape(value: &Json, depth: u32, max_body: usize) -> Json {
     }
 }
 
-fn enqueue_profiling_line(path: &str, max_bytes: u64, line: &str) -> std::io::Result<()> {
-    use std::io::Write;
-    use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
-    use std::sync::OnceLock;
-    enum Cmd {
-        Line { path: String, max_bytes: u64, line: String },
+/// The way of learning samples to the profiling log.
+mod samples {
+    use super::{profiling_record, warn_profiling_log_once, write_profiling_batch, ArmorData};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+    use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
+    use std::sync::{Arc, OnceLock};
+    use std::time::Duration;
+
+    const QUEUE: usize = 4096;
+    /// Memory that waiting samples may take up, roughly.
+    const QUEUE_BYTES: usize = 64 * 1024 * 1024;
+    const BATCH: usize = 256;
+    /// How long samples gather once the writer has caught up, so that few
+    /// requests have to wake it.
+    const GATHER: Duration = Duration::from_millis(5);
+
+    static WAITING: AtomicUsize = AtomicUsize::new(0);
+    static WAITING_BYTES: AtomicUsize = AtomicUsize::new(0);
+
+    pub(super) struct Sample {
+        pub time: u64,
+        pub method: String,
+        pub uri: String,
+        pub content_type: String,
+        pub listener: Option<i64>,
+        pub data: ArmorData,
+        /// The log, and when it is rotated.
+        pub path: Arc<str>,
+        pub max_bytes: u64,
+        pub max_body: usize,
+        pub size: usize,
     }
-    static TX: OnceLock<SyncSender<Cmd>> = OnceLock::new();
-    let tx = TX.get_or_init(|| {
-        let (tx, rx) = sync_channel::<Cmd>(1024);
-        let _ = std::thread::Builder::new()
-            .name("armor-profile-log".into())
-            .spawn(move || {
-                let mut open: Option<(String, std::io::BufWriter<std::fs::File>, u64)> = None;
-                while let Ok(Cmd::Line {
-                    path,
-                    max_bytes,
-                    line,
-                }) = rx.recv()
-                {
-                    let mut batch = vec![line];
-                    let mut batch_path = path;
-                    let mut batch_max = max_bytes;
-                    while let Ok(Cmd::Line {
-                        path,
-                        max_bytes,
-                        line,
-                    }) = rx.try_recv()
-                    {
-                        if path != batch_path {
-                            // Different path — flush current batch first.
-                            let _ = write_profiling_batch(
-                                &mut open,
-                                &batch_path,
-                                batch_max,
-                                &batch,
-                            );
-                            batch.clear();
-                            batch_path = path;
-                            batch_max = max_bytes;
-                        }
-                        batch.push(line);
-                    }
-                    let _ = write_profiling_batch(&mut open, &batch_path, batch_max, &batch);
+
+    /// Asked before a request does any work for a sample.
+    pub(super) fn room(size: usize) -> bool {
+        static BEHIND: AtomicBool = AtomicBool::new(false);
+        let room = WAITING.load(Relaxed) < QUEUE && WAITING_BYTES.load(Relaxed) + size <= QUEUE_BYTES;
+        if !room && !BEHIND.swap(true, Relaxed) {
+            tracing::warn!("API Armor profiling log cannot keep up with traffic: samples are dropped");
+        }
+        room
+    }
+
+    pub(super) fn send(sample: Sample) {
+        static TX: OnceLock<SyncSender<Sample>> = OnceLock::new();
+        let tx = TX.get_or_init(|| {
+            let (tx, rx) = sync_channel(QUEUE);
+            let writer = std::thread::Builder::new().name("armor-profile-log".into());
+            if let Err(e) = writer.spawn(move || write(rx)) {
+                warn_profiling_log_once(&format!("API Armor profiling log is off: {e}"));
+            }
+            tx
+        });
+        let size = sample.size;
+        WAITING.fetch_add(1, Relaxed);
+        WAITING_BYTES.fetch_add(size, Relaxed);
+        if tx.try_send(sample).is_err() {
+            taken(size);
+        }
+    }
+
+    fn taken(size: usize) {
+        WAITING.fetch_sub(1, Relaxed);
+        WAITING_BYTES.fetch_sub(size, Relaxed);
+    }
+
+    fn write(rx: Receiver<Sample>) {
+        let mut open = None;
+        while let Ok(first) = rx.recv() {
+            let mut batch = vec![first];
+            batch.extend(rx.try_iter().take(BATCH - 1));
+            for same_log in batch.chunk_by(|a, b| a.path == b.path) {
+                let lines: Vec<String> = same_log
+                    .iter()
+                    .filter_map(|sample| serde_json::to_string(&profiling_record(sample)).ok())
+                    .collect();
+                let (path, max_bytes) = (&same_log[0].path, same_log[0].max_bytes);
+                if let Err(e) = write_profiling_batch(&mut open, path, max_bytes, &lines) {
+                    warn_profiling_log_once(&format!("API Armor profiling log write failed ({path}): {e}"));
                 }
-                if let Some((_, mut w, _)) = open.take() {
-                    let _ = w.flush();
-                }
-            });
-        tx
-    });
-    let cmd = Cmd::Line {
-        path: path.to_string(),
-        max_bytes,
-        line: line.to_string(),
-    };
-    match tx.try_send(cmd) {
-        Ok(()) => Ok(()),
-        // Drop samples when the writer is saturated — profiling must not
-        // back-pressure request handling or race a second append path.
-        Err(TrySendError::Full(_)) => Ok(()),
-        Err(TrySendError::Disconnected(_)) => {
-            Err(std::io::Error::other("profiling log writer disconnected"))
+            }
+            batch.iter().for_each(|sample| taken(sample.size));
+            if batch.len() < BATCH {
+                std::thread::sleep(GATHER);
+            }
         }
     }
 }
@@ -1362,14 +1395,14 @@ mod tests {
     use xngin_rs::Value;
 
     fn make_req(headers: &[(&str, &str)]) -> Request {
-        let mut hdrs: HashMap<String, Vec<String>> = HashMap::new();
+        let mut hdrs: xngin_rs::Map<xngin_rs::Values> = xngin_rs::Map::new();
         hdrs.insert("content-type".into(), vec!["application/json".into()]);
         for (k, v) in headers {
-            hdrs.entry((*k).to_ascii_lowercase())
+            hdrs.entry(k.to_ascii_lowercase().into())
                 .or_default()
-                .push((*v).into());
+                .push(v.to_string().into());
         }
-        let mut fields = HashMap::new();
+        let mut fields = xngin_rs::Map::new();
         fields.insert("method".into(), Value::Str("POST".into()));
         fields.insert("uri".into(), Value::Str("/api/test".into()));
         Request {
@@ -2200,10 +2233,10 @@ mod tests {
         if content_type.is_none() {
             req.headers.remove("content-type");
         } else if let Some(ct) = content_type {
-            req.headers.insert("content-type".into(), vec![ct.into()]);
+            req.headers.insert("content-type".into(), vec![ct.to_string().into()]);
         }
-        req.fields.insert("method".into(), Value::Str(method.into()));
-        req.fields.insert("uri".into(), Value::Str(uri.into()));
+        req.fields.insert("method".into(), Value::Str(method.to_string().into()));
+        req.fields.insert("uri".into(), Value::Str(uri.to_string().into()));
         req.body = body.as_bytes().to_vec();
         req
     }
@@ -2272,7 +2305,7 @@ mod tests {
 
     #[test]
     fn backend_policy_matches_backend_id_and_none_does_not_allow() {
-        let mut fields = HashMap::new();
+        let mut fields = xngin_rs::Map::new();
         fields.insert("method".into(), Value::Str("GET".into()));
         fields.insert("uri".into(), Value::Str("/api/test".into()));
         fields.insert(
@@ -2283,7 +2316,7 @@ mod tests {
             msg: "http-request".into(),
             async_mode: false,
             fields,
-            headers: HashMap::new(),
+            headers: Default::default(),
             body: Vec::new(),
             full_body: true,
             body_truncated: false,
@@ -2448,7 +2481,7 @@ mod tests {
             signed_jwt(r#"{"sub":"user-1","iss":"evil","exp":9999999999}"#)
         );
         let mut req = req_with("GET", "/api/test", None, "");
-        req.headers.insert("authorization".into(), vec![header]);
+        req.headers.insert("authorization".into(), vec![header.into()]);
         let res = armor.analyze(&req, Some(1));
         assert!(!res.auth_valid);
         assert!(res.claims.is_empty());
@@ -2462,7 +2495,7 @@ mod tests {
             signed_jwt(r#"{"sub":"user-1","iss":"good-iss","exp":9999999999}"#)
         );
         let mut ok_req = req_with("GET", "/api/test", None, "");
-        ok_req.headers.insert("authorization".into(), vec![ok_header]);
+        ok_req.headers.insert("authorization".into(), vec![ok_header.into()]);
         let cfg = ApiArmorCfg {
             enabled: true,
             auth_policies: vec![policy],

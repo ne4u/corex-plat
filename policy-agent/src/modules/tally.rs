@@ -244,7 +244,7 @@ impl Tally {
         let mut open: Vec<_> = parts.iter_mut().map(|(.., part)| part).filter(|part| !known(part)).collect();
         if let (Some(v), false) = (valkey, open.is_empty()) {
             let (keys, args) = script_args(open.iter().map(|part| &**part));
-            let found: Option<Sizes> = v.ask(READ_BUDGET, script(), &keys, &args).await;
+            let found: Option<Sizes> = Box::pin(v.ask(READ_BUDGET, script(), &keys, &args)).await;
             for (part, found) in open.iter_mut().zip(found.unwrap_or_default()) {
                 part.level = learn(&self.sets, part, found, start);
             }

@@ -19,16 +19,19 @@
 //! any leaf touching an http.response.* field makes the whole rule run
 //! on `http-response` streams.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
+use std::net::IpAddr;
 
 use ipnet::IpNet;
 use regex::Regex;
 use serde_json::Value as Json;
-use xngin_rs::{Request, Value, Verdict};
+use xngin_rs::{Request, Text, Value, Verdict};
 
 use crate::config::{RuleAction, SecurityRuleCfg};
 use crate::modules::geoip::GeoIp;
 use crate::modules::lists::Lists;
+use crate::modules::risk::RiskField;
 
 /// Outcome of evaluating one rule's AST against a request.
 pub enum RuleHit {
@@ -52,7 +55,7 @@ pub struct RuleCtx<'a> {
     pub armor: Option<&'a crate::modules::armor::ArmorData>,
     /// populated between armor and rules (HAProxy order: geo → armor →
     /// risk → security rules).
-    pub risk: Option<&'a crate::modules::risk::RiskOutcome>,
+    pub risk: Option<&'a crate::modules::risk::RiskOutcome<'a>>,
     /// `table_http_req_cnt(beacon_trust_table) gt 0` — sliding TTL,
     /// computed by the page_protect stage before rules.
     pub beacon_trusted: bool,
@@ -69,35 +72,83 @@ pub struct RuleCtx<'a> {
 }
 
 /// Resolved field value — typed to match the Python evaluator's
-/// int/bool/string comparisons.
-#[derive(Debug, Clone)]
-enum Val {
-    S(String),
+/// int/bool/string comparisons. Text is borrowed from the request where it
+/// can be: most rules look at a field and do not match.
+#[derive(Debug, Clone, PartialEq)]
+enum Val<'r> {
+    S(Cow<'r, str>),
+    /// Reads as its text.
+    Ip(IpAddr),
     I(i64),
     B(bool),
 }
 
-impl Val {
+impl<'r> Val<'r> {
+    fn text(s: &'r (impl AsRef<str> + ?Sized)) -> Self {
+        Val::S(Cow::Borrowed(s.as_ref()))
+    }
+
     fn truthy(&self) -> bool {
         match self {
             Val::B(b) => *b,
             Val::S(s) => !s.is_empty(),
+            Val::Ip(_) => true,
             Val::I(i) => *i != 0,
         }
     }
-    fn as_str(&self) -> String {
+
+    fn as_str(&self) -> Cow<'_, str> {
         match self {
-            Val::S(s) => s.clone(),
-            Val::I(i) => i.to_string(),
-            Val::B(b) => b.to_string(),
+            Val::S(s) => Cow::Borrowed(s),
+            Val::Ip(ip) => Cow::Owned(ip.to_string()),
+            Val::I(i) => Cow::Owned(i.to_string()),
+            Val::B(b) => Cow::Borrowed(if *b { "true" } else { "false" }),
         }
     }
+
     fn as_int(&self) -> Option<i64> {
         match self {
             Val::I(i) => Some(*i),
             Val::S(s) => s.parse().ok(),
+            Val::Ip(_) => None,
             Val::B(b) => Some(*b as i64),
         }
+    }
+
+    fn as_ip(&self) -> Option<IpAddr> {
+        match self {
+            Val::Ip(ip) => Some(*ip),
+            Val::S(s) => s.parse().ok(),
+            Val::I(_) | Val::B(_) => None,
+        }
+    }
+}
+
+/// A field of an expression. Its name is looked up when the rules load, not
+/// for every request.
+#[derive(Clone)]
+struct Field {
+    /// What `read` goes by: the key of a bracket field, else the name.
+    arg: Box<str>,
+    read: Read,
+    /// Holds a list of words, as `principal.scopes` does.
+    list: bool,
+}
+
+type Read = for<'f, 'r> fn(&'f str, &'r Request, &'r RuleCtx<'r>, bool) -> Option<Val<'r>>;
+
+impl Field {
+    fn new(name: &str) -> Self {
+        // Bracket fields first: base["key"] — mirrors resolve_field_value.
+        let (arg, read) = match bracket(name) {
+            Some((base, key)) => bracket_reader(base, key),
+            None => (name.into(), reader(name)),
+        };
+        Field { arg, read, list: corex_identity::principal::is_list_field(name) }
+    }
+
+    fn read<'r>(&self, req: &'r Request, ctx: &'r RuleCtx<'r>, response: bool) -> Option<Val<'r>> {
+        (self.read)(&self.arg, req, ctx, response)
     }
 }
 
@@ -112,7 +163,18 @@ pub struct Rules {
 #[derive(Default)]
 struct RulePhaseSet {
     rules: Vec<CompiledSecurityRule>,
-    order: HashMap<Option<i64>, Vec<usize>>,
+    order: HashMap<Option<i64>, InScope>,
+}
+
+/// The rules of one listener.
+#[derive(Default)]
+struct InScope {
+    /// Where they are in [`RulePhaseSet::rules`], in order.
+    rules: Vec<usize>,
+    /// One of them reads `ip.beacon_trusted`.
+    beacon_trusted: bool,
+    /// One of them reads a `bot.*` field.
+    bot: bool,
 }
 
 struct CompiledSecurityRule {
@@ -132,26 +194,26 @@ enum CompiledAst {
 enum CompiledLeaf {
     Literal(bool),
     BoolField {
-        field: Box<str>,
+        field: Field,
         negated: bool,
     },
     Exists {
-        field: Box<str>,
+        field: Field,
         negated: bool,
     },
     Compare {
-        field: Box<str>,
+        field: Field,
         op: CompareOp,
         expected: CompareExpected,
         negated: bool,
     },
     InLiterals {
-        field: Box<str>,
+        field: Field,
         values: Vec<String>,
         negated: bool,
     },
     InList {
-        field: Box<str>,
+        field: Field,
         list_type: Box<str>,
         list_name: Box<str>,
         negated: bool,
@@ -234,7 +296,7 @@ impl RulePhaseSet {
         Self { rules, order }
     }
 
-    fn indices_for(rules: &[CompiledSecurityRule], listener: Option<i64>) -> Vec<usize> {
+    fn indices_for(rules: &[CompiledSecurityRule], listener: Option<i64>) -> InScope {
         let mut global = Vec::new();
         let mut scoped = Vec::new();
         for (i, r) in rules.iter().enumerate() {
@@ -247,18 +309,35 @@ impl RulePhaseSet {
                 scoped.push(i);
             }
         }
-        merge_priority_indices(rules, global, scoped)
+        let order = merge_priority_indices(rules, global, scoped);
+        let reads = |pred: &dyn Fn(&str) -> bool| {
+            order.iter().any(|i| ast_any_field(&rules[*i].cfg.expression_ast, pred))
+        };
+        InScope {
+            beacon_trusted: reads(&|f| f == "ip.beacon_trusted"),
+            bot: reads(&|f| f.starts_with("bot.")),
+            rules: order,
+        }
     }
 
-    fn indices(&self, listener: Option<i64>) -> &[usize] {
+    fn in_scope(&self, listener: Option<i64>) -> Option<&InScope> {
         // Listeners without scoped rules still receive the global order
         // (empty listener_ids). Falling back to None avoids skipping
         // global block/allow rules on unindexed listeners.
-        self.order
-            .get(&listener)
-            .or_else(|| self.order.get(&None))
-            .map(|v| v.as_slice())
-            .unwrap_or(&[])
+        self.order.get(&listener).or_else(|| self.order.get(&None))
+    }
+
+    /// The first rule that matches, and what it does.
+    fn evaluate(
+        &self,
+        listener: Option<i64>,
+        req: &Request,
+        ctx: &RuleCtx<'_>,
+        response: bool,
+    ) -> Option<(&SecurityRuleCfg, RuleHit)> {
+        let rules = self.in_scope(listener)?.rules.iter().map(|i| &self.rules[*i]);
+        let hit = rules.into_iter().find(|r| eval_compiled(&r.ast, req, ctx, response))?;
+        Some((&hit.cfg, hit_of(&hit.cfg)))
     }
 }
 
@@ -297,40 +376,20 @@ impl RuleEngine {
         req: &Request,
         ctx: &RuleCtx<'_>,
     ) -> Option<(&'a SecurityRuleCfg, RuleHit)> {
-        for &idx in compiled.request.indices(listener_id) {
-            let rule = &compiled.request.rules[idx];
-            if !eval_compiled(&rule.ast, req, ctx, false) {
-                continue;
-            }
-            return Some((&rule.cfg, hit_of(&rule.cfg)));
-        }
-        None
+        compiled.request.evaluate(listener_id, req, ctx, false)
     }
 
     /// Response-phase rules — evaluated on `http-response` streams.
     /// True when any enabled response-phase rule in scope references
     /// ``ip.beacon_trusted`` (avoids cold Valkey trust lookups otherwise).
-    pub fn response_rules_need_beacon_trusted(
-        rules: &[SecurityRuleCfg],
-        listener_id: Option<i64>,
-    ) -> bool {
-        rules.iter().any(|r| {
-            r.enabled
-                && in_scope(r, listener_id)
-                && ast_is_response(&r.expression_ast)
-                && ast_references_field(&r.expression_ast, "ip.beacon_trusted")
-        })
+    pub fn response_rules_need_beacon_trusted(compiled: &Rules, listener_id: Option<i64>) -> bool {
+        compiled.response.in_scope(listener_id).is_some_and(|s| s.beacon_trusted)
     }
 
     /// Response-phase rules that read `bot.*` — bot verification is
     /// re-read from the caches only when one is in scope.
-    pub fn response_rules_need_bot(rules: &[SecurityRuleCfg], listener_id: Option<i64>) -> bool {
-        rules.iter().any(|r| {
-            r.enabled
-                && in_scope(r, listener_id)
-                && ast_is_response(&r.expression_ast)
-                && ast_any_field(&r.expression_ast, &|f| f.starts_with("bot."))
-        })
+    pub fn response_rules_need_bot(compiled: &Rules, listener_id: Option<i64>) -> bool {
+        compiled.response.in_scope(listener_id).is_some_and(|s| s.bot)
     }
 
     pub fn evaluate_response_compiled<'a>(
@@ -339,14 +398,7 @@ impl RuleEngine {
         req: &Request,
         ctx: &RuleCtx<'_>,
     ) -> Option<(&'a SecurityRuleCfg, RuleHit)> {
-        for &idx in compiled.response.indices(listener_id) {
-            let rule = &compiled.response.rules[idx];
-            if !eval_compiled(&rule.ast, req, ctx, true) {
-                continue;
-            }
-            return Some((&rule.cfg, hit_of(&rule.cfg)));
-        }
-        None
+        compiled.response.evaluate(listener_id, req, ctx, true)
     }
 }
 
@@ -411,10 +463,6 @@ pub fn ast_is_response(ast: &Json) -> bool {
             .and_then(Json::as_str)
             .is_some_and(|f| f.starts_with("http.response.")),
     }
-}
-
-fn ast_references_field(ast: &Json, field: &str) -> bool {
-    ast_any_field(ast, &|f| f == field)
 }
 
 fn ast_any_field(ast: &Json, pred: &dyn Fn(&str) -> bool) -> bool {
@@ -544,14 +592,14 @@ fn compile_leaf(node: &Json) -> (CompiledLeaf, Vec<String>) {
         ),
         "bool_field" => (
             CompiledLeaf::BoolField {
-                field: field.into(),
+                field: Field::new(field),
                 negated,
             },
             Vec::new(),
         ),
         "exists" => (
             CompiledLeaf::Exists {
-                field: field.into(),
+                field: Field::new(field),
                 negated,
             },
             Vec::new(),
@@ -570,7 +618,7 @@ fn compile_leaf(node: &Json) -> (CompiledLeaf, Vec<String>) {
             }
             (
                 CompiledLeaf::Compare {
-                    field: field.into(),
+                    field: Field::new(field),
                     op,
                     expected,
                     negated,
@@ -595,7 +643,7 @@ fn compile_leaf(node: &Json) -> (CompiledLeaf, Vec<String>) {
                 .unwrap_or_default();
             (
                 CompiledLeaf::InLiterals {
-                    field: field.into(),
+                    field: Field::new(field),
                     values,
                     negated,
                 },
@@ -604,7 +652,7 @@ fn compile_leaf(node: &Json) -> (CompiledLeaf, Vec<String>) {
         }
         "in_list" => (
             CompiledLeaf::InList {
-                field: field.into(),
+                field: Field::new(field),
                 list_type: node
                     .get("list_type")
                     .and_then(Json::as_str)
@@ -759,12 +807,8 @@ fn eval_compiled(node: &CompiledAst, req: &Request, ctx: &RuleCtx<'_>, response:
 fn eval_compiled_leaf(leaf: &CompiledLeaf, req: &Request, ctx: &RuleCtx<'_>, response: bool) -> bool {
     match leaf {
         CompiledLeaf::Literal(v) => *v,
-        CompiledLeaf::BoolField { field, negated } => {
-            let result = resolve(field, req, ctx, response).is_some_and(|v| v.truthy());
-            result != *negated
-        }
-        CompiledLeaf::Exists { field, negated } => {
-            let result = resolve(field, req, ctx, response).is_some_and(|v| v.truthy());
+        CompiledLeaf::BoolField { field, negated } | CompiledLeaf::Exists { field, negated } => {
+            let result = field.read(req, ctx, response).is_some_and(|v| v.truthy());
             result != *negated
         }
         CompiledLeaf::Compare {
@@ -773,15 +817,10 @@ fn eval_compiled_leaf(leaf: &CompiledLeaf, req: &Request, ctx: &RuleCtx<'_>, res
             expected,
             negated,
         } => {
-            let actual = match resolve(field, req, ctx, response) {
-                Some(v) => v,
-                None => {
-                    return matches!(op, CompareOp::Ne | CompareOp::NotRegex) != *negated
-                }
+            let Some(actual) = field.read(req, ctx, response) else {
+                return matches!(op, CompareOp::Ne | CompareOp::NotRegex) != *negated;
             };
-            if let (CompareOp::Contains, CompareExpected::Str(e), true) =
-                (op, expected, corex_identity::principal::is_list_field(field))
-            {
+            if let (CompareOp::Contains, CompareExpected::Str(e), true) = (op, expected, field.list) {
                 return actual.as_str().split_whitespace().any(|t| t == e) != *negated;
             }
             let result = compare_compiled(&actual, *op, expected);
@@ -795,14 +834,14 @@ fn eval_compiled_leaf(leaf: &CompiledLeaf, req: &Request, ctx: &RuleCtx<'_>, res
             values,
             negated,
         } => {
-            let actual = match resolve(field, req, ctx, response) {
-                Some(v) => v.as_str(),
-                None => return *negated,
+            let Some(actual) = field.read(req, ctx, response) else {
+                return *negated;
             };
-            let hit = if corex_identity::principal::is_list_field(field) {
+            let actual = actual.as_str();
+            let hit = if field.list {
                 actual.split_whitespace().any(|t| values.iter().any(|v| v == t))
             } else {
-                values.contains(&actual)
+                values.iter().any(|v| **v == *actual)
             };
             hit != *negated
         }
@@ -812,9 +851,8 @@ fn eval_compiled_leaf(leaf: &CompiledLeaf, req: &Request, ctx: &RuleCtx<'_>, res
             list_name,
             negated,
         } => {
-            let actual = match resolve(field, req, ctx, response) {
-                Some(v) => v,
-                None => return *negated,
+            let Some(actual) = field.read(req, ctx, response) else {
+                return *negated;
             };
             let hit = in_list(list_type, list_name, &actual, req, ctx);
             hit != *negated
@@ -839,12 +877,14 @@ fn compare_compiled(actual: &Val, op: CompareOp, expected: &CompareExpected) -> 
         (CompareOp::Contains, CompareExpected::Str(e)) => Some(actual.as_str().contains(e)),
         (CompareOp::StartsWith, CompareExpected::Str(e)) => Some(actual.as_str().starts_with(e)),
         (CompareOp::EndsWith, CompareExpected::Str(e)) => Some(actual.as_str().ends_with(e)),
-        (CompareOp::InNet, CompareExpected::IpNet(net)) => {
-            let ip: std::net::IpAddr = actual.as_str().parse().ok()?;
-            Some(net.contains(&ip))
-        }
+        (CompareOp::InNet, CompareExpected::IpNet(net)) => Some(net.contains(&actual.as_ip()?)),
         _ => None,
     }
+}
+
+#[cfg(test)]
+fn resolve<'r>(field: &str, req: &'r Request, ctx: &'r RuleCtx<'r>, response: bool) -> Option<Val<'r>> {
+    Field::new(field).read(req, ctx, response)
 }
 
 #[cfg(test)]
@@ -921,7 +961,7 @@ fn eval_leaf(node: &Json, req: &Request, ctx: &RuleCtx<'_>, response: bool) -> b
 
         "in_literals" => {
             let actual = match resolve(field, req, ctx, response) {
-                Some(v) => v.as_str(),
+                Some(v) => v.as_str().into_owned(),
                 None => return neg,
             };
             let list = corex_identity::principal::is_list_field(field);
@@ -1046,14 +1086,12 @@ fn compare(actual: &Val, op: &str, expected: &Json) -> Option<bool> {
 }
 
 fn in_list(list_type: &str, list_name: &str, actual: &Val, req: &Request, ctx: &RuleCtx<'_>) -> bool {
+    if let "network" | "ip" = list_type {
+        let ip = actual.as_ip().or_else(|| req.get_ip("src-ip"));
+        return ip.is_some_and(|ip| ctx.lists.ip_in(list_name, &ip));
+    }
     let s = actual.as_str();
     match list_type {
-        "network" | "ip" => match s.parse::<std::net::IpAddr>() {
-            Ok(ip) => ctx.lists.ip_in(list_name, &ip),
-            Err(_) => req
-                .get_ip("src-ip")
-                .is_some_and(|ip| ctx.lists.ip_in(list_name, &ip)),
-        },
         "asn" => s
             .trim_start_matches("AS")
             .parse::<u32>()
@@ -1074,286 +1112,278 @@ fn in_list(list_type: &str, list_name: &str, actual: &Val, req: &Request, ctx: &
 // expressed over NOTIFY fields + agent-side lookups.
 // ------------------------------------------------------------------
 
-fn resolve(field: &str, req: &Request, ctx: &RuleCtx<'_>, response: bool) -> Option<Val> {
-    // Bracket fields first: base["key"] — mirrors resolve_field_value.
-    if let Some((base, key)) = bracket(field) {
-        return match base {
-            "http.request.headers" => req_header_last(req, key, response).map(Val::S),
-            "http.request.cookies" => cookie(req, key, response).map(Val::S),
-            "http.request.uri.query" => query_param(req, key).map(Val::S),
-            "http.response.headers" if response => {
-                crate::modules::response_header(req, &key.to_ascii_lowercase())
-                    .map(|v| Val::S(v.into_owned()))
-            }
-            // API Armor JWT claims — auth.claim_sub/iss/aud var parity.
-            "auth.claim" => ctx.armor.and_then(|a| {
-                a.claims.get(key).map(|v| {
-                    Val::S(v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()))
-                })
-            }),
-            _ => None,
-        };
-    }
-
-    match field {
-        "http.request.method" => req.get("method").map(|s| Val::S(s.into())),
-        "http.request.uri.path" => uri_path(req).map(Val::S),
-        "http.request.uri" => req.get("uri").map(|s| Val::S(s.into())),
-        "http.request.full_uri" => Some(Val::S(format!(
-            "{}://{}{}",
-            req.get("scheme").unwrap_or("http"),
-            req.get("host").unwrap_or(""),
-            req.get("uri").unwrap_or("/")
-        ))),
-        "http.request.uri.query" => uri_query(req).map(Val::S),
-        "http.host" => req.get("host").map(|s| Val::S(s.into())),
-        "http.request.user_agent" => req_header_last(req, "user-agent", response).map(Val::S),
-        "http.request.referer" => req_header_last(req, "referer", response).map(Val::S),
-        "http.request.version" => req.get("http-version").map(|s| Val::S(s.into())),
-        "http.request.version_numeric" => req.get("http-version").map(|v| {
-            let mut it = v.split('.');
-            let maj: i64 = it.next().and_then(|m| m.parse().ok()).unwrap_or(1);
-            Val::I(maj * 10 + it.next().and_then(|m| m.parse().ok()).unwrap_or(0))
+fn bracket_reader(base: &str, key: &str) -> (Box<str>, Read) {
+    // Header names are lower-case on the wire.
+    let lower = || key.to_ascii_lowercase().into();
+    match base {
+        "http.request.headers" => (lower(), |key, req, _, response| {
+            req_header_last(req, key, response).map(Val::text)
         }),
+        "http.request.cookies" => (key.into(), |key, req, _, response| {
+            cookie(req, key, response).map(Val::text)
+        }),
+        "http.request.uri.query" => (key.into(), |key, req, _, _| {
+            query_param(req, key).map(|v| Val::S(v.into()))
+        }),
+        "http.response.headers" => (lower(), |key, req, _, response| {
+            response.then(|| crate::modules::response_header(req, key))?.map(Val::S)
+        }),
+        // API Armor JWT claims — auth.claim_sub/iss/aud var parity.
+        "auth.claim" => (key.into(), |key, _, ctx, _| claim(ctx, key)),
+        _ => (key.into(), |_, _, _, _| None),
+    }
+}
+
+/// How to read a field that has no key.
+fn reader(field: &str) -> Read {
+    match field {
+        "http.request.method" => |_, req, _, _| req.get("method").map(Val::text),
+        "http.request.uri.path" => |_, req, _, _| uri_path(req).map(Val::text),
+        "http.request.uri" => |_, req, _, _| req.get("uri").map(Val::text),
+        "http.request.full_uri" => |_, req, _, _| {
+            Some(Val::S(Cow::Owned(format!(
+                "{}://{}{}",
+                req.get("scheme").unwrap_or("http"),
+                req.get("host").unwrap_or(""),
+                req.get("uri").unwrap_or("/")
+            ))))
+        },
+        "http.request.uri.query" => |_, req, _, _| uri_query(req).map(Val::text),
+        "http.host" => |_, req, _, _| req.get("host").map(Val::text),
+        "http.request.user_agent" => |_, req, _, response| {
+            req_header_last(req, "user-agent", response).map(Val::text)
+        },
+        "http.request.referer" => |_, req, _, response| {
+            req_header_last(req, "referer", response).map(Val::text)
+        },
+        "http.request.version" => |_, req, _, _| req.get("http-version").map(Val::text),
+        "http.request.version_numeric" => |_, req, _, _| {
+            let mut it = req.get("http-version")?.split('.');
+            let maj: i64 = it.next().and_then(|m| m.parse().ok()).unwrap_or(1);
+            Some(Val::I(maj * 10 + it.next().and_then(|m| m.parse().ok()).unwrap_or(0)))
+        },
 
         // TLS
-        "http.request.tls" => Some(Val::B(tls_on(req))),
-        "http.request.scheme" => req.get("scheme").map(|s| Val::S(s.into())),
-        "http.request.tls.cipher" => var_of(req, "ssl_cipher").map(|s| Val::S(s.into())),
-        "http.request.tls.version" => req.get("tls-version").map(|s| Val::S(s.into())),
-        "http.request.alpn" => req.get("alpn").map(|s| Val::S(s.into())),
-        "http.request.ja4" => req.get("ja4").map(|s| Val::S(s.into())),
-        "http.request.ja4t" => req.get("ja4t").map(|s| Val::S(s.into())),
-        "http.request.ja4h" => req.get("ja4h").map(|s| Val::S(s.into())),
-        "http.request.h2fp" => req.get("h2-fp").map(|s| Val::S(s.into())),
-        "http.request.h3fp" => req.get("h3-fp").map(|s| Val::S(s.into())),
+        "http.request.tls" => |_, req, _, _| Some(Val::B(tls_on(req))),
+        "http.request.scheme" => |_, req, _, _| req.get("scheme").map(Val::text),
+        "http.request.tls.cipher" => |_, req, _, _| var_of(req, "ssl_cipher").map(Val::text),
+        "http.request.tls.version" => |_, req, _, _| req.get("tls-version").map(Val::text),
+        "http.request.alpn" => |_, req, _, _| req.get("alpn").map(Val::text),
+        "http.request.ja4" => |_, req, _, _| req.get("ja4").map(Val::text),
+        "http.request.ja4t" => |_, req, _, _| req.get("ja4t").map(Val::text),
+        "http.request.ja4h" => |_, req, _, _| req.get("ja4h").map(Val::text),
+        "http.request.h2fp" => |_, req, _, _| req.get("h2-fp").map(Val::text),
+        "http.request.h3fp" => |_, req, _, _| req.get("h3-fp").map(Val::text),
 
         // Connection metadata derivable without the risk module
-        "http.request.hour" => Some(Val::I(
-            chrono_free_hour(),
-        )),
-        "http.request.uri_length" => req.get("uri").map(|u| Val::I(u.len() as i64)),
-        "http.request.user_agent_length" => {
+        "http.request.hour" => |_, _, _, _| Some(Val::I(chrono_free_hour())),
+        "http.request.uri_length" => |_, req, _, _| req.get("uri").map(|u| Val::I(u.len() as i64)),
+        "http.request.user_agent_length" => |_, req, _, response| {
             req_header_last(req, "user-agent", response).map(|s| Val::I(s.len() as i64))
-        }
+        },
         // risk_capture parity: param_keys is one initial char per param
         // ("nil" sentinel → 0); no fingerprint → 0, not a query recount.
-        "http.request.param_count" => Some(Val::I(
-            ctx.armor
-                .map(|a| {
-                    let s = a.fp.param_keys.as_str();
-                    if s == "nil" { 0 } else { s.len() as i64 }
-                })
-                .unwrap_or(0),
-        )),
+        "http.request.param_count" => |_, _, ctx, _| {
+            Some(Val::I(match ctx.armor.map(|a| a.fp.param_keys()) {
+                None | Some("nil") => 0,
+                Some(keys) => keys.len() as i64,
+            }))
+        },
         // risk_capture chain: h2→1; conn close→0; conn keep-alive→1;
         // HTTP/1.1→1; else 0.
-        "http.request.keep_alive" => {
+        "http.request.keep_alive" => |_, req, _, _| {
             let ver = req.get("http-version").unwrap_or("1.1");
-            let conn = header_last(req, "connection")
-                .unwrap_or_default()
-                .to_lowercase();
+            let conn = lowercase(header_last(req, "connection").unwrap_or_default());
             Some(Val::B(
                 ver.contains('2')
                     || (!conn.contains("close")
                         && (conn.contains("keep-alive") || ver == "1.1")),
             ))
-        }
-        "http.request.geo_lang_mismatch" => geo_lang_mismatch(req, ctx).map(Val::B),
+        },
+        "http.request.geo_lang_mismatch" => |_, req, ctx, _| geo_lang_mismatch(req, ctx).map(Val::B),
         // risk_capture: geoip tz → approx UTC offset → client-local hour
         // outside 6..=23 → '1'; unknown tz → '0'.
-        "http.request.geoip.timezone_mismatch" => Some(Val::B({
+        "http.request.geoip.timezone_mismatch" => |_, req, ctx, _| {
             let tz = src_ip(req).and_then(|ip| ctx.geoip.time_zone(&ip));
-            match tz.as_deref().and_then(tz_offset) {
+            Some(Val::B(match tz.as_deref().and_then(tz_offset) {
                 Some(off) => {
                     let client_hour = ((chrono_free_hour() + off as i64) % 24 + 24) % 24;
                     !(6..=23).contains(&client_hour)
                 }
                 None => false,
-            }
-        })),
+            }))
+        },
 
         // IP / GeoIP — agent-side MMDB lookups (geoip2 module parity)
-        "ip.src" => src_ip(req).map(|ip| Val::S(ip.to_string())),
-        "ip.geoip.country" => src_ip(req).and_then(|ip| ctx.geoip.country_code(&ip)).map(Val::S),
-        "ip.geoip.asnum" => src_ip(req)
-            .and_then(|ip| ctx.geoip.asn_number(&ip))
-            .map(|n| Val::S(n.to_string())),
-        "ip.geoip.continent" => src_ip(req).and_then(|ip| ctx.geoip.continent_code(&ip)).map(Val::S),
-        "ip.geoip.city" => src_ip(req).and_then(|ip| ctx.geoip.city_name(&ip)).map(Val::S),
-        "ip.geoip.region" => src_ip(req).and_then(|ip| ctx.geoip.region_code(&ip)).map(Val::S),
-        "ip.geoip.postal_code" => src_ip(req).and_then(|ip| ctx.geoip.postal_code(&ip)).map(Val::S),
-        "ip.geoip.timezone" => src_ip(req).and_then(|ip| ctx.geoip.time_zone(&ip)).map(Val::S),
-        "ip.geoip.latitude" => src_ip(req).and_then(|ip| ctx.geoip.latitude(&ip)).map(Val::S),
-        "ip.geoip.longitude" => src_ip(req).and_then(|ip| ctx.geoip.longitude(&ip)).map(Val::S),
+        "ip.src" => |_, req, _, _| src_ip(req).map(Val::Ip),
+        "ip.geoip.country" => |_, req, ctx, _| geo(ctx.geoip.country_code(&src_ip(req)?)),
+        "ip.geoip.asnum" => |_, req, ctx, _| {
+            geo(ctx.geoip.asn_number(&src_ip(req)?).map(|n| n.to_string()))
+        },
+        "ip.geoip.continent" => |_, req, ctx, _| geo(ctx.geoip.continent_code(&src_ip(req)?)),
+        "ip.geoip.city" => |_, req, ctx, _| geo(ctx.geoip.city_name(&src_ip(req)?)),
+        "ip.geoip.region" => |_, req, ctx, _| geo(ctx.geoip.region_code(&src_ip(req)?)),
+        "ip.geoip.postal_code" => |_, req, ctx, _| geo(ctx.geoip.postal_code(&src_ip(req)?)),
+        "ip.geoip.timezone" => |_, req, ctx, _| geo(ctx.geoip.time_zone(&src_ip(req)?)),
+        "ip.geoip.latitude" => |_, req, ctx, _| geo(ctx.geoip.latitude(&src_ip(req)?)),
+        "ip.geoip.longitude" => |_, req, ctx, _| geo(ctx.geoip.longitude(&src_ip(req)?)),
         // Page Protect beacon table — the ACL was always emitted so
         // risk rules referencing it match (false) rather than missing.
-        "ip.beacon_trusted" => Some(Val::B(ctx.beacon_trusted)),
-        "crowdsec.matched" => Some(Val::B(ctx.crowdsec.map(|c| c.matched).unwrap_or(false))),
-        "crowdsec.decision" => Some(Val::S(
-            ctx.crowdsec
-                .map(|c| c.decision.clone())
-                .unwrap_or_default(),
-        )),
-        "crowdsec.scenario" => Some(Val::S(
-            ctx.crowdsec
-                .map(|c| c.scenario.clone())
-                .unwrap_or_default(),
-        )),
-        "crowdsec.origin" => Some(Val::S(
-            ctx.crowdsec
-                .map(|c| c.origin.clone())
-                .unwrap_or_default(),
-        )),
-        "crowdsec.score" => Some(Val::I(ctx.crowdsec.map(|c| c.score).unwrap_or(0))),
-        "crowdsec.score_source" => Some(Val::S(
-            ctx.crowdsec
-                .map(|c| c.score_source.clone())
-                .unwrap_or_else(|| "none".into()),
-        )),
-        "bola.flagged" => Some(Val::B(ctx.logic.flagged)),
-        "bola.distinct_objects" => Some(Val::I(ctx.logic.distinct_objects as i64)),
-        "sequence.violated" => Some(Val::B(ctx.logic.out_of_order)),
-        "bot.matched" => Some(Val::B(ctx.bot.is_some())),
-        "bot.verified" => Some(Val::B(ctx.bot.is_some_and(|b| b.verified()))),
-        "bot.verification_pending" => Some(Val::B(ctx.bot.is_some_and(|b| b.pending))),
-        "bot.slug" => Some(Val::S(ctx.bot.map(|b| b.slug.clone()).unwrap_or_default())),
-        "bot.name" => Some(Val::S(ctx.bot.map(|b| b.name.clone()).unwrap_or_default())),
-        "bot.category" => Some(Val::S(
-            ctx.bot.map(|b| b.category.clone()).unwrap_or_default(),
-        )),
-        "bot.key_id" => Some(Val::S(
-            ctx.bot.and_then(|b| b.key_id.clone()).unwrap_or_default(),
-        )),
-        "bot.verification_method" => Some(Val::S(
-            ctx.bot.map(|b| b.method_str().to_string()).unwrap_or_default(),
-        )),
+        "ip.beacon_trusted" => |_, _, ctx, _| Some(Val::B(ctx.beacon_trusted)),
+        "crowdsec.matched" => |_, _, ctx, _| Some(Val::B(ctx.crowdsec.is_some_and(|c| c.matched()))),
+        "crowdsec.decision" => |_, _, ctx, _| {
+            Some(Val::text(ctx.crowdsec.map(|c| c.decision()).unwrap_or_default()))
+        },
+        "crowdsec.scenario" => |_, _, ctx, _| {
+            Some(Val::text(ctx.crowdsec.map(|c| c.scenario()).unwrap_or_default()))
+        },
+        "crowdsec.origin" => |_, _, ctx, _| {
+            Some(Val::text(ctx.crowdsec.map(|c| c.origin()).unwrap_or_default()))
+        },
+        "crowdsec.score" => |_, _, ctx, _| Some(Val::I(ctx.crowdsec.map(|c| c.score).unwrap_or(0))),
+        "crowdsec.score_source" => |_, _, ctx, _| {
+            Some(Val::text(ctx.crowdsec.map_or("none", |c| c.score_source)))
+        },
+        "bola.flagged" => |_, _, ctx, _| Some(Val::B(ctx.logic.flagged)),
+        "bola.distinct_objects" => |_, _, ctx, _| Some(Val::I(ctx.logic.distinct_objects as i64)),
+        "sequence.violated" => |_, _, ctx, _| Some(Val::B(ctx.logic.out_of_order)),
+        "bot.matched" => |_, _, ctx, _| Some(Val::B(ctx.bot.is_some())),
+        "bot.verified" => |_, _, ctx, _| Some(Val::B(ctx.bot.is_some_and(|b| b.verified()))),
+        "bot.verification_pending" => |_, _, ctx, _| Some(Val::B(ctx.bot.is_some_and(|b| b.pending))),
+        "bot.slug" => |_, _, ctx, _| Some(Val::text(ctx.bot.map_or("", |b| &b.slug))),
+        "bot.name" => |_, _, ctx, _| Some(Val::text(ctx.bot.map_or("", |b| &b.name))),
+        "bot.category" => |_, _, ctx, _| Some(Val::text(ctx.bot.map_or("", |b| &b.category))),
+        "bot.key_id" => |_, _, ctx, _| {
+            Some(Val::text(ctx.bot.and_then(|b| b.key_id.as_deref()).unwrap_or_default()))
+        },
+        "bot.verification_method" => |_, _, ctx, _| {
+            Some(Val::text(ctx.bot.map(|b| b.method_str()).unwrap_or_default()))
+        },
 
         _ if field.starts_with("principal.")
             || field.starts_with("target.")
             || field.starts_with("budget.") =>
         {
-            let v = ctx.gov?.get(field)?;
             if crate::modules::governance::integer_field(field) {
-                v.parse().ok().map(Val::I)
+                |field, _, ctx, _| ctx.gov?.get(field)?.parse().ok().map(Val::I)
             } else {
-                Some(Val::S(v.to_string()))
+                |field, _, ctx, _| ctx.gov?.get(field).map(Val::text)
             }
         }
 
         // risk.<slug>.<what> + default aliases — populated by the risk
         // stage between armor and rules (missing → unset-var semantics).
-        _ if field.starts_with("risk.") => ctx.risk.and_then(|r| {
-            let rest = &field[5..];
+        _ if field.starts_with("risk.") => |field, _, ctx, _| {
+            let rest = &field["risk.".len()..];
             let (slug, what) = rest.rsplit_once('.').unwrap_or(("default", rest));
-            let v = r.field(slug, what);
-            if v.is_empty() && what == "rules_hit" {
-                // empty string is a meaningful value (no hits) but the
-                // field WAS set — return S("") so `!= ""` comparisons
-                // behave like the populated var did.
-                Some(Val::S(v))
-            } else if v.is_empty() {
-                None
-            } else {
-                Some(v.parse::<i64>().map(Val::I).unwrap_or(Val::S(v)))
+            match ctx.risk?.field(slug, what)? {
+                RiskField::Number(n) => Some(Val::I(n)),
+                // An empty string is a meaningful value (no hits), so
+                // `!= ""` comparisons behave like the populated var did.
+                RiskField::Names(v) => Some(v.parse().map(Val::I).unwrap_or(Val::text(v))),
             }
-        }),
+        },
 
         // req_fp fingerprint subfields (req_fp_capture parity) — read
-        // the precomputed fingerprint on ctx.armor. `cipher_count` /
-        // `ext_count` decode from the JA4_a block (t13d1516h2 → 15/16).
-        "http.request.fingerprint.content_type" => fp_field(ctx, |a| a.fp.ctype.clone()).map(Val::S),
-        "http.request.fingerprint.param_keys" => fp_field(ctx, |a| a.fp.param_keys.clone()).map(Val::S),
-        "http.request.fingerprint.param_types" => fp_field(ctx, |a| a.fp.param_types.clone()).map(Val::S),
-        "http.request.fingerprint.param_lens" => fp_field(ctx, |a| a.fp.param_lens.clone()).map(Val::S),
-        "http.request.fingerprint.path_depth" => {
-            fp_field(ctx, |a| a.fp.path_depth.clone()).map(|s| Val::I(s.parse().unwrap_or(0)))
-        }
-        "http.request.fingerprint.header_count" => {
-            fp_field(ctx, |a| a.fp.hdr_count.clone()).map(|s| Val::I(s.parse().unwrap_or(0)))
-        }
-        "http.request.fingerprint.header_list" => fp_field(ctx, |a| a.fp.hdr_list.clone()).map(Val::S),
-        "http.request.fingerprint.auth_type" => fp_field(ctx, |a| a.fp.auth_type.clone()).map(Val::S),
-        "http.request.fingerprint.body_depth" => {
-            ctx.armor.map(|a| Val::I(a.fp.body_depth as i64))
-        }
-        "http.request.fingerprint.cipher_count" => {
-            ja4_counts(req).map(|(c, _)| Val::I(c))
-        }
-        "http.request.fingerprint.ext_count" => ja4_counts(req).map(|(_, e)| Val::I(e)),
-        "http.request.fingerprint" => {
-            fp_field(ctx, |a| a.fp.partial.clone()).map(Val::S)
-        }
+        // the precomputed fingerprint on ctx.armor, there whenever a
+        // fingerprint exists (fp_only mode included; req_fp was an
+        // independent module), unlike gql/auth fields that only exist when
+        // api_armor actually ran. `cipher_count` / `ext_count` decode from
+        // the JA4_a block (t13d1516h2 → 15/16).
+        "http.request.fingerprint.content_type" => |_, _, ctx, _| Some(Val::text(ctx.armor?.fp.ctype())),
+        "http.request.fingerprint.param_keys" => |_, _, ctx, _| Some(Val::text(ctx.armor?.fp.param_keys())),
+        "http.request.fingerprint.param_types" => |_, _, ctx, _| Some(Val::text(ctx.armor?.fp.param_types())),
+        "http.request.fingerprint.param_lens" => |_, _, ctx, _| Some(Val::text(ctx.armor?.fp.param_lens())),
+        "http.request.fingerprint.path_depth" => |_, _, ctx, _| {
+            Some(Val::I(ctx.armor?.fp.path_depth().parse().unwrap_or(0)))
+        },
+        "http.request.fingerprint.header_count" => |_, _, ctx, _| {
+            Some(Val::I(ctx.armor?.fp.hdr_count().parse().unwrap_or(0)))
+        },
+        "http.request.fingerprint.header_list" => |_, _, ctx, _| Some(Val::text(ctx.armor?.fp.hdr_list())),
+        "http.request.fingerprint.auth_type" => |_, _, ctx, _| Some(Val::text(ctx.armor?.fp.auth_type())),
+        "http.request.fingerprint.body_depth" => |_, _, ctx, _| Some(Val::I(ctx.armor?.fp.body_depth as i64)),
+        "http.request.fingerprint.cipher_count" => |_, req, _, _| ja4_counts(req).map(|(c, _)| Val::I(c)),
+        "http.request.fingerprint.ext_count" => |_, req, _, _| ja4_counts(req).map(|(_, e)| Val::I(e)),
+        "http.request.fingerprint" => |_, _, ctx, _| Some(Val::text(ctx.armor?.fp.partial())),
 
         // GraphQL (api_body_parse parity — non-graphql traffic reports
         // empty+valid so `graphql.valid = false` doesn't match it).
-        "graphql.operation" => armor_field(ctx, |a| {
-            a.gql.as_ref().map(|g| g.operation.clone()).unwrap_or_default()
-        }).map(Val::S),
-        "graphql.depth" => armor_field(ctx, |a| a.gql.as_ref().map(|g| g.depth).unwrap_or(0).to_string())
-            .map(|s| Val::I(s.parse().unwrap_or(0))),
-        "graphql.complexity" => armor_field(ctx, |a| a.gql.as_ref().map(|g| g.complexity).unwrap_or(0).to_string())
-            .map(|s| Val::I(s.parse().unwrap_or(0))),
-        "graphql.field_count" => armor_field(ctx, |a| a.gql.as_ref().map(|g| g.field_count).unwrap_or(0).to_string())
-            .map(|s| Val::I(s.parse().unwrap_or(0))),
-        "graphql.alias_count" => armor_field(ctx, |a| a.gql.as_ref().map(|g| g.alias_count).unwrap_or(0).to_string())
-            .map(|s| Val::I(s.parse().unwrap_or(0))),
-        "graphql.fragment_count" => armor_field(ctx, |a| a.gql.as_ref().map(|g| g.fragment_count).unwrap_or(0).to_string())
-            .map(|s| Val::I(s.parse().unwrap_or(0))),
-        "graphql.query_hash" => armor_field(ctx, |a| {
-            a.gql.as_ref().map(|g| g.query_hash.clone()).unwrap_or_default()
-        }).map(Val::S),
-        "graphql.valid" => armor_field(ctx, |a| {
-            a.gql.as_ref().is_none_or(|g| g.valid).to_string()
-        }).map(|s| Val::B(s == "true")),
+        "graphql.operation" => |_, _, ctx, _| {
+            Some(Val::text(armored(ctx)?.gql.as_ref().map_or("", |g| &g.operation)))
+        },
+        "graphql.depth" => |_, _, ctx, _| {
+            Some(Val::I(armored(ctx)?.gql.as_ref().map_or(0, |g| g.depth as i64)))
+        },
+        "graphql.complexity" => |_, _, ctx, _| {
+            Some(Val::I(armored(ctx)?.gql.as_ref().map_or(0, |g| g.complexity as i64)))
+        },
+        "graphql.field_count" => |_, _, ctx, _| {
+            Some(Val::I(armored(ctx)?.gql.as_ref().map_or(0, |g| g.field_count as i64)))
+        },
+        "graphql.alias_count" => |_, _, ctx, _| {
+            Some(Val::I(armored(ctx)?.gql.as_ref().map_or(0, |g| g.alias_count as i64)))
+        },
+        "graphql.fragment_count" => |_, _, ctx, _| {
+            Some(Val::I(armored(ctx)?.gql.as_ref().map_or(0, |g| g.fragment_count as i64)))
+        },
+        "graphql.query_hash" => |_, _, ctx, _| {
+            Some(Val::text(armored(ctx)?.gql.as_ref().map_or("", |g| &g.query_hash)))
+        },
+        "graphql.valid" => |_, _, ctx, _| {
+            Some(Val::B(armored(ctx)?.gql.as_ref().is_none_or(|g| g.valid)))
+        },
 
         // Schema + auth + profile (api_schema_valid/auth_* var parity —
         // defaults are TRUE; only a checked failure flips them).
-        "api.schema_valid" => armor_field(ctx, |a| a.schema_valid.to_string())
-            .map(|s| Val::B(s == "true")),
-        "api.schema_errors" => armor_field(ctx, |a| a.schema_errors.clone()).map(Val::S),
-        "api.profile_anomaly" => armor_field(ctx, |a| a.profile_anomaly.to_string())
-            .map(|s| Val::B(s == "true")),
-        "auth.valid" => armor_field(ctx, |a| a.auth_valid.to_string())
-            .map(|s| Val::B(s == "true")),
-        "auth.type" => armor_field(ctx, |a| a.auth_kind.clone()).map(Val::S),
-        "auth.error" => armor_field(ctx, |a| a.auth_error.clone()).map(Val::S),
-        "auth.claim.sub" | "auth.claim.iss" | "auth.claim.aud" => ctx.armor.and_then(|a| {
-            let key = field.rsplit('.').next()?;
-            a.claims.get(key).map(|v| {
-                Val::S(v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()))
-            })
-        }),
+        "api.schema_valid" => |_, _, ctx, _| Some(Val::B(armored(ctx)?.schema_valid)),
+        "api.schema_errors" => |_, _, ctx, _| Some(Val::text(&armored(ctx)?.schema_errors)),
+        "api.profile_anomaly" => |_, _, ctx, _| Some(Val::B(armored(ctx)?.profile_anomaly)),
+        "auth.valid" => |_, _, ctx, _| Some(Val::B(armored(ctx)?.auth_valid)),
+        "auth.type" => |_, _, ctx, _| Some(Val::text(&armored(ctx)?.auth_kind)),
+        "auth.error" => |_, _, ctx, _| Some(Val::text(&armored(ctx)?.auth_error)),
+        "auth.claim.sub" => |_, _, ctx, _| claim(ctx, "sub"),
+        "auth.claim.iss" => |_, _, ctx, _| claim(ctx, "iss"),
+        "auth.claim.aud" => |_, _, ctx, _| claim(ctx, "aud"),
 
         // Response-phase fields
-        "http.response.status_code" if response => crate::modules::request_u64(req, "status")
-            .and_then(|s| i64::try_from(s).ok())
-            .map(Val::I),
+        "http.response.status_code" => |_, req, _, response| {
+            let status = response.then(|| crate::modules::request_u64(req, "status"))??;
+            i64::try_from(status).ok().map(Val::I)
+        },
 
         // risk.* — computed by the risk module (Phase 2 tail); rules
         // referencing it get missing-field semantics until then.
-        _ => None,
+        _ => |_, _, _, _| None,
     }
 }
 
-/// Armor-field accessor — only populated when api_armor actually ran
-/// on this request (`armored` flag), so non-armored traffic reports
-/// missing like the old var-unset semantics.
-fn armor_field(
-    ctx: &RuleCtx<'_>,
-    f: impl FnOnce(&crate::modules::armor::ArmorData) -> String,
-) -> Option<String> {
-    ctx.armor.filter(|a| a.armored).map(f)
+/// The API Armor results — only there when api_armor actually ran on this
+/// request (`armored` flag), so non-armored traffic reports missing like
+/// the old var-unset semantics.
+fn armored<'r>(ctx: &'r RuleCtx<'r>) -> Option<&'r crate::modules::armor::ArmorData> {
+    ctx.armor.filter(|a| a.armored)
 }
 
-/// Fingerprint subfields — populated whenever a fingerprint exists
-/// (fp_only mode included; req_fp was an independent module), unlike
-/// gql/auth fields that only exist when api_armor actually ran.
-fn fp_field(
-    ctx: &RuleCtx<'_>,
-    f: impl FnOnce(&crate::modules::armor::ArmorData) -> String,
-) -> Option<String> {
-    ctx.armor.map(f)
+fn claim<'r>(ctx: &'r RuleCtx<'r>, key: &str) -> Option<Val<'r>> {
+    let v = ctx.armor?.claims.get(key)?;
+    Some(match v.as_str() {
+        Some(s) => Val::text(s),
+        None => Val::S(Cow::Owned(v.to_string())),
+    })
+}
+
+fn geo<'r>(found: Option<String>) -> Option<Val<'r>> {
+    found.map(|v| Val::S(Cow::Owned(v)))
+}
+
+/// `s.to_lowercase()`, without a copy when it already is.
+fn lowercase(s: &str) -> Cow<'_, str> {
+    if s.bytes().all(|b| b.is_ascii() && !b.is_ascii_uppercase()) {
+        Cow::Borrowed(s)
+    } else {
+        Cow::Owned(s.to_lowercase())
+    }
 }
 
 /// JA4_a block → (cipher_count, ext_count). Format `t13d1516h2`:
@@ -1379,15 +1409,19 @@ fn bracket(field: &str) -> Option<(&str, &str)> {
     Some((&field[..start], key))
 }
 
-pub(crate) fn header_last(req: &Request, name: &str) -> Option<String> {
+pub(crate) fn header_last<'r>(req: &'r Request, name: &str) -> Option<&'r str> {
     // req.hdr(name) returns the LAST occurrence — same semantics here.
-    let key = name.to_ascii_lowercase();
-    req.headers.get(&key).and_then(|v| v.last()).cloned()
+    let values = if name.bytes().any(|b| b.is_ascii_uppercase()) {
+        req.headers.get(&name.to_ascii_lowercase())
+    } else {
+        req.headers.get(name)
+    };
+    values?.last().map(Text::as_str)
 }
 
 /// Read a request header, handling `http-response` streams where `req.headers`
 /// holds response headers and original request headers live in `req-headers`.
-fn req_header_last(req: &Request, name: &str, response: bool) -> Option<String> {
+fn req_header_last<'r>(req: &'r Request, name: &str, response: bool) -> Option<&'r str> {
     if !response {
         return header_last(req, name);
     }
@@ -1396,7 +1430,7 @@ fn req_header_last(req: &Request, name: &str, response: bool) -> Option<String> 
         for (k, v) in pairs {
             if k.eq_ignore_ascii_case(name) {
                 if let Value::Str(s) = v {
-                    last = Some(s.clone());
+                    last = Some(s.as_str());
                 }
             }
         }
@@ -1405,47 +1439,31 @@ fn req_header_last(req: &Request, name: &str, response: bool) -> Option<String> 
     None
 }
 
-pub(crate) fn uri_path(req: &Request) -> Option<String> {
-    let uri = req.get("uri")?;
-    Some(uri.split('?').next().unwrap_or(uri).to_string())
+pub(crate) fn uri_path(req: &Request) -> Option<&str> {
+    req.get("uri")?.split('?').next()
 }
 
-pub(crate) fn uri_query(req: &Request) -> Option<String> {
-    let uri = req.get("uri")?;
-    uri.split_once('?').map(|(_, q)| q.to_string())
-}
-
-fn query_params(req: &Request) -> Vec<(String, String)> {
-    uri_query(req)
-        .map(|q| {
-            q.split('&')
-                .filter_map(|pair| {
-                    let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-                    if k.is_empty() {
-                        None
-                    } else {
-                        Some((url_decode(k), url_decode(v)))
-                    }
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+pub(crate) fn uri_query(req: &Request) -> Option<&str> {
+    req.get("uri")?.split_once('?').map(|(_, q)| q)
 }
 
 fn query_param(req: &Request, key: &str) -> Option<String> {
-    query_params(req)
-        .into_iter()
-        .find(|(k, _)| k == key)
-        .map(|(_, v)| v)
+    uri_query(req)?
+        .split('&')
+        .map(|pair| pair.split_once('=').unwrap_or((pair, "")))
+        .find(|(k, _)| {
+            !k.is_empty() && (if k.contains(['%', '+']) { url_decode(k) == key } else { *k == key })
+        })
+        .map(|(_, v)| url_decode(v))
 }
 
-fn cookie(req: &Request, key: &str, response: bool) -> Option<String> {
-    let parse = |h: &str| -> Option<String> {
+fn cookie<'r>(req: &'r Request, key: &str, response: bool) -> Option<&'r str> {
+    let parse = |h: &'r str| -> Option<&'r str> {
         for part in h.split(';') {
             let part = part.trim();
             if let Some((k, v)) = part.split_once('=') {
                 if k.trim() == key {
-                    return Some(v.trim().to_string());
+                    return Some(v.trim());
                 }
             }
         }
@@ -1524,9 +1542,7 @@ fn geo_lang_mismatch(req: &Request, ctx: &RuleCtx<'_>) -> Option<bool> {
     if country.is_empty() {
         return Some(false);
     }
-    let alang = header_last(req, "accept-language")
-        .unwrap_or_default()
-        .to_lowercase();
+    let alang = lowercase(header_last(req, "accept-language").unwrap_or_default());
     Some(alang.is_empty() || !alang.contains(&country))
 }
 
@@ -1590,17 +1606,16 @@ fn _verdict_headers(v: &mut Verdict, set: &[(String, String)]) {
 mod tests {
     use super::*;
     use serde_json::json;
-    use std::collections::HashMap;
     use std::net::Ipv4Addr;
 
     fn req(fields: &[(&str, Value)], headers: &[(&str, &str)]) -> Request {
         Request {
             msg: "http-request".into(),
-            fields: fields.iter().map(|(k, v)| (k.to_string(), v.clone())).collect(),
+            fields: fields.iter().cloned().map(|(k, v)| (k.to_string(), v)).collect(),
             headers: headers
                 .iter()
-                .map(|(k, v)| (k.to_string(), vec![v.to_string()]))
-                .collect::<HashMap<_, _>>(),
+                .map(|(k, v)| (k.to_string(), vec![v.to_string().into()]))
+                .collect(),
             body: Vec::new(),
             async_mode: false,
             full_body: false,
@@ -1703,7 +1718,7 @@ mod tests {
             for (key, notify) in [("h2fp", "h2-fp"), ("h3fp", "h3-fp")] {
                 let v = case[key].as_str().unwrap();
                 if !v.is_empty() {
-                    fields.push((notify, Value::Str(v.into())));
+                    fields.push((notify, Value::Str(v.to_string().into())));
                 }
             }
             let r = req(&fields, &[("user-agent", case["user_agent"].as_str().unwrap())]);

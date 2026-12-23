@@ -9,7 +9,13 @@
 //! Per endpoint we keep counters only — status classes, auth outcome, content
 //! types, matched policy ids, PII findings (class + location + count, never
 //! values) and the query fields that hold a record's identifier, by name, for
-//! suggesting business-logic rules. Nothing here blocks or alters a request.
+//! suggesting business-logic rules.
+//!
+//! Nothing here blocks or alters a request. A request and its response each
+//! leave a job in a bounded queue; a worker thread does the templating, the
+//! PII scan and the counting. If it cannot keep up, it scans less, and what
+//! the queue cannot take is dropped (`scans_skipped` and `dropped` in the
+//! stats).
 //!
 //! The templating rules are mirrored in `backend/app/services/api_armor_paths.py`
 //! (`discovery_template`); both are tested against
@@ -17,15 +23,18 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use arc_swap::ArcSwap;
 use serde_json::{json, Value as Json};
 use xngin_rs::Request;
 
 use super::pii::{self, PiiAcc};
 use crate::config::ApiDiscoveryCfg;
+use crate::modules::rid::{ByRid, Recent, Rid};
 
 const MAX_SEGMENTS: usize = 16;
 const MAX_TEMPLATE_LEN: usize = 256;
@@ -41,8 +50,22 @@ const MAX_ID_FIELDS: usize = 256;
 const MAX_TRACKED_FIELDS: usize = 4096;
 const MAX_REQUEST_FIELDS: usize = 8;
 const MAX_VALUES: usize = 20;
-const PENDING_CAP: usize = 16_384;
+/// Requests that wait for their response: more than a second's worth at
+/// 100,000 a second.
+const PENDING_CAP: usize = 131_072;
 const PENDING_TTL: Duration = Duration::from_secs(120);
+/// Routes whose endpoint is remembered.
+const MAX_ROUTES: usize = 20_000;
+/// Jobs that wait for the worker.
+const QUEUE: usize = 32_768;
+/// Jobs the worker does before it lets go of the numbers for a moment.
+const BATCH: usize = 256;
+/// How long the worker sleeps when the queue is empty. It does not wait for
+/// the next job: waking it would cost that request a system call.
+const POLL: (Duration, Duration) = (Duration::from_millis(5), Duration::from_millis(50));
+/// Memory for the bodies and the long texts in the queue.
+const QUEUED_BYTES: usize = 64 << 20;
+const LONG_TEXT: usize = 2048;
 const OVERFLOW_TEMPLATE: &str = "*overflow*";
 
 // ---------------------------------------------------------------------------
@@ -309,6 +332,13 @@ impl EndpointAgg {
         self.last_seen = now;
     }
 
+    /// `status` was the answer to a request with this auth outcome.
+    fn answered(&mut self, auth: &str, status: u16) {
+        let class = status_class(status);
+        bump(&mut self.status, class, 1, 16);
+        bump(&mut self.auth_status, &format!("{auth}:{class}"), 1, 64);
+    }
+
     fn add_pii(&mut self, acc: &PiiAcc, authed: bool) {
         for ((class, loc), n) in &acc.map {
             let key = (class.clone(), loc.clone());
@@ -409,16 +439,35 @@ impl EndpointAgg {
 
 #[derive(Default)]
 struct Agg {
-    endpoints: HashMap<EndpointKey, EndpointAgg>,
+    endpoints: HashMap<Arc<EndpointKey>, EndpointAgg>,
     card: Cardinality,
+    /// Endpoints by [`route`], as most requests are for a known one. Holds
+    /// until a position is promoted or the threshold for that changes.
+    routes: HashMap<String, Arc<EndpointKey>>,
+    threshold: usize,
     /// Hashes of the values each field had, kept from one flush to the next.
-    values: HashMap<(EndpointKey, IdField), HashSet<u64>>,
+    values: HashMap<(Arc<EndpointKey>, IdField), HashSet<u64>>,
+}
+
+/// All that decides on a request's endpoint, but for promotions.
+fn route(host: &str, method: &str, path: &str, listener: i64, backend: i64) -> String {
+    let mut out = format!("{listener} {backend} {method} {host} ");
+    let path = path.split(['?', '#']).next().unwrap_or("");
+    for (i, seg) in path.split('/').filter(|s| !s.is_empty()).enumerate() {
+        out.push('/');
+        if i == MAX_SEGMENTS {
+            out.push('*');
+            break;
+        }
+        out.push_str(classify_segment(seg).unwrap_or(seg));
+    }
+    out
 }
 
 impl Agg {
     /// Take note of a field's value. Returns how many it has had.
-    fn value(&mut self, key: &EndpointKey, field: &IdField, value: u64) -> u64 {
-        let of = (key.clone(), field.clone());
+    fn value(&mut self, key: &Arc<EndpointKey>, field: &IdField, value: u64) -> u64 {
+        let of = (Arc::clone(key), field.clone());
         if self.values.len() >= MAX_TRACKED_FIELDS && !self.values.contains_key(&of) {
             // Start over: what was counted has been reported.
             self.values.clear();
@@ -428,6 +477,56 @@ impl Agg {
             seen.insert(value);
         }
         seen.len() as u64
+    }
+
+    /// The endpoint of a request, and how many positions it got promoted.
+    fn endpoint(
+        &mut self,
+        [host, method, path]: [&str; 3],
+        listener_id: i64,
+        backend_id: i64,
+        threshold: usize,
+    ) -> (Arc<EndpointKey>, usize) {
+        if self.threshold != threshold {
+            self.threshold = threshold;
+            self.routes.clear();
+        }
+        let route = route(host, method, path, listener_id, backend_id);
+        if let Some(key) = self.routes.get(&route) {
+            return (Arc::clone(key), 0);
+        }
+        let host = host_name(host);
+        let (template, promoted) = self.templatize(&host, path, threshold);
+        if promoted > 0 || self.routes.len() >= MAX_ROUTES {
+            self.routes.clear();
+        }
+        let key = Arc::new(EndpointKey {
+            host,
+            method: method.to_ascii_uppercase(),
+            template,
+            listener_id,
+            backend_id,
+        });
+        self.routes.insert(route, Arc::clone(&key));
+        (key, promoted)
+    }
+
+    /// The numbers of `key`, or of the overflow bucket when there is no room
+    /// for another endpoint.
+    fn entry(
+        &mut self,
+        key: Arc<EndpointKey>,
+        max_endpoints: usize,
+        stats: &DiscoveryStats,
+    ) -> (&mut EndpointAgg, Arc<EndpointKey>) {
+        let room = self.endpoints.len() < max_endpoints.max(1);
+        let key = if room || self.endpoints.contains_key(&key) {
+            key
+        } else {
+            stats.overflow.fetch_add(1, Ordering::Relaxed);
+            Arc::new(EndpointKey::overflow())
+        };
+        (self.endpoints.entry(Arc::clone(&key)).or_default(), key)
     }
 
     /// Template `path` for `host` (static rules + cardinality promotion),
@@ -447,7 +546,7 @@ impl Agg {
     fn rekey(&mut self, host: &str, prefix: &str) {
         let depth = prefix.split('/').filter(|s| !s.is_empty()).count();
         let want = format!("{prefix}/");
-        let affected: Vec<EndpointKey> = self
+        let affected: Vec<Arc<EndpointKey>> = self
             .endpoints
             .keys()
             .filter(|k| k.host == host && k.template.starts_with(&want))
@@ -471,9 +570,9 @@ impl Agg {
             segs[depth] = ":param".into();
             let new_key = EndpointKey {
                 template: join_template(&segs),
-                ..key
+                ..EndpointKey::clone(&key)
             };
-            self.endpoints.entry(new_key).or_default().merge(agg);
+            self.endpoints.entry(Arc::new(new_key)).or_default().merge(agg);
         }
     }
 }
@@ -483,34 +582,34 @@ impl Agg {
 // ---------------------------------------------------------------------------
 
 struct PendingReq {
-    key: EndpointKey,
+    key: Arc<EndpointKey>,
     auth: &'static str,
-    scan_resp: bool,
     ids: Vec<(IdField, u64)>,
 }
 
 #[derive(Default)]
 struct Pending {
-    map: HashMap<String, PendingReq>,
-    order: VecDeque<(String, Instant)>,
+    map: HashMap<Rid, PendingReq, ByRid>,
+    /// Oldest first; answered ones are still in it.
+    order: VecDeque<(Rid, Instant)>,
 }
 
 impl Pending {
-    fn insert(&mut self, id: String, p: PendingReq) -> u64 {
-        let now = Instant::now();
+    /// Returns how many requests it gave up on.
+    fn insert(&mut self, id: Rid, p: PendingReq, now: Instant) -> u64 {
         let mut evicted = 0;
         while let Some((old, at)) = self.order.front() {
-            if self.order.len() >= PENDING_CAP || now.duration_since(*at) > PENDING_TTL {
-                let old = old.clone();
-                self.order.pop_front();
-                if self.map.remove(&old).is_some() {
-                    evicted += 1;
+            if self.map.contains_key(old) {
+                let room = self.map.len() < PENDING_CAP && self.order.len() < 4 * PENDING_CAP;
+                if room && now.duration_since(*at) <= PENDING_TTL {
+                    break;
                 }
-            } else {
-                break;
+                self.map.remove(old);
+                evicted += 1;
             }
+            self.order.pop_front();
         }
-        self.order.push_back((id.clone(), now));
+        self.order.push_back((id, now));
         self.map.insert(id, p);
         evicted
     }
@@ -529,24 +628,45 @@ pub struct DiscoveryStats {
     pub promotions: AtomicU64,
     pub flushed_lines: AtomicU64,
     pub write_errors: AtomicU64,
+    /// Requests and responses the queue had no room for.
+    pub dropped: AtomicU64,
+    /// Sampled bodies not scanned for want of memory or time.
+    pub scans_skipped: AtomicU64,
+}
+
+fn inc(counter: &AtomicU64) {
+    counter.fetch_add(1, Ordering::Relaxed);
 }
 
 pub struct DiscoveryCore {
-    cfg: RwLock<Arc<ApiDiscoveryCfg>>,
-    agg: Mutex<Agg>,
-    pending: Mutex<Pending>,
+    cfg: ArcSwap<ApiDiscoveryCfg>,
+    jobs: SyncSender<Job>,
+    /// Locked by the worker, and by readers of the numbers. They do what is
+    /// queued first, so they see every request that came before.
+    worker: Mutex<Worker>,
+    /// Requests whose response body is to be scanned.
+    wanted: Recent<Rid, ()>,
+    queued_bytes: Arc<AtomicUsize>,
     pub stats: DiscoveryStats,
-    rng: AtomicU64,
+    working: AtomicBool,
     flusher: AtomicBool,
 }
 
 pub fn new_core() -> Arc<DiscoveryCore> {
+    let (jobs, queued) = sync_channel(QUEUE);
     Arc::new(DiscoveryCore {
-        cfg: RwLock::new(Arc::new(ApiDiscoveryCfg::default())),
-        agg: Mutex::new(Agg::default()),
-        pending: Mutex::new(Pending::default()),
+        cfg: ArcSwap::default(),
+        jobs,
+        worker: Mutex::new(Worker {
+            jobs: queued,
+            agg: Agg::default(),
+            pending: Pending::default(),
+            behind: 0,
+        }),
+        wanted: Recent::new(PENDING_CAP),
+        queued_bytes: Arc::default(),
         stats: DiscoveryStats::default(),
-        rng: AtomicU64::new(0x9E37_79B9_7F4A_7C15),
+        working: AtomicBool::new(false),
         flusher: AtomicBool::new(false),
     })
 }
@@ -569,33 +689,269 @@ fn status_class(status: u16) -> &'static str {
     }
 }
 
+/// What the worker is told about a request once its verdict is known.
+struct RequestJob {
+    id: Option<Rid>,
+    /// Host, method, path, query, content type, auth kind, on-failure.
+    text: Text<7>,
+    listener: i64,
+    backend: i64,
+    auth: &'static str,
+    policy: Option<i64>,
+    /// Our own answer; `None` if the request went on to the backend.
+    replied: Option<u16>,
+    scan: bool,
+    body: Option<Body>,
+    _room: Option<Room>,
+}
+
+/// ... and about the response to it.
+struct ResponseJob {
+    id: Rid,
+    status: u16,
+    /// To be scanned.
+    body: Option<Box<Body>>,
+}
+
+enum Job {
+    Request(Box<RequestJob>),
+    Response(ResponseJob),
+}
+
+enum Body {
+    Parsed(Arc<Json>, #[allow(dead_code)] Room),
+    Raw(Vec<u8>, #[allow(dead_code)] Room),
+}
+
+impl Body {
+    fn scan(&self, prefix: &str, acc: &mut PiiAcc) {
+        match self {
+            Self::Parsed(json, _) => pii::scan_json(json, prefix, acc),
+            Self::Raw(bytes, _) => {
+                if let Ok(json) = serde_json::from_slice::<Json>(bytes) {
+                    pii::scan_json(&json, prefix, acc);
+                }
+            }
+        }
+    }
+}
+
+/// A share of [`QUEUED_BYTES`], given back with the job.
+struct Room(Arc<AtomicUsize>, usize);
+
+impl Drop for Room {
+    fn drop(&mut self) {
+        self.0.fetch_sub(self.1, Ordering::Relaxed);
+    }
+}
+
+/// Several texts in one allocation.
+struct Text<const N: usize> {
+    all: String,
+    ends: [usize; N],
+}
+
+impl<const N: usize> Text<N> {
+    fn new(parts: [&str; N]) -> Self {
+        let mut all = String::with_capacity(parts.iter().map(|p| p.len()).sum());
+        let ends = parts.map(|p| {
+            all.push_str(p);
+            all.len()
+        });
+        Self { all, ends }
+    }
+
+    fn parts(&self) -> [&str; N] {
+        let mut from = 0;
+        self.ends.map(|end| &self.all[std::mem::replace(&mut from, end)..end])
+    }
+}
+
+/// Everything only one thread at a time works with.
+struct Worker {
+    jobs: Receiver<Job>,
+    agg: Agg,
+    pending: Pending,
+    /// Jobs done since the queue was last empty.
+    behind: usize,
+}
+
+impl Worker {
+    /// Do up to `max` of the queued jobs. Returns how many there were.
+    fn work(&mut self, core: &DiscoveryCore, max: usize) -> usize {
+        let cfg = core.cfg();
+        let (at, now) = (Instant::now(), now_secs());
+        for done in 0..max {
+            let Ok(job) = self.jobs.try_recv() else {
+                self.behind = 0;
+                return done;
+            };
+            self.behind += 1;
+            match job {
+                Job::Request(r) => self.request(core, &cfg, &r, at, now),
+                Job::Response(r) => self.response(core, &cfg, r, now),
+            }
+        }
+        max
+    }
+
+    /// The counts come first: with a long queue there is no time to scan.
+    fn may_scan(&self, stats: &DiscoveryStats) -> bool {
+        let may = self.behind <= QUEUE / 2;
+        if !may {
+            inc(&stats.scans_skipped);
+        }
+        may
+    }
+
+    fn request(
+        &mut self,
+        core: &DiscoveryCore,
+        cfg: &ApiDiscoveryCfg,
+        r: &RequestJob,
+        at: Instant,
+        now: u64,
+    ) {
+        let [host, method, path, query, content_type, auth_kind, on_failure] = r.text.parts();
+        let mut acc = PiiAcc::default();
+        if r.scan && self.may_scan(&core.stats) {
+            if !query.is_empty() {
+                pii::scan_query(query, "req", &mut acc);
+            }
+            if let Some(body) = &r.body {
+                body.scan("req", &mut acc);
+            }
+        }
+        inc(&core.stats.recorded);
+        let (key, promoted) = self.agg.endpoint(
+            [host, method, path],
+            r.listener,
+            r.backend,
+            cfg.cardinality_threshold,
+        );
+        if promoted > 0 {
+            core.stats.promotions.fetch_add(promoted as u64, Ordering::Relaxed);
+        }
+        let (e, key) = self.agg.entry(key, cfg.max_endpoints, &core.stats);
+        e.touch(now);
+        e.count += 1;
+        bump(&mut e.auth, r.auth, 1, 64);
+        if !auth_kind.is_empty() {
+            bump(&mut e.auth_kinds, auth_kind, 1, 16);
+        }
+        let content_type = media_type(content_type);
+        if !content_type.is_empty() {
+            bump(&mut e.content_types, &content_type, 1, MAX_CONTENT_TYPES);
+        }
+        if let Some(id) = r.policy {
+            e.policy_matched += 1;
+            if e.policy_ids.len() < MAX_POLICY_IDS {
+                e.policy_ids.insert(id);
+            }
+            if !on_failure.is_empty() && !e.on_failure.contains(on_failure) {
+                e.on_failure.insert(on_failure.into());
+            }
+        }
+        e.add_pii(&acc, r.auth == "ok");
+        match (r.replied, r.id) {
+            (Some(status), _) => {
+                e.denied += 1;
+                e.answered(r.auth, status);
+            }
+            (None, Some(id)) => {
+                let ids = id_fields(query);
+                let waiting = PendingReq { key, auth: r.auth, ids };
+                let evicted = self.pending.insert(id, waiting, at);
+                core.stats.pending_evicted.fetch_add(evicted, Ordering::Relaxed);
+            }
+            (None, None) => {}
+        }
+    }
+
+    fn response(&mut self, core: &DiscoveryCore, cfg: &ApiDiscoveryCfg, r: ResponseJob, now: u64) {
+        let Some(p) = self.pending.map.remove(&r.id) else {
+            return;
+        };
+        let mut acc = PiiAcc::default();
+        if let Some(body) = r.body.filter(|_| self.may_scan(&core.stats)) {
+            body.scan("resp", &mut acc);
+        }
+        inc(&core.stats.responses);
+        // Scanners make up fields and values. Few of those are answered.
+        let found = if (200..400).contains(&r.status) { p.ids } else { Vec::new() };
+        let agg = &mut self.agg;
+        let found: Vec<_> = found.into_iter().map(|(field, v)| (agg.value(&p.key, &field, v), field)).collect();
+        let (e, _) = agg.entry(p.key, cfg.max_endpoints, &core.stats);
+        for (values, field) in found {
+            e.add_ids(field, 1, values);
+        }
+        e.touch(now);
+        e.answered(p.auth, r.status);
+        e.add_pii(&acc, p.auth == "ok");
+    }
+}
+
 impl DiscoveryCore {
     pub fn configure(self: &Arc<Self>, cfg: &ApiDiscoveryCfg) {
-        *self.cfg.write().unwrap() = Arc::new(cfg.clone());
-        if cfg.enabled && !cfg.log_path.is_empty() && !self.flusher.swap(true, Ordering::SeqCst) {
+        self.cfg.store(Arc::new(cfg.clone()));
+        if !cfg.enabled {
+            return;
+        }
+        if !self.working.swap(true, Ordering::SeqCst) {
+            self.spawn_worker();
+        }
+        if !cfg.log_path.is_empty() && !self.flusher.swap(true, Ordering::SeqCst) {
             self.spawn_flusher();
         }
     }
 
     fn cfg(&self) -> Arc<ApiDiscoveryCfg> {
-        self.cfg.read().unwrap().clone()
+        self.cfg.load_full()
     }
 
-    /// xorshift64* in [0,1) — cheap lock-free sampling.
-    fn sample(&self, rate: f64) -> bool {
-        if rate >= 1.0 {
-            return true;
+    fn worker(&self) -> MutexGuard<'_, Worker> {
+        self.worker.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn send(&self, job: Job) {
+        if self.jobs.try_send(job).is_err() {
+            inc(&self.stats.dropped);
         }
-        if rate <= 0.0 {
-            return false;
+    }
+
+    fn room(&self, bytes: usize) -> Option<Room> {
+        let before = self.queued_bytes.fetch_add(bytes, Ordering::Relaxed);
+        let room = Room(Arc::clone(&self.queued_bytes), bytes);
+        (before + bytes <= QUEUED_BYTES).then_some(room)
+    }
+
+    /// Room for a body of this size in memory; without, it goes unscanned.
+    fn body_room(&self, bytes: usize) -> Option<Room> {
+        let room = self.room(bytes);
+        if room.is_none() {
+            inc(&self.stats.scans_skipped);
         }
-        let mut x = self.rng.load(Ordering::Relaxed);
-        x ^= x >> 12;
-        x ^= x << 25;
-        x ^= x >> 27;
-        self.rng.store(x, Ordering::Relaxed);
-        let r = x.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11;
-        (r as f64 / (1u64 << 53) as f64) < rate
+        room
+    }
+
+    fn spawn_worker(self: &Arc<Self>) {
+        let weak = Arc::downgrade(self);
+        let _ = std::thread::Builder::new()
+            .name("armor-discovery".into())
+            .spawn(move || {
+                let mut sleep = POLL.0;
+                while let Some(core) = weak.upgrade() {
+                    let work = || core.worker().work(&core, BATCH);
+                    // What breaks on one body goes on with the next job.
+                    let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
+                    let done = done.unwrap_or(BATCH);
+                    drop(core);
+                    if done < BATCH {
+                        sleep = if done > 0 { POLL.0 } else { (sleep * 2).min(POLL.1) };
+                        std::thread::sleep(sleep);
+                    }
+                }
+            });
     }
 
     fn spawn_flusher(self: &Arc<Self>) {
@@ -642,12 +998,13 @@ impl DiscoveryCore {
 
     /// Drain the aggregate into NDJSON lines (delta semantics).
     pub fn drain_lines(&self) -> Vec<String> {
-        let drained: Vec<(EndpointKey, EndpointAgg)> = {
-            let mut agg = self.agg.lock().unwrap();
-            agg.endpoints.drain().collect()
+        let drained = {
+            let mut worker = self.worker();
+            worker.work(self, QUEUE);
+            std::mem::take(&mut worker.agg.endpoints)
         };
         let ts = now_secs();
-        let mut sorted = drained;
+        let mut sorted: Vec<_> = drained.into_iter().collect();
         sorted.sort_by(|a, b| a.0.cmp(&b.0));
         sorted
             .iter()
@@ -656,16 +1013,16 @@ impl DiscoveryCore {
     }
 
     pub fn stats_json(&self) -> Json {
-        let agg = self.agg.lock().unwrap();
-        let pending = self.pending.lock().unwrap();
+        let mut worker = self.worker();
+        worker.work(self, QUEUE);
         let cfg = self.cfg();
         json!({
             "enabled": cfg.enabled,
             "scope": cfg.scope,
-            "endpoints_pending_flush": agg.endpoints.len(),
-            "promoted_positions": agg.card.promoted.len(),
-            "tracked_positions": agg.card.distinct.len(),
-            "pending_responses": pending.map.len(),
+            "endpoints_pending_flush": worker.agg.endpoints.len(),
+            "promoted_positions": worker.agg.card.promoted.len(),
+            "tracked_positions": worker.agg.card.distinct.len(),
+            "pending_responses": worker.pending.map.len(),
             "recorded": self.stats.recorded.load(Ordering::Relaxed),
             "responses": self.stats.responses.load(Ordering::Relaxed),
             "overflow": self.stats.overflow.load(Ordering::Relaxed),
@@ -673,22 +1030,9 @@ impl DiscoveryCore {
             "promotions": self.stats.promotions.load(Ordering::Relaxed),
             "flushed_lines": self.stats.flushed_lines.load(Ordering::Relaxed),
             "write_errors": self.stats.write_errors.load(Ordering::Relaxed),
+            "dropped": self.stats.dropped.load(Ordering::Relaxed),
+            "scans_skipped": self.stats.scans_skipped.load(Ordering::Relaxed),
         })
-    }
-
-    fn entry<'a>(
-        &self,
-        agg: &'a mut Agg,
-        key: EndpointKey,
-        max_endpoints: usize,
-    ) -> (&'a mut EndpointAgg, EndpointKey) {
-        let key = if agg.endpoints.contains_key(&key) || agg.endpoints.len() < max_endpoints.max(1) {
-            key
-        } else {
-            self.stats.overflow.fetch_add(1, Ordering::Relaxed);
-            EndpointKey::overflow()
-        };
-        (agg.endpoints.entry(key.clone()).or_default(), key)
     }
 }
 
@@ -698,18 +1042,11 @@ impl DiscoveryCore {
 
 /// Facts about one in-flight request, completed once the verdict is known.
 pub struct DiscRecord {
-    host: String,
-    method: String,
-    path: String,
-    query: String,
     listener: i64,
     backend: i64,
-    content_type: String,
-    request_id: String,
     auth: &'static str,
     auth_kind: String,
-    policy_matched: bool,
-    policy_id: i64,
+    policy: Option<i64>,
     on_failure: String,
     body_json: Option<Arc<Json>>,
     scan_req: bool,
@@ -730,26 +1067,8 @@ pub struct Discovery {
     cfg: Arc<ApiDiscoveryCfg>,
 }
 
-fn header_value(req: &Request, name: &str) -> Option<String> {
-    if req.msg == "http-response" {
-        if let Some(xngin_rs::Value::Kvl(pairs)) = req.fields.get("req-headers") {
-            for (k, v) in pairs {
-                if k.eq_ignore_ascii_case(name) {
-                    if let xngin_rs::Value::Str(s) = v {
-                        return Some(s.clone());
-                    }
-                }
-            }
-        }
-        None
-    } else {
-        req.headers.get(name).and_then(|v| v.last()).cloned()
-    }
-}
-
-fn host_of(req: &Request) -> String {
-    let raw = header_value(req, "host").unwrap_or_default();
-    let host = raw.trim().to_ascii_lowercase();
+fn host_name(header: &str) -> String {
+    let host = header.trim().to_ascii_lowercase();
     // Strip :port (but not inside an IPv6 literal).
     let host = if let Some(rest) = host.strip_prefix('[') {
         rest.split(']').next().unwrap_or("").to_string()
@@ -761,6 +1080,27 @@ fn host_of(req: &Request) -> String {
 
 fn media_type(ct: &str) -> String {
     ct.split(';').next().unwrap_or("").trim().to_ascii_lowercase()
+}
+
+fn is_json(content_type: &str) -> bool {
+    media_type(content_type).ends_with("json")
+}
+
+fn has_body(status: u16) -> bool {
+    !matches!(status, 100..=199 | 204 | 304)
+}
+
+/// Whether the response body is JSON as it is, not compressed.
+fn is_plain_json(req: &Request, status: u16) -> bool {
+    let encoded = req
+        .header("content-encoding")
+        .is_some_and(|e| !e.trim().is_empty() && !e.eq_ignore_ascii_case("identity"));
+    let content_type = || crate::modules::response_header(req, "content-type").unwrap_or_default();
+    has_body(status) && !encoded && is_json(&content_type())
+}
+
+fn sampled(rate: f64) -> bool {
+    rate >= 1.0 || (rate > 0.0 && rand::random::<f64>() < rate)
 }
 
 impl Discovery {
@@ -789,22 +1129,13 @@ impl Discovery {
         if !self.cfg.enabled || req.msg == "http-response" {
             return None;
         }
-        let uri = req.get("uri").unwrap_or("/");
-        let (path, query) = uri.split_once('?').unwrap_or((uri, ""));
-        let sampled = self.core.sample(self.cfg.pii.sample_rate);
+        let sampled = sampled(self.cfg.pii.sample_rate);
         Some(DiscRecord {
-            host: host_of(req),
-            method: req.get("method").unwrap_or("GET").to_ascii_uppercase(),
-            path: path.to_string(),
-            query: query.split('#').next().unwrap_or("").to_string(),
             listener: listener.unwrap_or(0),
             backend: backend.unwrap_or(0),
-            content_type: media_type(req.header("content-type").unwrap_or("")),
-            request_id: req.get("request-id").unwrap_or("").to_string(),
             auth: "none",
             auth_kind: String::new(),
-            policy_matched: false,
-            policy_id: 0,
+            policy: None,
             on_failure: String::new(),
             body_json: None,
             scan_req: sampled && self.cfg.pii.request,
@@ -815,8 +1146,7 @@ impl Discovery {
     /// Record the auth outcome and (when scanning) hand over the parsed body.
     pub fn observe_armor(&self, rec: &mut DiscRecord, data: &super::ArmorData) {
         if data.policy_matched {
-            rec.policy_matched = true;
-            rec.policy_id = data.policy_id;
+            rec.policy = Some(data.policy_id);
             rec.on_failure = data.on_failure.clone();
             rec.auth = if data.auth_valid { "ok" } else { "fail" };
             if data.auth_valid && data.auth_kind != "n" {
@@ -830,95 +1160,66 @@ impl Discovery {
 
     /// Complete the record once the request-phase verdict is known.
     pub fn finish(&self, mut rec: DiscRecord, req: &Request, outcome: Outcome) {
-        let cfg = &self.cfg;
-        // PII scan (outside the lock).
-        let mut acc = PiiAcc::default();
-        if rec.scan_req {
-            if !rec.query.is_empty() {
-                pii::scan_query(&rec.query, "req", &mut acc);
-            }
-            let body = rec.body_json.take().or_else(|| {
-                (self.scope_all()
-                    && media_type(req.header("content-type").unwrap_or("")).ends_with("json")
-                    && !req.body.is_empty()
-                    && req.body.len() <= cfg.pii.max_bytes
-                    && !req.body_truncated)
-                    .then(|| serde_json::from_slice::<Json>(&req.body).ok().map(Arc::new))
-                    .flatten()
-            });
-            if let Some(json) = body {
-                pii::scan_json(&json, "req", &mut acc);
-            }
-        }
-        let ids = id_fields(&rec.query);
-        let authed = rec.auth == "ok";
-        let now = now_secs();
         let core = &self.core;
-        core.stats.recorded.fetch_add(1, Ordering::Relaxed);
+        let host = req.headers.get("host").and_then(|v| v.last());
+        let uri = req.get("uri").unwrap_or("/");
+        let (path, query) = uri.split_once('?').unwrap_or((uri, ""));
+        let text = Text::new([
+            host.map_or("", |h| h.as_str()),
+            req.get("method").unwrap_or("GET"),
+            path,
+            query.split('#').next().unwrap_or(""),
+            req.header("content-type").unwrap_or(""),
+            &rec.auth_kind,
+            &rec.on_failure,
+        ]);
+        let mut room = None;
+        if text.all.len() > LONG_TEXT {
+            room = core.room(text.all.len());
+            if room.is_none() {
+                return inc(&core.stats.dropped);
+            }
+        }
+        let body = if rec.scan_req { self.request_body(rec.body_json.take(), req) } else { None };
+        let id = Rid::new(req.get("request-id").unwrap_or(""));
+        let replied = match outcome {
+            Outcome::Replied(status) => Some(status),
+            Outcome::Forwarded => None,
+        };
+        if let (Some(id), None, true) = (id, replied, rec.scan_resp) {
+            core.wanted.insert(id, ());
+        }
+        core.send(Job::Request(Box::new(RequestJob {
+            id,
+            text,
+            listener: rec.listener,
+            backend: rec.backend,
+            auth: rec.auth,
+            policy: rec.policy,
+            replied,
+            scan: rec.scan_req,
+            body,
+            _room: room,
+        })));
+    }
 
-        let mut pending_evicted = 0;
-        {
-            let mut agg = core.agg.lock().unwrap();
-            let (template, promoted) = agg.templatize(&rec.host, &rec.path, cfg.cardinality_threshold);
-            if promoted > 0 {
-                core.stats.promotions.fetch_add(promoted as u64, Ordering::Relaxed);
-            }
-            let key = EndpointKey {
-                host: rec.host.clone(),
-                method: rec.method.clone(),
-                template,
-                listener_id: rec.listener,
-                backend_id: rec.backend,
-            };
-            let (e, key) = core.entry(&mut agg, key, cfg.max_endpoints);
-            e.touch(now);
-            e.count += 1;
-            bump(&mut e.auth, rec.auth, 1, 64);
-            if !rec.auth_kind.is_empty() {
-                bump(&mut e.auth_kinds, &rec.auth_kind, 1, 16);
-            }
-            if !rec.content_type.is_empty() {
-                bump(&mut e.content_types, &rec.content_type, 1, MAX_CONTENT_TYPES);
-            }
-            if rec.policy_matched {
-                e.policy_matched += 1;
-                if e.policy_ids.len() < MAX_POLICY_IDS {
-                    e.policy_ids.insert(rec.policy_id);
-                }
-                if !rec.on_failure.is_empty() {
-                    e.on_failure.insert(rec.on_failure.clone());
-                }
-            }
-            e.add_pii(&acc, authed);
-            match outcome {
-                Outcome::Replied(status) => {
-                    e.denied += 1;
-                    let class = status_class(status);
-                    bump(&mut e.status, class, 1, 16);
-                    bump(&mut e.auth_status, &format!("{}:{class}", rec.auth), 1, 64);
-                }
-                Outcome::Forwarded => {
-                    if !rec.request_id.is_empty() {
-                        drop(agg);
-                        let mut pending = core.pending.lock().unwrap();
-                        pending_evicted = pending.insert(
-                            rec.request_id.clone(),
-                            PendingReq {
-                                key,
-                                auth: rec.auth,
-                                scan_resp: rec.scan_resp,
-                                ids,
-                            },
-                        );
-                    }
-                }
-            }
+    /// The request's body, if there is one to scan: as API Armor parsed it,
+    /// or else a copy.
+    fn request_body(&self, parsed: Option<Arc<Json>>, req: &Request) -> Option<Body> {
+        let len = req.body.len();
+        if let Some(json) = parsed {
+            // Parsed, it takes several times the space.
+            return Some(Body::Parsed(json, self.core.body_room(8 * len)?));
         }
-        if pending_evicted > 0 {
-            core.stats
-                .pending_evicted
-                .fetch_add(pending_evicted, Ordering::Relaxed);
+        let scan = self.scope_all()
+            && (1..=self.cfg.pii.max_bytes).contains(&len)
+            && !req.body_truncated
+            && is_json(req.header("content-type").unwrap_or(""));
+        if !scan {
+            return None;
         }
+        let room = self.core.body_room(len)?;
+        Some(Body::Raw(req.body.clone(), room))
     }
 
     /// Early check on an async response tap (`xngin_response async`): when
@@ -928,78 +1229,49 @@ impl Discovery {
     /// NOTIFY time and return `true` so `early_verdict` answers `allow` and
     /// stops Angie from copying the response body over XNAP.
     pub fn on_response_early(&self, req: &Request) -> bool {
-        if !self.cfg.enabled {
-            return true;
-        }
-        let rid = req.get("request-id").unwrap_or("");
-        if rid.is_empty() {
-            return true;
-        }
-        let Some(status) = response_status(req) else {
+        let Some((id, status)) = self.response_of(req) else {
             return true;
         };
-        let ct = media_type(&crate::modules::response_header(req, "content-type").unwrap_or_default());
-        let encoded = req
-            .header("content-encoding")
-            .is_some_and(|e| !e.trim().is_empty() && !e.eq_ignore_ascii_case("identity"));
-        let bodyless_status = matches!(status, 100..=199 | 204 | 304);
-        let json_eligible = !bodyless_status && ct.ends_with("json") && !encoded;
-
-        let pending_entry = {
-            let mut pending = self.core.pending.lock().unwrap();
-            match pending.map.get(rid) {
-                None => return true,
-                Some(p) if p.scan_resp && json_eligible => return false,
-                Some(_) => pending.map.remove(rid),
+        if self.cfg.pii.response {
+            if !is_plain_json(req, status) {
+                self.core.wanted.remove(id);
+            } else if self.core.wanted.contains(id) {
+                return false;
             }
-        };
-        if let Some(p) = pending_entry {
-            self.record_response(p, status, &PiiAcc::default());
         }
+        self.core.send(Job::Response(ResponseJob { id, status, body: None }));
         true
     }
 
     /// Response-phase NOTIFY: attach the upstream status (and optionally
     /// response-body PII) to the request recorded earlier.
     pub fn on_response(&self, req: &Request) {
+        let Some((id, status)) = self.response_of(req) else {
+            return;
+        };
+        let scan = self.cfg.pii.response
+            && self.core.wanted.remove(id).is_some()
+            && (1..=self.cfg.pii.max_bytes).contains(&req.body.len())
+            && !req.body_truncated
+            && is_plain_json(req, status);
+        let room = scan.then(|| self.core.body_room(req.body.len())).flatten();
+        let body = room.map(|room| Box::new(Body::Raw(req.body.clone(), room)));
+        self.core.send(Job::Response(ResponseJob { id, status, body }));
+    }
+
+    /// The request a response belongs to, and its status.
+    fn response_of(&self, req: &Request) -> Option<(Rid, u16)> {
         if !self.cfg.enabled {
-            return;
+            return None;
         }
-        let rid = req.get("request-id").unwrap_or("");
-        if rid.is_empty() {
-            return;
-        }
-        let Some(p) = self.core.pending.lock().unwrap().map.remove(rid) else {
-            return;
-        };
-        let Some(status) = response_status(req) else {
-            return;
-        };
-        let mut acc = PiiAcc::default();
-        if p.scan_resp && !matches!(status, 100..=199 | 204 | 304) {
-            let ct = media_type(&crate::modules::response_header(req, "content-type").unwrap_or_default());
-            let encoded = req
-                .header("content-encoding")
-                .is_some_and(|e| !e.trim().is_empty() && !e.eq_ignore_ascii_case("identity"));
-            if ct.ends_with("json")
-                && !encoded
-                && !req.body.is_empty()
-                && !req.body_truncated
-                && req.body.len() <= self.cfg.pii.max_bytes
-            {
-                if let Ok(json) = serde_json::from_slice::<Json>(&req.body) {
-                    pii::scan_json(&json, "resp", &mut acc);
-                }
-            }
-        }
-        self.record_response(p, status, &acc);
+        Some((Rid::new(req.get("request-id")?)?, response_status(req)?))
     }
 
     /// Async response tap streamed through a body sink, at its NOTIFY.
     /// `decodable`: the sink can decode the body's Content-Encoding.
-    /// `None` when the body need not be scanned (status already
-    /// recorded, or no request pending); otherwise the pending record,
-    /// ended by [`TapScan::finish`] with the decoded body.
+    /// `None` when the body need not be scanned (the status is recorded
+    /// now); otherwise the scan, ended by [`TapScan::finish`] with the
+    /// decoded body.
     pub fn tap_start(
         &self,
         rid: &str,
@@ -1007,41 +1279,22 @@ impl Discovery {
         content_type: &str,
         decodable: bool,
     ) -> Option<TapScan> {
-        if !self.cfg.enabled || rid.is_empty() {
+        if !self.cfg.enabled {
             return None;
         }
-        let status = status?;
-        let bodyless_status = matches!(status, 100..=199 | 204 | 304);
-        let json_eligible =
-            !bodyless_status && decodable && media_type(content_type).ends_with("json");
-        let p = self.core.pending.lock().unwrap().map.remove(rid)?;
-        if p.scan_resp && json_eligible {
+        let (id, status) = (Rid::new(rid)?, status?);
+        let wanted = self.cfg.pii.response && self.core.wanted.remove(id).is_some();
+        if wanted && has_body(status) && decodable && is_json(content_type) {
             return Some(TapScan {
-                d: self.clone(),
-                p: Some(p),
+                core: Arc::clone(&self.core),
+                id,
                 status,
                 max_bytes: self.cfg.pii.max_bytes,
+                body: None,
             });
         }
-        self.record_response(p, status, &PiiAcc::default());
+        self.core.send(Job::Response(ResponseJob { id, status, body: None }));
         None
-    }
-
-    fn record_response(&self, p: PendingReq, status: u16, acc: &PiiAcc) {
-        let class = status_class(status);
-        self.core.stats.responses.fetch_add(1, Ordering::Relaxed);
-        let mut agg = self.core.agg.lock().unwrap();
-        // Scanners make up fields and values. Few of those are answered.
-        let found = if (200..400).contains(&status) { p.ids } else { Vec::new() };
-        let found: Vec<_> = found.into_iter().map(|(field, v)| (agg.value(&p.key, &field, v), field)).collect();
-        let (e, _) = self.core.entry(&mut agg, p.key, self.cfg.max_endpoints);
-        for (values, field) in found {
-            e.add_ids(field, 1, values);
-        }
-        e.touch(now_secs());
-        bump(&mut e.status, class, 1, 16);
-        bump(&mut e.auth_status, &format!("{}:{class}", p.auth), 1, 64);
-        e.add_pii(acc, p.auth == "ok");
     }
 }
 
@@ -1055,41 +1308,37 @@ fn response_status(req: &Request) -> Option<u16> {
 /// [`Discovery::tap_start`]). Dropped without [`finish`](Self::finish)
 /// (an aborted tap), it still records the status, without PII.
 pub struct TapScan {
-    d: Discovery,
-    p: Option<PendingReq>,
+    core: Arc<DiscoveryCore>,
+    id: Rid,
     status: u16,
     /// Largest body scanned; the sink buffers no more.
     pub max_bytes: usize,
+    body: Option<Vec<u8>>,
 }
 
 impl TapScan {
     /// Record the response; `body`: the whole decoded body, or None when
     /// the sink did not get all of it (truncated, over `max_bytes`, a
     /// decode error).
-    pub fn finish(mut self, body: Option<&[u8]>) {
-        let Some(p) = self.p.take() else { return };
-        let mut acc = PiiAcc::default();
-        if let Some(b) = body.filter(|b| !b.is_empty() && b.len() <= self.max_bytes) {
-            if let Ok(json) = serde_json::from_slice::<Json>(b) {
-                pii::scan_json(&json, "resp", &mut acc);
-            }
-        }
-        self.d.record_response(p, self.status, &acc);
+    pub fn finish(mut self, body: Option<Vec<u8>>) {
+        self.body = body.filter(|b| (1..=self.max_bytes).contains(&b.len()));
     }
 }
 
 impl Drop for TapScan {
     fn drop(&mut self) {
-        if let Some(p) = self.p.take() {
-            self.d.record_response(p, self.status, &PiiAcc::default());
-        }
+        let body = self.body.take().and_then(|b| {
+            let room = self.core.body_room(b.len())?;
+            Some(Box::new(Body::Raw(b, room)))
+        });
+        let (id, status) = (self.id, self.status);
+        self.core.send(Job::Response(ResponseJob { id, status, body }));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashMap;
     use xngin_rs::Value;
 
     /// Shared with `backend/tests/services/test_api_armor_paths.py`.
@@ -1123,17 +1372,17 @@ mod tests {
     }
 
     fn mk_req(msg: &str, method: &str, uri: &str, rid: &str, extra: &[(&str, &str)]) -> Request {
-        let mut headers: HashMap<String, Vec<String>> = HashMap::new();
+        let mut headers = xngin_rs::Map::new();
         headers.insert("host".into(), vec!["API.Example.com:8443".into()]);
         for (k, v) in extra {
-            headers.insert((*k).into(), vec![(*v).into()]);
+            headers.insert(k.to_string().into(), vec![v.to_string().into()]);
         }
-        let mut fields = HashMap::new();
-        fields.insert("method".into(), Value::Str(method.into()));
-        fields.insert("uri".into(), Value::Str(uri.into()));
-        fields.insert("request-id".into(), Value::Str(rid.into()));
+        let mut fields = xngin_rs::Map::new();
+        fields.insert("method".into(), Value::Str(method.to_string().into()));
+        fields.insert("uri".into(), Value::Str(uri.to_string().into()));
+        fields.insert("request-id".into(), Value::Str(rid.to_string().into()));
         Request {
-            msg: msg.into(),
+            msg: msg.to_string().into(),
             async_mode: false,
             fields,
             headers,
@@ -1217,7 +1466,7 @@ mod tests {
             let req = mk_req("http-request", "GET", uri, &rid, &[]);
             d.finish(d.begin(&req, Some(7), Some(3)).unwrap(), &req, Outcome::Forwarded);
             let mut resp = mk_req("http-response", "GET", uri, &rid, &[]);
-            resp.fields.insert("status".into(), Value::Str(status.into()));
+            resp.fields.insert("status".into(), Value::Str(status.to_string().into()));
             d.on_response(&resp);
         };
         for i in 0..30 {
@@ -1415,20 +1664,147 @@ mod tests {
     #[test]
     fn pending_is_bounded() {
         let mut p = Pending::default();
-        for i in 0..(PENDING_CAP + 50) {
-            p.insert(
-                format!("r{i}"),
-                PendingReq {
-                    key: EndpointKey::overflow(),
-                    auth: "none",
-                    scan_resp: false,
-                    ids: Vec::new(),
-                },
-            );
+        let id = |i: usize| Rid::new(&format!("{}-{}", 1 + i / 7, 1 + i)).unwrap();
+        let now = Instant::now();
+        let add = |p: &mut Pending, i: usize, at: Instant| {
+            let key = Arc::new(EndpointKey::overflow());
+            p.insert(id(i), PendingReq { key, auth: "none", ids: Vec::new() }, at)
+        };
+        let evicted: u64 = (0..PENDING_CAP + 50).map(|i| add(&mut p, i, now)).sum();
+        assert_eq!((p.map.len(), evicted), (PENDING_CAP, 50));
+        assert!(p.map.contains_key(&id(PENDING_CAP + 49)));
+        assert!(!p.map.contains_key(&id(0)));
+
+        // Answered requests make room; one that never is does not keep the
+        // whole history.
+        let mut p = Pending::default();
+        add(&mut p, 0, now);
+        for i in 1..5 * PENDING_CAP {
+            add(&mut p, i, now);
+            p.map.remove(&id(i));
+            assert!(p.order.len() <= 4 * PENDING_CAP);
         }
-        assert!(p.map.len() <= PENDING_CAP);
-        assert!(p.map.contains_key(&format!("r{}", PENDING_CAP + 49)));
-        assert!(!p.map.contains_key("r0"));
+        assert!(p.map.is_empty());
+        add(&mut p, 0, now);
+        assert_eq!(p.order.len(), 1);
+        assert_eq!(add(&mut p, 1, now + PENDING_TTL + Duration::from_secs(1)), 1);
+    }
+
+    /// No worker, so the queue stays as the requests left it.
+    fn idle(c: &ApiDiscoveryCfg) -> Discovery {
+        let core = new_core();
+        core.working.store(true, Ordering::SeqCst);
+        Discovery::load(c, core)
+    }
+
+    fn pass(d: &Discovery, req: &Request, outcome: Outcome) {
+        d.finish(d.begin(req, Some(1), Some(2)).unwrap(), req, outcome);
+    }
+
+    #[test]
+    fn a_full_queue_drops_and_nobody_waits() {
+        let d = idle(&cfg());
+        let req = mk_req("http-request", "GET", "/a", "1-1", &[]);
+        for _ in 0..QUEUE + 10 {
+            pass(&d, &req, Outcome::Replied(403));
+        }
+        let mut resp = mk_req("http-response", "GET", "/a", "1-1", &[]);
+        resp.fields.insert("status".into(), Value::Uint(200));
+        d.on_response(&resp);
+        assert_eq!(d.core.stats.recorded.load(Ordering::Relaxed), 0);
+        let stats = d.core.stats_json();
+        assert_eq!((&stats["recorded"], &stats["dropped"]), (&json!(QUEUE), &json!(11)));
+        // There is room again.
+        pass(&d, &req, Outcome::Replied(403));
+        assert_eq!(d.core.stats_json()["recorded"], QUEUE + 1);
+    }
+
+    #[test]
+    fn queued_bodies_and_long_targets_have_a_memory_limit() {
+        let mut c = cfg();
+        c.scope = "all".into();
+        c.pii.max_bytes = 1 << 20;
+        let d = idle(&c);
+        let mut post = mk_req("http-request", "POST", "/a", "", &[("content-type", "application/json")]);
+        post.body = format!(r#"{{"email":"bob@example.com","x":"{}"}}"#, "x".repeat(1_000_000)).into_bytes();
+        let fit = QUEUED_BYTES / post.body.len();
+        for _ in 0..fit + 5 {
+            pass(&d, &post, Outcome::Forwarded);
+        }
+        // Not enough room is left for a long target either.
+        let long = mk_req("http-request", "GET", &format!("/{}", "x".repeat(1_000_000)), "", &[]);
+        pass(&d, &long, Outcome::Forwarded);
+        pass(&d, &mk_req("http-request", "GET", "/b", "", &[]), Outcome::Forwarded);
+        let stats = d.core.stats_json();
+        assert_eq!((&stats["scans_skipped"], &stats["dropped"]), (&json!(5), &json!(1)));
+        assert_eq!(d.core.queued_bytes.load(Ordering::Relaxed), 0);
+        let out = lines(&d);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0]["path"], "/b");
+        assert_eq!((&out[1]["count"], &out[1]["pii"][0]["n"]), (&json!(fit + 5), &json!(fit)));
+    }
+
+    #[test]
+    fn a_long_queue_is_counted_without_scanning() {
+        let d = idle(&cfg());
+        let req = mk_req("http-request", "GET", "/a?email=bob@example.com", "", &[]);
+        for _ in 0..QUEUE {
+            pass(&d, &req, Outcome::Forwarded);
+        }
+        let out = lines(&d);
+        assert_eq!(out[0]["count"], QUEUE);
+        assert_eq!(out[0]["pii"][0]["n"], QUEUE / 2);
+        assert_eq!(d.core.stats_json()["scans_skipped"], QUEUE / 2);
+    }
+
+    #[test]
+    fn the_worker_keeps_the_queue_empty() {
+        let d = Discovery::load(&cfg(), new_core());
+        let req = mk_req("http-request", "GET", "/a", "1-1", &[]);
+        pass(&d, &req, Outcome::Forwarded);
+        let recorded = || d.core.stats.recorded.load(Ordering::Relaxed);
+        for _ in 0..500 {
+            if recorded() > 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(recorded(), 1);
+    }
+
+    /// Remembered routes give the endpoints that templating every request
+    /// gives, promotions and a new threshold included.
+    #[test]
+    fn remembered_routes_change_nothing() {
+        use rand::{RngExt, SeedableRng};
+        let mut rnd = rand::rngs::StdRng::seed_from_u64(11);
+        let stats = DiscoveryStats::default();
+        let (mut with, mut without) = (Agg::default(), Agg::default());
+        for n in 0..6000 {
+            let threshold = if n < 4000 { 6 } else { 3 };
+            let host = ["a.example", "A.example:443", "b.example"][rnd.random_range(0..3)];
+            let method = ["GET", "get", "POST"][rnd.random_range(0..3)];
+            let mut path = String::new();
+            for _ in 0..rnd.random_range(0..4) {
+                let seg = match rnd.random_range(0..5) {
+                    0 => rnd.random_range(0..1000).to_string(),
+                    1 => format!("w{}", rnd.random_range(0..9)),
+                    2 => ":param".into(),
+                    _ => ["api", "v1", "users"][rnd.random_range(0..3)].into(),
+                };
+                path = format!("{path}/{seg}");
+            }
+            without.routes.clear();
+            for agg in [&mut with, &mut without] {
+                let (key, _) = agg.endpoint([host, method, &path], 1, 2, threshold);
+                agg.entry(key, 5000, &stats).0.count += 1;
+            }
+        }
+        let counts = |agg: Agg| -> BTreeMap<_, _> {
+            agg.endpoints.into_iter().map(|(k, a)| (EndpointKey::clone(&k), a.count)).collect()
+        };
+        assert!(!with.card.promoted.is_empty());
+        assert_eq!(counts(with), counts(without));
     }
 
     #[test]
@@ -1442,10 +1818,9 @@ mod tests {
 
     #[test]
     fn sampling_extremes() {
-        let core = new_core();
-        assert!((0..100).all(|_| core.sample(1.0)));
-        assert!((0..100).all(|_| !core.sample(0.0)));
-        let hits = (0..10_000).filter(|_| core.sample(0.25)).count();
+        assert!((0..100).all(|_| sampled(1.0)));
+        assert!((0..100).all(|_| !sampled(0.0)));
+        let hits = (0..10_000).filter(|_| sampled(0.25)).count();
         assert!((1500..3500).contains(&hits), "hits={hits}");
     }
 }

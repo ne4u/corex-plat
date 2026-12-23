@@ -194,7 +194,7 @@ async fn non_utf8_header_value_reaches_handler() {
     let kvs = verdict_for(&fs, 1).kvs().unwrap();
     assert_eq!(
         kvs.iter().find(|(k, _)| k == "reason"),
-        Some(&("reason".to_string(), Value::Str("caf\u{FFFD}".into())))
+        Some(&("reason".into(), Value::Str("caf\u{FFFD}".into())))
     );
 }
 
@@ -235,7 +235,7 @@ async fn early_verdict_precedes_body() {
     let kvs = verdict_for(&fs, 1).kvs().unwrap();
     assert_eq!(
         kvs.iter().find(|(k, _)| k == "reason"),
-        Some(&("reason".to_string(), Value::Str("early".into())))
+        Some(&("reason".into(), Value::Str("early".into())))
     );
 
     // BODY after the verdict is ignored; the conn still answers PING.
@@ -319,9 +319,9 @@ fn is_body_stream_allow_unflagged(f: &Frame) -> bool {
     f.typ == FT_VERDICT
         && f.kvs().unwrap()
             == vec![
-                ("action".to_string(), Value::Str("allow".into())),
-                ("reason".to_string(), Value::Str("stream".into())),
-                ("score".to_string(), Value::Int(7)),
+                ("action".into(), Value::Str("allow".into())),
+                ("reason".into(), Value::Str("stream".into())),
+                ("score".into(), Value::Int(7)),
             ]
 }
 
@@ -330,8 +330,8 @@ fn is_sink_failed(f: &Frame) -> bool {
     f.typ == FT_VERDICT
         && f.kvs().unwrap()
             == vec![
-                ("action".to_string(), Value::Str("allow".into())),
-                ("reason".to_string(), Value::Str("sink-failed".into())),
+                ("action".into(), Value::Str("allow".into())),
+                ("reason".into(), Value::Str("sink-failed".into())),
             ]
 }
 
@@ -474,7 +474,7 @@ fn abort(sid: u64) -> Frame {
 
 fn is_plain_allow(f: &Frame) -> bool {
     let kvs = f.kvs().unwrap();
-    kvs == vec![("action".to_string(), Value::Str("allow".into()))]
+    kvs == vec![("action".into(), Value::Str("allow".into()))]
 }
 
 fn reason(f: &Frame) -> Option<Value> {
@@ -1021,7 +1021,7 @@ const BLOCKING: [&str; 2] = ["http-request", "http-response"];
 
 /// A NOTIFY for `msg` with uri `uri`, then `extra`.
 fn open_notify(msg: &str, sid: u64, uri: &str, flags: u32, extra: &[(&str, Value)]) -> Frame {
-    let mut kvs = vec![("uri", Value::Str(uri.into()))];
+    let mut kvs = vec![("uri", Value::Str(uri.to_string().into()))];
     kvs.extend(extra.iter().cloned());
     Frame::new(FT_NOTIFY, flags, sid, 0, notify_payload(msg, &kvs))
 }
@@ -1556,7 +1556,7 @@ async fn declined_sink_still_buffers() {
         let fs = read_through(&mut c, FT_VERDICT, 1).await;
         assert_eq!(
             reason(answer_for(&fs, 1)),
-            Some(Value::Str(format!("handle:{msg}:3")))
+            Some(Value::Str(format!("handle:{msg}:3").into()))
         );
         assert!(log.lock().unwrap().is_empty(), "{msg}");
     }
@@ -1808,7 +1808,7 @@ async fn allow_with_extra_fields_keeps_them() {
         send(&mut c, &req_notify(sid, uri, 0)).await;
         let fs = read_through(&mut c, FT_VERDICT, sid).await;
         let f = verdict_for(&fs, sid);
-        let keys: Vec<String> = f.kvs().unwrap().into_iter().map(|kv| kv.0).collect();
+        let keys: Vec<String> = f.kvs().unwrap().into_iter().map(|kv| kv.0.into_string()).collect();
         if field.is_empty() {
             assert_eq!(keys, vec!["action"], "{uri}");
         } else {
@@ -2169,7 +2169,7 @@ impl AgentHandler for Seen {
 
 fn reason_str(f: &Frame) -> String {
     match reason(f) {
-        Some(Value::Str(s)) => s,
+        Some(Value::Str(s)) => s.into_string(),
         r => panic!("reason {r:?}"),
     }
 }
@@ -3989,7 +3989,7 @@ fn verdict_marshal_req_uri_req_args() {
     };
     assert!(!v.is_plain_allow());
     let f = Frame::new(FT_VERDICT, 0, 1, 0, v.marshal());
-    assert_eq!(kv(&f, "req-args"), Some(Value::Str(String::new())));
+    assert_eq!(kv(&f, "req-args"), Some(Value::Str("".into())));
 }
 
 // ---------- body-stream replacements ----------
@@ -4004,9 +4004,9 @@ fn is_agent_error(f: &Frame) -> bool {
     f.typ == FT_VERDICT
         && f.kvs().unwrap()
             == vec![
-                ("action".to_string(), Value::Str("deny".into())),
-                ("status".to_string(), Value::Int(500)),
-                ("reason".to_string(), Value::Str("agent error".into())),
+                ("action".into(), Value::Str("deny".into())),
+                ("status".into(), Value::Int(500)),
+                ("reason".into(), Value::Str("agent error".into())),
             ]
 }
 
@@ -4076,7 +4076,7 @@ fn check_streamed_as(frames: &[Frame], body: &[u8], limit: usize, action: &str) 
     assert_eq!(v.typ, FT_VERDICT);
     assert_eq!((v.flags, v.fid), (0, 0), "VERDICT flags and fid");
     assert_eq!(kv(v, "body-stream"), Some(Value::Uint(1)));
-    assert_eq!(kv(v, "action"), Some(Value::Str(action.into())));
+    assert_eq!(kv(v, "action"), Some(Value::Str(action.to_string().into())));
     assert!(
         kv(v, "req-body").is_none() && kv(v, "res-body").is_none(),
         "VERDICT inlines the body"
@@ -4441,7 +4441,7 @@ async fn body_stream_dropped_where_not_streamed() {
         for field in ["body-stream", "req-body", "res-body"] {
             assert!(kv(f, field).is_none(), "{name}: VERDICT carries {field}");
         }
-        assert_eq!(kv(f, "action"), Some(Value::Str(action.into())), "{name}");
+        assert_eq!(kv(f, "action"), Some(Value::Str(action.to_string().into())), "{name}");
         assert!(
             wire_frame_len(f) <= DEFAULT_MAX_FRAME as usize,
             "{name}: VERDICT over the cap"
@@ -4852,7 +4852,7 @@ fn wire_frame_len(f: &Frame) -> usize {
 
 /// The field names of a VERDICT, in order.
 fn field_names(f: &Frame) -> Vec<String> {
-    f.kvs().unwrap().into_iter().map(|(k, _)| k).collect()
+    f.kvs().unwrap().into_iter().map(|(k, _)| k.into_string()).collect()
 }
 
 /// A `Verdict::deny(403, "x")` with an `n`-byte body.
@@ -5064,7 +5064,7 @@ async fn verdict_frame_cap_allow_fails_closed() {
                 ..allow
             },
             "/vars" => Verdict {
-                vars: vec![("echo".into(), huge)],
+                vars: vec![("echo".into(), huge.into())],
                 ..allow
             },
             "/hdr-set" => Verdict {

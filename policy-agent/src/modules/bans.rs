@@ -6,7 +6,8 @@
 //! enforced at the edge even if the agent restarts.
 
 use std::net::IpAddr;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::{Duration, Instant};
 
 use dashmap::DashMap;
@@ -43,10 +44,32 @@ pub struct BanTables {
     /// String rate-keys (user_id/header/path/asn/graphql/api_key) —
     /// the sc2 string block table the old emit used for non-src keys.
     keys: DashMap<String, Instant>,
-    /// When the last business-logic ban among `keys` ends. Checking one
-    /// takes knowing the user on every request, so it is asked first.
-    logic_until: Mutex<Option<Instant>>,
+    /// The last of `keys` to end. Asked first, as mostly there is none.
+    keys_until: Until,
+    /// The last business-logic ban among `keys` to end. Checking one takes
+    /// knowing the user on every request, so it is asked first.
+    logic_until: Until,
     // static configured lists (no expiry) live in `lists`, not here
+}
+
+static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+
+/// When the last ban of a kind ends, in ms since [`START`]; 0 if there was
+/// none. Asking takes no lock.
+#[derive(Default)]
+struct Until(AtomicU64);
+
+impl Until {
+    fn at_least(&self, end: Instant) {
+        // Rounded up: it is ahead for as long as that ban is active.
+        let ms = end.saturating_duration_since(*START).as_millis() as u64 + 1;
+        self.0.fetch_max(ms, Ordering::Relaxed);
+    }
+
+    fn is_ahead(&self) -> bool {
+        let ms = self.0.load(Ordering::Relaxed);
+        ms > 0 && Duration::from_millis(ms) > START.elapsed()
+    }
 }
 
 impl BanTables {
@@ -149,17 +172,22 @@ impl BanTables {
     /// per-listener string tables did.
     pub fn ban_key(&self, key: impl Into<String>, ttl: Duration) {
         let (key, until) = (key.into(), Instant::now() + ttl);
+        self.keys_until.at_least(until);
         if key.starts_with(crate::modules::logic::BAN_PREFIX) {
-            let mut last = self.logic_until.lock().unwrap_or_else(|p| p.into_inner());
-            *last = (*last).max(Some(until));
+            self.logic_until.at_least(until);
         }
         self.keys.insert(key, until);
     }
 
     /// Whether any business-logic ban is active.
     pub fn any_logic(&self) -> bool {
-        let last = *self.logic_until.lock().unwrap_or_else(|p| p.into_inner());
-        last.is_some_and(|until| until > Instant::now())
+        self.logic_until.is_ahead()
+    }
+
+    /// Whether any rate-key ban is active. If not, there is no need to put
+    /// together the key to ask [`is_banned_key`](Self::is_banned_key) for.
+    pub fn any_key(&self) -> bool {
+        self.keys_until.is_ahead()
     }
 
     pub fn is_banned_key(&self, key: &str) -> bool {
@@ -176,17 +204,12 @@ impl BanTables {
 
     /// Remaining TTL for a string-key ban, if still active.
     pub fn remaining_key_secs(&self, key: &str) -> Option<u32> {
-        // Copied: the entry it is read from must be let go before the removal.
+        // Copied, so that no lock on the map is held from here on.
         let deadline = *self.keys.get(key)?;
         let secs = deadline
             .saturating_duration_since(Instant::now())
             .as_secs();
-        if secs == 0 {
-            self.keys.remove(key);
-            None
-        } else {
-            Some(secs.min(86400) as u32)
-        }
+        (secs > 0).then_some(secs.min(86400) as u32)
     }
 
     /// Snapshot for the debug/status endpoint (System → Zones parity).
@@ -317,5 +340,20 @@ mod tests {
         });
         let answer = finished.recv_timeout(Duration::from_secs(5));
         assert_eq!(answer.expect("hangs in the last second of a ban"), (true, None));
+    }
+
+    #[test]
+    fn business_logic_bans_are_known_until_the_last_one_ends() {
+        let t = BanTables::default();
+        assert!(!t.any_key());
+        t.ban_key("rlb:login:203.0.113.7", Duration::from_secs(60));
+        assert!(t.any_key() && !t.any_logic(), "that one is of a rate limit");
+        let logic = |who: &str| format!("{}{who}", crate::modules::logic::BAN_PREFIX);
+        t.ban_key(logic("7:alice"), Duration::from_millis(200));
+        t.ban_key(logic("7:bob"), Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(t.any_logic(), "alice is still banned");
+        std::thread::sleep(Duration::from_millis(180));
+        assert!(t.any_key() && !t.any_logic());
     }
 }

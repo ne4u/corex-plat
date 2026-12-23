@@ -5,7 +5,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-use xngin_rs::{AgentHandler, Request, Value, Verdict};
+use xngin_rs::{AgentHandler, Request, Text, Value, Verdict};
 use zentinel_modsec::actions::DisruptiveOutcome;
 use zentinel_modsec::engine::phase::Phase;
 use zentinel_modsec::engine::ruleset::{CompiledRule, RuleEngineMode};
@@ -312,8 +312,8 @@ impl CrsWaf {
             Verdict::deny(status, &reason)
         };
         v.score = Some(score_of(tx, Some(itv.phase.number()), at.stream));
-        v.vars.push(("waf_profile".into(), at.profile.into()));
-        v.vars.push(("waf_rules".into(), itv.rule_ids.join(",")));
+        v.vars.push(("waf_profile".into(), at.profile.to_string().into()));
+        v.vars.push(("waf_rules".into(), itv.rule_ids.join(",").into()));
         v
     }
 
@@ -322,9 +322,9 @@ impl CrsWaf {
     fn allow_of(&self, tx: &Transaction, at: At<'_>) -> Verdict {
         let mut v = Verdict::allow();
         v.score = Some(score_of(tx, None, at.stream));
-        v.vars.push(("waf_profile".into(), at.profile.into()));
+        v.vars.push(("waf_profile".into(), at.profile.to_string().into()));
         if !tx.matched_rules().is_empty() {
-            v.vars.push(("waf_rules".into(), tx.matched_rules().join(",")));
+            v.vars.push(("waf_rules".into(), tx.matched_rules().join(",").into()));
         }
         v
     }
@@ -462,7 +462,7 @@ impl CrsWaf {
         // phase 3 and SecResponseBodyMimeType read it from the header
         // (the last one added)
         let ct = match req.headers.get("content-type") {
-            Some(vs) => vs.last().map(String::as_str),
+            Some(vs) => vs.last().map(Text::as_str),
             None => {
                 let ct = req.get("content-type");
                 if let Some(ct) = ct {

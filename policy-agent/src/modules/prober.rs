@@ -791,7 +791,7 @@ mod tests {
             s: &mut TcpStream,
             buf: &mut Vec<u8>,
             queued: &mut std::collections::VecDeque<Frame>,
-        ) -> HashMap<String, Value> {
+        ) -> xngin_rs::Map<Value> {
             loop {
                 while let Some(f) = queued.pop_front() {
                     if f.typ == FT_AGENT_HELLO {

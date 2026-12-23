@@ -9,7 +9,7 @@
 use std::cell::OnceCell;
 
 use aho_corasick::AhoCorasick;
-use xngin_rs::Request;
+use xngin_rs::{Request, Text};
 
 use crate::config::LogicParamCfg;
 use crate::modules::armor::effective_methods;
@@ -283,7 +283,7 @@ impl<'r> View<'r> {
         let query = self.query.get_or_init(|| params::query(self.req));
         let cookies = self.cookies.get_or_init(|| params::cookies(self.req));
         let fields = query.iter().chain(&form.fields).chain(cookies).map(|(_, v)| v.as_str());
-        let referers = self.req.headers.get("referer").into_iter().flatten().map(String::as_str);
+        let referers = self.req.headers.get("referer").into_iter().flatten().map(Text::as_str);
         let mut links: Vec<String> = Vec::new();
         let mut size = 0;
         for value in fields.chain(referers) {

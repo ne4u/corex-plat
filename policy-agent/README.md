@@ -33,6 +33,48 @@ cargo build
 cargo run -- --listen unix:/tmp/policy.sock --config /dev/null
 ```
 
+## What a request waits for
+
+A decision is made from memory: one snapshot of the compiled bundle, the
+agent's own tables, and the request itself. What only a later request, a
+report or a log needs is handed to a thread or task of its own through a
+queue with a limit. When that queue is full, its work is dropped and
+traffic goes on:
+
+| Work | Done by | Limit | Beyond it |
+|---|---|---|---|
+| Event log | writer thread | 16,384 events, 64 MiB | dropped, `events.dropped` |
+| API discovery, with its PII scan | worker thread | 32,768 records, 64 MiB | `dropped` / `scans_skipped` in the discovery stats |
+| API Armor profiling log | writer thread | 4,096 samples, 64 MiB | dropped, warned about once |
+| Response taps (leak-watch, PII) | 1 to 8 scan threads, a quarter of the cores | 4,096 taps, 64 MiB | given up, `response_taps.skipped` |
+| CrowdSec CTI scores | background lookups, one per address | 32 at a time | asked for by a later request |
+| Counts for `waf`, `response_code` and WAF-profile limits, shared between agents | background calls | 1,024 at a time | counted by this agent only |
+
+CrowdSec polls, reloads and the 30-second sweep build their result on the
+side as well, and a governed response is released before its budget is
+settled.
+
+These do hold up the request that needs them:
+
+- The WAF, also with `SecRuleEngine DetectionOnly`: its matches go into the
+  access log with the verdict. `SecRuleEngine Off` costs nothing.
+- Strict `basic` and `advanced` rate limits: one Valkey call each, for at most
+  25ms, and up to 25ms more while the connection is being opened. Without an
+  answer by then the agent's own count decides.
+- With shared state: logins and business-logic records that this agent does
+  not have, for 10ms each (20ms for a login that has to be put back), and in
+  the first moments after a start also beacon trust and tripped limits.
+- Verified bots, for at most 15ms (see [Bot management](#bot-management)).
+- Challenges, agent governance and mask tokens, which need Valkey or a key
+  server for their answer.
+- The `tarpit` action, on purpose. At most 1,024 requests are held at a time,
+  as each takes up a stream of its engine connection; the rest are denied at
+  once.
+
+Code on this path must not take a lock that is held over I/O, and must not
+touch a `DashMap` while it still holds a reference into the same map: that
+deadlocks the thread, and soon the agent.
+
 ## Benchmarking
 
 `src/bin/policy_bench.rs` measures the decision pipeline two ways:
@@ -49,10 +91,13 @@ cargo run --release --bin policy_bench -- \
     wire --addr unix:/run/xngin/policy.sock --conns 16 --inflight 64
 ```
 
-Scenarios: `allow`, `post`, `sqli` (WAF deny under CRS), `response`,
-`banned-ip` (local only), `mixed` (70/20/10 allow/post/sqli). Requests
-rotate over a `--pool` of source IPs; `--var K=V` adds NOTIFY `vars`
-entries (e.g. `--var waf_profile=default`). Output is verdicts/sec,
+Scenarios: `allow`, `browser` (`allow` with the headers and TLS/HTTP2 fields
+of a real browser: use this one for throughput), `post`, `sqli` (WAF deny
+under CRS), `response`, `banned-ip` (local only), `mixed` (70/20/10
+allow/post/sqli). Requests rotate over a `--pool` of source IPs, and each has
+a request ID of its own, as behind an engine; `--var K=V` adds NOTIFY `vars`
+entries (e.g. `--var waf_profile=default`). `--follow tap|held` also sends the
+response of each allowed request. Output is verdicts/sec,
 per-scenario latency percentiles, and the verdict-action mix (check
 `deny` shows up where expected — e.g. `sqli` allows when no WAF profile
 is loaded).
@@ -199,13 +244,16 @@ a phrase list (Aho-Corasick: stack traces, SQL errors, internal
 hostnames) and for the API discovery detectors (`aws_key`, `jwt`,
 `private_key`, …). Listeners in scope get an async tap
 (`xngin_response async`) unless another consumer holds their responses.
-Taps stream through an SDK body sink, which decodes as frames arrive,
-stops the copy at the first hit, and logs a `leak_watch` event. Held
+Taps stream through an SDK body sink to a few scan threads, which decode as
+frames arrive, stop the copy at the first hit, and log a `leak_watch` event.
+When these threads cannot keep up, taps are given up and counted as
+`skipped`; they never slow traffic down. Held
 responses are scanned inline and can be denied (`action: deny`).
 Events name the entry (`rule_id` `leak:phrase:N` / `leak:detector:CLASS`),
 never the value, unless `context_bytes` > 0. The same sink feeds API
 discovery's response PII scan, so compressed JSON is now sampled too.
 Counters: `/debug/stats` `response_taps`.
 
-The event log never blocks the decision path: a full queue drops the
-line and counts it (`/debug/stats` `events.dropped`, `write_errors`).
+The event log never blocks the decision path: a thread of its own formats
+and writes the lines, in batches. A full queue drops the event and counts it
+(`/debug/stats` `events.dropped`, `write_errors`).

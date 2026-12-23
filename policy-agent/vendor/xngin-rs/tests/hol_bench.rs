@@ -45,7 +45,7 @@ fn notify(sid: u64, uri: &str) -> Vec<u8> {
     let mut p = Vec::new();
     enc_varint(&mut p, "http-request".len() as u64);
     p.extend_from_slice(b"http-request");
-    enc_kv(&mut p, "uri", &Value::Str(uri.into()));
+    enc_kv(&mut p, "uri", &Value::Str(uri.to_string().into()));
     Frame::new(FT_NOTIFY, FL_FIN, sid, 0, p).marshal()
 }
 

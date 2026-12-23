@@ -82,12 +82,12 @@ impl Notify {
         p.extend_from_slice(b"http-response");
         enc_kv(&mut p, "status", &Value::Uint(self.status));
         if let Some(v) = &self.http_version {
-            enc_kv(&mut p, "http-version", &Value::Str(v.clone()));
+            enc_kv(&mut p, "http-version", &Value::Str(v.clone().into()));
         }
-        enc_kv(&mut p, "method", &Value::Str(self.method.clone()));
-        enc_kv(&mut p, "uri", &Value::Str(self.uri.clone()));
+        enc_kv(&mut p, "method", &Value::Str(self.method.clone().into()));
+        enc_kv(&mut p, "uri", &Value::Str(self.uri.clone().into()));
         if let Some(r) = &self.request_id {
-            enc_kv(&mut p, "request-id", &Value::Str(r.clone()));
+            enc_kv(&mut p, "request-id", &Value::Str(r.clone().into()));
         }
         match self.src_ip {
             Some(IpAddr::V4(a)) => enc_kv(&mut p, "src-ip", &Value::Ipv4(a)),
@@ -95,7 +95,7 @@ impl Notify {
             None => {}
         }
         let kvl = |h: &[(String, String)]| {
-            let e = h.iter().map(|(k, v)| (k.clone(), Value::Str(v.clone())));
+            let e = h.iter().map(|(k, v)| (k.clone().into(), Value::Str(v.clone().into())));
             Value::Kvl(e.collect())
         };
         let ce = |e: &String| ("content-encoding".to_string(), e.clone());
@@ -113,7 +113,7 @@ impl Notify {
             );
         }
         if let Some(ct) = &self.ct {
-            enc_kv(&mut p, "content-type", &Value::Str(ct.clone()));
+            enc_kv(&mut p, "content-type", &Value::Str(ct.clone().into()));
         }
         if let Some(n) = self.content_length {
             enc_kv(&mut p, "content-length", &Value::Uint(n));
