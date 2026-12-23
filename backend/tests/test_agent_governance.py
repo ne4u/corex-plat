@@ -27,6 +27,9 @@ class FakeValkey:
     def __init__(self):
         self.data = {}
 
+    def get(self, key):
+        return self.data.get(key)
+
     def set(self, key, value, ex=None):
         self.data[key] = value
 

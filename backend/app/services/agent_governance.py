@@ -398,15 +398,39 @@ def authorize_scope_grants(db: Session, team_id: int, scopes: list[str], held: l
     return sorted(out)
 
 
+# Revoked PATs remembered per identity; only those since the last Apply matter.
+MAX_REVOKED_PATS = 100
+
+
+def _revoked_pat_prefixes(marker) -> list[str]:
+    """PATs an existing marker revokes; empty for numeric and unreadable ones."""
+    try:
+        value = json.loads(marker)
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(value, dict):
+        return []
+    listed = value.get("pat_prefixes")
+    prefixes = [*(listed if isinstance(listed, list) else []), value.get("pat_prefix")]
+    return list(dict.fromkeys(p for p in prefixes if isinstance(p, str)))
+
+
 def write_identity_revocation(client, iid: int, pat_prefix: str | None = None) -> None:
     """Revocation marker read by both planes (`corex_identity::revocation`).
 
     ``ts`` is the issuance cutoff; ``pat_prefix`` names the revoked PAT
-    generation so a rotated PAT stays valid. The MCP-gateway and legacy
-    namespaces keep being written for readers on older images.
+    generation so a rotated PAT stays valid. ``pat_prefixes`` keeps the earlier
+    ones: the HTTP plane knows the PAT of the last Apply, which may be several
+    rotations old. The MCP-gateway and legacy namespaces keep being written for
+    readers on older images.
     """
     ts = time.time()
-    marker = json.dumps({"ts": ts, "pat_prefix": pat_prefix}, separators=(",", ":"))
+    revoked = _revoked_pat_prefixes(client.get(f"{REVOCATION_PREFIX}identity:{iid}"))
+    if pat_prefix:
+        revoked = [*(p for p in revoked if p != pat_prefix), pat_prefix]
+    marker = json.dumps(
+        {"ts": ts, "pat_prefix": pat_prefix, "pat_prefixes": revoked[-MAX_REVOKED_PATS:]}, separators=(",", ":")
+    )
     client.set(f"{REVOCATION_PREFIX}identity:{iid}", marker)
     client.set(f"{LEGACY_MCP_REVOCATION_PREFIX}identity:{iid}", marker)
     client.set(f"{LEGACY_REVOCATION_PREFIX}identity:{iid}", str(ts))
@@ -427,7 +451,7 @@ def _marker_revokes(marker: str, token_iat: float | None, pat_prefix: str | None
     if not isinstance(value, dict):
         return True
     if pat_prefix is not None:
-        return value.get("pat_prefix") == pat_prefix
+        return pat_prefix in _revoked_pat_prefixes(marker)
     try:
         cutoff = float(value["ts"])
     except (KeyError, TypeError, ValueError):

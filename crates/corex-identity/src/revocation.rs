@@ -26,13 +26,15 @@ pub fn legacy_jti_key(jti: &str) -> String {
 
 /// Evaluate an identity revocation marker for one credential.
 ///
-/// Current markers are JSON: `{"ts": <epoch>, "pat_prefix": "mcp_..."}`.
+/// Current markers are JSON:
+/// `{"ts": <epoch>, "pat_prefix": "mcp_...", "pat_prefixes": ["mcp_...", ...]}`.
 /// The timestamp is the revocation cutoff for JWTs (compared with `iat`).
 /// PATs do not carry an issuance time, so their unguessable prefix acts as the
-/// token generation: only the prefix active at revocation time is rejected,
-/// allowing a rotated replacement PAT after the operator explicitly revokes the
-/// old one. Legacy numeric markers are retained for migration and conservatively
-/// reject credentials that cannot prove they were issued after the cutoff.
+/// token generation: only prefixes active at a revocation are rejected, so the
+/// PAT that replaces them works. `pat_prefixes` lists all of them, because this
+/// plane may still hold a PAT that was replaced more than once. Legacy numeric
+/// markers are retained for migration and conservatively reject credentials
+/// that cannot prove they were issued after the cutoff.
 pub fn marker_revokes(marker: &str, token_iat: Option<i64>, pat_prefix: Option<&str>) -> bool {
     if let Ok(ts) = marker.parse::<f64>() {
         return token_iat.map(|iat| (iat as f64) <= ts).unwrap_or(true);
@@ -40,8 +42,9 @@ pub fn marker_revokes(marker: &str, token_iat: Option<i64>, pat_prefix: Option<&
 
     if let Ok(value) = serde_json::from_str::<serde_json::Value>(marker) {
         if let Some(prefix) = pat_prefix {
-            let revoked_prefix = value.get("pat_prefix").and_then(|v| v.as_str());
-            return revoked_prefix == Some(prefix);
+            let listed = value.get("pat_prefixes").and_then(|v| v.as_array());
+            return value.get("pat_prefix").and_then(|v| v.as_str()) == Some(prefix)
+                || listed.is_some_and(|all| all.iter().any(|v| v.as_str() == Some(prefix)));
         }
         let ts = value
             .get("ts")
@@ -147,6 +150,11 @@ mod tests {
             None,
             Some("mcp_b")
         ));
+        // Every PAT replaced since the last Apply stays revoked, the current one works.
+        let rotated = r#"{"ts":100,"pat_prefix":"mcp_b","pat_prefixes":["mcp_a","mcp_b"]}"#;
+        assert!(marker_revokes(rotated, None, Some("mcp_a")));
+        assert!(marker_revokes(rotated, None, Some("mcp_b")));
+        assert!(!marker_revokes(rotated, None, Some("mcp_c")));
         assert!(!marker_revokes(r#"{"ts":100}"#, Some(200), None));
         assert!(marker_revokes("garbage", Some(200), None));
     }
