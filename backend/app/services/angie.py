@@ -3806,6 +3806,23 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
     return "\n\n".join(blocks)
 
 
+# A literal `proxy_pass http://api:80` stops Angie from loading the config
+# when a user backend is also called `api` (`upstream "api" may not have port
+# 80`), so the fallback has an upstream of its own. `_safe_name` never returns
+# a name that starts with a digit, so no backend can take this one.
+_ACME_UPSTREAM = "0cx_acme_challenge"
+
+
+def _acme_hostport() -> str:
+    host = _safe_token(settings.ACME_CHALLENGE_BACKEND_HOST)
+    return f"{host}:{int(settings.ACME_CHALLENGE_BACKEND_PORT)}"
+
+
+def generate_acme_upstream() -> str:
+    """Target of `@acme_fallback`. No `zone`: it stays out of the stats."""
+    return _block(f"upstream {_ACME_UPSTREAM}", f"server  {_acme_hostport()};")
+
+
 def _emit_acme_locations() -> list[str]:
     """ACME HTTP-01 — the shared webroot + API fallback, nginx-native.
 
@@ -3816,8 +3833,6 @@ def _emit_acme_locations() -> list[str]:
     exact-token regex guard replaces HAProxy's deny-unless ACL — no
     prefix access to the webroot or the fallback."""
     webroot = settings.ACME_WEBROOT_PATH
-    host = _safe_token(settings.ACME_CHALLENGE_BACKEND_HOST)
-    port = int(settings.ACME_CHALLENGE_BACKEND_PORT)
     return [
         # Regex locations evaluate in order — the exact-token match wins;
         # anything else under the prefix falls to the 403 sibling
@@ -3834,7 +3849,8 @@ def _emit_acme_locations() -> list[str]:
         ),
         _block(
             "location @acme_fallback",
-            f"proxy_pass  http://{host}:{port};",
+            f"proxy_pass  http://{_ACME_UPSTREAM};\n"
+            f"proxy_set_header  Host  {_acme_hostport()};",
         ),
     ]
 
@@ -4210,11 +4226,14 @@ def generate_http_section(db: Session) -> str:
             'default  0;\n'
             '"11"  1;'))
     listener_blocks = [generate_server_block(l, db, ctx) for l in listeners]
+    fh = generate_force_https_servers(db, ctx)
+    # Only when a server uses it: Angie resolves the host at load time.
+    if any(_ACME_UPSTREAM in block for block in [*listener_blocks, fh]):
+        parts.append(generate_acme_upstream())
     # Maps collected during server generation must precede the servers.
     if ctx.http_maps:
         parts.append("\n\n".join(ctx.http_maps))
     parts += listener_blocks
-    fh = generate_force_https_servers(db, ctx)
     if fh:
         parts.append(fh)
     parts.append(generate_status_server(ctx, db))
