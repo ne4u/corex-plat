@@ -64,8 +64,12 @@ impl Agent {
     }
 
     fn hup(&self) {
+        self.signal("-HUP");
+    }
+
+    fn signal(&self, name: &str) {
         let pid = self.child.id().to_string();
-        let sent = Command::new("kill").args(["-HUP", &pid]).status().unwrap();
+        let sent = Command::new("kill").args([name, &pid]).status().unwrap();
         assert!(sent.success());
     }
 
@@ -138,6 +142,27 @@ fn a_sighup_during_startup_does_not_stop_the_agent() {
         (&reloads["reloads"], &reloads["errors"]),
         (&1.into(), &0.into())
     );
+}
+
+#[test]
+fn a_sigterm_does_not_wait_for_the_startup() {
+    let mut agent = Agent::spawn("term-early", |bundle| {
+        let made = Command::new("mkfifo").arg(bundle).status().unwrap();
+        assert!(made.success());
+    });
+    // Opens once the agent reads, which then waits for a bundle.
+    let bundle = agent.dir.join("bundle.json");
+    let _pipe = std::fs::File::options().write(true).open(bundle).unwrap();
+    agent.signal("-TERM");
+    let end = Instant::now() + Duration::from_secs(2);
+    let status = loop {
+        if let Some(status) = agent.child.try_wait().unwrap() {
+            break status;
+        }
+        assert!(Instant::now() < end, "still running");
+        sleep(Duration::from_millis(10));
+    };
+    assert_eq!(status.code(), Some(0), "{status}");
 }
 
 #[test]

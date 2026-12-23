@@ -719,6 +719,12 @@ impl PolicyAgent {
         self.bundle.load_full()
     }
 
+    /// Before the agent exits: have the events queued so far written.
+    /// False if that took longer than `limit`.
+    pub fn flush_events(&self, limit: Duration) -> bool {
+        self.events.flush(limit)
+    }
+
     /// Reopen the event log after rotation without rebuilding CRS engines.
     pub fn reopen_events(&self) {
         self.events.reopen();
@@ -1562,27 +1568,8 @@ impl PolicyAgent {
                 return Some(finalize(Verdict::deny(403, "policy: banned ip")));
             }
         }
-        if let Some(fp) = req.get("ja4") {
-            if !fp.is_empty() && self.bans.is_banned_ja4(fp) {
-                self.events.record(
-                    req,
-                    "bans",
-                    EvAction::Deny(403),
-                    json!({"msg": "banned ja4"}),
-                );
-                return Some(finalize(Verdict::deny(403, "policy: banned ja4")));
-            }
-        }
-        if let Some(fp) = req.get("ja4t") {
-            if !fp.is_empty() && self.bans.is_banned_ja4t(fp) {
-                self.events.record(
-                    req,
-                    "bans",
-                    EvAction::Deny(403),
-                    json!({"msg": "banned ja4t"}),
-                );
-                return Some(finalize(Verdict::deny(403, "policy: banned ja4t")));
-            }
+        if let Some(v) = self.fingerprint_ban(req) {
+            return Some(finalize(v));
         }
         // Only short-circuit WAF phase 1 here when no security rules can
         // allow/skip WAF; otherwise defer to decide_request so rule ordering holds.
@@ -1752,6 +1739,23 @@ fn tag_edge(mut v: Verdict, uid: &str) -> Verdict {
 }
 
 impl PolicyAgent {
+    /// The deny, with its event, for a client whose JA4 or JA4T is banned.
+    fn fingerprint_ban(&self, req: &Request) -> Option<Verdict> {
+        let banned = |field: &str, is_banned: &dyn Fn(&str) -> bool| {
+            req.get(field).is_some_and(|fp| !fp.is_empty() && is_banned(fp))
+        };
+        let (msg, reason) = if banned("ja4", &|fp| self.bans.is_banned_ja4(fp)) {
+            ("banned ja4", "policy: banned ja4")
+        } else if banned("ja4t", &|fp| self.bans.is_banned_ja4t(fp)) {
+            ("banned ja4t", "policy: banned ja4t")
+        } else {
+            return None;
+        };
+        self.events
+            .record(req, "bans", EvAction::Deny(403), json!({"msg": msg}));
+        Some(Verdict::deny(403, reason))
+    }
+
     async fn decide_request(
         &self,
         rt: &RuntimeBundle,
@@ -1787,6 +1791,13 @@ impl PolicyAgent {
         if let Some(vars) = rt.page_protect.on_request(req).await {
             let mut v = Verdict::allow();
             v.vars.extend(vars);
+            return v;
+        }
+
+        // 1.15 fingerprint bans — for requests without a body, for which the
+        //    engine asks for no early verdict. After the intercepts, which
+        //    these bans do not stop at the early stage either.
+        if let Some(v) = self.fingerprint_ban(req) {
             return v;
         }
 
@@ -3266,13 +3277,17 @@ mod tests {
 
     /// The business-logic events once there are `n`, or after a second.
     async fn logic_events(path: &std::path::Path, n: usize) -> Vec<serde_json::Value> {
+        events_of("logic", path, n).await
+    }
+
+    async fn events_of(module: &str, path: &std::path::Path, n: usize) -> Vec<serde_json::Value> {
         let mut lines: Vec<serde_json::Value> = Vec::new();
         for _ in 0..200 {
             lines = std::fs::read_to_string(path)
                 .unwrap_or_default()
                 .lines()
                 .filter_map(|l| serde_json::from_str(l).ok())
-                .filter(|l: &serde_json::Value| l["module"] == "logic")
+                .filter(|l: &serde_json::Value| l["module"] == module)
                 .collect();
             if lines.len() >= n {
                 break;
@@ -4502,6 +4517,68 @@ mod tests {
         assert_eq!(
             PolicyAgent::rate_key(&cfg, &req, &rt, None, &RateWho::default()),
             format!("ja4t:{fp}")
+        );
+    }
+
+    #[tokio::test]
+    async fn fingerprint_bans_deny_requests_without_a_body() {
+        use crate::config::{ErrorPageCfg, PageProtectCfg};
+        let page = ErrorPageCfg { content: "<h1>Denied</h1>".into(), ..Default::default() };
+        let bundle = PolicyBundle {
+            page_protect: PageProtectCfg {
+                enabled: true,
+                report_path: "/_csp-report".into(),
+                ..Default::default()
+            },
+            error_pages: HashMap::from([("*".into(), HashMap::from([("403".into(), page)]))]),
+            ..Default::default()
+        };
+        let path = std::env::temp_dir().join(format!("pa-fp-bans-{}", rand::random::<u64>()));
+        let agent = PolicyAgent::new(bundle, path.to_str()).unwrap();
+        let with = |field: &str, fp: &str| {
+            let mut req = http_request();
+            req.fields.insert(field.to_string().into(), Value::Str(fp.to_string().into()));
+            req
+        };
+        let ja4 = with("ja4", "t13d1516h2_8af36bd11f42_ab1cd2ef3");
+        let ja4t = with("ja4t", "64240_2-4-8-1-3_1460_7");
+        for req in [&ja4, &ja4t] {
+            assert_eq!(agent.handle(req).await.action, "allow");
+        }
+        agent.ban_ja4("t13d1516h2_8af36bd11f42_ab1cd2ef3", Duration::from_secs(60));
+        agent.ban_ja4t("64240_2-4-8-1-3_1460_7", Duration::from_secs(60));
+
+        // The engine asks for an early verdict only if there is a body.
+        for (req, reason) in [(&ja4, "policy: banned ja4"), (&ja4t, "policy: banned ja4t")] {
+            let v = agent.handle(req).await;
+            let early = agent.early_verdict(req).await.unwrap();
+            for v in [v, early] {
+                assert_eq!((v.action.as_str(), v.status), ("deny", Some(403)));
+                assert_eq!(v.reason.as_deref(), Some(reason));
+                assert_eq!(v.body.as_deref(), Some(&b"<h1>Denied</h1>"[..]));
+            }
+        }
+        let other = with("ja4t", "65535_2-1-3-1-1-4_1460_6");
+        assert_eq!(agent.handle(&other).await.action, "allow");
+
+        // A banned browser can still report, as before.
+        let mut report = with("ja4t", "64240_2-4-8-1-3_1460_7");
+        report.fields.insert("uri".into(), Value::Str("/_csp-report".into()));
+        report.body = b"{}".to_vec();
+        assert!(agent.early_verdict(&report).await.is_none());
+        let v = agent.handle(&report).await;
+        assert_eq!(v.action, "allow");
+        assert!(v.vars.iter().any(|(k, _)| k == "csp_report"));
+
+        let events = events_of("bans", &path, 4).await;
+        let said: Vec<_> = events
+            .iter()
+            .map(|e| (e["module"].as_str().unwrap(), e["msg"].as_str().unwrap(), e["status"].as_u64()))
+            .collect();
+        let of = |msg| ("bans", msg, Some(403));
+        assert_eq!(
+            said,
+            [of("banned ja4"), of("banned ja4"), of("banned ja4t"), of("banned ja4t")]
         );
     }
 

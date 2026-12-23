@@ -8,13 +8,15 @@
 //!
 //! The control plane writes the bundle next to angie.conf on apply;
 //! SIGHUP reloads it (content-hash skip when unchanged). SIGUSR1 reopens
-//! the event log after rotation without rebuilding CRS engines.
+//! the event log after rotation without rebuilding CRS engines. SIGTERM
+//! stops the agent once the event log is written out.
 
 use std::env;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::exit;
 use std::sync::Arc;
+use std::time::Duration;
 
 use tracing::info;
 use xngin_rs::Server;
@@ -33,8 +35,29 @@ fn usage() -> ! {
     exit(2);
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+/// How long requests in progress, and then the event log, may hold up the
+/// exit after a SIGTERM.
+const STOP_TASKS: Duration = Duration::from_millis(500);
+const STOP_EVENTS: Duration = Duration::from_secs(1);
+
+fn main() -> anyhow::Result<()> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    let agent = runtime.block_on(run())?;
+    // Closes all connections, so that nothing adds to the event log any more.
+    runtime.shutdown_timeout(STOP_TASKS);
+    if let Some(agent) = agent {
+        if !agent.flush_events(STOP_EVENTS) {
+            tracing::warn!("the event log took too long: its last events are lost");
+        }
+    }
+    info!("policy-agent stopped (SIGTERM)");
+    exit(0);
+}
+
+/// Serves until a SIGTERM. Returns the agent, if it had started by then.
+async fn run() -> anyhow::Result<Option<Arc<PolicyAgent>>> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -80,11 +103,12 @@ async fn main() -> anyhow::Result<()> {
     // From here on, a signal waits for its task below. Without a handler it
     // would stop the agent, and an Apply can send one at any time.
     #[cfg(unix)]
-    let (mut hangup, mut reopen) = {
+    let (mut hangup, mut reopen, mut terminate) = {
         use tokio::signal::unix::{signal, SignalKind};
         (
             signal(SignalKind::hangup())?,
             signal(SignalKind::user_defined1())?,
+            signal(SignalKind::terminate())?,
         )
     };
 
@@ -100,8 +124,15 @@ async fn main() -> anyhow::Result<()> {
         Some((meta.modified().ok()?, meta.ino()))
     };
     let mut last = file_state(Path::new(&config_path));
-    let agent = PolicyAgent::from_path(Path::new(&config_path), events_path.as_deref())?;
-    let agent = Arc::new(agent);
+    // Compiling can take seconds. On a thread of its own, so that a SIGTERM
+    // does not have to wait for it.
+    let path = PathBuf::from(&config_path);
+    let start =
+        tokio::task::spawn_blocking(move || PolicyAgent::from_path(&path, events_path.as_deref()));
+    let agent = tokio::select! {
+        agent = start => Arc::new(agent??),
+        _ = terminate.recv() => return Ok(None),
+    };
 
     // Bundle mtime watcher — remote pushes (receiver /bundle, swarm, k8s
     // configmap swaps) can't SIGHUP a container they don't share a
@@ -110,7 +141,7 @@ async fn main() -> anyhow::Result<()> {
         let agent = Arc::clone(&agent);
         let path = PathBuf::from(&config_path);
         tokio::spawn(async move {
-            let mut tick = tokio::time::interval(std::time::Duration::from_secs(2));
+            let mut tick = tokio::time::interval(Duration::from_secs(2));
             loop {
                 tick.tick().await;
                 let now = file_state(&path);
@@ -187,7 +218,7 @@ async fn main() -> anyhow::Result<()> {
     {
         let agent = Arc::clone(&agent);
         tokio::spawn(async move {
-            let mut tick = tokio::time::interval(std::time::Duration::from_secs(30));
+            let mut tick = tokio::time::interval(Duration::from_secs(30));
             loop {
                 tick.tick().await;
                 // Goes through every table: not on a thread that requests need.
@@ -226,8 +257,11 @@ async fn main() -> anyhow::Result<()> {
         )?);
     }
     info!("policy-agent listening on {listen}");
-    srv.listen(&listen).await?;
-    Ok(())
+    tokio::select! {
+        ended = srv.listen(&listen) => ended?,
+        _ = terminate.recv() => {}
+    }
+    Ok(Some(agent))
 }
 
 fn debug_reload_skip(reason: &str) {

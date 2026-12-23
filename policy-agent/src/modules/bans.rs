@@ -32,10 +32,13 @@ const EDGE_IPS_MAX: usize = 200_000;
 pub struct BanTables {
     ips: DashMap<IpAddr, Instant>,
     ja4s: DashMap<String, Instant>,
-    /// TCP-SYN fingerprints (canonical JA4T strings). Not matched by the
-    /// agent itself unless the engine reports `ja4t` on the NOTIFY; they
-    /// exist so the XDP guard can drop the handshake before TLS.
+    /// TCP-SYN fingerprints (canonical JA4T strings). The agent matches them
+    /// if the engine reports `ja4t` on the NOTIFY; the XDP guard drops the
+    /// handshake before TLS.
     ja4ts: DashMap<String, Instant>,
+    /// The last of `ja4ts` to end. Asked first: mostly there is none, and a
+    /// fingerprint has to be brought into its canonical form to look it up.
+    ja4ts_until: Until,
     /// Source addresses banned only at the edge (IP-keyed rate-limit trips).
     /// The agent keeps answering those with its own per-rule verdict, so
     /// they never feed `is_banned_ip`; the XDP mirror reads them.
@@ -96,7 +99,9 @@ impl BanTables {
         let Ok(canon) = corex_xdp::ja4t::canonical(fp.as_ref().trim()) else {
             return false;
         };
-        self.ja4ts.insert(canon.clone(), Instant::now() + ttl);
+        let until = Instant::now() + ttl;
+        self.ja4ts_until.at_least(until);
+        self.ja4ts.insert(canon.clone(), until);
         if let Some(o) = self.observer.get() {
             o.ja4t_banned(&canon, ttl);
         }
@@ -104,6 +109,9 @@ impl BanTables {
     }
 
     pub fn is_banned_ja4t(&self, fp: &str) -> bool {
+        if !self.ja4ts_until.is_ahead() {
+            return false;
+        }
         let Ok(canon) = corex_xdp::ja4t::canonical(fp.trim()) else {
             return false;
         };

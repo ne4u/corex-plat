@@ -12,7 +12,7 @@ coreX plat's unified XNAP decision agent. One process replaces:
 ## Layout
 
 ```
-src/main.rs      arg parsing, bundle load, SIGHUP reload, maintenance loop
+src/main.rs      arg parsing, bundle load, SIGHUP reload, SIGTERM, maintenance loop
 src/agent.rs     AgentHandler pipeline: bans → rules → rate limits → armor → waf → risk
 src/config.rs    PolicyBundle schema (written by backend services/policy_agent.py)
 src/modules/     bans, lists, geoip, rules, ratelimit, waf, events
@@ -49,6 +49,11 @@ traffic goes on:
 | Response taps (leak-watch, PII) | 1 to 8 scan threads, a quarter of the cores | 4,096 taps, 64 MiB | given up, `response_taps.skipped` |
 | CrowdSec CTI scores | background lookups, one per address | 32 at a time | asked for by a later request |
 | Counts for `waf`, `response_code` and WAF-profile limits, shared between agents | background calls | 1,024 at a time | counted by this agent only |
+
+On SIGTERM the agent closes its listener and its connections, writes out the
+events that are queued for the log, and exits with 0. It waits at most half a
+second for requests in progress and one second for the log. The other queues
+are not written out.
 
 CrowdSec polls, reloads and the 30-second sweep build their result on the
 side as well, and a governed response is released before its budget is
@@ -165,6 +170,12 @@ stays in `headers`. A request whose head was trimmed to fit the agent
 frame cap (`headers-truncated`, from `xngin_head_uninspectable trim`)
 is denied 403, same as a truncated body.
 
+**Fingerprint bans.** A banned JA4 or JA4T gets a 403, with or without a
+request body. The proxy also denies JA4 bans by itself, and with XDP enforcement
+the kernel drops JA4T bans; without it, they need `ja4t_enabled`, as the agent
+only knows the JA4T that the proxy sends. Page Protect reports, beacons and the
+hasher get through a fingerprint ban, but not through an IP ban.
+
 **Fingerprint fields.** `http.request.ja4h`, `http.request.ja4t`,
 `http.request.h2fp` and `http.request.h3fp` read the xngin NOTIFY keys
 `ja4h` / `ja4t` / `h2-fp` / `h3-fp`. Each has a feature toggle
@@ -257,6 +268,14 @@ offline (CI, before a push):
 ```sh
 policy-agent --check-config policy-agent.json   # exit 0 ok, 1 unreadable, 2 invalid
 ```
+
+A verdict has to fit into one frame of 16,384 bytes. So a CSP report or an
+asset beacon goes into the access log (`csp_report`, `asset_beacon`) with at
+most its first 16,128 bytes. A longer one is still answered as usual, and a
+beacon still earns trust, but what is cut is no longer valid JSON: the backend
+skips it. The beacon script sends at most 16,000 characters, and the generated
+proxy config refuses bodies over `PAGE_PROTECT_REPORT_BODY_MAX_BYTES` (16,384):
+raising that does not get longer reports stored.
 
 ## Response leak-watch
 

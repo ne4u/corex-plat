@@ -16,10 +16,10 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
-use std::sync::mpsc::{self, SyncSender};
+use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::{json, Map, Value};
@@ -47,6 +47,8 @@ enum WriterCmd {
     Line(String),
     Event(Box<Event>),
     Reopen,
+    /// Answered once all that was queued before is in the file.
+    Flush(SyncSender<()>),
 }
 
 /// A decision as the request left it. The writer makes the line.
@@ -321,6 +323,7 @@ fn writer_loop(path: std::path::PathBuf, rx: mpsc::Receiver<WriterCmd>, c: Arc<C
     while let Ok(first) = rx.recv() {
         batch.clear();
         let mut reopen_after = false;
+        let mut flushed = None;
         let mut next = Some(first);
         while let Some(cmd) = next {
             match cmd {
@@ -334,11 +337,19 @@ fn writer_loop(path: std::path::PathBuf, rx: mpsc::Receiver<WriterCmd>, c: Arc<C
                     reopen_after = true;
                     break;
                 }
+                WriterCmd::Flush(done) => {
+                    flushed = Some(done);
+                    break;
+                }
             }
             next = if batch.len() < BATCH { rx.try_recv().ok() } else { None };
         }
         if batch.is_empty() {
-            reopen(&mut file, &path, &c);
+            if let Some(done) = flushed {
+                let _ = done.send(());
+            } else {
+                reopen(&mut file, &path, &c);
+            }
             continue;
         }
         if file.is_none() {
@@ -358,7 +369,9 @@ fn writer_loop(path: std::path::PathBuf, rx: mpsc::Receiver<WriterCmd>, c: Arc<C
                 c.dropped.fetch_add(batch.len() as u64, Relaxed);
             }
         }
-        if reopen_after {
+        if let Some(done) = flushed {
+            let _ = done.send(());
+        } else if reopen_after {
             reopen(&mut file, &path, &c);
         } else if batch.len() < BATCH {
             thread::sleep(GATHER);
@@ -402,6 +415,27 @@ impl EventLog {
                 warn!("events: queue full, reopen skipped");
             }
         }
+    }
+
+    /// Wait until the events queued so far are written, but no longer than
+    /// `limit`: the disk may be stuck. Returns whether they are. Not for a
+    /// thread that requests need.
+    pub fn flush(&self, limit: Duration) -> bool {
+        let Some(tx) = &self.tx else { return true };
+        let end = Instant::now() + limit;
+        let (done, flushed) = mpsc::sync_channel(1);
+        let mut cmd = WriterCmd::Flush(done);
+        loop {
+            match tx.try_send(cmd) {
+                Ok(()) => break,
+                Err(TrySendError::Full(back)) if Instant::now() < end => cmd = back,
+                Err(_) => return false,
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        flushed
+            .recv_timeout(end.saturating_duration_since(Instant::now()))
+            .is_ok()
     }
 
     /// `{written, dropped, write_errors}` for `/debug/stats`.
@@ -541,6 +575,35 @@ mod tests {
             log.record_line(format!("{i}"));
         }
         assert_eq!(log.stats_json()["dropped"], 3);
+    }
+
+    #[test]
+    fn flush_waits_for_all_that_is_queued() {
+        let path = std::env::temp_dir().join(format!("pa-events-{}", rand::random::<u64>()));
+        let log = EventLog::open(path.to_str());
+        for i in 0..QUEUE {
+            log.record_line(format!("{i}"));
+        }
+        let queued = QUEUE - log.stats_json()["dropped"].as_u64().unwrap() as usize;
+        assert!(log.flush(Duration::from_secs(10)));
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(written.lines().count(), queued);
+        assert!(log.flush(Duration::from_secs(10)), "nothing queued");
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn flush_gives_up_on_a_writer_that_is_stuck() {
+        for queued in [0, 1] {
+            let (tx, _rx) = mpsc::sync_channel::<WriterCmd>(1);
+            let log = EventLog { tx: Some(tx), c: Arc::default(), uids: UniqueIds::default() };
+            for _ in 0..queued {
+                log.record_line("{}".into());
+            }
+            let start = Instant::now();
+            assert!(!log.flush(Duration::from_millis(50)));
+            assert!(start.elapsed() < Duration::from_secs(5));
+        }
     }
 
     #[test]
