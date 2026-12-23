@@ -55,10 +55,25 @@ side as well, and a governed response is released before its budget is
 settled.
 
 The events of a response have the same `unique_id` as those of its request. The
-agent remembers it for at least the last 524,288 allowed requests that have had
-no response yet, which is 5 seconds at 100,000 requests a second; a response
-that comes later gets an ID of its own. Logins and requests with an agent
-budget are remembered apart, so that other traffic does not push them out.
+generated proxy config sends two variables for this:
+
+- `xngin_var unique_id "$xngin_unique_id";` is empty when a request comes in and
+  brings its ID back with the response, however late that is. So the agent
+  forgets the ID once the verdict is on its way.
+- `xngin_var proxy "$hostname";` tells apart the requests of proxies that share
+  an agent, as each proxy counts its request ids from its own start. Proxies on
+  one agent need different hostnames; containers have them unless the same
+  `hostname` is set for all.
+
+Both belong in every location that has an `xngin_var` of its own, as that
+replaces those of the server. With a config that does not send `unique_id`, the
+agent remembers the IDs of at least the last 524,288 allowed requests that have
+had no response yet, which is 5 seconds at 100,000 requests a second; a response
+that comes later gets an ID of its own. Logins and requests with an agent budget
+are remembered apart, so that other traffic does not push them out. That also
+helps when the proxy went on without the verdict, as after `xngin_timeout`, and
+so has no ID to bring back: the response to any other such request may get an ID
+of its own.
 
 These do hold up the request that needs them:
 

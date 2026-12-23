@@ -4,24 +4,29 @@
 //! `_timestamp`/`_request_counter`/`_pid`) can't be recovered from it,
 //! so the agent mints the HAProxy-shaped id itself.
 //!
-//! Minted once per request and memoized on the xngin request-id: the
-//! `$xngin_unique_id` access-log var (echoed on every verdict) and the
-//! event-log `unique_id` stay identical across the request/response
-//! NOTIFY pair — that shared value is what joins request logs to WAF
-//! events.
+//! Minted once per request: the `$xngin_unique_id` access-log var (echoed
+//! on every verdict) and the event-log `unique_id` stay identical across
+//! the request/response NOTIFY pair — that shared value is what joins
+//! request logs to WAF events. The config sends the var `unique_id`,
+//! `$xngin_unique_id` again: empty in the request NOTIFY, and in the
+//! response NOTIFY what the verdict said. Until the verdict, and for
+//! configs without the var until the response, the uid is memoized on the
+//! xngin request-id.
 
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use xngin_rs::{Request, Value};
+use xngin_rs::{NotifyView, Request, Value};
 
+use super::request_var;
 use super::rid::{Recent, Rid};
 
 /// Requests whose uid is remembered at least, so that their response gets
-/// the same. That takes up to 100 MB, and lasts for 5 seconds at 100,000
+/// the same. That takes up to 120 MB, and lasts for 5 seconds at 100,000
 /// requests a second, if none is taken out before ([`UniqueIds::forget`]):
-/// the engine does not say whether a response will come here.
+/// the engine does not say whether a response will come here. If the config
+/// sends the var `unique_id`, only requests without a verdict are in there.
 const REMEMBERED: usize = 512 * 1024;
 /// The same for those that are [kept](UniqueIds::keep).
 const KEPT: usize = 64 * 1024;
@@ -60,22 +65,30 @@ impl UniqueIds {
     /// The uid for this request — stable for the whole request/response
     /// NOTIFY pair and every event record under the same request-id.
     pub fn for_request(&self, req: &Request) -> String {
+        if req.msg == "http-response" {
+            if let Some(uid) = request_var(req, "unique_id").filter(|uid| is_uid(uid)) {
+                return uid.to_string();
+            }
+        }
         let port = match req.fields.get("src-port") {
             Some(Value::Uint(p)) => *p,
             Some(Value::Int(p)) => (*p).max(0) as u64,
             _ => 0,
         };
-        self.for_ids(
-            req.get("request-id").unwrap_or(""),
-            req.get_ip("src-ip"),
-            port,
-        )
+        self.minted(Rid::of(req), req.get_ip("src-ip"), port)
     }
 
-    /// [`for_request`](Self::for_request) from the NOTIFY's
-    /// `request-id`, `src-ip` and `src-port` (a body sink has no
-    /// `Request`).
-    pub fn for_ids(&self, rid: &str, ip: Option<IpAddr>, port: u64) -> String {
+    /// [`for_request`](Self::for_request) for a response that a body sink
+    /// takes, which has no `Request`.
+    pub fn for_response_view(&self, view: &NotifyView, ip: Option<IpAddr>, port: u64) -> String {
+        let sent = view.kvl_bytes("vars", "unique_id").and_then(|uid| std::str::from_utf8(uid).ok());
+        match sent.filter(|uid| is_uid(uid)) {
+            Some(uid) => uid.to_string(),
+            None => self.minted(Rid::of_view(view), ip, port),
+        }
+    }
+
+    fn minted(&self, rid: Option<Rid>, ip: Option<IpAddr>, port: u64) -> String {
         // Also when it has one already, rather than reading the clock while
         // others wait for the table.
         let mint = Mint {
@@ -87,7 +100,7 @@ impl UniqueIds {
                 .as_secs() as u32,
             count: self.counter.fetch_add(1, Ordering::Relaxed),
         };
-        let mint = match Rid::new(rid) {
+        let mint = match rid {
             Some(rid) => self.recent.get_or_insert(rid, || self.kept.get(rid).unwrap_or(mint)),
             None => mint,
         };
@@ -102,13 +115,24 @@ impl UniqueIds {
         }
     }
 
-    /// The request is over: nothing will ask for its uid any more.
-    pub fn forget(&self, req: &Request) {
-        self.forget_id(req.get("request-id").unwrap_or(""));
+    /// The verdict on this request is on its way with its uid. If the
+    /// response will bring that back, it need not be remembered. What is
+    /// [kept](Self::keep) stays, as the proxy may not have waited.
+    pub fn sent(&self, req: &Request) {
+        if request_var(req, "unique_id").is_some() {
+            if let Some(rid) = Rid::of(req) {
+                self.recent.remove(rid);
+            }
+        }
     }
 
-    pub fn forget_id(&self, rid: &str) {
-        if let Some(rid) = Rid::new(rid) {
+    /// The request is over: nothing will ask for its uid any more.
+    pub fn forget(&self, req: &Request) {
+        self.forget_id(Rid::of(req));
+    }
+
+    pub(crate) fn forget_id(&self, rid: Option<Rid>) {
+        if let Some(rid) = rid {
             self.recent.remove(rid);
             self.kept.remove(rid);
         }
@@ -134,6 +158,24 @@ impl UniqueIds {
     pub(crate) fn len(&self) -> usize {
         self.recent.len() + self.kept.len()
     }
+}
+
+/// Whether this is a uid as [`Mint::text`] writes it.
+fn is_uid(s: &str) -> bool {
+    // The longest: an IPv6 address, and the most of every other field.
+    const LONGEST: usize = 32 + 1 + 4 + 1 + 8 + 1 + 16 + 1 + 16;
+    // What follows each field.
+    let mut ends = b":__:".iter();
+    let mut digits = 0;
+    let valid = s.len() <= LONGEST
+        && s.bytes().all(|b| match b {
+            b'0'..=b'9' | b'A'..=b'F' => {
+                digits += 1;
+                true
+            }
+            _ => std::mem::take(&mut digits) > 0 && ends.next() == Some(&b),
+        });
+    valid && digits > 0 && ends.next().is_none()
 }
 
 impl Mint {
@@ -239,7 +281,7 @@ mod tests {
     fn a_finished_request_is_forgotten() {
         let uids = UniqueIds::default();
         let first = uids.for_request(&req("12-345"));
-        assert_eq!(uids.for_ids("12-345", None, 0), first);
+        assert_eq!(uids.minted(Rid::new("", "12-345"), None, 0), first);
         uids.forget(&req("12-345"));
         assert_eq!(uids.recent.len(), 0);
         assert_ne!(uids.for_request(&req("12-345")), first);
@@ -274,6 +316,23 @@ mod tests {
             let ip_hex: String = bytes.iter().map(|b| format!("{b:02X}")).collect();
             let want = format!("{ip_hex}:{port:04X}_{at:X}_{count:X}:{pid:04X}");
             assert_eq!(Mint { ip, port, at, count }.text(pid), want);
+            assert!(is_uid(&want), "{want}");
+        }
+        let longest = Mint { ip: Some("::1".parse().unwrap()), port: 1, at: u32::MAX, count: u64::MAX }.text(u64::MAX);
+        assert!(is_uid(&longest));
+        assert!(!is_uid(&format!("0{longest}")));
+    }
+
+    #[test]
+    fn anything_else_is_not_a_uid() {
+        assert!(is_uid("4A07F20E:8C04_6A9889FC_14FD:0012"));
+        for s in [
+            "", "-", ":__:", "4A07F20E", "4A07F20E:8C04_6A9889FC_14FD", "4A07F20E:8C04_6A9889FC_14FD:",
+            "4A07F20E:8C04_6A9889FC_14FD:0012:", "4A07F20E:8C04_6A9889FC_14FD:0012:1", ":8C04_6A9889FC_14FD:0012",
+            "4A07F20E_8C04_6A9889FC_14FD:0012", "4A07F20E:8C04__14FD:0012", "4a07f20e:8C04_6A9889FC_14FD:0012",
+            "4A07F20E:8C04_6A9889FC_14FD:0012\n", "4A07F20G:8C04_6A9889FC_14FD:0012", "4A07F20E:8C04_6A9889FC_14FD:0012é",
+        ] {
+            assert!(!is_uid(s), "{s:?}");
         }
     }
 }

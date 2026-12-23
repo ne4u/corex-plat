@@ -31,6 +31,8 @@
 //! has a request-id of its own, as behind an engine: tables keyed by it
 //! would look free with repeated ones. --follow adds the response stream
 //! that an engine opens for an allowed request, with the same request-id.
+//! `--var proxy=angie-1 --var unique_id=` sends what the generated config
+//! does; in local mode the response then has the ID of the verdict.
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::Ipv4Addr;
@@ -406,6 +408,17 @@ fn vars_kvl(extra: &[(String, String)]) -> Vec<(Text, Value)> {
     v
 }
 
+/// With `--var unique_id=`, the response brings back what the verdict said,
+/// as with `xngin_var unique_id "$xngin_unique_id";`.
+fn return_unique_id(resp: &mut Request, v: &Verdict) {
+    let Some(Value::Kvl(vars)) = resp.fields.get_mut("vars") else { return };
+    let var = vars.iter_mut().find(|(k, _)| k.as_str() == "unique_id");
+    let uid = v.vars.iter().find(|(k, _)| k.as_str() == "unique_id");
+    if let (Some((_, var)), Some((_, uid))) = (var, uid) {
+        *var = Value::Str(uid.clone());
+    }
+}
+
 /// Fields every fixture carries — mirrored in encode_notify for the
 /// wire form.
 fn field_kvs(
@@ -629,6 +642,7 @@ async fn run_local(a: &Args) -> anyhow::Result<()> {
                     let v = decide(&agent, req, name, &mut st).await;
                     if let (Some(resp), "allow") = (resp, v.action.as_str()) {
                         resp.fields.insert("request-id".into(), Value::Str(id.into()));
+                        return_unique_id(resp, &v);
                         let name = if resp.async_mode { "tap" } else { "held" };
                         decide(&agent, resp, name, &mut st).await;
                     }

@@ -94,6 +94,15 @@ pub(crate) fn request_u64(req: &xngin_rs::Request, name: &str) -> Option<u64> {
     }
 }
 
+/// The var `name` that the config sends along (`xngin_var`).
+pub(crate) fn request_var<'a>(req: &'a xngin_rs::Request, name: &str) -> Option<&'a str> {
+    let Some(xngin_rs::Value::Kvl(vars)) = req.fields.get("vars") else { return None };
+    vars.iter().find_map(|(k, v)| match v {
+        xngin_rs::Value::Str(s) if k.as_str() == name => Some(s.as_str()),
+        _ => None,
+    })
+}
+
 /// Last value of response header `name` (lowercase) on an
 /// `http-response` stream. nginx keeps Content-Type and Content-Length
 /// out of its header list, so the engine sends them as their own NOTIFY
