@@ -20,7 +20,7 @@ if _MCP_DIR not in sys.path:
     sys.path.insert(0, _MCP_DIR)
 
 
-def _make_cert(tmp_path, name):
+def _make_cert(tmp_path, name, host="localhost"):
     key = ec.generate_private_key(ec.SECP256R1())
     subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "localhost")])
     now = datetime.datetime.now(datetime.UTC)
@@ -32,7 +32,7 @@ def _make_cert(tmp_path, name):
         .serial_number(x509.random_serial_number())
         .not_valid_before(now - datetime.timedelta(days=1))
         .not_valid_after(now + datetime.timedelta(days=1))
-        .add_extension(x509.SubjectAlternativeName([x509.DNSName("localhost")]), False)
+        .add_extension(x509.SubjectAlternativeName([x509.DNSName(host)]), False)
         .add_extension(x509.BasicConstraints(ca=True, path_length=None), True)
         .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), False)
         .sign(key, hashes.SHA256())
@@ -93,13 +93,13 @@ async def api(tmp_path, monkeypatch):
     monkeypatch.setattr(tools, "_BACKEND_CA", str(tmp_path / "missing.crt"))
     monkeypatch.setattr(tools, "_peer_lock", asyncio.Lock())
     server.fetches = 0
-    fetch = tools._fetch_peer_context
+    fetch = tools._fetch_peer_pem
 
     def counted():
         server.fetches += 1
         return fetch()
 
-    monkeypatch.setattr(tools, "_fetch_peer_context", counted)
+    monkeypatch.setattr(tools, "_fetch_peer_pem", counted)
     yield server
     await tools.close_client()
     await server.stop()
@@ -130,6 +130,22 @@ async def test_rotated_certificate_is_pinned_again_once(api, tmp_path):
     assert all(r.status_code == 200 for r in results)
     assert api.fetches == 2
     assert api.requests == seen + 8
+
+
+@pytest.mark.asyncio
+async def test_unchanged_bad_certificate_keeps_the_client(api, tmp_path):
+    import tools
+
+    await api.stop()
+    await api.start(*_make_cert(tmp_path, "wrong-host", host="other.example"))
+    clients = set()
+    for _ in range(3):
+        with pytest.raises(httpx.ConnectError):
+            await tools.backend_request("GET", "/x")
+        clients.add(tools._client)
+    assert len(clients) == 1
+    assert not tools._retired
+    assert api.requests == 0
 
 
 @pytest.mark.asyncio

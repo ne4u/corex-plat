@@ -132,11 +132,12 @@ def validate_backend_url(url: str | None = None) -> str:
 # TLS context pinned to the certificate the API presented, used while the CA
 # file is missing. Kept in memory because the container filesystem is read-only.
 _peer_context: ssl.SSLContext | None = None
+_peer_pem: str | None = None
 _peer_lock = asyncio.Lock()
 
 
-def _fetch_peer_context() -> ssl.SSLContext:
-    """Fetch the API's presented certificate and return a context pinned to it.
+def _fetch_peer_pem() -> str:
+    """Fetch the certificate the API presents.
 
     Used when the shared host cert path is empty on this node (common in Swarm
     when mcp-server and api land on different nodes with bind-mounted DATA_DIR).
@@ -146,10 +147,15 @@ def _fetch_peer_context() -> ssl.SSLContext:
     if not host:
         raise RuntimeError(f"Cannot derive host from MCP_BACKEND_URL={_BACKEND_URL!r}")
     port = parsed.port or 443
-    pem = ssl.get_server_certificate((host, port), timeout=_PEER_FETCH_TIMEOUT)
-    context = ssl.create_default_context(cadata=pem)
-    logger.info("Pinned backend peer certificate from %s:%s", host, port)
-    return context
+    return ssl.get_server_certificate((host, port), timeout=_PEER_FETCH_TIMEOUT)
+
+
+def _pin_peer(pem: str) -> ssl.SSLContext:
+    global _peer_context, _peer_pem
+    _peer_context = ssl.create_default_context(cadata=pem)
+    _peer_pem = pem
+    logger.info("Pinned the certificate presented by %s", _BACKEND_URL)
+    return _peer_context
 
 
 def _tls_verify(*, wait: bool = False) -> str | ssl.SSLContext:
@@ -160,7 +166,6 @@ def _tls_verify(*, wait: bool = False) -> str | ssl.SSLContext:
     API's presented certificate once over the overlay network and pin it. When
     wait=True, retry until a CA is available or the deadline expires.
     """
-    global _peer_context
     ca = _BACKEND_CA.strip()
     if ca.lower() in ("", "off", "false", "none", "disabled"):
         raise RuntimeError(
@@ -175,8 +180,7 @@ def _tls_verify(*, wait: bool = False) -> str | ssl.SSLContext:
         if _peer_context is not None:
             return _peer_context
         try:
-            _peer_context = _fetch_peer_context()
-            return _peer_context
+            return _pin_peer(_fetch_peer_pem())
         except Exception as exc:  # noqa: BLE001 — retry until deadline
             last_error = exc
             logger.warning("Backend CA unavailable (%s): %s", ca, exc)
@@ -223,15 +227,20 @@ def _get_client() -> httpx.AsyncClient:
     return _client
 
 
-async def _renew_peer_context(stale: ssl.SSLContext | None) -> None:
-    """Pin the API's current certificate, off the event loop.
+async def _renew_peer_context(stale: ssl.SSLContext) -> bool:
+    """Pin the API's current certificate; return whether the pin changed.
 
-    Does nothing if another call already replaced ``stale``.
+    An unchanged certificate failed for another reason, such as expiry or a
+    wrong host name, so the pin and the client are left alone.
     """
-    global _peer_context
     async with _peer_lock:
-        if _peer_context is stale:
-            _peer_context = await asyncio.to_thread(_fetch_peer_context)
+        if _peer_context is not stale:
+            return True
+        pem = await asyncio.to_thread(_fetch_peer_pem)
+        if pem == _peer_pem:
+            return False
+        _pin_peer(pem)
+        return True
 
 
 def _is_cert_failure(exc: BaseException | None) -> bool:
@@ -263,12 +272,13 @@ async def backend_request(method: str, path: str, **kwargs: Any) -> httpx.Respon
     except httpx.ConnectError as exc:
         if pinned is None or os.path.isfile(ca) or not _is_cert_failure(exc):
             raise
-    await _renew_peer_context(pinned)
+        if not await _renew_peer_context(pinned):
+            raise
     return await _get_client().request(method, path, **kwargs)
 
 
 async def close_client() -> None:
-    global _client, _client_source, _peer_context
+    global _client, _client_source, _peer_context, _peer_pem
     for client, timer in list(_retired.items()):
         timer.cancel()
         await client.aclose()
@@ -278,6 +288,7 @@ async def close_client() -> None:
     _client = None
     _client_source = None
     _peer_context = None
+    _peer_pem = None
 
 
 async def ensure_backend_ready() -> None:
