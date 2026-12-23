@@ -128,9 +128,16 @@ another spelling of it in upper or lower case.
 | Redirect after a refusal | For apps that send the user to another page instead, for example `/error.php?code=403`. |
 | Text on a refusal page | For apps that show "Access denied" with status 200. coreX searches the first 256 KB of the page. Upper and lower case do not matter for the letters A to Z. |
 
-One of the three signs is enough to count as refused. coreX cannot see the
-response to a `HEAD` request, so refusals of those do not count. Set a limit on
-different IDs as well: it counts every request, whatever the response.
+One of the three signs is enough to count as refused. Refusals are counted from
+the response, which has two consequences:
+
+- Responses that coreX cannot see do not count, whatever their status. These are
+  responses to `HEAD`, streamed responses and responses over 1 MB.
+- A user who sends several requests at once can be refused that many more times
+  before the rule applies.
+
+Set a limit on different IDs as well. It is counted from the request, so neither
+applies to it.
 
 A user who goes over a limit breaks the rule with every request for an ID at
 this path until the window ends, also for IDs they have opened before. Requests
