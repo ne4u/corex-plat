@@ -4308,13 +4308,29 @@ def applied_config(db: Session) -> AppliedConfig:
 
 
 def apply_config(db: Session, *, before: AppliedConfig | None = None, **kwargs: Any) -> dict[str, Any]:
-    """`write_config` + `reload_angie`. If Angie rejects the config, everything
-    goes back to the one it still runs: a restart then brings that one up,
-    "Revert to applied" restores it, and the changes show as not applied."""
+    """`write_config` + reload of the policy agent and Angie. If one of them
+    rejects the config, everything goes back to the one that still runs: a
+    restart then brings that one up, "Revert to applied" restores it, and the
+    changes show as not applied."""
+    from . import policy_agent
+
     before = before or applied_config(db)
     written: dict[str, Any] = {}
     write_config(db, written=written, **kwargs)
-    result = reload_angie()
+    refusal = notice = None
+    # The agents of remote nodes cannot be asked from here.
+    if not getattr(settings, "SWARM_MODE", False):
+        # Before Angie, which then does not have to go back if the agent refuses.
+        refusal, notice = policy_agent.reload_and_wait()
+    if refusal:
+        result = {"status": "error", "rejected": True, "message": (
+            "The policy agent rejected the new configuration, so Angie was not reloaded. "
+            f"Both still run the previous one: {refusal}.")}
+        logger.error("%s", result["message"])
+    else:
+        result = reload_angie(reload_agent=False)
+        if notice:
+            result["notice"] = " ".join(filter(None, [notice, result.get("notice")]))
     # A node that refused the new config reloads its old one without an error.
     refused = {n: r for n, r in written.get("nodes", {}).items() if r.get("status") == "error"}
     if refused:
@@ -4323,9 +4339,9 @@ def apply_config(db: Session, *, before: AppliedConfig | None = None, **kwargs: 
         try:
             undo_apply(db, before, written)
         except Exception:
-            logger.exception("Could not put back the config that Angie still runs")
-            result["message"] += (" The files of the previous configuration could not be put back, "
-                                  "so do not restart Angie before the next successful Apply.")
+            logger.exception("Could not put back the config that still runs")
+            result["message"] += (" The files of the previous configuration could not be put back, so do not "
+                                  "restart Angie or the policy agent before the next successful Apply.")
     return result
 
 
@@ -4348,7 +4364,7 @@ def undo_apply(db: Session, before: AppliedConfig, written: dict[str, Any]) -> N
         set_setting(db, "last_applied_at", before.applied_at)
         invalidate_config_status()
 
-        # The policy agent has loaded the new bundle already.
+        # The policy agent has loaded or refused the new bundle already.
         if getattr(settings, "SWARM_MODE", False):
             from . import ha as ha_service
 

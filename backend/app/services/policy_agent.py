@@ -22,9 +22,12 @@ Sections map to today's artifacts:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
+import time
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
@@ -1217,9 +1220,7 @@ def write_bundle(db: Session, restart: bool = True) -> str:
     Writes atomically (0600 temp → fsync → rename) so a crash mid-write
     cannot leave a truncated bundle and so permissions stay tight.
     """
-    import os
     import tempfile
-    from pathlib import Path
 
     bundle = generate_bundle(db)
     path = Path(settings.POLICY_AGENT_CONFIG_PATH)
@@ -1263,3 +1264,41 @@ def trigger_reload() -> dict[str, Any]:
         return {"ok": bool(ok)}
     except Exception as e:
         return {"ok": False, "error": str(e)}
+
+
+# How long the agent gets to load a bundle, and to not answer (it may be
+# restarting, and `get_debug_token` can be 5 s behind). It loads 2,700 WAF
+# rules in 0.3 s and answers meanwhile.
+_LOAD_TIMEOUT_SECONDS = 15.0
+_SILENCE_SECONDS = 6.0
+
+
+def reload_and_wait() -> tuple[str | None, str | None]:
+    """Make the agent load the bundle on disk. If it refuses, it keeps the old
+    one. → (why it refused, or None; a notice if that is not known, or None)."""
+    from .stick_tables import _agent_get
+
+    trigger_reload()
+    path = Path(settings.POLICY_AGENT_CONFIG_PATH)
+    unknown = "so it is not known whether it uses the new configuration. The System → Policy Agent page shows that."
+    delay = 0.05
+    start = answered = time.monotonic()
+    while time.monotonic() < min(start + _LOAD_TIMEOUT_SECONDS, answered + _SILENCE_SECONDS):
+        time.sleep(delay)
+        delay = min(delay * 1.5, 0.5)
+        stats = _agent_get("/debug/stats")
+        if not isinstance(stats, dict):
+            continue
+        answered = time.monotonic()
+        reloads = stats.get("reloads") or {}
+        if "running_sha256" not in reloads:
+            return None, f"The policy agent is too old to report what it runs, {unknown}"
+        # Read again each time: if a later apply replaced the bundle, the agent may skip this one.
+        on_disk = hashlib.sha256(path.read_bytes()).hexdigest()
+        if reloads["running_sha256"] == on_disk:
+            return None, None
+        if reloads.get("pending_bad_sha256") == on_disk:
+            return str(reloads.get("last_error") or "its log has the reason")[:1000], None
+    if time.monotonic() >= answered + _SILENCE_SECONDS:
+        return None, f"The policy agent did not answer, {unknown}"
+    return None, f"The policy agent is still loading its new rules, {unknown}"

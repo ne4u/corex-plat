@@ -62,6 +62,19 @@ def _reset_leader_held():
     valkey_client._leader_held = False
 
 
+@pytest.fixture(autouse=True)
+def _policy_agent_accepts(monkeypatch):
+    """No agent runs here, and each apply would wait for its answer.
+    `test_agent_reload.py` tests the real function."""
+    from app.services import policy_agent
+
+    def reload_and_wait():
+        policy_agent.trigger_reload()
+        return None, None
+
+    monkeypatch.setattr(policy_agent, "reload_and_wait", reload_and_wait)
+
+
 class LifespanOff:
     """ASGI wrapper that suppresses startup/shutdown lifespan events.
 
