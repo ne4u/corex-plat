@@ -2556,6 +2556,7 @@
       "claim_match": "ID muss einem JWT-Claim entsprechen",
       "login_match": "ID muss dem Benutzernamen der Anmeldung entsprechen",
       "enumeration": "Begrenzte Anzahl von IDs pro Benutzer",
+      "unseen": "ID muss dem Benutzer angezeigt worden sein",
       "sequence": "Schritte müssen vorausgehen"
     },
     "units": {
@@ -2604,6 +2605,14 @@
       "objectsHint": "Jede verschiedene ID in der Anfrage zählt einmal. Eine Anfrage ohne eine solche ID wird nicht gezählt.",
       "rolloutHint": "Lassen Sie die Regel mindestens eine Woche auf Protokollieren, setzen Sie die Grenzen über den normalen Bedarf Ihrer Benutzer und wechseln Sie dann zu Blockieren."
     },
+    "shown": {
+      "window": "Angezeigte ID merken für",
+      "windowHint": "Gezählt ab der letzten Seite, die die ID angezeigt hat, oder der letzten Anfrage danach. Wählen Sie mindestens die Zeit, die Ihre Benutzer eine Seite geöffnet lassen.",
+      "summary": "in den letzten {{time}} auf einer Seite angezeigt",
+      "objectsHint": "coreX lernt die IDs aus Links und Formularen zu diesem Pfad in den HTML-Seiten, die ein Benutzer erhält, und aus Weiterleitungen. Links, die Skripte zusammensetzen, sieht coreX nicht. IDs, die Benutzer eintippen, als Lesezeichen speichern oder aus einer E-Mail öffnen, gelten als nie angezeigt.",
+      "loginsHint": "Jede der ausgewählten Anmeldungen zählt. Anfragen ohne Anmeldung werden nicht geprüft.",
+      "rolloutHint": "Benutzer, die beim Anwenden der Konfiguration schon angemeldet sind, werden ab ihrer nächsten Anmeldung geprüft oder sobald die oben angegebene Zeit vergangen ist. Lassen Sie die Regel mindestens eine Woche auf Protokollieren, achten Sie auf Treffer aus normaler Nutzung und wechseln Sie dann zu Blockieren."
+    },
     "logins": {
       "title": "Anmeldungen",
       "description": "Die eigenen Anmeldeformulare Ihrer App. coreX beobachtet sie, um zu erfahren, zu welchem Benutzer ein Sitzungs-Cookie gehört. So können Regeln und Rate-Limits Benutzern auch in Apps ohne Token folgen.",
@@ -2648,7 +2657,8 @@
       "step_missing": "Schritt fehlt oder ist zu lange her",
       "too_many_objects": "Zu viele verschiedene IDs",
       "too_many_denied": "Zu viele abgelehnte IDs",
-      "unavailable": "Anmeldung oder Schritt konnte nicht abgefragt werden",
+      "unseen_object": "Diesem Benutzer nie angezeigt",
+      "unavailable": "Valkey hat nicht geantwortet",
       "banned": "Benutzer ist gesperrt"
     },
     "warnings": {
@@ -2708,7 +2718,7 @@
       "noLogins": "Fügen Sie zuerst auf dieser Seite unter „Anmeldungen“ eine Anmeldung hinzu.",
       "missingLogin": "Wenn der Benutzer nicht angemeldet ist",
       "unavailable": "Wenn Valkey nicht antwortet",
-      "unavailableHint": "Gilt nur für Anmeldungen und Schritte, die dieser coreX-Knoten nicht selbst gesehen hat.",
+      "unavailableHint": "Gilt nur für das, was dieser coreX-Knoten nicht selbst gesehen hat.",
       "unavailableAllow": "Anfrage durchlassen",
       "ban": "Benutzer sperren für",
       "banHint": "Optional. Sperrt den Benutzer für alles, was die Listener und Backends der Regel ausliefern.",

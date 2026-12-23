@@ -16,6 +16,10 @@
 //! the one for records that belong to nobody in the request. Visitors are
 //! not counted: nothing tells them apart, and they could fill the store.
 //!
+//! `unseen` lets a logged-in user open only objects that a page of the
+//! application has shown them, in a link, a form or a redirect. It catches a
+//! single changed number where counting needs many.
+//!
 //! The stage runs after API Armor and agent governance and before risk
 //! and security rules, so an `allow` rule cannot skip it. A `challenge`
 //! rule proves the caller is human, not that the object is theirs: any
@@ -40,10 +44,12 @@ use xngin_rs::Request;
 
 use crate::config::{BusinessLogicCfg, LogicLoginCfg, LogicRuleCfg};
 use crate::modules::armor::{request_backend_id, ArmorData};
-use crate::modules::endpoint::{Endpoint, Param, Refusal, Source, Success, View};
+use crate::modules::endpoint::{Endpoint, Param, Refusal, Source, Success, Target, View};
 use crate::modules::logins::{Caller, Names, Proof, Session, Subject};
 use crate::modules::params::{Pairs, ParamName};
+use crate::modules::page;
 use crate::modules::rules::{PreparedAst, RuleCtx};
+use crate::modules::shown::{Look, Slot, Unseen};
 use crate::modules::state::hash_parts;
 use crate::modules::tally::{Ask, Count, Denied};
 
@@ -72,6 +78,8 @@ pub enum Reason {
     TooManyObjects,
     /// More of them refused by the application than the rule allows.
     TooManyDenied,
+    /// No page has shown this object to the user.
+    UnseenObject,
     /// Valkey did not answer and the rule says to refuse then.
     Unavailable,
     /// The user broke this rule before and is still kept out.
@@ -89,6 +97,7 @@ impl Reason {
             Self::StepMissing => "step_missing",
             Self::TooManyObjects => "too_many_objects",
             Self::TooManyDenied => "too_many_denied",
+            Self::UnseenObject => "unseen_object",
             Self::Unavailable => "unavailable",
             Self::Banned => "banned",
         }
@@ -96,7 +105,7 @@ impl Reason {
 
     /// Whether the user, not their being unknown, is what broke the rule.
     pub fn earns_ban(self) -> bool {
-        matches!(self, Self::Mismatch | Self::TooManyObjects | Self::TooManyDenied)
+        matches!(self, Self::Mismatch | Self::TooManyObjects | Self::TooManyDenied | Self::UnseenObject)
     }
 
     /// Reasons that hold for every further request of the user. One event
@@ -229,6 +238,14 @@ struct Enumeration {
     denied: Option<Arc<Denied>>,
 }
 
+/// Objects a user may ask for once a page has shown them.
+struct OnlyShown {
+    ids: Ids,
+    window: Duration,
+    /// Names the rule and all that decides what is read for it.
+    watch: String,
+}
+
 struct Sequence {
     start: Start,
     steps: Vec<Arc<Step>>,
@@ -238,6 +255,7 @@ enum Check {
     Objects(Objects),
     Sequence(Sequence),
     Enumeration(Enumeration),
+    OnlyShown(OnlyShown),
 }
 
 /// The caller as one rule sees them: their session on one of its logins.
@@ -270,6 +288,7 @@ impl LogicRule {
         let check = match cfg.rule_type.as_str() {
             "sequence" => Check::Sequence(Self::load_sequence(cfg)?),
             "enumeration" => Check::Enumeration(Enumeration::load(cfg, &endpoint)?),
+            "unseen" => Check::OnlyShown(OnlyShown::load(cfg, &endpoint, names)?),
             _ => Check::Objects(Self::load_objects(cfg, &endpoint)?),
         };
         let action = match cfg.action.as_str() {
@@ -350,6 +369,7 @@ impl LogicRule {
             Check::Sequence(s) => matches!(s.start, Start::Login(_)),
             // Without a login it counts the subjects of verified tokens.
             Check::Enumeration(_) => !self.login_ids.is_empty(),
+            Check::OnlyShown(_) => true,
         }
     }
 
@@ -389,24 +409,51 @@ impl LogicRule {
         if (found.is_empty() && !partial) || self.is_exempt(view, ctx) {
             return None;
         }
-        // Another spelling is not another object. One more than the limit is
-        // enough, however many the request holds.
+        // One more than the limit is enough, however many the request holds.
         let limit = e.max_objects.max(e.denied.as_ref().map(|d| d.max)).unwrap_or(0);
-        let mut ids: HashSet<String> = HashSet::new();
-        for (_, id) in found {
-            if ids.len() > limit {
-                break;
-            }
-            ids.insert(id.to_lowercase());
-        }
         Some(Ask {
             rule: self.id,
             key: format!("{}:{}:{}", self.id, e.window.as_secs(), &user[..32.min(user.len())]),
             window: e.window,
             max_objects: e.max_objects,
             denied: e.denied.clone(),
-            ids: ids.iter().map(|id| self.names.object(id)).collect(),
+            ids: self.objects(found.iter().map(|(_, id)| id.as_str()), limit + 1),
         })
+    }
+
+    /// The first `max` different objects. Another spelling is not another one.
+    fn objects<'a>(&self, ids: impl Iterator<Item = &'a str>, max: usize) -> Vec<u64> {
+        let mut seen: HashSet<String> = HashSet::new();
+        for id in ids {
+            if seen.len() >= max {
+                break;
+            }
+            seen.insert(id.to_lowercase());
+        }
+        seen.iter().map(|id| self.names.object(id)).collect()
+    }
+
+    /// Where this user's list of shown objects is.
+    fn slot(&self, armor: Option<&ArmorData>, caller: &Caller) -> Option<(&OnlyShown, Slot)> {
+        let Check::OnlyShown(s) = &self.check else {
+            return None;
+        };
+        let mut user = self.user(armor, caller)?;
+        user.truncate(32);
+        Some((s, Slot { rule: s.watch.clone(), user, window: s.window }))
+    }
+
+    /// What an `unseen` rule has to look up for this request.
+    fn look(&self, view: &View<'_>, captures: &Pairs, ctx: &RuleCtx<'_>, caller: &Caller) -> Option<Look> {
+        let (s, slot) = self.slot(ctx.armor, caller)?;
+        let login_ms = self.who(ctx.armor, caller).session?.at_ms;
+        let (found, _) = s.ids.find(view, captures);
+        if found.is_empty() || self.is_exempt(view, ctx) {
+            return None;
+        }
+        let mut ids = self.objects(found.iter().map(|(_, id)| id.as_str()), OBJECTS_MAX + 1);
+        let over = (ids.len() > OBJECTS_MAX).then(|| ids.pop()).flatten();
+        Some(Look { id: self.id, slot, login_ms, ids, over })
     }
 
     /// How events name the caller.
@@ -438,6 +485,7 @@ impl LogicRule {
                 let unknown = self.uses_login() && who.session.is_none() && caller.unknown;
                 e.check(view, captures, caller.counts.get(&self.id), unknown)
             }
+            Check::OnlyShown(s) => s.check(view, captures, &who, caller.unseen.get(&self.id)),
         }?;
         if found.reason == Reason::Unavailable && !self.deny_unavailable {
             return None;
@@ -514,6 +562,44 @@ impl Enumeration {
         let mut finding = first.map_or_else(|| Finding::bare(reason), |(p, id)| Finding::about(reason, p, id));
         finding.quiet = lasts.unwrap_or(finding.quiet);
         Some(finding)
+    }
+}
+
+impl OnlyShown {
+    fn load(cfg: &LogicRuleCfg, endpoint: &Endpoint, names: &Names) -> anyhow::Result<Self> {
+        anyhow::ensure!(cfg.window_seconds > 0, "no time window");
+        let ids = Ids::load(cfg, endpoint, true)?;
+        anyhow::ensure!(ids.refs.iter().all(|p| p.source != Source::Cookie), "no page shows what a cookie holds");
+        let reads = format!(
+            "{:?}{:?}{:?}{:?}{:?}",
+            cfg.path, cfg.conditions, cfg.object_refs, cfg.listener_ids, cfg.login_ids
+        );
+        Ok(Self {
+            ids,
+            window: Duration::from_secs(cfg.window_seconds.clamp(60, 86_400)),
+            watch: format!("{}:{}", cfg.id, &names.hash(&[&reads])[..12]),
+        })
+    }
+
+    /// `unseen` is there when something in this request was not shown.
+    /// Visitors are not judged: there is nobody to remember it for.
+    fn check(&self, view: &View<'_>, captures: &Pairs, who: &Who<'_>, unseen: Option<&Unseen>) -> Option<Finding> {
+        if who.session.is_none() && !who.caller.unknown {
+            return None;
+        }
+        let (ids, partial) = self.ids.find(view, captures);
+        let (reason, about) = match unseen {
+            _ if who.session.is_none() => (Reason::Unavailable, ids.into_iter().next()),
+            Some(Unseen { ids: new, sure }) => {
+                let is_new = |(_, id): &(&Param, String)| new.contains(&who.names.object(&id.to_lowercase()));
+                (if *sure { Reason::UnseenObject } else { Reason::Unavailable }, ids.into_iter().find(is_new))
+            }
+            None => (Reason::Unreadable, None),
+        };
+        match about {
+            Some((p, id)) => Some(Finding::about(reason, p, id)),
+            None => partial.then(|| Finding::bare(reason)),
+        }
     }
 }
 
@@ -672,6 +758,28 @@ pub struct LogicFields {
     pub out_of_order: bool,
 }
 
+/// What to know when the response comes: which identifiers on the page say
+/// nothing, because the request brought them along.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Learn {
+    /// Links in the request. A page that repeats one shows nothing new, or
+    /// `?back=/invoice.php?id=7` would be all it takes.
+    links: Vec<String>,
+    /// What the request asked for, per rule, whether or not it was judged: a
+    /// page does not vouch for itself. Asking for something known has already
+    /// renewed it.
+    asked: HashMap<i64, HashSet<u64>>,
+}
+
+/// A response to read.
+pub struct Page<'a> {
+    pub uri: &'a str,
+    /// `Location` and the URL in `Refresh`.
+    pub redirects: [Option<&'a str>; 2],
+    /// Empty when it is not HTML.
+    pub html: &'a [u8],
+}
+
 /// Bans of this stage are string keys, `logic:<rule>:<hash of the user>`.
 pub const BAN_PREFIX: &str = "logic:";
 
@@ -692,6 +800,8 @@ pub struct Plan<'a> {
     /// Steps this request takes, if the application answers with success.
     steps: Vec<(&'a LogicRule, usize)>,
     bans: Vec<&'a LogicRule>,
+    /// Rules that learn from what the application answers.
+    learn: Vec<&'a LogicRule>,
     /// Logins this request attempts, with the name typed in.
     pub attempts: Vec<(Arc<Login>, Option<String>)>,
     pub needs_session: bool,
@@ -704,7 +814,7 @@ impl Logic {
         let names = Names::new(&cfg.hash_key);
         let mut rules = Vec::new();
         for r in cfg.rules.iter().filter(|r| r.enabled) {
-            if !matches!(r.rule_type.as_str(), "claim_match" | "login_match" | "sequence" | "enumeration") {
+            if !matches!(r.rule_type.as_str(), "claim_match" | "login_match" | "sequence" | "enumeration" | "unseen") {
                 tracing::warn!("business-logic rule '{}': unknown type '{}', skipped", r.name, r.rule_type);
                 continue;
             }
@@ -757,6 +867,7 @@ impl Logic {
             covered: Vec::new(),
             steps: Vec::new(),
             bans: Vec::new(),
+            learn: Vec::new(),
             attempts: Vec::new(),
             needs_session: false,
             needs_token: false,
@@ -774,6 +885,10 @@ impl Logic {
                     plan.bans.push(rule);
                     uses = true;
                 }
+            }
+            // The link to a page may be on another backend as well.
+            if matches!(rule.check, Check::OnlyShown(_)) && allows(&rule.scope.listener_ids, listener) {
+                plan.learn.push(rule);
             }
             if let Check::Sequence(seq) = &rule.check {
                 // Steps may live on another backend of the same listener.
@@ -826,6 +941,85 @@ impl Logic {
         plan.covered.iter().filter_map(ask).collect()
     }
 
+    /// What has to be looked up for `caller.unseen`.
+    pub fn looks(&self, plan: &Plan<'_>, ctx: &RuleCtx<'_>, caller: &Caller) -> Vec<Look> {
+        let look = |(rule, captures): &(&LogicRule, Pairs)| rule.look(&plan.view, captures, ctx, caller);
+        plan.covered.iter().filter_map(look).collect()
+    }
+
+    /// Names of the lists that pages are read for.
+    pub fn watched(&self) -> Vec<&str> {
+        self.rules
+            .iter()
+            .filter_map(|r| match &r.check {
+                Check::OnlyShown(s) => Some(s.watch.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// What to keep for the response, if a page can show this caller
+    /// something.
+    pub fn learn(&self, plan: &Plan<'_>) -> Option<Learn> {
+        if plan.learn.is_empty() {
+            return None;
+        }
+        let marks: Vec<&str> = plan.learn.iter().map(|r| r.endpoint.landmark()).collect();
+        let links = plan.view.links(&marks)?;
+        let mut asked = HashMap::new();
+        for (rule, captures) in &plan.covered {
+            let Check::OnlyShown(s) = &rule.check else { continue };
+            let (found, _) = s.ids.find(&plan.view, captures);
+            let ids = rule.objects(found.iter().map(|(_, id)| id.as_str()), OBJECTS_MAX + 1);
+            if ids.len() > OBJECTS_MAX {
+                return None;
+            }
+            asked.insert(rule.id, ids.into_iter().collect());
+        }
+        Some(Learn { links, asked })
+    }
+
+    /// The objects that a page shows, for each rule that wants to know.
+    pub fn shown<'a>(&'a self, page: &Page<'_>, learn: &Learn, listener: Option<i64>) -> Vec<(&'a LogicRule, Vec<u64>)> {
+        let mut found: Vec<(&LogicRule, &Ids, HashSet<String>)> = self
+            .rules
+            .iter()
+            .filter(|r| allows(&r.scope.listener_ids, listener))
+            .filter_map(|r| match &r.check {
+                Check::OnlyShown(s) => Some((r, &s.ids, HashSet::new())),
+                _ => None,
+            })
+            .collect();
+        if found.is_empty() {
+            return Vec::new();
+        }
+        let mut read = |to: Target| {
+            for (rule, ids, seen) in &mut found {
+                let Some(captures) = rule.endpoint.leads(&to) else { continue };
+                for id in ids.refs.iter().flat_map(|p| p.sent(&to, &captures)) {
+                    if !id.is_empty() && id.len() <= OBJECT_LEN && seen.len() < OBJECTS_MAX {
+                        seen.insert(id.to_lowercase());
+                    }
+                }
+            }
+        };
+        page.redirects.iter().flatten().filter_map(|url| Target::of(page.uri, url)).for_each(&mut read);
+        page::targets(page.uri, page.html, &mut read);
+        let news = found.into_iter().map(|(rule, _, seen)| {
+            let mark = rule.endpoint.landmark();
+            let links: Vec<&String> = learn.links.iter().filter(|l| l.contains(mark)).collect();
+            let new = seen.iter().filter(|id| !links.iter().any(|l| holds(l, id))).map(|id| rule.names.object(id));
+            let asked = learn.asked.get(&rule.id);
+            (rule, new.filter(|id| asked.is_none_or(|a| !a.contains(id))).collect::<Vec<_>>())
+        });
+        news.filter(|(_, ids)| !ids.is_empty()).collect()
+    }
+
+    /// Whose lists the objects go to.
+    pub fn pages(&self, shown: Vec<(&LogicRule, Vec<u64>)>, caller: &Caller) -> Vec<(Slot, Vec<u64>)> {
+        shown.into_iter().filter_map(|(rule, ids)| Some((rule.slot(None, caller)?.1, ids))).collect()
+    }
+
     /// Every rule this request breaks, in rule order.
     pub fn evaluate<'a>(&self, plan: &Plan<'a>, ctx: &RuleCtx<'_>, caller: &Caller) -> Vec<Hit<'a>> {
         plan.covered
@@ -862,6 +1056,14 @@ impl Logic {
     }
 }
 
+/// Whether `id` is in `text` as a word of its own.
+fn holds(text: &str, id: &str) -> bool {
+    let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+    text.match_indices(id).any(|(i, _)| {
+        !word(text[..i].chars().next_back()) && !word(text[i + id.len()..].chars().next())
+    })
+}
+
 /// Values of a claim: the exact name first (namespaced claims are URLs
 /// with dots), then a dotted path into objects. A list grants each entry.
 fn claim_values(claims: &Map<String, Json>, name: &str) -> Vec<String> {
@@ -881,6 +1083,10 @@ fn claim_values(claims: &Map<String, Json>, name: &str) -> Vec<String> {
         None => Vec::new(),
     }
 }
+
+/// Different objects of one request, or of one page, for an `unseen` rule.
+const OBJECTS_MAX: usize = 5_000;
+const OBJECT_LEN: usize = 256;
 
 /// No rule counts further than this.
 const MAX_LIMIT: usize = 10_000;

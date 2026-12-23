@@ -2556,6 +2556,7 @@
       "claim_match": "L'ID deve corrispondere a un claim del JWT",
       "login_match": "L'ID deve corrispondere all'utente che ha effettuato l'accesso",
       "enumeration": "Numero limitato di ID per utente",
+      "unseen": "L'ID deve essere stato mostrato all'utente",
       "sequence": "Servono passaggi precedenti"
     },
     "units": {
@@ -2604,6 +2605,14 @@
       "objectsHint": "Ogni ID diverso nella richiesta conta una volta. Una richiesta che non ne contiene non viene contata.",
       "rolloutHint": "Lascia la regola su Registra per almeno una settimana, imposta i limiti al di sopra di ciò che serve normalmente ai tuoi utenti, poi passa a Blocca."
     },
+    "shown": {
+      "window": "Ricorda un ID mostrato per",
+      "windowHint": "Si conta dall'ultima pagina che ha mostrato l'ID o dall'ultima richiesta che lo riguarda. Usa almeno il tempo per cui i tuoi utenti lasciano aperta una pagina.",
+      "summary": "mostrato da una pagina negli ultimi {{time}}",
+      "objectsHint": "coreX impara gli ID dai link e dai moduli verso questo percorso nelle pagine HTML che un utente riceve, e dai reindirizzamenti. Non vede i link composti dagli script. Gli ID che gli utenti digitano, salvano nei preferiti o aprono da un'e-mail risultano mai mostrati.",
+      "loginsHint": "Vale uno qualsiasi degli accessi selezionati. Le richieste senza accesso non vengono controllate.",
+      "rolloutHint": "Gli utenti già connessi quando applichi la configurazione vengono controllati dal loro prossimo accesso, o una volta trascorso il tempo indicato sopra. Lascia la regola su Registra per almeno una settimana, cerca i risultati dovuti al normale utilizzo, poi passa a Blocca."
+    },
     "logins": {
       "title": "Accessi",
       "description": "I moduli di accesso della tua app. coreX li osserva per sapere a quale utente appartiene un cookie di sessione, così regole e limiti di frequenza possono seguire gli utenti anche nelle app senza token.",
@@ -2648,7 +2657,8 @@
       "step_missing": "Passaggio mancante o troppo vecchio",
       "too_many_objects": "Troppi ID diversi",
       "too_many_denied": "Troppi ID rifiutati",
-      "unavailable": "Impossibile verificare l'accesso o il passaggio",
+      "unseen_object": "Mai mostrato a questo utente",
+      "unavailable": "Valkey non ha risposto",
       "banned": "Utente bloccato"
     },
     "warnings": {
@@ -2708,7 +2718,7 @@
       "noLogins": "Aggiungi prima un accesso nella sezione Accessi di questa pagina.",
       "missingLogin": "Quando l'utente non ha effettuato l'accesso",
       "unavailable": "Quando Valkey non risponde",
-      "unavailableHint": "Si applica solo agli accessi e ai passaggi che questo nodo coreX non ha visto direttamente.",
+      "unavailableHint": "Si applica solo a ciò che questo nodo coreX non ha visto direttamente.",
       "unavailableAllow": "Lascia passare la richiesta",
       "ban": "Blocca l'utente per",
       "banHint": "Facoltativo. Tiene l'utente lontano da tutto ciò che servono i listener e i backend della regola.",

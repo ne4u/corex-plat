@@ -2556,6 +2556,7 @@
       "claim_match": "ID 必须与 JWT 声明匹配",
       "login_match": "ID 必须与登录用户名匹配",
       "enumeration": "限制每个用户的 ID 数量",
+      "unseen": "ID 必须向用户显示过",
       "sequence": "必须先完成步骤"
     },
     "units": {
@@ -2604,6 +2605,14 @@
       "objectsHint": "请求中每个不同的 ID 计一次。不含任何 ID 的请求不计数。",
       "rolloutHint": "请让规则至少保持“记录”一周,将上限设置得高于用户的正常需要,然后再切换为“阻止”。"
     },
+    "shown": {
+      "window": "记住已显示 ID 的时长",
+      "windowHint": "从最后一次显示该 ID 的页面或最后一次对它的请求开始计算。请至少设置为用户保持页面打开的时间。",
+      "summary": "最近 {{time}}内在页面上显示过",
+      "objectsHint": "coreX 从用户收到的 HTML 页面中指向此路径的链接和表单以及重定向中学习 ID。它看不到由脚本拼接的链接。用户手动输入、加入书签或从电子邮件打开的 ID 视为从未显示过。",
+      "loginsHint": "所选登录中的任意一个都有效。未登录的请求不检查。",
+      "rolloutHint": "应用配置时已登录的用户,从下次登录开始检查,或在超过上述时长后开始检查。请让规则至少保持“记录”一周,查看是否有正常使用产生的命中,然后再切换为“阻止”。"
+    },
     "logins": {
       "title": "登录",
       "description": "您应用自己的登录表单。coreX 通过观察它们来了解会话 Cookie 属于哪个用户,因此在没有令牌的应用中,规则和速率限制也能按用户生效。",
@@ -2648,7 +2657,8 @@
       "step_missing": "缺少步骤或步骤时间过久",
       "too_many_objects": "不同 ID 过多",
       "too_many_denied": "被拒绝的 ID 过多",
-      "unavailable": "无法查询登录或步骤",
+      "unseen_object": "从未向该用户显示过",
+      "unavailable": "Valkey 未响应",
       "banned": "用户已被封禁"
     },
     "warnings": {
@@ -2708,7 +2718,7 @@
       "noLogins": "请先在本页的“登录”部分添加登录。",
       "missingLogin": "用户未登录时",
       "unavailable": "Valkey 无响应时",
-      "unavailableHint": "仅适用于此 coreX 节点自身未观察到的登录和步骤。",
+      "unavailableHint": "仅适用于此 coreX 节点自身未观察到的内容。",
       "unavailableAllow": "放行请求",
       "ban": "封禁用户的时长",
       "banHint": "可选。禁止该用户访问规则的监听器和后端所提供的一切内容。",

@@ -155,6 +155,14 @@ class LogicRuleBase(LogicEndpoint):
       ``denied_statuses``, redirects to ``denied_location`` or contains one of
       ``denied_texts``. Over a limit, the rule applies to every request for an
       identifier until the window ends.
+    - ``unseen``: a user of the logins in ``login_ids`` may ask only for
+      identifiers that the application has shown them. coreX reads them from
+      the links and forms to this endpoint in HTML pages and from redirects,
+      and remembers each for ``window_seconds`` (default here: one day) after
+      it was last shown or asked for. An identifier in a link that the request
+      itself contained does not count as shown. Requests without a login are
+      not checked, nor are logins from before the rule was applied until
+      ``window_seconds`` have passed.
     - ``sequence``: the ``steps`` must have been done before, in this order. A
       ``login`` or ``token`` step comes first. Each ``within_seconds`` is the
       time until the next step, or the protected request after the last one.
@@ -167,15 +175,16 @@ class LogicRuleBase(LogicEndpoint):
 
     ``challenge`` lets anyone with a solved CAPTCHA through, so only ``block``
     protects the object. ``on_unavailable`` decides when Valkey does not answer
-    and the login or step is not known locally. ``ban_seconds`` (with
-    ``block``) keeps a user who asked for someone else's object, or for too many,
-    away from everything the rule's listeners and backends serve.
+    and the login, step or identifier is not known locally. ``ban_seconds``
+    (with ``block``) keeps a user who asked for someone else's object, for too
+    many or for one never shown, away from everything the rule's listeners and
+    backends serve.
     """
 
     name: str = Field(min_length=1, max_length=120)
     description: str | None = Field(default=None, max_length=1000)
     enabled: bool = True
-    rule_type: Literal["claim_match", "login_match", "sequence", "enumeration"] = "claim_match"
+    rule_type: Literal["claim_match", "login_match", "sequence", "enumeration", "unseen"] = "claim_match"
     listener_ids: list[int] = Field(default_factory=list)
     backend_ids: list[int] = Field(default_factory=list)
     object_refs: list[LogicObjectRef] = Field(default_factory=list, max_length=10)
@@ -251,7 +260,7 @@ class LogicRuleBase(LogicEndpoint):
     def uses_login(self) -> bool:
         if self.rule_type == "enumeration":
             return bool(self.login_ids)
-        return self.rule_type == "login_match" or any(s.kind == "login" for s in self.steps)
+        return self.rule_type in ("login_match", "unseen") or any(s.kind == "login" for s in self.steps)
 
     @model_validator(mode="after")
     def _fits_its_type(self) -> LogicRuleBase:
@@ -272,10 +281,18 @@ class LogicRuleBase(LogicEndpoint):
         if self.rule_type == "enumeration":
             if not self.max_objects and not self.max_denied:
                 raise ValueError("max_objects, max_denied: set at least one limit")
+        else:
+            self.max_objects = self.max_denied = 0
+        if self.rule_type == "unseen":
+            if any(ref.source == "cookie" for ref in self.object_refs):
+                raise ValueError("object_refs: no page shows what a cookie holds")
+            if "window_seconds" not in self.model_fields_set:
+                self.window_seconds = 86400
+        elif self.rule_type != "enumeration":
+            self.window_seconds = 3600
+        if self.rule_type in ("enumeration", "unseen"):
             # Spelling never makes another object here.
             self.ignore_case = False
-        else:
-            self.window_seconds, self.max_objects, self.max_denied = 3600, 0, 0
         if not self.max_denied:
             self.denied_statuses, self.denied_location, self.denied_texts = list(_DENIED_STATUSES), None, []
         elif not (self.denied_statuses or self.denied_location or self.denied_texts):

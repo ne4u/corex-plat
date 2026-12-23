@@ -75,9 +75,15 @@ class Gates:
     def _logins(self, listener_id: int, backend_ids: set[int]) -> list[LogicLogin]:
         return [login for login in self.logins if rule_covers(login, listener_id, backend_ids)]
 
+    def _reads_pages(self, listener_id: int) -> bool:
+        """A page may link to one on another backend."""
+        return any(r.rule_type == "unseen" and rule_covers(r, listener_id) for r in self.rules)
+
     def request_body(self, listener_id: int, backend_ids: set[int]) -> bool:
         return (
-            any(
+            # A page may repeat a link that the form it answers contained.
+            self._reads_pages(listener_id)
+            or any(
                 rule_covers(r, listener_id, backend_ids) and (_in_body(r.object_refs) or _in_body(r.conditions))
                 for r in self.rules
             )
@@ -93,6 +99,7 @@ class Gates:
         return bool(
             self._logins(listener_id, backend_ids)
             or self._steps(listener_id)
+            or self._reads_pages(listener_id)
             or any(r.max_denied and rule_covers(r, listener_id, backend_ids) for r in self.rules)
         )
 

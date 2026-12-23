@@ -37,7 +37,8 @@ use hmac::{Hmac, Mac};
 use redis::Script;
 use sha2::{Digest, Sha256};
 
-use crate::modules::logic::{Login, Step};
+use crate::modules::logic::{Learn, Login, Step};
+use crate::modules::shown::Unseen;
 use crate::modules::state::ValkeyClient;
 use crate::modules::tally::{Ask, Count};
 
@@ -45,7 +46,7 @@ const PREFIX: &str = "cx:login:v1:";
 /// The engine waits 50 ms for a verdict, and this is one stage of many.
 pub(crate) const READ_BUDGET: Duration = Duration::from_millis(10);
 /// A held login response waits this long for other agents to learn of it.
-const WRITE_BUDGET: Duration = Duration::from_millis(20);
+pub(crate) const WRITE_BUDGET: Duration = Duration::from_millis(20);
 const RID_LEN: usize = 32;
 /// Laravel and others send a new cookie value with every response.
 const COOKIES_PER_LOGIN: usize = 64;
@@ -176,6 +177,8 @@ pub struct Caller {
     pub ip_subject: Option<String>,
     /// How many objects the user asked for, per enumeration rule.
     pub counts: HashMap<i64, Count>,
+    /// What the user asks for without having been shown it, per rule.
+    pub unseen: HashMap<i64, Unseen>,
     /// Valkey did not answer: what is missing here may exist.
     pub unknown: bool,
     pub now_ms: u64,
@@ -505,13 +508,18 @@ pub struct Pending {
     pub proofs: Vec<Proof>,
     /// Objects asked for, counted if the application refuses them.
     pub asks: Vec<Ask>,
+    /// The page may show the user identifiers. Without this, for whatever
+    /// reason, nothing is learned from it.
+    pub learn: Option<Learn>,
     /// The caller's rate-limit key, for limits that count responses.
     pub user_key: Option<String>,
 }
 
 impl Pending {
     fn is_empty(&self) -> bool {
-        self.attempts.is_empty() && self.proofs.is_empty() && self.asks.is_empty() && self.user_key.is_none()
+        self.attempts.is_empty() && self.proofs.is_empty() && self.asks.is_empty()
+            && self.learn.is_none()
+            && self.user_key.is_none()
     }
 }
 
@@ -888,8 +896,8 @@ mod tests {
     fn unanswered_requests_cannot_keep_a_login_out() {
         let (logins, logic) = (Logins::default(), logic());
         let web = login(&logic);
-        let attempt = || Pending { attempts: vec![(web.clone(), None)], proofs: vec![], asks: vec![], user_key: None };
-        let counted = || Pending { attempts: vec![], proofs: vec![], asks: vec![], user_key: Some("login:x".into()) };
+        let attempt = || Pending { attempts: vec![(web.clone(), None)], proofs: vec![], asks: vec![], learn: None, user_key: None };
+        let counted = || Pending { attempts: vec![], proofs: vec![], asks: vec![], learn: None, user_key: Some("login:x".into()) };
         let pending = || logins.stats_json()["pending"].as_u64().unwrap() as usize;
         // Login attempts that are never answered: the oldest go, not the new.
         for i in 0..3 * PENDING_HALF {
@@ -907,7 +915,7 @@ mod tests {
         assert!(logins.take("login").is_some() && logins.take("login").is_none());
         assert!(logins.take("a0").is_none() && logins.take("r0").is_none());
         assert!(pending() <= 4 * PENDING_HALF);
-        logins.expect("nothing", Pending { attempts: vec![], proofs: vec![], asks: vec![], user_key: None });
+        logins.expect("nothing", Pending { attempts: vec![], proofs: vec![], asks: vec![], learn: None, user_key: None });
         assert!(logins.take("nothing").is_none());
     }
 

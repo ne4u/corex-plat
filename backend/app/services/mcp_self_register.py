@@ -313,8 +313,9 @@ families:
 ### Business logic
 
 - Rules (an ID in the request must match a JWT claim or the username of the
-  login; a user may ask for only so many different IDs in a time window; or
-  steps such as a recent login must come first):
+  login; a user may ask for only so many different IDs in a time window, or only
+  for IDs that a page of the application has shown them; or steps such as a
+  recent login must come first):
   `list_business_logic_rules`, `create_business_logic_rule`,
   `update_business_logic_rule` (replaces every field; send the merged object),
   `delete_business_logic_rule`.

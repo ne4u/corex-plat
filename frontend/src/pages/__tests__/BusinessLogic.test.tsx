@@ -242,6 +242,44 @@ describe('BusinessLogic', () => {
     })
   })
 
+  it('lets users open only the IDs a page has shown them', async () => {
+    const user = userEvent.setup()
+    render(<BusinessLogic />)
+    await screen.findByText('shop')
+    await user.click(screen.getByRole('button', { name: 'Add rule' }))
+    await user.type(screen.getByLabelText('Name'), 'shown only')
+    await user.type(screen.getByLabelText('Path'), '/order.php')
+    await user.type(screen.getByLabelText('ID to check: Field name'), 'id')
+    const source = () => screen.getByLabelText('ID to check: Source')
+    await user.selectOptions(source(), 'cookie')
+    await user.selectOptions(screen.getByLabelText('Rule type'), 'unseen')
+    expect(source()).toHaveValue('param')
+    expect(source()).not.toHaveTextContent('Cookie')
+    expect(screen.queryByLabelText('Different IDs allowed')).not.toBeInTheDocument()
+    expect(screen.getByText(/Requests without a login are not checked/)).toBeInTheDocument()
+    expect(screen.getByText(/checked from their next login/)).toBeInTheDocument()
+    await user.selectOptions(screen.getByLabelText('Logins'), 'shop')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(bl.createRule).toHaveBeenCalled())
+    const sent = bl.createRule.mock.calls[0][0]
+    expect(sent).toMatchObject({
+      rule_type: 'unseen', claim: null, login_ids: [2], object_refs: [{ source: 'param', name: 'id' }], window_seconds: 86400,
+    })
+    expect(sent).not.toHaveProperty('shown_seconds')
+  })
+
+  it('shows how long an ID is remembered and keeps it', async () => {
+    bl.rules.mockResolvedValue({ data: [{ ...rule, rule_type: 'unseen', claim: null, login_ids: [2], window_seconds: 7200 }] })
+    bl.events.mockResolvedValue({ data: [{ ...event, reason: 'unseen_object' }] })
+    const user = userEvent.setup()
+    render(<BusinessLogic />)
+    expect(await screen.findByText('shown by a page in the last 2 hr')).toBeInTheDocument()
+    expect(await screen.findByText('Never shown to this user')).toBeInTheDocument()
+    await user.click(screen.getByRole('checkbox', { name: 'Enable own invoices' }))
+    await waitFor(() => expect(bl.updateRule).toHaveBeenCalled())
+    expect(bl.updateRule.mock.calls[0][1]).toMatchObject({ rule_type: 'unseen', login_ids: [2], window_seconds: 7200 })
+  })
+
   it('shows the steps of a rule and the step a hit was missing', async () => {
     const steps = [{ kind: 'login', within_seconds: 900 }, { kind: 'request', within_seconds: 7200, methods: ['POST'], path: '/otp.php' }]
     bl.rules.mockResolvedValue({ data: [{ ...rule, rule_type: 'sequence', object_refs: [], claim: null, login_ids: [2], steps, warnings: [{ code: 'login_not_seen', items: ['shop'] }] }] })

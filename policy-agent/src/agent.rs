@@ -260,6 +260,8 @@ pub struct PolicyAgent {
     logins: crate::modules::logins::Logins,
     /// Objects each user asked for, for enumeration rules.
     tally: crate::modules::tally::Tally,
+    /// Object identifiers that pages have shown each user.
+    shown: crate::modules::shown::Memory,
     /// Repeat windows of log-only business-logic findings.
     logic_repeats: crate::modules::logic::Repeats,
     /// API discovery aggregate — agent-owned so reloads keep the inventory.
@@ -479,6 +481,7 @@ impl PolicyAgent {
             governance,
             logins: Default::default(),
             tally: Default::default(),
+            shown: Default::default(),
             logic_repeats: Default::default(),
             discovery_core,
             pushers,
@@ -492,6 +495,7 @@ impl PolicyAgent {
             started_at: Instant::now(),
             xnap_stats: Mutex::new(None),
         };
+        agent.watch_pages();
         agent.restart_probers();
         Ok(agent)
     }
@@ -597,8 +601,15 @@ impl PolicyAgent {
         self.events.uids.sweep(Duration::from_secs(600));
         self.logins.sweep();
         self.tally.sweep();
+        self.shown.sweep(self.snapshot().valkey.as_ref());
         self.snapshot().page_protect.sweep();
         crate::modules::prober::refresh_down(&self.health, &self.pushers);
+    }
+
+    /// Remember what pages show from now on, for the rules that ask for it.
+    fn watch_pages(&self) {
+        let rt = self.snapshot();
+        self.shown.watch(rt.valkey.as_ref(), &rt.logic.watched());
     }
 
     /// Run the live bundle's health checks, replacing any running probe set.
@@ -787,6 +798,11 @@ impl PolicyAgent {
         self.tally.stats_json()
     }
 
+    /// `/debug/stats` `shown`.
+    pub fn shown_stats_json(&self) -> serde_json::Value {
+        self.shown.stats_json()
+    }
+
     /// `/debug/stats` `logins`.
     pub fn login_stats_json(&self) -> serde_json::Value {
         self.logins.stats_json()
@@ -874,6 +890,7 @@ impl PolicyAgent {
         self.bot_verifier.spawn_warmup(&rt.bots);
         drop(previous);
         self.bundle.swap(rt);
+        self.watch_pages();
         self.xdp.apply(xdp_applied);
         self.restart_probers();
         self.events.reopen();
@@ -1172,9 +1189,12 @@ impl PolicyAgent {
             let mut page: Option<Vec<u8>> = None;
             for ask in &pending.asks {
                 let Some(denied) = &ask.denied else { continue };
-                if denied.refusal.met(uri, status, location, || page.get_or_insert_with(|| refusal_page(req))) {
+                if denied.refusal.met(uri, status, location, || page.get_or_insert_with(|| page_prefix(req, REFUSAL_PAGE_MAX))) {
                     self.tally.refused(valkey, ask);
                 }
+            }
+            if let Some(learn) = pending.learn.as_ref().filter(|_| (200..400).contains(&status)) {
+                self.learn_page(rt, req, learn, &logged_in).await;
             }
         }
         for name in rt.logic.cookies().iter().filter(|n| !logged_in.contains(&n.as_str())) {
@@ -1185,6 +1205,44 @@ impl PolicyAgent {
             }
         }
         pending.and_then(|p| p.user_key)
+    }
+
+    /// Remember which objects a page shows its user. `logged_in`: cookies of
+    /// the logins that this response completes.
+    async fn learn_page(
+        &self,
+        rt: &RuntimeBundle,
+        req: &Request,
+        learn: &crate::modules::logic::Learn,
+        logged_in: &[&str],
+    ) {
+        use crate::modules::params::{cookie_values, set_cookie};
+        let kind = crate::modules::response_header(req, "content-type").unwrap_or_default();
+        let kind = kind.split(';').next().unwrap_or("").trim();
+        let is_html = ["text/html", "application/xhtml+xml"].iter().any(|t| kind.eq_ignore_ascii_case(t));
+        let html = if is_html { page_prefix(req, SHOWN_PAGE_MAX) } else { Vec::new() };
+        let page = crate::modules::logic::Page {
+            uri: req.get("uri").unwrap_or("/"),
+            redirects: [req.header("location"), req.header("refresh").and_then(crate::modules::page::refresh_url)],
+            html: &html,
+        };
+        let shown = rt.logic.shown(&page, learn, Self::listener_id(req));
+        if shown.is_empty() {
+            return;
+        }
+        let mut wanted = Wanted::default();
+        for name in rt.logic.cookies() {
+            let new = set_cookie(req, name).filter(|_| logged_in.contains(&name.as_str()));
+            let sent = || match cookie_values(req, name)[..] {
+                [value] => Some(value),
+                _ => None,
+            };
+            if let Some(value) = new.or_else(sent) {
+                wanted.cookies.push((name.clone(), value.to_string()));
+            }
+        }
+        let caller = self.logins.lookup(rt.valkey.as_ref(), wanted).await;
+        self.shown.show(rt.valkey.as_ref(), &rt.logic.pages(shown, &caller)).await;
     }
 
     /// Tells the control plane that a login definition works, or why not.
@@ -1964,7 +2022,14 @@ impl PolicyAgent {
         };
         // One wait for a Valkey that does not answer is enough.
         let valkey = rt.valkey.as_ref().filter(|_| !caller.unknown);
-        caller.counts = self.tally.count(valkey, &asks).await;
+        let looks = match &plan {
+            Some(plan) if held.is_none() => rt.logic.looks(plan, &ctx, &caller),
+            _ => Vec::new(),
+        };
+        (caller.counts, caller.unseen) = tokio::join!(
+            self.tally.count(valkey, &asks),
+            self.shown.unseen(rt.valkey.as_ref(), caller.unknown, &looks),
+        );
         let hits = match (held, &plan) {
             (Some(held), _) => vec![held],
             (None, Some(plan)) => rt.logic.evaluate(plan, &ctx, &caller),
@@ -2021,8 +2086,11 @@ impl PolicyAgent {
             });
             let user_key = rate_who.login.clone().filter(|_| counts_responses);
             asks.retain(|ask| ask.denied.is_some());
+            let has_session =
+                || rt.logic.cookies().iter().any(|c| !crate::modules::params::cookie_values(req, c).is_empty());
+            let learn = (!plan.attempts.is_empty() || has_session()).then(|| rt.logic.learn(&plan)).flatten();
             let uid = self.events.uids.for_request(req);
-            self.logins.expect(&uid, Pending { attempts: plan.attempts, proofs, asks, user_key });
+            self.logins.expect(&uid, Pending { attempts: plan.attempts, proofs, asks, learn, user_key });
         }
 
         let risk_outcome = if rt.risk.enabled() {
@@ -2819,9 +2887,12 @@ impl PolicyAgent {
 /// What a page that may say "access denied" is searched in.
 const REFUSAL_PAGE_MAX: usize = 256 * 1024;
 
-fn refusal_page(req: &Request) -> Vec<u8> {
-    let mut page = req.decoded_prefix(REFUSAL_PAGE_MAX).map(|(body, _)| body).unwrap_or_default();
-    page.truncate(REFUSAL_PAGE_MAX);
+/// How much of a page is read for the identifiers it shows.
+const SHOWN_PAGE_MAX: usize = 2 * 1024 * 1024;
+
+fn page_prefix(req: &Request, max: usize) -> Vec<u8> {
+    let mut page = req.decoded_prefix(max).map(|(body, _)| body).unwrap_or_default();
+    page.truncate(max);
     page
 }
 
@@ -3255,6 +3326,11 @@ mod tests {
             let sent = req.headers.iter().flat_map(|(k, vs)| vs.iter().map(move |v| (k.clone(), Value::Str(v.clone()))));
             resp.fields.insert("req-headers".into(), Value::Kvl(sent.collect()));
             for (k, v) in headers {
+                // The engine sends this one as a field.
+                if *k == "content-type" {
+                    resp.fields.insert(k.to_string(), Value::Str(v.to_string()));
+                    continue;
+                }
                 resp.headers.entry(k.to_string()).or_default().push(v.to_string());
             }
             if tap {
@@ -3418,6 +3494,160 @@ mod tests {
         agent.reload(login_bundle(json!([scan_rule(json!({}))]), json!({}))).unwrap();
         assert_eq!(b.get("/invoice.php?id=1").await, "deny");
         assert_eq!(agent.tally_stats_json(), json!({"sets": 2, "ids": 8}));
+    }
+
+    fn shown_rule(more: serde_json::Value) -> serde_json::Value {
+        let mut rule = json!({"id": 5, "name": "shown-only", "enabled": true, "path": "/invoice.php",
+            "rule_type": "unseen", "login_ids": [3], "object_refs": [{"source": "param", "name": "id"}],
+            "action": "block"});
+        rule.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        rule
+    }
+
+    const HTML: (&str, &str) = ("content-type", "text/html; charset=UTF-8");
+
+    impl Browser<'_> {
+        /// Open a page that says `page`.
+        async fn view(&mut self, uri: &str, page: &'static str) {
+            let req = self.request("GET", uri, "");
+            self.page = page;
+            self.exchange(req, 200, &[HTML], false).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_user_may_open_only_what_a_page_has_shown_them() {
+        let agent = PolicyAgent::new(login_bundle(json!([shown_rule(json!({}))]), json!({})), None).unwrap();
+        let mut b = browser(&agent);
+        // Nobody to remember it for.
+        assert_eq!(b.get("/invoice.php?id=7").await, "allow");
+        b.login("alice", "s1").await;
+        assert_eq!(b.get("/invoice.php?id=5").await, "deny");
+        b.view(
+            "/invoices.php",
+            r#"<a href="invoice.php?id=5&amp;pdf=1">5</a><form action=/invoice.php method=post>
+            <select name=id><option value=A6></select></form><a href="/order.php?id=8">8</a>"#,
+        )
+        .await;
+        for (uri, want) in [
+            ("/invoice.php?id=5", "allow"),
+            ("/invoice.php?id=a6", "allow"),
+            ("/invoice.php?id=8", "deny"),
+            ("/invoice.php?id=5&id=6", "deny"),
+            ("/invoice.php/x?id=6", "deny"),
+            ("/invoice.php", "allow"),
+            ("/order.php?id=9", "allow"),
+        ] {
+            assert_eq!(b.get(uri).await, want, "{uri}");
+        }
+        let post = b.request("POST", "/invoice.php", "id=A6");
+        assert_eq!(agent.handle(&post).await.action, "allow");
+        // A new one is shown by the redirect to it.
+        let create = b.request("POST", "/new.php", "amount=9");
+        b.exchange(create, 302, &[("location", "invoice.php?id=77")], false).await;
+        assert_eq!(b.get("/invoice.php?id=77").await, "allow");
+        // The list is the user's, in every session, and nobody else's.
+        b.login("ALICE", "s2").await;
+        assert_eq!(b.get("/invoice.php?id=77").await, "allow");
+        let mut other = browser(&agent);
+        other.login("bob", "b1").await;
+        assert_eq!(other.get("/invoice.php?id=77").await, "deny");
+        // Kept over a reload, but not when the rule reads something else.
+        agent.reload(login_bundle(json!([shown_rule(json!({"action": "log"}))]), json!({}))).unwrap();
+        agent.reload(login_bundle(json!([shown_rule(json!({}))]), json!({}))).unwrap();
+        assert_eq!(b.get("/invoice.php?id=5").await, "allow");
+        assert_eq!(b.get("/invoice.php?id=6").await, "deny");
+        assert_eq!(agent.shown_stats_json(), json!({"rules": 1, "lists": 1, "ids": 3}));
+    }
+
+    #[tokio::test]
+    async fn a_page_that_repeats_a_link_from_the_request_shows_nothing() {
+        let agent = PolicyAgent::new(login_bundle(json!([shown_rule(json!({}))]), json!({})), None).unwrap();
+        let mut b = browser(&agent);
+        let link = "<a href='/invoice.php?id=1002'>back</a>";
+        // Where to go after the login.
+        let next = b.request("POST", "/login.php", "user=eve&next=%2Finvoice.php%3Fid%3D1002");
+        let sent = [("location", "/invoice.php?id=1002"), ("set-cookie", "PHPSESSID=e1")];
+        b.exchange(next, 302, &sent, false).await;
+        assert_eq!(b.get("/invoice.php?id=1002").await, "deny");
+        for uri in [
+            "/search.php?q=/invoice.php?id=1002",
+            "/help.php?back=INVOICE.php%253Fid%253D1002",
+            "/help.php?back[]=https://shop.example/invoice.php?id=1002%26x",
+            "/help.php?back=/invoice.php%26%2363;id=%26%2349;002",
+        ] {
+            b.view(uri, link).await;
+            assert_eq!(b.get("/invoice.php?id=1002").await, "deny", "{uri}");
+        }
+        for (name, value) in [("referer", "https://shop.example/invoice.php?id=1002"), ("cookie", "PHPSESSID=e1; last=%2Finvoice.php%3Fid%3D1002")] {
+            let mut req = b.request("GET", "/help.php", "");
+            req.headers.insert(name.into(), vec![value.into()]);
+            b.exchange(req, 200, &[HTML], false).await;
+            assert_eq!(b.get("/invoice.php?id=1002").await, "deny", "{name}");
+        }
+        // A body nobody can read may hold one as well.
+        let mut req = b.request("POST", "/help.php", "{\"a\": 1");
+        req.headers.insert("content-type".into(), vec!["application/json".into()]);
+        b.exchange(req, 200, &[HTML], false).await;
+        assert_eq!(b.get("/invoice.php?id=1002").await, "deny");
+        // Another identifier in the same page is news, and so is the same one
+        // on the page of the customer it belongs to.
+        b.view("/search.php?q=/invoice.php?id=10", link).await;
+        assert_eq!(b.get("/invoice.php?id=1002").await, "allow");
+        b.view("/customer.php?id=1003", "<a href='/invoice.php?id=1003'>").await;
+        assert_eq!(b.get("/invoice.php?id=1003").await, "allow");
+    }
+
+    #[tokio::test]
+    async fn only_pages_that_worked_show_something() {
+        let agent = PolicyAgent::new(login_bundle(json!([shown_rule(json!({}))]), json!({})), None).unwrap();
+        let mut b = browser(&agent);
+        let link = "<a href='/invoice.php?id=5'>";
+        // The answer to the login may be the list itself.
+        let req = b.request("POST", "/login.php", "user=carl");
+        b.page = "<a href='/invoice.php?id=4'>";
+        b.exchange(req, 302, &[("location", "/home.php"), ("set-cookie", "PHPSESSID=c1"), HTML], false).await;
+        assert_eq!(b.get("/invoice.php?id=4").await, "allow");
+        b.page = link;
+        for (status, kind) in [(404, HTML), (500, HTML), (200, ("content-type", "text/plain")), (200, ("x", "y"))] {
+            let req = b.request("GET", "/list.php", "");
+            b.exchange(req, status, &[kind], false).await;
+            assert_eq!(b.get("/invoice.php?id=5").await, "deny", "{status} {kind:?}");
+        }
+        let req = b.request("GET", "/list.php", "");
+        b.exchange(req, 200, &[("refresh", "0;url=/invoice.php?id=5")], false).await;
+        assert_eq!(b.get("/invoice.php?id=5").await, "allow");
+    }
+
+    #[tokio::test]
+    async fn a_rule_that_logs_is_not_satisfied_by_the_page_it_let_through() {
+        let rule = shown_rule(json!({"action": "log", "path": "/index.php",
+            "conditions": [{"source": "query", "name": "page", "value": "invoice"}]}));
+        let agent = PolicyAgent::new(login_bundle(json!([rule]), json!({})), None).unwrap();
+        let mut b = browser(&agent);
+        b.login("alice", "s1").await;
+        let ids = || agent.shown_stats_json()["ids"].clone();
+        let own = "<form action='?page=invoice&id=9'><a href='/?page=invoice&id=5'><a href='/index.php?page=order&id=6'>";
+        b.view("/index.php?page=invoice&id=9", own).await;
+        assert_eq!(ids(), 1);
+        b.view("/?page=invoices", own).await;
+        assert_eq!(ids(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_page_does_not_vouch_for_what_was_asked_before_the_rule_judged() {
+        let agent = PolicyAgent::new(login_bundle(json!([]), json!({})), None).unwrap();
+        let mut b = browser(&agent);
+        b.login("alice", "s1").await;
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        agent.reload(login_bundle(json!([shown_rule(json!({}))]), json!({}))).unwrap();
+        // She was signed in before the rule, so this is let through. The page
+        // links to itself and to another one.
+        let page = "<a href='/invoice.php?id=1002&print=1'></a><a href='/invoice.php?id=1003'></a>";
+        b.view("/invoice.php?id=1002", page).await;
+        b.login("alice", "s2").await;
+        assert_eq!(b.get("/invoice.php?id=1002").await, "deny");
+        assert_eq!(b.get("/invoice.php?id=1003").await, "allow");
     }
 
     #[tokio::test]

@@ -240,6 +240,7 @@ async fn route(
                     "events": a.events.stats_json(),
                     "logins": a.login_stats_json(),
                     "objects": a.tally_stats_json(),
+                    "shown": a.shown_stats_json(),
                     "reloads": a.reload_stats_json(),
                     "response_taps": a.tap_stats_json(),
                     "bundle": {

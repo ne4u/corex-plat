@@ -2556,6 +2556,7 @@
       "claim_match": "El ID debe coincidir con un claim del JWT",
       "login_match": "El ID debe coincidir con el usuario que inició sesión",
       "enumeration": "Número limitado de ID por usuario",
+      "unseen": "El ID debe haberse mostrado al usuario",
       "sequence": "Deben cumplirse pasos previos"
     },
     "units": {
@@ -2604,6 +2605,14 @@
       "objectsHint": "Cada ID distinto de la solicitud cuenta una vez. Una solicitud sin ninguno de ellos no se cuenta.",
       "rolloutHint": "Mantenga la regla en Registrar al menos una semana, fije los límites por encima de lo que sus usuarios necesitan normalmente y después cambie a Bloquear."
     },
+    "shown": {
+      "window": "Recordar un ID mostrado durante",
+      "windowHint": "Se cuenta desde la última página que mostró el ID o la última solicitud que lo pidió. Use al menos el tiempo que sus usuarios dejan una página abierta.",
+      "summary": "mostrado por una página en los últimos {{time}}",
+      "objectsHint": "coreX aprende los ID de los enlaces y formularios a esta ruta en las páginas HTML que recibe un usuario, y de las redirecciones. No ve los enlaces que componen los scripts. Los ID que los usuarios escriben, guardan en marcadores o abren desde un correo cuentan como nunca mostrados.",
+      "loginsHint": "Cuenta cualquiera de los inicios de sesión seleccionados. Las solicitudes sin inicio de sesión no se comprueban.",
+      "rolloutHint": "Los usuarios que ya tienen la sesión iniciada al aplicar la configuración se comprueban desde su próximo inicio de sesión, o cuando haya pasado el tiempo indicado arriba. Mantenga la regla en Registrar al menos una semana, busque coincidencias del uso normal y después cambie a Bloquear."
+    },
     "logins": {
       "title": "Inicios de sesión",
       "description": "Los formularios de inicio de sesión de su aplicación. coreX los observa para saber a qué usuario pertenece una cookie de sesión, de modo que las reglas y los límites de tasa puedan seguir a los usuarios en aplicaciones sin tokens.",
@@ -2648,7 +2657,8 @@
       "step_missing": "Falta un paso o es demasiado antiguo",
       "too_many_objects": "Demasiados ID distintos",
       "too_many_denied": "Demasiados ID rechazados",
-      "unavailable": "No se pudo consultar el inicio de sesión o el paso",
+      "unseen_object": "Nunca se mostró a este usuario",
+      "unavailable": "Valkey no respondió",
       "banned": "Usuario bloqueado"
     },
     "warnings": {
@@ -2708,7 +2718,7 @@
       "noLogins": "Añada primero un inicio de sesión en la sección Inicios de sesión de esta página.",
       "missingLogin": "Cuando el usuario no ha iniciado sesión",
       "unavailable": "Cuando Valkey no responde",
-      "unavailableHint": "Se aplica solo a los inicios de sesión y pasos que este nodo de coreX no ha visto por sí mismo.",
+      "unavailableHint": "Se aplica solo a lo que este nodo de coreX no ha visto por sí mismo.",
       "unavailableAllow": "Dejar pasar la solicitud",
       "ban": "Bloquear al usuario durante",
       "banHint": "Opcional. Impide al usuario acceder a todo lo que sirven los listeners y backends de la regla.",

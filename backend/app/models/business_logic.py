@@ -35,7 +35,8 @@ class LogicRule(Base):
     ``claim_match`` requires the object identifier found in ``object_refs`` to
     equal a claim of the caller's verified JWT, ``login_match`` the username of
     their login. ``sequence`` requires ``steps`` to have been done before.
-    ``enumeration`` limits how many different objects a user may ask for.
+    ``enumeration`` limits how many different objects a user may ask for,
+    ``unseen`` to those that the application has shown them.
     """
 
     __tablename__ = "logic_rules"
@@ -54,8 +55,8 @@ class LogicRule(Base):
     claim = Column(String, nullable=True)
     login_ids = Column(JSON, default=list, nullable=True)  # LogicLogin ids that count
     steps = Column(JSON, default=list, nullable=True)  # [{kind, within_seconds, ...}]
-    window_seconds = Column(Integer, default=3600, nullable=False)  # enumeration, as the next five
-    max_objects = Column(Integer, default=0, nullable=False)  # different ones asked for; 0 = no limit
+    window_seconds = Column(Integer, default=3600, nullable=False)  # enumeration, unseen
+    max_objects = Column(Integer, default=0, nullable=False)  # enumeration, as the next four; 0 = no limit
     max_denied = Column(Integer, default=0, nullable=False)  # refused by the application; 0 = no limit
     denied_statuses = Column(JSON, default=lambda: [401, 403, 404], nullable=True)
     denied_location = Column(String, nullable=True)  # /error.php?code=403
