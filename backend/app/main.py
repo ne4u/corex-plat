@@ -33,6 +33,7 @@ from .services.health_sync import start_health_sync, stop_health_sync
 from .services.mcp_catalog_sync import start_mcp_catalog_sync
 from .services.mcp_metrics import start_mcp_sampler
 from .services.metrics import start_sampler as start_metrics_sampler
+from .services.node_sync import start_node_sync, stop_node_sync
 from .services.page_protect_analysis import start_page_protect_analyzer
 from .services.page_protect_hasher import start_page_protect_hasher
 from .services.page_protect_ingest import start_page_protect_ingest
@@ -72,6 +73,7 @@ def _start_leader_services() -> None:
     start_audit_queue_drain()
     _auto_renew_scheduler.start()
     _geoip_downloader.start()
+    start_node_sync()
     run_catalog_sync()
     run_core_pack_seed()
     _security_list_feed_updater.start()
@@ -128,6 +130,7 @@ def _stop_leader_services() -> None:
     _rule_set_updater.stop()
     _security_list_feed_updater.stop()
     _geoip_downloader.stop()
+    stop_node_sync()
     _auto_renew_scheduler.stop()
 
 

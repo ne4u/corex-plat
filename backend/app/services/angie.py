@@ -4399,6 +4399,15 @@ def _apply_config(db: Session, before: AppliedConfig | None, **kwargs: Any) -> d
             logger.exception("Could not put back the config that still runs")
             result["message"] += (" The files of the previous configuration could not be put back, so do not "
                                   "restart Angie or the policy agent before the next successful Apply.")
+    elif result.get("status") == "ok" and not getattr(settings, "SWARM_MODE", False):
+        # In Swarm mode write_config has sent it. Here only once it is accepted.
+        from . import node_sync
+
+        errors = node_sync.sync_nodes(db, in_apply=True)
+        if errors:
+            result["notice"] = " ".join(filter(None, [result.get("notice"), *(
+                f"Node {name} does not have the new configuration yet: {error.rstrip('.')}. coreX keeps trying."
+                for name, error in errors.items())]))
     return result
 
 
@@ -4549,7 +4558,10 @@ def write_config(
         # agent's mtime watcher).
         if getattr(settings, "SWARM_MODE", False):
             from . import ha as ha_service
+            from . import node_sync
 
+            # First what the two refer to.
+            node_sync.send_files(db)
             written["nodes"] = ha_service.push_config_to_all_instances(db, config_text)
             for name, res in written["nodes"].items():
                 if res.get("status") == "error":
@@ -4765,7 +4777,13 @@ def reload_angie(*, reload_agent: bool = True) -> dict[str, Any]:
     """
     # One at a time, or a reload could pass for the success of another.
     with _reload_lock:
-        return _reload_angie(reload_agent)
+        result = _reload_angie(reload_agent)
+    # Without `reload_agent` the config changed, which node_sync sees.
+    if reload_agent and result["status"] == "ok" and not getattr(settings, "SWARM_MODE", False):
+        from . import node_sync
+
+        node_sync.request_reload()
+    return result
 
 
 def _nodes_result(nodes: dict[str, dict[str, Any]]) -> dict[str, Any]:
