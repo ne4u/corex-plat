@@ -11,29 +11,28 @@ os.environ["DATABASE_URL"] = "sqlite:///file::memory:?cache=shared&uri=true"
 os.environ["SECRET_KEY"] = "test-secret-key-do-not-use-in-production"
 os.environ.setdefault("CAPTCHA_SITE_KEY", "test-site-key")
 os.environ.setdefault("CAPTCHA_SECRET", "test-secret")
+# Do not look for a Docker socket: on a developer machine it leads to the
+# running coreX, and tests would restart and reload its containers.
+os.environ["COREX_RUNTIME"] = "none"
 
-# Override Docker-container-specific absolute paths from .env (e.g.
-# HAPROXY_CONFIG_PATH=/app/data/haproxy.cfg, CERT_DIR=/app/certs) with a
-# temp directory so tests that call os.makedirs on derived paths don't fail
+from app.core.config import Settings
+
+# Send every file under data/ to a temp directory, so tests do not write into
+# the checkout. This also overrides container paths from .env (e.g.
+# HAPROXY_CONFIG_PATH=/app/data/haproxy.cfg, CERT_DIR=/app/certs), which fail
 # with "Read-only file system: '/app'" on macOS host runs.
 test_data_dir = tempfile.mkdtemp(prefix="hpm_test_")
-os.environ["HAPROXY_CONFIG_PATH"] = os.path.join(test_data_dir, "haproxy.cfg")
-os.environ["ANGIE_CONFIG_PATH"] = os.path.join(test_data_dir, "angie.conf")
+for _name, _field in Settings.model_fields.items():
+    if isinstance(_field.default, str) and _field.default.startswith("data/"):
+        os.environ[_name] = os.path.join(test_data_dir, _field.default.removeprefix("data/"))
 os.environ["CERT_DIR"] = os.path.join(test_data_dir, "certs")
-os.environ["API_ARMOR_DIR"] = os.path.join(test_data_dir, "api-armor")
 # GeoIP MMDB paths — expression validation (translate → _resolve_field)
 # requires the files to exist when the dataplane reports geoip2 support,
 # which is environment-dependent (a running angie container makes it true).
 # Point them at empty files in the temp dir so validation is deterministic;
 # tests that parse real MMDBs monkeypatch these paths themselves.
-for _geo_name, _geo_env in (
-    ("GeoLite2-Country.mmdb", "GEOIP_DB_PATH"),
-    ("GeoLite2-ASN.mmdb", "ASN_DB_PATH"),
-    ("GeoLite2-City.mmdb", "GEOIP_CITY_DB_PATH"),
-):
-    _geo_path = os.path.join(test_data_dir, _geo_name)
-    open(_geo_path, "ab").close()
-    os.environ[_geo_env] = _geo_path
+for _geo_env in ("GEOIP_DB_PATH", "ASN_DB_PATH", "GEOIP_CITY_DB_PATH"):
+    open(os.environ[_geo_env], "ab").close()
 atexit.register(shutil.rmtree, test_data_dir, ignore_errors=True)
 
 import pytest
@@ -41,7 +40,9 @@ from app.core.database import Base, engine, get_db
 from app.core.dependencies import get_current_user, rate_limit, rate_limit_by_ip
 from app.main import app
 from app.models.models import User
+from docker.api.client import APIClient
 from fastapi.testclient import TestClient
+from kubernetes.client import ApiClient
 
 # Disable the /config/status cache for the test session. Tests mutate the DB
 # directly (bypassing the audit middleware / write_config invalidation hooks),
@@ -49,6 +50,32 @@ from fastapi.testclient import TestClient
 # the next get_config_status call. tests/services/test_config_status_cache.py
 # covers the cache mechanics explicitly.
 # Generation-based status: tests bump/invalidate via config service APIs.
+
+
+_real_container_calls: list[str] = []
+
+
+def _refuse(target: str):
+    def refuse(*args, **kwargs):
+        _real_container_calls.append(target)
+        raise RuntimeError(f"A test tried to reach {target}. Use a fake client or patch get_runtime().")
+
+    return refuse
+
+
+# Every request of the two clients goes through these methods.
+APIClient.send = _refuse("a real Docker daemon")
+ApiClient.call_api = _refuse("a real Kubernetes API")
+
+
+@pytest.fixture(autouse=True)
+def real_container_calls():
+    """Fail a test that tried to reach real containers, also when the app
+    caught the error."""
+    _real_container_calls.clear()
+    yield _real_container_calls
+    if _real_container_calls:
+        pytest.fail(f"This test tried to reach {', '.join(sorted(set(_real_container_calls)))}.")
 
 
 @pytest.fixture(autouse=True)
