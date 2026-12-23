@@ -13,29 +13,18 @@ upstream up by this name. A clash is therefore refused, never renamed.
 
 from __future__ import annotations
 
-import re
-
 from sqlalchemy.orm import Session
 
 from ..models.models import Backend, BackendRule, Listener
-from .angie import (
-    _safe_name,
-    generate_captcha_upstreams,
-    generate_mcp_gateway_upstream,
-    generate_mcp_upstreams,
-)
+from .angie import _safe_name
 from .listener_validation import is_tcp_listener, unbindable
 
-# Shared memory zones whose names coreX cannot choose. The ones that
-# services/angie.py names itself start with `0cx_` and need no entry here.
+# Shared memory zones whose names coreX cannot choose. The zones and upstreams
+# that services/angie.py names itself start with `0cx_` and need no entry here.
 # `xngin_peer_marks` exists once any http backend has a server, the other always.
 # They clash with http{} upstreams, whose zone has the upstream's name.
 _XNGIN_ZONES = {"xngin_stats", "xngin_peer_marks"}
 _STATUS_ZONE_PREFIXES = ("angie_http_server_status_zone_", "angie_stream_status_zone_")  # + listener name
-# http{} upstreams that coreX adds when a feature needs them. Refused even
-# while it is off, or turning it on would break the config.
-_BUILTIN_UPSTREAMS = {"mcp_gateway", "cap_api_proxy", "cap_service_proxy"}
-_BUILTIN_UPSTREAM_PREFIX = "mcp_up_"  # + namespace of an MCP server with replicas
 
 
 def _clash(a: str, b: str) -> bool:
@@ -58,8 +47,6 @@ def validate_backend_name(db: Session, name: str | None, backend_id: int | None 
     safe = _safe_name(name)
     if safe in _XNGIN_ZONES or safe.startswith(_STATUS_ZONE_PREFIXES):
         raise ValueError(f"backend name '{name}' is reserved by Angie. Choose another name.")
-    if safe.lower() in _BUILTIN_UPSTREAMS or safe.lower().startswith(_BUILTIN_UPSTREAM_PREFIX):
-        raise ValueError(f"backend name '{name}' is reserved by coreX. Choose another name.")
     for other_id, other in db.query(Backend.id, Backend.name).order_by(Backend.id):
         if other_id == backend_id or not _clash(name, other):
             continue
@@ -69,15 +56,6 @@ def validate_backend_name(db: Session, name: str | None, backend_id: int | None 
             f"{_describe_clash(name, other)}. In upstream names every character except letters, digits, "
             "'_', '.' and '-' counts as '_', and case is ignored. Choose another name."
         )
-
-
-def _builtin_upstreams(db: Session) -> list[str]:
-    """Names of the http{} upstreams that the generator adds for these rows."""
-    try:
-        text = "\n".join([generate_mcp_upstreams(db), generate_mcp_gateway_upstream(db), generate_captcha_upstreams(db)])
-    except ValueError:  # an invalid row, which the generator reports itself
-        return []
-    return re.findall(r"^\s*upstream\s+(\S+)\s*\{", text, re.M)
 
 
 def _find_clashes(db: Session) -> list[str]:
@@ -104,10 +82,7 @@ def _find_clashes(db: Session) -> list[str]:
     zones = _XNGIN_ZONES | {
         prefix + _safe_name(l.name) for prefix, rows in zip(_STATUS_ZONE_PREFIXES, (web, tcp)) for l in rows
     }
-    builtin = _builtin_upstreams(db)
     found = [f"backend name '{name}' is reserved by Angie" for name in http if _safe_name(name) in zones]
-    found += [f"backend name '{name}' is reserved by coreX" for name in http
-              if any(_clash(name, other) for other in builtin)]
     for section in (http, stream):
         found += [_describe_clash(a, b) for i, a in enumerate(section) for b in section[i + 1:] if _clash(a, b)]
     return list(dict.fromkeys(found))

@@ -17,11 +17,11 @@ def test_mcp_route_enabled_emits_gateway_routing(db):
     set_setting(db, "mcp_gateway_enabled", "true")
     _web_listener(db, options={"mcp_route_enabled": True})
     cfg = angie.generate_config(db)
-    assert "upstream mcp_gateway" in cfg
+    assert "upstream 0cx_mcp_gateway" in cfg
     assert "server  mcp-gateway-rs:8089;" in cfg
     assert "location ^~ /mcp" in cfg
     assert "location ^~ /.well-known/oauth-protected-resource" in cfg
-    assert "proxy_pass  http://mcp_gateway;" in cfg
+    assert "proxy_pass  http://0cx_mcp_gateway;" in cfg
 
 
 def test_mcp_route_opt_out_emits_no_route(db):
@@ -30,7 +30,7 @@ def test_mcp_route_opt_out_emits_no_route(db):
     cfg = angie.generate_config(db)
     assert "location ^~ /mcp" not in cfg
     # upstream still emitted (feature flag on — old emit did the same)
-    assert "upstream mcp_gateway" in cfg
+    assert "upstream 0cx_mcp_gateway" in cfg
 
 
 def test_mcp_route_explicit_false(db):
@@ -63,7 +63,7 @@ def test_mcp_protocol_listener_defaults_to_gateway(db):
     make_listener(db, name="mcp-in", bind_port=8080, protocol="mcp")
     cfg = angie.generate_config(db)
     section = cfg.split("server_name  mcp-in;", 1)[1].split("server {", 1)[0]
-    assert "proxy_pass  http://mcp_gateway;" in section
+    assert "proxy_pass  http://0cx_mcp_gateway;" in section
     assert "return  503" not in section
 
 

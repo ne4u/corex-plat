@@ -138,7 +138,7 @@ def test_pow_rule_emits_cap_service_with_other_provider(db):
     db.commit()
 
     cfg = angie.generate_config(db)
-    assert "upstream cap_service_proxy" in cfg
+    assert "upstream 0cx_cap_service_proxy" in cfg
     assert "location ^~ /_cap/" in cfg
 
 
@@ -149,5 +149,5 @@ def test_captcha_rule_with_other_provider_skips_cap_service(db):
 
     cfg = angie.generate_config(db)
     assert "location = /_cap/challenge" in cfg
-    assert "upstream cap_service_proxy" not in cfg
+    assert "upstream 0cx_cap_service_proxy" not in cfg
     assert "location ^~ /_cap/" not in cfg
