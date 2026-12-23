@@ -108,8 +108,14 @@ def _backend_headers() -> dict[str, str]:
 # HTTP client (to the api service)
 # ---------------------------------------------------------------------------
 
+# Longer than the request timeout, so calls in flight finish on the old client.
+_RETIRE_SECONDS = 120.0
+_PEER_FETCH_TIMEOUT = 5.0
+
 _client: httpx.AsyncClient | None = None
-_client_ca_mtime: float | None = None
+_client_source: Any = None
+_retired: dict[httpx.AsyncClient, asyncio.TimerHandle] = {}
+_closing: set[asyncio.Task] = set()
 
 
 def validate_backend_url(url: str | None = None) -> str:
@@ -123,40 +129,38 @@ def validate_backend_url(url: str | None = None) -> str:
     return raw.rstrip("/")
 
 
-_PEER_CA_CACHE = os.environ.get("MCP_PEER_CA_CACHE", "/tmp/mcp-backend-ca.pem")
+# TLS context pinned to the certificate the API presented, used while the CA
+# file is missing. Kept in memory because the container filesystem is read-only.
+_peer_context: ssl.SSLContext | None = None
+_peer_lock = asyncio.Lock()
 
 
-def _fetch_backend_peer_ca() -> str:
-    """Fetch the API's presented certificate over the backend URL and cache it.
+def _fetch_peer_context() -> ssl.SSLContext:
+    """Fetch the API's presented certificate and return a context pinned to it.
 
     Used when the shared host cert path is empty on this node (common in Swarm
     when mcp-server and api land on different nodes with bind-mounted DATA_DIR).
-    The overlay-network fetch pins whatever cert the API is currently serving.
     """
     parsed = urlparse(_BACKEND_URL)
     host = parsed.hostname
     if not host:
         raise RuntimeError(f"Cannot derive host from MCP_BACKEND_URL={_BACKEND_URL!r}")
     port = parsed.port or 443
-    pem = ssl.get_server_certificate((host, port))
-    cache_dir = os.path.dirname(_PEER_CA_CACHE) or "."
-    os.makedirs(cache_dir, exist_ok=True)
-    tmp_path = f"{_PEER_CA_CACHE}.tmp"
-    with open(tmp_path, "w", encoding="utf-8") as fh:
-        fh.write(pem)
-    os.replace(tmp_path, _PEER_CA_CACHE)
-    logger.info("Cached backend peer certificate from %s:%s at %s", host, port, _PEER_CA_CACHE)
-    return _PEER_CA_CACHE
+    pem = ssl.get_server_certificate((host, port), timeout=_PEER_FETCH_TIMEOUT)
+    context = ssl.create_default_context(cadata=pem)
+    logger.info("Pinned backend peer certificate from %s:%s", host, port)
+    return context
 
 
-def _tls_verify(*, wait: bool = False) -> str:
-    """Resolve TLS CA path for the backend client. Fail closed if missing.
+def _tls_verify(*, wait: bool = False) -> str | ssl.SSLContext:
+    """Resolve TLS trust for the backend client. Fail closed if missing.
 
     Explicit off/false/none/disabled is rejected — verification is mandatory.
     Prefer the configured CA file; if absent (e.g. Swarm multi-node), fetch the
-    API's presented certificate over the overlay network and pin it. When
+    API's presented certificate once over the overlay network and pin it. When
     wait=True, retry until a CA is available or the deadline expires.
     """
+    global _peer_context
     ca = _BACKEND_CA.strip()
     if ca.lower() in ("", "off", "false", "none", "disabled"):
         raise RuntimeError(
@@ -168,8 +172,11 @@ def _tls_verify(*, wait: bool = False) -> str:
     while True:
         if os.path.isfile(ca):
             return ca
+        if _peer_context is not None:
+            return _peer_context
         try:
-            return _fetch_backend_peer_ca()
+            _peer_context = _fetch_peer_context()
+            return _peer_context
         except Exception as exc:  # noqa: BLE001 — retry until deadline
             last_error = exc
             logger.warning("Backend CA unavailable (%s): %s", ca, exc)
@@ -187,36 +194,90 @@ def _ca_mtime(ca_path: str) -> float:
         return 0.0
 
 
+def _close_retired(client: httpx.AsyncClient) -> None:
+    _retired.pop(client, None)
+    task = asyncio.get_running_loop().create_task(client.aclose())
+    _closing.add(task)
+    task.add_done_callback(_closing.discard)
+
+
 def _get_client() -> httpx.AsyncClient:
-    """Return a shared httpx client, rebuilding when the CA cert changes."""
-    global _client, _client_ca_mtime
-    ca = _tls_verify(wait=False)
-    mtime = _ca_mtime(ca)
-    if _client is not None and _client_ca_mtime == mtime:
+    """Return the shared httpx client, rebuilding it when TLS trust changes."""
+    global _client, _client_source
+    verify = _tls_verify(wait=False)
+    source = (verify, _ca_mtime(verify)) if isinstance(verify, str) else verify
+    if _client is not None and _client_source == source:
         return _client
-    if _client is not None:
-        # Best-effort close of the stale client; callers hold no refs.
-        try:
-            asyncio.get_event_loop().create_task(_client.aclose())
-        except RuntimeError:
-            pass
-        _client = None
     validate_backend_url()
-    _client = httpx.AsyncClient(
+    fresh = httpx.AsyncClient(
         base_url=_BACKEND_URL,
-        verify=ca,
+        verify=verify,
         timeout=60.0,
     )
-    _client_ca_mtime = mtime
+    if _client is not None:
+        # Other calls may still be using the old client; close it later.
+        loop = asyncio.get_running_loop()
+        _retired[_client] = loop.call_later(_RETIRE_SECONDS, _close_retired, _client)
+    _client = fresh
+    _client_source = source
     return _client
 
 
+async def _renew_peer_context(stale: ssl.SSLContext | None) -> None:
+    """Pin the API's current certificate, off the event loop.
+
+    Does nothing if another call already replaced ``stale``.
+    """
+    global _peer_context
+    async with _peer_lock:
+        if _peer_context is stale:
+            _peer_context = await asyncio.to_thread(_fetch_peer_context)
+
+
+def _is_cert_failure(exc: BaseException | None) -> bool:
+    seen: set[int] = set()
+    while exc is not None and id(exc) not in seen:
+        if isinstance(exc, ssl.SSLCertVerificationError):
+            return True
+        seen.add(id(exc))
+        exc = exc.__cause__ or exc.__context__
+    return False
+
+
+async def backend_request(method: str, path: str, **kwargs: Any) -> httpx.Response:
+    """Send a request to the API over the shared client.
+
+    While the CA file is missing, a failed certificate check means the API may
+    have rotated its certificate: pin the new one and retry once. The TLS
+    handshake failed, so the API never saw the first attempt.
+    """
+    ca = _BACKEND_CA.strip()
+    if _peer_context is None and not os.path.isfile(ca):
+        # Fetch off the event loop; calls that queue here share the result.
+        async with _peer_lock:
+            await asyncio.to_thread(_tls_verify)
+    client = _get_client()
+    pinned = _peer_context
+    try:
+        return await client.request(method, path, **kwargs)
+    except httpx.ConnectError as exc:
+        if pinned is None or os.path.isfile(ca) or not _is_cert_failure(exc):
+            raise
+    await _renew_peer_context(pinned)
+    return await _get_client().request(method, path, **kwargs)
+
+
 async def close_client() -> None:
-    global _client, _client_ca_mtime
+    global _client, _client_source, _peer_context
+    for client, timer in list(_retired.items()):
+        timer.cancel()
+        await client.aclose()
+    _retired.clear()
     if _client is not None:
         await _client.aclose()
-        _client = None
-        _client_ca_mtime = None
+    _client = None
+    _client_source = None
+    _peer_context = None
 
 
 async def ensure_backend_ready() -> None:
@@ -229,7 +290,7 @@ async def ensure_backend_ready() -> None:
 
 async def _fetch_openapi() -> dict:
     """Fetch the backend's OpenAPI spec (public endpoint)."""
-    resp = await _get_client().get("/openapi.json")
+    resp = await backend_request("GET", "/openapi.json")
     resp.raise_for_status()
     return resp.json()
 
@@ -622,6 +683,11 @@ def _validate_args(tool: dict, args: dict) -> None:
             )
 
 
+def compact_json(value: Any) -> str:
+    """Serialize without padding or escapes: models read every character."""
+    return json.dumps(value, separators=(",", ":"), ensure_ascii=False, default=str)
+
+
 def _truncate_text(text: str) -> str:
     if len(text) <= _MAX_RESPONSE_CHARS:
         return text
@@ -672,8 +738,7 @@ async def call_tool(tool: dict, args: dict) -> tuple[str, bool]:
     started = time.monotonic()
     async with _call_semaphore:
         try:
-            client = _get_client()
-            resp = await client.request(
+            resp = await backend_request(
                 method,
                 url_path,
                 params=params or None,
@@ -706,7 +771,7 @@ async def call_tool(tool: dict, args: dict) -> tuple[str, bool]:
 
     if "application/json" in content_type:
         try:
-            text = json.dumps(resp.json(), indent=2, default=str)
+            text = compact_json(resp.json())
         except Exception:
             text = resp.text
     else:

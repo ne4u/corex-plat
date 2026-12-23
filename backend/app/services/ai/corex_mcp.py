@@ -9,6 +9,7 @@ the gateway's upstream SSRF filter is intentionally not applied here.
 
 from __future__ import annotations
 
+import asyncio
 import itertools
 import json
 import logging
@@ -43,7 +44,38 @@ def mcp_url() -> str:
 
 def http_client() -> httpx.AsyncClient:
     """Return a new client for mcp-server calls (tests monkeypatch this)."""
-    return httpx.AsyncClient(timeout=httpx.Timeout(90.0, connect=5.0), follow_redirects=False)
+    return httpx.AsyncClient(
+        timeout=httpx.Timeout(90.0, connect=5.0),
+        follow_redirects=False,
+        # Below uvicorn's 5 s keep-alive, so we never reuse a connection the
+        # server is about to close.
+        limits=httpx.Limits(keepalive_expiry=3.0),
+    )
+
+
+_client: httpx.AsyncClient | None = None
+_client_loop: asyncio.AbstractEventLoop | None = None
+
+
+def _shared_client() -> httpx.AsyncClient:
+    """Return this event loop's client.
+
+    It is shared by all chat users, so credentials go in per-request headers
+    and never on the client.
+    """
+    global _client, _client_loop
+    loop = asyncio.get_running_loop()
+    if _client is None or _client.is_closed or _client_loop is not loop:
+        _client = http_client()
+        _client_loop = loop
+    return _client
+
+
+async def close_client() -> None:
+    global _client, _client_loop
+    client, _client, _client_loop = _client, None, None
+    if client is not None:
+        await client.aclose()
 
 
 def mint_delegated_token(username: str, role: str, pwd_exp: bool = False) -> str:
@@ -90,8 +122,7 @@ class CorexMcpClient:
     async def _rpc(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         body = {"jsonrpc": "2.0", "id": next(_ids), "method": method, "params": params or {}}
         try:
-            async with http_client() as client:
-                resp = await client.post(mcp_url(), json=body, headers=self._headers())
+            resp = await _shared_client().post(mcp_url(), json=body, headers=self._headers())
         except httpx.HTTPError as exc:
             raise McpError(f"coreX MCP server unreachable: {type(exc).__name__}") from exc
         if resp.status_code == 401:
