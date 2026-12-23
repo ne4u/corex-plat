@@ -6,6 +6,7 @@
 //! reloads retain the last known-good configuration.
 
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use axum::serve::ListenerExt;
 use parking_lot::RwLock;
@@ -106,6 +107,7 @@ async fn main() {
 
     let reloads = reload::Reloads::default();
     let skills = skills::SkillsRegistry::new();
+    let modified = modified_at(&config_path);
     let (sha256, loaded) = load_validated_config(&config_path, &secrets_key);
     let loaded = loaded.and_then(|loaded| {
         skills.load(&loaded.0.skills)?;
@@ -230,6 +232,7 @@ async fn main() {
             secrets_key_clone,
             watch_state,
             watch_shutdown,
+            modified,
         )
         .await;
     });
@@ -297,36 +300,33 @@ async fn wait_for_shutdown_signal() {
 /// Watch the config file for changes and atomically hot-reload validated
 /// configuration. Any read/decrypt/signature/parse/compile failure keeps the
 /// last known-good bundle and engines active.
+///
+/// `last_modified` is from before the file was read at startup: it may have
+/// changed since, for example while the gateway connected to Valkey.
 async fn watch_config(
     path: String,
     secrets_key: String,
     state: GatewayState,
     shutdown: Arc<tokio::sync::Notify>,
+    mut last_modified: Option<SystemTime>,
 ) {
-    let mut last_mtime = std::fs::metadata(&path)
-        .map(|m| m.modified().ok())
-        .ok()
-        .flatten();
     loop {
         tokio::select! {
             _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => {}
             _ = shutdown.notified() => break,
         }
-        let current_mtime = match std::fs::metadata(&path)
-            .map(|m| m.modified().ok())
-            .ok()
-            .flatten()
-        {
-            Some(m) => m,
-            None => continue,
-        };
-        if Some(current_mtime) == last_mtime {
+        let modified = modified_at(&path);
+        if modified.is_none() || modified == last_modified {
             continue;
         }
-        last_mtime = Some(current_mtime);
+        last_modified = modified;
         tracing::info!("Config file changed, reloading: {path}");
         reload_config(&path, &secrets_key, &state).await;
     }
+}
+
+fn modified_at(path: &str) -> Option<SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
 /// Take over the bundle at `path`, or keep the running one and note why.

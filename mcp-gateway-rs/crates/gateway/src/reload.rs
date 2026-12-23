@@ -79,7 +79,8 @@ fn without_strings(error: &str) -> String {
 mod tests {
     use super::*;
     use crate::protocol::test_gateway_state;
-    use crate::reload_config;
+    use crate::{modified_at, reload_config, watch_config};
+    use std::time::{Duration, SystemTime};
 
     struct Bundle(String);
 
@@ -143,6 +144,36 @@ mod tests {
         assert_eq!(stats.running_sha256, Some(fixed));
         assert!(stats.pending_bad_sha256.is_none());
         assert_eq!(origins(&state), Some(vec!["https://two.example".into()]));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_file_that_changes_during_startup_is_loaded() {
+        for at_startup in [Some("{}"), None] {
+            let state = test_gateway_state();
+            let bundle = Bundle::new("startup");
+            if let Some(text) = at_startup {
+                bundle.write(text);
+                let file = std::fs::File::options().write(true).open(&bundle.0);
+                file.unwrap()
+                    .set_modified(SystemTime::now() - Duration::from_secs(60))
+                    .unwrap();
+            }
+            let modified = modified_at(&bundle.0);
+            let changed = bundle.write(r#"{"allowed_origins":["https://two.example"]}"#);
+
+            let (path, shutdown) = (bundle.0.clone(), Default::default());
+            let watcher = watch_config(path, "".into(), state.clone(), shutdown, modified);
+            let watcher = tokio::spawn(watcher);
+            tokio::time::sleep(Duration::from_secs(6)).await;
+            assert_eq!(state.reloads.snapshot().running_sha256, Some(changed));
+
+            // It is not loaded again as long as it stays the same.
+            state.reloads.refused("mark".into(), "");
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            let stats = state.reloads.snapshot();
+            assert_eq!(stats.pending_bad_sha256.as_deref(), Some("mark"));
+            watcher.abort();
+        }
     }
 
     #[tokio::test]
