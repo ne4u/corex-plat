@@ -483,7 +483,31 @@ When `HA_ENABLED=true` + `SWARM_MODE=true`:
 - **Policy state**: strict rate-limit counters, post-trip bans, and Page-Protect trust/cxid state replicate through Valkey when HA is enabled or multiple policy-agent replicas are configured; `local` rate rules remain per-agent, and `POLICY_STATE_SHARED=never` restores the legacy memory-only behavior
 - **Config sync**: the API pushes `angie.conf` + the policy bundle to every
   instance via each replica's receiver API (`tasks.angie` dnsrr)
+- **File sync**: see below
 - **No keepalived**: Swarm's routing mesh handles failover
+
+#### Files on the other nodes
+
+In Swarm mode and with the Compose HA override, the API also sends each node
+what the config and the bundle refer to: WAF rule sets, custom rules, security
+lists, the GeoIP databases and the Page Protect script. This happens on every
+Apply and, for nodes that were down or files that change without an Apply,
+within about 30 seconds from a background job. A node that uses the same data
+folder as the API is left alone. An Apply that a node could not take says so in
+its result, and the API log names the node and the reason.
+
+- All nodes need the Angie image from the same release as the API. An older one
+  cannot receive files.
+- Set `REMOTE_NODE_API_USER` and `REMOTE_NODE_API_PASSWORD`. Without them the
+  receiver on port 9100 accepts a config from anyone who can reach it.
+- Certificates and keys are not sent. Nodes on different hosts need the
+  certificate folder on shared storage.
+- The GeoIP databases must be directly in the data folder, as they are by
+  default; from a subfolder they are not sent.
+- A node refuses a file that would leave less than 256 MB free on its disk.
+- The security events of a node with its own data folder stay in its own
+  `policy-agent.log`; the dashboard does not show them. The agent rotates that
+  log at 100 MB and keeps one older file.
 
 #### Shared policy-state semantics
 

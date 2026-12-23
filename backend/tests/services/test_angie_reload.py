@@ -460,6 +460,8 @@ def _nodes(monkeypatch, **answers):
     requests = []
 
     def handle(request):
+        if request.url.path == "/files":  # see test_node_sync.py
+            return httpx.Response(200, json={"status": "ok", "shared": True})
         requests.append((request.url.host, request.url.path, request.content.decode()))
         answer = answers[request.url.host]
         code, body = answer.get(request.url.path, OK) if isinstance(answer, dict) else answer
@@ -522,3 +524,13 @@ def test_a_config_that_one_node_refuses_is_reported(db, files, monkeypatch):
     assert result["status"] == "ok"
     assert result["notice"] == "n2: Remote node error: Angie rejected the new configuration"
     assert files()["angie.conf"]
+
+
+def test_a_node_without_the_files_gets_no_config(db, files, monkeypatch):
+    from app.services import node_sync
+
+    requests = _nodes(monkeypatch, n1=OK, n2=OK)
+    monkeypatch.setattr(node_sync, "send_files", lambda db: {"n2": "the disk is almost full"})
+    result = angie.apply_config(db)
+    assert result["status"] == "ok" and "n2: the disk is almost full" in result["notice"]
+    assert [name for name, path, _ in requests if path in ("/config", "/bundle")] == ["n1", "n1"]

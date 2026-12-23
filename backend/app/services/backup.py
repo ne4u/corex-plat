@@ -10,6 +10,7 @@ import io
 import json
 import os
 import shutil
+import stat
 import tempfile
 import zipfile
 from datetime import UTC, datetime
@@ -408,12 +409,28 @@ def _extract_dir_from_zip(zf: zipfile.ZipFile, arc_prefix: str, dest_dir: str) -
 
 
 def _extract_file_from_zip(zf: zipfile.ZipFile, arcname: str, dest_path: str) -> bool:
-    """Extract a single file from the zip to dest_path. Returns True if extracted."""
+    """Extract a single file from the zip to dest_path. Returns True if extracted.
+
+    Replaces the file by rename. Readers map the GeoIP databases into memory,
+    and writing into a mapped file can crash them.
+    """
     if arcname not in zf.namelist():
         return False
-    os.makedirs(os.path.dirname(dest_path), exist_ok=True)
-    with zf.open(arcname) as src, open(dest_path, "wb") as dst:
-        shutil.copyfileobj(src, dst)
+    dest_dir = os.path.dirname(os.path.abspath(dest_path))
+    os.makedirs(dest_dir, exist_ok=True)
+    try:
+        mode = stat.S_IMODE(os.stat(dest_path).st_mode)
+    except FileNotFoundError:
+        mode = 0o644
+    fd, tmp = tempfile.mkstemp(dir=dest_dir, prefix=os.path.basename(dest_path) + ".")
+    try:
+        with os.fdopen(fd, "wb") as dst, zf.open(arcname) as src:
+            shutil.copyfileobj(src, dst)
+        os.chmod(tmp, mode)
+        os.replace(tmp, dest_path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
     return True
 
 

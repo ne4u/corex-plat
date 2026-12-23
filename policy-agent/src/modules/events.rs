@@ -38,6 +38,10 @@ const QUEUE_BYTES: usize = 64 * 1024 * 1024;
 /// reopen: a queue that never runs empty still lets a rotation through.
 const BATCH: usize = 256;
 
+/// The backend rotates the log long before this, but only on the node it runs
+/// on, and only while it runs. The log must not fill the disk otherwise.
+const MAX_BYTES: u64 = 100 * 1024 * 1024;
+
 /// How long the writer lets events gather once it has caught up. Waking it
 /// costs a request more than the event does, so not every one should.
 const GATHER: Duration = Duration::from_millis(5);
@@ -317,6 +321,28 @@ fn reopen(file: &mut Option<Writer>, path: &std::path::Path, c: &Counters) {
     }
 }
 
+/// Rename a log of more than `max` bytes to `.1`, over an older one, and go on
+/// in a new file.
+fn rotate(file: &mut Option<Writer>, path: &std::path::Path, max: u64, c: &Counters) {
+    let Some(sink) = file.as_ref().map(|w| w.get_ref()) else {
+        return;
+    };
+    if !sink.out.metadata().is_ok_and(|m| m.is_file() && m.len() > max) {
+        return;
+    }
+    // Another agent with the same log may have done it already.
+    let current = std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()));
+    if current.is_some() && current == sink.file {
+        let mut old = path.as_os_str().to_owned();
+        old.push(".1");
+        if let Err(e) = std::fs::rename(path, old) {
+            c.write_failed("rotate", &e);
+            return;
+        }
+    }
+    reopen(file, path, c);
+}
+
 fn writer_loop(path: std::path::PathBuf, rx: mpsc::Receiver<WriterCmd>, c: Arc<Counters>) {
     let mut file = open_writer(&path, &c);
     let mut batch: Vec<String> = Vec::with_capacity(BATCH);
@@ -364,6 +390,7 @@ fn writer_loop(path: std::path::PathBuf, rx: mpsc::Receiver<WriterCmd>, c: Arc<C
                     c.write_failed("flush", &e);
                 }
                 c.written.fetch_add(batch.len() as u64, Relaxed);
+                rotate(&mut file, &path, MAX_BYTES, &c);
             }
             None => {
                 c.dropped.fetch_add(batch.len() as u64, Relaxed);
@@ -575,6 +602,35 @@ mod tests {
             log.record_line(format!("{i}"));
         }
         assert_eq!(log.stats_json()["dropped"], 3);
+    }
+
+    #[test]
+    fn a_log_that_grows_too_big_is_rotated() {
+        let dir = std::env::temp_dir().join(format!("pa-events-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("events.log");
+        let c = Counters::default();
+        let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+        // Two agents can have the same log.
+        let (mut one, mut two) = (open_writer(&path, &c), open_writer(&path, &c));
+        let write = |w: &mut Option<Writer>, line: &str| {
+            put(w.as_mut().unwrap(), line, &c);
+            w.as_mut().unwrap().flush().unwrap();
+        };
+        write(&mut one, "first");
+        rotate(&mut one, &path, 6, &c);
+        assert_eq!(read("events.log"), "first\n", "not more than the limit");
+        write(&mut two, "second");
+        rotate(&mut one, &path, 6, &c);
+        rotate(&mut two, &path, 6, &c);
+        write(&mut one, "third");
+        write(&mut two, "fourth");
+        assert_eq!(read("events.log.1"), "first\nsecond\n", "rotated once");
+        assert_eq!(read("events.log"), "third\nfourth\n");
+        rotate(&mut one, &path, 6, &c);
+        assert_eq!(read("events.log.1"), "third\nfourth\n", "the older one is gone");
+        assert_eq!(c.write_errors.load(Relaxed), 0);
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]

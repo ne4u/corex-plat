@@ -6,7 +6,9 @@
 #
 # This override adds:
 #   - angie2: a second Angie instance with keepalived for VRRP failover
-#   - policy-agent2: the second instance's XNAP policy agent
+#   - policy-agent2: the second instance's XNAP policy agent. Both have a data
+#     folder of their own; the API sends them the config, the policy bundle and
+#     the files these refer to (backend/app/services/node_sync.py)
 #   - valkey-replica: a Valkey replica of the primary valkey service
 #   - valkey-sentinel: Valkey Sentinel for primary/replica failover
 #

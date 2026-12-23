@@ -3,12 +3,14 @@
 import io
 import json
 import os
+import stat
 import zipfile
 
 import pytest
 from app.models.models import Backend, Certificate, Setting, User
 from app.services.backup import (
     _ENC_MAGIC,
+    _extract_file_from_zip,
     _serialize_db,
     create_export,
     restore_export,
@@ -402,3 +404,42 @@ def test_restore_preserves_non_snapshot_tables_without_fks(db):
     result = restore_export(db, archive, apply_config=False)
     assert result["status"] == "ok"
     assert db.query(MetricSnapshot).count() == 2
+
+
+# ---------------------------------------------------------------------------
+# File extraction
+# ---------------------------------------------------------------------------
+
+
+def _zip_with(name: str, data: bytes) -> zipfile.ZipFile:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr(name, data)
+    return zipfile.ZipFile(buf)
+
+
+def test_extract_file_replaces_instead_of_overwriting(tmp_path):
+    dest = tmp_path / "GeoLite2-City.mmdb"
+    dest.write_bytes(b"old database")
+    dest.chmod(0o600)
+    with open(dest, "rb") as in_use:
+        assert _extract_file_from_zip(_zip_with("db", b"new"), "db", str(dest))
+        assert in_use.read() == b"old database"
+    assert dest.read_bytes() == b"new"
+    assert stat.S_IMODE(dest.stat().st_mode) == 0o600
+    assert os.listdir(tmp_path) == [dest.name]
+
+
+def test_extract_file_failure_keeps_the_old_file(tmp_path, monkeypatch):
+    dest = tmp_path / "GeoLite2-City.mmdb"
+    dest.write_bytes(b"old database")
+
+    def disk_full(src, dst):
+        dst.write(b"ne")
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr("app.services.backup.shutil.copyfileobj", disk_full)
+    with pytest.raises(OSError):
+        _extract_file_from_zip(_zip_with("db", b"new"), "db", str(dest))
+    assert dest.read_bytes() == b"old database"
+    assert os.listdir(tmp_path) == [dest.name]
