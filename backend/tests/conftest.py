@@ -43,6 +43,7 @@ from app.models.models import User
 from docker.api.client import APIClient
 from fastapi.testclient import TestClient
 from kubernetes.client import ApiClient
+from kubernetes.stream import ws_client
 
 # Disable the /config/status cache for the test session. Tests mutate the DB
 # directly (bypassing the audit middleware / write_config invalidation hooks),
@@ -63,9 +64,11 @@ def _refuse(target: str):
     return refuse
 
 
-# Every request of the two clients goes through these methods.
+# Every request of the two clients goes through these. The Kubernetes client
+# opens a WebSocket for exec, since version 37 without `call_api`.
 APIClient.send = _refuse("a real Docker daemon")
 ApiClient.call_api = _refuse("a real Kubernetes API")
+ws_client.create_websocket = _refuse("a real Kubernetes API")
 
 
 @pytest.fixture(autouse=True)

@@ -38,7 +38,7 @@ def test_kubernetes_requests_are_refused(real_container_calls):
     api = k8s_client.CoreV1Api(k8s_client.ApiClient(k8s_client.Configuration(host="http://127.0.0.1:9")))
     with pytest.raises(RuntimeError, match="tried to reach a real Kubernetes API"):
         api.list_namespace()
-    with pytest.raises(RuntimeError, match="tried to reach a real Kubernetes API"):
+    with pytest.raises(Exception, match="tried to reach a real Kubernetes API"):
         stream(api.connect_get_namespaced_pod_exec, "pod", "default", command=["true"])
     assert len(real_container_calls) == 2
     real_container_calls.clear()
