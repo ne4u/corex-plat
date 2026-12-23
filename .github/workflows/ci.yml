@@ -152,11 +152,20 @@ jobs:
           XDP_GUARD_REQUIRE_BPF: ${{ matrix.workspace == 'xdp-guard' && '1' || '' }}
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+      # `services:` would start it for every workspace in the matrix.
+      - name: Start Valkey for the policy-agent state tests
+        if: matrix.workspace == 'policy-agent'
+        run: |
+          docker run -d --name valkey -p 127.0.0.1:6379:6379 valkey/valkey:9-alpine
+          timeout 30 sh -c 'until docker exec valkey valkey-cli ping | grep -q PONG; do sleep 1; done'
+
       - name: cargo test
         if: matrix.workspace == 'mcp-gateway-rs' || matrix.workspace == 'policy-agent' || matrix.workspace == 'crates' || matrix.workspace == 'xdp-guard'
         working-directory: ${{ matrix.workspace }}
         env:
           XDP_GUARD_REQUIRE_BPF: ${{ matrix.workspace == 'xdp-guard' && '1' || '' }}
+          # Unset, the tests that need a Valkey are skipped.
+          POLICY_AGENT_TEST_VALKEY: ${{ matrix.workspace == 'policy-agent' && '127.0.0.1:6379' || '' }}
         run: cargo test --workspace --locked
 
   # Loads the compiled XDP program into a real kernel with BPF_PROG_TEST_RUN

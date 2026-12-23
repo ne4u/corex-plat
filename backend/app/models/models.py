@@ -37,6 +37,7 @@ __all__ = [
     "Ja4ListEntry",
     "Listener",
     "LogicEvent",
+    "LogicLogin",
     "LogicRule",
     "McpDlpRule",
     "McpEvent",

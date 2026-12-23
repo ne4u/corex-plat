@@ -1655,6 +1655,7 @@
         "windowSeconds": "Fenêtre (s)",
         "rateKey": "Clé de débit",
         "rateKeySrc": "IP source",
+        "rateKeyLogin": "Utilisateur connecté (Logique métier)",
         "rateKeyUserId": "ID utilisateur",
         "rateKeyHeader": "En-tête",
         "rateKeyPath": "Chemin",
@@ -1833,7 +1834,7 @@
       "rateBasedRule": "Activer la limitation de débit des requêtes dans cette règle.",
       "rateEvents": "Nombre de requêtes autorisées dans la fenêtre de débit.",
       "rateWindowSeconds": "Fenêtre temporelle de limitation de débit.",
-      "rateKey": "Dimension pour compter les requêtes : IP source, ID utilisateur, en-tête, chemin ou ASN (nécessite la base de données MaxMind ASN).",
+      "rateKey": "Dimension pour compter les requêtes : IP source, ID utilisateur, en-tête, chemin ou ASN (nécessite la base de données MaxMind ASN). « Utilisateur connecté » nécessite une connexion dans Logique métier ; toute personne non connectée est comptée par IP source.",
       "rateHeader": "En-tête contenant l'ID utilisateur ou la clé API lorsque la clé de débit est définie sur header/user_id.",
       "rateAction": "Action effectuée lorsque la limite de débit est dépassée.",
       "rateDurationSeconds": "Combien de temps bloquer le client ; 0 signifie aucun blocage.",
@@ -2122,6 +2123,7 @@
       "suppressRequestLog": "Supprimer le log de requêtes",
       "rateKey": "Clé de débit",
       "rateKeySourceIp": "IP source",
+      "rateKeyLogin": "Utilisateur connecté (Logique métier)",
       "rateKeyUserId": "ID utilisateur",
       "rateKeyPrincipal": "Principal de l'agent (vérifié)",
       "rateKeyHeader": "En-tête",
@@ -2166,7 +2168,7 @@
       "wafBlockDuration": "Combien de temps le client reste bloqué après le dépassement du seuil.",
       "matchStatusCode": "Code de statut du backend qui incrémente le compteur, ex. `404`.",
       "blockStatusCode": "Code de statut renvoyé au client lorsque la limite est atteinte.",
-      "rateKey": "Dimension pour compter les requêtes : IP source, ID utilisateur, en-tête, chemin ou ASN (nécessite la base de données MaxMind ASN). Seuls les types basique, avancé et déclenché par WAF prennent en charge les clés non-src ; le code de réponse compte toujours par IP source.",
+      "rateKey": "Dimension pour compter les requêtes : IP source, ID utilisateur, en-tête, chemin ou ASN (nécessite la base de données MaxMind ASN). Seuls les types basique, avancé et déclenché par WAF prennent en charge les clés non-src ; le code de réponse compte toujours par IP source. « Utilisateur connecté » nécessite une connexion dans Logique métier ; toute personne non connectée est comptée par IP source.",
       "rateHeader": "En-tête contenant l'ID utilisateur ou la clé API lorsque la clé de débit est définie sur en-tête/ID utilisateur.",
       "consistency": "En mode HA multi-agent, les règles strictes utilisent un compteur Valkey partagé unique. Les règles locales conservent volontairement des compteurs indépendants par agent. Les bannissements postérieurs au déclenchement sont toujours répliqués en mode HA.",
       "algorithm": "La fenêtre glissante conserve la sémantique exacte de la fenêtre mobile. GCRA stocke une valeur par clé pour une meilleure montée en charge, mais utilise une sémantique de débit de type leaky bucket."
@@ -2534,7 +2536,7 @@
   },
   "businessLogic": {
     "title": "Logique métier",
-    "description": "Empêche les utilisateurs connectés d'ouvrir des enregistrements appartenant à d'autres. Une règle compare un identifiant de la requête (URL, champ de formulaire, corps JSON ou cookie) à un claim du JWT vérifié de l'utilisateur. Elle fonctionne pour les API et pour les applications web classiques comme PHP. Les nouvelles règles se limitent à journaliser tant que vous ne choisissez pas une autre action.",
+    "description": "Empêche les utilisateurs connectés d'ouvrir des enregistrements appartenant à d'autres et exige des étapes, comme une connexion récente, avant les pages sensibles. Les règles fonctionnent pour les API et pour les applications web classiques comme PHP. Les nouvelles règles se limitent à journaliser tant que vous ne choisissez pas une autre action.",
     "addRule": "Ajouter une règle",
     "toggleLabel": "Activer {{name}}",
     "confirmDelete": "Supprimer la règle {{name}} ?",
@@ -2544,9 +2546,60 @@
       "enabled": "Active",
       "name": "Nom",
       "request": "Requête",
-      "check": "Doit correspondre",
+      "check": "Condition",
       "action": "Action",
       "hits": "Détections (24 h)"
+    },
+    "usernameAt": "nom d'utilisateur sur {{logins}}",
+    "types": {
+      "claim_match": "L'identifiant doit correspondre à un claim du JWT",
+      "login_match": "L'identifiant doit correspondre à l'utilisateur connecté",
+      "sequence": "Des étapes doivent précéder"
+    },
+    "units": {
+      "label": "Unité",
+      "seconds": "Secondes",
+      "minutes": "Minutes",
+      "hours": "Heures",
+      "days": "Jours"
+    },
+    "steps": {
+      "title": "Étapes, dans l'ordre",
+      "hint": "Le chemin ci-dessus est la page protégée. Elle ne s'ouvre qu'après ces étapes, dans cet ordre. Si la première étape est une requête, coreX suit l'adresse IP du client au lieu d'un utilisateur.",
+      "add": "Ajouter une étape",
+      "number": "Étape {{number}}",
+      "kind": "Type",
+      "login": "Connexion",
+      "token": "Âge du jeton",
+      "request": "Requête",
+      "claim": "Claim de temps",
+      "claimHint": "auth_time est le moment où l'utilisateur s'est connecté auprès du fournisseur d'identité. iat est le moment où le jeton a été émis ; un renouvellement le met donc à jour.",
+      "statuses": "Statut d'une requête réussie",
+      "within": "Délai jusqu'à l'étape suivante",
+      "withinLast": "Délai jusqu'à la page protégée"
+    },
+    "logins": {
+      "title": "Connexions",
+      "description": "Les formulaires de connexion de votre application. coreX les observe pour savoir à quel utilisateur appartient un cookie de session ; les règles et les limites de débit peuvent ainsi suivre les utilisateurs dans les applications sans jeton.",
+      "add": "Ajouter une connexion",
+      "confirmDelete": "Supprimer la connexion {{name}} ?",
+      "sessionCookie": "Cookie de session",
+      "sessionCookieHint": "Le cookie qui porte la session, par exemple PHPSESSID.",
+      "lastSeen": "Dernière connexion réussie",
+      "pathHint": "L'adresse à laquelle le formulaire de connexion est envoyé, sans la chaîne de requête.",
+      "usernameField": "Champ du nom d'utilisateur",
+      "usernameHint": "Nom du champ dans le formulaire, par exemple email. Sans lui, coreX sait qu'une session est connectée, mais pas au nom de qui.",
+      "statuses": "Statut d'une connexion réussie",
+      "location": "Redirection après une connexion réussie",
+      "locationHint": "Chemin facultatif, par exemple /account.php. Nécessaire seulement si un échec de connexion redirige vers une autre page que celle de connexion.",
+      "remember": "Mémoriser une connexion pendant",
+      "rememberHint": "Compté à partir de la dernière requête vérifiée par une règle. Choisissez au moins la durée pendant laquelle votre application garde les utilisateurs connectés. Ceux qui reviennent grâce à un cookie « se souvenir de moi » ne passent pas par le formulaire et comptent comme non connectés.",
+      "seen": {
+        "never": "Aucune connexion observée pour l'instant",
+        "login_failed": "Des tentatives ont eu lieu, mais aucune n'a été considérée comme réussie. Vérifiez le statut et la redirection.",
+        "login_no_user": "Une connexion a réussi, mais son champ de nom d'utilisateur était absent ou avait plusieurs valeurs.",
+        "login_no_session": "Une connexion a réussi, mais le cookie de session est introuvable."
+      }
     },
     "sources": {
       "param": "Champ de requête, de formulaire ou cookie",
@@ -2563,11 +2616,17 @@
     "reasons": {
       "mismatch": "N'appartient pas à cet utilisateur",
       "missing_claim": "Aucun claim vérifié",
-      "unreadable": "La requête n'a pas pu être lue"
+      "unreadable": "La requête n'a pas pu être lue",
+      "login_required": "Non connecté",
+      "login_expired": "Connexion trop ancienne",
+      "step_missing": "Étape manquante ou trop ancienne",
+      "unavailable": "Impossible de vérifier la connexion ou l'étape",
+      "banned": "Utilisateur banni"
     },
     "warnings": {
       "no_verified_claims": "API Armor ne vérifie pas de JWT pour tout le trafic sur : {{items}}. Les requêtes y sont sans claim à comparer ; selon la règle, elles comptent comme violations ou sont ignorées.",
-      "capture_off": "L'exemption utilise des données qui ne sont pas capturées, elle ne s'applique donc jamais : {{items}}"
+      "capture_off": "L'exemption utilise des données qui ne sont pas capturées, elle ne s'applique donc jamais : {{items}}",
+      "login_not_seen": "Aucune connexion complète observée pour l'instant sur : {{items}}. D'ici là, cette règle considère que personne n'est connecté."
     },
     "events": {
       "title": "Détections récentes",
@@ -2596,24 +2655,36 @@
       "value": "Valeur",
       "objects": "Identifiant à vérifier",
       "addObject": "Ajouter un identifiant",
-      "objectsHint": "Chaque identifiant trouvé dans la requête doit correspondre au claim. Une requête qui n'en contient aucun n'est pas vérifiée.",
+      "objectsHint": "Chaque identifiant trouvé dans la requête doit correspondre. Une requête qui n'en contient aucun n'est pas vérifiée.",
       "claim": "Claim du JWT",
       "claimHint": "Par exemple sub, user_id ou org.id.",
       "missingClaim": "En l'absence de claim vérifié",
       "missingViolation": "Traiter comme une violation",
       "missingIgnore": "Ignorer la vérification",
-      "missingClaimHint": "Ignorer la vérification laisse passer une requête sans jeton ; ne le choisissez que si l'application exige elle-même une connexion.",
+      "missingClaimHint": "Ignorer la vérification laisse passer une requête si le jeton ou le cookie de session est omis ; ne le choisissez que là où l'application exige elle-même une connexion.",
       "allowedValues": "Valeurs toujours autorisées (une par ligne)",
       "allowedValuesHint": "Alias que votre application utilise pour l'utilisateur courant, comme me ou self.",
       "exempt": "Requêtes exemptées",
       "exemptHint": "Expression, comme dans les règles de sécurité. Utilisez-la pour le support ou les réseaux internes.",
       "ignoreCase": "Ignorer la casse lors de la comparaison",
+      "ignoreCaseHint": "Beaucoup d'applications acceptent n'importe quelle casse à la connexion. Sans cette option, un utilisateur qui saisit Alice se voit refuser les données de alice. Laissez-la désactivée si l'application y voit deux utilisateurs.",
       "actionHint": "Seul Bloquer protège les enregistrements. Défi affiche une page CAPTCHA, et toute personne ayant résolu un CAPTCHA passe, même vers les enregistrements d'autrui.",
       "status": "Code de statut",
       "listeners": "Listeners",
       "backends": "Backends",
       "scopeHint": "Aucune sélection = tous.",
-      "enabled": "Activé"
+      "enabled": "Activé",
+      "type": "Type de règle",
+      "loginsHint": "N'importe laquelle des connexions sélectionnées compte.",
+      "noLogins": "Ajoutez d'abord une connexion dans la section Connexions de cette page.",
+      "missingLogin": "Lorsque l'utilisateur n'est pas connecté",
+      "unavailable": "Lorsque Valkey ne répond pas",
+      "unavailableHint": "S'applique uniquement aux connexions et aux étapes que ce nœud coreX n'a pas vues lui-même.",
+      "unavailableAllow": "Laisser passer la requête",
+      "ban": "Bannir l'utilisateur pendant",
+      "banHint": "Facultatif. Interdit à l'utilisateur tout ce que servent les listeners et backends de la règle.",
+      "rolloutHint": "Les sessions ouvertes avant l'application de la configuration comptent comme non connectées. Laissez la règle sur Journaliser aussi longtemps que votre application garde les utilisateurs connectés, puis passez à Bloquer.",
+      "statusesHint": "Séparés par des virgules. coreX ne voit pas les réponses aux requêtes HEAD, les réponses de statut 204 ou 304, ni celles de plus de 1 Mo."
     }
   },
   "captcha": {

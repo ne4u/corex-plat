@@ -10,7 +10,7 @@
 
 use memchr::memmem;
 use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
-use xngin_rs::Request;
+use xngin_rs::{Request, Value};
 
 use crate::modules::rules::{uri_query, url_decode};
 
@@ -75,7 +75,7 @@ impl ParamName {
 
 /// `a=1&b=2`. A pair holding a raw `;` is also read as `;`-separated:
 /// some frameworks split there, and browsers never send one unescaped.
-fn parse_pairs(raw: &str) -> Pairs {
+pub(crate) fn pairs(raw: &str) -> Pairs {
     let mut out = Vec::new();
     let mut push = |piece: &str| {
         let (k, v) = piece.split_once('=').unwrap_or((piece, ""));
@@ -93,25 +93,60 @@ fn parse_pairs(raw: &str) -> Pairs {
 }
 
 pub(crate) fn query(req: &Request) -> Pairs {
-    uri_query(req).map(|q| parse_pairs(&q)).unwrap_or_default()
+    uri_query(req).map(|q| pairs(&q)).unwrap_or_default()
 }
 
-/// Every `name=value` of every Cookie header, undecoded.
+fn cookie_pair(raw: &str) -> Option<(&str, &str)> {
+    let (k, v) = raw.split_once('=')?;
+    let v = v.trim();
+    let v = v
+        .strip_prefix('"')
+        .and_then(|v| v.strip_suffix('"'))
+        .unwrap_or(v);
+    Some((k.trim(), v))
+}
+
+/// Every `name=value` of every Cookie header, undecoded. On a response
+/// stream these are the cookies of the request it answers.
 fn raw_cookies(req: &Request) -> impl Iterator<Item = (&str, &str)> {
-    req.headers
-        .get("cookie")
-        .into_iter()
+    let answered: &[(String, Value)] = match req.fields.get("req-headers") {
+        Some(Value::Kvl(pairs)) if req.msg == "http-response" => pairs,
+        _ => &[],
+    };
+    let answered = answered.iter().filter_map(|(k, v)| match v {
+        Value::Str(s) if k.eq_ignore_ascii_case("cookie") => Some(s.as_str()),
+        _ => None,
+    });
+    let own = (req.msg != "http-response").then(|| req.headers.get("cookie")).flatten();
+    own.into_iter()
         .flatten()
+        .map(String::as_str)
+        .chain(answered)
         .flat_map(|h| h.split(';'))
-        .filter_map(|part| {
-            let (k, v) = part.split_once('=')?;
-            let v = v.trim();
-            let v = v
-                .strip_prefix('"')
-                .and_then(|v| v.strip_suffix('"'))
-                .unwrap_or(v);
-            Some((k.trim(), v))
-        })
+        .filter_map(cookie_pair)
+}
+
+/// The value a response gives cookie `name`: the last one wins, as in the
+/// browser (PHP sends the old and the new session ID when it changes). None
+/// when the cookie is not set, or deleted.
+pub(crate) fn set_cookie<'r>(resp: &'r Request, name: &str) -> Option<&'r str> {
+    let want = split_name(name).0;
+    let last = resp
+        .headers
+        .get("set-cookie")?
+        .iter()
+        .rev()
+        .find_map(|line| {
+            let (first, attrs) = line.split_once(';').unwrap_or((line, ""));
+            let (k, v) = cookie_pair(first)?;
+            (split_name(&decode_raw(k)).0 == want).then_some((v, attrs))
+        })?;
+    let (value, attrs) = last;
+    let expired = attrs.split(';').filter_map(cookie_pair).any(|(k, v)| {
+        (k.eq_ignore_ascii_case("max-age") && v.parse::<i64>().is_ok_and(|n| n <= 0))
+            || (k.eq_ignore_ascii_case("expires") && v.contains("1970"))
+    });
+    (!value.is_empty() && value != "deleted" && !expired).then_some(value)
 }
 
 /// Cookies with percent-escapes decoded (`+` stays: cookies are not forms).
@@ -156,7 +191,7 @@ pub(crate) fn form(req: &Request) -> Form {
     let json = matches!(req.body.trim_ascii_start().first(), Some(b'{' | b'['));
     let (fields, clean) = match essence.as_str() {
         "application/x-www-form-urlencoded" => {
-            let mut fields = parse_pairs(&String::from_utf8_lossy(&req.body));
+            let mut fields = pairs(&String::from_utf8_lossy(&req.body));
             let mut clean = readable_charset(ct);
             if json {
                 let (more, ok) = json_fields(&req.body);
@@ -510,5 +545,32 @@ mod tests {
         assert!(form(&req("/", &[MULTI], &ok[..ok.len() - 8])).partial, "unterminated");
         let bare_lf = b"--XX\nContent-Disposition: form-data; name=\"id\"\n\n42\n--XX--\n";
         assert!(form(&req("/", &[MULTI], bare_lf)).partial);
+    }
+
+    #[test]
+    fn response_cookies_and_the_request_they_answer() {
+        let mut r = req("/", &[], b"");
+        r.msg = "http-response".into();
+        let set = |r: &mut Request, lines: &[&str]| {
+            r.headers.insert("set-cookie".into(), lines.iter().map(|l| l.to_string()).collect());
+        };
+        assert_eq!(set_cookie(&r, "PHPSESSID"), None);
+        // PHP sends the old and then the new ID; other cookies follow.
+        set(&mut r, &["PHPSESSID=old; path=/", "PHPSESSID=new; path=/; HttpOnly", "lang=en"]);
+        assert_eq!(set_cookie(&r, "PHPSESSID"), Some("new"));
+        assert_eq!(set_cookie(&r, "phpsessid"), None);
+        for gone in ["=; path=/", "=deleted; Max-Age=0", "=x; max-age=0", "=x; Expires=Thu, 01-Jan-1970 00:00:01 GMT"] {
+            set(&mut r, &[&format!("PHPSESSID{gone}")]);
+            assert_eq!(set_cookie(&r, "PHPSESSID"), None, "{gone}");
+        }
+        set(&mut r, &["connect.sid=\"s%3Aa.b%2B\"; Max-Age=60"]);
+        assert_eq!(set_cookie(&r, "connect.sid"), Some("s%3Aa.b%2B"));
+
+        // Cookies of a response stream are those of its request.
+        r.headers.insert("cookie".into(), vec!["sid=response".into()]);
+        assert!(cookie_values(&r, "sid").is_empty());
+        let sent = vec![("host".into(), Value::Str("h".into())), ("cookie".into(), Value::Str("a=1; sid=s1".into()))];
+        r.fields.insert("req-headers".into(), Value::Kvl(sent));
+        assert_eq!(cookie_values(&r, "sid"), ["s1"]);
     }
 }

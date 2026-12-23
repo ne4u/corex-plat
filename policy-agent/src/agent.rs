@@ -91,6 +91,7 @@ use crate::modules::bans::BanTables;
 use crate::modules::crowdsec::CrowdsecEngine;
 use crate::modules::events::{Action as EvAction, EventLog};
 use crate::modules::governance::RateWho;
+use crate::modules::logins::{Caller, Outcome, Pending, Wanted};
 use crate::modules::geoip::GeoIp;
 use crate::modules::lists::Lists;
 use crate::modules::page_protect::{PageProtect, PageProtectState};
@@ -254,6 +255,8 @@ pub struct PolicyAgent {
     /// Agent-governance auth caches, WBA key rings and in-flight budget
     /// reservations — agent-owned so reloads keep them.
     pub governance: Arc<crate::modules::governance::GovRuntime>,
+    /// Who is logged in to the applications behind us.
+    logins: crate::modules::logins::Logins,
     /// Repeat windows of log-only business-logic findings.
     logic_repeats: crate::modules::logic::Repeats,
     /// API discovery aggregate — agent-owned so reloads keep the inventory.
@@ -455,6 +458,7 @@ impl PolicyAgent {
             raw: Arc::new(bundle),
         });
         rt.armor.spawn_jwks_warmup();
+        rt.open_login_store();
         bot_verifier.spawn_warmup(&rt.bots);
         let agent = Self {
             bundle: ArcSwap::from(rt),
@@ -470,6 +474,7 @@ impl PolicyAgent {
             jwks,
             bot_verifier,
             governance,
+            logins: Default::default(),
             logic_repeats: Default::default(),
             discovery_core,
             pushers,
@@ -586,6 +591,7 @@ impl PolicyAgent {
         self.xdp.sweep();
         self.limits.sweep(Duration::from_secs(600));
         self.events.uids.sweep(Duration::from_secs(600));
+        self.logins.sweep();
         self.snapshot().page_protect.sweep();
         crate::modules::prober::refresh_down(&self.health, &self.pushers);
     }
@@ -771,6 +777,11 @@ impl PolicyAgent {
         })
     }
 
+    /// `/debug/stats` `logins`.
+    pub fn login_stats_json(&self) -> serde_json::Value {
+        self.logins.stats_json()
+    }
+
     /// `/debug/stats` `response_taps`.
     pub fn tap_stats_json(&self) -> serde_json::Value {
         self.taps.json()
@@ -803,9 +814,16 @@ impl PolicyAgent {
                 self.limits.clone(),
             )
         };
-        let feature_valkey = shared.as_ref().map(|s| s.client()).or_else(|| {
-            crate::modules::state::ValkeyClient::feature_client_from_state_cfg(&bundle.state_store)
-        });
+        // An unchanged store keeps its open connection: the lookups of
+        // logged-in users cannot wait for a new one.
+        let same_store = previous.raw.state_store == bundle.state_store;
+        let feature_valkey = shared
+            .as_ref()
+            .map(|s| s.client())
+            .or_else(|| previous.valkey.clone().filter(|_| same_store && previous.shared.is_none()))
+            .or_else(|| {
+                crate::modules::state::ValkeyClient::feature_client_from_state_cfg(&bundle.state_store)
+            });
         let rt = Arc::new(RuntimeBundle {
             gov: crate::modules::governance::CompiledGovernance::load(&bundle)?,
             valkey: feature_valkey.clone(),
@@ -842,6 +860,7 @@ impl PolicyAgent {
         self.crowdsec.reconfigure(&rt.raw.crowdsec);
         self.governance.reconfigure(&rt.raw.governance);
         rt.armor.spawn_jwks_warmup();
+        rt.open_login_store();
         self.bot_verifier.spawn_warmup(&rt.bots);
         drop(previous);
         self.bundle.swap(rt);
@@ -1018,13 +1037,14 @@ impl PolicyAgent {
         req: &Request,
         listener: Option<i64>,
         armor: Option<&ArmorData>,
+        caller: &Caller,
         hit: &crate::modules::logic::Hit<'_>,
         enforced: bool,
     ) {
         use crate::modules::logic::Action;
-        let identity = armor.map(|a| a.identity.as_str()).unwrap_or_default();
+        let identity = hit.rule.identity(armor, caller);
         let ip = req.get_ip("src-ip").map(|a| a.to_string()).unwrap_or_default();
-        let who = if identity.is_empty() { ip.as_str() } else { identity };
+        let who = if identity.is_empty() { &ip } else { &identity };
         // An enforced hit is always written: support looks it up by the id
         // on the block page.
         let repeats = match self.logic_repeats.admit(who, hit) {
@@ -1052,12 +1072,116 @@ impl PolicyAgent {
                 "reason": hit.reason.as_str(),
                 "identity": identity,
                 "issuer": claim("iss"),
-                "claim": hit.rule.claim,
+                "claim": hit.rule.claim(),
                 "source": hit.source,
                 "object": hit.object.chars().take(128).collect::<String>(),
                 "method": req.get("method").unwrap_or(""),
                 "listener_id": listener,
                 "repeats": repeats,
+            })),
+        );
+    }
+
+    /// What the business-logic stage has to know about the sender.
+    fn wanted(
+        rt: &RuntimeBundle,
+        req: &Request,
+        listener: Option<i64>,
+        plan: Option<&crate::modules::logic::Plan<'_>>,
+        armor: Option<&ArmorData>,
+    ) -> Wanted {
+        let mut wanted = Wanted::default();
+        let cookies = rt.logic.cookies();
+        let keyed = || {
+            let limits = || rt.raw.rate_limits.iter().filter(|c| c.rate_key == "login");
+            limits().any(|c| rl_in_scope(c, listener, req))
+                || rt.raw.waf_profiles.values().filter_map(|p| p.rate_limit.as_ref()).any(|r| r.key == "login")
+        };
+        if !cookies.is_empty() && (plan.is_some_and(|p| p.needs_session) || keyed()) {
+            for name in cookies {
+                // Two values: no telling which one the application takes.
+                if let [value] = crate::modules::params::cookie_values(req, name)[..] {
+                    wanted.cookies.push((name.clone(), value.to_string()));
+                }
+            }
+        }
+        if let Some(plan) = plan {
+            if plan.needs_token {
+                wanted.token = crate::modules::logic::token_subject(&rt.logic.names, armor);
+            }
+            if plan.needs_ip {
+                wanted.ip = src_ip(req).map(|ip| crate::modules::logins::ip_subject(&rt.logic.names, ip));
+            }
+        }
+        wanted
+    }
+
+    /// The response side of logins and sequence rules: did the login or the
+    /// step work, and which session cookie does the user have now? Returns
+    /// the sender's `login` rate-limit key.
+    async fn settle_logins(&self, rt: &RuntimeBundle, req: &Request, uid: &str) -> Option<String> {
+        use crate::modules::params::{cookie_values, set_cookie};
+        let pending = self.logins.take(uid);
+        if pending.is_none() && rt.logic.cookies().is_empty() {
+            return None;
+        }
+        let valkey = rt.valkey.as_ref();
+        let status = crate::modules::request_u64(req, "status").and_then(|s| u16::try_from(s).ok()).unwrap_or(0);
+        let uri = req.get("uri").unwrap_or("/");
+        let location = req.header("location");
+        let mut logged_in: Vec<&str> = Vec::new();
+        if let Some(pending) = &pending {
+            for (login, user) in &pending.attempts {
+                let outcome = if !login.succeeded(uri, status, location) {
+                    Outcome::Failed
+                } else {
+                    let kept = match cookie_values(req, &login.cookie)[..] {
+                        [value] => Some(value),
+                        _ => None,
+                    };
+                    match set_cookie(req, &login.cookie).or(kept) {
+                        Some(value) => {
+                            self.logins.logged_in(valkey, login, value, user.clone(), src_ip(req)).await;
+                            logged_in.push(&login.cookie);
+                            if user.is_none() && login.wants_username() {
+                                Outcome::NoUser
+                            } else {
+                                Outcome::Ok
+                            }
+                        }
+                        None => Outcome::NoSession,
+                    }
+                };
+                if self.logins.note(login, outcome) {
+                    self.record_login(req, login, outcome);
+                }
+            }
+            let done: Vec<_> = pending.proofs.iter().filter(|p| p.step.succeeded(uri, status, location)).collect();
+            self.logins.done(valkey, &done).await;
+        }
+        for name in rt.logic.cookies().iter().filter(|n| !logged_in.contains(&n.as_str())) {
+            if let (Some(new), [old]) = (set_cookie(req, name), &cookie_values(req, name)[..]) {
+                if new != *old {
+                    self.logins.renewed(valkey, name, old, new).await;
+                }
+            }
+        }
+        pending.and_then(|p| p.user_key)
+    }
+
+    /// Tells the control plane that a login definition works, or why not.
+    fn record_login(&self, req: &Request, login: &crate::modules::logic::Login, outcome: Outcome) {
+        self.events.record_with(
+            req,
+            "logic",
+            EvAction::Allow,
+            json!({"msg": format!("login '{}': {}", login.name, outcome.as_str())}),
+            Some(json!({
+                "logic_login_id": login.id,
+                "logic_login_rev": login.rev,
+                "reason": outcome.as_str(),
+                "method": req.get("method").unwrap_or(""),
+                "listener_id": Self::listener_id(req),
             })),
         );
     }
@@ -1091,6 +1215,7 @@ impl PolicyAgent {
                 .principal
                 .clone()
                 .unwrap_or_else(ip_fallback),
+            "login" => who.login.clone().unwrap_or_else(ip_fallback),
             "user_id" => verified_user_key(
                 req,
                 cfg.rate_header.as_deref().unwrap_or("X-User-ID"),
@@ -1184,6 +1309,7 @@ impl PolicyAgent {
         };
         match key {
             "principal" => who.principal.clone().unwrap_or_else(ip_fallback),
+            "login" => who.login.clone().unwrap_or_else(ip_fallback),
             "user_id" => verified_user_key(req, header.unwrap_or("X-User-ID"), armor, who)
                 .unwrap_or_else(ip_fallback),
             "header" => {
@@ -1235,6 +1361,19 @@ impl PolicyAgent {
     }
 }
 
+impl RuntimeBundle {
+    /// Lookups of logged-in users do not wait for a connection, so have one
+    /// before the first request asks.
+    fn open_login_store(&self) {
+        let (Some(valkey), Ok(rt)) = (self.valkey.clone(), tokio::runtime::Handle::try_current()) else {
+            return;
+        };
+        if !self.logic.is_empty() {
+            rt.spawn(async move { valkey.connection().await.is_some() });
+        }
+    }
+}
+
 #[async_trait]
 impl AgentHandler for PolicyAgent {
     /// Engine conn came up (AGENT_HELLO flushed) — register the CONTROL
@@ -1261,6 +1400,7 @@ impl AgentHandler for PolicyAgent {
         // body copying immediately unless response-body JSON PII is needed.
         if req.msg == "http-response" {
             if req.async_mode && self.snapshot().discovery.on_response_early(req) {
+                self.settle_logins(&self.snapshot(), req, &self.events.uids.for_request(req)).await;
                 return Some(Verdict::allow());
             }
             return None;
@@ -1387,6 +1527,7 @@ impl AgentHandler for PolicyAgent {
                 self.governance
                     .settle(self.snapshot().valkey.as_deref(), req, &uid)
                     .await;
+                self.settle_logins(&self.snapshot(), req, &uid).await;
                 return Verdict::allow();
             }
             let mut v = self.handle_response(req).await;
@@ -1412,6 +1553,10 @@ impl AgentHandler for PolicyAgent {
             None
         };
         let mut v = self.decide_request(req, &mut disc).await;
+        if v.action != "allow" {
+            // The application never sees it, so no response will settle it.
+            self.logins.take(&uid);
+        }
         if let Some(rec) = disc.take() {
             use crate::modules::armor::discovery::Outcome;
             let outcome = if v.action == "allow" {
@@ -1762,7 +1907,7 @@ impl PolicyAgent {
             claim_headers.extend(g.set_headers.iter().cloned());
             skip_ratelimit |= g.skip_ratelimit;
         }
-        let rate_who = gov.as_ref().map(|g| g.who()).unwrap_or_default();
+        let mut rate_who = gov.as_ref().map(|g| g.who()).unwrap_or_default();
 
         // 1.55 CrowdSec signal — LAPI/CTI lookup before risk + security rules.
         let crowdsec_hit = src_ip(req).map(|ip| self.crowdsec.lookup(ip));
@@ -1786,8 +1931,16 @@ impl PolicyAgent {
 
         // 1.59 business logic: before risk and security rules, so an
         //    `allow` rule cannot skip it.
-        for hit in rt.logic.evaluate(req, listener, &ctx) {
-            use crate::modules::logic::Action;
+        let plan = rt.logic.plan(req, listener, self.bans.any_logic());
+        let wanted = Self::wanted(&rt, req, listener, plan.as_ref(), armor_data.as_ref());
+        let caller = self.logins.lookup(rt.valkey.as_ref(), wanted).await;
+        rate_who.login = caller.user_key();
+        let hits = plan.as_ref().map(|plan| {
+            let held = rt.logic.banned(plan, &ctx, &caller, |key| self.bans.is_banned_key(key));
+            held.into_iter().chain(rt.logic.evaluate(plan, &ctx, &caller)).collect::<Vec<_>>()
+        });
+        for hit in hits.into_iter().flatten() {
+            use crate::modules::logic::{Action, Reason};
             let mut deny = match hit.rule.action {
                 Action::Log => None,
                 Action::Block => {
@@ -1807,7 +1960,12 @@ impl PolicyAgent {
                     Challenge::Verdict(v) => Some(*v),
                 },
             };
-            self.record_logic(req, listener, armor_data.as_ref(), &hit, deny.is_some());
+            self.record_logic(req, listener, armor_data.as_ref(), &caller, &hit, deny.is_some());
+            if let (Some(ttl), Reason::Mismatch) = (hit.rule.ban, hit.reason) {
+                if let Some(key) = hit.rule.ban_key(armor_data.as_ref(), &caller) {
+                    self.ban_rate_key(&rt, key, ttl);
+                }
+            }
             if let Some(v) = &mut deny {
                 v.vars.extend(pp_vars.iter().cloned());
                 if let Some(g) = &gov {
@@ -1821,6 +1979,17 @@ impl PolicyAgent {
             if let Some(v) = deny {
                 return v;
             }
+        }
+        if let Some(plan) = plan {
+            let proofs = rt.logic.proofs(&plan, armor_data.as_ref(), &caller);
+            let counts_responses = rt.raw.rate_limits.iter().any(|c| {
+                c.limit_type == crate::config::LimitType::ResponseCode
+                    && c.rate_key == "login"
+                    && rl_in_scope(c, listener, req)
+            });
+            let user_key = rate_who.login.clone().filter(|_| counts_responses);
+            let uid = self.events.uids.for_request(req);
+            self.logins.expect(&uid, Pending { attempts: plan.attempts, proofs, user_key });
         }
 
         let risk_outcome = if rt.risk.enabled() {
@@ -2478,7 +2647,8 @@ impl PolicyAgent {
         let bundle = &rt.raw;
         let listener = Self::listener_id(req);
         let uid = self.events.uids.for_request(req);
-        let resp_who = self.governance.response_who(&uid);
+        let mut resp_who = self.governance.response_who(&uid);
+        resp_who.login = self.settle_logins(&rt, req, &uid).await;
         self.governance.settle(rt.valkey.as_deref(), req, &uid).await;
 
         // Feed response_code rate-limit counters — http-after-response
@@ -2973,6 +3143,222 @@ mod tests {
         assert_eq!((l["action"].as_str(), l["reason"].as_str()), (Some("pass"), Some("mismatch")));
         assert_eq!((l["identity"].as_str(), l["issuer"].as_str()), (Some("jwt:alice"), Some("https://idp")));
         assert_eq!((l["logic_rule_id"].as_i64(), l["source"].as_str()), (Some(5), Some("query:user")));
+    }
+
+    /// A PHP application with a login form and pages by customer number.
+    fn login_bundle(rules: serde_json::Value, more: serde_json::Value) -> PolicyBundle {
+        let mut bundle = json!({"business_logic": {
+            "logins": [{"id": 3, "name": "shop", "enabled": true, "path": "/login.php",
+                "username_field": "user", "session_cookie": "PHPSESSID"}],
+            "rules": rules,
+        }});
+        bundle.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        serde_json::from_value(bundle).unwrap()
+    }
+
+    fn own_records(action: &str) -> serde_json::Value {
+        json!({"id": 1, "name": "own-records", "enabled": true, "path": "/customer.php", "rule_type": "login_match",
+            "login_ids": [3], "object_refs": [{"source": "query", "name": "name"}], "action": action})
+    }
+
+    struct Browser<'a> {
+        agent: &'a PolicyAgent,
+        cookie: Option<String>,
+        n: u64,
+    }
+
+    impl Browser<'_> {
+        fn request(&mut self, method: &str, uri: &str, body: &str) -> Request {
+            self.n = rand::random();
+            let mut req = http_request();
+            let text = |s: &str| Value::Str(s.into());
+            req.fields.insert("method".into(), text(method));
+            req.fields.insert("uri".into(), text(uri));
+            req.fields.insert("request-id".into(), text(&format!("{:x}", self.n)));
+            req.fields.insert("vars".into(), Value::Kvl(vec![("listener_id".into(), text("1"))]));
+            if !body.is_empty() {
+                req.headers.insert("content-type".into(), vec!["application/x-www-form-urlencoded".into()]);
+                req.fields.insert("body-len".into(), Value::Uint(body.len() as u64));
+                req.body = body.as_bytes().to_vec();
+            }
+            if let Some(c) = &self.cookie {
+                req.headers.insert("cookie".into(), vec![format!("PHPSESSID={c}")]);
+            }
+            req
+        }
+
+        async fn get(&mut self, uri: &str) -> String {
+            let req = self.request("GET", uri, "");
+            self.agent.handle(&req).await.action
+        }
+
+        /// A request and the application's answer to it.
+        async fn exchange(&mut self, req: Request, status: u64, headers: &[(&str, &str)], tap: bool) {
+            assert_eq!(self.agent.handle(&req).await.action, "allow");
+            let mut resp = Request { msg: "http-response".into(), async_mode: tap, ..Default::default() };
+            for f in ["method", "uri", "request-id", "src-ip", "vars"] {
+                resp.fields.insert(f.into(), req.fields[f].clone());
+            }
+            resp.fields.insert("status".into(), Value::Uint(status));
+            let sent = req.headers.iter().flat_map(|(k, vs)| vs.iter().map(move |v| (k.clone(), Value::Str(v.clone()))));
+            resp.fields.insert("req-headers".into(), Value::Kvl(sent.collect()));
+            for (k, v) in headers {
+                resp.headers.entry(k.to_string()).or_default().push(v.to_string());
+            }
+            if tap {
+                assert_eq!(self.agent.early_verdict(&resp).await.unwrap().action, "allow");
+            } else {
+                assert_eq!(self.agent.handle(&resp).await.action, "allow");
+            }
+            if let Some(c) = crate::modules::params::set_cookie(&resp, "PHPSESSID") {
+                self.cookie = Some(c.to_string());
+            }
+        }
+
+        async fn login(&mut self, user: &str, session: &str) {
+            let req = self.request("POST", "/login.php", &format!("user={user}&password=x"));
+            let set = format!("PHPSESSID={session}; path=/; HttpOnly");
+            self.exchange(req, 302, &[("location", "/home.php"), ("set-cookie", &set)], false).await;
+        }
+    }
+
+    fn browser(agent: &PolicyAgent) -> Browser<'_> {
+        Browser { agent, cookie: None, n: 0 }
+    }
+
+    #[tokio::test]
+    async fn php_login_decides_whose_records_a_session_may_open() {
+        let agent = PolicyAgent::new(login_bundle(json!([own_records("block")]), json!({})), None).unwrap();
+        let mut b = browser(&agent);
+        assert_eq!(b.get("/customer.php?name=alice").await, "deny");
+        // The form's own page sets a session; a wrong password keeps it.
+        let form = b.request("GET", "/login.php", "");
+        b.exchange(form, 200, &[("set-cookie", "PHPSESSID=anon; path=/")], false).await;
+        let wrong = b.request("POST", "/login.php", "user=alice&password=no");
+        b.exchange(wrong, 302, &[("location", "/login.php?error=1")], false).await;
+        assert_eq!(b.get("/customer.php?name=alice").await, "deny");
+
+        b.login("alice", "s1").await;
+        assert_eq!(b.get("/customer.php?name=alice").await, "allow");
+        assert_eq!(b.get("/customer.php?name=bob").await, "deny");
+        assert_eq!(b.get("/customer.php?name=alice&name=bob").await, "deny");
+        // The application changes the session ID on an ordinary page.
+        let page = b.request("GET", "/home.php", "");
+        b.exchange(page, 200, &[("set-cookie", "PHPSESSID=s2")], false).await;
+        assert_eq!(b.cookie.as_deref(), Some("s2"));
+        assert_eq!(b.get("/customer.php?name=alice").await, "allow");
+        assert_eq!(b.get("/customer.php?name=bob").await, "deny");
+        // The identity is in the session, not in a cookie anyone can write.
+        b.cookie = Some("s3".into());
+        assert_eq!(b.get("/customer.php?name=alice").await, "deny");
+        b.cookie = Some("s2; PHPSESSID=s3".into());
+        assert_eq!(b.get("/customer.php?name=alice").await, "deny");
+
+        // An application that keeps the session ID at login.
+        let mut c = browser(&agent);
+        c.cookie = Some("fixed".into());
+        let req = c.request("POST", "/login.php", "user=carol&password=x");
+        c.exchange(req, 302, &[("location", "home.php")], false).await;
+        assert_eq!(c.get("/customer.php?name=carol").await, "allow");
+        // Learned from a tap as well, and kept over a reload.
+        let mut d = browser(&agent);
+        let req = d.request("POST", "/login.php", "user=dave&password=x");
+        d.exchange(req, 302, &[("location", "/"), ("set-cookie", "PHPSESSID=d1")], true).await;
+        agent.reload(login_bundle(json!([own_records("block")]), json!({}))).unwrap();
+        assert_eq!(d.get("/customer.php?name=dave").await, "allow");
+        assert_eq!(d.get("/customer.php?name=carol").await, "deny");
+    }
+
+    #[tokio::test]
+    async fn sequence_rules_need_every_step_through_the_agent() {
+        let rule = json!([{"id": 2, "name": "otp-first", "enabled": true, "rule_type": "sequence",
+            "path": "/customer.php", "action": "block", "status_code": 401, "login_ids": [3], "steps": [
+                {"kind": "login", "within_seconds": 900},
+                {"kind": "request", "methods": ["POST"], "path": "/otp.php", "statuses": [302], "within_seconds": 900},
+            ]}]);
+        // A rule that blocks the step itself: nothing is recorded then.
+        let blocker = json!({"security_rules": [{"id": 1, "name": "no-bots", "enabled": true, "action": "block",
+            "expression_ast": {"type": "compare", "field": "http.request.user_agent", "op": "=", "value": "bot"}}]});
+        let agent = PolicyAgent::new(login_bundle(rule, blocker), None).unwrap();
+        let mut b = browser(&agent);
+        b.login("alice", "s1").await;
+        let page = b.request("GET", "/customer.php", "");
+        assert_eq!(agent.handle(&page).await.status, Some(401));
+        let wrong = b.request("POST", "/otp.php", "code=1");
+        b.exchange(wrong, 302, &[("location", "/otp.php?retry")], false).await;
+        assert_eq!(b.get("/customer.php").await, "deny");
+        let mut blocked = b.request("POST", "/otp.php", "code=2");
+        blocked.headers.insert("user-agent".into(), vec!["bot".into()]);
+        assert_eq!(agent.handle(&blocked).await.action, "deny");
+        assert_eq!(agent.login_stats_json()["pending"], 0);
+        let right = b.request("POST", "/otp.php", "code=2");
+        b.exchange(right, 302, &[("location", "/home.php")], false).await;
+        assert_eq!(b.get("/customer.php").await, "allow");
+        // The steps belong to the login: a new one starts over.
+        b.login("alice", "s9").await;
+        assert_eq!(b.get("/customer.php").await, "deny");
+    }
+
+    #[tokio::test]
+    async fn limits_and_bans_follow_the_user_not_the_session() {
+        let limit = json!({"rate_limits": [{"id": 1, "name": "per-user", "enabled": true, "rate_key": "login",
+            "events": 2, "window_secs": 60, "action": "block", "consistency": "local", "path_pattern": "/search.php"}]});
+        let mut rule = own_records("block");
+        rule["ban_seconds"] = json!(60);
+        let agent = PolicyAgent::new(login_bundle(json!([rule]), limit), None).unwrap();
+        let mut b = browser(&agent);
+        b.login("alice", "s1").await;
+        assert_eq!(b.get("/search.php?q=1").await, "allow");
+        assert_eq!(b.get("/search.php?q=2").await, "allow");
+        b.login("Alice", "s2").await;
+        assert_eq!(b.get("/search.php?q=3").await, "deny");
+        // Same address, other user.
+        let mut other = browser(&agent);
+        other.login("bob", "b1").await;
+        assert_eq!(other.get("/search.php?q=1").await, "allow");
+
+        assert_eq!(b.get("/home.php").await, "allow");
+        assert_eq!(b.get("/customer.php?name=bob").await, "deny");
+        assert_eq!(b.get("/home.php").await, "deny");
+        b.cookie = None;
+        assert_eq!(b.get("/home.php").await, "allow");
+        b.login("ALICE", "s3").await;
+        assert_eq!(b.get("/home.php").await, "deny");
+        assert_eq!(other.get("/home.php").await, "allow");
+    }
+
+    #[tokio::test]
+    async fn login_events_say_who_and_whether_the_login_works() {
+        let path = std::env::temp_dir().join(format!("pa-login-{}.log", rand::random::<u64>()));
+        let agent = PolicyAgent::new(login_bundle(json!([own_records("log")]), json!({})), path.to_str()).unwrap();
+        let mut b = browser(&agent);
+        b.login("alice", "s1").await;
+        b.login("alice", "s2").await;
+        let req = b.request("POST", "/login.php", "password=x");
+        b.exchange(req, 302, &[("location", "/home.php")], false).await;
+        let mut nosession = browser(&agent);
+        let req = nosession.request("POST", "/login.php", "user=x");
+        nosession.exchange(req, 302, &[("location", "/home.php")], false).await;
+        b.login("alice", "s4").await;
+        assert_eq!(b.get("/customer.php?name=bob").await, "allow");
+        let mut lines: Vec<serde_json::Value> = Vec::new();
+        for _ in 0..200 {
+            lines = std::fs::read_to_string(&path)
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|l| serde_json::from_str(l).ok())
+                .collect();
+            if lines.len() >= 4 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        std::fs::remove_file(&path).ok();
+        let reasons: Vec<_> = lines.iter().map(|l| l["reason"].as_str().unwrap()).collect();
+        assert_eq!(reasons, ["login_ok", "login_no_user", "login_no_session", "mismatch"]);
+        assert_eq!((lines[0]["logic_login_id"].as_i64(), lines[0]["identity"].as_str()), (Some(3), None));
+        assert!(!lines[0].to_string().contains("alice"));
+        assert_eq!((lines[3]["identity"].as_str(), lines[3]["object"].as_str()), (Some("login:alice"), Some("bob")));
     }
 
     fn json_body_request() -> Request {
@@ -3679,7 +4065,7 @@ mod tests {
         let rt = agent.snapshot();
         let mut req = http_request();
         req.headers.insert("x-user-id".into(), vec!["victim".into()]);
-        let who = RateWho { principal: Some("p:9".into()), user: Some("alice".into()) };
+        let who = RateWho { principal: Some("p:9".into()), user: Some("alice".into()), login: None };
         let cfg = |k: &str| RateLimitCfg { rate_key: k.into(), ..Default::default() };
         assert_eq!(PolicyAgent::rate_key(&cfg("principal"), &req, &rt, None, &who), "p:9");
         assert_eq!(PolicyAgent::rate_key(&cfg("user_id"), &req, &rt, None, &who), "u:alice");

@@ -1,9 +1,15 @@
-//! Business-logic rules: is this caller allowed to ask for this object?
+//! Business-logic rules: is this caller allowed to ask for this object, and
+//! did they do what has to come first?
 //!
 //! `claim_match` compares the object identifier in a request (path, query,
-//! form or cookie) with a claim of the caller's verified JWT, which stops
-//! broken object-level authorization (`/users/1002` sent by user 1001)
-//! wherever the token says who owns the object.
+//! form or cookie) with a claim of the caller's verified JWT, `login_match`
+//! with the name they logged in with. That stops broken object-level
+//! authorization (`/users/1002` sent by user 1001) wherever either says who
+//! owns the object.
+//!
+//! `sequence` lets a request through only after an ordered list of steps: a
+//! successful login or a fresh token, then requests the application
+//! answered with success, each within its time window of the next.
 //!
 //! The stage runs after API Armor and agent governance and before risk
 //! and security rules, so an `allow` rule cannot skip it. A `challenge`
@@ -16,22 +22,24 @@
 //! encoding that parsers disagree on is a violation on a protected
 //! endpoint, not a miss, and an ambiguous path is checked in every reading.
 //! The sender picks the encoding, so a condition that cannot be read counts
-//! as met: otherwise an odd multipart part would switch the rule off.
+//! as met: otherwise an odd multipart part would switch the rule off. For a
+//! login or a step the same doubt counts against the caller.
 
-use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value as Json};
 use xngin_rs::Request;
 
-use crate::config::{BusinessLogicCfg, LogicParamCfg, LogicRuleCfg};
-use crate::modules::armor::pathutil::{loose_path_segments, path_segments};
-use crate::modules::armor::{effective_methods, request_backend_id};
-use crate::modules::params::{self, Form, Pairs, ParamName};
+use crate::config::{BusinessLogicCfg, LogicLoginCfg, LogicRuleCfg};
+use crate::modules::armor::{request_backend_id, ArmorData};
+use crate::modules::endpoint::{Endpoint, Param, Source, Success, View};
+use crate::modules::logins::{Caller, Names, Proof, Session, Subject};
+use crate::modules::params::{Pairs, ParamName};
 use crate::modules::rules::{PreparedAst, RuleCtx};
+use crate::modules::state::hash_parts;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -48,6 +56,16 @@ pub enum Reason {
     MissingClaim,
     /// A body or header block that could not be read in full.
     Unreadable,
+    /// No successful login (or no verified token) for this request.
+    LoginRequired,
+    /// The login or token is older than the rule allows.
+    LoginExpired,
+    /// An earlier step was not done, or too long ago.
+    StepMissing,
+    /// Valkey did not answer and the rule says to refuse then.
+    Unavailable,
+    /// The user broke this rule before and is still kept out.
+    Banned,
 }
 
 impl Reason {
@@ -56,157 +74,140 @@ impl Reason {
             Self::Mismatch => "mismatch",
             Self::MissingClaim => "missing_claim",
             Self::Unreadable => "unreadable",
+            Self::LoginRequired => "login_required",
+            Self::LoginExpired => "login_expired",
+            Self::StepMissing => "step_missing",
+            Self::Unavailable => "unavailable",
+            Self::Banned => "banned",
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Source {
-    Path,
-    Query,
-    Form,
-    /// Query, form or cookie: PHP's `$_REQUEST` holds all three unless
-    /// `request_order` says otherwise, and the cookie wins.
-    Param,
-    Cookie,
+struct Scope {
+    listener_ids: Vec<i64>,
+    backend_ids: Vec<i64>,
 }
 
-impl Source {
-    fn parse(s: &str) -> Option<Self> {
-        Some(match s {
-            "path" => Self::Path,
-            "query" => Self::Query,
-            "form" => Self::Form,
-            "param" => Self::Param,
-            "cookie" => Self::Cookie,
-            _ => return None,
-        })
-    }
+fn allows(ids: &[i64], id: Option<i64>) -> bool {
+    ids.is_empty() || id.is_some_and(|i| ids.contains(&i))
+}
 
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Path => "path",
-            Self::Query => "query",
-            Self::Form => "form",
-            Self::Param => "param",
-            Self::Cookie => "cookie",
-        }
+impl Scope {
+    fn contains(&self, listener: Option<i64>, backend: Option<i64>) -> bool {
+        allows(&self.listener_ids, listener) && allows(&self.backend_ids, backend)
     }
 }
 
-#[derive(Debug)]
-struct Param {
-    source: Source,
-    label: String,
-    name: ParamName,
-    value: String,
+/// An application's login form.
+pub struct Login {
+    pub id: i64,
+    pub rev: String,
+    pub name: String,
+    pub cookie: String,
+    pub remember: Duration,
+    pub names: Names,
+    scope: Scope,
+    endpoint: Endpoint,
+    username: Option<ParamName>,
+    success: Success,
 }
 
-impl Param {
-    fn load(cfg: &LogicParamCfg) -> anyhow::Result<Self> {
-        let source = Source::parse(&cfg.source)
-            .ok_or_else(|| anyhow::anyhow!("unknown parameter source '{}'", cfg.source))?;
-        anyhow::ensure!(!cfg.name.is_empty(), "a parameter has no name");
+impl Login {
+    fn load(cfg: &LogicLoginCfg, names: &Names) -> anyhow::Result<Self> {
+        anyhow::ensure!(!cfg.session_cookie.is_empty(), "no session cookie");
         Ok(Self {
-            source,
-            label: cfg.name.clone(),
-            name: ParamName::new(&cfg.name),
-            value: cfg.value.clone(),
+            id: cfg.id,
+            rev: cfg.rev.clone(),
+            name: cfg.name.clone(),
+            cookie: cfg.session_cookie.clone(),
+            remember: Duration::from_secs(cfg.remember_seconds.clamp(60, 90 * 86_400)),
+            names: names.clone(),
+            scope: Scope {
+                listener_ids: cfg.listener_ids.clone(),
+                backend_ids: cfg.backend_ids.clone(),
+            },
+            endpoint: Endpoint::load(&cfg.methods, &cfg.path, &cfg.conditions)?,
+            username: (!cfg.username_field.is_empty()).then(|| ParamName::new(&cfg.username_field)),
+            success: Success::load(&cfg.success_statuses, &cfg.success_location)?,
         })
     }
-}
 
-#[derive(Debug, PartialEq, Eq)]
-enum Seg {
-    Lit(String),
-    Param(String),
-}
-
-/// A path template. `:name` is one segment, a final `*` is any rest.
-#[derive(Debug)]
-struct Template {
-    segs: Vec<Seg>,
-    rest: bool,
-    /// Ends in a script (`/invoice.php`): what follows is PATH_INFO.
-    script: bool,
-}
-
-/// Servers run these with anything after them passed as PATH_INFO.
-fn is_script(seg: &str) -> bool {
-    let Some((_, ext)) = seg.rsplit_once('.') else {
-        return false;
-    };
-    let ext = ext.to_ascii_lowercase();
-    matches!(
-        ext.as_str(),
-        "php" | "phtml" | "asp" | "aspx" | "ashx" | "jsp" | "cfm" | "cgi" | "pl"
-    ) || ext
-        .strip_prefix("php")
-        .is_some_and(|v| !v.is_empty() && v.bytes().all(|c| c.is_ascii_digit()))
-}
-
-/// `/` and `/index.php` are one resource, and so are `/users/1` and
-/// `/index.php/users/1`.
-fn is_index(seg: &str) -> bool {
-    let lower = seg.to_ascii_lowercase();
-    (lower.starts_with("index.") || lower.starts_with("default."))
-        && (is_script(&lower) || matches!(lower.as_str(), "index.html" | "index.htm"))
-}
-
-impl Template {
-    fn compile(path: &str) -> anyhow::Result<Self> {
-        anyhow::ensure!(path.starts_with('/'), "path must start with '/'");
-        let mut segs = Vec::new();
-        let mut rest = false;
-        let mut script = false;
-        for seg in path.split('/').filter(|s| !s.is_empty()) {
-            anyhow::ensure!(!rest, "'*' is only allowed as the last path segment");
-            script = false;
-            if seg == "*" {
-                rest = true;
-            } else if let Some(name) = seg.strip_prefix(':') {
-                anyhow::ensure!(!name.is_empty(), "a path parameter has no name");
-                segs.push(Seg::Param(name.to_ascii_lowercase()));
-            } else {
-                script = is_script(seg);
-                if !is_index(seg) {
-                    segs.push(Seg::Lit(seg.to_ascii_lowercase()));
-                }
-            }
-        }
-        Ok(Self { segs, rest, script })
+    pub fn wants_username(&self) -> bool {
+        self.username.is_some()
     }
 
-    /// The path's parameters when `path` is this endpoint.
-    fn capture(&self, path: &[String]) -> Option<Pairs> {
-        if let Some(found) = self.capture_exact(path) {
-            return Some(found);
-        }
-        let end = path.iter().position(|s| is_script(s))? + 1;
-        (self.script && end < path.len())
-            .then(|| self.capture_exact(&path[..end]))
-            .flatten()
+    pub fn succeeded(&self, uri: &str, status: u16, location: Option<&str>) -> bool {
+        self.success.met(&self.endpoint, uri, status, location)
+    }
+}
+
+/// A request that has to come before a rule's endpoint.
+pub struct Step {
+    endpoint: Endpoint,
+    success: Success,
+    path: String,
+    /// Field of the caller's record holding when it was last done. It names
+    /// the steps up to this one, so editing them voids earlier progress.
+    pub mark: String,
+    pub within: Duration,
+}
+
+impl Step {
+    fn load(rule: &LogicRuleCfg, index: usize) -> anyhow::Result<Self> {
+        let cfg = &rule.steps[index];
+        let done_so_far = format!("{:?}{:?}", rule.login_ids, &rule.steps[..=index]);
+        Ok(Self {
+            endpoint: Endpoint::load(&cfg.methods, &cfg.path, &cfg.conditions)?,
+            success: Success::load(&cfg.statuses, "")?,
+            path: cfg.path.clone(),
+            mark: format!("{}:{}", rule.id, &hash_parts(&[&done_so_far])[..12]),
+            within: Duration::from_secs(cfg.within_seconds),
+        })
     }
 
-    fn capture_exact(&self, path: &[String]) -> Option<Pairs> {
-        let mut out = Vec::new();
-        let mut segs = path.iter().filter(|s| !is_index(s));
-        for want in &self.segs {
-            let got = segs.next()?;
-            match want {
-                Seg::Lit(l) if got.eq_ignore_ascii_case(l) => {}
-                Seg::Lit(_) => return None,
-                Seg::Param(name) => out.push((name.clone(), got.clone())),
-            }
-        }
-        (self.rest || segs.next().is_none()).then_some(out)
+    pub fn succeeded(&self, uri: &str, status: u16, location: Option<&str>) -> bool {
+        self.success.met(&self.endpoint, uri, status, location)
     }
+}
 
-    fn has_param(&self, name: &str) -> bool {
-        self.segs
-            .iter()
-            .any(|s| matches!(s, Seg::Param(p) if p.eq_ignore_ascii_case(name)))
-    }
+/// What a sequence starts with, which also decides whose steps they are: the
+/// login session's, the token subject's, or the client address's.
+enum Start {
+    Login(Duration),
+    Token(String, Duration),
+    Anyone,
+}
+
+enum Owner {
+    Claim(String),
+    Login,
+}
+
+/// Object identifiers that have to be the caller's own.
+struct Objects {
+    refs: Vec<Param>,
+    owner: Owner,
+    missing_is_violation: bool,
+    ignore_case: bool,
+    allowed_values: Vec<String>,
+}
+
+struct Sequence {
+    start: Start,
+    steps: Vec<Arc<Step>>,
+}
+
+enum Check {
+    Objects(Objects),
+    Sequence(Sequence),
+}
+
+/// The caller as one rule sees them: their session on one of its logins.
+struct Who<'a> {
+    names: &'a Names,
+    armor: Option<&'a ArmorData>,
+    session: Option<&'a Session>,
+    caller: &'a Caller,
 }
 
 pub struct LogicRule {
@@ -214,34 +215,24 @@ pub struct LogicRule {
     pub name: String,
     pub action: Action,
     pub status: u16,
-    pub claim: String,
-    listener_ids: Vec<i64>,
-    backend_ids: Vec<i64>,
-    methods: Vec<String>,
-    path: Template,
-    conditions: Vec<Param>,
-    object_refs: Vec<Param>,
-    missing_is_violation: bool,
-    ignore_case: bool,
-    allowed_values: Vec<String>,
+    /// Keeps a user out after a blocked request.
+    pub ban: Option<Duration>,
+    scope: Scope,
+    endpoint: Endpoint,
+    check: Check,
+    login_ids: Vec<i64>,
+    deny_unavailable: bool,
     exempt: Option<PreparedAst>,
+    names: Names,
 }
 
 impl LogicRule {
-    fn load(cfg: &LogicRuleCfg) -> anyhow::Result<Self> {
-        let path = Template::compile(&cfg.path)?;
-        let load = |list: &[LogicParamCfg]| list.iter().map(Param::load).collect::<Result<Vec<_>, _>>();
-        let conditions = load(&cfg.conditions)?;
-        let object_refs = load(&cfg.object_refs)?;
-        anyhow::ensure!(!cfg.claim.is_empty(), "no claim to compare with");
-        anyhow::ensure!(!object_refs.is_empty(), "no object identifier");
-        for p in object_refs.iter().chain(&conditions) {
-            anyhow::ensure!(
-                p.source != Source::Path || path.has_param(&p.label),
-                "the path has no parameter ':{}'",
-                p.label
-            );
-        }
+    fn load(cfg: &LogicRuleCfg, names: &Names) -> anyhow::Result<Self> {
+        let endpoint = Endpoint::load(&cfg.methods, &cfg.path, &cfg.conditions)?;
+        let check = match cfg.rule_type.as_str() {
+            "sequence" => Check::Sequence(Self::load_sequence(cfg)?),
+            _ => Check::Objects(Self::load_objects(cfg, &endpoint)?),
+        };
         let action = match cfg.action.as_str() {
             "log" => Action::Log,
             "challenge" => Action::Challenge,
@@ -256,89 +247,255 @@ impl LogicRule {
                 .map_err(|e| tracing::error!("business-logic rule '{}': exemption not applied: {e}", cfg.name))
                 .ok()
         });
-        Ok(Self {
+        let rule = Self {
             id: cfg.id,
             name: cfg.name.clone(),
             action,
             status: cfg.status_code,
-            claim: cfg.claim.clone(),
-            listener_ids: cfg.listener_ids.clone(),
-            backend_ids: cfg.backend_ids.clone(),
-            methods: cfg.methods.iter().map(|m| m.to_ascii_uppercase()).collect(),
-            path,
-            conditions,
-            object_refs,
+            ban: (action == Action::Block && cfg.ban_seconds > 0).then(|| Duration::from_secs(cfg.ban_seconds)),
+            scope: Scope {
+                listener_ids: cfg.listener_ids.clone(),
+                backend_ids: cfg.backend_ids.clone(),
+            },
+            endpoint,
+            check,
+            login_ids: cfg.login_ids.clone(),
+            deny_unavailable: cfg.on_unavailable == "deny",
+            exempt,
+            names: names.clone(),
+        };
+        anyhow::ensure!(!rule.uses_login() || !rule.login_ids.is_empty(), "no login to check");
+        Ok(rule)
+    }
+
+    fn load_objects(cfg: &LogicRuleCfg, endpoint: &Endpoint) -> anyhow::Result<Objects> {
+        let refs = cfg.object_refs.iter().map(Param::load).collect::<Result<Vec<_>, _>>()?;
+        anyhow::ensure!(!refs.is_empty(), "no object identifier");
+        for p in &refs {
+            anyhow::ensure!(
+                p.source != Source::Path || endpoint.has_param(&p.label),
+                "the path has no parameter ':{}'",
+                p.label
+            );
+        }
+        let owner = match cfg.rule_type.as_str() {
+            "login_match" => Owner::Login,
+            _ => {
+                anyhow::ensure!(!cfg.claim.is_empty(), "no claim to compare with");
+                Owner::Claim(cfg.claim.clone())
+            }
+        };
+        Ok(Objects {
+            refs,
+            owner,
             missing_is_violation: cfg.missing_claim != "ignore",
             ignore_case: cfg.ignore_case,
             allowed_values: cfg.allowed_values.clone(),
-            exempt,
         })
     }
 
-    fn in_scope(&self, listener: Option<i64>, backend: Option<i64>) -> bool {
-        let ok = |ids: &[i64], id: Option<i64>| ids.is_empty() || id.is_some_and(|i| ids.contains(&i));
-        ok(&self.listener_ids, listener) && ok(&self.backend_ids, backend)
-    }
-
-    /// HEAD is GET without a body. OPTIONS (CORS preflight, which carries
-    /// no credentials) counts only when the rule names it.
-    fn method_matches(&self, methods: &[String]) -> bool {
-        methods.iter().any(|m| {
-            if self.methods.is_empty() {
-                return m != "OPTIONS";
-            }
-            self.methods.contains(m) || (m == "HEAD" && self.methods.iter().any(|w| w == "GET"))
-        })
-    }
-
-    fn same(&self, a: &str, b: &str) -> bool {
-        a == b || (self.ignore_case && a.to_lowercase() == b.to_lowercase())
-    }
-
-    fn check(&self, view: &View<'_>, ctx: &RuleCtx<'_>) -> Option<Finding> {
-        let captures = view.path_matches(&self.path)?;
-        for cond in &self.conditions {
-            let found = view.values(cond, &captures);
-            if !found.partial && !found.values.iter().any(|v| v.eq_ignore_ascii_case(&cond.value)) {
-                return None;
+    fn load_sequence(cfg: &LogicRuleCfg) -> anyhow::Result<Sequence> {
+        let mut start = Start::Anyone;
+        let mut steps = Vec::new();
+        for (i, step) in cfg.steps.iter().enumerate() {
+            anyhow::ensure!(step.within_seconds > 0, "step {} has no time window", i + 1);
+            let within = Duration::from_secs(step.within_seconds);
+            match step.kind.as_str() {
+                kind @ ("login" | "token") if i > 0 => anyhow::bail!("a {kind} step has to come first"),
+                "login" => start = Start::Login(within),
+                "token" => {
+                    let claim = step.claim.clone();
+                    anyhow::ensure!(matches!(claim.as_str(), "auth_time" | "iat"), "unknown token time '{claim}'");
+                    start = Start::Token(claim, within);
+                }
+                "request" => steps.push(Arc::new(Step::load(cfg, i)?)),
+                other => anyhow::bail!("unknown step '{other}'"),
             }
         }
+        anyhow::ensure!(!cfg.steps.is_empty(), "no steps");
+        Ok(Sequence { start, steps })
+    }
+
+    fn uses_login(&self) -> bool {
+        match &self.check {
+            Check::Objects(o) => matches!(o.owner, Owner::Login),
+            Check::Sequence(s) => matches!(s.start, Start::Login(_)),
+        }
+    }
+
+    fn who<'a>(&'a self, armor: Option<&'a ArmorData>, caller: &'a Caller) -> Who<'a> {
+        let session = self.uses_login().then(|| caller.session(&self.login_ids)).flatten();
+        Who { names: &self.names, armor, session, caller }
+    }
+
+    /// Whose requests a ban would hold back; None when nobody is known. Bans
+    /// are replicated through Valkey, so the name goes in as a hash.
+    pub fn ban_key(&self, armor: Option<&ArmorData>, caller: &Caller) -> Option<String> {
+        let who = if self.uses_login() {
+            self.who(armor, caller).session?.user_key()
+        } else {
+            token_subject(&self.names, armor)?
+        };
+        Some(format!("{BAN_PREFIX}{}:{}", self.id, hash_parts(&[&who])))
+    }
+
+    /// How events name the caller.
+    pub fn identity(&self, armor: Option<&ArmorData>, caller: &Caller) -> String {
+        let token = armor.map(|a| a.identity.as_str()).filter(|i| !i.is_empty());
+        match (self.who(armor, caller).session, token) {
+            (Some(s), _) => s.label(),
+            (None, Some(t)) => t.to_string(),
+            (None, None) => caller.sessions.first().map(Session::label).unwrap_or_default(),
+        }
+    }
+
+    pub fn claim(&self) -> &str {
+        match &self.check {
+            Check::Objects(Objects { owner: Owner::Claim(c), .. }) => c,
+            _ => "",
+        }
+    }
+
+    fn check(&self, view: &View<'_>, captures: &Pairs, ctx: &RuleCtx<'_>, caller: &Caller) -> Option<Finding> {
         if self.exempt.as_ref().is_some_and(|e| e.eval(view.req, ctx, false)) {
             return None;
         }
-        let finding = |reason, object: Option<(&Param, String)>| {
-            let (source, object) = match object {
-                Some((p, v)) => (format!("{}:{}", p.source.as_str(), p.label), v),
-                None => Default::default(),
-            };
-            Some(Finding { reason, source, object })
-        };
+        let who = self.who(ctx.armor, caller);
+        let found = match &self.check {
+            Check::Objects(o) => o.check(view, captures, &who),
+            Check::Sequence(s) => s.check(&who),
+        }?;
+        if found.reason == Reason::Unavailable && !self.deny_unavailable {
+            return None;
+        }
+        Some(found)
+    }
+}
 
-        let owned = ctx.armor.map(|a| claim_values(&a.claims, &self.claim)).unwrap_or_default();
-        if owned.is_empty() && !self.missing_is_violation {
+impl Objects {
+    fn check(&self, view: &View<'_>, captures: &Pairs, who: &Who<'_>) -> Option<Finding> {
+        let same = |a: &str, b: &str| a == b || (self.ignore_case && a.to_lowercase() == b.to_lowercase());
+        let (owned, missing) = match (&self.owner, who.session) {
+            (Owner::Claim(name), _) => (
+                who.armor.map(|a| claim_values(&a.claims, name)).unwrap_or_default(),
+                Reason::MissingClaim,
+            ),
+            (Owner::Login, Some(s)) => (s.user.iter().cloned().collect(), Reason::MissingClaim),
+            (Owner::Login, None) if who.caller.unknown => (Vec::new(), Reason::Unavailable),
+            (Owner::Login, None) => (Vec::new(), Reason::LoginRequired),
+        };
+        // Skipping is for visitors. A session whose login left its name in
+        // doubt is someone's, and the doubt may be of their own making.
+        let visitor = who.session.is_none() && missing != Reason::Unavailable;
+        if owned.is_empty() && visitor && !self.missing_is_violation {
             return None;
         }
         let mut partial = false;
-        for p in &self.object_refs {
-            let found = view.values(p, &captures);
+        for p in &self.refs {
+            let found = view.values(p, captures);
             partial |= found.partial;
             for v in found.values {
-                if v.is_empty() || self.allowed_values.iter().any(|a| self.same(a, &v)) {
+                if v.is_empty() || self.allowed_values.iter().any(|a| same(a, &v)) {
                     continue;
                 }
-                if owned.is_empty() {
-                    return finding(Reason::MissingClaim, Some((p, v)));
-                }
-                if !owned.iter().any(|o| self.same(o, &v)) {
-                    return finding(Reason::Mismatch, Some((p, v)));
-                }
+                let reason = if owned.is_empty() {
+                    missing
+                } else if owned.iter().any(|o| same(o, &v)) {
+                    continue;
+                } else {
+                    Reason::Mismatch
+                };
+                return Some(Finding {
+                    reason,
+                    source: format!("{}:{}", p.source.as_str(), p.label),
+                    object: v,
+                });
             }
         }
-        if partial {
-            return finding(Reason::Unreadable, None);
-        }
-        None
+        partial.then(|| Finding::bare(Reason::Unreadable))
     }
+}
+
+impl Sequence {
+    /// When it was started: the login, or the token's own time.
+    fn started(&self, who: &Who<'_>) -> Option<u64> {
+        match &self.start {
+            Start::Login(_) => who.session.map(|s| s.at_ms),
+            Start::Token(claim, _) => {
+                let at = who.armor?.claims.get(claim)?;
+                // NumericDate may have a fraction; some issuers send a string.
+                let secs = at.as_f64().or_else(|| at.as_str()?.parse().ok())?;
+                (secs > 0.0).then_some((secs * 1000.0) as u64)
+            }
+            Start::Anyone => None,
+        }
+    }
+
+    fn done(&self, step: usize, who: &Who<'_>) -> Option<u64> {
+        let marks = match self.start {
+            Start::Login(_) => &who.session?.marks,
+            Start::Token(..) => &who.caller.token,
+            Start::Anyone => &who.caller.ip,
+        };
+        marks.get(&self.steps[step].mark).copied()
+    }
+
+    /// The first step that is missing or too old, if any. A step is only
+    /// recorded while the one before it was in time, so the last one done
+    /// vouches for those before it.
+    fn check(&self, who: &Who<'_>) -> Option<Finding> {
+        let caller = who.caller;
+        let offset = usize::from(!matches!(self.start, Start::Anyone));
+        let missing = |i: usize| Finding {
+            reason: if caller.unknown { Reason::Unavailable } else { Reason::StepMissing },
+            source: format!("step:{}", i + 1 + offset),
+            object: self.steps[i].path.clone(),
+        };
+        let last = (0..self.steps.len()).rev().find_map(|i| Some((i, self.done(i, who)?)));
+        if let Some((i, at)) = last {
+            if !caller.in_time(at, self.steps[i].within) {
+                return Some(missing(i));
+            }
+            return (i + 1 < self.steps.len()).then(|| missing(i + 1));
+        }
+        let within = match self.start {
+            Start::Anyone => return Some(missing(0)),
+            Start::Login(w) | Start::Token(_, w) => w,
+        };
+        let reason = match self.started(who) {
+            // A token carries its own time: Valkey has no part in it.
+            None if caller.unknown && matches!(self.start, Start::Login(_)) => Reason::Unavailable,
+            None => Reason::LoginRequired,
+            Some(at) if !caller.in_time(at, within) => Reason::LoginExpired,
+            Some(_) => return (!self.steps.is_empty()).then(|| missing(0)),
+        };
+        Some(Finding { reason, source: "step:1".into(), object: String::new() })
+    }
+
+    /// Whether step `i` may be recorded now: the one before it is in time.
+    fn may_take(&self, i: usize, who: &Who<'_>) -> bool {
+        let (at, within) = match (i.checked_sub(1), &self.start) {
+            (Some(p), _) => (self.done(p, who), self.steps[p].within),
+            (None, Start::Login(w) | Start::Token(_, w)) => (self.started(who), *w),
+            (None, Start::Anyone) => return true,
+        };
+        at.is_some_and(|at| who.caller.in_time(at, within))
+    }
+
+    fn subject(&self, who: &Who<'_>) -> Option<Subject> {
+        match self.start {
+            Start::Login(_) => who.session.map(|s| Subject::Session(s.rid.clone())),
+            Start::Token(..) => token_subject(who.names, who.armor).map(Subject::Other),
+            Start::Anyone => who.caller.ip_subject.clone().map(Subject::Other),
+        }
+    }
+}
+
+/// A verified token's subject. The same `sub` from two issuers is two users.
+pub fn token_subject(names: &Names, armor: Option<&ArmorData>) -> Option<String> {
+    let a = armor.filter(|a| a.auth_valid && !a.identity.is_empty())?;
+    let issuer = a.claims.get("iss").and_then(Json::as_str).unwrap_or("");
+    Some(names.hash(&["token", issuer, &a.identity]))
 }
 
 struct Finding {
@@ -347,34 +504,79 @@ struct Finding {
     object: String,
 }
 
+impl Finding {
+    fn bare(reason: Reason) -> Self {
+        Self { reason, source: String::new(), object: String::new() }
+    }
+}
+
 /// One broken rule.
 pub struct Hit<'a> {
     pub rule: &'a LogicRule,
     pub reason: Reason,
-    /// `query:id`; empty when no value could be read.
+    /// `query:id`, `step:2`; empty when no value could be read.
     pub source: String,
     pub object: String,
 }
 
+/// Bans of this stage are string keys, `logic:<rule>:<hash of the user>`.
+pub const BAN_PREFIX: &str = "logic:";
+
 #[derive(Default)]
 pub struct Logic {
     rules: Vec<LogicRule>,
+    logins: Vec<Arc<Login>>,
+    /// Session cookies of the logins, each name once.
+    cookies: Vec<String>,
+    pub names: Names,
+}
+
+/// What one request has to do with the rules, found before anything is
+/// looked up.
+pub struct Plan<'a> {
+    view: View<'a>,
+    covered: Vec<(&'a LogicRule, Pairs)>,
+    /// Steps this request takes, if the application answers with success.
+    steps: Vec<(&'a LogicRule, usize)>,
+    bans: Vec<&'a LogicRule>,
+    /// Logins this request attempts, with the name typed in.
+    pub attempts: Vec<(Arc<Login>, Option<String>)>,
+    pub needs_session: bool,
+    pub needs_token: bool,
+    pub needs_ip: bool,
 }
 
 impl Logic {
     pub fn load(cfg: &BusinessLogicCfg) -> anyhow::Result<Self> {
+        let names = Names::new(&cfg.hash_key);
         let mut rules = Vec::new();
         for r in cfg.rules.iter().filter(|r| r.enabled) {
-            if r.rule_type != "claim_match" {
+            if !matches!(r.rule_type.as_str(), "claim_match" | "login_match" | "sequence") {
                 tracing::warn!("business-logic rule '{}': unknown type '{}', skipped", r.name, r.rule_type);
                 continue;
             }
             rules.push(
-                LogicRule::load(r)
+                LogicRule::load(r, &names)
                     .map_err(|e| anyhow::anyhow!("business-logic rule '{}' (id {}): {e}", r.name, r.id))?,
             );
         }
-        Ok(Self { rules })
+        let logins = cfg
+            .logins
+            .iter()
+            .filter(|l| l.enabled)
+            .map(|l| {
+                Login::load(l, &names)
+                    .map(Arc::new)
+                    .map_err(|e| anyhow::anyhow!("login '{}' (id {}): {e}", l.name, l.id))
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        let mut cookies: Vec<String> = Vec::new();
+        for l in &logins {
+            if !cookies.contains(&l.cookie) {
+                cookies.push(l.cookie.clone());
+            }
+        }
+        Ok(Self { rules, logins, cookies, names })
     }
 
     pub fn len(&self) -> usize {
@@ -385,107 +587,112 @@ impl Logic {
         self.rules.is_empty()
     }
 
-    /// Every rule this request breaks, in rule order.
-    pub fn evaluate(&self, req: &Request, listener: Option<i64>, ctx: &RuleCtx<'_>) -> Vec<Hit<'_>> {
-        if self.rules.is_empty() {
-            return Vec::new();
+    /// Session cookies to follow, empty without a login definition.
+    pub fn cookies(&self) -> &[String] {
+        &self.cookies
+    }
+
+    /// `bans`: whether anyone is kept out right now, which takes knowing
+    /// who the caller is on every request in a banning rule's scope.
+    pub fn plan<'a>(&'a self, req: &'a Request, listener: Option<i64>, bans: bool) -> Option<Plan<'a>> {
+        if self.rules.is_empty() && self.logins.is_empty() {
+            return None;
         }
-        let view = View::new(req);
         let backend = request_backend_id(req);
-        self.rules
+        let mut plan = Plan {
+            view: View::new(req),
+            covered: Vec::new(),
+            steps: Vec::new(),
+            bans: Vec::new(),
+            attempts: Vec::new(),
+            needs_session: false,
+            needs_token: false,
+            needs_ip: false,
+        };
+        for rule in &self.rules {
+            let in_scope = rule.scope.contains(listener, backend);
+            let mut uses = false;
+            if in_scope {
+                if let Some(captures) = rule.endpoint.covers(&plan.view) {
+                    plan.covered.push((rule, captures));
+                    uses = true;
+                }
+                if bans && rule.ban.is_some() {
+                    plan.bans.push(rule);
+                    uses = true;
+                }
+            }
+            if let Check::Sequence(seq) = &rule.check {
+                // Steps may live on another backend of the same listener.
+                if allows(&rule.scope.listener_ids, listener) {
+                    for (i, step) in seq.steps.iter().enumerate() {
+                        if step.endpoint.proves(&plan.view) {
+                            plan.steps.push((rule, i));
+                            uses = true;
+                        }
+                    }
+                }
+            }
+            if uses {
+                match &rule.check {
+                    Check::Sequence(Sequence { start: Start::Token(..), steps }) => {
+                        plan.needs_token |= !steps.is_empty();
+                    }
+                    Check::Sequence(Sequence { start: Start::Anyone, .. }) => plan.needs_ip = true,
+                    _ => plan.needs_session |= rule.uses_login(),
+                }
+            }
+        }
+        for login in &self.logins {
+            if login.scope.contains(listener, backend) && login.endpoint.proves(&plan.view) {
+                let user = login.username.as_ref().and_then(|name| plan.view.username(name));
+                plan.attempts.push((login.clone(), user));
+            }
+        }
+        Some(plan)
+    }
+
+    /// The first rule whose ban holds this caller back.
+    pub fn banned<'a>(
+        &self,
+        plan: &Plan<'a>,
+        ctx: &RuleCtx<'_>,
+        caller: &Caller,
+        is_banned: impl Fn(&str) -> bool,
+    ) -> Option<Hit<'a>> {
+        let rule = plan
+            .bans
             .iter()
-            .filter(|r| r.in_scope(listener, backend) && r.method_matches(&view.methods))
-            .filter_map(|rule| {
-                let f = rule.check(&view, ctx)?;
-                Some(Hit {
-                    rule,
-                    reason: f.reason,
-                    source: f.source,
-                    object: f.object,
-                })
+            .find(|r| r.ban_key(ctx.armor, caller).is_some_and(|k| is_banned(&k)))?;
+        let Finding { reason, source, object } = Finding::bare(Reason::Banned);
+        Some(Hit { rule, reason, source, object })
+    }
+
+    /// Every rule this request breaks, in rule order.
+    pub fn evaluate<'a>(&self, plan: &Plan<'a>, ctx: &RuleCtx<'_>, caller: &Caller) -> Vec<Hit<'a>> {
+        plan.covered
+            .iter()
+            .filter_map(|(rule, captures)| {
+                let Finding { reason, source, object } = rule.check(&plan.view, captures, ctx, caller)?;
+                Some(Hit { rule, reason, source, object })
             })
             .collect()
     }
-}
 
-struct Found {
-    values: Vec<String>,
-    partial: bool,
-}
-
-/// The request's parts, each parsed at most once and only when a rule asks.
-struct View<'r> {
-    req: &'r Request,
-    methods: Vec<String>,
-    /// One reading, or every plausible one when escapes make it ambiguous.
-    paths: Vec<Vec<String>>,
-    query: OnceCell<Pairs>,
-    form: OnceCell<Form>,
-    cookies: OnceCell<Pairs>,
-}
-
-impl<'r> View<'r> {
-    fn new(req: &'r Request) -> Self {
-        let uri = req.get("uri").unwrap_or("/");
-        Self {
-            req,
-            methods: effective_methods(req),
-            paths: path_segments(uri)
-                .map(|p| vec![p])
-                .unwrap_or_else(|_| loose_path_segments(uri).into()),
-            query: OnceCell::new(),
-            form: OnceCell::new(),
-            cookies: OnceCell::new(),
-        }
-    }
-
-    /// Path parameters of every reading that is this endpoint.
-    fn path_matches(&self, t: &Template) -> Option<Pairs> {
-        let mut found: Option<Pairs> = None;
-        for captured in self.paths.iter().filter_map(|p| t.capture(p)) {
-            found.get_or_insert_default().extend(captured);
-        }
-        found
-    }
-
-    fn values(&self, p: &Param, captures: &Pairs) -> Found {
-        let pick = |pairs: &Pairs| -> Vec<String> {
-            pairs
-                .iter()
-                .filter(|(k, _)| p.name.matches(k))
-                .map(|(_, v)| v.clone())
-                .collect()
-        };
-        let query = || pick(self.query.get_or_init(|| params::query(self.req)));
-        let form = || self.form.get_or_init(|| params::form(self.req));
-        let cookies = || pick(self.cookies.get_or_init(|| params::cookies(self.req)));
-        match p.source {
-            Source::Path => Found {
-                values: pick(captures),
-                partial: false,
-            },
-            Source::Query => Found {
-                values: query(),
-                partial: false,
-            },
-            Source::Form => Found {
-                values: pick(&form().fields),
-                partial: form().partial,
-            },
-            Source::Param => {
-                let mut values = query();
-                values.extend(pick(&form().fields));
-                values.extend(cookies());
-                Found {
-                    values,
-                    partial: form().partial || self.req.headers_truncated,
-                }
-            }
-            Source::Cookie => Found {
-                values: cookies(),
-                partial: self.req.headers_truncated,
-            },
-        }
+    /// Steps to record once the application answers with success: those
+    /// whose predecessor was done in time.
+    pub fn proofs(&self, plan: &Plan<'_>, armor: Option<&ArmorData>, caller: &Caller) -> Vec<Proof> {
+        plan.steps
+            .iter()
+            .filter_map(|(rule, i)| {
+                let Check::Sequence(seq) = &rule.check else {
+                    return None;
+                };
+                let who = rule.who(armor, caller);
+                let subject = seq.subject(&who)?;
+                seq.may_take(*i, &who).then(|| Proof { step: seq.steps[*i].clone(), subject })
+            })
+            .collect()
     }
 }
 
@@ -574,7 +781,7 @@ mod tests {
     }
 
     fn load(rules: Vec<LogicRuleCfg>) -> anyhow::Result<Logic> {
-        Logic::load(&BusinessLogicCfg { rules })
+        Logic::load(&BusinessLogicCfg { rules, ..Default::default() })
     }
 
     fn get(uri: &str) -> Request {
@@ -597,6 +804,13 @@ mod tests {
 
     /// Reason and object of the first broken rule for a caller with `claims`.
     fn run_on(logic: &Logic, req: &Request, claims: Json) -> Option<(Reason, String, Action)> {
+        run_as(logic, req, claims, &Caller::default()).0.map(|(r, _, o, a)| (r, o, a))
+    }
+
+    type Broken = Option<(Reason, String, String, Action)>;
+
+    /// The first broken rule, and the steps the request would complete.
+    fn run_as(logic: &Logic, req: &Request, claims: Json, caller: &Caller) -> (Broken, Vec<Proof>) {
         let (lists, geoip) = (Lists::load(&Default::default()), GeoIp::load(&Default::default()));
         let mut armor = ArmorData::fp_only(fingerprint::compute(req, false));
         armor.claims = claims.as_object().unwrap().clone();
@@ -610,8 +824,10 @@ mod tests {
             bot: None,
             gov: None,
         };
-        let hits = logic.evaluate(req, Some(1), &ctx);
-        hits.into_iter().next().map(|h| (h.reason, h.object, h.rule.action))
+        let plan = logic.plan(req, Some(1), false).unwrap();
+        let hits = logic.evaluate(&plan, &ctx, caller);
+        let proofs = logic.proofs(&plan, Some(&armor), caller);
+        (hits.into_iter().next().map(|h| (h.reason, h.source, h.object, h.rule.action)), proofs)
     }
 
     fn run(over: Json, req: &Request, claims: Json) -> Option<(Reason, String)> {
@@ -823,12 +1039,213 @@ mod tests {
             json!({"object_refs": [{"source": "path", "name": "other"}]}),
             json!({"object_refs": [{"source": "body", "name": "id"}]}),
             json!({"action": "drop"}),
+            json!({"rule_type": "login_match"}),
+            json!({"rule_type": "sequence"}),
+            sequence(json!([{"kind": "login"}])),
+            sequence(json!([{"kind": "token", "claim": "exp", "within_seconds": 60}])),
+            sequence(json!([{"kind": "request", "path": "/a", "within_seconds": 60}])),
+            sequence(json!([step("/a", 60), {"kind": "login", "within_seconds": 60}])),
         ] {
             assert!(load(vec![rule(bad.clone())]).is_err(), "{bad}");
         }
-        assert!(load(vec![rule(json!({"rule_type": "sequence"}))]).unwrap().is_empty());
+        assert!(load(vec![rule(json!({"rule_type": "velocity"}))]).unwrap().is_empty());
         assert!(load(vec![rule(json!({"enabled": false, "claim": ""}))]).unwrap().is_empty());
         assert_eq!(load(vec![rule(json!({}))]).unwrap().len(), 1);
+    }
+
+    fn step(path: &str, within: u64) -> Json {
+        json!({"kind": "request", "methods": ["POST"], "path": path, "statuses": [200, 302], "within_seconds": within})
+    }
+
+    fn sequence(steps: Json) -> Json {
+        json!({"rule_type": "sequence", "path": "/customers.php", "login_ids": [3], "steps": steps})
+    }
+
+    const NOW: u64 = 1_800_000_000_000;
+
+    fn caller(sessions: Vec<Session>) -> Caller {
+        Caller { sessions, now_ms: NOW, ip_subject: Some("addr".into()), ..Default::default() }
+    }
+
+    #[test]
+    fn identifiers_can_belong_to_the_logged_in_user() {
+        let over = json!({"path": "/invoice.php", "rule_type": "login_match", "claim": "", "login_ids": [3],
+            "object_refs": [{"source": "param", "name": "user"}]});
+        let logic = load(vec![rule(over.clone())]).unwrap();
+        let ask = |logic: &Logic, user: &str, caller: &Caller| {
+            // A token's claims play no part in a rule about the login.
+            let req = get(&format!("/invoice.php?user={user}"));
+            run_as(logic, &req, json!({"sub": "bob"}), caller).0.map(|(r, ..)| r)
+        };
+        let alice = || Session::for_test(3, NOW, Some("alice"));
+        assert_eq!(ask(&logic, "alice", &caller(vec![alice()])), None);
+        assert_eq!(ask(&logic, "bob", &caller(vec![alice()])), Some(Reason::Mismatch));
+        assert_eq!(ask(&logic, "Alice", &caller(vec![alice()])), Some(Reason::Mismatch));
+        // A login elsewhere, one without a name, and none at all.
+        let elsewhere = Session::for_test(4, NOW, Some("alice"));
+        assert_eq!(ask(&logic, "alice", &caller(vec![elsewhere])), Some(Reason::LoginRequired));
+        let nameless = Session::for_test(3, NOW, None);
+        assert_eq!(ask(&logic, "alice", &caller(vec![nameless])), Some(Reason::MissingClaim));
+        assert_eq!(ask(&logic, "alice", &caller(vec![])), Some(Reason::LoginRequired));
+        assert_eq!(ask(&logic, "", &caller(vec![])), None);
+        // Valkey does not answer: the rule decides.
+        let down = Caller { unknown: true, ..caller(vec![]) };
+        assert_eq!(ask(&logic, "alice", &down), None);
+        let mut strict = over.clone();
+        strict["on_unavailable"] = json!("deny");
+        let strict = load(vec![rule(strict)]).unwrap();
+        assert_eq!(ask(&strict, "alice", &down), Some(Reason::Unavailable));
+        let known = Caller { unknown: true, ..caller(vec![alice()]) };
+        assert_eq!(ask(&strict, "bob", &known), Some(Reason::Mismatch));
+        let mut lenient = over;
+        lenient["missing_claim"] = json!("ignore");
+        // Skipping lets visitors through, not a login that hides its name.
+        let lenient = load(vec![rule(lenient)]).unwrap();
+        assert_eq!(ask(&lenient, "alice", &caller(vec![])), None);
+        let nameless = Session::for_test(3, NOW, None);
+        assert_eq!(ask(&lenient, "alice", &caller(vec![nameless])), Some(Reason::MissingClaim));
+        assert_eq!(ask(&lenient, "bob", &caller(vec![alice()])), Some(Reason::Mismatch));
+    }
+
+    #[test]
+    fn a_recent_login_can_be_required() {
+        let logic = load(vec![rule(sequence(json!([{"kind": "login", "within_seconds": 900}])))]).unwrap();
+        let ask = |c: &Caller| run_as(&logic, &get("/customers.php"), json!({}), c).0.map(|(r, s, ..)| (r, s));
+        let login = |age: u64| caller(vec![Session::for_test(3, NOW - age * 1000, None)]);
+        assert_eq!(ask(&login(0)), None);
+        assert_eq!(ask(&login(900)), None);
+        assert_eq!(ask(&login(901)), Some((Reason::LoginExpired, "step:1".into())));
+        assert_eq!(ask(&caller(vec![])), Some((Reason::LoginRequired, "step:1".into())));
+        // Another agent's clock may be ahead of ours.
+        assert_eq!(ask(&caller(vec![Session::for_test(3, NOW + 2000, None)])), None);
+        assert_eq!(run_as(&logic, &get("/index.php"), json!({}), &caller(vec![])).0, None);
+    }
+
+    #[test]
+    fn steps_count_only_in_order_and_in_time() {
+        let steps = json!([{"kind": "login", "within_seconds": 600}, step("/otp.php", 300), step("/terms", 60)]);
+        let logic = load(vec![rule(sequence(steps))]).unwrap();
+        let ask = |c: &Caller| run_as(&logic, &get("/customers.php"), json!({}), c).0.map(|(r, s, o, _)| (r, s, o));
+        let take = |path: &str, c: &Caller| {
+            let proofs = run_as(&logic, &post(path, FORM, "a=1"), json!({}), c).1;
+            proofs.into_iter().map(|p| (p.step.mark.clone(), p.subject)).collect::<Vec<_>>()
+        };
+        let missing = |step: &str, path: &str| Some((Reason::StepMissing, step.to_string(), path.to_string()));
+
+        let mut me = Session::for_test(3, NOW - 500_000, None);
+        // The third step before the second proves nothing.
+        assert_eq!(take("/terms", &caller(vec![me.clone()])), []);
+        assert_eq!(ask(&caller(vec![me.clone()])), missing("step:2", "/otp.php"));
+        let [(otp, subject)] = &take("/otp.php", &caller(vec![me.clone()]))[..] else { panic!() };
+        assert_eq!(*subject, Subject::Session(me.rid.clone()));
+        // Nor does one taken without a login, or long after it.
+        assert_eq!(take("/otp.php", &caller(vec![])), []);
+        assert_eq!(take("/otp.php", &caller(vec![Session::for_test(3, NOW - 601_000, None)])), []);
+
+        // From here on the login may age: the second step vouches for it.
+        (me.at_ms, _) = (NOW - 700_000, me.marks.insert(otp.clone(), NOW - 200_000));
+        assert_eq!(ask(&caller(vec![me.clone()])), missing("step:3", "/terms"));
+        let [(terms, _)] = &take("/terms", &caller(vec![me.clone()]))[..] else { panic!() };
+        me.marks.insert(terms.clone(), NOW - 60_000);
+        assert_eq!(ask(&caller(vec![me.clone()])), None);
+        me.marks.insert(terms.clone(), NOW - 61_000);
+        assert_eq!(ask(&caller(vec![me.clone()])), missing("step:3", "/terms"));
+
+        // Edited steps do not inherit what was done before.
+        let edited = json!([{"kind": "login", "within_seconds": 600}, step("/otp2.php", 300), step("/terms", 60)]);
+        let edited = load(vec![rule(sequence(edited))]).unwrap();
+        me.at_ms = NOW;
+        let broken = run_as(&edited, &get("/customers.php"), json!({}), &caller(vec![me])).0.unwrap();
+        assert_eq!((broken.0, broken.2.as_str()), (Reason::StepMissing, "/otp2.php"));
+    }
+
+    #[test]
+    fn sequences_without_a_login_follow_the_token_or_the_address() {
+        let token = |claim: &str| {
+            let steps = json!([{"kind": "token", "claim": claim, "within_seconds": 60}]);
+            load(vec![rule(sequence(steps))]).unwrap()
+        };
+        let page = get("/customers.php");
+        let ask = |l: &Logic, claims: Json| run_as(l, &page, claims, &caller(vec![])).0.map(|(r, ..)| r);
+        let secs = NOW / 1000;
+        assert_eq!(ask(&token("auth_time"), json!({"auth_time": secs - 60})), None);
+        assert_eq!(ask(&token("auth_time"), json!({"auth_time": (secs - 60).to_string()})), None);
+        assert_eq!(ask(&token("auth_time"), json!({"auth_time": secs - 61, "iat": secs})), Some(Reason::LoginExpired));
+        assert_eq!(ask(&token("auth_time"), json!({"iat": secs})), Some(Reason::LoginRequired));
+        assert_eq!(ask(&token("iat"), json!({"iat": secs as f64 - 0.5})), None);
+
+        let logic = load(vec![rule(sequence(json!([step("/cart", 60)])))]).unwrap();
+        let mut c = caller(vec![]);
+        assert_eq!(ask(&logic, json!({})), Some(Reason::StepMissing));
+        let proof = run_as(&logic, &post("/cart", FORM, ""), json!({}), &c).1.pop().unwrap();
+        assert_eq!(proof.subject, Subject::Other("addr".into()));
+        c.ip.insert(proof.step.mark.clone(), NOW);
+        assert_eq!(run_as(&logic, &page, json!({}), &c).0, None);
+    }
+
+    #[test]
+    fn doubt_counts_against_a_step() {
+        let mut front = step("/index.php", 60);
+        front["conditions"] = json!([{"source": "param", "name": "page", "value": "otp"}]);
+        let logic = load(vec![rule(sequence(json!([front])))]).unwrap();
+        let took = |r: &Request| !run_as(&logic, r, json!({}), &caller(vec![])).1.is_empty();
+        assert!(took(&post("/index.php?page=otp", FORM, "code=1")));
+        // Which page the application showed cannot be told.
+        assert!(!took(&post("/index.php?page=otp", FORM, "page=home")));
+        assert!(!took(&post("/index.php", "text/plain", "page=otp")));
+        let mut cut = post("/index.php", FORM, "page=otp");
+        cut.body_truncated = true;
+        assert!(!took(&cut));
+        // Nor which method, or which path.
+        let mut faked = get("/index.php?page=otp");
+        faked.headers.insert("x-http-method-override".into(), vec!["POST".into()]);
+        assert!(!took(&faked));
+        assert!(!took(&post("/x%2F..%2Findex.php?page=otp", FORM, "")));
+    }
+
+    #[test]
+    fn logins_are_recognised_with_their_username() {
+        let logic = |over: Json| {
+            let mut cfg = json!({"id": 3, "name": "web", "enabled": true, "path": "/login.php",
+                "username_field": "user", "session_cookie": "PHPSESSID"});
+            cfg.as_object_mut().unwrap().extend(over.as_object().unwrap().clone());
+            Logic::load(&serde_json::from_value(json!({"logins": [cfg]})).unwrap())
+        };
+        let web = logic(json!({})).unwrap();
+        let attempt = |r: &Request| {
+            let plan = web.plan(r, Some(1), false).unwrap();
+            plan.attempts.into_iter().map(|(_, user)| user).next()
+        };
+        let form = |body: &str| attempt(&post("/login.php", FORM, body));
+        assert_eq!(form("user=+alice+&password=x"), Some(Some("alice".into())));
+        assert_eq!(attempt(&post("/login.php", "application/json", r#"{"user":"alice"}"#)), Some(Some("alice".into())));
+        assert_eq!(attempt(&get("/login.php")), None);
+        // Two names: the application takes one of them, we cannot say which.
+        assert_eq!(form("user=alice&user=bob"), Some(None));
+        assert_eq!(form("user=alice&user[]=bob"), Some(None));
+        assert_eq!(attempt(&post("/login.php?user=bob", FORM, "user=alice")), Some(None));
+        assert_eq!(form("password=x"), Some(None));
+        assert_eq!(form(&format!("user={}", "a".repeat(300))), Some(None));
+        // PHP's $_REQUEST may take the cookie instead: it can cast doubt on
+        // the name, but not supply it.
+        let with_cookie = |cookie: &str, body: &str| {
+            let mut r = post("/login.php", FORM, body);
+            r.headers.insert("cookie".into(), vec![cookie.into()]);
+            attempt(&r)
+        };
+        assert_eq!(with_cookie("user=bob", "user=alice"), Some(None));
+        assert_eq!(with_cookie("user[]=bob", "user=alice"), Some(None));
+        assert_eq!(with_cookie("user=alice; theme=dark", "user=alice"), Some(Some("alice".into())));
+        assert_eq!(with_cookie("user=bob", "email=alice&password=x"), Some(None));
+        let mut cut = post("/login.php", FORM, "user=alice");
+        cut.headers_truncated = true;
+        assert_eq!(attempt(&cut), Some(None));
+
+        assert!(logic(json!({"session_cookie": ""})).is_err());
+        assert!(logic(json!({"success_statuses": []})).is_err());
+        assert!(logic(json!({"success_location": "home.php"})).is_err());
+        assert!(logic(json!({"enabled": false})).unwrap().cookies().is_empty());
+        assert!(logic(json!({"listener_ids": [2]})).unwrap().plan(&post("/login.php", FORM, ""), Some(1), false).unwrap().attempts.is_empty());
     }
 
     #[test]

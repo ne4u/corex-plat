@@ -238,6 +238,7 @@ async fn route(
                     "shared_state": rt.shared.as_ref().map(|s| s.stats_json()),
                     "xnap": a.xnap_stats_json(),
                     "events": a.events.stats_json(),
+                    "logins": a.login_stats_json(),
                     "reloads": a.reload_stats_json(),
                     "response_taps": a.tap_stats_json(),
                     "bundle": {

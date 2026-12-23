@@ -172,6 +172,7 @@ export default function RateLimits() {
                 <LabelWithTooltip tooltip={t('pages:rateLimits.tooltips.rateKey')} className="label">{t('pages:rateLimits.modal.rateKey')}</LabelWithTooltip>
                 <select className="input" value={form.rate_key} onChange={e => setForm({ ...form, rate_key: e.target.value })}>
                   <option value="src">{t('pages:rateLimits.modal.rateKeySourceIp')}</option>
+                  <option value="login">{t('pages:rateLimits.modal.rateKeyLogin')}</option>
                   <option value="user_id">{t('pages:rateLimits.modal.rateKeyUserId')}</option>
                   <option value="principal">{t('pages:rateLimits.modal.rateKeyPrincipal')}</option>
                   <option value="header">{t('pages:rateLimits.modal.rateKeyHeader')}</option>

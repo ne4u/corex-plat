@@ -15,7 +15,8 @@ Sections map to today's artifacts:
     risk             ← risk scoring rules (port of risk_rules_data.lua)
     captcha          ← provider/settings
     transforms       ← resp_transform rules → agent response ops
-    business_logic   ← LogicRule rows (object-ownership checks)
+    business_logic   ← LogicRule rows (object-ownership and sequence checks) and
+                       the LogicLogin rows they rely on
     health_checks    ← backends with health_check_enabled
     geoip_dbs        ← MMDB paths from settings
 """
@@ -738,6 +739,7 @@ BUNDLE_SECRET_KEYS = frozenset(
         "sentinel_password",
         "token",
         "signing_key",
+        "hash_key",
         "jwt_secret",
         "api_key",
         "cti_api_key",

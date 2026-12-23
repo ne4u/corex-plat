@@ -1655,6 +1655,7 @@
         "windowSeconds": "윈도우 (초)",
         "rateKey": "레이트 키",
         "rateKeySrc": "소스 IP",
+        "rateKeyLogin": "로그인한 사용자 (비즈니스 로직)",
         "rateKeyUserId": "사용자 ID",
         "rateKeyHeader": "헤더",
         "rateKeyPath": "경로",
@@ -1833,7 +1834,7 @@
       "rateBasedRule": "이 규칙 내에서 요청 레이트 제한을 활성화합니다.",
       "rateEvents": "레이트 윈도우 내에서 허용되는 요청 수입니다.",
       "rateWindowSeconds": "레이트 제한 시간 윈도우입니다.",
-      "rateKey": "요청을 계산하는 차원: 소스 IP, 사용자 ID, 헤더, 경로 또는 ASN (MaxMind ASN 데이터베이스 필요).",
+      "rateKey": "요청을 계산하는 차원: 소스 IP, 사용자 ID, 헤더, 경로 또는 ASN (MaxMind ASN 데이터베이스 필요). ‘로그인한 사용자’는 비즈니스 로직에 로그인이 있어야 합니다. 로그인하지 않은 경우 소스 IP로 계산합니다.",
       "rateHeader": "레이트 키가 header/user_id로 설정된 경우 사용자 ID 또는 API 키를 포함하는 헤더입니다.",
       "rateAction": "레이트 제한을 초과했을 때 수행되는 작업입니다.",
       "rateDurationSeconds": "클라이언트를 차단하는 기간; 0은 차단 없음을 의미합니다.",
@@ -2122,6 +2123,7 @@
       "suppressRequestLog": "요청 로그 억제",
       "rateKey": "레이트 키",
       "rateKeySourceIp": "소스 IP",
+      "rateKeyLogin": "로그인한 사용자 (비즈니스 로직)",
       "rateKeyUserId": "사용자 ID",
       "rateKeyPrincipal": "에이전트 주체(검증됨)",
       "rateKeyHeader": "헤더",
@@ -2166,7 +2168,7 @@
       "wafBlockDuration": "임계값 초과 후 클라이언트가 차단되는 기간입니다.",
       "matchStatusCode": "카운터를 증가시키는 백엔드 상태 코드, 예: `404`.",
       "blockStatusCode": "제한에 도달했을 때 클라이언트에게 반환되는 상태 코드입니다.",
-      "rateKey": "요청을 계산하는 차원: 소스 IP, 사용자 ID, 헤더, 경로 또는 ASN (MaxMind ASN 데이터베이스 필요). 기본, 고급 및 WAF 트리거 유형만 비소스 키를 지원합니다; 응답 코드는 항상 소스 IP로 계산합니다.",
+      "rateKey": "요청을 계산하는 차원: 소스 IP, 사용자 ID, 헤더, 경로 또는 ASN (MaxMind ASN 데이터베이스 필요). 기본, 고급 및 WAF 트리거 유형만 비소스 키를 지원합니다; 응답 코드는 항상 소스 IP로 계산합니다. ‘로그인한 사용자’는 비즈니스 로직에 로그인이 있어야 합니다. 로그인하지 않은 경우 소스 IP로 계산합니다.",
       "rateHeader": "레이트 키가 header/user_id로 설정된 경우 사용자 ID 또는 API 키를 포함하는 헤더입니다.",
       "consistency": "멀티 에이전트 HA 모드에서 strict 규칙은 하나의 공유 Valkey 카운터를 사용합니다. local 규칙은 의도적으로 에이전트별 독립 카운터를 유지합니다. trip 후 차단은 HA 모드에서도 계속 복제됩니다.",
       "algorithm": "슬라이딩 윈도우는 정확한 trailing-window 의미를 유지합니다. GCRA는 더 나은 확장성을 위해 키당 하나의 값만 저장하지만 leaky-bucket 방식의 레이트 의미를 사용합니다."
@@ -2534,7 +2536,7 @@
   },
   "businessLogic": {
     "title": "비즈니스 로직",
-    "description": "로그인한 사용자가 다른 사람의 레코드를 여는 것을 막습니다. 규칙은 요청에 있는 ID(URL, 폼 필드, JSON 본문 또는 쿠키)를 사용자의 검증된 JWT 클레임과 비교합니다. API와 PHP 같은 기존 방식의 웹 앱 모두에서 작동합니다. 새 규칙은 다른 동작을 선택할 때까지 기록만 합니다.",
+    "description": "로그인한 사용자가 다른 사람의 레코드를 여는 것을 막고, 민감한 페이지 전에 최근 로그인 같은 단계를 요구합니다. 규칙은 API와 PHP 같은 기존 방식의 웹 앱 모두에서 작동합니다. 새 규칙은 다른 동작을 선택할 때까지 기록만 합니다.",
     "addRule": "규칙 추가",
     "toggleLabel": "{{name}} 활성화",
     "confirmDelete": "{{name}} 규칙을 삭제하시겠습니까?",
@@ -2544,9 +2546,60 @@
       "enabled": "사용",
       "name": "이름",
       "request": "요청",
-      "check": "일치해야 하는 값",
+      "check": "조건",
       "action": "동작",
       "hits": "탐지(24시간)"
+    },
+    "usernameAt": "{{logins}}의 사용자 이름",
+    "types": {
+      "claim_match": "ID가 JWT 클레임과 일치해야 함",
+      "login_match": "ID가 로그인한 사용자 이름과 일치해야 함",
+      "sequence": "단계를 먼저 거쳐야 함"
+    },
+    "units": {
+      "label": "단위",
+      "seconds": "초",
+      "minutes": "분",
+      "hours": "시간",
+      "days": "일"
+    },
+    "steps": {
+      "title": "단계(순서대로)",
+      "hint": "위 경로가 보호되는 페이지입니다. 이 단계를 이 순서대로 거친 뒤에만 열립니다. 첫 단계가 요청이면 coreX는 사용자 대신 클라이언트 IP 주소를 기준으로 추적합니다.",
+      "add": "단계 추가",
+      "number": "단계 {{number}}",
+      "kind": "유형",
+      "login": "로그인",
+      "token": "토큰 경과 시간",
+      "request": "요청",
+      "claim": "시간 클레임",
+      "claimHint": "auth_time은 사용자가 ID 공급자에서 로그인한 시각입니다. iat는 토큰이 발급된 시각이므로 갱신할 때마다 새로워집니다.",
+      "statuses": "성공한 요청의 상태 코드",
+      "within": "다음 단계까지의 시간",
+      "withinLast": "보호되는 페이지까지의 시간"
+    },
+    "logins": {
+      "title": "로그인",
+      "description": "앱 자체의 로그인 폼입니다. coreX는 이를 관찰해 세션 쿠키가 어느 사용자의 것인지 파악하므로, 토큰이 없는 앱에서도 규칙과 속도 제한을 사용자별로 적용할 수 있습니다.",
+      "add": "로그인 추가",
+      "confirmDelete": "로그인 {{name}}을(를) 삭제할까요?",
+      "sessionCookie": "세션 쿠키",
+      "sessionCookieHint": "세션을 담는 쿠키입니다. 예: PHPSESSID",
+      "lastSeen": "마지막 로그인 성공",
+      "pathHint": "로그인 폼이 전송되는 주소(쿼리 문자열 제외)입니다.",
+      "usernameField": "사용자 이름 필드",
+      "usernameHint": "로그인 폼의 필드 이름입니다. 예: email. 지정하지 않으면 세션이 로그인된 것은 알 수 있지만 누구인지는 알 수 없습니다.",
+      "statuses": "로그인 성공 시 상태 코드",
+      "location": "로그인 성공 후 리디렉션",
+      "locationHint": "선택 사항인 경로입니다. 예: /account.php. 로그인 실패 시 로그인 페이지가 아닌 다른 페이지로 리디렉션되는 경우에만 필요합니다.",
+      "remember": "로그인 기억 기간",
+      "rememberHint": "규칙이 마지막으로 확인한 요청부터 계산합니다. 앱이 로그인 상태를 유지하는 시간 이상으로 설정하세요. ‘로그인 유지’ 쿠키로 돌아온 사용자는 폼을 거치지 않으므로 로그인하지 않은 것으로 처리됩니다.",
+      "seen": {
+        "never": "아직 확인된 로그인 없음",
+        "login_failed": "로그인 시도가 있었지만 성공으로 판정된 것이 없습니다. 상태 코드와 리디렉션을 확인하세요.",
+        "login_no_user": "로그인에 성공했지만 사용자 이름 필드가 없거나 값이 둘 이상이었습니다.",
+        "login_no_session": "로그인에 성공했지만 세션 쿠키를 찾지 못했습니다."
+      }
     },
     "sources": {
       "param": "쿼리, 폼 또는 쿠키 필드",
@@ -2563,11 +2616,17 @@
     "reasons": {
       "mismatch": "이 사용자의 것이 아님",
       "missing_claim": "검증된 클레임 없음",
-      "unreadable": "요청을 읽을 수 없음"
+      "unreadable": "요청을 읽을 수 없음",
+      "login_required": "로그인하지 않음",
+      "login_expired": "로그인한 지 너무 오래됨",
+      "step_missing": "단계가 없거나 너무 오래됨",
+      "unavailable": "로그인 또는 단계를 조회할 수 없음",
+      "banned": "차단된 사용자"
     },
     "warnings": {
       "no_verified_claims": "API Armor가 다음 리스너의 일부 또는 모든 트래픽에서 JWT를 검증하지 않습니다: {{items}}. 해당 요청에는 비교할 클레임이 없으므로 규칙에 따라 위반으로 처리되거나 건너뜁니다.",
-      "capture_off": "예외 조건이 수집되지 않는 데이터를 사용하므로 적용되지 않습니다: {{items}}"
+      "capture_off": "예외 조건이 수집되지 않는 데이터를 사용하므로 적용되지 않습니다: {{items}}",
+      "login_not_seen": "다음 로그인에서 완전한 로그인이 아직 확인되지 않았습니다: {{items}}. 확인될 때까지 이 규칙은 모든 사용자를 로그인하지 않은 것으로 처리합니다."
     },
     "events": {
       "title": "최근 탐지",
@@ -2596,24 +2655,36 @@
       "value": "값",
       "objects": "확인할 ID",
       "addObject": "ID 추가",
-      "objectsHint": "요청에서 찾은 모든 ID가 클레임과 일치해야 합니다. ID가 하나도 없는 요청은 확인하지 않습니다.",
+      "objectsHint": "요청에서 찾은 모든 ID가 일치해야 합니다. ID가 하나도 없는 요청은 확인하지 않습니다.",
       "claim": "JWT 클레임",
       "claimHint": "예: sub, user_id 또는 org.id",
       "missingClaim": "검증된 클레임이 없을 때",
       "missingViolation": "위반으로 처리",
       "missingIgnore": "확인 건너뛰기",
-      "missingClaimHint": "건너뛰면 토큰이 없는 요청이 통과하므로 앱 자체가 로그인을 요구하는 곳에서만 선택하세요.",
+      "missingClaimHint": "건너뛰면 토큰이나 세션 쿠키를 뺀 요청이 통과하므로, 앱 자체가 로그인을 요구하는 경우에만 선택하세요.",
       "allowedValues": "항상 허용되는 값(한 줄에 하나)",
       "allowedValuesHint": "앱이 현재 사용자를 가리킬 때 쓰는 별칭(예: me, self)입니다.",
       "exempt": "예외 요청",
       "exemptHint": "보안 규칙과 같은 표현식입니다. 지원 담당자나 내부 네트워크에 사용하세요.",
       "ignoreCase": "비교할 때 대소문자 무시",
+      "ignoreCaseHint": "많은 앱이 로그인할 때 대소문자를 구분하지 않습니다. 이 옵션을 끄면 로그인할 때 Alice라고 입력한 사용자는 alice의 기록에 접근할 수 없습니다. 앱이 둘을 서로 다른 사용자로 취급하면 꺼 두세요.",
       "actionHint": "레코드를 보호하는 것은 차단뿐입니다. 챌린지는 CAPTCHA 페이지를 표시하며, CAPTCHA를 해결한 사람은 다른 사람의 레코드에도 접근할 수 있습니다.",
       "status": "상태 코드",
       "listeners": "리스너",
       "backends": "백엔드",
       "scopeHint": "선택 없음 = 모두",
-      "enabled": "활성화"
+      "enabled": "활성화",
+      "type": "규칙 유형",
+      "loginsHint": "선택한 로그인 중 하나라도 해당되면 됩니다.",
+      "noLogins": "먼저 이 페이지의 ‘로그인’에서 로그인을 추가하세요.",
+      "missingLogin": "사용자가 로그인하지 않았을 때",
+      "unavailable": "Valkey가 응답하지 않을 때",
+      "unavailableHint": "이 coreX 노드가 직접 확인하지 않은 로그인과 단계에만 적용됩니다.",
+      "unavailableAllow": "요청 통과",
+      "ban": "사용자 차단 기간",
+      "banHint": "선택 사항입니다. 규칙의 리스너와 백엔드가 제공하는 모든 것에 대한 접근을 막습니다.",
+      "rolloutHint": "구성을 적용하기 전에 시작된 세션은 로그인하지 않은 것으로 처리됩니다. 앱이 로그인 상태를 유지하는 시간 동안 규칙을 기록으로 두었다가 차단으로 바꾸세요.",
+      "statusesHint": "쉼표로 구분합니다. coreX는 HEAD 요청에 대한 응답, 상태 코드가 204 또는 304인 응답, 1MB를 넘는 응답을 볼 수 없습니다."
     }
   },
   "captcha": {
