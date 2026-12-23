@@ -37,7 +37,8 @@ impl Agent {
     }
 
     /// `written` replaces the bundle as soon as the agent has read the first
-    /// one: it logs that before it compiles the rules.
+    /// one: it logs that before it compiles the rules. Both have the same
+    /// mtime, as files can that are written right after each other.
     fn start(name: &str, first: Option<&str>, written: Option<&str>) -> Self {
         let mut agent = Self::spawn(name, |bundle| {
             if let Some(text) = first {
@@ -47,6 +48,10 @@ impl Agent {
         let next = agent.dir.join("next");
         if let Some(text) = written {
             std::fs::write(&next, text).unwrap();
+            if let Ok(first) = std::fs::metadata(agent.dir.join("bundle.json")) {
+                let file = std::fs::File::options().write(true).open(&next).unwrap();
+                file.set_modified(first.modified().unwrap()).unwrap();
+            }
         }
         let mut log = BufReader::new(agent.child.stdout.take().unwrap()).lines();
         log.find(|line| line.as_ref().unwrap().contains("bundle"));

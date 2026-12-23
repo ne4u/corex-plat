@@ -231,6 +231,8 @@ pub struct PolicyAgent {
     /// mtime watcher skip a full CRS rebuild when Apply wrote identical
     /// content (or when HUP races the watcher after the same write).
     bundle_hash: Mutex<Option<[u8; 32]>>,
+    /// Held during [`PolicyAgent::reload_from_path`].
+    reloading: Mutex<()>,
     reload_stats: ReloadStats,
     /// Async response taps streamed through `body_sink`.
     pub(crate) taps: Arc<crate::modules::tap::TapCounters>,
@@ -457,6 +459,7 @@ impl PolicyAgent {
         let agent = Self {
             bundle: ArcSwap::from(rt),
             bundle_hash: Mutex::new(None),
+            reloading: Mutex::new(()),
             reload_stats: ReloadStats::default(),
             taps: Arc::default(),
             events: EventLog::open(events_path),
@@ -698,7 +701,12 @@ impl PolicyAgent {
     /// A failure keeps the running bundle, counts in `reloads.errors` and
     /// remembers the bytes: the same broken bundle is not compiled again
     /// on every SIGHUP / mtime tick ([`ReloadOutcome::KnownBad`]).
+    ///
+    /// One at a time: SIGHUP and the watcher often come together. Both would
+    /// load the same bundle, or the one that read an older file finish last.
     pub fn reload_from_path(&self, path: &Path) -> anyhow::Result<ReloadOutcome> {
+        // A reload that panicked must not prevent the next ones.
+        let _reloading = self.reloading.lock().unwrap_or_else(|e| e.into_inner());
         let bytes = match std::fs::read(path) {
             Ok(b) => b,
             Err(e) => {
@@ -2803,6 +2811,27 @@ mod tests {
         std::fs::remove_dir(&path).unwrap();
         assert_eq!(stats["running_sha256"], json!(null));
         assert_eq!(stats["errors"], 1);
+    }
+
+    #[tokio::test]
+    async fn reloads_at_the_same_time_load_a_bundle_once() {
+        let path = std::env::temp_dir().join(format!("cxpa-reloads-{}.json", std::process::id()));
+        let agent = PolicyAgent::new(PolicyBundle::default(), None).unwrap();
+        for version in 1..=50 {
+            std::fs::write(&path, format!(r#"{{"version":{version}}}"#)).unwrap();
+            let start = std::sync::Barrier::new(4);
+            let reload = || {
+                start.wait();
+                agent.reload_from_path(&path).unwrap()
+            };
+            let outcomes: Vec<_> = std::thread::scope(|s| {
+                let threads: Vec<_> = (0..4).map(|_| s.spawn(reload)).collect();
+                threads.into_iter().map(|t| t.join().unwrap()).collect()
+            });
+            let loaded = outcomes.iter().filter(|o| **o != ReloadOutcome::Unchanged);
+            assert_eq!(loaded.count(), 1, "{outcomes:?}");
+        }
+        std::fs::remove_file(&path).unwrap();
     }
 
     fn rate_limited_agent(action: &str) -> Arc<PolicyAgent> {

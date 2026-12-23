@@ -11,6 +11,7 @@
 //! the event log after rotation without rebuilding CRS engines.
 
 use std::env;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::exit;
 use std::sync::Arc;
@@ -90,10 +91,15 @@ async fn main() -> anyhow::Result<()> {
     // An absent bundle is not fatal at bootstrap — the control plane may
     // not have applied yet (same as coraza-spoa-init today). Start empty
     // and SIGHUP in the first real bundle.
-    // The mtime is from before it is read, so that the watcher below also
-    // sees a bundle that is written while this one compiles.
-    let mtime = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
-    let mut last = mtime(Path::new(&config_path));
+    // The state of the file is from before it is read, so that the watcher
+    // below also sees a bundle that is written while this one compiles. Files
+    // that are written right after each other can have the same mtime, but a
+    // file that replaces another one has its own inode.
+    let file_state = |p: &Path| {
+        let meta = std::fs::metadata(p).ok()?;
+        Some((meta.modified().ok()?, meta.ino()))
+    };
+    let mut last = file_state(Path::new(&config_path));
     let agent = PolicyAgent::from_path(Path::new(&config_path), events_path.as_deref())?;
     let agent = Arc::new(agent);
 
@@ -107,7 +113,7 @@ async fn main() -> anyhow::Result<()> {
             let mut tick = tokio::time::interval(std::time::Duration::from_secs(2));
             loop {
                 tick.tick().await;
-                let now = mtime(&path);
+                let now = file_state(&path);
                 if now == last {
                     continue;
                 }
