@@ -33,9 +33,9 @@ def test_waf_challenge_rule_emits_full_routing(db):
     cfg = angie.generate_config(db)
 
     # upstreams — api always, cap service because provider defaults to cap
-    assert "upstream cap_api_proxy" in cfg
+    assert "upstream 0cx_cap_api_proxy" in cfg
     assert "server  api:8000;" in cfg
-    assert "upstream cap_service_proxy" in cfg
+    assert "upstream 0cx_cap_service_proxy" in cfg
     assert "server  cap:3000;" in cfg
 
     # exact-match locations → rewritten api endpoints
@@ -43,12 +43,12 @@ def test_waf_challenge_rule_emits_full_routing(db):
     assert "rewrite  ^  /api/v1/waf/captcha  break;" in cfg
     assert "location = /_cap/verify" in cfg
     assert "rewrite  ^  /api/v1/waf/verify-captcha  break;" in cfg
-    assert "proxy_pass  https://cap_api_proxy;" in cfg
+    assert "proxy_pass  https://0cx_cap_api_proxy;" in cfg
     assert "proxy_ssl_verify  off;" in cfg
 
     # service prefix strip — trailing-slash proxy_pass swaps the prefix
     assert "location ^~ /_cap/" in cfg
-    assert "proxy_pass  http://cap_service_proxy/;" in cfg
+    assert "proxy_pass  http://0cx_cap_service_proxy/;" in cfg
 
     # security bypass + forwarding headers
     assert "xngin_enable  off;" in cfg
@@ -73,7 +73,7 @@ def test_non_cap_provider_skips_service_proxy(db):
     cfg = angie.generate_config(db)
 
     assert "location = /_cap/challenge" in cfg
-    assert "upstream cap_api_proxy" in cfg
+    assert "upstream 0cx_cap_api_proxy" in cfg
     assert "cap_service_proxy" not in cfg
     assert "location ^~ /_cap/" not in cfg
 
@@ -90,7 +90,7 @@ def test_force_https_ssl_listener_still_gets_locations(db):
     make_waf_rule(db, listener_id=listener.id, action="challenge")
     cfg = angie.generate_config(db)
     assert "location = /_cap/challenge" in cfg
-    assert "upstream cap_api_proxy" in cfg
+    assert "upstream 0cx_cap_api_proxy" in cfg
 
 
 def test_plain_only_force_https_listener_emits_nothing(db):
@@ -101,7 +101,7 @@ def test_plain_only_force_https_listener_emits_nothing(db):
     make_waf_rule(db, listener_id=listener.id, action="challenge")
     cfg = angie.generate_config(db)
     assert "location = /_cap/challenge" not in cfg
-    assert "upstream cap_api_proxy" not in cfg
+    assert "upstream 0cx_cap_api_proxy" not in cfg
 
 
 def test_locations_scoped_to_challenge_listener_only(db):
@@ -121,7 +121,7 @@ def test_security_rule_challenge_emits_routing(db):
     make_security_rule(db, action="challenge", listener_ids=[listener.id])
     cfg = angie.generate_config(db)
     assert "location = /_cap/challenge" in cfg
-    assert "upstream cap_api_proxy" in cfg
+    assert "upstream 0cx_cap_api_proxy" in cfg
 
 
 def test_rate_limit_challenge_emits_routing(db):
@@ -129,7 +129,7 @@ def test_rate_limit_challenge_emits_routing(db):
     make_rate_limit(db, listener_id=listener.id, action="challenge")
     cfg = angie.generate_config(db)
     assert "location = /_cap/challenge" in cfg
-    assert "upstream cap_api_proxy" in cfg
+    assert "upstream 0cx_cap_api_proxy" in cfg
 
 
 def test_waf_rate_action_challenge_emits_routing(db):

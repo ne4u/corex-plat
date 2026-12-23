@@ -115,6 +115,15 @@ def _safe_name(name: str) -> str:
     return out
 
 
+# Names of the built-in http{} upstreams. Angie refuses the whole config when
+# two upstreams share a name (compared case-insensitively). `_safe_name` never
+# returns a name that starts with a digit, so no user backend can take these.
+_MCP_GATEWAY_UPSTREAM = "0cx_mcp_gateway"
+_MCP_REPLICAS_UPSTREAM_PREFIX = "0cx_mcp_up_"
+_CAP_API_UPSTREAM = "0cx_cap_api_proxy"
+_CAP_SERVICE_UPSTREAM = "0cx_cap_service_proxy"
+
+
 def _read_file(path: str) -> str:
     try:
         return Path(path).read_text()
@@ -745,7 +754,8 @@ def generate_mcp_upstreams(db: Session) -> str:
         for e, _ in endpoints:
             left_out = "" if e.scheme == scheme else "# left out, http URL in an https pool: "
             up_lines.append(f"{left_out}server {e.host}:{e.port};")
-        out.append(_block(f"upstream mcp_up_{ns}", "\n".join(up_lines)))
+        upstream = f"{_MCP_REPLICAS_UPSTREAM_PREFIX}{ns}"
+        out.append(_block(f"upstream {upstream}", "\n".join(up_lines)))
         verify = ""
         if any(v for _, v in https_endpoints):
             verify = "\n".join([
@@ -756,14 +766,17 @@ def generate_mcp_upstreams(db: Session) -> str:
                 "proxy_ssl_verify_depth  4;",
                 f"proxy_ssl_trusted_certificate  {_nginx_string(settings.MCP_UPSTREAM_CA_FILE)};",
             ])
+        # Without this line Host is the upstream's name. Replicas may
+        # allow-list the one they have always received, so keep sending it.
+        host = f"proxy_set_header  Host  mcp_up_{ns};\n"
         locations += [
             _block(f"location = /mcp-up/{server.namespace}",
                    "rewrite  ^  /  break;\n"
-                   f"proxy_pass  {scheme}://mcp_up_{ns};\n" + verify),
+                   f"proxy_pass  {scheme}://{upstream};\n" + host + verify),
             _block(f"location /mcp-up/{server.namespace}/",
                    f"rewrite  ^/mcp-up/{re.escape(server.namespace)}(/.*)$  $1  break;\n"
-                   f"proxy_pass  {scheme}://mcp_up_{ns};\n"
-                   "proxy_read_timeout  300s;\n" + verify),
+                   f"proxy_pass  {scheme}://{upstream};\n"
+                   "proxy_read_timeout  300s;\n" + host + verify),
         ]
 
     listener = _block(
@@ -794,9 +807,9 @@ def generate_mcp_gateway_upstream(db: Session) -> str:
     if not _mcp_gateway_enabled(db):
         return ""
     return _block(
-        "upstream mcp_gateway",
+        f"upstream {_MCP_GATEWAY_UPSTREAM}",
         f"server  {settings.MCP_GATEWAY_RS_INTERNAL_HOST}:{settings.MCP_GATEWAY_RS_INTERNAL_PORT};\n"
-        "zone  mcp_gateway 1m;\n"
+        f"zone  {_MCP_GATEWAY_UPSTREAM} 1m;\n"
         "keepalive  32;",
     )
 
@@ -809,7 +822,7 @@ def _mcp_gateway_proxy_body(ctx: _GenCtx) -> str:
     protected-resource metadata (it builds the resource URL from them).
     """
     return "\n".join([
-        "proxy_pass  http://mcp_gateway;",
+        f"proxy_pass  http://{_MCP_GATEWAY_UPSTREAM};",
         "proxy_http_version  1.1;",
         'proxy_set_header  Connection  "";',
         "proxy_set_header  Host  $host;",
@@ -3364,7 +3377,7 @@ def _captcha_api_proxy_body(db: Session, target_path: str) -> str:
     lines = [
         "xngin_enable  off;",
         f"rewrite  ^  {target_path}  break;",
-        "proxy_pass  https://cap_api_proxy;",
+        f"proxy_pass  https://{_CAP_API_UPSTREAM};",
         "proxy_ssl_verify  off;",
         "proxy_http_version  1.1;",
         'proxy_set_header  Connection  "";',
@@ -3405,7 +3418,7 @@ def _emit_captcha_locations(listener: Listener, db: Session) -> list[str]:
                 "xngin_enable  off;",
                 # trailing-slash proxy_pass swaps the location prefix for
                 # `/` — `set-path %[path,regsub(^{cap_path},)]` parity.
-                f"proxy_pass  {scheme}://cap_service_proxy/;",
+                f"proxy_pass  {scheme}://{_CAP_SERVICE_UPSTREAM}/;",
                 "proxy_ssl_verify  off;",
                 "proxy_http_version  1.1;",
                 'proxy_set_header  Connection  "";',
@@ -3425,16 +3438,16 @@ def generate_captcha_upstreams(db: Session) -> str:
     api_host = _safe_token(str(settings.CAPTCHA_API_BACKEND_HOST or "api"))
     api_port = int(settings.CAPTCHA_API_BACKEND_PORT or 8000)
     parts = [_block(
-        "upstream cap_api_proxy",
+        f"upstream {_CAP_API_UPSTREAM}",
         f"server  {api_host}:{api_port};\n"
-        "zone  cap_api_proxy 1m;\n"
+        f"zone  {_CAP_API_UPSTREAM} 1m;\n"
         "keepalive  8;")]
     if _needs_cap_service(db):
         hostport, _ = _captcha_service_hostport()
         parts.append(_block(
-            "upstream cap_service_proxy",
+            f"upstream {_CAP_SERVICE_UPSTREAM}",
             f"server  {hostport};\n"
-            "zone  cap_service_proxy 1m;\n"
+            f"zone  {_CAP_SERVICE_UPSTREAM} 1m;\n"
             "keepalive  8;"))
     return "\n\n".join(parts)
 

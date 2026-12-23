@@ -563,9 +563,6 @@ def _named(name, protocol="http"):
     ("web", "xngin_peer_marks", "tcp", "reserved by Angie"),
     ("web", "angie_http_server_status_zone_http_in", "http", "reserved by Angie"),
     ("web", "angie_stream_status_zone_db", "http", "reserved by Angie"),
-    ("web", "MCP_Gateway", "http", "reserved by coreX"),
-    ("web", "cap api proxy", "tcp", "reserved by coreX"),
-    ("web", "Mcp_up_files", "http", "reserved by coreX"),
 ])
 def test_backend_name_angie_would_refuse(client, db, existing, new, protocol, message):
     """Rejected on create and on rename. Terraform and the MCP tools use these endpoints."""
@@ -583,8 +580,11 @@ def test_backend_name_angie_would_refuse(client, db, existing, new, protocol, me
     assert names == {existing, "other"}
 
 
-@pytest.mark.parametrize("name", ["SSL", "policy_verdicts", "cache_x", "xngin_bans", "x_sticky"])
-def test_former_zone_names_are_free(client, db, name):
+@pytest.mark.parametrize("name", [
+    "SSL", "policy_verdicts", "cache_x", "xngin_bans", "x_sticky",
+    "mcp_gateway", "cap_api_proxy", "cap_service_proxy", "mcp_up_files",
+])
+def test_former_builtin_names_are_free(client, db, name):
     assert client.post("/api/v1/backends", json=_named(name)).status_code == 200
 
 
