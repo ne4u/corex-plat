@@ -370,12 +370,12 @@ impl PolicyAgent {
                 if missing {
                     info!("no policy bundle at {} yet; starting empty", path.display());
                 } else {
+                    *agent.reload_stats.bad_hash.lock().unwrap() = hash;
+                    let e = agent.reload_failed(e);
                     error!(
-                        "policy bundle {} failed to load; starting without rules: {e:#}",
+                        "policy bundle {} failed to load; starting without rules: {e}",
                         path.display()
                     );
-                    *agent.reload_stats.bad_hash.lock().unwrap() = hash;
-                    agent.reload_failed(&e);
                 }
                 Ok(agent)
             }
@@ -702,9 +702,7 @@ impl PolicyAgent {
         let bytes = match std::fs::read(path) {
             Ok(b) => b,
             Err(e) => {
-                let e = anyhow::Error::from(e);
-                self.reload_failed(&e);
-                return Err(e);
+                return Err(self.reload_failed(e.into()));
             }
         };
         let hash: [u8; 32] = Sha256::digest(&bytes).into();
@@ -730,20 +728,22 @@ impl PolicyAgent {
             }
             Err(e) => {
                 *st.bad_hash.lock().unwrap() = Some(hash);
-                self.reload_failed(&e);
-                Err(e)
+                Err(self.reload_failed(e))
             }
         }
     }
 
-    fn reload_failed(&self, e: &anyhow::Error) {
+    /// Returns the error as it may be shown and logged.
+    fn reload_failed(&self, e: anyhow::Error) -> anyhow::Error {
         let st = &self.reload_stats;
         st.errors.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
         let msg = format!("{e:#}").replace(['\n', '\r'], " ");
-        *st.last_error.lock().unwrap() = Some((now, msg));
+        let msg = corex_identity::util::without_strings(&msg);
+        *st.last_error.lock().unwrap() = Some((now, msg.clone()));
+        anyhow::Error::msg(msg)
     }
 
     /// `/debug/stats` `reloads`: the control plane reads `errors` /
@@ -2772,15 +2772,14 @@ mod tests {
         let again = agent.reload_from_path(&path).unwrap();
         assert_eq!(again, ReloadOutcome::Unchanged);
 
-        let broken = r#"{"version":"x"}"#;
+        let broken = r#"{"version":"s3cret \" s3cret"}"#;
         let (agent, stats) = start(Some(broken));
         assert_eq!(stats["running_sha256"], json!(null));
         assert_eq!(stats["pending_bad_sha256"], sha(broken));
         assert_eq!(stats["errors"], 1);
-        assert!(stats["last_error"]
-            .as_str()
-            .unwrap()
-            .contains("invalid type"));
+        let error = stats["last_error"].as_str().unwrap();
+        assert!(error.contains("invalid type: string"), "{error}");
+        assert!(!error.contains("s3cret"), "{error}");
         let again = agent.reload_from_path(&path).unwrap();
         assert_eq!(again, ReloadOutcome::KnownBad);
         std::fs::write(&path, two).unwrap();
@@ -2789,6 +2788,13 @@ mod tests {
         let stats = agent.reload_stats_json();
         assert_eq!(stats["running_sha256"], sha(two));
         assert_eq!(stats["pending_bad_sha256"], json!(null));
+
+        // The error of a reload goes to the log.
+        std::fs::write(&path, r#"{"rate_limits":"s3cret"}"#).unwrap();
+        let error = agent.reload_from_path(&path).unwrap_err().to_string();
+        assert!(error.contains("expected a sequence"), "{error}");
+        let shown = agent.reload_stats_json()["last_error"].to_string();
+        assert!(!error.contains("s3cret") && !shown.contains("s3cret"), "{error} {shown}");
 
         // There, but not readable as a file.
         std::fs::remove_file(&path).unwrap();

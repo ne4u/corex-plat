@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use corex_identity::util::without_strings;
 use parking_lot::RwLock;
 use sha2::{Digest, Sha256};
 
@@ -51,28 +52,6 @@ pub fn sha256(raw: &[u8]) -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
-}
-
-/// serde quotes a string that it found in the wrong place. The bundle holds
-/// credentials, so leave such strings out, and limit the length.
-fn without_strings(error: &str) -> String {
-    const START: &str = "string \"";
-    let mut out = String::new();
-    let mut rest = error;
-    while let Some(at) = rest.find(START) {
-        let (before, quoted) = rest.split_at(at + START.len());
-        out.push_str(before);
-        out.push_str("…\"");
-        let mut escaped = false;
-        let end = quoted.find(|c| {
-            let closing = c == '"' && !escaped;
-            escaped = c == '\\' && !escaped;
-            closing
-        });
-        rest = end.map_or("", |end| &quoted[end + 1..]);
-    }
-    out.push_str(rest);
-    out.chars().take(1000).collect()
 }
 
 #[cfg(test)]
@@ -195,24 +174,5 @@ mod tests {
         let error = state.reloads.snapshot().last_error.unwrap();
         assert!(!error.contains("s3cret"), "{error}");
         assert!(error.contains("expected a sequence"), "{error}");
-    }
-
-    #[test]
-    fn strings_are_left_out() {
-        for (error, shown) in [
-            ("plain", "plain"),
-            (
-                r#"type: string "a", expected u32"#,
-                r#"type: string "…", expected u32"#,
-            ),
-            (
-                r#"string "a\\", x string "b\"c" y"#,
-                r#"string "…", x string "…" y"#,
-            ),
-            (r#"string "never closed"#, r#"string "…""#),
-        ] {
-            assert_eq!(without_strings(error), shown);
-        }
-        assert_eq!(without_strings(&"é".repeat(2000)).chars().count(), 1000);
     }
 }
