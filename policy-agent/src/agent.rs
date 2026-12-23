@@ -91,6 +91,7 @@ use crate::modules::bans::BanTables;
 use crate::modules::crowdsec::CrowdsecEngine;
 use crate::modules::events::{Action as EvAction, EventLog};
 use crate::modules::governance::RateWho;
+use crate::modules::logic::Logic;
 use crate::modules::logins::{Caller, Outcome, Pending, Wanted};
 use crate::modules::geoip::GeoIp;
 use crate::modules::lists::Lists;
@@ -257,6 +258,8 @@ pub struct PolicyAgent {
     pub governance: Arc<crate::modules::governance::GovRuntime>,
     /// Who is logged in to the applications behind us.
     logins: crate::modules::logins::Logins,
+    /// Objects each user asked for, for enumeration rules.
+    tally: crate::modules::tally::Tally,
     /// Repeat windows of log-only business-logic findings.
     logic_repeats: crate::modules::logic::Repeats,
     /// API discovery aggregate — agent-owned so reloads keep the inventory.
@@ -475,6 +478,7 @@ impl PolicyAgent {
             bot_verifier,
             governance,
             logins: Default::default(),
+            tally: Default::default(),
             logic_repeats: Default::default(),
             discovery_core,
             pushers,
@@ -592,6 +596,7 @@ impl PolicyAgent {
         self.limits.sweep(Duration::from_secs(600));
         self.events.uids.sweep(Duration::from_secs(600));
         self.logins.sweep();
+        self.tally.sweep();
         self.snapshot().page_protect.sweep();
         crate::modules::prober::refresh_down(&self.health, &self.pushers);
     }
@@ -775,6 +780,11 @@ impl PolicyAgent {
             "last_error": last.as_ref().map(|(_, m)| m.clone()),
             "last_error_at": last.map(|(t, _)| t),
         })
+    }
+
+    /// `/debug/stats` `objects`.
+    pub fn tally_stats_json(&self) -> serde_json::Value {
+        self.tally.stats_json()
     }
 
     /// `/debug/stats` `logins`.
@@ -1046,10 +1056,11 @@ impl PolicyAgent {
         let ip = req.get_ip("src-ip").map(|a| a.to_string()).unwrap_or_default();
         let who = if identity.is_empty() { &ip } else { &identity };
         // An enforced hit is always written: support looks it up by the id
-        // on the block page.
+        // on the block page. Not so for a user who is refused everything for
+        // a while, or a scan would flood the log: one event says who and why.
         let repeats = match self.logic_repeats.admit(who, hit) {
             Some(n) => n,
-            None if enforced => 0,
+            None if enforced && !hit.reason.lasts() => 0,
             None => return,
         };
         let action = match (enforced, hit.rule.action) {
@@ -1116,10 +1127,10 @@ impl PolicyAgent {
         wanted
     }
 
-    /// The response side of logins and sequence rules: did the login or the
-    /// step work, and which session cookie does the user have now? Returns
-    /// the sender's `login` rate-limit key.
-    async fn settle_logins(&self, rt: &RuntimeBundle, req: &Request, uid: &str) -> Option<String> {
+    /// The response side of business logic: did the login or the step work,
+    /// did the application refuse the object, and which session cookie does
+    /// the user have now? Returns the sender's `login` rate-limit key.
+    async fn settle_logic(&self, rt: &RuntimeBundle, req: &Request, uid: &str) -> Option<String> {
         use crate::modules::params::{cookie_values, set_cookie};
         let pending = self.logins.take(uid);
         if pending.is_none() && rt.logic.cookies().is_empty() {
@@ -1158,6 +1169,13 @@ impl PolicyAgent {
             }
             let done: Vec<_> = pending.proofs.iter().filter(|p| p.step.succeeded(uri, status, location)).collect();
             self.logins.done(valkey, &done).await;
+            let mut page: Option<Vec<u8>> = None;
+            for ask in &pending.asks {
+                let Some(denied) = &ask.denied else { continue };
+                if denied.refusal.met(uri, status, location, || page.get_or_insert_with(|| refusal_page(req))) {
+                    self.tally.refused(valkey, ask);
+                }
+            }
         }
         for name in rt.logic.cookies().iter().filter(|n| !logged_in.contains(&n.as_str())) {
             if let (Some(new), [old]) = (set_cookie(req, name), &cookie_values(req, name)[..]) {
@@ -1400,7 +1418,7 @@ impl AgentHandler for PolicyAgent {
         // body copying immediately unless response-body JSON PII is needed.
         if req.msg == "http-response" {
             if req.async_mode && self.snapshot().discovery.on_response_early(req) {
-                self.settle_logins(&self.snapshot(), req, &self.events.uids.for_request(req)).await;
+                self.settle_logic(&self.snapshot(), req, &self.events.uids.for_request(req)).await;
                 return Some(Verdict::allow());
             }
             return None;
@@ -1527,7 +1545,7 @@ impl AgentHandler for PolicyAgent {
                 self.governance
                     .settle(self.snapshot().valkey.as_deref(), req, &uid)
                     .await;
-                self.settle_logins(&self.snapshot(), req, &uid).await;
+                self.settle_logic(&self.snapshot(), req, &uid).await;
                 return Verdict::allow();
             }
             let mut v = self.handle_response(req).await;
@@ -1927,20 +1945,34 @@ impl PolicyAgent {
             crowdsec: crowdsec_hit.as_ref(),
             bot: bot_outcome.as_ref(),
             gov: gov.as_ref().map(|g| &g.fields),
+            logic: Default::default(),
         };
 
         // 1.59 business logic: before risk and security rules, so an
         //    `allow` rule cannot skip it.
         let plan = rt.logic.plan(req, listener, self.bans.any_logic());
         let wanted = Self::wanted(&rt, req, listener, plan.as_ref(), armor_data.as_ref());
-        let caller = self.logins.lookup(rt.valkey.as_ref(), wanted).await;
+        let mut caller = self.logins.lookup(rt.valkey.as_ref(), wanted).await;
         rate_who.login = caller.user_key();
-        let hits = plan.as_ref().map(|plan| {
-            let held = rt.logic.banned(plan, &ctx, &caller, |key| self.bans.is_banned_key(key));
-            held.into_iter().chain(rt.logic.evaluate(plan, &ctx, &caller)).collect::<Vec<_>>()
-        });
-        for hit in hits.into_iter().flatten() {
-            use crate::modules::logic::{Action, Reason};
+        // Only a blocking rule bans, so then there is nothing more to find.
+        let held = plan
+            .as_ref()
+            .and_then(|p| rt.logic.banned(p, &ctx, &caller, |key| self.bans.is_banned_key(key)));
+        let mut asks = match &plan {
+            Some(plan) if held.is_none() => rt.logic.asks(plan, &ctx, &caller),
+            _ => Vec::new(),
+        };
+        // One wait for a Valkey that does not answer is enough.
+        let valkey = rt.valkey.as_ref().filter(|_| !caller.unknown);
+        caller.counts = self.tally.count(valkey, &asks).await;
+        let hits = match (held, &plan) {
+            (Some(held), _) => vec![held],
+            (None, Some(plan)) => rt.logic.evaluate(plan, &ctx, &caller),
+            (None, None) => Vec::new(),
+        };
+        ctx.logic = Logic::fields(&hits, &caller);
+        for hit in hits {
+            use crate::modules::logic::Action;
             let mut deny = match hit.rule.action {
                 Action::Log => None,
                 Action::Block => {
@@ -1961,7 +1993,7 @@ impl PolicyAgent {
                 },
             };
             self.record_logic(req, listener, armor_data.as_ref(), &caller, &hit, deny.is_some());
-            if let (Some(ttl), Reason::Mismatch) = (hit.rule.ban, hit.reason) {
+            if let Some(ttl) = hit.rule.ban.filter(|_| hit.reason.earns_ban()) {
                 if let Some(key) = hit.rule.ban_key(armor_data.as_ref(), &caller) {
                     self.ban_rate_key(&rt, key, ttl);
                 }
@@ -1988,8 +2020,9 @@ impl PolicyAgent {
                     && rl_in_scope(c, listener, req)
             });
             let user_key = rate_who.login.clone().filter(|_| counts_responses);
+            asks.retain(|ask| ask.denied.is_some());
             let uid = self.events.uids.for_request(req);
-            self.logins.expect(&uid, Pending { attempts: plan.attempts, proofs, user_key });
+            self.logins.expect(&uid, Pending { attempts: plan.attempts, proofs, asks, user_key });
         }
 
         let risk_outcome = if rt.risk.enabled() {
@@ -2648,7 +2681,7 @@ impl PolicyAgent {
         let listener = Self::listener_id(req);
         let uid = self.events.uids.for_request(req);
         let mut resp_who = self.governance.response_who(&uid);
-        resp_who.login = self.settle_logins(&rt, req, &uid).await;
+        resp_who.login = self.settle_logic(&rt, req, &uid).await;
         self.governance.settle(rt.valkey.as_deref(), req, &uid).await;
 
         // Feed response_code rate-limit counters — http-after-response
@@ -2710,6 +2743,7 @@ impl PolicyAgent {
             crowdsec: crowdsec_hit.as_ref(),
             bot: bot_outcome.as_ref(),
             gov: None,
+            logic: Default::default(), // request-phase as well
         };
         if let Some((rule, hit)) =
             RuleEngine::evaluate_response_compiled(&rt.rules, listener, req, &ctx)
@@ -2780,6 +2814,15 @@ impl PolicyAgent {
         }
         v
     }
+}
+
+/// What a page that may say "access denied" is searched in.
+const REFUSAL_PAGE_MAX: usize = 256 * 1024;
+
+fn refusal_page(req: &Request) -> Vec<u8> {
+    let mut page = req.decoded_prefix(REFUSAL_PAGE_MAX).map(|(body, _)| body).unwrap_or_default();
+    page.truncate(REFUSAL_PAGE_MAX);
+    page
 }
 
 /// Is this rate limit in scope for the request? Listener membership
@@ -3111,6 +3154,25 @@ mod tests {
         assert_eq!(agent.handle(&logic_request("bob", Some("alice"))).await.action, "allow");
     }
 
+    /// The business-logic events once there are `n`, or after a second.
+    async fn logic_events(path: &std::path::Path, n: usize) -> Vec<serde_json::Value> {
+        let mut lines: Vec<serde_json::Value> = Vec::new();
+        for _ in 0..200 {
+            lines = std::fs::read_to_string(path)
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|l| serde_json::from_str(l).ok())
+                .filter(|l: &serde_json::Value| l["module"] == "logic")
+                .collect();
+            if lines.len() >= n {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        std::fs::remove_file(path).ok();
+        lines
+    }
+
     #[tokio::test]
     async fn business_logic_log_mode_writes_one_event_per_window() {
         let path = std::env::temp_dir().join(format!("pa-logic-{}.log", rand::random::<u64>()));
@@ -3122,20 +3184,7 @@ mod tests {
         // A numeric subject names the user just the same.
         assert_eq!(agent.handle(&logic_request("7", Some(7))).await.action, "allow");
         assert_eq!(agent.handle(&logic_request("8", Some(7))).await.action, "allow");
-        let mut lines: Vec<serde_json::Value> = Vec::new();
-        for _ in 0..200 {
-            lines = std::fs::read_to_string(&path)
-                .unwrap_or_default()
-                .lines()
-                .filter_map(|l| serde_json::from_str(l).ok())
-                .filter(|l: &serde_json::Value| l["module"] == "logic")
-                .collect();
-            if lines.len() >= 3 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        std::fs::remove_file(&path).ok();
+        let lines = logic_events(&path, 3).await;
         let objects: Vec<_> = lines.iter().map(|l| l["object"].as_str().unwrap()).collect();
         assert_eq!(objects, ["bob", "carol", "8"]);
         assert_eq!(lines[2]["identity"], "jwt:7");
@@ -3164,6 +3213,8 @@ mod tests {
     struct Browser<'a> {
         agent: &'a PolicyAgent,
         cookie: Option<String>,
+        /// What the application's pages say.
+        page: &'static str,
         n: u64,
     }
 
@@ -3200,6 +3251,7 @@ mod tests {
                 resp.fields.insert(f.into(), req.fields[f].clone());
             }
             resp.fields.insert("status".into(), Value::Uint(status));
+            resp.body = self.page.into();
             let sent = req.headers.iter().flat_map(|(k, vs)| vs.iter().map(move |v| (k.clone(), Value::Str(v.clone()))));
             resp.fields.insert("req-headers".into(), Value::Kvl(sent.collect()));
             for (k, v) in headers {
@@ -3223,7 +3275,7 @@ mod tests {
     }
 
     fn browser(agent: &PolicyAgent) -> Browser<'_> {
-        Browser { agent, cookie: None, n: 0 }
+        Browser { agent, cookie: None, page: "", n: 0 }
     }
 
     #[tokio::test]
@@ -3327,6 +3379,155 @@ mod tests {
         assert_eq!(other.get("/home.php").await, "allow");
     }
 
+    /// Records by number, which no rule can compare with the user's name.
+    fn scan_rule(more: serde_json::Value) -> serde_json::Value {
+        let mut rule = json!({"id": 4, "name": "no-scans", "enabled": true, "path": "/invoice.php",
+            "rule_type": "enumeration", "login_ids": [3], "object_refs": [{"source": "param", "name": "id"}],
+            "window_seconds": 60, "max_objects": 3, "action": "block"});
+        rule.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        rule
+    }
+
+    #[tokio::test]
+    async fn a_user_may_open_only_so_many_records() {
+        let agent = PolicyAgent::new(login_bundle(json!([scan_rule(json!({}))]), json!({})), None).unwrap();
+        let mut b = browser(&agent);
+        // Visitors are not counted: nothing tells them apart.
+        for id in 0..9 {
+            assert_eq!(b.get(&format!("/invoice.php?id={id}")).await, "allow");
+        }
+        b.login("alice", "s1").await;
+        for id in [1, 2, 2, 1, 3] {
+            assert_eq!(b.get(&format!("/invoice.php?id={id}")).await, "allow");
+        }
+        // Another login, another spelling, another way to send it.
+        b.login("ALICE", "s2").await;
+        let post = b.request("POST", "/invoice.php", "id=4");
+        assert_eq!(agent.handle(&post).await.action, "deny");
+        assert_eq!(b.get("/invoice.php?id=1").await, "deny");
+        // Only this page, only when it names a record, and only this user.
+        assert_eq!(b.get("/invoice.php").await, "allow");
+        assert_eq!(b.get("/home.php?id=4").await, "allow");
+        let mut other = browser(&agent);
+        other.login("bob", "b1").await;
+        assert_eq!(other.get("/invoice.php?id=4").await, "allow");
+        // Many at once are no way around it.
+        let ids: Vec<String> = (0..50).map(|i| format!("id[]={i}")).collect();
+        assert_eq!(other.get(&format!("/invoice.php?{}", ids.join("&"))).await, "deny");
+        // Kept over a reload.
+        agent.reload(login_bundle(json!([scan_rule(json!({}))]), json!({}))).unwrap();
+        assert_eq!(b.get("/invoice.php?id=1").await, "deny");
+        assert_eq!(agent.tally_stats_json(), json!({"sets": 2, "ids": 8}));
+    }
+
+    #[tokio::test]
+    async fn refused_records_count_however_the_application_says_no() {
+        let rule = |more| {
+            let mut rule = scan_rule(json!({"max_objects": 0, "max_denied": 2}));
+            rule.as_object_mut().unwrap().extend(serde_json::Map::clone(serde_json::Value::as_object(&more).unwrap()));
+            login_bundle(json!([rule]), json!({}))
+        };
+        type Answer = (u64, &'static [(&'static str, &'static str)], &'static str);
+        let cases: [(serde_json::Value, Answer, Answer); 3] = [
+            (json!({}), (404, &[], ""), (200, &[], "access denied")),
+            (
+                json!({"denied_statuses": [], "denied_location": "/error.php"}),
+                (302, &[("location", "error.php?why=1")], ""),
+                (302, &[("location", "/home.php")], ""),
+            ),
+            (
+                json!({"denied_statuses": [], "denied_texts": ["Access denied"]}),
+                (200, &[], "<h1>ACCESS DENIED</h1>"),
+                (404, &[], "<h1>Invoice</h1>"),
+            ),
+        ];
+        for (more, no, yes) in cases {
+            let agent = PolicyAgent::new(rule(more.clone()), None).unwrap();
+            let mut b = browser(&agent);
+            b.login("alice", "s1").await;
+            for (id, (status, headers, page)) in [(1, yes), (2, yes), (3, yes), (4, yes), (5, no), (5, no), (6, no), (7, no)] {
+                b.page = page;
+                let req = b.request("GET", &format!("/invoice.php?id={id}"), "");
+                b.exchange(req, status, headers, false).await;
+            }
+            assert_eq!(b.get("/invoice.php?id=1").await, "deny", "{more}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_scan_is_one_event_and_can_ban_the_user() {
+        let path = std::env::temp_dir().join(format!("pa-scan-{}.log", rand::random::<u64>()));
+        let rules = json!([scan_rule(json!({"ban_seconds": 60}))]);
+        let agent = PolicyAgent::new(login_bundle(rules, json!({})), path.to_str()).unwrap();
+        let mut b = browser(&agent);
+        b.login("alice", "s1").await;
+        for id in 0..30 {
+            assert_eq!(b.get(&format!("/invoice.php?id={id}")).await, if id < 3 { "allow" } else { "deny" });
+        }
+        assert_eq!(b.get("/home.php").await, "deny");
+        let mut other = browser(&agent);
+        other.login("bob", "b1").await;
+        for id in 0..4 {
+            other.get(&format!("/invoice.php?id={id}")).await;
+        }
+        let events = logic_events(&path, 4).await;
+        let told: Vec<_> = events
+            .iter()
+            .filter(|e| e["logic_rule_id"] == 4)
+            .map(|e| [&e["identity"], &e["reason"], &e["object"], &e["action"]].map(|v| v.as_str().unwrap()))
+            .collect();
+        let want = [
+            ["login:alice", "too_many_objects", "3", "deny"],
+            ["login:alice", "banned", "", "deny"],
+            ["login:bob", "too_many_objects", "3", "deny"],
+        ];
+        assert_eq!(told, want);
+    }
+
+    #[tokio::test]
+    async fn risk_scoring_and_security_rules_see_what_was_found() {
+        let field = |name: &str, field: &str, op: &str, value: serde_json::Value, status: u64| {
+            json!({"id": status, "name": name, "enabled": true, "action": "block", "status": status,
+                "expression_ast": {"type": "compare", "field": field, "op": op, "value": value}})
+        };
+        let more = json!({"security_rules": [
+            field("scan", "bola.flagged", "=", json!(true), 470),
+            field("many", "bola.distinct_objects", ">=", json!(3), 471),
+            field("order", "sequence.violated", "=", json!(true), 472),
+        ]});
+        let rules = json!([
+            scan_rule(json!({"action": "log"})),
+            {"id": 5, "name": "login-first", "enabled": true, "rule_type": "sequence", "path": "/export.php",
+             "login_ids": [3], "steps": [{"kind": "login", "within_seconds": 60}]},
+        ]);
+        let agent = PolicyAgent::new(login_bundle(rules, more), None).unwrap();
+        let mut b = browser(&agent);
+        let page = b.request("GET", "/export.php", "");
+        assert_eq!(agent.handle(&page).await.status, Some(472));
+        b.login("alice", "s1").await;
+        assert_eq!(b.get("/export.php").await, "allow");
+        for (id, status) in [(1, None), (2, None), (3, Some(471)), (4, Some(470)), (1, Some(470))] {
+            let page = b.request("GET", &format!("/invoice.php?id={id}"), "");
+            assert_eq!(agent.handle(&page).await.status, status, "{id}");
+        }
+        assert_eq!(b.get("/home.php").await, "allow");
+    }
+
+    #[tokio::test]
+    async fn a_scan_is_counted_per_token_subject_and_issuer() {
+        let mut bundle = logic_bundle("log");
+        let rule = scan_rule(json!({"login_ids": [], "object_refs": [{"source": "query", "name": "user"}]}));
+        bundle.business_logic.rules = vec![serde_json::from_value(rule).unwrap()];
+        let agent = PolicyAgent::new(bundle, None).unwrap();
+        for (user, action) in [("a", "allow"), ("b", "allow"), ("c", "allow"), ("d", "deny")] {
+            assert_eq!(agent.handle(&logic_request(user, Some("alice"))).await.action, action, "{user}");
+        }
+        assert_eq!(agent.handle(&logic_request("a", Some("bob"))).await.action, "allow");
+        for user in ["a", "b", "c", "d", "e"] {
+            assert_eq!(agent.handle(&logic_request(user, None::<&str>)).await.action, "allow");
+        }
+    }
+
     #[tokio::test]
     async fn login_events_say_who_and_whether_the_login_works() {
         let path = std::env::temp_dir().join(format!("pa-login-{}.log", rand::random::<u64>()));
@@ -3341,19 +3542,7 @@ mod tests {
         nosession.exchange(req, 302, &[("location", "/home.php")], false).await;
         b.login("alice", "s4").await;
         assert_eq!(b.get("/customer.php?name=bob").await, "allow");
-        let mut lines: Vec<serde_json::Value> = Vec::new();
-        for _ in 0..200 {
-            lines = std::fs::read_to_string(&path)
-                .unwrap_or_default()
-                .lines()
-                .filter_map(|l| serde_json::from_str(l).ok())
-                .collect();
-            if lines.len() >= 4 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        std::fs::remove_file(&path).ok();
+        let lines = logic_events(&path, 4).await;
         let reasons: Vec<_> = lines.iter().map(|l| l["reason"].as_str().unwrap()).collect();
         assert_eq!(reasons, ["login_ok", "login_no_user", "login_no_session", "mismatch"]);
         assert_eq!((lines[0]["logic_login_id"].as_i64(), lines[0]["identity"].as_str()), (Some(3), None));

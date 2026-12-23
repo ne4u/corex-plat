@@ -239,6 +239,7 @@ async fn route(
                     "xnap": a.xnap_stats_json(),
                     "events": a.events.stats_json(),
                     "logins": a.login_stats_json(),
+                    "objects": a.tally_stats_json(),
                     "reloads": a.reload_stats_json(),
                     "response_taps": a.tap_stats_json(),
                     "bundle": {

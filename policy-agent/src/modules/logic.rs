@@ -11,6 +11,11 @@
 //! successful login or a fresh token, then requests the application
 //! answered with success, each within its time window of the next.
 //!
+//! `enumeration` counts the different objects a known user asks for, or is
+//! refused, in a time window. It needs no owner to compare with, so it is
+//! the one for records that belong to nobody in the request. Visitors are
+//! not counted: nothing tells them apart, and they could fill the store.
+//!
 //! The stage runs after API Armor and agent governance and before risk
 //! and security rules, so an `allow` rule cannot skip it. A `challenge`
 //! rule proves the caller is human, not that the object is theirs: any
@@ -25,7 +30,7 @@
 //! as met: otherwise an odd multipart part would switch the rule off. For a
 //! login or a step the same doubt counts against the caller.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, RandomState};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -35,11 +40,12 @@ use xngin_rs::Request;
 
 use crate::config::{BusinessLogicCfg, LogicLoginCfg, LogicRuleCfg};
 use crate::modules::armor::{request_backend_id, ArmorData};
-use crate::modules::endpoint::{Endpoint, Param, Source, Success, View};
+use crate::modules::endpoint::{Endpoint, Param, Refusal, Source, Success, View};
 use crate::modules::logins::{Caller, Names, Proof, Session, Subject};
 use crate::modules::params::{Pairs, ParamName};
 use crate::modules::rules::{PreparedAst, RuleCtx};
 use crate::modules::state::hash_parts;
+use crate::modules::tally::{Ask, Count, Denied};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -62,6 +68,10 @@ pub enum Reason {
     LoginExpired,
     /// An earlier step was not done, or too long ago.
     StepMissing,
+    /// More different objects than the rule allows in its time window.
+    TooManyObjects,
+    /// More of them refused by the application than the rule allows.
+    TooManyDenied,
     /// Valkey did not answer and the rule says to refuse then.
     Unavailable,
     /// The user broke this rule before and is still kept out.
@@ -77,9 +87,22 @@ impl Reason {
             Self::LoginRequired => "login_required",
             Self::LoginExpired => "login_expired",
             Self::StepMissing => "step_missing",
+            Self::TooManyObjects => "too_many_objects",
+            Self::TooManyDenied => "too_many_denied",
             Self::Unavailable => "unavailable",
             Self::Banned => "banned",
         }
+    }
+
+    /// Whether the user, not their being unknown, is what broke the rule.
+    pub fn earns_ban(self) -> bool {
+        matches!(self, Self::Mismatch | Self::TooManyObjects | Self::TooManyDenied)
+    }
+
+    /// Reasons that hold for every further request of the user. One event
+    /// says it all; a scan would write thousands.
+    pub fn lasts(self) -> bool {
+        matches!(self, Self::TooManyObjects | Self::TooManyDenied | Self::Banned)
     }
 }
 
@@ -183,13 +206,27 @@ enum Owner {
     Login,
 }
 
+/// Where a request names objects.
+struct Ids {
+    refs: Vec<Param>,
+    ignore_case: bool,
+    /// Identifiers anyone may use.
+    allowed_values: Vec<String>,
+}
+
 /// Object identifiers that have to be the caller's own.
 struct Objects {
-    refs: Vec<Param>,
+    ids: Ids,
     owner: Owner,
     missing_is_violation: bool,
-    ignore_case: bool,
-    allowed_values: Vec<String>,
+}
+
+/// How many different objects a user may ask for, or be refused.
+struct Enumeration {
+    ids: Ids,
+    window: Duration,
+    max_objects: Option<usize>,
+    denied: Option<Arc<Denied>>,
 }
 
 struct Sequence {
@@ -200,6 +237,7 @@ struct Sequence {
 enum Check {
     Objects(Objects),
     Sequence(Sequence),
+    Enumeration(Enumeration),
 }
 
 /// The caller as one rule sees them: their session on one of its logins.
@@ -231,6 +269,7 @@ impl LogicRule {
         let endpoint = Endpoint::load(&cfg.methods, &cfg.path, &cfg.conditions)?;
         let check = match cfg.rule_type.as_str() {
             "sequence" => Check::Sequence(Self::load_sequence(cfg)?),
+            "enumeration" => Check::Enumeration(Enumeration::load(cfg, &endpoint)?),
             _ => Check::Objects(Self::load_objects(cfg, &endpoint)?),
         };
         let action = match cfg.action.as_str() {
@@ -269,15 +308,6 @@ impl LogicRule {
     }
 
     fn load_objects(cfg: &LogicRuleCfg, endpoint: &Endpoint) -> anyhow::Result<Objects> {
-        let refs = cfg.object_refs.iter().map(Param::load).collect::<Result<Vec<_>, _>>()?;
-        anyhow::ensure!(!refs.is_empty(), "no object identifier");
-        for p in &refs {
-            anyhow::ensure!(
-                p.source != Source::Path || endpoint.has_param(&p.label),
-                "the path has no parameter ':{}'",
-                p.label
-            );
-        }
         let owner = match cfg.rule_type.as_str() {
             "login_match" => Owner::Login,
             _ => {
@@ -286,11 +316,9 @@ impl LogicRule {
             }
         };
         Ok(Objects {
-            refs,
+            ids: Ids::load(cfg, endpoint, cfg.ignore_case)?,
             owner,
             missing_is_violation: cfg.missing_claim != "ignore",
-            ignore_case: cfg.ignore_case,
-            allowed_values: cfg.allowed_values.clone(),
         })
     }
 
@@ -320,6 +348,8 @@ impl LogicRule {
         match &self.check {
             Check::Objects(o) => matches!(o.owner, Owner::Login),
             Check::Sequence(s) => matches!(s.start, Start::Login(_)),
+            // Without a login it counts the subjects of verified tokens.
+            Check::Enumeration(_) => !self.login_ids.is_empty(),
         }
     }
 
@@ -328,15 +358,55 @@ impl LogicRule {
         Who { names: &self.names, armor, session, caller }
     }
 
-    /// Whose requests a ban would hold back; None when nobody is known. Bans
-    /// are replicated through Valkey, so the name goes in as a hash.
-    pub fn ban_key(&self, armor: Option<&ArmorData>, caller: &Caller) -> Option<String> {
+    /// Hash of the user, the same for all their logins or tokens; None when
+    /// nobody is known.
+    fn user(&self, armor: Option<&ArmorData>, caller: &Caller) -> Option<String> {
         let who = if self.uses_login() {
             self.who(armor, caller).session?.user_key()
         } else {
             token_subject(&self.names, armor)?
         };
-        Some(format!("{BAN_PREFIX}{}:{}", self.id, hash_parts(&[&who])))
+        Some(hash_parts(&[&who]))
+    }
+
+    /// Whose requests a ban would hold back. Bans are replicated through
+    /// Valkey, so the name goes in as a hash.
+    pub fn ban_key(&self, armor: Option<&ArmorData>, caller: &Caller) -> Option<String> {
+        Some(format!("{BAN_PREFIX}{}:{}", self.id, self.user(armor, caller)?))
+    }
+
+    fn is_exempt(&self, view: &View<'_>, ctx: &RuleCtx<'_>) -> bool {
+        self.exempt.as_ref().is_some_and(|e| e.eval(view.req, ctx, false))
+    }
+
+    /// What an enumeration rule counts in this request.
+    fn ask(&self, view: &View<'_>, captures: &Pairs, ctx: &RuleCtx<'_>, caller: &Caller) -> Option<Ask> {
+        let Check::Enumeration(e) = &self.check else {
+            return None;
+        };
+        let user = self.user(ctx.armor, caller)?;
+        let (found, partial) = e.ids.find(view, captures);
+        if (found.is_empty() && !partial) || self.is_exempt(view, ctx) {
+            return None;
+        }
+        // Another spelling is not another object. One more than the limit is
+        // enough, however many the request holds.
+        let limit = e.max_objects.max(e.denied.as_ref().map(|d| d.max)).unwrap_or(0);
+        let mut ids: HashSet<String> = HashSet::new();
+        for (_, id) in found {
+            if ids.len() > limit {
+                break;
+            }
+            ids.insert(id.to_lowercase());
+        }
+        Some(Ask {
+            rule: self.id,
+            key: format!("{}:{}:{}", self.id, e.window.as_secs(), &user[..32.min(user.len())]),
+            window: e.window,
+            max_objects: e.max_objects,
+            denied: e.denied.clone(),
+            ids: ids.iter().map(|id| self.names.object(id)).collect(),
+        })
     }
 
     /// How events name the caller.
@@ -357,13 +427,17 @@ impl LogicRule {
     }
 
     fn check(&self, view: &View<'_>, captures: &Pairs, ctx: &RuleCtx<'_>, caller: &Caller) -> Option<Finding> {
-        if self.exempt.as_ref().is_some_and(|e| e.eval(view.req, ctx, false)) {
+        if self.is_exempt(view, ctx) {
             return None;
         }
         let who = self.who(ctx.armor, caller);
         let found = match &self.check {
             Check::Objects(o) => o.check(view, captures, &who),
             Check::Sequence(s) => s.check(&who),
+            Check::Enumeration(e) => {
+                let unknown = self.uses_login() && who.session.is_none() && caller.unknown;
+                e.check(view, captures, caller.counts.get(&self.id), unknown)
+            }
         }?;
         if found.reason == Reason::Unavailable && !self.deny_unavailable {
             return None;
@@ -372,9 +446,79 @@ impl LogicRule {
     }
 }
 
+impl Ids {
+    fn load(cfg: &LogicRuleCfg, endpoint: &Endpoint, ignore_case: bool) -> anyhow::Result<Self> {
+        let refs = cfg.object_refs.iter().map(Param::load).collect::<Result<Vec<_>, _>>()?;
+        anyhow::ensure!(!refs.is_empty(), "no object identifier");
+        for p in &refs {
+            anyhow::ensure!(
+                p.source != Source::Path || endpoint.has_param(&p.label),
+                "the path has no parameter ':{}'",
+                p.label
+            );
+        }
+        Ok(Self { refs, ignore_case, allowed_values: cfg.allowed_values.clone() })
+    }
+
+    fn same(&self, a: &str, b: &str) -> bool {
+        a == b || (self.ignore_case && a.to_lowercase() == b.to_lowercase())
+    }
+
+    /// Every identifier in the request with where it was, and whether there
+    /// may be more in a part that could not be read.
+    fn find(&self, view: &View<'_>, captures: &Pairs) -> (Vec<(&Param, String)>, bool) {
+        let (mut ids, mut partial) = (Vec::new(), false);
+        for p in &self.refs {
+            let found = view.values(p, captures);
+            partial |= found.partial;
+            let checked = |v: &String| !v.is_empty() && !self.allowed_values.iter().any(|a| self.same(a, v));
+            ids.extend(found.values.into_iter().filter(checked).map(|v| (p, v)));
+        }
+        (ids, partial)
+    }
+}
+
+impl Enumeration {
+    fn load(cfg: &LogicRuleCfg, endpoint: &Endpoint) -> anyhow::Result<Self> {
+        anyhow::ensure!(cfg.window_seconds > 0, "no time window");
+        anyhow::ensure!(cfg.max_objects > 0 || cfg.max_denied > 0, "no limit");
+        let denied = (cfg.max_denied > 0)
+            .then(|| {
+                let refusal = Refusal::load(&cfg.denied_statuses, &cfg.denied_location, &cfg.denied_texts)?;
+                anyhow::Ok(Arc::new(Denied { max: cfg.max_denied.min(MAX_LIMIT), refusal }))
+            })
+            .transpose()?;
+        Ok(Self {
+            ids: Ids::load(cfg, endpoint, true)?,
+            window: Duration::from_secs(cfg.window_seconds.min(86_400)),
+            max_objects: (cfg.max_objects > 0).then(|| cfg.max_objects.min(MAX_LIMIT)),
+            denied,
+        })
+    }
+
+    /// `count` is there for a known user. `unknown`: there may be one.
+    fn check(&self, view: &View<'_>, captures: &Pairs, count: Option<&Count>, unknown: bool) -> Option<Finding> {
+        let (ids, partial) = self.ids.find(view, captures);
+        let first = ids.into_iter().next();
+        let (reason, lasts) = match count {
+            Some(c) if self.max_objects.is_some_and(|max| c.objects.n > max) => {
+                (Reason::TooManyObjects, Some(c.objects.left))
+            }
+            Some(c) if self.denied.as_ref().is_some_and(|d| c.denied.n > d.max) => {
+                (Reason::TooManyDenied, Some(c.denied.left))
+            }
+            Some(_) if partial => (Reason::Unreadable, None),
+            None if unknown && (partial || first.is_some()) => (Reason::Unavailable, None),
+            _ => return None,
+        };
+        let mut finding = first.map_or_else(|| Finding::bare(reason), |(p, id)| Finding::about(reason, p, id));
+        finding.quiet = lasts.unwrap_or(finding.quiet);
+        Some(finding)
+    }
+}
+
 impl Objects {
     fn check(&self, view: &View<'_>, captures: &Pairs, who: &Who<'_>) -> Option<Finding> {
-        let same = |a: &str, b: &str| a == b || (self.ignore_case && a.to_lowercase() == b.to_lowercase());
         let (owned, missing) = match (&self.owner, who.session) {
             (Owner::Claim(name), _) => (
                 who.armor.map(|a| claim_values(&a.claims, name)).unwrap_or_default(),
@@ -390,27 +534,11 @@ impl Objects {
         if owned.is_empty() && visitor && !self.missing_is_violation {
             return None;
         }
-        let mut partial = false;
-        for p in &self.refs {
-            let found = view.values(p, captures);
-            partial |= found.partial;
-            for v in found.values {
-                if v.is_empty() || self.allowed_values.iter().any(|a| same(a, &v)) {
-                    continue;
-                }
-                let reason = if owned.is_empty() {
-                    missing
-                } else if owned.iter().any(|o| same(o, &v)) {
-                    continue;
-                } else {
-                    Reason::Mismatch
-                };
-                return Some(Finding {
-                    reason,
-                    source: format!("{}:{}", p.source.as_str(), p.label),
-                    object: v,
-                });
-            }
+        let (ids, partial) = self.ids.find(view, captures);
+        let theirs = |id: &str| owned.iter().any(|o| self.ids.same(o, id));
+        if let Some((p, id)) = ids.into_iter().find(|(_, id)| !theirs(id)) {
+            let reason = if owned.is_empty() { missing } else { Reason::Mismatch };
+            return Some(Finding::about(reason, p, id));
         }
         partial.then(|| Finding::bare(Reason::Unreadable))
     }
@@ -447,9 +575,9 @@ impl Sequence {
         let caller = who.caller;
         let offset = usize::from(!matches!(self.start, Start::Anyone));
         let missing = |i: usize| Finding {
-            reason: if caller.unknown { Reason::Unavailable } else { Reason::StepMissing },
             source: format!("step:{}", i + 1 + offset),
             object: self.steps[i].path.clone(),
+            ..Finding::bare(if caller.unknown { Reason::Unavailable } else { Reason::StepMissing })
         };
         let last = (0..self.steps.len()).rev().find_map(|i| Some((i, self.done(i, who)?)));
         if let Some((i, at)) = last {
@@ -469,7 +597,7 @@ impl Sequence {
             Some(at) if !caller.in_time(at, within) => Reason::LoginExpired,
             Some(_) => return (!self.steps.is_empty()).then(|| missing(0)),
         };
-        Some(Finding { reason, source: "step:1".into(), object: String::new() })
+        Some(Finding { source: "step:1".into(), ..Finding::bare(reason) })
     }
 
     /// Whether step `i` may be recorded now: the one before it is in time.
@@ -502,11 +630,16 @@ struct Finding {
     reason: Reason,
     source: String,
     object: String,
+    quiet: Duration,
 }
 
 impl Finding {
     fn bare(reason: Reason) -> Self {
-        Self { reason, source: String::new(), object: String::new() }
+        Self { reason, source: String::new(), object: String::new(), quiet: REPEAT_WINDOW }
+    }
+
+    fn about(reason: Reason, p: &Param, object: String) -> Self {
+        Self { source: format!("{}:{}", p.source.as_str(), p.label), object, ..Self::bare(reason) }
     }
 }
 
@@ -517,6 +650,26 @@ pub struct Hit<'a> {
     /// `query:id`, `step:2`; empty when no value could be read.
     pub source: String,
     pub object: String,
+    /// How long the same again is not news.
+    quiet: Duration,
+}
+
+impl<'a> Hit<'a> {
+    fn new(rule: &'a LogicRule, Finding { reason, source, object, quiet }: Finding) -> Self {
+        Self { rule, reason, source, object, quiet }
+    }
+}
+
+/// What this stage tells risk scoring and security rules. A rule that only
+/// logs, or a solved challenge, lets a request get that far.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LogicFields {
+    /// `bola.flagged`: broke a rule about object identifiers.
+    pub flagged: bool,
+    /// `bola.distinct_objects`: the highest count of an enumeration rule.
+    pub distinct_objects: usize,
+    /// `sequence.violated`: broke a rule about what comes first.
+    pub out_of_order: bool,
 }
 
 /// Bans of this stage are string keys, `logic:<rule>:<hash of the user>`.
@@ -551,7 +704,7 @@ impl Logic {
         let names = Names::new(&cfg.hash_key);
         let mut rules = Vec::new();
         for r in cfg.rules.iter().filter(|r| r.enabled) {
-            if !matches!(r.rule_type.as_str(), "claim_match" | "login_match" | "sequence") {
+            if !matches!(r.rule_type.as_str(), "claim_match" | "login_match" | "sequence" | "enumeration") {
                 tracing::warn!("business-logic rule '{}': unknown type '{}', skipped", r.name, r.rule_type);
                 continue;
             }
@@ -664,8 +817,13 @@ impl Logic {
             .bans
             .iter()
             .find(|r| r.ban_key(ctx.armor, caller).is_some_and(|k| is_banned(&k)))?;
-        let Finding { reason, source, object } = Finding::bare(Reason::Banned);
-        Some(Hit { rule, reason, source, object })
+        Some(Hit::new(rule, Finding::bare(Reason::Banned)))
+    }
+
+    /// What there is to count in this request, for `caller.counts`.
+    pub fn asks(&self, plan: &Plan<'_>, ctx: &RuleCtx<'_>, caller: &Caller) -> Vec<Ask> {
+        let ask = |(rule, captures): &(&LogicRule, Pairs)| rule.ask(&plan.view, captures, ctx, caller);
+        plan.covered.iter().filter_map(ask).collect()
     }
 
     /// Every rule this request breaks, in rule order.
@@ -673,10 +831,18 @@ impl Logic {
         plan.covered
             .iter()
             .filter_map(|(rule, captures)| {
-                let Finding { reason, source, object } = rule.check(&plan.view, captures, ctx, caller)?;
-                Some(Hit { rule, reason, source, object })
+                Some(Hit::new(rule, rule.check(&plan.view, captures, ctx, caller)?))
             })
             .collect()
+    }
+
+    pub fn fields(hits: &[Hit<'_>], caller: &Caller) -> LogicFields {
+        let of_sequence = |h: &Hit<'_>| matches!(h.rule.check, Check::Sequence(_));
+        LogicFields {
+            flagged: hits.iter().any(|h| !of_sequence(h)),
+            distinct_objects: caller.counts.values().map(|c| c.objects.n).max().unwrap_or(0),
+            out_of_order: hits.iter().any(of_sequence),
+        }
     }
 
     /// Steps to record once the application answers with success: those
@@ -716,6 +882,9 @@ fn claim_values(claims: &Map<String, Json>, name: &str) -> Vec<String> {
     }
 }
 
+/// No rule counts further than this.
+const MAX_LIMIT: usize = 10_000;
+
 /// Repeats of one log-only finding within this window are counted, not
 /// written: a rule in log mode sees every request of a busy endpoint.
 const REPEAT_WINDOW: Duration = Duration::from_secs(60);
@@ -725,6 +894,7 @@ const REPEAT_MAX: usize = 20_000;
 #[derive(Default)]
 pub struct Repeats {
     hasher: RandomState,
+    /// When a finding is news again, and how often it was not until then.
     seen: Mutex<HashMap<u64, (Instant, u64)>>,
 }
 
@@ -732,32 +902,30 @@ impl Repeats {
     /// `Some(n)` when the finding should be written, with the number of
     /// repeats left out since it last was.
     pub fn admit(&self, who: &str, hit: &Hit<'_>) -> Option<u64> {
-        self.admit_at(
-            self.hasher
-                .hash_one((hit.rule.id, hit.reason.as_str(), who, &hit.source, &hit.object)),
-            Instant::now(),
-        )
+        let about = if hit.reason.lasts() { ("", "") } else { (hit.source.as_str(), hit.object.as_str()) };
+        let key = self.hasher.hash_one((hit.rule.id, hit.reason.as_str(), who, about));
+        self.admit_at(key, Instant::now(), hit.quiet)
     }
 
-    fn admit_at(&self, key: u64, now: Instant) -> Option<u64> {
+    fn admit_at(&self, key: u64, now: Instant, quiet: Duration) -> Option<u64> {
         let mut seen = self.seen.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some((since, skipped)) = seen.get_mut(&key) {
-            if now.duration_since(*since) < REPEAT_WINDOW {
+        if let Some((until, skipped)) = seen.get_mut(&key) {
+            if now < *until {
                 *skipped += 1;
                 return None;
             }
             let n = *skipped;
-            (*since, *skipped) = (now, 0);
+            (*until, *skipped) = (now + quiet, 0);
             return Some(n);
         }
         if seen.len() >= REPEAT_MAX {
-            seen.retain(|_, (since, _)| now.duration_since(*since) < REPEAT_WINDOW);
+            seen.retain(|_, (until, _)| now < *until);
             if seen.len() >= REPEAT_MAX {
                 // Too many distinct findings to track: write them all.
                 return Some(0);
             }
         }
-        seen.insert(key, (now, 0));
+        seen.insert(key, (now + quiet, 0));
         Some(0)
     }
 }
@@ -823,6 +991,7 @@ mod tests {
             crowdsec: None,
             bot: None,
             gov: None,
+            logic: Default::default(),
         };
         let plan = logic.plan(req, Some(1), false).unwrap();
         let hits = logic.evaluate(&plan, &ctx, caller);
@@ -1045,6 +1214,11 @@ mod tests {
             sequence(json!([{"kind": "token", "claim": "exp", "within_seconds": 60}])),
             sequence(json!([{"kind": "request", "path": "/a", "within_seconds": 60}])),
             sequence(json!([step("/a", 60), {"kind": "login", "within_seconds": 60}])),
+            json!({"rule_type": "enumeration"}),
+            json!({"rule_type": "enumeration", "max_objects": 5, "window_seconds": 0}),
+            json!({"rule_type": "enumeration", "max_objects": 5, "object_refs": []}),
+            json!({"rule_type": "enumeration", "max_denied": 5, "denied_statuses": []}),
+            json!({"rule_type": "enumeration", "max_denied": 5, "denied_location": "error.php"}),
         ] {
             assert!(load(vec![rule(bad.clone())]).is_err(), "{bad}");
         }
@@ -1204,6 +1378,88 @@ mod tests {
     }
 
     #[test]
+    fn enumeration_counts_what_a_known_user_asks_for() {
+        let base = json!({"rule_type": "enumeration", "path": "/invoice.php", "claim": "", "login_ids": [3],
+            "object_refs": [{"source": "param", "name": "id"}], "max_objects": 2, "allowed_values": ["new"]});
+        let logic = |over: Json| {
+            let mut cfg = base.clone();
+            cfg.as_object_mut().unwrap().extend(over.as_object().unwrap().clone());
+            load(vec![rule(cfg)]).unwrap()
+        };
+        let asks = |logic: &Logic, req: &Request, claims: Json, caller: &Caller| {
+            let (lists, geoip) = (Lists::load(&Default::default()), GeoIp::load(&Default::default()));
+            let mut armor = ArmorData::fp_only(fingerprint::compute(req, false));
+            (armor.auth_valid, armor.identity) = (claims["sub"].is_string(), claims["sub"].as_str().unwrap_or("").into());
+            armor.claims = claims.as_object().unwrap().clone();
+            let ctx = RuleCtx {
+                lists: &lists,
+                geoip: &geoip,
+                armor: Some(&armor),
+                risk: None,
+                beacon_trusted: false,
+                crowdsec: None,
+                bot: None,
+                gov: None,
+                logic: Default::default(),
+            };
+            logic.asks(&logic.plan(req, Some(1), false).unwrap(), &ctx, caller)
+        };
+        let web = logic(json!({}));
+        let alice = caller(vec![Session::for_test(3, NOW, Some("alice"))]);
+        let ids = |uri: &str| asks(&web, &get(uri), json!({}), &alice).pop().map(|a| a.ids.len());
+        assert_eq!(ids("/invoice.php?id=1"), Some(1));
+        assert_eq!(ids("/invoice.php?id=a&id=A&id=b"), Some(2));
+        // One over the limit says it all.
+        assert_eq!(ids("/invoice.php?id=1&id=2&id=3&id=4&id=5"), Some(3));
+        for none in ["/invoice.php", "/invoice.php?id=", "/invoice.php?id=NEW", "/other.php?id=1"] {
+            assert_eq!(ids(none), None, "{none}");
+        }
+        let one = get("/invoice.php?id=1");
+        assert!(asks(&web, &one, json!({"sub": "alice"}), &caller(vec![])).is_empty());
+        let exempt = json!({"exempt_ast": {"type": "compare", "field": "http.request.uri.query", "op": "=", "value": "id=1"}});
+        assert!(asks(&logic(exempt), &one, json!({}), &alice).is_empty());
+
+        // By token: the same name at two issuers is two users.
+        let api = logic(json!({"login_ids": []}));
+        let key = |claims: Json| asks(&api, &one, claims, &caller(vec![])).pop().map(|a| a.key);
+        let (a, b) = (json!({"sub": "alice", "iss": "https://a"}), json!({"sub": "alice", "iss": "https://b"}));
+        assert!(key(a.clone()).is_some() && key(a.clone()) == key(a.clone()) && key(a) != key(b));
+        assert_eq!(key(json!({"iss": "https://a"})), None);
+    }
+
+    #[test]
+    fn enumeration_refuses_a_user_over_a_limit() {
+        use crate::modules::tally::Level;
+        let base = json!({"rule_type": "enumeration", "path": "/invoice.php", "claim": "", "login_ids": [3],
+            "object_refs": [{"source": "param", "name": "id"}], "max_objects": 2, "max_denied": 1});
+        let logic = load(vec![rule(base.clone())]).unwrap();
+        let level = |n| Level { n, left: Duration::from_secs(9) };
+        let known = |objects, denied| {
+            let mut c = caller(vec![Session::for_test(3, NOW, Some("alice"))]);
+            c.counts.insert(7, Count { objects: level(objects), denied: level(denied) });
+            c
+        };
+        let ask = |req: &Request, c: &Caller| run_as(&logic, req, json!({}), c).0.map(|(r, s, o, _)| (r, s, o));
+        let one = get("/invoice.php?id=9");
+        assert_eq!(ask(&one, &known(2, 1)), None);
+        assert_eq!(ask(&one, &known(3, 0)), Some((Reason::TooManyObjects, "param:id".into(), "9".into())));
+        assert_eq!(ask(&one, &known(1, 2)), Some((Reason::TooManyDenied, "param:id".into(), "9".into())));
+        // What cannot be read may hide any number of them.
+        let mut cut = post("/invoice.php", FORM, "a=1");
+        cut.body_truncated = true;
+        assert_eq!(ask(&cut, &known(1, 0)).map(|f| f.0), Some(Reason::Unreadable));
+        // Visitors pass. If Valkey may know the user, the rule decides.
+        assert_eq!(ask(&one, &caller(vec![])), None);
+        let down = Caller { unknown: true, ..caller(vec![]) };
+        assert_eq!(ask(&one, &down), None);
+        let mut strict = base;
+        strict["on_unavailable"] = json!("deny");
+        let strict = load(vec![rule(strict)]).unwrap();
+        assert_eq!(run_as(&strict, &one, json!({}), &down).0.map(|f| f.0), Some(Reason::Unavailable));
+        assert_eq!(run_as(&strict, &get("/invoice.php"), json!({}), &down).0, None);
+    }
+
+    #[test]
     fn logins_are_recognised_with_their_username() {
         let logic = |over: Json| {
             let mut cfg = json!({"id": 3, "name": "web", "enabled": true, "path": "/login.php",
@@ -1252,11 +1508,11 @@ mod tests {
     fn repeats_are_counted_not_written() {
         let r = Repeats::default();
         let t0 = Instant::now();
-        assert_eq!(r.admit_at(1, t0), Some(0));
-        assert_eq!(r.admit_at(1, t0 + Duration::from_secs(1)), None);
-        assert_eq!(r.admit_at(2, t0 + Duration::from_secs(1)), Some(0));
-        assert_eq!(r.admit_at(1, t0 + Duration::from_secs(59)), None);
-        assert_eq!(r.admit_at(1, t0 + Duration::from_secs(60)), Some(2));
-        assert_eq!(r.admit_at(1, t0 + Duration::from_secs(61)), None);
+        assert_eq!(r.admit_at(1, t0, REPEAT_WINDOW), Some(0));
+        assert_eq!(r.admit_at(1, t0 + Duration::from_secs(1), REPEAT_WINDOW), None);
+        assert_eq!(r.admit_at(2, t0 + Duration::from_secs(1), REPEAT_WINDOW), Some(0));
+        assert_eq!(r.admit_at(1, t0 + Duration::from_secs(59), REPEAT_WINDOW), None);
+        assert_eq!(r.admit_at(1, t0 + Duration::from_secs(60), REPEAT_WINDOW), Some(2));
+        assert_eq!(r.admit_at(1, t0 + Duration::from_secs(61), REPEAT_WINDOW), None);
     }
 }

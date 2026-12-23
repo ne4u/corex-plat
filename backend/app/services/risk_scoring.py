@@ -84,6 +84,10 @@ _FIELD_CATEGORIES: dict[str, str] = {
     "http.request.fingerprint.param_keys": "behavioral",
     "http.request.fingerprint.param_types": "behavioral",
     "http.request.fingerprint.param_lens": "behavioral",
+    # Business-logic rules
+    "bola.flagged": "behavioral",
+    "bola.distinct_objects": "behavioral",
+    "sequence.violated": "behavioral",
     # Auth (trust)
     "auth.valid": "trust",
     "auth.type": "trust",

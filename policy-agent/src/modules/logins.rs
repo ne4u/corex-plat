@@ -25,7 +25,6 @@
 
 use std::collections::HashMap;
 use std::net::IpAddr;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -40,10 +39,11 @@ use sha2::{Digest, Sha256};
 
 use crate::modules::logic::{Login, Step};
 use crate::modules::state::ValkeyClient;
+use crate::modules::tally::{Ask, Count};
 
 const PREFIX: &str = "cx:login:v1:";
 /// The engine waits 50 ms for a verdict, and this is one stage of many.
-const READ_BUDGET: Duration = Duration::from_millis(10);
+pub(crate) const READ_BUDGET: Duration = Duration::from_millis(10);
 /// A held login response waits this long for other agents to learn of it.
 const WRITE_BUDGET: Duration = Duration::from_millis(20);
 const RID_LEN: usize = 32;
@@ -84,6 +84,16 @@ impl Names {
             mac.update(part.as_bytes());
         }
         mac.finalize().into_bytes().iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// An object identifier, for telling different ones apart. There are few
+    /// enough of those as well.
+    pub fn object(&self, id: &str) -> u64 {
+        let mut mac = self.0.clone();
+        mac.update(b"object|");
+        mac.update(id.as_bytes());
+        let hash = mac.finalize().into_bytes();
+        hash.iter().take(8).fold(0, |n, b| n << 8 | u64::from(*b))
     }
 }
 
@@ -164,6 +174,8 @@ pub struct Caller {
     /// Steps of the client address.
     pub ip: Marks,
     pub ip_subject: Option<String>,
+    /// How many objects the user asked for, per enumeration rule.
+    pub counts: HashMap<i64, Count>,
     /// Valkey did not answer: what is missing here may exist.
     pub unknown: bool,
     pub now_ms: u64,
@@ -491,13 +503,15 @@ impl Local {
 pub struct Pending {
     pub attempts: Vec<(Arc<Login>, Option<String>)>,
     pub proofs: Vec<Proof>,
+    /// Objects asked for, counted if the application refuses them.
+    pub asks: Vec<Ask>,
     /// The caller's rate-limit key, for limits that count responses.
     pub user_key: Option<String>,
 }
 
 impl Pending {
     fn is_empty(&self) -> bool {
-        self.attempts.is_empty() && self.proofs.is_empty() && self.user_key.is_none()
+        self.attempts.is_empty() && self.proofs.is_empty() && self.asks.is_empty() && self.user_key.is_none()
     }
 }
 
@@ -567,7 +581,6 @@ pub struct Logins {
     /// Login attempts, and the rest: other traffic takes no room from logins.
     awaited: [Mutex<Awaited>; 2],
     notes: Mutex<HashMap<(i64, String, Outcome), Instant>>,
-    probing: Arc<AtomicBool>,
 }
 
 impl Logins {
@@ -585,8 +598,9 @@ impl Logins {
         }
         let mut keys: Vec<String> = wanted.cookies.iter().map(|(n, v)| pointer_key(n, v)).collect();
         keys.extend(subjects.iter().map(|h| format!("{PREFIX}s:{h}")));
-        let found = match valkey {
-            Some(v) => self.fetch(v, &keys, wanted.cookies.len()).await,
+        let args = [wanted.cookies.len().to_string(), PREFIX.into()];
+        let found: Option<Vec<(String, Vec<String>)>> = match valkey {
+            Some(v) => v.ask(READ_BUDGET, lookup_script(), &keys, &args).await,
             None => None,
         };
         // Without Valkey this agent is alone and its own copy is complete.
@@ -632,45 +646,6 @@ impl Logins {
             at += 1;
         }
         caller
-    }
-
-    async fn fetch(
-        &self,
-        valkey: &Arc<ValkeyClient>,
-        keys: &[String],
-        cookies: usize,
-    ) -> Option<Vec<(String, Vec<String>)>> {
-        let found = async {
-            let mut conn = valkey.ready().await?;
-            let mut call = lookup_script().prepare_invoke();
-            call.key(keys).arg(cookies).arg(PREFIX);
-            match tokio::time::timeout(READ_BUDGET, call.invoke_async(&mut conn)).await {
-                Ok(reply) => valkey.note(reply).await,
-                Err(_) => {
-                    self.probe(valkey);
-                    None
-                }
-            }
-        }
-        .await;
-        if found.is_none() {
-            valkey.mark_fallback();
-        }
-        found
-    }
-
-    /// Too slow for a request is not yet broken, so the breaker and the
-    /// connection other features share are left alone. One ping with the
-    /// client's own, longer timeout finds out which it is.
-    fn probe(&self, valkey: &Arc<ValkeyClient>) {
-        if self.probing.swap(true, Ordering::Relaxed) {
-            return;
-        }
-        let (v, probing) = (valkey.clone(), self.probing.clone());
-        tokio::spawn(async move {
-            v.command::<String>(&redis::cmd("PING")).await;
-            probing.store(false, Ordering::Relaxed);
-        });
     }
 
     /// A login worked: `value` of its session cookie now stands for `user`.
@@ -913,8 +888,8 @@ mod tests {
     fn unanswered_requests_cannot_keep_a_login_out() {
         let (logins, logic) = (Logins::default(), logic());
         let web = login(&logic);
-        let attempt = || Pending { attempts: vec![(web.clone(), None)], proofs: vec![], user_key: None };
-        let counted = || Pending { attempts: vec![], proofs: vec![], user_key: Some("login:x".into()) };
+        let attempt = || Pending { attempts: vec![(web.clone(), None)], proofs: vec![], asks: vec![], user_key: None };
+        let counted = || Pending { attempts: vec![], proofs: vec![], asks: vec![], user_key: Some("login:x".into()) };
         let pending = || logins.stats_json()["pending"].as_u64().unwrap() as usize;
         // Login attempts that are never answered: the oldest go, not the new.
         for i in 0..3 * PENDING_HALF {
@@ -932,7 +907,7 @@ mod tests {
         assert!(logins.take("login").is_some() && logins.take("login").is_none());
         assert!(logins.take("a0").is_none() && logins.take("r0").is_none());
         assert!(pending() <= 4 * PENDING_HALF);
-        logins.expect("nothing", Pending { attempts: vec![], proofs: vec![], user_key: None });
+        logins.expect("nothing", Pending { attempts: vec![], proofs: vec![], asks: vec![], user_key: None });
         assert!(logins.take("nothing").is_none());
     }
 

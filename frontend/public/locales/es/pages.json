@@ -2536,12 +2536,13 @@
   },
   "businessLogic": {
     "title": "Lógica de negocio",
-    "description": "Impide que usuarios con sesión iniciada abran registros de otras personas y exige pasos, como un inicio de sesión reciente, antes de las páginas sensibles. Las reglas sirven para API y para aplicaciones web clásicas como PHP. Las reglas nuevas solo registran hasta que elija otra acción.",
+    "description": "Impide que usuarios con sesión iniciada abran registros de otras personas o recopilen registros en masa, y exige pasos, como un inicio de sesión reciente, antes de las páginas sensibles. Las reglas sirven para API y para aplicaciones web clásicas como PHP. Las reglas nuevas solo registran hasta que elija otra acción.",
     "addRule": "Añadir regla",
     "toggleLabel": "Activar {{name}}",
     "confirmDelete": "¿Eliminar la regla {{name}}?",
     "empty": "Aún no hay reglas.",
     "applyHint": "Los cambios se aplican cuando aplique la configuración.",
+    "fieldsHint": "Lo establecen las reglas de lógica de negocio, aunque solo registren. bola.distinct_objects es el mayor número de ID distintos que una regla con ese límite ha contado para este usuario.",
     "table": {
       "enabled": "Activa",
       "name": "Nombre",
@@ -2554,6 +2555,7 @@
     "types": {
       "claim_match": "El ID debe coincidir con un claim del JWT",
       "login_match": "El ID debe coincidir con el usuario que inició sesión",
+      "enumeration": "Número limitado de ID por usuario",
       "sequence": "Deben cumplirse pasos previos"
     },
     "units": {
@@ -2577,6 +2579,30 @@
       "statuses": "Estado de una solicitud correcta",
       "within": "Tiempo hasta el siguiente paso",
       "withinLast": "Tiempo hasta la página protegida"
+    },
+    "limits": {
+      "objects": "Como máximo {{limit}} ID en {{time}}",
+      "denied": "Como máximo {{limit}} ID rechazados en {{time}}",
+      "countBy": "Reconocer a los usuarios por",
+      "by": {
+        "login": "Inicio de sesión",
+        "token": "JWT verificado"
+      },
+      "countByHint": "Las solicitudes de los demás no se cuentan.",
+      "window": "Ventana de tiempo",
+      "windowHint": "Empieza con el primer ID de un usuario. Al terminar, el recuento vuelve a empezar.",
+      "maxObjects": "ID distintos permitidos",
+      "maxObjectsHint": "0 = sin límite. El personal que abre muchos registros necesita un límite mayor o una exención.",
+      "maxDenied": "ID rechazados permitidos",
+      "maxDeniedHint": "0 = sin límite. Cuenta los distintos ID que su aplicación rechazó, señal de que alguien está probando.",
+      "deniedStatuses": "Estado de un rechazo",
+      "deniedStatusesHint": "Separados por comas. coreX no puede ver las respuestas a solicitudes HEAD ni las de más de 1 MB.",
+      "deniedLocation": "Redirección tras un rechazo",
+      "deniedLocationHint": "Ruta opcional, por ejemplo /error.php?code=403.",
+      "deniedTexts": "Texto en una página de rechazo (uno por línea)",
+      "deniedTextsHint": "Para aplicaciones que responden «Acceso denegado» con estado 200. coreX busca en los primeros 256 KB de la página y no distingue mayúsculas de minúsculas.",
+      "objectsHint": "Cada ID distinto de la solicitud cuenta una vez. Una solicitud sin ninguno de ellos no se cuenta.",
+      "rolloutHint": "Mantenga la regla en Registrar al menos una semana, fije los límites por encima de lo que sus usuarios necesitan normalmente y después cambie a Bloquear."
     },
     "logins": {
       "title": "Inicios de sesión",
@@ -2620,11 +2646,14 @@
       "login_required": "Sin sesión iniciada",
       "login_expired": "Inicio de sesión demasiado antiguo",
       "step_missing": "Falta un paso o es demasiado antiguo",
+      "too_many_objects": "Demasiados ID distintos",
+      "too_many_denied": "Demasiados ID rechazados",
       "unavailable": "No se pudo consultar el inicio de sesión o el paso",
       "banned": "Usuario bloqueado"
     },
     "warnings": {
       "no_verified_claims": "API Armor no verifica un JWT para todo el tráfico en: {{items}}. Allí las solicitudes no tienen un claim con el que comparar, así que cuentan como infracción o se omiten, según la regla.",
+      "no_verified_users": "API Armor no verifica un JWT para todo el tráfico en: {{items}}. Las solicitudes sin un JWT verificado no se cuentan.",
       "capture_off": "La exención usa datos que no se están capturando, por lo que nunca se aplica: {{items}}",
       "login_not_seen": "Aún no se ha visto ningún inicio de sesión completo en: {{items}}. Hasta entonces, esta regla trata a todos como si no hubieran iniciado sesión."
     },

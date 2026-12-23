@@ -175,6 +175,12 @@ const FIELD_GROUPS = [
     ],
   },
   {
+    labelKey: 'businessLogic.title',
+    fields: [
+      'bola.flagged', 'bola.distinct_objects', 'sequence.violated',
+    ],
+  },
+  {
     labelKey: 'riskScoring.fieldGroups.profiling',
     fields: [
       'api.profile_anomaly',
@@ -199,6 +205,7 @@ const BOOL_FIELDS = new Set([
   'graphql.valid', 'api.schema_valid', 'auth.valid', 'api.profile_anomaly',
   'crowdsec.matched',
   'bot.verified', 'bot.matched', 'bot.verification_pending',
+  'bola.flagged', 'sequence.violated',
 ])
 
 // Fields that stay empty unless a Feature Flags fingerprint toggle is on.
@@ -211,6 +218,9 @@ const FIELD_HINT_KEYS: Record<string, string> = {
   'bot.verified': 'securityRules.fieldHints.bot',
   'bot.matched': 'securityRules.fieldHints.bot',
   'bot.verification_pending': 'securityRules.fieldHints.botPending',
+  'bola.flagged': 'businessLogic.fieldsHint',
+  'bola.distinct_objects': 'businessLogic.fieldsHint',
+  'sequence.violated': 'businessLogic.fieldsHint',
 }
 
 const NUMERIC_FIELDS = new Set([
@@ -227,6 +237,7 @@ const NUMERIC_FIELDS = new Set([
   'http.request.hour',
   'graphql.depth', 'graphql.complexity', 'graphql.field_count',
   'graphql.alias_count', 'graphql.fragment_count',
+  'bola.distinct_objects',
 ])
 
 // Fields whose `in` operator can reference a security list of the given type.

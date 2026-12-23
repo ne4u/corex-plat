@@ -6,13 +6,16 @@ import { useDateTime } from '../contexts/DateTimeContext'
 import useApiList from '../hooks/useApiList'
 import Modal from '../components/Modal'
 import { DurationInput, EndpointFields, EndpointSummary, Field, RefRows, ScopeSelect, TABLE } from '../components/businessLogic/fields'
-import { Condition, formatSeconds, ObjectRef, Scope, Source, Step, toStep, toStepForm } from '../components/businessLogic/model'
+import {
+  Condition, formatSeconds, Limits, ObjectRef, parseLines, parseStatuses, Scope, Source, Step, toStep, toStepForm,
+} from '../components/businessLogic/model'
+import LimitsEditor from '../components/businessLogic/LimitsEditor'
 import LoginsCard, { LogicLogin } from '../components/businessLogic/LoginsCard'
 import StepsEditor from '../components/businessLogic/StepsEditor'
 import { Badge, IconButton } from '../components/ui'
 
 type Action = 'log' | 'challenge' | 'block'
-type RuleType = 'claim_match' | 'login_match' | 'sequence'
+type RuleType = 'claim_match' | 'login_match' | 'enumeration' | 'sequence'
 
 interface LogicRule {
   id: number
@@ -29,6 +32,12 @@ interface LogicRule {
   claim: string | null
   login_ids: number[] | null
   steps: Step[] | null
+  window_seconds: number
+  max_objects: number
+  max_denied: number
+  denied_statuses: number[] | null
+  denied_location: string | null
+  denied_texts: string[] | null
   missing_claim: 'violation' | 'ignore'
   on_unavailable: 'allow' | 'deny'
   ignore_case: boolean
@@ -59,12 +68,21 @@ interface LogicEvent {
   repeats: number
 }
 
-const RULE_TYPES: RuleType[] = ['claim_match', 'login_match', 'sequence']
+const RULE_TYPES: RuleType[] = ['claim_match', 'login_match', 'enumeration', 'sequence']
 const OBJECT_SOURCES: Source[] = ['param', 'query', 'form', 'path', 'cookie']
 const COMMON_CLAIMS = ['sub', 'user_id', 'uid', 'preferred_username', 'email', 'tenant_id', 'org_id']
 const ACTIONS: Action[] = ['log', 'challenge', 'block']
 const ACTION_VARIANT = { log: 'info', challenge: 'warning', block: 'error' } as const
 const EVENT_LIMIT = 100
+const NEW_LIMITS: Limits = {
+  count_by: 'login',
+  window_seconds: 3600,
+  max_objects: 100,
+  max_denied: 20,
+  denied_statuses: '401, 403, 404',
+  denied_location: '',
+  denied_texts: '',
+}
 
 const emptyForm = () => ({
   name: '',
@@ -78,6 +96,7 @@ const emptyForm = () => ({
   claim: 'sub',
   login_ids: [] as number[],
   steps: [toStepForm({ kind: 'login' })],
+  ...NEW_LIMITS,
   missing_claim: 'violation' as LogicRule['missing_claim'],
   on_unavailable: 'allow' as LogicRule['on_unavailable'],
   ignore_case: false,
@@ -91,6 +110,16 @@ const emptyForm = () => ({
 })
 type Form = ReturnType<typeof emptyForm>
 
+const toLimits = (r: LogicRule): Limits => (r.rule_type === 'enumeration' ? {
+  count_by: r.login_ids?.length ? 'login' : 'token',
+  window_seconds: r.window_seconds,
+  max_objects: r.max_objects,
+  max_denied: r.max_denied,
+  denied_statuses: r.max_denied ? (r.denied_statuses || []).join(', ') : NEW_LIMITS.denied_statuses,
+  denied_location: r.denied_location || '',
+  denied_texts: (r.denied_texts || []).join('\n'),
+} : NEW_LIMITS)
+
 const toForm = (r: LogicRule): Form => ({
   name: r.name,
   description: r.description || '',
@@ -103,6 +132,7 @@ const toForm = (r: LogicRule): Form => ({
   claim: r.claim || 'sub',
   login_ids: r.login_ids || [],
   steps: r.steps?.length ? r.steps.map(toStepForm) : emptyForm().steps,
+  ...toLimits(r),
   missing_claim: r.missing_claim,
   on_unavailable: r.on_unavailable,
   ignore_case: r.ignore_case,
@@ -115,24 +145,41 @@ const toForm = (r: LogicRule): Form => ({
   backend_ids: r.backend_ids || [],
 })
 
-const usesLogin = (f: Form) => f.rule_type === 'login_match' || (f.rule_type === 'sequence' && f.steps[0]?.kind === 'login')
-const usesToken = (f: Form) => f.rule_type === 'claim_match' || (f.rule_type === 'sequence' && f.steps[0]?.kind === 'token')
+const usesLogin = (f: Pick<Form, 'rule_type' | 'steps' | 'count_by'>) =>
+  f.rule_type === 'login_match'
+  || (f.rule_type === 'sequence' && f.steps[0]?.kind === 'login')
+  || (f.rule_type === 'enumeration' && f.count_by === 'login')
+const usesToken = (f: Form) =>
+  f.rule_type === 'claim_match'
+  || (f.rule_type === 'sequence' && f.steps[0]?.kind === 'token')
+  || (f.rule_type === 'enumeration' && f.count_by === 'token')
+/** Whether IDs have to be someone's, the token's or the login's. */
+const comparesIds = (f: Form) => f.rule_type === 'claim_match' || f.rule_type === 'login_match'
 /** Whether the rule asks about something that happened before the request. */
 const usesHistory = (f: Form) => usesLogin(f) || (f.rule_type === 'sequence' && f.steps.some((s) => s.kind === 'request'))
 
 /** Fields the form hides for the chosen type may be half filled in, so they
  *  are left out. */
-const toPayload = (f: Form) => ({
-  ...f,
-  object_refs: f.rule_type === 'sequence' ? [] : f.object_refs,
-  claim: f.rule_type === 'claim_match' ? f.claim : null,
-  login_ids: usesLogin(f) ? f.login_ids : [],
-  steps: f.rule_type === 'sequence' ? f.steps.map(toStep) : [],
-  ban_seconds: f.rule_type !== 'sequence' && f.action === 'block' ? f.ban_seconds : 0,
-  description: f.description.trim() || null,
-  exempt_expression: f.exempt_expression.trim() || null,
-  allowed_values: f.allowed_values.split('\n').map((v) => v.trim()).filter(Boolean),
-})
+const toPayload = (form: Form) => {
+  const { count_by, window_seconds, max_objects, max_denied, denied_statuses, denied_location, denied_texts, ...f } = form
+  return {
+    ...f,
+    ...(f.rule_type === 'enumeration' && { window_seconds, max_objects, max_denied }),
+    ...(f.rule_type === 'enumeration' && max_denied > 0 && {
+      denied_statuses: parseStatuses(denied_statuses),
+      denied_location: denied_location.trim() || null,
+      denied_texts: parseLines(denied_texts),
+    }),
+    object_refs: f.rule_type === 'sequence' ? [] : f.object_refs,
+    claim: f.rule_type === 'claim_match' ? f.claim : null,
+    login_ids: usesLogin({ ...f, count_by }) ? f.login_ids : [],
+    steps: f.rule_type === 'sequence' ? f.steps.map(toStep) : [],
+    ban_seconds: f.rule_type !== 'sequence' && f.action === 'block' ? f.ban_seconds : 0,
+    description: f.description.trim() || null,
+    exempt_expression: f.exempt_expression.trim() || null,
+    allowed_values: parseLines(f.allowed_values),
+  }
+}
 
 export default function BusinessLogic() {
   const { t, i18n } = useTranslation(['pages', 'common'])
@@ -262,6 +309,11 @@ export default function BusinessLogic() {
                     {r.rule_type === 'login_match' && (
                       <div className="text-muted-foreground">= {t('pages:businessLogic.usernameAt', { logins: loginNames(r) })}</div>
                     )}
+                    {r.rule_type === 'enumeration' && ([['objects', r.max_objects], ['denied', r.max_denied]] as const).map(([what, limit]) => limit > 0 && (
+                      <div key={what} className="text-muted-foreground">
+                        {t(`pages:businessLogic.limits.${what}`, { limit, time: formatSeconds(r.window_seconds, i18n.language) })}
+                      </div>
+                    ))}
                     {(r.steps || []).map((s, i) => (
                       <div key={i}>
                         {i + 1}. {describeStep(r, s)} <span className="text-muted-foreground">({formatSeconds(s.within_seconds, i18n.language)})</span>
@@ -405,10 +457,13 @@ export default function BusinessLogic() {
                     min={1}
                     onChange={(rows) => set('object_refs', rows)}
                   />
-                  <p className="text-xs text-muted-foreground mt-1">{t('pages:businessLogic.form.objectsHint')}</p>
+                  <p className="text-xs text-muted-foreground mt-1">
+                    {t(`pages:businessLogic.${form.rule_type === 'enumeration' ? 'limits' : 'form'}.objectsHint`)}
+                  </p>
                 </>
               )}
             </div>
+            {form.rule_type === 'enumeration' && <LimitsEditor value={form} onChange={(change) => setForm({ ...form, ...change })} />}
             <div className="grid grid-cols-2 gap-4">
               {form.rule_type === 'claim_match' && (
                 <Field label={t('pages:businessLogic.form.claim')} htmlFor="bl-claim" hint={t('pages:businessLogic.form.claimHint')}>
@@ -425,22 +480,22 @@ export default function BusinessLogic() {
                   <ScopeSelect id="bl-logins" required options={logins} value={form.login_ids} onChange={(ids) => set('login_ids', ids)} />
                 </Field>
               )}
+              {comparesIds(form) && (
+                <Field
+                  label={t(`pages:businessLogic.form.${form.rule_type === 'login_match' ? 'missingLogin' : 'missingClaim'}`)}
+                  htmlFor="bl-missing"
+                  hint={t('pages:businessLogic.form.missingClaimHint')}
+                >
+                  <select id="bl-missing" className="input" value={form.missing_claim} onChange={(e) => set('missing_claim', e.target.value as Form['missing_claim'])}>
+                    <option value="violation">{t('pages:businessLogic.form.missingViolation')}</option>
+                    <option value="ignore">{t('pages:businessLogic.form.missingIgnore')}</option>
+                  </select>
+                </Field>
+              )}
               {form.rule_type !== 'sequence' && (
-                <>
-                  <Field
-                    label={t(`pages:businessLogic.form.${form.rule_type === 'login_match' ? 'missingLogin' : 'missingClaim'}`)}
-                    htmlFor="bl-missing"
-                    hint={t('pages:businessLogic.form.missingClaimHint')}
-                  >
-                    <select id="bl-missing" className="input" value={form.missing_claim} onChange={(e) => set('missing_claim', e.target.value as Form['missing_claim'])}>
-                      <option value="violation">{t('pages:businessLogic.form.missingViolation')}</option>
-                      <option value="ignore">{t('pages:businessLogic.form.missingIgnore')}</option>
-                    </select>
-                  </Field>
-                  <Field label={t('pages:businessLogic.form.allowedValues')} htmlFor="bl-allowed" hint={t('pages:businessLogic.form.allowedValuesHint')}>
-                    <textarea id="bl-allowed" className="input font-mono text-xs !h-20" placeholder={'me\nself'} value={form.allowed_values} onChange={(e) => set('allowed_values', e.target.value)} />
-                  </Field>
-                </>
+                <Field label={t('pages:businessLogic.form.allowedValues')} htmlFor="bl-allowed" hint={t('pages:businessLogic.form.allowedValuesHint')}>
+                  <textarea id="bl-allowed" className="input font-mono text-xs !h-20" placeholder={'me\nself'} value={form.allowed_values} onChange={(e) => set('allowed_values', e.target.value)} />
+                </Field>
               )}
               <Field label={t('pages:businessLogic.form.exempt')} htmlFor="bl-exempt" hint={t('pages:businessLogic.form.exemptHint')}>
                 <textarea
@@ -460,7 +515,7 @@ export default function BusinessLogic() {
                 </Field>
               )}
             </div>
-            {form.rule_type !== 'sequence' && (
+            {comparesIds(form) && (
               <div className="space-y-1">
                 <label className="flex items-center gap-2 text-sm">
                   <input type="checkbox" checked={form.ignore_case} onChange={(e) => set('ignore_case', e.target.checked)} />
@@ -489,8 +544,10 @@ export default function BusinessLogic() {
                 </Field>
               )}
             </div>
-            {usesHistory(form) && (
-              <p className={`text-xs ${form.action === 'log' ? 'text-muted-foreground' : 'text-amber-400'}`}>{t('pages:businessLogic.form.rolloutHint')}</p>
+            {(usesHistory(form) || form.rule_type === 'enumeration') && (
+              <p className={`text-xs ${form.action === 'log' ? 'text-muted-foreground' : 'text-amber-400'}`}>
+                {t(`pages:businessLogic.${form.rule_type === 'enumeration' ? 'limits' : 'form'}.rolloutHint`)}
+              </p>
             )}
             <div className="grid grid-cols-2 gap-4">
               <Field label={t('pages:businessLogic.form.listeners')} htmlFor="bl-listeners" hint={t('pages:businessLogic.form.scopeHint')}>

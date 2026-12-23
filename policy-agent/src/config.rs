@@ -171,8 +171,8 @@ pub struct LogicRuleCfg {
     pub id: i64,
     pub name: String,
     pub enabled: bool,
-    /// `claim_match`, `login_match` or `sequence`; the agent skips types it
-    /// does not know.
+    /// `claim_match`, `login_match`, `sequence` or `enumeration`; the agent
+    /// skips types it does not know.
     pub rule_type: String,
     /// Empty: every listener.
     pub listener_ids: Vec<i64>,
@@ -195,10 +195,21 @@ pub struct LogicRuleCfg {
     pub ignore_case: bool,
     /// Identifiers anyone may use (`me`, `self`).
     pub allowed_values: Vec<String>,
-    /// Logins that count for `login_match` and a `login` step.
+    /// Logins that count for `login_match` and a `login` step. An
+    /// `enumeration` rule without any goes by the verified token.
     pub login_ids: Vec<i64>,
     /// `sequence`: what has to happen before this endpoint, in order.
     pub steps: Vec<LogicStepCfg>,
+    /// `enumeration`: how many different objects a user may ask for in this
+    /// time, and how many the application may refuse them; 0 off.
+    pub window_seconds: u64,
+    pub max_objects: usize,
+    pub max_denied: usize,
+    /// Any of these is a refusal: the status, a redirect to this path, or
+    /// one of these texts in the page.
+    pub denied_statuses: Vec<u16>,
+    pub denied_location: String,
+    pub denied_texts: Vec<String>,
     /// `allow` or `deny` when Valkey does not answer and this agent has not
     /// seen the login itself.
     pub on_unavailable: String,
@@ -230,6 +241,12 @@ impl Default for LogicRuleCfg {
             allowed_values: Vec::new(),
             login_ids: Vec::new(),
             steps: Vec::new(),
+            window_seconds: 3600,
+            max_objects: 0,
+            max_denied: 0,
+            denied_statuses: vec![401, 403, 404],
+            denied_location: String::new(),
+            denied_texts: Vec::new(),
             on_unavailable: "allow".into(),
             exempt_ast: None,
             action: "log".into(),

@@ -27,6 +27,7 @@ pub mod ratelimit;
 pub mod risk;
 pub mod rules;
 pub mod state;
+pub mod tally;
 pub mod tap;
 pub mod transforms;
 pub mod unique_id;

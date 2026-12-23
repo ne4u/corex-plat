@@ -8,6 +8,7 @@ _METHODS = ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
 _PATH_PARAM = re.compile(r":[A-Za-z_][A-Za-z0-9_-]*")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 MAX_REMEMBER_SECONDS = 90 * 86400
+_DENIED_STATUSES = [401, 403, 404]
 
 
 class LogicObjectRef(BaseModel):
@@ -53,6 +54,17 @@ def _clean_path(value: str) -> str:
                 raise ValueError(f"path parameter '{seg}' is used twice")
             seen.add(seg.lower())
     return "/" + "/".join(segments)
+
+
+def _clean_location(value: str | None) -> str | None:
+    """A page to be redirected to: a path and, if any, query parameters."""
+    value = (value or "").strip()
+    if not value:
+        return None
+    path, sep, query = value.partition("?")
+    if _CONTROL.search(query) or "#" in query:
+        raise ValueError("the redirect has an invalid query string")
+    return _clean_path(path) + sep + query
 
 
 def _seen_statuses(value: list[int]) -> list[int]:
@@ -135,6 +147,14 @@ class LogicRuleBase(LogicEndpoint):
       the caller's verified JWT.
     - ``login_match``: they must equal the username typed at one of the logins
       in ``login_ids``.
+    - ``enumeration``: a user may ask for at most ``max_objects`` different
+      identifiers in ``window_seconds``, and be refused at most ``max_denied``
+      of them by the application; 0 turns a limit off. Users are those of the
+      logins in ``login_ids`` or, without any, the subjects of verified JWTs.
+      Nobody else is counted. A request was refused when the response has one of
+      ``denied_statuses``, redirects to ``denied_location`` or contains one of
+      ``denied_texts``. Over a limit, the rule applies to every request for an
+      identifier until the window ends.
     - ``sequence``: the ``steps`` must have been done before, in this order. A
       ``login`` or ``token`` step comes first. Each ``within_seconds`` is the
       time until the next step, or the protected request after the last one.
@@ -148,20 +168,26 @@ class LogicRuleBase(LogicEndpoint):
     ``challenge`` lets anyone with a solved CAPTCHA through, so only ``block``
     protects the object. ``on_unavailable`` decides when Valkey does not answer
     and the login or step is not known locally. ``ban_seconds`` (with
-    ``block``) keeps a user who asked for someone else's object away from
-    everything the rule's listeners and backends serve.
+    ``block``) keeps a user who asked for someone else's object, or for too many,
+    away from everything the rule's listeners and backends serve.
     """
 
     name: str = Field(min_length=1, max_length=120)
     description: str | None = Field(default=None, max_length=1000)
     enabled: bool = True
-    rule_type: Literal["claim_match", "login_match", "sequence"] = "claim_match"
+    rule_type: Literal["claim_match", "login_match", "sequence", "enumeration"] = "claim_match"
     listener_ids: list[int] = Field(default_factory=list)
     backend_ids: list[int] = Field(default_factory=list)
     object_refs: list[LogicObjectRef] = Field(default_factory=list, max_length=10)
     claim: str | None = Field(default=None, max_length=200)
     login_ids: list[int] = Field(default_factory=list, max_length=20)
     steps: list[LogicStep] = Field(default_factory=list, max_length=5)
+    window_seconds: int = Field(default=3600, ge=60, le=86400)
+    max_objects: int = Field(default=0, ge=0, le=10_000)
+    max_denied: int = Field(default=0, ge=0, le=10_000)
+    denied_statuses: list[int] = Field(default_factory=lambda: list(_DENIED_STATUSES), max_length=20)
+    denied_location: str | None = Field(default=None, max_length=512)
+    denied_texts: list[str] = Field(default_factory=list, max_length=10)
     missing_claim: Literal["violation", "ignore"] = "violation"
     on_unavailable: Literal["allow", "deny"] = "allow"
     ignore_case: bool = False
@@ -181,8 +207,18 @@ class LogicRuleBase(LogicEndpoint):
             raise ValueError("must not be blank")
         return value
 
+    _location = field_validator("denied_location")(_clean_location)
+
     @field_validator(
-        "listener_ids", "backend_ids", "allowed_values", "object_refs", "login_ids", "steps", mode="before"
+        "listener_ids",
+        "backend_ids",
+        "allowed_values",
+        "object_refs",
+        "login_ids",
+        "steps",
+        "denied_statuses",
+        "denied_texts",
+        mode="before",
     )
     @classmethod
     def _null_is_empty(cls, value: Any) -> Any:
@@ -196,8 +232,25 @@ class LogicRuleBase(LogicEndpoint):
             raise ValueError("an allowed value is longer than 256 characters")
         return out
 
+    @field_validator("denied_statuses")
+    @classmethod
+    def _refusals(cls, value: list[int]) -> list[int]:
+        if any(not 400 <= s <= 599 for s in value):
+            raise ValueError("denied_statuses: a refusal has a status between 400 and 599")
+        return sorted(set(value))
+
+    @field_validator("denied_texts")
+    @classmethod
+    def _texts(cls, value: list[str]) -> list[str]:
+        out = list(dict.fromkeys(v.strip() for v in value if v.strip()))
+        if any(len(v) > 256 for v in out):
+            raise ValueError("denied_texts: a text is longer than 256 characters")
+        return out
+
     @property
     def uses_login(self) -> bool:
+        if self.rule_type == "enumeration":
+            return bool(self.login_ids)
         return self.rule_type == "login_match" or any(s.kind == "login" for s in self.steps)
 
     @model_validator(mode="after")
@@ -210,12 +263,23 @@ class LogicRuleBase(LogicEndpoint):
             if any(s.kind != "request" for s in self.steps[1:]):
                 raise ValueError("a login or token step has to come first")
             if self.ban_seconds:
-                raise ValueError("only rules that compare identifiers can ban a user")
+                raise ValueError("a sequence cannot ban a user")
             self.object_refs, self.allowed_values = [], []
         else:
             if not self.object_refs:
                 raise ValueError("object_refs: name at least one identifier")
             self.steps = []
+        if self.rule_type == "enumeration":
+            if not self.max_objects and not self.max_denied:
+                raise ValueError("max_objects, max_denied: set at least one limit")
+            # Spelling never makes another object here.
+            self.ignore_case = False
+        else:
+            self.window_seconds, self.max_objects, self.max_denied = 3600, 0, 0
+        if not self.max_denied:
+            self.denied_statuses, self.denied_location, self.denied_texts = list(_DENIED_STATUSES), None, []
+        elif not (self.denied_statuses or self.denied_location or self.denied_texts):
+            raise ValueError("max_denied: say how the application refuses a request")
         if self.rule_type == "claim_match":
             if not self.claim:
                 raise ValueError("claim: name the JWT claim to compare with")
@@ -257,6 +321,7 @@ class LogicLoginBase(_Answered):
     remember_seconds: int = Field(default=86400, ge=300, le=MAX_REMEMBER_SECONDS)
 
     _statuses = field_validator("success_statuses")(_seen_statuses)
+    _location = field_validator("success_location")(_clean_location)
 
     @field_validator("listener_ids", "backend_ids", mode="before")
     @classmethod
@@ -287,17 +352,6 @@ class LogicLoginBase(_Answered):
         if not re.fullmatch(r"[A-Za-z0-9!#$%&'*+.^_`|~-]+", value):
             raise ValueError("session_cookie must be a valid cookie name")
         return value
-
-    @field_validator("success_location")
-    @classmethod
-    def _success_location(cls, value: str | None) -> str | None:
-        value = (value or "").strip()
-        if not value:
-            return None
-        path, sep, query = value.partition("?")
-        if _CONTROL.search(query) or "#" in query:
-            raise ValueError("success_location has an invalid query string")
-        return _clean_path(path) + sep + query
 
     @model_validator(mode="after")
     def _location_needs_a_redirect(self) -> LogicLoginBase:
@@ -364,6 +418,12 @@ class LogicRuleResponse(BaseModel):
     claim: str | None = None
     login_ids: list[int] | None = None
     steps: list[dict[str, Any]] | None = None
+    window_seconds: int
+    max_objects: int
+    max_denied: int
+    denied_statuses: list[int] | None = None
+    denied_location: str | None = None
+    denied_texts: list[str] | None = None
     missing_claim: str
     on_unavailable: str
     ignore_case: bool

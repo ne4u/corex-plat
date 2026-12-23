@@ -628,6 +628,7 @@ impl GovRuntime {
             crowdsec: None,
             bot: None,
             gov: Some(&fields),
+            logic: Default::default(),
         };
         let (policy, skip_ratelimit) = compiled.evaluate(&p, req, &ctx);
         let args_hash = body_complete(req).then(|| approval::http_args_hash(backend_id, &method, path, query, &req.body));

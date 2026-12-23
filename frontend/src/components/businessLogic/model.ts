@@ -19,6 +19,20 @@ export const formatSeconds = (seconds: number, language: string) => {
 
 export const parseStatuses = (text: string) => text.split(/[\s,;]+/).filter(Boolean).map(Number)
 
+export const parseLines = (text: string) => text.split('\n').map((v) => v.trim()).filter(Boolean)
+
+/** The limits of an enumeration rule as the form holds them. */
+export interface Limits {
+  /** Not stored: a rule without logins goes by the token. */
+  count_by: 'login' | 'token'
+  window_seconds: number
+  max_objects: number
+  max_denied: number
+  denied_statuses: string
+  denied_location: string
+  denied_texts: string
+}
+
 export type StepKind = 'login' | 'token' | 'request'
 
 /** A step as the API returns it: only a request step has an endpoint. */

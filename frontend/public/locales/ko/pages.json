@@ -2536,12 +2536,13 @@
   },
   "businessLogic": {
     "title": "비즈니스 로직",
-    "description": "로그인한 사용자가 다른 사람의 레코드를 여는 것을 막고, 민감한 페이지 전에 최근 로그인 같은 단계를 요구합니다. 규칙은 API와 PHP 같은 기존 방식의 웹 앱 모두에서 작동합니다. 새 규칙은 다른 동작을 선택할 때까지 기록만 합니다.",
+    "description": "로그인한 사용자가 다른 사람의 레코드를 열거나 레코드를 대량으로 수집하는 것을 막고, 민감한 페이지 전에 최근 로그인 같은 단계를 요구합니다. 규칙은 API와 PHP 같은 기존 방식의 웹 앱 모두에서 작동합니다. 새 규칙은 다른 동작을 선택할 때까지 기록만 합니다.",
     "addRule": "규칙 추가",
     "toggleLabel": "{{name}} 활성화",
     "confirmDelete": "{{name}} 규칙을 삭제하시겠습니까?",
     "empty": "아직 규칙이 없습니다.",
     "applyHint": "변경 사항은 구성을 적용하면 반영됩니다.",
+    "fieldsHint": "기록만 하는 규칙을 포함하여 비즈니스 로직 규칙이 설정합니다. bola.distinct_objects는 이러한 한도가 있는 규칙이 이 사용자에 대해 센 서로 다른 ID의 최대 개수입니다.",
     "table": {
       "enabled": "사용",
       "name": "이름",
@@ -2554,6 +2555,7 @@
     "types": {
       "claim_match": "ID가 JWT 클레임과 일치해야 함",
       "login_match": "ID가 로그인한 사용자 이름과 일치해야 함",
+      "enumeration": "사용자당 ID 수 제한",
       "sequence": "단계를 먼저 거쳐야 함"
     },
     "units": {
@@ -2577,6 +2579,30 @@
       "statuses": "성공한 요청의 상태 코드",
       "within": "다음 단계까지의 시간",
       "withinLast": "보호되는 페이지까지의 시간"
+    },
+    "limits": {
+      "objects": "{{time}} 동안 ID 최대 {{limit}}개",
+      "denied": "{{time}} 동안 거부된 ID 최대 {{limit}}개",
+      "countBy": "사용자 식별 방법",
+      "by": {
+        "login": "로그인",
+        "token": "검증된 JWT"
+      },
+      "countByHint": "그 밖의 요청은 세지 않습니다.",
+      "window": "시간 범위",
+      "windowHint": "사용자의 첫 번째 ID부터 시작됩니다. 끝나면 처음부터 다시 셉니다.",
+      "maxObjects": "허용되는 서로 다른 ID 수",
+      "maxObjectsHint": "0 = 제한 없음. 많은 레코드를 여는 직원에게는 더 높은 한도나 예외가 필요합니다.",
+      "maxDenied": "허용되는 거부된 ID 수",
+      "maxDeniedHint": "0 = 제한 없음. 앱이 거부한 서로 다른 ID를 셉니다. 많으면 ID를 추측하고 있다는 신호입니다.",
+      "deniedStatuses": "거부 시 상태 코드",
+      "deniedStatusesHint": "쉼표로 구분합니다. coreX는 HEAD 요청에 대한 응답과 1MB를 넘는 응답을 볼 수 없습니다.",
+      "deniedLocation": "거부 후 리디렉션",
+      "deniedLocationHint": "선택 사항인 경로입니다. 예: /error.php?code=403",
+      "deniedTexts": "거부 페이지의 텍스트(한 줄에 하나)",
+      "deniedTextsHint": "상태 코드 200으로 “접근이 거부되었습니다”라고 응답하는 앱에 사용합니다. coreX는 페이지의 처음 256KB를 검색하며 대소문자를 구분하지 않습니다.",
+      "objectsHint": "요청에 있는 서로 다른 ID를 각각 한 번씩 셉니다. ID가 하나도 없는 요청은 세지 않습니다.",
+      "rolloutHint": "최소 일주일 동안 규칙을 기록으로 두고, 사용자가 평소에 필요한 수보다 높게 한도를 정한 다음 차단으로 바꾸세요."
     },
     "logins": {
       "title": "로그인",
@@ -2620,11 +2646,14 @@
       "login_required": "로그인하지 않음",
       "login_expired": "로그인한 지 너무 오래됨",
       "step_missing": "단계가 없거나 너무 오래됨",
+      "too_many_objects": "서로 다른 ID가 너무 많음",
+      "too_many_denied": "거부된 ID가 너무 많음",
       "unavailable": "로그인 또는 단계를 조회할 수 없음",
       "banned": "차단된 사용자"
     },
     "warnings": {
       "no_verified_claims": "API Armor가 다음 리스너의 일부 또는 모든 트래픽에서 JWT를 검증하지 않습니다: {{items}}. 해당 요청에는 비교할 클레임이 없으므로 규칙에 따라 위반으로 처리되거나 건너뜁니다.",
+      "no_verified_users": "API Armor가 다음 리스너의 일부 또는 모든 트래픽에서 JWT를 검증하지 않습니다: {{items}}. 검증된 JWT가 없는 요청은 세지 않습니다.",
       "capture_off": "예외 조건이 수집되지 않는 데이터를 사용하므로 적용되지 않습니다: {{items}}",
       "login_not_seen": "다음 로그인에서 완전한 로그인이 아직 확인되지 않았습니다: {{items}}. 확인될 때까지 이 규칙은 모든 사용자를 로그인하지 않은 것으로 처리합니다."
     },
