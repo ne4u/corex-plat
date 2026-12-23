@@ -173,6 +173,10 @@ impl Transforms {
         self.rules.iter().any(|r| r.rule.transform_type == "mask")
     }
 
+    pub fn has_query_rules(&self) -> bool {
+        !self.query_rules.is_empty()
+    }
+
     /// Response side — `transform_response_body` parity. `backend_id`
     /// comes from `xngin_var backend_id` in the proxy location.
     /// Returns Some(new_body) only when a rule changed the payload
@@ -1041,7 +1045,7 @@ mod tests {
                 ..Default::default()
             };
             req.fields
-                .insert("content-type".into(), Value::Str(ct.into()));
+                .insert("content-type".into(), Value::Str(ct.to_string().into()));
             req.fields
                 .insert("content-length".into(), Value::Uint(len));
             req

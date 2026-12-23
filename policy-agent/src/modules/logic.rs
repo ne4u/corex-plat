@@ -1164,7 +1164,7 @@ mod tests {
     fn get(uri: &str) -> Request {
         let mut r = Request::default();
         r.fields.insert("method".into(), Value::Str("GET".into()));
-        r.fields.insert("uri".into(), Value::Str(uri.into()));
+        r.fields.insert("uri".into(), Value::Str(uri.to_string().into()));
         r
     }
 
@@ -1172,7 +1172,7 @@ mod tests {
         let mut r = get(uri);
         r.fields.insert("method".into(), Value::Str("POST".into()));
         r.fields.insert("body-len".into(), Value::Uint(body.len() as u64));
-        r.headers.insert("content-type".into(), vec![ct.into()]);
+        r.headers.insert("content-type".into(), vec![ct.to_string().into()]);
         r.body = body.as_bytes().to_vec();
         r
     }
@@ -1189,7 +1189,7 @@ mod tests {
     /// The first broken rule, and the steps the request would complete.
     fn run_as(logic: &Logic, req: &Request, claims: Json, caller: &Caller) -> (Broken, Vec<Proof>) {
         let (lists, geoip) = (Lists::load(&Default::default()), GeoIp::load(&Default::default()));
-        let mut armor = ArmorData::fp_only(fingerprint::compute(req, false));
+        let mut armor = ArmorData::fp_only(fingerprint::compute(req, fingerprint::Body::Skip));
         armor.claims = claims.as_object().unwrap().clone();
         let ctx = RuleCtx {
             lists: &lists,
@@ -1369,9 +1369,9 @@ mod tests {
         let me = || json!({"sub": "1"});
         let with = |m: &str, extra: Option<(&str, &str)>| {
             let mut r = get("/users/2");
-            r.fields.insert("method".into(), Value::Str(m.into()));
+            r.fields.insert("method".into(), Value::Str(m.to_string().into()));
             if let Some((k, v)) = extra {
-                r.headers.insert(k.into(), vec![v.into()]);
+                r.headers.insert(k.to_string().into(), vec![v.to_string().into()]);
             }
             r
         };
@@ -1597,7 +1597,7 @@ mod tests {
         };
         let asks = |logic: &Logic, req: &Request, claims: Json, caller: &Caller| {
             let (lists, geoip) = (Lists::load(&Default::default()), GeoIp::load(&Default::default()));
-            let mut armor = ArmorData::fp_only(fingerprint::compute(req, false));
+            let mut armor = ArmorData::fp_only(fingerprint::compute(req, fingerprint::Body::Skip));
             (armor.auth_valid, armor.identity) = (claims["sub"].is_string(), claims["sub"].as_str().unwrap_or("").into());
             armor.claims = claims.as_object().unwrap().clone();
             let ctx = RuleCtx {
@@ -1695,7 +1695,7 @@ mod tests {
         // the name, but not supply it.
         let with_cookie = |cookie: &str, body: &str| {
             let mut r = post("/login.php", FORM, body);
-            r.headers.insert("cookie".into(), vec![cookie.into()]);
+            r.headers.insert("cookie".into(), vec![cookie.to_string().into()]);
             attempt(&r)
         };
         assert_eq!(with_cookie("user=bob", "user=alice"), Some(None));

@@ -28,6 +28,7 @@ use sha2::{Digest, Sha256};
 use xngin_rs::{Request, Verdict};
 
 use super::client_hash::{self, ClientHashStore, StageResult};
+use super::logins::WRITE_BUDGET;
 use super::rules;
 use crate::config::PageProtectCfg;
 use crate::modules::state::{SharedState, ValkeyClient};
@@ -106,6 +107,16 @@ impl PageProtectState {
             });
     }
 
+    /// No room for another address: some that are trusted may be missing.
+    pub(crate) fn is_full(&self) -> bool {
+        self.trusted.len() >= MAX_TRUSTED
+    }
+
+    #[cfg(test)]
+    pub(crate) fn trusts(&self, ip: IpAddr) -> bool {
+        self.trusted.contains_key(&ip)
+    }
+
     pub fn clear_trusted(&self) {
         self.trusted.clear();
         self.trust_epoch.fetch_add(1, Ordering::Relaxed);
@@ -171,10 +182,10 @@ impl PageProtect {
         let path = rules::uri_path(req).unwrap_or_default();
         let ch = &self.cfg.client_hash;
         if !ch.query_path.is_empty() && path == ch.query_path {
-            return Some(self.client_hash_query(req).await);
+            return Some(Box::pin(self.client_hash_query(req)).await);
         }
         if !ch.upload_path.is_empty() && path == ch.upload_path {
-            return Some(self.client_hash_upload(req).await);
+            return Some(Box::pin(self.client_hash_upload(req)).await);
         }
         None
     }
@@ -193,7 +204,7 @@ impl PageProtect {
         let ua = rules::header_last(req, "user-agent").unwrap_or_default();
         // Expired / foreign cxids are answered quietly (no ack, no want
         // list) so a slow page does not surface as a client error.
-        if body.items.is_empty() || !self.verify_cxid(&body.cxid, &body.proof, src, &ua) {
+        if body.items.is_empty() || !self.verify_cxid(&body.cxid, &body.proof, src, ua) {
             return v;
         }
         let Some(store) = &self.client_store else {
@@ -237,7 +248,7 @@ impl PageProtect {
         };
         let Some(claims) = client_hash::verify_ticket(
             &self.cfg.beacon.signing_key,
-            &token,
+            token,
             src,
             client_hash::now_secs(),
         ) else {
@@ -258,7 +269,7 @@ impl PageProtect {
             "ip": src.to_string(),
             "ts": client_hash::now_secs(),
             "ct": client_hash::sanitize_content_type(
-                rules::header_last(req, client_hash::CONTENT_TYPE_HEADER)
+                rules::header_last(req, client_hash::CONTENT_TYPE_HEADER).map(str::to_string)
             ),
         })
         .to_string();
@@ -289,18 +300,16 @@ impl PageProtect {
         if h.user_agent.is_empty() || h.token.is_empty() {
             return false;
         }
-        if rules::header_last(req, "user-agent").as_deref() != Some(h.user_agent.as_str()) {
+        if rules::header_last(req, "user-agent") != Some(h.user_agent.as_str()) {
             return false;
         }
         let presented = rules::header_last(req, &h.header.to_lowercase());
-        presented
-            .as_deref()
-            .is_some_and(|t| constant_time_eq(t.as_bytes(), h.token.as_bytes()))
+        presented.is_some_and(|t| constant_time_eq(t.as_bytes(), h.token.as_bytes()))
     }
 
     /// Early request intercepts — mirrors the HAProxy http-request order:
     /// hasher → csp_report → beacon path.
-    pub async fn on_request(&self, req: &Request) -> Option<Vec<(String, String)>> {
+    pub async fn on_request(&self, req: &Request) -> Option<crate::modules::Vars> {
         if !self.cfg.enabled {
             return None;
         }
@@ -311,7 +320,7 @@ impl PageProtect {
         if !self.cfg.report_path.is_empty() && path == self.cfg.report_path {
             return Some(vec![(
                 "csp_report".into(),
-                truncate_capture(&String::from_utf8_lossy(&req.body)),
+                truncate_capture(&String::from_utf8_lossy(&req.body)).into(),
             )]);
         }
         if self.cfg.beacon.enabled
@@ -319,18 +328,23 @@ impl PageProtect {
             && path == self.cfg.beacon.beacon_path
         {
             let body = String::from_utf8_lossy(&req.body).into_owned();
-            let vars = vec![("asset_beacon".into(), truncate_capture(&body))];
+            let vars = vec![("asset_beacon".into(), truncate_capture(&body).into())];
             if self.cfg.beacon.trust_enabled {
                 if let (Some(cxid), Some(proof)) =
                     (body_field(&body, "cxid"), body_field(&body, "proof"))
                 {
                     if let Some(src) = rules::src_ip(req) {
                         let ua = rules::header_last(req, "user-agent").unwrap_or_default();
-                        if self.verify_cxid(&cxid, &proof, src, &ua) {
+                        if self.verify_cxid(&cxid, &proof, src, ua) {
                             let ttl = self.trust_ttl();
                             self.state.insert_trusted_with_ttl(src, ttl);
-                            if let Some(shared) = &self.shared {
-                                shared.publish_trust_ip(src, ttl).await;
+                            if let Some(shared) = self.shared.clone() {
+                                // So that other agents know by the time the
+                                // browser goes on. Goes through either way.
+                                let publish = tokio::spawn(async move {
+                                    shared.publish_trust_ip(src, ttl).await
+                                });
+                                let _ = tokio::time::timeout(WRITE_BUDGET, publish).await;
                             }
                         }
                     }
@@ -350,7 +364,7 @@ impl PageProtect {
             return true;
         }
         let path = rules::uri_path(req).unwrap_or_default();
-        self.is_client_hash_path(&path)
+        self.is_client_hash_path(path)
             || (!self.cfg.report_path.is_empty() && path == self.cfg.report_path)
             || (self.cfg.beacon.enabled
                 && !self.cfg.beacon.beacon_path.is_empty()
@@ -359,7 +373,7 @@ impl PageProtect {
 
     /// Per-request annotation — mints a signed, IP-bound cxid for HTML
     /// document GETs only (stateless; no DashMap growth).
-    pub async fn annotate(&self, req: &Request, vars: &mut Vec<(String, String)>) {
+    pub async fn annotate(&self, req: &Request, vars: &mut crate::modules::Vars) {
         if !self.cfg.enabled || !self.cfg.beacon.trust_enabled {
             return;
         }
@@ -376,11 +390,11 @@ impl PageProtect {
         let cxid = mint_cxid(
             &self.cfg.beacon.signing_key,
             ip,
-            &ua,
+            ua,
             self.state.trust_epoch(),
             self.cxid_ttl(),
         );
-        vars.push(("cxid".into(), cxid));
+        vars.push(("cxid".into(), cxid.into()));
     }
 
     fn trust_ttl(&self) -> Duration {
@@ -433,6 +447,20 @@ impl PageProtect {
         let ttl = self.trust_ttl();
         let abs_max = self.absolute_max();
         let coalesce = (ttl / 2).min(Duration::from_secs(60));
+        // Most requests are from addresses that are not trusted, or were
+        // seen a moment ago. Those only read.
+        match self.state.trusted.get(&src).map(|e| *e) {
+            None => return false,
+            Some(e) => {
+                let age = now.saturating_duration_since(e.granted_at);
+                let slid = now + ttl.min(abs_max.saturating_sub(age));
+                let recent = slid.saturating_duration_since(e.deadline) <= (ttl / 100).min(Duration::from_secs(1));
+                let covered = e.central_est + coalesce >= slid;
+                if e.deadline > now && age < abs_max && recent && covered {
+                    return true;
+                }
+            }
+        }
         let mut refresh_shared = false;
         let trusted = match self.state.trusted.entry(src) {
             dashmap::mapref::entry::Entry::Occupied(mut e) if e.get().deadline > now => {
@@ -715,7 +743,7 @@ mod tests {
 
     fn req(path: &str) -> Request {
         let mut r = Request::default();
-        r.fields.insert("uri".into(), Value::Str(path.into()));
+        r.fields.insert("uri".into(), Value::Str(path.to_string().into()));
         r
     }
 
@@ -770,7 +798,7 @@ mod tests {
         p.annotate(&html, &mut vars).await;
         let cxid = vars.iter().find(|(k, _)| k == "cxid").unwrap().1.clone();
         let proof = format!("p1.{}", proof_hash(&cxid));
-        (cxid, proof)
+        (cxid.into_string(), proof)
     }
 
     async fn report(p: &PageProtect, ip: [u8; 4], url: &str, body: &[u8]) -> Verdict {
@@ -804,7 +832,7 @@ mod tests {
     fn upload_req(ip: [u8; 4], ticket: &str, body: &[u8]) -> Request {
         let mut r = with_ip(req("/_cx-assets/c"), ip[0], ip[1], ip[2], ip[3]);
         r.headers
-            .insert(client_hash::TICKET_HEADER.into(), vec![ticket.into()]);
+            .insert(client_hash::TICKET_HEADER.into(), vec![ticket.to_string().into()]);
         r.body = body.to_vec();
         r
     }
@@ -907,7 +935,7 @@ mod tests {
         r.headers
             .insert("x-corex-internal".into(), vec!["tok".into()]);
         let vars = p.on_request(&r).await.unwrap();
-        assert_eq!(vars[0], ("log_silent".to_string(), "1".to_string()));
+        assert_eq!(vars[0], ("log_silent".into(), "1".into()));
     }
 
     #[test]

@@ -19,7 +19,7 @@ use std::sync::Arc;
 use tracing::info;
 use xngin_rs::Server;
 
-use policy_agent::agent::{PolicyAgent, ReloadOutcome};
+use policy_agent::agent::{Answer, PolicyAgent, ReloadOutcome};
 use policy_agent::config::PolicyBundle;
 use policy_agent::modules;
 
@@ -190,7 +190,9 @@ async fn main() -> anyhow::Result<()> {
             let mut tick = tokio::time::interval(std::time::Duration::from_secs(30));
             loop {
                 tick.tick().await;
-                agent.sweep();
+                // Goes through every table: not on a thread that requests need.
+                let agent = Arc::clone(&agent);
+                let _ = tokio::task::spawn_blocking(move || agent.sweep()).await;
             }
         });
     }
@@ -272,16 +274,25 @@ fn check_config(path: &str) -> ! {
 /// forwarder — Request/Verdict are per-stream anyway.
 struct AgentHandlerAdapter(Arc<PolicyAgent>);
 
-#[async_trait::async_trait]
+// Hands on the agent's own futures: an `async fn` around them would be one
+// more allocation for every request.
 impl xngin_rs::AgentHandler for AgentHandlerAdapter {
     fn on_connect(&self, ctl: &xngin_rs::server::ControlSender) {
         self.0.on_connect(ctl);
     }
-    async fn early_verdict(&self, req: &xngin_rs::Request) -> Option<xngin_rs::Verdict> {
-        self.0.early_verdict(req).await
+    fn early_verdict<'s, 'r, 'a>(&'s self, req: &'r xngin_rs::Request) -> Answer<'a, Option<xngin_rs::Verdict>>
+    where
+        's: 'a,
+        'r: 'a,
+    {
+        self.0.early_verdict(req)
     }
-    async fn handle(&self, req: &xngin_rs::Request) -> xngin_rs::Verdict {
-        AgentHandlerTrait::handle(&*self.0, req).await
+    fn handle<'s, 'r, 'a>(&'s self, req: &'r xngin_rs::Request) -> Answer<'a, xngin_rs::Verdict>
+    where
+        's: 'a,
+        'r: 'a,
+    {
+        AgentHandlerTrait::handle(&*self.0, req)
     }
     // Only async response taps get a sink (streamed decode + PII and
     // leak-watch scans). Requests and held responses stay buffered: sink

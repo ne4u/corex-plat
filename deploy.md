@@ -495,9 +495,9 @@ services. Set `POLICY_STATE_SHARED=never` to force the rollback behavior.
 Rate rules have two independent controls:
 
 - `strict` uses one atomic Valkey counter in HA mode and falls back to a
-  local counter during a Valkey outage; `local` intentionally remains
-  per-agent for maximum throughput. Post-trip bans replicate in HA mode
-  for both settings.
+  local counter during a Valkey outage, or when Valkey does not answer
+  within 25 ms; `local` intentionally remains per-agent for maximum
+  throughput. Post-trip bans replicate in HA mode for both settings.
 - `sliding` preserves the exact trailing-window event-count semantics;
   `gcra` stores one timestamp-like value per key for better cardinality
   and memory behavior, but is a leaky-bucket-style approximation rather
@@ -541,6 +541,11 @@ Operational caveats:
   write-before-response in shared mode so a beacon can validly echo the
   cxid on another agent. Use `local` for coarse high-volume counters or
   `gcra` where leaky-bucket-style semantics are acceptable.
+- Strict response-code and WAF limits cost no round trip. Their events are
+  counted in the background, and agents tell each other when a limit is
+  reached, so a few more requests can pass before all agents apply it.
+  Agents from before December 2026 do not send these notices, so do not
+  leave them running next to newer ones.
 - Keep Valkey memory sized for strict sliding windows and use `noeviction`
   for the policy-state dataset. Evicted counters or bans cannot be enforced.
 - Clearing agent bans clears local and central state, but already-pushed

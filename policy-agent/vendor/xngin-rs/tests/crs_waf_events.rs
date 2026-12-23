@@ -33,7 +33,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::Value as Json;
-use xngin_rs::{AgentHandler, Request, Value};
+use xngin_rs::{AgentHandler, Map, Request, Value, Values};
 use zentinel_modsec::ModSecurity;
 
 use common::gz;
@@ -215,21 +215,22 @@ fn many_distinct_headers_grouped() {
 #[test]
 fn headers_of_a_map_sorted_and_joined() {
     // names as nginx sends them, lower-cased (SPEC §4.1)
-    let m: HashMap<String, Vec<String>> = HashMap::from([
-        ("user-agent".into(), vec!["ua".into()]),
-        ("cookie".into(), vec!["a=1".into(), "b=2".into(), "c=3".into()]),
-        ("accept".into(), vec!["x".into(), "y".into()]),
-        ("x-up".into(), vec!["1".into()]),
-        ("empty".into(), vec![]),
-    ]);
+    let mut m: Vec<(&'static str, Values)> = vec![
+        ("user-agent", vec!["ua".into()].into()),
+        ("cookie", vec!["a=1".into(), "b=2".into(), "c=3".into()].into()),
+        ("accept", vec!["x".into(), "y".into()].into()),
+        ("x-up", vec!["1".into()].into()),
+        ("empty", vec![].into()),
+    ];
     let want = "{\"accept\":\"x, y\",\"cookie\":\"a=1; b=2; c=3\",\
                 \"user-agent\":\"ua\",\"x-up\":\"1\"}";
     // the same text whatever the map's iteration order
     for _ in 0..8 {
-        let m2: HashMap<String, Vec<String>> = m.clone().into_iter().collect();
+        m.rotate_left(1);
+        let m2: Map<Values> = m.clone().into_iter().collect();
         assert_eq!(serde_json::to_string(&Headers::of_map(&m2)).unwrap(), want);
     }
-    assert!(Headers::of_map(&HashMap::new()).is_empty());
+    assert!(Headers::of_map(&Map::new()).is_empty());
 }
 
 #[test]
@@ -805,7 +806,7 @@ fn full_req(uri: &str) -> Request {
         ("http-version", "1.1"),
         ("request-id", "rid-0001"),
     ] {
-        r.fields.insert(k.into(), Value::Str(v.into()));
+        r.fields.insert(k.to_string().into(), Value::Str(v.to_string().into()));
     }
     r.fields.insert("src-ip".into(), Value::Ipv4(Ipv4Addr::new(192, 0, 2, 7)));
     r.fields.insert("src-port".into(), Value::Uint(40000));
@@ -823,7 +824,7 @@ fn bare_req(uri: &str) -> Request {
         ..Default::default()
     };
     r.fields.insert("method".into(), Value::Str("GET".into()));
-    r.fields.insert("uri".into(), Value::Str(uri.into()));
+    r.fields.insert("uri".into(), Value::Str(uri.to_string().into()));
     r
 }
 
@@ -1418,7 +1419,7 @@ async fn response_record_shows_content_type_and_length_fields() {
     // an empty Content-Type is written as sent, as leak_watch's
     let mut r = resp_req(b"the secret page");
     r.headers.clear();
-    r.fields.insert("content-type".into(), Value::Str(String::new()));
+    r.fields.insert("content-type".into(), Value::Str("".into()));
     assert_eq!(w.handle(&r).await.action, "deny");
     has(&records(&rx)[0], r#""headers":{"Content-Type":""}}"#);
 }
@@ -1489,7 +1490,7 @@ async fn unique_id_is_the_request_id_else_the_library_id() {
     let mut r = full_req("/x?q=evil");
     r.fields.remove("request-id");
     w.handle(&r).await;
-    r.fields.insert("request-id".into(), Value::Str(String::new()));
+    r.fields.insert("request-id".into(), Value::Str("".into()));
     w.handle(&r).await;
     let ids: Vec<String> = records(&rx)
         .iter()

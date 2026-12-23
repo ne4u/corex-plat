@@ -10,7 +10,7 @@
 
 use memchr::memmem;
 use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
-use xngin_rs::{Request, Value};
+use xngin_rs::{Request, Text, Value};
 
 use crate::modules::rules::{uri_query, url_decode};
 
@@ -93,7 +93,7 @@ pub(crate) fn pairs(raw: &str) -> Pairs {
 }
 
 pub(crate) fn query(req: &Request) -> Pairs {
-    uri_query(req).map(|q| pairs(&q)).unwrap_or_default()
+    uri_query(req).map(pairs).unwrap_or_default()
 }
 
 fn cookie_pair(raw: &str) -> Option<(&str, &str)> {
@@ -109,7 +109,7 @@ fn cookie_pair(raw: &str) -> Option<(&str, &str)> {
 /// Every `name=value` of every Cookie header, undecoded. On a response
 /// stream these are the cookies of the request it answers.
 fn raw_cookies(req: &Request) -> impl Iterator<Item = (&str, &str)> {
-    let answered: &[(String, Value)] = match req.fields.get("req-headers") {
+    let answered: &[(Text, Value)] = match req.fields.get("req-headers") {
         Some(Value::Kvl(pairs)) if req.msg == "http-response" => pairs,
         _ => &[],
     };
@@ -120,7 +120,7 @@ fn raw_cookies(req: &Request) -> impl Iterator<Item = (&str, &str)> {
     let own = (req.msg != "http-response").then(|| req.headers.get("cookie")).flatten();
     own.into_iter()
         .flatten()
-        .map(String::as_str)
+        .map(Text::as_str)
         .chain(answered)
         .flat_map(|h| h.split(';'))
         .filter_map(cookie_pair)
@@ -182,8 +182,8 @@ pub(crate) fn form(req: &Request) -> Form {
     if declared == 0 && req.body.is_empty() && !req.body_truncated {
         return Form::default();
     }
-    let types = req.headers.get("content-type").map(Vec::as_slice).unwrap_or(&[]);
-    let ct = types.last().map(String::as_str).unwrap_or("");
+    let types = req.headers.get("content-type").map(|v| &**v).unwrap_or(&[]);
+    let ct = types.last().map(Text::as_str).unwrap_or("");
     let essence = ct.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
     let cut = req.body_truncated || declared > req.body.len() as u64;
     // Applications that decode the raw body themselves (`php://input`) do
@@ -416,10 +416,10 @@ mod tests {
             body: body.to_vec(),
             ..Default::default()
         };
-        r.fields.insert("uri".into(), Value::Str(uri.into()));
+        r.fields.insert("uri".into(), Value::Str(uri.to_string().into()));
         r.fields.insert("body-len".into(), Value::Uint(body.len() as u64));
         for (k, v) in headers {
-            r.headers.entry(k.to_string()).or_default().push(v.to_string());
+            r.headers.entry(k.to_string().into()).or_default().push(v.to_string().into());
         }
         r
     }
@@ -552,7 +552,7 @@ mod tests {
         let mut r = req("/", &[], b"");
         r.msg = "http-response".into();
         let set = |r: &mut Request, lines: &[&str]| {
-            r.headers.insert("set-cookie".into(), lines.iter().map(|l| l.to_string()).collect());
+            r.headers.insert("set-cookie".into(), lines.iter().map(|l| l.to_string().into()).collect::<Vec<Text>>());
         };
         assert_eq!(set_cookie(&r, "PHPSESSID"), None);
         // PHP sends the old and then the new ID; other cookies follow.

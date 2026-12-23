@@ -347,7 +347,7 @@ impl Request {
     pub fn decoded_prefix(&self, cap: usize)
         -> Result<(Vec<u8>, bool), DecodeError>
     {
-        match self.headers.get("content-encoding").map(Vec::as_slice) {
+        match self.headers.get("content-encoding").map(|v| &**v) {
             None | Some([]) => Ok((self.body.clone(), false)),
             Some([enc]) => decode_prefix(Some(enc), &self.body, cap),
             Some(_) => Err(DecodeError::Undecodable(

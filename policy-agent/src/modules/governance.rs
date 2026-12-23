@@ -6,7 +6,7 @@
 //! Auth signature) → `Principal` → revocation → scope binding → agent
 //! policies (`applies_to` http|both) → approval → budget reservation, the
 //! last four through the shared `corex_identity::gate`. Budget lines are
-//! settled from the response (`settle`), keyed by `unique_id`.
+//! settled from the response (`settle`), found by the engine's request id.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -28,6 +28,7 @@ use corex_identity::{assertion, revocation, GovernanceConfig, Principal};
 
 use crate::config::PolicyBundle;
 use crate::modules::events::{Action as EvAction, EventLog};
+use crate::modules::rid::Rid;
 use crate::modules::rules::{PreparedAst, RuleCtx};
 use crate::modules::state::ValkeyClient;
 
@@ -186,7 +187,7 @@ pub(crate) enum Stage {
 pub(crate) struct Passed {
     pub principal: Option<Principal>,
     pub fields: GovFields,
-    pub vars: Vec<(String, String)>,
+    pub vars: crate::modules::Vars,
     pub set_headers: Vec<(String, String)>,
     pub skip_ratelimit: bool,
 }
@@ -203,7 +204,7 @@ pub struct GovRuntime {
     auth_cache: AuthCache,
     brute: BruteForceState,
     local_nonces: Mutex<HashMap<String, Instant>>,
-    inflight: DashMap<String, InFlight>,
+    inflight: DashMap<Rid, InFlight>,
 }
 
 impl Default for GovRuntime {
@@ -213,7 +214,7 @@ impl Default for GovRuntime {
 }
 
 fn header(req: &Request, name: &str) -> Option<String> {
-    req.headers.get(name).and_then(|v| v.last()).cloned()
+    crate::modules::rules::header_last(req, name).map(str::to_string)
 }
 
 fn http_message(req: &Request) -> HttpMessage {
@@ -228,7 +229,11 @@ fn http_message(req: &Request) -> HttpMessage {
         authority: req.get("host").unwrap_or("").to_ascii_lowercase(),
         path,
         query,
-        headers: req.headers.iter().map(|(k, v)| (k.to_ascii_lowercase(), v.clone())).collect(),
+        headers: req
+            .headers
+            .iter()
+            .map(|(k, v)| (k.to_ascii_lowercase(), v.iter().map(|v| v.to_string()).collect()))
+            .collect(),
     }
 }
 
@@ -257,21 +262,21 @@ fn json_deny(status: i32, reason: &str, body: Value, headers: Vec<(String, Strin
     v
 }
 
-fn principal_vars(p: Option<&Principal>, decision: &str, scope: &str, approval_id: &str) -> Vec<(String, String)> {
+fn principal_vars(p: Option<&Principal>, decision: &str, scope: &str, approval_id: &str) -> crate::modules::Vars {
     let mut vars = vec![
-        ("gov_decision".to_string(), decision.to_string()),
-        ("gov_scope".to_string(), scope.to_string()),
-        ("gov_approval_id".to_string(), approval_id.to_string()),
+        ("gov_decision".into(), decision.to_string().into()),
+        ("gov_scope".into(), scope.to_string().into()),
+        ("gov_approval_id".into(), approval_id.to_string().into()),
     ];
     if let Some(p) = p {
         let chain = p.chain.iter().map(|a| a.sub.as_str()).collect::<Vec<_>>().join(">");
         vars.extend([
-            ("principal_id".to_string(), p.identity_id.to_string()),
-            ("principal_team".to_string(), p.team_slug.clone()),
-            ("principal_kind".to_string(), p.kind.clone()),
-            ("principal_key_id".to_string(), p.key_id.clone().unwrap_or_default()),
-            ("principal_root".to_string(), p.root().to_string()),
-            ("principal_chain".to_string(), chain),
+            ("principal_id".into(), p.identity_id.to_string().into()),
+            ("principal_team".into(), p.team_slug.clone().into()),
+            ("principal_kind".into(), p.kind.clone().into()),
+            ("principal_key_id".into(), p.key_id.clone().unwrap_or_default().into()),
+            ("principal_root".into(), p.root().to_string().into()),
+            ("principal_chain".into(), chain.into()),
         ]);
     }
     vars
@@ -474,36 +479,40 @@ impl GovRuntime {
         }
     }
 
-    fn remember(&self, uid: &str, lines: Vec<Line>, who: RateWho) {
-        if uid.is_empty() {
-            return;
-        }
+    fn remember(&self, req: &Request, lines: Vec<Line>, who: RateWho) {
+        let Some(id) = Rid::of(req) else { return };
         if self.inflight.len() >= INFLIGHT_MAX {
             let now = Instant::now();
             self.inflight.retain(|_, f| now.duration_since(f.at) < INFLIGHT_TTL);
         }
-        self.inflight.insert(uid.to_string(), InFlight { lines, who, at: Instant::now() });
+        self.inflight.insert(id, InFlight { lines, who, at: Instant::now() });
     }
 
     /// Identity of a governed request seen on its response stream.
-    pub fn response_who(&self, uid: &str) -> RateWho {
-        self.inflight.get(uid).map(|f| f.who.clone()).unwrap_or_default()
+    pub fn response_who(&self, req: &Request) -> RateWho {
+        Rid::of(req).and_then(|id| self.inflight.get(&id).map(|f| f.who.clone())).unwrap_or_default()
     }
 
     /// Settle budget lines reserved for this request with the usage in
-    /// the response headers / JSON body.
-    pub async fn settle(&self, valkey: Option<&ValkeyClient>, req: &Request, uid: &str) {
-        let Some((_, f)) = self.inflight.remove(uid) else { return };
-        if f.lines.is_empty() {
-            return;
-        }
-        let Some(v) = valkey else { return };
-        let body: Option<Value> = (!req.body.is_empty() && !req.body_truncated)
-            .then(|| serde_json::from_slice(&req.body).ok())
-            .flatten();
-        let hdr = |name: &str| header(req, &name.to_ascii_lowercase());
-        let Some(mut conn) = v.connection().await else { return };
-        v.note(gate::settle(&mut conn, &f.lines, body.as_ref(), &hdr).await).await;
+    /// the response headers / JSON body. The response does not wait for it:
+    /// until it is done, the reservation counts.
+    pub fn settle(&self, valkey: Option<&Arc<ValkeyClient>>, req: &Request) {
+        let Some((_, f)) = Rid::of(req).and_then(|id| self.inflight.remove(&id)) else { return };
+        let Some(v) = valkey.filter(|_| !f.lines.is_empty()).cloned() else { return };
+        let headers: HashMap<String, String> = f
+            .lines
+            .iter()
+            .filter_map(|l| Some(l.usage_header.as_deref()?.to_ascii_lowercase()))
+            .filter_map(|name| Some((name.clone(), header(req, &name)?)))
+            .collect();
+        let body = if req.body_truncated { Vec::new() } else { req.body.clone() };
+        tokio::spawn(async move {
+            let parse = move || serde_json::from_slice::<Value>(&body).ok();
+            let body = tokio::task::spawn_blocking(parse).await.ok().flatten();
+            let hdr = |name: &str| headers.get(&name.to_ascii_lowercase()).cloned();
+            let Some(mut conn) = v.connection().await else { return };
+            v.note(gate::settle(&mut conn, &f.lines, body.as_ref(), &hdr).await).await;
+        });
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -519,7 +528,6 @@ impl GovRuntime {
         events: &EventLog,
         req: &Request,
         listener: Option<i64>,
-        uid: &str,
     ) -> Stage {
         let cfg = &bundle.governance;
         let backend_id = crate::modules::armor::request_backend_id(req);
@@ -672,7 +680,8 @@ impl GovRuntime {
                 let needs_settle = pr.lines.iter().any(|l| l.metric != "requests");
                 if needs_settle || compiled.response_needs_who {
                     let lines = if needs_settle { pr.lines.clone() } else { Vec::new() };
-                    self.remember(uid, lines, RateWho::of(&p));
+                    self.remember(req, lines, RateWho::of(&p));
+                    events.uids.keep(req);
                 }
                 let vars = principal_vars(Some(&p), &decision, &scope_name, &apr);
                 Stage::Pass(Box::new(Passed { principal: Some(p), fields, vars, set_headers, skip_ratelimit }))
@@ -722,15 +731,15 @@ mod tests {
     fn request(method: &str, uri: &str, headers: &[(&str, &str)]) -> Request {
         let mut req = Request::default();
         req.msg = "http-request".into();
-        req.fields.insert("method".into(), XV::Str(method.into()));
-        req.fields.insert("uri".into(), XV::Str(uri.into()));
+        req.fields.insert("method".into(), XV::Str(method.to_string().into()));
+        req.fields.insert("uri".into(), XV::Str(uri.to_string().into()));
         req.fields.insert("host".into(), XV::Str("api.example.com".into()));
         req.fields.insert(
             "vars".into(),
             XV::Kvl(vec![("backend_id".into(), XV::Str("4".into()))]),
         );
         for (k, v) in headers {
-            req.headers.entry((*k).to_string()).or_default().push((*v).to_string());
+            req.headers.entry((*k).to_string().into()).or_default().push((*v).to_string().into());
         }
         req
     }
@@ -746,7 +755,7 @@ mod tests {
         let lists = crate::modules::lists::Lists::load(b);
         let geoip = crate::modules::geoip::GeoIp::load(&b.geoip_dbs);
         let events = EventLog::open(None);
-        gov.stage(b, &compiled, valkey, &jwks, &lists, &geoip, None, &events, req, None, "uid1").await
+        gov.stage(b, &compiled, valkey, &jwks, &lists, &geoip, None, &events, req, None).await
     }
 
     fn pat_identity() -> (String, Value) {

@@ -6,11 +6,14 @@
 //! Valkey/Sentinel interaction so feature modules never open ad-hoc
 //! connections.
 
+use std::collections::hash_map::RandomState;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use arc_swap::ArcSwapOption;
+use dashmap::mapref::entry::Entry;
 use dashmap::DashMap;
 use redis::aio::MultiplexedConnection;
 use redis::sentinel::{SentinelClient, SentinelClientBuilder, SentinelServerType};
@@ -20,19 +23,31 @@ use redis::{
 };
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use tokio::sync::{Mutex as AsyncMutex, Notify, RwLock as AsyncRwLock};
+use tokio::sync::{watch, Mutex as AsyncMutex, Notify, OwnedMutexGuard, Semaphore};
 use tracing::{debug, info, warn};
 
-use crate::config::{DirectStateStoreCfg, StateStoreCfg};
+use crate::config::{DirectStateStoreCfg, RateAlgorithm, StateStoreCfg};
 use crate::modules::bans::BanTables;
+use crate::modules::logins::READ_BUDGET;
 use crate::modules::page_protect::PageProtectState;
-use crate::modules::ratelimit::{Ns, RateDecision};
+use crate::modules::ratelimit::{ceil_secs, Ns, RateDecision};
+use crate::modules::rid::Recent;
 
 pub const STATE_CHANNEL: &str = "cx:state:v1:events";
 const PREFIX: &str = "cx:state:v1";
 const CIRCUIT_OPEN_MS: u64 = 500;
 const HYDRATE_BATCH: isize = 500;
-const TRUST_MISS_CACHE_MAX: usize = 10_000;
+const TRUST_MISS_CACHE_MAX: usize = 200_000;
+const TRIPS_MAX: usize = 100_000;
+/// Records or changes handled in one round trip.
+const BATCH: usize = HYDRATE_BATCH as usize;
+/// Parts of the rate index pruned per interval.
+const PRUNE_BATCHES: usize = 20;
+/// Calls to Valkey under way that do not hold up a request.
+const LATER_MAX: usize = 1024;
+/// How long a request waits for a strict rate limit. The engine gives up on
+/// the verdict after 50 ms; this leaves time to go by the local counter.
+const DECISION_BUDGET: Duration = Duration::from_millis(25);
 const PENDING_WRITE_MAX: usize = 10_000;
 
 fn sha256_hex(input: &str) -> String {
@@ -102,6 +117,12 @@ fn rate_meta_key(hash: &str) -> String {
     format!("{PREFIX}:rlmeta:{hash}")
 }
 
+/// A counter over its limit. The limit is part of it, so that a changed rule
+/// does not go by what its former limit was.
+fn trip_id(hash: &str, window_secs: u64, events: u64, limit: u64) -> String {
+    format!("{hash}:{window_secs}:{events}:{limit}")
+}
+
 fn rate_index_key() -> String {
     format!("{PREFIX}:idx:rl")
 }
@@ -116,6 +137,11 @@ fn record_index_key(kind: &str) -> String {
 
 fn kind_hash(kind: &str, value: &str) -> String {
     hash_parts(&[kind, value])
+}
+
+/// Tells the other agents to read a record.
+fn upsert_event(kind: &str, hash: &str) -> String {
+    json!({"op":"upsert","kind":kind,"hash":hash}).to_string()
 }
 
 fn value_string(v: &Value) -> Option<String> {
@@ -271,11 +297,14 @@ enum Topology {
 /// CAPTCHA/response-transform features.
 pub struct ValkeyClient {
     topology: Topology,
-    conn: AsyncRwLock<Option<MultiplexedConnection>>,
-    connect_lock: AsyncMutex<()>,
+    conn: ArcSwapOption<MultiplexedConnection>,
+    /// Held by whoever opens the connection, for as long as that takes.
+    connect_lock: Arc<AsyncMutex<()>>,
     connect_timeout: Duration,
     command_timeout: Duration,
-    circuit_open_until: Mutex<Option<Instant>>,
+    epoch: Instant,
+    /// Milliseconds after `epoch` until which nothing is sent.
+    circuit_open_until: AtomicU64,
     connected: AtomicBool,
     pub(crate) strict_ops: AtomicU64,
     pub(crate) fallback_ops: AtomicU64,
@@ -375,11 +404,12 @@ impl ValkeyClient {
     fn new(topology: Topology, connect_timeout: Duration, command_timeout: Duration) -> Self {
         Self {
             topology,
-            conn: AsyncRwLock::new(None),
-            connect_lock: AsyncMutex::new(()),
+            conn: ArcSwapOption::empty(),
+            connect_lock: Arc::default(),
             connect_timeout,
             command_timeout,
-            circuit_open_until: Mutex::new(None),
+            epoch: Instant::now(),
+            circuit_open_until: AtomicU64::new(0),
             connected: AtomicBool::new(false),
             strict_ops: AtomicU64::new(0),
             fallback_ops: AtomicU64::new(0),
@@ -394,10 +424,12 @@ impl ValkeyClient {
     }
 
     pub fn circuit_open(&self) -> bool {
-        self.circuit_open_until
-            .lock()
-            .unwrap()
-            .is_some_and(|until| until > Instant::now())
+        let until = self.circuit_open_until.load(Ordering::Relaxed);
+        until != 0 && self.now_ms() < until
+    }
+
+    fn now_ms(&self) -> u64 {
+        self.epoch.elapsed().as_millis() as u64
     }
 
     async fn resolve_client(&self) -> RedisResult<Client> {
@@ -407,14 +439,33 @@ impl ValkeyClient {
         }
     }
 
-    async fn connect(&self) -> RedisResult<MultiplexedConnection> {
-        if let Some(conn) = self.conn.read().await.clone() {
-            return Ok(conn);
+    fn open_connection(&self) -> Option<MultiplexedConnection> {
+        self.conn.load().as_deref().cloned()
+    }
+
+    /// Open the connection, unless another caller has while this one waited
+    /// for the lock, or has just found that it cannot be opened.
+    async fn open(&self, _alone: OwnedMutexGuard<()>) -> Option<MultiplexedConnection> {
+        if let Some(conn) = self.open_connection() {
+            return Some(conn);
         }
-        let _guard = self.connect_lock.lock().await;
-        if let Some(conn) = self.conn.read().await.clone() {
-            return Ok(conn);
+        if self.circuit_open() {
+            return None;
         }
+        match self.dial().await {
+            Ok(conn) => {
+                self.conn.store(Some(Arc::new(conn.clone())));
+                self.mark_success();
+                Some(conn)
+            }
+            Err(e) => {
+                self.mark_failure(e);
+                None
+            }
+        }
+    }
+
+    async fn dial(&self) -> RedisResult<MultiplexedConnection> {
         // Sentinel master discovery itself performs network IO. Bound it
         // by the same connect timeout so a Sentinel partition cannot turn
         // every strict request into an unbounded wait.
@@ -427,21 +478,21 @@ impl ValkeyClient {
         let cfg = AsyncConnectionConfig::new()
             .set_connection_timeout(Some(self.connect_timeout))
             .set_response_timeout(Some(self.command_timeout));
-        let conn = client
-            .get_multiplexed_async_connection_with_config(&cfg)
-            .await?;
-        *self.conn.write().await = Some(conn.clone());
-        self.mark_success();
-        Ok(conn)
+        client.get_multiplexed_async_connection_with_config(&cfg).await
     }
 
-    async fn reset_connection(&self) {
-        *self.conn.write().await = None;
+    fn reset_connection(&self) {
+        self.conn.store(None);
     }
 
     fn mark_success(&self) {
-        self.connected.store(true, Ordering::Relaxed);
-        *self.circuit_open_until.lock().unwrap() = None;
+        // Every command ends here, and seldom changes anything.
+        if !self.connected.load(Ordering::Relaxed) {
+            self.connected.store(true, Ordering::Relaxed);
+        }
+        if self.circuit_open_until.load(Ordering::Relaxed) != 0 {
+            self.circuit_open_until.store(0, Ordering::Relaxed);
+        }
     }
 
     fn record_error(&self, err: impl std::fmt::Display) {
@@ -456,8 +507,8 @@ impl ValkeyClient {
     fn mark_failure(&self, err: impl std::fmt::Display) {
         self.connected.store(false, Ordering::Relaxed);
         self.replication_failures.fetch_add(1, Ordering::Relaxed);
-        *self.circuit_open_until.lock().unwrap() =
-            Some(Instant::now() + Duration::from_millis(CIRCUIT_OPEN_MS));
+        self.circuit_open_until
+            .store(self.now_ms() + CIRCUIT_OPEN_MS, Ordering::Relaxed);
         self.record_error(err);
     }
 
@@ -472,28 +523,42 @@ impl ValkeyClient {
         if self.circuit_open() {
             return None;
         }
-        match self.connect().await {
-            Ok(c) => Some(c),
-            Err(e) => {
-                self.mark_failure(e);
-                None
-            }
+        if let Some(conn) = self.open_connection() {
+            return Some(conn);
         }
+        // Boxed: requests that find it open should not carry the state of
+        // opening one.
+        let open = async { self.open(self.connect_lock.clone().lock_owned().await).await };
+        Box::pin(open).await
     }
 
     /// The open connection, or None at once. For callers with a few
     /// milliseconds to spare: they must not wait for a connect, so a missing
     /// connection is opened in the background for the next one.
-    pub async fn ready(self: &Arc<Self>) -> Option<MultiplexedConnection> {
+    pub fn ready(self: &Arc<Self>) -> Option<MultiplexedConnection> {
         if self.circuit_open() {
             return None;
         }
-        let open = self.conn.read().await.clone();
-        if open.is_none() && self.connect_lock.try_lock().is_ok() {
-            let client = self.clone();
-            tokio::spawn(async move { client.connection().await.is_some() });
+        let open = self.open_connection();
+        if open.is_none() {
+            if let Ok(alone) = self.connect_lock.clone().try_lock_owned() {
+                let client = self.clone();
+                tokio::spawn(async move { client.open(alone).await.is_some() });
+            }
         }
         open
+    }
+
+    /// Wait for the first connection. It is opened even if the caller gives
+    /// up waiting. Once an attempt has failed nobody waits any more, and
+    /// [`ready`](Self::ready) goes on trying.
+    async fn opened(self: &Arc<Self>) {
+        let away = self.circuit_open_until.load(Ordering::Relaxed) != 0;
+        if self.conn.load().is_none() && !away {
+            self.ready();
+            // Free again once it is open, or cannot be opened.
+            drop(self.connect_lock.lock().await);
+        }
     }
 
     /// Record the outcome of a call made on a [`connection`](Self::connection).
@@ -505,7 +570,7 @@ impl ValkeyClient {
             }
             Err(e) => {
                 self.mark_failure(&e);
-                self.reset_connection().await;
+                self.reset_connection();
                 None
             }
         }
@@ -515,17 +580,19 @@ impl ValkeyClient {
     where
         T: redis::FromRedisValue,
     {
-        if self.circuit_open() {
-            return None;
-        }
-        let mut conn = match self.connect().await {
-            Ok(c) => c,
-            Err(e) => {
-                self.mark_failure(e);
-                return None;
-            }
-        };
-        let out = match tokio::time::timeout(self.command_timeout, cmd.query_async::<T>(&mut conn))
+        let mut pipe = redis::Pipeline::new();
+        pipe.add_command(cmd.clone());
+        let (reply,) = self.pipeline(&pipe).await?;
+        Some(reply)
+    }
+
+    /// Several commands in one round trip.
+    pub async fn pipeline<T>(&self, cmds: &redis::Pipeline) -> Option<T>
+    where
+        T: redis::FromRedisValue,
+    {
+        let mut conn = self.connection().await?;
+        let out = match tokio::time::timeout(self.command_timeout, cmds.query_async::<T>(&mut conn))
             .await
         {
             Ok(Ok(v)) => {
@@ -534,12 +601,12 @@ impl ValkeyClient {
             }
             Ok(Err(e)) => {
                 self.mark_failure(&e);
-                self.reset_connection().await;
+                self.reset_connection();
                 None
             }
             Err(e) => {
                 self.mark_failure(e);
-                self.reset_connection().await;
+                self.reset_connection();
                 None
             }
         };
@@ -595,16 +662,7 @@ impl ValkeyClient {
     where
         T: redis::FromRedisValue,
     {
-        if self.circuit_open() {
-            return None;
-        }
-        let mut conn = match self.connect().await {
-            Ok(c) => c,
-            Err(e) => {
-                self.mark_failure(e);
-                return None;
-            }
-        };
+        let mut conn = self.connection().await?;
         let mut invoke = script.prepare_invoke();
         for k in keys {
             invoke.key(k);
@@ -620,12 +678,12 @@ impl ValkeyClient {
             }
             Ok(Err(e)) => {
                 self.mark_failure(&e);
-                self.reset_connection().await;
+                self.reset_connection();
                 None
             }
             Err(e) => {
                 self.mark_failure(e);
-                self.reset_connection().await;
+                self.reset_connection();
                 None
             }
         }
@@ -644,7 +702,7 @@ impl ValkeyClient {
         T: redis::FromRedisValue,
     {
         let answer = async {
-            let mut conn = self.ready().await?;
+            let mut conn = self.ready()?;
             let mut call = script.prepare_invoke();
             call.key(keys).arg(args);
             match tokio::time::timeout(budget, call.invoke_async(&mut conn)).await {
@@ -682,16 +740,7 @@ impl ValkeyClient {
     where
         T: redis::FromRedisValue,
     {
-        if self.circuit_open() {
-            return None;
-        }
-        let mut conn = match self.connect().await {
-            Ok(c) => c,
-            Err(e) => {
-                self.mark_failure(e);
-                return None;
-            }
-        };
+        let mut conn = self.connection().await?;
         let mut invoke = script.prepare_invoke();
         for a in args {
             invoke.arg(*a);
@@ -704,12 +753,12 @@ impl ValkeyClient {
             }
             Ok(Err(e)) => {
                 self.mark_failure(&e);
-                self.reset_connection().await;
+                self.reset_connection();
                 None
             }
             Err(e) => {
                 self.mark_failure(e);
-                self.reset_connection().await;
+                self.reset_connection();
                 None
             }
         }
@@ -741,9 +790,30 @@ pub enum StateEvent {
         ip: IpAddr,
         ttl_secs: u64,
     },
+    /// A counter of events went over its limit, for this long.
+    Trip {
+        id: String,
+        ttl: Duration,
+    },
     ClearBans,
     ClearRateLimits,
     ClearTrusted,
+}
+
+impl StateEvent {
+    /// What a stored record says. None for one that cannot be read.
+    fn from_record(kind: &str, value: String, ttl: Duration) -> Option<Self> {
+        let ttl_secs = ttl.as_secs().max(1);
+        Some(match kind {
+            "ban:ip" => Self::BanIp { ip: value.parse().ok()?, ttl_secs },
+            "ban:ja4" => Self::BanJa4 { fingerprint: value, ttl_secs },
+            "ban:ja4t" => Self::BanJa4t { fingerprint: value, ttl_secs },
+            "ban:key" => Self::BanKey { key: value, ttl_secs },
+            "trust:ip" => Self::TrustIp { ip: value.parse().ok()?, ttl_secs },
+            "trip" => Self::Trip { id: value, ttl },
+            _ => return None,
+        })
+    }
 }
 
 pub type StateControlHook = Arc<dyn Fn(&StateEvent) + Send + Sync>;
@@ -788,11 +858,26 @@ struct SharedStateInner {
     /// central records regularly; this prevents a CONTROL push storm while
     /// still repushing when a ban is genuinely extended.
     control_sent: DashMap<String, Instant>,
-    /// Short-lived negative cache for cold trust lookups. Positive trust
-    /// replication still arrives through pubsub/hydration; this only
-    /// prevents every untrusted request on a cold agent from becoming a
-    /// Valkey round trip.
-    trust_misses: DashMap<IpAddr, Instant>,
+    /// Since when no change published by other agents can have been missed.
+    changes_since: Mutex<Option<Instant>>,
+    /// The local trust table has all there is in Valkey.
+    trust_complete: AtomicBool,
+    /// So does `trips`.
+    trips_complete: AtomicBool,
+    /// Changes come in faster than they are applied.
+    behind: AtomicBool,
+    /// Counters of events that are over their limit, and until when. They
+    /// are few and change seldom, so a request need not ask Valkey.
+    trips: DashMap<String, Instant>,
+    /// Milliseconds after `epoch` when the last of them ends.
+    trips_end: AtomicU64,
+    epoch: Instant,
+    /// Short-lived negative cache for the lookups made until then: the
+    /// address is not trusted, as of now and until that time.
+    trust_misses: Recent<IpAddr, Instant, RandomState>,
+    /// Lookups under way, shared by all requests of an address.
+    trust_asks: DashMap<IpAddr, watch::Receiver<Option<bool>>>,
+    later: Arc<Semaphore>,
     /// Best-effort local outbox for ban/trust writes attempted during a
     /// Valkey outage. Entries expire at the original record deadline;
     /// successful central writes remove them. Bounded so a ban flood plus
@@ -846,7 +931,16 @@ impl SharedState {
                 reconcile_interval: Duration::from_secs(cfg.reconcile_interval_secs.max(1)),
                 stats: SharedStateStats::default(),
                 control_sent: DashMap::new(),
-                trust_misses: DashMap::new(),
+                changes_since: Mutex::new(None),
+                trust_complete: AtomicBool::new(false),
+                trips_complete: AtomicBool::new(false),
+                behind: AtomicBool::new(false),
+                trips: DashMap::new(),
+                trips_end: AtomicU64::new(0),
+                epoch: Instant::now(),
+                trust_misses: Recent::new(TRUST_MISS_CACHE_MAX),
+                trust_asks: DashMap::new(),
+                later: Arc::new(Semaphore::new(LATER_MAX)),
                 pending_writes: DashMap::new(),
                 shutdown: Arc::new(AtomicBool::new(false)),
                 shutdown_notify: Arc::new(Notify::new()),
@@ -895,23 +989,69 @@ impl SharedState {
             "hydration_events": self.inner.stats.hydration_events.load(Ordering::Relaxed),
             "pubsub_events": self.inner.stats.pubsub_events.load(Ordering::Relaxed),
             "pubsub_reconnects": self.inner.stats.pubsub_reconnects.load(Ordering::Relaxed),
+            "trust_complete": self.has_all(&self.inner.trust_complete),
+            "trips_complete": self.has_all(&self.inner.trips_complete),
+            "tripped_counters": self.inner.trips.len(),
             "pending_replication_writes": self.inner.pending_writes.len(),
             "last_error": c.last_error.lock().unwrap().clone(),
         })
     }
 
     fn cache_trust_miss(&self, ip: IpAddr) {
-        // Bound memory under scan load: CLOCK-style eviction of one slot
-        // instead of wiping the whole negative cache at the cap.
-        if self.inner.trust_misses.len() >= TRUST_MISS_CACHE_MAX {
-            if let Some(evict) = self.inner.trust_misses.iter().next().map(|e| *e.key()) {
-                self.inner.trust_misses.remove(&evict);
-            }
-        }
         self.inner.trust_misses.insert(
             ip,
             Instant::now() + self.inner.reconcile_interval.max(Duration::from_secs(1)),
         );
+    }
+
+    /// Whether what a local table does not have is not in Valkey either, so
+    /// that there is no need to ask.
+    fn has_all(&self, complete: &AtomicBool) -> bool {
+        complete.load(Ordering::Relaxed) && !self.inner.behind.load(Ordering::Relaxed)
+    }
+
+    /// Changes may have been missed up to now, or `until` a new subscription
+    /// takes the place of `None`. Reading all records makes up for them.
+    fn missed_changes(&self, until: Option<Instant>) {
+        let mut since = self.inner.changes_since.lock().unwrap();
+        *since = until;
+        self.inner.trust_complete.store(false, Ordering::Relaxed);
+        self.inner.trips_complete.store(false, Ordering::Relaxed);
+    }
+
+    /// All records of a kind were read, starting at `began`, and had room.
+    fn read_all(&self, kind: &str, began: Instant) {
+        let (complete, full) = match kind {
+            "trust:ip" => (&self.inner.trust_complete, self.inner.page_protect.is_full()),
+            "trip" => (&self.inner.trips_complete, self.inner.trips.len() >= TRIPS_MAX),
+            _ => return,
+        };
+        let since = self.inner.changes_since.lock().unwrap();
+        complete.store(!full && since.is_some_and(|since| since <= began), Ordering::Relaxed);
+    }
+
+    fn add_trip(&self, id: String, ttl: Duration) {
+        let inner = &self.inner;
+        if inner.trips.len() >= TRIPS_MAX && !inner.trips.contains_key(&id) {
+            inner.trips_complete.store(false, Ordering::Relaxed);
+            return;
+        }
+        let until = Instant::now() + ttl;
+        inner.trips.insert(id, until);
+        let end = until.duration_since(inner.epoch).as_millis() as u64 + 1;
+        inner.trips_end.fetch_max(end, Ordering::Relaxed);
+    }
+
+    /// For how much longer a counter is over its limit, as far as is known.
+    fn trip(&self, id: impl FnOnce() -> String) -> Option<Duration> {
+        let inner = &self.inner;
+        // Mostly there are none at all.
+        let end = inner.trips_end.load(Ordering::Relaxed);
+        if end == 0 || inner.epoch.elapsed().as_millis() as u64 > end {
+            return None;
+        }
+        let until = *inner.trips.get(&id())?;
+        until.checked_duration_since(Instant::now())
     }
 
     fn apply(&self, event: StateEvent) {
@@ -941,10 +1081,12 @@ impl SharedState {
                     .ban_key(key.clone(), Duration::from_secs(*ttl_secs));
             }
             StateEvent::TrustIp { ip, ttl_secs } => {
-                self.inner.trust_misses.remove(ip);
-                self.inner
-                    .page_protect
-                    .insert_trusted_with_ttl(*ip, Duration::from_secs(*ttl_secs));
+                let state = &self.inner.page_protect;
+                state.insert_trusted_with_ttl(*ip, Duration::from_secs(*ttl_secs));
+                self.inner.trust_misses.remove(*ip);
+                if state.is_full() {
+                    self.inner.trust_complete.store(false, Ordering::Relaxed);
+                }
             }
             StateEvent::ClearBans => {
                 self.inner.bans.clear_all();
@@ -957,7 +1099,8 @@ impl SharedState {
                 self.drop_pending_kind("ban:ja4t");
                 self.drop_pending_kind("ban:key");
             }
-            StateEvent::ClearRateLimits => {}
+            StateEvent::Trip { id, ttl } => self.add_trip(id.clone(), *ttl),
+            StateEvent::ClearRateLimits => self.inner.trips.clear(),
             StateEvent::ClearTrusted => {
                 self.inner.page_protect.clear_trusted();
                 self.drop_pending_kind("trust:ip");
@@ -977,16 +1120,15 @@ impl SharedState {
             } => (format!("ja4:{fingerprint}"), *ttl_secs),
             _ => return true,
         };
-        let deadline = Instant::now() + Duration::from_secs(ttl_secs);
-        match self.inner.control_sent.get(&key) {
-            Some(old) if *old > Instant::now() && deadline <= *old + Duration::from_secs(1) => {
-                false
-            }
-            _ => {
-                self.inner.control_sent.insert(key, deadline);
-                true
-            }
+        let now = Instant::now();
+        let deadline = now + Duration::from_secs(ttl_secs);
+        // Copied: `insert` would wait for the lock that `get` still holds.
+        let sent = self.inner.control_sent.get(&key).map(|until| *until);
+        if sent.is_some_and(|old| old > now && deadline <= old + Duration::from_secs(1)) {
+            return false;
         }
+        self.inner.control_sent.insert(key, deadline);
+        true
     }
 
     async fn write_record(&self, kind: &str, value: &str, ttl: Duration) -> bool {
@@ -1006,7 +1148,7 @@ impl SharedState {
         let idx = record_index_key(kind);
         let ttl_ms = ttl.as_millis().max(1) as u64;
         let expires = now_ms() + ttl_ms;
-        let event = json!({"op":"upsert","kind":kind,"hash":hash}).to_string();
+        let event = upsert_event(kind, &hash);
         self.inner
             .client
             .invoke_script::<i64>(
@@ -1171,7 +1313,8 @@ impl SharedState {
                 &[format!("{PREFIX}:rl:"), format!("{PREFIX}:rlmeta:")],
             )
             .await
-            .is_some();
+            .is_some()
+            && self.clear_kind("trip").await;
         if ok {
             self.publish_clear("ratelimits").await;
         }
@@ -1208,42 +1351,35 @@ impl SharedState {
         let _ = self.inner.client.command::<i64>(&publish).await;
     }
 
-    async fn event_from_record(&self, kind: &str, hash: &str) -> Option<StateEvent> {
-        let key = record_key(kind, hash);
-        let value = self.inner.client.get(&key).await?;
-        let mut pttl = redis::cmd("PTTL");
-        pttl.arg(&key);
-        let ttl_ms = self.inner.client.command::<i64>(&pttl).await?;
-        if ttl_ms <= 0 {
-            return None;
+    /// Read and apply the records with these kinds and hashes, but for those
+    /// that expired. None when Valkey does not answer.
+    async fn apply_records<K: AsRef<str>>(&self, records: &[(K, String)]) -> Option<usize> {
+        if records.is_empty() {
+            return Some(0);
         }
-        let ttl_secs = ((ttl_ms as u64) / 1000).max(1);
-        match kind {
-            "ban:ip" => value
-                .parse()
-                .ok()
-                .map(|ip| StateEvent::BanIp { ip, ttl_secs }),
-            "ban:ja4" => Some(StateEvent::BanJa4 {
-                fingerprint: value,
-                ttl_secs,
-            }),
-            "ban:ja4t" => Some(StateEvent::BanJa4t {
-                fingerprint: value,
-                ttl_secs,
-            }),
-            "ban:key" => Some(StateEvent::BanKey {
-                key: value,
-                ttl_secs,
-            }),
-            "trust:ip" => value
-                .parse()
-                .ok()
-                .map(|ip| StateEvent::TrustIp { ip, ttl_secs }),
-            _ => None,
+        let mut pipe = redis::Pipeline::new();
+        for (kind, hash) in records {
+            let key = record_key(kind.as_ref(), hash);
+            pipe.cmd("GET").arg(&key).cmd("PTTL").arg(&key);
         }
+        let replies: Vec<Value> = self.inner.client.pipeline(&pipe).await?;
+        let mut applied = 0;
+        for ((kind, _), reply) in records.iter().zip(replies.as_chunks::<2>().0) {
+            let (Some(value), Value::Int(ttl_ms @ 1..)) = (value_string(&reply[0]), &reply[1]) else {
+                continue;
+            };
+            let ttl = Duration::from_millis(*ttl_ms as u64);
+            if let Some(event) = StateEvent::from_record(kind.as_ref(), value, ttl) {
+                self.apply(event);
+                applied += 1;
+            }
+        }
+        Some(applied)
     }
 
-    async fn hydrate_kind(&self, kind: &str) -> usize {
+    /// Returns how many records it applied; None when Valkey did not answer,
+    /// so there may be more.
+    async fn hydrate_kind(&self, kind: &str) -> Option<usize> {
         let idx = record_index_key(kind);
         let now = now_ms();
         let mut rem = redis::cmd("ZREMRANGEBYSCORE");
@@ -1251,54 +1387,36 @@ impl SharedState {
         let _ = self.inner.client.command::<i64>(&rem).await;
         let mut applied = 0;
         let mut offset = 0isize;
-        // The index remains ordered by expiry. Iterate by offset rather
-        // than only the first page so a large ban/trust set cannot starve
-        // entries after HYDRATE_BATCH.
+        // The index is ordered by expiry. Read the latest first: then what
+        // expires or is added meanwhile moves no record to a page that was
+        // read already. Iterate over all pages, so a large ban/trust set
+        // cannot starve the entries after HYDRATE_BATCH.
         loop {
-            let members: Vec<String> = self
-                .inner
-                .client
-                .command::<Vec<String>>(
-                    redis::cmd("ZRANGE")
-                        .arg(&idx)
-                        .arg(offset)
-                        .arg(offset + HYDRATE_BATCH - 1),
-                )
-                .await
-                .unwrap_or_default();
-            if members.is_empty() {
-                break;
-            }
-            let len = members.len();
-            for hash in members {
-                if let Some(event) = self.event_from_record(kind, &hash).await {
-                    self.apply(event);
-                    applied += 1;
-                }
-            }
-            if len < HYDRATE_BATCH as usize {
-                break;
+            let mut page = redis::cmd("ZREVRANGE");
+            page.arg(&idx).arg(offset).arg(offset + HYDRATE_BATCH - 1);
+            let hashes: Vec<String> = self.inner.client.command(&page).await?;
+            let records: Vec<_> = hashes.into_iter().map(|hash| (kind, hash)).collect();
+            applied += self.apply_records(&records).await?;
+            if records.len() < BATCH {
+                return Some(applied);
             }
             offset += HYDRATE_BATCH;
         }
-        applied
     }
 
-    async fn hydrate_once(&self) {
-        self.retry_pending_writes().await;
-        // Rate state/meta keys expire by TTL, but their global index
-        // entries need an explicit sweep even when no rate operation
-        // happens to touch the index again.
-        let mut sweep = redis::cmd("ZREMRANGEBYSCORE");
-        sweep.arg(rate_index_key()).arg("-inf").arg(now_ms());
-        let _ = self.inner.client.command::<i64>(&sweep).await;
-        self.prune_sliding_rate_windows().await;
-        let now = Instant::now();
-        self.inner.trust_misses.retain(|_, until| *until > now);
-        self.inner.control_sent.retain(|_, until| *until > now);
+    /// Read all records. False when Valkey did not answer.
+    async fn hydrate_once(&self) -> bool {
         let mut total = 0;
-        for kind in ["ban:ip", "ban:ja4", "ban:ja4t", "ban:key", "trust:ip"] {
-            total += self.hydrate_kind(kind).await;
+        let mut ok = true;
+        for kind in ["ban:ip", "ban:ja4", "ban:ja4t", "ban:key", "trust:ip", "trip"] {
+            let began = Instant::now();
+            match self.hydrate_kind(kind).await {
+                Some(applied) => {
+                    self.read_all(kind, began);
+                    total += applied;
+                }
+                None => ok = false,
+            }
         }
         if total > 0 {
             self.inner
@@ -1307,6 +1425,19 @@ impl SharedState {
                 .fetch_add(total as u64, Ordering::Relaxed);
             debug!("shared state hydration applied {total} records");
         }
+        ok
+    }
+
+    /// Whether to read all records again. Changes come in as they are made,
+    /// so that is for those that were missed. A large number of records
+    /// takes time that Valkey needs for requests: read them less often then.
+    fn read_due(&self, last: Option<(Instant, Duration)>) -> bool {
+        let Some((began, took)) = last else {
+            return true;
+        };
+        let since = *self.inner.changes_since.lock().unwrap();
+        let missed = since.is_none_or(|since| since > began);
+        began.elapsed() >= took * if missed { 5 } else { 50 }
     }
 
     async fn reconcile_task(
@@ -1314,10 +1445,21 @@ impl SharedState {
         shutdown: Arc<AtomicBool>,
         notify: Arc<Notify>,
     ) {
+        let mut last_read = None;
+        let mut pruned = 0;
         while !shutdown.load(Ordering::Relaxed) {
             let Some(inner) = weak.upgrade() else { break };
             let state = Self { inner };
-            state.hydrate_once().await;
+            state.retry_pending_writes().await;
+            let now = Instant::now();
+            state.inner.trust_misses.sweep(Duration::from_secs(60));
+            state.inner.control_sent.retain(|_, until| *until > now);
+            state.inner.trips.retain(|_, until| *until > now);
+            if state.read_due(last_read) {
+                let began = Instant::now();
+                last_read = state.hydrate_once().await.then(|| (began, began.elapsed()));
+            }
+            pruned = state.prune_rate_counters(pruned).await;
             let interval = state.inner.reconcile_interval;
             drop(state);
             tokio::select! {
@@ -1327,35 +1469,42 @@ impl SharedState {
         }
     }
 
-    async fn handle_pubsub_push(&self, push: redis::PushInfo) {
-        if push.kind != PushKind::Message || push.data.len() < 2 {
-            return;
-        }
-        let Some(payload) = value_string(&push.data[1]) else {
-            return;
-        };
-        let Ok(j) = serde_json::from_str::<serde_json::Value>(&payload) else {
-            return;
-        };
-        self.inner
-            .stats
-            .pubsub_events
-            .fetch_add(1, Ordering::Relaxed);
-        match j.get("op").and_then(|v| v.as_str()) {
-            Some("upsert") => {
-                let kind = j.get("kind").and_then(|v| v.as_str()).unwrap_or("");
-                let hash = j.get("hash").and_then(|v| v.as_str()).unwrap_or("");
-                if let Some(event) = self.event_from_record(kind, hash).await {
-                    self.apply(event);
-                }
+    /// Apply what agents published, in that order.
+    async fn handle_pubsub_pushes(&self, pushes: Vec<redis::PushInfo>) {
+        let mut upserts = Vec::new();
+        for push in pushes {
+            if push.kind != PushKind::Message || push.data.len() < 2 {
+                continue;
             }
-            Some("clear") => match j.get("table").and_then(|v| v.as_str()) {
-                Some("bans") => self.apply(StateEvent::ClearBans),
-                Some("ratelimits") => self.apply(StateEvent::ClearRateLimits),
-                Some("trusted") => self.apply(StateEvent::ClearTrusted),
-                _ => {}
-            },
-            _ => {}
+            let Some(j) = value_string(&push.data[1])
+                .and_then(|payload| serde_json::from_str::<serde_json::Value>(&payload).ok())
+            else {
+                continue;
+            };
+            self.inner
+                .stats
+                .pubsub_events
+                .fetch_add(1, Ordering::Relaxed);
+            let field = |name: &str| j.get(name).and_then(|v| v.as_str()).unwrap_or("");
+            let clear = match (field("op"), field("table")) {
+                ("upsert", _) => {
+                    upserts.push((field("kind").to_string(), field("hash").to_string()));
+                    continue;
+                }
+                ("clear", "bans") => StateEvent::ClearBans,
+                ("clear", "ratelimits") => StateEvent::ClearRateLimits,
+                ("clear", "trusted") => StateEvent::ClearTrusted,
+                _ => continue,
+            };
+            self.apply_changes(&std::mem::take(&mut upserts)).await;
+            self.apply(clear);
+        }
+        self.apply_changes(&upserts).await;
+    }
+
+    async fn apply_changes(&self, records: &[(String, String)]) {
+        if self.apply_records(records).await.is_none() {
+            self.missed_changes(Some(Instant::now()));
         }
     }
 
@@ -1452,6 +1601,8 @@ impl SharedState {
                 continue;
             }
             state.inner.client.mark_success();
+            state.missed_changes(Some(Instant::now()));
+            state.inner.behind.store(false, Ordering::Relaxed);
             // Do not hold the strong SharedState across the message wait:
             // that would keep the old reload generation alive forever.
             drop(state);
@@ -1465,15 +1616,24 @@ impl SharedState {
                     }
                     Err(_) => continue,
                 };
-                if push.kind == PushKind::Disconnection {
-                    disconnected = true;
-                    break;
-                }
                 let Some(inner) = weak.upgrade() else {
                     disconnected = true;
                     break;
                 };
-                Self { inner }.handle_pubsub_push(push).await;
+                // Whatever came in meanwhile goes in one round trip.
+                let mut pushes = vec![push];
+                while pushes.len() < BATCH {
+                    match rx.try_recv() {
+                        Ok(push) => pushes.push(push),
+                        Err(_) => break,
+                    }
+                }
+                disconnected = pushes.iter().any(|p| p.kind == PushKind::Disconnection);
+                inner.behind.store(!rx.is_empty(), Ordering::Relaxed);
+                Self { inner }.handle_pubsub_pushes(pushes).await;
+                if disconnected {
+                    break;
+                }
             }
             drop(conn);
             if weak.upgrade().is_none() {
@@ -1485,6 +1645,7 @@ impl SharedState {
                         .stats
                         .pubsub_reconnects
                         .fetch_add(1, Ordering::Relaxed);
+                    Self { inner }.missed_changes(None);
                 }
             }
             tokio::select! {
@@ -1533,15 +1694,50 @@ impl SharedState {
         out
     }
 
+    fn known_untrusted(&self, ip: IpAddr) -> bool {
+        let until = self.inner.trust_misses.get(ip);
+        until.is_some_and(|until| until > Instant::now())
+    }
+
+    /// Whether another agent trusts an address that the local table does not
+    /// have. That table is complete but for the first moments, or while
+    /// Valkey cannot be reached. Then the request waits a few milliseconds
+    /// for an answer; one that comes later is there for the next request.
+    pub async fn trusted_elsewhere(&self, ip: IpAddr) -> bool {
+        let inner = &self.inner;
+        if self.has_all(&inner.trust_complete)
+            || self.known_untrusted(ip)
+            || inner.client.circuit_open()
+        {
+            return false;
+        }
+        let mut answer = match inner.trust_asks.entry(ip) {
+            Entry::Occupied(ask) => ask.get().clone(),
+            Entry::Vacant(ask) => {
+                let Ok(slot) = Arc::clone(&inner.later).try_acquire_owned() else {
+                    self.mark_fallback();
+                    return false;
+                };
+                let (tx, rx) = watch::channel(None);
+                ask.insert(rx.clone());
+                let state = self.clone();
+                tokio::spawn(async move {
+                    let found = state.lookup_trust_ip(ip).await.is_some();
+                    state.inner.trust_asks.remove(&ip);
+                    tx.send_replace(Some(found));
+                    drop(slot);
+                });
+                rx
+            }
+        };
+        let answer = tokio::time::timeout(READ_BUDGET, answer.wait_for(Option::is_some)).await;
+        matches!(answer, Ok(Ok(found)) if *found == Some(true))
+    }
+
     /// Direct trust lookup by source IP. This is only a cold-cache miss
     /// path; ordinary requests hit the local replicated table.
     pub async fn lookup_trust_ip(&self, ip: IpAddr) -> Option<Duration> {
-        if self
-            .inner
-            .trust_misses
-            .get(&ip)
-            .is_some_and(|until| *until > Instant::now())
-        {
+        if self.known_untrusted(ip) {
             return None;
         }
         let value = ip.to_string();
@@ -1638,53 +1834,89 @@ impl SharedState {
         limit: u64,
         algorithm: crate::config::RateAlgorithm,
     ) -> Option<RateDecision> {
-        self.inner.client.strict_ops.fetch_add(1, Ordering::Relaxed);
-        let out = match algorithm {
-            crate::config::RateAlgorithm::Sliding => {
-                self.sliding_rate("check", ns, rule, key, window_secs, limit)
-                    .await
-            }
-            crate::config::RateAlgorithm::Gcra => {
-                self.gcra_rate("check", ns, rule, key, window_secs, events, limit)
-                    .await
-            }
-        }?;
-        shared_decision(out)
+        let ask = self.run_rate("check", ns, rule, key, window_secs, events, limit, algorithm);
+        let left = Box::pin(ask).await?;
+        Some(match left {
+            Some(left) => RateDecision::Trip { retry_after_secs: ceil_secs(left).max(1) },
+            None => RateDecision::Pass,
+        })
     }
 
-    async fn prune_sliding_rate_windows(&self) {
+    /// Counters expire by TTL, but their index and the events that left the
+    /// window of a live one do not. Goes through a part of the index per
+    /// call, from `offset` on, and returns where to go on.
+    async fn prune_rate_counters(&self, mut offset: isize) -> isize {
         let idx = rate_index_key();
-        let members: Vec<String> = self
-            .inner
-            .client
-            .command::<Vec<String>>(redis::cmd("ZRANGE").arg(&idx).arg(0).arg(-1))
-            .await
-            .unwrap_or_default();
-        if members.is_empty() {
-            return;
-        }
         let now = now_ms();
-        for hash in members {
-            let meta_key = rate_meta_key(&hash);
-            let Some(meta) = self.inner.client.get(&meta_key).await else {
-                continue;
-            };
-            let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&meta) else {
-                continue;
-            };
-            if parsed.get("algorithm").and_then(|v| v.as_str()) != Some("sliding") {
-                continue;
+        let mut sweep = redis::cmd("ZREMRANGEBYSCORE");
+        sweep.arg(&idx).arg("-inf").arg(now);
+        let _ = self.inner.client.command::<i64>(&sweep).await;
+        for _ in 0..PRUNE_BATCHES {
+            let mut page = redis::cmd("ZRANGE");
+            page.arg(&idx).arg(offset).arg(offset + HYDRATE_BATCH - 1);
+            let page: Vec<String> = self.inner.client.command(&page).await.unwrap_or_default();
+            if page.is_empty() {
+                return 0;
             }
-            let window_ms = parsed
-                .get("window_ms")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(60_000);
-            let state_key = format!("{PREFIX}:rl:{hash}");
-            let cutoff = now.saturating_sub(window_ms);
-            let mut prune = redis::cmd("ZREMRANGEBYSCORE");
-            prune.arg(&state_key).arg("-inf").arg(format!("({cutoff}"));
-            let _ = self.inner.client.command::<i64>(&prune).await;
+            let mut metas = redis::Pipeline::new();
+            for hash in &page {
+                metas.cmd("GET").arg(rate_meta_key(hash));
+            }
+            let Some(metas) = self.inner.client.pipeline::<Vec<Option<String>>>(&metas).await else {
+                return offset;
+            };
+            let mut prune = redis::Pipeline::new();
+            for (hash, meta) in page.iter().zip(metas) {
+                let Some(meta) = meta.and_then(|m| serde_json::from_str::<serde_json::Value>(&m).ok())
+                else {
+                    continue;
+                };
+                if meta["algorithm"] != "sliding" {
+                    continue;
+                }
+                let cutoff = now.saturating_sub(meta["window_ms"].as_u64().unwrap_or(60_000));
+                prune
+                    .cmd("ZREMRANGEBYSCORE")
+                    .arg(format!("{PREFIX}:rl:{hash}"))
+                    .arg("-inf")
+                    .arg(format!("({cutoff}"));
+            }
+            if !prune.is_empty() {
+                let _ = self.inner.client.pipeline::<Vec<i64>>(&prune).await;
+            }
+            if page.len() < BATCH {
+                return 0;
+            }
+            offset += HYDRATE_BATCH;
         }
+        offset
+    }
+
+    /// Count an event centrally that no request waits for. The caller has
+    /// counted it locally.
+    #[allow(clippy::too_many_arguments)]
+    pub fn rate_hit_later(
+        &self,
+        ns: Ns,
+        rule: &str,
+        key: &str,
+        window_secs: u64,
+        events: u64,
+        limit: u64,
+        algorithm: crate::config::RateAlgorithm,
+    ) {
+        let Ok(slot) = Arc::clone(&self.inner.later).try_acquire_owned() else {
+            // More events than Valkey can take.
+            return self.mark_fallback();
+        };
+        let (state, rule, key) = (self.clone(), rule.to_string(), key.to_string());
+        tokio::spawn(async move {
+            let hit = state.rate_hit(ns, &rule, &key, window_secs, events, limit, algorithm);
+            if hit.await.is_none() {
+                state.mark_fallback();
+            }
+            drop(slot);
+        });
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1698,20 +1930,17 @@ impl SharedState {
         limit: u64,
         algorithm: crate::config::RateAlgorithm,
     ) -> Option<()> {
-        self.inner.client.strict_ops.fetch_add(1, Ordering::Relaxed);
-        let out = match algorithm {
-            crate::config::RateAlgorithm::Sliding => {
-                self.sliding_rate("hit", ns, rule, key, window_secs, limit)
-                    .await
-            }
-            crate::config::RateAlgorithm::Gcra => {
-                self.gcra_rate("hit", ns, rule, key, window_secs, events, limit)
-                    .await
-            }
-        }?;
-        out.map(|_| ())
+        let left = self.run_rate("hit", ns, rule, key, window_secs, events, limit, algorithm).await?;
+        if let Some(left) = left {
+            let hash = rate_hash(ns, rule, key, algorithm);
+            self.add_trip(trip_id(&hash, window_secs, events, limit), left);
+        }
+        Some(())
     }
 
+    /// For how many seconds more a counter of events is over its limit. Goes
+    /// by the local copy of such counters, and asks Valkey only while that
+    /// may lack some.
     #[allow(clippy::too_many_arguments)]
     pub async fn rate_is_tripped(
         &self,
@@ -1723,58 +1952,24 @@ impl SharedState {
         limit: u64,
         algorithm: crate::config::RateAlgorithm,
     ) -> Option<Option<u64>> {
-        self.inner.client.strict_ops.fetch_add(1, Ordering::Relaxed);
-        let out = match algorithm {
-            crate::config::RateAlgorithm::Sliding => {
-                self.sliding_rate("peek", ns, rule, key, window_secs, limit)
-                    .await
-            }
-            crate::config::RateAlgorithm::Gcra => {
-                self.gcra_rate("peek", ns, rule, key, window_secs, events, limit)
-                    .await
-            }
-        }?;
-        out.map(|(tripped, retry, _)| (tripped != 0).then_some(retry.max(1)))
+        let trip = self.trip(|| {
+            let hash = rate_hash(ns, rule, key, algorithm);
+            trip_id(&hash, window_secs, events, limit)
+        });
+        let secs = |left| ceil_secs(left).max(1);
+        if trip.is_some() || self.has_all(&self.inner.trips_complete) {
+            return Some(trip.map(secs));
+        }
+        let ask = self.run_rate("peek", ns, rule, key, window_secs, events, limit, algorithm);
+        let left = Box::pin(ask).await?;
+        Some(left.map(secs))
     }
 
-    async fn sliding_rate(
-        &self,
-        mode: &str,
-        ns: Ns,
-        rule: &str,
-        key: &str,
-        window_secs: u64,
-        limit: u64,
-    ) -> Option<Option<(i64, u64, u64)>> {
-        static SCRIPT: OnceLock<redis::Script> = OnceLock::new();
-        let script = SCRIPT.get_or_init(|| redis::Script::new(SLIDING_RATE_LUA));
-        let (state_key, hash) =
-            rate_state_key(ns, rule, key, crate::config::RateAlgorithm::Sliding);
-        let meta = rate_meta_key(&hash);
-        let idx = rate_index_key();
-        let member = format!("{}:{}:{}", now_ms(), cxid_suffix(), hash_prefix(&hash));
-        let metadata = json!({
-            "ns": ns_str(ns), "rule": rule, "key_hash": hash, "algorithm": "sliding",
-            "window_ms": window_secs.max(1) * 1000,
-        })
-        .to_string();
-        let args = vec![
-            mode.to_string(),
-            (window_secs.max(1) * 1000).to_string(),
-            limit.to_string(),
-            member,
-            metadata,
-            hash,
-        ];
-        self.inner
-            .client
-            .invoke_script::<Vec<i64>>(script, &[state_key, meta, idx], &args)
-            .await
-            .map(|v| parse_rate_result(&v))
-    }
-
+    /// For how much longer the counter is over its limit, if it is. Mode
+    /// `check` counts a request that passes, `hit` counts an event that no
+    /// request waits for, `peek` only looks.
     #[allow(clippy::too_many_arguments)]
-    async fn gcra_rate(
+    async fn run_rate(
         &self,
         mode: &str,
         ns: Ns,
@@ -1783,37 +1978,63 @@ impl SharedState {
         window_secs: u64,
         events: u64,
         limit: u64,
-    ) -> Option<Option<(i64, u64, u64)>> {
-        static SCRIPT: OnceLock<redis::Script> = OnceLock::new();
-        let script = SCRIPT.get_or_init(|| redis::Script::new(GCRA_RATE_LUA));
-        let (state_key, hash) = rate_state_key(ns, rule, key, crate::config::RateAlgorithm::Gcra);
-        let meta = rate_meta_key(&hash);
-        let idx = rate_index_key();
-        let metadata = json!({
-            "ns": ns_str(ns), "rule": rule, "key_hash": hash, "algorithm": "gcra",
-        })
-        .to_string();
-        let args = vec![
+        algorithm: RateAlgorithm,
+    ) -> Option<Option<Duration>> {
+        static SLIDING: OnceLock<redis::Script> = OnceLock::new();
+        static GCRA: OnceLock<redis::Script> = OnceLock::new();
+        let script = match algorithm {
+            RateAlgorithm::Sliding => &SLIDING,
+            RateAlgorithm::Gcra => &GCRA,
+        }
+        .get_or_init(|| {
+            redis::Script::new(&match algorithm {
+                RateAlgorithm::Sliding => [RATE_LUA, SLIDING_RATE_LUA].concat(),
+                RateAlgorithm::Gcra => [RATE_LUA, GCRA_RATE_LUA].concat(),
+            })
+        });
+        let (state_key, hash) = rate_state_key(ns, rule, key, algorithm);
+        let window_ms = window_secs.max(1) * 1000;
+        let mut metadata = json!({
+            "ns": ns_str(ns), "rule": rule, "key_hash": hash, "algorithm": algorithm_str(algorithm),
+        });
+        if algorithm == RateAlgorithm::Sliding {
+            metadata["window_ms"] = json!(window_ms);
+        }
+        let mut keys = vec![state_key, rate_meta_key(&hash), rate_index_key()];
+        let mut args = vec![
             mode.to_string(),
-            (window_secs.max(1) * 1000).to_string(),
+            window_ms.to_string(),
             events.to_string(),
             limit.to_string(),
-            metadata,
+            metadata.to_string(),
             hash,
+            event_id(),
         ];
-        self.inner
-            .client
-            .invoke_script::<Vec<i64>>(script, &[state_key, meta, idx], &args)
-            .await
-            .map(|v| parse_rate_result(&v))
+        let client = &self.inner.client;
+        client.strict_ops.fetch_add(1, Ordering::Relaxed);
+        let reply: Vec<i64> = if mode == "hit" {
+            let id = trip_id(&args[5], window_secs, events, limit);
+            let trip = kind_hash("trip", &id);
+            keys.extend([record_key("trip", &trip), record_index_key("trip"), STATE_CHANNEL.into()]);
+            let event = upsert_event("trip", &trip);
+            args.extend([id, trip, event]);
+            client.invoke_script(script, &keys, &args).await?
+        } else {
+            let began = Instant::now();
+            let _ = tokio::time::timeout(DECISION_BUDGET, client.opened()).await;
+            let left = DECISION_BUDGET.saturating_sub(began.elapsed());
+            client.ask(left, script, &keys, &args).await?
+        };
+        match reply[..] {
+            [0, _] => Some(None),
+            [_, left_ms] => Some(Some(Duration::from_millis(left_ms.max(1) as u64))),
+            _ => None,
+        }
     }
 }
 
-fn hash_prefix(hash: &str) -> &str {
-    hash.get(..8).unwrap_or(hash)
-}
-
-fn cxid_suffix() -> String {
+/// Tells the events of all agents apart.
+fn event_id() -> String {
     use std::sync::atomic::AtomicU64;
     static CTR: AtomicU64 = AtomicU64::new(0);
     static INSTANCE: OnceLock<u64> = OnceLock::new();
@@ -1822,138 +2043,94 @@ fn cxid_suffix() -> String {
     format!("{instance:x}:{n:x}")
 }
 
-fn parse_rate_result(v: &[i64]) -> Option<(i64, u64, u64)> {
-    if v.len() < 3 {
-        return None;
-    }
-    Some((v[0], v[1].max(0) as u64, v[2].max(0) as u64))
-}
-
-fn shared_decision(out: Option<(i64, u64, u64)>) -> Option<RateDecision> {
-    let (tripped, retry, _) = out?;
-    if tripped != 0 {
-        Some(RateDecision::Trip {
-            retry_after_secs: retry.max(1),
-        })
-    } else {
-        Some(RateDecision::Pass)
-    }
-}
-
-const SLIDING_RATE_LUA: &str = r#"
-local state = KEYS[1]
-local meta = KEYS[2]
-local idx = KEYS[3]
+/// What both algorithms start with. A script returns `{1, ms}` when the
+/// counter is over its limit, for that long, else `{0, 0}`.
+const RATE_LUA: &str = r#"
+local state, meta, idx = KEYS[1], KEYS[2], KEYS[3]
 local mode = ARGV[1]
 local window = tonumber(ARGV[2])
-local limit = tonumber(ARGV[3])
-local member = ARGV[4]
-local metadata = ARGV[5]
-local hash = ARGV[6]
+local events = tonumber(ARGV[3])
+local limit = tonumber(ARGV[4])
+local metadata, hash, member = ARGV[5], ARGV[6], ARGV[7]
 local t = redis.call('TIME')
 local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+
+local function created(ttl)
+    redis.call('SET', meta, metadata, 'PX', ttl)
+    redis.call('ZADD', idx, now + ttl, hash)
+end
+
+local function over_until(till)
+    local left = math.ceil(till - now)
+    if left < 1 then return {0, 0} end
+    if mode == 'hit' then
+        -- Requests go by each agent's copy of these records.
+        redis.call('SET', KEYS[4], ARGV[8], 'PX', left)
+        redis.call('ZADD', KEYS[5], now + left, ARGV[9])
+        redis.call('PUBLISH', KEYS[6], ARGV[10])
+    end
+    return {1, left}
+end
+"#;
+
+const SLIDING_RATE_LUA: &str = r#"
 local cutoff = now - window
 -- Prune out-of-window hits on every check so enforcement never depends on
 -- the background index reconcile (which can drop live counters from the index).
 redis.call('ZREMRANGEBYSCORE', state, '-inf', '(' .. tostring(cutoff))
-local new_key = 0
-if mode ~= 'peek' then
-    if redis.call('EXISTS', state) == 0 then
-        new_key = 1
-    end
-    local before = redis.call('ZCARD', state)
-    if before > limit then
-        local old = redis.call('ZRANGE', state, 0, 0)
-        if old[1] then redis.call('ZREM', state, old[1]) end
-    end
-    redis.call('ZADD', state, now, member)
-end
 local count = redis.call('ZCARD', state)
 if mode ~= 'peek' then
+    local new = count == 0
+    if count > limit then
+        redis.call('ZPOPMIN', state)
+        count = count - 1
+    end
+    redis.call('ZADD', state, now, member)
+    count = count + 1
     redis.call('PEXPIRE', state, window + 1000)
-    -- Metadata/index only on key create; reconcile refreshes index TTL.
-    if new_key == 1 then
-        redis.call('SET', meta, metadata, 'PX', window + 10000)
-        redis.call('ZADD', idx, now + window + 10000, hash)
-    end
+    -- Metadata/index only on key create.
+    if new then created(window + 10000) end
 end
-if count > limit then
-    local old = redis.call('ZRANGE', state, 0, 0)
-    local retry = 1
-    if old[1] then
-        local score = tonumber(redis.call('ZSCORE', state, old[1]) or now)
-        retry = math.max(1, math.ceil((window - (now - score)) / 1000))
-    end
-    return {1, retry, count}
-end
-return {0, 0, count}
+if count <= limit then return {0, 0} end
+-- Over the limit until enough of the oldest events have left the window.
+local last = count - limit - 1
+local event = redis.call('ZRANGE', state, last, last, 'WITHSCORES')
+return over_until(tonumber(event[2]) + window)
 "#;
 
 const GCRA_RATE_LUA: &str = r#"
-local state = KEYS[1]
-local meta = KEYS[2]
-local idx = KEYS[3]
-local mode = ARGV[1]
-local window = tonumber(ARGV[2])
-local events = tonumber(ARGV[3])
-local capacity = tonumber(ARGV[4])
-local metadata = ARGV[5]
-local hash = ARGV[6]
-local t = redis.call('TIME')
-local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
 local interval = window / math.max(events, 1)
-local burst_ms = math.max(0, capacity - 1) * interval
+local burst_ms = math.max(0, limit - 1) * interval
 local ttl = math.max(1000, math.ceil(window + burst_ms + 1000))
-local new_key = 0
-if mode ~= 'peek' and redis.call('EXISTS', state) == 0 then
-    new_key = 1
-end
-if events <= 0 or capacity <= 0 then
+local raw_tat = redis.call('GET', state)
+if events <= 0 or limit <= 0 then
     if mode ~= 'peek' then
         redis.call('SET', state, now + window, 'PX', ttl)
-        if new_key == 1 then
-            redis.call('SET', meta, metadata, 'PX', ttl + 9000)
-            redis.call('ZADD', idx, now + ttl + 9000, hash)
-        end
+        if not raw_tat then created(ttl + 9000) end
     end
-    return {1, math.max(1, math.ceil(window / 1000)), 0}
+    return {1, window}
 end
-local raw_tat = redis.call('GET', state)
 local tat = tonumber(raw_tat or now)
-if tat < now then tat = now end
 if mode == 'hit' then
     -- Hit-fed counters evaluate on a later peek. Store the virtual
     -- timestamp of the latest event rather than the next theoretical
     -- arrival. The prior event has fully recovered only when
     -- raw + interval is in the past.
-    if raw_tat and tonumber(raw_tat) + interval >= now then
-        tat = tonumber(raw_tat) + interval
+    if raw_tat and tat + interval >= now then
+        tat = tat + interval
     else
         tat = now
     end
-    local max_tat = now + burst_ms + interval
-    if tat > max_tat then tat = max_tat end
-    redis.call('SET', state, tat, 'PX', ttl)
-    if new_key == 1 then
-        redis.call('SET', meta, metadata, 'PX', ttl + 9000)
-        redis.call('ZADD', idx, now + ttl + 9000, hash)
-    end
-    return {0, 0, 0}
+    tat = math.min(tat, now + burst_ms + interval)
+elseif tat > now + burst_ms or mode == 'peek' then
+    return over_until(tat - burst_ms)
+else
+    tat = math.max(tat, now) + interval
 end
-local boundary = now + burst_ms
-local tripped = tat > boundary and 1 or 0
-local retry = 0
-if tripped == 1 then
-    retry = math.max(1, math.ceil((tat - boundary) / 1000))
-elseif mode == 'check' then
-    tat = tat + interval
-    redis.call('SET', state, tat, 'PX', ttl)
-end
-if mode == 'check' and new_key == 1 then
-    redis.call('SET', meta, metadata, 'PX', ttl + 9000)
-    redis.call('ZADD', idx, now + ttl + 9000, hash)
-end
-return {tripped, retry, 0}
+redis.call('SET', state, tat, 'PX', ttl)
+if not raw_tat then created(ttl + 9000) end
+if mode == 'hit' then return over_until(tat - burst_ms) end
+return {0, 0}
 "#;
 
 #[cfg(test)]
@@ -2101,8 +2278,290 @@ mod tests {
         assert_eq!(state.client().get(&key).await.as_deref(), Some("1"));
     }
 
+    /// Some of these tests clear tables for all agents: one at a time.
+    static SERVER: AsyncMutex<()> = AsyncMutex::const_new(());
+
+    /// Opt-in: `POLICY_AGENT_TEST_VALKEY=host:port` of a disposable server.
+    /// Each call is another agent.
+    fn test_agent() -> Option<(SharedState, Arc<PageProtectState>, Arc<BanTables>)> {
+        let addr = std::env::var("POLICY_AGENT_TEST_VALKEY").ok()?;
+        let (host, port) = parse_host_port(&addr, 6379);
+        let cfg = StateStoreCfg {
+            enabled: true,
+            mode: "direct".into(),
+            direct: DirectStateStoreCfg { host, port, db: 0, password: None, username: None },
+            sentinel: None,
+            connect_timeout_ms: 200,
+            command_timeout_ms: 500,
+            reconcile_interval_secs: 1,
+        };
+        let (bans, pp) = (Arc::new(BanTables::default()), Arc::new(PageProtectState::default()));
+        let state = SharedState::start(&cfg, bans.clone(), pp.clone(), Arc::new(|_| {}))?;
+        Some((state, pp, bans))
+    }
+
+    async fn eventually(what: &str, mut met: impl FnMut() -> bool) {
+        for _ in 0..300 {
+            if met() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("not in 3 s: {what}");
+    }
+
+    fn complete(state: &SharedState) -> bool {
+        state.has_all(&state.inner.trust_complete) && state.has_all(&state.inner.trips_complete)
+    }
+
+    #[tokio::test]
+    async fn requests_need_not_ask_for_what_agents_are_told() {
+        let _alone = SERVER.lock().await;
+        let (Some((a, _, _)), Some((b, trusted_by_b, _))) = (test_agent(), test_agent()) else {
+            return;
+        };
+        eventually("both know everything", || complete(&a) && complete(&b)).await;
+        let rule = format!("trip-{:x}", rand::random::<u64>());
+        let asked = || b.inner.client.strict_ops.load(Ordering::Relaxed);
+
+        for algorithm in [RateAlgorithm::Sliding, RateAlgorithm::Gcra] {
+            let before = asked();
+            let tripped = || b.rate_is_tripped(Ns::RespCode, &rule, "k", 60, 2, 2, algorithm);
+            assert_eq!(tripped().await, Some(None));
+            for _ in 0..2 {
+                a.rate_hit(Ns::RespCode, &rule, "k", 60, 2, 2, algorithm).await.unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert_eq!(tripped().await, Some(None), "{algorithm:?} is at its limit only");
+            a.rate_hit(Ns::RespCode, &rule, "k", 60, 2, 2, algorithm).await.unwrap();
+            // The agent that counted knows at once, the other very soon.
+            let here = a.rate_is_tripped(Ns::RespCode, &rule, "k", 60, 2, 2, algorithm).await;
+            assert!(matches!(here, Some(Some(1..=60))), "{algorithm:?}: {here:?}");
+            let id = trip_id(&rate_hash(Ns::RespCode, &rule, "k", algorithm), 60, 2, 2);
+            eventually("b is told", || b.trip(|| id.clone()).is_some()).await;
+            assert_eq!(tripped().await, here);
+            // Not another key, nor the same counter under another limit.
+            assert_eq!(b.rate_is_tripped(Ns::RespCode, &rule, "x", 60, 2, 2, algorithm).await, Some(None));
+            assert_eq!(b.rate_is_tripped(Ns::RespCode, &rule, "k", 60, 9, 9, algorithm).await, Some(None));
+            assert_eq!(asked(), before, "{algorithm:?} asked Valkey");
+        }
+
+        let ip = IpAddr::from(rand::random::<[u8; 16]>());
+        assert!(!b.trusted_elsewhere(ip).await);
+        assert!(a.publish_trust_ip(ip, Duration::from_secs(30)).await);
+        eventually("b trusts it", || trusted_by_b.trusts(ip)).await;
+
+        // An agent that starts later reads all that, and so does one that
+        // may have missed something.
+        let (c, trusted_by_c, _) = test_agent().unwrap();
+        let id = trip_id(&rate_hash(Ns::RespCode, &rule, "k", RateAlgorithm::Gcra), 60, 2, 2);
+        eventually("c knows everything", || complete(&c)).await;
+        assert!(c.trip(|| id.clone()).is_some() && trusted_by_c.trusts(ip));
+        c.inner.trips.clear();
+        c.missed_changes(Some(Instant::now()));
+        assert!(!complete(&c));
+        // Until then it asks.
+        let asked = c.rate_is_tripped(Ns::RespCode, &rule, "k", 60, 2, 2, RateAlgorithm::Gcra).await;
+        assert!(matches!(asked, Some(Some(1..=60))), "{asked:?}");
+        eventually("c has read it again", || complete(&c) && c.trip(|| id.clone()).is_some()).await;
+    }
+
+    #[tokio::test]
+    async fn a_trip_ends_when_the_window_has_room() {
+        let _alone = SERVER.lock().await;
+        let Some((a, _, _)) = test_agent() else { return };
+        eventually("complete", || complete(&a)).await;
+        let rule = format!("trip-end-{:x}", rand::random::<u64>());
+        for algorithm in [RateAlgorithm::Sliding, RateAlgorithm::Gcra] {
+            let now = || a.rate_is_tripped(Ns::WafEvents, &rule, "k", 1, 1, 1, algorithm);
+            a.rate_hit(Ns::WafEvents, &rule, "k", 1, 1, 1, algorithm).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            a.rate_hit(Ns::WafEvents, &rule, "k", 1, 1, 1, algorithm).await.unwrap();
+            assert_eq!(now().await, Some(Some(1)), "{algorithm:?}");
+            tokio::time::sleep(Duration::from_millis(900)).await;
+            assert_eq!(now().await, Some(None), "{algorithm:?}: the first event is over a second old");
+            // Valkey says the same as the copy.
+            let left = a.run_rate("peek", Ns::WafEvents, &rule, "k", 1, 1, 1, algorithm).await;
+            assert_eq!(left, Some(None), "{algorithm:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn requests_for_an_address_share_one_lookup() {
+        let _alone = SERVER.lock().await;
+        let Some((a, trusted, _)) = test_agent() else { return };
+        eventually("complete", || complete(&a)).await;
+        let (known, unknown) = (IpAddr::from(rand::random::<[u8; 16]>()), IpAddr::from(rand::random::<[u8; 16]>()));
+        assert!(a.write_record("trust:ip", &known.to_string(), Duration::from_secs(30)).await);
+        a.missed_changes(None);
+        trusted.clear_trusted();
+        let asks = (0..50).map(|_| {
+            let a = a.clone();
+            tokio::spawn(async move { (a.trusted_elsewhere(known).await, a.trusted_elsewhere(unknown).await) })
+        });
+        for ask in asks.collect::<Vec<_>>() {
+            assert_eq!(ask.await.unwrap(), (true, false));
+        }
+        assert!(a.inner.trust_asks.is_empty() && a.known_untrusted(unknown));
+    }
+
+    #[tokio::test]
+    async fn all_pages_are_read_and_a_flood_of_changes_is_applied() {
+        let _alone = SERVER.lock().await;
+        let (Some((a, _, _)), Some((_b, _, banned_by_b))) = (test_agent(), test_agent()) else { return };
+        let run = format!("{:x}", rand::random::<u64>());
+        let keys: Vec<String> = (0..1_700).map(|n| format!("flood:{run}:{n}")).collect();
+        for part in keys.chunks(100) {
+            let writes = part.iter().map(|key| {
+                let (a, key) = (a.clone(), key.clone());
+                tokio::spawn(async move { a.publish_ban_key(&key, Duration::from_secs(30)).await })
+            });
+            for write in writes.collect::<Vec<_>>() {
+                assert!(write.await.unwrap());
+            }
+        }
+        eventually("b has all bans", || keys.iter().all(|k| banned_by_b.is_banned_key(k))).await;
+        // More than three pages, for an agent that heard of none.
+        let (_c, _, banned_by_c) = test_agent().unwrap();
+        eventually("c has read all bans", || keys.iter().all(|k| banned_by_c.is_banned_key(k))).await;
+        assert!(a.clear_bans().await);
+        eventually("b dropped them", || !keys.iter().any(|k| banned_by_b.is_banned_key(k))).await;
+    }
+
+    #[tokio::test]
+    async fn a_longer_ban_is_pushed_to_the_engine_again() {
+        let mut cfg = StateStoreCfg { enabled: true, mode: "direct".into(), ..Default::default() };
+        (cfg.direct.host, cfg.direct.port) = ("127.0.0.1".into(), 1);
+        let pushed = Arc::new(AtomicU64::new(0));
+        let count = pushed.clone();
+        let hook = Arc::new(move |_: &StateEvent| _ = count.fetch_add(1, Ordering::Relaxed));
+        let state = SharedState::start(&cfg, Default::default(), Default::default(), hook).unwrap();
+        let (done, finished) = std::sync::mpsc::channel();
+        // On its own thread: this used to wait for a lock that it held itself.
+        std::thread::spawn(move || {
+            let ip = IpAddr::from([192, 0, 2, 1]);
+            for ttl_secs in [60, 60, 600] {
+                state.apply(StateEvent::BanIp { ip, ttl_secs });
+                state.apply(StateEvent::BanJa4 { fingerprint: "fp".into(), ttl_secs });
+            }
+            done.send(()).unwrap();
+        });
+        finished.recv_timeout(Duration::from_secs(5)).expect("applying a longer ban hangs");
+        assert_eq!(pushed.load(Ordering::Relaxed), 4);
+    }
+
+    #[tokio::test]
+    async fn more_untrusted_addresses_than_are_remembered_do_not_hang() {
+        let mut cfg = StateStoreCfg { enabled: true, mode: "direct".into(), ..Default::default() };
+        (cfg.direct.host, cfg.direct.port) = ("127.0.0.1".into(), 1);
+        let state = SharedState::start(&cfg, Default::default(), Default::default(), Arc::new(|_| {})).unwrap();
+        let (done, finished) = std::sync::mpsc::channel();
+        // On its own thread: this used to wait for a lock that it held itself.
+        std::thread::spawn(move || {
+            for n in 0..TRUST_MISS_CACHE_MAX as u32 + 100 {
+                state.cache_trust_miss(IpAddr::from(n.to_be_bytes()));
+            }
+            done.send(()).unwrap();
+        });
+        finished.recv_timeout(Duration::from_secs(20)).expect("a full table hangs");
+    }
+
+    /// A server that completes the handshake of a connection after the given
+    /// time, or never, and answers nothing else. Counts its connections.
+    async fn mute_server(handshake: Option<Duration>, timeout_ms: u64) -> (StateStoreCfg, Arc<AtomicU64>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut cfg = StateStoreCfg { enabled: true, mode: "direct".into(), ..Default::default() };
+        (cfg.direct.host, cfg.direct.port) = ("127.0.0.1".into(), listener.local_addr().unwrap().port());
+        (cfg.connect_timeout_ms, cfg.command_timeout_ms) = (timeout_ms, timeout_ms);
+        cfg.reconcile_interval_secs = 60;
+        let calls = Arc::new(AtomicU64::new(0));
+        let count = calls.clone();
+        tokio::spawn(async move {
+            while let Ok((mut conn, _)) = listener.accept().await {
+                count.fetch_add(1, Ordering::Relaxed);
+                tokio::spawn(async move {
+                    let mut buf = [0; 4096];
+                    if let Some(delay) = handshake {
+                        let n = conn.read(&mut buf).await.unwrap_or(0);
+                        tokio::time::sleep(delay).await;
+                        let commands = buf[..n].split(|b| *b == b'\n').filter(|line| line.starts_with(b"*"));
+                        let _ = conn.write_all("+OK\r\n".repeat(commands.count()).as_bytes()).await;
+                    }
+                    while conn.read(&mut buf).await.is_ok_and(|n| n > 0) {}
+                });
+            }
+        });
+        (cfg, calls)
+    }
+
+    #[tokio::test]
+    async fn one_attempt_at_a_time_reaches_for_a_valkey_that_is_away() {
+        let (cfg, calls) = mute_server(None, 100).await;
+        let client = ValkeyClient::from_state_cfg(&cfg).unwrap();
+        let waiting: Vec<_> = (0..200)
+            .map(|_| {
+                let client = client.clone();
+                tokio::spawn(async move { tokio::time::timeout(DECISION_BUDGET, client.opened()).await })
+            })
+            .collect();
+        for wait in waiting {
+            assert!(wait.await.unwrap().is_err(), "gives up");
+        }
+        // Their attempt goes on and fails, and none of them left another.
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        assert!(client.circuit_open());
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        // From then on nobody waits, also not for the next attempt.
+        tokio::time::sleep(Duration::from_millis(CIRCUIT_OPEN_MS)).await;
+        assert!(!client.circuit_open());
+        let began = Instant::now();
+        client.opened().await;
+        assert!(client.ready().is_none());
+        assert!(began.elapsed() < Duration::from_millis(100), "{:?}", began.elapsed());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
+    }
+
+    #[tokio::test]
+    async fn opening_the_connection_takes_from_the_same_budget() {
+        // On a busy machine it may not be open in time at first.
+        let mut took = Vec::new();
+        for _ in 0..20 {
+            let (cfg, _) = mute_server(Some(DECISION_BUDGET * 3 / 5), 400).await;
+            let state = SharedState::start(&cfg, Default::default(), Default::default(), Arc::new(|_| {})).unwrap();
+            let began = Instant::now();
+            let check = state.rate_check(Ns::Req, "r", "k", 60, 1, 1, RateAlgorithm::Sliding).await;
+            took.push((began.elapsed(), state.inner.client.conn.load().is_some()));
+            assert!(check.is_none());
+            // A budget of its own for the question makes it 8/5.
+            if took.last().is_some_and(|(took, opened)| *opened && *took < DECISION_BUDGET * 7 / 5) {
+                return;
+            }
+        }
+        panic!("{took:?}");
+    }
+
+    #[tokio::test]
+    async fn a_dead_valkey_does_not_hold_up_requests() {
+        let (cfg, _) = mute_server(None, 400).await;
+        let state = SharedState::start(&cfg, Default::default(), Default::default(), Arc::new(|_| {})).unwrap();
+        let ip = IpAddr::from([192, 0, 2, 1]);
+        let began = Instant::now();
+        let check = state.rate_check(Ns::Req, "r", "k", 60, 1, 1, RateAlgorithm::Sliding).await;
+        assert!(check.is_none(), "the caller goes by its own counter");
+        let peek = state.rate_is_tripped(Ns::RespCode, "r", "k", 60, 1, 1, RateAlgorithm::Sliding).await;
+        assert!(peek.is_none());
+        assert!(!state.trusted_elsewhere(ip).await);
+        state.rate_hit_later(Ns::RespCode, "r", "k", 60, 1, 1, RateAlgorithm::Sliding);
+        let took = began.elapsed();
+        assert!(took < Duration::from_millis(250), "{took:?}");
+        assert!(state.stats_json()["fallback_ops"].as_u64().unwrap() >= 2);
+    }
+
     #[tokio::test]
     async fn valkey_direct_smoke_when_configured() {
+        let _alone = SERVER.lock().await;
         // Opt-in integration smoke test: set POLICY_AGENT_TEST_VALKEY to
         // host:port (for example a disposable docker container). The test
         // uses random rule/key names and never flushes the database.

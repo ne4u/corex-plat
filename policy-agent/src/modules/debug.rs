@@ -70,8 +70,14 @@ where
     let (method, path, headers, body) = tokio::time::timeout(io_timeout, read_request(s))
         .await
         .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "read timeout"))??;
-    let (code, payload) = route(&a, &method, &path, &body, &headers).await;
-    let payload = payload.to_string();
+    // The tables can be large: they are read and written out on a thread that
+    // serves no traffic.
+    let main = tokio::runtime::Handle::current();
+    let (code, payload) = tokio::task::spawn_blocking(move || {
+        let (code, payload) = main.block_on(route(&a, &method, &path, &body, &headers));
+        (code, payload.to_string())
+    })
+    .await?;
     let status = match code {
         200 => "200 OK",
         400 => "400 Bad Request",
@@ -553,6 +559,30 @@ mod tests {
         assert_eq!(presented_token(&h), None);
         let h = headers(&[]);
         assert_eq!(presented_token(&h), None);
+    }
+
+    #[tokio::test]
+    async fn answers_do_not_take_a_traffic_thread() {
+        let mut bundle = crate::config::PolicyBundle::default();
+        bundle.debug_api.token = "tok".into();
+        let agent = Arc::new(PolicyAgent::new(bundle, None).expect("agent builds"));
+        let ask = |token: &str| {
+            let request = format!("GET /debug/ratelimits HTTP/1.1\r\nx-corex-debug-token: {token}\r\n\r\n");
+            let agent = agent.clone();
+            async move {
+                let (mut us, mut them) = tokio::io::duplex(64 * 1024);
+                us.write_all(request.as_bytes()).await.unwrap();
+                handle(&mut them, agent).await.unwrap();
+                drop(them);
+                let mut answer = String::new();
+                us.read_to_string(&mut answer).await.unwrap();
+                answer
+            }
+        };
+        let answer = ask("tok").await;
+        assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
+        assert!(answer.ends_with(r#"{"entries":[],"shared_entries":[]}"#), "{answer}");
+        assert!(ask("wrong").await.starts_with("HTTP/1.1 401 "));
     }
 
     #[test]

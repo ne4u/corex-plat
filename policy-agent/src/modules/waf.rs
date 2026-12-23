@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
 use tracing::{info, warn};
-use xngin_rs::{Request, Value, Verdict};
+use xngin_rs::{Request, Text, Value, Verdict};
 use zentinel_modsec::actions::DisruptiveOutcome;
 use zentinel_modsec::engine::phase::Phase;
 use zentinel_modsec::engine::ruleset::{CompiledRule, RuleEngineMode};
@@ -36,6 +36,8 @@ const HEADERS_TRUNCATED: &str = "waf: request headers truncated";
 /// computed once at load (the rules never change after it).
 struct Profile {
     waf: ModSecurity,
+    /// `SecRuleEngine Off`: no rule runs, so none can switch it on either.
+    off: bool,
     /// [`head_enforced`].
     head_enforced: bool,
     /// Every rule id, at its first rule: what [`allowed`] looks up.
@@ -144,6 +146,7 @@ impl Profile {
             }
         }
         Profile {
+            off: waf.ruleset().engine_mode() == RuleEngineMode::Off,
             head_enforced: head_enforced(&waf),
             ids,
             idless_engine_ctl,
@@ -495,12 +498,12 @@ impl Waf {
         };
         let score = score_of(tx, Some(itv.phase.number()), stream);
         v.score = Some(score);
-        v.vars.push(("waf_profile".into(), profile.into()));
+        v.vars.push(("waf_profile".into(), profile.to_string().into()));
         v.vars.push(("waf_action".into(), "deny".into()));
-        v.vars.push(("waf_rules".into(), itv.rule_ids.join(",")));
-        v.vars.push(("waf_anomaly_score".into(), score.to_string()));
+        v.vars.push(("waf_rules".into(), itv.rule_ids.join(",").into()));
+        v.vars.push(("waf_anomaly_score".into(), score.to_string().into()));
         if let Some(first) = itv.rule_ids.first() {
-            v.vars.push(("waf_rule_id".into(), first.to_string()));
+            v.vars.push(("waf_rule_id".into(), first.to_string().into()));
         }
         v
     }
@@ -514,18 +517,13 @@ impl Waf {
         stream: Stream,
         reason: Option<&str>,
     ) -> Verdict {
-        let mut v = Verdict::allow();
-        let score = score_of(tx, None, stream);
-        v.score = Some(score);
+        let mut v = pass_of(profile, score_of(tx, None, stream));
         v.reason = reason.map(str::to_string);
-        v.vars.push(("waf_profile".into(), profile.into()));
-        v.vars.push(("waf_action".into(), "pass".into()));
-        v.vars.push(("waf_anomaly_score".into(), score.to_string()));
         if !tx.matched_rules().is_empty() {
             v.vars
-                .push(("waf_rules".into(), tx.matched_rules().join(",")));
+                .push(("waf_rules".into(), tx.matched_rules().join(",").into()));
             v.vars
-                .push(("waf_rule_id".into(), tx.matched_rules()[0].to_string()));
+                .push(("waf_rule_id".into(), tx.matched_rules()[0].to_string().into()));
         }
         v
     }
@@ -534,9 +532,9 @@ impl Waf {
         let mut v = Verdict::deny(403, reason);
         let score = score_of(tx, None, stream);
         v.score = Some(score);
-        v.vars.push(("waf_profile".into(), profile.into()));
+        v.vars.push(("waf_profile".into(), profile.to_string().into()));
         v.vars.push(("waf_action".into(), "deny".into()));
-        v.vars.push(("waf_anomaly_score".into(), score.to_string()));
+        v.vars.push(("waf_anomaly_score".into(), score.to_string().into()));
         v
     }
 
@@ -638,7 +636,7 @@ impl Waf {
         // Content-Type rides its own NOTIFY field, not `headers`:
         // phase 3 and SecResponseBodyMimeType read it from the header
         let ct = match req.headers.get("content-type") {
-            Some(vs) => vs.last().map(String::as_str),
+            Some(vs) => vs.last().map(Text::as_str),
             None => {
                 let ct = req.get("content-type");
                 if let Some(ct) = ct {
@@ -717,12 +715,27 @@ impl Waf {
             Ok(v) => v,
             Err(e) => return Verdict::deny(500, &format!("waf: {e}")),
         };
+        // What the engine would say, without handing it the request. What
+        // was cut from a request is named in the reason: not decided here.
+        if engine.off && !req.headers_truncated && !req.body_truncated {
+            return pass_of(&profile, 0);
+        }
         if req.msg == "http-response" {
             self.handle_response(engine, req, &profile)
         } else {
             self.handle_request(engine, req, &profile)
         }
     }
+}
+
+/// An allow with what the access log shows of the WAF.
+fn pass_of(profile: &str, score: i64) -> Verdict {
+    let mut v = Verdict::allow();
+    v.score = Some(score);
+    v.vars.push(("waf_profile".into(), profile.to_string().into()));
+    v.vars.push(("waf_action".into(), "pass".into()));
+    v.vars.push(("waf_anomaly_score".into(), score.to_string().into()));
+    v
 }
 
 /// The WAF's own fail-closed checks of an `http-request` stream after
@@ -979,6 +992,31 @@ mod tests {
         assert_eq!(v.reason.as_deref(), Some(HEADERS_TRUNCATED));
         let v = waf.evaluate(&r);
         assert_eq!(v.action, "deny");
+    }
+
+    #[test]
+    fn switched_off_answers_as_the_engine_would() {
+        // Not even a rule that would switch it on.
+        let waf = waf_with(
+            "Off\nSecAction \"id:1,phase:1,pass,nolog,ctl:ruleEngine=On,setvar:tx.anomaly_score=7\"\n\
+             SecRule REQUEST_URI \"@contains x\" \"id:2,phase:1,deny,status:403\"",
+        );
+        let engine = &waf.engines["default"];
+        assert!(engine.off);
+        let mut r = req();
+        r.fields.insert("uri".into(), Value::Str("/x?a=<script>".into()));
+        r.headers.insert("content-type".into(), vec!["application/json".into()]);
+        r.body = b"{broken".to_vec();
+        assert_eq!(format!("{:?}", waf.evaluate(&r)), format!("{:?}", waf.handle_request(engine, &r, "default")));
+        r.body_truncated = true;
+        let cut = waf.evaluate(&r);
+        assert_eq!(cut.reason.as_deref(), Some(TRUNCATED));
+        assert_eq!(format!("{cut:?}"), format!("{:?}", waf.handle_request(engine, &r, "default")));
+        r.body_truncated = false;
+        r.msg = "http-response".into();
+        r.fields.insert("status".into(), Value::Uint(500));
+        assert_eq!(format!("{:?}", waf.evaluate(&r)), format!("{:?}", waf.handle_response(engine, &r, "default")));
+        assert!(!waf_with("DetectionOnly").engines["default"].off);
     }
 
     #[test]

@@ -11,11 +11,13 @@
 //!   {param_types}_{param_lens}_{req_ctype}_{hdr_count}_{hdr_list}_
 //!   {accept_lang}_{auth_type}_{cookie}_{cookie_fields}_{referer}
 
-use std::collections::HashMap;
-use std::sync::LazyLock;
+use std::borrow::Cow;
+use std::fmt::Write;
+use std::sync::{Arc, LazyLock};
 
 use regex::Regex;
-use xngin_rs::Request;
+use serde_json::Value as Json;
+use xngin_rs::{Map, Request, Text, Values};
 
 const MAX_PARAMS: usize = 32;
 const PATH_MAX: usize = 2048;
@@ -32,190 +34,322 @@ static RE_TIME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d{2}:\d{2}:\d{
 static RE_INT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^-?\d+$").unwrap());
 static RE_FLOAT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^-?\d*\.\d+$").unwrap());
 
+/// The fields of a fingerprint, in its order.
+#[derive(Clone, Copy)]
+enum Part {
+    Path,
+    Method,
+    Version,
+    PathDepth,
+    ParamKeys,
+    ParamTypes,
+    ParamLens,
+    Ctype,
+    HdrCount,
+    HdrList,
+    AcceptLang,
+    AuthType,
+    HasCookie,
+    CookieNames,
+    Referer,
+}
+
+const PARTS: usize = Part::Referer as usize + 1;
+
 #[derive(Debug, Default)]
 pub struct Fingerprint {
-    /// The 15-field fingerprint (txn.req_fp parity).
-    pub partial: String,
-    pub ctype: String,
-    pub param_keys: String,
-    pub param_types: String,
-    pub param_lens: String,
-    /// zero-padded 2 digits ("%02d" parity)
-    pub path_depth: String,
-    pub hdr_count: String,
-    pub hdr_list: String,
-    pub auth_type: String,
-    pub cookie: String,
-    pub referer: String,
+    /// Its fields, joined by `_`.
+    text: Text,
+    /// Where each of them ends.
+    ends: [usize; PARTS],
     pub body_depth: u32,
 }
 
-/// Compute the request-phase fingerprint. `headers` is the NOTIFY
-/// lowercased name→values map; `body` is the captured request body
-/// (may be empty — api_body/req_fp_body parity). `parse_body` is the
-/// is_req_fp_body gate: false → body params stay nil, query params
-/// still extract.
-pub fn compute(req: &Request, parse_body: bool) -> Fingerprint {
-    // Flatten to name→first-value like the Lua `req.hdrs` table did.
-    // Borrowed — the map is lookup-only, no need to clone the headers.
-    let hdrs: HashMap<&str, &str> = req
-        .headers
-        .iter()
-        .filter_map(|(k, vs)| vs.first().map(|v| (k.as_str(), v.as_str())))
-        .collect();
+impl Fingerprint {
+    /// The 15-field fingerprint (txn.req_fp parity).
+    pub fn partial(&self) -> &str {
+        &self.text
+    }
 
+    /// The same for a verdict: a copy shares the text.
+    pub fn var(&self) -> Text {
+        self.text.clone()
+    }
+
+    fn part(&self, part: Part) -> &str {
+        let at = part as usize;
+        let start = if at == 0 { 0 } else { self.ends[at - 1] + 1 };
+        self.text.get(start..self.ends[at]).unwrap_or_default()
+    }
+
+    pub fn ctype(&self) -> &str {
+        self.part(Part::Ctype)
+    }
+
+    pub fn param_keys(&self) -> &str {
+        self.part(Part::ParamKeys)
+    }
+
+    pub fn param_types(&self) -> &str {
+        self.part(Part::ParamTypes)
+    }
+
+    pub fn param_lens(&self) -> &str {
+        self.part(Part::ParamLens)
+    }
+
+    /// zero-padded 2 digits ("%02d" parity)
+    pub fn path_depth(&self) -> &str {
+        self.part(Part::PathDepth)
+    }
+
+    pub fn hdr_count(&self) -> &str {
+        self.part(Part::HdrCount)
+    }
+
+    pub fn hdr_list(&self) -> &str {
+        self.part(Part::HdrList)
+    }
+
+    pub fn auth_type(&self) -> &str {
+        self.part(Part::AuthType)
+    }
+}
+
+/// What a fingerprint takes from the request body (is_req_fp_body gate).
+#[derive(Clone, Copy)]
+pub enum Body<'j> {
+    /// Nothing: body params stay nil, query params still extract.
+    Skip,
+    /// Its params, when it is JSON or a form.
+    Parse,
+    /// As `Parse`, of a body the caller has read as JSON already.
+    Parsed(&'j Json),
+}
+
+/// Name and value; most are as they are in the request.
+type Param<'r> = (Cow<'r, str>, Cow<'r, str>);
+
+/// Compute the request-phase fingerprint of the headers (the first value of
+/// each) and of the captured request body (may be empty —
+/// api_body/req_fp_body parity).
+pub fn compute(req: &Request, body: Body<'_>) -> Fingerprint {
     let uri = req.get("uri").unwrap_or("/");
-    let (path, query) = match uri.split_once('?') {
-        Some((p, q)) => (p, q),
-        None => (uri, ""),
-    };
-    let method = req.get("method").unwrap_or("ge");
-    let ver = req.get("http-version").unwrap_or("1.1");
-
-    let (hdr_count, hdr_list) = header_sig(&req.headers);
-    let ctype = get_req_ctype(&hdrs);
-    let atype = get_auth_type(&hdrs);
-    let cookie_present = hdrs.get("cookie").is_some_and(|v| !v.is_empty());
-    let cflag = if cookie_present { 'c' } else { 'n' };
-    let referer = get_referer_flag(&hdrs);
-    let pdepth = get_path_depth(path);
+    let (path, query) = uri.split_once('?').unwrap_or((uri, ""));
 
     // Body params (JSON/form) merge into the query params — api_body parity.
     let mut body_depth: u32 = 0;
-    let mut all_params = parse_params(query);
-    if parse_body && !req.body.is_empty() {
-        match detect_body_ctype(&hdrs) {
+    let mut params: Vec<Param> = Vec::new();
+    parse_params(query, &mut params);
+    sort(&mut params);
+    let parsed;
+    let form;
+    if !matches!(body, Body::Skip) && !req.body.is_empty() {
+        match detect_body_ctype(first(req, "content-type")) {
             Some("json") => {
-                if let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(&req.body) {
-                    if parsed.is_object() {
-                        let (body_params, bd) = extract_json_fields(&parsed);
-                        body_depth = bd;
-                        for p in body_params {
-                            if all_params.len() < MAX_PARAMS {
-                                all_params.push(p);
-                            }
-                        }
-                        all_params.sort_by(|a, b| a.0.cmp(&b.0));
+                let json = match body {
+                    Body::Parsed(json) => Some(json),
+                    _ => {
+                        parsed = serde_json::from_slice::<Json>(&req.body).ok();
+                        parsed.as_ref()
                     }
+                };
+                if let Some(Json::Object(map)) = json {
+                    body_depth = map.values().map(|v| json_depth(v, 1)).max().unwrap_or(0);
+                    let mut fields: Vec<Param> = map
+                        .iter()
+                        .take(MAX_PARAMS)
+                        .map(|(k, v)| (Cow::Borrowed(k.as_str()), json_val_str(v)))
+                        .collect();
+                    sort(&mut fields);
+                    params.extend(fields);
+                    params.truncate(MAX_PARAMS);
+                    sort(&mut params);
                 }
             }
             Some("form") => {
-                let body_str = String::from_utf8_lossy(&req.body);
-                for p in parse_params(&body_str) {
-                    if all_params.len() < MAX_PARAMS {
-                        all_params.push(p);
-                    }
-                }
-                all_params.sort_by(|a, b| a.0.cmp(&b.0));
+                form = String::from_utf8_lossy(&req.body);
+                let mut fields = Vec::new();
+                parse_params(&form, &mut fields);
+                sort(&mut fields);
+                params.extend(fields);
+                params.truncate(MAX_PARAMS);
+                sort(&mut params);
             }
             _ => {} // graphql: param extraction skipped (graphql module analyzes)
         }
     }
 
-    let (param_keys, param_types, param_lens) = if all_params.is_empty() {
-        ("nil".to_string(), "nil".to_string(), "0".to_string())
-    } else {
-        let keys: String = all_params
-            .iter()
-            .map(|(name, _)| name.chars().next().unwrap_or(' '))
-            .collect();
-        let types: String = all_params.iter().map(|(_, v)| detect_type(v)).collect();
-        let mut lens = String::new();
-        for (i, (_, v)) in all_params.iter().enumerate() {
-            if i > 0 {
-                lens.push('-');
-            }
-            lens.push_str(&v.chars().count().to_string());
+    // Three quarters more is what base62 takes at most.
+    let mut out = String::with_capacity(128 + path.len().min(PATH_MAX) * 7 / 4);
+    let mut ends = [0; PARTS];
+    let mut done = |part: Part, out: &mut String| {
+        ends[part as usize] = out.len();
+        if (part as usize) + 1 < PARTS {
+            out.push('_');
         }
-        (keys, types, lens)
     };
-
-    let accept_lang = get_accept_lang(&hdrs);
-    let cookie_fields = get_cookie_fields(&hdrs);
-    let path_depth = format!("{:02}", pdepth);
-    let hdr_count_s = format!("{:02}", hdr_count);
-    let partial = format!(
-        "{}_{}_{}_{}_{}_{}_{}_{}_{}_{}_{}_{}_{}_{}_{}",
-        base62_encode(path.as_bytes()),
-        method.chars().take(2).map(|c| c.to_ascii_lowercase()).collect::<String>(),
-        http_ver_code(ver),
-        path_depth,
-        param_keys,
-        param_types,
-        param_lens,
-        ctype,
-        hdr_count_s,
-        hdr_list,
-        accept_lang,
-        atype,
-        cflag,
-        cookie_fields,
-        referer,
-    );
-
-    Fingerprint {
-        partial,
-        ctype,
-        param_keys,
-        param_types,
-        param_lens,
-        path_depth,
-        hdr_count: hdr_count_s,
-        hdr_list,
-        auth_type: atype.to_string(),
-        cookie: cflag.to_string(),
-        referer: referer.to_string(),
-        body_depth,
+    push_base62(path.as_bytes(), &mut out);
+    done(Part::Path, &mut out);
+    out.extend(req.get("method").unwrap_or("ge").chars().take(2).map(|c| c.to_ascii_lowercase()));
+    done(Part::Method, &mut out);
+    out.push_str(http_ver_code(req.get("http-version").unwrap_or("1.1")));
+    done(Part::Version, &mut out);
+    let _ = write!(out, "{:02}", get_path_depth(path));
+    done(Part::PathDepth, &mut out);
+    if params.is_empty() {
+        out.push_str("nil");
+        done(Part::ParamKeys, &mut out);
+        out.push_str("nil");
+        done(Part::ParamTypes, &mut out);
+        out.push('0');
+    } else {
+        out.extend(params.iter().map(|(name, _)| name.chars().next().unwrap_or(' ')));
+        done(Part::ParamKeys, &mut out);
+        out.extend(params.iter().map(|(_, v)| detect_type(v)));
+        done(Part::ParamTypes, &mut out);
+        for (i, (_, v)) in params.iter().enumerate() {
+            let dash = if i > 0 { "-" } else { "" };
+            let _ = write!(out, "{dash}{}", v.chars().count());
+        }
     }
+    done(Part::ParamLens, &mut out);
+    push_req_ctype(first(req, "content-type"), &mut out);
+    done(Part::Ctype, &mut out);
+    let (count, initials) = header_sig(&req.headers);
+    let _ = write!(out, "{count:02}");
+    done(Part::HdrCount, &mut out);
+    if req.headers.is_empty() {
+        out.push_str("nil");
+    } else {
+        initials.write(&mut out);
+    }
+    done(Part::HdrList, &mut out);
+    push_accept_lang(first(req, "accept-language"), &mut out);
+    done(Part::AcceptLang, &mut out);
+    out.push(get_auth_type(first(req, "authorization")));
+    done(Part::AuthType, &mut out);
+    let cookie = first(req, "cookie");
+    out.push(if cookie.is_empty() { 'n' } else { 'c' });
+    done(Part::HasCookie, &mut out);
+    push_cookie_fields(cookie, &mut out);
+    done(Part::CookieNames, &mut out);
+    out.push(get_referer_flag(first(req, "referer"), first(req, "host")));
+    done(Part::Referer, &mut out);
+
+    Fingerprint { text: Arc::<str>::from(out).into(), ends, body_depth }
+}
+
+/// The first value of a header, as the Lua `req.hdrs` table had it; empty
+/// when there is none.
+fn first<'r>(req: &'r Request, name: &str) -> &'r str {
+    req.headers.get(name).and_then(|v| v.first()).map_or("", Text::as_str)
+}
+
+fn sort(params: &mut [Param<'_>]) {
+    params.sort_by(|a, b| a.0.cmp(&b.0));
 }
 
 // ---- ports ------------------------------------------------------------
 
-fn base62_encode(s: &[u8]) -> String {
-    let bytes = if s.len() > PATH_MAX { &s[..PATH_MAX] } else { s };
-    if bytes.is_empty() {
-        return "0".to_string();
+/// The bytes as one big number, in digits of [`B62_CHARS`].
+fn push_base62(s: &[u8], out: &mut String) {
+    /// Five digits come of one division, as `STEP << 32` fits a u64.
+    const STEP: u64 = 62u64.pow(5);
+    /// Longer paths than this take room on the heap.
+    const SHORT: usize = 128;
+    let bytes = &s[..s.len().min(PATH_MAX)];
+    let mut short = ([0u32; SHORT / 4 + 1], [0u8; SHORT * 7 / 4]);
+    let mut long = (Vec::new(), Vec::new());
+    let (limbs, digits) = if bytes.len() <= SHORT {
+        (&mut short.0[..], &mut short.1[..])
+    } else {
+        long.0.resize(bytes.len() / 4 + 1, 0);
+        long.1.resize(bytes.len() * 7 / 4, 0);
+        (&mut long.0[..], &mut long.1[..])
+    };
+    let (head, chunks) = bytes.split_at(bytes.len() % 4);
+    limbs[0] = head.iter().fold(0, |acc, &b| (acc << 8) | b as u32);
+    let mut len = 1;
+    for chunk in chunks.as_chunks::<4>().0 {
+        limbs[len] = u32::from_be_bytes(*chunk);
+        len += 1;
     }
-    let head = bytes.len() % 4;
-    let mut limbs: Vec<u32> = Vec::with_capacity(bytes.len() / 4 + 1);
-    if head > 0 {
-        limbs.push(bytes[..head].iter().fold(0u32, |acc, &b| (acc << 8) | b as u32));
-    }
-    for chunk in bytes[head..].as_chunks::<4>().0 {
-        limbs.push(u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
-    }
-    let mut out: Vec<u8> = Vec::with_capacity(limbs.len() * 6);
-    let mut start = 0;
-    while start < limbs.len() {
+    let mut limbs = &mut limbs[..len];
+    let mut at = digits.len();
+    loop {
+        while let [0, rest @ ..] = limbs {
+            limbs = rest;
+        }
         let mut rem: u64 = 0;
-        for limb in &mut limbs[start..] {
+        for limb in limbs.iter_mut() {
             let val = (rem << 32) | *limb as u64;
-            *limb = (val / 62) as u32;
-            rem = val % 62;
+            *limb = (val / STEP) as u32;
+            rem = val % STEP;
         }
-        out.push(B62_CHARS[rem as usize]);
-        while start < limbs.len() && limbs[start] == 0 {
-            start += 1;
+        let last = limbs.iter().all(|l| *l == 0);
+        for _ in 0..5 {
+            at -= 1;
+            digits[at] = B62_CHARS[(rem % 62) as usize];
+            rem /= 62;
+            if last && rem == 0 {
+                out.push_str(std::str::from_utf8(&digits[at..]).unwrap_or("0"));
+                return;
+            }
         }
     }
-    out.reverse();
-    String::from_utf8(out).unwrap_or_else(|_| "0".to_string())
 }
 
 fn detect_type(v: &str) -> char {
-    if v.is_empty() {
-        return 'e';
-    }
-    let first = v.chars().next().unwrap();
-    if first == '{' {
-        return 'o';
-    }
-    if first == '[' {
-        return 'l';
+    match v.as_bytes() {
+        [] => return 'e',
+        [b'{', ..] => return 'o',
+        [b'[', ..] => return 'l',
+        _ => {}
     }
     if v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("false") {
         return 'b';
     }
+    if v.is_ascii() { ascii_type(v.as_bytes()) } else { unicode_type(v) }
+}
+
+/// What [`unicode_type`] says of plain ASCII, without its regexes: this
+/// runs for every parameter of every request.
+fn ascii_type(v: &[u8]) -> char {
+    /// Whether they are alike, where `0` stands for any digit.
+    fn like(v: &[u8], shape: &[u8]) -> bool {
+        v.len() == shape.len()
+            && v.iter().zip(shape).all(|(c, s)| c == s || (*s == b'0' && c.is_ascii_digit()))
+    }
+    let starts = |shape: &[u8]| v.get(..shape.len()).is_some_and(|v| like(v, shape));
+    let ends = |shape: &[u8]| {
+        v.len().checked_sub(shape.len()).is_some_and(|from| like(&v[from..], shape))
+    };
+    let zone = || {
+        matches!(v, [.., b'Z' | b'z'])
+            || [&b"+00:00"[..], b"-00:00", b"+0000", b"-0000"].iter().any(|shape| ends(shape))
+    };
+    if starts(b"0000-00-00T00:00:00") && zone() {
+        return 'z';
+    }
+    if like(v, b"0000-00-00") {
+        return 'd';
+    }
+    if starts(b"00:00:00") {
+        return 't';
+    }
+    let number = v.strip_prefix(b"-").unwrap_or(v);
+    let (whole, rest) = number.split_at(number.iter().take_while(|c| c.is_ascii_digit()).count());
+    match rest {
+        [] if !whole.is_empty() => 'i',
+        [b'.', fraction @ ..] if !fraction.is_empty() && fraction.iter().all(u8::is_ascii_digit) => 'f',
+        _ if v.len() == 1 => 'c',
+        _ => 's',
+    }
+}
+
+/// `\d` is any digit of any script here.
+fn unicode_type(v: &str) -> char {
     if RE_DATETIME.is_match(v) && RE_DT_TZ.is_match(v) {
         return 'z';
     }
@@ -237,23 +371,19 @@ fn detect_type(v: &str) -> char {
     's'
 }
 
-fn parse_params(qs: &str) -> Vec<(String, String)> {
+fn parse_params<'q>(qs: &'q str, params: &mut Vec<Param<'q>>) {
     if qs.is_empty() {
-        return Vec::new();
+        return;
     }
-    let mut params: Vec<(String, String)> = Vec::new();
     for pair in qs.split('&') {
         if params.len() >= MAX_PARAMS {
             break;
         }
         let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-        let key = url_decode(key);
         if !key.is_empty() {
-            params.push((key, url_decode(value)));
+            params.push((url_decode(key), url_decode(value)));
         }
     }
-    params.sort_by(|a, b| a.0.cmp(&b.0));
-    params
 }
 
 fn hex_nibble(b: u8) -> Option<u8> {
@@ -265,7 +395,10 @@ fn hex_nibble(b: u8) -> Option<u8> {
     }
 }
 
-fn url_decode(s: &str) -> String {
+fn url_decode(s: &str) -> Cow<'_, str> {
+    if !s.contains(['%', '+']) {
+        return Cow::Borrowed(s);
+    }
     let mut out = Vec::with_capacity(s.len());
     let b = s.as_bytes();
     let mut i = 0;
@@ -280,19 +413,19 @@ fn url_decode(s: &str) -> String {
         out.push(if b[i] == b'+' { b' ' } else { b[i] });
         i += 1;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    Cow::Owned(String::from_utf8_lossy(&out).into_owned())
 }
 
-fn json_depth(val: &serde_json::Value, current: u32) -> u32 {
+fn json_depth(val: &Json, current: u32) -> u32 {
     match val {
-        serde_json::Value::Object(map) => {
+        Json::Object(map) => {
             let mut max_d = current;
             for (_, v) in map {
                 max_d = max_d.max(json_depth(v, current + 1));
             }
             max_d
         }
-        serde_json::Value::Array(arr) => {
+        Json::Array(arr) => {
             let mut max_d = current;
             for v in arr {
                 max_d = max_d.max(json_depth(v, current + 1));
@@ -303,30 +436,14 @@ fn json_depth(val: &serde_json::Value, current: u32) -> u32 {
     }
 }
 
-fn json_val_str(val: &serde_json::Value) -> String {
+fn json_val_str(val: &Json) -> Cow<'_, str> {
     match val {
-        serde_json::Value::String(s) => s.clone(),
-        serde_json::Value::Bool(b) => b.to_string(),
-        serde_json::Value::Null => "null".to_string(),
-        serde_json::Value::Number(n) => n.to_string(),
-        other => other.to_string(),
+        Json::String(s) => Cow::Borrowed(s),
+        Json::Bool(true) => Cow::Borrowed("true"),
+        Json::Bool(false) => Cow::Borrowed("false"),
+        Json::Null => Cow::Borrowed("null"),
+        other => Cow::Owned(other.to_string()),
     }
-}
-
-fn extract_json_fields(obj: &serde_json::Value) -> (Vec<(String, String)>, u32) {
-    let depth = json_depth(obj, 0);
-    let map = match obj.as_object() {
-        Some(m) => m,
-        None => return (Vec::new(), depth),
-    };
-    let mut params: Vec<(String, String)> = Vec::new();
-    for (key, val) in map {
-        if params.len() < MAX_PARAMS {
-            params.push((key.clone(), json_val_str(val)));
-        }
-    }
-    params.sort_by(|a, b| a.0.cmp(&b.0));
-    (params, depth)
 }
 
 fn http_ver_code(ver: &str) -> &str {
@@ -344,81 +461,82 @@ fn get_path_depth(path: &str) -> u32 {
     (path.matches('/').count() as u32).min(99)
 }
 
-/// (count, sorted-lowercased-initials) — parse_headers parity over the
-/// NOTIFY header map. Initials come from header NAMES, sorted+deduped?
-/// The Lua version pushed initials per header line (no dedup, sorted).
-fn header_sig(headers: &HashMap<String, Vec<String>>) -> (usize, String) {
-    if headers.is_empty() {
-        return (0, "nil".to_string());
+/// First letters, lower-cased and in order; one that comes twice is there
+/// twice.
+struct Initials {
+    ascii: [u32; 128],
+    /// Which of `ascii` there are.
+    seen: u128,
+    /// The others, which come after those.
+    other: Vec<char>,
+}
+
+impl Initials {
+    fn new() -> Self {
+        Initials { ascii: [0; 128], seen: 0, other: Vec::new() }
     }
-    let mut chars: Vec<char> = Vec::new();
-    let mut count = 0usize;
+
+    fn add(&mut self, c: char, times: usize) {
+        if c.is_ascii() {
+            let c = c.to_ascii_lowercase() as usize;
+            self.ascii[c] += times as u32;
+            self.seen |= 1 << c;
+        } else {
+            self.other.extend(std::iter::repeat_n(c, times));
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.seen == 0 && self.other.is_empty()
+    }
+
+    fn write(mut self, out: &mut String) {
+        while self.seen != 0 {
+            let c = self.seen.trailing_zeros() as u8;
+            self.seen &= self.seen - 1;
+            out.extend(std::iter::repeat_n(c as char, self.ascii[c as usize] as usize));
+        }
+        self.other.sort_unstable();
+        out.extend(self.other);
+    }
+}
+
+/// How many header lines the request has, and the initials of their names.
+/// The Lua version pushed one per header line (no dedup, sorted).
+fn header_sig(headers: &Map<Values>) -> (usize, Initials) {
+    let mut initials = Initials::new();
+    let mut count = 0;
     for (name, values) in headers {
-        // one initial per header line — the Lua counted each occurrence
-        for _ in values {
-            if let Some(c) = name.chars().next() {
-                chars.push(c.to_ascii_lowercase());
-            }
-            count += 1;
+        count += values.len();
+        if let (Some(c), 1..) = (name.chars().next(), values.len()) {
+            initials.add(c, values.len());
         }
     }
-    chars.sort();
-    (count, chars.into_iter().collect())
+    (count, initials)
 }
 
-fn get_req_ctype(hdrs: &HashMap<&str, &str>) -> String {
-    let val = match hdrs.get("content-type") {
-        Some(v) if !v.is_empty() => *v,
-        _ => return "0000".to_string(),
-    };
-    let subtype = match val.find('/') {
-        Some(idx) => &val[idx + 1..],
-        None => val,
-    };
-    let subtype = match subtype.find(';') {
-        Some(idx) => &subtype[..idx],
-        None => subtype,
-    };
-    let mut out: String = subtype
-        .chars()
-        .filter(|c| c.is_ascii_alphabetic())
-        .take(4)
-        .map(|c| c.to_ascii_lowercase())
-        .collect();
-    while out.len() < 4 {
+/// The first letters of `s`, padded to four.
+fn push_four(s: impl Iterator<Item = char>, out: &mut String) {
+    let end = out.len() + 4;
+    out.extend(s.filter(char::is_ascii_alphabetic).take(4).map(|c| c.to_ascii_lowercase()));
+    while out.len() < end {
         out.push('0');
     }
-    out
 }
 
-fn get_accept_lang(hdrs: &HashMap<&str, &str>) -> String {
-    let val = match hdrs.get("accept-language") {
-        Some(v) if !v.is_empty() => *v,
-        _ => return "0000".to_string(),
-    };
-    let mut out = String::new();
-    for c in val.chars() {
-        if c == ',' || c == ';' {
-            break;
-        }
-        if c.is_ascii_alphabetic() {
-            out.push(c.to_ascii_lowercase());
-            if out.len() == 4 {
-                break;
-            }
-        }
-    }
-    while out.len() < 4 {
-        out.push('0');
-    }
-    out
+fn push_req_ctype(val: &str, out: &mut String) {
+    let subtype = val.split_once('/').map_or(val, |(_, subtype)| subtype);
+    push_four(subtype.chars().take_while(|c| *c != ';'), out)
 }
 
-fn get_auth_type(hdrs: &HashMap<&str, &str>) -> char {
-    let val = match hdrs.get("authorization") {
-        Some(v) if !v.is_empty() => *v,
-        _ => return 'n',
-    };
+fn push_accept_lang(val: &str, out: &mut String) {
+    push_four(val.chars().take_while(|c| !matches!(c, ',' | ';')), out)
+}
+
+fn get_auth_type(val: &str) -> char {
+    if val.is_empty() {
+        return 'n';
+    }
     let starts = |p: &str| val.get(..p.len()).is_some_and(|s| s.eq_ignore_ascii_case(p));
     if starts("basic") {
         'b'
@@ -438,15 +556,13 @@ fn host_no_port(h: &str) -> &str {
     }
 }
 
-fn get_referer_flag(hdrs: &HashMap<&str, &str>) -> char {
-    let ref_val = match hdrs.get("referer") {
-        Some(v) if !v.is_empty() => *v,
-        _ => return 'n',
-    };
-    let host_val = match hdrs.get("host") {
-        Some(v) if !v.is_empty() => *v,
-        _ => return 'x',
-    };
+fn get_referer_flag(ref_val: &str, host_val: &str) -> char {
+    if ref_val.is_empty() {
+        return 'n';
+    }
+    if host_val.is_empty() {
+        return 'x';
+    }
     let after_scheme = match ref_val.find("://") {
         Some(idx) => &ref_val[idx + 3..],
         None => return 'x',
@@ -465,61 +581,45 @@ fn get_referer_flag(hdrs: &HashMap<&str, &str>) -> char {
     }
 }
 
-fn get_cookie_fields(hdrs: &HashMap<&str, &str>) -> String {
-    let cookie_val = match hdrs.get("cookie") {
-        Some(v) if !v.is_empty() => *v,
-        _ => return "nil".to_string(),
-    };
-    let mut chars: Vec<char> = Vec::new();
-    for pair in cookie_val.split(';') {
-        if chars.len() >= MAX_PARAMS {
-            break;
-        }
-        // Only the first char of each cookie name is kept — a pair
-        // starting with '=' (or empty) contributes nothing.
-        if let Some(c) = pair.trim_start().chars().next() {
-            if c != '=' {
-                chars.push(c.to_ascii_lowercase());
-            }
-        }
+fn push_cookie_fields(cookie_val: &str, out: &mut String) {
+    // Only the first char of each cookie name is kept — a pair
+    // starting with '=' (or empty) contributes nothing.
+    let mut names = Initials::new();
+    cookie_val
+        .split(';')
+        .filter_map(|pair| pair.trim_start().chars().next().filter(|c| *c != '='))
+        .take(MAX_PARAMS)
+        .for_each(|c| names.add(c, 1));
+    if names.is_empty() {
+        out.push_str("nil");
+    } else {
+        names.write(out);
     }
-    if chars.is_empty() {
-        return "nil".to_string();
-    }
-    chars.sort();
-    chars.into_iter().collect()
 }
 
 /// is_req_fp_body parity — true when the content type is one the
 /// fingerprint body parser handles (json/form; graphql belongs to
 /// API Armor's own body parser).
 pub fn is_fp_body(req: &Request) -> bool {
-    let hdrs: HashMap<&str, &str> = req
-        .headers
-        .iter()
-        .filter_map(|(k, vs)| vs.first().map(|v| (k.as_str(), v.as_str())))
-        .collect();
-    matches!(detect_body_ctype(&hdrs), Some("json") | Some("form"))
+    matches!(detect_body_ctype(first(req, "content-type")), Some("json") | Some("form"))
 }
 
-pub fn detect_body_ctype(hdrs: &HashMap<&str, &str>) -> Option<&'static str> {
-    let ct = hdrs.get("content-type")?;
+fn detect_body_ctype(ct: &str) -> Option<&'static str> {
     let essence = ct.split(';').next()?.trim();
     let (typ, subtype) = essence.split_once('/')?;
     if !typ.trim().eq_ignore_ascii_case("application") {
         return None;
     }
-    let subtype = subtype.trim().to_ascii_lowercase();
-    if subtype == "json" || subtype.ends_with("+json") {
+    let subtype = subtype.trim();
+    let is = |s: &str| subtype.eq_ignore_ascii_case(s);
+    let json_suffix = subtype.as_bytes().last_chunk().is_some_and(|end: &[u8; 5]| end.eq_ignore_ascii_case(b"+json"));
+    if is("json") || json_suffix {
         return Some("json");
     }
-    if subtype == "x-www-form-urlencoded" {
+    if is("x-www-form-urlencoded") {
         return Some("form");
     }
-    if subtype == "graphql" {
-        return Some("graphql");
-    }
-    None
+    is("graphql").then_some("graphql")
 }
 
 #[cfg(test)]
@@ -537,11 +637,22 @@ mod tests {
 
     #[test]
     fn base62_small() {
-        assert_eq!(base62_encode(b""), "0");
+        let base62 = |bytes: &[u8]| {
+            let mut out = String::new();
+            push_base62(bytes, &mut out);
+            out
+        };
+        assert_eq!(base62(b""), "0");
+        assert_eq!(base62(&[0; 9]), "0");
         // 0x0000003D = 61 → "z"
-        assert_eq!(base62_encode(&[0, 0, 0, 61]), "z");
+        assert_eq!(base62(&[0, 0, 0, 61]), "z");
         // 62 → "10"
-        assert_eq!(base62_encode(&[0, 0, 0, 62]), "10");
+        assert_eq!(base62(&[0, 0, 0, 62]), "10");
+        // The digits of a number that is some 62^n more than others are
+        // those of the others: nothing is lost between two steps.
+        assert_eq!(base62(&62u64.pow(5).to_be_bytes()), "100000");
+        assert_eq!(base62(&(62u64.pow(10) - 1).to_be_bytes()), "zzzzzzzzzz");
+        assert_eq!(base62(&[0xff; PATH_MAX]), base62(&[0xff; PATH_MAX + 1]));
     }
 
     #[test]
@@ -559,11 +670,41 @@ mod tests {
         assert_eq!(detect_type("hello"), 's');
     }
 
+    /// The type of ASCII is what the regexes make of it.
+    #[test]
+    fn type_codes_without_regexes() {
+        let mut n: u64 = 1;
+        let mut roll = |sides: usize| {
+            n = n.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (n >> 33) as usize % sides
+        };
+        let seeds = ["2024-01-02T03:04:05Z", "2024-01-02T03:04:05.123+01:00", "2024-01-02T03:04:05-0100",
+                     "2024-01-02", "03:04:05", "-42", "3.14", "-.5", ".", "-", "7", "x", "hello"];
+        for _ in 0..200_000 {
+            let mut v = seeds[roll(seeds.len())].as_bytes().to_vec();
+            for _ in 0..roll(3) {
+                let at = roll(v.len() + 1);
+                let c = b"0123456789-+:.TZz x"[roll(19)];
+                match roll(3) {
+                    0 => v.insert(at, c),
+                    1 if at < v.len() => v[at] = c,
+                    _ => v.truncate(at),
+                }
+            }
+            if !v.is_empty() {
+                let text = std::str::from_utf8(&v).unwrap();
+                assert_eq!(ascii_type(&v), unicode_type(text), "{text}");
+            }
+        }
+        assert_eq!(detect_type("\u{663}\u{664}"), 'i');
+        assert_eq!(detect_type("\u{e9}"), 'c');
+    }
+
     fn req_with_body(ct: Option<&str>, body: &[u8]) -> Request {
         let mut r = Request::default();
         r.fields.insert("uri".into(), xngin_rs::Value::Str("/p".into()));
         if let Some(ct) = ct {
-            r.headers.insert("content-type".into(), vec![ct.to_string()]);
+            r.headers.insert("content-type".into(), vec![ct.to_string().into()]);
         }
         r.body = body.to_vec();
         r
@@ -572,22 +713,22 @@ mod tests {
     #[test]
     fn parse_body_off_skips_body_params() {
         let r = req_with_body(Some("application/json"), br#"{"user":"alice","id":42}"#);
-        let fp = compute(&r, false);
+        let fp = compute(&r, Body::Skip);
         // is_req_fp_body_oversize parity — body params nil, not parsed.
-        assert_eq!(fp.param_keys, "nil");
-        assert_eq!(fp.param_types, "nil");
-        assert_eq!(fp.param_lens, "0");
+        assert_eq!(fp.param_keys(), "nil");
+        assert_eq!(fp.param_types(), "nil");
+        assert_eq!(fp.param_lens(), "0");
         assert_eq!(fp.body_depth, 0);
     }
 
     #[test]
     fn parse_body_on_extracts_body_params() {
         let r = req_with_body(Some("application/json"), br#"{"user":"alice","id":42}"#);
-        let fp = compute(&r, true);
+        let fp = compute(&r, Body::Parse);
         // Sorted by param name: id, user → initials/types/lengths.
-        assert_eq!(fp.param_keys, "iu");
-        assert_eq!(fp.param_types, "is");
-        assert_eq!(fp.param_lens, "2-5");
+        assert_eq!(fp.param_keys(), "iu");
+        assert_eq!(fp.param_types(), "is");
+        assert_eq!(fp.param_lens(), "2-5");
         assert_eq!(fp.body_depth, 1);
     }
 
@@ -622,10 +763,10 @@ mod tests {
             Some("application/vnd.api+json; charset=utf-8"),
             br#"{"user":"alice","id":42}"#,
         );
-        let fp = compute(&r, true);
-        assert_eq!(fp.param_keys, "iu");
-        assert_eq!(fp.param_types, "is");
-        assert_eq!(fp.param_lens, "2-5");
+        let fp = compute(&r, Body::Parse);
+        assert_eq!(fp.param_keys(), "iu");
+        assert_eq!(fp.param_types(), "is");
+        assert_eq!(fp.param_lens(), "2-5");
         assert_eq!(fp.body_depth, 1);
     }
 

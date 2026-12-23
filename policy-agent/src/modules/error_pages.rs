@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use xngin_rs::{Request, Value, Verdict};
+use xngin_rs::{Request, Text, Value, Verdict};
 
 use crate::config::ErrorPageCfg;
 
@@ -68,7 +68,7 @@ fn var_of<'a>(req: &'a Request, name: &str) -> Option<&'a str> {
 }
 
 fn header<'a>(req: &'a Request, name: &str) -> Option<&'a str> {
-    req.headers.get(name).and_then(|v| v.last()).map(String::as_str)
+    req.headers.get(name).and_then(|v| v.last()).map(Text::as_str)
 }
 
 fn path_of(req: &Request) -> String {
@@ -131,7 +131,6 @@ pub fn apply(pages: &PageMap, req: &Request, v: &mut Verdict, uid: &str) {
     if page.content.is_empty() {
         return;
     }
-    let vars: HashMap<String, String> = v.vars.iter().cloned().collect();
     let escape_html = {
         let ct = page.content_type.to_ascii_lowercase();
         ct.contains("html") || ct.contains("xml")
@@ -164,14 +163,15 @@ pub fn apply(pages: &PageMap, req: &Request, v: &mut Verdict, uid: &str) {
             "frontend_name" => var_of(req, "listener_name").map(str::to_string),
             _ => None,
         }
-        .or_else(|| vars.get(name).cloned());
+        .or_else(|| v.vars.iter().rev().find(|(k, _)| k == name).map(|(_, v)| v.to_string()));
         if escape_html {
             raw.map(|s| html_escape(&s))
         } else {
             raw
         }
     };
-    v.body = Some(render(&page.content, &lookup).into_bytes());
+    let body = render(&page.content, &lookup).into_bytes();
+    v.body = Some(body);
     v.content_type = Some(page.content_type.clone());
 }
 
@@ -204,12 +204,12 @@ mod tests {
         );
         pages.insert("*".into(), by_code);
 
-        let mut fields = HashMap::new();
+        let mut fields = xngin_rs::Map::new();
         fields.insert(
             "uri".into(),
             Value::Str("/<script>alert(1)</script>".into()),
         );
-        let mut headers = HashMap::new();
+        let mut headers = xngin_rs::Map::new();
         headers.insert("user-agent".into(), vec!["\"onmouseover='x'".into()]);
         let req = Request {
             msg: "http-request".into(),

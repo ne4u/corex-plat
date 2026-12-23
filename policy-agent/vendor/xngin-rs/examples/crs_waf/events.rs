@@ -43,7 +43,7 @@ use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
 use tokio::signal::unix::{signal, SignalKind};
 use tokio::sync::Notify;
-use xngin_rs::{Request, Value, Verdict};
+use xngin_rs::{Map, Request, Text, Value, Values, Verdict};
 use zentinel_modsec::engine::control::AuditEngineMode;
 use zentinel_modsec::engine::ruleset::RuleEngineMode;
 use zentinel_modsec::engine::transaction::MatchedData;
@@ -613,24 +613,28 @@ impl<'a> Headers<'a> {
         h
     }
 
-    /// The headers of an `xngin_rs::Request` (a map: the wire order is
-    /// gone), names sorted, so the same request always gives the same
+    /// The headers of an `xngin_rs::Request` (a map: the wire order of a
+    /// repeated name is gone), names sorted, so the same request always gives the same
     /// text; a name's values keep their order, joined as in [`of`].
     /// Names are taken as they are: nginx sends them lower-cased (SPEC
     /// §4.1, §4.5).
     ///
     /// [`of`]: Headers::of
-    pub fn of_map(m: &'a HashMap<String, Vec<String>>) -> Headers<'a> {
-        let mut names: Vec<&'a String> = m.keys().filter(|k| !m[*k].is_empty()).collect();
+    pub fn of_map(m: &'a Map<Values>) -> Headers<'a> {
+        let mut names: Vec<&'a str> = m
+            .iter()
+            .filter(|(_, vs)| !vs.is_empty())
+            .map(|(k, _)| k.as_str())
+            .collect();
         names.sort_unstable();
-        let join = |k: &str, vs: &'a [String]| match vs {
+        let join = |k: &str, vs: &'a [Text]| match vs {
             [v] => Cow::Borrowed(v.as_str()),
             _ => Cow::Owned(vs.join(if k == "cookie" { "; " } else { ", " })),
         };
         Headers(
             names
                 .into_iter()
-                .map(|k| (Cow::Borrowed(k.as_str()), join(k, &m[k])))
+                .map(|k| (Cow::Borrowed(k), join(k, &m[k])))
                 .collect(),
         )
     }

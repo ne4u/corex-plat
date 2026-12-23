@@ -20,13 +20,17 @@
 //!   cargo run --release --bin policy_bench -- \
 //!       wire --addr unix:/run/xngin/policy.sock --conns 16 --inflight 64
 //!
-//! Scenarios: allow (GET, full allow path) · post (JSON body) ·
+//! Scenarios: allow (GET, full allow path) · browser (the same with the
+//! headers and TLS/HTTP2 fields of a real browser) · post (JSON body) ·
 //! sqli (query attack — WAF deny under CRS) · response (http-response
 //! stream) · banned-ip (ban-table deny; local mode only — wire mode has
 //! no ban-injection path) · mixed (70% allow / 20% post / 10% sqli).
 //!
 //! Requests rotate over a --pool of source IPs so rate-limit keys and
-//! ban tables see a realistic spread instead of one hot key.
+//! ban tables see a realistic spread instead of one hot key. Every request
+//! has a request-id of its own, as behind an engine: tables keyed by it
+//! would look free with repeated ones. --follow adds the response stream
+//! that an engine opens for an allowed request, with the same request-id.
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::Ipv4Addr;
@@ -41,7 +45,7 @@ use tokio::net::{TcpStream, UnixStream};
 use policy_agent::agent::PolicyAgent;
 use policy_agent::config::PolicyBundle;
 use xngin_rs::proto::*;
-use xngin_rs::{AgentHandler, Request, Value};
+use xngin_rs::{AgentHandler, Request, Text, Value, Verdict};
 
 /// Dedicated client for the banned-ip scenario (local mode pre-bans it).
 const BANNED_IP: Ipv4Addr = Ipv4Addr::new(203, 0, 113, 66);
@@ -57,7 +61,7 @@ fn usage() -> ! {
          \x20 policy_bench wire --addr unix:/path|tcp:host:port [common opts]\n\
          \n\
          common opts:\n\
-         \x20 --scenario NAME   allow|post|sqli|response|banned-ip|mixed\n\
+         \x20 --scenario NAME   allow|browser|post|sqli|response|banned-ip|mixed\n\
          \x20                   (repeatable; default: allow)\n\
          \x20 --secs N          measurement duration (default 5)\n\
          \x20 --warmup N        unmeasured warmup (default 1)\n\
@@ -65,6 +69,8 @@ fn usage() -> ! {
          \x20 --pool-octet N    first src-ip octet (default 10; use a public\n\
          \x20                   octet like 8 so geoip lookups hit)\n\
          \x20 --body N          body bytes for post/response (default 512)\n\
+         \x20 --follow KIND     after each allow, the response stream of that\n\
+         \x20                   request: tap (async) | held\n\
          \x20 --var K=V         extra NOTIFY `vars` KVL entry (repeatable,\n\
          \x20                   e.g. --var waf_profile=default)\n\
          \n\
@@ -97,6 +103,7 @@ struct Args {
     pool: usize,
     pool_octet: u8,
     body: usize,
+    follow: Option<&'static str>,
     vars: Vec<(String, String)>,
 }
 
@@ -125,6 +132,7 @@ fn parse_args() -> Args {
         pool: 256,
         pool_octet: 10,
         body: 512,
+        follow: None,
         vars: Vec::new(),
     };
     let mut i = 2;
@@ -146,6 +154,13 @@ fn parse_args() -> Args {
             "--pool" => a.pool = next(&mut i).parse().unwrap_or_else(|_| usage()),
             "--pool-octet" => a.pool_octet = next(&mut i).parse().unwrap_or_else(|_| usage()),
             "--body" => a.body = next(&mut i).parse().unwrap_or_else(|_| usage()),
+            "--follow" => {
+                a.follow = match next(&mut i).as_str() {
+                    "tap" => Some("tap"),
+                    "held" => Some("held"),
+                    _ => usage(),
+                }
+            }
             "--var" => {
                 let kv = next(&mut i);
                 let (k, v) = kv.split_once('=').unwrap_or_else(|| usage());
@@ -177,8 +192,12 @@ struct Fixture {
     /// request headers (request stream) / response headers (response
     /// stream — request headers then ride the `req-headers` KVL).
     headers: Vec<(String, String)>,
+    /// what the engine adds for a TLS/HTTP2 client
+    fields: &'static [(&'static str, &'static str)],
     body: Arc<Vec<u8>>,
     resp_status: Option<u32>,
+    /// A response tap: the client does not wait for it.
+    tap: bool,
     /// Always use BANNED_IP instead of the rotating pool (local mode
     /// pre-bans it at setup).
     banned_src: bool,
@@ -196,6 +215,51 @@ fn browser_headers() -> Vec<(String, String)> {
     .iter()
     .map(|(k, v)| (k.to_string(), v.to_string()))
     .collect()
+}
+
+/// What Chrome sends for a page.
+fn chrome_headers() -> Vec<(String, String)> {
+    [
+        ("host", "bench.local"),
+        ("sec-ch-ua", "\"Google Chrome\";v=\"131\", \"Chromium\";v=\"131\", \"Not_A Brand\";v=\"24\""),
+        ("sec-ch-ua-mobile", "?0"),
+        ("sec-ch-ua-platform", "\"macOS\""),
+        ("upgrade-insecure-requests", "1"),
+        (
+            "user-agent",
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        ),
+        (
+            "accept",
+            "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
+        ),
+        ("sec-fetch-site", "same-origin"),
+        ("sec-fetch-mode", "navigate"),
+        ("sec-fetch-user", "?1"),
+        ("sec-fetch-dest", "document"),
+        ("referer", "https://bench.local/catalog?page=3"),
+        ("accept-encoding", "gzip, deflate, br, zstd"),
+        ("accept-language", "en-US,en;q=0.9"),
+        ("cookie", "session=0123456789abcdef0123456789abcdef; theme=dark; _ga=GA1.1.1234567890.1700000000"),
+        ("priority", "u=0, i"),
+    ]
+    .iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect()
+}
+
+const CHROME_FIELDS: &[(&str, &str)] = &[
+    ("scheme", "https"),
+    ("tls-version", "TLSv1.3"),
+    ("alpn", "h2"),
+    ("ja4h", "ge20cr14enus_a1b2c3d4e5f6_0123456789ab_ba9876543210"),
+    ("h2-fp", "1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p"),
+];
+
+/// As the engine names a request: `<connection>-<sequence>`. Always as long
+/// as [`ID_SLOT`].
+fn request_id(conn: u64, n: u64) -> String {
+    format!("{}-{}", 1_000_000 + conn, 1_000_000_000 + n)
 }
 
 fn json_body(n: usize) -> Vec<u8> {
@@ -216,9 +280,21 @@ fn fixture(name: &str, body_len: usize) -> Fixture {
             uri: "/static/app.js?ver=1.2.3".into(),
             headers: browser_headers(),
             body: Vec::new().into(),
+            fields: &[],
             resp_status: None,
+            tap: false,
             banned_src: false,
         },
+        "browser" => Fixture {
+            name: "browser",
+            uri: "/products/blue-widget?ref=nav&utm_source=mail".into(),
+            headers: chrome_headers(),
+            fields: CHROME_FIELDS,
+            ..fixture("allow", body_len)
+        },
+        "held" => Fixture { name: "held", ..fixture("response", body_len) },
+        // no body: the agent stops the copy at the NOTIFY unless it scans
+        "tap" => Fixture { name: "tap", tap: true, ..fixture("response", 0) },
         "post" => {
             let mut headers = browser_headers();
             headers.push(("content-type".into(), "application/json".into()));
@@ -230,7 +306,9 @@ fn fixture(name: &str, body_len: usize) -> Fixture {
                 uri: "/api/v1/orders?cart=42".into(),
                 headers,
                 body: json_body(body_len).into(),
+                fields: &[],
                 resp_status: None,
+                tap: false,
                 banned_src: false,
             }
         }
@@ -241,7 +319,9 @@ fn fixture(name: &str, body_len: usize) -> Fixture {
             uri: "/search?q=1%27%20OR%20%271%27%3D%271".into(),
             headers: browser_headers(),
             body: Vec::new().into(),
+            fields: &[],
             resp_status: None,
+            tap: false,
             banned_src: false,
         },
         "response" => Fixture {
@@ -258,7 +338,9 @@ fn fixture(name: &str, body_len: usize) -> Fixture {
                 .take(body_len)
                 .collect::<Vec<u8>>()
                 .into(),
+            fields: &[],
             resp_status: Some(200),
+            tap: false,
             banned_src: false,
         },
         "banned-ip" => Fixture {
@@ -268,7 +350,9 @@ fn fixture(name: &str, body_len: usize) -> Fixture {
             uri: "/static/app.js?ver=1.2.3".into(),
             headers: browser_headers(),
             body: Vec::new().into(),
+            fields: &[],
             resp_status: None,
+            tap: false,
             banned_src: true,
         },
         other => {
@@ -308,43 +392,49 @@ fn pool_ip(i: usize, octet: u8) -> Ipv4Addr {
 
 /// The `vars` KVL an engine fills from xngin_var — listener/backend
 /// routing context plus user `--var` extras (waf_profile, api_armor…).
-fn vars_kvl(extra: &[(String, String)]) -> Vec<(String, Value)> {
-    let mut v: Vec<(String, Value)> = [
+fn vars_kvl(extra: &[(String, String)]) -> Vec<(Text, Value)> {
+    let mut v: Vec<(Text, Value)> = [
         ("listener_id", "1"),
         ("listener_name", "bench"),
         ("backend_id", "1"),
     ]
-    .iter()
-    .map(|(k, v)| (k.to_string(), Value::Str(v.to_string())))
-    .collect();
+    .map(|(k, v)| (k.into(), Value::Str(v.into())))
+    .into();
     for (k, val) in extra {
-        v.push((k.clone(), Value::Str(val.clone())));
+        v.push((k.clone().into(), Value::Str(val.clone().into())));
     }
     v
 }
 
 /// Fields every fixture carries — mirrored in encode_notify for the
 /// wire form.
-fn field_kvs(fx: &Fixture, ip: Ipv4Addr, seq: u64, extra: &[(String, String)]) -> Vec<(String, Value)> {
+fn field_kvs(
+    fx: &Fixture,
+    ip: Ipv4Addr,
+    seq: u64,
+    id: &str,
+    extra: &[(String, String)],
+) -> Vec<(Text, Value)> {
     let mut kvs = vec![
         ("src-ip".into(), Value::Ipv4(ip)),
         ("src-port".into(), Value::Uint(40_000 + seq % 20_000)),
         ("dst-ip".into(), Value::Ipv4(Ipv4Addr::new(192, 0, 2, 1))),
         ("dst-port".into(), Value::Uint(443)),
-        ("uri".into(), Value::Str(fx.uri.clone())),
+        ("uri".into(), Value::Str(fx.uri.clone().into())),
         ("method".into(), Value::Str(fx.method.into())),
         ("host".into(), Value::Str("bench.local".into())),
         ("http-version".into(), Value::Str("1.1".into())),
         ("ja4".into(), Value::Str("t13d1516h2_8af36bd11f42_ab1cd2ef3".into())),
-        ("request-id".into(), Value::Str(format!("{seq:016x}"))),
+        ("request-id".into(), Value::Str(id.to_string().into())),
         ("vars".into(), Value::Kvl(vars_kvl(extra))),
     ];
+    kvs.extend(fx.fields.iter().map(|(k, v)| (k.to_string().into(), Value::Str(v.to_string().into()))));
     if let Some(status) = fx.resp_status {
         kvs.push(("status".into(), Value::Uint(status.into())));
         // request headers the engine replays on response streams
-        let req_headers: Vec<(String, Value)> = browser_headers()
+        let req_headers = browser_headers()
             .into_iter()
-            .map(|(k, v)| (k, Value::Str(v)))
+            .map(|(k, v)| (k.into(), Value::Str(v.into())))
             .collect();
         kvs.push(("req-headers".into(), Value::Kvl(req_headers)));
         // own fields on the wire, never in the response `headers`
@@ -354,35 +444,36 @@ fn field_kvs(fx: &Fixture, ip: Ipv4Addr, seq: u64, extra: &[(String, String)]) -
     kvs
 }
 
-/// In-process Request — same shape build_request() produces on the
+/// In-process Request — same shape read_request() produces on the
 /// socket path (`headers` KVL → req.headers, everything else fields).
 fn make_request(fx: &Fixture, ip: Ipv4Addr, seq: u64, extra: &[(String, String)]) -> Request {
     let mut req = Request {
         msg: fx.msg.into(),
+        async_mode: fx.tap,
         ..Default::default()
     };
-    for (k, v) in field_kvs(fx, ip, seq, extra) {
+    for (k, v) in field_kvs(fx, ip, seq, "", extra) {
         req.fields.insert(k, v);
     }
     for (k, v) in &fx.headers {
-        req.headers.entry(k.clone()).or_default().push(v.clone());
+        req.headers.entry(k.clone().into()).or_default().push(v.clone().into());
     }
     req.body = (*fx.body).clone();
     req
 }
 
 /// NOTIFY payload (msg name + kvs) for the wire form.
-fn encode_notify(fx: &Fixture, ip: Ipv4Addr, seq: u64, extra: &[(String, String)]) -> Vec<u8> {
+fn encode_notify(fx: &Fixture, ip: Ipv4Addr, id: &str, extra: &[(String, String)]) -> Vec<u8> {
     let mut p = Vec::with_capacity(512);
     enc_varint(&mut p, fx.msg.len() as u64);
     p.extend_from_slice(fx.msg.as_bytes());
-    for (k, v) in field_kvs(fx, ip, seq, extra) {
+    for (k, v) in field_kvs(fx, ip, 0, id, extra) {
         enc_kv(&mut p, &k, &v);
     }
-    let headers: Vec<(String, Value)> = fx
+    let headers = fx
         .headers
         .iter()
-        .map(|(k, v)| (k.clone(), Value::Str(v.clone())))
+        .map(|(k, v)| (k.clone().into(), Value::Str(v.clone().into())))
         .collect();
     enc_kv(&mut p, "headers", &Value::Kvl(headers));
     p
@@ -459,6 +550,22 @@ fn report(s: &mut Stats, elapsed: f64) {
 
 // ---------- local mode ----------
 
+/// One stream, as the server runs it: `early_verdict` only sees streams
+/// with a body.
+async fn decide(agent: &PolicyAgent, req: &Request, name: &'static str, st: &mut Stats) -> Verdict {
+    let t0 = Instant::now();
+    let early = match req.body.is_empty() {
+        true => None,
+        false => agent.early_verdict(req).await,
+    };
+    let v = match early {
+        Some(v) => v,
+        None => agent.handle(req).await,
+    };
+    st.record(name, &v.action, t0.elapsed().as_nanos() as u64);
+    v
+}
+
 async fn run_local(a: &Args) -> anyhow::Result<()> {
     let bundle = match &a.config {
         Some(p) => PolicyBundle::load(std::path::Path::new(p))?,
@@ -486,9 +593,11 @@ async fn run_local(a: &Args) -> anyhow::Result<()> {
     let warm = Duration::from_secs_f64(a.warmup);
     let dur = Duration::from_secs_f64(a.secs);
     let nsched = fixtures.len();
+    let follow = Arc::new(a.follow.map(|name| fixture(name, a.body)));
 
     let mut tasks = Vec::new();
-    for _ in 0..a.tasks {
+    for task in 0..a.tasks as u64 {
+        let follow = Arc::clone(&follow);
         let agent = Arc::clone(&agent);
         let fixtures = Arc::clone(&fixtures);
         let vars = Arc::clone(&vars);
@@ -500,46 +609,42 @@ async fn run_local(a: &Args) -> anyhow::Result<()> {
             // A ring of prebuilt requests: request construction stays
             // off the measured path, ips still rotate over the pool.
             let ring_len = pool * nsched;
-            let ring: Vec<(&'static str, Request)> = (0..ring_len)
+            let mut ring: Vec<(&'static str, Request, Option<Request>)> = (0..ring_len)
                 .map(|i| {
                     let fx = &fixtures[i % nsched];
                     let ip = if fx.banned_src { BANNED_IP } else { pool_ip(i % pool, octet) };
-                    (fx.name, make_request(fx, ip, i as u64, &vars))
+                    let resp = follow.as_ref().as_ref().map(|fx| make_request(fx, ip, i as u64, &vars));
+                    (fx.name, make_request(fx, ip, i as u64, &vars), resp)
                 })
                 .collect();
-            // warmup — same work, no samples kept
-            let until = Instant::now() + warm;
-            let mut i = 0usize;
-            while Instant::now() < until {
-                let req = &ring[i % ring_len].1;
-                let _ = match agent.early_verdict(req).await {
-                    Some(v) => v,
-                    None => agent.handle(req).await,
-                };
-                i += 1;
-            }
-            // measured
             let mut st = Stats::default();
-            let until = Instant::now() + dur;
-            while Instant::now() < until {
-                let (name, req) = &ring[i % ring_len];
-                let t0 = Instant::now();
-                let v = match agent.early_verdict(req).await {
-                    Some(v) => v,
-                    None => agent.handle(req).await,
-                };
-                st.record(name, &v.action, t0.elapsed().as_nanos() as u64);
-                i += 1;
+            // warmup — same work, its samples are dropped
+            let mut n = 0u64;
+            for (until, warmup) in [(Instant::now() + warm, true), (Instant::now() + warm + dur, false)] {
+                while Instant::now() < until {
+                    let (name, req, resp) = &mut ring[n as usize % ring_len];
+                    let id = request_id(task, n);
+                    n += 1;
+                    req.fields.insert("request-id".into(), Value::Str(id.clone().into()));
+                    let v = decide(&agent, req, name, &mut st).await;
+                    if let (Some(resp), "allow") = (resp, v.action.as_str()) {
+                        resp.fields.insert("request-id".into(), Value::Str(id.into()));
+                        let name = if resp.async_mode { "tap" } else { "held" };
+                        decide(&agent, resp, name, &mut st).await;
+                    }
+                }
+                if warmup {
+                    st = Stats::default();
+                }
             }
             st
         }));
     }
-    let t0 = Instant::now();
     let mut total = Stats::default();
     for t in tasks {
         total.merge(t.await?);
     }
-    let el = t0.elapsed().as_secs_f64();
+    let el = dur.as_secs_f64();
     println!("local: tasks={} pool={} body={}B", a.tasks, a.pool, a.body);
     report(&mut total, el);
     Ok(())
@@ -587,22 +692,42 @@ async fn handshake<W: AsyncWriteExt + Unpin, R: AsyncReadExt + Unpin>(
     }
 }
 
-/// One scenario's wire form: a NOTIFY payload per pool ip plus the
-/// optional body, pre-chunked within the negotiated max-frame-size.
+/// Placeholders in a prepared NOTIFY, for the values of each stream.
+const ID_SLOT: &str = "9999999-9999999999";
+const IP_SLOT: Ipv4Addr = Ipv4Addr::new(251, 252, 253, 254);
+
+/// One scenario's wire form: its NOTIFY payload plus the optional body,
+/// pre-chunked within the negotiated max-frame-size.
+#[derive(Clone)]
 struct Prepared {
     name: &'static str,
-    payloads: Vec<Vec<u8>>,
+    payload: Vec<u8>,
+    /// where the src-ip and the request-id are in `payload`
+    ip_at: usize,
+    id_at: usize,
+    tap: bool,
     body: Arc<Vec<u8>>,
     chunk: usize,
 }
 
 impl Prepared {
-    /// Append this scenario's frames for `sid` to `out`; `seq` selects
-    /// the src-ip variant.
-    fn push(&self, out: &mut Vec<u8>, sid: u64, seq: u64) {
-        let payload = &self.payloads[seq as usize % self.payloads.len()];
-        let flags = if self.body.is_empty() { FL_FIN } else { FL_NOTIFY_HAS_BODY };
-        push_frame(out, FT_NOTIFY, flags, sid, 0, payload);
+    fn new(fx: &Fixture, chunk: usize, vars: &[(String, String)]) -> Self {
+        let payload = encode_notify(fx, IP_SLOT, ID_SLOT, vars);
+        let find = |slot: &[u8]| payload.windows(slot.len()).position(|w| w == slot).unwrap();
+        let (ip_at, id_at) = (find(&IP_SLOT.octets()), find(ID_SLOT.as_bytes()));
+        Self { name: fx.name, payload, ip_at, id_at, tap: fx.tap, body: fx.body.clone(), chunk }
+    }
+
+    /// Append this scenario's frames for `sid` to `out`.
+    fn push(&self, out: &mut Vec<u8>, sid: u64, ip: Ipv4Addr, id: &str) {
+        let mut flags = if self.body.is_empty() { FL_FIN } else { FL_NOTIFY_HAS_BODY };
+        if self.tap {
+            flags |= FL_NOTIFY_ASYNC;
+        }
+        push_frame(out, FT_NOTIFY, flags, sid, 0, &self.payload);
+        let start = out.len() - self.payload.len();
+        out[start + self.ip_at..][..4].copy_from_slice(&ip.octets());
+        out[start + self.id_at..][..ID_SLOT.len()].copy_from_slice(id.as_bytes());
         if !self.body.is_empty() {
             let n = self.body.len().div_ceil(self.chunk);
             for (i, part) in self.body.chunks(self.chunk).enumerate() {
@@ -616,25 +741,36 @@ impl Prepared {
 /// First KV of a verdict payload is `action` (Verdict::marshal order).
 fn action_of(f: &Frame) -> String {
     match Reader::new(&f.payload).kv() {
-        Ok((k, Value::Str(s))) if k == "action" => s,
+        Ok((k, Value::Str(s))) if k == "action" => s.into_string(),
         _ => "?".into(),
     }
 }
 
-/// One conn: the writer keeps `inflight` streams outstanding (woken by
-/// the reader on verdicts); the reader times each sid send→verdict.
-async fn run_conn<WH, RH>(
-    mut wr: WH,
-    mut rd: RH,
+/// What every conn of a wire run does.
+#[derive(Clone)]
+struct Load {
     inflight: usize,
     stop: Duration,
+    pool: usize,
+    octet: u8,
+    /// Sent in turn, but for the last one when there is a `follow`.
     scenarios: Arc<Vec<Prepared>>,
-    schedule: Arc<Vec<usize>>,
+    /// Index of the response stream that follows an allowed request.
+    follow: Option<usize>,
     results: Arc<Mutex<Stats>>,
-) where
+}
+
+/// sid → sent at, scenario, number of its request
+type Pending = HashMap<u64, (Instant, usize, u64)>;
+
+/// One conn: the writer keeps `inflight` streams outstanding (woken by
+/// the reader on verdicts); the reader times each sid send→verdict.
+async fn run_conn<WH, RH>(mut wr: WH, mut rd: RH, conn: u64, load: Load)
+where
     WH: AsyncWriteExt + Unpin + Send + 'static,
     RH: AsyncReadExt + Unpin + Send + 'static,
 {
+    let Load { inflight, stop, pool, octet, scenarios, follow, results } = load;
     let mut buf = Vec::new();
     let max_frame = handshake(&mut wr, &mut rd, &mut buf).await;
     let chunk = (max_frame as usize).saturating_sub(FRAME_OVERHEAD);
@@ -642,24 +778,16 @@ async fn run_conn<WH, RH>(
     // rebuild if the conn's cap is smaller.
     let scenarios = if scenarios.iter().any(|s| s.chunk != chunk) {
         // same payloads; only the body chunking changes
-        let v: Vec<Prepared> = scenarios
-            .iter()
-            .map(|s| Prepared {
-                name: s.name,
-                payloads: s.payloads.clone(),
-                body: s.body.clone(),
-                chunk,
-            })
-            .collect();
-        Arc::new(v)
+        Arc::new(scenarios.iter().map(|s| Prepared { chunk, ..s.clone() }).collect())
     } else {
         scenarios
     };
 
     let outstanding = Arc::new(AtomicU64::new(0));
     let wake = Arc::new(tokio::sync::Notify::new());
-    let pending: Arc<Mutex<HashMap<u64, (Instant, usize)>>> =
-        Arc::new(Mutex::new(HashMap::new()));
+    let pending: Arc<Mutex<Pending>> = Arc::default();
+    // allowed requests whose response stream is due
+    let due: Arc<Mutex<Vec<u64>>> = Arc::default();
     // The reader exits once the writer is done AND every sent sid got
     // its verdict — a conn never closes on its own, so this drains the
     // run instead of sitting on the backstop timeout.
@@ -671,8 +799,9 @@ async fn run_conn<WH, RH>(
         let pending = pending.clone();
         let writer_done = writer_done.clone();
         let scenarios = scenarios.clone();
-        let schedule = schedule.clone();
+        let due = due.clone();
         tokio::spawn(async move {
+            let turns = scenarios.len() - follow.iter().count();
             let mut sid = 1u64;
             let mut seq = 0u64;
             let mut batch = Vec::new();
@@ -692,12 +821,19 @@ async fn run_conn<WH, RH>(
                 let sent = Instant::now();
                 {
                     let mut p = pending.lock().unwrap();
+                    let mut due = due.lock().unwrap();
                     for _ in 0..need {
-                        let scen = schedule[seq as usize % schedule.len()];
-                        scenarios[scen].push(&mut batch, sid, seq);
-                        p.insert(sid, (sent, scen));
+                        let (scen, n) = match (follow, due.pop()) {
+                            (Some(follow), Some(n)) => (follow, n),
+                            _ => {
+                                seq += 1;
+                                (seq as usize % turns, seq)
+                            }
+                        };
+                        let ip = pool_ip(n as usize % pool, octet);
+                        scenarios[scen].push(&mut batch, sid, ip, &request_id(conn, n));
+                        p.insert(sid, (sent, scen, n));
                         sid += 2;
-                        seq += 1;
                     }
                 }
                 outstanding.fetch_add(need, Ordering::Relaxed);
@@ -732,17 +868,20 @@ async fn run_conn<WH, RH>(
                         if f.typ != FT_VERDICT {
                             continue;
                         }
-                        outstanding.fetch_sub(1, Ordering::Relaxed);
-                        wake.notify_one();
-                        if let Some((sent, scen)) =
-                            pending.lock().unwrap().remove(&f.sid)
-                        {
+                        let stream = pending.lock().unwrap().remove(&f.sid);
+                        if let Some((sent, scen, n)) = stream {
+                            let action = action_of(&f);
                             st.record(
                                 scenarios[scen].name,
-                                &action_of(&f),
+                                &action,
                                 sent.elapsed().as_nanos() as u64,
                             );
+                            if follow.is_some_and(|f| f != scen) && action == "allow" {
+                                due.lock().unwrap().push(n);
+                            }
                         }
+                        outstanding.fetch_sub(1, Ordering::Relaxed);
+                        wake.notify_one();
                     }
                 }
             }
@@ -753,48 +892,44 @@ async fn run_conn<WH, RH>(
 }
 
 async fn run_wire(a: &Args) -> anyhow::Result<()> {
-    let fixtures = expand_scenarios(&a.scenarios, a.body, false);
-    let pool = a.pool.clamp(1, 1024);
-    // Payloads are encoded once per pool ip; BODY chunking is finalized
-    // per conn at handshake time (Prepared::push uses s.chunk).
+    let mut fixtures = expand_scenarios(&a.scenarios, a.body, false);
+    let follow = a.follow.map(|name| {
+        fixtures.push(fixture(name, a.body));
+        fixtures.len() - 1
+    });
+    let pool = a.pool.clamp(1, 1 << 24);
+    // Payloads are encoded once; BODY chunking is finalized per conn at
+    // handshake time (Prepared::push uses s.chunk).
     let chunk = DEFAULT_MAX_FRAME as usize - FRAME_OVERHEAD;
-    let scenarios: Vec<Prepared> = fixtures
-        .iter()
-        .map(|fx| Prepared {
-            name: fx.name,
-            payloads: (0..pool)
-                .map(|i| encode_notify(fx, pool_ip(i, a.pool_octet), i as u64, &a.vars))
-                .collect(),
-            body: fx.body.clone(),
-            chunk,
-        })
-        .collect();
-    let schedule: Vec<usize> = (0..scenarios.len()).collect();
-    let scenarios = Arc::new(scenarios);
-    let schedule = Arc::new(schedule);
+    let scenarios = fixtures.iter().map(|fx| Prepared::new(fx, chunk, &a.vars)).collect();
     let results = Arc::new(Mutex::new(Stats::default()));
-    let stop = Duration::from_secs_f64(a.warmup + a.secs);
+    let load = Load {
+        inflight: a.inflight,
+        stop: Duration::from_secs_f64(a.warmup + a.secs),
+        pool,
+        octet: a.pool_octet,
+        scenarios: Arc::new(scenarios),
+        follow,
+        results: results.clone(),
+    };
 
     // Warmup shares the run — its samples are dropped by splitting
     // results at the boundary.
     let mut tasks = Vec::new();
-    for _ in 0..a.conns {
+    for conn in 0..a.conns as u64 {
         let addr = a.addr.clone();
-        let scenarios = scenarios.clone();
-        let schedule = schedule.clone();
-        let results = results.clone();
-        let inflight = a.inflight;
+        let load = load.clone();
         tasks.push(tokio::spawn(async move {
             if let Some(host) = addr.strip_prefix("tcp:") {
                 let s = TcpStream::connect(host).await.unwrap();
                 let _ = s.set_nodelay(true);
                 let (rd, wr) = tokio::io::split(s);
-                run_conn(wr, rd, inflight, stop, scenarios, schedule, results).await;
+                run_conn(wr, rd, conn, load).await;
             } else {
                 let path = addr.strip_prefix("unix:").unwrap();
                 let s = UnixStream::connect(path).await.unwrap();
                 let (rd, wr) = tokio::io::split(s);
-                run_conn(wr, rd, inflight, stop, scenarios, schedule, results).await;
+                run_conn(wr, rd, conn, load).await;
             }
         }));
     }

@@ -56,7 +56,7 @@ fn duration_mul(d: Duration, factor: u64) -> Duration {
     )
 }
 
-fn ceil_secs(d: Duration) -> u64 {
+pub(crate) fn ceil_secs(d: Duration) -> u64 {
     d.as_secs() + u64::from(d.subsec_nanos() > 0)
 }
 

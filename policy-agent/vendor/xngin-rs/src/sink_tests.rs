@@ -90,7 +90,7 @@ fn view_reads_every_repeated_headers_field() {
         Value::Kvl(
             pairs
                 .iter()
-                .map(|(k, v)| (k.to_string(), Value::Str(v.to_string())))
+                .map(|(k, v)| (k.to_string().into(), Value::Str(v.to_string().into())))
                 .collect(),
         )
     };
@@ -211,7 +211,7 @@ fn view_owned_values_match_the_owned_codec() {
             ("v6", Value::Ipv6(Ipv6Addr::LOCALHOST)),
             ("s", Value::Str("caf\u{e9}".into())),
             ("b", Value::Bin(vec![0xff, 0])),
-            ("l", Value::StrList(vec!["b".into(), String::new()])),
+            ("l", Value::StrList(vec!["b".into(), "".into()])),
             ("kv", Value::Kvl(vec![("a".into(), Value::Uint(1))])),
         ],
     );

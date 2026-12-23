@@ -14,7 +14,7 @@ mod crs;
 
 use std::collections::HashMap;
 
-use xngin_rs::{AgentHandler, Request, Value};
+use xngin_rs::{AgentHandler, Request, Text, Value};
 use zentinel_modsec::ModSecurity;
 
 use common::{gz, zlib};
@@ -70,12 +70,12 @@ fn req(uri: &str, profile: Option<&str>) -> Request {
         msg: "http-request".into(),
         ..Default::default()
     };
-    r.fields.insert("uri".into(), Value::Str(uri.into()));
+    r.fields.insert("uri".into(), Value::Str(uri.to_string().into()));
     r.fields.insert("method".into(), Value::Str("GET".into()));
     if let Some(p) = profile {
         r.fields.insert(
             "vars".into(),
-            Value::Kvl(vec![("waf_profile".into(), Value::Str(p.into()))]),
+            Value::Kvl(vec![("waf_profile".into(), Value::Str(p.to_string().into()))]),
         );
     }
     r
@@ -94,7 +94,7 @@ fn response(profile: &str, body: &[u8]) -> Request {
 fn coded(body: &[u8], ce: &str) -> Request {
     let mut r = response("resp", body);
     if !ce.is_empty() {
-        r.headers.insert("content-encoding".into(), vec![ce.into()]);
+        r.headers.insert("content-encoding".into(), vec![ce.to_string().into()]);
     }
     r
 }
@@ -264,7 +264,7 @@ SecRule RESPONSE_HEADERS:Content-Type "@contains x-evil" "id:6,phase:3,deny,stat
     let resp = |ct: Option<&str>, body: &[u8]| {
         let mut r = coded(body, "");
         if let Some(ct) = ct {
-            r.fields.insert("content-type".into(), Value::Str(ct.into()));
+            r.fields.insert("content-type".into(), Value::Str(ct.to_string().into()));
         }
         r
     };
@@ -780,9 +780,9 @@ async fn response_own_deny_follows_the_mode_after_phase_3() {
         let mut r = coded(b"the secret, not gzip", "gzip");
         if phase == 1 {
             r.fields.insert("req-headers".into(),
-                            Value::Kvl(vec![("x-mode".into(), Value::Str(mode.into()))]));
+                            Value::Kvl(vec![("x-mode".into(), Value::Str(mode.to_string().into()))]));
         } else {
-            r.headers.insert("x-mode".into(), vec![mode.into()]);
+            r.headers.insert("x-mode".into(), vec![mode.to_string().into()]);
         }
         (w, r)
     };
@@ -827,7 +827,7 @@ SecRule RESPONSE_HEADERS:X-Leak "@streq yes" "id:7,phase:4,deny,status:403"
 /// `x-leak: yes` when `leak`.
 fn plain_resp(body: &[u8], ce: &str, ct: &str, leak: bool) -> Request {
     let mut r = coded(body, ce);
-    r.fields.insert("content-type".into(), Value::Str(ct.into()));
+    r.fields.insert("content-type".into(), Value::Str(ct.to_string().into()));
     if leak {
         r.headers.insert("x-leak".into(), vec!["yes".into()]);
     }
@@ -909,10 +909,10 @@ async fn the_scope_follows_the_content_type_header_before_the_field() {
         let mut r = coded(b"not gzip at all", "gzip");
         if !headers.is_empty() {
             r.headers.insert("content-type".into(),
-                             headers.iter().map(|h| h.to_string()).collect());
+                             headers.iter().map(|h| h.to_string().into()).collect::<Vec<Text>>());
         }
         if let Some(ct) = field {
-            r.fields.insert("content-type".into(), Value::Str(ct.into()));
+            r.fields.insert("content-type".into(), Value::Str(ct.to_string().into()));
         }
         let v = w.handle(&r).await;
         if in_scope {
@@ -933,7 +933,7 @@ fn status_resp(status: Option<Value>, version: Option<&str>) -> Request {
         r.fields.insert("status".into(), s);
     }
     if let Some(v) = version {
-        r.fields.insert("http-version".into(), Value::Str(v.into()));
+        r.fields.insert("http-version".into(), Value::Str(v.to_string().into()));
     }
     r
 }
@@ -1024,7 +1024,7 @@ async fn decode_request_body_inspects_the_plain_body() {
         let post = |body: &[u8]| {
             let mut r = coded_post(body, "");
             r.headers.insert("content-encoding".into(),
-                             ce.iter().map(|c| c.to_string()).collect());
+                             ce.iter().map(|c| c.to_string().into()).collect::<Vec<Text>>());
             r
         };
         let d = w.handle(&post(b"an evil body")).await;
@@ -1555,7 +1555,7 @@ fn late_on_request() -> CrsWaf {
 /// `r` with each of `headers` set to "1".
 fn with(mut r: Request, headers: &[&str]) -> Request {
     for h in headers {
-        r.headers.insert(h.to_string(), vec!["1".into()]);
+        r.headers.insert(h.to_string().into(), vec!["1".into()]);
     }
     r
 }

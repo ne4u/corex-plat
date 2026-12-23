@@ -73,7 +73,7 @@ pub fn coded_post(wire: &[u8], ce: &str) -> Request {
     let mut r = cut_post(wire);
     r.body_truncated = false;
     if !ce.is_empty() {
-        r.headers.insert("content-encoding".into(), vec![ce.into()]);
+        r.headers.insert("content-encoding".into(), vec![ce.to_string().into()]);
     }
     r
 }

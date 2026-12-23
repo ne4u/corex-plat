@@ -38,6 +38,7 @@ use redis::Script;
 use sha2::{Digest, Sha256};
 
 use crate::modules::logic::{Learn, Login, Step};
+use crate::modules::rid::Rid;
 use crate::modules::shown::Unseen;
 use crate::modules::state::ValkeyClient;
 use crate::modules::tally::{Ask, Count};
@@ -528,8 +529,8 @@ impl Pending {
 /// purpose. When it is full, the older half goes, so nobody can keep a new
 /// request out.
 struct Awaited {
-    newer: HashMap<String, Pending>,
-    older: HashMap<String, Pending>,
+    newer: HashMap<Rid, Pending>,
+    older: HashMap<Rid, Pending>,
     since: Instant,
 }
 
@@ -541,14 +542,14 @@ impl Default for Awaited {
 
 impl Awaited {
     /// Returns what went, to be dropped outside the lock.
-    fn turn(&mut self) -> HashMap<String, Pending> {
+    fn turn(&mut self) -> HashMap<Rid, Pending> {
         self.since = Instant::now();
         std::mem::replace(&mut self.older, std::mem::take(&mut self.newer))
     }
 
-    fn take(&mut self, uid: &str) -> Option<Pending> {
-        let older = self.older.remove(uid);
-        self.newer.remove(uid).or(older)
+    fn take(&mut self, id: Rid) -> Option<Pending> {
+        let older = self.older.remove(&id);
+        self.newer.remove(&id).or(older)
     }
 
     fn len(&self) -> usize {
@@ -608,7 +609,7 @@ impl Logins {
         keys.extend(subjects.iter().map(|h| format!("{PREFIX}s:{h}")));
         let args = [wanted.cookies.len().to_string(), PREFIX.into()];
         let found: Option<Vec<(String, Vec<String>)>> = match valkey {
-            Some(v) => v.ask(READ_BUDGET, lookup_script(), &keys, &args).await,
+            Some(v) => Box::pin(v.ask(READ_BUDGET, lookup_script(), &keys, &args)).await,
             None => None,
         };
         // Without Valkey this agent is alone and its own copy is complete.
@@ -631,7 +632,8 @@ impl Logins {
                     // Or a cap removed this login, and that has to hold here
                     // as well.
                     let restore = valkey.filter(|_| found.is_some());
-                    if write(restore, READ_BUDGET, login_script(), login_args(&n, cookie, value)).await == Some(0) {
+                    let put_back = write(restore, READ_BUDGET, login_script(), login_args(&n, cookie, value));
+                    if Box::pin(put_back).await == Some(0) {
                         self.local.forget(&keys[i]);
                         let Some(far) = far else { continue };
                         far
@@ -732,21 +734,21 @@ impl Logins {
         }
     }
 
-    /// Keep what the response will decide. The request body, and with it the
-    /// username, is not in the response NOTIFY.
-    pub fn expect(&self, uid: &str, pending: Pending) {
-        if pending.is_empty() {
-            return;
-        }
+    /// Keep what the response will decide, if anything. The request body, and
+    /// with it the username, is not in the response NOTIFY.
+    pub(crate) fn expect(&self, id: Option<Rid>, pending: Pending) -> bool {
+        let Some(id) = id.filter(|_| !pending.is_empty()) else { return false };
         let mut table = locked(&self.awaited[usize::from(pending.attempts.is_empty())]);
         let gone = (table.newer.len() >= PENDING_HALF).then(|| table.turn());
-        table.newer.insert(uid.to_string(), pending);
+        table.newer.insert(id, pending);
         drop(table);
         drop(gone);
+        true
     }
 
-    pub fn take(&self, uid: &str) -> Option<Pending> {
-        self.awaited.iter().find_map(|t| locked(t).take(uid))
+    pub(crate) fn take(&self, id: Option<Rid>) -> Option<Pending> {
+        let id = id?;
+        self.awaited.iter().find_map(|t| locked(t).take(id))
     }
 
     /// Whether to write an event for this outcome: one a minute per login is
@@ -899,24 +901,26 @@ mod tests {
         let attempt = || Pending { attempts: vec![(web.clone(), None)], proofs: vec![], asks: vec![], learn: None, user_key: None };
         let counted = || Pending { attempts: vec![], proofs: vec![], asks: vec![], learn: None, user_key: Some("login:x".into()) };
         let pending = || logins.stats_json()["pending"].as_u64().unwrap() as usize;
+        let id = |id: &str| Rid::new(id);
         // Login attempts that are never answered: the oldest go, not the new.
         for i in 0..3 * PENDING_HALF {
-            logins.expect(&format!("a{i}"), attempt());
+            logins.expect(id(&format!("1-{i}")), attempt());
         }
         assert_eq!(pending(), 2 * PENDING_HALF);
-        logins.expect("login", attempt());
+        assert!(logins.expect(id("login"), attempt()));
         for i in 0..PENDING_HALF - 1 {
-            logins.expect(&format!("b{i}"), attempt());
+            logins.expect(id(&format!("2-{i}")), attempt());
         }
         // Other traffic has a table of its own.
         for i in 0..3 * PENDING_HALF {
-            logins.expect(&format!("r{i}"), counted());
+            logins.expect(id(&format!("3-{i}")), counted());
         }
-        assert!(logins.take("login").is_some() && logins.take("login").is_none());
-        assert!(logins.take("a0").is_none() && logins.take("r0").is_none());
+        assert!(logins.take(id("login")).is_some() && logins.take(id("login")).is_none());
+        assert!(logins.take(id("1-0")).is_none() && logins.take(id("3-0")).is_none());
         assert!(pending() <= 4 * PENDING_HALF);
-        logins.expect("nothing", Pending { attempts: vec![], proofs: vec![], asks: vec![], learn: None, user_key: None });
-        assert!(logins.take("nothing").is_none());
+        let nothing = Pending { attempts: vec![], proofs: vec![], asks: vec![], learn: None, user_key: None };
+        assert!(!logins.expect(id("nothing"), nothing) && !logins.expect(None, attempt()));
+        assert!(logins.take(id("nothing")).is_none());
     }
 
     #[test]

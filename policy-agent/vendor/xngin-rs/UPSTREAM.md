@@ -24,6 +24,22 @@ coreX keeps a small local addition on top of this tree:
 policy-agent uses these to replay and push engine bans. Do not drop them
 when refreshing from upstream (Go's equivalent is `Server.PushControl`).
 
+Changes for throughput:
+
+- `src/text.rs` (with `text_tests.rs`): `Text`, `Map` and `Values` replace
+  `String`, `HashMap` and `Vec<String>` in `Request`, `Verdict`, `Value` and
+  the KV readers. All text of a NOTIFY shares one allocation, known names are
+  constants, and a map of up to 48 names is scanned instead of hashed. Tests
+  and examples are adapted to these types.
+- `NotifyKvs` in `proto.rs` reads a NOTIFY for the server: it checks the whole
+  payload first, as `parse_notify` does, then cuts it into `Text`s.
+  `server.rs` boxes the `Request` it makes (`read_request`).
+- `Verdict::encode` writes a verdict straight into the connection's batch
+  (`Put`, `Count`, `put_*` in `proto.rs`), with no copy of its values. The
+  bytes are the same as before.
+- `Io::halves`: plain unix and TCP sockets are split without the lock of
+  `tokio::io::split`, so that reads and writes do not wait for each other.
+
 Refresh:
 
 ```sh

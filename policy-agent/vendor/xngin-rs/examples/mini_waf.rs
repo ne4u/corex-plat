@@ -117,7 +117,7 @@ impl AgentHandler for MiniWaf {
         let mut v =
             Verdict::deny(403, &format!("waf-early: {}", hits.join(",")));
         v.score = Some(score);
-        v.vars.push(("waf_rules".into(), hits.join(",")));
+        v.vars.push(("waf_rules".into(), hits.join(",").into()));
         Some(v)
     }
 
@@ -152,7 +152,7 @@ impl AgentHandler for MiniWaf {
 
         v.score = Some(score);
         if !hits.is_empty() {
-            v.vars.push(("waf_rules".into(), hits.join(",")));
+            v.vars.push(("waf_rules".into(), hits.join(",").into()));
         }
         v
     }
