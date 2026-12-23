@@ -3,7 +3,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -14,19 +14,12 @@ struct Agent {
 }
 
 impl Agent {
-    /// `written` replaces the bundle as soon as the agent has read the first
-    /// one: it logs that before it compiles the rules.
-    fn start(name: &str, first: Option<&str>, written: Option<&str>) -> Self {
+    fn spawn(name: &str, make_bundle: impl FnOnce(&Path)) -> Self {
         let dir = std::env::temp_dir().join(format!("cxpa-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let (bundle, next) = (dir.join("bundle.json"), dir.join("next"));
-        if let Some(text) = first {
-            std::fs::write(&bundle, text).unwrap();
-        }
-        if let Some(text) = written {
-            std::fs::write(&next, text).unwrap();
-        }
-        let mut child = Command::new(env!("CARGO_BIN_EXE_policy-agent"))
+        let bundle = dir.join("bundle.json");
+        make_bundle(&bundle);
+        let child = Command::new(env!("CARGO_BIN_EXE_policy-agent"))
             .arg("--listen")
             .arg(format!("unix:{}", dir.join("agent").display()))
             .arg("--config")
@@ -40,14 +33,35 @@ impl Agent {
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
-        let mut log = BufReader::new(child.stdout.take().unwrap()).lines();
+        Self { dir, child }
+    }
+
+    /// `written` replaces the bundle as soon as the agent has read the first
+    /// one: it logs that before it compiles the rules.
+    fn start(name: &str, first: Option<&str>, written: Option<&str>) -> Self {
+        let mut agent = Self::spawn(name, |bundle| {
+            if let Some(text) = first {
+                std::fs::write(bundle, text).unwrap();
+            }
+        });
+        let next = agent.dir.join("next");
+        if let Some(text) = written {
+            std::fs::write(&next, text).unwrap();
+        }
+        let mut log = BufReader::new(agent.child.stdout.take().unwrap()).lines();
         log.find(|line| line.as_ref().unwrap().contains("bundle"));
         if written.is_some() {
-            std::fs::rename(&next, &bundle).unwrap();
+            std::fs::rename(&next, agent.dir.join("bundle.json")).unwrap();
         }
         // Keep reading, or the agent blocks when the pipe is full.
         std::thread::spawn(move || log.for_each(drop));
-        Self { dir, child }
+        agent
+    }
+
+    fn hup(&self) {
+        let pid = self.child.id().to_string();
+        let sent = Command::new("kill").args(["-HUP", &pid]).status().unwrap();
+        assert!(sent.success());
     }
 
     /// `bundle_version` and `reloads` of `/debug/stats`. `None` while the agent
@@ -100,12 +114,32 @@ fn a_bundle_created_during_startup_is_loaded() {
 }
 
 #[test]
+fn a_sighup_during_startup_does_not_stop_the_agent() {
+    // The agent waits at the pipe until the bundle is written into it.
+    let agent = Agent::spawn("hup", |bundle| {
+        let made = Command::new("mkfifo").arg(bundle).status().unwrap();
+        assert!(made.success());
+    });
+    let (bundle, next) = (agent.dir.join("bundle.json"), agent.dir.join("next"));
+    let mut pipe = std::fs::File::options().write(true).open(&bundle).unwrap();
+    std::fs::write(&next, V2).unwrap();
+    std::fs::rename(&next, &bundle).unwrap();
+    agent.hup();
+    sleep(Duration::from_millis(200));
+    let _ = pipe.write_all(V1.as_bytes()); // fails if the agent is gone
+    drop(pipe);
+    let reloads = agent.wait_for_version(2);
+    assert_eq!(
+        (&reloads["reloads"], &reloads["errors"]),
+        (&1.into(), &0.into())
+    );
+}
+
+#[test]
 fn an_unchanged_bundle_is_not_compiled_again() {
     let agent = Agent::start("same", Some(V1), None);
     agent.wait_for_version(1);
-    let pid = agent.child.id().to_string();
-    let hup = Command::new("kill").args(["-HUP", &pid]).status().unwrap();
-    assert!(hup.success());
+    agent.hup();
     sleep(Duration::from_millis(2500)); // one round of the watcher
     let reloads = agent.wait_for_version(1);
     assert_eq!(

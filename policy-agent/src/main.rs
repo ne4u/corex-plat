@@ -76,6 +76,17 @@ async fn main() -> anyhow::Result<()> {
         i += 1;
     }
 
+    // From here on, a signal waits for its task below. Without a handler it
+    // would stop the agent, and an Apply can send one at any time.
+    #[cfg(unix)]
+    let (mut hangup, mut reopen) = {
+        use tokio::signal::unix::{signal, SignalKind};
+        (
+            signal(SignalKind::hangup())?,
+            signal(SignalKind::user_defined1())?,
+        )
+    };
+
     // An absent bundle is not fatal at bootstrap — the control plane may
     // not have applied yet (same as coraza-spoa-init today). Start empty
     // and SIGHUP in the first real bundle.
@@ -131,10 +142,7 @@ async fn main() -> anyhow::Result<()> {
         let agent = Arc::clone(&agent);
         let path = PathBuf::from(&config_path);
         tokio::spawn(async move {
-            let mut sig =
-                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
-                    .expect("signal handler");
-            while sig.recv().await.is_some() {
+            while hangup.recv().await.is_some() {
                 let a = Arc::clone(&agent);
                 let p = path.clone();
                 let res = tokio::task::spawn_blocking(move || a.reload_from_path(&p)).await;
@@ -162,11 +170,7 @@ async fn main() -> anyhow::Result<()> {
     {
         let agent = Arc::clone(&agent);
         tokio::spawn(async move {
-            let mut sig = tokio::signal::unix::signal(
-                tokio::signal::unix::SignalKind::user_defined1(),
-            )
-            .expect("SIGUSR1 handler");
-            while sig.recv().await.is_some() {
+            while reopen.recv().await.is_some() {
                 agent.reopen_events();
                 info!("reopened policy-agent event log (SIGUSR1)");
             }
