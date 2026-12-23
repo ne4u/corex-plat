@@ -91,6 +91,10 @@ def test_crud_round_trip(client, db):
         {"rule_type": "enumeration", "max_denied": 5, "denied_statuses": [302]},
         {"rule_type": "enumeration", "max_denied": 5, "denied_location": "error.php"},
         {"rule_type": "enumeration", "max_denied": 5, "denied_texts": ["x" * 257]},
+        {"rule_type": "unseen"},
+        {"rule_type": "unseen", "login_ids": [1], "object_refs": []},
+        {"rule_type": "unseen", "login_ids": [1], "object_refs": [{"source": "cookie", "name": "id"}]},
+        {"rule_type": "unseen", "login_ids": [1], "window_seconds": 90000},
     ],
 )
 def test_bad_rules_are_refused(client, over):
@@ -480,6 +484,23 @@ def test_enumeration_needs_to_know_the_user(client, db):
     assert warnings() == [{"code": "login_not_seen", "items": ["shop"]}]
 
 
+def test_unseen_rules(client, db):
+    login = make_login(db, username_field=None)
+    over = {"rule_type": "unseen", "login_ids": [login.id], "max_objects": 5, "ignore_case": True}
+    r = client.post(URL, json=body(**over, action="block", ban_seconds=600))
+    assert r.status_code == 200, r.text
+    rule = r.json()
+    assert (rule["claim"], rule["ignore_case"], rule["max_objects"]) == (None, False, 0)
+    assert rule["window_seconds"] == 86400
+    assert rule["warnings"] == [{"code": "login_not_seen", "items": ["shop"]}]
+    r = client.put(f"{URL}/{rule['id']}", json=body(**over, window_seconds=7200))
+    assert r.json()["window_seconds"] == 7200
+    [sent] = json.loads(generate_bundle(db))["business_logic"]["rules"]
+    assert (sent["rule_type"], sent["login_ids"], sent["window_seconds"]) == ("unseen", [login.id], 7200)
+    r = client.put(f"{URL}/{rule['id']}", json=body(claim="sub", window_seconds=7200))
+    assert (r.json()["window_seconds"], r.json()["login_ids"]) == (3600, [])
+
+
 def test_the_key_for_names_is_derived_and_masked(db):
     from app.core.config import get_settings
     from app.services.policy_agent import redact_bundle_text
@@ -525,6 +546,11 @@ def test_listener_shows_the_agent_logins_and_steps(db):
     rule.max_denied = 5
     assert shown() == (False, True)
     rule.backend_ids = [other.id]
+    assert shown() == (False, False)
+    # Links to a page may be on another backend than the page.
+    rule = make_rule(db, name="shown", rule_type="unseen", claim=None, object_refs=refs, backend_ids=[other.id])
+    assert shown() == (True, True)
+    rule.listener_ids = [listener.id + 1000]
     assert shown() == (False, False)
 
 

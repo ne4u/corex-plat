@@ -5097,6 +5097,7 @@
       "claim_match": "ID must match a JWT claim",
       "login_match": "ID must match the login username",
       "enumeration": "Limited number of IDs per user",
+      "unseen": "ID must have been shown to the user",
       "sequence": "Steps must come first"
     },
     "units": {
@@ -5145,6 +5146,14 @@
       "objectsHint": "Every different ID in the request counts once. A request without any of them is not counted.",
       "rolloutHint": "Keep the rule on Log for at least a week, set the limits above what your users normally need, then switch to Block."
     },
+    "shown": {
+      "window": "Remember a shown ID for",
+      "windowHint": "Counted from the last page that showed the ID, or the last request for it. Use at least the time that your users leave a page open.",
+      "summary": "shown by a page in the last {{time}}",
+      "objectsHint": "coreX learns the IDs from links and forms to this path in the HTML pages that a user gets, and from redirects. It does not see links that scripts put together. IDs that users type in, bookmark or open from an email count as never shown.",
+      "loginsHint": "Any of the selected logins counts. Requests without a login are not checked.",
+      "rolloutHint": "Users who are already signed in when you apply the configuration are checked from their next login, or once the time above has passed. Keep the rule on Log for at least a week, look for hits from normal use, then switch to Block."
+    },
     "logins": {
       "title": "Logins",
       "description": "Your app's own login forms. coreX watches them to learn which user a session cookie belongs to, so rules and rate limits can follow users in apps without tokens.",
@@ -5189,7 +5198,8 @@
       "step_missing": "Step missing or too long ago",
       "too_many_objects": "Too many different IDs",
       "too_many_denied": "Too many refused IDs",
-      "unavailable": "Login or step could not be looked up",
+      "unseen_object": "Never shown to this user",
+      "unavailable": "Valkey did not answer",
       "banned": "User is banned"
     },
     "warnings": {
@@ -5249,7 +5259,7 @@
       "noLogins": "Add a login first, under Logins on this page.",
       "missingLogin": "When the user is not logged in",
       "unavailable": "When Valkey does not answer",
-      "unavailableHint": "Applies only to logins and steps that this coreX node has not seen itself.",
+      "unavailableHint": "Applies only to what this coreX node has not seen itself.",
       "unavailableAllow": "Let the request through",
       "ban": "Ban the user for",
       "banHint": "Optional. Keeps the user away from everything that the rule's listeners and backends serve.",

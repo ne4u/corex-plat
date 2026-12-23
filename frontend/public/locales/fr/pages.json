@@ -2556,6 +2556,7 @@
       "claim_match": "L'identifiant doit correspondre à un claim du JWT",
       "login_match": "L'identifiant doit correspondre à l'utilisateur connecté",
       "enumeration": "Nombre limité d'identifiants par utilisateur",
+      "unseen": "L'identifiant doit avoir été montré à l'utilisateur",
       "sequence": "Des étapes doivent précéder"
     },
     "units": {
@@ -2604,6 +2605,14 @@
       "objectsHint": "Chaque identifiant différent de la requête compte une fois. Une requête qui n'en contient aucun n'est pas comptée.",
       "rolloutHint": "Laissez la règle sur Journaliser pendant au moins une semaine, fixez les limites au-dessus des besoins habituels de vos utilisateurs, puis passez à Bloquer."
     },
+    "shown": {
+      "window": "Mémoriser un identifiant montré pendant",
+      "windowHint": "Compté à partir de la dernière page qui a montré l'identifiant ou de la dernière requête qui l'a demandé. Choisissez au moins la durée pendant laquelle vos utilisateurs laissent une page ouverte.",
+      "summary": "montré par une page au cours des dernières {{time}}",
+      "objectsHint": "coreX apprend les identifiants dans les liens et formulaires vers ce chemin des pages HTML que reçoit un utilisateur, et dans les redirections. Il ne voit pas les liens composés par des scripts. Les identifiants saisis à la main, enregistrés en favori ou ouverts depuis un e-mail comptent comme jamais montrés.",
+      "loginsHint": "N'importe laquelle des connexions sélectionnées compte. Les requêtes sans connexion ne sont pas vérifiées.",
+      "rolloutHint": "Les utilisateurs déjà connectés quand vous appliquez la configuration sont vérifiés à partir de leur prochaine connexion, ou une fois la durée ci-dessus écoulée. Laissez la règle sur Journaliser pendant au moins une semaine, cherchez les résultats dus à un usage normal, puis passez à Bloquer."
+    },
     "logins": {
       "title": "Connexions",
       "description": "Les formulaires de connexion de votre application. coreX les observe pour savoir à quel utilisateur appartient un cookie de session ; les règles et les limites de débit peuvent ainsi suivre les utilisateurs dans les applications sans jeton.",
@@ -2648,7 +2657,8 @@
       "step_missing": "Étape manquante ou trop ancienne",
       "too_many_objects": "Trop d'identifiants différents",
       "too_many_denied": "Trop d'identifiants refusés",
-      "unavailable": "Impossible de vérifier la connexion ou l'étape",
+      "unseen_object": "Jamais montré à cet utilisateur",
+      "unavailable": "Valkey n'a pas répondu",
       "banned": "Utilisateur banni"
     },
     "warnings": {
@@ -2708,7 +2718,7 @@
       "noLogins": "Ajoutez d'abord une connexion dans la section Connexions de cette page.",
       "missingLogin": "Lorsque l'utilisateur n'est pas connecté",
       "unavailable": "Lorsque Valkey ne répond pas",
-      "unavailableHint": "S'applique uniquement aux connexions et aux étapes que ce nœud coreX n'a pas vues lui-même.",
+      "unavailableHint": "S'applique uniquement à ce que ce nœud coreX n'a pas vu lui-même.",
       "unavailableAllow": "Laisser passer la requête",
       "ban": "Bannir l'utilisateur pendant",
       "banHint": "Facultatif. Interdit à l'utilisateur tout ce que servent les listeners et backends de la règle.",

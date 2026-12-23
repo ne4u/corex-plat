@@ -14,9 +14,13 @@ use xngin_rs::Request;
 use crate::config::LogicParamCfg;
 use crate::modules::armor::effective_methods;
 use crate::modules::armor::pathutil::{loose_path_segments, path_segments};
+use crate::modules::page::unescape;
 use crate::modules::params::{self, Form, Pairs, ParamName};
+use crate::modules::rules::url_decode;
 
 const USERNAME_MAX: usize = 256;
+/// Bytes of a request's links that are kept until its response.
+const LINKS_MAX: usize = 8 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Source {
@@ -71,6 +75,16 @@ impl Param {
             name: ParamName::new(&cfg.name),
             value: cfg.value.clone(),
         })
+    }
+
+    /// The values a request sends when the user follows a link or form.
+    pub fn sent<'a>(&'a self, to: &'a Target, captures: &'a Pairs) -> impl Iterator<Item = &'a str> {
+        let pairs: &[(String, String)] = match self.source {
+            Source::Path => captures,
+            Source::Cookie => &[],
+            _ => &to.fields,
+        };
+        pairs.iter().filter(|(k, _)| self.name.matches(k)).map(|(_, v)| v.as_str())
     }
 }
 
@@ -158,6 +172,16 @@ impl Template {
             }
         }
         (self.rest || segs.next().is_none()).then_some(out)
+    }
+
+    /// The last fixed part, which a link to here has to contain; empty when
+    /// there is none.
+    fn landmark(&self) -> &str {
+        let fixed = |s: &'_ Seg| matches!(s, Seg::Lit(_));
+        match self.segs.iter().rfind(|s| fixed(s)) {
+            Some(Seg::Lit(l)) => l,
+            _ => "",
+        }
     }
 
     pub fn has_param(&self, name: &str) -> bool {
@@ -248,6 +272,43 @@ impl<'r> View<'r> {
         }
     }
 
+    /// Links in the request to a page with one of these names. The response
+    /// may repeat them: a link back, or where to go after the login. None
+    /// when the request cannot be read in full.
+    pub fn links(&self, landmarks: &[&str]) -> Option<Vec<String>> {
+        let form = self.form.get_or_init(|| params::form(self.req));
+        if form.partial || self.req.headers_truncated {
+            return None;
+        }
+        let query = self.query.get_or_init(|| params::query(self.req));
+        let cookies = self.cookies.get_or_init(|| params::cookies(self.req));
+        let fields = query.iter().chain(&form.fields).chain(cookies).map(|(_, v)| v.as_str());
+        let referers = self.req.headers.get("referer").into_iter().flatten().map(String::as_str);
+        let mut links: Vec<String> = Vec::new();
+        let mut size = 0;
+        for value in fields.chain(referers) {
+            // Escaped once more for every page it has been passed through, or
+            // with what HTML has for it.
+            let mut value = value.to_string();
+            for _ in 0..3 {
+                let plain = url_decode(&unescape(value.as_bytes()));
+                if plain == value {
+                    break;
+                }
+                value = plain;
+            }
+            let value = value.to_lowercase();
+            if value.contains(['/', '?', '=', '&']) && landmarks.iter().any(|l| value.contains(l)) {
+                size += value.len();
+                if size > LINKS_MAX {
+                    return None;
+                }
+                links.push(value);
+            }
+        }
+        Some(links)
+    }
+
     /// The name typed into a login form, if there is no doubt about it. Which
     /// of two values the application used cannot be told from outside, and
     /// the wrong one would hand the caller someone else's identity.
@@ -319,6 +380,18 @@ impl Endpoint {
             }
         }
         Some(captures)
+    }
+
+    /// The path parameters when a link or form leads here. Nobody follows it
+    /// yet, so only what it says can rule it out: not a cookie, and not the
+    /// method, since the same record is shown to be opened and to be saved.
+    pub fn leads(&self, to: &Target) -> Option<Pairs> {
+        let holds = |c: &Param| c.source == Source::Cookie || to.has(&c.name, &c.value) == Some(true);
+        self.conditions.iter().all(holds).then(|| self.path.capture(&to.path)).flatten()
+    }
+
+    pub fn landmark(&self) -> &str {
+        self.path.landmark()
     }
 
     /// Whether the request is this endpoint however it is read.
@@ -404,24 +477,25 @@ impl Destination {
     }
 }
 
-/// Where a response redirects to.
-struct Target {
-    path: Vec<String>,
-    query: Pairs,
+/// Where a redirect or a link leads.
+pub(crate) struct Target {
+    pub path: Vec<String>,
+    /// The query and, for a form, its fields.
+    pub fields: Pairs,
 }
 
 impl Target {
     /// `uri` is the request's target, `location` the response header.
-    fn of(uri: &str, location: &str) -> Option<Self> {
+    pub fn of(uri: &str, location: &str) -> Option<Self> {
         let target = resolve(uri, location.trim());
         let path = path_segments(&target).ok()?;
         let query = target.split('#').next().unwrap_or("").split_once('?').map_or("", |(_, q)| q);
-        Some(Self { path, query: params::pairs(query) })
+        Some(Self { path, fields: params::pairs(query) })
     }
 
     /// Whether a parameter has this value; None when it is not there.
     fn has(&self, name: &ParamName, value: &str) -> Option<bool> {
-        let mut found = self.query.iter().filter(|(k, _)| name.matches(k)).peekable();
+        let mut found = self.fields.iter().filter(|(k, _)| name.matches(k)).peekable();
         found.peek()?;
         Some(found.any(|(_, v)| v.eq_ignore_ascii_case(value)))
     }
@@ -472,7 +546,7 @@ impl Refusal {
 
 /// Path and query of a `Location`, which may be absolute, relative or only
 /// a query string.
-fn resolve(uri: &str, location: &str) -> String {
+pub(crate) fn resolve(uri: &str, location: &str) -> String {
     let base = uri.split(['?', '#']).next().unwrap_or("/");
     let scheme = location.find("://").filter(|i| {
         *i > 0 && location[..*i].bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'-' | b'.'))

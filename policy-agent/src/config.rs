@@ -171,8 +171,8 @@ pub struct LogicRuleCfg {
     pub id: i64,
     pub name: String,
     pub enabled: bool,
-    /// `claim_match`, `login_match`, `sequence` or `enumeration`; the agent
-    /// skips types it does not know.
+    /// `claim_match`, `login_match`, `sequence`, `enumeration` or `unseen`;
+    /// the agent skips types it does not know.
     pub rule_type: String,
     /// Empty: every listener.
     pub listener_ids: Vec<i64>,
@@ -201,7 +201,8 @@ pub struct LogicRuleCfg {
     /// `sequence`: what has to happen before this endpoint, in order.
     pub steps: Vec<LogicStepCfg>,
     /// `enumeration`: how many different objects a user may ask for in this
-    /// time, and how many the application may refuse them; 0 off.
+    /// time, and how many the application may refuse them; 0 off. `unseen`:
+    /// how long a user may ask for an object after a page has shown it.
     pub window_seconds: u64,
     pub max_objects: usize,
     pub max_denied: usize,

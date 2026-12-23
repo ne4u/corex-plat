@@ -4,23 +4,27 @@ Business-logic rules stop a signed-in user from opening someone else's
 records by changing an ID, for example `/invoice.php?user=1002` sent by user
 1001. This is broken object-level authorization (BOLA, also called IDOR). A
 WAF signature cannot see it, because the request itself is well formed. The
-rules also stop users who collect records in bulk or try out IDs.
+rules also stop users who collect records in bulk, try out IDs or open records
+that the app never offered them.
 
 Rules live under **Business Logic** and work on every HTTP listener, for JSON
 APIs and for classic web apps served over FastCGI/PHP. They do not need API
-Armor schemas or discovery. There are four types:
+Armor schemas or discovery. There are five types:
 
 | Type | The request passes when | coreX knows the user from |
 | --- | --- | --- |
 | ID must match a JWT claim | the ID equals a claim | a verified JWT |
 | ID must match the login username | the ID equals the name typed at login | the app's login form and session cookie |
 | Limited number of IDs per user | the user has asked for no more different IDs than allowed, and has not been refused too many | either of these |
+| ID must have been shown to the user | a page of the app has shown this user the ID, in a link, a form or a redirect | the app's login form and session cookie |
 | Steps must come first | the listed steps were done before, in order and in time | either of these, or the client IP address |
 
 The first two need an ID that belongs to a user, such as a username or a
 customer number that is also in the token. Often a record only has a number of
 its own, for example `/order.php?id=5012`, and coreX cannot know whose it is.
-Limit the number of IDs per user for those.
+Two types work without an owner. Limiting the number of IDs per user stops scans,
+in any kind of app. Requiring that the ID was shown to the user notices the first
+changed number, in apps that build their HTML pages on the server.
 
 ## Before you start
 
@@ -76,7 +80,7 @@ count as not logged in until they use it.
 coreX learns about a login from the response, so it must be able to see one.
 Not visible are responses to `HEAD`, responses with status 204 or 304, streamed
 responses, and responses that declare a length over 1 MB. The same applies to
-request steps and to refusals.
+request steps, to refusals and to pages that show IDs.
 
 ## Writing a rule
 
@@ -95,7 +99,7 @@ request steps and to refusals.
 | Exempt requests | A security-rule expression, such as `auth.claim["role"] = "support"`. Response, `risk.*`, `bola.*` and `sequence.*` fields are not available. |
 | Action | Log, Challenge (CAPTCHA) or Block. Only Block protects the record: see below. |
 | When Valkey does not answer | See [When Valkey is down](#when-valkey-is-down). |
-| Ban the user for | Optional, for blocking rules that check IDs. A user who asked for someone else's record, or for too many, is kept away from everything the rule's listeners and backends serve, in every session, until the time is up. |
+| Ban the user for | Optional, for blocking rules that check IDs. A user who asked for someone else's record, for too many or for one never shown is kept away from everything the rule's listeners and backends serve, in every session, until the time is up. |
 
 Challenge does not stop a user who changes an ID. It proves that a person is
 there, not that the record is theirs, and anyone who has already solved a
@@ -149,6 +153,53 @@ the limit or add an exemption.
 Support staff may open hundreds of records a day. Give them a higher limit in a
 rule of their own, and exempt them from the general one.
 
+### IDs that were shown to the user
+
+Classic web apps put the IDs a user may open into their pages: a list of orders
+links to `/order.php?id=5012`, a form has the ID in a hidden field. A rule of type
+**ID must have been shown to the user** remembers them for each user and reports a
+request for any other ID at its path.
+
+coreX learns an ID when the app sends the user one of these, with the path of the
+rule, all fields listed under **Only when** and the ID field:
+
+- a link in an HTML page. That includes the addresses of frames and images, URLs
+  in `onclick` and `data-` attributes, and `<meta http-equiv="refresh">`;
+- a form, with its hidden fields, options and buttons;
+- a redirect, for example to an order that was just created.
+
+| Field | Meaning |
+| --- | --- |
+| Logins | Requests without a login are not checked, so make sure that the app itself requires sign-in there. |
+| Remember a shown ID for | One minute to one day; one day by default. Counted from the last page that showed the ID, or the last request for it. coreX may remember an ID up to three times as long. |
+
+Some legitimate requests break such a rule:
+
+- IDs that a user types in, has bookmarked, or opens from an email.
+- Links that scripts put together, for example from JSON that the page loads. Do
+  not use this type for single-page apps.
+- Pages over 1 MB. coreX does not read those.
+
+An ID counts as shown wherever it comes from, so mind these ways around the rule:
+
+- A page that accepts any ID and links to the same record elsewhere passes the ID
+  on. If `/customer.php?id=7` links to `/invoice.php?id=7`, protect both.
+- Text that users write for each other may contain links, for example comments.
+  Whoever reads a comment has been shown the links in it, and that includes its
+  author.
+
+A link that the request itself brought along does not count, even if the page
+repeats it. Otherwise `/login.php?next=/invoice.php?id=1002` would be enough to get
+to invoice 1002. This also means that a user who follows such a link from an email
+and then logs in breaks the rule.
+
+coreX did not see the pages that were open when the rule was applied. Users who
+were signed in at that time are checked from their next login, or once the time in
+**Remember a shown ID for** has passed. **To test a new rule, log in again first.**
+The same happens after a change to the path, the conditions, the IDs, the logins or
+the listeners of the rule, after a change of `SECRET_KEY`, and if Valkey loses its
+data.
+
 ### Steps
 
 A rule of type **Steps must come first** protects its path until one to five
@@ -187,6 +238,11 @@ The same app, for orders that only have a number:
   check: query field `id`, users recognized by login, 100 different IDs and 20
   refused ones in one hour, text on a refusal page `Access denied`.
 
+The same app, for invoices that users open from a list:
+
+- Rule of type "ID must have been shown to the user", path `/invoice.php`, ID to
+  check: query, form or cookie field `id`.
+
 Customer data only within 15 minutes of a login and a one-time code:
 
 - Rule of type "Steps must come first", path `/customers/*`, step 1: login,
@@ -223,6 +279,9 @@ Otherwise, everyone who is already signed in is blocked.
 
 For limits, watch **Recent hits** for at least a week, including busy days such
 as the end of a month, and set the limits above what your users normally need.
+For IDs that must have been shown, look for hits from normal use, such as links in
+emails. If they are too common to block, leave the rule on Log and add
+`bola.flagged` to the risk score.
 
 In log mode, identical hits (same rule, user and ID) within a minute are
 stored once; **+N similar** shows how many were left out before that entry.
@@ -249,13 +308,14 @@ Requests without a login are counted by source IP.
 
 ## What is stored
 
-Logins, steps and counts are kept in Valkey, where all policy agents share them.
-Every entry expires. Session cookies are stored only as hashes, and usernames are
-encrypted with a key that is derived from the cookie. Hashes of usernames,
-addresses and record IDs use a key that comes from the `SECRET_KEY` of coreX and
-is not in Valkey, so a copy of Valkey cannot be searched for known names either.
-Changing `SECRET_KEY` ends bans and starts per-user counts over. Events in coreX
-do show the username, for example `login:alice`, and the requested ID.
+Logins, steps, counts and shown IDs are kept in Valkey, where all policy agents
+share them. Every entry expires. Session cookies are stored only as hashes, and
+usernames are encrypted with a key that is derived from the cookie. Hashes of
+usernames, addresses and record IDs use a key that comes from the `SECRET_KEY` of
+coreX and is not in Valkey, so a copy of Valkey cannot be searched for known names
+either.
+Changing `SECRET_KEY` ends bans and starts per-user counts and lists of shown IDs
+over. Events in coreX do show the username, for example `login:alice`, and the requested ID.
 
 At most 200 logins per user are kept, the newest ones.
 
@@ -265,13 +325,16 @@ and 100 MB for 100. Sets of more than 512 IDs take far more room, about 4 GB for
 100,000 users with 1,000 IDs each, so keep the limit at 500 or below if you have
 many users. No more than one ID over the limit is stored.
 
+IDs that were shown to a user take about the same room per ID, in one or two sets
+per user and rule. At most 10,000 are kept in each set, which takes about 0.4 MB.
+
 ### When Valkey is down
 
 Each agent also remembers the logins, steps and IDs it has seen itself, and adds
-them to Valkey when it is back. A login or step that it has not seen itself
-cannot be looked up. **When Valkey does not answer** then decides: let the
-request through (the default) or treat it as a violation. A request waits at
-most about 10 ms for Valkey.
+them to Valkey when it is back. It cannot look up a login, a step or a shown ID
+that only another agent has seen. **When Valkey does not answer** then decides:
+let the request through (the default) or treat it as a violation. A request waits
+at most about 10 ms for Valkey.
 
 Limits keep working, but each agent counts only what it sees itself. IDs counted
 in the meantime are added to the shared count with the user's next requests to
@@ -304,15 +367,17 @@ backends, those that route to one of them) read request bodies before passing
 them on, as they already do for API Armor and the WAF. On those
 listeners the proxy answers `413` to any body over 1 MB, on every path. If an
 app takes larger uploads, serve them from a listener without these features.
-A login with a username field has the same effect on its listeners.
+A login with a username field and a rule for IDs that were shown have the same
+effect on their listeners.
 
-Listeners in scope of a login, of a rule with request steps or of a limit on
-refused IDs hold each response until the agent has seen it, as they already do
-for the WAF. The login or refusal is therefore on record before the client can
-send its next request. Two side effects matter for downloads: a `Range` request
-gets the whole file, so interrupted downloads and video seeking start over, and
-the response starts a little later. Responses that declare more than 1 MB start
-without delay. Streamed responses, such as server-sent events, are not affected.
+Listeners in scope of a login, of a rule with request steps, of a limit on refused
+IDs or of a rule for IDs that were shown hold each response until the agent has
+seen it, as they already do for the WAF. The login, refusal or shown ID is
+therefore on record before the client can send its next request. Two side effects
+matter for downloads: a `Range` request gets the whole file, so interrupted
+downloads and video seeking start over, and the response starts a little later.
+Responses that declare more than 1 MB start without delay. Streamed responses,
+such as server-sent events, are not affected.
 
 ## API
 

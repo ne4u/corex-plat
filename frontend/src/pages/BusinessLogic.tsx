@@ -15,7 +15,7 @@ import StepsEditor from '../components/businessLogic/StepsEditor'
 import { Badge, IconButton } from '../components/ui'
 
 type Action = 'log' | 'challenge' | 'block'
-type RuleType = 'claim_match' | 'login_match' | 'enumeration' | 'sequence'
+type RuleType = 'claim_match' | 'login_match' | 'enumeration' | 'unseen' | 'sequence'
 
 interface LogicRule {
   id: number
@@ -68,7 +68,7 @@ interface LogicEvent {
   repeats: number
 }
 
-const RULE_TYPES: RuleType[] = ['claim_match', 'login_match', 'enumeration', 'sequence']
+const RULE_TYPES: RuleType[] = ['claim_match', 'login_match', 'enumeration', 'unseen', 'sequence']
 const OBJECT_SOURCES: Source[] = ['param', 'query', 'form', 'path', 'cookie']
 const COMMON_CLAIMS = ['sub', 'user_id', 'uid', 'preferred_username', 'email', 'tenant_id', 'org_id']
 const ACTIONS: Action[] = ['log', 'challenge', 'block']
@@ -97,6 +97,8 @@ const emptyForm = () => ({
   login_ids: [] as number[],
   steps: [toStepForm({ kind: 'login' })],
   ...NEW_LIMITS,
+  /** How long a shown ID is remembered: the window of an `unseen` rule. */
+  shown_seconds: 86400,
   missing_claim: 'violation' as LogicRule['missing_claim'],
   on_unavailable: 'allow' as LogicRule['on_unavailable'],
   ignore_case: false,
@@ -133,6 +135,7 @@ const toForm = (r: LogicRule): Form => ({
   login_ids: r.login_ids || [],
   steps: r.steps?.length ? r.steps.map(toStepForm) : emptyForm().steps,
   ...toLimits(r),
+  shown_seconds: r.rule_type === 'unseen' ? r.window_seconds : emptyForm().shown_seconds,
   missing_claim: r.missing_claim,
   on_unavailable: r.on_unavailable,
   ignore_case: r.ignore_case,
@@ -147,6 +150,7 @@ const toForm = (r: LogicRule): Form => ({
 
 const usesLogin = (f: Pick<Form, 'rule_type' | 'steps' | 'count_by'>) =>
   f.rule_type === 'login_match'
+  || f.rule_type === 'unseen'
   || (f.rule_type === 'sequence' && f.steps[0]?.kind === 'login')
   || (f.rule_type === 'enumeration' && f.count_by === 'login')
 const usesToken = (f: Form) =>
@@ -158,13 +162,17 @@ const comparesIds = (f: Form) => f.rule_type === 'claim_match' || f.rule_type ==
 /** Whether the rule asks about something that happened before the request. */
 const usesHistory = (f: Form) => usesLogin(f) || (f.rule_type === 'sequence' && f.steps.some((s) => s.kind === 'request'))
 
+/** Where the texts are that differ by type. */
+const hints = (f: Form) => (f.rule_type === 'enumeration' ? 'limits' : f.rule_type === 'unseen' ? 'shown' : 'form')
+
 /** Fields the form hides for the chosen type may be half filled in, so they
  *  are left out. */
 const toPayload = (form: Form) => {
-  const { count_by, window_seconds, max_objects, max_denied, denied_statuses, denied_location, denied_texts, ...f } = form
+  const { count_by, window_seconds, max_objects, max_denied, denied_statuses, denied_location, denied_texts, shown_seconds, ...f } = form
   return {
     ...f,
     ...(f.rule_type === 'enumeration' && { window_seconds, max_objects, max_denied }),
+    ...(f.rule_type === 'unseen' && { window_seconds: shown_seconds }),
     ...(f.rule_type === 'enumeration' && max_denied > 0 && {
       denied_statuses: parseStatuses(denied_statuses),
       denied_location: denied_location.trim() || null,
@@ -217,6 +225,13 @@ export default function BusinessLogic() {
   }, [])
 
   const set = <K extends keyof Form>(key: K, value: Form[K]) => setForm((f) => (f ? { ...f, [key]: value } : f))
+
+  /** No page shows what a cookie holds. */
+  const setType = (rule_type: RuleType) => setForm((f) => (f ? {
+    ...f,
+    rule_type,
+    object_refs: f.object_refs.map((r) => (rule_type === 'unseen' && r.source === 'cookie' ? { ...r, source: 'param' } : r)),
+  } : f))
 
   const open = (rule: LogicRule | null) => {
     setEditing(rule)
@@ -314,6 +329,11 @@ export default function BusinessLogic() {
                         {t(`pages:businessLogic.limits.${what}`, { limit, time: formatSeconds(r.window_seconds, i18n.language) })}
                       </div>
                     ))}
+                    {r.rule_type === 'unseen' && (
+                      <div className="text-muted-foreground">
+                        {t('pages:businessLogic.shown.summary', { time: formatSeconds(r.window_seconds, i18n.language) })}
+                      </div>
+                    )}
                     {(r.steps || []).map((s, i) => (
                       <div key={i}>
                         {i + 1}. {describeStep(r, s)} <span className="text-muted-foreground">({formatSeconds(s.within_seconds, i18n.language)})</span>
@@ -430,7 +450,7 @@ export default function BusinessLogic() {
             </div>
 
             <Field label={t('pages:businessLogic.form.type')} htmlFor="bl-type">
-              <select id="bl-type" className="input" value={form.rule_type} onChange={(e) => set('rule_type', e.target.value as RuleType)}>
+              <select id="bl-type" className="input" value={form.rule_type} onChange={(e) => setType(e.target.value as RuleType)}>
                 {RULE_TYPES.map((r) => <option key={r} value={r}>{t(`pages:businessLogic.types.${r}`)}</option>)}
               </select>
             </Field>
@@ -450,7 +470,7 @@ export default function BusinessLogic() {
                 <>
                   <RefRows
                     rows={form.object_refs}
-                    sources={OBJECT_SOURCES}
+                    sources={OBJECT_SOURCES.filter((s) => s !== 'cookie' || form.rule_type !== 'unseen')}
                     blank={{ source: 'param', name: '' }}
                     label={t('pages:businessLogic.form.objects')}
                     addLabel={t('pages:businessLogic.form.addObject')}
@@ -458,7 +478,7 @@ export default function BusinessLogic() {
                     onChange={(rows) => set('object_refs', rows)}
                   />
                   <p className="text-xs text-muted-foreground mt-1">
-                    {t(`pages:businessLogic.${form.rule_type === 'enumeration' ? 'limits' : 'form'}.objectsHint`)}
+                    {t(`pages:businessLogic.${hints(form)}.objectsHint`)}
                   </p>
                 </>
               )}
@@ -475,9 +495,14 @@ export default function BusinessLogic() {
                 <Field
                   label={t('pages:businessLogic.logins.title')}
                   htmlFor="bl-logins"
-                  hint={t(`pages:businessLogic.form.${logins.length ? 'loginsHint' : 'noLogins'}`)}
+                  hint={t(`pages:businessLogic.${logins.length ? `${form.rule_type === 'unseen' ? 'shown' : 'form'}.loginsHint` : 'form.noLogins'}`)}
                 >
                   <ScopeSelect id="bl-logins" required options={logins} value={form.login_ids} onChange={(ids) => set('login_ids', ids)} />
+                </Field>
+              )}
+              {form.rule_type === 'unseen' && (
+                <Field label={t('pages:businessLogic.shown.window')} htmlFor="bl-shown" hint={t('pages:businessLogic.shown.windowHint')}>
+                  <DurationInput id="bl-shown" value={form.shown_seconds} onChange={(seconds) => set('shown_seconds', seconds)} />
                 </Field>
               )}
               {comparesIds(form) && (
@@ -546,7 +571,7 @@ export default function BusinessLogic() {
             </div>
             {(usesHistory(form) || form.rule_type === 'enumeration') && (
               <p className={`text-xs ${form.action === 'log' ? 'text-muted-foreground' : 'text-amber-400'}`}>
-                {t(`pages:businessLogic.${form.rule_type === 'enumeration' ? 'limits' : 'form'}.rolloutHint`)}
+                {t(`pages:businessLogic.${hints(form)}.rolloutHint`)}
               </p>
             )}
             <div className="grid grid-cols-2 gap-4">

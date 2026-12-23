@@ -2556,6 +2556,7 @@
       "claim_match": "O ID deve corresponder a uma claim do JWT",
       "login_match": "O ID deve corresponder ao usuário do login",
       "enumeration": "Número limitado de IDs por usuário",
+      "unseen": "O ID deve ter sido mostrado ao usuário",
       "sequence": "Etapas devem vir antes"
     },
     "units": {
@@ -2604,6 +2605,14 @@
       "objectsHint": "Cada ID diferente na requisição conta uma vez. Uma requisição sem nenhum deles não é contada.",
       "rolloutHint": "Mantenha a regra em Registrar por pelo menos uma semana, defina os limites acima do que seus usuários normalmente precisam e depois mude para Bloquear."
     },
+    "shown": {
+      "window": "Lembrar um ID mostrado por",
+      "windowHint": "Contado a partir da última página que mostrou o ID ou da última requisição que o pediu. Use pelo menos o tempo em que seus usuários deixam uma página aberta.",
+      "summary": "mostrado por uma página nos últimos {{time}}",
+      "objectsHint": "O coreX aprende os IDs nos links e formulários para este caminho nas páginas HTML que um usuário recebe, e nos redirecionamentos. Ele não vê links montados por scripts. IDs que os usuários digitam, salvam nos favoritos ou abrem de um e-mail contam como nunca mostrados.",
+      "loginsHint": "Qualquer um dos logins selecionados vale. Requisições sem login não são verificadas.",
+      "rolloutHint": "Usuários que já estão conectados quando você aplica a configuração são verificados a partir do próximo login, ou depois de passado o tempo acima. Mantenha a regra em Registrar por pelo menos uma semana, procure ocorrências do uso normal e depois mude para Bloquear."
+    },
     "logins": {
       "title": "Logins",
       "description": "Os formulários de login da sua aplicação. O coreX os observa para saber a qual usuário pertence um cookie de sessão, para que regras e limites de taxa possam acompanhar usuários em aplicações sem tokens.",
@@ -2648,7 +2657,8 @@
       "step_missing": "Etapa ausente ou antiga demais",
       "too_many_objects": "IDs diferentes demais",
       "too_many_denied": "IDs recusados demais",
-      "unavailable": "Não foi possível consultar o login ou a etapa",
+      "unseen_object": "Nunca mostrado a este usuário",
+      "unavailable": "O Valkey não respondeu",
       "banned": "Usuário banido"
     },
     "warnings": {
@@ -2708,7 +2718,7 @@
       "noLogins": "Adicione primeiro um login na seção Logins desta página.",
       "missingLogin": "Quando o usuário não está conectado",
       "unavailable": "Quando o Valkey não responde",
-      "unavailableHint": "Aplica-se apenas a logins e etapas que este nó do coreX não viu diretamente.",
+      "unavailableHint": "Aplica-se apenas ao que este nó do coreX não viu diretamente.",
       "unavailableAllow": "Deixar a requisição passar",
       "ban": "Banir o usuário por",
       "banHint": "Opcional. Mantém o usuário longe de tudo o que os listeners e backends da regra servem.",
