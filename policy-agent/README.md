@@ -180,9 +180,11 @@ the same bad bytes. `/debug/stats` `reloads` reports `errors`,
 `last_error`, `running_sha256` and `pending_bad_sha256`. Apply reads
 them before it reloads Angie: after a refusal it fails with
 `last_error` and puts the previous files back, because an agent that
-starts on a refused bundle exits or runs without rules. The agents of
-remote nodes (swarm mode) are not checked. To check a bundle offline
-(CI, before a push):
+starts on a refused bundle exits, or runs without rules if the file
+cannot be parsed. Then only its log has the reason: the debug token is
+part of the bundle, so the debug API answers 401 until one loads. The
+agents of remote nodes (swarm mode) are not checked. To check a bundle
+offline (CI, before a push):
 
 ```sh
 policy-agent --check-config policy-agent.json   # exit 0 ok, 1 unreadable, 2 invalid

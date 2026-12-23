@@ -79,21 +79,12 @@ async fn main() -> anyhow::Result<()> {
     // An absent bundle is not fatal at bootstrap — the control plane may
     // not have applied yet (same as coraza-spoa-init today). Start empty
     // and SIGHUP in the first real bundle.
-    let bundle = match PolicyBundle::load(Path::new(&config_path)) {
-        Ok(b) => {
-            info!("loaded policy bundle v{} from {config_path}", b.version);
-            b
-        }
-        Err(e) => {
-            info!("no usable bundle at {config_path} ({e}); starting empty");
-            PolicyBundle::default()
-        }
-    };
-
-    let agent = Arc::new(PolicyAgent::new(bundle, events_path.as_deref())?);
-    // Seed hash from the on-disk bytes so the first SIGHUP / watcher tick
-    // after an identical Apply write skips a second CRS compile.
-    agent.seed_bundle_hash_from_path(Path::new(&config_path));
+    // The mtime is from before it is read, so that the watcher below also
+    // sees a bundle that is written while this one compiles.
+    let mtime = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let mut last = mtime(Path::new(&config_path));
+    let agent = PolicyAgent::from_path(Path::new(&config_path), events_path.as_deref())?;
+    let agent = Arc::new(agent);
 
     // Bundle mtime watcher — remote pushes (receiver /bundle, swarm, k8s
     // configmap swaps) can't SIGHUP a container they don't share a
@@ -102,12 +93,6 @@ async fn main() -> anyhow::Result<()> {
         let agent = Arc::clone(&agent);
         let path = PathBuf::from(&config_path);
         tokio::spawn(async move {
-            let mtime = |p: &PathBuf| {
-                std::fs::metadata(p)
-                    .and_then(|m| m.modified())
-                    .ok()
-            };
-            let mut last = mtime(&path);
             let mut tick = tokio::time::interval(std::time::Duration::from_secs(2));
             loop {
                 tick.tick().await;
