@@ -32,6 +32,8 @@ const EDGE_IPS_MAX: usize = 200_000;
 pub struct BanTables {
     ips: DashMap<IpAddr, Instant>,
     ja4s: DashMap<String, Instant>,
+    /// The last of `ja4s` to end. Asked first, as mostly there is none.
+    ja4s_until: Until,
     /// TCP-SYN fingerprints (canonical JA4T strings). The agent matches them
     /// if the engine reports `ja4t` on the NOTIFY; the XDP guard drops the
     /// handshake before TLS.
@@ -90,7 +92,9 @@ impl BanTables {
     }
 
     pub fn ban_ja4(&self, fp: impl Into<String>, ttl: Duration) {
-        self.ja4s.insert(fp.into(), Instant::now() + ttl);
+        let until = Instant::now() + ttl;
+        self.ja4s_until.at_least(until);
+        self.ja4s.insert(fp.into(), until);
     }
 
     /// Record a JA4T ban. The fingerprint is canonicalised so every spelling
@@ -163,6 +167,9 @@ impl BanTables {
     }
 
     pub fn is_banned_ja4(&self, fp: &str) -> bool {
+        if !self.ja4s_until.is_ahead() {
+            return false;
+        }
         let expired = match self.ja4s.get(fp) {
             Some(d) => *d <= Instant::now(),
             None => return false,
@@ -348,6 +355,23 @@ mod tests {
         });
         let answer = finished.recv_timeout(Duration::from_secs(5));
         assert_eq!(answer.expect("hangs in the last second of a ban"), (true, None));
+    }
+
+    #[test]
+    fn a_fingerprint_is_banned_until_its_ban_ends() {
+        const JA4T: &str = "64240_2-4-8-1-3_1460_7";
+        let t = BanTables::default();
+        let banned = |t: &BanTables| (t.is_banned_ja4("a"), t.is_banned_ja4("b"), t.is_banned_ja4t(JA4T));
+        assert_eq!(banned(&t), (false, false, false));
+        t.ban_ja4("a", Duration::from_secs(60));
+        t.ban_ja4("b", Duration::from_millis(30));
+        t.ban_ja4t(JA4T, Duration::from_millis(30));
+        assert!(t.is_banned_ja4("a"));
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(banned(&t), (true, false, false), "a shorter ban ends no other");
+        t.clear_all();
+        t.ban_ja4("b", Duration::from_secs(60));
+        assert_eq!(banned(&t), (false, true, false));
     }
 
     #[test]

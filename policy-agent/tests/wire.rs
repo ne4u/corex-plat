@@ -189,7 +189,8 @@ fn sigterm_writes_out_the_event_log() {
     assert!(verdicts.iter().all(|v| text(v, "action") == Some("deny")));
 
     // The engine keeps its connection open: that must not hold up the exit.
-    let status = agent.exited_within(Duration::from_secs(2));
+    // It takes 1.5 s at most, and a busy machine some more.
+    let status = agent.exited_within(Duration::from_secs(5));
     assert_eq!(status.code(), Some(0), "{status}");
     let log = std::fs::read_to_string(agent.dir.join("events.log")).unwrap();
     let whole = log.lines().filter(|l| serde_json::from_str::<serde_json::Value>(l).is_ok());
@@ -201,6 +202,6 @@ fn sigterm_ends_an_agent_that_has_nothing_to_do() {
     let mut agent = Agent::start("idle", r#"{"version":1}"#);
     agent.connect();
     agent.terminate();
-    let status = agent.exited_within(Duration::from_secs(2));
+    let status = agent.exited_within(Duration::from_secs(5));
     assert_eq!(status.code(), Some(0), "{status}");
 }

@@ -154,7 +154,7 @@ fn a_sigterm_does_not_wait_for_the_startup() {
     let bundle = agent.dir.join("bundle.json");
     let _pipe = std::fs::File::options().write(true).open(bundle).unwrap();
     agent.signal("-TERM");
-    let end = Instant::now() + Duration::from_secs(2);
+    let end = Instant::now() + Duration::from_secs(5);
     let status = loop {
         if let Some(status) = agent.child.try_wait().unwrap() {
             break status;

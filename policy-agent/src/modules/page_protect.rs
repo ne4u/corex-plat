@@ -44,9 +44,10 @@ const DEFAULT_CXID_TTL_SECS: u64 = 120;
 /// Cap body vars written into access logs / sampler fields.
 /// Most of a report or beacon that goes into the verdict. The verdict must fit
 /// into one frame, or the SDK sends a deny 500 in its place; the rest of it
-/// takes up about 100 bytes. Not less than the 16,000 bytes that the beacon
-/// script sends (`BMAX` in `page_protect_beacon_js.py`): what is cut is no
-/// longer JSON, and the backend skips it.
+/// takes up about 100 bytes. Not less than the 16,000 characters that the
+/// beacon script sends (`BMAX` in `page_protect_beacon_js.py`), which are bytes
+/// as well: a browser gives URLs in ASCII. What is cut is no longer JSON, and
+/// the backend skips it.
 const MAX_CAPTURE_BODY_BYTES: usize = xngin_rs::proto::DEFAULT_MAX_FRAME as usize - 256;
 
 /// Trusted-IP state for one source. `deadline` is the local sliding

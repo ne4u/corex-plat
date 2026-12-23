@@ -1666,7 +1666,13 @@ impl PolicyAgent {
         // pre-detok values, same as the SPOE-vs-filter ordering in
         // the old stack.
         if v.action == "allow" {
-            if !v.body_stream && !req.body.is_empty() && rt.transforms.has_mask_rules() {
+            // Not for Page Protect: its sink gets no body, and with one more
+            // copy the verdict on a report can outgrow its frame.
+            if !v.body_stream
+                && !req.body.is_empty()
+                && rt.transforms.has_mask_rules()
+                && !rt.page_protect.matches_intercept(req)
+            {
                 v.req_body =
                     Box::pin(rt.transforms.detokenize_request(transforms::backend_id(req), &req.body)).await;
             }
@@ -4580,6 +4586,36 @@ mod tests {
             said,
             [of("banned ja4"), of("banned ja4"), of("banned ja4t"), of("banned ja4t")]
         );
+    }
+
+    #[tokio::test]
+    async fn masked_values_in_a_report_do_not_add_a_second_copy_of_it() {
+        const KEY: &str = "TEST_POLICY_AGENT_REPORT_KEY";
+        std::env::set_var(KEY, "0123456789abcdef0123456789abcdef");
+        let bundle: PolicyBundle = serde_json::from_value(json!({
+            "page_protect": {"enabled": true, "report_path": "/_csp-report"},
+            "resp_transform": {"enabled": true, "rules": [{
+                "name": "mask", "enabled": true, "transform_type": "mask",
+                "token_mode": "encrypt", "encrypt_key_env": KEY, "max_body_size": 1 << 20,
+            }]},
+        }))
+        .unwrap();
+        let agent = PolicyAgent::new(bundle, None).unwrap();
+        let key = transforms::get_aes_key(KEY).unwrap();
+        let token = transforms::aes_encrypt(&key, b"alice").unwrap();
+        // Two copies of this do not fit into a frame, and each one alone is
+        // too small to be streamed.
+        let mut req = http_request();
+        req.body = format!("{} ENC_{token}", "x".repeat(8_160)).into_bytes();
+        let v = agent.handle(&req).await;
+        assert!(v.req_body.is_some_and(|b| b.ends_with(b" alice")));
+
+        req.fields.insert("uri".into(), Value::Str("/_csp-report".into()));
+        let v = agent.handle(&req).await;
+        assert_eq!(v.action, "allow");
+        assert!(v.vars.iter().any(|(k, _)| k == "csp_report"));
+        assert!(v.req_body.is_none());
+        std::env::remove_var(KEY);
     }
 
     fn governed_bundle() -> (PolicyBundle, String) {
