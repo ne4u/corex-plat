@@ -24,7 +24,7 @@ from .api.v1 import build_v1_router
 from .core.middleware import AuditEventMiddleware, ProxyHeadersMiddleware
 from .core.password_expiry_middleware import PasswordExpiryMiddleware
 from .services import policy_agent
-from .services.audit import start_audit_worker
+from .services.audit import start_audit_queue_drain
 from .services.beacon_trust_persist import seed_beacon_trust_table, start_beacon_trust_persist
 from .services.cache_metrics import start_sampler as start_cache_metrics_sampler
 from .services.geoip import GeoIpDownloader
@@ -68,7 +68,7 @@ def _start_leader_services() -> None:
     if getattr(_settings, "WAF_ENABLED", True):
         start_waf_sampler()
     start_task_worker()
-    start_audit_worker()
+    start_audit_queue_drain()
     _auto_renew_scheduler.start()
     _geoip_downloader.start()
     run_catalog_sync()

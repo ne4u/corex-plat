@@ -12,13 +12,8 @@ from ..core.config import get_settings
 settings = get_settings()
 logger = logging.getLogger(__name__)
 
-AUDIT_QUEUE_NAME = "audit_events"
-
-# Set to True by start_audit_worker(). When False (e.g. in tests where
-# lifespan is suppressed), the middleware writes synchronously instead of
-# enqueuing — this preserves the synchronous behaviour tests rely on.
-_audit_worker_running = False
-_audit_worker_thread: threading.Thread | None = None
+_OLD_QUEUE_KEY = "queue:audit_events"
+_DRAIN_RETRY_SECONDS = 30
 
 # Paths whose request bodies contain secrets and must NOT be captured.
 _PAYLOAD_SKIP_PATHS = {
@@ -457,16 +452,12 @@ def truncate_payload(body_bytes: bytes, max_bytes: int) -> dict[str, Any] | None
 
 
 # ---------------------------------------------------------------------------
-# Async audit event persistence (fire-and-forget via Valkey task queue)
+# Audit event persistence
 # ---------------------------------------------------------------------------
 
 
-def write_audit_event(data: dict) -> None:
-    """Synchronously persist an audit event to the database.
-
-    Called by the audit worker thread (for queued events) and as a fallback
-    when Valkey is unavailable or the worker isn't running (e.g. in tests).
-    """
+def write_audit_event(data: dict) -> bool:
+    """Persist an audit event to the database. Returns False if that failed."""
     from ..core.database import SessionLocal
     from ..models.models import AuditEvent, User
 
@@ -493,49 +484,48 @@ def write_audit_event(data: dict) -> None:
         )
         db.add(event)
         db.commit()
+        return True
     except Exception:
         logger.exception("Failed to write audit event for %s %s", data.get("method"), data.get("path"))
         db.rollback()
+        return False
     finally:
         db.close()
 
 
-def enqueue_audit_event(data: dict) -> bool:
-    """Enqueue an audit event for async writing.
+def drain_audit_queue() -> bool:
+    """Write the events an older version left in Valkey to the database.
 
-    Returns True if enqueued, False if the caller should fall back to a
-    synchronous write (worker not running or Valkey unavailable).
+    Versions up to December 2026 queued audit events there. Returns True when
+    the queue is empty, False when Valkey or the database did not answer.
     """
-    if not _audit_worker_running:
+    from ..core.valkey_client import _get_client, _reset_client
+
+    client = _get_client()
+    if client is None:
         return False
-    from ..core.valkey_client import enqueue, is_available
-
-    if not is_available():
+    try:
+        while (raw := client.rpop(_OLD_QUEUE_KEY)) is not None:
+            try:
+                event = json.loads(raw)
+            except ValueError:
+                logger.error("Dropped an unreadable audit event from the old queue")
+                continue
+            if not write_audit_event(event):
+                client.rpush(_OLD_QUEUE_KEY, raw)
+                return False
+    except Exception as exc:
+        logger.warning("Could not read the old audit queue: %s", exc)
+        _reset_client()
         return False
-    return enqueue(AUDIT_QUEUE_NAME, data)
+    return True
 
 
-def _audit_worker_loop() -> None:
-    from ..core.valkey_client import dequeue, is_available
-
-    while True:
-        if not is_available():
-            time.sleep(5)
-            continue
-        try:
-            item = dequeue(AUDIT_QUEUE_NAME, timeout=2)
-            if item:
-                write_audit_event(item)
-        except Exception as e:
-            logger.error("Audit queue worker error: %s", e, exc_info=True)
+def _drain_loop() -> None:
+    while not drain_audit_queue():
+        time.sleep(_DRAIN_RETRY_SECONDS)
 
 
-def start_audit_worker() -> None:
-    """Start the background audit event consumer thread."""
-    global _audit_worker_running, _audit_worker_thread
-    if _audit_worker_thread is not None:
-        return
-    _audit_worker_running = True
-    _audit_worker_thread = threading.Thread(target=_audit_worker_loop, daemon=True)
-    _audit_worker_thread.start()
-    logger.info("Audit event worker started")
+def start_audit_queue_drain() -> None:
+    """Empty the old audit queue in the background; the thread then ends."""
+    threading.Thread(target=_drain_loop, daemon=True, name="audit-queue-drain").start()

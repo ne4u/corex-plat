@@ -11,7 +11,6 @@ from starlette.types import Scope
 from ..core.config import get_settings
 from ..services.audit import (
     derive_action,
-    enqueue_audit_event,
     is_config_change,
     should_capture_payload,
     truncate_payload,
@@ -193,11 +192,11 @@ class AuditEventMiddleware(BaseHTTPMiddleware):
             "payload": audit_payload,
             "config_change": config_change,
         }
-        if not enqueue_audit_event(audit_data):
-            # Offload sync DB/Valkey audit writes so the request path stays async.
-            import anyio
+        # Straight to the database: a queue in Valkey could lose events.
+        # In a thread, so that the event loop is not blocked.
+        import anyio
 
-            await anyio.to_thread.run_sync(write_audit_event, audit_data)
+        await anyio.to_thread.run_sync(write_audit_event, audit_data)
 
         if config_change:
             # Bust the cached /config/status flag so the next poll reflects

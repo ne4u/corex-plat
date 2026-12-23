@@ -529,3 +529,49 @@ def test_is_config_change_strips_api_v1_prefix():
     assert is_config_change("POST", "/auth/token") is False
     assert is_config_change("POST", "/api/v1/auth/token") is False
     assert is_config_change("POST", "backends") is True
+
+
+class TestOldAuditQueue:
+    """Older versions queued audit events in Valkey."""
+
+    @staticmethod
+    def _queue(monkeypatch, *items):
+        from unittest.mock import MagicMock
+
+        from app.core import valkey_client
+
+        queue = list(items)
+        client = MagicMock()
+        client.rpop.side_effect = lambda key: queue.pop() if queue else None
+        client.rpush.side_effect = lambda key, raw: queue.append(raw)
+        monkeypatch.setattr(valkey_client, "_get_client", lambda: client)
+        return queue
+
+    def test_events_are_written_oldest_first(self, monkeypatch):
+        import json
+
+        from app.services import audit
+
+        queue = self._queue(monkeypatch, json.dumps({"n": 2}), "not json", json.dumps({"n": 1}))
+        written = []
+        monkeypatch.setattr(audit, "write_audit_event", lambda e: written.append(e["n"]) or True)
+        assert audit.drain_audit_queue() is True
+        assert written == [1, 2]
+        assert queue == []
+
+    def test_an_event_that_cannot_be_written_stays_queued(self, monkeypatch):
+        from app.services import audit
+
+        queue = self._queue(monkeypatch, "{}")
+        monkeypatch.setattr(audit, "write_audit_event", lambda e: False)
+        assert audit.drain_audit_queue() is False
+        assert queue == ["{}"]
+
+    def test_requests_do_not_use_the_queue(self, client, monkeypatch):
+        from app.core import middleware, valkey_client
+
+        written = []
+        monkeypatch.setattr(middleware, "write_audit_event", lambda e: written.append(e) or True)
+        monkeypatch.setattr(valkey_client, "enqueue", lambda *a: (_ for _ in ()).throw(AssertionError("queued")))
+        client.post("/api/v1/settings/none", json={})
+        assert len(written) == 1
