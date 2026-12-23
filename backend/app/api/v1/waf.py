@@ -546,7 +546,7 @@ def get_waf_health(user=Depends(get_current_user), _=Depends(rate_limit)):
 
     from ...core.config import get_settings
     from ...core.database import SessionLocal
-    from ...services.policy_agent import write_bundle
+    from ...services.policy_agent import generate_bundle
 
     cfg = get_settings()
     config_ok = os.path.exists(cfg.POLICY_AGENT_CONFIG_PATH)
@@ -576,7 +576,7 @@ def get_waf_health(user=Depends(get_current_user), _=Depends(rate_limit)):
     last_log_line = None
     try:
         db = SessionLocal()
-        write_bundle(db, restart=False)
+        generate_bundle(db)  # not written: the agent would load changes that are not applied
         generated = True
         counts = {
             "waf_rules": db.query(WafRule).filter(WafRule.enabled == True).count(),

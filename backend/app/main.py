@@ -221,7 +221,7 @@ async def lifespan(app: FastAPI):
         from .services.page_protect import resolve_pp_hasher_token
 
         resolve_pp_hasher_token(db)
-        policy_agent.write_bundle(db, restart=False)
+        policy_agent.write_startup_bundle(db)
         # Seed vector.toml on first boot so the vector container has a valid
         # config; don't overwrite an existing file — pending DB changes stay
         # unapplied until the user applies them (config diff banner).

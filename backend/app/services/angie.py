@@ -4299,6 +4299,7 @@ class AppliedConfig(NamedTuple):
     files: dict[Path, str | None]  # None: there was no such file
     bundle_version: int
     applied_at: str | None
+    beacon_js: str | None
 
 
 def applied_config(db: Session) -> AppliedConfig:
@@ -4307,10 +4308,12 @@ def applied_config(db: Session) -> AppliedConfig:
 
     main = [Path(settings.ANGIE_CONFIG_PATH), Path(settings.POLICY_AGENT_CONFIG_PATH)]
     paths = [*main, *(Path(f"{path}.applied") for path in main), Path(snapshots._snapshot_path())]
+    beacon_js = Path(settings.PAGE_PROTECT_BEACON_JS_PATH)
     return AppliedConfig(
         {path: path.read_text() if path.exists() else None for path in paths},
         policy_agent.current_bundle_version(db),
         _get_setting(db, "last_applied_at"),
+        beacon_js.read_text() if beacon_js.exists() else None,
     )
 
 
@@ -4371,6 +4374,8 @@ def undo_apply(db: Session, before: AppliedConfig, written: dict[str, Any]) -> N
                 path.unlink(missing_ok=True)
             else:
                 _replace_file(path, text)
+        if before.beacon_js is not None:
+            policy_agent.write_beacon_js(before.beacon_js)
         policy_agent.set_bundle_version(db, before.bundle_version)
         snapshots.discard_config_snapshot(db, written.get("snapshot_id"))
         set_setting(db, "last_applied_at", before.applied_at)
@@ -4401,7 +4406,7 @@ def write_config(
 
     `written` receives what `undo_apply` needs, and the answers of the nodes.
     Use `apply_config` to also reload Angie."""
-    from app.services import policy_agent
+    from app.services import page_protect, policy_agent
 
     with _config_write_locked():
         # .lst files feed generation (the real_ip emit reads them) AND the
@@ -4480,6 +4485,9 @@ def write_config(
             previous[label] = previous_config if previous_config is not None else (
                 applied.read_text() if applied.exists() else ""
             )
+
+        # Before the bundle, which has its hash in the URL.
+        policy_agent.write_beacon_js(page_protect.beacon_js_for(db))
 
         # atomic-ish writes: tmp + rename inside the flock
         for path, text in ((cfg_path, config_text), (bundle_path, bundle_text)):

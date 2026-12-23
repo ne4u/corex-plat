@@ -75,7 +75,7 @@ class _Agent:
 def files(monkeypatch, tmp_path):
     """Real applies into a directory of their own. Returns its content."""
     for key, name in {"ANGIE_CONFIG_PATH": "angie.conf", "POLICY_AGENT_CONFIG_PATH": "agent.json",
-                      "SECURITY_LISTS_DIR": "lists"}.items():
+                      "SECURITY_LISTS_DIR": "lists", "PAGE_PROTECT_BEACON_JS_PATH": "beacon.js"}.items():
         monkeypatch.setattr(get_settings(), key, str(tmp_path / name))
     monkeypatch.setattr(angie, "validate_config_text", lambda text: (True, ""))
     return lambda: {
@@ -138,6 +138,51 @@ def test_a_refused_bundle_is_an_error_and_leaves_what_runs(db, agent, files, ans
     assert get_config_status(db) is True  # not applied
     agent.debug_api("/debug/stats")
     assert agent.refused is None
+
+
+def test_the_beacon_script_belongs_to_the_applied_config(db, agent, files, monkeypatch):
+    """The bundle has the hash of the script in its URL, and browsers keep it for long."""
+    script = ["old"]
+    monkeypatch.setattr(page_protect, "beacon_js_for", lambda db: script[0])
+    _applied(db, agent)
+    assert files()["beacon.js"] == "old"
+
+    script[0] = "new"
+    agent.verdict = lambda n: "refuse"
+    assert angie.apply_config(db)["rejected"]
+    assert files()["beacon.js"] == "old"
+
+    agent.verdict = lambda n: "accept"
+    agent.running = None
+    assert angie.apply_config(db)["status"] == "ok"
+    assert files()["beacon.js"] == "new"
+
+
+def test_an_apply_does_not_need_the_beacon_script(db, agent, monkeypatch, tmp_path):
+    (tmp_path / "file").write_text("")
+    monkeypatch.setattr(get_settings(), "PAGE_PROTECT_BEACON_JS_PATH", str(tmp_path / "file" / "beacon.js"))
+    _applied(db, agent)
+
+
+def test_the_start_of_the_api_does_not_apply_changes(db, agent, files):
+    """The agent loads the file as soon as it changes."""
+    policy_agent.write_startup_bundle(db)  # the first start
+    assert "agent.json" in files()
+
+    make_backend(db, name="one")
+    db.commit()
+    angie.apply_config(db)
+    applied = files()["agent.json"]
+    Path(get_settings().POLICY_AGENT_CONFIG_PATH).write_text("from an older version")
+    policy_agent.write_startup_bundle(db)  # nothing is pending: new code or env variables may change it
+    assert files()["agent.json"] == applied
+
+    agent.verdict = lambda n: "refuse"
+    make_backend(db, name="two")
+    db.commit()
+    assert angie.apply_config(db)["rejected"]
+    policy_agent.write_startup_bundle(db)
+    assert files()["agent.json"] == applied
 
 
 def test_a_bundle_that_cannot_be_put_back(db, agent, monkeypatch):

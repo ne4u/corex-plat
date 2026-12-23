@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import time
@@ -38,6 +39,7 @@ from app.services.agent_governance import build_governance_section
 from app.services.business_logic import bundle_section as business_logic_section
 from app.services.policy_debug import resolve_debug_token
 
+logger = logging.getLogger(__name__)
 settings = get_settings()
 
 
@@ -1246,19 +1248,33 @@ def _write_bundle(db: Session, restart: bool) -> str:
         except OSError:
             pass
         raise
-    # Page Protect beacon JS → the shared data volume; angie serves it
-    # via `location = <script_path> { alias … }` (lf-file parity).
-    try:
-        from .page_protect import beacon_js_for
+    from .page_protect import beacon_js_for
 
-        beacon_dest = Path(settings.PAGE_PROTECT_BEACON_JS_PATH)
-        beacon_dest.parent.mkdir(parents=True, exist_ok=True)
-        beacon_dest.write_text(beacon_js_for(db))
-    except OSError as e:
-        logger.warning("Failed to write beacon JS file: %s", e)
+    write_beacon_js(beacon_js_for(db))
     if restart:
         trigger_reload()
     return bundle
+
+
+def write_beacon_js(text: str) -> None:
+    """Page Protect beacon JS → the shared data volume; angie serves it
+    via `location = <script_path> { alias … }` (lf-file parity)."""
+    try:
+        dest = Path(settings.PAGE_PROTECT_BEACON_JS_PATH)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(text)
+    except OSError as e:
+        logger.warning("Failed to write beacon JS file: %s", e)
+
+
+def write_startup_bundle(db: Session) -> None:
+    """Pick up new code and environment variables when the API starts, but no
+    changes that are not applied yet: the agent loads the file when it changes,
+    and may have refused them."""
+    from .config import get_config_status
+
+    if not Path(settings.POLICY_AGENT_CONFIG_PATH).exists() or not get_config_status(db):
+        write_bundle(db, restart=False)
 
 
 def trigger_reload() -> dict[str, Any]:
