@@ -2088,7 +2088,7 @@ impl PolicyAgent {
             asks.retain(|ask| ask.denied.is_some());
             let has_session =
                 || rt.logic.cookies().iter().any(|c| !crate::modules::params::cookie_values(req, c).is_empty());
-            let learn = (!plan.attempts.is_empty() || has_session()).then(|| rt.logic.learn(&plan, &caller)).flatten();
+            let learn = (!plan.attempts.is_empty() || has_session()).then(|| rt.logic.learn(&plan)).flatten();
             let uid = self.events.uids.for_request(req);
             self.logins.expect(&uid, Pending { attempts: plan.attempts, proofs, asks, learn, user_key });
         }
@@ -3632,6 +3632,22 @@ mod tests {
         assert_eq!(ids(), 1);
         b.view("/?page=invoices", own).await;
         assert_eq!(ids(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_page_does_not_vouch_for_what_was_asked_before_the_rule_judged() {
+        let agent = PolicyAgent::new(login_bundle(json!([]), json!({})), None).unwrap();
+        let mut b = browser(&agent);
+        b.login("alice", "s1").await;
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        agent.reload(login_bundle(json!([shown_rule(json!({}))]), json!({}))).unwrap();
+        // She was signed in before the rule, so this is let through. The page
+        // links to itself and to another one.
+        let page = "<a href='/invoice.php?id=1002&print=1'></a><a href='/invoice.php?id=1003'></a>";
+        b.view("/invoice.php?id=1002", page).await;
+        b.login("alice", "s2").await;
+        assert_eq!(b.get("/invoice.php?id=1002").await, "deny");
+        assert_eq!(b.get("/invoice.php?id=1003").await, "allow");
     }
 
     #[tokio::test]

@@ -191,7 +191,9 @@ An ID counts as shown wherever it comes from, so mind these ways around the rule
 A link that the request itself brought along does not count, even if the page
 repeats it. Otherwise `/login.php?next=/invoice.php?id=1002` would be enough to get
 to invoice 1002. This also means that a user who follows such a link from an email
-and then logs in breaks the rule.
+and then logs in breaks the rule. In the same way, a page does not count as showing
+the record that was requested: `/invoice.php?id=1002` may link to itself, for
+example for printing, but that says nothing about who may open it.
 
 coreX did not see the pages that were open when the rule was applied. Users who
 were signed in at that time are checked from their next login, or once the time in

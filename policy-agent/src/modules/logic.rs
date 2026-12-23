@@ -765,8 +765,9 @@ pub struct Learn {
     /// Links in the request. A page that repeats one shows nothing new, or
     /// `?back=/invoice.php?id=7` would be all it takes.
     links: Vec<String>,
-    /// What the request asked for without having been shown it, per rule. The
-    /// page itself does not make up for that.
+    /// What the request asked for, per rule, whether or not it was judged: a
+    /// page does not vouch for itself. Asking for something known has already
+    /// renewed it.
     asked: HashMap<i64, HashSet<u64>>,
 }
 
@@ -959,13 +960,23 @@ impl Logic {
 
     /// What to keep for the response, if a page can show this caller
     /// something.
-    pub fn learn(&self, plan: &Plan<'_>, caller: &Caller) -> Option<Learn> {
+    pub fn learn(&self, plan: &Plan<'_>) -> Option<Learn> {
         if plan.learn.is_empty() {
             return None;
         }
         let marks: Vec<&str> = plan.learn.iter().map(|r| r.endpoint.landmark()).collect();
-        let asked = caller.unseen.iter().map(|(rule, unseen)| (*rule, unseen.ids.clone())).collect();
-        Some(Learn { links: plan.view.links(&marks)?, asked })
+        let links = plan.view.links(&marks)?;
+        let mut asked = HashMap::new();
+        for (rule, captures) in &plan.covered {
+            let Check::OnlyShown(s) = &rule.check else { continue };
+            let (found, _) = s.ids.find(&plan.view, captures);
+            let ids = rule.objects(found.iter().map(|(_, id)| id.as_str()), OBJECTS_MAX + 1);
+            if ids.len() > OBJECTS_MAX {
+                return None;
+            }
+            asked.insert(rule.id, ids.into_iter().collect());
+        }
+        Some(Learn { links, asked })
     }
 
     /// The objects that a page shows, for each rule that wants to know.

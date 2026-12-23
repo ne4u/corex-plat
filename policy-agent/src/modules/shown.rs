@@ -274,8 +274,9 @@ impl Memory {
         for id in ids {
             match list.ids.get_mut(id) {
                 Some(s) => {
-                    s.at = now;
-                    if s.told == 0 || now - s.told >= half {
+                    // `now` may be from before a wait for Valkey.
+                    s.at = s.at.max(now);
+                    if s.told == 0 || now.saturating_sub(s.told) >= half {
                         tell.push(*id);
                     }
                 }
@@ -572,6 +573,9 @@ mod tests {
         told(&[1, 2], 10);
         assert!(m.note(&a, &[1, 2], 39).is_empty());
         assert_eq!(m.note(&a, &[1], 40), [1]);
+        // A request that waited for Valkey comes with an earlier time.
+        told(&[1], 41);
+        assert!(m.note(&a, &[1], 40).is_empty());
         // What it did not confirm goes along with the next page, in parts.
         let many: Vec<u64> = (100..400).collect();
         assert_eq!(m.note(&a, &many, 41).len(), 300);
