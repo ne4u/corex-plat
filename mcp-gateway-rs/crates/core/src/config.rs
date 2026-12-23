@@ -368,6 +368,15 @@ pub fn load_config_bundle(
     let path = path.as_ref();
     let raw = std::fs::read(path)
         .map_err(|e| GatewayError::server_error(format!("read config {}: {e}", path.display())))?;
+    parse_config_bundle(&raw, encryption_key, signing_key)
+}
+
+/// [`load_config_bundle`] for a file that has been read already.
+pub fn parse_config_bundle(
+    raw: &[u8],
+    encryption_key: Option<&str>,
+    signing_key: Option<&str>,
+) -> Result<ConfigBundle, GatewayError> {
     if raw.is_empty() {
         return Err(GatewayError::server_error("empty config bundle"));
     }
@@ -379,7 +388,7 @@ pub fn load_config_bundle(
         ));
     }
 
-    let (plaintext, _was_encrypted) = crypto::decrypt_bundle(encryption_key, &raw)?;
+    let (plaintext, _was_encrypted) = crypto::decrypt_bundle(encryption_key, raw)?;
     let mut bundle: ConfigBundle = serde_json::from_slice(&plaintext)?;
 
     if let Some(sk) = signing_key.filter(|k| !k.is_empty()) {

@@ -11,7 +11,7 @@ use axum::serve::ListenerExt;
 use parking_lot::RwLock;
 use tracing_subscriber::EnvFilter;
 
-use corex_core::config::{load_config_bundle, ConfigBundle};
+use corex_core::config::{parse_config_bundle, ConfigBundle};
 use corex_policy::auth::{AuthCache, BruteForceState, JwksCache};
 use corex_policy::ratelimit::{RateLimitConfig, RateLimiter};
 use corex_policy::sessions::SessionStore;
@@ -62,14 +62,23 @@ fn compile_security(config: &ConfigBundle) -> Result<CompiledSecurity, String> {
     })
 }
 
+/// The hash of the file (empty if it cannot be read), and what is in it.
+/// Reads it once, so that both are about the same content.
 fn load_validated_config(
     path: &str,
     secrets_key: &str,
-) -> Result<(ConfigBundle, CompiledSecurity), String> {
-    let config =
-        load_config_bundle(path, Some(secrets_key), Some(secrets_key)).map_err(|e| e.message)?;
-    let security = compile_security(&config)?;
-    Ok((config, security))
+) -> (String, Result<(ConfigBundle, CompiledSecurity), String>) {
+    let raw = match std::fs::read(path) {
+        Ok(raw) => raw,
+        Err(e) => return (String::new(), Err(format!("read config {path}: {e}"))),
+    };
+    let loaded = parse_config_bundle(&raw, Some(secrets_key), Some(secrets_key))
+        .map_err(|e| e.message)
+        .and_then(|config| {
+            let security = compile_security(&config)?;
+            Ok((config, security))
+        });
+    (reload::sha256(&raw), loaded)
 }
 
 fn empty_security() -> CompiledSecurity {
@@ -96,9 +105,13 @@ async fn main() {
     let secrets_key = std::env::var("MCP_SECRETS_KEY").expect("MCP_SECRETS_KEY required");
 
     let reloads = reload::Reloads::default();
-    let sha256 = reload::file_sha256(&config_path);
-    let (initial_config, initial_security) = match load_validated_config(&config_path, &secrets_key)
-    {
+    let skills = skills::SkillsRegistry::new();
+    let (sha256, loaded) = load_validated_config(&config_path, &secrets_key);
+    let loaded = loaded.and_then(|loaded| {
+        skills.load(&loaded.0.skills)?;
+        Ok(loaded)
+    });
+    let (initial_config, initial_security) = match loaded {
         Ok((config, security)) => {
             reloads.accepted(sha256);
             tracing::info!(
@@ -124,17 +137,6 @@ async fn main() {
 
     // Connect to Valkey (optional — degrades gracefully).
     let valkey = corex_policy::valkey::ValkeyClient::connect().await.ok();
-
-    let skills = skills::SkillsRegistry::new();
-    if let Some(config) = config_arc.read().as_deref() {
-        // Startup validation already compiled the same input, so this cannot
-        // normally fail. If it does, remain unconfigured rather than partially
-        // enabling skills.
-        if let Err(e) = skills.load(&config.skills) {
-            tracing::error!("Validated skill config unexpectedly failed to load: {e}");
-            *config_arc.write() = None;
-        }
-    }
 
     let ssrf = corex_core::ssrf::SsrfPolicy::from_env();
     let breaker = CircuitBreaker::new();
@@ -329,8 +331,8 @@ async fn watch_config(
 
 /// Take over the bundle at `path`, or keep the running one and note why.
 async fn reload_config(path: &str, secrets_key: &str, state: &GatewayState) {
-    let sha256 = reload::file_sha256(path);
-    let (config, security) = match load_validated_config(path, secrets_key) {
+    let (sha256, loaded) = load_validated_config(path, secrets_key);
+    let (config, security) = match loaded {
         Ok(validated) => validated,
         Err(e) => {
             let e = state.reloads.refused(sha256, &e);

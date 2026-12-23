@@ -46,16 +46,11 @@ impl Reloads {
     }
 }
 
-/// Empty if the file cannot be read.
-pub fn file_sha256(path: &str) -> String {
-    std::fs::read(path)
-        .map(|raw| {
-            Sha256::digest(&raw)
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect()
-        })
-        .unwrap_or_default()
+pub fn sha256(raw: &[u8]) -> String {
+    Sha256::digest(raw)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// serde quotes a string that it found in the wrong place. The bundle holds
@@ -96,7 +91,7 @@ mod tests {
 
         fn write(&self, text: &str) -> String {
             std::fs::write(&self.0, text).unwrap();
-            file_sha256(&self.0)
+            sha256(text.as_bytes())
         }
     }
 
