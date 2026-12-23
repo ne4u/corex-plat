@@ -1583,6 +1583,8 @@
     }
   },
   "waf": {
+    "updateWaits": "Instalado. Surtirá efecto la próxima vez que se aplique la configuración, porque hay otros cambios sin aplicar.",
+    "updateFailed": "No se pudo actualizar el conjunto de reglas.",
     "title": "Firmas WAF",
     "tabs": {
       "rules": "Reglas",

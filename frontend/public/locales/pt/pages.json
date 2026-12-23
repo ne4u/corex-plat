@@ -1583,6 +1583,8 @@
     }
   },
   "waf": {
+    "updateWaits": "Instalado. Terá efeito na próxima aplicação, porque há outras alterações ainda não aplicadas.",
+    "updateFailed": "Não foi possível atualizar o conjunto de regras.",
     "title": "Assinaturas WAF",
     "tabs": {
       "rules": "Regras",

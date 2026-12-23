@@ -778,12 +778,7 @@ def refresh_rule_set(rid: int, db: Session = Depends(get_db), user=Depends(requi
         raise HTTPException(status_code=400, detail="No rule set URL configured")
     from ...services.rule_set_downloader import download_rule_set
 
-    ok = download_rule_set(db, rule)
-    if ok:
-        from ...services import policy_agent
-
-        policy_agent.write_bundle(db)
-    return {"ok": ok, "error": rule.rule_set_last_error}
+    return download_rule_set(db, rule, created_by=user.username if user else "system")
 
 
 @router.post("/waf/rules/{rid}/snapshot", response_model=WafRuleVersionResponse)

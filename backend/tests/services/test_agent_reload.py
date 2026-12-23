@@ -4,19 +4,32 @@ Its debug API shows that: `reloads` has the hashes of the running and of the ref
 """
 
 import hashlib
+import io
 import threading
+import zipfile
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 from app.api.v1 import ha as ha_api
 from app.core.config import get_settings
 from app.models.models import ConfigSnapshot, Task
-from app.services import angie, ha, page_protect, policy_agent, runtime, stick_tables
+from app.services import (
+    angie,
+    crs_downloader,
+    ha,
+    page_protect,
+    policy_agent,
+    rule_set_downloader,
+    runtime,
+    stick_tables,
+)
 from app.services import tasks as tasks_mod
 from app.services.config import get_config_status
 from app.services.policy_agent import reload_and_wait  # before conftest.py replaces it
 from app.services.settings import get_setting
-from tests.factories import make_backend
+from tests.factories import make_backend, make_listener, make_waf_rule
 
 REASON = "invalid type: null, expected a string at line 1 column 23"
 
@@ -296,3 +309,151 @@ def test_agents_of_remote_nodes_are_not_asked(db, monkeypatch):
     monkeypatch.setattr(angie, "reload_angie", lambda **k: {"status": "ok", "message": "reloaded"})
     monkeypatch.setattr(policy_agent, "reload_and_wait", lambda: pytest.fail("only the local agent can be asked"))
     assert angie.apply_config(db) == {"status": "ok", "message": "reloaded"}
+
+
+# --- Updates of rule sets, which do not wait for an Apply unless there are other changes ---
+
+def _zip(content):
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as z:
+        z.writestr("crs/crs-setup.conf.example", "")
+        z.writestr("crs/rules/a.conf", content)
+    return buffer.getvalue()
+
+
+@pytest.fixture
+def rule_sets(db, client, agent, monkeypatch, tmp_path):
+    """A remote rule set and CRS 3, both applied, and newer ones on the servers. → {kind: update it}"""
+    for key, name in {"CUSTOM_RULES_DIR": "rule-sets", "CRS_DIR": "crs", "RESP_TRANSFORM_DIR": "transforms"}.items():
+        monkeypatch.setattr(get_settings(), key, str(tmp_path / name))
+    monkeypatch.setattr(rule_set_downloader, "_refused", {})
+    served = {"rules": "old", "tag": "v3"}
+
+    def get(url, **kwargs):
+        release = {"tag_name": served["tag"], "assets": [{"name": "minimal.zip", "browser_download_url": "zip"}]}
+        return MagicMock(status_code=200, text=served["rules"], content=_zip(served["tag"]), json=lambda: release)
+
+    monkeypatch.setattr("requests.get", get)
+    make_listener(db, backend=make_backend(db, name="one"))
+    rule = make_waf_rule(db, name="remote", rule_set="remote", rule_set_url="https://example.com/a.conf")
+    rule.rule_set_auto_update = True
+    make_waf_rule(db, name="crs", rule_set="crs")
+    db.commit()
+    rule_set_downloader.download_rule_set(db, rule)
+    crs_downloader.download_crs(db)
+    assert angie.apply_config(db)["status"] == "ok"
+
+    def scheduled():
+        rule.rule_set_last_updated_at = None  # due
+        db.commit()
+        rule_set_downloader.RuleSetUpdater()._update_due_rules(db)
+
+    def post(path):
+        return lambda: client.post(f"/api/v1/waf/{path}")
+
+    served.update(rules="new\r\n", tag="v4")
+    agent.calls.clear()
+    return SimpleNamespace(rule=rule, served=served, update={
+        "scheduled": scheduled, "refresh": post(f"rules/{rule.id}/refresh-rule-set"),
+        "crs": post("crs/download"), "crs rollback": post("crs/rollback/1")})
+
+
+def _on_disk(files):
+    return files()["rule-sets/remote.conf"]
+
+
+@pytest.mark.parametrize("kind", ["scheduled", "refresh", "crs"])
+def test_a_rule_set_update_reaches_the_agent(db, agent, files, rule_sets, kind):
+    """The bundle only has the path of a remote rule set, and the agent skips a bundle that it runs already."""
+    before = files()["agent.json"]
+    answer = rule_sets.update[kind]()
+    assert agent.calls == ["agent", "angie"]
+    assert files()["agent.json"] == files()["agent.json.applied"] != before
+    assert agent.running == hashlib.sha256(files()["agent.json"].encode()).hexdigest()
+    assert get_config_status(db) is False
+    if answer:
+        assert answer.json()["ok"] and answer.json()["applied"]
+
+    agent.calls.clear()
+    if kind != "crs":
+        rule_sets.update[kind]()  # nothing new
+        assert agent.calls == []
+
+
+@pytest.mark.parametrize("kind", ["refresh", "crs", "crs rollback"])
+def test_a_manual_update_does_not_apply_other_changes(db, agent, files, rule_sets, kind):
+    if kind == "crs rollback":
+        crs_downloader.download_crs(db)
+        agent.calls.clear()
+    make_backend(db, name="not-applied")
+    db.commit()
+    live = files()["agent.json"]
+    answer = rule_sets.update[kind]()
+    assert answer.json()["ok"] and answer.json()["applied"] is False
+    assert agent.calls == [] and files()["agent.json"] == live
+    assert get_config_status(db) is True
+
+    assert angie.apply_config(db)["status"] == "ok"
+    assert files()["agent.json"] != live
+
+
+def test_a_scheduled_update_waits_for_the_apply_of_other_changes(db, agent, files, rule_sets):
+    make_backend(db, name="not-applied")
+    db.commit()
+    before = files()
+    rule_sets.update["scheduled"]()
+    assert agent.calls == [] and files() == before
+    assert "not applied" in rule_sets.rule.rule_set_last_error
+    assert get_config_status(db) is True
+
+    angie.apply_config(db)
+    rule_sets.update["scheduled"]()
+    assert _on_disk(files) == "new\n" and rule_sets.rule.rule_set_last_error is None
+    assert get_config_status(db) is False
+
+
+def test_a_new_rule_does_not_go_live_with_its_first_download(db, agent, files, rule_sets):
+    make_waf_rule(db, name="not-applied", rule_set="remote", rule_set_url="https://example.com/b.conf")
+    db.commit()
+    live = files()["agent.json"]
+    rule_set_downloader.RuleSetUpdater()._update_due_rules(db)
+    assert "rule-sets/not-applied.conf" in files()  # so that the next Apply has the rules
+    assert agent.calls == [] and files()["agent.json"] == live
+    assert get_config_status(db) is True
+
+
+@pytest.mark.parametrize("kind", ["scheduled", "refresh", "crs"])
+def test_a_refused_rule_set_is_put_back(db, agent, files, rule_sets, kind):
+    """A restart of the agent would load the files."""
+    before = files()
+    agent.verdict = lambda n: "refuse"
+    answer = rule_sets.update[kind]()
+    after = files()
+    if kind == "crs":
+        assert answer.status_code == 400 and REASON in answer.json()["detail"]
+        assert crs_downloader.get_active_crs_version(db) == "3"
+        after = {name: text for name, text in after.items() if not name.startswith("crs/4/")}
+    else:
+        assert REASON in rule_sets.rule.rule_set_last_error
+    if kind == "refresh":
+        assert answer.json()["ok"] is False and REASON in answer.json()["error"]
+    assert after == before
+    assert get_config_status(db) is False  # nothing is left to apply
+
+    agent.calls.clear()
+    if kind == "scheduled":
+        rule_sets.update[kind]()  # not every five minutes
+        assert agent.calls == []
+        rule_sets.served["rules"], agent.verdict = "repaired", lambda n: "accept"
+        rule_sets.update[kind]()
+        assert _on_disk(files) == "repaired" and rule_sets.rule.rule_set_last_error is None
+
+
+def test_the_crs_version_that_runs_cannot_be_deleted(db, rule_sets):
+    make_backend(db, name="not-applied")
+    db.commit()
+    crs_downloader.download_crs(db)
+    assert crs_downloader.get_active_crs_version(db) == "4"  # it waits, and 3 still runs
+    assert crs_downloader.delete_crs_snapshot(db, 1)["ok"] is False
+    assert angie.apply_config(db)["status"] == "ok"
+    assert crs_downloader.delete_crs_snapshot(db, 1)["ok"] is True

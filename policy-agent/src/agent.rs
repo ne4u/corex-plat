@@ -2752,6 +2752,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_reload_does_not_lose_a_running_waf_profile() {
+        let bundle = |profiles: &[(&str, &str)]| {
+            let profiles: serde_json::Map<_, _> = profiles
+                .iter()
+                .map(|(name, rules)| (name.to_string(), json!({ "directives": rules })))
+                .collect();
+            PolicyBundle::from_slice(json!({ "waf_profiles": profiles }).to_string().as_bytes())
+                .unwrap()
+        };
+        let (good, broken) = ("SecRuleEngine On", "SecRule BROKEN \"@rx (\" \"id:1\"");
+        let agent = PolicyAgent::new(bundle(&[("a", good), ("b", broken)]), None).unwrap();
+
+        let e = agent.reload(bundle(&[("a", broken), ("b", broken)])).unwrap_err();
+        let e = e.to_string();
+        assert!(e.contains("profile 'a'") && !e.contains("profile 'b'"), "{e}");
+        assert_eq!(agent.bundle.load().waf.profile_count(), 1);
+
+        // One that never ran is skipped, and one that is gone is not lost.
+        agent.reload(bundle(&[("a", good), ("b", broken)])).unwrap();
+        agent.reload(bundle(&[("b", broken)])).unwrap();
+        assert_eq!(agent.bundle.load().waf.profile_count(), 0);
+    }
+
+    #[tokio::test]
     async fn the_bundle_at_startup() {
         let path = std::env::temp_dir().join(format!("cxpa-startup-{}.json", std::process::id()));
         let _ = std::fs::remove_file(&path);

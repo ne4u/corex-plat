@@ -1214,21 +1214,20 @@ def _error_pages(db: Session) -> dict[str, dict[str, dict[str, str]]]:
     return out
 
 
-def write_bundle(db: Session, restart: bool = True) -> str:
-    """Write ``policy-agent.json`` and optionally signal the agent to reload.
+def write_bundle(db: Session) -> str:
+    """Write ``policy-agent.json`` without an Apply. The agent loads it when it
+    changes, so nothing may be pending.
 
-    Replaces ``waf_directives.write_bundle`` — same call contract
-    (returns the rendered text), different artifact and reload mechanism.
     Writes atomically (0600 temp → fsync → rename) so a crash mid-write
     cannot leave a truncated bundle and so permissions stay tight.
     """
     from .angie import apply_locked
 
     with apply_locked():
-        return _write_bundle(db, restart)
+        return _write_bundle(db)
 
 
-def _write_bundle(db: Session, restart: bool) -> str:
+def _write_bundle(db: Session) -> str:
     import tempfile
 
     bundle = generate_bundle(db)
@@ -1251,8 +1250,6 @@ def _write_bundle(db: Session, restart: bool) -> str:
     from .page_protect import beacon_js_for
 
     write_beacon_js(beacon_js_for(db))
-    if restart:
-        trigger_reload()
     return bundle
 
 
@@ -1274,7 +1271,7 @@ def write_startup_bundle(db: Session) -> None:
     from .config import get_config_status
 
     if not Path(settings.POLICY_AGENT_CONFIG_PATH).exists() or not get_config_status(db):
-        write_bundle(db, restart=False)
+        write_bundle(db)
 
 
 def trigger_reload() -> dict[str, Any]:

@@ -1,8 +1,10 @@
 """Config lifecycle and preview helpers."""
 
 import difflib
+import logging
 import os
 import threading
+from collections.abc import Callable
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -21,6 +23,8 @@ from ..services.health_sync import normalize_angie_runtime_health
 from ..services.policy_agent import generate_bundle
 from ..services.settings import get_setting, set_setting
 from ..services.tasks import get_task, queue_task
+
+logger = logging.getLogger(__name__)
 
 
 def _artifact_texts_differ(label: str, left: str, right: str) -> bool:
@@ -479,6 +483,38 @@ def get_config_status(db: Session) -> bool:
     with _config_gen_lock:
         applied = _applied_generation if _applied_generation is not None else 0
     return pending != applied
+
+
+def has_unapplied_changes(db: Session) -> bool:
+    """Like `get_config_status`, but compares the files, as the diff does. Slow."""
+    return _config_status_data(db)[0]
+
+
+def apply_unless_pending(
+    db: Session, pending: bool, undo: Callable[[], None], *, created_by: str | None, comment: str,
+) -> tuple[bool, str | None]:
+    """Apply a change that was just made, unless others were `pending` before
+    it: those must not go live with it, so it waits for the next Apply.
+    `undo` takes it back if it is rejected. → (does it run, why it was rejected)"""
+    from . import angie
+
+    if pending:
+        invalidate_config_status()
+        return False, None
+    try:
+        result = angie.apply_config(db, created_by=created_by, comment=comment)
+    except Exception as exc:
+        logger.exception("%s failed", comment)
+        db.rollback()
+        result = {"rejected": True, "message": str(exc)}
+    if not result.get("rejected"):
+        if result.get("status") != "ok":
+            logger.error("%s: %s", comment, result.get("message"))
+        return True, None
+    undo()
+    if not has_unapplied_changes(db):
+        mark_config_applied(db)  # the rollback had marked the change as pending
+    return False, result["message"]
 
 
 def get_config_diff(db: Session) -> dict:

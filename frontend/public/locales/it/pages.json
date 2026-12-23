@@ -1583,6 +1583,8 @@
     }
   },
   "waf": {
+    "updateWaits": "Installato. Avrà effetto alla prossima applicazione, perché ci sono altre modifiche non ancora applicate.",
+    "updateFailed": "Impossibile aggiornare il set di regole.",
     "title": "Firme WAF",
     "tabs": {
       "rules": "Regole",

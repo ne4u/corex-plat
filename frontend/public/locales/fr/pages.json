@@ -1583,6 +1583,8 @@
     }
   },
   "waf": {
+    "updateWaits": "Installé. La prise d’effet aura lieu à la prochaine application, car d’autres modifications n’ont pas encore été appliquées.",
+    "updateFailed": "Le jeu de règles n’a pas pu être mis à jour.",
     "title": "Signatures WAF",
     "tabs": {
       "rules": "Règles",

@@ -1583,6 +1583,8 @@
     }
   },
   "waf": {
+    "updateWaits": "已安装。由于还有其他未应用的更改，将在下次应用时生效。",
+    "updateFailed": "无法更新规则集。",
     "title": "WAF签名",
     "tabs": {
       "rules": "规则",

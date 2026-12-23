@@ -1583,6 +1583,8 @@
     }
   },
   "waf": {
+    "updateWaits": "Installiert. Wirksam wird es erst mit dem nächsten Anwenden, weil es weitere noch nicht angewendete Änderungen gibt.",
+    "updateFailed": "Der Regelsatz konnte nicht aktualisiert werden.",
     "title": "WAF-Signaturen",
     "tabs": {
       "rules": "Regeln",

@@ -1990,6 +1990,8 @@
     }
   },
   "waf": {
+    "updateWaits": "Installed. It takes effect with the next Apply, because there are other changes that are not applied yet.",
+    "updateFailed": "The rule set could not be updated.",
     "title": "WAF Signatures",
     "tabs": {
       "rules": "Rules",

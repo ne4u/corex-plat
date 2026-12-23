@@ -79,7 +79,9 @@ emits (note zentinel-modsec has no `@coraza.conf-recommended` /
 
 A couple of stock CRS rules carry PCRE-only regexes (`{{.*?}}`) the
 Rust engine rejects — they're logged as warnings and skipped; the rest
-of the ruleset loads.
+of the ruleset loads. A profile that does not compile at all is skipped
+too, and its listeners answer 500. If it compiled before, the reload is
+refused instead, and the running rules stay.
 
 WAF verdicts follow the `crs_waf` sample: CRS v4 reports
 `TX:blocking_inbound_anomaly_score` / `TX:blocking_outbound_anomaly_score`

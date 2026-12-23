@@ -134,6 +134,15 @@ export default function Waf() {
 
   const [searchParams, setSearchParams] = useSearchParams()
 
+  const refreshRuleSet = async (id: number) => {
+    try {
+      const { data } = await wafRules.refreshRuleSet(id)
+      if (!data.ok) alert(data.error || t('waf.updateFailed'))
+      else if (data.applied === false) alert(t('waf.updateWaits'))
+    } catch (e) { alert(getErrorDetail(e, t('waf.updateFailed'))) }
+    rr()
+  }
+
   useEffect(() => {
     waf.health().then(res => setHealth(res.data)).catch(() => setHealth(null))
   }, [tab])
@@ -450,7 +459,7 @@ export default function Waf() {
                     <td>
                       <div className="flex gap-1">
                         <IconButton icon={Pencil} aria-label={t('common:actions.edit')} onClick={() => openEdit(r)} />
-                        {r.rule_set === 'remote' && <IconButton icon={RefreshCw} aria-label={t('common:actions.refresh')} onClick={() => wafRules.refreshRuleSet(r.id).then(rr)} />}
+                        {r.rule_set === 'remote' && <IconButton icon={RefreshCw} aria-label={t('common:actions.refresh')} onClick={() => refreshRuleSet(r.id)} />}
                         <IconButton icon={Camera} aria-label={t('waf.versions.title')} onClick={() => { setVersionRuleId(r.id); setVersionName(''); setVersionOpen(true) }} />
                         <IconButton icon={Trash2} variant="danger" aria-label={t('common:actions.delete')} onClick={() => wafRules.remove(r.id).then(rr)} />
                       </div>
@@ -564,9 +573,10 @@ export default function Waf() {
               <button
                 onClick={async () => {
                   try {
-                    await waf.crs.download()
+                    const { data } = await waf.crs.download()
                     const [s, sn] = await Promise.all([waf.crs.status(), waf.crs.snapshots()])
                     setCrsStatus(s.data); setCrsSnapshots(sn.data || [])
+                    if (data.applied === false) alert(t('waf.updateWaits'))
                   } catch (e: any) { alert(e?.response?.data?.detail || t('waf.crs.downloadFailed')) }
                 }}
                 className="btn-primary"
@@ -626,9 +636,10 @@ export default function Waf() {
                             onClick={async () => {
                               if (!window.confirm(t('waf.crs.confirmRollback', { version: s.version }))) return
                               try {
-                                await waf.crs.rollback(s.id)
+                                const { data } = await waf.crs.rollback(s.id)
                                 const res = await waf.crs.status()
                                 setCrsStatus(res.data)
+                                if (data.applied === false) alert(t('waf.updateWaits'))
                               } catch (e: any) { alert(e?.response?.data?.detail || t('waf.crs.rollbackFailed')) }
                             }}
                           />

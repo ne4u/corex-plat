@@ -251,7 +251,7 @@ def test_waf_rule_refresh_rule_set_success(client, db, tmp_path, monkeypatch):
     mock_resp.raise_for_status = MagicMock()
 
     with patch("app.services.rule_set_downloader.requests.get", return_value=mock_resp):
-        with patch("app.services.policy_agent.write_bundle"):
+        with patch("app.services.rule_set_downloader.has_unapplied_changes", return_value=True):
             res = client.post(f"/api/v1/waf/rules/{rule.id}/refresh-rule-set")
 
     assert res.status_code == 200
@@ -790,7 +790,7 @@ def test_crs_download_success(client, db, tmp_path, monkeypatch):
         "app.services.crs_downloader.requests.get",
         side_effect=[_mock_github_api("v4.0.0"), _mock_zip_response(zip_bytes)],
     ):
-        with patch("app.services.policy_agent.write_bundle"):
+        with patch("app.services.config.has_unapplied_changes", return_value=True):
             res = client.post("/api/v1/waf/crs/download")
 
     assert res.status_code == 200
@@ -886,7 +886,7 @@ def test_crs_rollback_success(client, db, tmp_path, monkeypatch):
     )
     set_setting(db, "crs_active_version", "4.0.0")
 
-    with patch("app.services.policy_agent.write_bundle"):
+    with patch("app.services.config.has_unapplied_changes", return_value=True):
         res = client.post("/api/v1/waf/crs/rollback/1")
 
     assert res.status_code == 200
