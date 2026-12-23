@@ -121,6 +121,15 @@ describe('Dashboard', () => {
     expect(screen.getByText('XDP Guard').parentElement).toHaveTextContent('No xdp-guard status.')
   })
 
+  test('a nearly full Valkey is a warning', async () => {
+    const base = (await (api.getSystemHealth as any)()).data
+    ;(api.getSystemHealth as any).mockImplementationOnce(() =>
+      Promise.resolve({ data: { ...base, valkey: { available: true, memory: { warning: true, used_percent: 91.5 } } } }),
+    )
+    renderDashboard()
+    await waitFor(() => expect(screen.getByText('Valkey/Redis').parentElement).toHaveTextContent('91.5% of memory used'))
+  })
+
   test('a config that the MCP gateway rejected is a warning, not a reason to restart it', async () => {
     const base = (await (api.getSystemHealth as any)()).data
     const gateway = { available: true, error: null, config_rejected: true, config_error: 'DLP rule cards: invalid regex' }

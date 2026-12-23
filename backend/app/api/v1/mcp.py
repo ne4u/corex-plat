@@ -113,6 +113,7 @@ from ...services.mcp_regex import validate_rust_compatible_regex as _validate_ru
 from ...services.mcp_secrets import encrypt_secret, has_secrets_key
 from ...services.mcp_url import McpEndpoint, parse_mcp_url
 from ...services.mcp_valkey_keys import catalog_keys
+from ...services.revocations import publish_identity, save_identity
 from ..deps import get_current_user, get_db, get_user_team_ids, rate_limit, require_write
 
 router = APIRouter(prefix="/mcp", tags=["mcp"])
@@ -139,21 +140,19 @@ def _push_identities(db: Session, action: str) -> None:
         logger.error("Failed to write MCP config bundle after %s: %s", action, e)
 
 
-def _write_identity_revocation(iid: int, pat_prefix: str | None = None) -> None:
-    """Write identity revocation markers for Rust and legacy gateway readers.
-
-    Rust stores a structured marker: ``ts`` is the JWT issuance-time cutoff and
-    ``pat_prefix`` identifies the PAT generation revoked at that moment. A
-    rotated PAT has a new prefix and can be issued without reopening the old
-    token. The legacy namespace keeps the historic numeric marker because older
-    readers only understand timestamp/presence semantics.
-    """
-    from ...services.agent_governance import write_identity_revocation
-
+def _publish_revocation(db: Session, iid: int) -> bool:
+    """Tell the data planes about a saved revocation. If this fails, the
+    revocation sync publishes it once Valkey is back."""
     client = get_valkey_client()
-    if not client:
-        return
-    write_identity_revocation(client, iid, pat_prefix)
+    if client:
+        try:
+            publish_identity(db, client, iid)
+            return True
+        except Exception as e:
+            logger.warning("Publishing the revocation of identity %s failed: %s", iid, e)
+    else:
+        logger.warning("Valkey is not reachable; the revocation of identity %s is published later", iid)
+    return False
 
 
 def _apply_governance_fields(
@@ -887,14 +886,14 @@ def update_identity(
     for k, v in updates.items():
         setattr(obj, k, v)
     _apply_governance_fields(db, user, obj, scopes if "scopes" in i_in.model_fields_set else held, held)
+    # If identity was disabled or moved to another team, revoke existing tokens
+    revoke = (was_enabled and not obj.enabled) or team_changed
+    if revoke:
+        save_identity(db, iid, obj.pat_prefix)
     db.commit()
+    if revoke:
+        _publish_revocation(db, iid)
     db.refresh(obj)
-    # If identity was disabled or moved to another team, revoke existing tokens in Valkey
-    if (was_enabled and not obj.enabled) or team_changed:
-        try:
-            _write_identity_revocation(iid, obj.pat_prefix)
-        except Exception:
-            pass
     _push_identities(db, "identity update")
     return _identity_to_response(obj)
 
@@ -912,15 +911,10 @@ def delete_identity(
     team_ids = get_user_team_ids(db, user)
     if obj.team_id not in team_ids:
         raise HTTPException(status_code=403, detail="Not a member of this team")
-    pat_prefix = obj.pat_prefix
+    save_identity(db, iid, obj.pat_prefix)
     db.delete(obj)
     db.commit()
-    # Revoke all tokens for deleted identity. The ORM object is expired by the
-    # delete commit, so the revoked PAT generation must be captured beforehand.
-    try:
-        _write_identity_revocation(iid, pat_prefix)
-    except Exception:
-        pass
+    _publish_revocation(db, iid)
     _push_identities(db, "identity delete")
     return {"ok": True}
 
@@ -953,13 +947,12 @@ def issue_pat(
     replaced = obj.pat_prefix
     obj.pat_hash = get_password_hash(pat)
     obj.pat_prefix = f"mcp_{prefix}"
-    db.commit()
     if replaced:
         # The HTTP plane keeps accepting the token of the last Apply otherwise.
-        try:
-            _write_identity_revocation(iid, replaced)
-        except Exception as e:
-            logger.error("Failed to revoke the replaced token of identity %s: %s", iid, e)
+        save_identity(db, iid, replaced)
+    db.commit()
+    if replaced:
+        _publish_revocation(db, iid)
     _push_identities(db, "token issue")
     return PatCreateResponse(identity_id=iid, pat=pat, prefix=obj.pat_prefix)
 
@@ -2513,7 +2506,8 @@ def revoke_identity_tokens(
     user: User = Depends(require_write),
     _=Depends(rate_limit),
 ):
-    """Revoke all tokens and sessions for an identity."""
+    """Revoke all tokens and sessions for an identity. Answers 503 while the
+    data planes cannot be told; the revocation is saved then, too."""
     identity = db.get(McpIdentity, iid)
     if not identity:
         raise HTTPException(status_code=404, detail="Identity not found")
@@ -2521,28 +2515,28 @@ def revoke_identity_tokens(
     if identity.team_id not in team_ids:
         raise HTTPException(status_code=403, detail="Not a member of this team")
 
-    # Revoke via Valkey if available
-    client = get_valkey_client()
-    if client:
-        import json
+    save_identity(db, iid, identity.pat_prefix)
+    db.commit()
+    if not _publish_revocation(db, iid):
+        raise HTTPException(
+            status_code=503,
+            detail="The revocation is saved, but Valkey cannot be reached. "
+            "Tokens may keep working until it is back; coreX keeps trying.",
+        )
 
-        try:
-            # Set identity-level revocation in the Rust gateway namespace.
-            _write_identity_revocation(iid, identity.pat_prefix)
-            # Delete all sessions for this identity (current and legacy keys).
-            for prefix in MCP_SESSION_PREFIXES:
-                keys = list(client.scan_iter(match=f"{prefix}*", count=200))
-                for key in keys:
-                    raw = client.get(key)
-                    if raw:
-                        data = json.loads(raw)
-                        if data.get("identity_id") == iid:
-                            client.delete(key)
-            # Every session for this identity is gone, so the Rust cap index
-            # must not retain members that no longer represent live sessions.
-            client.delete(f"mcp:gw:sess_by_identity:{iid}")
-        except Exception:
-            pass
+    # The marker already stops these sessions, so this only tidies up.
+    try:
+        client = get_valkey_client()
+        for prefix in MCP_SESSION_PREFIXES:
+            for key in list(client.scan_iter(match=f"{prefix}*", count=200)):
+                raw = client.get(key)
+                if raw and _json.loads(raw).get("identity_id") == iid:
+                    client.delete(key)
+        # Every session for this identity is gone, so the Rust cap index
+        # must not retain members that no longer represent live sessions.
+        client.delete(f"mcp:gw:sess_by_identity:{iid}")
+    except Exception as e:
+        logger.warning("Deleting the sessions of identity %s failed: %s", iid, e)
 
     return {"ok": True}
 

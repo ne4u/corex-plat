@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 
 from sqlalchemy.orm import Session
 
+from ..core import leader
 from ..core.config import get_settings
 from ..core.database import SessionLocal
 from . import tail_state
@@ -354,6 +355,7 @@ def _sampler_loop() -> None:
     while True:
         try:
             time.sleep(settings.PAGE_PROTECT_SAMPLER_INTERVAL_SECONDS)
+            leader.pause_while_lost()
             sample_csp_reports()
         except Exception as exc:
             logger.exception("Page Protect sampler loop error: %s", exc)

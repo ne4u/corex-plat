@@ -85,11 +85,13 @@ def real_container_calls():
 def _reset_leader_held():
     """The leader flag is process-global. Keep one test's acquire from
     making a later test look like the leader and start background threads."""
-    from app.core import valkey_client
+    from app.core import leader
 
-    valkey_client._leader_held = False
+    leader._held = False
+    leader.allow_work()
     yield
-    valkey_client._leader_held = False
+    leader._held = False
+    leader.allow_work()
 
 
 @pytest.fixture(autouse=True)

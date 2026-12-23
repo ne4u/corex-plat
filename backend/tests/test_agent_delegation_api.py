@@ -196,7 +196,8 @@ def test_revoked_session_cannot_be_exchanged(client, db, monkeypatch):
 
 
 def test_revoked_credentials_cannot_be_exchanged(client, db, monkeypatch):
-    from app.services.agent_governance import write_identity_revocation, write_jti_revocation
+    from app.services.agent_governance import write_jti_revocation
+    from app.services.revocations import save_identity
 
     team = _team(db)
     root, root_tok = _pat(db, team, "rroot", ["billing:*"], depth=2)
@@ -229,11 +230,15 @@ def test_revoked_credentials_cannot_be_exchanged(client, db, monkeypatch):
     r = client.post("/api/v1/agents/token", data={**body, "subject_token": issued})
     assert r.status_code == 400 and "revoked" in r.json()["error_description"]
 
-    write_identity_revocation(fake, actor.id, actor.pat_prefix)
+    # Neither can a revoked identity, also while Valkey does not know of it.
+    save_identity(db, actor.id, actor.pat_prefix)
+    db.commit()
+    assert not [k for k in fake.data if "identity:" in k]
     r = client.post("/api/v1/agents/token", data=body)
     assert r.status_code == 400 and "revoked" in r.json()["error_description"]
 
-    write_identity_revocation(fake, root.id, root.pat_prefix)
+    save_identity(db, root.id, root.pat_prefix)
+    db.commit()
     r = client.post("/api/v1/agents/token", data={"grant_type": GRANT, "subject_token": root_tok})
     assert r.status_code == 400 and "revoked" in r.json()["error_description"]
 

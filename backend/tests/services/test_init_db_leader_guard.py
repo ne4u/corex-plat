@@ -47,7 +47,7 @@ _COMMON_PATCHES = [
     "app.main.start_mcp_catalog_sync",
     "app.main.start_waf_sampler",
     "app.main.start_task_worker",
-    "app.main.start_audit_worker",
+    "app.main.start_audit_queue_drain",
     "app.main.start_beacon_trust_persist",
     "app.main.seed_beacon_trust_table",
     "app.main.start_page_protect_sampler",
@@ -128,8 +128,8 @@ def test_non_leader_acquires_leadership_after_stale_lock_expires(monkeypatch):
         mocks, patchers = _patch_all(leader=False)
         acquire_calls = []
 
-        def acquire(ttl):
-            acquire_calls.append(ttl)
+        def acquire():
+            acquire_calls.append(1)
             # First call is the startup attempt (loses the stale lock). Every
             # later retry succeeds, simulating lease expiry while this process
             # is running.

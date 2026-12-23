@@ -207,6 +207,15 @@ class TestServerInfo:
         assert info["db_count"] == 16  # total configured databases
         assert info["error"] is None
 
+    @pytest.mark.parametrize(("used", "limit", "warning"), [(79, 100, False), (80, 100, True), (80, 0, False)])
+    def test_warns_before_the_memory_limit(self, fake_client, used, limit, warning):
+        client = fake_client({})
+        base = client.info()
+        client.info = lambda: {**base, "used_memory": used, "maxmemory": limit, "maxmemory_human": "100B"}
+        info = valkey_inspect.server_info()
+        assert info["memory_warning"] is warning
+        assert info["maxmemory_human"] == ("100B" if limit else "")
+
     def test_total_keys_excludes_own_cache(self, fake_client):
         fake = fake_client(
             keys={

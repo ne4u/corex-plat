@@ -96,7 +96,7 @@ def update_discovery_settings(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     try:
-        from ...core.valkey_client import holds_leader_lock
+        from ...core.leader import holds_leader_lock
 
         if holds_leader_lock():
             posture.sync_discovery_ingest(db)

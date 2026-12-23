@@ -846,7 +846,7 @@ swarm_build_images() {
 }
 
 swarm_deploy() {
-    local ha_enabled stack_env deploy_args
+    local ha_enabled sentinel_hosts stack_env deploy_args
     ha_enabled=$(env_get HA_ENABLED "$INSTALL_DIR/.env")
 
     if is_true "$ha_enabled"; then
@@ -857,7 +857,15 @@ swarm_deploy() {
             "SWARM_AGENT_REPLICAS=${SWARM_AGENT_REPLICAS:-1}"
             "SWARM_VALKEY_REPLICA_REPLICAS=${SWARM_VALKEY_REPLICA_REPLICAS:-1}"
             "SWARM_SENTINEL_REPLICAS=${SWARM_SENTINEL_REPLICAS:-3}"
+            # Without this nothing follows a failover: every client stays on
+            # the first primary.
+            "VALKEY_SENTINEL_ENABLED=true"
         )
+        # An operator can turn this off with an empty CAP_VALKEY_SENTINELS.
+        if ! grep -Eq '^[[:space:]]*CAP_VALKEY_SENTINELS=' "$INSTALL_DIR/.env"; then
+            sentinel_hosts=$(env_get VALKEY_SENTINEL_HOSTS "$INSTALL_DIR/.env")
+            stack_env+=("CAP_VALKEY_SENTINELS=${sentinel_hosts:-valkey-sentinel:26379}")
+        fi
     else
         stack_env=(
             "HA_ENABLED=false"

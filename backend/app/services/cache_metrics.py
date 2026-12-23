@@ -13,6 +13,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from ..core import leader
 from ..core.config import get_settings
 from ..core.database import SessionLocal
 from ..models.models import Backend, CacheConfig, CacheMetricSnapshot
@@ -525,6 +526,7 @@ def _sampler_loop() -> None:
     while True:
         try:
             time.sleep(settings.CACHE_METRICS_SAMPLE_INTERVAL_SECONDS)
+            leader.pause_while_lost()
             sample_cache_metrics()
             now = time.monotonic()
             if now - _last_prune_at >= 3600:

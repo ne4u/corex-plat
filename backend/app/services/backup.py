@@ -193,7 +193,13 @@ def _restore_db_from_snapshot(db: Session, snapshot: dict[str, list[dict[str, An
 
     Deletes all tables present in the snapshot (in reverse dependency order) and
     inserts rows in dependency order. Returns the number of tables restored.
+
+    Revocations are only added: a credential revoked since the backup must not
+    work again.
     """
+    from . import revocations
+
+    added_only = revocations.CredentialRevocation.__tablename__
     sorted_tables = list(Base.metadata.sorted_tables)
     snapshot_names = set(snapshot)
 
@@ -218,6 +224,8 @@ def _restore_db_from_snapshot(db: Session, snapshot: dict[str, list[dict[str, An
 
     # Delete in reverse dependency order.
     for table in reversed(sorted_tables):
+        if table.name == added_only:
+            continue
         if table.name in snapshot_names or table.name in stale_dependents:
             db.execute(table.delete())
 
@@ -234,7 +242,9 @@ def _restore_db_from_snapshot(db: Session, snapshot: dict[str, list[dict[str, An
         for row in rows:
             cleaned = {col.name: _parse_value(row.get(col.name), col) for col in table.columns if col.name in row}
             cleaned_rows.append(cleaned)
-        if cleaned_rows:
+        if table.name == added_only:
+            revocations.restore(db, cleaned_rows)
+        elif cleaned_rows:
             db.execute(table.insert(), cleaned_rows)
         count += 1
 

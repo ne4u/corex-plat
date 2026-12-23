@@ -9,8 +9,9 @@ from sqlalchemy.orm import Session
 from ..core.config import get_settings
 from ..core.database import get_db
 from ..core.security import decode_access_token
-from ..core.valkey_client import check_rate_limit, is_token_revoked
+from ..core.valkey_client import check_rate_limit
 from ..models.models import Team, User, UserTeam
+from ..services.revocations import token_revoked
 
 settings = get_settings()
 
@@ -93,7 +94,7 @@ async def get_current_user(
     if not payload:
         raise HTTPException(status_code=401, detail="Invalid token")
     username = payload.get("sub")
-    if is_token_revoked(token):
+    if token_revoked(db, token):
         raise HTTPException(status_code=401, detail="Token has been revoked")
     user = db.query(User).filter(User.username == username).first()
     if not user:

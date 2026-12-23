@@ -154,6 +154,8 @@ class ValkeyServerInfo(BaseModel):
     connected_clients: int = 0
     used_memory_human: str = ""
     used_memory_peak_human: str = ""
+    maxmemory_human: str = ""
+    memory_warning: bool = False
     total_keys: int = 0
     db_count: int = 0
     role: str = ""

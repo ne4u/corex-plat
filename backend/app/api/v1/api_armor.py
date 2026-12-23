@@ -180,7 +180,7 @@ def _update_api_armor_settings(db: Session, updates: dict) -> dict:
     # The leader tails the profiling log. A save on a non-leader is picked
     # up by the leader renewal loop. Failure to sync must not fail the save.
     try:
-        from ...core.valkey_client import holds_leader_lock
+        from ...core.leader import holds_leader_lock
 
         if holds_leader_lock():
             from ...services.api_armor_profiler import sync_api_armor_learners

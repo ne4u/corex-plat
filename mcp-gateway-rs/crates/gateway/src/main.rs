@@ -137,8 +137,8 @@ async fn main() {
     };
     let config_arc = Arc::new(RwLock::new(initial_config));
 
-    // Connect to Valkey (optional — degrades gracefully).
-    let valkey = corex_policy::valkey::ValkeyClient::connect().await.ok();
+    // Valkey is optional: without an answer, each feature has its own fallback.
+    let valkey = corex_policy::valkey::ValkeyClient::from_env();
 
     let ssrf = corex_core::ssrf::SsrfPolicy::from_env();
     let breaker = CircuitBreaker::new();

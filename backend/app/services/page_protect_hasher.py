@@ -17,6 +17,7 @@ from urllib.parse import urljoin, urlparse
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
+from ..core import leader
 from ..core.config import get_settings
 from ..core.database import SessionLocal
 from ..models.models import PageProtectAssetContent, PageProtectHashObservation, PageProtectScript
@@ -547,6 +548,7 @@ def _hasher_loop() -> None:
     while True:
         try:
             time.sleep(60)
+            leader.pause_while_lost()
             db = SessionLocal()
             try:
                 pp_settings = get_page_protect_settings(db)

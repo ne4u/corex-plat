@@ -6,6 +6,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from ..core import leader, valkey_client
 from ..core.config import get_settings
 from ..core.database import SessionLocal
 from ..models.models import MetricSnapshot
@@ -387,7 +388,9 @@ def _sampler_loop() -> None:
     while True:
         try:
             time.sleep(settings.METRICS_SAMPLE_INTERVAL_SECONDS)
+            leader.pause_while_lost()
             sample_metrics()
+            valkey_client.log_memory_pressure()
             now = time.monotonic()
             if now - _last_prune_at >= 3600:
                 _last_prune_at = now

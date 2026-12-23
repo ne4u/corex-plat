@@ -24,6 +24,7 @@ from typing import Any
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from ..core import leader
 from ..core.database import SessionLocal
 from ..models import PageProtectScript, PageProtectScriptAnalysis
 from .page_protect import get_page_protect_settings
@@ -466,6 +467,7 @@ def _analyzer_loop() -> None:
     while True:
         try:
             time.sleep(LOOP_INTERVAL_SECONDS)
+            leader.pause_while_lost()
             db = SessionLocal()
             try:
                 if get_page_protect_settings(db).get("analysis_mode") == "off":

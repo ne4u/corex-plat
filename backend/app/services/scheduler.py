@@ -19,6 +19,7 @@ import os
 import threading
 from datetime import UTC, datetime
 
+from ..core import leader
 from ..core.database import SessionLocal
 from .settings import get_setting, set_setting
 
@@ -105,6 +106,9 @@ class PeriodicTask:
             set_setting(db, self._setting_key, _utcnow().isoformat())
 
     def _run_tick(self) -> None:
+        leader.pause_while_lost(self._stop_event)
+        if self._stop_event.is_set():
+            return
         try:
             ok = self._tick()
         except Exception as exc:

@@ -1,7 +1,7 @@
 import { useEffect, useState, useCallback } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Plus, Trash2, Pencil, KeyRound, Copy, Check, ChevronDown, ChevronRight, Ban, RefreshCw } from 'lucide-react'
-import { mcp } from '../../services/api'
+import { getErrorDetail, mcp } from '../../services/api'
 import Modal from '../Modal'
 import { IconButton, Badge } from '../ui'
 import { useDateTime } from '../../contexts/DateTimeContext'
@@ -57,6 +57,7 @@ export default function McpIdentitiesTab() {
   const [expandedId, setExpandedId] = useState<number | null>(null)
   const [sessions, setSessions] = useState<Record<number, any[]>>({})
   const [revoking, setRevoking] = useState(false)
+  const [revokeError, setRevokeError] = useState('')
   const [syncOpen, setSyncOpen] = useState(false)
   const [syncForm, setSyncForm] = useState({ team_id: teams[0]?.id || 0, dry_run: false, require_verified_email: true })
   const [syncing, setSyncing] = useState(false)
@@ -191,10 +192,13 @@ export default function McpIdentitiesTab() {
   const revokeIdentity = async (identityId: number) => {
     if (!confirm(t('pages:mcpGateway.identities.revokeIdentityConfirm'))) return
     setRevoking(true)
+    setRevokeError('')
     try {
       await mcp.sessions.revokeIdentity(identityId)
       setSessions(prev => ({ ...prev, [identityId]: [] }))
-    } catch { /* ignore */ }
+    } catch (err) {
+      setRevokeError(getErrorDetail(err, t('pages:mcpGateway.identities.revokeFailed')))
+    }
     finally { setRevoking(false) }
   }
 
@@ -234,6 +238,8 @@ export default function McpIdentitiesTab() {
           </button>
         </div>
       </div>
+
+      {revokeError && <p role="alert" className="text-sm text-red-400">{revokeError}</p>}
 
       {identities.length === 0 ? (
         <div className="rounded-lg border border-border bg-card p-8 text-center">

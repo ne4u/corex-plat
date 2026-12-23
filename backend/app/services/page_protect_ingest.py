@@ -31,7 +31,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import event, or_
 from sqlalchemy.orm import Session
 
-from ..core import valkey_client
+from ..core import leader, valkey_client
 from ..core.database import SessionLocal
 from ..models.models import PageProtectAssetContent, PageProtectHashObservation, PageProtectScript
 from .page_protect import get_client_hash_settings
@@ -342,6 +342,7 @@ def _ingest_loop() -> None:
     while True:
         try:
             time.sleep(INGEST_INTERVAL_SECONDS)
+            leader.pause_while_lost()
             db = SessionLocal()
             try:
                 if not get_client_hash_settings(db)["active"]:

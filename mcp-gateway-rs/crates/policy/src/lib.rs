@@ -6,3 +6,4 @@ pub mod ratelimit;
 pub mod revocation;
 pub mod sessions;
 pub mod valkey;
+pub mod valkey_connection;

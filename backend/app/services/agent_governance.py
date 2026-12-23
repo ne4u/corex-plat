@@ -11,7 +11,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import time
 from datetime import UTC
 from typing import Any
 
@@ -418,27 +417,6 @@ def _revoked_pat_prefixes(marker) -> list[str]:
     listed = value.get("pat_prefixes")
     prefixes = [*(listed if isinstance(listed, list) else []), value.get("pat_prefix")]
     return list(dict.fromkeys(p for p in prefixes if isinstance(p, str)))
-
-
-def write_identity_revocation(client, iid: int, pat_prefix: str | None = None) -> None:
-    """Revocation marker read by both planes (`corex_identity::revocation`).
-
-    ``ts`` is the issuance cutoff; ``pat_prefix`` names the revoked PAT
-    generation so a rotated PAT stays valid. ``pat_prefixes`` keeps the earlier
-    ones: the HTTP plane knows the PAT of the last Apply, which may be several
-    rotations old. The MCP-gateway and legacy namespaces keep being written for
-    readers on older images.
-    """
-    ts = time.time()
-    revoked = _revoked_pat_prefixes(client.get(f"{REVOCATION_PREFIX}identity:{iid}"))
-    if pat_prefix:
-        revoked = [*(p for p in revoked if p != pat_prefix), pat_prefix]
-    marker = json.dumps(
-        {"ts": ts, "pat_prefix": pat_prefix, "pat_prefixes": revoked[-MAX_REVOKED_PATS:]}, separators=(",", ":")
-    )
-    client.set(f"{REVOCATION_PREFIX}identity:{iid}", marker)
-    client.set(f"{LEGACY_MCP_REVOCATION_PREFIX}identity:{iid}", marker)
-    client.set(f"{LEGACY_REVOCATION_PREFIX}identity:{iid}", str(ts))
 
 
 def _marker_revokes(marker: str, token_iat: float | None, pat_prefix: str | None) -> bool:

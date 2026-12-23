@@ -29,6 +29,18 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.secrets.existingSecret | default (printf "%s-secrets" .Release.Name) }}
                   key: CAP_ADMIN_KEY
+            - name: VALKEY_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.existingSecret | default (printf "%s-secrets" .Release.Name) }}
+                  key: VALKEY_URL
+                  optional: true
+            {{- if and .Values.ha.enabled .Values.ha.sentinel.enabled }}
+            - name: VALKEY_SENTINELS
+              value: "valkey-sentinel:26379"
+            - name: VALKEY_SENTINEL_MASTER
+              value: {{ .Values.ha.sentinel.service | quote }}
+            {{- end }}
           ports:
             - name: cap
               containerPort: 3000

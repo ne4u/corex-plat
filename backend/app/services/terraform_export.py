@@ -560,6 +560,7 @@ EXCLUDED_TABLES: set[str] = {
     # Agent governance: audit trail and in-flight human approvals
     "agent_events",
     "approval_requests",
+    "credential_revocations",
     # Business-logic rule hits
     "logic_events",
 }

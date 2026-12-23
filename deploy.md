@@ -548,11 +548,29 @@ Operational caveats:
   leave them running next to newer ones.
 - Keep Valkey memory sized for strict sliding windows and use `noeviction`
   for the policy-state dataset. Evicted counters or bans cannot be enforced.
+  `VALKEY_MAXMEMORY` (default `1gb`) caps the data. At the cap Valkey refuses
+  writes; the dashboard and the API log warn from 80%. Before an upgrade from
+  a version without the cap, check used memory on System → Valkey and set a
+  higher value if it is close to 1 GB.
+- Valkey writes an append-only file and flushes it every second, so a crash
+  loses about one second of changes. The first start after an upgrade copies
+  the existing snapshot (`dump.rdb`) into it. If you go back to an older
+  version and later upgrade again, remove `data/valkey/appendonlydir` while
+  Valkey is stopped; otherwise it starts from the older append-only file.
 - Clearing agent bans clears local and central state, but already-pushed
   xngin CONTROL fast-path bans cannot be retracted because the engine
   protocol exposes ban operations but no unban operation; they age out at
   their pushed TTL. New ban-ip pushes also send `cache-drop` for the
   client's `$binary_remote_addr` so a cached allow cannot outlive the ban.
+- The API, the policy agents, the MCP gateway and Cap all ask Sentinel for the
+  primary. The gateway and Cap read this from the environment
+  (`VALKEY_SENTINEL_*`), not from System → HA. If `CAP_VALKEY_URL` points to a
+  separate Valkey, set `CAP_VALKEY_SENTINELS=` (empty), or Cap switches to the
+  HA one.
+- One API worker at a time runs migrations and background jobs. It holds a
+  PostgreSQL advisory lock for this; Valkey is not involved. Another worker
+  takes over about 20 seconds after the leader is lost. If a pooler such as
+  PgBouncer sits in front of PostgreSQL, it must use session mode.
 - The single-host Compose HA override uses one Sentinel/quorum 1 for local
   bring-up. Production Sentinel deployments should use three independent
   Sentinel instances and quorum 2.

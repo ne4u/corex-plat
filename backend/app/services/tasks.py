@@ -7,6 +7,7 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
+from ..core import leader
 from ..core.config import get_settings
 from ..core.database import SessionLocal
 from ..core.valkey_client import (
@@ -421,6 +422,7 @@ def process_task(item: dict[str, Any]) -> None:
 
 def _worker_loop() -> None:
     while True:
+        leader.pause_while_lost()
         if not settings.TASK_QUEUE_ENABLED or not is_available():
             time.sleep(5)
             continue

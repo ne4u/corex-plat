@@ -94,14 +94,16 @@ def test_bundle_previews_redact_governance_secrets(db):
     assert gov["assertion_secret"] == "********"
 
 
-def test_revocation_written_to_all_namespaces():
-    from app.services.agent_governance import write_identity_revocation
+def test_revocation_written_to_all_namespaces(db):
+    from app.services.revocations import publish_identity, save_identity
 
     fake = FakeValkey()
-    write_identity_revocation(fake, 7, "mcp_abcd")
+    save_identity(db, 7, "mcp_abcd")
+    db.commit()
+    publish_identity(db, fake, 7)
     assert json.loads(fake.data["cx:gov:rev:identity:7"])["pat_prefix"] == "mcp_abcd"
     assert fake.data["mcp:gw:rev:identity:7"] == fake.data["cx:gov:rev:identity:7"]
-    assert "mcp:rev:identity:7" in fake.data
+    assert float(fake.data["mcp:rev:identity:7"]) == json.loads(fake.data["cx:gov:rev:identity:7"])["ts"]
 
 
 # ---- identities ----

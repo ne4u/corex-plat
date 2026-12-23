@@ -12,10 +12,15 @@ Covers:
 import inspect
 import os
 import sys
+from pathlib import Path
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+import pytest
+
 import deploy
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 class TestSwarmDeployFunction:
@@ -155,3 +160,52 @@ class TestSwarmDeployFlow:
         assert "VALKEY_SENTINEL_ENABLED=true" in src
         assert "VALKEY_SENTINEL_HOSTS=${VALKEY_SENTINEL_HOSTS:-valkey-sentinel:26379}" in src
         assert "VALKEY_SENTINEL_SERVICE=${VALKEY_SENTINEL_SERVICE:-mymaster}" in src
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "docker-compose.yml",
+        "docker-compose.ha.yml",
+        "docker-swarm.yml",
+        "k8s/charts/corex-manager/templates/valkey.yaml",
+    ],
+)
+def test_valkey_keeps_its_data_and_has_a_memory_limit(path):
+    src = (REPO_ROOT / path).read_text()
+    # Without the copied snapshot, the append-only file would start empty.
+    seed = src.index("cp dump.rdb appendonlydir/appendonly.aof.1.base.rdb")
+    assert seed < src.index("--appendonly yes --appendfsync everysec")
+    assert '_MAXMEMORY" --maxmemory-policy noeviction' in src
+    # Valkey does not start with an option it does not know.
+    assert "--replicaauth" not in src
+    assert "--primaryauth" in src
+    # Otherwise Sentinel lists a server twice and can make it follow itself.
+    assert "--replica-announce-ip" in src
+
+
+def test_gateway_and_captcha_follow_a_valkey_failover():
+    ha = (REPO_ROOT / "docker-compose.ha.yml").read_text()
+    gateway = ha[ha.index("\n  mcp-gateway-rs:") : ha.index("\n  cap:")]
+    assert "VALKEY_SENTINEL_ENABLED=true" in gateway
+    assert "VALKEY_SENTINELS=" in ha[ha.index("\n  cap:") :]
+
+    swarm = (REPO_ROOT / "docker-swarm.yml").read_text()
+    assert swarm.count("VALKEY_SENTINEL_ENABLED=${VALKEY_SENTINEL_ENABLED:-false}") == 2
+    assert "VALKEY_SENTINELS=${CAP_VALKEY_SENTINELS:-}" in swarm
+    for source in (inspect.getsource(deploy._deploy_swarm), (REPO_ROOT / "install.sh").read_text()):
+        assert "VALKEY_SENTINEL_ENABLED=true" in source
+        assert "CAP_VALKEY_SENTINELS=" in source
+
+    templates = REPO_ROOT / "k8s/charts/corex-manager/templates"
+    assert (templates / "statefulset.yaml").read_text().count("name: VALKEY_SENTINEL_ENABLED") == 2
+    assert "name: VALKEY_SENTINELS" in (templates / "cap.yaml").read_text()
+
+
+def test_every_swarm_valkey_announces_its_service_name():
+    swarm = (REPO_ROOT / "docker-swarm.yml").read_text()
+    primary = swarm[swarm.index("\n  valkey:") : swarm.index("\n  valkey-replica:")]
+    replica = swarm[swarm.index("\n  valkey-replica:") : swarm.index("\n  valkey-sentinel:")]
+    assert "--replica-announce-ip valkey\n" in primary
+    assert "--replica-announce-ip valkey-replica\n" in replica
+    assert "VALKEY_REPLICAS=${SWARM_VALKEY_REPLICA_REPLICAS:-0}" in replica

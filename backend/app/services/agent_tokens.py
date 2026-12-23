@@ -385,7 +385,11 @@ def _ensure_not_revoked(db: Session, identity_ids: list[int], **kw: Any) -> None
     ``revocation_fail_closed`` is disabled."""
     from ..core.valkey_client import _get_client, _reset_client
     from .agent_governance import credential_revoked
+    from .revocations import identities_revoked
 
+    # Valkey may lack a marker, and the new token would then outlive it.
+    if identities_revoked(db, identity_ids, pat_prefix=kw.get("pat_prefix"), token_iat=kw.get("token_iat")):
+        raise TokenExchangeError("invalid_grant", "credential has been revoked")
     client = _get_client()
     if client is None:
         if _revocation_fail_closed(db):
@@ -436,30 +440,12 @@ def _subject_of(db: Session, token: str) -> dict[str, Any]:
                 raise TokenExchangeError("invalid_grant", "subject user is not active")
         return out
     from ..core.security import decode_access_token
-    from ..core.valkey_client import _get_client, _reset_client, is_token_revoked
+    from .revocations import token_revoked
 
     session = decode_access_token(token)
     if session and session.get("sub") and not session.get("chat"):
-        if is_token_revoked(token):
+        if token_revoked(db, token):
             raise TokenExchangeError("invalid_grant", "subject session has been revoked")
-        client = _get_client()
-        if client is None:
-            if _revocation_fail_closed(db):
-                raise TokenExchangeError(
-                    "temporarily_unavailable", "credential revocation could not be checked", 503
-                )
-        else:
-            try:
-                if client.exists(f"revoked:token:{token}") > 0:
-                    raise TokenExchangeError("invalid_grant", "subject session has been revoked")
-            except TokenExchangeError:
-                raise
-            except Exception as exc:
-                _reset_client()
-                if _revocation_fail_closed(db):
-                    raise TokenExchangeError(
-                        "temporarily_unavailable", "credential revocation could not be checked", 503
-                    ) from exc
         user = db.query(User).filter(User.username == session["sub"]).first()
         if user is None or not getattr(user, "is_active", True):
             raise TokenExchangeError("invalid_grant", "subject user is not active")
