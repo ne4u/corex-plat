@@ -772,6 +772,8 @@ class GatewayStatusResponse(BaseModel):
     catalog_freshness: list[GatewayCatalogFreshness] = []
     alerts: list[GatewayAlertState] = []
     error: str | None = None
+    config_rejected: bool = False  # it runs its previous config, or none after a restart
+    config_error: str | None = None  # why; admins only
 
 
 class ServerHealthResponse(BaseModel):

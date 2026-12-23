@@ -17,7 +17,7 @@ import ProtectSiteWizard from '../components/wizard/ProtectSiteWizard'
 import {
   LayoutDashboard, Server, Users, ArrowUpDown, Play, Eye, Cpu, MemoryStick,
   Gauge, CheckCircle, XCircle, MinusCircle, FileText, X, RotateCw, WandSparkles, ShieldCheck,
-  ChevronUp, ChevronDown,
+  ChevronUp, ChevronDown, AlertTriangle,
 } from 'lucide-react'
 
 // Platform services that can be restarted from the System Health panel,
@@ -525,6 +525,8 @@ export default function Dashboard() {
                     ok={health.mcp?.gateway?.available}
                     okText={t('pages:dashboard.healthChecks.available')}
                     failText={health.mcp?.gateway?.error || t('pages:dashboard.healthChecks.notAvailable')}
+                    warnText={health.mcp?.gateway?.config_rejected ? t('pages:dashboard.healthChecks.mcpConfigRejected') : undefined}
+                    warnDetail={health.mcp?.gateway?.config_error}
                     onRestart={() => restartSvc('mcp-gateway-rs', t('pages:dashboard.healthChecks.mcpGateway'))}
                     restarting={restarting['mcp-gateway-rs']}
                     restartLabel={t('pages:dashboard.healthChecks.restart')}
@@ -708,19 +710,23 @@ function ServerSortTh({ label, sortKey, activeKey, dir, onSort }: {
 }
 
 function HealthRow({
-  label, ok, okText, failText, compact, onRestart, restarting, restartLabel,
+  label, ok, okText, failText, warnText, warnDetail, compact, onRestart, restarting, restartLabel,
 }: {
   label: string
   ok: boolean | undefined
   okText: string
   failText: string
+  /** Shown instead of okText: it works, but something needs attention. */
+  warnText?: string
+  warnDetail?: string | null
   compact?: boolean
   onRestart?: () => void
   restarting?: boolean
   restartLabel?: string
 }) {
   const isOk = !!ok
-  const statusText = isOk ? okText : failText
+  const isWarning = isOk && !!warnText
+  const statusText = isWarning ? warnText : isOk ? okText : failText
   if (compact) {
     return (
       <div className="flex items-center justify-between">
@@ -736,10 +742,10 @@ function HealthRow({
     <div className="col-span-3 grid grid-cols-subgrid items-center py-1">
       <span className="text-sm text-secondary-foreground">{label}</span>
       <span
-        className={`flex items-center gap-1.5 text-xs font-medium whitespace-nowrap ${isOk ? 'text-emerald-400' : 'text-red-400'}`}
-        title={statusText}
+        className={`flex items-center gap-1.5 text-xs font-medium whitespace-nowrap ${isWarning ? 'text-amber-400' : isOk ? 'text-emerald-400' : 'text-red-400'}`}
+        title={isWarning && warnDetail ? `${statusText}: ${warnDetail}` : statusText}
       >
-        {isOk ? <CheckCircle className="w-4 h-4 shrink-0" /> : <XCircle className="w-4 h-4 shrink-0" />}
+        {isWarning ? <AlertTriangle className="w-4 h-4 shrink-0" /> : isOk ? <CheckCircle className="w-4 h-4 shrink-0" /> : <XCircle className="w-4 h-4 shrink-0" />}
         <span className="max-w-56 truncate">{statusText}</span>
       </span>
       {onRestart ? (

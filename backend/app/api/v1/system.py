@@ -11,6 +11,7 @@ from starlette.background import BackgroundTask
 
 from ...core.config import get_settings
 from ...core.valkey_client import cache_delete, cache_get, cache_set
+from ...models.auth import User
 from ...models.models import MetricSnapshot, Setting
 from ...schemas.haproxy_options import HaproxyOption
 from ...schemas.settings import (
@@ -166,23 +167,26 @@ def system_health(
             "boot_id": (agent_stats or {}).get("boot_id") if isinstance(agent_stats, dict) else None,
             "uptime_secs": (agent_stats or {}).get("uptime_secs") if isinstance(agent_stats, dict) else None,
         },
-        "mcp": _mcp_health(db),
+        "mcp": _mcp_health(db, user),
         "xdp": xdp,
     }
 
 
-def _mcp_health(db: Session) -> dict[str, Any]:
+def _mcp_health(db: Session, user: User) -> dict[str, Any]:
     """Health of the MCP gateway plus aggregate upstream MCP server status.
 
     Gateway availability is a live probe of the Rust gateway's /status
     endpoint; per-server health uses the live Valkey value written by the
     gateway health checker when present, falling back to the DB column.
+
+    A gateway that rejected its config still counts as available: it runs the
+    previous one, and would have none after a restart.
     """
     import httpx
 
     from ...core.config import get_settings as _get_settings
     from ...models.mcp import McpServer
-    from .mcp import _read_server_health_from_valkey
+    from .mcp import _read_server_health_from_valkey, rejected_config
 
     st = _get_settings()
     host = (st.MCP_GATEWAY_RS_INTERNAL_HOST or "").strip()
@@ -200,6 +204,7 @@ def _mcp_health(db: Session) -> dict[str, Any]:
 
     gateway_ok = False
     gateway_error: str | None = None
+    config = rejected_config({}, user)
     try:
         headers = {}
         if st.MCP_ADMIN_TOKEN:
@@ -208,6 +213,8 @@ def _mcp_health(db: Session) -> dict[str, Any]:
         gateway_ok = resp.status_code == 200
         if not gateway_ok:
             gateway_error = f"HTTP {resp.status_code}"
+        else:
+            config = rejected_config(resp.json(), user)
     except Exception as exc:
         gateway_error = str(exc)
 
@@ -228,7 +235,7 @@ def _mcp_health(db: Session) -> dict[str, Any]:
 
     return {
         "enabled": True,
-        "gateway": {"available": gateway_ok, "error": gateway_error},
+        "gateway": {"available": gateway_ok, "error": gateway_error, **config},
         "servers": {"total": total, "healthy": healthy, "unhealthy": unhealthy, "unknown": unknown},
     }
 

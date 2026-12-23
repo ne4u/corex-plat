@@ -121,6 +121,21 @@ describe('Dashboard', () => {
     expect(screen.getByText('XDP Guard').parentElement).toHaveTextContent('No xdp-guard status.')
   })
 
+  test('a config that the MCP gateway rejected is a warning, not a reason to restart it', async () => {
+    const base = (await (api.getSystemHealth as any)()).data
+    const gateway = { available: true, error: null, config_rejected: true, config_error: 'DLP rule cards: invalid regex' }
+    ;(api.getSystemHealth as any).mockImplementationOnce(() =>
+      Promise.resolve({ data: { ...base, mcp: { ...base.mcp, enabled: true, gateway } } }),
+    )
+    renderDashboard()
+    await waitFor(() => expect(screen.getByText('MCP Gateway')).toBeInTheDocument())
+    const status = screen.getByText('Configuration rejected')
+    expect(screen.getByText('MCP Gateway').parentElement).toContainElement(status)
+    expect(screen.getByTitle('Configuration rejected: DLP rule cards: invalid regex')).toContainElement(status)
+    // Restarted, it would have no configuration at all.
+    expect(screen.queryByRole('button', { name: /Restart unhealthy/i })).not.toBeInTheDocument()
+  })
+
   test('hides MCP health rows and their restart when the MCP gateway sidecar is not deployed', async () => {
     const base = (await (api.getSystemHealth as any)()).data
     ;(api.getSystemHealth as any).mockImplementationOnce(() =>

@@ -85,6 +85,8 @@ interface GatewayStatus {
   catalog_freshness: GatewayCatalog[]
   alerts: GatewayAlert[]
   error: string | null
+  config_rejected?: boolean
+  config_error?: string | null
 }
 
 const ALERT_EVENT_TYPES = [
@@ -188,6 +190,16 @@ export default function McpDashboardTab() {
               {gatewayStatus.configured && <Badge variant="info" size="sm">{t('pages:mcpGateway.settings.configured')}</Badge>}
               {gatewayStatus.error && <span className="text-xs text-red-400">{gatewayStatus.error}</span>}
             </div>
+
+            {gatewayStatus.config_rejected && (
+              <div role="alert" className="rounded border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-300 flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
+                <div className="min-w-0">
+                  <p>{t('pages:mcpGateway.settings.configRejected')}</p>
+                  {gatewayStatus.config_error && <p className="mt-1 text-xs font-mono break-all">{gatewayStatus.config_error}</p>}
+                </div>
+              </div>
+            )}
 
             {gatewayStatus.metrics && (
               <>

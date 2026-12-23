@@ -2784,6 +2784,15 @@ def _gateway_status_url(db: Session) -> str:
     return f"http://{settings.MCP_GATEWAY_RS_INTERNAL_HOST}:{settings.MCP_GATEWAY_RS_INTERNAL_PORT}/status", "rust"
 
 
+def rejected_config(status: dict, user: User) -> dict[str, Any]:
+    """Whether the gateway rejected the config file, from its /status. The
+    reason can name rules of any team, so only admins get it."""
+    reloads = status.get("reloads") or {}  # not there in older gateways
+    rejected = reloads.get("pending_bad_sha256") is not None
+    reason = reloads.get("last_error") if rejected and (user.is_admin or user.role == "admin") else None
+    return {"config_rejected": rejected, "config_error": reason}
+
+
 @router.get("/gateway/status", response_model=GatewayStatusResponse)
 def gateway_status(
     db: Session = Depends(get_db),
@@ -2853,6 +2862,7 @@ def gateway_status(
             open_circuits=[GatewayCircuitState(**c) for c in data.get("open_circuits", [])],
             catalog_freshness=[GatewayCatalogFreshness(**c) for c in data.get("catalog_freshness", [])],
             alerts=[GatewayAlertState(**a) for a in data.get("alerts", [])],
+            **rejected_config(data, user),
         )
     except httpx.ConnectError:
         return GatewayStatusResponse(
