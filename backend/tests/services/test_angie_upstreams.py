@@ -114,6 +114,35 @@ def test_tarpit_timeout_scopes_to_configured_listener(db):
     assert angie._tarpit_rate_limits_enabled(db, second.id) is False
 
 
+def test_governed_listeners_wait_for_the_agent_to_verify_a_token(db):
+    """The first check of an agent token takes ~200 ms: at xngin's 50 ms default it was a 503."""
+    from app.services.settings import set_setting
+
+    governed = make_backend(db, name="governed_api")
+    make_server(db, governed.id)
+    other = make_backend(db, name="plain_web")
+    make_server(db, other.id)
+    by_listener = make_listener(db, backend=other, name="by_listener", bind_port=8081)
+    make_listener(db, backend=governed, name="by_backend", bind_port=8082)
+    make_listener(db, backend=other, name="ungoverned", bind_port=8083)
+    set_setting(db, "agent_governance_http_listeners", json.dumps([by_listener.id]))
+    set_setting(db, "agent_governance_http_backends", json.dumps([governed.id]))
+    db.flush()
+
+    def waits():
+        servers = angie.generate_config(db).split("status_zone  ")[1:]
+        names = ("by_listener", "by_backend", "ungoverned")
+        return {n: s.count("xngin_timeout  6s;") for n in names for s in servers if s.startswith(n + ";")}
+
+    assert waits() == {"by_listener": 0, "by_backend": 0, "ungoverned": 0}, "governance is off"
+    set_setting(db, "agent_governance_enabled", "true")
+    assert waits() == {"by_listener": 1, "by_backend": 1, "ungoverned": 0}
+    # Angie refuses a directive that is set twice.
+    db.add(RateLimit(name="tar", enabled=True, action="tarpit", listener_id=by_listener.id))
+    db.flush()
+    assert waits() == {"by_listener": 1, "by_backend": 1, "ungoverned": 0}
+
+
 def test_http_syslog_access_log_uses_valid_severity_parameter():
     out = angie.generate_log_formats()
 

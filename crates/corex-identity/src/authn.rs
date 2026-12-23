@@ -10,7 +10,7 @@
 //! Revocation is not checked here: callers batch it with their other
 //! per-request Valkey work (see [`crate::revocation`]).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -140,6 +140,38 @@ impl BruteForceState {
 type VerifiedMap = HashMap<String, (Principal, Instant, Duration)>;
 type InflightMap = HashMap<String, Arc<tokio::sync::OnceCell<Result<Principal, AuthError>>>>;
 
+/// PATs known to match a stored hash, as the SHA-256 of both.
+///
+/// That a token matches a hash stays true, so unlike [`AuthCache`] entries
+/// these survive the TTL and config reloads: only the first use of a PAT pays
+/// for bcrypt. They say nothing about the identity, which every verify looks
+/// up in the current bundle (present, enabled, unexpired, same hash).
+#[derive(Clone, Default)]
+pub struct PatMatches(Arc<Mutex<HashSet<String>>>);
+
+impl PatMatches {
+    /// Check a PAT against its bcrypt hash, on the blocking pool when needed.
+    async fn verify(&self, token: &str, hash: &str) -> bool {
+        let key = sha256_hex(format!("{hash}\0{token}"));
+        if self.0.lock().contains(&key) {
+            return true;
+        }
+        let (token, hash) = (token.to_string(), hash.to_string());
+        let ok =
+            tokio::task::spawn_blocking(move || bcrypt::verify(&token, &hash).unwrap_or(false))
+                .await
+                .unwrap_or(false);
+        if ok {
+            let mut known = self.0.lock();
+            if known.len() >= AUTH_CACHE_MAX_ENTRIES {
+                known.clear();
+            }
+            known.insert(key);
+        }
+        ok
+    }
+}
+
 /// Successful-verify memo for bearer tokens.
 ///
 /// bcrypt::verify at cost 12 is ~200 ms of CPU — far too expensive to run on
@@ -148,11 +180,12 @@ type InflightMap = HashMap<String, Arc<tokio::sync::OnceCell<Result<Principal, A
 /// `MCP_AUTH_CACHE_TTL_SECONDS` (default 60 s), JWT entries never outlive
 /// `exp`, and the whole cache is cleared on config reload so a rotated hash or
 /// disabled identity cannot keep passing. Concurrent misses for the same
-/// token share a single verify.
+/// token share a single verify, and [`PatMatches`] makes later ones cheap.
 #[derive(Clone)]
 pub struct AuthCache {
     verified: Arc<RwLock<VerifiedMap>>,
     inflight: Arc<Mutex<InflightMap>>,
+    pats: PatMatches,
     ttl: Duration,
     hits: Arc<AtomicU64>,
     misses: Arc<AtomicU64>,
@@ -177,6 +210,7 @@ impl AuthCache {
         Self {
             verified: Arc::new(RwLock::new(HashMap::new())),
             inflight: Arc::new(Mutex::new(HashMap::new())),
+            pats: PatMatches::default(),
             ttl: Duration::from_secs(ttl_secs),
             hits,
             misses,
@@ -273,7 +307,7 @@ pub async fn authenticate(
         )));
     }
     match cache
-        .get_or_verify(token, || verify_token(token, src, jwks))
+        .get_or_verify(token, || verify_token(token, src, jwks, &cache.pats))
         .await
     {
         Ok(ctx) => {
@@ -315,18 +349,13 @@ pub async fn verify_token(
     token: &str,
     src: &AuthSource<'_>,
     jwks: &JwksCache,
+    pats: &PatMatches,
 ) -> Result<Principal, AuthError> {
     if is_pat(token) {
         let (prefix, _) = parse_pat(token);
         if let Some(ident) = pat_candidate(prefix, src.identities) {
-            let hash = ident.pat_hash.clone().unwrap_or_default();
-            let token_owned = token.to_string();
-            let ok = tokio::task::spawn_blocking(move || {
-                bcrypt::verify(&token_owned, &hash).unwrap_or(false)
-            })
-            .await
-            .unwrap_or(false);
-            if ok {
+            let hash = ident.pat_hash.as_deref().unwrap_or_default();
+            if pats.verify(token, hash).await {
                 return Ok(principal_for(
                     ident,
                     src,
@@ -595,23 +624,36 @@ mod tests {
         let token = "mcp_test.secretvalue";
         let hash = bcrypt::hash(token, 4).unwrap();
         let idents = vec![pat_identity("mcp_test", &hash, true)];
-        let p = verify_token(token, &src(&idents), &JwksCache::new())
-            .await
-            .unwrap();
+        let p = verify_token(
+            token,
+            &src(&idents),
+            &JwksCache::new(),
+            &PatMatches::default(),
+        )
+        .await
+        .unwrap();
         assert_eq!(p.identity_id, 1);
         assert_eq!(p.team_slug, "team-1");
         assert_eq!(p.kind, "pat");
         assert_eq!(p.key_id.as_deref(), Some("mcp_test"));
         assert_eq!(p.scopes, vec!["billing:read".to_string()]);
-        assert!(
-            verify_token("mcp_test.wrong", &src(&idents), &JwksCache::new())
-                .await
-                .is_err()
-        );
+        assert!(verify_token(
+            "mcp_test.wrong",
+            &src(&idents),
+            &JwksCache::new(),
+            &PatMatches::default()
+        )
+        .await
+        .is_err());
         let disabled = vec![pat_identity("mcp_test", &hash, false)];
-        assert!(verify_token(token, &src(&disabled), &JwksCache::new())
-            .await
-            .is_err());
+        assert!(verify_token(
+            token,
+            &src(&disabled),
+            &JwksCache::new(),
+            &PatMatches::default()
+        )
+        .await
+        .is_err());
     }
 
     #[tokio::test]
@@ -634,6 +676,54 @@ mod tests {
         assert!(authenticate(token, &src(&[]), "", &brute, &jwks, &cache)
             .await
             .is_err());
+    }
+
+    #[tokio::test]
+    async fn slow_hash_check_runs_once_per_token() {
+        let token = "mcp_test.secretvalue";
+        let hash = bcrypt::hash(token, 10).unwrap();
+        let idents = vec![pat_identity("mcp_test", &hash, true)];
+        let (cache, brute, jwks) = (AuthCache::new(), BruteForceState::new(), JwksCache::new());
+        let started = Instant::now();
+        authenticate(token, &src(&idents), "", &brute, &jwks, &cache)
+            .await
+            .unwrap();
+        let first = started.elapsed();
+        // An expired entry and a config reload both drop the cached principal.
+        cache.clear();
+        let started = Instant::now();
+        authenticate(token, &src(&idents), "", &brute, &jwks, &cache)
+            .await
+            .unwrap();
+        let again = started.elapsed();
+        assert!(again * 5 < first, "{again:?} after {first:?}");
+    }
+
+    #[tokio::test]
+    async fn remembered_token_is_still_checked_against_the_current_identity() {
+        let token = "mcp_test.secretvalue";
+        let hash = bcrypt::hash(token, 4).unwrap();
+        let (cache, brute, jwks) = (AuthCache::new(), BruteForceState::new(), JwksCache::new());
+        let good = vec![pat_identity("mcp_test", &hash, true)];
+        let mut expired = good.clone();
+        expired[0].expires_at = Some("2020-01-01T00:00:00Z".into());
+        // The same prefix with another secret, as if the token had been replaced.
+        let replaced = bcrypt::hash("mcp_test.othersecret", 4).unwrap();
+        for (idents, accepted) in [
+            (good.clone(), true),
+            (vec![pat_identity("mcp_test", &hash, false)], false),
+            (expired, false),
+            (vec![pat_identity("mcp_test", &replaced, true)], false),
+            (Vec::new(), false),
+            (good, true),
+        ] {
+            cache.clear();
+            let got = authenticate(token, &src(&idents), "", &brute, &jwks, &cache).await;
+            assert_eq!(got.is_ok(), accepted, "{idents:?}");
+            let wrong =
+                authenticate("mcp_test.wrong", &src(&idents), "", &brute, &jwks, &cache).await;
+            assert!(wrong.is_err());
+        }
     }
 
     fn issuer() -> IssuerConfig {
@@ -674,7 +764,9 @@ mod tests {
             "sub": "ci", "cx_iid": 1, "scope": "billing:read billing:write",
             "act": {"sub": "agent", "cx_iid": 2}
         }));
-        let p = verify_token(&tok, &s, &JwksCache::new()).await.unwrap();
+        let p = verify_token(&tok, &s, &JwksCache::new(), &PatMatches::default())
+            .await
+            .unwrap();
         assert_eq!(p.kind, KIND_DELEGATED);
         assert_eq!(p.identity_id, 2);
         assert_eq!(p.root(), "ci");
@@ -686,7 +778,11 @@ mod tests {
             "iss": "https://corex.test/agents", "aud": "other", "exp": now + 120,
             "sub": "ci", "cx_iid": 1, "scope": "billing:read", "act": {"sub": "agent", "cx_iid": 2}
         }));
-        assert!(verify_token(&bad, &s, &JwksCache::new()).await.is_err());
+        assert!(
+            verify_token(&bad, &s, &JwksCache::new(), &PatMatches::default())
+                .await
+                .is_err()
+        );
     }
 
     #[test]

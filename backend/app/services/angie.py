@@ -1342,6 +1342,7 @@ class _GenCtx:
         except Exception:
             self.waf_index = None
         self._xngin_tap_ids: set[int] = set()
+        self._xngin_governed_ids: set[int] = set()
         self._xngin_tap_body_max: str = "4k"
         # Leak-watch scope: None when off, empty set for every listener.
         self._xngin_leak_ids: set[int] | None = None
@@ -1539,6 +1540,7 @@ class _GenCtx:
             # Governed agent routes: approvals bind to the body digest and
             # HTTP budgets settle from the held response.
             if lid in gov["listener_ids"] or bids & gov["backend_ids"]:
+                self._xngin_governed_ids.add(lid)
                 body_ids.add(lid)
                 if gov["response"]:
                     resp_ids.add(lid)
@@ -1549,6 +1551,10 @@ class _GenCtx:
     def listener_needs_body_inspect(self, listener: Listener) -> bool:
         body_ids, _ = self._xngin_gates
         return listener.id in body_ids
+
+    def listener_is_governed(self, listener: Listener) -> bool:
+        """Whether it can route a request that needs an agent credential."""
+        return listener.id in self._xngin_governed_ids
 
     def listener_needs_response_hook(self, listener: Listener) -> bool:
         _, resp_ids = self._xngin_gates
@@ -3626,10 +3632,11 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
         "xngin_cache_key  $binary_remote_addr;",
     ]
     lines += _fingerprint_inspect_lines(db, has_tls, listen_line)
-    if _tarpit_rate_limits_enabled(db, listener.id):
+    if _tarpit_rate_limits_enabled(db, listener.id) or ctx.listener_is_governed(listener):
         # xngin's 50ms default would fail the stream long before the
-        # policy agent's 5s tarpit hold finishes. Only opt into the
-        # longer agent wait when a tarpit action is configured.
+        # policy agent's 5s tarpit hold finishes, or while it verifies an
+        # agent credential (bcrypt ~200ms, a JWKS fetch up to 5s). Only
+        # opt into the longer agent wait where one of them can happen.
         lines.append("xngin_timeout  6s;")
     lines += list(ctx.cur_listener_vars)
     # Gate body/response XNAP hooks — unconditional on forces a second
