@@ -3,7 +3,7 @@
 //! All keys are isolated under the `mcp:gw:` prefix so the Rust gateway does
 //! not collide with the Python gateway's `mcp:` keys during parallel validation.
 
-use redis::aio::{ConnectionManager, ConnectionManagerConfig};
+use crate::valkey_connection::{ValkeyConfig, ValkeyConnection};
 use redis::AsyncCommands;
 use tracing::warn;
 
@@ -13,7 +13,7 @@ pub const GW_PREFIX: &str = "mcp:gw:";
 /// A Valkey client wrapper. Cloning is cheap (shares a multiplexed connection).
 #[derive(Clone)]
 pub struct ValkeyClient {
-    conn: ConnectionManager,
+    conn: ValkeyConnection,
 }
 
 /// Credential identity inputs used for the pipelined revocation check.
@@ -47,40 +47,22 @@ fn identity_revoked_by_marker(
 }
 
 impl ValkeyClient {
-    /// Connect using env vars: VALKEY_HOST (default "valkey"), VALKEY_PORT
-    /// (default 6379), VALKEY_PASSWORD (optional).
-    pub async fn connect() -> Result<Self, redis::RedisError> {
-        let host = std::env::var("VALKEY_HOST").unwrap_or_else(|_| "valkey".into());
-        let port: u16 = std::env::var("VALKEY_PORT")
-            .ok()
-            .and_then(|p| p.parse().ok())
-            .unwrap_or(6379);
-        let password = std::env::var("VALKEY_PASSWORD")
-            .ok()
-            .filter(|p| !p.is_empty());
-        let url = match password {
-            Some(pw) => format!("redis://:{pw}@{host}:{port}/0"),
-            None => format!("redis://{host}:{port}/0"),
-        };
-        let client = redis::Client::open(url)?;
-        // redis 1.x replaced the millisecond `factor` with `min_delay`, and
-        // timeout setters now take `Option<Duration>` so callers can disable them.
-        let config = ConnectionManagerConfig::new()
-            .set_number_of_retries(3)
-            .set_min_delay(std::time::Duration::from_millis(100))
-            .set_max_delay(std::time::Duration::from_millis(1_000))
-            .set_connection_timeout(Some(std::time::Duration::from_secs(2)))
-            .set_response_timeout(Some(std::time::Duration::from_secs(2)));
-        let conn = client.get_connection_manager_with_config(config).await?;
-        Ok(Self { conn })
+    /// Client for the server named in the environment, see
+    /// [`ValkeyConfig::from_env`]. None when `VALKEY_HOST` is set to nothing.
+    ///
+    /// It does not wait for the server: it connects on first use, and again
+    /// whenever the connection is lost, so Valkey may start after the gateway.
+    pub fn from_env() -> Option<Self> {
+        let conn = ValkeyConnection::new(ValkeyConfig::from_env()?);
+        Some(Self { conn })
     }
 
-    /// Build a gateway-scoped key: `mcp:gw:{rest}`.
     /// A handle on the shared multiplexed connection.
-    pub fn connection(&self) -> ConnectionManager {
+    pub fn connection(&self) -> ValkeyConnection {
         self.conn.clone()
     }
 
+    /// Build a gateway-scoped key: `mcp:gw:{rest}`.
     pub fn key(rest: &str) -> String {
         format!("{GW_PREFIX}{rest}")
     }
@@ -91,46 +73,46 @@ impl ValkeyClient {
         ttl_seconds: u64,
         value: &str,
     ) -> Result<(), redis::RedisError> {
-        let mut conn = self.conn.clone();
+        let mut conn = self.connection();
         conn.set_ex::<_, _, ()>(Self::key(key), value, ttl_seconds)
             .await
     }
 
     pub async fn set(&self, key: &str, value: &str) -> Result<(), redis::RedisError> {
-        let mut conn = self.conn.clone();
+        let mut conn = self.connection();
         conn.set::<_, _, ()>(Self::key(key), value).await
     }
 
     pub async fn get(&self, key: &str) -> Result<Option<String>, redis::RedisError> {
-        let mut conn = self.conn.clone();
+        let mut conn = self.connection();
         conn.get::<_, Option<String>>(Self::key(key)).await
     }
 
     pub async fn exists(&self, key: &str) -> Result<bool, redis::RedisError> {
-        let mut conn = self.conn.clone();
+        let mut conn = self.connection();
         let n: i64 = conn.exists(Self::key(key)).await?;
         Ok(n > 0)
     }
 
     pub async fn expire(&self, key: &str, ttl_seconds: u64) -> Result<(), redis::RedisError> {
-        let mut conn = self.conn.clone();
+        let mut conn = self.connection();
         let _: () = conn.expire(Self::key(key), ttl_seconds as i64).await?;
         Ok(())
     }
 
     pub async fn del(&self, key: &str) -> Result<(), redis::RedisError> {
-        let mut conn = self.conn.clone();
+        let mut conn = self.connection();
         let _: () = conn.del(Self::key(key)).await?;
         Ok(())
     }
 
     pub async fn incr(&self, key: &str) -> Result<i64, redis::RedisError> {
-        let mut conn = self.conn.clone();
+        let mut conn = self.connection();
         conn.incr(Self::key(key), 1).await
     }
 
     pub async fn decr(&self, key: &str) -> Result<i64, redis::RedisError> {
-        let mut conn = self.conn.clone();
+        let mut conn = self.connection();
         conn.decr(Self::key(key), 1).await
     }
 
@@ -142,7 +124,7 @@ impl ValkeyClient {
         ttl_seconds: u64,
     ) -> Result<i64, redis::RedisError> {
         let gkey = Self::key(key);
-        let mut conn = self.conn.clone();
+        let mut conn = self.connection();
         let mut pipe = redis::pipe();
         pipe.cmd("INCR").arg(&gkey);
         pipe.cmd("EXPIRE")
@@ -245,7 +227,7 @@ impl ValkeyClient {
             i
         });
 
-        let mut conn = self.conn.clone();
+        let mut conn = self.connection();
         let results: Vec<redis::Value> = pipe.query_async(&mut conn).await?;
         let get_i64 = |i: usize| -> i64 { redis::from_redis_value_ref(&results[i]).unwrap_or(0) };
 
@@ -295,7 +277,7 @@ data['upstreams'] = upstreams
 redis.call('SETEX', KEYS[1], tonumber(ARGV[3]), cjson.encode(data))
 return 1
 "#;
-        let mut conn = self.conn.clone();
+        let mut conn = self.connection();
         let result: i64 = redis::Script::new(LUA)
             .key(Self::key(session_key))
             .arg(server_id.to_string())
@@ -357,7 +339,7 @@ return excess
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as i64)
             .unwrap_or(0);
-        let mut conn = self.conn.clone();
+        let mut conn = self.connection();
         let _: i64 = redis::Script::new(LUA)
             .key(Self::key(&format!("sess_by_identity:{identity_id}")))
             .arg(session_id)
@@ -389,7 +371,7 @@ for _, member in ipairs(members) do
 end
 return live
 "#;
-        let mut conn = self.conn.clone();
+        let mut conn = self.connection();
         redis::Script::new(LUA)
             .key(Self::key(&format!("sess_by_identity:{identity_id}")))
             .arg(Self::key("sess:"))
@@ -399,7 +381,7 @@ return live
 
     /// Return ZCARD for a gateway-relative key.
     pub async fn zcard(&self, key: &str) -> Result<i64, redis::RedisError> {
-        let mut conn = self.conn.clone();
+        let mut conn = self.connection();
         redis::cmd("ZCARD")
             .arg(Self::key(key))
             .query_async(&mut conn)
@@ -430,7 +412,7 @@ return live
             .arg(&key)
             .arg(ttl_seconds as i64)
             .ignore();
-        let mut conn = self.conn.clone();
+        let mut conn = self.connection();
         pipe.query_async(&mut conn).await
     }
 
@@ -449,7 +431,7 @@ return live
             .arg(Self::key(&format!("sess_by_identity:{identity_id}")))
             .arg(session_id)
             .ignore();
-        let mut conn = self.conn.clone();
+        let mut conn = self.connection();
         pipe.query_async(&mut conn).await
     }
 
@@ -465,7 +447,7 @@ return live
         pattern: &str,
         max_batches: usize,
     ) -> Result<usize, redis::RedisError> {
-        let mut conn = self.conn.clone();
+        let mut conn = self.connection();
         let full_pattern = Self::key(pattern);
         let mut cursor: u64 = 0;
         let mut count = 0usize;
@@ -494,7 +476,7 @@ return live
         pattern: &str,
         max_batches: usize,
     ) -> Result<Vec<String>, redis::RedisError> {
-        let mut conn = self.conn.clone();
+        let mut conn = self.connection();
         let full_pattern = Self::key(pattern);
         let mut cursor: u64 = 0;
         let mut all: Vec<String> = Vec::new();
@@ -581,15 +563,7 @@ mod tests {
                 });
             }
         });
-        let conn = redis::Client::open(format!("redis://127.0.0.1:{port}"))
-            .unwrap()
-            .get_connection_manager_with_config(
-                ConnectionManagerConfig::new()
-                    .set_connection_timeout(Some(std::time::Duration::from_secs(1)))
-                    .set_response_timeout(Some(std::time::Duration::from_secs(1))),
-            )
-            .await
-            .unwrap();
+        let conn = ValkeyConnection::new(ValkeyConfig::direct("127.0.0.1", port));
         (ValkeyClient { conn }, fake)
     }
 

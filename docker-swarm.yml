@@ -297,6 +297,9 @@ services:
         fi
         set -- --appendonly yes --appendfsync everysec --save 60 1 --loglevel warning
         set -- "$$@" --maxmemory "$$VALKEY_MAXMEMORY" --maxmemory-policy noeviction
+        # The name Sentinel knows it by. Listed by name and by address, it would
+        # be told to follow itself after a failover.
+        set -- "$$@" --replica-announce-ip valkey
         # primaryauth lets either server follow the other after a failover.
         if [ -n "$$VALKEY_PASSWORD" ]; then
           set -- "$$@" --requirepass "$$VALKEY_PASSWORD" --primaryauth "$$VALKEY_PASSWORD"
@@ -432,6 +435,10 @@ services:
     environment:
       - ADMIN_KEY=${CAP_ADMIN_KEY:-}
       - VALKEY_URL=${CAP_VALKEY_URL:-redis://${VALKEY_PASSWORD:+:${VALKEY_PASSWORD}@}valkey:6379}
+      # Set by the installers in HA mode; Cap then asks Sentinel for the primary.
+      - VALKEY_SENTINELS=${CAP_VALKEY_SENTINELS:-}
+      - VALKEY_SENTINEL_MASTER=${VALKEY_SENTINEL_SERVICE:-mymaster}
+      - VALKEY_SENTINEL_PASSWORD=${VALKEY_SENTINEL_PASSWORD:-}
     deploy:
       replicas: 1
       update_config:
@@ -484,6 +491,9 @@ services:
       - VALKEY_HOST=${VALKEY_HOST:-valkey}
       - VALKEY_PORT=6379
       - VALKEY_PASSWORD=${VALKEY_PASSWORD:-}
+      - VALKEY_SENTINEL_ENABLED=${VALKEY_SENTINEL_ENABLED:-false}
+      - VALKEY_SENTINEL_HOSTS=${VALKEY_SENTINEL_HOSTS:-valkey-sentinel:26379}
+      - VALKEY_SENTINEL_SERVICE=${VALKEY_SENTINEL_SERVICE:-mymaster}
       - RUST_LOG=${RUST_LOG:-info}
     deploy:
       replicas: 1

@@ -1465,6 +1465,9 @@ def _deploy_swarm(args: argparse.Namespace) -> int:
         stack_env_parts.append("VALKEY_SENTINEL_ENABLED=true")
         stack_env_parts.append("VALKEY_SENTINEL_HOSTS=${VALKEY_SENTINEL_HOSTS:-valkey-sentinel:26379}")
         stack_env_parts.append("VALKEY_SENTINEL_SERVICE=${VALKEY_SENTINEL_SERVICE:-mymaster}")
+        stack_env_parts.append(
+            "CAP_VALKEY_SENTINELS=${CAP_VALKEY_SENTINELS-${VALKEY_SENTINEL_HOSTS:-valkey-sentinel:26379}}"
+        )
     else:
         stack_env_parts.append("HA_ENABLED=false")
         stack_env_parts.append("SWARM_MODE=true")
@@ -1473,6 +1476,7 @@ def _deploy_swarm(args: argparse.Namespace) -> int:
         stack_env_parts.append("SWARM_VALKEY_REPLICA_REPLICAS=0")
         stack_env_parts.append("SWARM_SENTINEL_REPLICAS=0")
         stack_env_parts.append("VALKEY_SENTINEL_ENABLED=false")
+        stack_env_parts.append("CAP_VALKEY_SENTINELS=")
 
     stack_env_prefix = " ".join(stack_env_parts) + " "
 

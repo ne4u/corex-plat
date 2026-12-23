@@ -180,3 +180,23 @@ def test_valkey_keeps_its_data_and_has_a_memory_limit(path):
     # Valkey does not start with an option it does not know.
     assert "--replicaauth" not in src
     assert "--primaryauth" in src
+    # Otherwise Sentinel lists a server twice and can make it follow itself.
+    assert "--replica-announce-ip" in src
+
+
+def test_gateway_and_captcha_follow_a_valkey_failover():
+    ha = (REPO_ROOT / "docker-compose.ha.yml").read_text()
+    gateway = ha[ha.index("\n  mcp-gateway-rs:") : ha.index("\n  cap:")]
+    assert "VALKEY_SENTINEL_ENABLED=true" in gateway
+    assert "VALKEY_SENTINELS=" in ha[ha.index("\n  cap:") :]
+
+    swarm = (REPO_ROOT / "docker-swarm.yml").read_text()
+    assert swarm.count("VALKEY_SENTINEL_ENABLED=${VALKEY_SENTINEL_ENABLED:-false}") == 2
+    assert "VALKEY_SENTINELS=${CAP_VALKEY_SENTINELS:-}" in swarm
+    for source in (inspect.getsource(deploy._deploy_swarm), (REPO_ROOT / "install.sh").read_text()):
+        assert "VALKEY_SENTINEL_ENABLED=true" in source
+        assert "CAP_VALKEY_SENTINELS=" in source
+
+    templates = REPO_ROOT / "k8s/charts/corex-manager/templates"
+    assert (templates / "statefulset.yaml").read_text().count("name: VALKEY_SENTINEL_ENABLED") == 2
+    assert "name: VALKEY_SENTINELS" in (templates / "cap.yaml").read_text()

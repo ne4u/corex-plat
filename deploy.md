@@ -562,6 +562,11 @@ Operational caveats:
   protocol exposes ban operations but no unban operation; they age out at
   their pushed TTL. New ban-ip pushes also send `cache-drop` for the
   client's `$binary_remote_addr` so a cached allow cannot outlive the ban.
+- The API, the policy agents, the MCP gateway and Cap all ask Sentinel for the
+  primary. The gateway and Cap read this from the environment
+  (`VALKEY_SENTINEL_*`), not from System → HA. If `CAP_VALKEY_URL` points to a
+  separate Valkey, set `CAP_VALKEY_SENTINELS=` (empty), or Cap switches to the
+  HA one.
 - The single-host Compose HA override uses one Sentinel/quorum 1 for local
   bring-up. Production Sentinel deployments should use three independent
   Sentinel instances and quorum 2.

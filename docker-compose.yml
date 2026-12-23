@@ -305,6 +305,9 @@ services:
         fi
         set -- --appendonly yes --appendfsync everysec --save 60 1 --loglevel warning
         set -- "$$@" --maxmemory "$$VALKEY_MAXMEMORY" --maxmemory-policy noeviction
+        # The name Sentinel knows it by. Listed by name and by address, it would
+        # be told to follow itself after a failover.
+        set -- "$$@" --replica-announce-ip valkey
         # primaryauth lets either server follow the other after a failover.
         if [ -n "$$VALKEY_PASSWORD" ]; then
           set -- "$$@" --requirepass "$$VALKEY_PASSWORD" --primaryauth "$$VALKEY_PASSWORD"

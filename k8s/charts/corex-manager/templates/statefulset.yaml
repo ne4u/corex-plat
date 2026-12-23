@@ -231,6 +231,14 @@ spec:
             - secretRef:
                 name: {{ .Values.secrets.existingSecret | default (printf "%s-secrets" .Release.Name) }}
           env:
+            {{- if and .Values.ha.enabled .Values.ha.sentinel.enabled }}
+            - name: VALKEY_SENTINEL_ENABLED
+              value: "true"
+            - name: VALKEY_SENTINEL_HOSTS
+              value: "valkey-sentinel:26379"
+            - name: VALKEY_SENTINEL_SERVICE
+              value: {{ .Values.ha.sentinel.service | quote }}
+            {{- end }}
             - name: MCP_GATEWAY_BIND
               value: "0.0.0.0:8089"
             - name: MCP_CONFIG_PATH

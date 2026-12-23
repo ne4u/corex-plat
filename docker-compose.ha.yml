@@ -167,7 +167,7 @@ services:
         fi
         set -- --appendonly yes --appendfsync everysec --save 60 1 --loglevel warning
         set -- "$$@" --maxmemory "$$VALKEY_MAXMEMORY" --maxmemory-policy noeviction
-        set -- "$$@" --replicaof valkey 6379
+        set -- "$$@" --replicaof valkey 6379 --replica-announce-ip valkey-replica
         # primaryauth lets either server follow the other after a failover.
         if [ -n "$$VALKEY_PASSWORD" ]; then
           set -- "$$@" --requirepass "$$VALKEY_PASSWORD" --primaryauth "$$VALKEY_PASSWORD"
@@ -241,6 +241,21 @@ services:
       - VALKEY_SENTINEL_ENABLED=true
       - VALKEY_SENTINEL_HOSTS=${VALKEY_SENTINEL_HOSTS:-valkey-sentinel:26379}
       - VALKEY_SENTINEL_SERVICE=${VALKEY_SENTINEL_SERVICE:-mymaster}
+
+  # -------------------------------------------------------------------------
+  # mcp-gateway-rs, cap — ask Sentinel for the Valkey primary
+  # -------------------------------------------------------------------------
+  mcp-gateway-rs:
+    environment:
+      - VALKEY_SENTINEL_ENABLED=true
+      - VALKEY_SENTINEL_HOSTS=${VALKEY_SENTINEL_HOSTS:-valkey-sentinel:26379}
+      - VALKEY_SENTINEL_SERVICE=${VALKEY_SENTINEL_SERVICE:-mymaster}
+
+  cap:
+    environment:
+      - VALKEY_SENTINELS=${CAP_VALKEY_SENTINELS-${VALKEY_SENTINEL_HOSTS:-valkey-sentinel:26379}}
+      - VALKEY_SENTINEL_MASTER=${VALKEY_SENTINEL_SERVICE:-mymaster}
+      - VALKEY_SENTINEL_PASSWORD=${VALKEY_SENTINEL_PASSWORD:-}
 
 volumes:
   xngin2-run:

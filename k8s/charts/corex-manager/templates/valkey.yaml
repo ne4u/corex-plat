@@ -61,9 +61,13 @@ spec:
               set -- --appendonly yes --appendfsync everysec --save 60 1 --loglevel warning
               set -- "$@" --maxmemory "$VALKEY_MAXMEMORY" --maxmemory-policy noeviction
               {{- if $haReplicas }}
+              # The name Sentinel knows it by. Listed by name and by address, it
+              # would be told to follow itself after a failover.
+              DOMAIN=valkey-headless.{{ include "corex-manager.namespace" . }}.svc.cluster.local
+              set -- "$@" --replica-announce-ip "$POD_NAME.$DOMAIN"
               # The first pod starts as the primary, the others follow it.
               if [ "${POD_NAME##*-}" != "0" ]; then
-                set -- "$@" --replicaof valkey-0.valkey-headless.{{ include "corex-manager.namespace" . }}.svc.cluster.local 6379
+                set -- "$@" --replicaof "valkey-0.$DOMAIN" 6379
               fi
               {{- end }}
               # primaryauth lets any pod follow another after a failover.
