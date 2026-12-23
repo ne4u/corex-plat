@@ -200,3 +200,12 @@ def test_gateway_and_captcha_follow_a_valkey_failover():
     templates = REPO_ROOT / "k8s/charts/corex-manager/templates"
     assert (templates / "statefulset.yaml").read_text().count("name: VALKEY_SENTINEL_ENABLED") == 2
     assert "name: VALKEY_SENTINELS" in (templates / "cap.yaml").read_text()
+
+
+def test_every_swarm_valkey_announces_its_service_name():
+    swarm = (REPO_ROOT / "docker-swarm.yml").read_text()
+    primary = swarm[swarm.index("\n  valkey:") : swarm.index("\n  valkey-replica:")]
+    replica = swarm[swarm.index("\n  valkey-replica:") : swarm.index("\n  valkey-sentinel:")]
+    assert "--replica-announce-ip valkey\n" in primary
+    assert "--replica-announce-ip valkey-replica\n" in replica
+    assert "VALKEY_REPLICAS=${SWARM_VALKEY_REPLICA_REPLICAS:-0}" in replica

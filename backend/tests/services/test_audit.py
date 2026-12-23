@@ -3,6 +3,7 @@
 import json
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from app.services.audit import (
     derive_action,
     is_config_change,
@@ -575,3 +576,21 @@ class TestOldAuditQueue:
         monkeypatch.setattr(valkey_client, "enqueue", lambda *a: (_ for _ in ()).throw(AssertionError("queued")))
         client.post("/api/v1/settings/none", json={})
         assert len(written) == 1
+
+    def test_draining_goes_on_after_the_queue_is_empty(self, monkeypatch):
+        """Workers of the older version may still add events."""
+        from app.services import audit
+
+        class Stop(Exception):
+            pass
+
+        drains = []
+
+        def sleep(_seconds):
+            if len(drains) == 3:
+                raise Stop
+
+        monkeypatch.setattr(audit, "drain_audit_queue", lambda: drains.append(1) or True)
+        monkeypatch.setattr(audit.time, "sleep", sleep)
+        with pytest.raises(Stop):
+            audit._drain_loop()

@@ -180,3 +180,33 @@ def test_only_expired_sessions_are_pruned(db):
     revocations.prune(db)
     assert db.query(CredentialRevocation).count() == 2
     assert revocations.token_revoked(db, "live")
+
+
+def test_a_backup_restore_adds_revocations_but_removes_none(db):
+    from app.services.backup import _restore_db_from_snapshot, _serialize_row
+
+    table = CredentialRevocation.__table__
+
+    def saved():
+        return {r["key"]: _serialize_row(r, table) for r in db.execute(table.select()).mappings()}
+
+    revocations.save_identity(db, 1, "old-pat")
+    revocations.save_identity(db, 2)
+    db.commit()
+    backup = saved()
+
+    db.execute(table.delete().where(table.c.key == "identity:2"))
+    revocations.save_identity(db, 1, "new-pat")
+    revocations.save_identity(db, 3)
+    db.commit()
+    revocations.revoke_token(db, "session", 60)
+    newer = saved()
+
+    _restore_db_from_snapshot(db, {table.name: list(backup.values())})
+    after = saved()
+    assert set(after) == set(newer) | {"identity:2"}
+    assert after["identity:3"] == newer["identity:3"]
+    marker = json.loads(after["identity:1"]["marker"])
+    assert marker["ts"] == json.loads(newer["identity:1"]["marker"])["ts"]
+    assert set(marker["pat_prefixes"]) == {"old-pat", "new-pat"}
+    assert revocations.token_revoked(db, "session")

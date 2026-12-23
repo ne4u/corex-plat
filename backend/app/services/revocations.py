@@ -188,6 +188,23 @@ def token_revoked(db: Session, token: str) -> bool:
     return is_token_revoked(token)
 
 
+# --- Backup restore ---
+
+
+def restore(db: Session, rows: list[dict[str, Any]]) -> None:
+    """Add the revocations of a backup to the saved ones. The caller commits."""
+    for values in rows:
+        try:
+            with db.begin_nested():
+                db.execute(CredentialRevocation.__table__.insert(), values)
+        except IntegrityError:
+            iid = values.get("identity_id")
+            if iid is not None:
+                saved = _identity_row(db, iid)
+                saved.marker = _merge(saved.marker, values.get("marker"))
+    db.flush()
+
+
 # --- Background sync (leader only) ---
 
 

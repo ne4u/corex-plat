@@ -7,13 +7,14 @@ import threading
 import time
 from typing import Any
 
+from ..core import leader
 from ..core.config import get_settings
 
 settings = get_settings()
 logger = logging.getLogger(__name__)
 
 _OLD_QUEUE_KEY = "queue:audit_events"
-_DRAIN_RETRY_SECONDS = 30
+_DRAIN_INTERVAL_SECONDS = 30
 
 # Paths whose request bodies contain secrets and must NOT be captured.
 _PAYLOAD_SKIP_PATHS = {
@@ -522,10 +523,14 @@ def drain_audit_queue() -> bool:
 
 
 def _drain_loop() -> None:
-    while not drain_audit_queue():
-        time.sleep(_DRAIN_RETRY_SECONDS)
+    # Goes on after the queue is empty: during a rolling upgrade, workers of
+    # the older version still add to it.
+    while True:
+        leader.pause_while_lost()
+        drain_audit_queue()
+        time.sleep(_DRAIN_INTERVAL_SECONDS)
 
 
 def start_audit_queue_drain() -> None:
-    """Empty the old audit queue in the background; the thread then ends."""
+    """Keep the old audit queue empty in the background."""
     threading.Thread(target=_drain_loop, daemon=True, name="audit-queue-drain").start()
