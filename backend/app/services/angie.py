@@ -545,6 +545,7 @@ def _weight_params(servers: list[Server], lb: str | None) -> dict[int, str]:
     if not any(weights):
         return {}  # nobody would serve the site
     # 0 means no new visitors. Like in HAProxy, sticky ones keep their server.
+    # Angie has `drain` in stream{} as well.
     out = {i: "drain" for i, weight in enumerate(weights) if not weight}
     positive = {weight for weight in weights if weight}
     if len(positive) > 1 and "weight" not in _LB_REFUSES.get(_directive(lb or ""), ()):

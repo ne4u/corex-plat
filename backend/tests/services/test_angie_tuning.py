@@ -681,25 +681,31 @@ def test_quic_bpf_preflight_says_which_capabilities_are_missing(monkeypatch, cap
         angie.preflight_quic_bpf()
 
 
-@pytest.mark.parametrize(("caps", "state"), [
-    (0, "off"), (_NET_ADMIN | _BPF, "off"), (_NET_ADMIN | _PERFMON | _BPF, "on"), (_SYS_ADMIN, "on")])
-def test_entrypoint_starts_without_quic_bpf_where_it_cannot_work(tmp_path, caps, state):
-    """A node without the capabilities would not start at all."""
+_QUIC_BPF_OFF = "quic_bpf  off;  # on in coreX, but this container lacks the capabilities"
+
+
+@pytest.mark.parametrize("before", ["quic_bpf  on;", _QUIC_BPF_OFF])
+@pytest.mark.parametrize(("caps", "after"), [
+    (0, _QUIC_BPF_OFF), (_NET_ADMIN | _BPF, _QUIC_BPF_OFF),
+    (_NET_ADMIN | _PERFMON | _BPF, "quic_bpf  on;"), (_SYS_ADMIN, "quic_bpf  on;")])
+def test_entrypoint_starts_without_quic_bpf_while_it_cannot_work(tmp_path, before, caps, after):
+    """A node without the capabilities would not start at all. Once it has
+    them, the option must not stay off."""
     script = (Path(__file__).resolve().parents[3] / "angie" / "entrypoint.sh").read_text()
     name = "turn_off_unusable_quic_bpf"
     call = f"\n{name} /app/data/angie.conf /proc/self/status\n"
     assert script.index(call) < script.index("receiver.py &") < script.index('\nexec "$@"')
     function = re.search(rf"^{name}\(\) {{\n.*?\n}}$", script, re.M | re.S)[0]
     config, status = tmp_path / "angie.conf", tmp_path / "status"
-    config.write_text("user  angie;\nquic_bpf  on;\n\nhttp {\n}\n")
+    config.write_text(f"user  angie;\n{before}\n\nhttp {{\n}}\n")
     status.write_text(_status(_DOCKER_DEFAULT | caps))
 
     done = subprocess.run(
         ["sh", "-c", f'set -e\n{function}\n{name} "$1" "$2"', "sh", str(config), str(status)],
         capture_output=True, text=True, check=True)
 
-    assert config.read_text() == f"user  angie;\nquic_bpf  {state};\n\nhttp {{\n}}\n"
-    assert (f"WARNING: quic_bpf is turned off in {config}" in done.stderr) == (state == "off")
+    assert config.read_text() == f"user  angie;\n{after}\n\nhttp {{\n}}\n"
+    assert (f"WARNING: quic_bpf is turned off in {config}" in done.stderr) == (after == _QUIC_BPF_OFF)
     assert sorted(tmp_path.iterdir()) == [config, status]
 
 

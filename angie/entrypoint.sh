@@ -68,16 +68,25 @@ fi
 # this takes, but only on its own node, and they can be gone after an update.
 # Without steering, a QUIC connection breaks when a client changes networks or
 # Angie reloads. That beats no proxy at all.
+#
+# This changes angie.conf itself, because a reload reads the file that Angie was
+# started with. The note tells why it is not as coreX applied it. The next start
+# with the capabilities undoes the change, also on a node that was sent this
+# file. Until then such a node is fine: a reload does not change the option.
 turn_off_unusable_quic_bpf() {
-    grep -q '^quic_bpf  *on;' "$1" || return 0
+    on='quic_bpf  on;'
+    off='quic_bpf  off;  # on in coreX, but this container lacks the capabilities'
+    grep -qx -e "$on" -e "$off" "$1" || return 0
     caps=$(sed -n 's/^CapEff:[[:space:]]*//p' "$2")
     caps=$((0x${caps:-0}))
+    line=$on
     # NET_ADMIN (12), PERFMON (38) and BPF (39), or SYS_ADMIN (21)
-    if [ $((caps >> 12 & caps >> 38 & caps >> 39 & 1)) = 1 ] || [ $((caps >> 21 & 1)) = 1 ]; then
-        return 0
+    if [ $((caps >> 12 & caps >> 38 & caps >> 39 & 1)) = 0 ] && [ $((caps >> 21 & 1)) = 0 ]; then
+        line=$off
+        echo "WARNING: quic_bpf is turned off in $1: it needs the capabilities NET_ADMIN, PERFMON and BPF, and this container does not have all of them. The next start with them turns it on again." >&2
     fi
-    echo "WARNING: quic_bpf is turned off in $1: it needs the capabilities NET_ADMIN, PERFMON and BPF, and this container does not have all of them." >&2
-    sed 's/^quic_bpf  *on;/quic_bpf  off;/' "$1" > "$1.start" && cat "$1.start" > "$1"
+    grep -qx "$line" "$1" && return 0
+    sed -e "s/^$on\$/$line/" -e "s/^$off\$/$line/" "$1" > "$1.start" && cat "$1.start" > "$1"
     rm -f "$1.start"
 }
 turn_off_unusable_quic_bpf /app/data/angie.conf /proc/self/status
