@@ -117,7 +117,8 @@ class BackendBase(BaseModel):
     timeout_tunnel: int | None = Field(
         default=None,
         description="Milliseconds that a connection to this backend may be silent, for WebSockets, streams and TCP. "
-        "On HTTP it only counts if it is longer than angie_proxy_read_timeout (60 s).",
+        "On HTTP it only counts if it is longer than angie_proxy_read_timeout (60 s), and for a gRPC client that "
+        "has not sent everything if it is longer than angie_client_body_timeout (30 s).",
     )
     http_reuse: str | None = Field(default=None, pattern="^(aggressive|safe|never)$")
     fullconn: int | None = Field(default=None, deprecated=True)

@@ -73,7 +73,8 @@ def test_php_gets_the_headers_that_other_backends_get(db):
 
     assert not [line for line in body if line.startswith("proxy_")]
     assert "fastcgi_hide_header  X-Powered-By;" in server
-    params = dict(re.findall(r"(?m)^fastcgi_param  HTTP_(\w+)  (.*);$", "\n".join(body)))
+    # Without if_not_empty, PHP would see a header that a condition leaves out.
+    params = dict(re.findall(r"(?m)^fastcgi_param  HTTP_(\w+)  (.*) if_not_empty;$", "\n".join(body)))
     assert params == {
         "HOST": '"inner.test"',
         "X_REAL_IP": "$remote_addr",
@@ -130,8 +131,10 @@ def test_grpc_goes_to_the_backend_over_http2(db, tls, scheme):
     assert ("grpc_ssl_name  rpc.test;" in body) == tls
     assert "grpc_set_header  Host  $host;" in body
     assert 'grpc_set_header  X-Team  "blue";' in body
-    # a call may be silent for longer than a page
-    assert {"grpc_read_timeout  1h;", "grpc_send_timeout  1h;", "client_body_timeout  1h;"} <= set(body)
+    # A server may be silent for longer than with a page, a client may not:
+    # anyone can be one.
+    assert {"grpc_read_timeout  1h;", "grpc_send_timeout  1h;"} <= set(body)
+    assert not [line for line in body if line.startswith("client_body_timeout")]
     assert not [line for line in body if re.match("proxy_|gzip|if ", line)]
 
 
@@ -150,6 +153,19 @@ def test_a_backend_may_be_silent_for_longer(db, protocol, own, module, expected)
     body = _location(db, protocol, timeout_tunnel=own)
 
     assert [line.split()[1].rstrip(";") for line in body if re.match(rf"{module}_(read|send)_timeout", line)] == expected
+
+
+@pytest.mark.parametrize("own, usual, expected", [
+    (600_000, None, ["client_body_timeout  10m;"]),
+    (10_000, None, []),
+    (600_000, "20m", []),
+])
+def test_a_grpc_client_may_be_silent_for_longer_where_the_backend_says_so(db, own, usual, expected):
+    if usual:
+        set_setting(db, "angie_client_body_timeout", usual)
+    body = _location(db, "grpc", timeout_tunnel=own)
+
+    assert [line for line in body if line.startswith("client_body_timeout")] == expected
 
 
 @pytest.mark.parametrize("key, value", [

@@ -1534,9 +1534,10 @@ def _in_module(line: str, module: str) -> str:
     """A `proxy_…` line of a location body as the backend's module has it."""
     if module == "fastcgi" and line.startswith("proxy_set_header"):
         # FastCGI servers get the request headers as params. This one replaces
-        # the header that the visitor sent.
+        # the header that the visitor sent. As elsewhere, none is sent if it is
+        # empty, which the variable of a rule with a condition can be.
         _, name, value = line.split(None, 2)
-        return f"fastcgi_param  HTTP_{name.upper().replace('-', '_')}  {value}"
+        return f"fastcgi_param  HTTP_{name.upper().replace('-', '_')}  {value.removesuffix(';')} if_not_empty;"
     return re.sub(r"^proxy_", f"{module}_", line)
 
 
@@ -1636,15 +1637,18 @@ def _silence_lines(backend: Backend, module: str, db: Session) -> list[str]:
     only if it is longer. A short one from HAProxy never applied to pages.
     """
     own = backend.timeout_tunnel or 0
+    lines, names = [], ("proxy_read_timeout", "proxy_send_timeout")
     if module == "grpc":
-        # A call can stay open and silent for as long as its client wants.
-        time = _angie_time(max(own, 3_600_000))
-        return [f"proxy_read_timeout  {time};", f"proxy_send_timeout  {time};", f"client_body_timeout  {time};"]
+        # A call can stay open and silent for as long as its server wants. Its
+        # client may be silent for longer than usual only if the backend says
+        # so: with calls that never end, anyone could use up the connections of
+        # all sites.
+        lines = [f"{name}  {_angie_time(max(own, 3_600_000))};" for name in names]
+        names = ("client_body_timeout",)
     if own <= 0:
-        return []
+        return lines
     raw = raw_global_directives(db)
-    lines = []
-    for name in ("proxy_read_timeout", "proxy_send_timeout"):
+    for name in names:
         usual = raw.get(name) or angie_tuning.knob_value(db, angie_tuning.KNOBS_BY_KEY[f"angie_{name}"]) or "60s"
         if own > angie_tuning.duration_ms(usual):
             lines.append(f"{name}  {_angie_time(own)};")

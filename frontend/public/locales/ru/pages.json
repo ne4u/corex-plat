@@ -1070,7 +1070,7 @@
       "retries": "Number of retries after the initial upstream failure. Angie renders this as a total upstream-attempt limit (retries + 1) for HTTP, TCP, and FastCGI. It cannot retry after response bytes reach the client or retry the same server.",
       "timeoutQueue": "Максимальное время ожидания запроса в очереди бэкенда.",
       "timeoutCheck": "Тайм-аут завершения пробы проверки здоровья.",
-      "timeoutTunnel": "Сколько соединение может молчать: WebSocket, потоки событий, медленные ответы ИИ и TCP. Пусто: тайм-аут чтения из раздела «Производительность и лимиты» (60 с) или 1 ч для gRPC и TCP. Для HTTP и gRPC учитывается только большее время.",
+      "timeoutTunnel": "Сколько соединение может молчать: WebSocket, потоки событий, медленные ответы ИИ и TCP. Пусто: тайм-аут чтения из раздела «Производительность и лимиты» (60 с) или 1 ч для gRPC и TCP. Для HTTP и gRPC учитывается только большее время. Задайте его и тогда, когда клиент gRPC делает паузы при отправке: иначе вызов завершит тайм-аут тела клиента (30 с).",
       "httpReuse": "Стратегия повторного использования подключений между Angie и бэкендом.",
       "fullconn": "Количество подключений, после которого новые серверы добавляются в ротацию.",
       "stickTableSize": "Максимальное количество записей в stick-таблице.",

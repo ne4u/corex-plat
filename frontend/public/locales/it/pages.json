@@ -1070,7 +1070,7 @@
       "retries": "Numero di retry dopo il fallimento upstream iniziale. Angie lo rende come limite totale di tentativi upstream (retry + 1) per HTTP, TCP e FastCGI. Non può riprovare dopo che i byte di risposta hanno raggiunto il client né riprovare lo stesso server.",
       "timeoutQueue": "Tempo massimo di attesa di una richiesta nella coda backend.",
       "timeoutCheck": "Timeout per il completamento di una sonda di health check.",
-      "timeoutTunnel": "Per quanto tempo una connessione può restare in silenzio: WebSocket, flussi di eventi, risposte lente dell'IA e TCP. Vuoto: il timeout di lettura in «Prestazioni e limiti» (60 s), oppure 1 h per gRPC e TCP. Per HTTP e gRPC conta solo un tempo più lungo.",
+      "timeoutTunnel": "Per quanto tempo una connessione può restare in silenzio: WebSocket, flussi di eventi, risposte lente dell'IA e TCP. Vuoto: il timeout di lettura in «Prestazioni e limiti» (60 s), oppure 1 h per gRPC e TCP. Per HTTP e gRPC conta solo un tempo più lungo. Impostalo anche se un client gRPC fa pause durante l'invio: altrimenti il timeout corpo client (30 s) termina la chiamata.",
       "httpReuse": "Strategia di riutilizzo delle connessioni tra Angie e il backend.",
       "fullconn": "Numero di connessioni oltre il quale nuovi server vengono aggiunti alla rotazione.",
       "stickTableSize": "Numero massimo di voci nella stick table.",

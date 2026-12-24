@@ -1070,7 +1070,7 @@
       "retries": "初始 upstream 失败后的重试次数。Angie 会为 HTTP、TCP 和 FastCGI 将其渲染为 upstream 总尝试次数上限（retries + 1）。响应字节到达客户端后无法重试，也不能重试同一台服务器。",
       "timeoutQueue": "请求在后端队列中等待的最长时间。",
       "timeoutCheck": "健康检查探测完成超时时间。",
-      "timeoutTunnel": "连接在没有数据传输时最多可以保持多久，适用于 WebSocket、事件流、较慢的 AI 回答和 TCP。留空：使用“性能与限制”中的读取超时（60 秒），gRPC 和 TCP 为 1 小时。对于 HTTP 和 gRPC，只有更长的时间才生效。",
+      "timeoutTunnel": "连接在没有数据传输时最多可以保持多久，适用于 WebSocket、事件流、较慢的 AI 回答和 TCP。留空：使用“性能与限制”中的读取超时（60 秒），gRPC 和 TCP 为 1 小时。对于 HTTP 和 gRPC，只有更长的时间才生效。如果 gRPC 客户端在发送过程中会停顿，也请设置此项：否则客户端请求体超时（30 秒）会结束该调用。",
       "httpReuse": "Angie 与后端之间的连接复用策略。",
       "fullconn": "超过此连接数后新服务器加入轮转。",
       "stickTableSize": "粘性表中的最大条目数。",

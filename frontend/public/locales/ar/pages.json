@@ -1070,7 +1070,7 @@
       "retries": "Number of retries after the initial upstream failure. Angie renders this as a total upstream-attempt limit (retries + 1) for HTTP, TCP, and FastCGI. It cannot retry after response bytes reach the client or retry the same server.",
       "timeoutQueue": "أقصى وقت ينتظره الطلب في قائمة انتظار الخادم الخلفي.",
       "timeoutCheck": "مهلة اكتمال فحص الصحة.",
-      "timeoutTunnel": "المدة التي يمكن أن يبقى فيها الاتصال صامتًا: WebSocket وتدفقات الأحداث وإجابات الذكاء الاصطناعي البطيئة وTCP. فارغ: مهلة القراءة ضمن «الأداء والحدود» (60 ثانية)، أو ساعة واحدة لـ gRPC وTCP. في HTTP وgRPC لا تُحتسب إلا المدة الأطول.",
+      "timeoutTunnel": "المدة التي يمكن أن يبقى فيها الاتصال صامتًا: WebSocket وتدفقات الأحداث وإجابات الذكاء الاصطناعي البطيئة وTCP. فارغ: مهلة القراءة ضمن «الأداء والحدود» (60 ثانية)، أو ساعة واحدة لـ gRPC وTCP. في HTTP وgRPC لا تُحتسب إلا المدة الأطول. اضبطها أيضًا إذا كان عميل gRPC يتوقف أثناء الإرسال: وإلا أنهت مهلة جسم طلب العميل (30 ثانية) الاستدعاء.",
       "httpReuse": "استراتيجية إعادة استخدام الاتصال بين Angie والخادم الخلفي.",
       "fullconn": "عدد الاتصالات الذي فوقه تُضاف خوادم جديدة إلى الدوران.",
       "stickTableSize": "أقصى عدد من الإدخالات في جدول الالتصاق.",

@@ -1070,7 +1070,7 @@
       "retries": "Number of retries after the initial upstream failure. Angie renders this as a total upstream-attempt limit (retries + 1) for HTTP, TCP, and FastCGI. It cannot retry after response bytes reach the client or retry the same server.",
       "timeoutQueue": "अधिकतम समय जो एक अनुरोध बैकएंड क्यू में प्रतीक्षा करता है।",
       "timeoutCheck": "हेल्थ चेक प्रोब पूरा होने का टाइमआउट।",
-      "timeoutTunnel": "कनेक्शन कितनी देर चुप रह सकता है: WebSocket, इवेंट स्ट्रीम, धीमे AI उत्तर और TCP के लिए। खाली: “प्रदर्शन और सीमाएँ” का रीड टाइमआउट (60 सेकंड), gRPC और TCP के लिए 1 घंटा। HTTP और gRPC में केवल इससे लंबा समय मान्य होता है।",
+      "timeoutTunnel": "कनेक्शन कितनी देर चुप रह सकता है: WebSocket, इवेंट स्ट्रीम, धीमे AI उत्तर और TCP के लिए। खाली: “प्रदर्शन और सीमाएँ” का रीड टाइमआउट (60 सेकंड), gRPC और TCP के लिए 1 घंटा। HTTP और gRPC में केवल इससे लंबा समय मान्य होता है। अगर gRPC क्लाइंट भेजते समय रुकता है, तो भी इसे सेट करें: वरना क्लाइंट बॉडी टाइमआउट (30 सेकंड) कॉल को समाप्त कर देता है।",
       "httpReuse": "Angie और बैकएंड के बीच कनेक्शन पुनः उपयोग रणनीति।",
       "fullconn": "कनेक्शनों की संख्या जिसके बाद नए सर्वर रोटेशन में जोड़े जाते हैं।",
       "stickTableSize": "स्टिक टेबल में प्रविष्टियों की अधिकतम संख्या।",
