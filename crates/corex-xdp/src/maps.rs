@@ -149,6 +149,21 @@ impl XdpMaps {
             }
     }
 
+    /// Another agent instance holds the entry for at least as long. Writing it
+    /// would take it over, and then end it when only this one is done with it.
+    fn is_held(
+        &mut self,
+        map: &'static str,
+        key: &[u8],
+        flags: u32,
+        new_exp: u64,
+    ) -> io::Result<bool> {
+        let cur = self.map(map)?.lookup(key)?;
+        Ok(cur
+            .and_then(|v| Val::from_bytes(&v))
+            .is_some_and(|cur| self.is_foreign(&cur) && self.is_current(&cur, flags, new_exp)))
+    }
+
     pub fn set_max_ttl(&mut self, max_ttl: Duration) {
         self.max_ttl = max_ttl;
     }
@@ -230,7 +245,8 @@ impl XdpMaps {
         }
     }
 
-    /// Ban a source address, for IPv6 with its /64 (see [`ban_addr`]).
+    /// Ban a source address, for IPv6 with its /64 (see [`ban_addr`]). A longer
+    /// ban by another agent instance stays as it is.
     pub fn ban_ip(&mut self, ip: IpAddr, ttl: Duration, reason: u32) -> io::Result<()> {
         let ip = ban_addr(ip);
         let val = Val {
@@ -238,12 +254,22 @@ impl XdpMaps {
             flags: self.dynamic(0),
             reason,
         };
-        self.map(Self::ban_map(ip))?
-            .update(&ip_key(ip), &val.to_bytes())
+        let (map, key) = (Self::ban_map(ip), ip_key(ip));
+        if self.is_held(map, &key, val.flags, val.expires_ns)? {
+            return Ok(());
+        }
+        self.map(map)?.update(&key, &val.to_bytes())
     }
 
+    /// Lift a source ban, unless it is a baseline entry or another agent
+    /// instance wrote it.
     pub fn unban_ip(&mut self, ip: IpAddr) -> io::Result<bool> {
-        self.del_ban(ban_addr(ip))
+        let ip = ban_addr(ip);
+        let cur = self.map(Self::ban_map(ip))?.lookup(&ip_key(ip))?;
+        match cur.and_then(|v| Val::from_bytes(&v)) {
+            Some(v) if v.is_dynamic() && !self.is_foreign(&v) => self.del_ban(ip),
+            _ => Ok(false),
+        }
     }
 
     /// Delete the entry stored under exactly `key`. An entry from before bans
@@ -272,8 +298,11 @@ impl XdpMaps {
             flags: self.dynamic(if monitor { FLAG_MONITOR } else { 0 }),
             reason: REASON_JA4T,
         };
-        self.map(MAP_JA4T_BAN)?
-            .update(&key.to_bytes(), &val.to_bytes())
+        let key = key.to_bytes();
+        if self.is_held(MAP_JA4T_BAN, &key, val.flags, val.expires_ns)? {
+            return Ok(());
+        }
+        self.map(MAP_JA4T_BAN)?.update(&key, &val.to_bytes())
     }
 
     pub fn unban_ja4t(&mut self, key: &Ja4tKey) -> io::Result<bool> {

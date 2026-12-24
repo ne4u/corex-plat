@@ -510,6 +510,42 @@ mod tests {
     }
 
     #[test]
+    fn a_ban_or_unban_leaves_the_longer_one_of_another_agent() {
+        let (src, a) = maps();
+        let mut a = a.with_owner(1);
+        let mut b = XdpMaps::new(Box::new(src.clone()), Duration::from_secs(86_400)).with_owner(2);
+        let secs = Duration::from_secs;
+        let key = ja4t::parse("64240_2-4-8-1-3_1460_7").unwrap();
+        let held = |map| {
+            let v = Val::from_bytes(&src.dump(map)[0].1).unwrap();
+            (v.owner(), (v.expires_ns - 1_000_000_000) / 1_000_000_000)
+        };
+        // The second address is another host of the same /64.
+        for (map, theirs, ours) in [
+            (MAP_BAN_V4, ip("192.0.2.1"), ip("192.0.2.1")),
+            (MAP_BAN_V6, ip("2001:db8:0:1::5"), ip("2001:db8:0:1::9")),
+        ] {
+            b.ban_ip(theirs, secs(600), REASON_BAN).unwrap();
+            assert!(!a.unban_ip(ours).unwrap());
+            a.ban_ip(ours, secs(60), REASON_BAN).unwrap();
+            assert_eq!(held(map), (2, 600));
+            assert!(!a.unban_ip(ours).unwrap());
+            assert_eq!(held(map), (2, 600));
+            // A longer one takes the entry over.
+            a.ban_ip(ours, secs(900), REASON_BAN).unwrap();
+            assert_eq!(held(map), (1, 900));
+            assert!(!b.unban_ip(theirs).unwrap());
+            assert!(a.unban_ip(ours).unwrap());
+        }
+        b.ban_ja4t(&key, secs(600), false).unwrap();
+        a.ban_ja4t(&key, secs(60), false).unwrap();
+        assert_eq!(held(MAP_JA4T_BAN), (2, 600));
+        // Its own ban can get shorter.
+        b.ban_ja4t(&key, secs(60), false).unwrap();
+        assert_eq!(held(MAP_JA4T_BAN), (2, 60));
+    }
+
+    #[test]
     fn ipv6_bans_of_one_64_are_one_entry() {
         let (src, mut m) = maps();
         let secs = Duration::from_secs;

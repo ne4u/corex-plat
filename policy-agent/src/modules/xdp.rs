@@ -24,7 +24,9 @@
 //!   baseline (allowlist) entries owned by the loader are never touched.
 //! * **Shared maps.** Two agents on one host (HA compose) write to the same
 //!   maps and do not know each other's rate-limit bans. Entries carry the
-//!   agent's instance number, and each agent only removes its own.
+//!   agent's instance number, and each agent only removes its own. An entry
+//!   that both want has one owner, the one that wants it for longer. When that
+//!   one drops it, it is missing until the other's next reconcile.
 //! * **Off means off.** The maps and the attached program outlive this
 //!   process, so what an earlier run left is cleaned up when the feature is off
 //!   at start, and turning it off is retried until it is done. If the agent is
@@ -44,10 +46,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use arc_swap::ArcSwap;
 use corex_xdp::{
-    ban_addr, ip_key, ja4t, Config, Ja4tKey, MapSource, XdpMaps, MAP_BAN_V4, MAP_BAN_V6,
-    MAP_CONFIG, REASON_FEED, STAT_NAMES,
+    ban_addr, ja4t, Config, Ja4tKey, MapSource, NetSet, XdpMaps, MAP_CONFIG, REASON_FEED,
+    STAT_NAMES,
 };
-use corex_xdp::{NetSet, Val};
 use dashmap::DashMap;
 use ipnet::IpNet;
 use serde_json::{json, Value};
@@ -672,20 +673,11 @@ impl Worker {
         }
     }
 
-    /// Remove one address, but only if the mirror wrote it (dynamic flag).
+    /// Remove one address, but only if this agent wrote it.
     fn unban_ip(&mut self, ip: IpAddr) {
         let Some(m) = self.maps.as_mut() else { return };
-        let ip = ban_addr(ip);
-        let name = if ip.is_ipv4() { MAP_BAN_V4 } else { MAP_BAN_V6 };
-        let key = ip_key(ip);
-        let res = m.raw_map(name).and_then(|map| match map.lookup(&key)? {
-            Some(v) if Val::from_bytes(&v).is_some_and(|v| v.is_dynamic()) => {
-                map.delete(&key).map(|_| ())
-            }
-            _ => Ok(()),
-        });
-        match res {
-            Ok(()) => {
+        match m.unban_ip(ip) {
+            Ok(_) => {
                 self.shared.counters.applied.fetch_add(1, Ordering::Relaxed);
             }
             Err(e) => self.fail("unban_ip", &e),
@@ -967,7 +959,7 @@ fn note(
 mod tests {
     use super::*;
     use corex_xdp::mem::MemSource;
-    use corex_xdp::{MODE_ENFORCE, MODE_MONITOR};
+    use corex_xdp::{Val, MAP_BAN_V4, MAP_BAN_V6, MODE_ENFORCE, MODE_MONITOR};
     use std::net::Ipv4Addr;
 
     const GOLDEN: &str = "64240_2-4-8-1-3_1460_7";
@@ -1377,6 +1369,34 @@ mod tests {
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(count(&mem, MAP_BAN_V4), 1);
         assert_eq!(count(&mem, corex_xdp::MAP_CIDR_V4), 1);
+    }
+
+    #[test]
+    fn an_unban_on_one_agent_keeps_the_ban_of_the_other() {
+        let mem = MemSource::new();
+        let (bans_a, a) = agent(&mem, 1);
+        let (bans_b, b) = agent(&mem, 2);
+        a.apply(with_feed());
+        b.apply(with_feed());
+        // Two hosts of one /64: one kernel entry.
+        let (x, y): (IpAddr, IpAddr) = (
+            "2001:db8:0:1::5".parse().unwrap(),
+            "2001:db8:0:1::9".parse().unwrap(),
+        );
+        let applied = || a.shared.counters.applied.load(Ordering::Relaxed);
+        bans_b.ban_edge_ip(x, Duration::from_secs(600));
+        wait_for(|| count(&mem, MAP_BAN_V6) == 1);
+        let before = applied();
+        bans_a.ban_edge_ip(y, Duration::from_secs(60));
+        wait_for(|| applied() > before);
+        let before = applied();
+        bans_a.unban_ip(&y);
+        wait_for(|| applied() > before);
+        let left = mem.dump(MAP_BAN_V6);
+        assert_eq!(left.len(), 1);
+        assert_eq!(Val::from_bytes(&left[0].1).unwrap().owner(), 2);
+        bans_b.unban_ip(&x);
+        wait_for(|| count(&mem, MAP_BAN_V6) == 0);
     }
 
     #[test]

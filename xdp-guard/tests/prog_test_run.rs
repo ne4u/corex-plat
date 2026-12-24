@@ -477,6 +477,20 @@ kernel_test!(an_ipv6_ban_covers_the_64, |fx| {
         XDP_PASS
     );
 
+    // A translator with its own prefix: allowed, so a ban does not drop all of
+    // its clients.
+    let one = ip("2001:db8:64::cb00:7105");
+    fx.maps
+        .ban_ip(one, Duration::from_secs(60), REASON_BAN)
+        .unwrap();
+    let other = Frame::syn("2001:db8:64::cb00:7106", 443, 1, &[]);
+    assert_eq!(fx.run(&other), XDP_DROP);
+    let prefix = "2001:db8:64::/96".parse().unwrap();
+    fx.maps
+        .put_net(NetSet::Allow, prefix, None, 0, REASON_ALLOW)
+        .unwrap();
+    assert_eq!(fx.run(&other), XDP_PASS);
+
     // An expired entry of the address does not hide the one of its /64.
     let old = Val {
         expires_ns: 1,

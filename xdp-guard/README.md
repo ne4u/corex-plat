@@ -54,6 +54,11 @@ private ranges plus `XDP_GUARD_ALLOW_CIDRS`.
 An IPv6 ban covers the /64 of the address, because one host owns a whole /64.
 NAT64 addresses (`64:ff9b::/32`) are banned one by one.
 
+If clients reach you through a NAT64 or SIIT translator with its **own** prefix
+(RFC 6052, for example with 464XLAT), all of its IPv4 clients share one /64, and
+a ban of one drops them all. Add that prefix to `XDP_GUARD_ALLOW_CIDRS`: the
+kernel then passes them, and `policy-agent` still answers each banned client.
+
 A TCP/UDP packet whose port cannot be read (a later IP fragment, a truncated
 header, more than 6 IPv6 extension headers) is checked by source address alone:
 from a banned source it is dropped **whatever its port**, from any other it
@@ -84,7 +89,10 @@ owns the runtime config (mode, ports) from the settings page.
 Agent environment: `POLICY_AGENT_XDP_PIN_DIR` (default `/sys/fs/bpf/corex-xdp`,
 `off` disables), `POLICY_AGENT_XDP_STATUS_FILE`, `POLICY_AGENT_XDP_INSTANCE`
 (default 1). Agents that share a host's maps need different instance numbers:
-each removes only the entries it wrote. The HA compose file sets this.
+each removes only the entries it wrote. The HA compose file sets this. An entry
+that both agents want belongs to the one that wants it for longer. If that agent
+restarts, clears its bans or lifts the ban, the entry is missing until the other
+agent's next reconcile (30 seconds by default).
 
 ## Failure behaviour
 

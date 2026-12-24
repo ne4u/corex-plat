@@ -165,7 +165,8 @@ impl Val {
 /// IPv4 one the packet carries. One IPv6 host owns a whole /64 and could
 /// otherwise leave a ban, or fill the map, by changing its address: the ban
 /// covers the /64, stored with the host bits zero. Not so for NAT64 addresses,
-/// where one /64 stands for all of IPv4.
+/// where one /64 stands for all of IPv4. Only the well-known prefixes are
+/// recognized; the README says what to do about a network's own one.
 pub fn ban_addr(ip: IpAddr) -> IpAddr {
     match ip.to_canonical() {
         IpAddr::V6(a) => {
