@@ -5,10 +5,12 @@ import re
 
 import pytest
 from app.models.api_armor import AuthPolicy
+from app.models.business_logic import LogicRule
 from app.models.mcp import McpServer, McpServerReplica, Team
 from app.services import angie
+from app.services.security_rules import parse_expression
 from app.services.settings import set_setting
-from tests.factories import make_backend, make_listener, make_server, make_waf_rule
+from tests.factories import make_backend, make_listener, make_security_rule, make_server, make_waf_rule
 
 WITHOUT_STATUS = "proxy_next_upstream  error timeout;"
 
@@ -168,3 +170,41 @@ def test_fail_open_never_skips_an_agent_credential(db):
     assert _fails_open(db)
     set_setting(db, "agent_governance_http_backends", json.dumps([backend.id]))
     assert not _fails_open(db)
+
+
+@pytest.mark.parametrize("action, scope, fails_open", [
+    ("block", {}, False),
+    ("challenge", {}, False),
+    ("log", {}, True),
+    ("block", {"enabled": False}, True),
+    ("block", {"backend_ids": ["here"]}, False),
+    ("block", {"backend_ids": ["elsewhere"]}, True),
+    ("block", {"listener_ids": ["elsewhere"]}, True),
+])
+def test_fail_open_never_skips_a_business_logic_rule(db, action, scope, fails_open):
+    """Without the agent, every user could open the records of the others."""
+    ids = {"here": _pool(db).id, "elsewhere": 4711}
+    scope = {key: [ids[v] for v in value] if isinstance(value, list) else value for key, value in scope.items()}
+    make_waf_rule(db).fail_open = True
+    db.add(LogicRule(name="own invoices", path="/invoices/:id", claim="sub", action=action,
+                     object_refs=[{"source": "path", "name": "id"}], **scope))
+    db.flush()
+    assert _fails_open(db) is fails_open
+
+
+@pytest.mark.parametrize("expression, elsewhere, fails_open", [
+    ('not auth.valid and http.request.uri.path starts_with "/api"', False, False),
+    ('auth.claim["role"] != "admin"', False, False),
+    ("bola.flagged", False, False),
+    ("http.host = \"a.test\" and (sequence.violated or bola.distinct_objects > 5)", False, False),
+    ("bola.flagged", True, True),
+    ('http.host = "auth.example"', False, True),
+])
+def test_fail_open_never_skips_a_security_rule_about_the_user(db, expression, elsewhere, fails_open):
+    """A login policy or business-logic rule that only logs can still feed one of these."""
+    _pool(db)
+    make_waf_rule(db).fail_open = True
+    rule = make_security_rule(db, expression=expression, listener_ids=[4711] if elsewhere else [])
+    rule.expression_ast = parse_expression(expression)
+    db.flush()
+    assert _fails_open(db) is fails_open

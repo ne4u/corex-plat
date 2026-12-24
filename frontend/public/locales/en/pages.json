@@ -2239,7 +2239,7 @@
       "pathPattern": "Limit the rule to paths matching this pattern.",
       "httpMethods": "Comma-separated HTTP methods to allow. Extends the CRS default (GET HEAD POST OPTIONS); unlisted methods are denied.",
       "contentTypes": "Comma-separated response content types the rule applies to.",
-      "failOpen": "While the policy agent is unreachable, all traffic of the listener gets through unchecked: no WAF, but also no security rules, lists or rate limits. Listeners with login, token or API key checks stay closed. If several WAF rules cover a listener, the first one decides.",
+      "failOpen": "While the policy agent is unreachable, all traffic of the listener gets through unchecked: no WAF, but also no security rules, lists or rate limits. Listeners with login, token or API key checks stay closed, and so do those with business logic rules that do more than log. If several WAF rules cover a listener, the first one decides.",
       "rateBasedRule": "Enable request-rate limiting inside this rule.",
       "rateEvents": "Number of requests allowed in the rate window.",
       "rateWindowSeconds": "Rate-limiting time window.",

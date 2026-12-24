@@ -799,7 +799,8 @@ def _keepalive_connections(backend: Backend) -> int:
     What does not fit is closed after every request, and each closed connection
     blocks a local port for a minute. With 32, busy sites ran out of ports.
     Together the workers keep no more than Max Connections allows, unless that
-    leaves a worker with less than it always had.
+    leaves a worker with less than it always had. Every node runs as many
+    workers as assumed here, because angie.conf has the same number.
     """
     if backend.http_reuse == "never":
         return 0
@@ -1731,6 +1732,7 @@ class _GenCtx:
             self.waf_index = None
         self._xngin_tap_ids: set[int] = set()
         self._xngin_governed_ids: set[int] = set()
+        self._xngin_user_rule_ids: set[int] = set()
         self._xngin_tap_body_max: str = "4k"
         # Leak-watch scope: None when off, empty set for every listener.
         self._xngin_leak_ids: set[int] | None = None
@@ -1744,7 +1746,7 @@ class _GenCtx:
         from app.models.security import SecurityRule
         from app.services.page_protect import is_page_protect_enabled
         from app.services.resp_transform import _matches_backend
-        from app.services.security_rules import expression_ast_is_response
+        from app.services.security_rules import expression_ast_checks_user, expression_ast_is_response
         from app.services.waf_directives import has_waf_for_listener
 
         body_ids: set[int] = set()
@@ -1827,6 +1829,7 @@ class _GenCtx:
                                 query_detok = True
 
         sec_rules = db.query(SecurityRule).filter(SecurityRule.enabled.is_(True)).all()
+        user_rules = [rule for rule in sec_rules if expression_ast_checks_user(rule.expression_ast)]
         resp_sec_by_listener: dict[int, bool] = {}
         for rule in sec_rules:
             if not expression_ast_is_response(rule.expression_ast):
@@ -1846,7 +1849,7 @@ class _GenCtx:
         except Exception:
             logger.warning("Failed to read agent governance gates", exc_info=True)
             gov = {"listener_ids": set(), "backend_ids": set(), "response": False}
-        from app.services.business_logic import Gates
+        from app.services.business_logic import Gates, rule_covers
 
         logic = Gates(db)
         pp_enabled = False
@@ -1911,6 +1914,10 @@ class _GenCtx:
                 body_ids.add(lid)
             if logic.response(lid, bids):
                 resp_ids.add(lid)
+            # A rule that only logs keeps nobody out.
+            if any(r.action != "log" and rule_covers(r, lid, bids) for r in logic.rules) \
+                    or any(not r.listener_ids or lid in r.listener_ids for r in user_rules):
+                self._xngin_user_rule_ids.add(lid)
 
             if resp_sec_by_listener.get(lid):
                 resp_ids.add(lid)
@@ -1946,6 +1953,11 @@ class _GenCtx:
     def listener_is_governed(self, listener: Listener) -> bool:
         """Whether it can route a request that needs an agent credential."""
         return listener.id in self._xngin_governed_ids
+
+    def listener_has_user_rules(self, listener: Listener) -> bool:
+        """Whether business-logic or security rules decide there what a user
+        may open."""
+        return listener.id in self._xngin_user_rule_ids
 
     def listener_needs_response_hook(self, listener: Listener) -> bool:
         _, resp_ids = self._xngin_gates
@@ -4376,15 +4388,16 @@ def _fail_open_lines(listener: Listener, db: Session, ctx: _GenCtx) -> list[str]
     rules = waf_rules_for_listener(db, listener.id, index=ctx.waf_index)
     if not rules or not rules[0].fail_open:
         return []
-    if _agent_checks_credentials(listener, db, ctx):
-        return ["# WAF Fail Open left out: the policy agent checks logins, tokens or API keys here"]
+    if _agent_checks_users(listener, db, ctx):
+        return ["# WAF Fail Open left out: only the policy agent checks logins, tokens, API keys or user rights here"]
     return ["xngin_fail    open;"]
 
 
-def _agent_checks_credentials(listener: Listener, db: Session, ctx: _GenCtx) -> bool:
+def _agent_checks_users(listener: Listener, db: Session, ctx: _GenCtx) -> bool:
     """Whether some requests on the listener need a login, token or API key
-    that only the policy agent checks."""
-    if ctx.listener_is_governed(listener):
+    that only the policy agent checks, or only it knows whether that user may
+    open what they ask for."""
+    if ctx.listener_is_governed(listener) or ctx.listener_has_user_rules(listener):
         return True
     if not _truthy(_get_setting(db, "api_armor_enabled", str(settings.API_ARMOR_ENABLED))):
         return False

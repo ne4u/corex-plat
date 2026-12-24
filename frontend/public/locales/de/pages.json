@@ -1832,7 +1832,7 @@
       "pathPattern": "Die Regel auf Pfade beschränken, die diesem Muster entsprechen.",
       "httpMethods": "Kommagetrennte Methoden, auf die die Regel angewendet wird.",
       "contentTypes": "Kommagetrennte Antwort-Content-Types, auf die die Regel angewendet wird.",
-      "failOpen": "Solange der Policy Agent nicht erreichbar ist, kommt der gesamte Traffic des Listeners ungeprüft durch: ohne WAF, aber auch ohne Sicherheitsregeln, Listen und Rate Limits. Listener mit Login-, Token- oder API-Key-Prüfung bleiben geschlossen. Gelten mehrere WAF-Regeln für einen Listener, entscheidet die erste.",
+      "failOpen": "Solange der Policy Agent nicht erreichbar ist, kommt der gesamte Traffic des Listeners ungeprüft durch: ohne WAF, aber auch ohne Sicherheitsregeln, Listen und Rate Limits. Listener mit Login-, Token- oder API-Key-Prüfung bleiben geschlossen, ebenso solche mit Geschäftslogik-Regeln, die nicht nur protokollieren. Gelten mehrere WAF-Regeln für einen Listener, entscheidet die erste.",
       "rateBasedRule": "Anfrage-Rate-Limiting innerhalb dieser Regel aktivieren.",
       "rateEvents": "Anzahl der im Rate-Fenster erlaubten Anfragen.",
       "rateWindowSeconds": "Rate-Limiting-Zeitfenster.",

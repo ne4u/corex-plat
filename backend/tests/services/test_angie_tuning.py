@@ -699,7 +699,7 @@ def test_entrypoint_starts_without_quic_bpf_where_it_cannot_work(tmp_path, caps,
         capture_output=True, text=True, check=True)
 
     assert config.read_text() == f"user  angie;\nquic_bpf  {state};\n\nhttp {{\n}}\n"
-    assert ("WARNING" in done.stderr) == (state == "off")
+    assert (f"WARNING: quic_bpf is turned off in {config}" in done.stderr) == (state == "off")
     assert sorted(tmp_path.iterdir()) == [config, status]
 
 

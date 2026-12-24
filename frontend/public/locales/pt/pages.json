@@ -1832,7 +1832,7 @@
       "pathPattern": "Limita a regra a caminhos que correspondem a este padrão.",
       "httpMethods": "Métodos separados por vírgulas aos quais a regra se aplica.",
       "contentTypes": "Tipos de conteúdo de resposta separados por vírgulas aos quais a regra se aplica.",
-      "failOpen": "Enquanto o policy agent estiver inacessível, todo o tráfego do listener passa sem verificação: sem WAF, mas também sem regras de segurança, listas e limites de taxa. Listeners que verificam logins, tokens ou chaves de API permanecem fechados. Se várias regras WAF abrangem um listener, a primeira decide.",
+      "failOpen": "Enquanto o policy agent estiver inacessível, todo o tráfego do listener passa sem verificação: sem WAF, mas também sem regras de segurança, listas e limites de taxa. Listeners que verificam logins, tokens ou chaves de API permanecem fechados, assim como os que têm regras de lógica de negócio que não apenas registram. Se várias regras WAF abrangem um listener, a primeira decide.",
       "rateBasedRule": "Ativa limite de taxa de requisição dentro desta regra.",
       "rateEvents": "Número de requisições permitidas na janela de taxa.",
       "rateWindowSeconds": "Janela de tempo para limitação de taxa.",

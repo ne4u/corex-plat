@@ -764,17 +764,28 @@ def _split_or_groups(condition: str) -> list[str]:
 
 
 
-def expression_ast_is_response(node: Any) -> bool:
-    """True when any leaf resolves to an ``http.response.*`` field (agent response phase)."""
+def _reads_field(node: Any, prefixes: tuple[str, ...]) -> bool:
+    """True when any leaf of a parsed expression reads a field that starts with one of these."""
     if not isinstance(node, dict):
         return False
     t = node.get("type")
     if t in ("and", "or"):
-        return any(expression_ast_is_response(c) for c in node.get("children") or [])
+        return any(_reads_field(c, prefixes) for c in node.get("children") or [])
     if t == "not":
-        return expression_ast_is_response(node.get("child"))
+        return _reads_field(node.get("child"), prefixes)
     field = node.get("field")
-    return isinstance(field, str) and field.startswith("http.response.")
+    return isinstance(field, str) and field.startswith(prefixes)
+
+
+def expression_ast_is_response(node: Any) -> bool:
+    """True when any leaf resolves to an ``http.response.*`` field (agent response phase)."""
+    return _reads_field(node, ("http.response.",))
+
+
+def expression_ast_checks_user(node: Any) -> bool:
+    """True when any leaf reads who the user is (``auth.*``) or what the
+    business-logic rules found out about them."""
+    return _reads_field(node, ("auth.", "bola.", "sequence."))
 
 
 def rules_for_listener(db: Session, listener_id: int) -> list[Any]:

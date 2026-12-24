@@ -1832,7 +1832,7 @@
       "pathPattern": "Limitar la regla a rutas que coincidan con este patrón.",
       "httpMethods": "Métodos separados por comas a los que se aplica la regla.",
       "contentTypes": "Tipos de contenido de respuesta separados por comas a los que se aplica la regla.",
-      "failOpen": "Mientras el policy agent no sea alcanzable, todo el tráfico del listener pasa sin comprobación: sin WAF, pero también sin reglas de seguridad, listas ni límites de tasa. Los listeners que comprueban inicios de sesión, tokens o API keys permanecen cerrados. Si varias reglas WAF cubren un listener, decide la primera.",
+      "failOpen": "Mientras el policy agent no sea alcanzable, todo el tráfico del listener pasa sin comprobación: sin WAF, pero también sin reglas de seguridad, listas ni límites de tasa. Los listeners que comprueban inicios de sesión, tokens o API keys permanecen cerrados, igual que los que tienen reglas de lógica de negocio que no solo registran. Si varias reglas WAF cubren un listener, decide la primera.",
       "rateBasedRule": "Habilitar limitación de tasa de solicitudes dentro de esta regla.",
       "rateEvents": "Número de solicitudes permitidas en la ventana de tasa.",
       "rateWindowSeconds": "Ventana de tiempo de limitación de tasa.",

@@ -76,7 +76,7 @@ turn_off_unusable_quic_bpf() {
     if [ $((caps >> 12 & caps >> 38 & caps >> 39 & 1)) = 1 ] || [ $((caps >> 21 & 1)) = 1 ]; then
         return 0
     fi
-    echo "WARNING: quic_bpf is turned off: it needs the capabilities NET_ADMIN, PERFMON and BPF, and this container does not have all of them." >&2
+    echo "WARNING: quic_bpf is turned off in $1: it needs the capabilities NET_ADMIN, PERFMON and BPF, and this container does not have all of them." >&2
     sed 's/^quic_bpf  *on;/quic_bpf  off;/' "$1" > "$1.start" && cat "$1.start" > "$1"
     rm -f "$1.start"
 }
