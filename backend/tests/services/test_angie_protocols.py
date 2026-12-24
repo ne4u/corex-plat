@@ -135,6 +135,54 @@ def test_grpc_goes_to_the_backend_over_http2(db, tls, scheme):
     assert not [line for line in body if re.match("proxy_|gzip|if ", line)]
 
 
+@pytest.mark.parametrize("protocol, own, module, expected", [
+    ("http", None, "proxy", []),
+    ("http", 3_600_000, "proxy", ["1h", "1h"]),
+    ("http", 90_500, "proxy", ["90500ms", "90500ms"]),
+    # The time for tunnels in HAProxy, never meant for pages
+    ("http", 10_000, "proxy", []),
+    ("fastcgi", 600_000, "fastcgi", ["10m", "10m"]),
+    ("grpc", 600_000, "grpc", ["1h", "1h"]),
+    ("grpc", 86_400_000, "grpc", ["24h", "24h"]),
+])
+def test_a_backend_may_be_silent_for_longer(db, protocol, own, module, expected):
+    """WebSockets and streams of events were cut after 60 silent seconds."""
+    body = _location(db, protocol, timeout_tunnel=own)
+
+    assert [line.split()[1].rstrip(";") for line in body if re.match(rf"{module}_(read|send)_timeout", line)] == expected
+
+
+@pytest.mark.parametrize("key, value", [
+    ("angie_proxy_read_timeout", "2h"),
+    ("haproxy_global_options", json.dumps([{"directive": "proxy_read_timeout", "value": "2h"}])),
+])
+def test_only_a_longer_time_than_the_usual_one_counts(db, key, value):
+    set_setting(db, key, value)
+    body = _location(db, timeout_tunnel=3_600_000)
+
+    assert [line for line in body if re.match("proxy_(read|send)_timeout", line)] == ["proxy_send_timeout  1h;"]
+
+
+def test_a_tcp_connection_may_be_silent_for_as_long_as_its_backend_says(db):
+    listener = make_listener(db, backend=_backend(db, "tcp", mode="tcp", timeout_tunnel=300_000), name="db", protocol="tcp", mode="tcp")
+    db.flush()
+
+    assert "proxy_timeout  5m;" in angie._stream_server_block(listener, db, angie._GenCtx(db))
+
+
+def test_a_php_process_does_not_wait_for_slow_visitors(db):
+    """Unlike with HTTP, where a connection costs the backend little."""
+    listener = make_listener(db, backend=_backend(db, "fastcgi"), name="web")
+    assert not [line for line in _site(db, listener)[0] if "max_temp_file_size" in line]
+
+    set_setting(db, "angie_proxy_max_temp_file_size", "0")
+    assert "fastcgi_max_temp_file_size  0;" in _site(db, listener)[0]
+
+    listener.haproxy_options = [{"directive": "fastcgi_max_temp_file_size", "value": "8m"}]
+    block = angie.generate_server_block(listener, db, angie._GenCtx(db))
+    assert re.findall("fastcgi_max_temp_file_size .*", block) == ["fastcgi_max_temp_file_size 8m;"]
+
+
 @pytest.mark.parametrize("protocol, http2", [("http", False), ("grpc", True)])
 def test_a_grpc_listener_always_speaks_http2(db, protocol, http2):
     listener = make_listener(db, backend=_backend(db, "grpc"), name="web", protocol=protocol)

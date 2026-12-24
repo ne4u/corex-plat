@@ -247,6 +247,11 @@ describe('angieTuning helpers', () => {
     expect(validateTuningValue('backlog', '0')).toBeNull()
     expect(validateTuningValue('backlog', '1048577')).toBe('invalidBacklog')
     expect(validateTuningValue('duration', '')).toBeNull()
+    expect(validateTuningValue('size', '0')).toBeNull()
+    expect(validateTuningValue('nonzeroSize', '0k')).toBe('invalidSize')
+    expect(validateTuningValue('nonzeroSize', '128k')).toBeNull()
+    for (const workers of ['auto', '1', '1024']) expect(validateTuningValue('workers', workers)).toBeNull()
+    for (const workers of ['0', '1025', 'many']) expect(validateTuningValue('workers', workers)).toBe('invalidWorkers')
   })
 
   it('round-trips next_upstream conditions and drops unknown tokens', () => {

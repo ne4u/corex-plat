@@ -13,7 +13,6 @@ _BACKEND_UNSUPPORTED_DEFAULTS: dict[str, Any] = {
     "balance_args": None,
     "redispatch": False,
     "timeout_queue": None,
-    "timeout_tunnel": None,
     "fullconn": None,
     "stick_table": False,
     "stick_table_size": "1m",
@@ -30,6 +29,9 @@ _SERVER_UNSUPPORTED_DEFAULTS: dict[str, Any] = {
     "agent_port": None,
     "track": None,
 }
+
+# The columns are 32 bits wide.
+_LONGEST_TUNNEL_MS = 2_147_483_647
 
 _UNSUPPORTED_ALGORITHMS = {"first", "hdr", "url_param", "rdp-cookie"}
 
@@ -85,6 +87,9 @@ def _validate_unsupported_defaults(
 def validate_backend_advanced_write(data: dict[str, Any], current: Any = None) -> None:
     """Reject new writes to backend fields with no runtime consumer."""
     _validate_unsupported_defaults(data, _BACKEND_UNSUPPORTED_DEFAULTS, surface="backend", current=current)
+    tunnel = data.get("timeout_tunnel")
+    if tunnel is not None and not 0 <= tunnel <= _LONGEST_TUNNEL_MS:
+        raise ValueError(f"backend timeout_tunnel must be from 0 to {_LONGEST_TUNNEL_MS} milliseconds")
     algorithm = data.get("algorithm")
     if algorithm in _UNSUPPORTED_ALGORITHMS:
         if current is not None and _current_value(current, "algorithm") == algorithm:

@@ -54,7 +54,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, object_session
 
 from app.core.config import get_settings
 from app.models.cache import CacheConfig
@@ -213,15 +213,6 @@ def _nginx_regex(value: str) -> str:
 # Global options → main/events/http core
 # ------------------------------------------------------------------
 
-def _worker_processes(db: Session | None) -> str:
-    # parity: today derives nbthread from CPU; Angie wants processes.
-    try:
-        n = os.cpu_count() or 1
-        return str(n)
-    except Exception:
-        return "auto"
-
-
 def _truthy(v: Any) -> bool:
     return str(v).lower() in ("true", "1", "yes")
 
@@ -244,13 +235,14 @@ def _capture_on(db: Session | None, key: str) -> bool:
 
 
 def generate_main_section(db: Session | None = None) -> str:
+    connections = angie_tuning.worker_connections(db)
     lines = [
         f"user  angie;",
-        f"worker_processes  {_worker_processes(db)};",
+        f"worker_processes  {angie_tuning.worker_processes(db)};",
         "pid  /run/angie.pid;",
         "error_log  /dev/stderr warn;",
     ]
-    nofile = angie_tuning.worker_rlimit_nofile(db, settings.ANGIE_MAXCONN)
+    nofile = angie_tuning.worker_rlimit_nofile(db, connections)
     if nofile:
         lines.append(f"worker_rlimit_nofile  {nofile};")
     lines += angie_tuning.render_knobs(db, angie_tuning.MAIN_KNOBS)
@@ -264,9 +256,10 @@ def generate_main_section(db: Session | None = None) -> str:
     lines += [f"load_module  {_MODULES_DIR}/{m};" for m in _DYNAMIC_MODULES]
     lines.append("")
     lines.append(_block("events", "\n".join([
-        f"worker_connections  {settings.ANGIE_MAXCONN};",
+        f"worker_connections  {connections};",
         "use  epoll;",
-        "multi_accept  on;",
+        # Not `multi_accept on`: a worker that wakes up would take all waiting
+        # connections. The busiest of 8 workers had almost 5 times its share.
     ])))
     return "\n".join(lines)
 
@@ -802,8 +795,8 @@ def _keepalive_connections(backend: Backend) -> int:
     What does not fit is closed after every request, and each closed connection
     blocks a local port for a minute. With 32, busy sites ran out of ports.
     Together the workers keep no more than Max Connections allows, unless that
-    leaves a worker with less than it always had. Every node runs as many
-    workers as assumed here, because angie.conf has the same number.
+    leaves a worker with less than it always had. A node with more cores than
+    this one runs more workers, and keeps more.
     """
     if backend.http_reuse == "never":
         return 0
@@ -812,8 +805,7 @@ def _keepalive_connections(backend: Backend) -> int:
         return least  # an idle connection keeps a PHP process busy
     limits = [srv.maxconn for srv in backend.servers]
     if limits and all(limits):
-        workers = _worker_processes(None)
-        share = sum(limits) // (int(workers) if workers.isdigit() else 1)
+        share = sum(limits) // angie_tuning.worker_count(object_session(backend))
         size = min(size, max(least, share), sum(limits))
     return size
 
@@ -1572,11 +1564,13 @@ def _upstream_pass_body(backend: Backend, ctx: _GenCtx, db: Session, convert: bo
     else:
         lines = [
             f"proxy_pass  {scheme}://{_safe_name(backend.name)};",
-            *(_GRPC_STREAMING if module == "grpc" else ["proxy_http_version  1.1;"]),
+            *(["proxy_http_version  1.1;"] if module == "proxy" else []),
             f"proxy_next_upstream_tries  {_upstream_attempt_limit(backend)};",
             *_next_upstream_lines(backend, ctx),
             *_emit_upstream_tls_profile(backend, db, "http"),
         ]
+    if not convert:
+        lines += _silence_lines(backend, module, db)
     if backend.host_header:
         lines.append(f'proxy_set_header  Host  {_map_quote(backend.host_header)};')
     elif module != "fastcgi":  # which gets it unchanged, with the port
@@ -1626,13 +1620,35 @@ def _with_server_add_headers(body: str, ctx: _GenCtx) -> str:
     return "\n".join(lines + [h for h in ctx.server_add_headers if h not in lines])
 
 
-# A call can stay open and silent for as long as its client wants. Angie would
-# end it after the timeouts that are meant for pages.
-_GRPC_STREAMING = (
-    "proxy_read_timeout  1h;",
-    "proxy_send_timeout  1h;",
-    "client_body_timeout  1h;",
-)
+def _angie_time(ms: int) -> str:
+    for size, unit in ((3_600_000, "h"), (60_000, "m"), (1000, "s")):
+        if ms % size == 0:
+            return f"{ms // size}{unit}"
+    return f"{ms}ms"
+
+
+def _silence_lines(backend: Backend, module: str, db: Session) -> list[str]:
+    """How long a backend may say nothing, where the usual times are too short:
+    for gRPC, and where `timeout_tunnel` allows more.
+
+    That is meant for WebSockets, streams of events and slow answers. Angie
+    cannot tell them from pages here, so it counts for the whole backend, and
+    only if it is longer. A short one from HAProxy never applied to pages.
+    """
+    own = backend.timeout_tunnel or 0
+    if module == "grpc":
+        # A call can stay open and silent for as long as its client wants.
+        time = _angie_time(max(own, 3_600_000))
+        return [f"proxy_read_timeout  {time};", f"proxy_send_timeout  {time};", f"client_body_timeout  {time};"]
+    if own <= 0:
+        return []
+    raw = raw_global_directives(db)
+    lines = []
+    for name in ("proxy_read_timeout", "proxy_send_timeout"):
+        usual = raw.get(name) or angie_tuning.knob_value(db, angie_tuning.KNOBS_BY_KEY[f"angie_{name}"]) or "60s"
+        if own > angie_tuning.duration_ms(usual):
+            lines.append(f"{name}  {_angie_time(own)};")
+    return lines
 
 
 def _fcgi_location_body(backend: Backend, app) -> list[str]:
@@ -2207,6 +2223,12 @@ _CACHE_GOOD_STATUS = frozenset({200, 203, 204, 300, 301, 302, 307, 308})
 _CACHE_MISSING_SECONDS = 10
 
 
+def _cached_by_response(cc: CacheConfig) -> bool:
+    """Whether a rule on the type or status decides what is stored. Then every
+    page is looked up, although most of them never get into the cache."""
+    return any(r.action == "cache" and r.match_type in _RESPONSE_MATCH_TYPES for r in active_rules(cc))
+
+
 def _cache_valid_lines(cc: CacheConfig, ttl: int, convert: bool) -> list[str]:
     """`proxy_cache_valid` lines: how long a cached response stays."""
     keep = set(_CACHE_GOOD_STATUS)
@@ -2261,8 +2283,7 @@ def generate_cache_http(db: Session, ctx: _GenCtx) -> list[str]:
         # First-match-wins: ordered regex entries, value 1 = bypass/no-store.
         # Where no rule matches the request, a rule on the response can still
         # allow to store it. So it is looked up: an empty value is not a 1.
-        by_response = any(r.action == "cache" for r in resp_rules)
-        body = ['default  "";' if by_response else "default  1;"]
+        body = ['default  "";' if _cached_by_response(cc) else "default  1;"]
         for r in req_rules:
             pat = _cache_req_regex(r)
             if not pat:
@@ -2337,7 +2358,9 @@ def _emit_cache_location(backend: Backend, ctx: _GenCtx, convert: bool = False) 
         # stale-while-revalidate parity with disk_cache_grace.
         "proxy_cache_use_stale  error timeout updating http_500 http_502 http_503 http_504;",
         "proxy_cache_background_update  on;",
-        "proxy_cache_lock  on;",
+        # One visitor fetches the page, the others wait for the stored copy. It
+        # would be in vain for all the pages that no rule allows to store.
+        f"proxy_cache_lock  {'off' if _cached_by_response(cc) else 'on'};",
         # The http-level cache also keeps cached responses open, so a purged
         # one would still be served until open_file_cache_valid runs out.
         "open_file_cache  off;",
@@ -4230,8 +4253,6 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
     # gRPC does not work without it.
     if listener.http2 or listener.protocol == "grpc":
         lines.append("http2  on;")
-    if listener.quic and has_tls:
-        lines.append("quic_retry  on;")
     # status_zone makes this vhost show up under /status/http/server_zones
     # (per-listener request/response/traffic counters — replaces the HAProxy
     # stats socket per-frontend rows).
@@ -4795,6 +4816,8 @@ def _stream_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
         return _block("server", "\n".join(lines))
     lines.append(f"proxy_pass  {_safe_name(be.name)};")
     lines.append(f"proxy_next_upstream_tries  {_upstream_attempt_limit(be)};")
+    if (be.timeout_tunnel or 0) > 0:
+        lines.append(f"proxy_timeout  {_angie_time(be.timeout_tunnel)};")
     # send-proxy → stream proxy_protocol. Angie applies the version at
     # the proxying server context rather than per upstream server, so
     # any v2-capable server upgrades the pool-wide header to v2 — the
@@ -4900,6 +4923,11 @@ def _other_modules_tuning(listener: Listener, modules: set[str], db: Session) ->
         # Angie's own 4k is too little for the headers of a PHP page that sets
         # a few cookies, and the visitor would get a 502.
         lines += [_in_module(line, "fastcgi") for line in angie_tuning.proxy_buffer_lines(db, {})]
+        # Only a chosen value: with our own default, a slow visitor with a
+        # large download would block one of the few PHP processes.
+        if (angie_tuning.is_set(db, angie_tuning.PROXY_MAX_TEMP_FILE_SIZE)
+                and "fastcgi_max_temp_file_size" not in taken):
+            lines += [_in_module(line, "fastcgi") for line in angie_tuning.proxy_temp_file_lines(db)]
     return lines
 
 
@@ -4915,6 +4943,7 @@ def generate_http_tuning(db: Session, raw: dict[str, str] | None = None) -> list
     skip = set(raw)
     lines = angie_tuning.render_knobs(db, angie_tuning.HTTP_PROXY_KNOBS, skip=skip)
     lines += angie_tuning.proxy_buffer_lines(db, raw)
+    lines += angie_tuning.proxy_temp_file_lines(db, raw)
     lines += angie_tuning.render_knobs(db, angie_tuning.HTTP_CLIENT_KNOBS, skip=skip)
     lines += angie_tuning.render_knobs(db, angie_tuning.STATIC_FILE_KNOBS, skip=skip)
     lines += angie_tuning.render_knobs(db, angie_tuning.HTTP3_KNOBS, skip=skip)
@@ -4922,6 +4951,11 @@ def generate_http_tuning(db: Session, raw: dict[str, str] | None = None) -> list
         # UDP generic segmentation offload for QUIC sends; needs kernel
         # + NIC support, so it is opt-in.
         lines.append("quic_gso  on;")
+    if "quic_retry" not in skip and angie_tuning.setting_flag(db, "angie_quic_retry"):
+        # Visitors first have to prove their address, which protects against
+        # floods with forged ones. It takes one more round trip: at 80 ms, a
+        # new HTTP/3 connection was ready after 166 instead of 83 ms.
+        lines.append("quic_retry  on;")
     return lines
 
 

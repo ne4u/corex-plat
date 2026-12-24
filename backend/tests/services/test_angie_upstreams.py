@@ -7,6 +7,7 @@ import pytest
 from app.models.proxy import BackendRule, Certificate
 from app.models.routing import RateLimit
 from app.services import angie, policy_agent
+from app.services.settings import set_setting
 from app.services.upstream_tls import collapse_legacy_server_tls
 from tests.factories import make_backend, make_cache_config, make_fcgi_app, make_listener, make_server
 
@@ -612,11 +613,20 @@ def _lines(backend):
 def test_idle_connections_per_worker(db, monkeypatch, workers, reuse, limits, expected):
     """At 20,000 requests/s with 32, most of them failed: every connection that
     does not fit is closed and blocks a local port for a minute."""
-    monkeypatch.setattr(angie, "_worker_processes", lambda db: str(workers))
+    monkeypatch.setenv("ANGIE_WORKER_PROCESSES", str(workers))
     backend = _backend(db, http_reuse=reuse)
     for server, limit in zip(backend.servers, limits):
         server.maxconn = limit
     assert [line for line in _lines(backend) if line.startswith("keepalive")] == [f"keepalive {expected};"]
+
+
+def test_idle_connections_follow_the_number_of_workers_in_the_settings(db, monkeypatch):
+    monkeypatch.setenv("ANGIE_WORKER_PROCESSES", "16")
+    set_setting(db, "angie_worker_processes", "4")
+    backend = _backend(db)
+    for server in backend.servers:
+        server.maxconn = 200
+    assert "keepalive 100;" in _lines(backend)
 
 
 def test_connections_are_closed_if_reuse_is_off(db):

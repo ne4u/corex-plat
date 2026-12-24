@@ -61,6 +61,18 @@ def test_per_proxy_responses_rate_populated():
     assert agg["backends"]["be1"]["responses_rate"] == pytest.approx(5.0)  # 100/20
 
 
+def test_sessions_percent_counts_the_room_of_all_workers(monkeypatch):
+    """It compared all sessions with what a single worker can have."""
+    rows = [_fe_row("fe1", scur="1000"), _be_row("be1", scur="500")]
+
+    at_that_time = metrics._aggregate(rows, None, 30.0, 10_000)
+    assert at_that_time["frontend"]["sessions_pct"] == pytest.approx(10)
+    assert at_that_time["backends"]["be1"]["sessions_pct"] == pytest.approx(5)
+
+    monkeypatch.setenv("ANGIE_WORKER_PROCESSES", "8")
+    assert metrics._aggregate(rows, None, 30.0)["frontend"]["sessions_pct"] == pytest.approx(100_000 / 262_144)
+
+
 def test_denials_rate_zero_without_first_rows():
     """Without a prior snapshot, denials_rate is 0 (can't compute a delta)."""
     rows = [_fe_row("fe1", dreq="100", dresp="50")]
@@ -176,6 +188,7 @@ def test_get_metrics_end_to_end(tmp_path, monkeypatch):
             stats=[
                 _fe_row(
                     "fe1",
+                    scur="20",
                     req_rate="12",
                     bin="4000",
                     bout="8000",
@@ -199,6 +212,8 @@ def test_get_metrics_end_to_end(tmp_path, monkeypatch):
         # bytes rates derived from cumulative deltas
         assert p["frontend"]["bytes_in_rate"] == pytest.approx(100.0)  # 3000/30
         assert p["frontend"]["bytes_out_rate"] == pytest.approx(200.0)  # 6000/30
+        # 20 sessions, and Angie said at that time that it can have 100
+        assert p["frontend"]["sessions_pct"] == pytest.approx(20.0)
         # per-proxy dict also populated
         assert p["frontends"]["fe1"]["responses_rate"] == pytest.approx(2.0)
     finally:

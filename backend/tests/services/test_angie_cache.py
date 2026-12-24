@@ -199,6 +199,23 @@ def test_rules_on_the_response(db, rules, stored, not_stored):
 
     assert [r for r in stored if not _is_stored(cfg, backend, *r)] == []
     assert [r for r in not_stored if _is_stored(cfg, backend, *r)] == []
+    # Every page is looked up here, and most may not be stored: 20 visitors at
+    # once waited almost 5 seconds for one of those, one after the other.
+    assert "proxy_cache_lock  off;" in cfg
+
+
+@pytest.mark.parametrize("rules", [
+    [("path", "/", "cache")],
+    [("path", "/static/", "cache"), ("status_code", "5xx", "bypass")],
+])
+def test_visitors_wait_for_a_page_that_may_be_stored(db, rules):
+    backend = _cached(db, "web")
+    cache = db.query(CacheConfig).filter_by(backend_id=backend.id).one()
+    for i, (match_type, pattern, action) in enumerate(rules):
+        make_cache_rule(db, cache.id, match_type=match_type, pattern=pattern, action=action, priority=i)
+    db.expire_all()
+
+    assert "proxy_cache_lock  on;" in angie.generate_config(db)
 
 
 @pytest.mark.parametrize("purge_ok, message", [(True, "Cleared 1 cache zone(s)"), (False, "Cache clear failed for: web")])

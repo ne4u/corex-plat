@@ -378,7 +378,6 @@ def test_backend_upstream_tls_rejects_fastcgi_protocol(client):
     [
         ("redispatch", True),
         ("timeout_queue", 100),
-        ("timeout_tunnel", 100),
         ("fullconn", 10),
         ("stick_table", True),
         ("stick_table_size", "2m"),
@@ -397,6 +396,19 @@ def test_create_backend_rejects_deprecated_advanced_writes(client, field, value)
 
     assert r.status_code == 400
     assert "deprecated" in r.json()["detail"] or "unsupported" in r.json()["detail"]
+
+
+def test_backend_timeout_for_silent_connections(client):
+    good = client.post("/api/v1/backends", json={"name": "chat", "timeout_tunnel": 3600000})
+    assert good.status_code == 200
+    assert good.json()["timeout_tunnel"] == 3600000
+
+    for value in (-1, 2**31):
+        bad = client.put(f"/api/v1/backends/{good.json()['id']}", json={"timeout_tunnel": value})
+        assert bad.status_code == 400
+        assert "timeout_tunnel" in bad.json()["detail"]
+    cleared = client.put(f"/api/v1/backends/{good.json()['id']}", json={"timeout_tunnel": None})
+    assert cleared.json()["timeout_tunnel"] is None
 
 
 def test_backend_retries_bounds_and_round_trip(client):

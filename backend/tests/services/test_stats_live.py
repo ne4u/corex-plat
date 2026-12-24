@@ -3,6 +3,7 @@
 import pytest
 from app.core import valkey_client
 from app.services import stats
+from app.services.settings import set_setting
 
 
 @pytest.fixture(autouse=True)
@@ -94,6 +95,15 @@ def test_structure_and_peer_fields(monkeypatch):
     assert zone["discarded"] == 2
     assert zone["responses"]["4xx"] == 5
     assert zone["ssl"]["failed"] == 1
+
+
+def test_the_limit_for_connections_is_that_of_all_workers(db, monkeypatch):
+    """Angie counts the connections of all workers together."""
+    set_setting(db, "angie_worker_processes", "3")
+    db.commit()
+
+    assert _live(monkeypatch, _tree())["connections"]["max"] == 3 * 65_535
+    assert stats.get_process_info()["Maxconn"] == str(3 * 65_535)
 
 
 def test_shared_zones_and_caches(monkeypatch):

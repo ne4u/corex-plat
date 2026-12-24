@@ -105,9 +105,10 @@ class Settings(BaseSettings):
     ACME_CHALLENGE_BACKEND_PORT: int = 80
 
     # Metrics
-    # 100k is a sane default for a high-throughput LB (e.g. 80k RPS with
-    # sub-second backend latency and headroom). Tune down on small hosts.
-    ANGIE_MAXCONN: int = 65535  # events.worker_connections
+    # `worker_connections`: how many connections each worker can have, to
+    # visitors and backends together. Unset: 16,384 to 65,535, depending on the
+    # number of workers (angie_tuning.worker_connections).
+    ANGIE_MAXCONN: int | None = None
     # `listen ... backlog=N` on each TCP socket (kernel clamps to
     # net.core.somaxconn). 0 disables the parameter (nginx default 511).
     ANGIE_LISTEN_BACKLOG: int = 4096
@@ -611,6 +612,11 @@ class Settings(BaseSettings):
     # ingress mesh provides VIP + failover), and HA health reporting
     # omits keepalived state.
     SWARM_MODE: bool = False
+
+    @field_validator("ANGIE_MAXCONN", mode="before")
+    @classmethod
+    def _blank_maxconn_is_unset(cls, v: Any) -> Any:
+        return None if v == "" else v
 
     @field_validator("POLICY_STATE_SHARED")
     @classmethod

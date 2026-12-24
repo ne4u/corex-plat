@@ -11,6 +11,7 @@ from ..core.config import get_settings
 from ..core.database import SessionLocal
 from ..models.models import MetricSnapshot
 from . import stats
+from .angie_tuning import connection_capacity
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -129,9 +130,11 @@ def _sum_float_field(rows: list[dict[str, Any]], field: str) -> float:
 
 
 def _derive_proxy_metrics(
-    rows: list[dict[str, Any]], first_rows: list[dict[str, Any]] | None, duration: float
+    rows: list[dict[str, Any]], first_rows: list[dict[str, Any]] | None, duration: float, capacity: int = 0
 ) -> dict[str, Any]:
-    """Derive per-proxy metrics from a snapshot and an optional earlier snapshot for deltas."""
+    """Derive per-proxy metrics from a snapshot and an optional earlier snapshot for deltas.
+
+    `capacity` is how many connections Angie could have at that time."""
     result = {
         "sessions": _sum_field(rows, "scur"),
         "sessions_pct": 0.0,
@@ -187,14 +190,14 @@ def _derive_proxy_metrics(
         for code in ("1xx", "2xx", "3xx", "4xx", "5xx", "other"):
             result[f"pct_{code}"] = (result.get(code, 0) / total_resp) * 100
 
-    result["sessions_pct"] = (result["sessions"] / max(1, settings.ANGIE_MAXCONN)) * 100
+    result["sessions_pct"] = (result["sessions"] / (capacity or connection_capacity(None))) * 100
     return result
 
 
 def _derive_backend_metrics(
-    rows: list[dict[str, Any]], first_rows: list[dict[str, Any]] | None, duration: float
+    rows: list[dict[str, Any]], first_rows: list[dict[str, Any]] | None, duration: float, capacity: int = 0
 ) -> dict[str, Any]:
-    result = _derive_proxy_metrics(rows, first_rows, duration)
+    result = _derive_proxy_metrics(rows, first_rows, duration, capacity)
     result.update(
         {
             "queue": _sum_field(rows, "qcur"),
@@ -247,7 +250,9 @@ def _filter_rows(rows: list[dict[str, Any]], kind: str) -> list[dict[str, Any]]:
     return [r for r in rows if _row_kind(r) == kind]
 
 
-def _aggregate(rows: list[dict[str, Any]], first_rows: list[dict[str, Any]] | None, duration: float) -> dict[str, Any]:
+def _aggregate(
+    rows: list[dict[str, Any]], first_rows: list[dict[str, Any]] | None, duration: float, capacity: int = 0
+) -> dict[str, Any]:
     frontends = _filter_rows(rows, "frontend")
     backends = _filter_rows(rows, "backend")
     servers = [r for r in rows if _row_kind(r) == "server"]
@@ -255,8 +260,8 @@ def _aggregate(rows: list[dict[str, Any]], first_rows: list[dict[str, Any]] | No
     first_frontends = _filter_rows(first_rows or [], "frontend") if first_rows else None
     first_backends = _filter_rows(first_rows or [], "backend") if first_rows else None
 
-    frontend_metrics = _derive_proxy_metrics(frontends, first_frontends, duration)
-    backend_metrics = _derive_backend_metrics(backends, first_backends, duration)
+    frontend_metrics = _derive_proxy_metrics(frontends, first_frontends, duration, capacity)
+    backend_metrics = _derive_backend_metrics(backends, first_backends, duration, capacity)
 
     by_frontend: dict[str, Any] = {}
     first_by_proxy: dict[str, list[dict[str, Any]]] = {}
@@ -266,13 +271,13 @@ def _aggregate(rows: list[dict[str, Any]], first_rows: list[dict[str, Any]] | No
     for row in frontends:
         name = _proxy_name(row)
         if name not in by_frontend:
-            by_frontend[name] = _derive_proxy_metrics([row], first_by_proxy.get(name), duration)
+            by_frontend[name] = _derive_proxy_metrics([row], first_by_proxy.get(name), duration, capacity)
 
     by_backend: dict[str, Any] = {}
     for row in backends:
         name = _proxy_name(row)
         if name not in by_backend:
-            by_backend[name] = _derive_backend_metrics([row], first_by_proxy.get(name), duration)
+            by_backend[name] = _derive_backend_metrics([row], first_by_proxy.get(name), duration, capacity)
 
     by_server: dict[str, dict[str, Any]] = {}
     first_server: dict[str, dict[str, Any]] = {}
@@ -362,9 +367,9 @@ def get_metrics(
                 duration = settings.METRICS_SAMPLE_INTERVAL_SECONDS
 
         rows = last.stats or []
-        agg = _aggregate(rows, first_rows, duration)
-
         info = last.process_info or {}
+        agg = _aggregate(rows, first_rows, duration, _int(info.get("Maxconn")))
+
         agg["process"] = {
             "cpu_load": _float(stats._compute_cpu_load(info)),
             "memory_usage": _float(stats._compute_memory_usage_mb(info)),

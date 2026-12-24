@@ -297,7 +297,10 @@ env:
   HAPROXY_RESOLVER_NAME: "kube-dns"
   # Cluster DNS nameserver used by server resolve entries.
   HAPROXY_RESOLVER_NAMESERVER: "169.254.25.10:53"
-  ANGIE_MAXCONN: "100000"
+  # Connections per Angie worker. Unset: 16384 to 65535, depending on the number
+  # of workers, which is Angie's CPU limit (corexPod.angie.resources). Each one
+  # reserves about 420 bytes in every worker.
+  # ANGIE_MAXCONN: "65535"
   ANGIE_LISTEN_BACKLOG: "4096"
   METRICS_SAMPLE_INTERVAL_SECONDS: "30"
   WAF_METRICS_SAMPLE_INTERVAL_SECONDS: "10"

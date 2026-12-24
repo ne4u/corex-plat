@@ -17,7 +17,7 @@ class ListenerBase(BaseModel):
     certificate_id: int | None = None
     certificate_ids: list[int] | None = []
     cipher_suite_id: int | None = None
-    http2: bool = False
+    http2: bool = Field(default=False, description="HTTP/2, recommended with ssl_enabled: many small files load faster.")
     quic: bool = False
     alpn: str | None = None
     proxy_protocol: bool = False

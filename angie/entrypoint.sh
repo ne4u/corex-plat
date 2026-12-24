@@ -20,7 +20,8 @@ pid  /run/angie.pid;
 error_log  /dev/stderr warn;
 
 events {
-    worker_connections  65535;
+    # Enough for the messages below. More would only cost memory on every core.
+    worker_connections  1024;
 }
 
 http {
