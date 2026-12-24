@@ -317,3 +317,18 @@ def test_mask_keeps_the_stored_secret_on_update(client, db):
     stored = db.get(VectorSink, sid)
     db.refresh(stored)
     assert vp.decrypt_sink_options(stored.type, stored.options)[0]["client_secret"] == "real"
+
+
+@pytest.mark.parametrize("stype", ["azure_logs_ingestion", "elasticsearch"])
+def test_incomplete_stored_sink_can_be_listed_and_repaired(client, db, stype):
+    """Older versions saved these without credentials; one such row must not
+    take down the page where an admin would fix it."""
+    options = {"endpoints": ["https://es"], "auth_strategy": "api_key"} if stype == "elasticsearch" else {}
+    sink = VectorSink(name="old", type=stype, source="corex", options=options, enabled=True)
+    db.add(sink)
+    db.commit()
+    assert [s["name"] for s in client.get("/api/v1/vector/sinks").json()] == ["old"]
+    res = client.get("/api/v1/vector/pipeline")
+    assert res.status_code == 200
+    assert res.json()["sinks"][0]["options"] == options
+    assert client.delete(f"/api/v1/vector/sinks/{sink.id}").status_code == 200

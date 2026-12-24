@@ -116,8 +116,16 @@ class VectorSinkCreate(VectorSinkBase):
 VectorSinkUpdate = VectorSinkBase
 
 
-class VectorSinkResponse(VectorSinkBase):
+class VectorSinkResponse(BaseModel):
+    """A stored sink, as it is. It does not share VectorSinkBase's validation:
+    a row saved before a rule existed must still be readable to be repaired."""
+
     id: int
+    name: str
+    type: str
+    source: str = "corex"
+    options: dict[str, Any] = Field(default_factory=dict)
+    enabled: bool = True
 
     model_config = ConfigDict(from_attributes=True)
 
