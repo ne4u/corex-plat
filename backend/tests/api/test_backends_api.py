@@ -481,6 +481,50 @@ def test_update_server_tolerates_unchanged_legacy_value_and_allows_clearing(clie
     assert new_write.status_code == 400
 
 
+@pytest.mark.parametrize("fields, setting, refused", [
+    ({"algorithm": "source"}, {"backup": True}, "backup servers with 'source' balancing"),
+    ({"algorithm": "uri"}, {"backup": True}, "backup servers with 'uri' balancing"),
+    ({"algorithm": "random"}, {"slowstart": 30000}, "slow start with 'random' balancing"),
+    ({"algorithm": "leastconn"}, {"backup": True, "slowstart": 30000}, None),
+    ({"protocol": "tcp", "algorithm": "uri"}, {"backup": True}, None),
+    ({"algorithm": "source"}, {"backup": False, "slowstart": None}, None),
+])
+def test_server_settings_that_the_balancing_method_lacks(client, db, fields, setting, refused):
+    """Angie would refuse them, so angie.conf leaves them out."""
+    server = {"name": "s2", "address": "10.0.0.2", "port": 80, **setting}
+
+    def check(response):
+        assert response.status_code == (400 if refused else 200), response.text
+        if refused:
+            assert f"server 's2': Angie has no {refused}" in response.json()["detail"]
+
+    check(client.post("/api/v1/backends", json={"name": "all_at_once", **fields, "servers": [server]}))
+
+    backend = make_backend(db, name="step_by_step", **fields)
+    check(client.post(f"/api/v1/backends/{backend.id}/servers", json=server))
+
+    old = make_server(db, backend.id, name="s2")
+    check(client.put(f"/api/v1/servers/{old.id}", json=setting))
+
+    plain = make_backend(db, name="plain")
+    other = make_server(db, plain.id, name="s2")
+    for key, value in setting.items():
+        setattr(other, key, value)
+    db.flush()
+    check(client.put(f"/api/v1/backends/{plain.id}", json=fields))
+
+
+def test_backends_with_settings_that_the_method_lacks_stay_editable(client, db):
+    backend = make_backend(db, name="old", algorithm="source")
+    server = make_server(db, backend.id, name="standby")
+    server.backup = True
+    db.flush()
+    assert client.put(f"/api/v1/servers/{server.id}", json={"backup": True, "port": 81}).status_code == 200
+    assert client.put(f"/api/v1/backends/{backend.id}", json={"algorithm": "source", "retries": 2}).status_code == 200
+    assert client.put(f"/api/v1/servers/{server.id}", json={"slowstart": 5000}).status_code == 400
+    assert client.put(f"/api/v1/servers/{server.id}", json={"backup": False}).status_code == 200
+
+
 def test_send_proxy_true_is_tcp_only(client, db):
     http_backend = make_backend(db, name="http_pp", protocol="http", mode="http")
     tcp_backend = make_backend(db, name="tcp_pp", protocol="tcp", mode="tcp")

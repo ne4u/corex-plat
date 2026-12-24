@@ -83,17 +83,12 @@ export const ANGIE_OPTION_CATALOG: OptionCatalogItem[] = [
   { scope: ['backend'], directive: 'ip_hash', label: 'IP hash', placeholder: '', help: 'Client-IP-based distribution.' },
   { scope: ['backend'], directive: 'hash', label: 'Hash balancing', placeholder: '$request_uri consistent', help: 'Hash-based balancing (consistent = ketama).' },
   { scope: ['backend'], directive: 'random', label: 'Random balancing', placeholder: 'two least_conn', help: 'Pick random servers (two = power-of-two-choices).' },
-  { scope: ['backend'], directive: 'least_time', label: 'Least time', placeholder: 'header inflight', help: 'Fastest-response balancing.' },
+  { scope: ['backend'], directive: 'least_time', label: 'Least time', placeholder: 'header', help: 'Fastest-response balancing.' },
 
   // Backend section — upstream-context connection pooling
   { scope: ['backend'], directive: 'keepalive', label: 'Upstream keepalive', placeholder: '32', help: 'Idle keepalive connections per worker.' },
   { scope: ['backend'], directive: 'keepalive_requests', label: 'Keepalive requests', placeholder: '1000', help: 'Max requests per upstream connection.' },
   { scope: ['backend'], directive: 'keepalive_time', label: 'Keepalive time', placeholder: '1h', help: 'Max lifetime of an upstream keepalive conn.' },
   { scope: ['backend'], directive: 'keepalive_timeout', label: 'Keepalive timeout', placeholder: '60s', help: 'Idle timeout for upstream keepalive conns.' },
-  { scope: ['backend'], directive: 'queue', label: 'Upstream queue', placeholder: '100 timeout=10s', help: 'Queue requests when all servers hit max_conns.' },
   { scope: ['backend'], directive: 'zone', label: 'Shared zone', placeholder: 'backend 64k', help: 'Shared memory zone — keeps LB state across reloads.' },
-  { scope: ['backend'], directive: 'ntlm', label: 'NTLM affinity', placeholder: '', help: 'Bind NTLM-authenticated connections to a server.' },
-
-  // Backend section — upstream-context misc
-  { scope: ['backend'], directive: 'state', label: 'Upstream state file', placeholder: '/app/data/upstream.state', help: 'Persist dynamic server state across reloads.' },
 ]

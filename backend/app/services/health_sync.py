@@ -99,7 +99,7 @@ def _check_key(check: dict[str, Any]) -> str:
 
 
 def _check_hostport(check: dict[str, Any]) -> str:
-    return f"{check.get('address')}:{check.get('port')}"
+    return check.get("peer") or f"{check.get('address')}:{check.get('port')}"
 
 
 def _address_host(address: str) -> str:
@@ -116,7 +116,7 @@ def _match_check(address: str, unused: list[dict[str, Any]]) -> dict[str, Any] |
     if exact is not None:
         return exact
     host = _address_host(address)
-    host_matches = [check for check in unused if str(check.get("address") or "") == host]
+    host_matches = [check for check in unused if not check.get("peer") and str(check.get("address") or "") == host]
     if len(host_matches) == 1:
         return host_matches[0]
     return None
@@ -129,7 +129,9 @@ def _patch_upstream_block(block: str, checks: list[dict[str, Any]], down_keys: s
         return block
 
     assigned: dict[int, bool] = {}
-    if len(server_indexes) == len(checks):
+    # By position only for a bundle from before every check had its `peer`: the
+    # servers here need not be the checked ones (backup servers can be left out).
+    if len(server_indexes) == len(checks) and not all(check.get("peer") for check in checks):
         for index, check in zip(server_indexes, checks):
             assigned[index] = _check_key(check) in down_keys
     else:

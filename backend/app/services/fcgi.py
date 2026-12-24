@@ -1,3 +1,4 @@
+import re
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -13,6 +14,19 @@ _UNSUPPORTED_DEFAULTS: dict[str, Any] = {
     "mpxs_conns": False,
     "max_reqs": 1,
 }
+
+
+def path_info_regex(value: str) -> str | None:
+    """The regex for `fastcgi_split_path_info`, which takes exactly two groups:
+    the script and the path-info. The second is optional here, as in HAProxy.
+    None: Angie would refuse it, and with it the whole configuration."""
+    try:
+        groups = re.compile(value).groups
+    except re.error:
+        return None
+    if groups not in (1, 2) or re.search(r"[\r\n]", value):
+        return None
+    return value if groups == 2 else value + "()"
 
 
 def _normalized(value: Any) -> Any:
@@ -48,6 +62,12 @@ def validate_fcgi_advanced_write(data: dict[str, Any], current: Any = None) -> N
         raise ValueError(
             f"legacy HAProxy FastCGI field '{field}' is deprecated and has no Angie consumer; "
             "new non-default writes are not supported"
+        )
+    value = data.get("path_info")
+    if value and value != _current_value(current, "path_info") and not path_info_regex(value):
+        raise ValueError(
+            "Path Info Regex must be a valid regular expression with two groups, one for the script "
+            r"and one for the path-info, for example ^(/.+\.php)(/.*)?$"
         )
 
 

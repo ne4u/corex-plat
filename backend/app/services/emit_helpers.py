@@ -6,6 +6,7 @@ security_rules.py.
 
 from __future__ import annotations
 
+import ipaddress
 import re
 from typing import Any
 
@@ -25,6 +26,16 @@ def _safe_token(value: str) -> str:
     if not isinstance(value, str):
         value = str(value)
     return _TOKEN_RE.sub("", value).strip()
+
+
+def hostport(address: str, port: int | str) -> str:
+    """`address:port` as Angie wants it: an IPv6 address needs brackets."""
+    bare = address.strip("[]")
+    try:
+        ipaddress.IPv6Address(bare)
+    except ValueError:
+        return f"{address}:{port}"
+    return f"[{bare}]:{port}"
 
 
 def _matches_listener(entity: Any, listener: Any) -> bool:

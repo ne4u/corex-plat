@@ -1,6 +1,7 @@
 """Health-check transitions: peer-controlled HTTP upstreams use runtime xngin
 peer-down/up (no reload); stream{} and other uncontrolled upstreams use health_sync."""
 
+import json
 from pathlib import Path
 
 import pytest
@@ -220,6 +221,28 @@ def test_apply_health_down_flags_matches_stream_check_port_by_host():
 
     assert "server 10.1.1.16:5432 max_conns=10000 max_fails=3 fail_timeout=30s down;" in patched
     assert "server 10.1.1.18:5432;" in patched
+
+
+def test_down_flag_goes_to_the_server_that_failed(db, monkeypatch):
+    """The checked servers need not be the ones in the upstream block: "source"
+    balancing has no backup servers, and a server can have no health check."""
+    monkeypatch.setattr(angie, "_agent_down_servers", set)
+    backend = make_backend(db, name="pg", protocol="tcp", mode="tcp", algorithm="source")
+    make_server(db, backend.id, name="v6", address="2001:db8::1", port=5432)
+    make_server(db, backend.id, name="standby", address="10.0.0.2", port=5432).backup = True
+    make_server(db, backend.id, name="unchecked", address="10.0.0.2", port=5433).check = False
+    make_listener(db, backend=backend, name="tcp_in", protocol="tcp", mode="tcp", bind_port=5432)
+    db.commit()
+    config = angie.generate_config(db)
+    checks = json.loads(generate_bundle(db, version=1))["health_checks"]
+    assert [c["server_name"] for c in checks] == ["v6", "standby"]
+
+    def down(*failed):
+        patched = health_sync.apply_health_down_flags(config, checks, set(failed))
+        return [line.split()[1] for line in patched.splitlines() if line.endswith(" down;")]
+
+    assert down("pg/v6") == ["[2001:db8::1]:5432"]
+    assert down("pg/standby") == []
 
 
 def test_sync_updates_stream_config_without_writing_pending_server_edits(db, tmp_path, monkeypatch):

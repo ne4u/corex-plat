@@ -1,6 +1,7 @@
 """Angie upstream feature emission: dynamic DNS, sticky cookies, and PROXY v2."""
 
 import json
+import re
 
 import pytest
 from app.models.proxy import BackendRule, Certificate
@@ -392,6 +393,32 @@ def test_fastcgi_retries_emit_next_upstream_try_budget(db):
     assert "fastcgi_next_upstream_tries  4;" in cfg
 
 
+@pytest.mark.parametrize("path_info, split", [
+    # The example in the UI
+    (r"^(/.+\.php)(/.*)?$", r'"^(/.+\\.php)(/.*)?$"'),
+    # HAProxy does not need the second group
+    (r"^(/.+\.php)", r'"^(/.+\\.php)()"'),
+    (r"^/.+\.php", None),
+    (r"^(/(a|b)\.php)(/.*)?$", None),
+    (r"^(/.+\.php", None),
+])
+def test_path_info_regex_has_two_groups(db, path_info, split):
+    """`[emerg] pattern "…" must have 2 captures`: there was always a third
+    group around the regex."""
+    app = make_fcgi_app(db, name="php")
+    app.path_info = path_info
+    backend = make_backend(db, name="php", protocol="fastcgi", fcgi_app_id=app.id)
+    make_server(db, backend.id)
+    make_listener(db, backend=backend)
+    db.commit()
+
+    cfg = angie.generate_config(db)
+
+    assert re.findall(r"fastcgi_split_path_info  (.*);", cfg) == ([split] if split else [])
+    assert ("fastcgi_param  PATH_INFO" in cfg) is bool(split)
+    assert ("# Path Info Regex left out" in cfg) is not split
+
+
 def test_stream_retries_emit_next_upstream_try_budget(db):
     backend = make_backend(db, name="retry_tcp", protocol="tcp", mode="tcp")
     backend.retries = 3
@@ -477,7 +504,7 @@ def test_http_upstreams_emit_upstream_control_and_skip_static_down(db, monkeypat
     assert checks["web-app"]["peer"] == "10.0.0.5:8080"
     assert checks["web-app"]["port"] == 8081
     assert checks["pg_tcp"]["upstream"] is None
-    assert checks["pg_tcp"]["peer"] is None
+    assert checks["pg_tcp"]["peer"] == "10.0.0.9:5432"
 
 
 @pytest.mark.parametrize("http_listener", [False, True])
@@ -548,3 +575,190 @@ def test_listener_with_mode_http_and_protocol_tcp_is_tcp_only(db):
     assert ":5432" not in http
     assert "upstream pool {" not in http
     assert "listen  0.0.0.0:5432" in stream
+
+
+# -- Connection reuse, weights and balancing methods ------------------------
+
+def _backend(db, servers=2, protocol="http", **fields):
+    backend = make_backend(db, name="pool", protocol=protocol, **fields)
+    for i in range(1, servers + 1):
+        make_server(db, backend.id, name=f"s{i}", address=f"10.0.0.{i}")
+    db.refresh(backend)
+    return backend
+
+
+def _upstream(backend):
+    return angie._stream_upstream(backend) if backend.protocol == "tcp" else angie.generate_upstream(backend)
+
+
+def _lines(backend):
+    return [line.strip() for line in _upstream(backend).splitlines()]
+
+
+@pytest.mark.parametrize("workers, reuse, limits, expected", [
+    (4, None, [10000, 10000], 256),
+    (4, None, [None, None], 256),
+    (4, "aggressive", [None, None], 1024),
+    # Together the workers stay within Max Connections...
+    (4, None, [200, 200], 100),
+    # ...but no worker gets less than the 32 (128) it always had...
+    (16, None, [200, 200], 32),
+    (16, "aggressive", [200, 200], 128),
+    # ...unless the servers do not even accept that many.
+    (16, None, [5, 5], 10),
+    # One server without a limit: the other one's says nothing.
+    (4, None, [200, None], 256),
+])
+def test_idle_connections_per_worker(db, monkeypatch, workers, reuse, limits, expected):
+    """At 20,000 requests/s with 32, most of them failed: every connection that
+    does not fit is closed and blocks a local port for a minute."""
+    monkeypatch.setattr(angie, "_worker_processes", lambda db: str(workers))
+    backend = _backend(db, http_reuse=reuse)
+    for server, limit in zip(backend.servers, limits):
+        server.maxconn = limit
+    assert [line for line in _lines(backend) if line.startswith("keepalive")] == [f"keepalive {expected};"]
+
+
+def test_connections_are_closed_if_reuse_is_off(db):
+    assert "keepalive" not in _upstream(_backend(db, http_reuse="never"))
+
+
+def test_php_processes_are_not_kept_busy_by_idle_connections(db):
+    assert "keepalive 32;" in _lines(_backend(db, fcgi_app_id=make_fcgi_app(db).id))
+
+
+@pytest.mark.parametrize("protocol", ["http", "tcp"])
+@pytest.mark.parametrize("weights, expected", [
+    # The default of 100 got 4% next to a server with 50.
+    ([100, 50], ["weight=2", "weight=1"]),
+    ([None, 50], ["weight=2", "weight=1"]),
+    ([100, 100], ["", ""]),
+    ([10, 10], ["", ""]),
+    ([1, 256], ["weight=1", "weight=256"]),
+    ([100, 1], ["weight=100", "weight=1"]),
+    ([90, 60, 30], ["weight=3", "weight=2", "weight=1"]),
+    # 0 is no new visitors, not half of them.
+    ([100, 0], ["", "drain"]),
+    ([100, 50, 0], ["weight=2", "weight=1", "drain"]),
+    ([0, 0], ["", ""]),
+    # The API takes any number. HAProxy's scale ends at 256.
+    ([1_000_000, 128, -1], ["weight=2", "weight=1", "drain"]),
+])
+def test_weights_are_proportional(db, protocol, weights, expected):
+    backend = _backend(db, servers=len(weights), protocol=protocol)
+    for server, weight in zip(backend.servers, weights):
+        server.weight = weight
+    servers = [line for line in _lines(backend) if line.startswith("server ")]
+    assert [" ".join(re.findall(r"weight=\d+|drain", line)) for line in servers] == expected
+
+
+@pytest.mark.parametrize("weights, method", [([100, 100, 0], "random two least_conn;"), ([100, 50, 0], "random;")])
+def test_random_balancing_respects_weights(db, weights, method):
+    """Of two idle servers, `two least_conn` takes the second one drawn: with
+    weights 2 and 1 the lighter server got two thirds."""
+    backend = _backend(db, servers=3, algorithm="random")
+    for server, weight in zip(backend.servers, weights):
+        server.weight = weight
+    assert _lines(backend)[1] == method
+
+
+@pytest.mark.parametrize("protocol, algorithm, method, refuses", [
+    ("http", "roundrobin", None, set()),
+    ("http", "leastconn", "least_conn;", set()),
+    ("http", "source", "ip_hash;", {"backup", "slow_start"}),
+    ("http", "uri", "hash $request_uri consistent;", {"backup", "slow_start"}),
+    ("http", "random", "random;", {"backup", "slow_start"}),
+    ("http", "least_time", "least_time header;", {"weight", "slow_start"}),
+    ("tcp", "roundrobin", None, set()),
+    ("tcp", "leastconn", "least_conn;", set()),
+    ("tcp", "source", "hash $remote_addr consistent;", {"backup", "slow_start"}),
+    ("tcp", "random", "random;", {"backup", "slow_start"}),
+    ("tcp", "least_time", "least_time first_byte;", {"weight", "slow_start"}),
+])
+def test_servers_only_get_what_the_method_supports(db, protocol, algorithm, method, refuses):
+    """`balancing method does not support parameter "backup"` and `invalid number
+    of arguments in "least_time"` blocked every Apply, not only this backend's."""
+    backend = _backend(db, servers=3, protocol=protocol, algorithm=algorithm)
+    first, second, standby = backend.servers
+    second.weight, second.slowstart, standby.backup = 50, 5000, True
+    lines = _lines(backend)
+    methods = [line for line in lines if re.match("least_conn|ip_hash|hash|random|least_time", line)]
+    assert methods == ([method] if method else [])
+    servers = {line.split()[1]: line for line in lines if line.startswith("server ")}
+    assert ("weight=" in servers["10.0.0.2:80"]) is ("weight" not in refuses)
+    assert ("slow_start=5s" in servers["10.0.0.2:80"]) is ("slow_start" not in refuses)
+    if "backup" in refuses:
+        # As an ordinary server it would get visitors all the time.
+        assert "10.0.0.3:80" not in servers
+        assert any(line.startswith("# left out") and "10.0.0.3:80" in line for line in lines)
+    else:
+        assert servers["10.0.0.3:80"].endswith("backup;")
+
+
+def test_backup_servers_are_used_if_there_are_no_others(db):
+    backend = _backend(db, algorithm="source")
+    for server in backend.servers:
+        server.backup = True
+    lines = _lines(backend)
+    assert sum(line.startswith("server ") for line in lines) == 2
+    assert not any("backup" in line for line in lines)
+
+
+def test_tcp_affinity_is_the_only_method(db):
+    """The second method replaced the first with a warning in every Apply."""
+    backend = _backend(db, protocol="tcp", algorithm="leastconn", sticky_sessions=True)
+    backend.servers[1].slowstart = 5000
+    text = _upstream(backend)
+    assert "hash $remote_addr consistent;" in text
+    assert "least_conn" not in text
+    assert "slow_start" not in text
+
+
+# -- Raw options of a backend ------------------------------------------------
+
+def _raw(**options):
+    return [{"target": "section", "directive": name, "value": value} for name, value in options.items()]
+
+
+def test_a_raw_option_replaces_the_generated_line(db):
+    """`"keepalive" directive is duplicate` blocked every Apply."""
+    backend = _backend(db, haproxy_options=_raw(keepalive="64"))
+    assert [line for line in _lines(backend) if line.startswith("keepalive")] == ["keepalive 64;"]
+
+
+def test_a_raw_balancing_method_comes_first(db):
+    """At the end of the block it switched off connection reuse and sticky sessions."""
+    backend = _backend(db, algorithm="leastconn", sticky_sessions=True, cookie_name="S",
+                       haproxy_options=_raw(hash="$http_x_tenant consistent"))
+    backend.servers[1].backup = True
+    lines = _lines(backend)
+    assert lines[1:3] == ["hash $http_x_tenant consistent;", "sticky cookie S;"]
+    assert "least_conn;" not in lines
+    assert not any(line.startswith("server ") and "backup" in line for line in lines)
+
+
+@pytest.mark.parametrize("protocol, value, expected", [
+    # What the UI suggested
+    ("http", "header inflight", "least_time header;"),
+    ("http", "last_byte inflight", "least_time last_byte;"),
+    ("http", "last_byte factor=50", "least_time last_byte factor=50;"),
+    ("http", "first_byte", "least_time header;"),
+    ("tcp", "header", "least_time first_byte;"),
+    ("tcp", "connect", "least_time connect;"),
+])
+def test_raw_least_time_only_gets_arguments_that_angie_knows(db, protocol, value, expected):
+    backend = _backend(db, protocol=protocol, haproxy_options=_raw(least_time=value))
+    assert _lines(backend)[1] == expected
+
+
+def test_directives_that_angie_does_not_have_are_left_out(db):
+    """The UI suggested them, and one was enough to block every Apply."""
+    backend = _backend(db, haproxy_options=_raw(queue="100 timeout=70s", ntlm="", state="/var/lib/x"))
+    names = {line.split()[0].rstrip(";") for line in _lines(backend)[1:-1] if not line.startswith("#")}
+    assert names == {"zone", "keepalive", "server"}
+    assert sum("left out" in line for line in _lines(backend)) == 3
+
+
+def test_a_tcp_pool_gets_no_http_options(db):
+    backend = _backend(db, protocol="tcp", haproxy_options=_raw(keepalive="64", ip_hash=""))
+    assert [line for line in _lines(backend) if line.startswith(("keepalive", "ip_hash"))] == []

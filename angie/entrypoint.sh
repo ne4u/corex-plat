@@ -63,6 +63,25 @@ if [ ! -f /app/data/angie.conf ]; then
     create_minimal_config
 fi
 
+# Angie does not start when it cannot load the quic_bpf program, and neither
+# `angie -t` nor a reload tells. The control plane checks the capabilities that
+# this takes, but only on its own node, and they can be gone after an update.
+# Without steering, a QUIC connection breaks when a client changes networks or
+# Angie reloads. That beats no proxy at all.
+turn_off_unusable_quic_bpf() {
+    grep -q '^quic_bpf  *on;' "$1" || return 0
+    caps=$(sed -n 's/^CapEff:[[:space:]]*//p' "$2")
+    caps=$((0x${caps:-0}))
+    # NET_ADMIN (12), PERFMON (38) and BPF (39), or SYS_ADMIN (21)
+    if [ $((caps >> 12 & caps >> 38 & caps >> 39 & 1)) = 1 ] || [ $((caps >> 21 & 1)) = 1 ]; then
+        return 0
+    fi
+    echo "WARNING: quic_bpf is turned off: it needs the capabilities NET_ADMIN, PERFMON and BPF, and this container does not have all of them." >&2
+    sed 's/^quic_bpf  *on;/quic_bpf  off;/' "$1" > "$1.start" && cat "$1.start" > "$1"
+    rm -f "$1.start"
+}
+turn_off_unusable_quic_bpf /app/data/angie.conf /proc/self/status
+
 # Angie removes the sockets it listens on when it stops, but not when it is
 # killed. /run/xngin is a volume, so they would still be there, and Angie
 # refuses to start ("bind() failed (98: Address already in use)"). Nothing

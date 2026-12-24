@@ -2,6 +2,8 @@
 
 import json
 import re
+import subprocess
+from pathlib import Path
 
 import pytest
 from app.services import angie, angie_tuning
@@ -598,9 +600,65 @@ def _use_runtime(monkeypatch, runtime):
     monkeypatch.setattr(runtime_mod, "get_runtime", lambda: runtime)
 
 
-@pytest.mark.parametrize("cap_bit", [39, 21])
-def test_quic_bpf_preflight_passes_with_bpf_or_sys_admin(monkeypatch, cap_bit):
-    rt = _FakeRuntime(0, _status((1 << cap_bit) | 0x2000))
+# Raw options ------------------------------------------------------------------
+
+def _raw_global(db, directive, value):
+    set_setting(db, "haproxy_global_options", json.dumps(
+        [{"directive": directive, "value": value, "enabled": True, "target": "section"}]))
+
+
+def _http_directives(cfg):
+    """(name, value) of what is directly in http{}, not in a block of it."""
+    http = cfg.split("\nhttp {\n", 1)[1].split("\n}", 1)[0]
+    return re.findall(r"^    (\w+)[ \t]+([^{};\n]*);$", http, re.M)
+
+
+# They may be there more than once, or are not Angie's own.
+_REPEATABLE = {"include", "log_format", "access_log", "proxy_cache_path",
+               "xngin_cache_zone", "xngin_ip_bans", "xngin_ja4_bans"}
+
+
+def test_a_raw_option_replaces_what_corex_sets_itself(db):
+    """Angie refuses a second one: `[emerg] "sendfile" directive is duplicate`."""
+    _web_listener(db)
+    set_setting(db, "angie_quic_gso", "true")
+    names = {name for name, _ in _http_directives(angie.generate_config(db))} - _REPEATABLE
+    assert {"client_max_body_size", "keepalive_timeout", "sendfile", "tcp_nopush", "server_tokens", "resolver",
+            "ssl_session_timeout", "server_names_hash_max_size", "proxy_read_timeout"} <= names
+
+    for name in names:
+        value = {"proxy_buffers": "16 16k", "proxy_buffer_size": "32k", "proxy_busy_buffers_size": "64k"}.get(name, "123")
+        _raw_global(db, name, value)
+        found = [v for n, v in _http_directives(angie.generate_config(db)) if n == name]
+        assert found == [value], name
+
+
+@pytest.mark.parametrize("directive", ["map_hash_max_size", "map_hash_bucket_size"])
+def test_map_hash_options_come_before_the_first_map(db, directive):
+    """Later ones are duplicates for Angie, and prometheus_all.conf has maps."""
+    _web_listener(db)
+    _raw_global(db, directive, "4096")
+    cfg = angie.generate_config(db)
+    assert cfg.count(f"{directive} 4096;") == 1
+    assert cfg.index(f"{directive} 4096;") < cfg.index("prometheus_all.conf") < cfg.index("map ")
+
+
+def test_a_raw_access_log_can_use_a_log_format_of_corex(db):
+    _web_listener(db)
+    cfg = angie.generate_config(db)
+    name = re.search(r"log_format\s+(\S+)", cfg)[1]
+    _raw_global(db, "access_log", f"/var/log/angie/extra.log {name}")
+    cfg = angie.generate_config(db)
+    assert re.search(rf"log_format\s+{name}", cfg).start() < cfg.index(f"access_log /var/log/angie/extra.log {name};")
+
+
+_DOCKER_DEFAULT = 0x00000000A80425FB
+_NET_ADMIN, _SYS_ADMIN, _PERFMON, _BPF = (1 << bit for bit in (12, 21, 38, 39))
+
+
+@pytest.mark.parametrize("caps", [_NET_ADMIN | _PERFMON | _BPF, _SYS_ADMIN])
+def test_quic_bpf_preflight_passes_with_what_the_program_needs(monkeypatch, caps):
+    rt = _FakeRuntime(0, _status(_DOCKER_DEFAULT | caps))
     _use_runtime(monkeypatch, rt)
 
     angie.preflight_quic_bpf()
@@ -608,12 +666,41 @@ def test_quic_bpf_preflight_passes_with_bpf_or_sys_admin(monkeypatch, cap_bit):
     assert rt.calls == [["cat", "/proc/1/status"]]
 
 
-def test_quic_bpf_preflight_fails_without_capability(monkeypatch):
-    # Docker's default capability set: no CAP_BPF, no CAP_SYS_ADMIN
-    _use_runtime(monkeypatch, _FakeRuntime(0, _status(0x00000000A80425FB)))
+@pytest.mark.parametrize(("caps", "lacks"), [
+    (0, "NET_ADMIN and PERFMON and BPF"),
+    (_NET_ADMIN, "PERFMON and BPF"),
+    # The advice used to be `cap_add: [BPF]`, and Angie did not start with it.
+    (_BPF, "NET_ADMIN and PERFMON"),
+    (_NET_ADMIN | _BPF, "PERFMON"),
+    (_PERFMON | _BPF, "NET_ADMIN"),
+])
+def test_quic_bpf_preflight_says_which_capabilities_are_missing(monkeypatch, caps, lacks):
+    _use_runtime(monkeypatch, _FakeRuntime(0, _status(_DOCKER_DEFAULT | caps)))
 
-    with pytest.raises(ValueError, match="neither"):
+    with pytest.raises(ValueError, match=rf"which lacks {lacks}\..*cap_add: \[NET_ADMIN, PERFMON, BPF\]"):
         angie.preflight_quic_bpf()
+
+
+@pytest.mark.parametrize(("caps", "state"), [
+    (0, "off"), (_NET_ADMIN | _BPF, "off"), (_NET_ADMIN | _PERFMON | _BPF, "on"), (_SYS_ADMIN, "on")])
+def test_entrypoint_starts_without_quic_bpf_where_it_cannot_work(tmp_path, caps, state):
+    """A node without the capabilities would not start at all."""
+    script = (Path(__file__).resolve().parents[3] / "angie" / "entrypoint.sh").read_text()
+    name = "turn_off_unusable_quic_bpf"
+    call = f"\n{name} /app/data/angie.conf /proc/self/status\n"
+    assert script.index(call) < script.index("receiver.py &") < script.index('\nexec "$@"')
+    function = re.search(rf"^{name}\(\) {{\n.*?\n}}$", script, re.M | re.S)[0]
+    config, status = tmp_path / "angie.conf", tmp_path / "status"
+    config.write_text("user  angie;\nquic_bpf  on;\n\nhttp {\n}\n")
+    status.write_text(_status(_DOCKER_DEFAULT | caps))
+
+    done = subprocess.run(
+        ["sh", "-c", f'set -e\n{function}\n{name} "$1" "$2"', "sh", str(config), str(status)],
+        capture_output=True, text=True, check=True)
+
+    assert config.read_text() == f"user  angie;\nquic_bpf  {state};\n\nhttp {{\n}}\n"
+    assert ("WARNING" in done.stderr) == (state == "off")
+    assert sorted(tmp_path.iterdir()) == [config, status]
 
 
 def test_quic_bpf_preflight_fails_when_dataplane_unreachable(monkeypatch):
@@ -632,7 +719,7 @@ def test_write_config_refuses_quic_bpf_without_capability(db, monkeypatch, tmp_p
 
     monkeypatch.setattr(security_lists, "write_security_list_files", lambda db: None)
 
-    with pytest.raises(ValueError, match="CAP_BPF"):
+    with pytest.raises(ValueError, match="which lacks"):
         angie.write_config(db)
     assert not (tmp_path / "angie.conf").exists()
 

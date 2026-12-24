@@ -18,7 +18,8 @@ Layout of the generated config:
         acme_client …                # native ACME (DNS-01 via acme_hook)
         upstream <be> { server … }   # backends + servers + LB params
         xngin_agent_group policy { server unix:… }
-        server { listen … }          # listeners (ssl/h2/quic/pp/force-https)
+        server { listen … }          # listeners (ssl/h2/quic/pp/force-https),
+                                     # a block for each group of hosts
         server { listen 8404 }       # status api + prometheus + healthz
     }
 
@@ -40,6 +41,7 @@ import ipaddress
 import itertools
 import json
 import logging
+import math
 import os
 import re
 import subprocess
@@ -58,7 +60,8 @@ from app.models.cache import CacheConfig
 from app.models.proxy import Backend, BackendRule, Listener, Server
 from app.services import angie_tuning
 from app.services.cipher_validation import validate_openssl_cipher_list
-from app.services.emit_helpers import _matches_listener, _safe_token
+from app.services.emit_helpers import _matches_listener, _safe_token, hostport
+from app.services.fcgi import path_info_regex
 from app.services.haproxy_expr import haproxy_acl_to_ast
 from app.services.listener_validation import (
     force_https_source_port,
@@ -74,6 +77,7 @@ from app.services.listener_validation import (
     wildcard_ports,
 )
 from app.services.sticky_affinity import sticky_mode, token_list, validate_sticky_affinity
+from app.services.waf_directives import rules_for_listener as waf_rules_for_listener
 from app.services.waf_directives import waf_profile_for_listener
 
 logger = logging.getLogger(__name__)
@@ -250,8 +254,9 @@ def generate_main_section(db: Session | None = None) -> str:
     lines += angie_tuning.render_knobs(db, angie_tuning.MAIN_KNOBS)
     if angie_tuning.setting_flag(db, "angie_quic_bpf"):
         # Keeps all packets of one QUIC connection on the same worker
-        # (connection migration + reload survival). Needs CAP_BPF or
-        # CAP_SYS_ADMIN on the container, hence opt-in.
+        # (connection migration + reload survival). Needs capabilities that
+        # the container does not have by default (preflight_quic_bpf), hence
+        # opt-in. angie/entrypoint.sh turns it off on a node without them.
         lines.append("quic_bpf  on;")
     lines += ["", "# dynamic modules"]
     lines += [f"load_module  {_MODULES_DIR}/{m};" for m in _DYNAMIC_MODULES]
@@ -403,8 +408,22 @@ _LB_MAP = {
     "rdp-cookie": None,
     "hdr": None,
     "random": 'random two least_conn',
-    "least_time": "least_time",
+    "least_time": "least_time header",
 }
+
+# Directives that choose the balancing method, and the `server` parameters each
+# one refuses. Angie then refuses the whole config.
+_LB_REFUSES: dict[str, frozenset[str]] = {
+    "least_conn": frozenset(),
+    "ip_hash": frozenset({"backup", "slow_start"}),
+    "hash": frozenset({"backup", "slow_start"}),
+    "random": frozenset({"backup", "slow_start"}),
+    "least_time": frozenset({"weight", "slow_start"}),
+}
+
+# Directives of the commercial nginx, which the UI used to suggest. Angie does
+# not know them, and one is enough for it to refuse the whole config.
+UNKNOWN_DIRECTIVES = frozenset({"ntlm", "queue", "state"})
 
 
 def _render_angie_options(options: list[dict] | None) -> tuple[list[str], list[str]]:
@@ -427,9 +446,17 @@ def _render_angie_options(options: list[dict] | None) -> tuple[list[str], list[s
         line = f"{directive} {value}".rstrip()
         if opt.get("target") == "bind":
             bind_opts.append(line)
+        elif _directive(line) in UNKNOWN_DIRECTIVES:
+            section_lines.append(f"# left out, Angie has no such directive: {line}")
         else:
             section_lines.append(line + ";")
     return bind_opts, section_lines
+
+
+def _directive(line: str) -> str:
+    """Name of the directive in a rendered config line."""
+    tokens = line.rstrip(";").split()
+    return tokens[0] if tokens else ""
 
 
 _HEALTH_CACHE = {"ts": 0.0, "down": set()}
@@ -494,29 +521,89 @@ def peer_control_upstreams(db: Session) -> list[str]:
     })
 
 
+def _agent_checks(backend: Backend, srv: Server) -> bool:
+    """Whether the policy agent takes this server out while its health check
+    fails (policy_agent._health_checks sends it the same servers). With
+    `resolve` the name can stand for many addresses, and the agent does not
+    check each of them."""
+    return bool(backend.health_check_enabled and srv.check and not srv.resolve)
+
+
+def _weights(servers: list[Server]) -> list[int]:
+    """HAProxy's weights: 0 to 256, and 100 if there is none."""
+    return [100 if srv.weight is None else max(0, min(256, srv.weight)) for srv in servers]
+
+
+def _weight_params(servers: list[Server], lb: str | None) -> dict[int, str]:
+    """Position in `servers` -> its `weight=` or `drain` parameter.
+
+    Angie's weights are relative, so the ones of the backend are only divided
+    by what they have in common. That matters for `hash … consistent`, which
+    keeps 160 points per unit of weight.
+    """
+    weights = _weights(servers)
+    if not any(weights):
+        return {}  # nobody would serve the site
+    # 0 means no new visitors. Like in HAProxy, sticky ones keep their server.
+    out = {i: "drain" for i, weight in enumerate(weights) if not weight}
+    positive = {weight for weight in weights if weight}
+    if len(positive) > 1 and "weight" not in _LB_REFUSES.get(_directive(lb or ""), ()):
+        unit = math.gcd(*positive)
+        out |= {i: f"weight={weight // unit}" for i, weight in enumerate(weights) if weight}
+    return out
+
+
+def _server_lines(backend: Backend, lb: str | None, *, stream: bool) -> list[str]:
+    """`server` lines of a backend's upstream{} with the balancing method `lb`."""
+    servers = list(backend.servers)
+    if not servers:
+        return ["# no servers configured"]
+    refuses = _LB_REFUSES.get(_directive(lb or ""), frozenset())
+    standby = [srv for srv in servers if srv.backup] if "backup" in refuses else []
+    if len(standby) == len(servers):
+        standby = []  # there is nothing they could stand in for
+    lines = [
+        # As an ordinary server it would get visitors all the time.
+        f"# left out, \"{_directive(lb or '')}\" balancing has no backup servers: "
+        f"{hostport(srv.address, srv.port)}"
+        for srv in standby
+    ]
+    servers = [srv for srv in servers if srv not in standby]
+    weights = _weight_params(servers, lb)
+    for i, srv in enumerate(servers):
+        lines.append(f"server {_server_params(srv, backend, weight=weights.get(i, ''), refuses=refuses, stream=stream)};")
+    return lines
+
+
 def _server_params(
     srv: Server,
-    backend_name: str = "",
-    sticky_sid: bool = False,
+    backend: Backend,
     *,
-    include_agent_down: bool = False,
+    weight: str = "",
+    refuses: frozenset[str] = frozenset(),
+    stream: bool = False,
 ) -> str:
-    parts = [f"{srv.address}:{srv.port}"]
-    if srv.weight and srv.weight != 100:
-        # HAProxy weight is 0-256-ish scale; nginx weight is relative —
-        # normalize to a 1..100 range so proportions carry over.
-        parts.append(f"weight={max(1, min(100, srv.weight // 2 or 1))}")
+    parts = [hostport(srv.address, srv.port)]
+    if weight:
+        parts.append(weight)
     if srv.maxconn:
         parts.append(f"max_conns={srv.maxconn}")
-    # passive health check parity: HAProxy check/rise/fall/inter →
-    # max_fails/fail_timeout. Active checks → policy-agent prober.
-    if srv.check:
-        fall = srv.fall or 3
-        parts.append(f"max_fails={fall}")
-        parts.append("fail_timeout=30s")
-    if srv.backup:
+    if stream:
+        # Only a failed connection counts here.
+        if srv.check:
+            parts.append(f"max_fails={srv.fall or 3} fail_timeout=30s")
+    elif _agent_checks(backend, srv):
+        # Only the health check takes the server out. Angie also counts slow
+        # and failed responses (see proxy_next_upstream), so that visitors of
+        # one broken page could take every server out.
+        parts.append("max_fails=0")
+    else:
+        # A dead server has to be noticed here. _next_upstream_lines keeps
+        # error responses out of this count.
+        parts.append(f"max_fails={srv.fall or 3} fail_timeout=10s")
+    if srv.backup and "backup" not in refuses:
         parts.append("backup")
-    if srv.slowstart:
+    if srv.slowstart and "slow_start" not in refuses:
         parts.append(f"slow_start={max(1, srv.slowstart // 1000)}s")
     if srv.resolve:
         # OSS-Angie runtime DNS. The required shared zone is emitted in
@@ -524,17 +611,78 @@ def _server_params(
         # one when any referenced TCP server asks for dynamic DNS. IP
         # literals simply parse statically even if this flag is set.
         parts.append("resolve")
-    if sticky_sid:
+    if backend.sticky_sessions and not stream:
         parts.append(f"sid={_sticky_sid(srv.name)}")
     # `maxqueue`, `agent_check`, `track`, `init_addr` have no OSS-Angie
     # equivalent — without `resolve`, the address still resolves at
     # config load, matching HAProxy's init-addr behavior.
     # http{} upstreams use xngin `peer-down`/`peer-up` at runtime (a static
-    # `down` in config would prevent `peer-up` from lifting it); only stream{}
-    # upstreams write probe-driven `down` flags into config.
-    if include_agent_down and backend_name and f"{backend_name}/{srv.name}" in _agent_down_servers():
+    # `down` in config would prevent `peer-up` from lifting it); only the
+    # others write probe-driven `down` flags into config.
+    if (stream or not upstream_allows_peer_control(backend)) \
+            and f"{backend.name}/{srv.name}" in _agent_down_servers():
         parts.append("down")
     return " ".join(parts)
+
+
+def _balancing(backend: Backend, raw: list[str], *, stream: bool) -> tuple[str | None, list[str]]:
+    """The backend's balancing method, and its raw options without theirs.
+
+    A raw method replaces the one of the algorithm. As a second one, at the end
+    of the block, it would switch off sticky sessions and connection reuse.
+    """
+    own = [line.rstrip(";") for line in raw if _directive(line) in _LB_REFUSES]
+    if own:
+        lb = own[-1]
+        if _directive(lb) == "least_time":
+            lb = _least_time(lb.split()[1:], stream=stream)
+        return lb, [line for line in raw if _directive(line) not in _LB_REFUSES]
+    lb = (_STREAM_LB_MAP if stream else _LB_MAP).get(backend.algorithm or "roundrobin")
+    if lb == "random two least_conn" and len({w for w in _weights(backend.servers) if w}) > 1:
+        # Of two idle servers it takes the second one it drew, which is mostly
+        # the one with the smaller weight.
+        lb = "random"
+    return lb, raw
+
+
+def _least_time(args: list[str], *, stream: bool) -> str:
+    """`least_time` with only those arguments that Angie knows. The UI used to
+    suggest `inflight`, which exists in the commercial nginx only."""
+    metrics = ("first_byte", "last_byte", "connect") if stream else ("header", "last_byte")
+    metric = next((arg for arg in args if arg in metrics), metrics[0])
+    return " ".join(["least_time", metric, *(arg for arg in args if arg.startswith(("factor=", "account=")))])
+
+
+def _next_upstream_lines(backend: Backend, ctx: _GenCtx) -> list[str]:
+    """Retry conditions of a backend that has servers without a health check.
+
+    Every HTTP code listed in `proxy_next_upstream` also counts towards
+    `max_fails`, which is what notices a dead server there. One page that
+    always fails would take healthy servers out, so the codes are dropped.
+    """
+    servers = list(backend.servers)
+    if not any(_directive(line) == "server" for line in _render_angie_options(backend.haproxy_options)[1]):
+        if all(_agent_checks(backend, srv) for srv in servers):
+            return []
+        if len(servers) == 1 and _is_ip_literal(servers[0].address):
+            return []  # Angie never takes the only server out
+    return _without_status_retries(ctx.next_upstream)
+
+
+def _next_upstream(db: Session) -> str:
+    """`proxy_next_upstream` at http{} level, "" if Angie's own default applies."""
+    raw = raw_global_directives(db).get("proxy_next_upstream")
+    if raw is not None:
+        return raw
+    return angie_tuning.knob_value(db, angie_tuning.KNOBS_BY_KEY["angie_proxy_next_upstream"]) or ""
+
+
+def _without_status_retries(next_upstream: str) -> list[str]:
+    """`proxy_next_upstream` without the codes that count as a failure, or
+    nothing if there are none."""
+    conditions = next_upstream.split()
+    kept = [c for c in conditions if not re.fullmatch(r"http_(5\d\d|429)", c)]
+    return [] if kept == conditions else [f"proxy_next_upstream  {' '.join(kept) or 'off'};"]
 
 
 def _sticky_upstream_lines(backend: Backend) -> list[str]:
@@ -645,10 +793,31 @@ def _backlog_opts(
     return [f"backlog={ctx.listen_backlog}"]
 
 
+def _keepalive_connections(backend: Backend) -> int:
+    """Idle connections that each worker keeps open to the backend.
+
+    What does not fit is closed after every request, and each closed connection
+    blocks a local port for a minute. With 32, busy sites ran out of ports.
+    Together the workers keep no more than Max Connections allows, unless that
+    leaves a worker with less than it always had.
+    """
+    if backend.http_reuse == "never":
+        return 0
+    least, size = (128, 1024) if backend.http_reuse == "aggressive" else (32, 256)
+    if backend.fcgi_app_id:
+        return least  # an idle connection keeps a PHP process busy
+    limits = [srv.maxconn for srv in backend.servers]
+    if limits and all(limits):
+        workers = _worker_processes(None)
+        share = sum(limits) // (int(workers) if workers.isdigit() else 1)
+        size = min(size, max(least, share), sum(limits))
+    return size
+
+
 def generate_upstream(backend: Backend) -> str:
     name = _safe_name(backend.name)
     lines: list[str] = []
-    lb = _LB_MAP.get(backend.algorithm or "roundrobin")
+    lb, raw = _balancing(backend, _render_angie_options(backend.haproxy_options)[1], stream=False)
     if lb:
         lines.append(f"{lb};")
     if backend.sticky_sessions:
@@ -659,21 +828,11 @@ def generate_upstream(backend: Backend) -> str:
     # Shared zone — required for the upstream to appear under
     # /status/http/upstreams (peer state, responses, health timers).
     lines.append(f"zone {name} 1m;")
-    keepalive = 32
-    if backend.http_reuse == "never":
-        keepalive = 0
-    elif backend.http_reuse == "aggressive":
-        keepalive = 128
-    if keepalive:
+    keepalive = _keepalive_connections(backend)
+    if keepalive and not any(_directive(line) == "keepalive" for line in raw):
         lines.append(f"keepalive {keepalive};")
-    if not backend.servers:
-        lines.append("# no servers configured")
-    include_down = not upstream_allows_peer_control(backend)
-    for srv in backend.servers:
-        lines.append(
-            f"server {_server_params(srv, backend.name, sticky_sid=backend.sticky_sessions, include_agent_down=include_down)};"
-        )
-    lines += _render_angie_options(backend.haproxy_options)[1]
+    lines += _server_lines(backend, lb, stream=False)
+    lines += raw
     return _block(f"upstream {name}", "\n".join(lines))
 
 
@@ -769,6 +928,8 @@ def generate_mcp_upstreams(db: Session) -> str:
         # Without this line Host is the upstream's name. Replicas may
         # allow-list the one they have always received, so keep sending it.
         host = f"proxy_set_header  Host  mcp_up_{ns};\n"
+        # Nothing checks the replicas, so error responses must not count.
+        host += "".join(f"{line}\n" for line in _without_status_retries(_next_upstream(db)))
         locations += [
             _block(f"location = /mcp-up/{server.namespace}",
                    "rewrite  ^  /  break;\n"
@@ -944,7 +1105,10 @@ def _emit_condition_bit(cond: dict, bit_var: str, value_var: str,
     else:
         sample = {
             "path": "$uri",
-            "host": "$http_host",
+            # The host that picked the server block and that the policy agent
+            # sees: lowercase, without a port. The Host header can name another
+            # one when the request line has a full URL.
+            "host": "$http_host" if _needs_host_header(cond) else "$host",
             "src": "$remote_addr",
         }.get(ctype)
         if sample is None:  # hdr
@@ -989,11 +1153,216 @@ def _truth_table_regex(joins: list[str], count: int, prefix: str = "") -> str:
     return "^(?:" + "|".join(prefix + bits for bits in matches) + ")$"
 
 
-def _emit_backend_rule_route(rule: BackendRule, internal_guard: bool = False) -> list[str]:
+# Angie finds the server block of a host in a hash, but checks the backend rules
+# of that block one by one on every request. So each host that a rule or a
+# certificate names gets a block with only the rules that can still match there.
+
+_HOST_NAME_RE = re.compile(r"(?=.{1,253}$)[a-z0-9][a-z0-9_-]*(?:\.[a-z0-9_-]+)*")
+_HOST_PORT_RE = re.compile(r":\d+$")
+
+# Every such block repeats the rules without a host. An `if` or a `location`
+# takes about 15 KB of memory in Angie and a server block three times that, so
+# the blocks of a listener may use 150 MB, and 240 KB more for each host.
+_SERVER_COST = 3
+_SITES_COST = 10_000
+_SITES_COST_PER_HOST = 16
+
+
+class _Route(NamedTuple):
+    """A backend rule in one server block."""
+
+    rule: BackendRule
+    # What is left to check on each request. Nothing: the rule takes them all.
+    conds: list[dict]
+
+
+class _Site(NamedTuple):
+    """One server block of a listener."""
+
+    names: list[str]  # hosts, and `*.suffix` for the hosts below it
+    cert_group: int
+    routes: list[_Route]
+    whole_host_rules: dict[int, BackendRule]
+
+
+def _host_operand(cond: dict) -> tuple[str, str] | None:
+    """(operator, lowercase value) of a `host` condition, None for other types."""
+    if (cond.get("condition_type") or "path") != "host":
+        return None
+    return cond.get("operator") or "beg", str(cond.get("value") or "").lower()
+
+
+def _needs_host_header(cond: dict) -> bool:
+    """Whether a `host` condition is about the port or the header itself."""
+    op, value = _host_operand(cond) or ("", "")
+    return op == "found" or ":" in value.replace("(?:", "")
+
+
+def _condition_names(cond: dict) -> list[str]:
+    """Server names for the hosts that a condition names."""
+    op, value = _host_operand(cond) or ("", "")
+    if op == "eq":
+        names = [_HOST_PORT_RE.sub("", value)]
+    elif op == "end":
+        names = ["*" + value] if value.startswith(".") else [value, "*." + value]
+    else:
+        names = []
+    return [n for n in names if _HOST_NAME_RE.fullmatch(n.removeprefix("*."))]
+
+
+def _host_condition(cond: dict, name: str, names: dict[str, int], any_depth: bool) -> bool | None:
+    """Whether a condition holds for every host in the server block of `name`.
+
+    `name` is a host, `*.suffix`, or "" for the default block, which gets the
+    hosts that no other block has. None: it depends on the request.
+    """
+    op, value = _host_operand(cond) or ("", "")
+    if op == "found":
+        return True if name else None
+    if op == "eq":
+        host = _HOST_PORT_RE.sub("", value)
+        if host not in names:
+            return None
+        return False if host != name else True if host == value else None
+    if op not in {"beg", "end", "sub", "dir", "len"} or ":" in value:
+        return None
+    if name and not name.startswith("*."):
+        return {
+            "beg": name.startswith(value),
+            "end": name.endswith(value),
+            "sub": value in name,
+            "dir": name == value.strip("/"),
+            "len": str(len(name)) == value,
+        }[op]
+    suffix = name[1:]
+    if suffix and op in {"end", "sub"} and (suffix.endswith(value) if op == "end" else value in suffix):
+        return True
+    if op == "end" and suffix and not value.endswith(suffix):
+        return False
+    # Hosts with a longer suffix go to the block of that suffix.
+    return False if op == "end" and any_depth and "*" + value in names else None
+
+
+def _rule_parts(conds: list[dict]) -> list[list[dict]]:
+    """Conditions of a backend rule, split at each "or" ("and" binds tighter)."""
+    parts: list[list[dict]] = [[]]
+    for idx, cond in enumerate(conds):
+        if idx and cond.get("join") == "or":
+            parts.append([])
+        parts[-1].append(cond)
+    return parts
+
+
+def _site_routes(
+    rules: list[tuple[BackendRule, list[list[dict]]]], name: str, names: dict[str, int], any_depth: bool,
+) -> list[_Route]:
+    """The backend rules that can match in the server block of `name`."""
+    routes: list[_Route] = []
+    for rule, parts in rules:
+        left: list[dict] = []
+        for part in parts:
+            known = [_host_condition(cond, name, names, any_depth) for cond in part]
+            if False in known:
+                continue
+            unknown = [cond for cond, value in zip(part, known) if value is None]
+            if not unknown:
+                return [*routes, _Route(rule, [])]
+            left += [{**cond, "join": "and" if idx else "or"} for idx, cond in enumerate(unknown)]
+        if left:
+            routes.append(_Route(rule, left))
+    return routes
+
+
+def _listener_sites(
+    rules: list[tuple[BackendRule, list[dict]]],
+    cert_groups: list[tuple[list[str], list[tuple[str, str]]]],
+    default_backend_id: int | None,
+    shared_cost: int,
+) -> list[_Site]:
+    """The server blocks of a listener, the default one first.
+
+    Hosts that need the same certificate and the same rules share a block.
+    `shared_cost` is the number of `if` and `location` blocks that every
+    server block repeats besides its rules.
+    """
+    # A wildcard name stands for one label in a certificate, but for any number
+    # in a rule. A listener with several certificates only has the first kind.
+    any_depth = len(cert_groups) <= 1
+    names = {san: idx for idx, (sans, _) in enumerate(cert_groups) for san in sans}
+    for _, conds in rules:
+        for name in (name for cond in conds for name in _condition_names(cond)):
+            if name not in names and (any_depth or not name.startswith("*.")):
+                names[name] = next((
+                    idx for idx, (sans, _) in enumerate(cert_groups)
+                    if any(_sni_name_covers(san, name) for san in sans)
+                ), 0)
+
+    # A rule that needs one of a few hosts only matters in their blocks.
+    relevant: dict[str, list[tuple[BackendRule, list[list[dict]]]]] = {"": [], **{name: [] for name in names}}
+    for rule, conds in rules:
+        parts = _rule_parts(conds)
+        needed = [
+            next((
+                host for cond in part if (_host_operand(cond) or ("",))[0] == "eq"
+                for host in _condition_names(cond)
+            ), None)
+            for part in parts
+        ]
+        for name in relevant if None in needed else dict.fromkeys(needed):
+            relevant[name].append((rule, parts))
+
+    sites: dict[tuple, _Site] = {}
+    for name in relevant:
+        cert_group = names.get(name, 0)
+        routes = _site_routes(relevant[name], name, names, any_depth)
+        last = routes[-1].rule if routes and not routes[-1].conds else None
+        checks = [(route.rule.backend_id, repr(route.conds)) for route in routes if route.conds]
+        key = (cert_group, repr(checks), last.backend_id if last else default_backend_id)
+        site = sites.setdefault(key, _Site([], cert_group, routes, {}))
+        if name:
+            site.names.append(name)
+        if last:
+            site.whole_host_rules[last.id] = last
+
+    def cost(blocks: list[_Site]) -> int:
+        return sum(
+            _SERVER_COST + shared_cost + sum(len(route.conds) + 2 for route in site.routes)
+            for site in blocks
+        )
+
+    result = list(sites.values())
+    if cost(result) > _SITES_COST + _SITES_COST_PER_HOST * len(names):
+        # Check all rules in one block for each certificate instead.
+        every = [_Route(rule, conds) for rule, conds in rules]
+        fewer = [
+            _Site(list(sans), idx, every, {})
+            for idx, (sans, _) in enumerate(cert_groups or [([], [])])
+        ]
+        if cost(fewer) < cost(result):
+            return fewer
+    return result
+
+
+def _site_of_host(host: str, sites: list[_Site], any_depth: bool) -> _Site:
+    """The server block that gets the requests for one host."""
+    by_name = {name: site for site in sites for name in site.names}
+    labels = host.split(".")
+    parents = ["*." + ".".join(labels[idx:]) for idx in range(1, len(labels))]
+    for name in [host, *(parents if any_depth else parents[:1])]:
+        if name in by_name:
+            return by_name[name]
+    return sites[0]
+
+
+def _backend_rule_comment(rule: BackendRule) -> str:
+    return f"# backend rule {int(rule.id)}: {_safe_token(rule.name or 'unnamed')}"
+
+
+def _emit_backend_rule_route(route: _Route, internal_guard: bool = False) -> list[str]:
     """Server rewrite-phase lines for one first-match-wins backend rule."""
-    conds = _rule_condition_dicts(rule)
-    rid = int(rule.id)
-    lines: list[str] = [f"# backend rule {rid}: {_safe_token(rule.name or 'unnamed')}"]
+    conds = route.conds
+    rid = int(route.rule.id)
+    lines: list[str] = [_backend_rule_comment(route.rule)]
     bit_vars: list[str] = []
     for idx, cond in enumerate(conds):
         bit = f"$cx_br{rid}_c{idx}"
@@ -1016,10 +1385,6 @@ def _emit_backend_rule_route(rule: BackendRule, internal_guard: bool = False) ->
         f"goto  @cx_br_{rid};",
     ))
     return lines
-
-
-def _backend_rule_named_location(rule: BackendRule, backend: Backend, ctx: _GenCtx, db: Session) -> str:
-    return _block(f"location @cx_br_{int(rule.id)}", _location_proxy_body(backend, ctx, db))
 
 
 def _routing_has_src_condition(rules: list[BackendRule]) -> bool:
@@ -1136,6 +1501,7 @@ def _upstream_pass_body(backend: Backend, ctx: _GenCtx, db: Session, convert: bo
         f"proxy_pass  {scheme}://{_safe_name(backend.name)};",
         "proxy_http_version  1.1;",
         f"proxy_next_upstream_tries  {_upstream_attempt_limit(backend)};",
+        *_next_upstream_lines(backend, ctx),
         *_emit_upstream_tls_profile(backend, db, "http"),
     ] if not convert else [
         f"proxy_pass  http://{settings.IMG_2_WEBP_SOCKET};",
@@ -1212,11 +1578,14 @@ def _fcgi_location_body(backend: Backend, app) -> str:
     if app.index:
         lines.append(f"fastcgi_index  {_safe_token(app.index)};")
     if app.path_info:
-        # PATH_INFO needs the URI split — regsub parity via
-        # fastcgi_split_path_info on the same regex.
-        lines.append(f'fastcgi_split_path_info  ({_safe_regex(app.path_info)});')
-        lines.append('fastcgi_param  PATH_INFO  $fastcgi_path_info;')
-        lines.append('fastcgi_param  PATH_TRANSLATED  $document_root$fastcgi_path_info;')
+        # The regex splits the URI into the script and the path-info.
+        split = path_info_regex(app.path_info)
+        if split:
+            lines.append(f"fastcgi_split_path_info  {_nginx_string(split)};")
+            lines.append('fastcgi_param  PATH_INFO  $fastcgi_path_info;')
+            lines.append('fastcgi_param  PATH_TRANSLATED  $document_root$fastcgi_path_info;')
+        else:
+            lines.append("# Path Info Regex left out: it needs two groups, for the script and the path-info")
     if app.keep_conn:
         lines.append("fastcgi_keep_conn  on;")
     for p in app.params or []:
@@ -1327,6 +1696,12 @@ class _GenCtx:
         # location sets $cx_hsts so one HTTPS listener can serve sites with
         # different Strict-Transport-Security policies.
         self.cur_listener_hsts_mixed = False
+        # Whether the listener being generated can rewrite URLs. Its caches
+        # then need both the URL of the visitor and the rewritten one.
+        self.cur_listener_rewrites = False
+        self.next_upstream = _next_upstream(db)
+        # Most server names that one listener has, for Angie's hash of them.
+        self.most_server_names = 0
         # `listen ... backlog=N` is a per-socket option and nginx rejects it
         # ("duplicate listen options") when two servers on the same
         # address:port both carry it — track which sockets already have it.
@@ -1681,10 +2056,38 @@ def _cache_resp_regex(rule) -> str | None:
             c = c.strip()
             alts.append(f"{c[0]}.." if c.endswith("xx") else re.escape(c))
         # Angie lists the status of every try ("502, 200", "415 : 200").
-        # Only the last one belongs to this response. (`\s`: map entries are
-        # not quoted.)
+        # Only the last one belongs to this response.
         return rf"\|(?:.*\s)?({'|'.join(alts)})$"
     return None
+
+
+# Only these are kept as long as the cache config says. An error often comes
+# from the request that caused it, or passes soon, but a stored one is shown to
+# everybody. Missing files stay for a moment: they are requested all the time,
+# and what is not stored is fetched for one visitor after the other
+# (`proxy_cache_lock`).
+_CACHE_GOOD_STATUS = frozenset({200, 203, 204, 300, 301, 302, 307, 308})
+_CACHE_MISSING_SECONDS = 10
+
+
+def _cache_valid_lines(cc: CacheConfig, ttl: int, convert: bool) -> list[str]:
+    """`proxy_cache_valid` lines: how long a cached response stays."""
+    keep = set(_CACHE_GOOD_STATUS)
+    for rule in cc.rules or []:
+        if rule.enabled and rule.match_type == "status_code" and rule.action == "cache":
+            for code in rule.pattern.split(","):
+                code = code.strip()
+                keep |= set(range(int(code[0]) * 100, int(code[0]) * 100 + 100)) \
+                    if code.endswith("xx") else {int(code)}
+    if convert:
+        # The loopback server's answer for "cannot be converted" is worth
+        # keeping, but its 502 and 504 stand for a failed backend.
+        keep = (keep | {415}) - {502, 504}
+    codes = " ".join(str(code) for code in sorted(keep) if 200 <= code <= 599)
+    return [
+        f"proxy_cache_valid  {codes} {ttl}s;",
+        f"proxy_cache_valid  404 410 {min(ttl, _CACHE_MISSING_SECONDS)}s;",
+    ]
 
 
 def generate_cache_http(db: Session, ctx: _GenCtx) -> list[str]:
@@ -1724,8 +2127,9 @@ def generate_cache_http(db: Session, ctx: _GenCtx) -> list[str]:
             pat = _cache_req_regex(r)
             if not pat:
                 continue
+            # Quoted as a whole: most patterns have a space, for the method.
             op = "~*" if r.match_type == "extension" else "~"
-            body.append(f"{op}{pat}  {1 if r.action == 'bypass' else 0};")
+            body.append(f"{_map_quote(op + pat)}  {1 if r.action == 'bypass' else 0};")
         lines.append(_block(
             f'map "$request_method $uri$is_args$args" {_cache_var(backend, "bypass")}',
             "\n".join(body)))
@@ -1736,7 +2140,7 @@ def generate_cache_http(db: Session, ctx: _GenCtx) -> list[str]:
                 pat = _cache_resp_regex(r)
                 if not pat:
                     continue
-                rbody.append(f"~{pat}  {1 if r.action == 'bypass' else 0};")
+                rbody.append(f"{_map_quote('~' + pat)}  {1 if r.action == 'bypass' else 0};")
             # store-gate: response-phase bypass rules → 1 (don't store).
             # volatile: @webp_raw_* must not reuse the verdict on the response
             # that @webp_convert_* got earlier in the same request.
@@ -1776,14 +2180,17 @@ def _emit_cache_location(backend: Backend, ctx: _GenCtx, convert: bool = False) 
     # process-vary parity: Accept joins the key so variants don't collide.
     # Converted images are cached next to the originals.
     variant = (" $http_accept" if cc.haproxy_process_vary else "") + (" webp" if convert else "")
+    # The URL as the backend gets it. In the decoded $uri, /a%3Fb=1 looks like
+    # /a?b=1, and its response would be stored for the other page. The scheme
+    # is part of it because of backends that redirect HTTP to HTTPS.
+    rewritten = " $uri$is_args$args" if ctx.cur_listener_rewrites else ""
     return [
         f"proxy_cache  {zone};",
-        f'proxy_cache_key  "$host$uri$is_args$args{variant}";',
-        # Here a failing backend is a 502 response of the loopback server.
-        *(["proxy_cache_valid  502 504 0s;"] if convert else []),
-        f"proxy_cache_valid  any {ttl}s;",
-        f"proxy_cache_bypass  {bypass};",
-        f"proxy_no_cache  {bypass}{nostore};",
+        f'proxy_cache_key  "$scheme://$host$request_uri{rewritten}{variant}";',
+        *_cache_valid_lines(cc, ttl, convert),
+        # A response to a login or token belongs to that visitor only.
+        f"proxy_cache_bypass  {bypass} $http_authorization;",
+        f"proxy_no_cache  {bypass}{nostore} $http_authorization;",
         # stale-while-revalidate parity with disk_cache_grace.
         "proxy_cache_use_stale  error timeout updating http_500 http_502 http_503 http_504;",
         "proxy_cache_background_update  on;",
@@ -1962,6 +2369,7 @@ def generate_webp_server(db: Session, ctx: _GenCtx) -> str:
             f"proxy_pass  {scheme}://{_safe_name(backend.name)};",
             "proxy_http_version  1.1;",
             f"proxy_next_upstream_tries  {_upstream_attempt_limit(backend)};",
+            *_next_upstream_lines(backend, ctx),
             *_emit_upstream_tls_profile(backend, db, "http"),
             "proxy_set_header  Host  $http_host;",
             'proxy_set_header  Connection  "";',
@@ -2441,10 +2849,11 @@ def _emit_redirects(listener: Listener, db: Session, ctx: _GenCtx) -> list[str]:
 # `$args` map with capture substitution, applied under the same path
 # guard.
 
-def _emit_rewrites(listener: Listener, db: Session, ctx: _GenCtx) -> list[str]:
+def _emit_rewrites(listener: Listener, db: Session, ctx: _GenCtx) -> list[tuple[str, str]]:
+    """(host, config line) of each rewrite; no host: it applies to all of them."""
     from app.models.routing import Rewrite
 
-    out: list[str] = []
+    out: list[tuple[str, str]] = []
     for rw in db.query(Rewrite).order_by(Rewrite.priority).all():
         if not _matches_listener(rw, listener):
             continue
@@ -2453,32 +2862,27 @@ def _emit_rewrites(listener: Listener, db: Session, ctx: _GenCtx) -> list[str]:
         if not src or not target:
             continue
         rid = f"cx_rw_{rw.id}"
-        # Host-less guard: `if ($uri ~ <src>)` both tests AND captures —
-        # `$1` refs in the target work. Host-matched rules need the
-        # composite map (no captures — an `if` can't test two vars).
-        guard = ""
+        host = ""
+        guard = f'if ($uri ~ {_map_quote(src)})'
         if rw.host_match:
-            host = _safe_token(rw.host_match)
+            # An `if` tests one variable, so this one is the path for that
+            # host and empty for others, where the pattern must not match.
+            host = _HOST_PORT_RE.sub("", _safe_token(rw.host_match).lower())
             ctx.http_maps.append(_block(
-                f'map "$host|$uri" ${rid}',
-                f'~{_map_pattern("^{re.escape(host)}[|](?:" + src.lstrip("^") + ")")} 1;\ndefault 0;'))
-            guard = f"if (${rid})"
-            if rw.type in ("path", "both") and re.search(r"\$\d", target):
-                out.append(f"# rewrite '{rw.name}': $N captures unavailable with host_match")
-        else:
-            guard = f'if ($uri ~ {_map_quote(src)})'
+                f"map $host ${rid}", f'{_map_quote(host)} $uri;\ndefault "";'))
+            guard = f'if (${rid} ~ {_map_quote(f"(?!^$)(?:{src})")})'
         if rw.type in ("path", "both"):
             # No `break` here: at server scope it terminates all later
             # rewrite-phase directives, which would skip backend-rule bit
             # evaluation. HAProxy ordering is rewrite first, then route.
-            out.append(f'{guard} {{ rewrite ^ {_map_quote(target)}; }}')
+            out.append((host, f'{guard} {{ rewrite ^ {_map_quote(target)}; }}'))
         if rw.type in ("query", "both"):
             qvar = f"cx_rwq_{rw.id}"
             qtarget = re.sub(r"\\(\d+)", r"$\1", target)
             ctx.http_maps.append(_block(
                 f'map $args ${qvar}',
                 f'~{_map_pattern(src)} {_map_quote(qtarget)};\ndefault $args;'))
-            out.append(f'{guard} {{ set $args ${qvar}; }}')
+            out.append((host, f'{guard} {{ set $args ${qvar}; }}'))
     return out
 
 
@@ -2669,8 +3073,8 @@ def _hsts_location_set(backend: Backend, ctx: _GenCtx) -> list[str]:
     return [f"set $cx_hsts {_nginx_string(_backend_hsts_value(backend) or '')};"]
 
 
-def _emit_mixed_hsts_routing(rules: list[BackendRule], ctx: _GenCtx) -> list[str]:
-    """Choose mixed-listener $cx_hsts from the same first-match backend rules.
+def _emit_mixed_hsts_routing(routes: list[_Route], ctx: _GenCtx) -> list[str]:
+    """Choose $cx_hsts from the same first-match backend rules.
 
     Server-level redirects, /mcp, page-protect, and CAPTCHA respond before
     a site proxy location can override $cx_hsts. Evaluate routing here so
@@ -2681,11 +3085,8 @@ def _emit_mixed_hsts_routing(rules: list[BackendRule], ctx: _GenCtx) -> list[str
     if not ctx.cur_listener_hsts_mixed:
         return []
     lines: list[str] = []
-    for rule in reversed(rules):
-        backend = ctx.backends.get(rule.backend_id) if rule.backend_id else None
-        if not backend:
-            continue
-        conds = _rule_condition_dicts(rule)
+    for rule, conds in reversed(routes):
+        backend = ctx.backends[rule.backend_id]
         rid = int(rule.id)
         lines.append(f"# hsts for backend rule {rid}: {_safe_token(rule.name or 'unnamed')}")
         bit_vars: list[str] = []
@@ -2718,47 +3119,20 @@ def _listener_response_header_sets_hsts(listener: Listener, db: Session) -> bool
     )
 
 
-def _listener_hsts_backends(listener: Listener, db: Session, ctx: _GenCtx) -> list[Backend]:
-    """Backends reachable from this listener, default backend first. Includes
-    TCP backends, so that they do not inherit the HSTS policy of a site."""
-    ids: list[int] = []
-    if listener.default_backend_id:
-        ids.append(listener.default_backend_id)
-    rules = (
-        db.query(BackendRule)
-        .filter(BackendRule.listener_id == listener.id, BackendRule.enabled.is_(True))
-        .order_by(BackendRule.priority, BackendRule.id)
-        .all()
-    )
-    for rule in rules:
-        if rule.backend_id and rule.backend_id not in ids:
-            ids.append(rule.backend_id)
-    backends: list[Backend] = []
-    for backend_id in ids:
-        backend = ctx.backends.get(backend_id)
-        if not backend:
-            continue
-        backends.append(backend)
-    return backends
-
-
-def _emit_listener_hsts(listener: Listener, db: Session, ctx: _GenCtx) -> list[str]:
-    """Per-site HSTS for a TLS HTTP listener.
+def _emit_site_hsts(default: Backend | None, routes: list[_Route], ctx: _GenCtx) -> list[str]:
+    """Strict-Transport-Security for one server block of a TLS listener.
 
     headers_more, not add_header: a location that sets its own add_header
-    drops every inherited one. An explicit Strict-Transport-Security
-    response-header rule on this listener wins. When every reachable site
-    shares one policy, the header is emitted once at server level. Mixed
-    policies use $cx_hsts. The default site value is set here; mixed
-    routing then selects the matching site before redirects and locations.
+    drops every inherited one. When all backends that the block can route to
+    share one policy, the header is emitted once at server level. Mixed
+    policies use $cx_hsts. The value of the `default` backend is set here;
+    mixed routing then selects the matching one before redirects and
+    locations. TCP backends count too, so that they do not inherit the policy
+    of a site.
     """
     ctx.cur_listener_hsts_mixed = False
-    if not listener.ssl_enabled:
-        return []
-    if _listener_response_header_sets_hsts(listener, db):
-        return ["# hsts: Strict-Transport-Security supplied by a response-header rule"]
-    backends = _listener_hsts_backends(listener, db, ctx)
-    values = [_backend_hsts_value(backend) for backend in backends]
+    routed = [ctx.backends[route.rule.backend_id] for route in routes]
+    values = [_backend_hsts_value(backend) for backend in [default, *routed] if backend]
     enabled = [value for value in values if value]
     if not enabled:
         return []
@@ -2767,10 +3141,8 @@ def _emit_listener_hsts(listener: Listener, db: Session, ctx: _GenCtx) -> list[s
             f'more_set_headers  {_nginx_string("Strict-Transport-Security: " + enabled[0])};'
         ]
     ctx.cur_listener_hsts_mixed = True
-    default = ctx.backends.get(listener.default_backend_id) if listener.default_backend_id else None
-    default_value = _backend_hsts_value(default) or ""
     return [
-        f"set $cx_hsts {_nginx_string(default_value)};",
+        f"set $cx_hsts {_nginx_string(_backend_hsts_value(default) or '')};",
         'more_set_headers  "Strict-Transport-Security: $cx_hsts";',
     ]
 
@@ -2878,35 +3250,24 @@ def _sni_server_name_token(name: str) -> str:
     return name
 
 
-def _sni_server_names(names: list[str]) -> str:
-    return " ".join(_sni_server_name_token(n) for n in names)
+def _default_server_names(
+    label: str,
+    names: list[str],
+    primary_sans: list[str],
+    taken: set[str],
+) -> list[str]:
+    """server_name list for the default server block of a listener.
 
-
-def _tls_default_server_names(
-    listener_name: str,
-    cert_groups: list[tuple[list[str], list[tuple[str, str]]]],
-) -> str:
-    """server_name list for the default TLS server.
-
-    A single certificate group keeps the listener label, which is also the
-    status-zone / policy identifier. Extra SNI servers register their own
-    names, so the default server must advertise the primary group's SANs
-    and must not claim an exact hostname owned by another group — Angie
-    keeps the first exact registration on a socket.
+    It gets every host that no other block has, so names only matter where a
+    wildcard of another block would match them. The listener's label is there
+    for people. It must not claim a host that is `taken`, because Angie keeps
+    the first registration on a socket.
     """
-    if len(cert_groups) <= 1:
-        return listener_name
-    reserved = {
-        n.lower()
-        for names, _ in cert_groups[1:]
-        for n in names
-        if not n.startswith("*.")
-    }
-    tokens = [_sni_server_name_token(n) for n in cert_groups[0][0]]
-    seen_lower = {t.lower() for t in tokens}
-    if listener_name.lower() not in reserved and listener_name.lower() not in seen_lower:
-        tokens.append(listener_name)
-    return " ".join(tokens) if tokens else "_"
+    sans = [name for name in names if name in primary_sans]
+    rest = [name for name in names if name not in primary_sans]
+    if label.lower() not in taken:
+        sans.append(label)
+    return [*sans, *rest] or ["_"]
 
 
 def _sni_name_covers(pattern: str, candidate: str) -> bool:
@@ -3285,7 +3646,6 @@ def _listener_has_challenge_action(db: Session, listener: Listener) -> bool:
         return False
     # WAF rules — action or rate-limited action.
     try:
-        from app.services.waf_directives import rules_for_listener as waf_rules_for_listener
         for rule in waf_rules_for_listener(db, listener.id):
             if (rule.action or "") == "challenge":
                 return True
@@ -3571,15 +3931,35 @@ def _fingerprint_inspect_lines(db: Session, has_tls: bool, listen_line: str) -> 
     return out
 
 
+def _site_listener_options(lines: list[str]) -> list[str]:
+    """Raw listener options for the server blocks after the default one.
+
+    Of a raw `listen` they keep what every block on a socket may repeat:
+    Angie refuses options of the socket itself (backlog, reuseport, …) twice.
+    """
+    out: list[str] = []
+    for line in lines:
+        if _directive(line) == "listen":
+            directive, address, *opts = line.rstrip(";").split()
+            opts = [opt for opt in opts if opt in {"ssl", "quic", "http2", "proxy_protocol"}]
+            line = " ".join([directive, address, *opts]) + ";"
+        out.append(line)
+    return out
+
+
 def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
+    """The server blocks of one listener: the default one, then one for each
+    group of hosts that has a certificate or backend rules of its own."""
     ctx.server_realip_active = False
     ctx.server_add_headers = []
     ctx.cur_listener_hsts_mixed = False
+    ctx.cur_listener_rewrites = False
     if not listener.enabled:
         return ""
     name = _safe_name(listener.name)
-    addr = listener.bind_address or "0.0.0.0"
+    addr = normalize_bind_address(listener.bind_address)
     port = listener.bind_port
+    bind = hostport(addr, port)
 
     cert_groups = _listener_cert_groups(listener, db) if listener.ssl_enabled else []
     tls_cert_lines = _static_cert_lines(cert_groups[0][1]) if cert_groups else []
@@ -3597,22 +3977,30 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
     listen_opts += listen_bind_opts
     listen_opts += _backlog_opts(ctx, addr, port, listen_bind_opts)
     listen_line = (
-        f"listen  {addr}:{port}"
+        f"listen  {bind}"
         + (" " + " ".join(listen_opts) if listen_opts else "")
         + ";"
     )
     # QUIC/HTTP3 rides UDP on the same port; it hard-requires a
     # certificate in the server block, so gate on TLS actually being
     # configured (ssl_enabled alone isn't enough with no cert files).
-    quic_listen = f"listen  {addr}:{port} quic reuseport;" if listener.quic and has_tls else None
+    quic_listen = f"listen  {bind} quic reuseport;" if listener.quic and has_tls else None
 
-    lines: list[str] = [listen_line]
+    default_listen = [listen_line]
     if listener.ssl_enabled and not has_tls:
-        lines.append("# ssl_enabled but no certificate files — plaintext HTTP")
+        default_listen.append("# ssl_enabled but no certificate files — plaintext HTTP")
     if quic_listen:
-        lines.append(quic_listen)
-    server_name_idx = len(lines)
-    lines.append(f"server_name  {_tls_default_server_names(name, cert_groups) if has_tls else name};")
+        default_listen.append(quic_listen)
+    # Socket options (backlog, reuseport, raw bind options) may only appear
+    # once for each address:port, so they stay on the default block.
+    site_listen = [
+        f"listen  {bind}" + (" ssl" if has_tls else "")
+        + (" proxy_protocol" if listener.proxy_protocol else "") + ";",
+        *([f"listen  {bind} quic;"] if quic_listen else []),
+    ]
+
+    # `lines` goes into every block, before the certificate and then after it.
+    lines: list[str] = []
     # `listen ... http2` is deprecated in Angie ≥1.11 — `http2` is its
     # own directive now.
     if listener.http2:
@@ -3649,6 +4037,7 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
     lines += [
         "xngin_enable  on;",
         "xngin_group   policy;",
+        *_fail_open_lines(listener, db, ctx),
         # IP-scoped verdict cache — matches policy-agent cache-drop keys
         # (raw $binary_remote_addr). Rate-limit / reputation denies opt in
         # via Verdict.cache_ttl; allows with vars stay uncached.
@@ -3683,9 +4072,8 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
         lines.append(f"xngin_res_body_max  {ctx._xngin_tap_body_max};")
 
     # TLS
-    cert_idx = len(lines)
+    before_certs, lines = lines, []
     if listener.ssl_enabled:
-        lines += tls_cert_lines
         # One ssl_protocols line — the directive is a bitmask (repeated
         # lines union, never override), so precedence is resolved here:
         # CipherSuite.min_tls_version > listener option > default.
@@ -3719,9 +4107,6 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
                     + _emit_server_timing(listener, db, ctx))
     lines += header_lines
     ctx.server_add_headers = [l for l in header_lines if l.startswith("add_header")]
-    # Per-site HSTS. Mixed policies set $cx_hsts here, then routing
-    # selects the matching site before redirects and locations.
-    lines += _emit_listener_hsts(listener, db, ctx)
 
     # Legacy ownership model: plaintext force-HTTPS rows are redirect-only.
     # They never proxy their default backend or evaluate routing rules; ACME
@@ -3729,100 +4114,154 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
     if is_legacy_force_https(listener):
         all_listeners = db.query(Listener).filter(Listener.enabled.is_(True)).all()
         target = redirect_target("$host", inferred_legacy_target_port(listener, all_listeners))
-        lines += _force_https_redirect_locations(target)
-        lines += listener_section_opts
-        return _block("server", "\n".join(lines))
+        return _block("server", "\n".join([
+            *default_listen,
+            f"server_name  {name};",
+            *before_certs,
+            *lines,
+            *_force_https_redirect_locations(target),
+            *listener_section_opts,
+        ]))
+    after_certs = lines
 
-    # Redirects + rewrites run in server context before location
-    # selection — the same ordering HAProxy's request-phase emit had
-    # (redirect → rewrite → route). Rules are compiled uniformly into
-    # server rewrite-phase bits + first-match `goto` targets; `goto` does
-    # not alter $uri, so the named target preserves normal proxy behavior.
-    rules = (
+    rows = (
         db.query(BackendRule)
         .filter(BackendRule.listener_id == listener.id, BackendRule.enabled.is_(True))
         .order_by(BackendRule.priority, BackendRule.id)
         .all()
     )
-    lines += _emit_uniform_real_ip_for_routing(listener, rules, ctx, db)
-    lines += _emit_mixed_hsts_routing(rules, ctx)
-    lines += _emit_early_data_guard(listener)
-    lines += _emit_redirects(listener, db, ctx)
-    lines += _emit_rewrites(listener, db, ctx)
-    internal_patterns = _internal_route_patterns(listener, db) if rules else []
-    internal_guard = bool(internal_patterns)
-    lines += _emit_internal_path_guard(internal_patterns)
+    # Validate before consulting the target so malformed direct-DB rows fail
+    # closed even when their backend reference is also stale.
+    rules = [(rule, _rule_condition_dicts(rule)) for rule in rows]
+    rules = [(rule, conds) for rule, conds in rules if rule.backend_id in ctx.backends]
 
-    backends_by_id = ctx.backends
-    locations: list[str] = []
-    webp_backends: dict[int, Backend] = {}
-    for rule in rules:
-        # Compile/validate before consulting the target so malformed direct-DB
-        # rows fail closed even when their backend reference is also stale.
-        route_lines = _emit_backend_rule_route(rule, internal_guard=internal_guard)
-        backend = backends_by_id.get(rule.backend_id)
-        if not backend:
-            continue
-        lines += route_lines
-        locations.append(_backend_rule_named_location(rule, backend, ctx, db))
-        if _webp_enabled(backend):
-            webp_backends[backend.id] = backend
-    mcp_on = _mcp_gateway_enabled(db)
-    if mcp_on and (listener.protocol or "http") == "mcp":
-        # protocol=mcp listener → `default_backend mcp_gateway` parity:
-        # the whole server proxies to mcp-gateway-rs.
-        locations.append(_block("location /", _mcp_gateway_proxy_body(ctx)))
-    elif listener.default_backend_id and listener.default_backend_id in backends_by_id:
-        default_be = backends_by_id[listener.default_backend_id]
-        locations.append(_block("location /", _location_proxy_body(default_be, ctx, db)))
-        if _webp_enabled(default_be):
-            webp_backends[default_be.id] = default_be
-    if not locations:
-        locations.append(_block("location /", 'return  503 "no backend configured";'))
-    # Shared-listener opt-in — `use_backend mcp_gateway if
-    # { path_beg /mcp }` parity. `^~` makes the prefix win over regex
-    # locations (webp fallback, sub/reg rules) like HAProxy's
-    # use_backend ordering did.
-    if mcp_on and (listener.protocol or "http") != "mcp" \
-            and (listener.options or {}).get("mcp_route_enabled"):
-        body = _mcp_gateway_proxy_body(ctx)
-        locations.insert(0, _block("location ^~ /mcp", body))
-        locations.insert(1, _block("location ^~ /.well-known/oauth-protected-resource", body))
+    # Redirects + rewrites run in server context before location
+    # selection — the same ordering HAProxy's request-phase emit had
+    # (redirect → rewrite → route).
+    real_ip = _emit_uniform_real_ip_for_routing(listener, rows, ctx, db)
+    redirects = [*_emit_early_data_guard(listener), *_emit_redirects(listener, db, ctx)]
+    rewrites = _emit_rewrites(listener, db, ctx)
+    ctx.cur_listener_rewrites = bool(rewrites)
+    internal_patterns = _internal_route_patterns(listener, db) if rules else []
 
     # Page Protect endpoints — exact-match locations win over the
     # backend prefixes regardless of order, but emit them first for
     # readability (they're the proxy's own paths).
-    lines += _emit_page_protect_locations(listener, db, ctx)
+    endpoints = _emit_page_protect_locations(listener, db, ctx)
     # CAPTCHA challenge/verify/service proxy — same internal-path class
     # as page protect; exact matches win over user regex locations and
     # `^~` keeps the service prefix ahead of them (use_backend ordering
     # parity).
-    lines += _emit_captcha_locations(listener, db)
+    endpoints += _emit_captcha_locations(listener, db)
     # ACME HTTP-01 — plain-HTTP listeners only (parity: SSL listeners
     # never served the challenge; the :80 companion server covers
     # force-https listeners).
     if not listener.ssl_enabled:
-        lines += _emit_acme_locations()
-    lines += locations
-    for be in webp_backends.values():
-        lines += _webp_locations(be, ctx, db)
-    lines += listener_section_opts
+        endpoints += _emit_acme_locations()
+    mcp_on = _mcp_gateway_enabled(db)
+    # protocol=mcp listener → `default_backend mcp_gateway` parity: the whole
+    # server proxies to mcp-gateway-rs.
+    to_mcp = mcp_on and (listener.protocol or "http") == "mcp"
+    # Shared-listener opt-in — `use_backend mcp_gateway if { path_beg /mcp }`
+    # parity. `^~` makes the prefix win over regex locations like HAProxy's
+    # use_backend ordering did.
+    if mcp_on and not to_mcp and (listener.options or {}).get("mcp_route_enabled"):
+        body = _mcp_gateway_proxy_body(ctx)
+        endpoints.append(_block("location ^~ /mcp", body))
+        endpoints.append(_block("location ^~ /.well-known/oauth-protected-resource", body))
 
-    blocks = [_block("server", "\n".join(lines))]
-    # Additional certificate name sets get their own SNI-selected server on
-    # the same socket with an identical body, so certificates stay static
-    # (loaded by the master) and each name keeps all of its key algorithms.
-    # Socket-level listen options (backlog, reuseport, raw bind options)
-    # may only appear once per address:port, so they stay on the default.
-    sni_listen = f"listen  {addr}:{port} ssl" + (" proxy_protocol" if listener.proxy_protocol else "") + ";"
-    for names, pairs in cert_groups[1:]:
-        extra = list(lines)
-        extra[0] = sni_listen
-        if quic_listen:
-            extra[1] = f"listen  {addr}:{port} quic;"
-        extra[server_name_idx] = f"server_name  {_sni_server_names(names)};"
-        extra[cert_idx:cert_idx + len(tls_cert_lines)] = _static_cert_lines(pairs)
-        blocks.append(_block("server", "\n".join(extra)))
+    default_backend = ctx.backends.get(listener.default_backend_id)
+    repeated = [
+        *before_certs, *after_certs, *redirects, *endpoints,
+        *(line for host, line in rewrites if not host),
+    ]
+    sites = _listener_sites(
+        rules,
+        cert_groups,
+        default_backend.id if default_backend and not to_mcp else None,
+        sum(line.startswith(("if ", "location ")) for line in repeated),
+    )
+    any_depth = len(cert_groups) <= 1
+    rewrite_sites = {host: _site_of_host(host, sites, any_depth) for host, _ in rewrites if host}
+    taken = {host for site in sites for host in site.names}
+    ctx.most_server_names = max(ctx.most_server_names, len(taken) + 1)
+    # A raw `server_name` must not claim a host for all blocks either.
+    raw_names = [
+        host for line in listener_section_opts if _directive(line) == "server_name"
+        for host in line.rstrip(";").split()[1:] if host.lower() not in taken
+    ]
+    listener_section_opts = [
+        line for line in listener_section_opts if _directive(line) != "server_name"
+    ]
+    hsts_by_rule = listener.ssl_enabled and _listener_response_header_sets_hsts(listener, db)
+    proxied: dict[tuple[int, bool], tuple[str, list[str]]] = {}
+
+    def proxy(backend: Backend) -> tuple[str, list[str]]:
+        """Location body and WebP locations of a backend, for any block."""
+        key = (backend.id, ctx.cur_listener_hsts_mixed)
+        if key not in proxied:
+            proxied[key] = (
+                _location_proxy_body(backend, ctx, db),
+                _webp_locations(backend, ctx, db) if _webp_enabled(backend) else [],
+            )
+        return proxied[key]
+
+    blocks: list[str] = []
+    for site in sites:
+        is_default = site is sites[0]
+        checked = [route for route in site.routes if route.conds]
+        # A rule with nothing left to check takes what the ones before it
+        # leave over, as the default backend does elsewhere.
+        whole = next((route.rule for route in site.routes if not route.conds), None)
+        backend = ctx.backends[whole.backend_id] if whole else default_backend
+
+        if hsts_by_rule:
+            hsts = ["# hsts: Strict-Transport-Security supplied by a response-header rule"]
+        else:
+            # Decides cur_listener_hsts_mixed, which the location bodies need.
+            hsts = _emit_site_hsts(backend, checked, ctx) if listener.ssl_enabled else []
+
+        guard = _emit_internal_path_guard(internal_patterns) if checked else []
+        routing: list[str] = []
+        locations: list[str] = []
+        webp: dict[int, list[str]] = {}
+        for route in checked:
+            # First match wins. `goto` does not alter $uri, so the named
+            # target preserves normal proxy behavior.
+            routing += _emit_backend_rule_route(route, bool(guard))
+            body, webp[route.rule.backend_id] = proxy(ctx.backends[route.rule.backend_id])
+            locations.append(_block(f"location @cx_br_{int(route.rule.id)}", body))
+        if to_mcp and not whole:
+            body = _mcp_gateway_proxy_body(ctx)
+        elif backend:
+            body, webp[backend.id] = proxy(backend)
+        else:
+            body = 'return  503 "no backend configured";'
+        locations += [_backend_rule_comment(rule) for rule in site.whole_host_rules.values()]
+        locations.append(_block("location /", body))
+
+        names = site.names
+        if is_default:
+            names = _default_server_names(name, names, cert_groups[0][0] if cert_groups else [], taken)
+        tokens = names if any_depth else [_sni_server_name_token(host) for host in names]
+        blocks.append(_block("server", "\n".join([
+            *(default_listen if is_default else site_listen),
+            f"server_name  {' '.join([*tokens, *(raw_names if is_default else [])])};",
+            *before_certs,
+            *(_static_cert_lines(cert_groups[site.cert_group][1]) if cert_groups else []),
+            *after_certs,
+            *hsts,
+            *real_ip,
+            *_emit_mixed_hsts_routing(checked, ctx),
+            *redirects,
+            *(line for host, line in rewrites if not host or rewrite_sites[host] is site),
+            *guard,
+            *routing,
+            *endpoints,
+            *locations,
+            *(line for extra in webp.values() for line in extra),
+            *(listener_section_opts if is_default else _site_listener_options(listener_section_opts)),
+        ])))
 
     # force_https: companion :80 redirect server is emitted once per
     # ssl listener by generate_config (server-name matched).
@@ -3917,7 +4356,7 @@ def generate_force_https_servers(db: Session, ctx: _GenCtx | None = None) -> str
         target = redirect_target("$host", int(lsn.bind_port))
         backlog = _backlog_opts(ctx, addr, port) if ctx is not None else []
         body = "\n".join([
-            f"listen  {addr}:{port}" + "".join(f" {o}" for o in backlog) + ";",
+            f"listen  {hostport(addr, port)}" + "".join(f" {o}" for o in backlog) + ";",
             "server_name  _;",
             *_force_https_redirect_locations(target),
         ])
@@ -3927,6 +4366,35 @@ def generate_force_https_servers(db: Session, ctx: _GenCtx | None = None) -> str
 # ------------------------------------------------------------------
 # xngin agent group + status api server
 # ------------------------------------------------------------------
+
+def _fail_open_lines(listener: Listener, db: Session, ctx: _GenCtx) -> list[str]:
+    """`xngin_fail open`: keep serving the listener without the policy agent.
+
+    That skips every check of the agent, not only the WAF. As in HAProxy, the
+    first WAF rule that covers the listener decides.
+    """
+    rules = waf_rules_for_listener(db, listener.id, index=ctx.waf_index)
+    if not rules or not rules[0].fail_open:
+        return []
+    if _agent_checks_credentials(listener, db, ctx):
+        return ["# WAF Fail Open left out: the policy agent checks logins, tokens or API keys here"]
+    return ["xngin_fail    open;"]
+
+
+def _agent_checks_credentials(listener: Listener, db: Session, ctx: _GenCtx) -> bool:
+    """Whether some requests on the listener need a login, token or API key
+    that only the policy agent checks."""
+    if ctx.listener_is_governed(listener):
+        return True
+    if not _truthy(_get_setting(db, "api_armor_enabled", str(settings.API_ARMOR_ENABLED))):
+        return False
+    from app.models.api_armor import AuthPolicy
+
+    return any(
+        policy.on_failure != "log_only" and (not policy.listener_ids or listener.id in policy.listener_ids)
+        for policy in db.query(AuthPolicy).filter(AuthPolicy.enabled.is_(True)).all()
+    )
+
 
 def _tarpit_rate_limits_enabled(db: Session, listener_id: int) -> bool:
     """Whether this listener can hit an enabled tarpit rate limit."""
@@ -4007,34 +4475,38 @@ _STREAM_LB_MAP = {
     "source": "hash $remote_addr consistent",
     "static-rr": None,
     "random": "random two least_conn",
-    "least_time": "least_time",
+    "least_time": "least_time first_byte",
 }
+
+# Raw options of a backend that only an http{} upstream can have.
+_HTTP_UPSTREAM_ONLY = frozenset({
+    "ip_hash", "keepalive", "keepalive_requests", "keepalive_time", "keepalive_timeout",
+})
 
 
 def _stream_upstream(backend: Backend) -> str:
     name = _safe_name(backend.name)
     lines: list[str] = []
-    lb = _STREAM_LB_MAP.get(backend.algorithm or "roundrobin")
-    if lb:
-        lines.append(f"{lb};")
+    raw = [line if _directive(line) not in _HTTP_UPSTREAM_ONLY else f"# left out, only for HTTP: {line}"
+           for line in _render_angie_options(backend.haproxy_options)[1]]
+    lb, raw = _balancing(backend, raw, stream=True)
     if backend.sticky_sessions:
         # TCP stickiness is by client IP (no cookies at L4).
-        lines.append("hash $remote_addr consistent;")
+        lb = "hash $remote_addr consistent"
+    if lb:
+        lines.append(f"{lb};")
     # http{} and stream{} share one list of zones, and a TCP listener may use a
     # backend that also has an http{} upstream. Only the zone gets another
     # name: stats and health sync look the upstream up by its own.
     lines.append(f"zone 0cx_stream_{name} 1m;")
-    for srv in backend.servers:
-        lines.append(f"server {_server_params(srv, backend.name, include_agent_down=True)};")
-    if not backend.servers:
-        lines.append("# no servers configured")
-    lines += _render_angie_options(backend.haproxy_options)[1]
+    lines += _server_lines(backend, lb, stream=True)
+    lines += raw
     return _block(f"upstream {name}", "\n".join(lines))
 
 
 def _stream_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
     name = _safe_name(listener.name)
-    addr = listener.bind_address or "0.0.0.0"
+    addr = normalize_bind_address(listener.bind_address)
     opts: list[str] = []
     certs = _cert_paths(listener, db) if listener.ssl_enabled else []
     if certs:
@@ -4042,7 +4514,7 @@ def _stream_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
     if listener.proxy_protocol:
         opts.append("proxy_protocol")
     opts += _backlog_opts(ctx, addr, listener.bind_port)
-    lines = [f"listen  {addr}:{listener.bind_port}" + (" " + " ".join(opts) if opts else "") + ";",
+    lines = [f"listen  {hostport(addr, listener.bind_port)}" + (" " + " ".join(opts) if opts else "") + ";",
              f"status_zone  {name};"]
     if certs:
         for pem, key in certs:
@@ -4180,27 +4652,47 @@ def generate_http_tuning(db: Session, raw: dict[str, str] | None = None) -> list
     return lines
 
 
+# Angie takes these only before the first `map`, and its Prometheus templates
+# have some.
+_BEFORE_MAPS = ("map_hash_max_size", "map_hash_bucket_size")
+
+
 def generate_http_section(db: Session) -> str:
     ctx = _GenCtx(db)
+    # Global raw-directive escape hatch (`haproxy_global_options` setting,
+    # section-target items only — there is no bind target at http scope).
     gopts = _global_raw_options(db)
+    raw = _raw_directives(gopts)
+    raw_lines = _render_angie_options(gopts)[1]
+
+    def unless_raw(*lines: str) -> list[str]:
+        """Our directives, without those that a raw option sets: Angie refuses
+        a configuration that has one twice."""
+        return [line for line in lines if _directive(line) not in raw]
+
     parts: list[str] = [
+        *(line for line in raw_lines if _directive(line) in _BEFORE_MAPS),
         "include       /etc/angie/mime.types;",
         "include       /etc/angie/prometheus_all.conf;",
-        "default_type  application/octet-stream;",
-        "sendfile        on;",
-        "tcp_nopush      on;",
-        "server_tokens   off;",
-        "keepalive_timeout  65;",
-        "client_max_body_size  100m;",
-        *generate_http_tuning(db, _raw_directives(gopts)),
+        *unless_raw(
+            "default_type  application/octet-stream;",
+            "sendfile        on;",
+            "tcp_nopush      on;",
+            "server_tokens   off;",
+            "keepalive_timeout  65;",
+            "client_max_body_size  100m;",
+        ),
+        *generate_http_tuning(db, raw),
         # Server-side TLS session cache — tickets stay off per-listener for
         # forward secrecy; returning clients still resume via this cache.
-        "ssl_session_cache   shared:0cx_ssl:50m;",
-        "ssl_session_timeout 1h;",
+        *unless_raw(
+            "ssl_session_cache   shared:0cx_ssl:50m;",
+            "ssl_session_timeout 1h;",
+        ),
         "",
         generate_log_formats(db),
         "",
-        _resolver_directive(),
+        *unless_raw(_resolver_directive()),
         "",
         generate_xngin_group(db),
         generate_xngin_http(),
@@ -4213,10 +4705,9 @@ def generate_http_section(db: Session) -> str:
         "",
         *generate_cache_http(db, ctx),
         "",
+        # Here, because a raw `access_log` may name one of our log formats.
+        *(line for line in raw_lines if _directive(line) not in _BEFORE_MAPS),
     ]
-    # Global raw-directive escape hatch (`haproxy_global_options` setting,
-    # section-target items only — there is no bind target at http scope).
-    parts += _render_angie_options(gopts)[1]
     listeners = _http_listeners(db)
     # `access_log if=$cx_log_write` — hasher `set-log-level silent` +
     # `no_log` rule/rate-limit parity: any "1" in the composite kills
@@ -4253,9 +4744,16 @@ def generate_http_section(db: Session) -> str:
     # Only when a server uses it: Angie resolves the host at load time.
     if any(_ACME_UPSTREAM in block for block in [*listener_blocks, fh]):
         parts.append(generate_acme_upstream())
+    # Angie refuses names longer than 46 characters with its default bucket
+    # size, and many names need a larger table to stay quick to find.
+    parts += unless_raw(
+        "server_names_hash_bucket_size  512;",
+        f"server_names_hash_max_size  {max(512, 4 * ctx.most_server_names)};",
+    )
     # Maps collected during server generation must precede the servers.
     if ctx.http_maps:
-        parts.append("\n\n".join(ctx.http_maps))
+        # A rewrite or header rule adds the same map for each of its listeners.
+        parts.append("\n\n".join(dict.fromkeys(ctx.http_maps)))
     parts += listener_blocks
     if fh:
         parts.append(fh)
@@ -4641,8 +5139,9 @@ def _angie_check_docker(config_path: str) -> tuple[bool, str]:
     return get_runtime().validate_dataplane_config(config_path)
 
 
-_CAP_SYS_ADMIN = 21
-_CAP_BPF = 39
+# Sets of capabilities that each let Angie load the quic_bpf program, tried in
+# the Angie image: with BPF alone, or BPF and PERFMON alone, it does not start.
+_QUIC_BPF_CAPABILITIES = ({"NET_ADMIN": 12, "PERFMON": 38, "BPF": 39}, {"SYS_ADMIN": 21})
 
 
 def preflight_quic_bpf() -> None:
@@ -4651,13 +5150,12 @@ def preflight_quic_bpf() -> None:
     `angie -t` skips BPF initialisation and a reload only logs the failure,
     but a cold start treats it as fatal — so a config that validates and
     reloads fine would stop Angie from starting after its next restart.
-    Loading BPF needs CAP_BPF or CAP_SYS_ADMIN on the master (PID 1).
     """
     from .runtime import get_runtime
 
-    hint = ("Grant the capability to the Angie container (for example "
-            "`cap_add: [BPF]` in docker-compose, or SYS_ADMIN where the seccomp "
-            "profile requires it) or turn off QUIC connection steering (angie_quic_bpf).")
+    hint = ("Grant them to the Angie container (`cap_add: [NET_ADMIN, PERFMON, BPF]` in "
+            "docker-compose, or SYS_ADMIN where the seccomp profile requires it) or turn off "
+            "QUIC connection steering (angie_quic_bpf).")
     ec, out = get_runtime().dataplane_exec(["cat", "/proc/1/status"])
     if ec != 0:
         raise ValueError(
@@ -4669,11 +5167,15 @@ def preflight_quic_bpf() -> None:
             "QUIC connection steering (angie_quic_bpf) is enabled, but the Angie container's "
             f"capabilities could not be read. {hint}")
     caps = int(m.group(1), 16)
-    if not ((caps >> _CAP_BPF) & 1 or (caps >> _CAP_SYS_ADMIN) & 1):
+    missing = [
+        [name for name, bit in needed.items() if not caps >> bit & 1]
+        for needed in _QUIC_BPF_CAPABILITIES
+    ]
+    if all(missing):
         raise ValueError(
-            "QUIC connection steering (angie_quic_bpf) needs CAP_BPF or CAP_SYS_ADMIN in the "
-            "Angie container, and it has neither. Angie would accept this config now but "
-            f"refuse to start after its next restart. {hint}")
+            "QUIC connection steering (angie_quic_bpf) needs the capabilities NET_ADMIN, PERFMON "
+            f"and BPF in the Angie container, which lacks {' and '.join(missing[0])}. Angie would "
+            f"accept this config now but refuse to start after its next restart. {hint}")
 
 
 def _angie_check_local(config_path: str) -> tuple[bool, str]:
