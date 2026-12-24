@@ -483,6 +483,9 @@ pub struct WafProfile {
     /// Per-profile WAF-deny rate limit (WafRule rate_* parity — the
     /// first rate-enabled rule in the profile's scope).
     pub rate_limit: Option<WafRateCfg>,
+    /// Let a request through whose body is longer than Angie sends it, once
+    /// this many bytes of the body were checked. Unset, it is refused.
+    pub body_prefix: Option<usize>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

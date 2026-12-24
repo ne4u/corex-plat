@@ -632,7 +632,7 @@ AWAITING_PROVIDER_SUPPORT_COLUMNS: dict[str, set[str]] = {
         "token_ttl",
     },
     "security_rule": {"challenge_mode"},
-    "waf_rule": {"priority"},
+    "waf_rule": {"allow_large_bodies", "priority"},
     "waf_exception": {"priority"},
     "mcp_identity": {
         "max_delegation_depth",

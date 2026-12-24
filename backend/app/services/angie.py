@@ -79,8 +79,8 @@ from app.services.listener_validation import (
     wildcard_ports,
 )
 from app.services.sticky_affinity import sticky_mode, token_list, validate_sticky_affinity
+from app.services.waf_directives import INSPECTED_BODY_MAX, allows_large_bodies, waf_profile_for_listener
 from app.services.waf_directives import rules_for_listener as waf_rules_for_listener
-from app.services.waf_directives import waf_profile_for_listener
 
 logger = logging.getLogger(__name__)
 
@@ -4272,11 +4272,18 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
         "xngin_cache_key  $binary_remote_addr;",
     ]
     lines += _fingerprint_inspect_lines(db, has_tls, listen_line)
-    if _tarpit_rate_limits_enabled(db, listener.id) or ctx.listener_is_governed(listener):
+    if not any(_directive(line) == "xngin_timeout" for line in listener_section_opts) and (
+        _tarpit_rate_limits_enabled(db, listener.id)
+        or ctx.listener_is_governed(listener)
+        or ctx.listener_needs_body_inspect(listener)
+        or ctx.listener_needs_response_hook(listener)
+    ):
         # xngin's 50ms default would fail the stream long before the
-        # policy agent's 5s tarpit hold finishes, or while it verifies an
-        # agent credential (bcrypt ~200ms, a JWKS fetch up to 5s). Only
-        # opt into the longer agent wait where one of them can happen.
+        # policy agent's 5s tarpit hold finishes, while it verifies an
+        # agent credential (bcrypt ~200ms, a JWKS fetch up to 5s) or checks
+        # a large body (~100ms per MB, and that may have to wait its turn).
+        # Only opt into the longer agent wait where one of them can happen.
+        # The agent gives up at the same time: PATIENCE in modules/heavy.rs.
         lines.append("xngin_timeout  6s;")
     lines += list(ctx.cur_listener_vars)
     # Gate body/response XNAP hooks — unconditional on forces a second
@@ -4287,7 +4294,11 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
         # Raise capture caps so streamed req-body replacements (mask
         # detokenize) and held response transforms fit; SDK body_stream
         # still chunks the XNAP frames. Defaults are 64k.
-        lines.append("xngin_body_max  1m;")
+        lines.append(f"xngin_body_max  {INSPECTED_BODY_MAX // 1024**2}m;")
+        if allows_large_bodies(waf_rules_for_listener(db, listener.id, index=ctx.waf_index)):
+            # The agent decides on the start of a longer body; the default is
+            # to answer 413 without asking it.
+            lines.append("xngin_body_uninspectable  pass;")
     if ctx.listener_needs_response_hook(listener):
         lines.append("xngin_response  on;")
         lines.append(f"xngin_res_body_max  {ctx.held_response_body_max(listener)};")

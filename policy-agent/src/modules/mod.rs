@@ -16,6 +16,7 @@ pub mod error_pages;
 pub mod events;
 pub mod geoip;
 pub mod governance;
+pub mod heavy;
 pub mod leak_watch;
 pub mod lists;
 pub mod logic;

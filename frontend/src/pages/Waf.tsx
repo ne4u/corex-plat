@@ -40,6 +40,7 @@ const wafRuleTooltips = {
   httpMethods: 'waf.tooltips.httpMethods',
   contentTypes: 'waf.tooltips.contentTypes',
   failOpen: 'waf.tooltips.failOpen',
+  allowLargeBodies: 'waf.tooltips.allowLargeBodies',
   rateBasedRule: 'waf.tooltips.rateBasedRule',
   rateEvents: 'waf.tooltips.rateEvents',
   rateWindowSeconds: 'waf.tooltips.rateWindowSeconds',
@@ -84,6 +85,7 @@ function emptyRule() {
     path_pattern: '', http_methods: '', content_types: '',
     rate_enabled: false, rate_events: 100, rate_window_seconds: 60, rate_key: 'src',
     rate_header: '', rate_action: 'block', rate_duration_seconds: 0, rate_consistency: 'strict', rate_algorithm: 'sliding', fail_open: false,
+    allow_large_bodies: false,
   }
 }
 
@@ -217,6 +219,7 @@ export default function Waf() {
       rate_consistency: r.rate_consistency || 'strict',
       rate_algorithm: r.rate_algorithm || 'sliding',
       fail_open: r.fail_open ?? false,
+      allow_large_bodies: r.allow_large_bodies ?? false,
     })
     setOpen(true)
   }
@@ -747,6 +750,7 @@ export default function Waf() {
             </div>
             <div className="grid grid-cols-3 gap-3">
               <label className="flex items-center gap-2"><input type="checkbox" checked={form.fail_open} onChange={e => setForm({ ...form, fail_open: e.target.checked })} /> <span>{t('waf.rules.fields.failOpen')}</span><InfoTooltip content={t(wafRuleTooltips.failOpen)} /></label>
+              <label className="flex items-center gap-2"><input type="checkbox" checked={form.allow_large_bodies} onChange={e => setForm({ ...form, allow_large_bodies: e.target.checked })} /> <span>{t('waf.rules.fields.allowLargeBodies')}</span><InfoTooltip content={t(wafRuleTooltips.allowLargeBodies)} /></label>
               <label className="flex items-center gap-2"><input type="checkbox" checked={form.rate_enabled} onChange={e => setForm({ ...form, rate_enabled: e.target.checked })} disabled={!RATE_ENABLED_ACTIONS.includes(form.action)} /> <span>{t('waf.rules.fields.rateBasedRule')}</span><InfoTooltip content={t(wafRuleTooltips.rateBasedRule)} /></label>
             </div>
             {form.rate_enabled && (

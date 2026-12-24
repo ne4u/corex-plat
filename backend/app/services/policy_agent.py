@@ -108,6 +108,8 @@ def _waf_profiles(db: Session) -> dict[str, Any]:
     for listener_id, directives, rules in waf_directives.per_listener_directives(db):
         name = f"listener_{listener_id}" if listener_id is not None else "default"
         profile: dict[str, Any] = {"directives": directives}
+        if waf_directives.allows_large_bodies(rules):
+            profile["body_prefix"] = waf_directives.INSPECTED_BODY_MAX
         # Per-profile WAF rate limiting: the first rate-enabled WafRule in
         # scope owns the counter — same "primary = rules[0]" pick the old
         # HAProxy emit made.

@@ -7,7 +7,9 @@ import pytest
 from app.models.api_armor import AuthPolicy
 from app.models.business_logic import LogicRule
 from app.models.mcp import McpServer, McpServerReplica, Team
+from app.models.proxy import Listener
 from app.services import angie
+from app.services.policy_agent import generate_bundle
 from app.services.security_rules import parse_expression
 from app.services.settings import set_setting
 from tests.factories import make_backend, make_listener, make_security_rule, make_server, make_waf_rule
@@ -141,6 +143,59 @@ def test_the_first_waf_rule_of_a_listener_decides(db):
     cfg = angie.generate_config(db)
     assert cfg.count("xngin_fail    open;") == 1
     assert "xngin_fail    open;" in cfg.split("status_zone  site;", 1)[1].split("status_zone  second;", 1)[0]
+
+
+def test_large_uploads_get_through_where_the_waf_rule_says_so(db):
+    """Angie answered 413 to every body over 1 MB on a listener with a WAF
+    rule. The agent must know, too: it refuses a body that it got a part of."""
+    backend = _pool(db)
+    second = make_listener(db, backend=backend, name="second", bind_port=81)
+    everywhere = make_waf_rule(db, name="everywhere")
+    strict = make_waf_rule(db, name="strict", listener_id=second.id)
+    listeners = [db.query(Listener).filter(Listener.name == "site").one(), second]
+
+    def passes():
+        db.flush()
+        cfg = angie.generate_config(db)
+        assert cfg.count("xngin_body_max  1m;") == 2
+        first, other = cfg.split("status_zone  site;", 1)[1].split("status_zone  second;", 1)
+        in_angie = ["xngin_body_uninspectable  pass;" in part for part in (first, other)]
+        profiles = json.loads(generate_bundle(db))["waf_profiles"]
+        prefixes = [profiles[f"listener_{listener.id}"].get("body_prefix") for listener in listeners]
+        assert set(prefixes) <= {None, 1024 * 1024}
+        assert in_angie == [prefix is not None for prefix in prefixes]
+        return in_angie
+
+    assert passes() == [False, False]
+    everywhere.allow_large_bodies = True
+    assert passes() == [True, False]  # the listener's own rule comes first
+    strict.allow_large_bodies = True
+    assert passes() == [True, True]
+    everywhere.enabled = False
+    db.flush()
+    cfg = angie.generate_config(db)
+    assert cfg.count("xngin_body_uninspectable  pass;") == 1
+    assert "body_prefix" not in json.loads(generate_bundle(db))["waf_profiles"]["default"]
+
+
+def test_angie_waits_for_the_check_of_a_body(db):
+    """It takes the WAF about 100 ms per MB. After xngin's default of 50 ms the
+    visitor got a 503, for an upload as for a page that the WAF looks through."""
+    backend = _pool(db)
+    make_listener(db, backend=backend, name="second", bind_port=81)
+    site = db.query(Listener).filter(Listener.name == "site").one()
+
+    def waits():
+        db.flush()
+        parts = angie.generate_config(db).split("status_zone  site;", 1)[1].split("status_zone  second;", 1)
+        return [re.findall(r"xngin_timeout +(\w+);", part) for part in parts]
+
+    assert waits() == [[], []]
+    make_waf_rule(db, name="site only", listener_id=site.id)
+    assert waits() == [["6s"], []]
+    # Angie refuses a configuration that says it twice.
+    site.haproxy_options = [{"directive": "xngin_timeout", "value": "20s"}]
+    assert waits() == [["20s"], []]
 
 
 @pytest.mark.parametrize("on_failure, elsewhere, armor, fails_open", [

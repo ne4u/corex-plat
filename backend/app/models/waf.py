@@ -49,6 +49,8 @@ class WafRule(Base):
     rate_algorithm = Column(String, default="sliding", nullable=False)  # sliding, gcra
     # Fail mode
     fail_open = Column(Boolean, default=False)
+    # Bodies longer than the WAF reads: refuse them, or check only their start
+    allow_large_bodies = Column(Boolean, default=False, nullable=False)
     created_at = Column(DateTime, default=utcnow)
     updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
     listener = relationship("Listener")

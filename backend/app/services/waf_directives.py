@@ -524,6 +524,16 @@ def rules_for_listener(
     return _rules_for_listener(db, listener_id)
 
 
+# What the policy agent gets of a request body at most.
+INSPECTED_BODY_MAX = 1024 * 1024
+
+
+def allows_large_bodies(rules: list[WafRule]) -> bool:
+    """Whether a longer body gets through once its start was checked. As for
+    Fail Open, the first rule that covers a listener decides."""
+    return bool(rules and rules[0].allow_large_bodies)
+
+
 def has_waf_for_listener(
     db: Session,
     listener_id: int,

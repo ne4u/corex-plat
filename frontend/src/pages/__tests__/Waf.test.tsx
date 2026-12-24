@@ -5,6 +5,7 @@ import { vi } from 'vitest'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import Waf from '../Waf'
+import { wafRules } from '../../services/api'
 
 vi.mock('../../services/api', () => ({
   wafRules: {
@@ -95,6 +96,20 @@ describe('Waf page', () => {
     const addButton = screen.getByRole('button', { name: /Add Rule/i })
     await user.click(addButton)
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Add WAF Rule' })).toBeInTheDocument())
+  })
+
+  test('uploads over 1 MB get through only where the rule says so', async () => {
+    renderWaf()
+    const user = userEvent.setup()
+    await waitFor(() => expect(screen.getByText('block-xss')).toBeInTheDocument())
+    await user.click(screen.getByRole('button', { name: /Add Rule/i }))
+    const allow = await screen.findByRole('checkbox', { name: /Allow uploads over 1 MB/ })
+    expect(allow).not.toBeChecked()
+    await user.click(allow)
+    await user.type(screen.getAllByRole('textbox')[0], 'uploads')
+    await user.click(screen.getByRole('button', { name: /^(Save|Create)/ }))
+    await waitFor(() => expect(wafRules.create).toHaveBeenCalled())
+    expect(vi.mocked(wafRules.create).mock.calls[0][0]).toMatchObject({ name: 'uploads', allow_large_bodies: true, fail_open: false })
   })
 
   test('exception modal shows sections and hides exclusion for remove action', async () => {

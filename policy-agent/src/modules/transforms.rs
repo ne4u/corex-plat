@@ -34,6 +34,7 @@ use tracing::{info, warn};
 use xngin_rs::Request;
 
 use crate::config::{RespTransformCfg, TransformCfg};
+use crate::modules::heavy::beside;
 use crate::modules::state::ValkeyClient;
 
 const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
@@ -230,7 +231,7 @@ impl Transforms {
         let (mut work, original_compressed) = if encoding.is_empty() {
             (body.to_vec(), None)
         } else {
-            match decompress_response(&encoding, body, applicable_size) {
+            match beside(body.len(), || decompress_response(&encoding, body, applicable_size)) {
                 Some(d) => (d, Some(body.to_vec())),
                 None => return None,
             }
@@ -247,7 +248,7 @@ impl Transforms {
                     if let (Some(re), Some(repl)) = (&rule.find_re, &rule.rule.replace_string) {
                         let repl = convert_backrefs(repl);
                         if let Ok(s) = std::str::from_utf8(&work) {
-                            work = re.replace_all(s, repl.as_str()).as_bytes().to_vec();
+                            work = beside(s.len(), || re.replace_all(s, repl.as_str()).as_bytes().to_vec());
                         }
                     }
                 }
@@ -257,7 +258,7 @@ impl Transforms {
                         &rule.rule.inject_string,
                         &rule.rule.inject_position,
                     ) {
-                        work = inject_at_anchor(re, inj, pos, &work);
+                        work = beside(work.len(), || inject_at_anchor(re, inj, pos, &work));
                     }
                 }
                 "mask" => {
@@ -271,7 +272,7 @@ impl Transforms {
             if work == decompressed {
                 return None; // unchanged — keep original compressed bytes
             }
-            match recompress_response(&encoding, &work) {
+            match beside(work.len(), || recompress_response(&encoding, &work)) {
                 Some(recompressed) => Some(recompressed),
                 None => {
                     warn!("transform: failed to recompress response for encoding '{encoding}'; keeping original body");
