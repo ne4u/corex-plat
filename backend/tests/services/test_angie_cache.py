@@ -214,7 +214,7 @@ def test_responses_to_a_login_or_token_are_not_shared(db):
     read = re.findall(r"proxy_cache_bypass  (.*);", cfg)
     stored = re.findall(r"proxy_no_cache  (.*);", cfg)
     assert len(read) == len(stored) == cfg.count("proxy_cache  0cx_") == 3  # with both WebP locations
-    assert all(line.split()[-1] == "$http_authorization" for line in read + stored)
+    assert all({"$http_authorization", "$cx_upgrade"} <= set(line.split()) for line in read + stored)
 
 
 @pytest.mark.parametrize("ttl, missing", [(300, 10), (5, 5)])

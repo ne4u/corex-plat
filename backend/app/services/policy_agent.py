@@ -319,6 +319,24 @@ def _rate_limits(db: Session) -> list[dict[str, Any]]:
     return out
 
 
+def _only_connects(backend: Any, srv: Any) -> bool:
+    """Whether the health check of a server only opens a connection.
+
+    Only HTTP servers answer an HTTP request, so one would take healthy PHP,
+    gRPC and database servers out. They get one if somebody set it up: another
+    port to check, or a path or an answer that differs from the defaults.
+    """
+    if srv.check_port and srv.check_port != srv.port:
+        return False
+    if backend.fcgi_app_id or backend.protocol == "fastcgi":
+        return True
+    return backend.protocol in ("tcp", "grpc") and not (
+        backend.health_check_expect_status
+        or backend.health_check_expect_body
+        or (backend.health_check_uri or "/") != "/"
+    )
+
+
 def _health_checks(db: Session) -> list[dict[str, Any]]:
     """Active-check targets — `option httpchk`/`http-check expect` +
     per-server `check inter/rise/fall` parity. HTTP upstreams listed in
@@ -344,6 +362,7 @@ def _health_checks(db: Session) -> list[dict[str, Any]]:
                 "peer": hostport(srv.address, srv.port),
                 "address": srv.address,
                 "port": srv.check_port or srv.port or 80,
+                "connect_only": _only_connects(b, srv),
                 "method": b.health_check_method or "GET",
                 "url": b.health_check_uri or "/",
                 "expect_status": str(b.health_check_expect_status or "200"),

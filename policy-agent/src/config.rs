@@ -1307,6 +1307,9 @@ pub struct HealthCheckCfg {
     /// Host:port the prober dials (`check_port` override applied).
     pub address: String,
     pub port: u16,
+    /// The server does not speak HTTP: a connection (and TLS handshake) is all
+    /// the check asks for.
+    pub connect_only: bool,
     /// httpchk method/uri.
     pub method: String,
     pub url: String,
@@ -1356,6 +1359,7 @@ impl Default for HealthCheckCfg {
             peer: None,
             address: String::new(),
             port: 80,
+            connect_only: false,
             method: "GET".into(),
             url: "/".into(),
             expect_status: "200".into(),

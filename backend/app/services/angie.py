@@ -48,6 +48,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from collections.abc import Iterable
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -1476,48 +1477,74 @@ def _emit_upstream_tls_profile(backend: Backend, db: Session, context: str) -> l
     return lines
 
 
+# A WebSocket starts as a GET that asks to upgrade its connection. Only this
+# protocol is passed on: after another one, such as h2c, more requests could
+# follow that nobody checks. For all other requests both are empty, so neither
+# header is sent and the connection to the backend is used again.
+_WEBSOCKET_MAPS = """map "$server_protocol $http_upgrade" $cx_upgrade {
+    "HTTP/1.1 websocket"  websocket;
+}
+map $cx_upgrade $cx_connection {
+    websocket  upgrade;
+}"""
+
+
+def _proxy_module(backend: Backend) -> str:
+    """The Angie module that talks to the backend: how its directives start."""
+    if backend.fcgi_app:
+        return "fastcgi"
+    return "grpc" if backend.protocol == "grpc" else "proxy"
+
+
+def _in_module(line: str, module: str) -> str:
+    """A `proxy_…` line of a location body as the backend's module has it."""
+    if module == "fastcgi" and line.startswith("proxy_set_header"):
+        # FastCGI servers get the request headers as params. This one replaces
+        # the header that the visitor sent.
+        _, name, value = line.split(None, 2)
+        return f"fastcgi_param  HTTP_{name.upper().replace('-', '_')}  {value}"
+    return re.sub(r"^proxy_", f"{module}_", line)
+
+
 def _upstream_pass_body(backend: Backend, ctx: _GenCtx, db: Session, convert: bool = False) -> str:
     """Shared upstream pass body for proxy locations and WebP fallbacks.
 
-    Includes FastCGI/proxy_pass, TLS profile, host/Connection headers,
-    real-IP, and listener vars. `convert` goes through generate_webp_server
-    instead of straight to the backend.
+    Includes the pass itself, TLS profile, request headers, real-IP, and
+    listener vars. `convert` goes through generate_webp_server instead of
+    straight to the backend. For FastCGI and gRPC, `_location_proxy_body` still
+    has to put the lines through `_in_module`.
     """
-    # FastCGI app — use-fcgi-app parity: fastcgi_pass + the app's
-    # docroot/index/params. A backend is FastCGI when fcgi_app_id is
-    # set (haproxy emitted use-fcgi-app on the same flag).
-    if backend.fcgi_app_id:
-        from app.models.proxy import FcgiApp
-
-        fcgi = db.get(FcgiApp, backend.fcgi_app_id)
-        if fcgi:
-            realip = [] if ctx.server_realip_active else _emit_real_ip(backend, db)
-            return _fcgi_location_body(backend, fcgi) + "\n" + "\n".join(
-                ctx.cur_listener_vars + realip)
-
+    module = _proxy_module(backend)
     # Upstream TLS is backend-canonical. `proxy_ssl` doesn't exist in
     # the http module; https:// on proxy_pass selects it and proxy_ssl_*
     # directives tune the upstream handshake.
-    scheme = "https" if backend.upstream_tls_enabled else "http"
-    lines = [
-        f"proxy_pass  {scheme}://{_safe_name(backend.name)};",
-        "proxy_http_version  1.1;",
-        f"proxy_next_upstream_tries  {_upstream_attempt_limit(backend)};",
-        *_next_upstream_lines(backend, ctx),
-        *_emit_upstream_tls_profile(backend, db, "http"),
-    ] if not convert else [
-        f"proxy_pass  http://{settings.IMG_2_WEBP_SOCKET};",
-        "proxy_http_version  1.1;",
-        f'proxy_set_header  {_WEBP_HEADER}  "{backend.id}";',
-    ]
+    scheme = ("grpc" if module == "grpc" else "http") + ("s" if backend.upstream_tls_enabled else "")
+    if module == "fastcgi":
+        lines = _fcgi_location_body(backend, backend.fcgi_app)
+    elif convert:
+        lines = [
+            f"proxy_pass  http://{settings.IMG_2_WEBP_SOCKET};",
+            "proxy_http_version  1.1;",
+            f'proxy_set_header  {_WEBP_HEADER}  "{backend.id}";',
+        ]
+    else:
+        lines = [
+            f"proxy_pass  {scheme}://{_safe_name(backend.name)};",
+            *(_GRPC_STREAMING if module == "grpc" else ["proxy_http_version  1.1;"]),
+            f"proxy_next_upstream_tries  {_upstream_attempt_limit(backend)};",
+            *_next_upstream_lines(backend, ctx),
+            *_emit_upstream_tls_profile(backend, db, "http"),
+        ]
     if backend.host_header:
         lines.append(f'proxy_set_header  Host  {_map_quote(backend.host_header)};')
-    else:
+    elif module != "fastcgi":  # which gets it unchanged, with the port
         lines.append('proxy_set_header  Host  $host;')
+    if module == "proxy":
+        lines += [
+            "proxy_set_header  Upgrade  $cx_upgrade;",
+            "proxy_set_header  Connection  $cx_connection;",
+        ]
     lines += [
-        # upstream keepalive only engages on HTTP/1.1 with no forwarded
-        # Connection header (nginx keepalive-doc requirement)
-        'proxy_set_header  Connection  "";',
         'proxy_set_header  X-Real-IP  $remote_addr;',
         'proxy_set_header  X-Forwarded-For  $proxy_add_x_forwarded_for;',
         'proxy_set_header  X-Forwarded-Proto  $scheme;',
@@ -1534,18 +1561,16 @@ def _location_proxy_body(backend: Backend, ctx: _GenCtx, db: Session, role: str 
     """`role` is "site" for a routed location, or "convert" or "raw" for the
     two that `_webp_locations` adds."""
     convert = role == "convert"
+    module = _proxy_module(backend)
     lines = _hsts_location_set(backend, ctx) + _upstream_pass_body(backend, ctx, db, convert).splitlines()
-    # FastCGI backends return early from _upstream_pass_body without
-    # HTTP-only edge filters; skip them when the primary pass is FastCGI.
-    if backend.fcgi_app_id:
-        from app.models.proxy import FcgiApp
-
-        if db.get(FcgiApp, backend.fcgi_app_id):
-            return "\n".join(lines)
-    lines += _emit_cache_location(backend, ctx, convert)
-    lines += _emit_compression_location(backend)
-    lines += _emit_webp_location(backend, role)
-    lines += _emit_request_headers(backend, db, ctx)
+    if module == "proxy":
+        lines += _emit_cache_location(backend, ctx, convert)
+        lines += _emit_webp_location(backend, role)
+    if module != "grpc":
+        lines += _emit_compression_location(backend)
+    lines = _with_request_header_rules(lines, backend, db, ctx)
+    if module != "proxy":
+        lines = [_in_module(line, module) for line in lines]
     return _with_server_add_headers("\n".join(lines), ctx)
 
 
@@ -1559,7 +1584,16 @@ def _with_server_add_headers(body: str, ctx: _GenCtx) -> str:
     return "\n".join(lines + [h for h in ctx.server_add_headers if h not in lines])
 
 
-def _fcgi_location_body(backend: Backend, app) -> str:
+# A call can stay open and silent for as long as its client wants. Angie would
+# end it after the timeouts that are meant for pages.
+_GRPC_STREAMING = (
+    "proxy_read_timeout  1h;",
+    "proxy_send_timeout  1h;",
+    "client_body_timeout  1h;",
+)
+
+
+def _fcgi_location_body(backend: Backend, app) -> list[str]:
     """fcgi-app → fastcgi_pass + fastcgi_param block.
 
     HAProxy's fcgi-app carries docroot/index/path-info/set-param —
@@ -1571,12 +1605,11 @@ def _fcgi_location_body(backend: Backend, app) -> str:
         f"fastcgi_pass  {_safe_name(backend.name)};",
         f"fastcgi_next_upstream_tries  {_upstream_attempt_limit(backend)};",
         "include       /etc/angie/fastcgi_params;",
-        'fastcgi_param  SCRIPT_FILENAME  $document_root$fastcgi_script_name;',
-        'fastcgi_param  SCRIPT_NAME  $fastcgi_script_name;',
-        'fastcgi_param  REQUEST_URI  $request_uri;',
+        "fastcgi_param  SCRIPT_FILENAME  $document_root$fastcgi_script_name;",
     ]
     if app.docroot:
-        lines.append(f'fastcgi_param  DOCUMENT_ROOT  {_map_quote(app.docroot)};')
+        # $document_root, also in Angie's own fastcgi_params
+        lines.append(f"root  {_map_quote(app.docroot)};")
     if app.index:
         lines.append(f"fastcgi_index  {_safe_token(app.index)};")
     if app.path_info:
@@ -1597,8 +1630,7 @@ def _fcgi_location_body(backend: Backend, app) -> str:
         value = _safe_regex(p.get("value") or "")
         if name:
             lines.append(f"fastcgi_param  {name}  {_map_quote(value)};")
-    lines.append(f'xngin_var  backend_id  "{backend.id}";')
-    return "\n".join(lines)
+    return lines
 
 
 def _emit_real_ip(backend: Backend, db: Session) -> list[str]:
@@ -2202,8 +2234,9 @@ def _emit_cache_location(backend: Backend, ctx: _GenCtx, convert: bool = False) 
         f'proxy_cache_key  "$scheme://$host$request_uri{rewritten}{variant}";',
         *_cache_valid_lines(cc, ttl, convert),
         # A response to a login or token belongs to that visitor only.
-        f"proxy_cache_bypass  {bypass} $http_authorization;",
-        f"proxy_no_cache  {bypass}{nostore} $http_authorization;",
+        # A WebSocket must get its backend, not the page stored for that URL.
+        f"proxy_cache_bypass  {bypass} $http_authorization $cx_upgrade;",
+        f"proxy_no_cache  {bypass}{nostore} $http_authorization $cx_upgrade;",
         # stale-while-revalidate parity with disk_cache_grace.
         "proxy_cache_use_stale  error timeout updating http_500 http_502 http_503 http_504;",
         "proxy_cache_background_update  on;",
@@ -2322,7 +2355,7 @@ _WEBP_OK_MAP = """map "$request_method$http_range|$http_accept|$uri" $webp_ok {
 
 
 def _webp_enabled(backend: Backend) -> bool:
-    return bool((backend.options or {}).get("img_2_webp_enabled")) and not backend.fcgi_app_id
+    return bool((backend.options or {}).get("img_2_webp_enabled")) and _proxy_module(backend) == "proxy"
 
 
 def _emit_webp_location(backend: Backend, role: str) -> list[str]:
@@ -2568,6 +2601,10 @@ def _map_quote(s: str) -> str:
     return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+def _map_unquote(s: str) -> str:
+    return re.sub(r"\\(.)", r"\1", s[1:-1]) if s.startswith('"') else s
+
+
 def _map_pattern(pat: str) -> str:
     """Regex emitted inside a map block. Angie's lexer reads ~-prefixed
     tokens literally — unlike nginx, ~"..." keeps the quotes as regex
@@ -2595,13 +2632,16 @@ def _angie_server_header(listener: Listener, db: Session) -> str:
     return "Angie" if tokens.strip().lower() == "off" else "Angie/$angie_version"
 
 
-def _emit_response_headers(listener: Listener, db: Session, ctx: _GenCtx) -> list[str]:
+def _emit_response_headers(
+    listener: Listener, db: Session, ctx: _GenCtx, modules: Iterable[str] = (),
+) -> list[str]:
     """ResponseHeader → proxy_hide_header + add_header over map vars.
 
     Semantics per action (HAProxy http-response rules apply to every
     response incl. errors → `always`):
       set/override → hide upstream's value, add ours (cond-fail passes
-        upstream through via map default).
+        upstream through via map default). Each of the `modules` that talk
+        to the listener's backends has a directive of its own for it.
       add  → append alongside upstream's (cond-fail → no header).
       del  → hide upstream's (cond → hide only when matched).
 
@@ -2618,6 +2658,7 @@ def _emit_response_headers(listener: Listener, db: Session, ctx: _GenCtx) -> lis
         if not name:
             continue
         value = _resp_header_value(_safe_token(h.value or ""))
+        hide = [f"{module}_hide_header  {name};" for module in sorted({"proxy", *modules})]
         builtin = name.lower() in _ANGIE_BUILTIN_RESPONSE_HEADERS and h.action != "add"
         cond_src = _format_condition_source(h.condition)
         if cond_src:
@@ -2656,7 +2697,7 @@ def _emit_response_headers(listener: Listener, db: Session, ctx: _GenCtx) -> lis
                 out.append(f"more_set_headers  {_map_quote(f'{name}: {var}')};")
                 continue
             if h.action != "add":
-                out.append(f"proxy_hide_header  {name};")
+                out += hide
             out.append(f"add_header  {name} {var} always;")
             continue
         # unconditional
@@ -2666,17 +2707,20 @@ def _emit_response_headers(listener: Listener, db: Session, ctx: _GenCtx) -> lis
             else:
                 out.append(f"more_set_headers  {_map_quote(f'{name}: {value}')};")
         elif h.action == "del":
-            out.append(f"proxy_hide_header  {name};")
+            out += hide
         elif h.action == "add":
             out.append(f'add_header  {name} {_map_quote(value)} always;')
         else:
-            out.append(f"proxy_hide_header  {name};")
+            out += hide
             out.append(f'add_header  {name} {_map_quote(value)} always;')
     return out
 
 
-def _emit_request_headers(backend: Backend, db: Session, ctx: _GenCtx) -> list[str]:
-    """RequestHeader (backend-scoped) → proxy_set_header over map vars.
+def _with_request_header_rules(
+    lines: list[str], backend: Backend, db: Session, ctx: _GenCtx,
+) -> list[str]:
+    """The location body `lines` with the backend's RequestHeader rules, as
+    proxy_set_header over map vars.
 
     ``proxy_set_header X ""`` drops the header — the idiomatic nginx
     del. ``add`` appends via the HTTP comma-fold idiom
@@ -2684,10 +2728,20 @@ def _emit_request_headers(backend: Backend, db: Session, ctx: _GenCtx) -> list[s
     true duplicate field. Conditions only translate for request-phase
     fetches — a res.*/status fetch can't be evaluated before proxying,
     so those rules degrade to a comment (same as HAProxy, where a
-    response-phase condition in the request path never matched)."""
+    response-phase condition in the request path never matched).
+
+    Angie sends a header as often as it is set. So a rule takes the place of
+    our own line for that header, or of an earlier rule's, and starts from the
+    value it had there."""
     from app.models.routing import RequestHeader
 
-    out: list[str] = []
+    values: dict[str, str] = {}
+    for line in lines:
+        if _directive(line) == "proxy_set_header":
+            _, name, value = line.rstrip(";").split(None, 2)
+            values[name.lower()] = _map_unquote(value)
+    comments: list[str] = []
+    changed: dict[str, str] = {}
     for h in db.query(RequestHeader).all():
         if not _matches_backend(h, backend):
             continue
@@ -2695,41 +2749,37 @@ def _emit_request_headers(backend: Backend, db: Session, ctx: _GenCtx) -> list[s
         if not name:
             continue
         value = _resp_header_value(_safe_token(h.value or ""))
-        http_var = f"$http_{name.lower().replace('-', '_')}"
+        visitors = f"$http_{name.lower().replace('-', '_')}"
+        before = values.get(name.lower(), visitors)
+        after = {"del": "", "add": f"{before}, {value}" if before else value}.get(h.action, value)
         cond_src = _format_condition_source(h.condition)
         if cond_src:
             if _RESP_ONLY_COND_RE.search(cond_src):
-                out.append(
+                comments.append(
                     f"# request-header '{h.name}': response-phase condition "
                     f"({h.condition!r}) — skipped")
                 continue
             ast = haproxy_acl_to_ast(cond_src)
             mapped = _cond_to_map(ast) if ast else None
             if mapped is None:
-                out.append(
+                comments.append(
                     f"# request-header '{h.name}': condition not translated "
                     f"({h.condition!r}) — header skipped")
                 continue
             src, pat = mapped
-            var = f"$cx_rqh_{h.id}"
-            if h.action == "del":
-                result, default = "", http_var
-            elif h.action == "add":
-                result, default = f"{http_var}, {value}", http_var
-            else:
-                result, default = value, http_var
+            # Backends share a rule's map as long as it is the same for them.
+            var = f"$cx_rqh_{h.id}" + ("" if before == visitors else f"_{backend.id}")
             ctx.http_maps.append(
                 _block(f'map {_map_quote(src)} {var}',
-                       f'~{_map_pattern(pat)} {_map_quote(result)};\ndefault {_map_quote(default)};'))
-            out.append(f"proxy_set_header  {name}  {var};")
+                       f'~{_map_pattern(pat)} {_map_quote(after)};\ndefault {_map_quote(before)};'))
+            values[name.lower()] = var
+            changed[name.lower()] = f"proxy_set_header  {name}  {var};"
             continue
-        if h.action == "del":
-            out.append(f'proxy_set_header  {name}  "";')
-        elif h.action == "add":
-            out.append(f'proxy_set_header  {name}  "{http_var}, {value}";')
-        else:
-            out.append(f'proxy_set_header  {name}  {_map_quote(value)};')
-    return out
+        values[name.lower()] = after
+        changed[name.lower()] = f"proxy_set_header  {name}  {_map_quote(after)};"
+    kept = [line for line in lines
+            if _directive(line) != "proxy_set_header" or line.split()[1].lower() not in changed]
+    return [*kept, *comments, *changed.values()]
 
 
 def _emit_server_timing(listener: Listener, db: Session, ctx: _GenCtx) -> list[str]:
@@ -4016,7 +4066,8 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
     lines: list[str] = []
     # `listen ... http2` is deprecated in Angie ≥1.11 — `http2` is its
     # own directive now.
-    if listener.http2:
+    # gRPC does not work without it.
+    if listener.http2 or listener.protocol == "grpc":
         lines.append("http2  on;")
     if listener.quic and has_tls:
         lines.append("quic_retry  on;")
@@ -4113,9 +4164,20 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
     # errors; agent verdict denies get the same pages from the bundle.
     lines += _emit_error_pages(listener, db, ctx)
 
+    rows = (
+        db.query(BackendRule)
+        .filter(BackendRule.listener_id == listener.id, BackendRule.enabled.is_(True))
+        .order_by(BackendRule.priority, BackendRule.id)
+        .all()
+    )
+    backend_ids = {listener.default_backend_id, *(rule.backend_id for rule in rows)}
+    modules = {_proxy_module(ctx.backends[i]) for i in backend_ids if i in ctx.backends}
+
+    lines += _other_modules_tuning(listener, modules, db)
+
     # Response headers (server level — apply to every response on the
     # listener, incl. upstream and local errors via `always`).
-    header_lines = (_emit_response_headers(listener, db, ctx)
+    header_lines = (_emit_response_headers(listener, db, ctx, modules)
                     + _emit_alt_svc(listener, db, ctx, has_tls)
                     + _emit_server_timing(listener, db, ctx))
     lines += header_lines
@@ -4137,12 +4199,6 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
         ]))
     after_certs = lines
 
-    rows = (
-        db.query(BackendRule)
-        .filter(BackendRule.listener_id == listener.id, BackendRule.enabled.is_(True))
-        .order_by(BackendRule.priority, BackendRule.id)
-        .all()
-    )
     # Validate before consulting the target so malformed direct-DB rows fail
     # closed even when their backend reference is also stale.
     rules = [(rule, _rule_condition_dicts(rule)) for rule in rows]
@@ -4642,6 +4698,32 @@ def raw_global_directives(db: Session) -> dict[str, str]:
     return _raw_directives(_global_raw_options(db))
 
 
+def _other_modules_tuning(listener: Listener, modules: set[str], db: Session) -> list[str]:
+    """What the `angie_proxy_…` settings say, for this listener's FastCGI and
+    gRPC backends. Their modules do not know the directives of the proxy one.
+
+    Raw options win. The buffers depend on each other, so one of them there
+    leaves out all of ours.
+    """
+    raw = raw_global_directives(db)
+    taken = raw.keys() | _raw_directives(
+        [o for o in (listener.haproxy_options or []) if isinstance(o, dict)]).keys()
+    lines: list[str] = []
+    for module, names in (("fastcgi", ("connect", "read", "send")), ("grpc", ("connect",))):
+        if module not in modules:
+            continue
+        for name in names:
+            value = raw.get(f"proxy_{name}_timeout") or angie_tuning.knob_value(
+                db, angie_tuning.KNOBS_BY_KEY[f"angie_proxy_{name}_timeout"])
+            if value and f"{module}_{name}_timeout" not in taken:
+                lines.append(f"{module}_{name}_timeout  {value};")
+    if "fastcgi" in modules and not any(re.match(r"fastcgi_(busy_)?buffer", name) for name in taken):
+        # Angie's own 4k is too little for the headers of a PHP page that sets
+        # a few cookies, and the visitor would get a 502.
+        lines += [_in_module(line, "fastcgi") for line in angie_tuning.proxy_buffer_lines(db, {})]
+    return lines
+
+
 def generate_http_tuning(db: Session, raw: dict[str, str] | None = None) -> list[str]:
     """http{}-scope timeouts/retries/buffers/client limits (see angie_tuning).
 
@@ -4708,6 +4790,7 @@ def generate_http_section(db: Session) -> str:
         "",
         generate_xngin_group(db),
         generate_xngin_http(),
+        _WEBSOCKET_MAPS,
         "",
         generate_upstreams(db),
         "",

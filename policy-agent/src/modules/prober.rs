@@ -360,6 +360,7 @@ fn host_names(cfg: &HealthCheckCfg) -> (&str, String) {
 
 /// One check round-trip: TCP (→TLS when check_ssl) → HTTP request →
 /// status-line + body evaluation against expect_status/expect_body.
+/// `connect_only` stops before the request.
 async fn probe_once(cfg: &HealthCheckCfg) -> Result<(), String> {
     let timeout = Duration::from_secs(cfg.timeout_secs.max(1));
     let addr = format!("{}:{}", cfg.address, cfg.port);
@@ -370,6 +371,14 @@ async fn probe_once(cfg: &HealthCheckCfg) -> Result<(), String> {
     tcp.set_nodelay(true).ok();
 
     let (tls_name, host) = host_names(cfg);
+    if cfg.connect_only {
+        if cfg.ssl {
+            tokio::time::timeout(timeout, tls_connect(tcp, tls_name))
+                .await
+                .map_err(|_| "tls handshake timeout".to_string())??;
+        }
+        return Ok(());
+    }
     let request = format!(
         "{} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: corex-prober/1.0\r\nConnection: close\r\n\r\n",
         cfg.method, cfg.url, host
@@ -674,6 +683,32 @@ mod tests {
             assert_eq!(probe_once(&c).await, Ok(()), "{address}");
         }
         origin_task.abort();
+    }
+
+    #[tokio::test]
+    async fn a_server_that_does_not_speak_http_only_has_to_accept_a_connection() {
+        let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = origin.local_addr().unwrap().port();
+        let origin_task = tokio::spawn(async move {
+            loop {
+                drop(origin.accept().await.unwrap());
+            }
+        });
+        let c = HealthCheckCfg {
+            address: "127.0.0.1".into(),
+            port,
+            timeout_secs: 2,
+            ..cfg("200", None)
+        };
+        let connects = HealthCheckCfg { connect_only: true, ..c.clone() };
+        assert!(probe_once(&c).await.is_err());
+        assert_eq!(probe_once(&connects).await, Ok(()));
+        // The TLS handshake still belongs to the check.
+        let tls = HealthCheckCfg { ssl: true, ..connects.clone() };
+        assert!(probe_once(&tls).await.is_err());
+        origin_task.abort();
+        let _ = origin_task.await;
+        assert!(probe_once(&connects).await.is_err());
     }
 
     #[test]
