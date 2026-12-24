@@ -54,17 +54,27 @@ def test_every_start_writes_the_status_password(tmp_path, user, password):
     function = re.search(rf"^{name}\(\) {{\n.*?\n}}$", script, re.M | re.S)[0]
     file = tmp_path / "htpasswd"
 
-    done = subprocess.run(
-        ["sh", "-c", f'set -e\n{function}\n{name} "$1" "$2"', "sh", str(file), str(os.getgid())],
-        env={**os.environ, "ANGIE_STATS_USER": user, "ANGIE_STATS_PASS": password},
-        capture_output=True, text=True, check=True)
+    def start(path):
+        done = subprocess.run(
+            ["sh", "-c", f'set -e\n{function}\n{name} "$1" "$2"\necho started', "sh", str(path), str(os.getgid())],
+            env={**os.environ, "ANGIE_STATS_USER": user, "ANGIE_STATS_PASS": password},
+            capture_output=True, text=True, check=False)
+        return done.stdout.strip() == "started", done.stderr
 
-    assert ("WARNING" in done.stderr) == bool(user and not password)
-    assert file.exists() == bool(user and password)
-    if file.exists():
-        assert file.stat().st_mode & 0o777 == 0o640
-        stored = file.read_text().removeprefix(f"{user}:").strip()
-        salt = stored.split("$")[2]
-        again = subprocess.run(["openssl", "passwd", "-apr1", "-salt", salt, "-stdin"],
-                               input=f"{password}\n", capture_output=True, text=True, check=True)
-        assert again.stdout.strip() == stored
+    started, messages = start(file)
+    assert started
+    assert ("WARNING" in messages) == bool(user and not password)
+    assert file.stat().st_mode & 0o777 == 0o640
+    if not (user and password):
+        # The control plane may have one: Angie then asks for it and lets nobody in.
+        assert file.read_text() == ""
+        assert start(tmp_path / "missing" / "htpasswd") == (True, messages)
+        file.write_text("somebody's own")
+        assert start(file) == (True, messages)
+        assert file.read_text() == "somebody's own"
+        return
+    stored = file.read_text().removeprefix(f"{user}:").strip()
+    salt = stored.split("$")[2]
+    again = subprocess.run(["openssl", "passwd", "-apr1", "-salt", salt, "-stdin"],
+                           input=f"{password}\n", capture_output=True, text=True, check=True)
+    assert again.stdout.strip() == stored
