@@ -659,7 +659,10 @@ After a successful deployment the services are available at:
 - **Frontend:** `http://<host>:3000`
 - **API:** `http://<host>:8000`
 - **Angie:** `http://<host>:80` / `https://<host>:443`
-- **Angie status API:** `http://<host>:8404`
+- **Angie status page and metrics:** `http://127.0.0.1:8404/status/` and `/prometheus`,
+  on the host itself. `ANGIE_STATS_BIND=0.0.0.0` in `.env` lets other machines in. Set
+  `ANGIE_STATS_USER` and `ANGIE_STATS_PASS` then, and Apply once. Swarm does not publish
+  the port.
 - **Captcha:** `http://<host>:3001`
 
 ## MCP Gateway + coreX Manager MCP Server

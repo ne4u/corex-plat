@@ -45,8 +45,10 @@ a deployment to untrusted networks, make sure you:
 - **Set `MCP_SECRETS_KEY`** if you use the MCP gateway (encrypts stored
   upstream secrets).
 - **Do not publish internal ports.** The API (`8000`), frontend (`3000`), and
-  HAProxy stats (`8404`) should not be reachable from the public internet;
-  front them with the managed HAProxy listeners or a trusted network.
+  Angie's status port (`8404`) should not be reachable from the public internet;
+  front them with the managed listeners or a trusted network. Compose publishes
+  the status port on `127.0.0.1` only. If you change that with
+  `ANGIE_STATS_BIND`, set `ANGIE_STATS_USER` and `ANGIE_STATS_PASS`.
 - **Use TLS** for the management UI/API in production.
 - **Keep `.env` out of version control** (it is gitignored) and restrict its
   file permissions on the host.

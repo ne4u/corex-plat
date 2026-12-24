@@ -4457,23 +4457,21 @@ def generate_status_server(ctx: _GenCtx, db: Session) -> str:
     """Status/api endpoint on :8404 — parity with the HAProxy stats
     listener + prometheus exporter. The /_purge/<cache id> locations serve
     the cache_purge module (PURGE method and `cache_purge_key()` only)."""
-    # Bootstrap parity: when stats credentials are configured the
-    # entrypoint writes /etc/angie/.htpasswd — gate the status tree on it.
+    # With stats credentials, the entrypoint writes /etc/angie/.htpasswd at
+    # every start. /healthz stays open for probes, and a purge has its own key.
+    auth = [
+        'auth_basic  "status";',
+        "auth_basic_user_file  /etc/angie/.htpasswd;",
+    ] if getattr(settings, "ANGIE_STATS_USER", "") and getattr(settings, "ANGIE_STATS_PASS", "") else []
     # Monitoring polls (backend health/stats, Prometheus scrapes, probes)
     # would otherwise inherit the http-level access_log and flood Live Logs.
     # Purge locations keep logging: they are rare, operator-initiated writes.
-    status_body = ["access_log  off;", "api /status/;"]
-    if getattr(settings, "ANGIE_STATS_USER", "") and getattr(settings, "ANGIE_STATS_PASS", ""):
-        status_body += [
-            'auth_basic  "status";',
-            "auth_basic_user_file  /etc/angie/.htpasswd;",
-        ]
     return _block("server", "\n".join([
         "listen  8404;",
         "server_name  _;",
         "status_zone  corex_status;",
-        _block("location /status/", "\n".join(status_body)),
-        _block("location /prometheus", "access_log  off;\nprometheus all;"),
+        _block("location /status/", "\n".join(["access_log  off;", *auth, "api /status/;"])),
+        _block("location /prometheus", "\n".join(["access_log  off;", *auth, "prometheus all;"])),
         _block("location /healthz", 'access_log  off;\nreturn 200 "angie OK\\n";'),
         *generate_purge_locations(db, ctx),
     ]))

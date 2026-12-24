@@ -65,7 +65,7 @@ services:
       - "8081:80"
       - "8444:443"
       - "8444:443/udp"
-      - "8405:8404"
+      - "${ANGIE_STATS_BIND:-127.0.0.1}:8405:8404"
     volumes:
       - ${DATA_DIR:-./data}/angie2:/app/data
       - ${DATA_DIR:-./data}/certs:/app/certs
