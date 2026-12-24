@@ -4304,7 +4304,8 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
         # agent credential (bcrypt ~200ms, a JWKS fetch up to 5s) or checks
         # a large body (~100ms per MB, and that may have to wait its turn).
         # Only opt into the longer agent wait where one of them can happen.
-        # The agent gives up at the same time: PATIENCE in modules/heavy.rs.
+        # The agent gives up on that a second before, else Angie would ask it
+        # again: PATIENCE in modules/heavy.rs.
         lines.append("xngin_timeout  6s;")
     lines += list(ctx.cur_listener_vars)
     # Gate body/response XNAP hooks — unconditional on forces a second

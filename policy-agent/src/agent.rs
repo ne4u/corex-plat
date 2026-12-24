@@ -97,7 +97,7 @@ use crate::modules::governance::RateWho;
 use crate::modules::logic::Logic;
 use crate::modules::logins::{Caller, Outcome, Pending, Wanted};
 use crate::modules::geoip::GeoIp;
-use crate::modules::heavy::{beside, Heavy};
+use crate::modules::heavy::{self, beside, Heavy};
 use crate::modules::lists::Lists;
 use crate::modules::page_protect::{PageProtect, PageProtectState};
 use crate::modules::ratelimit::{Ns, RateDecision, RateLimiter};
@@ -2522,8 +2522,9 @@ impl PolicyAgent {
         //    feed the `waf`-type rate-limit and profile rate counters
         //    (sc-inc-gpc0/gpc1-on-coraza.action=deny parity).
         if !skip_waf {
-            let Some(v) = self.heavy.run(req.body.len(), || rt.waf.evaluate(req)).await else {
-                return attach_risk(self.unchecked(req));
+            let v = match self.waf_verdict(rt, req).await {
+                Ok(v) => v,
+                Err(unchecked) => return attach_risk(*unchecked),
             };
             if v.action != "allow" {
                 let rules = v
@@ -2774,11 +2775,21 @@ impl PolicyAgent {
         None
     }
 
-    /// The answer when the WAF had no place for a large body in time.
-    fn unchecked(&self, req: &Request) -> Verdict {
+    /// The WAF's answer, once it has a place for a large body. `Err` is the
+    /// answer when it had none in time and rules could have denied the request.
+    async fn waf_verdict(&self, rt: &RuntimeBundle, req: &Request) -> Result<Verdict, Box<Verdict>> {
+        let task = rt.waf.task(req);
+        let wait = if task.denies { heavy::PATIENCE } else { heavy::BRIEF };
+        if let Some(v) = self.heavy.run(task.bytes, wait, || rt.waf.evaluate(req)).await {
+            return Ok(v);
+        }
         let why = "too many large bodies at once: not checked";
-        self.events.record(req, "waf", EvAction::Deny(503), json!({"msg": why}));
-        Verdict::deny(503, &format!("waf: {why}"))
+        let action = if task.denies { EvAction::Deny(503) } else { EvAction::Allow };
+        self.events.record(req, "waf", action, json!({"msg": why}));
+        if task.denies {
+            return Err(Box::new(Verdict::deny(503, &format!("waf: {why}"))));
+        }
+        Ok(rt.waf.undone(req, why))
     }
 
     /// `http-response` pipeline — response-phase rules, then WAF
@@ -2921,8 +2932,9 @@ impl PolicyAgent {
             }
         }
 
-        let Some(mut v) = self.heavy.run(req.body.len(), || rt.waf.evaluate(req)).await else {
-            return self.unchecked(req);
+        let mut v = match self.waf_verdict(rt, req).await {
+            Ok(v) => v,
+            Err(unchecked) => return *unchecked,
         };
         if v.action != "allow" {
             let rules = v
@@ -4717,6 +4729,67 @@ mod tests {
         assert_eq!(api.early_verdict(&announced()).await.unwrap().status, Some(413));
         assert_eq!(api.handle(&with_body(&start)).await.status, Some(413));
         std::env::remove_var(KEY);
+    }
+
+    /// Checking large bodies takes long, so only some get a place at a time.
+    #[tokio::test(start_paused = true)]
+    async fn only_what_the_waf_checks_waits_for_a_place() {
+        let rules = "SecRequestBodyAccess On\nSecResponseBodyAccess On\n\
+            SecResponseBodyMimeType text/html\n\
+            SecRule ARGS \"@contains evil\" \"id:1,phase:2,deny,status:403\"";
+        let profile = |engine: &str| json!({"directives": format!("{rules}\nSecRuleEngine {engine}")});
+        let bundle: PolicyBundle = serde_json::from_value(json!({
+            "waf_default_profile": "default",
+            "waf_profiles": {
+                "default": {"directives": "SecRuleEngine Off"},
+                "on": profile("On"),
+                "detect": profile("DetectionOnly"),
+                // such a rule makes others deny
+                "detect_some": {"directives": format!("{rules}\n\
+                    SecRule REQUEST_URI \"@beginsWith /admin\" \"id:2,phase:1,pass,nolog,ctl:ruleEngine=On\"\n\
+                    SecRuleEngine DetectionOnly")},
+            },
+        }))
+        .unwrap();
+        let agent = PolicyAgent::new(bundle, None).unwrap();
+        let with = |mut req: Request, profile: &str, ct: &str, len: usize| {
+            let vars = vec![("waf_profile".into(), Value::Str(profile.to_string().into()))];
+            req.fields.insert("vars".into(), Value::Kvl(vars));
+            req.headers.insert("content-type".into(), vec![ct.to_string().into()]);
+            req.body = vec![b'x'; len];
+            req
+        };
+        let upload = |profile: &str, len| {
+            let mut req = with(http_request(), profile, "application/x-www-form-urlencoded", len);
+            req.fields.insert("method".into(), Value::Str("POST".into()));
+            req
+        };
+        let page = |ct: &str| with(http_response(200), "on", ct, 64 * 1024);
+
+        let taken = agent.heavy.fill();
+        for (what, req, status, waited) in [
+            ("no WAF rule", upload("", 64 * 1024), None, 0),
+            ("small", upload("on", 1024), None, 0),
+            ("medium", upload("on", 4 * 1024), Some(503), 5),
+            ("large", upload("on", 64 * 1024), Some(503), 5),
+            ("detection only", upload("detect", 64 * 1024), None, 1),
+            ("detection only, but some", upload("detect_some", 64 * 1024), Some(503), 5),
+            ("a page that rules read", page("text/html"), Some(503), 5),
+            ("an image", page("image/png"), None, 0),
+        ] {
+            let t = tokio::time::Instant::now();
+            let v = agent.handle(&req).await;
+            assert_eq!((v.status, t.elapsed().as_secs()), (status, waited), "{what}: {v:?}");
+        }
+        let passed = agent.handle(&upload("detect", 64 * 1024)).await;
+        assert_eq!(passed.reason.as_deref(), Some("too many large bodies at once: not checked"));
+
+        drop(taken);
+        for profile in ["on", "detect", "detect_some"] {
+            let t = tokio::time::Instant::now();
+            let v = agent.handle(&upload(profile, 64 * 1024)).await;
+            assert_eq!((v.status, v.reason, t.elapsed().as_secs()), (None, None, 0), "{profile}");
+        }
     }
 
     fn governed_bundle() -> (PolicyBundle, String) {

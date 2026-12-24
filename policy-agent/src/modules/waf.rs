@@ -51,6 +51,9 @@ struct Profile {
     waf: ModSecurity,
     /// `SecRuleEngine Off`: no rule runs, so none can switch it on either.
     off: bool,
+    /// Whether a rule can deny: not under `DetectionOnly`, unless one of them
+    /// switches the engine on.
+    denies: bool,
     /// [`head_enforced`].
     head_enforced: bool,
     /// Every rule id, at its first rule: what [`allowed`] looks up.
@@ -158,8 +161,11 @@ impl Profile {
                 }
             }
         }
+        let mode = set.engine_mode();
+        let switches_on = !engine_on.is_empty() || idless_engine_on != 0;
         Profile {
-            off: waf.ruleset().engine_mode() == RuleEngineMode::Off,
+            off: mode == RuleEngineMode::Off,
+            denies: mode == RuleEngineMode::On || (mode == RuleEngineMode::DetectionOnly && switches_on),
             head_enforced: head_enforced(&waf),
             ids,
             idless_engine_ctl,
@@ -185,6 +191,14 @@ struct Checked {
     allow_waives_body: bool,
     /// The start of a longer body is enough for the profile.
     prefix_checked: bool,
+}
+
+/// What [`Waf::evaluate`] has to do for a request.
+pub struct Task {
+    /// How much of the body the rules get, which is what takes long.
+    pub bytes: usize,
+    /// Whether the answer matters to the request, and not only to the log.
+    pub denies: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -679,20 +693,13 @@ impl Waf {
                 }
             }
         }
-        // Content-Type rides its own NOTIFY field, not `headers`:
         // phase 3 and SecResponseBodyMimeType read it from the header
-        let ct = match req.headers.get("content-type") {
-            Some(vs) => vs.last().map(Text::as_str),
-            None => {
-                let ct = req.get("content-type");
-                if let Some(ct) = ct {
-                    if tx.add_response_header("Content-Type", ct).is_err() {
-                        return Verdict::deny(500, "waf: response header error");
-                    }
-                }
-                ct
+        let ct = response_type(req);
+        if let (Some(ct), false) = (ct, req.headers.contains_key("content-type")) {
+            if tx.add_response_header("Content-Type", ct).is_err() {
+                return Verdict::deny(500, "waf: response header error");
             }
-        };
+        }
         // RESPONSE_STATUS / RESPONSE_PROTOCOL; a NOTIFY without a
         // usable status leaves RESPONSE_STATUS at "0"
         let status: Option<u16> = match req.fields.get("status") {
@@ -748,6 +755,28 @@ impl Waf {
         if capped {
             v.vars.push(("waf_decode".into(), "capped".into()));
         }
+        v
+    }
+
+    /// What there is to do for `req`. A profile that is off, or does not read
+    /// responses of this type, has no work with a body of any length.
+    pub fn task(&self, req: &Request) -> Task {
+        let profile = self.profile_name(req).and_then(|name| self.engines.get(name));
+        let reads = |p: &Arc<Profile>| {
+            !p.off
+                && (req.msg != "http-response"
+                    || keeps_response_body(&p.waf, response_type(req).unwrap_or("")))
+        };
+        Task {
+            bytes: if profile.is_some_and(reads) { req.body.len() } else { 0 },
+            denies: profile.is_none_or(|p| p.denies),
+        }
+    }
+
+    /// The answer when a [`Task`] that denies nothing was not done.
+    pub fn undone(&self, req: &Request, why: &str) -> Verdict {
+        let mut v = pass_of(self.profile_name(req).unwrap_or(""), 0);
+        v.reason = Some(why.into());
         v
     }
 
@@ -893,6 +922,15 @@ fn phase4_gets_body(p: &Profile, tx: &Transaction, req: &Request, ct: &str) -> b
         && runs(tx)
         && keeps_response_body(&p.waf, ct)
         && !(coded(req) && allowed(p, tx, Phase::ResponseBody))
+}
+
+/// The Content-Type of a response. Angie sends it in a NOTIFY field of its
+/// own, not in `headers`.
+fn response_type(req: &Request) -> Option<&str> {
+    match req.headers.get("content-type") {
+        Some(vs) => vs.last().map(Text::as_str),
+        None => req.get("content-type"),
+    }
 }
 
 /// Whether phase 4 gets the response body of Content-Type `ct`.
