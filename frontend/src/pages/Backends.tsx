@@ -727,7 +727,7 @@ export default function Backends() {
                   </div>
                   <div>
                     <LabelWithTooltip tooltip={t('pages:backends.tooltips.serverSlowstart')}>{t('pages:backends.serverManager.slowstartS')}</LabelWithTooltip>
-                    <input type="number" className="input" value={serverForm.slowstart || ''} onChange={e => setServerForm({ ...serverForm, slowstart: e.target.value ? Number(e.target.value) : null })} />
+                    <input type="number" min={0} max={900} className="input" value={serverForm.slowstart || ''} onChange={e => setServerForm({ ...serverForm, slowstart: e.target.value ? Number(e.target.value) : null })} />
                   </div>
                   <div>
                     <LabelWithTooltip tooltip={t('pages:backends.tooltips.serverCheckSni')}>{t('pages:backends.serverManager.checkSni')}</LabelWithTooltip>

@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 
 from ..core.config import get_settings
 from ..core.database import Base
+from ..schemas.backends import MAX_SLOWSTART
 from .backend_names import refuse_restored_name_clashes
 from .settings import set_setting
 
@@ -337,6 +338,14 @@ def _keep_current_agent_tokens(db: Session, snapshot: dict[str, list[dict[str, A
             row[col] = now.get(col)
 
 
+def slow_start_in_seconds(snapshot: dict[str, list[dict[str, Any]]]) -> None:
+    """Convert servers that were saved when slow start was in milliseconds, as
+    the migration did with those in the database."""
+    for row in snapshot.get("servers", []):
+        if (row.get("slowstart") or 0) > MAX_SLOWSTART:
+            row["slowstart"] = min(max(row["slowstart"] // 1000, 1), MAX_SLOWSTART)
+
+
 def load_config_snapshot(db: Session, path: str | None = None) -> None:
     """Restore configuration tables from a saved JSON snapshot."""
     path = path or _snapshot_path()
@@ -348,6 +357,7 @@ def load_config_snapshot(db: Session, path: str | None = None) -> None:
 
     _keep_current_settings(db, snapshot)
     _keep_current_agent_tokens(db, snapshot)
+    slow_start_in_seconds(snapshot)
     sorted_tables = list(Base.metadata.sorted_tables)
     # Clear FK references from excluded (runtime) tables to config tables that
     # are about to be deleted. Without this, PostgreSQL raises a FK violation

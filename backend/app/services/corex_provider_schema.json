@@ -3893,7 +3893,7 @@
        },
        "slowstart": {
         "type": "number",
-        "description": "Slow start time in ms.",
+        "description": "Slow start time in seconds, at most 900.",
         "description_kind": "plain",
         "optional": true
        },

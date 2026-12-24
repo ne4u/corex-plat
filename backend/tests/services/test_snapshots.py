@@ -15,11 +15,11 @@ from app.models.agent_governance import AgentEvent, ApprovalRequest
 from app.models.auth import Setting, User, UserPreference
 from app.models.business_logic import LogicEvent
 from app.models.mcp import AgentIdentity, Team, UserTeam
-from app.models.models import AuditEvent, Backend, ConfigSnapshot
+from app.models.models import AuditEvent, Backend, ConfigSnapshot, Server
 from app.services import agent_tokens, angie, backup, policy_agent, snapshots
 from app.services.config import list_config_snapshots
 from app.services.settings import get_setting, set_setting
-from tests.factories import make_backend
+from tests.factories import make_backend, make_server
 
 
 @pytest.fixture
@@ -156,6 +156,29 @@ def test_a_retired_signing_key_does_not_come_back(db, apply, monkeypatch, restor
     assert agent_tokens.ensure_issuer_key(db)["kid"] == new
     # Tokens from just before the rotation stay valid until they expire.
     assert [k["kid"] for k in agent_tokens.public_jwks(db)["keys"]] == [new, retired]
+
+
+@pytest.mark.parametrize("restore", ["rollback", "revert", "backup"])
+def test_slow_starts_from_when_they_were_in_milliseconds(db, apply, restore):
+    """"Discard changes" right after the update brought them back."""
+    backend = make_backend(db, name="app")
+    for i, saved in enumerate([None, 30, 900, 950, 30_000, 7_200_000]):
+        make_server(db, backend.id, name=f"s{i}").slowstart = saved
+    apply("one")
+    export = Path(backup.create_export(db)[0])
+    archive = export.read_bytes()
+    export.unlink()
+    db.query(Server).update({"slowstart": 1})
+    db.commit()
+
+    if restore == "rollback":
+        angie.rollback_to_snapshot(db, _id(db, "one"))
+    elif restore == "revert":
+        angie.revert_to_applied_config(db)
+    else:
+        backup.restore_export(db, archive, apply_config=False)
+
+    assert [s.slowstart for s in db.query(Server).order_by(Server.name)] == [None, 30, 900, 1, 30, 900]
 
 
 def _agent(db, name, **kw):

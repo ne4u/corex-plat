@@ -6,6 +6,11 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from ._base import _optional_update
 from .haproxy_options import HaproxyOption
 
+# Seconds. Earlier versions took milliseconds: too long for a slow start, such a
+# value is refused instead of keeping a server at a low weight for hours.
+MAX_SLOWSTART = 900
+_SLOWSTART = "Seconds over which a server that is back gets more and more requests, up to its full share."
+
 
 class ServerBase(BaseModel):
     name: str
@@ -43,7 +48,7 @@ class ServerBase(BaseModel):
 
 
 class ServerCreate(ServerBase):
-    pass
+    slowstart: int | None = Field(default=None, ge=0, le=MAX_SLOWSTART, description=_SLOWSTART)
 
 
 class ServerResponse(ServerBase):
@@ -64,7 +69,7 @@ class ServerUpdate(BaseModel):
     inter: int | None = None
     rise: int | None = None
     fall: int | None = None
-    slowstart: int | None = None
+    slowstart: int | None = Field(default=None, ge=0, le=MAX_SLOWSTART, description=_SLOWSTART)
     maxqueue: int | None = Field(default=None, deprecated=True)
     ssl: bool | None = None
     verify: str | None = None

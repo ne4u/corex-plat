@@ -496,8 +496,8 @@ def test_update_server_tolerates_unchanged_legacy_value_and_allows_clearing(clie
 @pytest.mark.parametrize("fields, setting, refused", [
     ({"algorithm": "source"}, {"backup": True}, "backup servers with 'source' balancing"),
     ({"algorithm": "uri"}, {"backup": True}, "backup servers with 'uri' balancing"),
-    ({"algorithm": "random"}, {"slowstart": 30000}, "slow start with 'random' balancing"),
-    ({"algorithm": "leastconn"}, {"backup": True, "slowstart": 30000}, None),
+    ({"algorithm": "random"}, {"slowstart": 30}, "slow start with 'random' balancing"),
+    ({"algorithm": "leastconn"}, {"backup": True, "slowstart": 30}, None),
     ({"protocol": "tcp", "algorithm": "uri"}, {"backup": True}, None),
     ({"algorithm": "source"}, {"backup": False, "slowstart": None}, None),
 ])
@@ -526,6 +526,25 @@ def test_server_settings_that_the_balancing_method_lacks(client, db, fields, set
     check(client.put(f"/api/v1/backends/{plain.id}", json=fields))
 
 
+def test_slow_start_is_in_seconds(client, db):
+    """The API and Terraform took milliseconds: 30000 of them are no 8 hours."""
+    backend = make_backend(db, name="app")
+    server = {"name": "s2", "address": "10.0.0.2", "port": 80}
+
+    for value, status in ((900, 200), (901, 422), (-1, 422)):
+        fields = {**server, "slowstart": value}
+        assert client.post(f"/api/v1/backends/{backend.id}/servers", json=fields).status_code == status
+        whole = {"name": f"app{value}", "servers": [fields]}
+        assert client.post("/api/v1/backends", json=whole).status_code == status
+
+    old = make_server(db, backend.id, name="old")
+    old.slowstart = 30000
+    db.flush()
+    assert client.put(f"/api/v1/servers/{old.id}", json={"slowstart": 30000}).status_code == 422
+    kept = client.put(f"/api/v1/servers/{old.id}", json={"port": 81})
+    assert (kept.status_code, kept.json()["slowstart"]) == (200, 30000)
+
+
 def test_backends_with_settings_that_the_method_lacks_stay_editable(client, db):
     backend = make_backend(db, name="old", algorithm="source")
     server = make_server(db, backend.id, name="standby")
@@ -533,7 +552,7 @@ def test_backends_with_settings_that_the_method_lacks_stay_editable(client, db):
     db.flush()
     assert client.put(f"/api/v1/servers/{server.id}", json={"backup": True, "port": 81}).status_code == 200
     assert client.put(f"/api/v1/backends/{backend.id}", json={"algorithm": "source", "retries": 2}).status_code == 200
-    assert client.put(f"/api/v1/servers/{server.id}", json={"slowstart": 5000}).status_code == 400
+    assert client.put(f"/api/v1/servers/{server.id}", json={"slowstart": 5}).status_code == 400
     assert client.put(f"/api/v1/servers/{server.id}", json={"backup": False}).status_code == 200
 
 

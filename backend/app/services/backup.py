@@ -28,6 +28,7 @@ from ..services.secret_settings import SECRET_SETTING_KEYS as _SHARED_SECRET_SET
 from ..services.snapshots import (
     _parse_value,
     _serialize_row,
+    slow_start_in_seconds,
 )
 
 settings = get_settings()
@@ -200,6 +201,7 @@ def _restore_db_from_snapshot(db: Session, snapshot: dict[str, list[dict[str, An
     """
     from . import revocations
 
+    slow_start_in_seconds(snapshot)
     added_only = revocations.CredentialRevocation.__tablename__
     sorted_tables = list(Base.metadata.sorted_tables)
     snapshot_names = set(snapshot)

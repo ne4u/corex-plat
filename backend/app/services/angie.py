@@ -599,7 +599,7 @@ def _server_params(
         parts.append(f"max_fails={srv.fall or 3} fail_timeout=10s")
     if srv.backup and "backup" not in refuses:
         parts.append("backup")
-    if srv.slowstart and "slow_start" not in refuses:
+    if (srv.slowstart or 0) > 0 and "slow_start" not in refuses:
         parts.append(f"slow_start={srv.slowstart}s")
     if srv.resolve:
         # OSS-Angie runtime DNS. The required shared zone is emitted in
