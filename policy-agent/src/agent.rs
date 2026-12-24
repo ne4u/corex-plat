@@ -4106,6 +4106,7 @@ mod tests {
             for (name, values) in [
                 ("content-encoding", vec!["gzip"]),
                 ("cache-control", vec!["no-store"]),
+                ("expires", vec!["Thu, 01 Jan 1970 00:00:00 GMT", "0"]),
                 ("vary", vec!["Accept-Encoding", "Cookie"]),
                 ("set-cookie", vec!["a=1; Path=/", "b=2; Path=/"]),
                 ("etag", vec!["\"x\""]),
@@ -4131,6 +4132,7 @@ mod tests {
                 ("content-type", "text/html; charset=utf-8"),
                 ("content-encoding", "gzip"),
                 ("cache-control", "no-store"),
+                ("expires", "0"), // no list: the last one, not joined
                 ("vary", "Accept-Encoding, Cookie"),
                 ("set-cookie", "a=1; Path=/"),
                 ("set-cookie", "b=2; Path=/"),

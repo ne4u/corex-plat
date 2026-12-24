@@ -948,32 +948,33 @@ fn resp_header(req: &Request, name: &str) -> String {
 /// Headers the engine removes from the origin's response when the verdict
 /// replaces its body, and that are still true of a transformed one. The rest
 /// of what it removes described the old bytes: length, validators, digests
-/// and ranges.
-const KEPT_HEADERS: [&str; 14] = [
-    "content-type",
-    "content-encoding",
-    "content-language",
-    "content-location",
-    "content-disposition",
-    "cache-control",
-    "expires",
-    "pragma",
-    "vary",
-    "link",
-    "location",
-    "refresh",
-    "www-authenticate",
-    "proxy-authenticate",
+/// and ranges. `true`: the value is a list, so repeated headers can be joined.
+const KEPT_HEADERS: [(&str, bool); 14] = [
+    ("content-type", false),
+    ("content-encoding", true),
+    ("content-language", true),
+    ("content-location", false),
+    ("content-disposition", false),
+    ("cache-control", true),
+    ("expires", false),
+    ("pragma", true),
+    ("vary", true),
+    ("link", true),
+    ("location", false),
+    ("refresh", false),
+    ("www-authenticate", true),
+    ("proxy-authenticate", true),
 ];
 
 /// The origin's headers to send with a transformed body (`res-hdr-set`).
 /// Without them a compressed body reaches the browser unmarked.
 pub fn kept_headers(req: &Request) -> Vec<(String, String)> {
     let mut kept = Vec::new();
-    for name in KEPT_HEADERS {
-        // The engine keeps one header of a name, so repeated ones are joined.
+    for (name, list) in KEPT_HEADERS {
+        // The engine keeps one header of a name: repeated lists are joined,
+        // of anything else the last one counts.
         let value = match req.headers.get(name) {
-            Some(values) if values.len() > 1 => values.join(", "),
+            Some(values) if list && values.len() > 1 => values.join(", "),
             _ => resp_header(req, name),
         };
         if !value.is_empty() {
