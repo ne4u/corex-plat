@@ -60,6 +60,7 @@ from app.core.config import get_settings
 from app.models.cache import CacheConfig
 from app.models.proxy import Backend, BackendRule, Listener, Server
 from app.services import angie_tuning
+from app.services.cache_rules import active_rules
 from app.services.cipher_validation import validate_openssl_cipher_list
 from app.services.emit_helpers import _matches_listener, _safe_token, hostport
 from app.services.fcgi import path_info_regex
@@ -606,7 +607,7 @@ def _server_params(
     if srv.backup and "backup" not in refuses:
         parts.append("backup")
     if srv.slowstart and "slow_start" not in refuses:
-        parts.append(f"slow_start={max(1, srv.slowstart // 1000)}s")
+        parts.append(f"slow_start={srv.slowstart}s")
     if srv.resolve:
         # OSS-Angie runtime DNS. The required shared zone is emitted in
         # every upstream; http{} always has a resolver and stream{} gets
@@ -2181,12 +2182,11 @@ def _cache_req_regex(rule) -> str | None:
 
 
 def _cache_resp_regex(rule) -> str | None:
-    """Response-phase rule → regex on "$upstream_http_content_type|$upstream_status"."""
+    """Response-phase rule → regex on "<verdict on the request>|$upstream_http_content_type|$upstream_status"."""
     p = rule.pattern
     if rule.match_type == "content_type":
-        if p.endswith("/*"):
-            return f"^{re.escape(p[:-2])}/"
-        return f"^{re.escape(p)}"
+        kind = p[:-1] if p.endswith("/*") else p
+        return rf"^[^|]*\|{re.escape(kind)}"
     if rule.match_type == "status_code":
         alts = []
         for c in p.split(","):
@@ -2254,13 +2254,16 @@ def generate_cache_http(db: Session, ctx: _GenCtx) -> list[str]:
             f"keys_zone={zone}:{keys_mb}m max_size={max_mb}m "
             f"inactive={inactive_s}s use_temp_path=off;")
 
-        rules = [r for r in (cc.rules or []) if r.enabled]
+        rules = active_rules(cc)
         req_rules = [r for r in rules if r.match_type in _REQUEST_MATCH_TYPES]
         resp_rules = [r for r in rules if r.match_type in _RESPONSE_MATCH_TYPES]
 
         # First-match-wins: ordered regex entries, value 1 = bypass/no-store.
-        body = ["default  1;"]
-        for r in sorted(req_rules, key=lambda r: r.priority):
+        # Where no rule matches the request, a rule on the response can still
+        # allow to store it. So it is looked up: an empty value is not a 1.
+        by_response = any(r.action == "cache" for r in resp_rules)
+        body = ['default  "";' if by_response else "default  1;"]
+        for r in req_rules:
             pat = _cache_req_regex(r)
             if not pat:
                 continue
@@ -2272,17 +2275,19 @@ def generate_cache_http(db: Session, ctx: _GenCtx) -> list[str]:
             "\n".join(body)))
 
         if resp_rules:
-            rbody = ["default  0;"]
-            for r in sorted(resp_rules, key=lambda r: r.priority):
+            rbody = ["default  1;"]
+            for r in resp_rules:
                 pat = _cache_resp_regex(r)
                 if not pat:
                     continue
                 rbody.append(f"{_map_quote('~' + pat)}  {1 if r.action == 'bypass' else 0};")
-            # store-gate: response-phase bypass rules → 1 (don't store).
+            # No rule on the response matches: a rule on the request decides.
+            rbody.append(f"{_map_quote('~' + r'^0\|')}  0;")
             # volatile: @webp_raw_* must not reuse the verdict on the response
             # that @webp_convert_* got earlier in the same request.
             lines.append(_block(
-                f'map "$upstream_http_content_type|$upstream_status" {_cache_var(backend, "nostore")}',
+                f'map "{_cache_var(backend, "bypass")}|$upstream_http_content_type|$upstream_status" '
+                f'{_cache_var(backend, "nostore")}',
                 "\n".join(["volatile;", *rbody])))
 
         if cc.haproxy_rfc7234_compliance:
@@ -2371,54 +2376,76 @@ def generate_purge_locations(db: Session, ctx: _GenCtx) -> list[str]:
 # Compression — filter compression + lua.compress parity
 # ------------------------------------------------------------------
 
+# Content types that get smaller. Angie knows whole types only, no prefixes.
+# Not here: text/html, which is always compressed, and streams of events, which
+# would arrive late.
+_COMPRESSIBLE_TYPES = (
+    "text/css", "text/plain", "text/javascript", "text/xml", "text/csv", "text/markdown",
+    "text/calendar", "text/vcard", "text/vtt", "text/x-component", "text/cache-manifest",
+    "application/javascript", "application/x-javascript", "application/json", "application/ld+json",
+    "application/manifest+json", "application/geo+json", "application/problem+json",
+    "application/vnd.api+json", "application/graphql-response+json", "application/hal+json",
+    "application/xml", "application/xhtml+xml", "application/rss+xml", "application/atom+xml",
+    "application/soap+xml", "application/problem+xml", "application/wasm",
+    "application/vnd.ms-fontobject", "font/ttf", "font/otf",
+    "image/svg+xml", "image/x-icon", "image/vnd.microsoft.icon", "image/bmp",
+)
+_CONTENT_TYPE_RE = re.compile(r"[a-z0-9][a-z0-9.+-]*/[a-z0-9.+-]*")
+
+
+def _compressed_types(prefixes: str) -> str:
+    """The content types that a comma-separated list of prefixes stands for."""
+    wanted = [p.split(";")[0].strip().lower().removesuffix("*") for p in prefixes.split(",")]
+    wanted = [p for p in wanted if _CONTENT_TYPE_RE.fullmatch(p)]
+    if not wanted and not prefixes.strip(" ,*/"):
+        return " ".join(_COMPRESSIBLE_TYPES)
+    types = [t for t in _COMPRESSIBLE_TYPES if t.startswith(tuple(wanted))]
+    # Whatever is named in full is compressed, too.
+    types += [p for p in wanted if not p.endswith("/") and p not in types and p != "text/html"]
+    return " ".join(dict.fromkeys(types))
+
+
 def _emit_compression_location(backend: Backend) -> list[str]:
+    """The chosen algorithm, and the next best ones for browsers without it:
+    Angie prefers zstd to brotli and brotli to gzip."""
     opts = backend.options or {}
     algorithm = _safe_token(str(opts.get("compression_algorithm", ""))).lower()
     if algorithm in ("", "none"):
         return []
 
-    content_types = str(opts.get("compression_content_types", "")).strip()
-    offload = bool(opts.get("compression_offload", False))
+    types = _compressed_types(str(opts.get("compression_content_types") or ""))
     quality = int(opts.get("compression_quality", 5) or 5)
     level = int(opts.get("compression_level", 3) or 3)
     window = int(opts.get("compression_window", 22) or 22)
 
-    lines: list[str] = []
-    if algorithm in ("gzip", "deflate", "raw-deflate"):
-        # gzip on does gzip format; deflate/raw-deflate fold into it
-        # (nginx has no raw-deflate output filter — semantic note).
-        lines += [
-            "gzip  on;",
-            f"gzip_comp_level  {max(1, min(9, level))};",
-            "gzip_min_length  256;",
-            'gzip_proxied  any;',
-        ]
-        if content_types:
-            types = " ".join(t.strip() for t in content_types.split(",") if t.strip())
-            if types:
-                lines.append(f"gzip_types  {types};")
+    settings_of: dict[str, list[str]] = {}
+    if algorithm == "zstd":
+        settings_of["zstd"] = [f"zstd_comp_level  {max(1, min(19, level))};"]
+        settings_of["brotli"] = ["brotli_comp_level  4;"]
+        settings_of["gzip"] = ["gzip_comp_level  5;"]
     elif algorithm == "brotli":
         # HAProxy window was lgwin bits (10-24); nginx wants a size.
-        w = max(10, min(24, window))
-        lines += [
-            "brotli  on;",
+        settings_of["brotli"] = [
             f"brotli_comp_level  {max(0, min(11, quality))};",
-            f"brotli_window  {1 << (w - 10)}k;",
+            f"brotli_window  {1 << (max(10, min(24, window)) - 10)}k;",
         ]
-        if content_types:
-            types = " ".join(t.strip() for t in content_types.split(",") if t.strip())
-            if types:
-                lines.append(f"brotli_types  {types};")
-    elif algorithm == "zstd":
-        lines += [
-            "zstd  on;",
-            f"zstd_comp_level  {max(1, min(19, level))};",
-        ]
-        if content_types:
-            types = " ".join(t.strip() for t in content_types.split(",") if t.strip())
-            if types:
-                lines.append(f"zstd_types  {types};")
-    if offload:
+        settings_of["gzip"] = ["gzip_comp_level  5;"]
+    elif algorithm in ("gzip", "deflate", "raw-deflate"):
+        # gzip on does gzip format; deflate/raw-deflate fold into it
+        # (nginx has no raw-deflate output filter — semantic note).
+        settings_of["gzip"] = [f"gzip_comp_level  {max(1, min(9, level))};"]
+
+    lines: list[str] = []
+    for name, own in settings_of.items():
+        lines += [f"{name}  on;", *own, f"{name}_min_length  256;"]
+        if types:
+            lines.append(f"{name}_types  {types};")
+    if settings_of:
+        # Also for requests that come through another proxy. And caches on the
+        # way have to know that the answer depends on Accept-Encoding: this
+        # directive does that for all three.
+        lines += ["gzip_proxied  any;", "gzip_vary  on;"]
+    if opts.get("compression_offload"):
         # `compression offload` parity — upstream never sees the client's
         # Accept-Encoding so it can't pre-compress the response.
         lines.append('proxy_set_header  Accept-Encoding  "";')
@@ -2539,11 +2566,10 @@ def generate_webp_server(db: Session, ctx: _GenCtx) -> str:
 # stamped on every 200).
 
 def _safe_regex(value: str) -> str:
-    """Sanitize a user regex/redirect-target for config emission —
-    unlike ``_safe_token`` this keeps ``\\`` and ``$`` (both are load-
-    bearing: ``\\d``, ``$1`` backrefs, ``$is_args$args``). Only shell/
-    config-breaking chars go."""
-    return re.sub(r"[\r\n;#'{}`]", "", str(value or ""))
+    """A user's regex, redirect target or parameter value as one line. All
+    other characters are safe where it goes, in quotes (`_map_quote`), and
+    mean something: ``\\d{3}``, ``$1``, ``/page#part``."""
+    return re.sub(r"[\r\n\0]", "", str(value or ""))
 
 
 # error_page codes emitted so far this generation, keyed
@@ -2697,12 +2723,11 @@ def _map_unquote(s: str) -> str:
     return re.sub(r"\\(.)", r"\1", s[1:-1]) if s.startswith('"') else s
 
 
-def _map_pattern(pat: str) -> str:
-    """Regex emitted inside a map block. Angie's lexer reads ~-prefixed
-    tokens literally — unlike nginx, ~"..." keeps the quotes as regex
-    chars — so the token can't contain whitespace or quotes ({}/;/# are
-    already stripped by _safe_regex). Escape those as \\xNN."""
-    return re.sub(r'[\s"]', lambda m: f"\\x{ord(m.group()):02x}", pat)
+def _map_regex(pat: str) -> str:
+    """A regex as the first value in a line of a map block. The quote has to
+    come before the ``~``: in ``~"..."`` it would be part of the regex, and
+    without quotes a blank or brace ends the value."""
+    return _map_quote("~" + re.sub(r"[\r\n]", " ", pat))
 
 
 def _resp_header_value(value: str) -> str:
@@ -2783,7 +2808,7 @@ def _emit_response_headers(
                 default = keep
             ctx.http_maps.append(
                 _block(f'map { _map_quote(src) } {var}',
-                       f'~{_map_pattern(pat)} {_map_quote(result)};\ndefault {_map_quote(default)};'))
+                       f'{_map_regex(pat)} {_map_quote(result)};\ndefault {_map_quote(default)};'))
             if builtin:
                 # an empty map result (a matched del) clears the header
                 out.append(f"more_set_headers  {_map_quote(f'{name}: {var}')};")
@@ -2863,7 +2888,7 @@ def _with_request_header_rules(
             var = f"$cx_rqh_{h.id}" + ("" if before == visitors else f"_{backend.id}")
             ctx.http_maps.append(
                 _block(f'map {_map_quote(src)} {var}',
-                       f'~{_map_pattern(pat)} {_map_quote(after)};\ndefault {_map_quote(before)};'))
+                       f'{_map_regex(pat)} {_map_quote(after)};\ndefault {_map_quote(before)};'))
             values[name.lower()] = var
             changed[name.lower()] = f"proxy_set_header  {name}  {var};"
             continue
@@ -2936,6 +2961,46 @@ def _format_condition_source(raw: str | None) -> str | None:
 # ordering exactly (nginx `if` in server context allows return/set,
 # and `return` triggers error_page for error-page redirects).
 
+# Angie copies variables as they are. In a header or query string, a line break
+# from the decoded path would start a new line of the message.
+_NO_LINE_BREAKS = f'if ($uri ~ {_map_quote(r"[\r\n]")}) {{ return 400; }}'
+
+
+def _has_decoded_path(target: str, pattern: str) -> bool:
+    """Whether a variable in the target is the decoded path, or a part of it
+    that the pattern gave a name. (Angie encodes `$1` where it is needed.)"""
+    groups = re.findall(r"\(\?P?[<'](\w+)[>']", pattern)
+    names = re.findall(r"\$\{?([A-Za-z_]\w*)", target)
+    return not {"uri", "document_uri", *groups}.isdisjoint(names)
+
+
+_AND_ARGS_MAP = """map $is_args $cx_and {
+    ""  "";
+    default  "&";
+}"""
+
+
+def _redirect_action(r: Redirect, pattern: str, ctx: _GenCtx) -> str:
+    """What the `if` of a redirect does when the path matches `pattern`."""
+    target = _safe_regex(r.target)
+    if r.preserve_query:
+        # After the target's own query string, and before its #part.
+        url, hash_, part = target.partition("#")
+        joint = "$is_args"
+        if "?" in url:
+            joint = "$cx_and"
+            if _AND_ARGS_MAP not in ctx.http_maps:
+                ctx.http_maps.append(_AND_ARGS_MAP)
+        target = f"{url}{joint}$args{hash_}{part}"
+    code = r.code if r.code in (301, 302, 303, 307, 308) else 302
+    if r.type == "regex" and re.search(r"\$\d", target):
+        # `$1` is a part of the decoded path: as it is, "a%3Fb" would lead to
+        # another page. Angie only encodes it again in the arguments of a
+        # rewrite. The `?` at the end leaves out the visitor's own ones.
+        return f'rewrite {_map_quote(pattern)} {_map_quote(f"/?{target}?")}; return {code} $args;'
+    return f"return {code} {_map_quote(target)};"
+
+
 def _emit_redirects(listener: Listener, db: Session, ctx: _GenCtx) -> list[str]:
     from app.models.routing import Redirect
 
@@ -2949,7 +3014,6 @@ def _emit_redirects(listener: Listener, db: Session, ctx: _GenCtx) -> list[str]:
         # non-regex types matched path_beg — a ^-anchored regex is the
         # same test (regex locations aren't needed at all this way).
         pat = src if r.type == "regex" else f"^{re.escape(src)}"
-        pat = pat.replace('"', "")  # never inject quote-break
         if r.error_page_id:
             from app.models.logging import CustomErrorPage
 
@@ -2985,24 +3049,21 @@ def _emit_redirects(listener: Listener, db: Session, ctx: _GenCtx) -> list[str]:
                     f'default_type  {_safe_token(ep.content_type) or "text/html"};',
                 ])))
             continue
-        target = _safe_regex(r.target)
-        if not target:
+        if not _safe_regex(r.target):
             continue
-        loc = target + ("$is_args$args" if r.preserve_query else "")
-        code = r.code if r.code in (301, 302, 303, 307, 308) else 302
-        out.append(f'if ($uri ~ {_map_quote(pat)}) {{ return {code} {_map_quote(loc)}; }}')
+        if _has_decoded_path(r.target, src) and _NO_LINE_BREAKS not in out:
+            out.append(_NO_LINE_BREAKS)
+        out.append(f"if ($uri ~ {_map_quote(pat)}) {{ {_redirect_action(r, pat, ctx)} }}")
     return out
 
 
 # -- Rewrites ------------------------------------------------------
-# path/both: HAProxy set-path replaced the WHOLE path when path_reg
-# matched — `rewrite ^ <target>` is the whole-replace form (a bare
-# `rewrite <src> <target>` would keep the unmatched suffix). Both the
-# host guard and the path test fold into one map var since `if` can't
-# nest.
-# query: set-query did regsub(src,target) on the query string → a
-# `$args` map with capture substitution, applied under the same path
-# guard.
+# path/both: the target replaces the whole path where the pattern matches,
+# also if it matches only a part of it. That is what `rewrite` does.
+# query/both: the target replaces the query string where the pattern matches
+# both the path and the query string: a `$args` map, applied under a path
+# guard. The host guard and the path test fold into one map var since `if`
+# can't nest.
 
 def _emit_rewrites(listener: Listener, db: Session, ctx: _GenCtx) -> list[tuple[str, str]]:
     """(host, config line) of each rewrite; no host: it applies to all of them."""
@@ -3013,7 +3074,8 @@ def _emit_rewrites(listener: Listener, db: Session, ctx: _GenCtx) -> list[tuple[
         if not _matches_listener(rw, listener):
             continue
         src = _safe_regex(rw.source_regex)
-        target = _safe_regex(rw.target)
+        # HAProxy wrote `\1` for `$1`.
+        target = re.sub(r"\\(\d)", r"$\1", _safe_regex(rw.target))
         if not src or not target:
             continue
         rid = f"cx_rw_{rw.id}"
@@ -3026,18 +3088,22 @@ def _emit_rewrites(listener: Listener, db: Session, ctx: _GenCtx) -> list[tuple[
             ctx.http_maps.append(_block(
                 f"map $host ${rid}", f'{_map_quote(host)} $uri;\ndefault "";'))
             guard = f'if (${rid} ~ {_map_quote(f"(?!^$)(?:{src})")})'
+        new_args = target if rw.type == "query" else target.partition("?")[2]
+        if _has_decoded_path(new_args, src) and ("", _NO_LINE_BREAKS) not in out:
+            out.append(("", _NO_LINE_BREAKS))
+        # The query string first: its guard is about the path before the rewrite.
+        if rw.type in ("query", "both"):
+            qvar = f"cx_rwq_{rw.id}"
+            ctx.http_maps.append(_block(
+                f'map $args ${qvar}',
+                f'{_map_regex(src)} {_map_quote(target)};\ndefault $args;'))
+            out.append((host, f'{guard} {{ set $args ${qvar}; }}'))
         if rw.type in ("path", "both"):
             # No `break` here: at server scope it terminates all later
             # rewrite-phase directives, which would skip backend-rule bit
             # evaluation. HAProxy ordering is rewrite first, then route.
-            out.append((host, f'{guard} {{ rewrite ^ {_map_quote(target)}; }}'))
-        if rw.type in ("query", "both"):
-            qvar = f"cx_rwq_{rw.id}"
-            qtarget = re.sub(r"\\(\d+)", r"$\1", target)
-            ctx.http_maps.append(_block(
-                f'map $args ${qvar}',
-                f'~{_map_pattern(src)} {_map_quote(qtarget)};\ndefault $args;'))
-            out.append((host, f'{guard} {{ set $args ${qvar}; }}'))
+            change = f"rewrite {_map_quote(src)} {_map_quote(target)};"
+            out.append((host, f"if (${rid}) {{ {change} }}" if host else change))
     return out
 
 

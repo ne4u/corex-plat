@@ -217,7 +217,7 @@ def test_backend_failures_are_not_cached_by_the_conversion(db):
 
     assert f"{nostore} $http_authorization $cx_upgrade;" in convert
     assert f"{nostore} $http_authorization $cx_upgrade;" in _fallback_block(cfg, "img")
-    rules = _named_block(cfg, f'map "$upstream_http_content_type|$upstream_status" {nostore} {{')
+    rules = re.search(rf'map "[^"]+" {re.escape(nostore)} {{(.*?)\n    }}', cfg, re.S)[1]
     assert "volatile;" in rules
     # "Cannot be converted" is remembered, a failed backend is not.
     stored = " ".join(re.findall(r"proxy_cache_valid  (.*) \d+s;", convert)).split()

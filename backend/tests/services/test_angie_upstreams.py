@@ -680,7 +680,7 @@ def test_servers_only_get_what_the_method_supports(db, protocol, algorithm, meth
     of arguments in "least_time"` blocked every Apply, not only this backend's."""
     backend = _backend(db, servers=3, protocol=protocol, algorithm=algorithm)
     first, second, standby = backend.servers
-    second.weight, second.slowstart, standby.backup = 50, 5000, True
+    second.weight, second.slowstart, standby.backup = 50, 5, True
     lines = _lines(backend)
     methods = [line for line in lines if re.match("least_conn|ip_hash|hash|random|least_time", line)]
     assert methods == ([method] if method else [])
@@ -707,7 +707,7 @@ def test_backup_servers_are_used_if_there_are_no_others(db):
 def test_tcp_affinity_is_the_only_method(db):
     """The second method replaced the first with a warning in every Apply."""
     backend = _backend(db, protocol="tcp", algorithm="leastconn", sticky_sessions=True)
-    backend.servers[1].slowstart = 5000
+    backend.servers[1].slowstart = 5
     text = _upstream(backend)
     assert "hash $remote_addr consistent;" in text
     assert "least_conn" not in text

@@ -280,12 +280,10 @@ def test_path_rewrite_does_not_suppress_later_backend_rule_routing(db):
     db.flush()
 
     cfg = angie.generate_config(db)
-    rewrite_pos = cfg.find('rewrite ^ "/api";')
+    rewrite_pos = cfg.find('rewrite "^/old" "/api";')
     bit_pos = cfg.find("set  $cx_br1_c0 0;")
 
     assert rewrite_pos != -1
-    assert 'rewrite ^ "/api"  break' not in cfg
-    assert 'rewrite ^ "/api" break' not in cfg
     # The route bit is still emitted after the rewrite, so `$uri` in the
     # condition observes the rewritten path in HAProxy request-phase order.
     assert rewrite_pos < bit_pos

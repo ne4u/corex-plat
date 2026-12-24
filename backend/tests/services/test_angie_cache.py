@@ -114,14 +114,14 @@ def test_tcp_backend_with_cache_config_has_no_cache(db):
 def test_status_cache_rule_looks_at_the_final_status(pattern, statuses, matches):
     rule = CacheRule(match_type="status_code", pattern=pattern)
     regex = angie._cache_resp_regex(rule)
-    assert bool(re.search(regex, f"text/html|{statuses}")) is matches
+    assert bool(re.search(regex, f"0|text/html|{statuses}")) is matches
 
 
 def _map_entries(cfg: str, variable: str) -> list[tuple[str, str]]:
     """The patterns and values of a map, read like Angie reads them."""
     body = cfg.split(f"{variable} {{", 1)[1].split("\n    }", 1)[0]
     entries = []
-    for line in body.strip().splitlines():
+    for line in body.replace("volatile;", "").strip().splitlines():
         # A token ends at the first blank unless it starts with a quote.
         m = re.fullmatch(r'\s*(?:"((?:[^"\\]|\\.)*)"|([^"\s]\S*))\s+(\S+);', line)
         assert m, f"not two values: {line}"
@@ -153,6 +153,52 @@ def test_every_kind_of_cache_rule_is_one_map_entry(db, match_type, pattern, hits
     regex = re.compile(entry.removeprefix("~").removeprefix("*"), flags)
     assert [r for r in hits if not regex.search(r)] == []
     assert [r for r in misses if regex.search(r)] == []
+
+
+def _look_up(cfg: str, variable: str, value: str) -> str:
+    """The map's result for a value: like in Angie, the first match counts."""
+    entries = _map_entries(cfg, variable)
+    for entry, result in entries:
+        if entry.startswith("~") and re.search(
+                entry.removeprefix("~").removeprefix("*"), value, re.I if entry.startswith("~*") else 0):
+            return result.strip('"')
+    return dict(entries)["default"].strip('"')
+
+
+def _is_stored(cfg: str, backend, request: str, content_type: str, status: str) -> bool:
+    request_rule = _look_up(cfg, angie._cache_var(backend, "bypass"), request)
+    response_rule = _look_up(cfg, angie._cache_var(backend, "nostore"), f"{request_rule}|{content_type}|{status}")
+    # What `proxy_no_cache` does with the two values
+    return all(value in ("", "0") for value in (request_rule, response_rule))
+
+
+@pytest.mark.parametrize("rules, stored, not_stored", [
+    # They never stored anything: without a rule on the request, nothing was.
+    ([("content_type", "image/*", "cache")],
+     [("GET /a", "image/png", "200")], [("GET /a", "text/html", "200"), ("GET /a", "", "200")]),
+    ([("status_code", "404,3xx", "cache")],
+     [("GET /a", "text/html", "404"), ("GET /a", "", "502, 301")], [("GET /a", "text/html", "200")]),
+    # The first match counts.
+    ([("content_type", "text/html", "bypass"), ("status_code", "200", "cache")],
+     [("GET /a", "text/css", "200")], [("GET /a", "text/html; charset=utf-8", "200"), ("GET /a", "text/css", "500")]),
+    # A rule on the request can rule it out, and one on the response cannot bring it back.
+    ([("path", "/account/", "bypass"), ("content_type", "text/html", "cache")],
+     [("GET /", "text/html", "200")], [("GET /account/me", "text/html", "200"), ("GET /", "text/css", "200")]),
+    # Both kinds together
+    ([("path", "/static/", "cache"), ("content_type", "image/*", "cache"), ("status_code", "5xx", "bypass")],
+     [("GET /static/a.css", "text/css", "200"), ("GET /logo", "image/png", "200")],
+     [("GET /static/a.css", "text/css", "503"), ("GET /a.css", "text/css", "200")]),
+])
+def test_rules_on_the_response(db, rules, stored, not_stored):
+    backend = _cached(db, "web")
+    cache = db.query(CacheConfig).filter_by(backend_id=backend.id).one()
+    for i, (match_type, pattern, action) in enumerate(rules):
+        make_cache_rule(db, cache.id, match_type=match_type, pattern=pattern, action=action, priority=i)
+    db.expire_all()
+    cfg = angie.generate_config(db)
+
+    assert [r for r in stored if not _is_stored(cfg, backend, *r)] == []
+    assert [r for r in not_stored if _is_stored(cfg, backend, *r)] == []
 
 
 @pytest.mark.parametrize("purge_ok, message", [(True, "Cleared 1 cache zone(s)"), (False, "Cache clear failed for: web")])
