@@ -270,6 +270,7 @@
       "sendTestEvent": "Send a test event (verifies end-to-end delivery)",
       "secret": "secret",
       "keepSecret": "leave masked to keep current",
+      "headersNotSecret": "Headers are stored and shown in plain text. For credentials, use auth_strategy instead.",
       "default": "default",
       "vectorRunning": "Vector running",
       "vectorNotRunning": "Vector container not running",

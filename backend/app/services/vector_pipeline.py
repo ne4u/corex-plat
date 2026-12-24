@@ -49,6 +49,18 @@ DEFAULT_INDEX = {
     "mcp": "mcp-events-%Y.%m.%d",
 }
 
+# The parsed event field that reads best as the log message, per source.
+MESSAGE_FIELD = {"corex": "uri", "waf": "msg", "mcp": "method"}
+
+# VictoriaLogs: fields that identify a log stream, per source. Only fields with
+# few distinct values that a client cannot choose belong here (so no host,
+# client_ip or uri): each new combination of values creates a stream.
+VICTORIALOGS_STREAM_FIELDS = {
+    "corex": "corex_source,listener",
+    "waf": "corex_source,module",
+    "mcp": "corex_source,action",
+}
+
 ENC_PREFIX = "enc:"
 
 
@@ -141,13 +153,17 @@ _TOML_SECRET_KEYS = (
     "secret_access_key",
     "session_token",
     "client_secret",
+    "azure_client_secret",
     "password",
     "api_key",
     "license_key",
     "default_token",
     "token",
+    "Authorization",  # request header
 )
-_TOML_SECRET_RE = re.compile(r"(?m)^(\s*(?:" + "|".join(_TOML_SECRET_KEYS) + r')\s*=\s*)"[^"]*"')
+_TOML_SECRET_RE = re.compile(
+    r'(?mi)^(\s*"?(?:' + "|".join(_TOML_SECRET_KEYS) + r')"?\s*=\s*)"(?:[^"\\]|\\.)*"'
+)
 
 
 def redact_vector_text(text: str) -> str:
@@ -873,6 +889,53 @@ def _emit(lines: list[str], key: str, val: Any) -> None:
     lines.append(f"{key} = {_toml_val(val)}")
 
 
+def _tenant_id(v: Any) -> str | None:
+    return None if v is None or v == "" else str(v).strip()
+
+
+def _http_auth_block(block: str, options: dict[str, Any]) -> str | None:
+    """``[sinks.<block>.auth]`` for sinks built on Vector's http sink."""
+    strategy = options.get("auth_strategy", "none")
+    if strategy not in ("basic", "bearer"):
+        return None
+    auth = [f"[sinks.{block}.auth]", f'strategy = "{strategy}"']
+    if strategy == "basic":
+        _emit(auth, "user", options.get("user"))
+        _emit(auth, "password", options.get("password"))
+    else:
+        _emit(auth, "token", options.get("token"))
+    return "\n".join(auth)
+
+
+def _newline_json_blocks(block: str, except_fields: list[str] | None = None) -> list[str]:
+    """One JSON object per line. Vector has no ``ndjson`` codec: it is the
+    ``json`` codec with newline framing."""
+    encoding = [f"[sinks.{block}.encoding]", 'codec = "json"']
+    if except_fields:
+        _emit(encoding, "except_fields", except_fields)
+    return [
+        "\n".join(encoding),
+        f'[sinks.{block}.framing]\nmethod = "newline_delimited"',
+    ]
+
+
+def _without_raw_line(block: str, inputs: list[str], source: str, action: str) -> tuple[str, str]:
+    """A transform between the source and one sink; returns (name, TOML).
+
+    After parsing, ``.message`` still holds the whole raw line, so a sink that
+    bills or stores by size would take every event twice. ``action`` is the VRL
+    that gets rid of it. A line that did not parse has no message field of its
+    own and keeps the raw text.
+    """
+    name = f"{block}_prepare"
+    return name, (
+        f"[transforms.{name}]\n"
+        'type = "remap"\n'
+        f"inputs = {_toml_val(inputs)}\n"
+        f"source = '''\nmsg = to_string(.{MESSAGE_FIELD[source]}) ?? \"\"\nif msg != \"\" {{ {action} }}\n'''\n\n"
+    )
+
+
 def _render_sink_block(
     sink_name: str,
     source: str,
@@ -886,6 +949,11 @@ def _render_sink_block(
     block = f"{sink_name}_{source}"
     lines = [f"[sinks.{block}]", f'type = "{sink_type}"', f"inputs = {_toml_val(inputs)}"]
     sub: list[str] = []  # [sinks.<block>.<sub>] tables emitted after
+    prepare_block = ""  # transform the sink reads from, emitted before it
+    if sink_type in ("datadog_logs", "new_relic"):
+        # Both bill by size and show "message" as the text of the log.
+        prepare, prepare_block = _without_raw_line(block, inputs, source, ".message = msg")
+        lines[-1] = f"inputs = {_toml_val([prepare])}"
 
     if sink_type == "aws_s3":
         _emit(lines, "bucket", options.get("bucket"))
@@ -894,7 +962,7 @@ def _render_sink_block(
         _emit(lines, "key_prefix", str(prefix).replace("{source}", source))
         _emit(lines, "compression", options.get("compression", "gzip"))
         _emit(lines, "endpoint", options.get("endpoint"))
-        sub.append(f"[sinks.{block}.encoding]\n" + 'codec = "ndjson"')
+        sub.extend(_newline_json_blocks(block))
         if options.get("access_key_id") or options.get("secret_access_key"):
             auth = [f"[sinks.{block}.auth]"]
             _emit(auth, "access_key_id", options.get("access_key_id"))
@@ -909,11 +977,13 @@ def _render_sink_block(
         _emit(lines, "stream_name", _opt(options, f"stream_name_{source}", "stream_name"))
         _emit(lines, "timestamp_field", options.get("timestamp_field", "@timestamp"))
         auth_kind = options.get("azure_credential_kind", "client_secret")
-        auth = [f"[sinks.{block}.auth]", f'azure_credential_kind = "{auth_kind}"']
+        # Vector's name for our "client_secret" kind.
+        vector_kind = "client_secret_credential" if auth_kind == "client_secret" else auth_kind
+        auth = [f"[sinks.{block}.auth]", f"azure_credential_kind = {_toml_str(vector_kind)}"]
         if auth_kind == "client_secret":
-            _emit(auth, "tenant_id", options.get("tenant_id"))
-            _emit(auth, "client_id", options.get("client_id"))
-            _emit(auth, "client_secret", options.get("client_secret"))
+            _emit(auth, "azure_tenant_id", options.get("tenant_id"))
+            _emit(auth, "azure_client_id", options.get("client_id"))
+            _emit(auth, "azure_client_secret", options.get("client_secret"))
         sub.append("\n".join(auth))
 
     elif sink_type == "datadog_logs":
@@ -943,14 +1013,16 @@ def _render_sink_block(
         except_fields = ["_doc_id", "_syslog_facility", "_syslog_severity", "_syslog_hostname", "corex_source"]
         _emit(lines, "encoding.except_fields", except_fields)
         strategy = options.get("auth_strategy", "none")
-        if strategy in ("basic", "api_key"):
-            auth = [f"[sinks.{block}.auth]", f'strategy = "{strategy}"']
-            if strategy == "basic":
-                _emit(auth, "user", options.get("user"))
-                _emit(auth, "password", options.get("password"))
-            else:
-                _emit(auth, "api_key", options.get("api_key"))
+        if strategy == "basic":
+            auth = [f"[sinks.{block}.auth]", 'strategy = "basic"']
+            _emit(auth, "user", options.get("user"))
+            _emit(auth, "password", options.get("password"))
             sub.append("\n".join(auth))
+        elif strategy == "api_key" and options.get("api_key"):
+            # Vector has no API key strategy; Elasticsearch reads it from here.
+            sub.append(
+                f"[sinks.{block}.request.headers]\nAuthorization = {_toml_str('ApiKey ' + str(options['api_key']))}"
+            )
 
     elif sink_type == "http":
         _emit(lines, "uri", options.get("uri"))
@@ -959,22 +1031,52 @@ def _render_sink_block(
         vc = _opt_bool(options, "tls_verify_certificate")
         if vc is not None:
             _emit(lines, "tls.verify_certificate", vc)
-        sub.append(f"[sinks.{block}.encoding]\n" + f"codec = {_toml_str(options.get('encoding', 'ndjson'))}")
-        strategy = options.get("auth_strategy", "none")
-        if strategy in ("basic", "bearer"):
-            auth = [f"[sinks.{block}.auth]", f'strategy = "{strategy}"']
-            if strategy == "basic":
-                _emit(auth, "user", options.get("user"))
-                _emit(auth, "password", options.get("password"))
-            else:
-                _emit(auth, "token", options.get("token"))
-            sub.append("\n".join(auth))
+        encoding = _opt(options, "encoding", default="ndjson")
+        if encoding == "ndjson":
+            sub.extend(_newline_json_blocks(block))
+        else:
+            sub.append(f"[sinks.{block}.encoding]\ncodec = {_toml_str(encoding)}")
+        auth_block = _http_auth_block(block, options)
+        if auth_block:
+            sub.append(auth_block)
         headers = options.get("headers")
         if isinstance(headers, dict) and headers:
-            hdr = [f"[sinks.{block}.headers]"]
+            hdr = [f"[sinks.{block}.request.headers]"]
             for hk, hv in headers.items():
                 hdr.append(f"{_toml_str(str(hk))} = {_toml_str(str(hv))}")
             sub.append("\n".join(hdr))
+
+    elif sink_type == "victorialogs":
+        # VictoriaLogs' JSON-lines ingestion API, through Vector's http sink.
+        msg_field = MESSAGE_FIELD[source]
+        prepare, prepare_block = _without_raw_line(block, inputs, source, "del(.message)")
+        streams = _opt(options, "stream_fields", default=VICTORIALOGS_STREAM_FIELDS[source])
+        if isinstance(streams, str):
+            streams = streams.split(",")
+        streams = ",".join(s.strip() for s in streams if str(s).strip())
+        base = str(options.get("endpoint") or "").strip().rstrip("/")
+        query = f"_time_field=@timestamp&_msg_field={msg_field},message&_stream_fields={streams}"
+        lines = [f"[sinks.{block}]", 'type = "http"', f"inputs = {_toml_val([prepare])}"]
+        _emit(lines, "uri", f"{base}/insert/jsonline?{query}")
+        _emit(lines, "method", "post")
+        _emit(lines, "compression", _opt(options, "compression", default="gzip"))
+        _emit(lines, "healthcheck.uri", f"{base}/health")
+        vc = _opt_bool(options, "tls_verify_certificate")
+        if vc is not None:
+            _emit(lines, "tls.verify_certificate", vc)
+        sub.extend(
+            _newline_json_blocks(
+                block, except_fields=["_doc_id", "_syslog_facility", "_syslog_severity", "_syslog_hostname"]
+            )
+        )
+        auth_block = _http_auth_block(block, options)
+        if auth_block:
+            sub.append(auth_block)
+        tenant = [f"[sinks.{block}.request.headers]"]
+        _emit(tenant, "AccountID", _tenant_id(options.get("account_id")))
+        _emit(tenant, "ProjectID", _tenant_id(options.get("project_id")))
+        if len(tenant) > 1:
+            sub.append("\n".join(tenant))
 
     elif sink_type == "new_relic":
         _emit(lines, "account_id", options.get("account_id"))
@@ -1014,7 +1116,7 @@ def _render_sink_block(
     _emit(buf, "when_full", _opt(options, f"buffer_when_full_{source}", "buffer_when_full", default="block"))
     sub.append("\n".join(buf))
 
-    out = "\n".join(lines) + "\n"
+    out = prepare_block + "\n".join(lines) + "\n"
     if sub:
         out += "\n" + "\n".join(sub) + "\n"
     return out

@@ -234,3 +234,101 @@ def test_restart_endpoint(client):
     with patch("app.services.runtime.get_runtime", return_value=rt):
         res = client.post("/api/v1/vector/restart")
     assert res.status_code == 503
+
+
+def test_victorialogs_sink(client):
+    body = {
+        "name": "vl",
+        "type": "victorialogs",
+        "source": "corex",
+        "options": {"endpoint": "http://vl:9428", "auth_strategy": "basic", "user": "u", "password": "p"},
+    }
+    res = client.post("/api/v1/vector/sinks", json=body)
+    assert res.status_code == 200
+    assert res.json()["options"]["password"] == "********"
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {},
+        {"endpoint": "http://vl:9428", "account_id": "team-a"},
+        {"endpoint": "http://vl:9428", "project_id": str(2**32)},
+        {"endpoint": "http://vl:9428", "stream_fields": "listener&debug=1"},
+        {"endpoint": "http://vl:9428", "stream_fields": 5},
+    ],
+)
+def test_victorialogs_sink_rejects_bad_options(client, options):
+    res = client.post("/api/v1/vector/sinks", json={"name": "vl", "type": "victorialogs", "options": options})
+    assert res.status_code == 422
+
+
+@pytest.mark.parametrize(
+    "stype, options, missing",
+    [
+        (
+            "azure_logs_ingestion",
+            {"endpoint": "https://d", "dcr_immutable_id": "d", "stream_name": "s", "tenant_id": "t", "client_id": "c"},
+            "client_secret",
+        ),
+        ("elasticsearch", {"endpoints": ["https://es"], "auth_strategy": "api_key"}, "api_key"),
+    ],
+)
+def test_sink_requires_credentials_of_its_sign_in_method(client, stype, options, missing):
+    body = {"name": "x", "type": stype, "options": options}
+    res = client.post("/api/v1/vector/sinks", json=body)
+    assert res.status_code == 422
+    assert f"options.{missing}" in res.text
+    body["options"] = {**options, missing: "v"}
+    assert client.post("/api/v1/vector/sinks", json=body).status_code == 200
+
+
+AZURE_PAYLOAD = {
+    "name": "az",
+    "type": "azure_logs_ingestion",
+    "options": {
+        "endpoint": "https://d",
+        "dcr_immutable_id": "d",
+        "stream_name": "s",
+        "tenant_id": "tenant-x",
+        "client_id": "c",
+        "client_secret": "********",
+    },
+}
+
+
+def test_mask_without_a_stored_secret_is_rejected(client):
+    """The mask stands for a stored value; on create there is none."""
+    res = client.post("/api/v1/vector/sinks", json=AZURE_PAYLOAD)
+    assert res.status_code == 422
+    assert "options.client_secret" in res.text
+    assert "tenant-x" not in res.text  # the submitted options are not echoed
+
+    # Changing the type of a sink leaves no stored value either.
+    sid = client.post("/api/v1/vector/sinks", json=S3_PAYLOAD).json()["id"]
+    assert client.put(f"/api/v1/vector/sinks/{sid}", json=AZURE_PAYLOAD).status_code == 422
+    assert client.get("/api/v1/vector/sinks").json()[0]["type"] == "aws_s3"
+
+
+def test_mask_keeps_the_stored_secret_on_update(client, db):
+    body = {**AZURE_PAYLOAD, "options": {**AZURE_PAYLOAD["options"], "client_secret": "real"}}
+    sid = client.post("/api/v1/vector/sinks", json=body).json()["id"]
+    assert client.put(f"/api/v1/vector/sinks/{sid}", json=AZURE_PAYLOAD).status_code == 200
+    stored = db.get(VectorSink, sid)
+    db.refresh(stored)
+    assert vp.decrypt_sink_options(stored.type, stored.options)[0]["client_secret"] == "real"
+
+
+@pytest.mark.parametrize("stype", ["azure_logs_ingestion", "elasticsearch"])
+def test_incomplete_stored_sink_can_be_listed_and_repaired(client, db, stype):
+    """Older versions saved these without credentials; one such row must not
+    take down the page where an admin would fix it."""
+    options = {"endpoints": ["https://es"], "auth_strategy": "api_key"} if stype == "elasticsearch" else {}
+    sink = VectorSink(name="old", type=stype, source="corex", options=options, enabled=True)
+    db.add(sink)
+    db.commit()
+    assert [s["name"] for s in client.get("/api/v1/vector/sinks").json()] == ["old"]
+    res = client.get("/api/v1/vector/pipeline")
+    assert res.status_code == 200
+    assert res.json()["sinks"][0]["options"] == options
+    assert client.delete(f"/api/v1/vector/sinks/{sink.id}").status_code == 200

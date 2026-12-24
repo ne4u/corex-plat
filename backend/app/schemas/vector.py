@@ -1,3 +1,4 @@
+import re
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -11,6 +12,7 @@ VALID_SINK_TYPES = (
     "http",
     "new_relic",
     "splunk_hec_logs",
+    "victorialogs",
 )
 
 # Required option fields per sink type. Secret fields are listed separately so
@@ -23,6 +25,7 @@ REQUIRED_OPTIONS: dict[str, list[str]] = {
     "http": ["uri"],
     "new_relic": ["account_id", "license_key"],
     "splunk_hec_logs": ["endpoint", "token"],
+    "victorialogs": ["endpoint"],
 }
 
 SECRET_OPTIONS: dict[str, list[str]] = {
@@ -33,6 +36,7 @@ SECRET_OPTIONS: dict[str, list[str]] = {
     "http": ["password", "token"],
     "new_relic": ["license_key"],
     "splunk_hec_logs": ["token"],
+    "victorialogs": ["password", "token"],
 }
 
 SECRET_MASK = "********"
@@ -75,7 +79,34 @@ class VectorSinkBase(BaseModel):
                 # "********" on update means "keep existing secret" — treat as present.
                 if val is None or (isinstance(val, str) and not val.strip()):
                     raise ValueError(f"options.{key} is required for sink type '{self.type}'")
+            for key in self._credential_options():
+                if not str(self.options.get(key) or "").strip():
+                    raise ValueError(f"options.{key} is required for the chosen sign-in method")
+        if self.type == "victorialogs":
+            # Field names go into the ingestion URL as they are.
+            streams = self.options.get("stream_fields") or []
+            if not isinstance(streams, (str, list)):
+                raise ValueError("options.stream_fields must be a list or a comma-separated string")
+            for name in streams.split(",") if isinstance(streams, str) else streams:
+                if str(name).strip() and not re.fullmatch(r"[A-Za-z0-9_.@-]+", str(name).strip()):
+                    raise ValueError(f"options.stream_fields has an invalid field name: {name}")
+            # VictoriaLogs rejects every write whose tenant is not a uint32,
+            # which would leave the sink retrying forever.
+            for key in ("account_id", "project_id"):
+                val = str(self.options.get(key) or "").strip()
+                if val and not (val.isascii() and val.isdigit() and int(val) < 2**32):
+                    raise ValueError(f"options.{key} must be a whole number from 0 to {2**32 - 1}")
         return self
+
+    def _credential_options(self) -> tuple[str, ...]:
+        """Options the sign-in method needs. Vector refuses its whole config,
+        and so every sink, when an Azure credential is incomplete."""
+        if self.type == "azure_logs_ingestion":
+            if (self.options.get("azure_credential_kind") or "client_secret") == "client_secret":
+                return ("tenant_id", "client_id", "client_secret")
+        if self.type == "elasticsearch" and self.options.get("auth_strategy") == "api_key":
+            return ("api_key",)
+        return ()
 
 
 class VectorSinkCreate(VectorSinkBase):
@@ -85,8 +116,16 @@ class VectorSinkCreate(VectorSinkBase):
 VectorSinkUpdate = VectorSinkBase
 
 
-class VectorSinkResponse(VectorSinkBase):
+class VectorSinkResponse(BaseModel):
+    """A stored sink, as it is. It does not share VectorSinkBase's validation:
+    a row saved before a rule existed must still be readable to be repaired."""
+
     id: int
+    name: str
+    type: str
+    source: str = "corex"
+    options: dict[str, Any] = Field(default_factory=dict)
+    enabled: bool = True
 
     model_config = ConfigDict(from_attributes=True)
 
