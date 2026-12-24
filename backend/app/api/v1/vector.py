@@ -4,6 +4,7 @@ import os
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from ...core.config import get_settings
@@ -13,6 +14,7 @@ from ...schemas.vector import (
     SECRET_OPTIONS,
     VectorPipelineResponse,
     VectorPreviewResponse,
+    VectorSinkBase,
     VectorSinkCreate,
     VectorSinkResponse,
     VectorSinkTestRequest,
@@ -53,6 +55,21 @@ def _resolve_masked_options(sink_type: str, incoming: dict[str, Any], stored: di
             else:
                 out.pop(key, None)
     return out
+
+
+def _options_to_store(body: VectorSinkBase, stored: dict[str, Any]) -> dict[str, Any]:
+    """Resolve masked secrets, then check the result: a mask with no stored
+    value behind it passed the request's own validation but is now gone."""
+    options = _resolve_masked_options(body.type, body.options, stored)
+    try:
+        VectorSinkBase.model_validate({**body.model_dump(), "options": options})
+    except ValidationError as exc:
+        # Leave the input out: it holds the sink's secrets.
+        raise HTTPException(
+            status_code=422,
+            detail=exc.errors(include_url=False, include_context=False, include_input=False),
+        )
+    return vp.encrypt_sink_options(body.type, options)
 
 
 @router.get("/vector/pipeline", response_model=VectorPipelineResponse)
@@ -98,8 +115,7 @@ def create_sink(
     existing = db.query(VectorSink).filter(VectorSink.name == body.name).first()
     if existing:
         raise HTTPException(status_code=409, detail="A sink with this name already exists")
-    options = _resolve_masked_options(body.type, body.options, {})
-    options = vp.encrypt_sink_options(body.type, options)
+    options = _options_to_store(body, {})
     sink = VectorSink(
         name=body.name,
         type=body.type,
@@ -124,11 +140,11 @@ def update_sink(
     sink = db.get(VectorSink, sid)
     if not sink:
         raise HTTPException(status_code=404, detail="Sink not found")
-    options = _resolve_masked_options(body.type, body.options, sink.options or {})
+    options = _options_to_store(body, sink.options or {})
     sink.name = body.name
     sink.type = body.type
     sink.source = body.source
-    sink.options = vp.encrypt_sink_options(body.type, options)
+    sink.options = options
     sink.enabled = body.enabled
     db.commit()
     db.refresh(sink)

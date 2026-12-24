@@ -85,6 +85,8 @@ class VectorSinkBase(BaseModel):
         if self.type == "victorialogs":
             # Field names go into the ingestion URL as they are.
             streams = self.options.get("stream_fields") or []
+            if not isinstance(streams, (str, list)):
+                raise ValueError("options.stream_fields must be a list or a comma-separated string")
             for name in streams.split(",") if isinstance(streams, str) else streams:
                 if str(name).strip() and not re.fullmatch(r"[A-Za-z0-9_.@-]+", str(name).strip()):
                     raise ValueError(f"options.stream_fields has an invalid field name: {name}")

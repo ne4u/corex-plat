@@ -907,11 +907,14 @@ def _http_auth_block(block: str, options: dict[str, Any]) -> str | None:
     return "\n".join(auth)
 
 
-def _newline_json_blocks(block: str) -> list[str]:
+def _newline_json_blocks(block: str, except_fields: list[str] | None = None) -> list[str]:
     """One JSON object per line. Vector has no ``ndjson`` codec: it is the
     ``json`` codec with newline framing."""
+    encoding = [f"[sinks.{block}.encoding]", 'codec = "json"']
+    if except_fields:
+        _emit(encoding, "except_fields", except_fields)
     return [
-        f'[sinks.{block}.encoding]\ncodec = "json"',
+        "\n".join(encoding),
         f'[sinks.{block}.framing]\nmethod = "newline_delimited"',
     ]
 
@@ -1048,9 +1051,10 @@ def _render_sink_block(
         vc = _opt_bool(options, "tls_verify_certificate")
         if vc is not None:
             _emit(lines, "tls.verify_certificate", vc)
-        sub.extend(_newline_json_blocks(block))
-        sub[0] += "\nexcept_fields = " + _toml_val(
-            ["_doc_id", "_syslog_facility", "_syslog_severity", "_syslog_hostname"]
+        sub.extend(
+            _newline_json_blocks(
+                block, except_fields=["_doc_id", "_syslog_facility", "_syslog_severity", "_syslog_hostname"]
+            )
         )
         auth_block = _http_auth_block(block, options)
         if auth_block:

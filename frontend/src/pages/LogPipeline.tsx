@@ -395,7 +395,10 @@ export default function LogPipeline() {
                     <option value="false">false</option>
                   </select>
                 ) : f.kind === 'map' ? (
-                  <textarea className="input font-mono" rows={3} value={headersText} onChange={e => setHeadersText(e.target.value)} placeholder={f.placeholder} />
+                  <>
+                    <textarea className="input font-mono" rows={3} value={headersText} onChange={e => setHeadersText(e.target.value)} placeholder={f.placeholder} />
+                    <p className="mt-1 text-xs text-muted-foreground">{t('pages:logs.pipeline.headersNotSecret', 'Headers are stored and shown in plain text. For credentials, use auth_strategy instead.')}</p>
+                  </>
                 ) : (
                   <input
                     className="input"

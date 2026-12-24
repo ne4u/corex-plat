@@ -255,6 +255,7 @@ def test_victorialogs_sink(client):
         {"endpoint": "http://vl:9428", "account_id": "team-a"},
         {"endpoint": "http://vl:9428", "project_id": str(2**32)},
         {"endpoint": "http://vl:9428", "stream_fields": "listener&debug=1"},
+        {"endpoint": "http://vl:9428", "stream_fields": 5},
     ],
 )
 def test_victorialogs_sink_rejects_bad_options(client, options):
@@ -280,3 +281,39 @@ def test_sink_requires_credentials_of_its_sign_in_method(client, stype, options,
     assert f"options.{missing}" in res.text
     body["options"] = {**options, missing: "v"}
     assert client.post("/api/v1/vector/sinks", json=body).status_code == 200
+
+
+AZURE_PAYLOAD = {
+    "name": "az",
+    "type": "azure_logs_ingestion",
+    "options": {
+        "endpoint": "https://d",
+        "dcr_immutable_id": "d",
+        "stream_name": "s",
+        "tenant_id": "tenant-x",
+        "client_id": "c",
+        "client_secret": "********",
+    },
+}
+
+
+def test_mask_without_a_stored_secret_is_rejected(client):
+    """The mask stands for a stored value; on create there is none."""
+    res = client.post("/api/v1/vector/sinks", json=AZURE_PAYLOAD)
+    assert res.status_code == 422
+    assert "options.client_secret" in res.text
+    assert "tenant-x" not in res.text  # the submitted options are not echoed
+
+    # Changing the type of a sink leaves no stored value either.
+    sid = client.post("/api/v1/vector/sinks", json=S3_PAYLOAD).json()["id"]
+    assert client.put(f"/api/v1/vector/sinks/{sid}", json=AZURE_PAYLOAD).status_code == 422
+    assert client.get("/api/v1/vector/sinks").json()[0]["type"] == "aws_s3"
+
+
+def test_mask_keeps_the_stored_secret_on_update(client, db):
+    body = {**AZURE_PAYLOAD, "options": {**AZURE_PAYLOAD["options"], "client_secret": "real"}}
+    sid = client.post("/api/v1/vector/sinks", json=body).json()["id"]
+    assert client.put(f"/api/v1/vector/sinks/{sid}", json=AZURE_PAYLOAD).status_code == 200
+    stored = db.get(VectorSink, sid)
+    db.refresh(stored)
+    assert vp.decrypt_sink_options(stored.type, stored.options)[0]["client_secret"] == "real"
