@@ -124,9 +124,13 @@ def _waf_profiles(db: Session) -> dict[str, Any]:
                 "algorithm": rate_rule.rate_algorithm or "sliding",
             }
         profiles[name] = profile
+    if profiles:
+        # Listeners without a WAF rule ask for this one, and the agent answers
+        # requests for a profile that it does not have with 500.
+        profiles.setdefault("default", {"directives": "SecRuleEngine Off"})
     return {
         "profiles": profiles,
-        "default_profile": "default" if "default" in profiles else next(iter(profiles), None),
+        "default_profile": "default" if profiles else None,
     }
 
 
