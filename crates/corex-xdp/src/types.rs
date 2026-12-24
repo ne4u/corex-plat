@@ -51,6 +51,12 @@ pub const FLAG_MONITOR: u32 = 1 << 0;
 /// Entry was written by the policy agent and may be pruned by it. Entries
 /// without this bit belong to the sidecar's static baseline.
 pub const FLAG_DYNAMIC: u32 = 1 << 1;
+/// Bits 16-31 name the agent instance that wrote the entry, so that agents
+/// sharing one host's maps (HA compose) do not remove each other's bans. 0 is
+/// an entry from before instances were recorded. The kernel ignores them.
+pub const FLAG_OWNER_SHIFT: u32 = 16;
+/// The flags that decide what happens to a packet.
+pub const FLAGS_POLICY: u32 = (1 << FLAG_OWNER_SHIFT) - 1;
 
 // --- ban reasons (informational, stored in the value) ----------------------
 
@@ -145,8 +151,32 @@ impl Val {
         self.flags & FLAG_DYNAMIC != 0
     }
 
+    /// Agent instance that wrote the entry (0 = not recorded).
+    pub fn owner(&self) -> u16 {
+        (self.flags >> FLAG_OWNER_SHIFT) as u16
+    }
+
     pub fn is_expired(&self, now_ns: u64) -> bool {
         self.expires_ns != 0 && now_ns >= self.expires_ns
+    }
+}
+
+/// The address a source ban is stored under. An IPv4-mapped address is the
+/// IPv4 one the packet carries. One IPv6 host owns a whole /64 and could
+/// otherwise leave a ban, or fill the map, by changing its address: the ban
+/// covers the /64, stored with the host bits zero. Not so for NAT64 addresses,
+/// where one /64 stands for all of IPv4. Only the well-known prefixes are
+/// recognized; the README says what to do about a network's own one.
+pub fn ban_addr(ip: IpAddr) -> IpAddr {
+    match ip.to_canonical() {
+        IpAddr::V6(a) => {
+            let s = a.segments();
+            if s[0] == 0x64 && s[1] == 0xff9b {
+                return IpAddr::V6(a);
+            }
+            IpAddr::V6([s[0], s[1], s[2], s[3], 0, 0, 0, 0].into())
+        }
+        v4 => v4,
     }
 }
 
@@ -347,6 +377,27 @@ mod tests {
         let net6: ipnet::IpNet = "2001:db8::/32".parse().unwrap();
         assert_eq!(lpm_key(net6).len(), LAYOUT_LPM_V6);
         assert_eq!(net_from_lpm_key(&lpm_key(net6)), Some(net6));
+    }
+
+    #[test]
+    fn bans_cover_the_ipv6_64_but_not_nat64() {
+        let ban = |s: &str| ban_addr(s.parse().unwrap()).to_string();
+        assert_eq!(ban("2001:db8:1:2:3:4:5:6"), "2001:db8:1:2::");
+        assert_eq!(ban("2001:db8:1:2::"), "2001:db8:1:2::");
+        assert_eq!(ban("203.0.113.9"), "203.0.113.9");
+        assert_eq!(ban("::ffff:203.0.113.9"), "203.0.113.9");
+        assert_eq!(ban("64:ff9b::cb00:7109"), "64:ff9b::cb00:7109");
+    }
+
+    #[test]
+    fn owner_is_kept_apart_from_the_policy_flags() {
+        let v = Val {
+            flags: FLAG_DYNAMIC | (7 << FLAG_OWNER_SHIFT),
+            ..Default::default()
+        };
+        assert_eq!((v.owner(), v.flags & FLAGS_POLICY), (7, FLAG_DYNAMIC));
+        assert!(v.is_dynamic());
+        assert_eq!(Val::default().owner(), 0);
     }
 
     #[test]

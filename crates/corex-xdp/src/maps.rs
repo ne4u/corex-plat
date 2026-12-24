@@ -27,7 +27,27 @@ pub trait RawMap: Send {
         Ok(self.lookup(key)?.map(|v| vec![v]))
     }
     fn keys(&mut self) -> io::Result<Vec<Vec<u8>>>;
+    /// Every key with its value.
+    fn entries(&mut self) -> io::Result<Vec<(Vec<u8>, Vec<u8>)>> {
+        entries_by_key(self)
+    }
+    /// How many entries there are.
+    fn count(&mut self) -> io::Result<usize> {
+        Ok(self.keys()?.len())
+    }
     fn max_entries(&self) -> u32;
+}
+
+/// [`RawMap::entries`] with a lookup for each key. One that is deleted in the
+/// meantime is left out.
+pub(crate) fn entries_by_key<M: RawMap + ?Sized>(m: &mut M) -> io::Result<Vec<(Vec<u8>, Vec<u8>)>> {
+    let mut out = Vec::new();
+    for k in m.keys()? {
+        if let Some(v) = m.lookup(&k)? {
+            out.push((k, v));
+        }
+    }
+    Ok(out)
 }
 
 /// Where maps come from.
@@ -82,6 +102,10 @@ pub struct XdpMaps {
     /// for longer than the operator allows.
     max_ttl: Duration,
     reopened: bool,
+    /// Instance recorded in the entries written here (see [`FLAG_OWNER_SHIFT`]).
+    owner: u16,
+    /// Entries per map: as last read, plus what the sync functions changed.
+    counts: HashMap<&'static str, u32>,
 }
 
 impl XdpMaps {
@@ -91,7 +115,53 @@ impl XdpMaps {
             open: HashMap::new(),
             max_ttl,
             reopened: false,
+            owner: 0,
+            counts: HashMap::new(),
         }
+    }
+
+    /// Write entries as agent instance `owner`, and leave alone what another
+    /// instance wrote.
+    pub fn with_owner(mut self, owner: u16) -> Self {
+        self.owner = owner;
+        self
+    }
+
+    fn dynamic(&self, flags: u32) -> u32 {
+        flags & FLAGS_POLICY | FLAG_DYNAMIC | u32::from(self.owner) << FLAG_OWNER_SHIFT
+    }
+
+    /// Another agent instance wrote it, and may still want it.
+    fn is_foreign(&self, v: &Val) -> bool {
+        v.is_dynamic() && v.owner() != 0 && v.owner() != self.owner
+    }
+
+    /// The entry holds what is wanted, up to `new_exp`. Of two instances that
+    /// want the same entry for different times the longer one wins; otherwise
+    /// they would rewrite it in turn.
+    fn is_current(&self, cur: &Val, flags: u32, new_exp: u64) -> bool {
+        let longer = cur.expires_ns.saturating_add(EXPIRY_SLACK_NS) >= new_exp;
+        cur.flags & FLAGS_POLICY == flags & FLAGS_POLICY
+            && if self.is_foreign(cur) {
+                longer
+            } else {
+                cur.expires_ns.abs_diff(new_exp) <= EXPIRY_SLACK_NS
+            }
+    }
+
+    /// Another agent instance holds the entry for at least as long. Writing it
+    /// would take it over, and then end it when only this one is done with it.
+    fn is_held(
+        &mut self,
+        map: &'static str,
+        key: &[u8],
+        flags: u32,
+        new_exp: u64,
+    ) -> io::Result<bool> {
+        let cur = self.map(map)?.lookup(key)?;
+        Ok(cur
+            .and_then(|v| Val::from_bytes(&v))
+            .is_some_and(|cur| self.is_foreign(&cur) && self.is_current(&cur, flags, new_exp)))
     }
 
     pub fn set_max_ttl(&mut self, max_ttl: Duration) {
@@ -136,6 +206,20 @@ impl XdpMaps {
         Ok(&mut self.open.get_mut(name).expect("inserted above").1)
     }
 
+    /// Read a whole data map.
+    fn entries(&mut self, name: &'static str) -> io::Result<Vec<(Vec<u8>, Vec<u8>)>> {
+        self.counts.remove(name);
+        let all = self.map(name)?.entries()?;
+        self.counts.insert(name, all.len() as u32);
+        Ok(all)
+    }
+
+    fn count(&mut self, name: &'static str, change: i32) {
+        if let Some(n) = self.counts.get_mut(name) {
+            *n = n.saturating_add_signed(change);
+        }
+    }
+
     /// Cheap liveness probe: are the maps there (sidecar loaded)?
     pub fn available(&mut self) -> bool {
         self.map(MAP_BAN_V4).is_ok() && self.map(MAP_CONFIG).is_ok()
@@ -161,29 +245,45 @@ impl XdpMaps {
         }
     }
 
+    /// Ban a source address, for IPv6 with its /64 (see [`ban_addr`]). A longer
+    /// ban by another agent instance stays as it is.
     pub fn ban_ip(&mut self, ip: IpAddr, ttl: Duration, reason: u32) -> io::Result<()> {
+        let ip = ban_addr(ip);
         let val = Val {
             expires_ns: self.expiry(ttl),
-            flags: FLAG_DYNAMIC,
+            flags: self.dynamic(0),
             reason,
         };
-        self.map(Self::ban_map(ip))?
-            .update(&ip_key(ip), &val.to_bytes())
+        let (map, key) = (Self::ban_map(ip), ip_key(ip));
+        if self.is_held(map, &key, val.flags, val.expires_ns)? {
+            return Ok(());
+        }
+        self.map(map)?.update(&key, &val.to_bytes())
     }
 
+    /// Lift a source ban, unless it is a baseline entry or another agent
+    /// instance wrote it.
     pub fn unban_ip(&mut self, ip: IpAddr) -> io::Result<bool> {
-        self.map(Self::ban_map(ip))?.delete(&ip_key(ip))
+        let ip = ban_addr(ip);
+        let cur = self.map(Self::ban_map(ip))?.lookup(&ip_key(ip))?;
+        match cur.and_then(|v| Val::from_bytes(&v)) {
+            Some(v) if v.is_dynamic() && !self.is_foreign(&v) => self.del_ban(ip),
+            _ => Ok(false),
+        }
+    }
+
+    /// Delete the entry stored under exactly `key`. An entry from before bans
+    /// covered the /64 is under the full address.
+    fn del_ban(&mut self, key: IpAddr) -> io::Result<bool> {
+        self.map(Self::ban_map(key))?.delete(&ip_key(key))
     }
 
     pub fn list_ip_bans(&mut self) -> io::Result<Vec<(IpAddr, Val)>> {
         let mut out = Vec::new();
         for name in [MAP_BAN_V4, MAP_BAN_V6] {
-            let m = self.map(name)?;
-            for k in m.keys()? {
-                if let (Some(ip), Ok(Some(v))) = (ip_from_key(&k), m.lookup(&k)) {
-                    if let Some(val) = Val::from_bytes(&v) {
-                        out.push((ip, val));
-                    }
+            for (k, v) in self.entries(name)? {
+                if let (Some(ip), Some(val)) = (ip_from_key(&k), Val::from_bytes(&v)) {
+                    out.push((ip, val));
                 }
             }
         }
@@ -193,14 +293,16 @@ impl XdpMaps {
     // --- JA4T bans --------------------------------------------------------
 
     pub fn ban_ja4t(&mut self, key: &Ja4tKey, ttl: Duration, monitor: bool) -> io::Result<()> {
-        let flags = FLAG_DYNAMIC | if monitor { FLAG_MONITOR } else { 0 };
         let val = Val {
             expires_ns: self.expiry(ttl),
-            flags,
+            flags: self.dynamic(if monitor { FLAG_MONITOR } else { 0 }),
             reason: REASON_JA4T,
         };
-        self.map(MAP_JA4T_BAN)?
-            .update(&key.to_bytes(), &val.to_bytes())
+        let key = key.to_bytes();
+        if self.is_held(MAP_JA4T_BAN, &key, val.flags, val.expires_ns)? {
+            return Ok(());
+        }
+        self.map(MAP_JA4T_BAN)?.update(&key, &val.to_bytes())
     }
 
     pub fn unban_ja4t(&mut self, key: &Ja4tKey) -> io::Result<bool> {
@@ -208,13 +310,10 @@ impl XdpMaps {
     }
 
     pub fn list_ja4t_bans(&mut self) -> io::Result<Vec<(Ja4tKey, Val)>> {
-        let m = self.map(MAP_JA4T_BAN)?;
         let mut out = Vec::new();
-        for k in m.keys()? {
-            if let (Some(key), Ok(Some(v))) = (Ja4tKey::from_bytes(&k), m.lookup(&k)) {
-                if let Some(val) = Val::from_bytes(&v) {
-                    out.push((key, val));
-                }
+        for (k, v) in self.entries(MAP_JA4T_BAN)? {
+            if let (Some(key), Some(val)) = (Ja4tKey::from_bytes(&k), Val::from_bytes(&v)) {
+                out.push((key, val));
             }
         }
         Ok(out)
@@ -257,12 +356,9 @@ impl XdpMaps {
     pub fn list_nets(&mut self, set: NetSet) -> io::Result<Vec<(IpNet, Val)>> {
         let mut out = Vec::new();
         for v4 in [true, false] {
-            let m = self.map(Self::net_map(set, v4))?;
-            for k in m.keys()? {
-                if let (Some(net), Ok(Some(v))) = (net_from_lpm_key(&k), m.lookup(&k)) {
-                    if let Some(val) = Val::from_bytes(&v) {
-                        out.push((net, val));
-                    }
+            for (k, v) in self.entries(Self::net_map(set, v4))? {
+                if let (Some(net), Some(val)) = (net_from_lpm_key(&k), Val::from_bytes(&v)) {
+                    out.push((net, val));
                 }
             }
         }
@@ -273,21 +369,25 @@ impl XdpMaps {
 
     /// Make the dynamic IP bans equal `desired` (address, remaining TTL):
     /// add missing, extend/shorten drifted, remove dynamic entries no longer
-    /// wanted. Sidecar baseline entries (no `FLAG_DYNAMIC`) are never touched.
+    /// wanted. Sidecar baseline entries (no `FLAG_DYNAMIC`) are never touched,
+    /// and those of another agent instance are only ever extended.
     pub fn sync_ip_bans(&mut self, desired: &[(IpAddr, Duration)]) -> io::Result<SyncReport> {
         let mut rep = SyncReport::default();
         let existing: HashMap<IpAddr, Val> = self.list_ip_bans()?.into_iter().collect();
-        let want: HashMap<IpAddr, Duration> = desired.iter().copied().collect();
+        let mut want: HashMap<IpAddr, Duration> = HashMap::new();
+        for (ip, ttl) in desired {
+            let e = want.entry(ban_addr(*ip)).or_default();
+            *e = (*e).max(*ttl);
+        }
+        let flags = self.dynamic(0);
         for (ip, ttl) in &want {
             let new_exp = self.expiry(*ttl);
             match existing.get(ip) {
-                Some(cur)
-                    if cur.is_dynamic() && cur.expires_ns.abs_diff(new_exp) <= EXPIRY_SLACK_NS => {}
-                Some(cur) if !cur.is_dynamic() => {}
+                Some(cur) if !cur.is_dynamic() || self.is_current(cur, flags, new_exp) => {}
                 other => {
                     let val = Val {
                         expires_ns: new_exp,
-                        flags: FLAG_DYNAMIC,
+                        flags,
                         reason: REASON_BAN,
                     };
                     match self
@@ -295,16 +395,22 @@ impl XdpMaps {
                         .and_then(|m| m.update(&ip_key(*ip), &val.to_bytes()))
                     {
                         Ok(()) if other.is_some() => rep.updated += 1,
-                        Ok(()) => rep.added += 1,
+                        Ok(()) => {
+                            rep.added += 1;
+                            self.count(Self::ban_map(*ip), 1);
+                        }
                         Err(e) => rep.fail(&e),
                     }
                 }
             }
         }
         for (ip, cur) in &existing {
-            if cur.is_dynamic() && !want.contains_key(ip) {
-                match self.unban_ip(*ip) {
-                    Ok(true) => rep.removed += 1,
+            if cur.is_dynamic() && !self.is_foreign(cur) && !want.contains_key(ip) {
+                match self.del_ban(*ip) {
+                    Ok(true) => {
+                        rep.removed += 1;
+                        self.count(Self::ban_map(*ip), -1);
+                    }
                     Ok(false) => {}
                     Err(e) => rep.fail(&e),
                 }
@@ -322,23 +428,27 @@ impl XdpMaps {
         let mut want: HashSet<Ja4tKey> = HashSet::new();
         for (key, ttl, monitor) in desired {
             want.insert(*key);
-            let flags = FLAG_DYNAMIC | if *monitor { FLAG_MONITOR } else { 0 };
+            let flags = self.dynamic(if *monitor { FLAG_MONITOR } else { 0 });
             let new_exp = self.expiry(*ttl);
             match existing.get(key) {
-                Some(cur)
-                    if cur.flags == flags
-                        && cur.expires_ns.abs_diff(new_exp) <= EXPIRY_SLACK_NS => {}
+                Some(cur) if self.is_current(cur, flags, new_exp) => {}
                 other => match self.ban_ja4t(key, *ttl, *monitor) {
                     Ok(()) if other.is_some() => rep.updated += 1,
-                    Ok(()) => rep.added += 1,
+                    Ok(()) => {
+                        rep.added += 1;
+                        self.count(MAP_JA4T_BAN, 1);
+                    }
                     Err(e) => rep.fail(&e),
                 },
             }
         }
         for (key, cur) in &existing {
-            if cur.is_dynamic() && !want.contains(key) {
+            if cur.is_dynamic() && !self.is_foreign(cur) && !want.contains(key) {
                 match self.unban_ja4t(key) {
-                    Ok(true) => rep.removed += 1,
+                    Ok(true) => {
+                        rep.removed += 1;
+                        self.count(MAP_JA4T_BAN, -1);
+                    }
                     Ok(false) => {}
                     Err(e) => rep.fail(&e),
                 }
@@ -347,34 +457,47 @@ impl XdpMaps {
         Ok(rep)
     }
 
-    /// Make the dynamic entries of a CIDR set equal `desired` (permanent,
-    /// refreshed from feeds, so no kernel expiry).
+    /// Make the dynamic entries of a CIDR set equal `desired`. Each holds for
+    /// `lease` and is renewed once a quarter of it has passed, so the entries
+    /// lapse when nobody runs this any more.
     pub fn sync_nets(
         &mut self,
         set: NetSet,
         desired: &[IpNet],
         flags: u32,
         reason: u32,
+        lease: Duration,
     ) -> io::Result<SyncReport> {
         let mut rep = SyncReport::default();
         let existing: HashMap<IpNet, Val> = self.list_nets(set)?.into_iter().collect();
         let want: HashSet<IpNet> = desired.iter().map(|n| n.trunc()).collect();
-        let flags = flags | FLAG_DYNAMIC;
+        let flags = self.dynamic(flags);
+        let renew_before = self.expiry(self.clamp(lease) * 3 / 4);
+        let longest = self.expiry(lease).saturating_add(EXPIRY_SLACK_NS);
         for net in &want {
             match existing.get(net) {
-                Some(cur) if cur.flags == flags && cur.reason == reason => {}
                 Some(cur) if !cur.is_dynamic() => {}
-                other => match self.put_net(set, *net, None, flags, reason) {
+                Some(cur)
+                    if cur.flags & FLAGS_POLICY == flags & FLAGS_POLICY
+                        && cur.reason == reason
+                        && (renew_before..=longest).contains(&cur.expires_ns) => {}
+                other => match self.put_net(set, *net, Some(lease), flags, reason) {
                     Ok(()) if other.is_some() => rep.updated += 1,
-                    Ok(()) => rep.added += 1,
+                    Ok(()) => {
+                        rep.added += 1;
+                        self.count(Self::net_map(set, matches!(net, IpNet::V4(_))), 1);
+                    }
                     Err(e) => rep.fail(&e),
                 },
             }
         }
         for (net, cur) in &existing {
-            if cur.is_dynamic() && !want.contains(net) {
+            if cur.is_dynamic() && !self.is_foreign(cur) && !want.contains(net) {
                 match self.del_net(set, *net) {
-                    Ok(true) => rep.removed += 1,
+                    Ok(true) => {
+                        rep.removed += 1;
+                        self.count(Self::net_map(set, matches!(net, IpNet::V4(_))), -1);
+                    }
                     Ok(false) => {}
                     Err(e) => rep.fail(&e),
                 }
@@ -383,12 +506,26 @@ impl XdpMaps {
         Ok(rep)
     }
 
-    /// Delete every dynamic entry (ban, ja4t, cidr). Baseline allow/deny
-    /// entries written by the sidecar are kept. Returns the number removed.
+    /// Whether the maps hold an entry this instance wrote, or one from before
+    /// instances were recorded.
+    pub fn has_own_entries(&mut self) -> io::Result<bool> {
+        let vals = self
+            .list_ip_bans()?
+            .into_iter()
+            .map(|(_, v)| v)
+            .chain(self.list_ja4t_bans()?.into_iter().map(|(_, v)| v))
+            .chain(self.list_nets(NetSet::Cidr)?.into_iter().map(|(_, v)| v))
+            .collect::<Vec<_>>();
+        Ok(vals.iter().any(|v| v.is_dynamic() && !self.is_foreign(v)))
+    }
+
+    /// Delete every dynamic entry (ban, ja4t, cidr), whichever instance wrote
+    /// it. Baseline allow/deny entries written by the sidecar are kept.
+    /// Returns the number removed.
     pub fn clear_dynamic(&mut self) -> io::Result<usize> {
         let mut n = 0;
         for (ip, v) in self.list_ip_bans()? {
-            if v.is_dynamic() && self.unban_ip(ip)? {
+            if v.is_dynamic() && self.del_ban(ip)? {
                 n += 1;
             }
         }
@@ -411,7 +548,7 @@ impl XdpMaps {
         let now = self.now_ns();
         let mut n = 0;
         for (ip, v) in self.list_ip_bans()? {
-            if v.is_expired(now) && self.unban_ip(ip)? {
+            if v.is_expired(now) && self.del_ban(ip)? {
                 n += 1;
             }
         }
@@ -505,6 +642,15 @@ impl XdpMaps {
 
     /// `(entries, capacity)` per data map, for the status card.
     pub fn occupancy(&mut self) -> io::Result<Vec<(&'static str, u32, u32)>> {
+        self.counts.clear();
+        self.occupancy_after_sync()
+    }
+
+    /// The same right after a reconcile, which has read the maps already. Only
+    /// the allowlist, which it does not touch, is read here.
+    pub fn occupancy_after_sync(&mut self) -> io::Result<Vec<(&'static str, u32, u32)>> {
+        self.counts.remove(MAP_ALLOW_V4);
+        self.counts.remove(MAP_ALLOW_V6);
         let mut out = Vec::new();
         for name in [
             MAP_BAN_V4,
@@ -515,9 +661,11 @@ impl XdpMaps {
             MAP_ALLOW_V6,
             MAP_JA4T_BAN,
         ] {
-            let m = self.map(name)?;
-            let used = m.keys()?.len() as u32;
-            out.push((name, used, m.max_entries()));
+            let used = match self.counts.get(name) {
+                Some(n) => *n,
+                None => self.map(name)?.count()? as u32,
+            };
+            out.push((name, used, self.map(name)?.max_entries()));
         }
         Ok(out)
     }

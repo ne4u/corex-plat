@@ -28,6 +28,11 @@ services:
       - NET_ADMIN
       - PERFMON
       - SYS_RESOURCE
+    cap_drop:
+      - ALL
+    # `docker stack deploy` ignores `security_opt`. To get no-new-privileges as
+    # in docker-compose.yml, set "no-new-privileges": true in the node's
+    # /etc/docker/daemon.json.
     volumes:
       - /sys/fs/bpf:/sys/fs/bpf
       - ${DATA_DIR:-./data}/xdp:/run/xdp-guard
@@ -35,8 +40,16 @@ services:
       - XDP_GUARD_STATUS_FILE=/run/xdp-guard/status.json
       - XDP_GUARD_IFACES=${XDP_GUARD_IFACES:-}
       - XDP_GUARD_MODE=${XDP_GUARD_MODE:-monitor}
+      - XDP_GUARD_CIDR_MODE=${XDP_GUARD_CIDR_MODE:-}
+      - XDP_GUARD_JA4T_MODE=${XDP_GUARD_JA4T_MODE:-}
       - XDP_GUARD_PORTS=${XDP_GUARD_PORTS:-80,443}
       - XDP_GUARD_ALLOW_CIDRS=${XDP_GUARD_ALLOW_CIDRS:-}
+      - XDP_GUARD_ALLOW_PRIVATE=${XDP_GUARD_ALLOW_PRIVATE:-}
+      - XDP_GUARD_ATTACH=${XDP_GUARD_ATTACH:-}
+      - XDP_GUARD_SAMPLE_RATE=${XDP_GUARD_SAMPLE_RATE:-}
+      - XDP_GUARD_MAX_BANS=${XDP_GUARD_MAX_BANS:-}
+      - XDP_GUARD_MAX_CIDRS=${XDP_GUARD_MAX_CIDRS:-}
+      - XDP_GUARD_MAX_JA4T=${XDP_GUARD_MAX_JA4T:-}
       - XDP_GUARD_LISTEN=127.0.0.1:${XDP_GUARD_PORT:-9120}
     deploy:
       mode: global
@@ -56,10 +69,16 @@ services:
       - ${POLICY_AGENT_XDP_CAP:-CHOWN}
     volumes:
       - ${DATA_DIR:-./data}/angie:/app/data
-      - ${XDP_BPFFS_HOST_DIR:-/sys/fs/bpf}:/sys/fs/bpf
+      # The whole bpffs, unlike in docker-compose.yml: Swarm does not create a
+      # missing directory, and corex-xdp is gone after a reboot until xdp-guard
+      # has started, so the agent would not come up. If something else creates
+      # it at boot, set XDP_BPFFS_HOST_DIR=/sys/fs/bpf/corex-xdp.
+      - ${XDP_BPFFS_HOST_DIR:-/sys/fs/bpf}:/run/xdp-maps:ro
       - ${DATA_DIR:-./data}/xdp:/run/xdp-guard:ro
     environment:
-      - POLICY_AGENT_XDP_PIN_DIR=/sys/fs/bpf/corex-xdp
+      - POLICY_AGENT_XDP_PIN_DIR=/run/xdp-maps
+      # Replicas on one node share its maps: each removes only its own entries.
+      - POLICY_AGENT_XDP_INSTANCE={{.Task.Slot}}
       - POLICY_AGENT_XDP_STATUS_FILE=/run/xdp-guard/status.json
 
 networks:

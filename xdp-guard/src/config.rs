@@ -245,6 +245,12 @@ impl Config {
     }
 }
 
+/// File name of an interface's pinned link. bpffs takes no `.` in a name, which
+/// VLAN interfaces (`eth0.100`) have; no interface name contains a `:`.
+pub fn link_pin_name(iface: &str) -> String {
+    iface.replace('.', ":")
+}
+
 /// Pick the default-route interface from `/proc/net/route` contents: the
 /// default entry (destination 0, gateway flag) with the lowest metric.
 pub fn default_iface(route_table: &str) -> Option<String> {
@@ -379,6 +385,14 @@ mod tests {
         ] {
             assert!(Config::from_map(&env(&[(k, v)])).is_err(), "{k}={v}");
         }
+    }
+
+    #[test]
+    fn link_pins_have_no_dot() {
+        assert_eq!(link_pin_name("eth0"), "eth0");
+        assert_eq!(link_pin_name("eth0.100"), "eth0:100");
+        // The two never meet: a name with a `:` is refused.
+        assert!(Config::from_map(&env(&[("XDP_GUARD_IFACES", "eth0:100")])).is_err());
     }
 
     #[test]

@@ -966,6 +966,8 @@ async fn run_wire(a: &Args) -> anyhow::Result<()> {
 
 #[tokio::main(flavor = "multi_thread")]
 async fn main() -> anyhow::Result<()> {
+    // The agent built here must not change the kernel maps of a live one.
+    std::env::set_var("POLICY_AGENT_XDP_PIN_DIR", "off");
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()

@@ -10,6 +10,8 @@ mod baseline;
 mod config;
 #[cfg(any(test, target_os = "linux"))]
 mod http;
+#[cfg(any(test, target_os = "linux"))]
+mod netlink;
 #[cfg(target_os = "linux")]
 mod runtime;
 #[cfg(any(test, target_os = "linux"))]
@@ -33,9 +35,10 @@ fn main() {
                 println!("ok");
                 Ok(())
             }
+            Some("healthcheck") => http::check_health(cfg.listen).map_err(Into::into),
             None | Some("run") => runtime::run(cfg),
             Some(other) => Err(format!(
-                "unknown command {other:?} (expected run | detach [--purge] | check-config)"
+                "unknown command {other:?} (expected run | detach [--purge] | check-config | healthcheck)"
             )
             .into()),
         };

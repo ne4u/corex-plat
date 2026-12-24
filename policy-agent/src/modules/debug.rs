@@ -271,14 +271,19 @@ async fn route(
             let edge = a.bans.active_edge_ips();
             // Everything the XDP guard holds for source addresses, so the
             // Zones viewer can mark mirrored rows (and show edge-only ones).
-            let xdp_ips: Vec<String> = edge
+            // It holds an IPv6 address as its /64.
+            let banned: std::collections::HashSet<_> =
+                ips.iter().map(|(ip, _)| corex_xdp::ban_addr(*ip)).collect();
+            let xdp_ips: std::collections::BTreeSet<String> = edge
                 .iter()
-                .filter(|(ip, _)| a.xdp.is_mirrored_ip(ip))
-                .map(|(ip, _)| ip.to_string())
+                .map(|(ip, _)| ip)
+                .chain(ips.iter().map(|(ip, _)| ip))
+                .filter(|ip| a.xdp.is_mirrored_ip(ip))
+                .map(|ip| ip.to_string())
                 .collect();
             let edge_only: Vec<Value> = edge
                 .iter()
-                .filter(|(ip, _)| !ips.iter().any(|(i, _)| i == ip))
+                .filter(|(ip, _)| !banned.contains(ip))
                 .map(|(ip, t)| json!([ip.to_string(), t.as_secs()]))
                 .collect();
             (

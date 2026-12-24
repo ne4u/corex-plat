@@ -16,6 +16,7 @@
 /* xg_val.flags */
 #define XG_FLAG_MONITOR (1u << 0) /* count would-drop, pass the packet */
 #define XG_FLAG_DYNAMIC (1u << 1) /* written by the policy agent */
+/* Bits 16-31 name the agent instance that wrote the entry. Not read here. */
 
 /* xg_config modes (per match class) */
 #define XG_MODE_OFF     0

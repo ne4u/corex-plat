@@ -5,6 +5,7 @@
 //! `CAP_BPF` beyond what opening a pinned map requires. The sidecar uses the
 //! same layer for reading stats and for `BPF_PROG_TEST_RUN`.
 
+use std::collections::{HashMap, HashSet};
 use std::ffi::CString;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -12,7 +13,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use crate::maps::{MapSource, RawMap};
+use crate::maps::{entries_by_key, MapSource, RawMap};
 
 const BPF_MAP_LOOKUP_ELEM: libc::c_long = 1;
 const BPF_MAP_UPDATE_ELEM: libc::c_long = 2;
@@ -21,6 +22,8 @@ const BPF_MAP_GET_NEXT_KEY: libc::c_long = 4;
 const BPF_PROG_TEST_RUN: libc::c_long = 10;
 const BPF_OBJ_GET: libc::c_long = 7;
 const BPF_OBJ_GET_INFO_BY_FD: libc::c_long = 15;
+const BPF_MAP_LOOKUP_BATCH: libc::c_long = 24;
+const BPF_LINK_DETACH: libc::c_long = 34;
 
 const BPF_MAP_TYPE_PERCPU_HASH: u32 = 5;
 const BPF_MAP_TYPE_PERCPU_ARRAY: u32 = 6;
@@ -45,6 +48,9 @@ fn sys_bpf(cmd: libc::c_long, attr: &mut [u8; ATTR_LEN]) -> io::Result<i64> {
 
 const ATTR_LEN: usize = 128;
 
+/// Entries read with one `BPF_MAP_LOOKUP_BATCH`.
+const BATCH: usize = 4096;
+
 fn put_u32(a: &mut [u8; ATTR_LEN], off: usize, v: u32) {
     a[off..off + 4].copy_from_slice(&v.to_ne_bytes());
 }
@@ -66,6 +72,14 @@ pub fn obj_get(path: &Path) -> io::Result<OwnedFd> {
     let fd = sys_bpf(BPF_OBJ_GET, &mut a)?;
     // SAFETY: the kernel returned a fresh fd that we now own.
     Ok(unsafe { OwnedFd::from_raw_fd(fd as RawFd) })
+}
+
+/// Detach what a link attaches, at once. Closing or unpinning it does so too,
+/// but some time later, and only if nobody else holds the link.
+pub fn link_detach(link: &OwnedFd) -> io::Result<()> {
+    let mut a = [0u8; ATTR_LEN];
+    put_u32(&mut a, 0, link.as_raw_fd() as u32);
+    sys_bpf(BPF_LINK_DETACH, &mut a).map(|_| ())
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -142,6 +156,47 @@ impl FdMap {
         }
     }
 
+    /// Read the whole map with a syscall per [`BATCH`] entries. Kernels before
+    /// 5.6, and later ones for some map types, do not have this.
+    fn entries_batched(&self) -> io::Result<Vec<(Vec<u8>, Vec<u8>)>> {
+        if self.percpu() {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        let ks = self.info.key_size as usize;
+        let vs = self.info.value_size as usize;
+        let (mut keys, mut vals) = (vec![0u8; ks * BATCH], vec![0u8; vs * BATCH]);
+        // The kernel's place in the map: a u32 or a key, depending on the type.
+        let (mut at, mut next) = (vec![0u8; ks.max(4)], vec![0u8; ks.max(4)]);
+        let mut out: HashMap<Vec<u8>, Vec<u8>> = HashMap::new();
+        let mut first = true;
+        // Bounded and without duplicates for the same reason as `keys`.
+        let rounds = (self.info.max_entries as usize * 2).div_ceil(BATCH) + 1;
+        for _ in 0..rounds {
+            let mut a = [0u8; ATTR_LEN];
+            put_u64(&mut a, 0, if first { 0 } else { at.as_ptr() as u64 });
+            put_u64(&mut a, 8, next.as_mut_ptr() as u64);
+            put_u64(&mut a, 16, keys.as_mut_ptr() as u64);
+            put_u64(&mut a, 24, vals.as_mut_ptr() as u64);
+            put_u32(&mut a, 32, BATCH as u32);
+            put_u32(&mut a, 36, self.fd.as_raw_fd() as u32);
+            let last = match sys_bpf(BPF_MAP_LOOKUP_BATCH, &mut a) {
+                Ok(_) => false,
+                Err(e) if e.raw_os_error() == Some(libc::ENOENT) => true,
+                Err(e) => return Err(e),
+            };
+            let n = (get_u32(&a, 32) as usize).min(BATCH);
+            for (k, v) in keys.chunks_exact(ks).zip(vals.chunks_exact(vs)).take(n) {
+                out.insert(k.to_vec(), v.to_vec());
+            }
+            if last {
+                return Ok(out.into_iter().collect());
+            }
+            first = false;
+            std::mem::swap(&mut at, &mut next);
+        }
+        Err(io::Error::other("the map keeps changing"))
+    }
+
     fn elem_attr(&self, key: &[u8], val: *const u8, flags: u64) -> [u8; ATTR_LEN] {
         let mut a = [0u8; ATTR_LEN];
         put_u32(&mut a, 0, self.fd.as_raw_fd() as u32);
@@ -208,7 +263,7 @@ impl RawMap for FdMap {
 
     fn keys(&mut self) -> io::Result<Vec<Vec<u8>>> {
         let ks = self.info.key_size as usize;
-        let mut out: Vec<Vec<u8>> = Vec::new();
+        let mut out: HashSet<Vec<u8>> = HashSet::new();
         let mut cur: Option<Vec<u8>> = None;
         let mut next = vec![0u8; ks];
         // Bounded: a concurrently mutated hash can restart iteration, and a
@@ -221,16 +276,25 @@ impl RawMap for FdMap {
             put_u64(&mut a, 16, next.as_mut_ptr() as u64);
             match sys_bpf(BPF_MAP_GET_NEXT_KEY, &mut a) {
                 Ok(_) => {
-                    if !out.contains(&next) {
-                        out.push(next.clone());
-                    }
+                    out.insert(next.clone());
                     cur = Some(next.clone());
                 }
-                Err(e) if e.raw_os_error() == Some(libc::ENOENT) => return Ok(out),
+                Err(e) if e.raw_os_error() == Some(libc::ENOENT) => break,
                 Err(e) => return Err(e),
             }
         }
-        Ok(out)
+        Ok(out.into_iter().collect())
+    }
+
+    fn entries(&mut self) -> io::Result<Vec<(Vec<u8>, Vec<u8>)>> {
+        self.entries_batched().or_else(|_| entries_by_key(self))
+    }
+
+    fn count(&mut self) -> io::Result<usize> {
+        match self.entries_batched() {
+            Ok(all) => Ok(all.len()),
+            Err(_) => Ok(self.keys()?.len()),
+        }
     }
 
     fn max_entries(&self) -> u32 {
@@ -251,16 +315,31 @@ impl PinnedSource {
     pub fn default_dir() -> Self {
         Self::new(crate::types::PIN_DIR)
     }
+
+    /// The agent is given our pin directory alone. A deployment set up before
+    /// that mounts the host's whole bpffs there, with our directory inside.
+    fn path(&self, name: &str) -> PathBuf {
+        let path = self.dir.join(name);
+        if !path.exists() {
+            if let Some(ours) = Path::new(crate::types::PIN_DIR).file_name() {
+                let nested = self.dir.join(ours).join(name);
+                if nested.exists() {
+                    return nested;
+                }
+            }
+        }
+        path
+    }
 }
 
 impl MapSource for PinnedSource {
     fn open(&mut self, name: &str) -> io::Result<Box<dyn RawMap>> {
-        let fd = obj_get(&self.dir.join(name))?;
+        let fd = obj_get(&self.path(name))?;
         Ok(Box::new(FdMap::from_fd(fd)?))
     }
 
     fn identity(&mut self, name: &str) -> Option<u64> {
-        std::fs::metadata(self.dir.join(name)).ok().map(|m| m.ino())
+        std::fs::metadata(self.path(name)).ok().map(|m| m.ino())
     }
 
     fn now_ns(&self) -> u64 {

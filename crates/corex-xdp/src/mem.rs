@@ -423,6 +423,7 @@ mod tests {
                 ],
                 0,
                 REASON_FEED,
+                Duration::from_secs(3600),
             )
             .unwrap();
         assert_eq!(rep.added, 2);
@@ -432,6 +433,7 @@ mod tests {
                 &["198.51.100.77/24".parse().unwrap()],
                 0,
                 REASON_FEED,
+                Duration::from_secs(3600),
             )
             .unwrap();
         assert_eq!(
@@ -447,6 +449,180 @@ mod tests {
             1,
             "baseline allow survives"
         );
+    }
+
+    #[test]
+    fn cidr_entries_are_leased_and_renewed() {
+        let (src, mut m) = maps();
+        let nets = ["198.51.100.0/24".parse().unwrap()];
+        let lease = Duration::from_secs(3600);
+        // As written before there were leases: no expiry, no owner.
+        m.put_net(NetSet::Cidr, nets[0], None, FLAG_DYNAMIC, REASON_FEED)
+            .unwrap();
+        let sync = |m: &mut XdpMaps| {
+            m.sync_nets(NetSet::Cidr, &nets, 0, REASON_FEED, lease)
+                .unwrap()
+                .updated
+        };
+        let left = |m: &mut XdpMaps| {
+            let now = m.now_ns();
+            (m.list_nets(NetSet::Cidr).unwrap()[0].1.expires_ns - now) / 1_000_000_000
+        };
+        assert_eq!((sync(&mut m), left(&mut m)), (1, 3600));
+        src.advance_secs(600);
+        assert_eq!((sync(&mut m), left(&mut m)), (0, 3000), "not yet");
+        src.advance_secs(600);
+        assert_eq!((sync(&mut m), left(&mut m)), (1, 3600));
+        // Nobody renews it any more.
+        src.advance_secs(3600);
+        assert_eq!(m.prune_expired().unwrap(), 1);
+    }
+
+    #[test]
+    fn agents_sharing_the_maps_keep_each_others_entries() {
+        let (src, a) = maps();
+        let mut a = a.with_owner(1);
+        let mut b = XdpMaps::new(Box::new(src.clone()), Duration::from_secs(86_400)).with_owner(2);
+        let (x, both) = (ip("192.0.2.1"), ip("192.0.2.2"));
+        let secs = Duration::from_secs;
+        let key = ja4t::parse("64240_2-4-8-1-3_1460_7").unwrap();
+        a.ban_ip(x, secs(600), REASON_BAN).unwrap();
+        a.ban_ip(both, secs(600), REASON_BAN).unwrap();
+        a.ban_ja4t(&key, secs(600), false).unwrap();
+
+        let rep = b.sync_ip_bans(&[(both, secs(60))]).unwrap();
+        assert_eq!((rep.added, rep.updated, rep.removed), (0, 0, 0));
+        assert_eq!(b.sync_ja4t_bans(&[]).unwrap().removed, 0);
+        assert!(!b.has_own_entries().unwrap() && a.has_own_entries().unwrap());
+
+        // The longer time wins, and neither rewrites it after that.
+        let rep = b.sync_ip_bans(&[(both, secs(900))]).unwrap();
+        assert_eq!(rep.updated, 1);
+        let rep = a
+            .sync_ip_bans(&[(x, secs(600)), (both, secs(600))])
+            .unwrap();
+        assert_eq!((rep.updated, rep.removed), (0, 0));
+
+        // Each one drops what is its own.
+        assert_eq!(a.sync_ip_bans(&[]).unwrap().removed, 1);
+        assert_eq!(b.sync_ip_bans(&[]).unwrap().removed, 1);
+        assert_eq!(b.clear_dynamic().unwrap(), 1, "turning it off clears all");
+    }
+
+    #[test]
+    fn a_ban_or_unban_leaves_the_longer_one_of_another_agent() {
+        let (src, a) = maps();
+        let mut a = a.with_owner(1);
+        let mut b = XdpMaps::new(Box::new(src.clone()), Duration::from_secs(86_400)).with_owner(2);
+        let secs = Duration::from_secs;
+        let key = ja4t::parse("64240_2-4-8-1-3_1460_7").unwrap();
+        let held = |map| {
+            let v = Val::from_bytes(&src.dump(map)[0].1).unwrap();
+            (v.owner(), (v.expires_ns - 1_000_000_000) / 1_000_000_000)
+        };
+        // The second address is another host of the same /64.
+        for (map, theirs, ours) in [
+            (MAP_BAN_V4, ip("192.0.2.1"), ip("192.0.2.1")),
+            (MAP_BAN_V6, ip("2001:db8:0:1::5"), ip("2001:db8:0:1::9")),
+        ] {
+            b.ban_ip(theirs, secs(600), REASON_BAN).unwrap();
+            assert!(!a.unban_ip(ours).unwrap());
+            a.ban_ip(ours, secs(60), REASON_BAN).unwrap();
+            assert_eq!(held(map), (2, 600));
+            assert!(!a.unban_ip(ours).unwrap());
+            assert_eq!(held(map), (2, 600));
+            // A longer one takes the entry over.
+            a.ban_ip(ours, secs(900), REASON_BAN).unwrap();
+            assert_eq!(held(map), (1, 900));
+            assert!(!b.unban_ip(theirs).unwrap());
+            assert!(a.unban_ip(ours).unwrap());
+        }
+        b.ban_ja4t(&key, secs(600), false).unwrap();
+        a.ban_ja4t(&key, secs(60), false).unwrap();
+        assert_eq!(held(MAP_JA4T_BAN), (2, 600));
+        // Its own ban can get shorter.
+        b.ban_ja4t(&key, secs(60), false).unwrap();
+        assert_eq!(held(MAP_JA4T_BAN), (2, 60));
+    }
+
+    #[test]
+    fn ipv6_bans_of_one_64_are_one_entry() {
+        let (src, mut m) = maps();
+        let secs = Duration::from_secs;
+        // As written before bans covered the /64.
+        let old = Val {
+            expires_ns: u64::MAX,
+            flags: FLAG_DYNAMIC,
+            reason: REASON_BAN,
+        };
+        src.put_raw(MAP_BAN_V6, &ip_key(ip("2001:db8::99")), &old.to_bytes());
+        let rep = m
+            .sync_ip_bans(&[
+                (ip("2001:db8::1"), secs(60)),
+                (ip("2001:db8::2"), secs(600)),
+                (ip("::ffff:192.0.2.1"), secs(60)),
+            ])
+            .unwrap();
+        assert_eq!((rep.added, rep.removed), (2, 1));
+        let v6 = src.dump(MAP_BAN_V6);
+        assert_eq!(v6.len(), 1);
+        assert_eq!(v6[0].0, ip_key(ip("2001:db8::")));
+        let until = Val::from_bytes(&v6[0].1).unwrap().expires_ns;
+        assert_eq!(until, m.now_ns() + 600_000_000_000, "the longest wins");
+        assert_eq!(src.dump(MAP_BAN_V4).len(), 1, "a mapped address is IPv4");
+        assert!(m.unban_ip(ip("2001:db8::7")).unwrap());
+    }
+
+    #[test]
+    fn occupancy_after_a_sync_equals_a_fresh_count() {
+        let (_src, mut m) = maps();
+        let secs = Duration::from_secs;
+        let nets = |l: &[&str]| l.iter().map(|n| n.parse().unwrap()).collect::<Vec<_>>();
+        let key = ja4t::parse("64240_2-4-8-1-3_1460_7").unwrap();
+        let bans = [
+            (ip("192.0.2.1"), secs(60)),
+            (ip("192.0.2.2"), secs(60)),
+            (ip("2001:db8::1"), secs(60)),
+        ];
+        m.put_net(
+            NetSet::Allow,
+            nets(&["10.0.0.0/8"])[0],
+            None,
+            0,
+            REASON_ALLOW,
+        )
+        .unwrap();
+        let rounds = [
+            (
+                &bans[..],
+                nets(&["198.51.100.0/24", "2001:db8:1::/48"]),
+                true,
+            ),
+            (
+                &bans[1..2],
+                nets(&["198.51.100.0/24", "203.0.113.0/24"]),
+                false,
+            ),
+            (&bans[..0], nets(&[]), false),
+        ];
+        for (bans, nets, ja4t) in rounds {
+            m.sync_ip_bans(bans).unwrap();
+            m.sync_ja4t_bans(&if ja4t {
+                vec![(key, secs(60), false)]
+            } else {
+                vec![]
+            })
+            .unwrap();
+            m.sync_nets(NetSet::Cidr, &nets, 0, REASON_FEED, secs(60))
+                .unwrap();
+            let after = m.occupancy_after_sync().unwrap();
+            assert_eq!(after, m.occupancy().unwrap());
+            let used: u32 = after.iter().map(|(_, used, _)| used).sum();
+            assert_eq!(
+                used as usize,
+                bans.len() + nets.len() + usize::from(ja4t) + 1
+            );
+        }
     }
 
     #[test]
