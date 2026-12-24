@@ -78,7 +78,7 @@ def test_php_gets_the_headers_that_other_backends_get(db):
         "HOST": '"inner.test"',
         "X_REAL_IP": "$remote_addr",
         "X_FORWARDED_FOR": "$proxy_add_x_forwarded_for",
-        "X_FORWARDED_PROTO": "$scheme",
+        "X_FORWARDED_PROTO": "$cx_scheme",
         "X_TEAM": '"blue"',
     }
 

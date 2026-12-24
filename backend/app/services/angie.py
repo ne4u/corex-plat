@@ -992,11 +992,11 @@ def _mcp_gateway_proxy_body(ctx: _GenCtx) -> str:
         "proxy_set_header  Host  $host;",
         "proxy_set_header  X-Real-IP  $remote_addr;",
         "proxy_set_header  X-Forwarded-For  $proxy_add_x_forwarded_for;",
-        "proxy_set_header  X-Forwarded-Proto  $scheme;",
+        "proxy_set_header  X-Forwarded-Proto  $cx_scheme;",
         "proxy_buffering  off;",
         "proxy_read_timeout  300s;",
         "proxy_send_timeout  300s;",
-    ] + ctx.cur_listener_vars)
+    ] + ctx.location_real_ip + ctx.cur_listener_vars)
 
 
 # ------------------------------------------------------------------
@@ -1065,6 +1065,31 @@ def _operator_regex(cond: dict) -> str | None:
     raise ValueError(f"unsupported backend-rule operator '{op}'")
 
 
+def _source_network(cond: dict) -> str | None:
+    """The network that a `src` condition names, None if it is about the text of
+    the address or another type."""
+    op = cond.get("operator") or "beg"
+    value = str(cond.get("value") or "").strip()
+    if cond.get("condition_type") != "src" or op in {"found", "len", "reg"} or (op != "eq" and "/" not in value):
+        return None
+    try:
+        return str(ipaddress.ip_network(value, strict=False))
+    except ValueError:
+        return None
+
+
+def _source_network_var(network: str) -> str:
+    return "$cx_src_" + re.sub(r"[^0-9a-f]", "_", network)
+
+
+def _emit_source_networks(conds: list[dict]) -> list[str]:
+    """http-level `geo` blocks for the networks that backend rules name."""
+    return [
+        _block(f"geo {_source_network_var(network)}", f"default  0;\n{network}  1;")
+        for network in filter(None, map(_source_network, conds))
+    ]
+
+
 def _set_if_positive(lines: list[str], var: str, pattern: str, bit_var: str,
                      case_insensitive: bool) -> None:
     op = "~*" if case_insensitive else "~"
@@ -1082,6 +1107,9 @@ def _emit_condition_bit(cond: dict, bit_var: str, value_var: str,
     ci = ctype in _RULE_CI_TYPES
     lines = [f"set  {bit_var} 0;"]
 
+    if network := _source_network(cond):
+        lines.append(_block(f"if ({_source_network_var(network)})", f"set  {bit_var} 1;"))
+        return lines
     if ctype in {"cookie", "url_param"}:
         name = re.escape(str(cond.get("condition_name") or ""))
         if ctype == "cookie":
@@ -1399,26 +1427,34 @@ def _routing_has_src_condition(rules: list[BackendRule]) -> bool:
     return False
 
 
-def _emit_uniform_real_ip_for_routing(
+def _emit_server_real_ip(
     listener: Listener,
     rules: list[BackendRule],
     ctx: _GenCtx,
     db: Session,
 ) -> list[str]:
-    """Move one uniform restore_client_ip config to server level when src
-    routing depends on it. Mixed per-backend settings cannot be represented
-    before route selection and are rejected rather than silently wrong."""
+    """What the server blocks say about the address of the visitor.
+
+    The PROXY protocol gives it for all requests. But Angie looks for it only
+    once: where a backend restores it from a header, only the locations of the
+    others can use the PROXY protocol.
+
+    One uniform restore_client_ip config moves here when src routing depends on
+    it. Mixed per-backend settings cannot be represented before route selection
+    and are rejected rather than silently wrong."""
     ctx.server_realip_active = False
-    if not _routing_has_src_condition(rules):
-        return []
+    ctx.location_real_ip = []
     backend_ids = {r.backend_id for r in rules if r.backend_id}
     if listener.default_backend_id:
         backend_ids.add(listener.default_backend_id)
     backends = [ctx.backends[bid] for bid in backend_ids if bid in ctx.backends]
-    if not backends:
-        return []
     restoring = [b for b in backends if getattr(b, "restore_client_ip", False)]
-    if not restoring:
+    if listener.proxy_protocol:
+        real_ip = ["real_ip_header  proxy_protocol;", *_emit_proxy_protocol_sources(db)]
+        if not restoring:
+            return real_ip
+        ctx.location_real_ip = real_ip
+    if not restoring or not _routing_has_src_condition(rules):
         return []
     if len(restoring) != len(backends):
         raise ValueError(
@@ -1455,10 +1491,15 @@ def _emit_upstream_tls_profile(backend: Backend, db: Session, context: str) -> l
     lines: list[str] = []
     if context == "stream":
         lines.append("proxy_ssl  on;")
-    sni = (backend.upstream_tls_sni or "").strip()
+    sni = _safe_token((backend.upstream_tls_sni or "").strip())
+    if not sni and context == "http":
+        # Without a name, a server with several sites shows the certificate of
+        # another one, or refuses. Angie leaves a port out, and sends no name
+        # for an address.
+        sni = _map_quote(backend.host_header) if backend.host_header else "$host"
     if sni:
         lines.append("proxy_ssl_server_name  on;")
-        lines.append(f"proxy_ssl_name  {_safe_token(sni)};")
+        lines.append(f"proxy_ssl_name  {sni};")
     if (backend.upstream_tls_verify or "none") == "required":
         ca = db.get(Certificate, backend.upstream_tls_ca_certificate_id)
         lines.append("proxy_ssl_verify  on;")
@@ -1547,13 +1588,13 @@ def _upstream_pass_body(backend: Backend, ctx: _GenCtx, db: Session, convert: bo
     lines += [
         'proxy_set_header  X-Real-IP  $remote_addr;',
         'proxy_set_header  X-Forwarded-For  $proxy_add_x_forwarded_for;',
-        'proxy_set_header  X-Forwarded-Proto  $scheme;',
+        'proxy_set_header  X-Forwarded-Proto  $cx_scheme;',
         # backend attribution for the agent (resp transforms, profile
         # rates) — surfaces in every NOTIFY's vars KVL.
         f'xngin_var  backend_id  "{backend.id}";',
     ] + ctx.cur_listener_vars
     if not ctx.server_realip_active:
-        lines += _emit_real_ip(backend, db)
+        lines += _emit_real_ip(backend, db) or ctx.location_real_ip
     return "\n".join(lines)
 
 
@@ -1606,6 +1647,10 @@ def _fcgi_location_body(backend: Backend, app) -> list[str]:
         f"fastcgi_next_upstream_tries  {_upstream_attempt_limit(backend)};",
         "include       /etc/angie/fastcgi_params;",
         "fastcgi_param  SCRIPT_FILENAME  $document_root$fastcgi_script_name;",
+        # Again, and the last one counts: Angie's own say how the load balancer
+        # connects, and PHP builds its links from them.
+        "fastcgi_param  REQUEST_SCHEME  $cx_scheme;",
+        "fastcgi_param  HTTPS  $cx_https if_not_empty;",
     ]
     if app.docroot:
         # $document_root, also in Angie's own fastcgi_params
@@ -1633,20 +1678,17 @@ def _fcgi_location_body(backend: Backend, app) -> list[str]:
     return lines
 
 
-def _emit_real_ip(backend: Backend, db: Session) -> list[str]:
-    """CDN restore_client_ip → real_ip module.
+# Where a load balancer in front of coreX usually has its address.
+_PRIVATE_NETWORKS = (
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "fc00::/7", "::1/128",
+)
 
-    HAProxy read the FIRST XFF entry (req.hdr_ip(hdr,1)); nginx's
-    `real_ip_recursive on` takes the last UNTRUSTED entry — equivalent
-    once the trusted lists cover the CDN edges (the only sane config
-    for either). Trusted networks come from the same
-    ``restore_client_ip_trusted_network_list`` Security Lists the
-    HAProxy ACL read; ungated (no lists) → wildcard trusted sources,
-    matching the ungated set-src exposure documented in the UI."""
-    if not getattr(backend, "restore_client_ip", False):
-        return []
-    hdr = _safe_token(getattr(backend, "client_ip_header", None) or "X-Forwarded-For")
-    out = [f"real_ip_header  {hdr};", "real_ip_recursive  on;"]
+
+def _trusted_networks(db: Session) -> tuple[list[str], list[str]]:
+    """What the `restore_client_ip_trusted_network_list` Security Lists contain,
+    and a comment for each list that cannot be read."""
+    networks: list[str] = []
+    comments: list[str] = []
     try:
         from app.models.security import NetworkList
         from app.services.security_lists import safe_filename
@@ -1662,12 +1704,59 @@ def _emit_real_ip(backend: Backend, db: Session) -> list[str]:
                 for cidr in Path(path).read_text().splitlines():
                     cidr = cidr.split("#", 1)[0].strip()
                     if cidr:
-                        out.append(f"set_real_ip_from  {cidr};")
+                        networks.append(cidr)
             except OSError:
-                out.append(f"# trusted list file missing: {path}")
+                comments.append(f"# trusted list file missing: {path}")
     except Exception:
-        out.append("# trusted lists unreadable — real_ip_header ungated")
-    if not any(line.startswith("set_real_ip_from") for line in out):
+        comments.append("# trusted lists unreadable")
+    return list(dict.fromkeys(networks)), comments
+
+
+def _proxy_networks(db: Session) -> list[str]:
+    """Who may say where a visitor comes from in a PROXY protocol header, and
+    with which scheme in X-Forwarded-Proto. Without lists that is a private
+    network, never everybody: anyone can send these."""
+    return _trusted_networks(db)[0] or list(_PRIVATE_NETWORKS)
+
+
+def _emit_proxy_protocol_sources(db: Session) -> list[str]:
+    return [f"set_real_ip_from  {network};" for network in _proxy_networks(db)]
+
+
+def _emit_visitor_scheme(db: Session) -> str:
+    """$cx_scheme: http or https, as the visitor sees it. That is not $scheme
+    behind a load balancer that ends TLS."""
+    networks = "\n".join(f"{network}  1;" for network in _proxy_networks(db))
+    return "\n".join([
+        _block("geo $realip_remote_addr $cx_from_proxy", f"default  0;\n{networks}"),
+        _block('map "$cx_from_proxy $http_x_forwarded_proto" $cx_scheme',
+               'default    $scheme;\n"1 https"  https;\n"1 http"   http;'),
+        # As $https: empty without TLS.
+        _block("map $cx_scheme $cx_https", "https  on;"),
+    ])
+
+
+def _emit_real_ip(backend: Backend, db: Session) -> list[str]:
+    """CDN restore_client_ip → real_ip module.
+
+    HAProxy read the FIRST XFF entry (req.hdr_ip(hdr,1)); nginx's
+    `real_ip_recursive on` takes the last UNTRUSTED entry — equivalent
+    once the trusted lists cover the CDN edges (the only sane config
+    for either). Trusted networks come from the same
+    ``restore_client_ip_trusted_network_list`` Security Lists the
+    HAProxy ACL read; ungated (no lists) → wildcard trusted sources,
+    matching the ungated set-src exposure documented in the UI."""
+    if not getattr(backend, "restore_client_ip", False):
+        return []
+    hdr = _safe_token(getattr(backend, "client_ip_header", None) or "X-Forwarded-For")
+    networks, comments = _trusted_networks(db)
+    out = [
+        f"real_ip_header  {hdr};",
+        "real_ip_recursive  on;",
+        *(f"set_real_ip_from  {network};" for network in networks),
+        *comments,
+    ]
+    if not networks:
         # nginx's real_ip module changes nothing until at least one trusted
         # source exists. HAProxy's ungated set-src trusted every sender, so
         # preserve that explicit compatibility contract instead of silently
@@ -1726,6 +1815,9 @@ class _GenCtx:
         # level so it runs before rewrite-phase routing. Location bodies then
         # suppress their per-backend duplicate.
         self.server_realip_active = False
+        # For the locations that do not restore it from a header; see
+        # _emit_server_real_ip.
+        self.location_real_ip: list[str] = []
         # Mixed per-site HSTS on the listener being generated: each proxy
         # location sets $cx_hsts so one HTTPS listener can serve sites with
         # different Strict-Transport-Security policies.
@@ -2231,7 +2323,7 @@ def _emit_cache_location(backend: Backend, ctx: _GenCtx, convert: bool = False) 
     rewritten = " $uri$is_args$args" if ctx.cur_listener_rewrites else ""
     return [
         f"proxy_cache  {zone};",
-        f'proxy_cache_key  "$scheme://$host$request_uri{rewritten}{variant}";',
+        f'proxy_cache_key  "$cx_scheme://$host$request_uri{rewritten}{variant}";',
         *_cache_valid_lines(cc, ttl, convert),
         # A response to a login or token belongs to that visitor only.
         # A WebSocket must get its backend, not the page stored for that URL.
@@ -3788,7 +3880,7 @@ def _needs_cap_service(db: Session, listener: Listener | None = None) -> bool:
     )
 
 
-def _captcha_api_proxy_body(db: Session, target_path: str) -> str:
+def _captcha_api_proxy_body(db: Session, ctx: _GenCtx, target_path: str) -> str:
     """Shared body of the challenge/verify exact-match locations.
 
     xngin_enable off is the `http-request allow if is_cap_proxy` parity —
@@ -3810,14 +3902,15 @@ def _captcha_api_proxy_body(db: Session, target_path: str) -> str:
         "proxy_set_header  Host  $host;",
         "proxy_set_header  X-Real-IP  $remote_addr;",
         "proxy_set_header  X-Forwarded-For  $proxy_add_x_forwarded_for;",
-        "proxy_set_header  X-Forwarded-Proto  $scheme;",
+        "proxy_set_header  X-Forwarded-Proto  $cx_scheme;",
+        *ctx.location_real_ip,
     ]
     if _truthy(_get_setting(db, "ja4_enabled", True)):
         lines.append("proxy_set_header  X-JA4-Fingerprint  $xngin_ja4;")
     return "\n".join(lines)
 
 
-def _emit_captcha_locations(listener: Listener, db: Session) -> list[str]:
+def _emit_captcha_locations(listener: Listener, db: Session, ctx: _GenCtx) -> list[str]:
     """`use_backend cap_api_proxy/cap_service_proxy` parity.
 
     `/_cap/challenge` + `/_cap/verify` are exact matches → the backend
@@ -3831,9 +3924,9 @@ def _emit_captcha_locations(listener: Listener, db: Session) -> list[str]:
     cap = _captcha_proxy_path()
     out = [
         _block(f"location = {cap}/challenge",
-               _captcha_api_proxy_body(db, "/api/v1/waf/captcha")),
+               _captcha_api_proxy_body(db, ctx, "/api/v1/waf/captcha")),
         _block(f"location = {cap}/verify",
-               _captcha_api_proxy_body(db, "/api/v1/waf/verify-captcha")),
+               _captcha_api_proxy_body(db, ctx, "/api/v1/waf/verify-captcha")),
     ]
     if _needs_cap_service(db, listener):
         _, https = _captcha_service_hostport()
@@ -3851,7 +3944,8 @@ def _emit_captcha_locations(listener: Listener, db: Session) -> list[str]:
                 "proxy_set_header  Host  $host;",
                 "proxy_set_header  X-Real-IP  $remote_addr;",
                 "proxy_set_header  X-Forwarded-For  $proxy_add_x_forwarded_for;",
-                "proxy_set_header  X-Forwarded-Proto  $scheme;",
+                "proxy_set_header  X-Forwarded-Proto  $cx_scheme;",
+                *ctx.location_real_ip,
             ])))
     return out
 
@@ -4014,6 +4108,7 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
     """The server blocks of one listener: the default one, then one for each
     group of hosts that has a certificate or backend rules of its own."""
     ctx.server_realip_active = False
+    ctx.location_real_ip = []
     ctx.server_add_headers = []
     ctx.cur_listener_hsts_mixed = False
     ctx.cur_listener_rewrites = False
@@ -4091,6 +4186,9 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
         # Empty in the request NOTIFY; the response NOTIFY brings back the
         # ID that the agent gave the request, however late it comes.
         'xngin_var     unique_id    "$xngin_unique_id";',
+        # The agent only sees the connection, but signatures and the way back
+        # from a captcha are about the URL that the visitor sees.
+        'xngin_var     visitor_scheme "$cx_scheme";',
     ]
     # API Armor per-listener opt-in — the agent's scope=listener gate
     # reads vars.api_armor from the NOTIFY (is_api_armor ACL parity).
@@ -4203,11 +4301,13 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
     # closed even when their backend reference is also stale.
     rules = [(rule, _rule_condition_dicts(rule)) for rule in rows]
     rules = [(rule, conds) for rule, conds in rules if rule.backend_id in ctx.backends]
+    for _, conds in rules:
+        ctx.http_maps += _emit_source_networks(conds)
 
     # Redirects + rewrites run in server context before location
     # selection — the same ordering HAProxy's request-phase emit had
     # (redirect → rewrite → route).
-    real_ip = _emit_uniform_real_ip_for_routing(listener, rows, ctx, db)
+    real_ip = _emit_server_real_ip(listener, rows, ctx, db)
     redirects = [*_emit_early_data_guard(listener), *_emit_redirects(listener, db, ctx)]
     rewrites = _emit_rewrites(listener, db, ctx)
     ctx.cur_listener_rewrites = bool(rewrites)
@@ -4221,7 +4321,7 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
     # as page protect; exact matches win over user regex locations and
     # `^~` keeps the service prefix ahead of them (use_backend ordering
     # parity).
-    endpoints += _emit_captcha_locations(listener, db)
+    endpoints += _emit_captcha_locations(listener, db, ctx)
     # ACME HTTP-01 — plain-HTTP listeners only (parity: SSL listeners
     # never served the challenge; the :80 companion server covers
     # force-https listeners).
@@ -4584,6 +4684,8 @@ def _stream_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
     opts += _backlog_opts(ctx, addr, listener.bind_port)
     lines = [f"listen  {hostport(addr, listener.bind_port)}" + (" " + " ".join(opts) if opts else "") + ";",
              f"status_zone  {name};"]
+    if listener.proxy_protocol:
+        lines += _emit_proxy_protocol_sources(db)
     if certs:
         for pem, key in certs:
             lines.append(f"ssl_certificate      {pem};")
@@ -4791,6 +4893,7 @@ def generate_http_section(db: Session) -> str:
         generate_xngin_group(db),
         generate_xngin_http(),
         _WEBSOCKET_MAPS,
+        _emit_visitor_scheme(db),
         "",
         generate_upstreams(db),
         "",

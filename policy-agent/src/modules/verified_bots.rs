@@ -316,12 +316,12 @@ impl SignedMessage for RequestMessage<'_> {
                 DerivedComponent::Path { .. } => vec![path.to_string()],
                 DerivedComponent::Query { .. } => vec![format!("?{}", query.unwrap_or(""))],
                 DerivedComponent::Scheme { .. } => {
-                    vec![req.get("scheme").unwrap_or("https").to_ascii_lowercase()]
+                    vec![crate::modules::rules::visitor_scheme(req).unwrap_or("https").to_ascii_lowercase()]
                 }
                 DerivedComponent::RequestTarget { .. } => vec![uri.to_string()],
                 DerivedComponent::TargetUri { .. } => vec![format!(
                     "{}://{}{}",
-                    req.get("scheme").unwrap_or("https"),
+                    crate::modules::rules::visitor_scheme(req).unwrap_or("https"),
                     req.get("host").unwrap_or(""),
                     uri
                 )],

@@ -155,14 +155,7 @@ impl Captcha {
             // captcha_cookie_valid → http-request allow parity.
             return Challenge::Solved;
         }
-        let scheme = if req.get("scheme").unwrap_or("") == "https" {
-            "https"
-        } else {
-            "http"
-        };
-        let host = req.get("host").unwrap_or("");
-        let pathq = req.get("uri").unwrap_or("/");
-        let redirect_to = format!("{scheme}://{host}{pathq}");
+        let redirect_to = return_url(req);
         let request_id = req.get("request-id").unwrap_or("");
         let cid = self
             .store_ctx(rule_id, rule_type, rule_name, request_id, &redirect_to, mode)
@@ -266,6 +259,17 @@ fn cookie(req: &Request, name: &str) -> Option<String> {
     })
 }
 
+/// The page that a visitor goes back to after the challenge.
+fn return_url(req: &Request) -> String {
+    let https = crate::modules::rules::visitor_scheme(req) == Some("https");
+    format!(
+        "{}://{}{}",
+        if https { "https" } else { "http" },
+        req.get("host").unwrap_or(""),
+        req.get("uri").unwrap_or("/")
+    )
+}
+
 fn header_last<'r>(req: &'r Request, name: &str) -> &'r str {
     crate::modules::rules::header_last(req, name).unwrap_or_default()
 }
@@ -284,6 +288,42 @@ mod tests {
             serde_json::from_str(&ctx_json(7, "security", "r", "rid", "https://h/p", ChallengeMode::Pow)).unwrap();
         assert_eq!(pow["m"], "pow");
         assert_eq!(pow["i"], 7);
+    }
+
+    #[test]
+    fn visitors_go_back_to_the_scheme_that_they_see() {
+        use xngin_rs::Value;
+        for (connection, visitor, expected) in [
+            // A load balancer ended TLS, or connects with TLS of its own.
+            ("http", Some("https"), "https"),
+            ("https", Some("http"), "http"),
+            // An angie.conf from before the variable.
+            ("https", None, "https"),
+            ("http", Some(""), "http"),
+        ] {
+            let mut fields = vec![
+                ("scheme", Value::Str(connection.into())),
+                ("host", Value::Str("site.test".into())),
+                ("uri", Value::Str("/a?b=1".into())),
+            ];
+            if let Some(scheme) = visitor {
+                fields.push((
+                    "vars",
+                    Value::Kvl(vec![("visitor_scheme".into(), Value::Str(scheme.into()))]),
+                ));
+            }
+            let req = Request {
+                msg: "http-request".into(),
+                fields: fields.into_iter().collect(),
+                headers: Default::default(),
+                body: Vec::new(),
+                async_mode: false,
+                full_body: false,
+                body_truncated: false,
+                headers_truncated: false,
+            };
+            assert_eq!(return_url(&req), format!("{expected}://site.test/a?b=1"), "{visitor:?}");
+        }
     }
 
     #[test]

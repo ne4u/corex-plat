@@ -334,11 +334,26 @@ def _only_connects(backend: Any, srv: Any) -> bool:
         return False
     if backend.fcgi_app_id or backend.protocol == "fastcgi":
         return True
+    # Nor does the agent have the certificate that such a server asks for.
+    if backend.upstream_tls_client_certificate_id and not srv.check_ssl:
+        return True
     return backend.protocol in ("tcp", "grpc") and not (
         backend.health_check_expect_status
         or backend.health_check_expect_body
         or (backend.health_check_uri or "/") != "/"
     )
+
+
+def _check_tls(backend: Any, srv: Any) -> tuple[bool, str | None]:
+    """Whether the health check of a server uses TLS, and the name it asks for."""
+    if srv.check_ssl or not backend.upstream_tls_enabled \
+            or (srv.check_port and srv.check_port != srv.port) \
+            or backend.upstream_tls_client_certificate_id:
+        return bool(srv.check_ssl), srv.check_sni or None
+    # An HTTPS server refuses a check over plain HTTP. The name is the one that
+    # Angie sends, unless that depends on the visitor.
+    name = srv.check_sni or backend.upstream_tls_sni or re.sub(r":\d+$", "", backend.host_header or "")
+    return True, name if re.fullmatch(r"[\w.-]+", name) else None
 
 
 def _health_checks(db: Session) -> list[dict[str, Any]]:
@@ -357,6 +372,7 @@ def _health_checks(db: Session) -> list[dict[str, Any]]:
         for srv in b.servers:
             if not srv.check:
                 continue
+            tls, tls_name = _check_tls(b, srv)
             out.append({
                 "backend": b.name,
                 "server_name": srv.name,
@@ -377,8 +393,8 @@ def _health_checks(db: Session) -> list[dict[str, Any]]:
                 "timeout_secs": max(1, (b.timeout_check or 2000) // 1000),
                 "fall": srv.fall or 3,
                 "rise": srv.rise or 2,
-                "ssl": bool(srv.check_ssl),
-                "sni": srv.check_sni or None,
+                "ssl": tls,
+                "sni": tls_name,
             })
     return out
 

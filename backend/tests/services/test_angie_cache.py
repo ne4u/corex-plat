@@ -187,7 +187,7 @@ def test_cache_key_is_the_url_that_the_backend_gets(db):
     """With the decoded $uri, a 404 for /data.json%3Fv=2 was served for /data.json?v=2."""
     _cached(db, "web")
     location = _location(angie.generate_config(db), "l80")
-    assert 'proxy_cache_key  "$scheme://$host$request_uri $http_accept";' in location
+    assert 'proxy_cache_key  "$cx_scheme://$host$request_uri $http_accept";' in location
 
 
 def test_cache_key_has_the_rewritten_url_too(db):
@@ -196,8 +196,8 @@ def test_cache_key_has_the_rewritten_url_too(db):
     other = make_listener(db, backend=backend, name="l81", bind_port=81)
     make_rewrite(db, name="beta", listener_ids=[other.id], source_regex="^/", target="/beta$uri")
     cfg = angie.generate_config(db)
-    assert 'proxy_cache_key  "$scheme://$host$request_uri $http_accept";' in _location(cfg, "l80")
-    assert 'proxy_cache_key  "$scheme://$host$request_uri $uri$is_args$args $http_accept";' in _location(cfg, "l81")
+    assert 'proxy_cache_key  "$cx_scheme://$host$request_uri $http_accept";' in _location(cfg, "l80")
+    assert 'proxy_cache_key  "$cx_scheme://$host$request_uri $uri$is_args$args $http_accept";' in _location(cfg, "l81")
 
 
 def test_responses_to_a_login_or_token_are_not_shared(db):

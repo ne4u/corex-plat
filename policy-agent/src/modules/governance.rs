@@ -225,7 +225,7 @@ fn http_message(req: &Request) -> HttpMessage {
     };
     HttpMessage {
         method: req.get("method").unwrap_or("GET").to_string(),
-        scheme: req.get("scheme").unwrap_or("https").to_ascii_lowercase(),
+        scheme: crate::modules::rules::visitor_scheme(req).unwrap_or("https").to_ascii_lowercase(),
         authority: req.get("host").unwrap_or("").to_ascii_lowercase(),
         path,
         query,
