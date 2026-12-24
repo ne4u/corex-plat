@@ -4,9 +4,9 @@ Vendored from [`ne4u/nginx-xngin`](https://github.com/ne4u/nginx-xngin) `agents/
 
 | Field | Value |
 |---|---|
-| Commit | `8a0a9e41f05fe0c2efed780ae930f8ab6ac487d7` |
-| Date | 2026-12-20 |
-| Subject | Merge pull request #185 from ne4u/akauffman/agent-peer-down-control |
+| Commit | `6490d14ff22872f0b90574897dda9bfe7dfa9a03` |
+| Date | 2026-12-23 |
+| Subject | Merge pull request #211 from ne4u/akauffman/notify-encoder |
 
 ## coreX local patch
 
@@ -16,8 +16,8 @@ coreX keeps a small local addition on top of this tree:
 - `AgentHandler::on_connect(&ControlSender)` — fired after AGENT_HELLO is queued
 - `ControlSender` — `send` / `ban_ip` / `ban_ja4` / `peer_down` / `peer_up` / `is_closed`
 - unix listen socket mode `0777` so Angie workers (UID 101) can connect
-- writer shutdown when the read loop ends, even if a `ControlSender` clone
-  still holds the marshal queue
+- a `ControlSender` holds the marshal queue weakly, so that a kept one does
+  not keep the writer of an ended conn alive
 - rustls configs built with the explicit aws-lc-rs provider (needed when
   the policy-agent dependency tree also pulls another rustls provider)
 
