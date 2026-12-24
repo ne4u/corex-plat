@@ -652,6 +652,20 @@ python3 deploy.py --target k8s-remote \
 | `--values-file` | Path to Helm values.yaml override | — |
 | `--image-tag` | Docker image tag for rebuilt images | `latest` |
 
+### Visitor addresses
+
+By default, Kubernetes replaces the address of a visitor with that of a node. Bans,
+rate limits and logs then see only nodes. Every visitor is also believed about
+`X-Forwarded-Proto` and the PROXY protocol, because coreX believes private networks
+as long as there are no lists under **Restore Client IP — Trusted Proxy/CDN Sources**.
+This keeps the addresses (the service is called `<release name>-corex`):
+
+```bash
+kubectl -n corex patch service corex-corex -p '{"spec":{"externalTrafficPolicy":"Local"}}'
+```
+
+If your load balancer is a proxy itself, put only its addresses on such a list.
+
 ## Access after deploy
 
 After a successful deployment the services are available at:
@@ -659,7 +673,10 @@ After a successful deployment the services are available at:
 - **Frontend:** `http://<host>:3000`
 - **API:** `http://<host>:8000`
 - **Angie:** `http://<host>:80` / `https://<host>:443`
-- **Angie status API:** `http://<host>:8404`
+- **Angie status page and metrics:** `http://127.0.0.1:8404/status/` and `/prometheus`,
+  on the host itself. `ANGIE_STATS_BIND=0.0.0.0` in `.env` lets other machines in. Set
+  `ANGIE_STATS_USER` and `ANGIE_STATS_PASS` then, and Apply once. Swarm does not publish
+  the port.
 - **Captcha:** `http://<host>:3001`
 
 ## MCP Gateway + coreX Manager MCP Server

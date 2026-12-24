@@ -143,6 +143,15 @@ spec:
                   fieldPath: metadata.namespace
             - name: AGENT_HA_REPLICAS
               value: {{ .Values.corexPod.replicas | quote }}
+            {{- if not (hasKey .Values.env "ANGIE_WORKER_PROCESSES") }}
+            # One worker per CPU that Angie may use. It would count all cores of
+            # the node. Rounded up; without a limit, it is what the node has.
+            - name: ANGIE_WORKER_PROCESSES
+              valueFrom:
+                resourceFieldRef:
+                  containerName: angie
+                  resource: limits.cpu
+            {{- end }}
             {{- if .Values.ha.enabled }}
             - name: HA_ENABLED
               value: "true"

@@ -483,6 +483,9 @@ pub struct WafProfile {
     /// Per-profile WAF-deny rate limit (WafRule rate_* parity — the
     /// first rate-enabled rule in the profile's scope).
     pub rate_limit: Option<WafRateCfg>,
+    /// Let a request through whose body is longer than Angie sends it, once
+    /// this many bytes of the body were checked. Unset, it is refused.
+    pub body_prefix: Option<usize>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1307,6 +1310,9 @@ pub struct HealthCheckCfg {
     /// Host:port the prober dials (`check_port` override applied).
     pub address: String,
     pub port: u16,
+    /// The server does not speak HTTP: a connection (and TLS handshake) is all
+    /// the check asks for.
+    pub connect_only: bool,
     /// httpchk method/uri.
     pub method: String,
     pub url: String,
@@ -1356,6 +1362,7 @@ impl Default for HealthCheckCfg {
             peer: None,
             address: String::new(),
             port: 80,
+            connect_only: false,
             method: "GET".into(),
             url: "/".into(),
             expect_status: "200".into(),

@@ -1202,7 +1202,7 @@ def _deploy_docker(args: argparse.Namespace) -> int:
     print(f"  Frontend (HTTPS): https://{host}:3443  (self-signed cert — browser will warn)")
     print(f"  API:              https://{host}:8000  (self-signed cert)")
     print(f"  Angie:            http://{host}:80 / https://{host}:443")
-    print(f"  Stats:            http://{host}:8404")
+    print(f"  Stats:            http://127.0.0.1:8404 on the host itself (ANGIE_STATS_BIND in .env)")
     print(f"  Captcha:          http://{host}:3001")
     if ha_enabled:
         print(f"  Angie (angie2):   http://{host}:8081 / https://{host}:8444")
@@ -1545,7 +1545,6 @@ def _deploy_swarm(args: argparse.Namespace) -> int:
     print(f"  Frontend (HTTPS): https://{host}:3443  (self-signed cert)")
     print(f"  API:              https://{host}:8000  (self-signed cert)")
     print(f"  Angie:            http://{host}:80 / https://{host}:443")
-    print(f"  Stats:            http://{host}:8404")
     if ha_enabled:
         print(f"  HA Mode:          Swarm ingress mesh VIP (no keepalived)")
         print(f"  HA Health API:    https://{host}:8000/api/v1/ha/health")

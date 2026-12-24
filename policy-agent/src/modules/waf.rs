@@ -23,6 +23,7 @@ use zentinel_modsec::engine::phase::Phase;
 use zentinel_modsec::engine::ruleset::{CompiledRule, RuleEngineMode};
 use zentinel_modsec::engine::CtlDirective;
 use zentinel_modsec::parser::{Action, DisruptiveAction};
+use zentinel_modsec::variables::MutableCollection;
 use zentinel_modsec::{Intervention, ModSecurity, Transaction};
 
 use crate::config::PolicyBundle;
@@ -31,6 +32,18 @@ use crate::config::PolicyBundle;
 const TRUNCATED: &str = "waf: request body truncated";
 /// Own deny of a trimmed head (`headers-truncated`).
 const HEADERS_TRUNCATED: &str = "waf: request headers truncated";
+/// The reason of an allow under `body_prefix`.
+const PREFIX_CHECKED: &str = "waf: only the start of the request body checked";
+/// Set for an [`is_binary`] body.
+const BINARY_BODY: &str = "corex_binary_body";
+/// The last rule of every profile's phase 1: such a body is not cut up into
+/// form fields. The library does that with every type it does not know; a
+/// file becomes thousands of fields, and each rule runs on each of them.
+/// As in ModSecurity v3, only rules on `REQUEST_BODY` look at it. The rule
+/// has no id: with one, the logs would name it as a rule that matched.
+const BINARY_BODY_RULE: &str = r#"
+SecRule TX:corex_binary_body "@eq 1" "phase:1,pass,nolog,ctl:requestBodyAccess=Off"
+"#;
 
 /// One profile: its engine and the facts the WAF reads from its rules,
 /// computed once at load (the rules never change after it).
@@ -38,6 +51,9 @@ struct Profile {
     waf: ModSecurity,
     /// `SecRuleEngine Off`: no rule runs, so none can switch it on either.
     off: bool,
+    /// Whether a rule can deny: not under `DetectionOnly`, unless one of them
+    /// switches the engine on.
+    denies: bool,
     /// [`head_enforced`].
     head_enforced: bool,
     /// Every rule id, at its first rule: what [`allowed`] looks up.
@@ -145,8 +161,11 @@ impl Profile {
                 }
             }
         }
+        let mode = set.engine_mode();
+        let switches_on = !engine_on.is_empty() || idless_engine_on != 0;
         Profile {
-            off: waf.ruleset().engine_mode() == RuleEngineMode::Off,
+            off: mode == RuleEngineMode::Off,
+            denies: mode == RuleEngineMode::On || (mode == RuleEngineMode::DetectionOnly && switches_on),
             head_enforced: head_enforced(&waf),
             ids,
             idless_engine_ctl,
@@ -170,6 +189,16 @@ struct Checked {
     body_waived: Option<Cow<'static, str>>,
     /// An [`allowed`] covering phase 2 waives the body checks.
     allow_waives_body: bool,
+    /// The start of a longer body is enough for the profile.
+    prefix_checked: bool,
+}
+
+/// What [`Waf::evaluate`] has to do for a request.
+pub struct Task {
+    /// How much of the body the rules get, which is what takes long.
+    pub bytes: usize,
+    /// Whether the answer matters to the request, and not only to the log.
+    pub denies: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -183,6 +212,9 @@ pub struct Waf {
     /// sha256 of directives/conf key per profile name — enables Arc reuse
     /// across reloads when content is unchanged.
     content_hashes: HashMap<String, [u8; 32]>,
+    /// `body_prefix` per profile name: profiles with the same rules share
+    /// their [`Profile`], but not this.
+    body_prefixes: HashMap<String, usize>,
     default_profile: Option<String>,
     /// Decoded-size bound for coded response bodies (XNAP v2 carries wire
     /// bytes; decoded plaintext is unbounded without this).
@@ -370,7 +402,7 @@ impl Waf {
                 shared
             } else {
                 let compiled = match (&prof.directives, &prof.conf_path) {
-                    (Some(d), _) => ModSecurity::from_string(d),
+                    (Some(d), _) => ModSecurity::from_string(&format!("{d}{BINARY_BODY_RULE}")),
                     (None, Some(p)) => ModSecurity::from_file(p),
                     (None, None) => unreachable!("hash requires source"),
                 };
@@ -395,6 +427,11 @@ impl Waf {
         Ok(Self {
             engines,
             content_hashes: hashes,
+            body_prefixes: bundle
+                .waf_profiles
+                .iter()
+                .filter_map(|(name, prof)| Some((name.clone(), prof.body_prefix?)))
+                .collect(),
             default_profile: bundle.waf_default_profile.clone(),
             max_decoded: DEFAULT_MAX_DECODED,
         })
@@ -406,16 +443,29 @@ impl Waf {
         self.default_profile.clone()
     }
 
-    fn engine_for<'a>(&'a self, req: &Request) -> Result<(String, &'a Profile), String> {
-        let name = req_var(req, "waf_profile")
+    fn profile_name<'a>(&'a self, req: &'a Request) -> Option<&'a str> {
+        req_var(req, "waf_profile")
             .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .or_else(|| self.default_profile.clone())
+            .or(self.default_profile.as_deref())
+    }
+
+    fn engine_for<'a>(&'a self, req: &Request) -> Result<(String, &'a Profile), String> {
+        let name = self
+            .profile_name(req)
             .ok_or_else(|| "no waf_profile var and no default profile".to_string())?;
-        match self.engines.get(&name) {
-            Some(m) => Ok((name, m.as_ref())),
+        match self.engines.get(name) {
+            Some(m) => Ok((name.to_string(), m.as_ref())),
             None => Err(format!("unknown waf profile '{name}'")),
         }
+    }
+
+    /// How many bytes of a body that Angie does not send in full must have
+    /// come for the request to pass. None: it does not pass.
+    pub fn body_prefix(&self, req: &Request) -> Option<usize> {
+        if self.body_prefixes.is_empty() {
+            return None;
+        }
+        self.body_prefixes.get(self.profile_name(req)?).copied()
     }
 
     /// Populate a transaction's request context: addresses, URI, method,
@@ -558,7 +608,8 @@ impl Waf {
         if let Some(i) = tx.intervention() {
             return Some(self.deny_of(i, &tx, &profile, Stream::Request));
         }
-        match own_checks(p, &tx, req) {
+        // The body is still to come: `handle_request` sees how much of it did.
+        match own_checks(p, &tx, req, self.body_prefix(req).is_some()) {
             Err(reason) => Some(self.own_deny(&tx, &profile, Stream::Request, reason)),
             Ok(_) => None,
         }
@@ -572,13 +623,21 @@ impl Waf {
             Ok(t) => t,
             Err(e) => return Verdict::deny(500, &format!("waf: {e}")),
         };
+        let binary = is_binary(req);
+        if binary {
+            tx.tx_mut().set(BINARY_BODY.into(), "1".into());
+            // now: once the rule has run, the library takes no body
+            let _ = tx.append_request_body(&req.body);
+        }
         if tx.process_request_headers().is_err() {
             return Verdict::deny(500, "waf: header phase error");
         }
         if let Some(i) = tx.intervention() {
             return self.deny_of(i, &tx, profile, Stream::Request);
         }
-        let checked = match own_checks(p, &tx, req) {
+        // A body can also be cut because nothing of it was read.
+        let enough = self.body_prefix(req).is_some_and(|min| req.body.len() >= min);
+        let checked = match own_checks(p, &tx, req, enough) {
             Ok(c) => c,
             Err(reason) => return self.own_deny(&tx, profile, Stream::Request, reason),
         };
@@ -586,7 +645,7 @@ impl Waf {
         // under Off (or an allow) no phase-2 rule runs: the body is not
         // needed. Request bodies reach phase 2 as received, Content-Encoding
         // still applied, as ModSecurity v3 behind nginx sees them.
-        if !req.body.is_empty() && runs(&tx) && !checked.allow_waives_body {
+        if !binary && !req.body.is_empty() && runs(&tx) && !checked.allow_waives_body {
             let _ = tx.append_request_body(&req.body);
         }
         if tx.process_request_body().is_err() {
@@ -604,6 +663,7 @@ impl Waf {
                 _ => {
                     let reason = match checked.head_waived {
                         true => Some(HEADERS_TRUNCATED),
+                        false if checked.prefix_checked => Some(PREFIX_CHECKED),
                         false => waived.as_deref(),
                     };
                     self.allow_of(&tx, profile, Stream::Request, reason)
@@ -633,20 +693,13 @@ impl Waf {
                 }
             }
         }
-        // Content-Type rides its own NOTIFY field, not `headers`:
         // phase 3 and SecResponseBodyMimeType read it from the header
-        let ct = match req.headers.get("content-type") {
-            Some(vs) => vs.last().map(Text::as_str),
-            None => {
-                let ct = req.get("content-type");
-                if let Some(ct) = ct {
-                    if tx.add_response_header("Content-Type", ct).is_err() {
-                        return Verdict::deny(500, "waf: response header error");
-                    }
-                }
-                ct
+        let ct = response_type(req);
+        if let (Some(ct), false) = (ct, req.headers.contains_key("content-type")) {
+            if tx.add_response_header("Content-Type", ct).is_err() {
+                return Verdict::deny(500, "waf: response header error");
             }
-        };
+        }
         // RESPONSE_STATUS / RESPONSE_PROTOCOL; a NOTIFY without a
         // usable status leaves RESPONSE_STATUS at "0"
         let status: Option<u16> = match req.fields.get("status") {
@@ -705,6 +758,28 @@ impl Waf {
         v
     }
 
+    /// What there is to do for `req`. A profile that is off, or does not read
+    /// responses of this type, has no work with a body of any length.
+    pub fn task(&self, req: &Request) -> Task {
+        let profile = self.profile_name(req).and_then(|name| self.engines.get(name));
+        let reads = |p: &Arc<Profile>| {
+            !p.off
+                && (req.msg != "http-response"
+                    || keeps_response_body(&p.waf, response_type(req).unwrap_or("")))
+        };
+        Task {
+            bytes: if profile.is_some_and(reads) { req.body.len() } else { 0 },
+            denies: profile.is_none_or(|p| p.denies),
+        }
+    }
+
+    /// The answer when a [`Task`] that denies nothing was not done.
+    pub fn undone(&self, req: &Request, why: &str) -> Verdict {
+        let mut v = pass_of(self.profile_name(req).unwrap_or(""), 0);
+        v.reason = Some(why.into());
+        v
+    }
+
     /// Pipeline entry — request phases on `http-request`, response
     /// phases on `http-response`.
     pub fn evaluate(&self, req: &Request) -> Verdict {
@@ -743,15 +818,21 @@ fn pass_of(profile: &str, score: i64) -> Verdict {
 /// left. A trimmed head is denied as [`head_enforced`] says. A truncated
 /// body is denied when [`enforces`], unless an [`allowed`] leaves phase
 /// 2 unevaluated; not enforcing, its reason is waived and phase 2 scores
-/// the prefix.
-fn own_checks(p: &Profile, tx: &Transaction, req: &Request) -> Result<Checked, &'static str> {
+/// the prefix, as it does when `prefix_is_enough`.
+fn own_checks(
+    p: &Profile,
+    tx: &Transaction,
+    req: &Request,
+    prefix_is_enough: bool,
+) -> Result<Checked, &'static str> {
     let mut body_waived = None;
     if req.headers_truncated && p.head_enforced {
         return Err(HEADERS_TRUNCATED);
     }
     let allow_waives_body =
         !req.headers_truncated && req.body_truncated && allowed(p, tx, Phase::RequestBody);
-    if req.body_truncated && !allow_waives_body {
+    let prefix_checked = req.body_truncated && !allow_waives_body && prefix_is_enough;
+    if req.body_truncated && !allow_waives_body && !prefix_checked {
         if enforces(tx) {
             return Err(TRUNCATED);
         }
@@ -761,6 +842,7 @@ fn own_checks(p: &Profile, tx: &Transaction, req: &Request) -> Result<Checked, &
         head_waived: req.headers_truncated,
         body_waived,
         allow_waives_body,
+        prefix_checked,
     })
 }
 
@@ -842,6 +924,15 @@ fn phase4_gets_body(p: &Profile, tx: &Transaction, req: &Request, ct: &str) -> b
         && !(coded(req) && allowed(p, tx, Phase::ResponseBody))
 }
 
+/// The Content-Type of a response. Angie sends it in a NOTIFY field of its
+/// own, not in `headers`.
+fn response_type(req: &Request) -> Option<&str> {
+    match req.headers.get("content-type") {
+        Some(vs) => vs.last().map(Text::as_str),
+        None => req.get("content-type"),
+    }
+}
+
 /// Whether phase 4 gets the response body of Content-Type `ct`.
 fn keeps_response_body(waf: &ModSecurity, ct: &str) -> bool {
     let c = waf.ruleset().body_config();
@@ -864,6 +955,13 @@ fn waive(waived: &mut Option<Cow<'static, str>>, reason: impl Into<Cow<'static, 
     if waived.is_none() {
         *waived = Some(reason.into());
     }
+}
+
+/// Whether the body is a file or the like: it has a NUL byte, which text has
+/// not, and a type that nobody reads fields from.
+fn is_binary(req: &Request) -> bool {
+    let ct = req.header("content-type").unwrap_or("").to_ascii_lowercase();
+    !["x-www-form-urlencoded", "multipart/", "json", "xml"].iter().any(|t| ct.contains(t)) && req.body.contains(&0)
 }
 
 /// Whether the message names a `content-encoding` to decode.
@@ -965,8 +1063,7 @@ mod tests {
             "default".into(),
             WafProfile {
                 directives: Some(format!("SecRuleEngine {engine}\n")),
-                conf_path: None,
-                rate_limit: None,
+                ..Default::default()
             },
         );
         Waf::load(&bundle).expect("profile loads")
@@ -1028,6 +1125,97 @@ mod tests {
         let v = waf.evaluate(&r);
         assert_eq!(v.action, "allow");
         assert_eq!(v.reason.as_deref(), Some(HEADERS_TRUNCATED));
+    }
+
+    #[test]
+    fn the_start_of_a_longer_body_is_enough_where_the_profile_says_so() {
+        let load = |engine: &str| {
+            let mut bundle = PolicyBundle::default();
+            for (name, body_prefix) in [("whole", None), ("uploads", Some(8))] {
+                let directives = format!(
+                    "SecRequestBodyAccess On\n\
+                     SecRule ARGS \"@contains evil\" \"id:1,phase:2,deny,status:403\"\n\
+                     SecRuleEngine {engine}"
+                );
+                bundle.waf_profiles.insert(
+                    name.into(),
+                    WafProfile { directives: Some(directives), body_prefix, ..Default::default() },
+                );
+            }
+            Waf::load(&bundle).expect("profiles load")
+        };
+        let cut = |profile: &str, body: &str| {
+            let mut r = req();
+            r.fields.insert(
+                "vars".into(),
+                Value::Kvl(vec![("waf_profile".into(), Value::Str(profile.to_string().into()))]),
+            );
+            r.headers
+                .insert("content-type".into(), vec!["application/x-www-form-urlencoded".into()]);
+            r.body = body.as_bytes().to_vec();
+            r.body_truncated = true;
+            r
+        };
+        let waf = load("On");
+        // They share one engine: the switch is not part of it.
+        assert!(Arc::ptr_eq(&waf.engines["whole"], &waf.engines["uploads"]));
+        let answer = |profile: &str, body: &str| {
+            let v = waf.evaluate(&cut(profile, body));
+            (v.action.to_string(), v.reason.unwrap_or_default())
+        };
+        let is = |action: &str, reason: &str| (action.to_string(), reason.to_string());
+        assert_eq!(answer("uploads", "a=1&b=22"), is("allow", PREFIX_CHECKED));
+        assert_eq!(answer("uploads", "a=evil&b=2").0, "deny");
+        assert_eq!(answer("whole", "a=1&b=22"), is("deny", TRUNCATED));
+        // Less than Angie sends of a longer body: it is cut for another reason.
+        assert_eq!(answer("uploads", "a=1&b=2"), is("deny", TRUNCATED));
+        assert_eq!(answer("uploads", ""), is("deny", TRUNCATED));
+        // Announced, and still to come.
+        assert!(waf.early(&cut("uploads", "")).is_none());
+        assert_eq!(waf.early(&cut("whole", "")).unwrap().reason.as_deref(), Some(TRUNCATED));
+        // A cut head is another matter.
+        let mut r = cut("uploads", "a=1&b=22");
+        r.headers_truncated = true;
+        assert_eq!(waf.evaluate(&r).reason.as_deref(), Some(HEADERS_TRUNCATED));
+
+        let waf = load("DetectionOnly");
+        let v = waf.evaluate(&cut("uploads", "a=evil&b=2"));
+        assert_eq!((v.action.as_str(), v.reason.as_deref()), ("allow", Some(PREFIX_CHECKED)));
+        assert!(v.vars.iter().any(|(k, id)| k == "waf_rule_id" && id == "1"));
+    }
+
+    /// Fields are looked for in everything that may be text, in files not.
+    #[test]
+    fn a_file_is_checked_as_a_whole_and_not_as_form_fields() {
+        let rules = r#"SecRuleEngine On
+SecRequestBodyAccess On
+SecRule ARGS "@streq evil" "id:1,phase:2,deny,status:403"
+SecRule REQUEST_BODY "@contains worse" "id:2,phase:2,deny,status:406""#;
+        let mut bundle = PolicyBundle::default();
+        bundle.waf_profiles.insert(
+            "p".into(),
+            WafProfile { directives: Some(rules.into()), ..Default::default() },
+        );
+        bundle.waf_default_profile = Some("p".into());
+        let waf = Waf::load_strict(&bundle).unwrap();
+        let status = |ct: Option<&str>, body: &[u8]| {
+            let mut r = req();
+            if let Some(ct) = ct {
+                r.headers.insert("content-type".into(), vec![ct.to_string().into()]);
+            }
+            r.body = body.to_vec();
+            let v = waf.evaluate(&r);
+            let matched = v.vars.iter().any(|(k, _)| k == "waf_rules");
+            assert_eq!(matched, v.action == "deny", "{:?}", v.vars);
+            v.status.unwrap_or(200)
+        };
+        let (field, file) = (b"a=1&b=evil&c=2".as_slice(), b"\0a=1&b=evil&c=2".as_slice());
+        for ct in [Some("application/octet-stream"), Some("image/png"), Some("text/plain"), None] {
+            assert_eq!(status(ct, field), 403, "{ct:?}");
+            assert_eq!(status(ct, file), 200, "{ct:?}");
+            assert_eq!(status(ct, b"\0 worse"), 406, "{ct:?}");
+        }
+        assert_eq!(status(Some("application/x-www-form-urlencoded"), file), 403);
     }
 
     #[test]

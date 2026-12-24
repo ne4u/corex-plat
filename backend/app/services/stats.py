@@ -19,7 +19,9 @@ import urllib.request
 from typing import Any
 
 from ..core.config import get_settings
+from ..core.database import SessionLocal
 from ..core.valkey_client import cache, cache_get, cache_set
+from .angie_tuning import connection_capacity
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -197,6 +199,13 @@ def _upstream_to_backend_row(name: str, upstream: dict[str, Any]) -> dict[str, A
     return row
 
 
+def _connection_capacity() -> int:
+    """How many connections Angie can have: all workers together, because its
+    status counts them together, too."""
+    with SessionLocal() as db:
+        return connection_capacity(db)
+
+
 @cache(ttl=5, key_prefix="angie")
 def get_process_info() -> dict[str, Any]:
     """Normalize the Angie ``/status/`` root into the ``show info`` key/value
@@ -232,7 +241,7 @@ def get_process_info() -> dict[str, Any]:
         "ConnAccepted": str(conn.get("accepted", 0)),
         "ConnDropped": str(conn.get("dropped", 0)),
         "ConnIdle": str(conn.get("idle", 0)),
-        "Maxconn": str(getattr(settings, "ANGIE_MAXCONN", 65535)),
+        "Maxconn": str(_connection_capacity()),
         "CumReq": str(total_req),
         "CumInBytes": str(bytes_in),
         "TotalBytesOut": str(bytes_out),
@@ -576,7 +585,7 @@ def get_live_status() -> dict[str, Any]:
         "idle": _to_int(conn.get("idle")),
         "accepted": _to_int(conn.get("accepted")),
         "dropped": _to_int(conn.get("dropped")),
-        "max": _to_int(getattr(settings, "ANGIE_MAXCONN", 65535)),
+        "max": _connection_capacity(),
     }
     upstreams = _live_upstreams(http)
     server_zones = _live_server_zones(http)

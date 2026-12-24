@@ -1523,6 +1523,15 @@ fn tls_on(req: &Request) -> bool {
         || req.get("scheme") == Some("https")
 }
 
+/// http or https, as the visitor sees it: a load balancer in front of Angie may
+/// have ended TLS. For signatures and links only, since Angie believes any
+/// proxy in a trusted network. Rules go by the connection.
+pub(crate) fn visitor_scheme(req: &Request) -> Option<&str> {
+    var_of(req, "visitor_scheme")
+        .filter(|scheme| !scheme.is_empty())
+        .or_else(|| req.get("scheme"))
+}
+
 pub(crate) fn src_ip(req: &Request) -> Option<std::net::IpAddr> {
     req.get_ip("src-ip").or_else(|| req.get("src-ip")?.parse().ok())
 }

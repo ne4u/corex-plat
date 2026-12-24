@@ -2,7 +2,7 @@
 // settings (`angie_<directive>` keys). Mirrors backend/app/services/angie_tuning.py —
 // keep defaults and accepted formats in sync with it.
 
-export type TuningKind = 'duration' | 'size' | 'int' | 'buffers' | 'backlog'
+export type TuningKind = 'duration' | 'size' | 'nonzeroSize' | 'int' | 'buffers' | 'backlog' | 'workers'
 
 export interface TuningField {
   key: string
@@ -43,6 +43,7 @@ export const NEXT_UPSTREAM_CONDITIONS = [
 export const TOGGLE_FIELDS = [
   { key: 'angie_quic_bpf', label: 'quicBpf', help: 'quicBpf' },
   { key: 'angie_quic_gso', label: 'quicGso', help: 'quicGso' },
+  { key: 'angie_quic_retry', label: 'quicRetry', help: 'quicRetry' },
   { key: 'angie_aio_threads', label: 'aioThreads', help: 'aioThreads' },
 ] as const
 
@@ -54,6 +55,14 @@ export const TUNING_SECTIONS: TuningSection[] = [
       { key: 'angie_proxy_connect_timeout', label: 'proxyConnectTimeout', kind: 'duration', defaultValue: '5s' },
       { key: 'angie_proxy_read_timeout', label: 'proxyReadTimeout', kind: 'duration', defaultValue: '60s' },
       { key: 'angie_proxy_send_timeout', label: 'proxySendTimeout', kind: 'duration', defaultValue: '60s' },
+      { key: 'angie_proxy_timeout', label: 'tcpIdleTimeout', kind: 'duration', defaultValue: '1h', help: 'tcpIdleTimeout' },
+      {
+        key: 'angie_proxy_cache_lock_timeout',
+        label: 'cacheLockTimeout',
+        kind: 'duration',
+        defaultValue: '200ms',
+        help: 'cacheLockTimeout',
+      },
     ],
   },
   {
@@ -83,6 +92,13 @@ export const TUNING_SECTIONS: TuningSection[] = [
         kind: 'buffers',
         defaultValue: '4 16k',
       },
+      {
+        key: 'angie_client_body_buffer_size',
+        label: 'clientBodyBufferSize',
+        kind: 'nonzeroSize',
+        defaultValue: '128k',
+        help: 'clientBodyBufferSize',
+      },
     ],
   },
   {
@@ -98,12 +114,27 @@ export const TUNING_SECTIONS: TuningSection[] = [
         defaultValue: '',
         help: 'proxyBusyBuffersSize',
       },
+      {
+        key: 'angie_proxy_max_temp_file_size',
+        label: 'proxyMaxTempFileSize',
+        kind: 'size',
+        defaultValue: '16m',
+        help: 'proxyMaxTempFileSize',
+      },
     ],
   },
   {
     id: 'sockets',
     title: 'sockets',
     fields: [
+      { key: 'angie_worker_processes', label: 'workerProcesses', kind: 'workers', defaultValue: 'auto', help: 'workerProcesses' },
+      {
+        key: 'angie_worker_shutdown_timeout',
+        label: 'workerShutdownTimeout',
+        kind: 'duration',
+        defaultValue: '1h',
+        help: 'workerShutdownTimeout',
+      },
       { key: 'angie_listen_backlog', label: 'listenBacklog', kind: 'backlog', defaultValue: '4096', help: 'listenBacklog' },
       {
         key: 'angie_access_log_buffer',
@@ -132,12 +163,16 @@ export function validateTuningValue(kind: TuningKind, raw: string): string | nul
       return DURATION_RE.test(value) ? null : 'invalidDuration'
     case 'size':
       return SIZE_RE.test(value) ? null : 'invalidSize'
+    case 'nonzeroSize':
+      return SIZE_RE.test(value) && parseSize(value) ? null : 'invalidSize'
     case 'buffers':
       return BUFFERS_RE.test(value) ? null : 'invalidBuffers'
     case 'int':
       return INT_RE.test(value) && Number(value) > 0 ? null : 'invalidInt'
     case 'backlog':
       return INT_RE.test(value) && Number(value) <= 1_048_576 ? null : 'invalidBacklog'
+    case 'workers':
+      return value === 'auto' || (INT_RE.test(value) && Number(value) > 0 && Number(value) <= 1024) ? null : 'invalidWorkers'
   }
 }
 

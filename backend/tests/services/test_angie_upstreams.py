@@ -7,6 +7,7 @@ import pytest
 from app.models.proxy import BackendRule, Certificate
 from app.models.routing import RateLimit
 from app.services import angie, policy_agent
+from app.services.settings import set_setting
 from app.services.upstream_tls import collapse_legacy_server_tls
 from tests.factories import make_backend, make_cache_config, make_fcgi_app, make_listener, make_server
 
@@ -612,11 +613,20 @@ def _lines(backend):
 def test_idle_connections_per_worker(db, monkeypatch, workers, reuse, limits, expected):
     """At 20,000 requests/s with 32, most of them failed: every connection that
     does not fit is closed and blocks a local port for a minute."""
-    monkeypatch.setattr(angie, "_worker_processes", lambda db: str(workers))
+    monkeypatch.setenv("ANGIE_WORKER_PROCESSES", str(workers))
     backend = _backend(db, http_reuse=reuse)
     for server, limit in zip(backend.servers, limits):
         server.maxconn = limit
     assert [line for line in _lines(backend) if line.startswith("keepalive")] == [f"keepalive {expected};"]
+
+
+def test_idle_connections_follow_the_number_of_workers_in_the_settings(db, monkeypatch):
+    monkeypatch.setenv("ANGIE_WORKER_PROCESSES", "16")
+    set_setting(db, "angie_worker_processes", "4")
+    backend = _backend(db)
+    for server in backend.servers:
+        server.maxconn = 200
+    assert "keepalive 100;" in _lines(backend)
 
 
 def test_connections_are_closed_if_reuse_is_off(db):
@@ -680,7 +690,7 @@ def test_servers_only_get_what_the_method_supports(db, protocol, algorithm, meth
     of arguments in "least_time"` blocked every Apply, not only this backend's."""
     backend = _backend(db, servers=3, protocol=protocol, algorithm=algorithm)
     first, second, standby = backend.servers
-    second.weight, second.slowstart, standby.backup = 50, 5000, True
+    second.weight, second.slowstart, standby.backup = 50, 5, True
     lines = _lines(backend)
     methods = [line for line in lines if re.match("least_conn|ip_hash|hash|random|least_time", line)]
     assert methods == ([method] if method else [])
@@ -707,7 +717,7 @@ def test_backup_servers_are_used_if_there_are_no_others(db):
 def test_tcp_affinity_is_the_only_method(db):
     """The second method replaced the first with a warning in every Apply."""
     backend = _backend(db, protocol="tcp", algorithm="leastconn", sticky_sessions=True)
-    backend.servers[1].slowstart = 5000
+    backend.servers[1].slowstart = 5
     text = _upstream(backend)
     assert "hash $remote_addr consistent;" in text
     assert "least_conn" not in text

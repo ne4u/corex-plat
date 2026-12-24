@@ -42,6 +42,8 @@ def test_http_defaults_emit_timeouts_retries_buffers_and_limits(db):
         "proxy_busy_buffers_size  32k;",
         "client_header_timeout  10s;",
         "client_body_timeout  30s;",
+        "client_body_buffer_size  128k;",
+        "proxy_max_temp_file_size  16m;",
         "send_timeout  60s;",
         "large_client_header_buffers  4 16k;",
         "reset_timedout_connection  on;",
@@ -60,12 +62,13 @@ def test_optional_directives_are_absent_by_default(db):
 
     for directive in (
         "proxy_next_upstream_timeout",
-        "worker_shutdown_timeout",
+        "multi_accept",
         "ssl_certificate_cache",
         "http3_max_concurrent_streams",
         "http3_stream_buffer_size",
         "quic_gso",
         "quic_bpf",
+        "quic_retry",
         "aio  threads",
         "buffer=",
         "non_idempotent",
@@ -132,6 +135,72 @@ def test_settings_override_defaults(db):
 
 def _main(cfg: str) -> str:
     return cfg[: cfg.index("events {")]
+
+
+@pytest.mark.parametrize("env, stored, expected", [
+    # Every node counts its own cores.
+    (None, None, "auto"),
+    # The Helm chart passes on what Angie's container may use.
+    ("2", None, "2"),
+    ("2", "6", "6"),
+    ("2", "auto", "auto"),
+    # Without the directive, Angie would start a single worker.
+    ("2", "", "auto"),
+    (None, "0", "auto"),
+    (None, "2000", "auto"),
+    (None, "4; user root", "auto"),
+])
+def test_number_of_workers(db, monkeypatch, env, stored, expected):
+    if env is not None:
+        monkeypatch.setenv("ANGIE_WORKER_PROCESSES", env)
+    if stored is not None:
+        set_setting(db, "angie_worker_processes", stored)
+
+    assert f"worker_processes  {expected};" in _main(angie.generate_config(db))
+    assert "user root" not in angie.generate_config(db)
+
+
+@pytest.mark.parametrize("value, ok", [("auto", True), ("1", True), ("1024", True), ("0", False), ("1025", False), ("many", False)])
+def test_settings_accept_only_what_works_as_number_of_workers(db, value, ok):
+    assert (angie_tuning.validate_pending(db, {"angie_worker_processes": value}) is None) == ok
+
+
+@pytest.mark.parametrize("workers, connections", [
+    # A small machine can have as many as before...
+    (1, 65535), (4, 65535),
+    # ...and one with many cores does not reserve 27 MB for each of them.
+    (8, 32768), (11, 23831), (16, 16384), (64, 16384),
+])
+def test_worker_connections_depend_on_the_number_of_workers(db, monkeypatch, workers, connections):
+    monkeypatch.setenv("ANGIE_WORKER_PROCESSES", str(workers))
+    cfg = angie.generate_config(db)
+
+    assert f"worker_connections  {connections};" in cfg
+    assert f"worker_rlimit_nofile  {2 * connections};" in _main(cfg)
+    assert angie_tuning.deployment_default("angie_worker_rlimit_nofile") == str(2 * connections)
+    assert angie_tuning.connection_capacity(db) == workers * connections
+
+
+def test_a_chosen_number_of_connections_wins(db, monkeypatch):
+    monkeypatch.setenv("ANGIE_WORKER_PROCESSES", "64")
+    monkeypatch.setattr(angie.settings, "ANGIE_MAXCONN", 100000)
+
+    assert "worker_connections  100000;" in angie.generate_config(db)
+
+
+@pytest.mark.parametrize("value, expected", [(None, None), ("", None), ("1000", 1000)])
+def test_a_blank_number_of_connections_is_not_set(value, expected):
+    from app.core.config import Settings
+
+    given = {} if value is None else {"ANGIE_MAXCONN": value}
+    assert Settings(_env_file=None, SECRET_KEY="x" * 32, **given).ANGIE_MAXCONN == expected
+
+
+def test_old_workers_do_not_stay_forever(db):
+    assert "worker_shutdown_timeout  1h;" in _main(angie.generate_config(db))
+
+    set_setting(db, "angie_worker_shutdown_timeout", "")
+    assert "worker_shutdown_timeout" not in angie.generate_config(db)
 
 
 def test_worker_rlimit_nofile_derives_from_worker_connections(db, monkeypatch):
@@ -259,11 +328,17 @@ def test_quic_opt_ins(db):
     _web_listener(db)
     set_setting(db, "angie_quic_bpf", "true")
     set_setting(db, "angie_quic_gso", "true")
+    set_setting(db, "angie_quic_retry", "true")
 
     cfg = angie.generate_config(db)
 
     assert "quic_bpf  on;" in cfg[: cfg.index("events {")]
     assert "quic_gso  on;" in _http_section(cfg)
+    assert "quic_retry  on;" in _http_section(cfg)
+    assert cfg.count("quic_retry") == 1
+
+    set_setting(db, "haproxy_global_options", json.dumps([{"directive": "quic_retry", "value": "off"}]))
+    assert re.findall("quic_retry .*", angie.generate_config(db)) == ["quic_retry off;"]
 
 
 # --------------------------------------------------------------- backlog ----
@@ -317,6 +392,8 @@ def test_stream_listener_gets_backlog_and_connect_timeout(db):
 
     assert "listen  0.0.0.0:5432 backlog=4096;" in stream
     assert "proxy_connect_timeout  5s;" in stream
+    # Angie's 10 minutes cut the idle connections of database pools.
+    assert "proxy_timeout  1h;" in stream
     # stream proxy_next_upstream is a boolean there — never emit the http list
     assert "proxy_next_upstream  " not in stream
 
@@ -343,7 +420,7 @@ def test_cache_location_gets_revalidate_lock_timeout_min_uses(db):
     cfg = angie.generate_config(db)
 
     assert "proxy_cache_revalidate  on;" in cfg
-    assert "proxy_cache_lock_timeout  5s;" in cfg
+    assert "proxy_cache_lock_timeout  200ms;" in cfg
     assert "proxy_cache_min_uses  1;" in cfg
     assert "aio  threads;" not in cfg
 
@@ -556,6 +633,39 @@ def test_raw_global_buffer_option_counts_toward_validation(db):
     assert "proxy_buffers  " not in http
     # derived against the raw 4 x 64k: min(2 x 64k, 3 x 64k)
     assert "proxy_busy_buffers_size  128k;" in http
+
+
+@pytest.mark.parametrize("settings, raw, expected", [
+    ({"angie_proxy_max_temp_file_size": "0"}, {}, "0"),
+    ({"angie_proxy_max_temp_file_size": "1g"}, {}, "16m"),
+    ({"angie_proxy_max_temp_file_size": ""}, {}, None),
+    ({}, {"proxy_max_temp_file_size": "2m"}, None),
+    # `[emerg] "proxy_max_temp_file_size" must be ... equal to or greater than`
+    # one buffer
+    ({"angie_proxy_max_temp_file_size": "4k"}, {}, "16k"),
+    ({"angie_proxy_buffers": "4 32m"}, {}, "32m"),
+    ({"angie_proxy_buffer_size": "24m", "angie_proxy_buffers": "4 24m"}, {}, "24m"),
+    ({}, {"proxy_buffers": "4 64m"}, "64m"),
+])
+def test_what_slow_visitors_have_not_taken_goes_to_disk_up_to_a_limit(db, settings, raw, expected):
+    for key, value in settings.items():
+        set_setting(db, key, value)
+    lines = angie_tuning.proxy_temp_file_lines(db, raw)
+
+    assert lines == ([] if expected is None else [f"proxy_max_temp_file_size  {expected};"])
+
+
+def test_upload_buffer_of_zero_is_refused(db):
+    """Angie accepts it, but then never answers a larger upload."""
+    assert "larger than 0" in angie_tuning.validate_pending(db, {"angie_client_body_buffer_size": "0k"})
+    set_setting(db, "angie_client_body_buffer_size", "0")
+
+    assert "client_body_buffer_size  128k;" in _http_section(angie.generate_config(db))
+
+
+@pytest.mark.parametrize("value, ms", [("60s", 60000), ("90", 90000), ("1h", 3600000), ("250ms", 250), ("1d", 86400000), ("", 0), (None, 0), ("1h 5m", 0)])
+def test_duration_ms(value, ms):
+    assert angie_tuning.duration_ms(value) == ms
 
 
 def test_validate_pending_reports_buffer_group_errors(db):

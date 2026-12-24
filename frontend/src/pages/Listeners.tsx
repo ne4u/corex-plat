@@ -24,6 +24,8 @@ export default function Listeners() {
   const [apiArmorEnabled, setApiArmorEnabled] = useState(false)
   const initialForm = { name: '', bind_address: '0.0.0.0', bind_port: 80, mode: 'http', protocol: 'http', ssl_enabled: false, http2: false, quic: false, proxy_protocol: false, force_https: false, default_backend_id: null as number | null, certificate_id: null as number | null, certificate_ids: [] as number[], cipher_suite_id: null as number | null, alpn: '', options: { cipher_suite: '', mcp_route_enabled: false, allow_0rtt: false, api_armor: false, alt_svc: '' } as any, haproxy_options: [] as CorexOption[] }
   const [form, setForm] = useState<any>(initialForm)
+  // A new HTTPS listener has HTTP/2 on until somebody decides otherwise.
+  const [http2Chosen, setHttp2Chosen] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
   const httpListener = form.protocol !== 'tcp' && form.mode !== 'tcp'
 
@@ -64,8 +66,8 @@ export default function Listeners() {
   const [certModal, setCertModal] = useState(false)
   const [certModalListener, setCertModalListener] = useState<any>(null)
 
-  const openAdd = () => { setEditing(null); setForm(initialForm); setSaveError(null); setOpen(true) }
-  const openEdit = (l: any) => { setEditing(l.id); setSaveError(null); setForm({ ...l, cipher_suite_id: l.cipher_suite_id || null, options: { ...(l.options || {}), cipher_suite: l.options?.cipher_suite || '', compression_algorithm: l.options?.compression_algorithm || 'none', mcp_route_enabled: l.options?.mcp_route_enabled || false, api_armor: l.options?.api_armor || false, alt_svc: l.options?.alt_svc || '' }, haproxy_options: l.haproxy_options || [], certificate_ids: l.certificate_ids || (l.certificate_id ? [l.certificate_id] : []) }); setOpen(true) }
+  const openAdd = () => { setEditing(null); setHttp2Chosen(false); setForm(initialForm); setSaveError(null); setOpen(true) }
+  const openEdit = (l: any) => { setEditing(l.id); setHttp2Chosen(true); setSaveError(null); setForm({ ...l, cipher_suite_id: l.cipher_suite_id || null, options: { ...(l.options || {}), cipher_suite: l.options?.cipher_suite || '', compression_algorithm: l.options?.compression_algorithm || 'none', mcp_route_enabled: l.options?.mcp_route_enabled || false, api_armor: l.options?.api_armor || false, alt_svc: l.options?.alt_svc || '' }, haproxy_options: l.haproxy_options || [], certificate_ids: l.certificate_ids || (l.certificate_id ? [l.certificate_id] : []) }); setOpen(true) }
 
   const openAddRule = () => {
     setRuleEditing(null)
@@ -188,6 +190,7 @@ export default function Listeners() {
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
     const payload = { ...form, mode: form.protocol === 'tcp' ? 'tcp' : 'http', certificate_id: (form.certificate_ids || [])[0] || null, certificate_ids: (form.certificate_ids || []).filter(Boolean), options: { ...(form.options || {}), cipher_suite: form.options?.cipher_suite } }
+    if (!http2Chosen && !httpListener) payload.http2 = false
     if (form.ssl_enabled && payload.certificate_ids.length === 0) {
       setSaveError(t('pages:listeners.errors.certificateRequired'))
       return
@@ -364,8 +367,8 @@ export default function Listeners() {
             )}
           </div>
           <div className="grid grid-cols-4 gap-3">
-            <label className="flex items-center gap-2"><input type="checkbox" checked={form.ssl_enabled} onChange={e => setForm({ ...form, ssl_enabled: e.target.checked })} /><span>{t('pages:listeners.modal.ssl')}</span><InfoTooltip content={t('pages:listeners.tooltips.ssl')} /></label>
-            <label className="flex items-center gap-2"><input type="checkbox" checked={form.http2} onChange={e => setForm({ ...form, http2: e.target.checked })} /><span>{t('pages:listeners.modal.http2')}</span><InfoTooltip content={t('pages:listeners.tooltips.http2')} /></label>
+            <label className="flex items-center gap-2"><input type="checkbox" checked={form.ssl_enabled} onChange={e => setForm({ ...form, ssl_enabled: e.target.checked, http2: http2Chosen ? form.http2 : e.target.checked })} /><span>{t('pages:listeners.modal.ssl')}</span><InfoTooltip content={t('pages:listeners.tooltips.ssl')} /></label>
+            <label className="flex items-center gap-2"><input type="checkbox" checked={form.http2} onChange={e => { setHttp2Chosen(true); setForm({ ...form, http2: e.target.checked }) }} /><span>{t('pages:listeners.modal.http2')}</span><InfoTooltip content={t('pages:listeners.tooltips.http2')} /></label>
             <label className="flex items-center gap-2"><input type="checkbox" checked={form.quic} onChange={e => setForm({ ...form, quic: e.target.checked })} /><span>{t('pages:listeners.modal.quic')}</span><InfoTooltip content={t('pages:listeners.tooltips.quic')} /></label>
             <label className="flex items-center gap-2"><input type="checkbox" checked={form.proxy_protocol} onChange={e => setForm({ ...form, proxy_protocol: e.target.checked })} /><span>{t('pages:listeners.modal.proxyProtocol')}</span><InfoTooltip content={t('pages:listeners.tooltips.proxyProtocol')} /></label>
             {httpListener && (

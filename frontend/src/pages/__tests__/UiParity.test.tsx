@@ -17,6 +17,8 @@ const apiMocks = vi.hoisted(() => ({
   certificatesList: vi.fn(),
   ciphersList: vi.fn(),
   listenersList: vi.fn(),
+  listenersCreate: vi.fn(),
+  listenersUpdate: vi.fn(),
   wafRulesList: vi.fn(),
   backendRulesList: vi.fn(),
   settingsGet: vi.fn(),
@@ -29,7 +31,7 @@ vi.mock('../../services/api', () => ({
   fcgiApps: { list: apiMocks.fcgiAppsList },
   certificates: { list: apiMocks.certificatesList },
   ciphers: { list: apiMocks.ciphersList },
-  listeners: { list: apiMocks.listenersList, create: vi.fn(), update: vi.fn(), remove: vi.fn() },
+  listeners: { list: apiMocks.listenersList, create: apiMocks.listenersCreate, update: apiMocks.listenersUpdate, remove: vi.fn() },
   wafRules: { list: apiMocks.wafRulesList },
   backendRules: { list: apiMocks.backendRulesList, create: vi.fn(), update: vi.fn(), remove: vi.fn(), reorder: vi.fn() },
   settings: { get: apiMocks.settingsGet },
@@ -69,7 +71,7 @@ describe('UI parity guards', () => {
     expect(screen.getByText('Retries')).toBeInTheDocument()
     expect(screen.getByText('Health Checks Enabled')).toBeInTheDocument()
     expect(screen.getByText(/Active health checks are executed by the policy agent/)).toBeInTheDocument()
-    for (const label of ['Balance Args', 'Redispatch', 'Timeout Queue', 'Timeout Tunnel', 'Fullconn', 'Stick Table', 'Resolvers']) {
+    for (const label of ['Balance Args', 'Redispatch', 'Timeout Queue', 'Fullconn', 'Stick Table', 'Resolvers']) {
       expect(screen.queryByText(label)).not.toBeInTheDocument()
     }
     for (const algorithm of ['first', 'hdr', 'url_param', 'rdp-cookie']) {
@@ -91,7 +93,7 @@ describe('UI parity guards', () => {
     const backendPayload = apiMocks.backendsCreate.mock.calls[0][0]
     expect(backendPayload.retries).toBe(3)
     expect(backendPayload.health_check_enabled).toBe(true)
-    for (const key of ['balance_args', 'redispatch', 'timeout_queue', 'timeout_tunnel', 'fullconn', 'stick_table', 'stick_table_size', 'stick_table_expire', 'stick_table_type', 'resolvers']) {
+    for (const key of ['balance_args', 'redispatch', 'timeout_queue', 'fullconn', 'stick_table', 'stick_table_size', 'stick_table_expire', 'stick_table_type', 'resolvers']) {
       expect(backendPayload).not.toHaveProperty(key)
     }
 
@@ -162,6 +164,66 @@ describe('UI parity guards', () => {
     expect(screen.getByText('Send Proxy v1')).toBeInTheDocument()
     expect(screen.getByText('Send Proxy v2')).toBeInTheDocument()
     expect(screen.getByText(/mixed v1\/v2 server rows collapse/)).toBeInTheDocument()
+  })
+
+  it('saves how long connections to a backend may stay silent', async () => {
+    apiMocks.backendsList.mockResolvedValue({ data: [{ id: 1, name: 'chat', mode: 'http', protocol: 'http', algorithm: 'roundrobin', timeout_tunnel: 600000, servers: [] }] })
+    render(<MemoryRouter><Backends /></MemoryRouter>)
+    await userEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+
+    const input = screen.getByLabelText('Idle timeout (ms)')
+    expect(input).toHaveValue(600000)
+    fireEvent.change(input, { target: { value: '3600000' } })
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(apiMocks.backendsUpdate).toHaveBeenLastCalledWith(1, expect.objectContaining({ timeout_tunnel: 3600000 }))
+  })
+
+  describe('HTTP/2', () => {
+    const certificate = { id: 7, name: 'site', subject_cn: 'site.test', provider: 'custom', cert_path: '/c.pem', not_after: '2030-01-01T00:00:00Z' }
+    const box = (label: string) => screen.getByText(label, { selector: 'span' }).closest('label')!.querySelector('input')!
+    const openNew = async () => {
+      apiMocks.certificatesList.mockResolvedValue({ data: [certificate] })
+      const view = render(<MemoryRouter><Listeners /></MemoryRouter>)
+      await userEvent.click(await screen.findByRole('button', { name: 'Add Listener' }))
+      return view
+    }
+    const ssl = () => box('SSL')
+
+    it('is on for a new HTTPS listener', async () => {
+      await openNew()
+      expect(box('HTTP/2')).not.toBeChecked()
+      fireEvent.click(ssl())
+      expect(box('HTTP/2')).toBeChecked()
+      fireEvent.click(ssl())
+      expect(box('HTTP/2')).not.toBeChecked()
+    })
+
+    it('stays as chosen', async () => {
+      await openNew()
+      fireEvent.click(ssl())
+      fireEvent.click(box('HTTP/2'))
+      fireEvent.click(ssl())
+      fireEvent.click(ssl())
+      expect(box('HTTP/2')).not.toBeChecked()
+    })
+
+    it('does not change for an existing listener', async () => {
+      apiMocks.listenersList.mockResolvedValue({ data: [{ id: 1, name: 'old', bind_address: '0.0.0.0', bind_port: 443, protocol: 'http', mode: 'http', ssl_enabled: false, http2: false, certificate_ids: [], options: {} }] })
+      render(<MemoryRouter><Listeners /></MemoryRouter>)
+      await userEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+      fireEvent.click(ssl())
+      expect(box('HTTP/2')).not.toBeChecked()
+    })
+
+    it.each([['http', true], ['tcp', false]])('is saved for %s: %s', async (protocol, expected) => {
+      const { container } = await openNew()
+      fireEvent.change(container.querySelector('form input')!, { target: { value: 'edge' } })
+      fireEvent.click(ssl())
+      fireEvent.click(await screen.findByRole('checkbox', { name: /site\.test/ }))
+      fireEvent.change(container.querySelector('form select')!, { target: { value: protocol } })
+      await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+      expect(apiMocks.listenersCreate).toHaveBeenLastCalledWith(expect.objectContaining({ protocol, ssl_enabled: true, certificate_ids: [7], http2: expected }))
+    })
   })
 
   it('keeps the cipher selector visible for TCP listeners without the legacy unsupported notice', async () => {

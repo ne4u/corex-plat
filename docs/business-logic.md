@@ -447,7 +447,9 @@ If the ID may be in the body, listeners in scope (for a rule limited to
 backends, those that route to one of them) read request bodies before passing
 them on, as they already do for API Armor and the WAF. On those
 listeners the proxy answers `413` to any body over 1 MB, on every path. If an
-app takes larger uploads, serve them from a listener without these features.
+app takes larger uploads, serve them from a listener without these features, or
+turn on **Allow uploads over 1 MB** in the listener's WAF rule. Larger uploads
+are then refused only where one of these rules has to read the whole body.
 A login with a username field and a rule for IDs that were shown have the same
 effect on their listeners.
 

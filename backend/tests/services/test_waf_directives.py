@@ -116,6 +116,21 @@ def test_waf_profile_for_listener_no_rules(db):
     assert waf_directives.waf_profile_for_listener(listener.id, db) == "default"
 
 
+def test_listeners_without_waf_rules_have_a_profile_too(db):
+    """The agent did not know the one that Angie sent for them, and answered
+    every request with 500."""
+    from app.services import policy_agent
+
+    protected = make_listener(db, backend=make_backend(db), name="protected")
+    other = make_listener(db, backend=make_backend(db, name="other"), name="other", bind_port=81)
+    make_waf_rule(db, name="specific", listener_id=protected.id)
+
+    waf = policy_agent._waf_profiles(db)
+    assert set(waf["profiles"]) == {f"listener_{protected.id}", waf_directives.waf_profile_for_listener(other.id, db)}
+    assert waf["profiles"]["default"] == {"directives": "SecRuleEngine Off"}
+    assert waf["default_profile"] == "default"
+
+
 def test_per_listener_directives_no_rules(db):
     assert waf_directives.per_listener_directives(db) == []
 
@@ -479,6 +494,16 @@ def test_per_listener_directives_custom_rules(db):
     )
     cfg = _gen(db)
     assert "id:1,phase:1,deny" in cfg
+
+
+def test_custom_rules_keep_their_quotes(db):
+    """With `'` in place of `"` a rule with a message is not one anymore, and
+    a profile with a line that the agent cannot read answers everything with 500."""
+    listener = make_listener(db, backend=make_backend(db))
+    rule = """SecRule ARGS "@rx [\\"'`]" \\
+"id:1,phase:2,deny,msg:'It is a quote',setvar:'tx.score=+5'\""""
+    make_waf_rule(db, name="waf", listener_id=listener.id, sec_rules=rule.replace("\n", "\r\n\r\n  ") + "\n")
+    assert rule in _gen(db)
 
 
 def test_per_listener_directives_rule_sets(db):

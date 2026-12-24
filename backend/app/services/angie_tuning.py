@@ -66,6 +66,11 @@ def _valid(kind: str, value: str) -> str | None:
         return value if _DURATION_RE.match(value) else None
     if kind == "size":
         return value if _SIZE_RE.match(value) else None
+    if kind == "nonzero_size":
+        return value if _SIZE_RE.match(value) and parse_size(value) else None
+    if kind == "workers":
+        ok = value == "auto" or (_INT_RE.match(value) and 0 < int(value) <= _MAX_WORKERS)
+        return value if ok else None
     if kind == "int":
         return value if _INT_RE.match(value) and int(value) > 0 else None
     if kind == "buffers":
@@ -126,10 +131,19 @@ PROXY_BUFFERS = Knob("proxy_buffers", "8 16k", "buffers")
 PROXY_BUSY_BUFFERS_SIZE = Knob("proxy_busy_buffers_size", None, "size")
 PROXY_BUFFER_KNOBS: tuple[Knob, ...] = (PROXY_BUFFER_SIZE, PROXY_BUFFERS, PROXY_BUSY_BUFFERS_SIZE)
 
+# What a slow visitor has not taken yet goes to disk once the buffers are full,
+# by default up to 1 GB for each download. With 16 MB, seven slow downloads
+# wrote 69 MB instead of 374, for half the CPU time, and up to that size the
+# backend is still done at once. Beyond, it waits for the visitor.
+PROXY_MAX_TEMP_FILE_SIZE = Knob("proxy_max_temp_file_size", "16m", "size")
+
 # ---- http{} : downstream (client) limits --------------------------------
 HTTP_CLIENT_KNOBS: tuple[Knob, ...] = (
     Knob("client_header_timeout", "10s", "duration"),
     Knob("client_body_timeout", "30s", "duration"),
+    # A larger body goes to disk first. With Angie's 16k, a post of 40 KB took
+    # 62 instead of 21 microseconds. With 0, Angie never answers.
+    Knob("client_body_buffer_size", "128k", "nonzero_size"),
     Knob("send_timeout", "60s", "duration"),
     Knob("large_client_header_buffers", "4 16k", "buffers"),
     Knob("reset_timedout_connection", "on", "bool"),
@@ -157,7 +171,11 @@ HTTP3_KNOBS: tuple[Knob, ...] = (
 # ---- http{} : proxy cache extras (only emitted inside cache locations) ---
 CACHE_KNOBS: tuple[Knob, ...] = (
     Knob("proxy_cache_revalidate", "on", "bool"),
-    Knob("proxy_cache_lock_timeout", "5s", "duration"),
+    # While one visitor's page is fetched, the others wait for the stored copy.
+    # Whether it may be stored is only known afterwards. If not, they were
+    # served one after the other: 20 at once waited 4.8 s for a page of 50 ms.
+    # Longer spares a slow backend while the cache is still empty.
+    Knob("proxy_cache_lock_timeout", "200ms", "duration"),
     Knob("proxy_cache_min_uses", "1", "int"),
 )
 
@@ -166,11 +184,24 @@ ACCESS_LOG_BUFFER = Knob("access_log_buffer", None, "size")
 ACCESS_LOG_FLUSH = Knob("access_log_flush", "1s", "duration")
 
 # ---- main{} --------------------------------------------------------------
-# worker_shutdown_timeout is unset by default (old workers drain forever);
-# set it to bound how long long-lived connections keep a retired worker alive.
+# After an Apply, the old workers stay until their last connection ends, which
+# can take days for WebSockets. Six Applies with open streams left 8 old
+# workers behind, and 266 MB. Whatever is still open after this time is closed.
 MAIN_KNOBS: tuple[Knob, ...] = (
-    Knob("worker_shutdown_timeout", None, "duration"),
+    Knob("worker_shutdown_timeout", "1h", "duration"),
 )
+
+# `auto` is one for each core, and every node counts its own. Angie sees all
+# cores of the machine, even if its container may only use some of them: on 2
+# CPUs, 11 workers served 20,000 to 55,000 requests/s, and 2 workers 90,000.
+WORKER_PROCESSES = Knob("worker_processes", "auto", "workers")
+_MAX_WORKERS = 1024  # Angie's own limit
+
+# Every worker reserves about 420 bytes for each connection it could have, so
+# 65,535 cost 27 MB for each core. Without ANGIE_MAXCONN, the workers share
+# this total, but each has room for at least 16,384 connections.
+_TOTAL_CONNECTIONS = 262_144
+_WORKER_CONNECTIONS_RANGE = (16_384, 65_535)
 
 # Per-worker fd limit. Unset derives from worker_connections (see
 # worker_rlimit_nofile) — rendered by its own helper, not render_knobs.
@@ -181,16 +212,21 @@ _NR_OPEN_DEFAULT = 1_048_576
 # ---- stream{} ------------------------------------------------------------
 STREAM_KNOBS: tuple[Knob, ...] = (
     Knob("proxy_connect_timeout", "5s", "duration"),
+    # How long a TCP connection may be silent. Angie's 10 minutes cut idle
+    # connections of database pools, whose next query then failed.
+    Knob("proxy_timeout", "1h", "duration"),
 )
 
 
 # Opt-in boolean switches and integer settings that are not plain knobs.
-FLAG_KEYS: tuple[str, ...] = ("angie_quic_bpf", "angie_quic_gso", "angie_aio_threads")
+FLAG_KEYS: tuple[str, ...] = (
+    "angie_quic_bpf", "angie_quic_gso", "angie_quic_retry", "angie_aio_threads")
 LISTEN_BACKLOG_KEY = "angie_listen_backlog"
 
 ALL_KNOBS: tuple[Knob, ...] = (
     *HTTP_PROXY_KNOBS,
     *PROXY_BUFFER_KNOBS,
+    PROXY_MAX_TEMP_FILE_SIZE,
     *HTTP_CLIENT_KNOBS,
     *STATIC_FILE_KNOBS,
     *HTTP3_KNOBS,
@@ -198,6 +234,7 @@ ALL_KNOBS: tuple[Knob, ...] = (
     ACCESS_LOG_BUFFER,
     ACCESS_LOG_FLUSH,
     *MAIN_KNOBS,
+    WORKER_PROCESSES,
     WORKER_RLIMIT_NOFILE,
     *STREAM_KNOBS,
 )
@@ -249,9 +286,7 @@ def deployment_default(key: str) -> str:
 
         return str(get_settings().ANGIE_LISTEN_BACKLOG) if env is None else env
     if key == WORKER_RLIMIT_NOFILE.key and env is None:
-        from app.core.config import get_settings
-
-        return derived_worker_rlimit_nofile(get_settings().ANGIE_MAXCONN)
+        return derived_worker_rlimit_nofile(worker_connections(None))
     if env is not None:
         return env
     if key in FLAG_KEYS:
@@ -292,6 +327,37 @@ def knob_value(db: Session | None, knob: Knob, override: Any = _UNSET) -> str | 
     else:
         raw = override
     return _resolve(knob, raw)
+
+
+def is_set(db: Session | None, knob: Knob) -> bool:
+    """Whether somebody chose a value, in the settings or the environment."""
+    return _get(db, knob.key, None) is not None
+
+
+def worker_processes(db: Session | None) -> str:
+    """`worker_processes`: a number, or `auto`."""
+    # Left out for an empty value, Angie would start a single worker.
+    return knob_value(db, WORKER_PROCESSES) or "auto"
+
+
+def worker_count(db: Session | None) -> int:
+    """How many workers to calculate with. For `auto` it is as many as this
+    machine has cores, although another node may have more or fewer."""
+    value = worker_processes(db)
+    return int(value) if value.isdigit() else os.cpu_count() or 1
+
+
+def worker_connections(db: Session | None) -> int:
+    """`worker_connections`: how many connections one worker can have."""
+    from app.core.config import get_settings
+
+    least, most = _WORKER_CONNECTIONS_RANGE
+    return get_settings().ANGIE_MAXCONN or max(least, min(most, _TOTAL_CONNECTIONS // worker_count(db)))
+
+
+def connection_capacity(db: Session | None) -> int:
+    """How many connections all workers can have together."""
+    return worker_count(db) * worker_connections(db)
 
 
 def derived_worker_rlimit_nofile(worker_connections: int) -> str:
@@ -459,6 +525,27 @@ def proxy_buffer_lines(
     return out
 
 
+def proxy_temp_file_lines(db: Session | None, raw: dict[str, str] | None = None) -> list[str]:
+    """`proxy_max_temp_file_size`, unless a raw option sets it."""
+    raw = raw or {}
+    limit = knob_value(db, PROXY_MAX_TEMP_FILE_SIZE)
+    if limit is None or PROXY_MAX_TEMP_FILE_SIZE.directive in raw:
+        return []
+    if parse_size(limit):
+        # Angie refuses a limit smaller than one buffer.
+        one = parse_size(raw.get("proxy_buffer_size") or knob_value(db, PROXY_BUFFER_SIZE) or "")
+        many = _parse_buffers(raw.get("proxy_buffers") or knob_value(db, PROXY_BUFFERS) or "")
+        limit = max([limit, *(format_size(n) for n in (one, many and many[1]) if n)], key=parse_size)
+    return [f"{PROXY_MAX_TEMP_FILE_SIZE.directive}  {limit};"]
+
+
+def duration_ms(value: str | None) -> int:
+    """Milliseconds of a time such as `60s`, `1h` or `60` (seconds)."""
+    m = re.fullmatch(r"(\d+)(ms|s|m|h|d)?", (value or "").strip())
+    unit = {"ms": 1, "s": 1000, "m": 60_000, "h": 3_600_000, "d": 86_400_000}
+    return int(m[1]) * unit[m[2] or "s"] if m else 0
+
+
 def setting_flag(db: Session | None, key: str, default: bool = False) -> bool:
     """Boolean feature switch (``angie_*`` opt-in directives)."""
     raw = _get(db, key, "true" if default else "false")
@@ -492,9 +579,13 @@ def validate_setting_value(key: str, value: str) -> str | None:
         if value.isdigit() and 0 < int(value) <= _NR_OPEN_DEFAULT:
             return None
         return f"{key} must be a whole number from 1 to {_NR_OPEN_DEFAULT}."
+    if key == WORKER_PROCESSES.key and _valid(WORKER_PROCESSES.kind, value) is None:
+        return f"{key} must be auto or a whole number from 1 to {_MAX_WORKERS}."
     knob = KNOBS_BY_KEY.get(key)
     if knob is None:
         return f"{key} is not an Angie tuning setting."
+    if knob.kind == "nonzero_size" and _valid(knob.kind, value) is None:
+        return f"{key} must be a size larger than 0, such as {knob.default}."
     return None if _valid(knob.kind, value) is not None else f"{key}: invalid {knob.kind} value {value!r}."
 
 

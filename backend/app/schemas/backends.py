@@ -6,6 +6,11 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from ._base import _optional_update
 from .haproxy_options import HaproxyOption
 
+# Seconds. Earlier versions took milliseconds: too long for a slow start, such a
+# value is refused instead of keeping a server at a low weight for hours.
+MAX_SLOWSTART = 900
+_SLOWSTART = "Seconds over which a server that is back gets more and more requests, up to its full share."
+
 
 class ServerBase(BaseModel):
     name: str
@@ -43,7 +48,7 @@ class ServerBase(BaseModel):
 
 
 class ServerCreate(ServerBase):
-    pass
+    slowstart: int | None = Field(default=None, ge=0, le=MAX_SLOWSTART, description=_SLOWSTART)
 
 
 class ServerResponse(ServerBase):
@@ -64,7 +69,7 @@ class ServerUpdate(BaseModel):
     inter: int | None = None
     rise: int | None = None
     fall: int | None = None
-    slowstart: int | None = None
+    slowstart: int | None = Field(default=None, ge=0, le=MAX_SLOWSTART, description=_SLOWSTART)
     maxqueue: int | None = Field(default=None, deprecated=True)
     ssl: bool | None = None
     verify: str | None = None
@@ -109,7 +114,12 @@ class BackendBase(BaseModel):
     redispatch: bool = Field(default=False, deprecated=True)
     timeout_queue: int | None = Field(default=None, deprecated=True)
     timeout_check: int | None = None
-    timeout_tunnel: int | None = Field(default=None, deprecated=True)
+    timeout_tunnel: int | None = Field(
+        default=None,
+        description="Milliseconds that a connection to this backend may be silent, for WebSockets, streams and TCP. "
+        "On HTTP it only counts if it is longer than angie_proxy_read_timeout (60 s), and for a gRPC client that "
+        "has not sent everything if it is longer than angie_client_body_timeout (30 s).",
+    )
     http_reuse: str | None = Field(default=None, pattern="^(aggressive|safe|never)$")
     fullconn: int | None = Field(default=None, deprecated=True)
     stick_table: bool = Field(default=False, deprecated=True)

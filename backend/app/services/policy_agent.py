@@ -108,6 +108,8 @@ def _waf_profiles(db: Session) -> dict[str, Any]:
     for listener_id, directives, rules in waf_directives.per_listener_directives(db):
         name = f"listener_{listener_id}" if listener_id is not None else "default"
         profile: dict[str, Any] = {"directives": directives}
+        if waf_directives.allows_large_bodies(rules):
+            profile["body_prefix"] = waf_directives.INSPECTED_BODY_MAX
         # Per-profile WAF rate limiting: the first rate-enabled WafRule in
         # scope owns the counter — same "primary = rules[0]" pick the old
         # HAProxy emit made.
@@ -124,9 +126,13 @@ def _waf_profiles(db: Session) -> dict[str, Any]:
                 "algorithm": rate_rule.rate_algorithm or "sliding",
             }
         profiles[name] = profile
+    if profiles:
+        # Listeners without a WAF rule ask for this one, and the agent answers
+        # requests for a profile that it does not have with 500.
+        profiles.setdefault("default", {"directives": "SecRuleEngine Off"})
     return {
         "profiles": profiles,
-        "default_profile": "default" if "default" in profiles else next(iter(profiles), None),
+        "default_profile": "default" if profiles else None,
     }
 
 
@@ -319,6 +325,39 @@ def _rate_limits(db: Session) -> list[dict[str, Any]]:
     return out
 
 
+def _only_connects(backend: Any, srv: Any) -> bool:
+    """Whether the health check of a server only opens a connection.
+
+    Only HTTP servers answer an HTTP request, so one would take healthy PHP,
+    gRPC and database servers out. They get one if somebody set it up: another
+    port to check, or a path or an answer that differs from the defaults.
+    """
+    if srv.check_port and srv.check_port != srv.port:
+        return False
+    if backend.fcgi_app_id or backend.protocol == "fastcgi":
+        return True
+    # Nor does the agent have the certificate that such a server asks for.
+    if backend.upstream_tls_client_certificate_id and not srv.check_ssl:
+        return True
+    return backend.protocol in ("tcp", "grpc") and not (
+        backend.health_check_expect_status
+        or backend.health_check_expect_body
+        or (backend.health_check_uri or "/") != "/"
+    )
+
+
+def _check_tls(backend: Any, srv: Any) -> tuple[bool, str | None]:
+    """Whether the health check of a server uses TLS, and the name it asks for."""
+    if srv.check_ssl or not backend.upstream_tls_enabled \
+            or (srv.check_port and srv.check_port != srv.port) \
+            or backend.upstream_tls_client_certificate_id:
+        return bool(srv.check_ssl), srv.check_sni or None
+    # An HTTPS server refuses a check over plain HTTP. The name is the one that
+    # Angie sends, unless that depends on the visitor.
+    name = srv.check_sni or backend.upstream_tls_sni or re.sub(r":\d+$", "", backend.host_header or "")
+    return True, name if re.fullmatch(r"[\w.-]+", name) else None
+
+
 def _health_checks(db: Session) -> list[dict[str, Any]]:
     """Active-check targets — `option httpchk`/`http-check expect` +
     per-server `check inter/rise/fall` parity. HTTP upstreams listed in
@@ -335,6 +374,7 @@ def _health_checks(db: Session) -> list[dict[str, Any]]:
         for srv in b.servers:
             if not srv.check:
                 continue
+            tls, tls_name = _check_tls(b, srv)
             out.append({
                 "backend": b.name,
                 "server_name": srv.name,
@@ -344,6 +384,7 @@ def _health_checks(db: Session) -> list[dict[str, Any]]:
                 "peer": hostport(srv.address, srv.port),
                 "address": srv.address,
                 "port": srv.check_port or srv.port or 80,
+                "connect_only": _only_connects(b, srv),
                 "method": b.health_check_method or "GET",
                 "url": b.health_check_uri or "/",
                 "expect_status": str(b.health_check_expect_status or "200"),
@@ -354,8 +395,8 @@ def _health_checks(db: Session) -> list[dict[str, Any]]:
                 "timeout_secs": max(1, (b.timeout_check or 2000) // 1000),
                 "fall": srv.fall or 3,
                 "rise": srv.rise or 2,
-                "ssl": bool(srv.check_ssl),
-                "sni": srv.check_sni or None,
+                "ssl": tls,
+                "sni": tls_name,
             })
     return out
 

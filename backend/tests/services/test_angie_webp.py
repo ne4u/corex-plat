@@ -44,7 +44,7 @@ def test_webp_emits_filter_and_fallback_location(db):
     assert "location @webp_raw_webp_backend" in cfg
     fallback = _fallback_block(cfg, "webp_backend")
     assert "proxy_pass  http://webp_backend;" in fallback
-    assert 'proxy_set_header  Connection  "";' in fallback
+    assert "proxy_set_header  Connection  $cx_connection;" in fallback
     assert 'proxy_set_header  Host  $host;' in fallback
     assert 'xngin_var  backend_id  "' in fallback
 
@@ -63,7 +63,7 @@ def test_webp_fallback_uses_upstream_tls_and_host_header(db):
 
     assert "proxy_pass  https://webp_tls;" in fallback
     assert 'proxy_set_header  Host  "origin.example.com";' in fallback
-    assert 'proxy_set_header  Connection  "";' in fallback
+    assert "proxy_set_header  Connection  $cx_connection;" in fallback
 
 
 def test_webp_fallback_includes_listener_vars(db):
@@ -215,9 +215,9 @@ def test_backend_failures_are_not_cached_by_the_conversion(db):
     convert = _named_block(cfg, "location @webp_convert_img {")
     nostore = f"$cache_{backend.id}_nostore"
 
-    assert f"{nostore} $http_authorization;" in convert
-    assert f"{nostore} $http_authorization;" in _fallback_block(cfg, "img")
-    rules = _named_block(cfg, f'map "$upstream_http_content_type|$upstream_status" {nostore} {{')
+    assert f"{nostore} $http_authorization $cx_upgrade;" in convert
+    assert f"{nostore} $http_authorization $cx_upgrade;" in _fallback_block(cfg, "img")
+    rules = re.search(rf'map "[^"]+" {re.escape(nostore)} {{(.*?)\n    }}', cfg, re.S)[1]
     assert "volatile;" in rules
     # "Cannot be converted" is remembered, a failed backend is not.
     stored = " ".join(re.findall(r"proxy_cache_valid  (.*) \d+s;", convert)).split()

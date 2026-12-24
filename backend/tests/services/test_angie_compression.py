@@ -1,5 +1,8 @@
 """Angie response-compression emission for each exposed algorithm."""
 
+import re
+
+import pytest
 from app.services import angie
 from tests.factories import make_backend, make_listener, make_server
 
@@ -11,6 +14,14 @@ def _cfg_for(db, *, name: str, options: dict) -> str:
     make_listener(db, backend=backend, name=f"{name}_in")
     db.flush()
     return angie.generate_config(db)
+
+
+def _location(cfg: str) -> str:
+    return cfg.split("location / {", 1)[1].split("\n        }", 1)[0]
+
+
+def _types(cfg: str) -> dict[str, list[str]]:
+    return {name: types.split() for name, types in re.findall(r"(\w+)_types  (.*);", _location(cfg))}
 
 
 def test_no_compression_by_default(db):
@@ -41,7 +52,7 @@ def test_gzip_emits_gzip_directives(db):
     assert "gzip_comp_level  6;" in cfg
     assert "gzip_min_length  256;" in cfg
     assert "gzip_proxied  any;" in cfg
-    assert "gzip_types  text/ application/json;" in cfg
+    assert "gzip_vary  on;" in cfg
     assert "brotli  on;" not in cfg
     assert "zstd  on;" not in cfg
 
@@ -95,8 +106,8 @@ def test_brotli_emits_brotli_directives(db):
     assert "brotli_comp_level  7;" in cfg
     # window 18 → 1 << (18-10) = 256k
     assert "brotli_window  256k;" in cfg
-    assert "brotli_types  text/html;" in cfg
-    assert "gzip  on;" not in cfg
+    # Always compressed, and Angie warns about a type that it knows twice.
+    assert "_types" not in _location(cfg)
 
 
 def test_zstd_emits_zstd_directives(db):
@@ -112,8 +123,6 @@ def test_zstd_emits_zstd_directives(db):
     assert "zstd  on;" in cfg
     assert "zstd_comp_level  9;" in cfg
     assert "zstd_types  application/json;" in cfg
-    assert "gzip  on;" not in cfg
-    assert "brotli  on;" not in cfg
 
 
 def test_zstd_level_clamped_to_19(db):
@@ -132,3 +141,37 @@ def test_gzip_level_clamped_to_9(db):
         options={"compression_algorithm": "gzip", "compression_level": 15},
     )
     assert "gzip_comp_level  9;" in cfg
+
+
+@pytest.mark.parametrize("algorithm, order", [
+    ("zstd", ["zstd", "brotli", "gzip"]),
+    ("brotli", ["brotli", "gzip"]),
+    ("gzip", ["gzip"]),
+])
+def test_browsers_without_the_algorithm_get_the_next_best_one(db, algorithm, order):
+    """With zstd alone, Safari got everything uncompressed."""
+    location = _location(_cfg_for(db, name="comp", options={"compression_algorithm": algorithm}))
+    assert re.findall(r"(\w+)  on;", location) == [*order, "gzip_vary"]
+    assert re.findall(r"(\w+)_min_length  256;", location) == order
+
+
+@pytest.mark.parametrize("prefixes, compressed, other", [
+    # Empty stands for all: it used to mean HTML only.
+    ("", {"text/css", "application/json", "image/svg+xml", "font/ttf"}, {"image/png", "text/event-stream"}),
+    ("*/*", {"text/css", "application/json"}, {"image/png"}),
+    # The form's example. Angie took `text/` for a content type of that name.
+    ("text/,application/json", {"text/css", "text/plain", "application/json"}, {"text/", "application/xml", "font/ttf"}),
+    (" Text/* , image/svg+xml", {"text/css", "image/svg+xml"}, {"image/bmp", "application/json"}),
+    # What is named in full is compressed, also if we do not know it.
+    ("application/vnd.acme.v2+json; charset=utf-8,text/event-stream",
+     {"application/vnd.acme.v2+json", "text/event-stream"}, {"text/css", "application/json"}),
+    ("nonsense,{}", set(), {"nonsense", "{}", "text/css"}),
+])
+def test_content_type_prefixes(db, prefixes, compressed, other):
+    options = {"compression_algorithm": "zstd", "compression_content_types": prefixes}
+    types = _types(_cfg_for(db, name="comp", options=options))
+    assert set(types) == ({"zstd", "brotli", "gzip"} if compressed else set())
+    for listed in types.values():
+        assert len(listed) == len(set(listed))
+        assert compressed <= set(listed)
+        assert not (other | {"text/html"}) & set(listed)

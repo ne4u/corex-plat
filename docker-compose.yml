@@ -103,9 +103,9 @@ services:
       - "80:80"
       - "443:443"
       - "443:443/udp"
-      # Angie status/api + prometheus — for production hardening, bind to
-      # 127.0.0.1 (e.g. "127.0.0.1:8404:8404") to prevent public access.
-      - "8404:8404"
+      # Angie's status page and metrics. ANGIE_STATS_BIND=0.0.0.0 in .env lets
+      # other machines in: set ANGIE_STATS_USER and ANGIE_STATS_PASS then.
+      - "${ANGIE_STATS_BIND:-127.0.0.1}:8404:8404"
       # Remote-node receiver (dataplane-API parity) — container-internal
       # only by default; publish explicitly on HA peers if needed.
     volumes:

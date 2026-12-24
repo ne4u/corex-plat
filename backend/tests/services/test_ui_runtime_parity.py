@@ -65,7 +65,8 @@ def test_phase4_retry_and_legacy_advanced_field_statuses():
     assert redispatch["consumer"] is None
     assert "hidden" in redispatch["ui"]
 
-    assert "PRO-only" in fields["timeout_queue,timeout_tunnel"]["notes"]
+    assert "PRO-only" in fields["timeout_queue"]["notes"]
+    assert fields["timeout_tunnel"]["status"] == "implemented"
     assert "PRO-only" in fields["maxqueue"]["notes"]
     assert "deployment-global" in fields["resolvers"]["notes"]
     assert "new non-empty writes are rejected" in fields["resolvers"]["notes"]

@@ -140,8 +140,11 @@ services:
       - "80:80"
       - "443:443"
       - "443:443/udp"
-      - "8404:8404"
       - "9100:9100"
+      # Angie's status page and metrics. Swarm cannot publish a port on
+      # 127.0.0.1 only, and coreX reads it inside the stack. To let other
+      # machines in, set ANGIE_STATS_USER and ANGIE_STATS_PASS, and add:
+      # - "8404:8404"
     volumes:
       - ${DATA_DIR:-./data}/angie:/app/data
       - ${DATA_DIR:-./data}/certs:/app/certs

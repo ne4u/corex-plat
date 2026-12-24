@@ -137,7 +137,7 @@ export default function Backends() {
     }
     if (payload.protocol !== 'tcp') payload.upstream_tls_alpn = null
     if (!payload.http_reuse) payload.http_reuse = null
-    for (const key of ['balance_args', 'redispatch', 'timeout_queue', 'timeout_tunnel', 'fullconn', 'stick_table', 'stick_table_size', 'stick_table_expire', 'stick_table_type', 'resolvers']) {
+    for (const key of ['balance_args', 'redispatch', 'timeout_queue', 'fullconn', 'stick_table', 'stick_table_size', 'stick_table_expire', 'stick_table_type', 'resolvers']) {
       delete payload[key]
     }
     try {
@@ -301,6 +301,7 @@ export default function Backends() {
             <div><LabelWithTooltip tooltip={t('pages:backends.tooltips.cookieName')}>{cookieNameRequired ? t('pages:backends.modal.cookieNameRequired') : t('pages:backends.modal.cookieName')}</LabelWithTooltip><input className={`input ${cookieNameRequired && !form.cookie_name ? 'border-red-500' : ''}`} value={form.cookie_name} onChange={e => setForm({ ...form, cookie_name: e.target.value })} /></div>
             <div><LabelWithTooltip tooltip={t('pages:backends.tooltips.healthInterval')}>{t('pages:backends.modal.healthInterval')}</LabelWithTooltip><input type="number" className="input" value={form.health_check_interval} onChange={e => setForm({ ...form, health_check_interval: Number(e.target.value) })} /></div>
             <div><LabelWithTooltip tooltip={t('pages:backends.tooltips.timeoutCheck')}>{t('pages:backends.modal.timeoutCheck')}</LabelWithTooltip><input type="number" className="input" value={form.timeout_check || ''} onChange={e => setForm({ ...form, timeout_check: e.target.value ? Number(e.target.value) : null })} /></div>
+            <div><LabelWithTooltip tooltip={t('pages:backends.tooltips.timeoutTunnel')}>{t('pages:backends.modal.timeoutTunnel')}</LabelWithTooltip><input type="number" min={0} className="input" aria-label={t('pages:backends.modal.timeoutTunnel')} value={form.timeout_tunnel || ''} onChange={e => setForm({ ...form, timeout_tunnel: e.target.value ? Number(e.target.value) : null })} /></div>
             <div><LabelWithTooltip tooltip={t('pages:backends.tooltips.retries')}>{t('pages:backends.modal.retries')}</LabelWithTooltip><input type="number" min={0} className="input" value={form.retries ?? 0} onChange={e => setForm({ ...form, retries: Number(e.target.value) })} /></div>
             <div><LabelWithTooltip tooltip={t('pages:backends.tooltips.httpReuse')}>{t('pages:backends.modal.httpReuse')}</LabelWithTooltip><select className="input" value={form.http_reuse || ''} onChange={e => setForm({ ...form, http_reuse: e.target.value })}><option value="">default</option><option value="aggressive">aggressive</option><option value="safe">safe</option><option value="never">never</option></select></div>
             <div><LabelWithTooltip tooltip={t('pages:backends.tooltips.hostHeader')}>{t('pages:backends.modal.hostHeader')}</LabelWithTooltip><input className="input" placeholder={t('pages:backends.modal.hostHeaderPlaceholder')} value={form.host_header || ''} onChange={e => setForm({ ...form, host_header: e.target.value })} /></div>
@@ -726,7 +727,7 @@ export default function Backends() {
                   </div>
                   <div>
                     <LabelWithTooltip tooltip={t('pages:backends.tooltips.serverSlowstart')}>{t('pages:backends.serverManager.slowstartS')}</LabelWithTooltip>
-                    <input type="number" className="input" value={serverForm.slowstart || ''} onChange={e => setServerForm({ ...serverForm, slowstart: e.target.value ? Number(e.target.value) : null })} />
+                    <input type="number" min={0} max={900} className="input" value={serverForm.slowstart || ''} onChange={e => setServerForm({ ...serverForm, slowstart: e.target.value ? Number(e.target.value) : null })} />
                   </div>
                   <div>
                     <LabelWithTooltip tooltip={t('pages:backends.tooltips.serverCheckSni')}>{t('pages:backends.serverManager.checkSni')}</LabelWithTooltip>

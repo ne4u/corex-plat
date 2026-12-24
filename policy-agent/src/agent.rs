@@ -97,6 +97,7 @@ use crate::modules::governance::RateWho;
 use crate::modules::logic::Logic;
 use crate::modules::logins::{Caller, Outcome, Pending, Wanted};
 use crate::modules::geoip::GeoIp;
+use crate::modules::heavy::{self, beside, Heavy};
 use crate::modules::lists::Lists;
 use crate::modules::page_protect::{PageProtect, PageProtectState};
 use crate::modules::ratelimit::{Ns, RateDecision, RateLimiter};
@@ -219,6 +220,9 @@ fn early_body_over_cap(rt: &RuntimeBundle, req: &Request) -> Option<(u64, u64)> 
         if max > 0 && declared > max {
             return Some((declared, max));
         }
+        if let Some(sent) = cut_body(rt, req) {
+            return Some((declared, sent as u64));
+        }
     }
     let fp_cfg = &rt.raw.req_fp;
     if fp_cfg.enabled && fp_cfg.enforce_max_body && fp_cfg.max_body_bytes > 0 {
@@ -228,6 +232,12 @@ fn early_body_over_cap(rt: &RuntimeBundle, req: &Request) -> Option<(u64, u64)> 
         }
     }
     None
+}
+
+/// How much the agent gets of this body, when that is not all of it but
+/// enough for the WAF (`body_prefix`). What needs the whole body refuses it.
+fn cut_body(rt: &RuntimeBundle, req: &Request) -> Option<usize> {
+    req.body_truncated.then(|| rt.waf.body_prefix(req)).flatten()
 }
 
 pub struct PolicyAgent {
@@ -275,6 +285,8 @@ pub struct PolicyAgent {
     pushers: Arc<Mutex<Vec<ControlSender>>>,
     /// Places in the tarpit, see [`TARPIT_MAX`].
     tarpit: Semaphore,
+    /// Places for the WAF's checks of large bodies.
+    heavy: Heavy,
     /// Active-check state — agent-owned so reloads don't flap servers.
     pub(crate) health: Arc<crate::modules::prober::HealthRegistry>,
     /// Page Protect runtime tables — agent-owned so bundle reloads don't
@@ -491,6 +503,7 @@ impl PolicyAgent {
             discovery_core,
             pushers,
             tarpit: Semaphore::new(TARPIT_MAX),
+            heavy: Default::default(),
             health,
             page_protect_state,
             boot_id: format!(
@@ -1540,7 +1553,7 @@ impl PolicyAgent {
             );
             return Some(finalize(Verdict::deny(403, "policy: headers truncated")));
         }
-        if req.body_truncated {
+        if req.body_truncated && rt.waf.body_prefix(req).is_none() {
             self.events.record(
                 req,
                 "policy",
@@ -1673,9 +1686,11 @@ impl PolicyAgent {
         // the old stack.
         if v.action == "allow" {
             // Not for Page Protect: its sink gets no body, and with one more
-            // copy the verdict on a report can outgrow its frame.
+            // copy the verdict on a report can outgrow its frame. Nor for
+            // the start of a body: it would replace all of it.
             if !v.body_stream
                 && !req.body.is_empty()
+                && !req.body_truncated
                 && rt.transforms.has_mask_rules()
                 && !rt.page_protect.matches_intercept(req)
             {
@@ -1828,13 +1843,14 @@ impl PolicyAgent {
         let mut claim_headers: Vec<(String, String)> = Vec::new();
         let mut strip_headers: Vec<String> = Vec::new();
         *armor = if rt.armor.gated(req, listener_opted) {
-            if rt.armor.body_oversize(req) {
-                self.events.record(
-                    req,
-                    "armor",
-                    EvAction::Deny(413),
-                    json!({"msg": "body over api_armor_max_body_bytes"}),
-                );
+            let cut = cut_body(rt, req).is_some();
+            if cut || rt.armor.body_oversize(req) {
+                let msg = match cut {
+                    true => "body longer than what the agent gets of it",
+                    false => "body over api_armor_max_body_bytes",
+                };
+                self.events
+                    .record(req, "armor", EvAction::Deny(413), json!({"msg": msg}));
                 let mut v = Verdict::deny(413, "policy: request body too large");
                 // Oversized body — not parsed, so the fp logs query params only.
                 v.vars.push((
@@ -1846,7 +1862,7 @@ impl PolicyAgent {
             // `analyze` is synchronous: make sure the JWKS keys for an
             // asymmetric JWT policy are cached before it runs.
             rt.armor.prefetch_jwks(req, listener).await;
-            let mut data = rt.armor.analyze(req, listener);
+            let mut data = beside(req.body.len(), || rt.armor.analyze(req, listener));
             if let Some(rec) = disc.as_mut() {
                 rt.discovery.observe_armor(rec, &data);
             }
@@ -1990,10 +2006,8 @@ impl PolicyAgent {
                 return v;
             }
             let whole = inspect_body && !oversize && !req.body_truncated;
-            Some(ArmorData::fp_only(fp::compute(
-                req,
-                if whole { fp::Body::Parse } else { fp::Body::Skip },
-            )))
+            let body = if whole { fp::Body::Parse } else { fp::Body::Skip };
+            Some(ArmorData::fp_only(beside(req.body.len(), || fp::compute(req, body))))
         } else {
             None
         };
@@ -2068,7 +2082,7 @@ impl PolicyAgent {
 
         // 1.59 business logic: before risk and security rules, so an
         //    `allow` rule cannot skip it.
-        let plan = rt.logic.plan(req, listener, self.bans.any_logic());
+        let plan = beside(req.body.len(), || rt.logic.plan(req, listener, self.bans.any_logic()));
         let wanted = Self::wanted(rt, req, listener, plan.as_ref(), armor_data.as_ref());
         let mut caller = self.logins.lookup(rt.valkey.as_ref(), wanted).await;
         rate_who.login = caller.user_key();
@@ -2508,7 +2522,10 @@ impl PolicyAgent {
         //    feed the `waf`-type rate-limit and profile rate counters
         //    (sc-inc-gpc0/gpc1-on-coraza.action=deny parity).
         if !skip_waf {
-            let v = rt.waf.evaluate(req);
+            let v = match self.waf_verdict(rt, req).await {
+                Ok(v) => v,
+                Err(unchecked) => return attach_risk(*unchecked),
+            };
             if v.action != "allow" {
                 let rules = v
                     .vars
@@ -2758,6 +2775,23 @@ impl PolicyAgent {
         None
     }
 
+    /// The WAF's answer, once it has a place for a large body. `Err` is the
+    /// answer when it had none in time and rules could have denied the request.
+    async fn waf_verdict(&self, rt: &RuntimeBundle, req: &Request) -> Result<Verdict, Box<Verdict>> {
+        let task = rt.waf.task(req);
+        let wait = if task.denies { heavy::PATIENCE } else { heavy::BRIEF };
+        if let Some(v) = self.heavy.run(task.bytes, wait, || rt.waf.evaluate(req)).await {
+            return Ok(v);
+        }
+        let why = "too many large bodies at once: not checked";
+        let action = if task.denies { EvAction::Deny(503) } else { EvAction::Allow };
+        self.events.record(req, "waf", action, json!({"msg": why}));
+        if task.denies {
+            return Err(Box::new(Verdict::deny(503, &format!("waf: {why}"))));
+        }
+        Ok(rt.waf.undone(req, why))
+    }
+
     /// `http-response` pipeline — response-phase rules, then WAF
     /// phases 3+4 (CRS RESPONSE-9xx). An intervention discards the
     /// held response at the edge.
@@ -2898,7 +2932,10 @@ impl PolicyAgent {
             }
         }
 
-        let mut v = rt.waf.evaluate(req);
+        let mut v = match self.waf_verdict(rt, req).await {
+            Ok(v) => v,
+            Err(unchecked) => return *unchecked,
+        };
         if v.action != "allow" {
             let rules = v
                 .vars
@@ -2916,7 +2953,7 @@ impl PolicyAgent {
             );
             return v;
         }
-        if let Some(deny) = self.leak_watch_held(rt, req, listener) {
+        if let Some(deny) = beside(req.body.len(), || self.leak_watch_held(rt, req, listener)) {
             return deny;
         }
 
@@ -3073,7 +3110,7 @@ mod tests {
         let profile = |directives: Option<&str>, conf_path: Option<&str>| WafProfile {
             directives: directives.map(String::from),
             conf_path: conf_path.map(String::from),
-            rate_limit: None,
+            ..Default::default()
         };
         let with = |name: &str, p: WafProfile| {
             let mut b = PolicyBundle::default();
@@ -4622,6 +4659,137 @@ mod tests {
         assert!(v.vars.iter().any(|(k, _)| k == "csp_report"));
         assert!(v.req_body.is_none());
         std::env::remove_var(KEY);
+    }
+
+    /// Angie marks a body that is too long for the agent before it sends the
+    /// start of it. Where a WAF rule lets large uploads through, that start is
+    /// enough for the WAF, but for nothing that needs the whole body.
+    #[tokio::test]
+    async fn only_the_waf_is_content_with_the_start_of_a_body() {
+        const KEY: &str = "TEST_POLICY_AGENT_UPLOAD_KEY";
+        std::env::set_var(KEY, "0123456789abcdef0123456789abcdef");
+        let agent = |prefix: Option<usize>, armor: bool| {
+            let bundle: PolicyBundle = serde_json::from_value(json!({
+                "waf_default_profile": "default",
+                "waf_profiles": {"default": {
+                    "directives": "SecRuleEngine On\nSecRequestBodyAccess On\n\
+                        SecRule ARGS \"@contains evil\" \"id:1,phase:2,deny,status:403\"",
+                    "body_prefix": prefix,
+                }},
+                "api_armor": {"enabled": armor},
+                "resp_transform": {"enabled": true, "rules": [{
+                    "name": "mask", "enabled": true, "transform_type": "mask",
+                    "token_mode": "encrypt", "encrypt_key_env": KEY, "max_body_size": 1 << 20,
+                }]},
+            }))
+            .unwrap();
+            PolicyAgent::new(bundle, None).unwrap()
+        };
+        let token = transforms::aes_encrypt(&transforms::get_aes_key(KEY).unwrap(), b"alice").unwrap();
+        let announced = || {
+            let mut req = http_request();
+            req.fields.insert("method".into(), Value::Str("POST".into()));
+            req.fields.insert("body-len".into(), Value::Uint(5_000_000));
+            req.fields.insert(
+                "vars".into(),
+                Value::Kvl(vec![("api_armor".into(), Value::Str("1".into()))]),
+            );
+            req.headers
+                .insert("content-type".into(), vec!["application/x-www-form-urlencoded".into()]);
+            req.body_truncated = true;
+            req
+        };
+        let with_body = |body: &str| {
+            let mut req = announced();
+            req.body = body.as_bytes().to_vec();
+            req
+        };
+        let start = format!("who=ENC_{token}&b=");
+
+        let on = agent(Some(start.len()), false);
+        assert!(on.early_verdict(&announced()).await.is_none());
+        let v = on.handle(&with_body(&start)).await;
+        assert_eq!((v.action.as_str(), v.status), ("allow", None), "{v:?}");
+        // Its place is taken by nothing: that would be the whole upload's.
+        assert!(v.req_body.is_none());
+        let mut whole = with_body(&start);
+        whole.body_truncated = false;
+        assert!(on.handle(&whole).await.req_body.is_some_and(|b| b == b"who=alice&b="));
+        let v = on.handle(&with_body(&format!("{start}evil"))).await;
+        assert_eq!((v.action.as_str(), v.status), ("deny", Some(403)));
+        // Nothing of the body came.
+        let v = on.handle(&announced()).await;
+        assert_eq!((v.action.as_str(), v.status), ("deny", Some(403)));
+
+        let off = agent(None, false);
+        assert_eq!(off.early_verdict(&announced()).await.unwrap().status, Some(403));
+        assert_eq!(off.handle(&with_body(&start)).await.status, Some(403));
+
+        let api = agent(Some(start.len()), true);
+        assert_eq!(api.early_verdict(&announced()).await.unwrap().status, Some(413));
+        assert_eq!(api.handle(&with_body(&start)).await.status, Some(413));
+        std::env::remove_var(KEY);
+    }
+
+    /// Checking large bodies takes long, so only some get a place at a time.
+    #[tokio::test(start_paused = true)]
+    async fn only_what_the_waf_checks_waits_for_a_place() {
+        let rules = "SecRequestBodyAccess On\nSecResponseBodyAccess On\n\
+            SecResponseBodyMimeType text/html\n\
+            SecRule ARGS \"@contains evil\" \"id:1,phase:2,deny,status:403\"";
+        let profile = |engine: &str| json!({"directives": format!("{rules}\nSecRuleEngine {engine}")});
+        let bundle: PolicyBundle = serde_json::from_value(json!({
+            "waf_default_profile": "default",
+            "waf_profiles": {
+                "default": {"directives": "SecRuleEngine Off"},
+                "on": profile("On"),
+                "detect": profile("DetectionOnly"),
+                // such a rule makes others deny
+                "detect_some": {"directives": format!("{rules}\n\
+                    SecRule REQUEST_URI \"@beginsWith /admin\" \"id:2,phase:1,pass,nolog,ctl:ruleEngine=On\"\n\
+                    SecRuleEngine DetectionOnly")},
+            },
+        }))
+        .unwrap();
+        let agent = PolicyAgent::new(bundle, None).unwrap();
+        let with = |mut req: Request, profile: &str, ct: &str, len: usize| {
+            let vars = vec![("waf_profile".into(), Value::Str(profile.to_string().into()))];
+            req.fields.insert("vars".into(), Value::Kvl(vars));
+            req.headers.insert("content-type".into(), vec![ct.to_string().into()]);
+            req.body = vec![b'x'; len];
+            req
+        };
+        let upload = |profile: &str, len| {
+            let mut req = with(http_request(), profile, "application/x-www-form-urlencoded", len);
+            req.fields.insert("method".into(), Value::Str("POST".into()));
+            req
+        };
+        let page = |ct: &str| with(http_response(200), "on", ct, 64 * 1024);
+
+        let taken = agent.heavy.fill();
+        for (what, req, status, waited) in [
+            ("no WAF rule", upload("", 64 * 1024), None, 0),
+            ("small", upload("on", 1024), None, 0),
+            ("medium", upload("on", 4 * 1024), Some(503), 5),
+            ("large", upload("on", 64 * 1024), Some(503), 5),
+            ("detection only", upload("detect", 64 * 1024), None, 1),
+            ("detection only, but some", upload("detect_some", 64 * 1024), Some(503), 5),
+            ("a page that rules read", page("text/html"), Some(503), 5),
+            ("an image", page("image/png"), None, 0),
+        ] {
+            let t = tokio::time::Instant::now();
+            let v = agent.handle(&req).await;
+            assert_eq!((v.status, t.elapsed().as_secs()), (status, waited), "{what}: {v:?}");
+        }
+        let passed = agent.handle(&upload("detect", 64 * 1024)).await;
+        assert_eq!(passed.reason.as_deref(), Some("too many large bodies at once: not checked"));
+
+        drop(taken);
+        for profile in ["on", "detect", "detect_some"] {
+            let t = tokio::time::Instant::now();
+            let v = agent.handle(&upload(profile, 64 * 1024)).await;
+            assert_eq!((v.status, v.reason, t.elapsed().as_secs()), (None, None, 0), "{profile}");
+        }
     }
 
     fn governed_bundle() -> (PolicyBundle, String) {

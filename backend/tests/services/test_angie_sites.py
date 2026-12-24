@@ -228,9 +228,9 @@ def test_a_rewrite_for_one_host_stays_in_its_block(db):
 
     # It used to print `{re.escape(host)}` into the config, which Angie refuses.
     assert 'map $host $cx_rw_1 {\n        "shop.test" $uri;\n        default "";' in cfg
-    guard = 'if ($cx_rw_1 ~ "(?!^$)(?:^/old|^/older)") { rewrite ^ "/new"; }'
-    assert guard in block_for(cfg, "shop.test") and cfg.count(guard) == 1
-    assert "$cx_rw_2" in server_blocks(cfg)[0] and cfg.count("($cx_rw_2 ~") == 1
+    rewrite = 'if ($cx_rw_1) { rewrite "^/old|^/older" "/new"; }'
+    assert rewrite in block_for(cfg, "shop.test") and cfg.count(rewrite) == 1
+    assert "$cx_rw_2" in server_blocks(cfg)[0] and cfg.count("($cx_rw_2)") == 1
 
 
 # -- Size ---------------------------------------------------------------------

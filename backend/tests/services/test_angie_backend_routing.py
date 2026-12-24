@@ -95,13 +95,31 @@ def test_url_param_found_tracks_presence_including_bare_key(db):
     assert "if ($cx_br1_p0 = 1)" in cfg
 
 
-def test_src_rule_is_case_sensitive(db):
-    _listener_with_rule(db, condition_type="src", operator="eq", value="192.0.2.10")
+@pytest.mark.parametrize("operator, value, network, var", [
+    ("eq", "192.0.2.10", "192.0.2.10/32", "$cx_src_192_0_2_10_32"),
+    # As text, a network never matched any address.
+    ("eq", "192.0.2.77/24", "192.0.2.0/24", "$cx_src_192_0_2_0_24"),
+    ("beg", "10.0.0.0/8", "10.0.0.0/8", "$cx_src_10_0_0_0_8"),
+    ("eq", "2001:DB8::/32", "2001:db8::/32", "$cx_src_2001_db8___32"),
+])
+def test_source_rule_matches_addresses_of_a_network(db, operator, value, network, var):
+    _listener_with_rule(db, condition_type="src", operator=operator, value=value)
+
+    cfg = re.sub(r"(?m)^\s+", "", angie.generate_config(db))
+
+    assert f"geo {var} {{\ndefault  0;\n{network}  1;\n}}" in cfg
+    assert f"if ({var}) {{" in cfg
+    assert "if ($remote_addr" not in cfg
+
+
+@pytest.mark.parametrize("operator, value, pattern", [("beg", "192.0.2.", "^192"), ("reg", "^192[.]", "^192[.]")])
+def test_source_rule_can_be_about_the_text_of_an_address(db, operator, value, pattern):
+    _listener_with_rule(db, condition_type="src", operator=operator, value=value)
 
     cfg = angie.generate_config(db)
 
-    assert 'if ($remote_addr ~ "^192\\\\.0\\\\.2\\\\.10$")' in cfg
-    assert 'if ($remote_addr ~*' not in cfg
+    assert f'if ($remote_addr ~ "{pattern}' in cfg
+    assert "geo $cx_src_" not in cfg
 
 
 @pytest.mark.parametrize(
@@ -262,12 +280,10 @@ def test_path_rewrite_does_not_suppress_later_backend_rule_routing(db):
     db.flush()
 
     cfg = angie.generate_config(db)
-    rewrite_pos = cfg.find('rewrite ^ "/api";')
+    rewrite_pos = cfg.find('rewrite "^/old" "/api";')
     bit_pos = cfg.find("set  $cx_br1_c0 0;")
 
     assert rewrite_pos != -1
-    assert 'rewrite ^ "/api"  break' not in cfg
-    assert 'rewrite ^ "/api" break' not in cfg
     # The route bit is still emitted after the rewrite, so `$uri` in the
     # condition observes the rewritten path in HAProxy request-phase order.
     assert rewrite_pos < bit_pos

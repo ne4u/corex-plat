@@ -151,7 +151,7 @@ PROVIDER_FIELD_OVERRIDES: dict[str, dict[str, Any]] = {
             "timeout_server",
             "timeout_queue",
             "timeout_check",
-            "timeout_tunnel",
+            "timeout_tunnel",  # not in the provider's schema
             "http_reuse",
             "fullconn",
             # Legacy HAProxy-only advanced fields with no OSS-Angie/policy-agent
@@ -632,7 +632,7 @@ AWAITING_PROVIDER_SUPPORT_COLUMNS: dict[str, set[str]] = {
         "token_ttl",
     },
     "security_rule": {"challenge_mode"},
-    "waf_rule": {"priority"},
+    "waf_rule": {"allow_large_bodies", "priority"},
     "waf_exception": {"priority"},
     "mcp_identity": {
         "max_delegation_depth",

@@ -7,17 +7,9 @@ set -e
 create_minimal_config() {
     mkdir -p /app/data /run/xngin /var/log/angie
 
-    # Admin/stats auth — warn if credentials are only half-configured.
-    if [ -n "${ANGIE_STATS_USER:-}" ] && [ -z "${ANGIE_STATS_PASS:-}" ]; then
-        echo "WARNING: ANGIE_STATS_USER set without ANGIE_STATS_PASS; status API unauthenticated." >&2
-    fi
-
     local stats_auth=""
     if [ -n "${ANGIE_STATS_USER:-}" ] && [ -n "${ANGIE_STATS_PASS:-}" ]; then
         stats_auth="        auth_basic \"status\"; auth_basic_user_file /etc/angie/.htpasswd;"
-        printf '%s\n' "${ANGIE_STATS_USER}:$(openssl passwd -apr1 "${ANGIE_STATS_PASS}" 2>/dev/null || echo "${ANGIE_STATS_PASS}")" \
-            > /etc/angie/.htpasswd
-        chmod 600 /etc/angie/.htpasswd
     fi
 
     cat > /app/data/angie.conf <<EOF
@@ -28,7 +20,8 @@ pid  /run/angie.pid;
 error_log  /dev/stderr warn;
 
 events {
-    worker_connections  65535;
+    # Enough for the messages below. More would only cost memory on every core.
+    worker_connections  1024;
 }
 
 http {
@@ -62,6 +55,28 @@ EOF
 if [ ! -f /app/data/angie.conf ]; then
     create_minimal_config
 fi
+
+# The password of the status port. A new container does not have the file, so
+# every start writes it. It is for Angie's workers, which do not run as root.
+#
+# Without a password, a missing file is created empty. If the control plane has
+# one, so that it is in angie.conf, nobody gets in here either way. But the
+# answer is 401 then, which says why, and not 403.
+write_status_password() {
+    if [ -z "${ANGIE_STATS_USER:-}" ] || [ -z "${ANGIE_STATS_PASS:-}" ]; then
+        if [ -n "${ANGIE_STATS_USER:-}" ]; then
+            echo "WARNING: ANGIE_STATS_USER set without ANGIE_STATS_PASS; status API unauthenticated." >&2
+        fi
+        # If that fails, it is no reason not to start.
+        [ -e "$1" ] || (: > "$1" && chgrp "$2" "$1" && chmod 640 "$1") 2>/dev/null || true
+        return 0
+    fi
+    hash=$(printf '%s\n' "$ANGIE_STATS_PASS" | openssl passwd -apr1 -stdin)
+    (umask 077 && printf '%s\n' "$ANGIE_STATS_USER:$hash" > "$1")
+    chgrp "$2" "$1"
+    chmod 640 "$1"
+}
+write_status_password /etc/angie/.htpasswd angie
 
 # Angie does not start when it cannot load the quic_bpf program, and neither
 # `angie -t` nor a reload tells. The control plane checks the capabilities that

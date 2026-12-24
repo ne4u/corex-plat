@@ -50,6 +50,7 @@ class WafRuleBase(BaseModel):
     rate_consistency: str = Field(default="strict", pattern="^(strict|local)$")
     rate_algorithm: str = Field(default="sliding", pattern="^(sliding|gcra)$")
     fail_open: bool = False
+    allow_large_bodies: bool = False
 
     @field_validator("rule_set")
     @classmethod

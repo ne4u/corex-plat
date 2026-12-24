@@ -410,13 +410,10 @@ def _app_directives(
         lines.append("# Unconditional exceptions")
         lines.extend(unconditional_exceptions)
 
-    # Custom rules from all enabled rules
+    # Custom rules from all enabled rules, as they were written: `"` around an
+    # action list and `'` around a message in it mean different things.
     for r in rules:
-        if r.sec_rules:
-            for raw_line in r.sec_rules.splitlines():
-                line = _safe_token(raw_line)
-                if line:
-                    lines.append(line)
+        lines.extend(line.strip() for line in (r.sec_rules or "").splitlines() if line.strip())
 
     # Set the rule engine last so it overrides the DetectionOnly default in
     # the engine defaults. CRS ships with crs-setup.conf which uses pass
@@ -525,6 +522,16 @@ def rules_for_listener(
     if index is not None:
         return index.rules_for(listener_id)
     return _rules_for_listener(db, listener_id)
+
+
+# What the policy agent gets of a request body at most.
+INSPECTED_BODY_MAX = 1024 * 1024
+
+
+def allows_large_bodies(rules: list[WafRule]) -> bool:
+    """Whether a longer body gets through once its start was checked. As for
+    Fail Open, the first rule that covers a listener decides."""
+    return bool(rules and rules[0].allow_large_bodies)
 
 
 def has_waf_for_listener(
