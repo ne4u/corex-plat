@@ -2961,7 +2961,8 @@ impl PolicyAgent {
         rt.page_protect.on_response(req, &mut v);
         // Response transforms — filter ordering parity (cache →
         // transform → compression): the transformed body goes out as
-        // res_body, content-encoding preserved via de/recompress.
+        // res_body in the origin's encoding, with the headers that the
+        // engine drops from a response whose body is replaced.
         if v.action == "allow" && !v.body_stream && !req.body.is_empty() && !req.body_truncated {
             if let Some(status) =
                 crate::modules::request_u64(req, "status").and_then(|s| u16::try_from(s).ok())
@@ -2972,6 +2973,8 @@ impl PolicyAgent {
                     .await;
                 if changed.is_some() {
                     v.res_body = changed;
+                    // First, so that a header the policy sets wins.
+                    v.res_set_headers.splice(0..0, transforms::kept_headers(req));
                 }
             }
         }
@@ -4081,6 +4084,63 @@ mod tests {
         assert_eq!(v.res_body.as_deref(), Some(b"a public".as_slice()));
         // Only 2xx bodies are transformed.
         assert_eq!(agent.handle(&response(500)).await.res_body, None);
+    }
+
+    /// The engine drops these headers when a verdict replaces the body, so a
+    /// rewritten gzip page without them is unreadable.
+    #[tokio::test]
+    async fn transformed_response_keeps_the_origin_headers() {
+        use std::io::{Read, Write};
+        let bundle: PolicyBundle = serde_json::from_value(json!({
+            "resp_transform": {"enabled": true, "rules": [{
+                "name": "redact", "enabled": true, "transform_type": "replace",
+                "find_regex": "secret", "replace_string": "public"}]}
+        }))
+        .unwrap();
+        let agent = PolicyAgent::new(bundle, None).expect("agent");
+        let response = |page: &str| {
+            let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+            gz.write_all(page.as_bytes()).unwrap();
+            let mut r = Request { body: gz.finish().unwrap(), ..http_response(200) };
+            r.fields.insert("content-type".into(), Value::Str("text/html; charset=utf-8".into()));
+            for (name, values) in [
+                ("content-encoding", vec!["gzip"]),
+                ("cache-control", vec!["no-store"]),
+                ("vary", vec!["Accept-Encoding", "Cookie"]),
+                ("set-cookie", vec!["a=1; Path=/", "b=2; Path=/"]),
+                ("etag", vec!["\"x\""]),
+                ("content-digest", vec!["sha-256=:AA==:"]),
+            ] {
+                let values: Vec<Text> = values.into_iter().map(Into::into).collect();
+                r.headers.insert(name.into(), values);
+            }
+            r
+        };
+
+        let v = agent.handle(&response("a secret")).await;
+        let mut page = String::new();
+        flate2::read::GzDecoder::new(v.res_body.as_deref().unwrap())
+            .read_to_string(&mut page)
+            .unwrap();
+        assert_eq!(page, "a public");
+        let sent: Vec<(&str, &str)> =
+            v.res_set_headers.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        assert_eq!(
+            sent,
+            [
+                ("content-type", "text/html; charset=utf-8"),
+                ("content-encoding", "gzip"),
+                ("cache-control", "no-store"),
+                ("vary", "Accept-Encoding, Cookie"),
+                ("set-cookie", "a=1; Path=/"),
+                ("set-cookie", "b=2; Path=/"),
+            ]
+        );
+
+        // An unchanged page keeps its body, and with it its headers.
+        let v = agent.handle(&response("nothing here")).await;
+        assert_eq!(v.res_body, None);
+        assert!(v.res_set_headers.is_empty());
     }
 
     #[tokio::test]

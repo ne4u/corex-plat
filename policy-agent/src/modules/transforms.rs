@@ -17,8 +17,10 @@
 //! `req-args` (HAProxy `set-query %[var(txn.detok_query)]` parity).
 //!
 //! Compressed bodies are decompressed before rules and recompressed
-//! with the same encoding (Content-Encoding stays valid); an unchanged
-//! body keeps the original compressed bytes.
+//! with the same encoding; an unchanged body keeps the original
+//! compressed bytes. The engine drops the origin's Content-Encoding,
+//! Content-Type, cookies, cache policy and the like when a body is
+//! replaced, so [`kept_headers`] sends them along.
 
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -941,6 +943,49 @@ fn resp_header(req: &Request, name: &str) -> String {
     crate::modules::response_header(req, name)
         .unwrap_or_default()
         .into_owned()
+}
+
+/// Headers the engine removes from the origin's response when the verdict
+/// replaces its body, and that are still true of a transformed one. The rest
+/// of what it removes described the old bytes: length, validators, digests
+/// and ranges.
+const KEPT_HEADERS: [&str; 14] = [
+    "content-type",
+    "content-encoding",
+    "content-language",
+    "content-location",
+    "content-disposition",
+    "cache-control",
+    "expires",
+    "pragma",
+    "vary",
+    "link",
+    "location",
+    "refresh",
+    "www-authenticate",
+    "proxy-authenticate",
+];
+
+/// The origin's headers to send with a transformed body (`res-hdr-set`).
+/// Without them a compressed body reaches the browser unmarked.
+pub fn kept_headers(req: &Request) -> Vec<(String, String)> {
+    let mut kept = Vec::new();
+    for name in KEPT_HEADERS {
+        // The engine keeps one header of a name, so repeated ones are joined.
+        let value = match req.headers.get(name) {
+            Some(values) if values.len() > 1 => values.join(", "),
+            _ => resp_header(req, name),
+        };
+        if !value.is_empty() {
+            kept.push((name.to_string(), value));
+        }
+    }
+    // Cookies cannot be joined. The engine keeps one per cookie name (before
+    // nginx-xngin 5adbd34 only the last of all).
+    if let Some(cookies) = req.headers.get("set-cookie") {
+        kept.extend(cookies.iter().map(|c| ("set-cookie".to_string(), c.to_string())));
+    }
+    kept
 }
 
 /// backend_id from the location's `xngin_var backend_id`.
