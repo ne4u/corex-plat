@@ -496,6 +496,16 @@ def test_per_listener_directives_custom_rules(db):
     assert "id:1,phase:1,deny" in cfg
 
 
+def test_custom_rules_keep_their_quotes(db):
+    """With `'` in place of `"` a rule with a message is not one anymore, and
+    a profile with a line that the agent cannot read answers everything with 500."""
+    listener = make_listener(db, backend=make_backend(db))
+    rule = """SecRule ARGS "@rx [\\"'`]" \\
+"id:1,phase:2,deny,msg:'It is a quote',setvar:'tx.score=+5'\""""
+    make_waf_rule(db, name="waf", listener_id=listener.id, sec_rules=rule.replace("\n", "\r\n\r\n  ") + "\n")
+    assert rule in _gen(db)
+
+
 def test_per_listener_directives_rule_sets(db):
     backend = make_backend(db)
     listener = make_listener(db, backend=backend)

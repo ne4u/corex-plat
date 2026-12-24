@@ -410,13 +410,10 @@ def _app_directives(
         lines.append("# Unconditional exceptions")
         lines.extend(unconditional_exceptions)
 
-    # Custom rules from all enabled rules
+    # Custom rules from all enabled rules, as they were written: `"` around an
+    # action list and `'` around a message in it mean different things.
     for r in rules:
-        if r.sec_rules:
-            for raw_line in r.sec_rules.splitlines():
-                line = _safe_token(raw_line)
-                if line:
-                    lines.append(line)
+        lines.extend(line.strip() for line in (r.sec_rules or "").splitlines() if line.strip())
 
     # Set the rule engine last so it overrides the DetectionOnly default in
     # the engine defaults. CRS ships with crs-setup.conf which uses pass
