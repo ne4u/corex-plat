@@ -1,6 +1,7 @@
 """Tests for the Vector log-pipeline service (vector_pipeline.py)."""
 
 import os
+import tomllib
 
 import pytest
 from app.core.config import get_settings
@@ -265,6 +266,136 @@ def test_elasticsearch_per_source_index(db):
     toml_text, _ = vp.generate_vector_toml(db)
     assert 'bulk.index = "custom-corex-%F"' in toml_text
     assert 'bulk.index = "waf-logs-%Y.%m.%d"' in toml_text
+
+
+def _sink(db):
+    """The only sink of the generated config, parsed."""
+    (sink,) = tomllib.loads(vp.generate_vector_toml(db)[0])["sinks"].values()
+    return sink
+
+
+@pytest.mark.parametrize(
+    "stype, options",
+    [
+        ("aws_s3", {"bucket": "b", "region": "r"}),
+        ("http", {"uri": "https://x"}),
+        ("http", {"uri": "https://x", "encoding": "ndjson"}),  # stored by older versions
+    ],
+)
+def test_newline_json_uses_a_codec_vector_has(db, stype, options):
+    """Vector has no "ndjson" codec and refuses the whole config over it."""
+    _make_sink(db, type=stype, source="waf", options=options)
+    sink = _sink(db)
+    assert sink["encoding"] == {"codec": "json"}
+    assert sink["framing"] == {"method": "newline_delimited"}
+
+
+def test_http_explicit_encoding_and_headers(db):
+    _make_sink(
+        db, type="http", source="waf", options={"uri": "https://x", "encoding": "text", "headers": {"X-A": "b"}}
+    )
+    sink = _sink(db)
+    assert sink["encoding"] == {"codec": "text"}
+    assert "framing" not in sink
+    assert sink["request"]["headers"] == {"X-A": "b"}
+    assert "headers" not in sink
+
+
+def test_azure_client_secret_uses_vector_names(db):
+    creds = {"tenant_id": "t", "client_id": "c", "client_secret": "az-secret"}
+    base = {"endpoint": "https://dce", "dcr_immutable_id": "dcr-1", "stream_name": "Custom-x"}
+    _make_sink(db, type="azure_logs_ingestion", source="waf", options={**base, **creds})
+    assert _sink(db)["auth"] == {
+        "azure_credential_kind": "client_secret_credential",
+        "azure_tenant_id": "t",
+        "azure_client_id": "c",
+        "azure_client_secret": "az-secret",
+    }
+    assert "az-secret" not in vp.redact_vector_text(vp.generate_vector_toml(db)[0])
+
+
+def test_azure_managed_identity(db):
+    options = {"endpoint": "https://dce", "dcr_immutable_id": "dcr-1", "stream_name": "Custom-x"}
+    options["azure_credential_kind"] = "managed_identity"
+    _make_sink(db, type="azure_logs_ingestion", source="waf", options=options)
+    assert _sink(db)["auth"] == {"azure_credential_kind": "managed_identity"}
+
+
+def test_elasticsearch_api_key_is_sent_as_header(db):
+    options = {"endpoints": "https://es:9200", "auth_strategy": "api_key", "api_key": "es-key=="}
+    _make_sink(db, type="elasticsearch", source="waf", options=options)
+    sink = _sink(db)
+    assert "auth" not in sink
+    assert sink["request"]["headers"] == {"Authorization": "ApiKey es-key=="}
+    assert "es-key" not in vp.redact_vector_text(vp.generate_vector_toml(db)[0])
+
+
+def test_redact_vector_text_headers_and_escaped_quotes():
+    text = '"authorization" = "Bearer abc"\npassword = "a\\"tail"\n"X-A" = "keep"\n'
+    out = vp.redact_vector_text(text)
+    assert "abc" not in out and "tail" not in out
+    assert '"X-A" = "keep"' in out
+
+
+# ── VictoriaLogs ────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "source, msg, streams",
+    [
+        ("waf", "msg", "corex_source,module"),
+        ("mcp", "method", "corex_source,action"),
+    ],
+)
+def test_victorialogs_defaults(db, source, msg, streams):
+    _make_sink(db, name="vl", type="victorialogs", source=source, options={"endpoint": "http://vl:9428/"})
+    cfg = tomllib.loads(vp.generate_vector_toml(db)[0])
+    sink = cfg["sinks"][f"vl_{source}"]
+    assert sink["type"] == "http"
+    assert sink["uri"] == (
+        f"http://vl:9428/insert/jsonline?_time_field=@timestamp&_msg_field={msg},message&_stream_fields={streams}"
+    )
+    assert sink["healthcheck"]["uri"] == "http://vl:9428/health"
+    assert sink["compression"] == "gzip"
+    assert sink["encoding"]["codec"] == "json"
+    assert sink["framing"] == {"method": "newline_delimited"}
+    assert "request" not in sink and "auth" not in sink
+    # The raw line is dropped once parsed, or every event is stored twice.
+    assert sink["inputs"] == [f"vl_{source}_prepare"]
+    prepare = cfg["transforms"][f"vl_{source}_prepare"]
+    assert prepare["inputs"] == [vp.TERMINAL_TRANSFORMS[source]]
+    assert "del(.message)" in prepare["source"]
+
+
+def test_victorialogs_corex_streams_exclude_client_chosen_fields(db):
+    _make_sink(db, name="vl", type="victorialogs", options={"endpoint": "http://vl:9428"})
+    toml_text, _ = vp.generate_vector_toml(db)
+    assert "_msg_field=uri,message&_stream_fields=corex_source,listener" in toml_text
+
+
+def test_victorialogs_options(db):
+    _make_sink(
+        db,
+        type="victorialogs",
+        source="waf",
+        options={
+            "endpoint": "https://vl",
+            "stream_fields": "module, action",
+            "account_id": "12",
+            "project_id": 0,
+            "auth_strategy": "bearer",
+            "token": "vl-tok",
+            "tls_verify_certificate": False,
+            "compression": "zstd",
+        },
+    )
+    sink = _sink(db)
+    assert sink["uri"].endswith("&_stream_fields=module,action")
+    assert sink["request"]["headers"] == {"AccountID": "12", "ProjectID": "0"}
+    assert sink["auth"] == {"strategy": "bearer", "token": "vl-tok"}
+    assert sink["tls"]["verify_certificate"] is False
+    assert sink["compression"] == "zstd"
+    assert "vl-tok" not in vp.generate_vector_toml_redacted(db)
 
 
 # ── Staging config (check sink) ─────────────────────────────────────────────

@@ -234,3 +234,49 @@ def test_restart_endpoint(client):
     with patch("app.services.runtime.get_runtime", return_value=rt):
         res = client.post("/api/v1/vector/restart")
     assert res.status_code == 503
+
+
+def test_victorialogs_sink(client):
+    body = {
+        "name": "vl",
+        "type": "victorialogs",
+        "source": "corex",
+        "options": {"endpoint": "http://vl:9428", "auth_strategy": "basic", "user": "u", "password": "p"},
+    }
+    res = client.post("/api/v1/vector/sinks", json=body)
+    assert res.status_code == 200
+    assert res.json()["options"]["password"] == "********"
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {},
+        {"endpoint": "http://vl:9428", "account_id": "team-a"},
+        {"endpoint": "http://vl:9428", "project_id": str(2**32)},
+        {"endpoint": "http://vl:9428", "stream_fields": "listener&debug=1"},
+    ],
+)
+def test_victorialogs_sink_rejects_bad_options(client, options):
+    res = client.post("/api/v1/vector/sinks", json={"name": "vl", "type": "victorialogs", "options": options})
+    assert res.status_code == 422
+
+
+@pytest.mark.parametrize(
+    "stype, options, missing",
+    [
+        (
+            "azure_logs_ingestion",
+            {"endpoint": "https://d", "dcr_immutable_id": "d", "stream_name": "s", "tenant_id": "t", "client_id": "c"},
+            "client_secret",
+        ),
+        ("elasticsearch", {"endpoints": ["https://es"], "auth_strategy": "api_key"}, "api_key"),
+    ],
+)
+def test_sink_requires_credentials_of_its_sign_in_method(client, stype, options, missing):
+    body = {"name": "x", "type": stype, "options": options}
+    res = client.post("/api/v1/vector/sinks", json=body)
+    assert res.status_code == 422
+    assert f"options.{missing}" in res.text
+    body["options"] = {**options, missing: "v"}
+    assert client.post("/api/v1/vector/sinks", json=body).status_code == 200

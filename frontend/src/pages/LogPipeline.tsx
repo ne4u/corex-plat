@@ -64,7 +64,7 @@ const SINK_FIELDS: Record<string, FieldDef[]> = {
     { key: 'auth_strategy', kind: 'select', options: [{ value: 'none', label: 'none' }, { value: 'basic', label: 'basic' }, { value: 'api_key', label: 'api_key' }] },
     { key: 'user' },
     { key: 'password', secret: true },
-    { key: 'api_key', secret: true },
+    { key: 'api_key', secret: true, placeholder: 'base64 "encoded" value' },
     { key: 'opensearch_service_type', kind: 'select', options: [{ value: '', label: '(elasticsearch)' }, { value: 'managed', label: 'managed (AWS OpenSearch)' }, { value: 'serverless', label: 'serverless' }] },
     { key: 'tls_verify_certificate', kind: 'bool' },
     { key: 'tls_verify_hostname', kind: 'bool' },
@@ -95,6 +95,18 @@ const SINK_FIELDS: Record<string, FieldDef[]> = {
     { key: 'source' },
     { key: 'host_key', placeholder: 'hostname' },
     { key: 'endpoint_target', kind: 'select', options: [{ value: 'event', label: 'event' }, { value: 'raw', label: 'raw' }] },
+    { key: 'tls_verify_certificate', kind: 'bool' },
+  ],
+  victorialogs: [
+    { key: 'endpoint', required: true, placeholder: 'http://victorialogs:9428' },
+    { key: 'stream_fields', placeholder: 'corex_source,listener (optional)' },
+    { key: 'account_id', placeholder: '0' },
+    { key: 'project_id', placeholder: '0' },
+    { key: 'compression', kind: 'select', options: [{ value: 'gzip', label: 'gzip' }, { value: 'zstd', label: 'zstd' }, { value: 'none', label: 'none' }] },
+    { key: 'auth_strategy', kind: 'select', options: [{ value: 'none', label: 'none' }, { value: 'basic', label: 'basic' }, { value: 'bearer', label: 'bearer' }] },
+    { key: 'user' },
+    { key: 'password', secret: true },
+    { key: 'token', secret: true },
     { key: 'tls_verify_certificate', kind: 'bool' },
   ],
 }
@@ -170,10 +182,11 @@ export default function LogPipeline() {
   const buildPayload = () => {
     const options: Record<string, any> = {}
     for (const f of SINK_FIELDS[form.type] || []) {
-      let v = form.options[f.key]
+      // Map fields are edited in headersText, not in form.options.
+      let v = f.kind === 'map' ? textToMap(headersText) : form.options[f.key]
       if (v === undefined || v === '') continue
+      if (f.kind === 'map' && Object.keys(v).length === 0) continue
       if (f.kind === 'list' && typeof v === 'string') v = v.split(',').map((s: string) => s.trim()).filter(Boolean)
-      if (f.kind === 'map') v = textToMap(headersText)
       options[f.key] = v
     }
     return { name: form.name, type: form.type, source: form.source, options, enabled: form.enabled }
