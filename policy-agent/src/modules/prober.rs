@@ -345,6 +345,19 @@ fn now() -> u64 {
         .as_secs()
 }
 
+/// The server's name for TLS and for the `Host` header. An IPv6 address, saved
+/// with or without brackets, has them only in the header. There it needs them:
+/// Angie answers 400 otherwise, and the check would take a healthy server out.
+fn host_names(cfg: &HealthCheckCfg) -> (&str, String) {
+    let host = cfg.sni.as_deref().unwrap_or(&cfg.address);
+    let name = host.trim_start_matches('[').trim_end_matches(']');
+    if name.parse::<std::net::Ipv6Addr>().is_ok() {
+        (name, format!("[{name}]"))
+    } else {
+        (host, host.to_string())
+    }
+}
+
 /// One check round-trip: TCP (→TLS when check_ssl) → HTTP request →
 /// status-line + body evaluation against expect_status/expect_body.
 async fn probe_once(cfg: &HealthCheckCfg) -> Result<(), String> {
@@ -356,7 +369,7 @@ async fn probe_once(cfg: &HealthCheckCfg) -> Result<(), String> {
         .map_err(|e| format!("connect: {e}"))?;
     tcp.set_nodelay(true).ok();
 
-    let host = cfg.sni.clone().unwrap_or_else(|| cfg.address.clone());
+    let (tls_name, host) = host_names(cfg);
     let request = format!(
         "{} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: corex-prober/1.0\r\nConnection: close\r\n\r\n",
         cfg.method, cfg.url, host
@@ -365,7 +378,7 @@ async fn probe_once(cfg: &HealthCheckCfg) -> Result<(), String> {
     // Read status line + body over whichever stream we built.
     let mut raw: Vec<u8> = Vec::new();
     if cfg.ssl {
-        let mut tls = tokio::time::timeout(timeout, tls_connect(tcp, &host))
+        let mut tls = tokio::time::timeout(timeout, tls_connect(tcp, tls_name))
             .await
             .map_err(|_| "tls handshake timeout".to_string())??;
         tokio::time::timeout(timeout, tls.write_all(request.as_bytes()))
@@ -614,6 +627,53 @@ mod tests {
         assert!(evaluate(&cfg("!500-599", None), b"HTTP/1.1 404 Not Found\r\n\r\n").is_ok());
         assert!(evaluate(&cfg("!500-599", None), b"HTTP/1.1 503 Unavailable\r\n\r\n").is_err());
         assert!(evaluate(&cfg("!500-599", None), b"").is_err());
+    }
+
+    #[test]
+    fn host_names_put_ipv6_addresses_in_brackets_only_in_the_header() {
+        for (address, sni, tls_name, header) in [
+            ("2001:db8::1", None, "2001:db8::1", "[2001:db8::1]"),
+            ("[2001:db8::1]", None, "2001:db8::1", "[2001:db8::1]"),
+            ("2001:db8::1", Some("app.test"), "app.test", "app.test"),
+            ("10.0.0.5", None, "10.0.0.5", "10.0.0.5"),
+            ("app.internal", None, "app.internal", "app.internal"),
+        ] {
+            let c = HealthCheckCfg {
+                address: address.into(),
+                sni: sni.map(str::to_string),
+                ..Default::default()
+            };
+            assert_eq!(host_names(&c), (tls_name, header.to_string()), "{address}");
+        }
+    }
+
+    #[tokio::test]
+    async fn probe_reaches_an_ipv6_server() {
+        let Ok(origin) = tokio::net::TcpListener::bind("[::1]:0").await else {
+            return; // this machine has no IPv6
+        };
+        let port = origin.local_addr().unwrap().port();
+        let origin_task = tokio::spawn(async move {
+            loop {
+                let (mut s, _) = origin.accept().await.unwrap();
+                let mut buf = [0u8; 512];
+                let n = s.read(&mut buf).await.unwrap();
+                let good = String::from_utf8_lossy(&buf[..n]).contains("\r\nHost: [::1]\r\n");
+                let code = if good { 200 } else { 400 };
+                let resp = format!("HTTP/1.1 {code} Test\r\nContent-Length: 0\r\n\r\n");
+                s.write_all(resp.as_bytes()).await.unwrap();
+            }
+        });
+        for address in ["::1", "[::1]"] {
+            let c = HealthCheckCfg {
+                address: address.into(),
+                port,
+                timeout_secs: 2,
+                ..cfg("200", None)
+            };
+            assert_eq!(probe_once(&c).await, Ok(()), "{address}");
+        }
+        origin_task.abort();
     }
 
     #[test]
