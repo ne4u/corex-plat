@@ -337,6 +337,21 @@ def test_redact_vector_text_headers_and_escaped_quotes():
     assert '"X-A" = "keep"' in out
 
 
+@pytest.mark.parametrize("source, field", [("corex", "uri"), ("waf", "msg"), ("mcp", "method")])
+@pytest.mark.parametrize(
+    "stype, options",
+    [("datadog_logs", {"api_key": "k"}), ("new_relic", {"account_id": "1", "license_key": "k"})],
+)
+def test_sinks_billed_by_size_do_not_send_the_raw_line(db, stype, options, source, field):
+    _make_sink(db, name="v", type=stype, source=source, options=options)
+    cfg = tomllib.loads(vp.generate_vector_toml(db)[0])
+    assert cfg["sinks"][f"v_{source}"]["inputs"] == [f"v_{source}_prepare"]
+    prepare = cfg["transforms"][f"v_{source}_prepare"]
+    assert prepare["inputs"] == [vp.TERMINAL_TRANSFORMS[source]]
+    assert f"to_string(.{field})" in prepare["source"]
+    assert ".message = msg" in prepare["source"]
+
+
 # ── VictoriaLogs ────────────────────────────────────────────────────────────
 
 

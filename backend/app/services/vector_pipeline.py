@@ -49,8 +49,8 @@ DEFAULT_INDEX = {
     "mcp": "mcp-events-%Y.%m.%d",
 }
 
-# VictoriaLogs: the event field shown as the log message, per source.
-VICTORIALOGS_MSG_FIELD = {"corex": "uri", "waf": "msg", "mcp": "method"}
+# The parsed event field that reads best as the log message, per source.
+MESSAGE_FIELD = {"corex": "uri", "waf": "msg", "mcp": "method"}
 
 # VictoriaLogs: fields that identify a log stream, per source. Only fields with
 # few distinct values that a client cannot choose belong here (so no host,
@@ -919,6 +919,23 @@ def _newline_json_blocks(block: str, except_fields: list[str] | None = None) -> 
     ]
 
 
+def _without_raw_line(block: str, inputs: list[str], source: str, action: str) -> tuple[str, str]:
+    """A transform between the source and one sink; returns (name, TOML).
+
+    After parsing, ``.message`` still holds the whole raw line, so a sink that
+    bills or stores by size would take every event twice. ``action`` is the VRL
+    that gets rid of it. A line that did not parse has no message field of its
+    own and keeps the raw text.
+    """
+    name = f"{block}_prepare"
+    return name, (
+        f"[transforms.{name}]\n"
+        'type = "remap"\n'
+        f"inputs = {_toml_val(inputs)}\n"
+        f"source = '''\nmsg = to_string(.{MESSAGE_FIELD[source]}) ?? \"\"\nif msg != \"\" {{ {action} }}\n'''\n\n"
+    )
+
+
 def _render_sink_block(
     sink_name: str,
     source: str,
@@ -933,6 +950,10 @@ def _render_sink_block(
     lines = [f"[sinks.{block}]", f'type = "{sink_type}"', f"inputs = {_toml_val(inputs)}"]
     sub: list[str] = []  # [sinks.<block>.<sub>] tables emitted after
     prepare_block = ""  # transform the sink reads from, emitted before it
+    if sink_type in ("datadog_logs", "new_relic"):
+        # Both bill by size and show "message" as the text of the log.
+        prepare, prepare_block = _without_raw_line(block, inputs, source, ".message = msg")
+        lines[-1] = f"inputs = {_toml_val([prepare])}"
 
     if sink_type == "aws_s3":
         _emit(lines, "bucket", options.get("bucket"))
@@ -1027,16 +1048,8 @@ def _render_sink_block(
 
     elif sink_type == "victorialogs":
         # VictoriaLogs' JSON-lines ingestion API, through Vector's http sink.
-        msg_field = VICTORIALOGS_MSG_FIELD[source]
-        # After parsing, .message still holds the whole raw line, which would
-        # store every event twice. Keep it only when the line did not parse.
-        prepare = f"{block}_prepare"
-        prepare_block = (
-            f"[transforms.{prepare}]\n"
-            'type = "remap"\n'
-            f"inputs = {_toml_val(inputs)}\n"
-            f"source = '''\nif (to_string(.{msg_field}) ?? \"\") != \"\" {{ del(.message) }}\n'''\n\n"
-        )
+        msg_field = MESSAGE_FIELD[source]
+        prepare, prepare_block = _without_raw_line(block, inputs, source, "del(.message)")
         streams = _opt(options, "stream_fields", default=VICTORIALOGS_STREAM_FIELDS[source])
         if isinstance(streams, str):
             streams = streams.split(",")
