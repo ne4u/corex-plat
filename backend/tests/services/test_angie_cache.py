@@ -6,12 +6,19 @@ import re
 from types import SimpleNamespace
 
 import pytest
-from app.models.cache import CacheRule
+from app.models.cache import CacheConfig, CacheRule
 from app.models.models import ConfigSnapshot
 from app.services import angie
 from app.services import cache as cache_service
 from app.services import config as config_service
-from tests.factories import make_backend, make_cache_config, make_listener, make_server
+from tests.factories import (
+    make_backend,
+    make_cache_config,
+    make_cache_rule,
+    make_listener,
+    make_rewrite,
+    make_server,
+)
 
 
 def _cached(db, name, tcp=False, port=80):
@@ -107,8 +114,45 @@ def test_tcp_backend_with_cache_config_has_no_cache(db):
 def test_status_cache_rule_looks_at_the_final_status(pattern, statuses, matches):
     rule = CacheRule(match_type="status_code", pattern=pattern)
     regex = angie._cache_resp_regex(rule)
-    assert " " not in regex  # goes into a `map` unquoted
     assert bool(re.search(regex, f"text/html|{statuses}")) is matches
+
+
+def _map_entries(cfg: str, variable: str) -> list[tuple[str, str]]:
+    """The patterns and values of a map, read like Angie reads them."""
+    body = cfg.split(f"{variable} {{", 1)[1].split("\n    }", 1)[0]
+    entries = []
+    for line in body.strip().splitlines():
+        # A token ends at the first blank unless it starts with a quote.
+        m = re.fullmatch(r'\s*(?:"((?:[^"\\]|\\.)*)"|([^"\s]\S*))\s+(\S+);', line)
+        assert m, f"not two values: {line}"
+        entries.append((re.sub(r"\\(.)", r"\1", m[1]) if m[1] is not None else m[2], m[3]))
+    return entries
+
+
+@pytest.mark.parametrize("match_type, pattern, hits, misses", [
+    ("path", "/shop/", ["GET /shop/a.html"], ["GET /a/shop/"]),
+    ("filename", "linux.iso", ["GET /pub/linux.iso", "GET /linux.iso?x=1"], ["GET /not-linux.iso", "GET /linux-iso"]),
+    ("extension", "png", ["GET /a.PNG", "GET /a.png?x"], ["GET /png"]),
+    ("method", "POST", ["POST /"], ["GET /POST "]),
+    ("query_string", "*", ["GET /a?b=c"], ["GET /a"]),
+    ("query_string", "v=2", ["GET /a?v=2", "GET /a?b=1&v=2"], ["GET /a?v=21"]),
+    ("query_string", "nocache", ["GET /a?nocache", "GET /a?nocache=1"], ["GET /a?nocached"]),
+])
+def test_every_kind_of_cache_rule_is_one_map_entry(db, match_type, pattern, hits, misses):
+    """`[emerg] invalid number of the map parameters`: most patterns have a
+    space, for the method, and were not quoted."""
+    backend = _cached(db, "web")
+    cache = db.query(CacheConfig).filter_by(backend_id=backend.id).one()
+    make_cache_rule(db, cache.id, match_type=match_type, pattern=pattern)
+    db.commit()
+
+    [default, (entry, value)] = _map_entries(angie.generate_config(db), angie._cache_var(backend, "bypass"))
+
+    assert (default, value) == (("default", "1"), "0")
+    flags = re.I if entry.startswith("~*") else 0
+    regex = re.compile(entry.removeprefix("~").removeprefix("*"), flags)
+    assert [r for r in hits if not regex.search(r)] == []
+    assert [r for r in misses if regex.search(r)] == []
 
 
 @pytest.mark.parametrize("purge_ok, message", [(True, "Cleared 1 cache zone(s)"), (False, "Cache clear failed for: web")])
@@ -122,3 +166,78 @@ def test_clearing_caches_skips_tcp_backends(db, monkeypatch, purge_ok, message):
     assert cache_service.clear_all_caches(db)["message"] == message
     assert cache_service.clear_backend_cache(db, pg.id)["message"] == "No cache enabled for this backend"
     assert purged == ["cache_web"]
+
+
+def _location(cfg: str, listener: str, name: str = "location /") -> str:
+    """Body of one location in the listener's server block."""
+    server = cfg.split(f"status_zone  {listener};", 1)[1].split("\n    server {", 1)[0]
+    return server.split(f"{name} {{", 1)[1].split("\n        }", 1)[0]
+
+
+def _valid(location: str) -> dict[int, int]:
+    """Status code -> seconds. Like in Angie, the first line with a code counts."""
+    out: dict[int, int] = {}
+    for codes, seconds in re.findall(r"proxy_cache_valid  ([\d ]+) (\d+)s;", location):
+        for code in codes.split():
+            out.setdefault(int(code), int(seconds))
+    return out
+
+
+def test_cache_key_is_the_url_that_the_backend_gets(db):
+    """With the decoded $uri, a 404 for /data.json%3Fv=2 was served for /data.json?v=2."""
+    _cached(db, "web")
+    location = _location(angie.generate_config(db), "l80")
+    assert 'proxy_cache_key  "$scheme://$host$request_uri $http_accept";' in location
+
+
+def test_cache_key_has_the_rewritten_url_too(db):
+    """Two listeners can rewrite the same URL to different pages of one backend."""
+    backend = _cached(db, "web")
+    other = make_listener(db, backend=backend, name="l81", bind_port=81)
+    make_rewrite(db, name="beta", listener_ids=[other.id], source_regex="^/", target="/beta$uri")
+    cfg = angie.generate_config(db)
+    assert 'proxy_cache_key  "$scheme://$host$request_uri $http_accept";' in _location(cfg, "l80")
+    assert 'proxy_cache_key  "$scheme://$host$request_uri $uri$is_args$args $http_accept";' in _location(cfg, "l81")
+
+
+def test_responses_to_a_login_or_token_are_not_shared(db):
+    """A page fetched with a Bearer token was served to an anonymous visitor."""
+    backend = _cached(db, "web")
+    backend.options = {"img_2_webp_enabled": True}
+    config = db.query(CacheConfig).filter_by(backend_id=backend.id).one()
+    config.haproxy_rfc7234_compliance = True
+    make_cache_rule(db, config.id, match_type="status_code", pattern="5xx", action="bypass")
+    db.flush()
+    db.expire_all()
+
+    cfg = angie.generate_config(db)
+    read = re.findall(r"proxy_cache_bypass  (.*);", cfg)
+    stored = re.findall(r"proxy_no_cache  (.*);", cfg)
+    assert len(read) == len(stored) == cfg.count("proxy_cache  0cx_") == 3  # with both WebP locations
+    assert all(line.split()[-1] == "$http_authorization" for line in read + stored)
+
+
+@pytest.mark.parametrize("ttl, missing", [(300, 10), (5, 5)])
+def test_only_good_responses_are_kept_for_the_full_time(db, ttl, missing):
+    """`any` kept a 500 or 403 as long as the page itself, for every visitor."""
+    backend = _cached(db, "web")
+    db.query(CacheConfig).filter_by(backend_id=backend.id).one().haproxy_max_age = ttl
+    db.flush()
+    location = _location(angie.generate_config(db), "l80")
+    assert "proxy_cache_valid  any" not in location
+    assert _valid(location) == {
+        **dict.fromkeys((200, 203, 204, 300, 301, 302, 307, 308), ttl),
+        **dict.fromkeys((404, 410), missing),
+    }
+
+
+def test_cache_rules_can_keep_errors(db):
+    backend = _cached(db, "web")
+    config = db.query(CacheConfig).filter_by(backend_id=backend.id).one()
+    make_cache_rule(db, config.id, match_type="status_code", pattern="404,5xx", action="cache")
+    make_cache_rule(db, config.id, match_type="status_code", pattern="403", action="cache", enabled=False)
+    make_cache_rule(db, config.id, match_type="status_code", pattern="401", action="bypass")
+    db.expire_all()
+    valid = _valid(_location(angie.generate_config(db), "l80"))
+    assert (valid[200], valid[404], valid[500], valid[599], valid[410]) == (300, 300, 300, 300, 10)
+    assert not {401, 403} & set(valid)

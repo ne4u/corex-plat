@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from ..core.config import get_settings
 from ..models.proxy import Listener
+from .emit_helpers import hostport
 
 _LISTENER_ATTRS = (
     "id", "name", "bind_address", "bind_port", "enabled", "ssl_enabled",
@@ -26,9 +27,10 @@ _WILDCARDS = frozenset({"0.0.0.0", "*", "::", "[::]"})
 
 
 def normalize_bind_address(address: str | None) -> str:
+    """One spelling of the address: IPv6 without brackets."""
     raw = (address or "0.0.0.0").strip().lower()
     try:
-        return ipaddress.ip_address(raw).compressed
+        return ipaddress.ip_address(raw.strip("[]")).compressed
     except ValueError:
         return raw
 
@@ -101,7 +103,7 @@ def validate_listener_set(listeners: Iterable[Any]) -> None:
         if owner is not None:
             errors.append(
                 f"listeners '{getattr(owner, 'name', owner.id)}' and '{lsn.name}' both bind "
-                f"{key[0]}:{key[1]}"
+                f"{hostport(*key)}"
             )
         else:
             actual[key] = lsn
@@ -129,7 +131,7 @@ def validate_listener_set(listeners: Iterable[Any]) -> None:
         if len(claimants) > 1:
             names = "', '".join(l.name for l in claimants)
             errors.append(
-                f"force-HTTPS companions for listeners '{names}' all claim {key[0]}:{key[1]}"
+                f"force-HTTPS companions for listeners '{names}' all claim {hostport(*key)}"
             )
             continue
         claimant = claimants[0]
@@ -141,7 +143,7 @@ def validate_listener_set(listeners: Iterable[Any]) -> None:
         )
         if same_listener:
             errors.append(
-                f"force-HTTPS companion for listener '{claimant.name}' claims {key[0]}:{key[1]}, "
+                f"force-HTTPS companion for listener '{claimant.name}' claims {hostport(*key)}, "
                 "the TLS listener's own bind; choose a distinct plaintext source port"
             )
             continue
@@ -151,7 +153,7 @@ def validate_listener_set(listeners: Iterable[Any]) -> None:
             # emitting a second competing server block.
             continue
         errors.append(
-            f"force-HTTPS companion for listener '{claimant.name}' claims {key[0]}:{key[1]}, "
+            f"force-HTTPS companion for listener '{claimant.name}' claims {hostport(*key)}, "
             f"already bound by listener '{occupant.name}'"
         )
 

@@ -415,6 +415,12 @@ Limits keep working, but each agent counts only what it sees itself. IDs counted
 in the meantime are added to the shared count with the user's next requests to
 the same agent.
 
+### When the policy agent is down
+
+Nobody checks these rules then. A listener with a rule that challenges or blocks
+answers 503, even if **Fail Open** is on for its WAF rule. With rules that only
+log, Fail Open works as usual.
+
 ## How requests are read
 
 Rules run after API Armor and agent governance, and before risk scoring,

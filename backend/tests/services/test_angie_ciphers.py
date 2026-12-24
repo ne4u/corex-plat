@@ -138,8 +138,8 @@ def test_hsts_mixed_sites_on_shared_tls_listener(db):
     make_server(db, plain.id)
     listener = make_listener(db, backend=secure, ssl_enabled=True, bind_port=443)
     db.add(BackendRule(
-        listener_id=listener.id, backend_id=plain.id, name="plain-host",
-        condition_type="host", operator="eq", value="plain.example",
+        listener_id=listener.id, backend_id=plain.id, name="plain-path",
+        condition_type="path", operator="beg", value="/plain",
     ))
     db.add(Redirect(
         name="plain-old", listener_id=listener.id, source="/old",
@@ -156,6 +156,28 @@ def test_hsts_mixed_sites_on_shared_tls_listener(db):
     assert redirect != -1
     assert hsts_route < redirect
     assert "$cx_hsts_br" in cfg
+
+
+def test_hsts_of_a_host_is_set_once_in_its_server_block(db):
+    from app.models.proxy import BackendRule
+
+    secure = make_backend(db, name="secure")
+    plain = make_backend(db, name="plain", hsts_enabled=False)
+    make_server(db, secure.id)
+    make_server(db, plain.id)
+    listener = make_listener(db, backend=secure, ssl_enabled=True, bind_port=443)
+    db.add(BackendRule(
+        listener_id=listener.id, backend_id=plain.id, name="plain-host",
+        condition_type="host", operator="eq", value="plain.example",
+    ))
+    db.flush()
+
+    default, own = _server_blocks(angie.generate_config(db))[:2]
+
+    assert "server_name  plain.example;" in own
+    assert "Strict-Transport-Security" not in own
+    assert 'more_set_headers  "Strict-Transport-Security: max-age=31536000; includeSubDomains";' in default
+    assert "$cx_hsts" not in default
 
 
 def test_default_cipher_suite_is_ssl_labs_a_and_quantum_safe(db):
@@ -723,8 +745,8 @@ def test_tcp_backend_does_not_inherit_hsts_from_a_site(db, tcp_is_default):
     default, routed = (pool, site) if tcp_is_default else (site, pool)
     listener = make_listener(db, backend=default, ssl_enabled=True, bind_port=443)
     db.add(BackendRule(
-        listener_id=listener.id, backend_id=routed.id, name="other-host",
-        condition_type="host", operator="eq", value="other.example",
+        listener_id=listener.id, backend_id=routed.id, name="other-path",
+        condition_type="path", operator="beg", value="/other",
     ))
     db.flush()
 

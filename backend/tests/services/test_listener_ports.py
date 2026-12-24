@@ -204,6 +204,32 @@ def test_a_specific_address_shares_the_socket_on_all_addresses(db, protocol, add
     assert "Left out" not in cfg
 
 
+@pytest.mark.parametrize("address, shown", [
+    ("::", "[::]"), ("[::]", "[::]"), ("2001:DB8::1", "[2001:db8::1]"), ("[::1]", "[::1]"), (LOCAL, LOCAL), ("*", "*")])
+def test_ipv6_addresses_are_in_brackets(db, monkeypatch, address, shown):
+    """`[emerg] invalid port in ":::80" of the "listen" directive`"""
+    monkeypatch.setattr(angie, "_cert_paths", lambda listener, db: [("/c/site.pem", "/c/site.key")])
+    monkeypatch.setattr(angie, "_listener_cert_groups", lambda listener, db: [([], [("/c/site.pem", "/c/site.key")])])
+    web = _old_row(db, address=address, port=8443, name="web", force_https_source_port=8080)
+    web.quic = True
+    _old_row(db, "tcp", address=address, port=5432, name="db")
+    db.commit()
+
+    cfg = angie.generate_config(db)
+
+    listens = {line.split()[1] for line in cfg.splitlines() if line.strip().startswith("listen  ")}
+    assert {f"{shown}:{port}" for port in (8443, 8080, 5432)} <= listens
+    assert f"listen  {shown}:8443 quic" in cfg
+    assert not re.search(r"listen +[^\[\s]*:[^\s;]*:", cfg)
+
+
+def test_an_ipv6_address_is_the_same_with_and_without_brackets(db):
+    """`[emerg] duplicate listen options for [::]:80`"""
+    _create(db, address="::", port=80, name="a")
+    with pytest.raises(ValueError, match=r"'a' and 'b' both bind \[::\]:80"):
+        _create(db, address="[::]", port=80, name="b")
+
+
 def test_a_listener_name_cannot_break_out_of_the_comment(db):
     _old_row(db, "tcp", port=8404, name="x\nworker_processes 1;")
     [line] = [l for l in angie.generate_config(db).splitlines() if "worker_processes 1;" in l]

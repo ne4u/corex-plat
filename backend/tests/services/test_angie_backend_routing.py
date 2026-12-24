@@ -46,12 +46,13 @@ def _listener_with_rule(
     return listener, routed, rule
 
 
-def test_host_eq_rule_compiles_to_rewrite_goto_and_named_location(db):
-    _listener_with_rule(db, condition_type="host", operator="eq", value="example.com")
+def test_path_eq_rule_compiles_to_rewrite_goto_and_named_location(db):
+    """Rules for a whole host need none of this: see test_angie_sites.py."""
+    _listener_with_rule(db, condition_type="path", operator="eq", value="/login")
 
     cfg = angie.generate_config(db)
 
-    assert 'if ($http_host ~* "^example\\\\.com$")' in cfg
+    assert 'if ($uri ~* "^/login$")' in cfg
     assert "goto  @cx_br_1;" in cfg
     assert "location @cx_br_1" in cfg
     assert "proxy_pass  http://routed;" in cfg
@@ -127,7 +128,7 @@ def test_path_operators_compile_without_prefix_fallback(db, operator, value, fra
 def test_compound_expression_uses_haproxy_and_before_or_precedence(db):
     _listener_with_rule(
         db,
-        condition_type="host", operator="eq", value="example.com",
+        condition_type="hdr", condition_name="X-Test", operator="eq", value="yes",
         conditions=[
             {"condition_type": "path", "operator": "beg", "value": "/api", "join": "and"},
             {"condition_type": "url_param", "condition_name": "debug", "operator": "found", "join": "or"},

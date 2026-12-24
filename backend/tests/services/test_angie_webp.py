@@ -215,11 +215,14 @@ def test_backend_failures_are_not_cached_by_the_conversion(db):
     convert = _named_block(cfg, "location @webp_convert_img {")
     nostore = f"$cache_{backend.id}_nostore"
 
-    assert f"{nostore};" in convert
-    assert f"{nostore};" in _fallback_block(cfg, "img")
+    assert f"{nostore} $http_authorization;" in convert
+    assert f"{nostore} $http_authorization;" in _fallback_block(cfg, "img")
     rules = _named_block(cfg, f'map "$upstream_http_content_type|$upstream_status" {nostore} {{')
     assert "volatile;" in rules
-    assert convert.index("proxy_cache_valid  502 504 0s;") < convert.index("proxy_cache_valid  any")
+    # "Cannot be converted" is remembered, a failed backend is not.
+    stored = " ".join(re.findall(r"proxy_cache_valid  (.*) \d+s;", convert)).split()
+    assert "415" in stored
+    assert not {"any", "502", "504"} & set(stored)
     server = cfg[cfg.index("server_name  cx-webp;"):]
     assert "error_page  500 502 503 504  = @failed;" in server
     assert "image_filter" not in _named_block(server, "location @failed {")

@@ -12,7 +12,12 @@ from ..schemas.backends import (
     ServerCreate,
     ServerUpdate,
 )
-from .advanced_fields import validate_backend_advanced_write, validate_server_advanced_write
+from .advanced_fields import (
+    validate_backend_advanced_write,
+    validate_backend_standby,
+    validate_server_advanced_write,
+    validate_server_standby,
+)
 from .backend_names import validate_backend_name
 from .sticky_affinity import validate_sticky_affinity
 from .upstream_tls import validate_legacy_server_tls_write, validate_upstream_tls_profile
@@ -56,6 +61,7 @@ def create_backend(db: Session, b_in: BackendCreate):
         server_data = server.model_dump()
         validate_legacy_server_tls_write(server_data)
         validate_server_advanced_write(server_data, backend_protocol=backend_protocol)
+        validate_server_standby(server_data, backend_data)
     backend = Backend(**backend_data)
     db.add(backend)
     db.commit()
@@ -77,6 +83,7 @@ def update_backend(db: Session, bid: int, b_in: BackendUpdate):
     validate_backend_advanced_write(data, current)
     merged = {**current, **data}
     _validate_backend(db, merged)
+    validate_backend_standby(merged, b.servers, current)
     # Only when the upstream changes: a backend that already clashes with
     # another one must stay editable.
     if (merged["name"], merged["protocol"]) != (b.name, b.protocol):
@@ -108,6 +115,7 @@ def add_server(db: Session, bid: int, s_in: ServerCreate):
     server_data = s_in.model_dump()
     validate_legacy_server_tls_write(server_data)
     validate_server_advanced_write(server_data, backend_protocol=backend.protocol or "http")
+    validate_server_standby(server_data, backend)
     server = Server(backend_id=bid, **server_data)
     db.add(server)
     db.commit()
@@ -123,6 +131,7 @@ def update_server(db: Session, sid: int, s_in: ServerUpdate):
     validate_legacy_server_tls_write(data)
     backend = get_backend(db, s.backend_id)
     validate_server_advanced_write(data, backend_protocol=(backend.protocol if backend else "http") or "http", current=s)
+    validate_server_standby(data, backend, s)
     for k, v in data.items():
         setattr(s, k, v)
     db.commit()

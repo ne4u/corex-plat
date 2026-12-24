@@ -85,6 +85,23 @@ def test_update_fcgi_app_allows_unchanged_legacy_and_clear(client, db):
     assert "deprecated" in new_write.json()["detail"]
 
 
+@pytest.mark.parametrize("path_info, status", [
+    (r"^(/.+\.php)(/.*)?$", 200), (r"^(/.+\.php)", 200), ("", 200),
+    (r"^/.+\.php", 400), (r"^(/(a|b)\.php)(/.*)$", 400), (r"^(/.+", 400),
+])
+def test_path_info_regex_that_angie_would_refuse(client, db, path_info, status):
+    r = client.post("/api/v1/fcgi-apps", json={"name": "php", "docroot": "/srv", "path_info": path_info})
+    assert r.status_code == status
+    if status == 400:
+        assert "two groups" in r.json()["detail"]
+        # One from before stays editable
+        app = make_fcgi_app(db, name="old")
+        app.path_info = path_info
+        db.flush()
+        assert client.put(f"/api/v1/fcgi-apps/{app.id}", json={
+            "path_info": path_info, "description": "x"}).status_code == 200
+
+
 def test_update_fcgi_app_supported_fields(client, db):
     app = make_fcgi_app(db, name="editable")
     r = client.put(

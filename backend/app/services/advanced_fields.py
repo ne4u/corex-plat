@@ -33,6 +33,10 @@ _SERVER_UNSUPPORTED_DEFAULTS: dict[str, Any] = {
 
 _UNSUPPORTED_ALGORITHMS = {"first", "hdr", "url_param", "rdp-cookie"}
 
+# Angie has no backup servers and no slow start with these (angie._LB_REFUSES).
+# In existing rows, angie.conf leaves both out.
+_ALGORITHMS_WITHOUT_STANDBY = {"source", "uri", "random"}
+
 
 def _normalized(value: Any) -> Any:
     return None if value == "" else value
@@ -89,6 +93,34 @@ def validate_backend_advanced_write(data: dict[str, Any], current: Any = None) -
             f"backend load-balancing algorithm '{algorithm}' is deprecated and has no Angie consumer; "
             "new writes are not supported"
         )
+
+
+def _has_no_standby(backend: Any) -> bool:
+    algorithm = _current_value(backend, "algorithm")
+    if algorithm == "uri" and _current_value(backend, "protocol") == "tcp":
+        return False  # TCP has no URI, so this is round robin
+    return algorithm in _ALGORITHMS_WITHOUT_STANDBY
+
+
+def validate_server_standby(server: Any, backend: Any, current: Any = None) -> None:
+    """Reject a new backup server or slow start that would have no effect."""
+    if not _has_no_standby(backend):
+        return
+    for field, name in (("backup", "backup servers"), ("slowstart", "slow start")):
+        value = _current_value(server, field)
+        if not value or (current is not None and _current_value(current, field) == value):
+            continue
+        raise ValueError(
+            f"server '{_current_value(server, 'name') or _current_value(current, 'name')}': "
+            f"Angie has no {name} with '{_current_value(backend, 'algorithm')}' balancing"
+        )
+
+
+def validate_backend_standby(backend: Any, servers: Any, current: Any) -> None:
+    """Reject a change of the balancing method that would switch either off."""
+    if not _has_no_standby(current):
+        for server in servers:
+            validate_server_standby(server, backend)
 
 
 def validate_server_advanced_write(

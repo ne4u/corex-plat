@@ -327,6 +327,7 @@ def _health_checks(db: Session) -> list[dict[str, Any]]:
     `health_sync`."""
     from app.models.proxy import Backend
     from app.services.angie import _safe_name, upstream_allows_peer_control
+    from app.services.emit_helpers import hostport
 
     out: list[dict[str, Any]] = []
     for b in db.query(Backend).filter(Backend.health_check_enabled.is_(True)).all():
@@ -338,7 +339,9 @@ def _health_checks(db: Session) -> list[dict[str, Any]]:
                 "backend": b.name,
                 "server_name": srv.name,
                 "upstream": upstream,
-                "peer": f"{srv.address}:{srv.port}" if upstream else None,
+                # The server as angie.conf has it. Without `upstream` the agent
+                # ignores this, but health_sync finds the server by it.
+                "peer": hostport(srv.address, srv.port),
                 "address": srv.address,
                 "port": srv.check_port or srv.port or 80,
                 "method": b.health_check_method or "GET",

@@ -1301,8 +1301,8 @@ pub struct HealthCheckCfg {
     pub server_name: String,
     /// Angie `http{}` upstream block name when eligible for `peer-down`/`peer-up`.
     pub upstream: Option<String>,
-    /// Server text as written in the `upstream{}` block (`address:port`),
-    /// distinct from the probe `port` when `check_port` overrides it.
+    /// Server text as written in the `upstream{}` block (`address:port`, IPv6
+    /// in brackets), distinct from the probe `port` when `check_port` overrides it.
     pub peer: Option<String>,
     /// Host:port the prober dials (`check_port` override applied).
     pub address: String,

@@ -134,6 +134,9 @@ services:
     cap_add:
       - NET_ADMIN
       - NET_RAW
+      # QUIC connection steering (angie_quic_bpf) needs these two as well:
+      # - BPF
+      # - PERFMON
     ulimits:
       nofile:
         soft: 262144
