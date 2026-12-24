@@ -3,7 +3,7 @@
 //! timeout and request-size cap: it listens on loopback by default.
 
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -103,6 +103,27 @@ pub fn spawn(addr: SocketAddr, handler: Handler) -> std::io::Result<SocketAddr> 
     Ok(bound)
 }
 
+/// `xdp-guard healthcheck`: ask the process serving on `addr` for `/healthz`.
+pub fn check_health(mut addr: SocketAddr) -> std::io::Result<()> {
+    if addr.ip().is_unspecified() {
+        addr.set_ip(match addr {
+            SocketAddr::V4(_) => Ipv4Addr::LOCALHOST.into(),
+            SocketAddr::V6(_) => Ipv6Addr::LOCALHOST.into(),
+        });
+    }
+    let timeout = Duration::from_secs(3);
+    let mut s = TcpStream::connect_timeout(&addr, timeout)?;
+    s.set_read_timeout(Some(timeout))?;
+    s.write_all(b"GET /healthz HTTP/1.0\r\n\r\n")?;
+    let mut answer = String::new();
+    s.read_to_string(&mut answer)?;
+    if answer.starts_with("HTTP/1.0 200 ") {
+        return Ok(());
+    }
+    let body = answer.lines().last().unwrap_or("no answer");
+    Err(std::io::Error::other(format!("unhealthy: {body}")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -144,6 +165,29 @@ mod tests {
             s.contains("Content-Length: 6\r\n"),
             "byte length, not chars"
         );
+    }
+
+    #[test]
+    fn health_check_follows_the_answer() {
+        let mut any = spawn("0.0.0.0:0".parse().unwrap(), handler()).unwrap();
+        check_health(any).unwrap();
+        any.set_ip(Ipv4Addr::LOCALHOST.into());
+        check_health(any).unwrap();
+
+        let down: Handler = Arc::new(|_| Response {
+            code: 503,
+            content_type: "text/plain",
+            body: "no interface attached\n".into(),
+        });
+        let addr = spawn("127.0.0.1:0".parse().unwrap(), down).unwrap();
+        let e = check_health(addr).unwrap_err().to_string();
+        assert_eq!(e, "unhealthy: no interface attached");
+
+        // Nothing serves there.
+        let free = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = free.local_addr().unwrap();
+        drop(free);
+        assert!(check_health(addr).is_err());
     }
 
     #[test]

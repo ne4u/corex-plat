@@ -1,6 +1,7 @@
 """XDP host defense: settings validation, bundle section, preflight, JA4T lists."""
 
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -14,6 +15,7 @@ GOLDEN = json.loads((Path(__file__).resolve().parents[3] / "shared" / "ja4t-gold
 READY_AGENT = {
     "platform_supported": True,
     "available": True,
+    "sidecar_age_secs": 3,
     "sidecar": {"kernel": "6.1.0", "ifaces": [{"name": "eth0", "mode": "native", "error": None}]},
 }
 
@@ -155,6 +157,26 @@ def test_preflight_flags_each_failure_mode():
     detached = {**READY_AGENT, "sidecar": {"kernel": "6.1.0", "ifaces": [{"name": "eth0", "mode": "unknown", "error": "x"}]}}
     assert _check(xdp.preflight(detached), "attached")["ok"] is False
     assert xdp.preflight({**READY_AGENT, "available": False})["ready"] is False
+
+
+@pytest.mark.parametrize(
+    ("age", "published_ago", "ok"),
+    [
+        (3, None, True),
+        (31, None, False),
+        (3, 9999, True),  # measured on the agent's host: our clock may differ
+        (None, 3, True),  # an agent that does not send the age
+        (None, 3 * 86400, False),
+        (None, None, False),
+    ],
+)
+def test_preflight_does_not_trust_a_stale_sidecar_status(age, published_ago, ok):
+    sidecar = dict(READY_AGENT["sidecar"])
+    if published_ago is not None:
+        sidecar["published_unix"] = int(time.time()) - published_ago
+    pre = xdp.preflight({**READY_AGENT, "sidecar_age_secs": age, "sidecar": sidecar})
+    assert _check(pre, "sidecar")["ok"] is ok
+    assert pre["ready"] is ok
 
 
 def test_preflight_warns_on_generic_mode_without_blocking():

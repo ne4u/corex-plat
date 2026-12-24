@@ -6,7 +6,8 @@ use corex_xdp::types::{Stat, STAT_NAMES};
 #[derive(Debug, Clone, Default)]
 pub struct IfaceStatus {
     pub name: String,
-    /// "native", "generic", or "unknown" (link replaced in place).
+    /// "native", "generic" or "offload" as the kernel reports it, or "unknown"
+    /// while not attached.
     pub mode: String,
     /// The pinned link was updated in place instead of re-created.
     pub replaced: bool,

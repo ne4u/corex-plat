@@ -224,7 +224,10 @@ kernel_test!(ipv6_and_vlan_and_qinq_are_parsed, |fx| {
         fx.run(&Frame::syn("203.0.113.30", 443, 1, &[]).with_qinq(10, 20)),
         XDP_DROP
     );
-    assert_eq!(fx.run(&Frame::syn("2001:db8::900d", 443, 1, &[])), XDP_PASS);
+    assert_eq!(
+        fx.run(&Frame::syn("2001:db8:0:1::900d", 443, 1, &[])),
+        XDP_PASS
+    );
 });
 
 kernel_test!(monitor_mode_counts_but_passes, |fx| {
@@ -252,15 +255,11 @@ kernel_test!(disabled_config_passes_everything, |fx| {
     assert_eq!(fx.run(&Frame::syn("203.0.113.50", 443, 1, &[])), XDP_PASS);
 });
 
-kernel_test!(fragments_and_other_protocols_pass, |fx| {
+kernel_test!(other_protocols_and_malformed_frames_pass, |fx| {
     fx.reset(enforce());
     fx.maps
         .ban_ip(ip("203.0.113.60"), Duration::from_secs(60), REASON_BAN)
         .unwrap();
-    let mut frag = Frame::syn("203.0.113.60", 443, 1, &[]).build();
-    frag[20] = 0x00;
-    frag[21] = 0x08; // non-zero fragment offset
-    assert_eq!(prog_test_run(fx.prog_fd, &frag).unwrap().retval, XDP_PASS);
     let mut icmp = Frame::syn("203.0.113.60", 443, 1, &[]).build();
     icmp[23] = 1;
     assert_eq!(prog_test_run(fx.prog_fd, &icmp).unwrap().retval, XDP_PASS);
@@ -273,6 +272,275 @@ kernel_test!(fragments_and_other_protocols_pass, |fx| {
     arp[12] = 0x08;
     arp[13] = 0x06;
     assert_eq!(prog_test_run(fx.prog_fd, &arp).unwrap().retval, XDP_PASS);
+});
+
+fn raw(fx: &Fx, frame: &[u8]) -> u32 {
+    prog_test_run(fx.prog_fd, frame).unwrap().retval
+}
+
+/// `optlen` bytes of IP options and only `keep` bytes of the TCP header, with
+/// the "more fragments" flag: what a banned client sends to hide the port.
+fn first_fragment(src: &str, dport: u16, optlen: usize, keep: usize) -> Vec<u8> {
+    let whole = Frame::syn(src, dport, 1, &[]).build();
+    let mut f = whole[..34].to_vec();
+    f[14] = 0x40 | (5 + optlen as u8 / 4);
+    f[20] = 0x20;
+    f.extend(std::iter::repeat_n(1u8, optlen));
+    f.extend_from_slice(&whole[34..34 + keep]);
+    f
+}
+
+kernel_test!(fragmenting_the_tcp_header_does_not_evade_a_ban, |fx| {
+    fx.reset(enforce());
+    fx.maps
+        .ban_ip(ip("203.0.113.61"), Duration::from_secs(60), REASON_BAN)
+        .unwrap();
+    fx.maps
+        .put_net(
+            NetSet::Cidr,
+            "198.51.100.0/24".parse().unwrap(),
+            None,
+            FLAG_DYNAMIC,
+            REASON_FEED,
+        )
+        .unwrap();
+    for src in ["203.0.113.61", "198.51.100.61"] {
+        for optlen in [0, 40] {
+            let f = first_fragment(src, 443, optlen, 8);
+            assert_eq!(raw(fx, &f), XDP_DROP, "{src}, {optlen} option bytes");
+            // The port is there, and it is not a guarded one.
+            for port in [22, 5432] {
+                let f = first_fragment(src, port, optlen, 8);
+                assert_eq!(raw(fx, &f), XDP_PASS, "{src}, port {port}");
+            }
+        }
+        // A later fragment has no port at all: the source decides.
+        let mut later = Frame::syn(src, 443, 1, &[]).build();
+        later[21] = 0x08;
+        assert_eq!(raw(fx, &later), XDP_DROP, "{src}");
+        later[23] = 1;
+        assert_eq!(raw(fx, &later), XDP_PASS, "{src}: ICMP");
+    }
+    assert_eq!(
+        raw(fx, &first_fragment("203.0.113.62", 443, 40, 8)),
+        XDP_PASS
+    );
+    let mut later = Frame::syn("203.0.113.62", 443, 1, &[]).build();
+    later[21] = 0x08;
+    assert_eq!(raw(fx, &later), XDP_PASS, "not banned");
+
+    // Monitor only counts, and the allowlist still wins.
+    let f = first_fragment("203.0.113.61", 443, 40, 8);
+    fx.maps.write_config(monitor()).unwrap();
+    let before = fx.stat(STAT_MON_BAN);
+    assert_eq!(raw(fx, &f), XDP_PASS);
+    assert_eq!(fx.stat(STAT_MON_BAN), before + 1);
+    fx.maps.write_config(enforce()).unwrap();
+    fx.maps
+        .put_net(
+            NetSet::Allow,
+            "203.0.113.61/32".parse().unwrap(),
+            None,
+            0,
+            REASON_ALLOW,
+        )
+        .unwrap();
+    assert_eq!(raw(fx, &f), XDP_PASS);
+});
+
+kernel_test!(ipv6_extension_headers_do_not_evade_a_ban, |fx| {
+    const HOP: u8 = 0;
+    const ROUTING: u8 = 43;
+    const FRAGMENT: u8 = 44;
+    const AH: u8 = 51;
+    const DST: u8 = 60;
+    let pad = [0u8, 0, 1, 4, 0, 0, 0, 0];
+    let pad16 = [0u8, 1, 1, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let ah = [
+        0u8, 4, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    ];
+    let frag = |offset: u16| {
+        let o = (offset << 3 | 1).to_be_bytes();
+        [0u8, 0, o[0], o[1], 0, 0, 0, 9]
+    };
+    fx.reset(enforce());
+    fx.maps
+        .ban_ip(ip("2001:db8::bad"), Duration::from_secs(60), REASON_BAN)
+        .unwrap();
+
+    type Chain = Vec<(u8, Vec<u8>)>;
+    let chains: Vec<(&str, Chain)> = vec![
+        ("destination options", vec![(DST, pad.to_vec())]),
+        (
+            "longer options",
+            vec![(HOP, pad.to_vec()), (DST, pad16.to_vec())],
+        ),
+        ("routing", vec![(ROUTING, pad.to_vec())]),
+        ("first fragment", vec![(FRAGMENT, frag(0).to_vec())]),
+        ("authentication", vec![(AH, ah.to_vec())]),
+        ("as many as are followed", vec![(DST, pad.to_vec()); 6]),
+    ];
+    let build = |src: &str, port: u16, chain: &[(u8, Vec<u8>)]| {
+        let mut f = Frame::syn(src, port, 1, &[]);
+        f.ext = chain.to_vec();
+        f.build()
+    };
+    for (name, chain) in &chains {
+        assert_eq!(
+            raw(fx, &build("2001:db8::bad", 443, chain)),
+            XDP_DROP,
+            "{name}"
+        );
+        assert_eq!(
+            raw(fx, &build("2001:db8:0:1::1", 443, chain)),
+            XDP_PASS,
+            "{name}: not banned"
+        );
+        for port in [22, 5432] {
+            assert_eq!(
+                raw(fx, &build("2001:db8::bad", port, chain)),
+                XDP_PASS,
+                "{name}: port {port}"
+            );
+        }
+    }
+    // The port cannot be found: the source decides.
+    for (name, chain) in [
+        ("too many headers", vec![(DST, pad.to_vec()); 7]),
+        ("very many headers", vec![(DST, pad.to_vec()); 100]),
+        ("later fragment", vec![(FRAGMENT, frag(1).to_vec())]),
+        (
+            "options in a later fragment",
+            vec![(FRAGMENT, frag(1).to_vec()), (DST, pad.to_vec())],
+        ),
+    ] {
+        assert_eq!(
+            raw(fx, &build("2001:db8::bad", 443, &chain)),
+            XDP_DROP,
+            "{name}"
+        );
+        assert_eq!(
+            raw(fx, &build("2001:db8:0:1::1", 443, &chain)),
+            XDP_PASS,
+            "{name}: not banned"
+        );
+    }
+    // Cut off inside the chain.
+    let whole = build("2001:db8::bad", 443, &[(DST, pad.to_vec())]);
+    assert_eq!(raw(fx, &whole[..55]), XDP_DROP);
+    // ICMPv6 passes, also behind an extension header or in a later fragment.
+    for chain in [
+        vec![],
+        vec![(HOP, pad.to_vec())],
+        vec![(FRAGMENT, frag(1).to_vec())],
+    ] {
+        let mut f = build("2001:db8::bad", 443, &chain);
+        f[if chain.is_empty() { 20 } else { 54 }] = 58;
+        assert_eq!(raw(fx, &f), XDP_PASS);
+    }
+
+    // A fingerprint is found behind them too.
+    let (_, s, window, opts) = golden().into_iter().find(|g| g.0 == "linux").unwrap();
+    fx.maps
+        .ban_ja4t(&ja4t::parse(&s).unwrap(), Duration::from_secs(60), false)
+        .unwrap();
+    let f = Frame::syn("2001:db8:0:1::1", 443, window, &opts).with_ext(DST, &pad);
+    assert_eq!(fx.run(&f), XDP_DROP);
+});
+
+kernel_test!(an_ipv6_ban_covers_the_64, |fx| {
+    fx.reset(enforce());
+    fx.maps
+        .ban_ip(ip("2001:db8:1:2::5"), Duration::from_secs(60), REASON_BAN)
+        .unwrap();
+    for (src, want) in [
+        ("2001:db8:1:2::5", XDP_DROP),
+        ("2001:db8:1:2:ffff:1:2:3", XDP_DROP),
+        ("2001:db8:1:3::5", XDP_PASS),
+    ] {
+        assert_eq!(fx.run(&Frame::syn(src, 443, 1, &[])), want, "{src}");
+    }
+    // Behind NAT64 one /64 is all of IPv4: only the address itself.
+    fx.maps
+        .ban_ip(
+            ip("64:ff9b::cb00:7105"),
+            Duration::from_secs(60),
+            REASON_BAN,
+        )
+        .unwrap();
+    assert_eq!(
+        fx.run(&Frame::syn("64:ff9b::cb00:7105", 443, 1, &[])),
+        XDP_DROP
+    );
+    assert_eq!(
+        fx.run(&Frame::syn("64:ff9b::cb00:7106", 443, 1, &[])),
+        XDP_PASS
+    );
+
+    // An expired entry of the address does not hide the one of its /64.
+    let old = Val {
+        expires_ns: 1,
+        flags: FLAG_DYNAMIC,
+        reason: REASON_BAN,
+    };
+    fx.maps
+        .raw_map(MAP_BAN_V6)
+        .unwrap()
+        .update(&ip_key(ip("2001:db8:1:2::5")), &old.to_bytes())
+        .unwrap();
+    assert_eq!(
+        fx.run(&Frame::syn("2001:db8:1:2::5", 443, 1, &[])),
+        XDP_DROP
+    );
+});
+
+kernel_test!(reading_in_batches_finds_every_entry, |fx| {
+    fx.reset(enforce());
+    // None, some, exactly one batch and several of them, in both map types.
+    let mut have = 0;
+    for want in [0u32, 5, 4096, 10_000] {
+        for n in have..want {
+            let ip = std::net::Ipv4Addr::from(0x2000_0000 + n * 256);
+            let ttl = Duration::from_secs(600);
+            fx.maps.ban_ip(ip.into(), ttl, REASON_BAN).unwrap();
+            let net = ipnet::Ipv4Net::new(ip, 24 + (n % 9) as u8).unwrap();
+            fx.maps
+                .put_net(NetSet::Cidr, net.into(), None, FLAG_DYNAMIC, n)
+                .unwrap();
+        }
+        have = want;
+        for name in [MAP_BAN_V4, MAP_CIDR_V4] {
+            let map = fx.maps.raw_map(name).unwrap();
+            let mut all = map.entries().unwrap();
+            all.sort();
+            let mut one_by_one: Vec<_> = map
+                .keys()
+                .unwrap()
+                .into_iter()
+                .map(|k| (k.clone(), map.lookup(&k).unwrap().unwrap()))
+                .collect();
+            one_by_one.sort();
+            assert_eq!(all.len(), want as usize, "{name}");
+            assert_eq!(map.count().unwrap(), all.len(), "{name}");
+            assert!(all == one_by_one, "{name}: {want} entries");
+        }
+    }
+    fx.maps.clear_dynamic().unwrap();
+});
+
+kernel_test!(scanning_a_large_map_takes_linear_time, |fx| {
+    fx.reset(enforce());
+    for n in 0..60_000u32 {
+        let ip = std::net::Ipv4Addr::from(0x2000_0000 + n);
+        fx.maps
+            .ban_ip(ip.into(), Duration::from_secs(600), REASON_BAN)
+            .unwrap();
+    }
+    let t = std::time::Instant::now();
+    assert_eq!(fx.maps.list_ip_bans().unwrap().len(), 60_000);
+    // About 0.1 s. It was 3.5 s when each key was looked up in a list.
+    assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+    fx.maps.clear_dynamic().unwrap();
 });
 
 kernel_test!(per_entry_monitor_flag_overrides_enforce, |fx| {

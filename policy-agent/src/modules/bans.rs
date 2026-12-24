@@ -6,7 +6,7 @@
 //! enforced at the edge even if the agent restarts.
 
 use std::net::IpAddr;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -41,10 +41,15 @@ pub struct BanTables {
     /// The last of `ja4ts` to end. Asked first: mostly there is none, and a
     /// fingerprint has to be brought into its canonical form to look it up.
     ja4ts_until: Until,
-    /// Source addresses banned only at the edge (IP-keyed rate-limit trips).
-    /// The agent keeps answering those with its own per-rule verdict, so
-    /// they never feed `is_banned_ip`; the XDP mirror reads them.
+    /// Source addresses banned only at the edge (IP-keyed rate-limit trips),
+    /// as the kernel holds them: an IPv6 host counts once, with its /64. The
+    /// agent keeps answering those with its own per-rule verdict, so they
+    /// never feed `is_banned_ip`; the XDP mirror reads them.
     edge_ips: DashMap<IpAddr, Instant>,
+    /// How many `edge_ips` there are, for the cap. `DashMap::len` locks every
+    /// shard, and a ban is made on the request path. Only the sweep counts
+    /// what is gone, so until then it may be too high, like the table itself.
+    edge_ips_len: AtomicUsize,
     observer: OnceLock<Arc<dyn BanObserver>>,
     /// String rate-keys (user_id/header/path/asn/graphql/api_key) —
     /// the sc2 string block table the old emit used for non-src keys.
@@ -132,19 +137,24 @@ impl BanTables {
 
     /// Edge-only source ban (see [`Self::edge_ips`]).
     pub fn ban_edge_ip(&self, ip: IpAddr, ttl: Duration) {
+        let ip = corex_xdp::ban_addr(ip);
         // Bounded: a spoofed-source flood must not grow memory without limit.
         // Refusals are healed by the next trip of the same rate limit.
-        if self.edge_ips.len() >= EDGE_IPS_MAX && !self.edge_ips.contains_key(&ip) {
+        if self.edge_ips_len.load(Ordering::Relaxed) >= EDGE_IPS_MAX
+            && !self.edge_ips.contains_key(&ip)
+        {
             return;
         }
-        self.edge_ips.insert(ip, Instant::now() + ttl);
+        if self.edge_ips.insert(ip, Instant::now() + ttl).is_none() {
+            self.edge_ips_len.fetch_add(1, Ordering::Relaxed);
+        }
         if let Some(o) = self.observer.get() {
             o.ip_banned(ip, ttl);
         }
     }
 
     pub fn unban_ip(&self, ip: &IpAddr) -> bool {
-        let removed_edge = self.edge_ips.remove(ip).is_some();
+        let removed_edge = self.edge_ips.remove(&corex_xdp::ban_addr(*ip)).is_some();
         let removed = self.ips.remove(ip).is_some();
         if removed || removed_edge {
             if let Some(o) = self.observer.get() {
@@ -267,7 +277,8 @@ impl BanTables {
     }
 
     /// Everything the XDP guard should hold for source addresses: agent IP
-    /// bans plus edge-only bans, longest remaining TTL winning per address.
+    /// bans plus edge-only bans, longest remaining TTL winning per address
+    /// (for IPv6, per /64).
     pub fn active_edge_ips(&self) -> Vec<(IpAddr, Duration)> {
         let now = Instant::now();
         let mut out: std::collections::HashMap<IpAddr, Duration> = std::collections::HashMap::new();
@@ -282,7 +293,7 @@ impl BanTables {
             }
         };
         for e in self.ips.iter() {
-            add(*e.key(), *e.value());
+            add(corex_xdp::ban_addr(*e.key()), *e.value());
         }
         for e in self.edge_ips.iter() {
             add(*e.key(), *e.value());
@@ -312,6 +323,7 @@ impl BanTables {
         self.ja4s.clear();
         self.ja4ts.clear();
         self.edge_ips.clear();
+        self.edge_ips_len.store(0, Ordering::Relaxed);
         self.keys.clear();
         if let Some(o) = self.observer.get() {
             o.cleared();
@@ -330,6 +342,8 @@ impl BanTables {
         self.ja4s.retain(|_, d| *d > now);
         self.ja4ts.retain(|_, d| *d > now);
         self.edge_ips.retain(|_, d| *d > now);
+        self.edge_ips_len
+            .store(self.edge_ips.len(), Ordering::Relaxed);
         self.keys.retain(|_, d| *d > now);
     }
 }
@@ -355,6 +369,46 @@ mod tests {
         });
         let answer = finished.recv_timeout(Duration::from_secs(5));
         assert_eq!(answer.expect("hangs in the last second of a ban"), (true, None));
+    }
+
+    #[test]
+    fn edge_bans_are_capped_and_a_sweep_makes_room() {
+        let t = BanTables::default();
+        let ip = |n: usize| IpAddr::from(std::net::Ipv4Addr::from(0x2000_0000 + n as u32));
+        let hour = Duration::from_secs(3600);
+        t.ban_edge_ip(ip(0), Duration::ZERO); // over at once
+        for n in 1..EDGE_IPS_MAX {
+            t.ban_edge_ip(ip(n), hour);
+            if n < 10 {
+                t.ban_edge_ip(ip(n), hour); // again: still one entry
+            }
+        }
+        assert_eq!(t.edge_ips.len(), EDGE_IPS_MAX);
+        t.ban_edge_ip(ip(EDGE_IPS_MAX), hour);
+        assert!(!t.edge_ips.contains_key(&ip(EDGE_IPS_MAX)), "full");
+        t.ban_edge_ip(ip(0), hour);
+        t.ban_edge_ip(ip(1), Duration::ZERO);
+        assert!(*t.edge_ips.get(&ip(0)).unwrap() > Instant::now(), "known");
+        t.sweep();
+        t.ban_edge_ip(ip(EDGE_IPS_MAX), hour);
+        assert!(t.edge_ips.contains_key(&ip(EDGE_IPS_MAX)));
+        t.clear_all();
+        t.ban_edge_ip(ip(1), hour);
+        assert_eq!((t.edge_ips.len(), t.edge_ips_len.load(Ordering::Relaxed)), (1, 1));
+    }
+
+    #[test]
+    fn an_ipv6_host_has_one_edge_ban_however_many_addresses_it_uses() {
+        let t = BanTables::default();
+        for host in 1..100u16 {
+            let ip = IpAddr::from([0x2001, 0xdb8, 0, 1, 0, 0, 0, host]);
+            t.ban_edge_ip(ip, Duration::from_secs(60));
+        }
+        let edge = t.active_edge_ips();
+        assert_eq!(edge.len(), 1);
+        assert_eq!(edge[0].0, "2001:db8:0:1::".parse::<IpAddr>().unwrap());
+        t.unban_ip(&"2001:db8:0:1::7".parse().unwrap());
+        assert!(t.active_edge_ips().is_empty());
     }
 
     #[test]

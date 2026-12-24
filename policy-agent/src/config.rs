@@ -362,9 +362,10 @@ impl XdpMode {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct XdpCfg {
-    /// Master switch. While false the agent never touches the pinned maps
-    /// (a sidecar configured from its own env keeps working); on a
-    /// true -> false transition it removes everything it mirrored.
+    /// Master switch. When it is turned off the agent stands the program down
+    /// and removes everything it mirrored, also if that was before a restart.
+    /// Maps without entries of an agent are left alone (a sidecar configured
+    /// from its own env keeps working).
     pub enabled: bool,
     /// IP-ban and CIDR-feed class.
     pub mode: XdpMode,

@@ -6,10 +6,18 @@
  * Decision order for TCP/UDP packets to a guarded port:
  *   allow (LPM, checked first) -> ban (exact IP) -> cidr deny (LPM) ->
  *   JA4T on SYN-without-ACK.
- * Everything else (ARP, ICMP, VRRP, SSH, fragments, IPv6 extension headers,
- * unguarded ports, malformed frames) is passed untouched. Entries carry an
- * absolute CLOCK_BOOTTIME expiry that is enforced here, so a crashed or
- * stalled userspace can never leave a permanent ban behind.
+ * IPv6 bans match the exact address and then its /64, as one host owns a
+ * whole /64.
+ *
+ * A TCP/UDP packet whose port cannot be read (a later fragment, a truncated
+ * header, an IPv6 extension-header chain that is too long) is checked against
+ * the same allow, ban and cidr maps by source alone: passing it would let a
+ * banned source hide the port and get through.
+ *
+ * Everything else (ARP, ICMP, VRRP, SSH, unguarded ports, non-IP frames) is
+ * passed untouched. Entries carry an absolute CLOCK_BOOTTIME expiry that is
+ * enforced here, so a crashed or stalled userspace can never leave a permanent
+ * ban behind.
  *
  * Map contents are owned by the policy agent (see corex-xdp); this file only
  * reads them. Maps are pinned by name under the loader's pin path.
@@ -20,7 +28,6 @@
 #include <linux/ip.h>
 #include <linux/ipv6.h>
 #include <linux/tcp.h>
-#include <linux/udp.h>
 #include <bpf/bpf_endian.h>
 #include <bpf/bpf_helpers.h>
 
@@ -30,9 +37,34 @@
 
 #define XG_NEVER_GUARD_PORT 22 /* SSH is never touched, whatever the config says */
 
+/* IPv6 extension headers followed before giving up on finding the port. */
+#define XG_MAX_EXT_HDRS 6
+/* No TCP header starts beyond this: Ethernet, 2 tags, IPv6 and the headers
+ * above at up to 2048 bytes each. */
+#define XG_MAX_L4_OFF (14 + 8 + 40 + XG_MAX_EXT_HDRS * 2048)
+
 struct xg_vlan_hdr {
 	__be16 tci;
 	__be16 encap_proto;
+};
+
+/* Common start of the IPv6 extension headers that can precede TCP/UDP. */
+struct xg_ext_hdr {
+	__u8 nexthdr;
+	__u8 hdrlen;
+};
+
+struct xg_frag_hdr {
+	__u8 nexthdr;
+	__u8 reserved;
+	__be16 frag_off;
+	__be32 id;
+};
+
+/* First bytes of both TCP and UDP. Every first fragment has them. */
+struct xg_ports {
+	__be16 source;
+	__be16 dest;
 };
 
 #define XG_HASH_MAP(NAME, KEY, MAX)                                  \
@@ -109,9 +141,21 @@ static __always_inline void stat_add(__u32 idx, __u64 bytes)
 	}
 }
 
+static __always_inline int expired(const struct xg_val *v, __u64 now)
+{
+	return v->expires_ns && now >= v->expires_ns;
+}
+
+/* IPv6 next-header values that are followed by another header. */
+static __always_inline int is_ext_hdr(__u8 nexthdr)
+{
+	return nexthdr == IPPROTO_HOPOPTS || nexthdr == IPPROTO_ROUTING ||
+	       nexthdr == IPPROTO_FRAGMENT || nexthdr == IPPROTO_DSTOPTS || nexthdr == IPPROTO_AH;
+}
+
 static __always_inline enum xg_act entry_act(const struct xg_val *v, __u64 now, __u32 mode)
 {
-	if (v->expires_ns && now >= v->expires_ns)
+	if (expired(v, now))
 		return XG_ACT_EXPIRED;
 	if (mode == XG_MODE_OFF)
 		return XG_ACT_NONE;
@@ -234,6 +278,33 @@ static __always_inline int parse_ja4t(struct tcphdr *tcp, void *end, struct xg_j
 	return 0;
 }
 
+/* What the ja4t_ban map says about the SYN whose TCP header is at `l4_off`.
+ *
+ * A global function: the verifier checks it once, on its own. Inlined, it would
+ * be checked again for every way of reaching it through the IPv6 extension
+ * headers, which is more than the verifier accepts. */
+__noinline int ja4t_act(struct xdp_md *ctx, __u32 l4_off)
+{
+	void *data = (void *)(long)ctx->data;
+	void *end = (void *)(long)ctx->data_end;
+	struct xg_ja4t_key key;
+	struct xg_config *cfg;
+	struct xg_val *v;
+	struct tcphdr *tcp;
+	__u32 zero = 0;
+
+	if (l4_off > XG_MAX_L4_OFF)
+		return XG_ACT_NONE;
+	tcp = data + l4_off;
+	if ((void *)(tcp + 1) > end || !tcp->syn || tcp->ack || tcp->rst)
+		return XG_ACT_NONE;
+	cfg = bpf_map_lookup_elem(&config, &zero);
+	if (!cfg || cfg->ja4t_mode == XG_MODE_OFF || parse_ja4t(tcp, end, &key))
+		return XG_ACT_NONE;
+	v = bpf_map_lookup_elem(&ja4t_ban, &key);
+	return v ? entry_act(v, bpf_ktime_get_boot_ns(), cfg->ja4t_mode) : XG_ACT_NONE;
+}
+
 SEC("xdp")
 int xdp_guard(struct xdp_md *ctx)
 {
@@ -243,13 +314,14 @@ int xdp_guard(struct xdp_md *ctx)
 	struct xg_config *cfg;
 	struct ethhdr *eth = data;
 	void *nh, *l4;
-	__u16 h_proto, port, dport_be;
+	__u16 h_proto, port = 0;
 	__u8 proto, family;
+	int port_known = 1;
 	__u32 zero = 0;
 	__u64 now;
 	int verdict;
 	struct xg_val *v;
-	struct tcphdr *tcp = NULL;
+	__u32 tcp_off = 0;
 
 	/* Source address, in whichever family the packet uses. */
 	struct xg_addr4 s4 = {};
@@ -292,9 +364,11 @@ int xdp_guard(struct xdp_md *ctx)
 		l4 = (void *)ip + ihl;
 		if (l4 > end)
 			return XDP_PASS;
-		if (ip->frag_off & bpf_htons(0x1fff)) /* non-first fragment: no L4 header */
-			return XDP_PASS;
 		proto = ip->protocol;
+		if (proto != IPPROTO_TCP && proto != IPPROTO_UDP)
+			return XDP_PASS;
+		if (ip->frag_off & bpf_htons(0x1fff)) /* later fragment: no L4 header */
+			port_known = 0;
 		family = 4;
 		__builtin_memcpy(s4.a, &ip->saddr, 4);
 	} else if (h_proto == bpf_htons(ETH_P_IPV6)) {
@@ -305,36 +379,60 @@ int xdp_guard(struct xdp_md *ctx)
 			return XDP_PASS;
 		}
 		l4 = ip6 + 1;
-		proto = ip6->nexthdr; /* extension headers are not chased: passed */
+		proto = ip6->nexthdr;
 		family = 6;
 		__builtin_memcpy(s6.a, &ip6->saddr, 16);
+
+#pragma unroll
+		for (int i = 0; i < XG_MAX_EXT_HDRS; i++) {
+			struct xg_ext_hdr *eh = l4;
+
+			if (!is_ext_hdr(proto))
+				break;
+			if ((void *)(eh + 1) > end)
+				break;
+			if (proto == IPPROTO_FRAGMENT) {
+				struct xg_frag_hdr *fh = l4;
+
+				if ((void *)(fh + 1) > end)
+					break;
+				proto = fh->nexthdr;
+				l4 = fh + 1;
+				if (fh->frag_off & bpf_htons(0xfff8)) { /* later fragment */
+					port_known = 0;
+					break;
+				}
+				continue;
+			}
+			/* AH counts 4-byte words minus 2, the others 8-byte words minus 1. */
+			l4 += proto == IPPROTO_AH ? (eh->hdrlen + 2) * 4 : (eh->hdrlen + 1) * 8;
+			proto = eh->nexthdr;
+		}
+		if (is_ext_hdr(proto)) /* truncated, too long, or in a later fragment */
+			port_known = 0;
+		else if (proto != IPPROTO_TCP && proto != IPPROTO_UDP)
+			return XDP_PASS;
 	} else {
 		return XDP_PASS;
 	}
 
-	if (proto == IPPROTO_TCP) {
-		tcp = l4;
-		if ((void *)(tcp + 1) > end) {
-			stat_add(XG_STAT_PARSE_ERR, bytes);
-			return XDP_PASS;
-		}
-		dport_be = tcp->dest;
-	} else if (proto == IPPROTO_UDP) {
-		struct udphdr *udp = l4;
+	if (port_known) {
+		struct xg_ports *ports = l4;
 
-		if ((void *)(udp + 1) > end) {
+		if ((void *)(ports + 1) > end) {
 			stat_add(XG_STAT_PARSE_ERR, bytes);
-			return XDP_PASS;
+			port_known = 0;
+		} else {
+			port = bpf_ntohs(ports->dest);
 		}
-		dport_be = udp->dest;
-	} else {
-		return XDP_PASS;
 	}
-
-	port = bpf_ntohs(dport_be);
-	if (port == XG_NEVER_GUARD_PORT || !bpf_map_lookup_elem(&guard_ports, &port)) {
-		stat_add(XG_STAT_UNGUARDED, bytes);
-		return XDP_PASS;
+	if (port_known) {
+		if (port == XG_NEVER_GUARD_PORT || !bpf_map_lookup_elem(&guard_ports, &port)) {
+			stat_add(XG_STAT_UNGUARDED, bytes);
+			return XDP_PASS;
+		}
+		if (proto == IPPROTO_TCP)
+			tcp_off = l4 - data;
 	}
 	stat_add(family == 4 ? XG_STAT_V4 : XG_STAT_V6, bytes);
 
@@ -352,13 +450,26 @@ int xdp_guard(struct xdp_md *ctx)
 		__builtin_memcpy(k.addr, s6.a, 16);
 		v = bpf_map_lookup_elem(&allow_v6, &k);
 	}
-	if (v && !(v->expires_ns && now >= v->expires_ns)) {
+	if (v && !expired(v, now)) {
 		stat_add(XG_STAT_ALLOW, bytes);
 		return XDP_PASS;
 	}
 
-	/* 2. exact-IP bans */
-	v = family == 4 ? bpf_map_lookup_elem(&ban_v4, &s4) : bpf_map_lookup_elem(&ban_v6, &s6);
+	/* 2. IP bans: the exact address, then for IPv6 its /64 */
+	if (family == 4) {
+		v = bpf_map_lookup_elem(&ban_v4, &s4);
+	} else {
+		v = bpf_map_lookup_elem(&ban_v6, &s6);
+		if (!v || expired(v, now)) {
+			struct xg_addr6 net = {};
+			struct xg_val *n;
+
+			__builtin_memcpy(net.a, s6.a, 8);
+			n = bpf_map_lookup_elem(&ban_v6, &net);
+			if (n)
+				v = n;
+		}
+	}
 	if (v) {
 		verdict = apply(entry_act(v, now, cfg->ip_mode), XG_STAT_DROP_BAN, XG_STAT_MON_BAN, bytes, cfg,
 				family == 4 ? s4.a : s6.a, family, proto, port);
@@ -386,19 +497,11 @@ int xdp_guard(struct xdp_md *ctx)
 	}
 
 	/* 4. JA4T: only on the first packet of a connection (SYN, no ACK/RST) */
-	if (tcp && cfg->ja4t_mode != XG_MODE_OFF && tcp->syn && !tcp->ack && !tcp->rst) {
-		struct xg_ja4t_key key;
-
-		if (parse_ja4t(tcp, end, &key) == 0) {
-			v = bpf_map_lookup_elem(&ja4t_ban, &key);
-			if (v) {
-				verdict = apply(entry_act(v, now, cfg->ja4t_mode), XG_STAT_DROP_JA4T,
-						XG_STAT_MON_JA4T, bytes, cfg, family == 4 ? s4.a : s6.a, family,
-						proto, port);
-				if (verdict >= 0)
-					return verdict;
-			}
-		}
+	if (tcp_off && cfg->ja4t_mode != XG_MODE_OFF) {
+		verdict = apply(ja4t_act(ctx, tcp_off), XG_STAT_DROP_JA4T, XG_STAT_MON_JA4T, bytes, cfg,
+				family == 4 ? s4.a : s6.a, family, proto, port);
+		if (verdict >= 0)
+			return verdict;
 	}
 
 	stat_add(XG_STAT_PASS, bytes);

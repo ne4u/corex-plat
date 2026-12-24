@@ -1,10 +1,9 @@
 //! Linux runtime: load the object, pin maps, seed the baseline, attach, serve.
 
-use std::collections::HashMap;
 use std::error::Error;
 use std::ffi::CString;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -13,13 +12,14 @@ use aya::maps::RingBuf;
 use aya::programs::links::{FdLink, PinnedLink};
 use aya::programs::xdp::{Xdp, XdpLink, XdpMode};
 use aya::EbpfLoader;
-use corex_xdp::bpf::{obj_get, FdMap, PinnedSource};
+use corex_xdp::bpf::{link_detach, obj_get, FdMap, PinnedSource};
 use corex_xdp::types::*;
-use corex_xdp::{NetSet, XdpMaps};
+use corex_xdp::XdpMaps;
 
 use crate::baseline::sync_baseline_allow;
-use crate::config::{default_iface, Attach, Config};
+use crate::config::{default_iface, link_pin_name, Attach, Config};
 use crate::http::{self, Response};
+use crate::netlink;
 use crate::status::{render_metrics, render_status_json, write_status_file, IfaceStatus, Status};
 
 static BPF_OBJ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/xdp_guard.bpf.o"));
@@ -143,6 +143,12 @@ fn seed_maps(maps: &mut XdpMaps, cfg: &Config) -> Result<(), Box<dyn Error>> {
         rep.updated,
         rep.removed
     );
+    if let Some(e) = rep.last_error {
+        log!(
+            "baseline allowlist is incomplete: {} errors, last: {e}",
+            rep.errors
+        );
+    }
     Ok(())
 }
 
@@ -158,54 +164,83 @@ fn Config_to_map(cfg: &Config) -> corex_xdp::types::Config {
     }
 }
 
-fn mode_file(pin: &Path, iface: &str) -> std::path::PathBuf {
-    pin.join("links").join(format!("{iface}.mode"))
+/// An interface to guard, and what is known about its attachment.
+struct Guarded {
+    status: IfaceStatus,
+    /// Interface index at the last attempt to attach. Another index under the
+    /// same name is a new interface, without our program.
+    index: Option<u32>,
+}
+
+fn link_path(pin_dir: &Path, iface: &str) -> PathBuf {
+    pin_dir.join("links").join(link_pin_name(iface))
 }
 
 /// Swap the program behind an existing pinned link atomically
 /// (`bpf_link_update`), so an upgrade never leaves a window without XDP.
-fn replace_link(prog: &mut Xdp, link_path: &Path) -> Result<(), Box<dyn Error>> {
-    let fd: FdLink = PinnedLink::from_pin(link_path)?.unpin()?;
-    let link = XdpLink::try_from(fd)?;
+/// Returns the attach mode.
+fn replace_link(
+    prog: &mut Xdp,
+    iface: &str,
+    path: &Path,
+    prog_id: u32,
+) -> Result<&'static str, Box<dyn Error>> {
+    let link = XdpLink::try_from(FdLink::from(PinnedLink::from_pin(path)?))?;
     let id = prog.attach_to_link(link)?;
-    let fd = FdLink::try_from(prog.take_link(id)?)?;
-    fd.pin(link_path)?;
+    drop(prog.take_link(id)?); // the pin keeps it attached
+    netlink::attached_mode(iface, prog_id)?
+        .ok_or_else(|| "the pinned link belongs to another interface".into())
+}
+
+/// Attach in one mode and pin the link, so that XDP outlives this process.
+fn attach_and_pin(
+    prog: &mut Xdp,
+    iface: &str,
+    mode: XdpMode,
+    path: &Path,
+) -> Result<(), Box<dyn Error>> {
+    let cname = CString::new(iface)?;
+    let id = prog.attach(&cname, mode)?;
+    if !kernel_has_xdp_links() {
+        log!("{iface}: kernel < 5.9 has no XDP bpf_link; XDP detaches when this process exits");
+        return Ok(());
+    }
+    let pinned = prog
+        .take_link(id)
+        .map_err(|e| e.to_string())
+        .and_then(|l| FdLink::try_from(l).map_err(|e| e.to_string()))
+        .and_then(|l| l.pin(path).map_err(|e| e.to_string()));
+    if let Err(e) = pinned {
+        // The failed attempt closed the link, which detached the program.
+        log!("{iface}: could not pin the link ({e}); XDP detaches when this process exits");
+        prog.attach(&cname, mode)?;
+    }
     Ok(())
 }
 
-fn attach_iface(prog: &mut Xdp, iface: &str, cfg: &Config) -> IfaceStatus {
+fn attach_iface(prog: &mut Xdp, iface: &str, cfg: &Config, prog_id: u32) -> IfaceStatus {
     let mut st = IfaceStatus {
         name: iface.to_string(),
         mode: "unknown".into(),
         replaced: false,
         error: None,
     };
-    let link_path = cfg.pin_dir.join("links").join(iface);
-    let has_links = kernel_has_xdp_links();
-
-    if has_links && link_path.exists() {
-        match replace_link(prog, &link_path) {
-            Ok(()) => {
+    let path = link_path(&cfg.pin_dir, iface);
+    if path.exists() {
+        match replace_link(prog, iface, &path, prog_id) {
+            Ok(mode) => {
                 st.replaced = true;
-                st.mode = fs::read_to_string(mode_file(&cfg.pin_dir, iface))
-                    .map_or("unknown".into(), |s| s.trim().to_string());
-                log!("{iface}: program replaced in place on the pinned link");
+                st.mode = mode.into();
+                log!("{iface}: program replaced in place on the pinned link ({mode} mode)");
                 return st;
             }
             Err(e) => {
                 log!("{iface}: could not update the pinned link ({e}); attaching fresh");
-                let _ = fs::remove_file(&link_path);
+                let _ = remove_link(&path);
             }
         }
     }
 
-    let cname = match CString::new(iface) {
-        Ok(c) => c,
-        Err(e) => {
-            st.error = Some(e.to_string());
-            return st;
-        }
-    };
     let attempts: &[(XdpMode, &str)] = match cfg.attach {
         Attach::Auto => &[(XdpMode::Driver, "native"), (XdpMode::Skb, "generic")],
         Attach::Native => &[(XdpMode::Driver, "native")],
@@ -213,23 +248,10 @@ fn attach_iface(prog: &mut Xdp, iface: &str, cfg: &Config) -> IfaceStatus {
     };
     let mut last = String::new();
     for (mode, label) in attempts {
-        match prog.attach(&cname, *mode) {
-            Ok(id) => {
+        match attach_and_pin(prog, iface, *mode, &path) {
+            Ok(()) => {
                 st.mode = (*label).to_string();
                 log!("{iface}: attached in {label} mode");
-                if has_links {
-                    match prog.take_link(id).map_err(|e| e.to_string()).and_then(|l| FdLink::try_from(l).map_err(|e| e.to_string())) {
-                        Ok(fd) => match fd.pin(&link_path) {
-                            Ok(_) => {
-                                let _ = fs::write(mode_file(&cfg.pin_dir, iface), label);
-                            }
-                            Err(e) => log!("{iface}: could not pin the link ({e}); XDP detaches when this process exits"),
-                        },
-                        Err(e) => log!("{iface}: could not take the link for pinning ({e})"),
-                    }
-                } else {
-                    log!("{iface}: kernel < 5.9 has no XDP bpf_link; XDP detaches when this process exits");
-                }
                 return st;
             }
             Err(e) => {
@@ -240,6 +262,73 @@ fn attach_iface(prog: &mut Xdp, iface: &str, cfg: &Config) -> IfaceStatus {
     }
     st.error = Some(last);
     st
+}
+
+/// Compare with what the kernel says, and attach to an interface that has
+/// appeared or was created again. A program that was detached from an
+/// interface that is still there is only reported: someone did that on purpose.
+fn check_iface(prog: &mut Xdp, g: &mut Guarded, cfg: &Config, prog_id: u32) {
+    let name = g.status.name.clone();
+    let before = g.status.error.clone();
+    let index = netlink::ifindex(&name);
+    if index.is_none() {
+        g.status.error = Some("no such interface".into());
+    } else if index != g.index {
+        g.status = attach_iface(prog, &name, cfg, prog_id);
+    }
+    g.index = index;
+    if index.is_some() {
+        match netlink::attached_mode(&name, prog_id) {
+            Ok(Some(mode)) => {
+                g.status.mode = mode.into();
+                g.status.error = None;
+            }
+            Ok(None) => {
+                g.status.error.get_or_insert_with(|| {
+                    "the XDP program was detached or replaced by another one".into()
+                });
+            }
+            Err(e) => g.status.error = Some(format!("could not read the XDP state: {e}")),
+        }
+    }
+    if g.status.error != before {
+        match &g.status.error {
+            Some(e) => log!("{name}: not guarded: {e}"),
+            None if before.is_some() => log!("{name}: guarded again"),
+            None => {}
+        }
+    }
+}
+
+/// Detach a pinned link and remove its pin.
+fn remove_link(path: &Path) -> std::io::Result<()> {
+    if let Err(e) = obj_get(path).and_then(|l| link_detach(&l)) {
+        log!("{}: detach failed ({e}); removing the pin", path.display());
+    }
+    fs::remove_file(path)
+}
+
+/// Remove the pinned links, and with them XDP, from every interface but those
+/// in `keep`. Returns how many were removed.
+fn detach_links(pin_dir: &Path, keep: &[String]) -> std::io::Result<usize> {
+    let keep: Vec<String> = keep.iter().map(|i| link_pin_name(i)).collect();
+    let mut removed = 0;
+    let dir = match fs::read_dir(pin_dir.join("links")) {
+        Ok(d) => d,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(e),
+    };
+    for entry in dir {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if keep.contains(&name) {
+            continue;
+        }
+        remove_link(&entry.path())?;
+        log!("{}: detached", name.replace(':', "."));
+        removed += 1;
+    }
+    Ok(removed)
 }
 
 fn drain_drops(mut rb: RingBuf<aya::maps::MapData>, status: Arc<Mutex<Status>>) {
@@ -312,11 +401,13 @@ pub fn run(cfg: Config) -> Result<(), Box<dyn Error>> {
         .map_max_entries(MAP_CIDR_V6, cidr6)
         .map_max_entries(MAP_JA4T_BAN, cfg.max_ja4t);
     let mut ebpf = loader.load(BPF_OBJ)?;
+    let drops = ebpf.take_map(MAP_DROPS);
     let prog: &mut Xdp = ebpf
         .program_mut("xdp_guard")
         .ok_or("xdp_guard program missing from the object")?
         .try_into()?;
     prog.load()?;
+    let prog_id = prog.info()?.id();
 
     let ttl_cap = Duration::from_secs(30 * 86_400);
     let mut seed = XdpMaps::new(Box::new(PinnedSource::new(&cfg.pin_dir)), ttl_cap);
@@ -331,10 +422,26 @@ pub fn run(cfg: Config) -> Result<(), Box<dyn Error>> {
             .to_string(),
         ..Status::default()
     }));
-    for iface in &ifaces {
-        let s = attach_iface(prog, iface, &cfg);
-        status.lock().unwrap().ifaces.push(s);
+    // An earlier run may have guarded others. They come first: the kernel takes
+    // no program on an interface while a VLAN on top of it has one.
+    if let Err(e) = detach_links(&cfg.pin_dir, &ifaces) {
+        log!("could not detach from interfaces that are no longer configured: {e}");
+        status.lock().unwrap().last_error = Some(e.to_string());
     }
+    let mut guarded: Vec<Guarded> = Vec::new();
+    for iface in &ifaces {
+        let index = netlink::ifindex(iface);
+        let mut g = Guarded {
+            status: attach_iface(prog, iface, &cfg, prog_id),
+            index,
+        };
+        check_iface(prog, &mut g, &cfg, prog_id);
+        guarded.push(g);
+    }
+    let publish = |guarded: &[Guarded]| {
+        status.lock().unwrap().ifaces = guarded.iter().map(|g| g.status.clone()).collect();
+    };
+    publish(&guarded);
     if !status.lock().unwrap().healthy() {
         let errs: Vec<String> = status
             .lock()
@@ -346,7 +453,7 @@ pub fn run(cfg: Config) -> Result<(), Box<dyn Error>> {
         return Err(format!("could not attach to any interface: {}", errs.join("; ")).into());
     }
 
-    if let Some(map) = ebpf.take_map(MAP_DROPS) {
+    if let Some(map) = drops {
         if cfg.sample_rate > 0 {
             if let Ok(rb) = RingBuf::try_from(map) {
                 let st = status.clone();
@@ -364,7 +471,8 @@ pub fn run(cfg: Config) -> Result<(), Box<dyn Error>> {
     let (hs, hr) = (status.clone(), reader.clone());
     let handler: http::Handler = Arc::new(move |path| {
         let st = hs.lock().unwrap().clone();
-        let (stats, occ) = match hr.lock() {
+        // Walks the maps, so not for the health check.
+        let read = || match hr.lock() {
             Ok(mut m) => (m.read_stats().ok(), m.occupancy().ok()),
             Err(_) => (None, None),
         };
@@ -378,16 +486,22 @@ pub fn run(cfg: Config) -> Result<(), Box<dyn Error>> {
                     "no interface attached\n".into()
                 },
             },
-            "/metrics" => Response {
-                code: 200,
-                content_type: "text/plain; version=0.0.4",
-                body: render_metrics(&st, stats.as_deref(), occ.as_deref()),
-            },
-            "/status" => Response {
-                code: 200,
-                content_type: "application/json",
-                body: render_status_json(&st, stats.as_deref(), occ.as_deref()),
-            },
+            "/metrics" => {
+                let (stats, occ) = read();
+                Response {
+                    code: 200,
+                    content_type: "text/plain; version=0.0.4",
+                    body: render_metrics(&st, stats.as_deref(), occ.as_deref()),
+                }
+            }
+            "/status" => {
+                let (stats, occ) = read();
+                Response {
+                    code: 200,
+                    content_type: "application/json",
+                    body: render_status_json(&st, stats.as_deref(), occ.as_deref()),
+                }
+            }
             _ => Response {
                 code: 404,
                 content_type: "text/plain",
@@ -403,12 +517,16 @@ pub fn run(cfg: Config) -> Result<(), Box<dyn Error>> {
     );
 
     let mut last_sweep = std::time::Instant::now();
-    let mut last_publish = std::time::Instant::now() - Duration::from_secs(60);
+    let mut last_check: Option<std::time::Instant> = None;
     while !SHUTDOWN.load(Ordering::SeqCst) {
         std::thread::sleep(Duration::from_millis(500));
-        if let Some(path) = &cfg.status_file {
-            if last_publish.elapsed() >= Duration::from_secs(5) {
-                last_publish = std::time::Instant::now();
+        if last_check.is_none_or(|t| t.elapsed() >= Duration::from_secs(5)) {
+            last_check = Some(std::time::Instant::now());
+            for g in &mut guarded {
+                check_iface(prog, g, &cfg, prog_id);
+            }
+            publish(&guarded);
+            if let Some(path) = &cfg.status_file {
                 let st = status.lock().unwrap().clone();
                 let (stats, occ) = match reader.lock() {
                     Ok(mut m) => (m.read_stats().ok(), m.occupancy().ok()),
@@ -443,30 +561,7 @@ pub fn run(cfg: Config) -> Result<(), Box<dyn Error>> {
 /// `xdp-guard detach [--purge]`: remove the pinned links (detaching XDP) and
 /// optionally the pinned maps.
 pub fn detach(cfg: &Config, purge: bool) -> Result<(), Box<dyn Error>> {
-    let links = cfg.pin_dir.join("links");
-    let mut removed = 0;
-    if let Ok(rd) = fs::read_dir(&links) {
-        for e in rd.flatten() {
-            let p = e.path();
-            if p.extension().is_some_and(|x| x == "mode") {
-                let _ = fs::remove_file(&p);
-                continue;
-            }
-            match PinnedLink::from_pin(&p).and_then(|l| {
-                l.unpin().map_err(|e| {
-                    aya::programs::links::LinkError::SyscallError(aya::sys::SyscallError {
-                        call: "unlink",
-                        io_error: e,
-                    })
-                })
-            }) {
-                Ok(_) => removed += 1,
-                Err(_) => {
-                    let _ = fs::remove_file(&p);
-                }
-            }
-        }
-    }
+    let removed = detach_links(&cfg.pin_dir, &[])?;
     log!("detached {removed} link(s)");
     if purge {
         let mut n = 0;
@@ -490,7 +585,5 @@ pub fn detach(cfg: &Config, purge: bool) -> Result<(), Box<dyn Error>> {
         }
         log!("removed {n} pinned map(s)");
     }
-    let _ = HashMap::<(), ()>::new();
-    let _ = NetSet::Allow;
     Ok(())
 }

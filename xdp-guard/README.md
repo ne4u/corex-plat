@@ -13,7 +13,9 @@ xdp-guard    ──(loads, attaches, pins, owns the program lifecycle)
 
 ## Requirements
 
-- Linux host kernel **>= 5.10** (BPF-capable, bpffs mounted at `/sys/fs/bpf`).
+- Linux host kernel **>= 5.10** (BPF-capable), with bpffs mounted at
+  `/sys/fs/bpf`. systemd does that at boot. Without it `policy-agent` cannot
+  start once `XDP_BPFFS_HOST_DIR` is set.
 - Docker Compose (Swarm: see `docker-swarm.xdp.yml`; host-network + `cap_add`
   support depends on your Docker version).
 - **Not supported:** Docker Desktop / macOS / Windows.
@@ -27,11 +29,15 @@ xdp-guard    ──(loads, attaches, pins, owns the program lifecycle)
 ```bash
 # .env
 COMPOSE_PROFILES=xdp
-XDP_BPFFS_HOST_DIR=/sys/fs/bpf
-POLICY_AGENT_XDP_CAP=BPF          # SYS_ADMIN on kernels older than 5.8
+XDP_BPFFS_HOST_DIR=/sys/fs/bpf/corex-xdp
+POLICY_AGENT_XDP_CAP=BPF
 
 docker compose up -d xdp-guard policy-agent
 ```
+
+`policy-agent` gets that one directory, read-only: it can change map entries but
+not the pins. (`XDP_BPFFS_HOST_DIR=/sys/fs/bpf` from an older setup still works,
+but shows the agent every BPF object on the host.)
 
 Then open **System → Host Defense**, check the preflight list is green and
 tick **Enable XDP host defense**. Everything starts in **monitor** mode: the
@@ -42,8 +48,16 @@ enforce while preflight is not ready.
 ## What gets dropped
 
 Decision order: allow → ban → CIDR → JA4T. Always passed: port 22, ports that
-are not in the guarded list (default 80, 443), IP fragments, non-TCP/UDP, and
-(by default) private ranges plus `XDP_GUARD_ALLOW_CIDRS`.
+are not in the guarded list (default 80, 443), non-TCP/UDP, and (by default)
+private ranges plus `XDP_GUARD_ALLOW_CIDRS`.
+
+An IPv6 ban covers the /64 of the address, because one host owns a whole /64.
+NAT64 addresses (`64:ff9b::/32`) are banned one by one.
+
+A TCP/UDP packet whose port cannot be read (a later IP fragment, a truncated
+header, more than 6 IPv6 extension headers) is checked by source address alone:
+from a banned source it is dropped **whatever its port**, from any other it
+passes. Add addresses you manage the host from to `XDP_GUARD_ALLOW_CIDRS`.
 
 | Source | Kernel map | Notes |
 | --- | --- | --- |
@@ -68,20 +82,47 @@ default-route NIC), `XDP_GUARD_MODE`, `XDP_GUARD_CIDR_MODE`,
 owns the runtime config (mode, ports) from the settings page.
 
 Agent environment: `POLICY_AGENT_XDP_PIN_DIR` (default `/sys/fs/bpf/corex-xdp`,
-`off` disables), `POLICY_AGENT_XDP_STATUS_FILE`.
+`off` disables), `POLICY_AGENT_XDP_STATUS_FILE`, `POLICY_AGENT_XDP_INSTANCE`
+(default 1). Agents that share a host's maps need different instance numbers:
+each removes only the entries it wrote. The HA compose file sets this.
 
 ## Failure behaviour
 
 Everything fails **open**. If the sidecar is down, the maps are missing, or a
 write fails, `policy-agent` only reports it (`GET /debug/xdp`, the UI card)
-and L7 enforcement is unchanged. Turning the feature off tears down every
-entry the agent mirrored; the loader's baseline allowlist is left alone.
-Restarting `xdp-guard` is safe: the agent notices the new map identity and does
-a full reconcile.
+and L7 enforcement is unchanged. Turning the feature off stops the program from
+dropping anything and removes every entry the agents mirrored; this is retried
+until it succeeds, also after an agent restart. The loader's baseline allowlist
+is left alone. Restarting `xdp-guard` is safe: the agent notices the new map
+identity and does a full reconcile.
+
+The program and its maps stay in the kernel when the containers stop. Entries
+then run out: bans after their TTL, list entries after an hour at most.
+
+The loader checks its interfaces every 5 seconds. It attaches again to one that
+was deleted and re-created, and reports one from which the program was detached.
+The container is *unhealthy* when no interface has the program. An interface
+taken out of `XDP_GUARD_IFACES` is detached at the next start.
+
+## Remove
+
+Stopping the containers does not detach the program. To remove it from the host:
+
+```bash
+docker compose stop xdp-guard
+docker compose run --rm xdp-guard detach --purge
+```
+
+Without `--purge` the maps and their entries are kept. A reboot also removes
+everything. Then take the settings out of `.env`, so that it is not started
+again.
 
 ## Known limits
 
-- IPv6 extension headers are not chased (such packets pass).
+- JA4T is not applied to a SYN whose TCP header is split across fragments, or
+  that has more than 6 IPv6 extension headers. Bans and CIDR lists are.
+- In Swarm the agent sees the node's whole bpffs, read-only (see
+  `docker-swarm.xdp.yml`).
 - JA4T fingerprints collide across stacks: keep new entries in monitor first.
 - Rate-limit ban mirroring is per node; only agent bans and JA4T entries are
   shared across an HA pair via Valkey.
@@ -93,4 +134,5 @@ a full reconcile.
   `shared/ja4t-golden.json`).
 - `scripts/xdp-guard-kernel-test.sh` runs the program under `BPF_PROG_TEST_RUN`
   (privileged Docker, any Linux >= 5.10).
-- `scripts/xdp-guard-smoke.sh` loads, attaches and pins on `lo` end to end.
+- `scripts/xdp-guard-smoke.sh` loads, attaches and pins on `lo` end to end, and
+  follows interfaces that come and go.

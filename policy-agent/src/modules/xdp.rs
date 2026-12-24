@@ -22,6 +22,14 @@
 //!   produces status — requests are unaffected.
 //! * **Dynamic entries only.** Everything written carries `FLAG_DYNAMIC`;
 //!   baseline (allowlist) entries owned by the loader are never touched.
+//! * **Shared maps.** Two agents on one host (HA compose) write to the same
+//!   maps and do not know each other's rate-limit bans. Entries carry the
+//!   agent's instance number, and each agent only removes its own.
+//! * **Off means off.** The maps and the attached program outlive this
+//!   process, so what an earlier run left is cleaned up when the feature is off
+//!   at start, and turning it off is retried until it is done. If the agent is
+//!   gone for good, every entry still lapses: bans have their TTL and list
+//!   entries a lease that the reconcile renews.
 //! * **Direct peers only.** IP bans are mirrored only when the bundle says
 //!   `mirror_ip_bans` (the backend clears it when `restore_client_ip` makes
 //!   `src-ip` a header-derived address), and never for loopback, link-local,
@@ -36,8 +44,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use arc_swap::ArcSwap;
 use corex_xdp::{
-    ip_key, ja4t, Config, Ja4tKey, MapSource, XdpMaps, MAP_BAN_V4, MAP_BAN_V6, REASON_FEED,
-    STAT_NAMES,
+    ban_addr, ip_key, ja4t, Config, Ja4tKey, MapSource, XdpMaps, MAP_BAN_V4, MAP_BAN_V6,
+    MAP_CONFIG, REASON_FEED, STAT_NAMES,
 };
 use corex_xdp::{NetSet, Val};
 use dashmap::DashMap;
@@ -55,6 +63,8 @@ const TICK: Duration = Duration::from_secs(1);
 /// How often to probe for a sidecar that is not there yet / went away.
 const PROBE_EVERY: Duration = Duration::from_secs(10);
 const PRUNE_EVERY: Duration = Duration::from_secs(60);
+/// How long a list entry holds in the kernel without being renewed.
+const LIST_LEASE: Duration = Duration::from_secs(3600);
 /// Minimum spacing between overflow-triggered full reconciles.
 const OVERFLOW_RECONCILE_GAP: Duration = Duration::from_secs(2);
 
@@ -223,6 +233,8 @@ pub struct XdpMirror {
     shared: Arc<Shared>,
     tx: OnceLock<SyncSender<Op>>,
     factory: SourceFactory,
+    /// Recorded in the entries this agent writes.
+    instance: u16,
     bans: Weak<BanTables>,
     /// Last fan-out deadline per banned address: hydration re-applies central
     /// records constantly, which must not become a map write per record.
@@ -239,7 +251,8 @@ fn unix_now() -> u64 {
 impl XdpMirror {
     /// Production wiring: pinned maps under `POLICY_AGENT_XDP_PIN_DIR`
     /// (default `/sys/fs/bpf/corex-xdp`; `off` disables), sidecar status from
-    /// `POLICY_AGENT_XDP_STATUS_FILE`.
+    /// `POLICY_AGENT_XDP_STATUS_FILE`. Agents that share one host's maps each
+    /// need their own `POLICY_AGENT_XDP_INSTANCE` (default 1).
     pub fn from_env(bans: &Arc<BanTables>) -> Arc<Self> {
         let dir =
             std::env::var("POLICY_AGENT_XDP_PIN_DIR").unwrap_or_else(|_| corex_xdp::PIN_DIR.into());
@@ -251,7 +264,15 @@ impl XdpMirror {
         } else {
             linux_factory(dir)
         };
-        Self::with_factory(bans, factory, status_file)
+        let instance = std::env::var("POLICY_AGENT_XDP_INSTANCE").unwrap_or_default();
+        let instance = match instance.trim() {
+            "" => 1,
+            s => s.parse().ok().filter(|n| *n > 0).unwrap_or_else(|| {
+                warn!("POLICY_AGENT_XDP_INSTANCE: expected 1..=65535, got {s:?}; using 1");
+                1
+            }),
+        };
+        Self::with_factory(bans, factory, status_file, instance)
     }
 
     /// Tests inject an in-memory source.
@@ -259,13 +280,14 @@ impl XdpMirror {
         bans: &Arc<BanTables>,
         make: impl Fn() -> Box<dyn MapSource> + Send + Sync + 'static,
     ) -> Arc<Self> {
-        Self::with_factory(bans, Box::new(move || Some(make())), None)
+        Self::with_factory(bans, Box::new(move || Some(make())), None, 1)
     }
 
     fn with_factory(
         bans: &Arc<BanTables>,
         factory: SourceFactory,
         status_file: Option<String>,
+        instance: u16,
     ) -> Arc<Self> {
         let me = Arc::new(Self {
             cfg: ArcSwap::from_pointee(XdpCfg::default()),
@@ -276,6 +298,7 @@ impl XdpMirror {
             }),
             tx: OnceLock::new(),
             factory,
+            instance,
             bans: Arc::downgrade(bans),
             seen: DashMap::new(),
             status_file,
@@ -304,8 +327,13 @@ impl XdpMirror {
     pub fn apply(self: &Arc<Self>, applied: Applied) {
         let was = self.cfg.load().enabled;
         self.cfg.store(Arc::new(applied.cfg.clone()));
-        if !applied.cfg.enabled && !was {
-            return; // never started, nothing to undo
+        if !applied.cfg.enabled && !was && self.tx.get().is_none() {
+            // Not started. An earlier run may have been, and its entries stay
+            // in the kernel: without maps there is nothing to undo.
+            let maps = (self.factory)().and_then(|mut src| src.identity(MAP_CONFIG));
+            if maps.is_none() {
+                return;
+            }
         }
         if let Some(tx) = self.ensure_worker() {
             // Configure must not be dropped: block briefly if the queue is
@@ -327,10 +355,11 @@ impl XdpMirror {
         let shared = self.shared.clone();
         let bans = self.bans.clone();
         let factory_src = (self.factory)();
+        let instance = self.instance;
         let spawned = std::thread::Builder::new()
             .name("xdp-mirror".into())
             .spawn(move || {
-                let mut w = Worker::new(factory_src, shared, bans);
+                let mut w = Worker::new(factory_src, shared, bans, instance);
                 w.run(rx);
             });
         if let Err(e) = spawned {
@@ -390,6 +419,11 @@ impl XdpMirror {
             .as_deref()
             .and_then(|p| std::fs::read_to_string(p).ok())
             .and_then(|s| serde_json::from_str::<Value>(&s).ok());
+        // The file stays when the sidecar is gone. Its clock is ours: same host.
+        let sidecar_age = sidecar
+            .as_ref()
+            .and_then(|s| s["published_unix"].as_u64())
+            .map(|at| unix_now().saturating_sub(at));
         let stats: Value = snap
             .stats
             .iter()
@@ -430,10 +464,12 @@ impl XdpMirror {
                 .map(|(n, u, m)| json!({"map": n, "used": u, "capacity": m}))
                 .collect::<Vec<_>>(),
             "sidecar": sidecar,
+            "sidecar_age_secs": sidecar_age,
         })
     }
 
-    /// Whether `ip` is currently held in the kernel ban maps (Zones viewer).
+    /// Whether `ip` is currently held in the kernel ban maps (Zones viewer),
+    /// for IPv6 with its /64.
     /// Cheap approximation from the mirror's fan-out table; the authoritative
     /// answer is the kernel map, reported by `/debug/xdp`.
     pub fn is_mirrored_ip(&self, ip: &IpAddr) -> bool {
@@ -443,9 +479,14 @@ impl XdpMirror {
             && edge_safe_ip(*ip)
             && self
                 .seen
-                .get(&format!("ip:{ip}"))
+                .get(&ip_seen(*ip))
                 .is_some_and(|d| *d > Instant::now())
     }
+}
+
+/// Key of a source address in [`XdpMirror::seen`]: what the kernel holds.
+fn ip_seen(ip: IpAddr) -> String {
+    format!("ip:{}", ban_addr(ip))
 }
 
 fn mode_name(m: XdpMode) -> &'static str {
@@ -475,16 +516,20 @@ impl BanObserver for XdpMirror {
             return;
         }
         let ttl = ttl.min(Duration::from_secs(c.max_ttl_secs.max(1)));
-        if ttl.is_zero() || self.recently_sent(format!("ip:{ip}"), ttl) {
+        if ttl.is_zero() || self.recently_sent(ip_seen(ip), ttl) {
             return;
         }
         self.send(Op::BanIp(ip, ttl));
     }
 
     fn ip_unbanned(&self, ip: IpAddr) {
-        self.seen.remove(&format!("ip:{ip}"));
+        self.seen.remove(&ip_seen(ip));
         if self.cfg.load().enabled {
             self.send(Op::UnbanIp(ip));
+            if ban_addr(ip).is_ipv6() {
+                // Another address of the same /64 may still be banned.
+                self.shared.dirty.store(true, Ordering::Relaxed);
+            }
         }
     }
 
@@ -521,15 +566,32 @@ struct Worker {
     bans: Weak<BanTables>,
     applied: Applied,
     active: bool,
+    /// Turned off, but the kernel may still hold what this agent (or an
+    /// earlier run of it) wrote. Tried again until it is gone.
+    standing_down: Option<StandDown>,
     available: bool,
     last_reconcile: Option<Instant>,
     last_probe: Instant,
     last_prune: Instant,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum StandDown {
+    /// This run was active: there is something to undo.
+    Always,
+    /// Off since the start: only if an earlier run left entries. A sidecar
+    /// that is used on its own keeps its configuration.
+    IfLeftOver,
+}
+
 impl Worker {
-    fn new(src: Option<Box<dyn MapSource>>, shared: Arc<Shared>, bans: Weak<BanTables>) -> Self {
-        let maps = src.map(|s| XdpMaps::new(s, Duration::from_secs(86400)));
+    fn new(
+        src: Option<Box<dyn MapSource>>,
+        shared: Arc<Shared>,
+        bans: Weak<BanTables>,
+        instance: u16,
+    ) -> Self {
+        let maps = src.map(|s| XdpMaps::new(s, Duration::from_secs(86400)).with_owner(instance));
         if maps.is_none() {
             if let Ok(mut s) = shared.snap.lock() {
                 s.last_error =
@@ -542,6 +604,7 @@ impl Worker {
             bans,
             applied: Applied::default(),
             active: false,
+            standing_down: None,
             available: false,
             last_reconcile: None,
             last_probe: Instant::now(),
@@ -612,6 +675,7 @@ impl Worker {
     /// Remove one address, but only if the mirror wrote it (dynamic flag).
     fn unban_ip(&mut self, ip: IpAddr) {
         let Some(m) = self.maps.as_mut() else { return };
+        let ip = ban_addr(ip);
         let name = if ip.is_ipv4() { MAP_BAN_V4 } else { MAP_BAN_V6 };
         let key = ip_key(ip);
         let res = m.raw_map(name).and_then(|map| match map.lookup(&key)? {
@@ -637,43 +701,67 @@ impl Worker {
         }
         if !enabled {
             self.active = false;
-            if was_active {
-                self.teardown();
-            }
             if let Ok(mut s) = self.shared.snap.lock() {
                 s.active = false;
             }
+            if was_active {
+                self.standing_down = Some(StandDown::Always);
+            } else if self.standing_down.is_none() {
+                self.standing_down = Some(StandDown::IfLeftOver);
+            }
+            self.stand_down();
             return;
         }
         self.active = true;
+        self.standing_down = None;
         if let Ok(mut s) = self.shared.snap.lock() {
             s.active = true;
         }
         self.reconcile();
     }
 
-    /// Master switch turned off: remove what we mirrored and stand the
-    /// program down (it keeps running; it just passes everything).
-    fn teardown(&mut self) {
-        let Some(m) = self.maps.as_mut() else { return };
+    /// Master switch turned off: stand the program down (it keeps running; it
+    /// just passes everything) and remove what we mirrored. The switch comes
+    /// first, so that traffic flows even if the rest fails.
+    fn stand_down(&mut self) {
+        let Some(why) = self.standing_down else { return };
+        self.last_probe = Instant::now();
+        let Some(m) = self.maps.as_mut() else {
+            self.standing_down = None;
+            return;
+        };
         let res = (|| -> std::io::Result<()> {
-            m.clear_dynamic()?;
+            if why == StandDown::IfLeftOver && !m.has_own_entries()? {
+                return Ok(());
+            }
+            // From here on it is to be finished, whatever is left by then.
+            self.standing_down = Some(StandDown::Always);
             if let Some(mut cfg) = m.read_config()? {
                 cfg.enabled = false;
                 m.write_config(cfg)?;
             }
+            m.clear_dynamic()?;
             Ok(())
         })();
-        if let Err(e) = res {
-            self.fail("teardown", &e);
+        match res {
+            Ok(()) => {
+                self.standing_down = None;
+                self.set_error(None);
+            }
+            // The sidecar removed its maps, and the entries with them.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => self.standing_down = None,
+            Err(e) => self.fail("turning XDP off (will retry)", &e),
         }
     }
 
     fn tick(&mut self) {
+        let now = Instant::now();
         if !self.active {
+            if self.standing_down.is_some() && now.duration_since(self.last_probe) >= PROBE_EVERY {
+                self.stand_down();
+            }
             return;
         }
-        let now = Instant::now();
         let overflowed = self.shared.dirty.swap(false, Ordering::Relaxed);
         let interval = Duration::from_secs(self.applied.cfg.reconcile_secs.max(5));
         let due = self
@@ -786,10 +874,9 @@ impl Worker {
                     }
                 }
             }
-            let list_ttl = Duration::from_secs(cfg.max_ttl_secs.max(1));
             for k in &self.applied.ja4ts {
                 let e = ja4.entry(*k).or_default();
-                *e = (*e).max(list_ttl);
+                *e = (*e).max(LIST_LEASE);
             }
         }
         let desired: Vec<(Ja4tKey, Duration, bool)> =
@@ -811,7 +898,7 @@ impl Worker {
         let mirrored_nets = nets.len();
         note(
             "cidr",
-            m.sync_nets(NetSet::Cidr, nets, 0, REASON_FEED),
+            m.sync_nets(NetSet::Cidr, nets, 0, REASON_FEED, LIST_LEASE),
             &mut report,
             &mut first_err,
         );
@@ -822,7 +909,7 @@ impl Worker {
                 .map(|(i, v)| (STAT_NAMES[i].to_string(), v.packets, v.bytes))
                 .collect::<Vec<_>>()
         });
-        let occupancy = m.occupancy().ok().map(|o| {
+        let occupancy = m.occupancy_after_sync().ok().map(|o| {
             o.into_iter()
                 .map(|(n, u, c)| (n.to_string(), u, c))
                 .collect::<Vec<_>>()
@@ -897,15 +984,45 @@ mod tests {
     }
 
     fn setup(cfg: XdpCfg) -> (Arc<BanTables>, Arc<XdpMirror>, MemSource) {
-        let bans = Arc::new(BanTables::default());
         let mem = MemSource::new();
-        let m2 = mem.clone();
-        let mirror = XdpMirror::with_source(&bans, move || Box::new(m2.clone()));
+        let (bans, mirror) = agent(&mem, 1);
         mirror.apply(Applied {
             cfg,
             ..Default::default()
         });
         (bans, mirror, mem)
+    }
+
+    /// An agent on the maps in `mem`, not yet configured.
+    fn agent(mem: &MemSource, instance: u16) -> (Arc<BanTables>, Arc<XdpMirror>) {
+        let bans = Arc::new(BanTables::default());
+        let mem = mem.clone();
+        let make: SourceFactory = Box::new(move || Some(Box::new(mem.clone())));
+        let mirror = XdpMirror::with_factory(&bans, make, None, instance);
+        (bans, mirror)
+    }
+
+    fn off() -> Applied {
+        Applied {
+            cfg: XdpCfg {
+                enabled: false,
+                ..cfg_on()
+            },
+            ..Default::default()
+        }
+    }
+
+    fn with_feed() -> Applied {
+        Applied {
+            cfg: cfg_on(),
+            nets: vec!["203.0.113.0/24".parse().unwrap()],
+            ..Default::default()
+        }
+    }
+
+    fn kernel_enabled(mem: &MemSource) -> bool {
+        let b = mem.dump(MAP_CONFIG);
+        Config::from_bytes(&b[0].1).unwrap().enabled
     }
 
     /// Poll until `f` is true (the writer is a thread).
@@ -1178,7 +1295,133 @@ mod tests {
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(count(&mem, MAP_BAN_V4), 0);
         assert_eq!(count(&mem, corex_xdp::MAP_CONFIG), 0);
-        assert!(mirror.tx.get().is_none(), "no writer thread until enabled");
+        // Nor a sidecar that is used without the agent.
+        let own = Config {
+            ip_mode: MODE_ENFORCE,
+            ..Default::default()
+        };
+        mem.put_raw(MAP_CONFIG, &0u32.to_ne_bytes(), &own.to_bytes());
+        mirror.apply(off());
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(mem.dump(MAP_CONFIG)[0].1, own.to_bytes());
+
+    }
+
+    #[test]
+    fn no_writer_thread_without_a_sidecar() {
+        let mem = MemSource::new();
+        mem.set_missing(true);
+        let (_bans, mirror) = agent(&mem, 1);
+        mirror.apply(off());
+        assert!(mirror.tx.get().is_none());
+    }
+
+    #[test]
+    fn what_an_earlier_run_left_is_removed_when_started_disabled() {
+        let mem = MemSource::new();
+        let (bans, mirror) = agent(&mem, 1);
+        mirror.apply(with_feed());
+        bans.ban_ip(ip(198, 51, 100, 21), Duration::from_secs(600));
+        wait_for(|| count(&mem, MAP_BAN_V4) == 1 && count(&mem, corex_xdp::MAP_CIDR_V4) == 1);
+        drop((bans, mirror));
+        assert!(kernel_enabled(&mem));
+
+        let (_bans, mirror) = agent(&mem, 1);
+        mirror.apply(off());
+        wait_for(|| count(&mem, MAP_BAN_V4) == 0 && count(&mem, corex_xdp::MAP_CIDR_V4) == 0);
+        assert!(!kernel_enabled(&mem));
+    }
+
+    #[test]
+    fn turning_it_off_is_retried_until_it_is_done() {
+        let mem = MemSource::new();
+        let shared = Arc::new(Shared {
+            counters: Counters::default(),
+            snap: Mutex::new(Snapshot::default()),
+            dirty: AtomicBool::new(false),
+        });
+        let src: Box<dyn MapSource> = Box::new(mem.clone());
+        let bans = Arc::new(BanTables::default());
+        let mut w = Worker::new(Some(src), shared.clone(), Arc::downgrade(&bans), 1);
+        w.configure(with_feed());
+        assert!(kernel_enabled(&mem));
+
+        mem.set_fail_writes(true);
+        w.configure(off());
+        assert!(kernel_enabled(&mem));
+        assert!(shared.snap.lock().unwrap().last_error.is_some());
+        mem.set_fail_writes(false);
+        w.tick();
+        assert!(kernel_enabled(&mem), "not at once");
+        w.last_probe = Instant::now().checked_sub(PROBE_EVERY).unwrap();
+        w.tick();
+        assert!(!kernel_enabled(&mem));
+        assert_eq!(count(&mem, corex_xdp::MAP_CIDR_V4), 0);
+        assert_eq!(shared.snap.lock().unwrap().last_error, None);
+        assert_eq!(w.standing_down, None);
+    }
+
+    #[test]
+    fn agents_on_one_host_keep_each_others_rate_limit_bans() {
+        let mem = MemSource::new();
+        let (bans, a) = agent(&mem, 1);
+        let (_bans, b) = agent(&mem, 2);
+        a.apply(with_feed());
+        b.apply(with_feed());
+        bans.ban_edge_ip(ip(198, 51, 100, 22), Duration::from_secs(600));
+        wait_for(|| count(&mem, MAP_BAN_V4) == 1);
+        let reconciles = |m: &XdpMirror| m.shared.counters.reconciles.load(Ordering::Relaxed);
+        let before = reconciles(&b);
+        b.send(Op::Reconcile);
+        wait_for(|| reconciles(&b) > before);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(count(&mem, MAP_BAN_V4), 1);
+        assert_eq!(count(&mem, corex_xdp::MAP_CIDR_V4), 1);
+    }
+
+    #[test]
+    fn list_entries_lapse_when_the_agent_is_gone() {
+        let mem = MemSource::new();
+        let (_bans, mirror) = agent(&mem, 1);
+        mirror.apply(Applied {
+            ja4ts: vec![ja4t::parse(GOLDEN).unwrap()],
+            ..with_feed()
+        });
+        wait_for(|| count(&mem, corex_xdp::MAP_CIDR_V4) == 1);
+        for map in [corex_xdp::MAP_CIDR_V4, corex_xdp::MAP_JA4T_BAN] {
+            let v = Val::from_bytes(&mem.dump(map)[0].1).unwrap();
+            assert_eq!(v.expires_ns, 1_000_000_000 + LIST_LEASE.as_nanos() as u64, "{map}");
+        }
+    }
+
+    #[test]
+    fn unbanning_one_address_keeps_the_ban_of_its_64() {
+        let (bans, mirror, mem) = setup(cfg_on());
+        let (x, y): (IpAddr, IpAddr) =
+            ("2001:db8::1".parse().unwrap(), "2001:db8::2".parse().unwrap());
+        bans.ban_ip(x, Duration::from_secs(600));
+        bans.ban_ip(y, Duration::from_secs(600));
+        wait_for(|| count(&mem, MAP_BAN_V6) == 1);
+        assert!(mirror.is_mirrored_ip(&x) && mirror.is_mirrored_ip(&y));
+        bans.unban_ip(&x);
+        let applied = || mirror.shared.counters.applied.load(Ordering::Relaxed);
+        wait_for(|| applied() >= 2);
+        wait_for(|| count(&mem, MAP_BAN_V6) == 1);
+        bans.unban_ip(&y);
+        wait_for(|| count(&mem, MAP_BAN_V6) == 0);
+    }
+
+    #[test]
+    fn status_tells_how_old_the_sidecar_file_is() {
+        let path = std::env::temp_dir().join(format!("xdp-age-{}.json", std::process::id()));
+        let bans = Arc::new(BanTables::default());
+        let file = Some(path.display().to_string());
+        let mirror = XdpMirror::with_factory(&bans, Box::new(|| None), file, 1);
+        assert!(mirror.status_json()["sidecar_age_secs"].is_null());
+        std::fs::write(&path, json!({"published_unix": unix_now() - 90}).to_string()).unwrap();
+        let age = mirror.status_json()["sidecar_age_secs"].as_u64().unwrap();
+        assert!((90..95).contains(&age), "{age}");
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

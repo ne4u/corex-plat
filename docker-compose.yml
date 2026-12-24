@@ -167,7 +167,9 @@ services:
     volumes:
       - ${DATA_DIR:-./data}/angie:/app/data
       - xngin-run:/run/xngin
-      - ${XDP_BPFFS_HOST_DIR:-./data/xdp-bpffs-disabled}:/sys/fs/bpf
+      # Read-only: the agent writes map entries, which this allows, but it
+      # cannot remove or add pins.
+      - ${XDP_BPFFS_HOST_DIR:-./data/xdp-bpffs-disabled}:/run/xdp-maps:ro
       - ${DATA_DIR:-./data}/xdp:/run/xdp-guard:ro
     environment:
       # Debug/state API for the System → Zones viewer (bans, rate-limit
@@ -177,14 +179,14 @@ services:
       - POLICY_AGENT_DEBUG_LISTEN=tcp:0.0.0.0:9200
       # Where the xdp-guard sidecar pins its maps and publishes its status
       # (see the `xdp-guard` service).
-      - POLICY_AGENT_XDP_PIN_DIR=/sys/fs/bpf/corex-xdp
+      - POLICY_AGENT_XDP_PIN_DIR=/run/xdp-maps
       - POLICY_AGENT_XDP_STATUS_FILE=/run/xdp-guard/status.json
-    # XDP host defense is opt-in. Defaults are inert: an empty directory
-    # shadows /sys/fs/bpf and the extra capability is CHOWN (already in
-    # Docker's default set). To enable, set in .env:
+    # XDP host defense is opt-in. Defaults are inert: an empty directory is
+    # mounted and the extra capability is CHOWN (already in Docker's default
+    # set). To enable, set in .env:
     #   COMPOSE_PROFILES=xdp
-    #   XDP_BPFFS_HOST_DIR=/sys/fs/bpf
-    #   POLICY_AGENT_XDP_CAP=BPF        # (SYS_ADMIN on kernels before 5.8)
+    #   XDP_BPFFS_HOST_DIR=/sys/fs/bpf/corex-xdp
+    #   POLICY_AGENT_XDP_CAP=BPF
     # Opening a pinned map needs CAP_BPF when kernel.unprivileged_bpf_disabled
     # is set (the default on most distros); nothing else is added.
     cap_add:
@@ -226,12 +228,21 @@ services:
       - XDP_GUARD_STATUS_FILE=/run/xdp-guard/status.json
       - XDP_GUARD_IFACES=${XDP_GUARD_IFACES:-}
       - XDP_GUARD_MODE=${XDP_GUARD_MODE:-monitor}
+      - XDP_GUARD_CIDR_MODE=${XDP_GUARD_CIDR_MODE:-}
+      - XDP_GUARD_JA4T_MODE=${XDP_GUARD_JA4T_MODE:-}
       - XDP_GUARD_PORTS=${XDP_GUARD_PORTS:-80,443}
       - XDP_GUARD_ALLOW_CIDRS=${XDP_GUARD_ALLOW_CIDRS:-}
+      - XDP_GUARD_ALLOW_PRIVATE=${XDP_GUARD_ALLOW_PRIVATE:-}
+      - XDP_GUARD_ATTACH=${XDP_GUARD_ATTACH:-}
+      - XDP_GUARD_SAMPLE_RATE=${XDP_GUARD_SAMPLE_RATE:-}
+      - XDP_GUARD_MAX_BANS=${XDP_GUARD_MAX_BANS:-}
+      - XDP_GUARD_MAX_CIDRS=${XDP_GUARD_MAX_CIDRS:-}
+      - XDP_GUARD_MAX_JA4T=${XDP_GUARD_MAX_JA4T:-}
       - XDP_GUARD_LISTEN=127.0.0.1:${XDP_GUARD_PORT:-9120}
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "xdp-guard", "check-config"]
+      # Fails when no configured interface has the program attached.
+      test: ["CMD", "xdp-guard", "healthcheck"]
       interval: 30s
       timeout: 5s
       retries: 3

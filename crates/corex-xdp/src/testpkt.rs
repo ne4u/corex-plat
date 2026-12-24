@@ -20,6 +20,9 @@ pub enum L4 {
 pub struct Frame<'a> {
     /// 802.1Q / 802.1ad tags, outermost first (`true` = 802.1ad outer tag).
     pub vlans: Vec<(bool, u16)>,
+    /// IPv6 extension headers as (type, bytes); the next-header byte is filled
+    /// in on build.
+    pub ext: Vec<(u8, Vec<u8>)>,
     pub src: std::net::IpAddr,
     pub dst: std::net::IpAddr,
     pub sport: u16,
@@ -34,6 +37,7 @@ impl<'a> Frame<'a> {
     pub fn tcp(src: &str, dport: u16, flags: u8, window: u16, options: &'a [u8]) -> Self {
         Self {
             vlans: vec![],
+            ext: vec![],
             src: src.parse().expect("src ip"),
             dst: if src.contains(':') {
                 "2001:db8::80".parse().unwrap()
@@ -66,6 +70,11 @@ impl<'a> Frame<'a> {
     pub fn with_qinq(mut self, outer: u16, inner: u16) -> Self {
         self.vlans.push((true, outer));
         self.vlans.push((false, inner));
+        self
+    }
+
+    pub fn with_ext(mut self, kind: u8, bytes: &[u8]) -> Self {
+        self.ext.push((kind, bytes.to_vec()));
         self
     }
 
@@ -119,8 +128,15 @@ impl<'a> Frame<'a> {
             (std::net::IpAddr::V6(s), std::net::IpAddr::V6(d)) => {
                 out.extend_from_slice(&ETH_P_IPV6.to_be_bytes());
                 out.extend_from_slice(&[0x60, 0, 0, 0]);
+                let mut next = proto;
+                for (kind, bytes) in self.ext.iter().rev() {
+                    let mut h = bytes.clone();
+                    h[0] = next;
+                    l4.splice(0..0, h);
+                    next = *kind;
+                }
                 out.extend_from_slice(&(l4.len() as u16).to_be_bytes());
-                out.extend_from_slice(&[proto, 64]);
+                out.extend_from_slice(&[next, 64]);
                 out.extend_from_slice(&s.octets());
                 out.extend_from_slice(&d.octets());
             }

@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -36,6 +37,8 @@ MODES = ("off", "monitor", "enforce")
 NEVER_GUARD_PORTS = (22,)
 DEFAULT_PORTS = [80, 443]
 MIN_KERNEL = (5, 10)
+# The sidecar publishes its status every 5 seconds.
+MAX_SIDECAR_AGE_SECS = 30
 
 _DEFAULTS: dict[str, Any] = {
     "enabled": False,
@@ -242,6 +245,15 @@ def _kernel_tuple(release: str | None) -> tuple[int, int] | None:
     return (int(m.group(1)), int(m.group(2))) if m else None
 
 
+def _sidecar_age(agent: dict[str, Any], sidecar: dict[str, Any]) -> float | None:
+    """Seconds since the sidecar last published its status, None when unknown."""
+    age = agent.get("sidecar_age_secs")
+    if isinstance(age, (int, float)):
+        return age
+    published = sidecar.get("published_unix")  # an agent that does not send the age
+    return max(0.0, time.time() - published) if isinstance(published, (int, float)) else None
+
+
 def preflight(agent: dict[str, Any] | None) -> dict[str, Any]:
     """Readiness checks derived from the live agent + sidecar status.
 
@@ -267,14 +279,17 @@ def preflight(agent: dict[str, Any] | None) -> dict[str, Any]:
     )
 
     sidecar = agent.get("sidecar") if isinstance(agent.get("sidecar"), dict) else None
-    add(
-        "sidecar",
-        sidecar is not None,
-        "error",
-        "xdp-guard status found."
-        if sidecar is not None
-        else "No xdp-guard status. Start the sidecar (`docker compose --profile xdp up -d xdp-guard`).",
-    )
+    # The file stays behind when the sidecar stops, so what it says only counts
+    # while it is being refreshed.
+    age = _sidecar_age(agent, sidecar) if sidecar is not None else None
+    start_hint = "Start the sidecar (`docker compose --profile xdp up -d xdp-guard`)."
+    if sidecar is None:
+        add("sidecar", False, "error", f"No xdp-guard status. {start_hint}")
+    elif age is None or age > MAX_SIDECAR_AGE_SECS:
+        since = "at an unknown time" if age is None else f"{int(age)} s ago"
+        add("sidecar", False, "error", f"xdp-guard is not running: it last reported {since}. {start_hint}")
+    else:
+        add("sidecar", True, "error", "xdp-guard is running.")
     kernel = _kernel_tuple((sidecar or {}).get("kernel"))
     if kernel is not None:
         add(

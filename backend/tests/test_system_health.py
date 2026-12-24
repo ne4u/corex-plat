@@ -187,6 +187,7 @@ def test_system_health_xdp_hidden_until_enabled(client, monkeypatch):
         lambda: {
             "platform_supported": True,
             "available": True,
+            "sidecar_age_secs": 3,
             "sidecar": {"kernel": "6.1.0", "ifaces": [{"name": "eth0", "mode": "native", "error": None}]},
         },
     )
