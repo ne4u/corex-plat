@@ -1767,7 +1767,64 @@ validate_inputs() {
     KEEP_RELEASES=$((10#$KEEP_RELEASES))
 }
 
+# The address other machines most likely reach this host at: the source address
+# of its default route. Looking up a route sends nothing.
+host_address() {
+    local address=""
+    if command -v ip >/dev/null 2>&1; then
+        address=$(ip -4 route get 1.1.1.1 2>/dev/null \
+            | awk '{ for (i = 1; i < NF; i++) if ($i == "src") { print $(i + 1); exit } }') || address=""
+    fi
+    printf '%s' "${address:-localhost}"
+}
+
+# Containers create folders as root and then use them as other users, and
+# PostgreSQL has to own its files. Shares with inherited ACLs or root squash
+# break that, and it only shows as containers that never become healthy. Try it
+# next to where the data goes; the probe is removed again.
+check_data_dir_usable() {
+    # Only root can change owners, here as in the containers.
+    [ "$(id -u)" -eq 0 ] || return 0
+
+    local data_dir base probe mode="" owner="" chowned=0 problem="" _
+    if [ "$DATA_DIR_OPTION_SET" -eq 1 ]; then
+        data_dir="$DATA_DIR_OPTION"
+    else
+        data_dir=$(resolve_data_dir_path "$(env_get DATA_DIR "$INSTALL_DIR/.env")")
+    fi
+    base="$data_dir"
+    while [ ! -d "$base" ]; do
+        base=$(dirname "$base")
+    done
+
+    probe="$base/.corex-install-check.$$"
+    if ! mkdir "$probe" 2>/dev/null; then
+        problem="root cannot create folders there. On NFS, export it to this host with no_root_squash (\"Squash no users\")"
+    else
+        IFS=' ' read -r mode _ <<<"$(ls -ldn "$probe")"
+        # To another owner first: on a share that maps root to 70, the folder
+        # belongs to 70 already, and "changing" it to that proves nothing.
+        chown 1:1 "$probe" 2>/dev/null && chown 70:70 "$probe" 2>/dev/null && chowned=1
+        IFS=' ' read -r _ _ owner _ <<<"$(ls -ldn "$probe")"
+        rmdir "$probe" || warn "unable to remove $probe"
+        case "${mode:7:3}" in
+            r-[xt]|rw[xt]) ;;
+            *) problem="new folders are closed to other users ($mode). On a NAS, remove the inherited (default) ACL from the folder" ;;
+        esac
+        if [ -z "$problem" ] && { [ "$chowned" -eq 0 ] || [ "$owner" != 70 ]; }; then
+            problem="file owners cannot be changed. On NFS, export it to this host with no_root_squash (\"Squash no users\")"
+        fi
+    fi
+    [ -n "$problem" ] || return 0
+
+    problem="containers cannot use $base for data: $problem"
+    # An installation that already runs there may have been adapted by hand.
+    [ "$COMMAND" = "install" ] || { warn "$problem"; return 0; }
+    die "$problem. Nothing was installed"
+}
+
 main() {
+    local address
     parse_args "$@"
     case "$COMMAND" in
         status|uninstall) ;;
@@ -1803,6 +1860,7 @@ main() {
     validate_inputs
 
     check_required_commands
+    check_data_dir_usable
 
     if [ "$NO_DEPLOY" -eq 0 ]; then
         require_cmd docker
@@ -1898,11 +1956,12 @@ main() {
     log "  Release:      $RELEASE_DIR"
     log "  Target:       $TARGET"
     if [ "$NO_DEPLOY" -eq 0 ]; then
-        log "  Web UI:       https://localhost:3443 (self-signed certificate)"
-        log "  API:          https://localhost:8000 (self-signed certificate)"
+        address=$(host_address)
+        log "  Web UI:       https://$address:3443 (self-signed certificate)"
+        log "  API:          https://$address:8000 (self-signed certificate)"
     fi
     if [ -f "$INSTALL_DIR/initial-admin-password" ]; then
-        log "  Admin pass:   $INSTALL_DIR/initial-admin-password"
+        log "  Admin login:  user admin, password in $INSTALL_DIR/initial-admin-password"
     fi
     if [ "$ENABLE_XDP" -eq 1 ]; then
         log "  XDP:          sidecar enabled; finish the setup in System > Host Defense"
