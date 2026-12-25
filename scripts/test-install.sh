@@ -118,7 +118,8 @@ test_fresh_install() {
     [ ! -e "$install_dir/data/postgres" ] || fail "fresh install created the legacy data/postgres directory"
     for key in \
         SECRET_KEY POSTGRES_PASSWORD VALKEY_PASSWORD DATAPLANE_API_PASSWORD \
-        CAP_ADMIN_KEY MCP_SECRETS_KEY MCP_ADMIN_TOKEN COREX_MCP_TOKEN MCP_SERVICE_TOKEN VECTOR_SECRETS_KEY ADMIN_PASSWORD
+        CAP_ADMIN_KEY MCP_SECRETS_KEY MCP_ADMIN_TOKEN COREX_MCP_TOKEN MCP_SERVICE_TOKEN VECTOR_SECRETS_KEY ADMIN_PASSWORD \
+        REMOTE_NODE_API_USER REMOTE_NODE_API_PASSWORD
     do
         assert_nonempty_env "$key" "$env_file"
     done
@@ -222,6 +223,7 @@ test_data_dir_rejects_unusable_paths() {
     assert_data_dir_rejected 'may only contain' install --path "$install_dir" --data-dir "$TMP_ROOT/a:b"
     assert_data_dir_rejected 'system directory' install --path "$install_dir" --data-dir /srv/
     assert_data_dir_rejected 'system directory' install --path "$install_dir" --data-dir /srv/..
+    assert_data_dir_rejected 'system directory' install --path "$install_dir" --data-dir /home/someone
     assert_data_dir_rejected 'may not go through a symlink' install --path "$install_dir" --data-dir "$link/"
     assert_data_dir_rejected 'may not go through a symlink' install --path "$install_dir" --data-dir "$link/new/data"
     [ ! -e "$TMP_ROOT/custom data/new" ] || fail "rejected --data-dir was created through a symlink"
@@ -283,6 +285,99 @@ test_upgrade_alias() {
 
     grep -q 'coreX Manager update completed' /tmp/corex-install-test-upgrade.log \
         || fail "upgrade alias did not complete as an update"
+}
+
+test_current_follows_updates() {
+    local install_dir="$TMP_ROOT/install-one" release
+    # install-one was installed once and updated several times by now.
+    release=$(sed -n 's/^RELEASE=//p' "$install_dir/.corex-install-state")
+    [ "$(readlink "$install_dir/current")" = "$release" ] \
+        || fail "current points at $(readlink "$install_dir/current"), not at the deployed release $release"
+    [ -z "$(find "$install_dir/releases" -maxdepth 2 -name '.current.tmp.*')" ] \
+        || fail "update moved the current symlink into a release"
+}
+
+test_env_values_are_data() {
+    local install_dir="$TMP_ROOT/install-env-data" shim_dir="$TMP_ROOT/shim-env-data" \
+        shim_log="$TMP_ROOT/shim-env-data.log" run_log="$TMP_ROOT/env-data.log" seen="$TMP_ROOT/env-data.seen" \
+        data_dir="$TMP_ROOT/data #1" password key
+
+    # shellcheck disable=SC1003,SC2016
+    password='a\nb"c$HOME`id` #d\\'
+    make_docker_shim "$shim_dir"
+    mv "$shim_dir/docker" "$shim_dir/docker-real"
+    cat >"$shim_dir/docker" <<SHIM
+#!/usr/bin/env bash
+if [ "\$1 \$2" = "stack deploy" ]; then
+    for key in ADMIN_PASSWORD INJECTED SINGLE COMMENTED DATA_DIR; do printf '%s=%s\n' "\$key" "\${!key-unset}"; done >"$seen"
+fi
+exec "\$0-real" "\$@"
+SHIM
+    chmod +x "$shim_dir/docker"
+    : >"$shim_log"
+    ADMIN_PASSWORD="$password" run_installer install --path "$install_dir" --no-deploy >"$run_log" 2>&1 \
+        || fail "install with a special-character password failed"
+    # shellcheck disable=SC2016
+    printf '%s\n' "INJECTED=\$(touch $TMP_ROOT/injected)" "SINGLE='x \$HOME # y'" 'COMMENTED=plain # note' \
+        "DATA_DIR=\"$data_dir\"" 'PATH=/nonexistent' >>"$install_dir/.env"
+
+    run_installer_with_shim "$shim_dir" "$shim_log" 1 \
+        update --path "$install_dir" --target swarm --skip-backup --skip-health-check >"$run_log" 2>&1 || {
+        cat "$run_log" >&2
+        fail "swarm update failed"
+    }
+    [ ! -e "$TMP_ROOT/injected" ] || fail "a command in .env was executed"
+    # shellcheck disable=SC2016
+    for key in "ADMIN_PASSWORD=$password" "INJECTED=\$(touch $TMP_ROOT/injected)" 'SINGLE=x $HOME # y' \
+        'COMMENTED=plain' "DATA_DIR=$data_dir"; do
+        grep -Fxq -- "$key" "$seen" || { cat "$seen" >&2; fail "docker stack deploy did not get $key"; }
+    done
+    assert_dir "$data_dir/postgresql"
+}
+
+test_update_generates_missing_logins() {
+    local target install_dir log_file="$TMP_ROOT/missing-logins.log"
+    for target in compose swarm; do
+        install_dir="$TMP_ROOT/install-logins-$target"
+        mkdir -p "$install_dir"
+        printf 'SECRET_KEY=\n' >"$install_dir/.env"
+        run_installer update --path "$install_dir" --target "$target" --no-deploy >"$log_file" 2>&1 || {
+            cat "$log_file" >&2
+            fail "$target update with empty secrets failed"
+        }
+        assert_nonempty_env SECRET_KEY "$install_dir/.env"
+    done
+    assert_nonempty_env REMOTE_NODE_API_PASSWORD "$install_dir/.env"
+    assert_env_value REMOTE_NODE_API_USER admin "$install_dir/.env"
+    # Compose peers on other hosts need the same password: do not make one up.
+    assert_env_value REMOTE_NODE_API_PASSWORD "" "$TMP_ROOT/install-logins-compose/.env"
+}
+
+test_file_modes() {
+    local install_dir="$TMP_ROOT/install-modes" shim_dir="$TMP_ROOT/shim-modes" shim_log="$TMP_ROOT/shim-modes.log" \
+        run_log="$TMP_ROOT/modes.log" dump
+    make_docker_shim "$shim_dir"
+    mv "$shim_dir/docker" "$shim_dir/docker-real"
+    # shellcheck disable=SC2016
+    printf '%s\n' '#!/bin/sh' 'case " $* " in *" ps -q postgres "*) echo cid; exit 0 ;; *" pg_dump "*) echo dump; exit 0 ;; esac' \
+        'exec "$0-real" "$@"' >"$shim_dir/docker"
+    chmod +x "$shim_dir/docker"
+    : >"$shim_log"
+    (umask 000 && run_installer install --path "$install_dir" --no-deploy --keep-releases 08 >"$run_log" 2>&1) || {
+        cat "$run_log" >&2
+        fail "install with umask 000 and --keep-releases 08 failed"
+    }
+    [ "$(file_mode "$install_dir")" = 755 ] || fail "installation root is $(file_mode "$install_dir")"
+    [ "$(file_mode "$install_dir/data")" = 755 ] || fail "data directory is $(file_mode "$install_dir/data")"
+    run_installer_with_shim "$shim_dir" "$shim_log" 1 update --path "$install_dir" --skip-health-check >"$run_log" 2>&1 || {
+        cat "$run_log" >&2
+        fail "update with a database dump failed"
+    }
+    [ "$(file_mode "$install_dir/.env")" = 600 ] || fail ".env is $(file_mode "$install_dir/.env") after an update"
+    [ "$(file_mode "$install_dir/backups")" = 700 ] || fail "backups directory is $(file_mode "$install_dir/backups")"
+    dump=$(find "$install_dir/backups" -name postgres.sql.gz)
+    assert_file "$dump"
+    [ "$(file_mode "$dump")" = 600 ] || fail "database dump is $(file_mode "$dump")"
 }
 
 test_missing_requirement_reports_os_package_command() {
@@ -1016,6 +1111,10 @@ test_data_dir_rejects_unusable_paths
 test_update_preserves_env
 test_auto_detects_existing_install_as_update
 test_upgrade_alias
+test_current_follows_updates
+test_env_values_are_data
+test_update_generates_missing_logins
+test_file_modes
 test_missing_requirement_reports_os_package_command
 test_legacy_env_migration
 test_prebuilt_pulls_instead_of_building

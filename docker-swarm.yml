@@ -251,8 +251,10 @@ services:
   # -------------------------------------------------------------------------
   postgres:
     image: postgres:19-alpine
-    ports:
-      - "5432:5432"
+    # Not published: Swarm cannot publish a port on 127.0.0.1 only, and coreX
+    # reaches the database inside the stack. To let other machines in, add:
+    # ports:
+    #   - "5432:5432"
     environment:
       - POSTGRES_DB=${POSTGRES_DB:-haproxy_manager}
       - POSTGRES_USER=${POSTGRES_USER:-haproxy}

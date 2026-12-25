@@ -49,6 +49,8 @@ a deployment to untrusted networks, make sure you:
   front them with the managed listeners or a trusted network. Compose publishes
   the status port on `127.0.0.1` only. If you change that with
   `ANGIE_STATS_BIND`, set `ANGIE_STATS_USER` and `ANGIE_STATS_PASS`.
+  PostgreSQL (`5432`) is also on `127.0.0.1` only (`POSTGRES_BIND`), and Swarm
+  does not publish it.
 - **Use TLS** for the management UI/API in production.
 - **Keep `.env` out of version control** (it is gitignored) and restrict its
   file permissions on the host.

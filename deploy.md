@@ -53,7 +53,7 @@ equivalent path when `--path` is used) before any container starts. Operators
 do not need to copy `.env.example` manually. The generated file is mode `0600`
 and includes strong random values for empty security-sensitive settings such
 as `SECRET_KEY`, `POSTGRES_PASSWORD`, `VALKEY_PASSWORD`,
-`DATAPLANE_API_PASSWORD`, `CAP_ADMIN_KEY`, and the MCP secrets/tokens.
+`REMOTE_NODE_API_PASSWORD`, `CAP_ADMIN_KEY`, and the MCP secrets/tokens.
 
 If `ADMIN_PASSWORD` was not supplied in the environment, the installer writes
 a generated admin password to `<install-root>/initial-admin-password`, also
@@ -536,6 +536,8 @@ its result, and the API log names the node and the reason.
   cannot receive files.
 - Set `REMOTE_NODE_API_USER` and `REMOTE_NODE_API_PASSWORD`. Without them the
   receiver on port 9100 accepts a config from anyone who can reach it.
+  `install.sh` generates them on a fresh install, and on a Swarm update when the
+  password is empty. Hosts that were installed separately need the same values.
 - Certificates and keys are not sent. Nodes on different hosts need the
   certificate folder on shared storage.
 - The GeoIP databases must be directly in the data folder, as they are by

@@ -10,6 +10,9 @@
 
 set -euo pipefail
 IFS=$'\n\t'
+# Containers read the release tree as other users, so it must stay readable; no
+# one else may write to it. Files with secrets are created with a stricter mode.
+umask 022
 
 REPO="ne4u/corex-plat"
 DEFAULT_INSTALL_DIR="/opt/corex_manager"
@@ -319,26 +322,62 @@ env_quote() {
     esac
 }
 
+# Print the value of the part after KEY= in a .env line. It is data: nothing in
+# it is expanded or run. Reads back what env_quote writes.
+parse_env_value() {
+    local raw="$1" trimmed rest value="" char
+    trimmed="${raw#"${raw%%[![:space:]]*}"}"
+    case "$trimmed" in
+        \"*)
+            rest="${trimmed#?}"
+            while [ -n "$rest" ]; do
+                char="${rest:0:1}"
+                rest="${rest:1}"
+                case "$char" in
+                    \") printf '%s' "$value"; return 0 ;;
+                    \\)
+                        case "${rest:0:1}" in
+                            [\"\\\$\`]) char="${rest:0:1}"; rest="${rest:1}" ;;
+                        esac
+                        ;;
+                esac
+                value="$value$char"
+            done
+            ;;
+        \'*\'*)
+            rest="${trimmed#?}"
+            printf '%s' "${rest%%\'*}"
+            return 0
+            ;;
+    esac
+    # Unquoted: a comment starts at the first # after whitespace.
+    value="${raw%%[[:space:]]#*}"
+    value="${value#"${value%%[![:space:]]*}"}"
+    printf '%s' "${value%"${value##*[![:space:]]}"}"
+}
+
 env_get() {
-    local key="$1" file="$2" value
+    local key="$1" file="$2" raw
     [ -f "$file" ] || return 0
-    # Use awk rather than shell sourcing so untrusted env contents are never executed.
-    value=$(awk -v key="$key" '
-        $0 ~ ("^[[:space:]]*" key "=") {
-            line=$0
-            sub("^[[:space:]]*" key "=", "", line)
-            sub(/[[:space:]]+#.*/, "", line)
-            value=line
-        }
-        END {
-            if ((substr(value, 1, 1) == "\"" && substr(value, length(value), 1) == "\"") ||
-                (substr(value, 1, 1) == "'\''" && substr(value, length(value), 1) == "'\''")) {
-                value=substr(value, 2, length(value)-2)
-            }
-            print value
-        }
+    raw=$(awk -v key="$key" '
+        $0 ~ ("^[[:space:]]*" key "=") { sub("^[[:space:]]*" key "=", ""); value=$0 }
+        END { print value }
     ' "$file" 2>/dev/null)
-    printf '%s' "$value"
+    parse_env_value "$raw"
+}
+
+# Export every setting in a .env file without running it as a script.
+export_env_file() {
+    local line key pattern='^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$'
+    while IFS= read -r line || [ -n "$line" ]; do
+        [[ "$line" =~ $pattern ]] || continue
+        key="${BASH_REMATCH[2]}"
+        case "$key" in
+            # Not settings: these belong to the shell that runs the installer.
+            PATH|IFS|UID|EUID|PPID|SHELLOPTS|BASH*|LD_*) continue ;;
+        esac
+        export "$key=$(parse_env_value "${BASH_REMATCH[3]}")"
+    done <"$1"
 }
 
 env_has_key() {
@@ -351,7 +390,11 @@ set_env() {
     local key="$1" value="$2" file="$3" formatted tmp
     formatted=$(env_quote "$value")
     tmp=$(mktemp "${file}.XXXXXX")
-    awk -v key="$key" -v formatted="$formatted" '
+    # Keep the owner and mode, and replace the file in one step at the end.
+    cp -p "$file" "$tmp"
+    # ENVIRON, because awk -v would interpret backslashes in the value.
+    FORMATTED="$formatted" awk -v key="$key" '
+        BEGIN { formatted=ENVIRON["FORMATTED"] }
         $0 ~ ("^[[:space:]]*" key "=") {
             if (!done) {
                 match($0, /^[[:space:]]*/)
@@ -363,9 +406,13 @@ set_env() {
         }
         { print }
         END { if (!done) print key "=" formatted }
-    ' "$file" >"$tmp"
-    cat "$tmp" >"$file"
-    rm -f "$tmp"
+    ' "$file" >"$tmp" || die "unable to update $key in $file"
+    if [ -L "$file" ]; then
+        cat "$tmp" >"$file"
+        rm -f "$tmp"
+    else
+        mv -f "$tmp" "$file"
+    fi
 }
 
 append_missing_env_keys() {
@@ -477,7 +524,10 @@ extract_source_archive() {
     mkdir -p "$tmp_dir/extract"
 
     log "Downloading source archive..."
-    curl -fsSL --retry 3 --retry-delay 2 -o "$archive" "$archive_url" \
+    case "$archive_url" in
+        http://*) warn "the source archive is downloaded over plain http; anyone on the network path can change it" ;;
+    esac
+    curl -fsSL --retry 3 --retry-delay 2 -o "$archive" --url "$archive_url" \
         || die "failed to download source archive: $archive_url"
     tar -xzf "$archive" -C "$tmp_dir/extract" \
         || die "downloaded source archive is not a valid tar.gz"
@@ -531,7 +581,7 @@ create_or_update_env() {
 
     if [ ! -f "$env_file" ]; then
         log "Creating initial .env file..."
-        cp "$example" "$env_file" || die "unable to create initial .env at $env_file"
+        (umask 077 && cp "$example" "$env_file") || die "unable to create initial .env at $env_file"
         chmod 600 "$env_file" 2>/dev/null || true
 
         for key in \
@@ -552,6 +602,8 @@ create_or_update_env() {
             refuse_symlinked_data_dir_option
             set_env DATA_DIR "$DATA_DIR_OPTION" "$env_file"
         fi
+
+        generate_node_api_login "$env_file"
 
         # PostgreSQL has explicit operational defaults; make them visible in the
         # generated env rather than relying on compose-file fallbacks.
@@ -585,11 +637,11 @@ create_or_update_env() {
         migrate_renamed_env_keys "$env_file"
         append_missing_env_keys "$example" "$env_file"
 
-        # Shared secrets introduced by upgrades should not remain empty. In
-        # particular, MCP_SECRETS_KEY gates bundle authentication and the MCP
+        # Shared secrets introduced by upgrades should not remain empty. The API
+        # does not start without SECRET_KEY, MCP_SECRETS_KEY gates bundle authentication and the MCP
         # server's self-registration, while blank compose-required tokens make
         # docker fail before the stack can start.
-        for key in MCP_SECRETS_KEY MCP_ADMIN_TOKEN COREX_MCP_TOKEN MCP_SERVICE_TOKEN; do
+        for key in SECRET_KEY MCP_SECRETS_KEY MCP_ADMIN_TOKEN COREX_MCP_TOKEN MCP_SERVICE_TOKEN; do
             if [ -z "$(env_get "$key" "$env_file")" ]; then
                 provided=$(provided_env_value "$key")
                 if [ -n "$provided" ]; then
@@ -601,6 +653,13 @@ create_or_update_env() {
                 log "Generated missing $key in $env_file"
             fi
         done
+
+        # Swarm publishes the node receiver. Compose does not, and peers on other
+        # hosts need the same password, so there it stays the operator's choice.
+        if [ "$TARGET" = "swarm" ] && [ -z "$(env_get REMOTE_NODE_API_PASSWORD "$env_file")" ]; then
+            generate_node_api_login "$env_file"
+            log "Generated missing REMOTE_NODE_API_PASSWORD in $env_file"
+        fi
     fi
 
     [ "$ENABLE_XDP" -eq 0 ] || enable_xdp_env "$env_file"
@@ -634,6 +693,17 @@ enable_xdp_env() {
         *) set_env XDP_BPFFS_HOST_DIR /sys/fs/bpf/corex-xdp "$env_file" ;;
     esac
     set_env POLICY_AGENT_XDP_CAP BPF "$env_file"
+}
+
+# Whoever can log in to the node receiver can replace the Angie configuration.
+generate_node_api_login() {
+    local env_file="$1" value
+    value=$(provided_env_value REMOTE_NODE_API_PASSWORD)
+    set_env REMOTE_NODE_API_PASSWORD "${value:-$(random_hex 32)}" "$env_file"
+    if [ -z "$(env_get REMOTE_NODE_API_USER "$env_file")" ]; then
+        value=$(provided_env_value REMOTE_NODE_API_USER)
+        set_env REMOTE_NODE_API_USER "${value:-admin}" "$env_file"
+    fi
 }
 
 resolve_data_dir_path() {
@@ -708,7 +778,9 @@ perform_backup() {
     }
 
     backup_dir="$INSTALL_DIR/backups/$(date -u +%Y%m%d%H%M%S)"
-    mkdir -p "$backup_dir" || die "unable to create backup directory $backup_dir"
+    # The database dump and .env in here hold secrets.
+    (umask 077 && mkdir -p "$backup_dir") || die "unable to create backup directory $backup_dir"
+    chmod 700 "$INSTALL_DIR/backups" || die "unable to restrict access to $INSTALL_DIR/backups"
     cp "$INSTALL_DIR/.env" "$backup_dir/.env" 2>/dev/null || true
     [ ! -f "$INSTALL_DIR/$STATE_FILENAME" ] || cp "$INSTALL_DIR/$STATE_FILENAME" "$backup_dir/$STATE_FILENAME"
 
@@ -720,6 +792,7 @@ perform_backup() {
                 require_cmd gzip
                 dump_file="$backup_dir/postgres.sql.gz"
                 log "Creating PostgreSQL backup at $dump_file..."
+                (umask 077 && : >"$dump_file") || die "unable to create $dump_file"
                 # shellcheck disable=SC2016
                 if ! compose_env "$project_dir" exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' | gzip >"$dump_file"; then
                     die "PostgreSQL backup failed; rerun with --skip-backup to update anyway"
@@ -736,6 +809,7 @@ perform_backup() {
             require_cmd gzip
             dump_file="$backup_dir/postgres.sql.gz"
             log "Creating PostgreSQL backup at $dump_file..."
+            (umask 077 && : >"$dump_file") || die "unable to create $dump_file"
             if ! docker exec "$cid" sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' | gzip >"$dump_file"; then
                 die "PostgreSQL backup failed; rerun with --skip-backup to update anyway"
             fi
@@ -946,10 +1020,7 @@ swarm_deploy() {
     log "Deploying Swarm stack '$STACK_NAME'..."
     (
         cd "$RELEASE_DIR"
-        set -a
-        # shellcheck disable=SC1091
-        . ./.env
-        set +a
+        export_env_file .env
         env "${stack_env[@]}" "${deploy_args[@]}"
     ) || die "docker stack deploy failed"
 }
@@ -1054,6 +1125,12 @@ is_system_path() {
         ""|/|/bin|/boot|/dev|/etc|/home|/lib|/lib64|/media|/mnt|/opt|/proc|/root|/run|/sbin|/srv|/sys|/tmp|/usr|/var|/Applications|/Library|/System|/Users|/private)
             return 0
             ;;
+        /etc/*|/usr/bin|/usr/lib|/usr/local|/usr/sbin|/usr/share|/var/lib|/var/log)
+            return 0
+            ;;
+        /home/*/*|/Users/*/*) ;;
+        # Somebody's home directory.
+        /home/*|/Users/*) return 0 ;;
     esac
     return 1
 }
@@ -1257,7 +1334,14 @@ switch_current() {
     local tmp_link
     tmp_link="$INSTALL_DIR/.current.tmp.$$"
     ln -sfn "$RELEASE_DIR" "$tmp_link"
-    mv -f "$tmp_link" "$INSTALL_DIR/current"
+    # A plain mv follows the existing link and moves the new one into the old
+    # release. -T (GNU, BusyBox) and -h (BSD, macOS) replace the link itself.
+    mv -fT "$tmp_link" "$INSTALL_DIR/current" 2>/dev/null \
+        || mv -fh "$tmp_link" "$INSTALL_DIR/current" 2>/dev/null \
+        || { rm -f "$INSTALL_DIR/current" && mv -f "$tmp_link" "$INSTALL_DIR/current"; } \
+        || die "unable to update $INSTALL_DIR/current"
+    [ "$(readlink "$INSTALL_DIR/current")" = "$RELEASE_DIR" ] \
+        || die "$INSTALL_DIR/current does not point at $RELEASE_DIR"
 }
 
 copy_canonical_installer() {
@@ -1549,6 +1633,7 @@ validate_inputs() {
         *) die "--target must be compose or swarm" ;;
     esac
     [[ "$KEEP_RELEASES" =~ ^[0-9]+$ ]] || die "--keep-releases must be a non-negative integer"
+    KEEP_RELEASES=$((10#$KEEP_RELEASES))
 }
 
 main() {
