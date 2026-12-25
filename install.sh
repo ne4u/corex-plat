@@ -616,6 +616,11 @@ profiles_include_xdp() {
     return 1
 }
 
+# True when XDP is turned on by the flag now, or by .env from before.
+xdp_requested() {
+    [ "$ENABLE_XDP" -eq 1 ] || profiles_include_xdp "$(env_get COMPOSE_PROFILES "$INSTALL_DIR/.env")"
+}
+
 # The three settings only work together: see xdp-guard/README.md.
 enable_xdp_env() {
     local env_file="$1" profiles
@@ -758,7 +763,7 @@ prebuilt_images_available() {
     local name
     local -a names=("${PREBUILT_IMAGE_NAMES[@]}")
     if [ "$TARGET" = "compose" ]; then
-        if [ "$ENABLE_XDP" -eq 1 ] || profiles_include_xdp "$(env_get COMPOSE_PROFILES "$INSTALL_DIR/.env")"; then
+        if xdp_requested; then
             names+=(corex-plat-xdp-guard)
         fi
     fi
@@ -1170,15 +1175,19 @@ uninstall_swarm() {
 }
 
 remove_uninstall_files() {
-    local data_dir="$1" install_root="$2"
+    local data_dir="$1" install_root="$2" entries
     assert_safe_removal_path "$install_root" "installation root"
     assert_safe_removal_path "$data_dir" "data directory"
 
     if ! path_is_within "$data_dir" "$install_root"; then
         if [ -e "$data_dir" ] || [ -L "$data_dir" ]; then
             log "Removing data directory $data_dir..."
-            rm -rf -- "$data_dir" \
-                || die "unable to remove data directory $data_dir; installation root was not removed"
+            if ! rm -rf -- "$data_dir"; then
+                # A mount point is emptied but cannot be removed itself.
+                [ -d "$data_dir" ] && entries=$(find "$data_dir" -mindepth 1 -maxdepth 1) && [ -z "$entries" ] \
+                    || die "unable to remove data directory $data_dir; installation root was not removed"
+                warn "data directory $data_dir is empty now but could not be removed; it is probably a mount point"
+            fi
         fi
     fi
 
@@ -1505,16 +1514,21 @@ validate_xdp_option() {
     unset COMPOSE_PROFILES XDP_BPFFS_HOST_DIR POLICY_AGENT_XDP_CAP
 }
 
-# Containers must run on this host's kernel, with real root.
+# Containers must run on this host's kernel, with real root. Settings that are
+# already in .env (set by hand, or staged with --no-deploy) only get a warning,
+# so that they cannot block an update.
 validate_xdp_docker() {
-    [ "$ENABLE_XDP" -eq 1 ] || return 0
-    local engine
+    [ "$TARGET" = "compose" ] && xdp_requested || return 0
+    local engine unsupported=""
     engine=$(docker info --format '{{.OperatingSystem}} {{.SecurityOptions}}') \
         || die "unable to read the Docker engine details"
     case "$engine" in
-        *"Docker Desktop"*) die "--enable-xdp does not work with Docker Desktop" ;;
-        *name=rootless*) die "--enable-xdp does not work with rootless Docker" ;;
+        *"Docker Desktop"*) unsupported="Docker Desktop" ;;
+        *name=rootless*) unsupported="rootless Docker" ;;
     esac
+    [ -n "$unsupported" ] || return 0
+    [ "$ENABLE_XDP" -eq 0 ] || die "--enable-xdp does not work with $unsupported"
+    warn "XDP is turned on in $INSTALL_DIR/.env but does not work with $unsupported; remove xdp from COMPOSE_PROFILES to turn it off"
 }
 
 load_existing_state() {

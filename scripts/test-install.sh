@@ -581,6 +581,24 @@ assert_xdp_rejected() {
     }
 }
 
+test_staged_xdp_warns_on_unsupported_docker() {
+    local install_dir="$TMP_ROOT/install-xdp" shim_dir="$TMP_ROOT/shim-xdp" \
+        shim_log="$TMP_ROOT/shim-xdp.log" run_log="$TMP_ROOT/xdp-staged.log"
+
+    # .env already has the XDP settings; this update does not pass the flag.
+    mv "$shim_dir/docker" "$shim_dir/docker-real"
+    # shellcheck disable=SC2016
+    printf '%s\n' '#!/bin/sh' '[ "$1 $2" != "info --format" ] || { echo "Docker Desktop []"; exit 0; }' \
+        'exec "$0-real" "$@"' >"$shim_dir/docker"
+    chmod +x "$shim_dir/docker"
+    run_installer_with_shim "$shim_dir" "$shim_log" 1 \
+        update --path "$install_dir" --skip-backup --skip-health-check >"$run_log" 2>&1 || {
+        cat "$run_log" >&2
+        fail "saved XDP settings blocked an update"
+    }
+    grep -q 'does not work with Docker Desktop' "$run_log" || fail "saved XDP settings did not get the Docker check"
+}
+
 test_enable_xdp_rejects_unsupported_hosts() {
     local install_dir="$TMP_ROOT/install-xdp-bad" host="$TMP_ROOT/xdp-bad-host" engine
 
@@ -860,6 +878,42 @@ test_uninstall_removes_external_data_dir() {
         || fail "external data directory was not disclosed before uninstall"
 }
 
+test_uninstall_finishes_when_data_dir_is_a_mount_point() {
+    local install_dir="$TMP_ROOT/install-uninstall-mount" data_dir="$TMP_ROOT/mounted-data" \
+        shim_dir="$TMP_ROOT/shim-uninstall-mount" shim_log="$TMP_ROOT/shim-uninstall-mount.log" \
+        run_log="$TMP_ROOT/uninstall-mount.log"
+
+    make_docker_shim "$shim_dir"
+    : >"$shim_log"
+    mkdir -p "$install_dir/current" "$data_dir/postgresql"
+    cp "$REPO_ROOT/docker-compose.yml" "$install_dir/current/"
+    printf 'DATA_DIR=%s\n' "$data_dir" >"$install_dir/.env"
+    # rm empties a mount point, then fails to remove the directory itself.
+    cat >"$shim_dir/rm" <<SHIM
+#!/bin/sh
+for last; do :; done
+[ "\$last" = "$data_dir" ] || exec $(command -v rm) "\$@"
+[ -e "$TMP_ROOT/rm-keeps-files" ] || find "$data_dir" -mindepth 1 -delete
+exit 1
+SHIM
+    chmod +x "$shim_dir/rm"
+
+    # Files that are left behind still stop the uninstall.
+    touch "$TMP_ROOT/rm-keeps-files"
+    if run_installer_with_shim "$shim_dir" "$shim_log" 1 uninstall --path "$install_dir" --yes >"$run_log" 2>&1; then
+        fail "uninstall ignored data it could not remove"
+    fi
+    assert_dir "$install_dir"
+    rm "$TMP_ROOT/rm-keeps-files"
+
+    run_installer_with_shim "$shim_dir" "$shim_log" 1 uninstall --path "$install_dir" --yes >"$run_log" 2>&1 || {
+        cat "$run_log" >&2
+        fail "uninstall failed on a data directory that is a mount point"
+    }
+    grep -q 'probably a mount point' "$run_log" || fail "mount point warning missing"
+    [ ! -e "$install_dir" ] || fail "uninstall left the installation root behind"
+}
+
 test_uninstall_rejects_unsafe_data_dir() {
     local install_dir="$TMP_ROOT/install-uninstall-unsafe" run_log="$TMP_ROOT/uninstall-unsafe.log" rc
 
@@ -967,6 +1021,7 @@ test_legacy_env_migration
 test_prebuilt_pulls_instead_of_building
 test_health_check_uses_versioned_api_endpoint
 test_enable_xdp_install
+test_staged_xdp_warns_on_unsupported_docker
 test_enable_xdp_update_keeps_settings
 test_enable_xdp_rejects_unsupported_hosts
 test_missing_prebuilt_falls_back_to_build
@@ -977,6 +1032,7 @@ test_compose_uninstall_removes_installation
 test_uninstall_confirmation_prompt
 test_swarm_uninstall_removes_stack_and_volumes
 test_uninstall_removes_external_data_dir
+test_uninstall_finishes_when_data_dir_is_a_mount_point
 test_uninstall_rejects_unsafe_data_dir
 test_uninstall_rejects_symlinked_data_dir
 test_uninstall_rejects_symlinked_data_parent
