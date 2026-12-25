@@ -387,6 +387,8 @@ pub struct XdpCfg {
     pub cidr_lists: Vec<String>,
     /// JA4T-kind list names pushed as fingerprint denies.
     pub ja4t_lists: Vec<String>,
+    /// Networks that are never dropped, next to the sidecar's own allowlist.
+    pub allow_cidrs: Vec<String>,
     /// Entry budget for list-derived entries, so a huge feed can never
     /// starve the ban maps (excess is dropped and counted).
     pub max_list_entries: usize,
@@ -407,6 +409,7 @@ impl Default for XdpCfg {
             mirror_rate_bans: true,
             cidr_lists: Vec::new(),
             ja4t_lists: Vec::new(),
+            allow_cidrs: Vec::new(),
             max_list_entries: 50_000,
             reconcile_secs: 30,
         }
