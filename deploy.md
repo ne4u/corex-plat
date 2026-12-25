@@ -2,14 +2,22 @@
 
 `deploy.py` deploys the project to a remote Linux Docker host, Docker Swarm cluster, or Kubernetes cluster using `rsync`, `docker compose`, `docker stack`, and `helm`. It uses **selective rebuilds** — only rebuilding and redeploying services whose files changed since the last deploy.
 
-For installing or updating directly on a Linux Docker host, use the on-host
+For installing or updating directly on a Linux host, use the on-host
 `install.sh` installer described below. Use `deploy.py` when deploying from a
 workstation to a remote machine or when deploying to Kubernetes.
 
 ## On-host install/update script
 
-`install.sh` is an idempotent Bash installer/updater for Docker Compose and
-Docker Swarm. It tracks the `main` branch by default, resolves that branch to
+`install.sh` is an idempotent Bash installer/updater for these targets:
+
+| `--target` | What it uses |
+|------------|--------------|
+| `compose` (default) | Docker with the Compose plugin |
+| `swarm` | Docker Swarm |
+| [`podman`](#podman-behavior) | Podman as root, with the same Compose files |
+| [`bare`](#bare-host-behavior) | No container engine: systemd or OpenRC services |
+
+It tracks the `main` branch by default, resolves that branch to
 an immutable commit, downloads the source archive for that commit, pulls the
 prebuilt multi-arch container images that CI published for that exact commit
 (or builds them locally when no prebuilt image exists), and starts the
@@ -114,8 +122,8 @@ A folder on NFS works if:
   users" on a NAS) and writes synchronously (`sync`);
 - new folders stay readable for other users, so the folder has no inherited ACL
   that removes this;
-- the share is mounted before Docker starts, or coreX comes up with an empty
-  database on the local disk;
+- the share is mounted before Docker, Podman or the coreX services start, or coreX
+  comes up with an empty database on the local disk;
 - only one coreX installation uses the folder.
 
 The installer checks root access and folder permissions before it changes
@@ -124,7 +132,7 @@ anything. A fresh install stops if they do not work; an update only warns.
 ### XDP host defense
 
 `--enable-xdp` turns on the optional [XDP sidecar](xdp-guard/README.md), on a new
-or an existing Compose installation:
+or an existing installation (not with Swarm):
 
 ```bash
 sudo ./corex-install.sh install --target compose --enable-xdp
@@ -137,14 +145,16 @@ settings are saved in `.env`, so later updates keep XDP on without the flag. The
 open **System → Host Defense** to tick **Enable XDP host defense** and, once the
 counters look right, to switch from monitor to enforce.
 
-`uninstall` does not detach the program from the network card. Follow
-[Remove](xdp-guard/README.md#remove) first, or reboot the host afterwards.
+With Docker and Podman, `uninstall` does not detach the program from the network
+card. Follow [Remove](xdp-guard/README.md#remove) first, or reboot the host
+afterwards. With `--target bare`, `uninstall` detaches it.
 
 ### Missing operating-system prerequisites
 
 Before downloading or deploying, the installer checks for required commands
-such as `curl`, `tar`, `sed`, `awk`, `gzip` when backups are needed, `docker`,
-and the Docker Compose plugin for Compose targets. If anything is missing, it
+such as `curl`, `tar`, `sed`, `awk`, `gzip` when backups are needed, and what the
+target needs: `docker` and its Compose plugin, `podman` and Docker Compose, or
+`python3`. If anything is missing, it
 detects the operating system from `/etc/os-release` (or macOS) and prints the
 package-manager command to install the missing prerequisites, for example:
 
@@ -189,6 +199,101 @@ own registry.
 
 When `HA_ENABLED=true` in `.env`, the installer automatically uses both
 `docker-compose.yml` and `docker-compose.ha.yml`.
+
+### Podman behavior
+
+```bash
+sudo ./corex-install.sh install --target podman
+```
+
+This target needs:
+
+- Podman 4 or newer, running as root. Rootless Podman lacks the ports below 1024
+  and the network capabilities.
+- systemd. Podman runs its health checks with systemd timers.
+- Docker Compose 2 or newer, as `docker-compose` or as a Docker CLI plugin. Docker
+  itself is not needed. `podman-compose` does not support all of our files. If your
+  distribution has no package for it, install `docker-compose-plugin` from Docker's
+  repository, or put the
+  [released program](https://github.com/docker/compose/releases) at
+  `/usr/local/bin/docker-compose`.
+
+The steps are the same as for Docker Compose, with `docker-compose.podman.yml`
+added. Images that CI has not published are built with `podman build`. The
+installer also:
+
+- turns on `podman.socket`. Compose uses it, and so does the API, to reload Angie
+  and to restart services.
+- installs `corex-podman.service`, which starts the containers when the host boots
+  and stops them when it shuts down.
+
+To run Compose by hand, for example to see the logs:
+
+```bash
+cd /opt/corex_manager/current
+sudo env DOCKER_HOST=unix:///run/podman/podman.sock \
+  docker-compose -f docker-compose.yml -f docker-compose.podman.yml logs -f api
+```
+
+`HA_ENABLED=true` is not supported.
+
+### Bare host behavior
+
+```bash
+sudo ./corex-install.sh install --target bare
+```
+
+This target runs coreX without a container engine. The installer downloads the
+images that CI published, unpacks each into its own directory below
+`/opt/corex_manager/images`, and installs a service for each: `corex-api`,
+`corex-angie`, `corex-postgres`, and so on. Each service has its own file system
+and sees only its own processes, but shares the network with the host.
+
+It needs root, Python 3.6 or newer, and systemd or OpenRC. It was tested on:
+
+| System | Versions |
+|--------|----------|
+| Ubuntu | 24.04, 26.04 |
+| Debian | 12, 13 |
+| Fedora | 45 |
+| Oracle Linux | 9, 10 |
+| openSUSE | Leap 16.0, Tumbleweed |
+| Alpine (OpenRC) | 3.25 |
+
+Other systems get a warning, not an error.
+
+Know before you install:
+
+- It cannot build images, so it needs a commit from `main` for which CI has
+  published them.
+- The ports of all services must be free on the host. The installer checks this
+  before it changes anything. Reachable from the network, as with Compose, are 80,
+  443, 3000, 3001, 3443, 8000 and 8089. PostgreSQL, Valkey and the other internal
+  services listen on loopback only.
+- Your listeners cannot use the ports of coreX. The UI refuses them.
+- The services are less isolated than containers. See
+  [SECURITY.md](SECURITY.md#bare-host-installations).
+- `HA_ENABLED=true` is not supported.
+
+Manage the services with `corex-host`, or with `systemctl` and `rc-service`:
+
+```bash
+sudo /opt/corex_manager/corex-host status
+sudo /opt/corex_manager/corex-host logs -f api
+sudo /opt/corex_manager/corex-host restart angie
+sudo /opt/corex_manager/corex-host exec postgres -- psql -U haproxy haproxy_manager
+```
+
+After a change in `.env`, run `sudo /opt/corex_manager/corex-host up`. It restarts
+only the services that the change affects. Logs are in `/var/log/corex`.
+
+Settings for this target only:
+
+| Setting | Where | Meaning |
+|---------|-------|---------|
+| `ANGIE_EXTRA_CAPS` | `.env` | More capabilities for Angie, for example `NET_ADMIN,PERFMON,BPF` for QUIC connection steering. `NET_ADMIN` covers the network of the whole host. |
+| `COREX_REGISTRY_USER`, `COREX_REGISTRY_PASSWORD` | environment of the installer | Login for a private `COREX_IMAGE_REGISTRY` |
+| `COREX_DOCKERHUB_MIRROR` | environment of the installer | Registry host to use in place of Docker Hub |
 
 ### Docker Swarm behavior
 
@@ -246,8 +351,8 @@ well if you need to return to an earlier version.
 
 ### Uninstalling
 
-`uninstall` is destructive and irreversible. It removes the Docker deployment,
-named volumes, `.env`, generated secrets, backups, certificates, persistent
+`uninstall` is destructive and irreversible. It removes the deployment, its
+services or containers, named volumes, `.env`, generated secrets, backups, certificates, persistent
 data, release trees, installer state, and the installation root. Take a backup
 first if any database content, certificates, or configuration must be preserved:
 
@@ -263,28 +368,30 @@ sudo ./corex-install.sh uninstall --yes
 ```
 
 When a custom `--path` was used for installation, pass the same `--path` to
-uninstall. The command uses the saved Compose/Swarm target and Swarm stack name
-when available. It runs entirely from local state and release files; it does
-not resolve a Git ref, download a source archive, or probe prebuilt image
-manifests. If no installation is detected at the selected path, it exits as a
-no-op and never deletes an unrecognized directory.
+uninstall. The command uses the saved target and Swarm stack name when
+available. It runs entirely from local state and release files; it does not
+resolve a Git ref, download a source archive, or probe prebuilt image manifests.
+If no installation is detected at the selected path, it exits as a no-op and
+never deletes an unrecognized directory.
 
 For Compose installations, uninstall runs `docker compose down -v --remove-orphans`
 using the active release (including `docker-compose.ha.yml`
 when HA is enabled). This removes Compose containers, networks, and named
 volumes. For Swarm installations, it runs `docker stack rm`, waits for
 stack-labeled resources to disappear, and removes local Docker volumes labeled
-with the stack namespace.
+with the stack namespace. For Podman, uninstall also removes
+`corex-podman.service`; `podman.socket` stays on. For a bare host, it stops and
+removes the services, their logs, and the unpacked images.
 
-After Docker cleanup succeeds, uninstall deletes the configured `DATA_DIR` when
+After this cleanup succeeds, uninstall deletes the configured `DATA_DIR` when
 it is outside the installation root, then deletes the installation root itself.
 The configured paths are shown before confirmation. Safety checks reject empty,
 root, newline-containing, and well-known system paths. Symlinked installation
-roots and data directories are refused rather than partially removed. Docker
-cleanup or volume removal failures abort the uninstall before host files are
+roots and data directories are refused rather than partially removed. Service,
+container or volume removal failures abort the uninstall before host files are
 deleted.
 
-Docker images and operating-system packages are not removed. Images may be
+Docker and Podman images and operating-system packages are not removed. Images may be
 shared with other containers or installations, and OS packages are host-level
 dependencies. Remove them manually if desired.
 
@@ -298,16 +405,16 @@ scheduled there.
 
 | Option | Description | Default |
 |--------|-------------|---------|
-| `--target compose\|swarm` | Deployment target | `compose` for new installs; saved target for updates |
+| `--target compose\|swarm\|podman\|bare` | Deployment target. An installation cannot change to or from `podman` or `bare` | `compose` for new installs; saved target for updates |
 | `--path DIR` | Installation root | `/opt/corex_manager` |
 | `--data-dir DIR` | Persistent data directory (absolute path); fresh installs only | `<install-root>/data` |
-| `--enable-xdp` | Turn on the XDP sidecar (Compose only; Linux 5.10+ with bpffs) | disabled |
+| `--enable-xdp` | Turn on the XDP sidecar (not with Swarm; Linux 5.10+ with bpffs) | disabled |
 | `--ref REF` | Branch, tag, or commit to install | `main` |
 | `--stack-name NAME` | Swarm stack name | `corex` |
 | `--registry REGISTRY` | Registry prefix for Swarm images; forces build + push to your registry | prebuilt GHCR images |
 | `--image-tag TAG` | Override the image tag | 12-char short commit SHA |
 | `--keep-releases N` | Prior release trees to retain | `5` |
-| `--build-local` | Always build images locally, even when prebuilt images exist | disabled |
+| `--build-local` | Always build images locally, even when prebuilt images exist (not with `bare`) | disabled |
 | `--skip-build` | Redeploy staged source without rebuilding | disabled |
 | `--no-cache` | Disable Docker build cache | disabled |
 | `--skip-backup` | Skip pre-update backup | disabled |

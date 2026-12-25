@@ -57,7 +57,7 @@ jobs:
           pip install -r mcp-server/requirements.txt
 
       - name: Compile Python sources
-        run: python -m compileall -q backend/app mcp-server shared
+        run: python -m compileall -q backend/app mcp-server shared bare-host
 
       - name: Run backend tests
         run: pytest backend/tests/
@@ -283,6 +283,11 @@ jobs:
 
       - name: Validate Docker Compose HA configuration
         run: docker compose -f docker-compose.yml -f docker-compose.ha.yml config --quiet
+
+      - name: Validate Docker Compose configuration for Podman
+        run: |
+          docker compose -f docker-compose.yml -f docker-compose.podman.yml config --quiet
+          docker compose -f docker-compose.yml -f docker-compose.podman.yml --profile xdp config --quiet
 
       - name: Validate Docker Compose XDP profile
         run: |

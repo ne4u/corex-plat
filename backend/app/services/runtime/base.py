@@ -130,7 +130,7 @@ class RuntimeBackend(ABC):
         """Return a dict describing the runtime for health endpoints.
 
         Expected keys: ``available`` (bool), ``error`` (str or None),
-        ``type`` (str: "docker" / "kubernetes" / "none").
+        ``type`` (str: "docker" / "kubernetes" / "host" / "none").
         """
 
     def describe_vector(self) -> dict:

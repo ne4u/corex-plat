@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import logging
 import os
 import re
@@ -789,7 +790,7 @@ def _source_blocks(sources: dict[str, bool]) -> str:
             "# syslog is UDP-only, so Vector must listen on UDP to receive lines.\n"
             "[sources.corex_syslog]\n"
             'type = "syslog"\n'
-            'address = "0.0.0.0:601"\n'
+            f"address = {json.dumps(settings.VECTOR_SYSLOG_LISTEN)}\n"
             'mode = "udp"\n'
         )
     if sources.get("waf"):

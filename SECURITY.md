@@ -52,5 +52,25 @@ a deployment to untrusted networks, make sure you:
   PostgreSQL (`5432`) is also on `127.0.0.1` only (`POSTGRES_BIND`), and Swarm
   does not publish it.
 - **Use TLS** for the management UI/API in production.
+- **Protect the control socket.** With Docker and Podman, the API container has the
+  engine's socket, which is as powerful as root on the host.
 - **Keep `.env` out of version control** (it is gitignored) and restrict its
   file permissions on the host.
+
+## Bare host installations
+
+`install.sh --target bare` runs the services without a container engine. Compared
+with Docker or Podman:
+
+- **The network is the host's.** There is no internal network. PostgreSQL, Valkey,
+  the MCP server, the policy agent's debug port, and Angie's status page listen on
+  loopback, where every local user and program can connect. The installer sets
+  passwords for PostgreSQL and Valkey; keep them set. Don't use this target on a
+  host with users you don't trust.
+- **There is no seccomp filter and no user namespace.** Each service has its own
+  mount, PID and IPC namespace and only the capabilities it needs, but root in a
+  service is root on the host.
+- **The API cannot control the host.** It has no engine socket. It talks to
+  `corex-hostd`, which only runs commands in the Angie and Vector services, reloads
+  Angie and the policy agent, reads Angie's log, and restarts coreX services.
+- **The host firewall is yours.** The installer does not change it.

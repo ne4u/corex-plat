@@ -1,0 +1,32 @@
+# Podman override, used by `install.sh --target podman`:
+#
+#   DOCKER_HOST=unix:///run/podman/podman.sock \
+#     docker-compose -f docker-compose.yml -f docker-compose.podman.yml up -d
+#
+# - The API gets Podman's socket in the place of Docker's. Podman answers the
+#   same requests there.
+# - On hosts with SELinux, Podman keeps containers from files that are not
+#   labelled for them. Several containers share the data directory, and a new
+#   label on the socket would lock out others. So label separation is off here.
+# - Podman before version 6 does not see that docker-compose.yml empties the
+#   entrypoint of Vector. `env` just runs the command.
+
+x-podman: &podman
+  security_opt:
+    - label=disable
+
+services:
+  api:
+    <<: *podman
+    volumes:
+      - /run/podman/podman.sock:/var/run/docker.sock
+  angie: *podman
+  policy-agent: *podman
+  xdp-guard: *podman
+  vector:
+    <<: *podman
+    entrypoint: ["env"]
+  postgres: *podman
+  valkey: *podman
+  mcp-gateway-rs: *podman
+  mcp-server: *podman

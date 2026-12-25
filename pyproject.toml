@@ -5,6 +5,10 @@ line-length = 120
 [tool.ruff.lint]
 select = ["I", "F401", "UP"]
 
+[tool.ruff.lint.per-file-ignores]
+# Runs with the Python of the host, from 3.6 on.
+"bare-host/*" = ["UP"]
+
 [tool.pytest.ini_options]
 filterwarnings = []
 asyncio_default_fixture_loop_scope = "fixture-scope"
