@@ -46,8 +46,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use arc_swap::ArcSwap;
 use corex_xdp::{
-    ban_addr, ja4t, Config, Ja4tKey, MapSource, NetSet, XdpMaps, MAP_CONFIG, REASON_FEED,
-    STAT_NAMES,
+    ban_addr, ja4t, Config, Ja4tKey, MapSource, NetSet, XdpMaps, MAP_BAN_V4, MAP_CONFIG,
+    REASON_FEED, STAT_NAMES,
 };
 use dashmap::DashMap;
 use ipnet::IpNet;
@@ -405,15 +405,39 @@ impl XdpMirror {
         self.seen.retain(|_, d| *d > now);
     }
 
+    /// Whether the maps can be opened right now, for the status while the
+    /// feature is off: the writer does not look at them then, but the operator
+    /// has to know before turning it on. Opens them, because a missing
+    /// capability only shows there. Changes nothing.
+    fn probe_maps(&self) -> (bool, Option<String>) {
+        let Some(mut src) = (self.factory)() else {
+            return (false, None);
+        };
+        for name in [MAP_CONFIG, MAP_BAN_V4] {
+            if let Err(e) = src.open(name) {
+                // No maps is the normal state of a host without the sidecar.
+                let error = (e.kind() != std::io::ErrorKind::NotFound)
+                    .then(|| format!("cannot open the xdp-guard map {name}: {e}"));
+                return (false, error);
+            }
+        }
+        (true, None)
+    }
+
     /// Status document for `/debug/xdp`.
     pub fn status_json(&self) -> Value {
         let cfg = self.cfg.load_full();
-        let snap = self
+        let mut snap = self
             .shared
             .snap
             .lock()
             .map(|s| s.clone())
             .unwrap_or_default();
+        if !cfg.enabled {
+            let (available, error) = self.probe_maps();
+            snap.available = available;
+            snap.last_error = error.or(snap.last_error);
+        }
         let c = &self.shared.counters;
         let sidecar = self
             .status_file
@@ -1442,6 +1466,63 @@ mod tests {
         let age = mirror.status_json()["sidecar_age_secs"].as_u64().unwrap();
         assert!((90..95).contains(&age), "{age}");
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn maps_are_probed_while_the_feature_is_off() {
+        let mem = MemSource::new();
+        mem.set_missing(true);
+        let (_bans, mirror) = agent(&mem, 1);
+        mirror.apply(Applied::default());
+        // A host without the sidecar: not available, and not an error either.
+        let st = mirror.status_json();
+        assert_eq!(st["available"], false);
+        assert!(st["last_error"].is_null(), "{st}");
+        // The sidecar came up later. Seen without a reload, and left alone.
+        mem.set_missing(false);
+        let before = mem.dump(MAP_CONFIG);
+        let st = mirror.status_json();
+        assert_eq!(
+            (&st["available"], &st["active"]),
+            (&json!(true), &json!(false))
+        );
+        assert_eq!(mem.dump(MAP_CONFIG), before);
+        // Turned on and off again, the answer still follows the maps.
+        mirror.apply(Applied {
+            cfg: cfg_on(),
+            ..Applied::default()
+        });
+        wait_for(|| mirror.status_json()["active"] == true);
+        mirror.apply(Applied::default());
+        wait_for(|| mirror.status_json()["active"] == false);
+        assert_eq!(mirror.status_json()["available"], true);
+        mem.set_missing(true);
+        assert_eq!(mirror.status_json()["available"], false);
+    }
+
+    #[test]
+    fn a_missing_capability_shows_while_the_feature_is_off() {
+        /// Pins that exist but may not be opened.
+        struct Denied;
+        impl MapSource for Denied {
+            fn open(&mut self, _: &str) -> std::io::Result<Box<dyn corex_xdp::RawMap>> {
+                Err(std::io::ErrorKind::PermissionDenied.into())
+            }
+            fn identity(&mut self, _: &str) -> Option<u64> {
+                Some(1)
+            }
+            fn now_ns(&self) -> u64 {
+                0
+            }
+        }
+        let bans = Arc::new(BanTables::default());
+        let mirror = XdpMirror::with_source(&bans, || Box::new(Denied));
+        let st = mirror.status_json();
+        assert_eq!(st["available"], false);
+        assert!(
+            st["last_error"].as_str().unwrap().contains("cannot open"),
+            "{st}"
+        );
     }
 
     #[test]
