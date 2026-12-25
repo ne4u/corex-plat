@@ -172,6 +172,67 @@ test_data_dir_fresh_install() {
     [ ! -e "$install_dir/data" ] || fail "update created the default data directory"
 }
 
+test_data_dir_must_work_for_containers() {
+    local install_dir="$TMP_ROOT/install-nas" share="$TMP_ROOT/nas-share" bin \
+        log_file="$TMP_ROOT/nas.log" kind message
+    mkdir -p "$share"
+    for kind in acl readonly squash; do
+        bin="$TMP_ROOT/nas-bin-$kind"
+        mkdir -p "$bin"
+        # The check needs root; these stand-ins act like shares that break it.
+        printf '%s\n' '#!/bin/sh' 'echo 0' >"$bin/id"
+        printf '%s\n' '#!/bin/sh' 'exit 1' >"$bin/chown"
+        case "$kind" in
+            acl)
+                message='new folders are closed to other users (drwxr-x---'
+                # shellcheck disable=SC2016
+                printf '%s\n' '#!/bin/sh' "$(command -v mkdir)"' "$@" || exit 1' 'for last; do :; done' \
+                    'chmod o-rwx "$last"' >"$bin/mkdir"
+                ;;
+            readonly)
+                message='root cannot create folders there'
+                printf '%s\n' '#!/bin/sh' 'exit 1' >"$bin/mkdir"
+                ;;
+            squash) message='file owners cannot be changed' ;;
+        esac
+        chmod +x "$bin"/*
+        if PATH="$bin:$PATH" run_installer install --path "$install_dir" --data-dir "$share/new/data" --no-deploy \
+            >"$log_file" 2>&1; then
+            fail "installer accepted a data directory with the problem: $kind"
+        fi
+        grep -Fq "containers cannot use $share for data: $message" "$log_file" || {
+            cat "$log_file" >&2
+            fail "wrong message for a data directory with the problem: $kind"
+        }
+        [ ! -e "$install_dir" ] || fail "rejected data directory left an installation behind ($kind)"
+        [ -z "$(ls -A "$share")" ] || fail "the data directory check left files behind ($kind)"
+    done
+
+    # An existing installation gets a warning and is updated.
+    PATH="$bin:$PATH" run_installer update --path "$TMP_ROOT/install-data-dir" --no-deploy >"$log_file" 2>&1 || {
+        cat "$log_file" >&2
+        fail "the data directory check blocked an update"
+    }
+    grep -q 'Warning: containers cannot use .* file owners cannot be changed' "$log_file" \
+        || fail "update did not warn about the data directory"
+}
+
+test_summary_shows_host_address() {
+    local shim_dir="$TMP_ROOT/shim-address" shim_log="$TMP_ROOT/shim-address.log" run_log="$TMP_ROOT/address.log"
+    make_docker_shim "$shim_dir"
+    printf '%s\n' '#!/bin/sh' 'echo "1.1.1.1 via 192.0.2.1 dev eth0 src 192.0.2.20 uid 0"' >"$shim_dir/ip"
+    chmod +x "$shim_dir/ip"
+    : >"$shim_log"
+    run_installer_with_shim "$shim_dir" "$shim_log" 1 install --path "$TMP_ROOT/install-address" --skip-health-check \
+        >"$run_log" 2>&1 || { cat "$run_log" >&2; fail "install for the summary failed"; }
+    grep -q 'Web UI: *https://192.0.2.20:3443 ' "$run_log" || fail "summary does not show the host address"
+
+    printf '%s\n' '#!/bin/sh' 'exit 2' >"$shim_dir/ip"
+    run_installer_with_shim "$shim_dir" "$shim_log" 1 update --path "$TMP_ROOT/install-address" --skip-backup \
+        --skip-health-check >"$run_log" 2>&1 || { cat "$run_log" >&2; fail "update without a default route failed"; }
+    grep -q 'Web UI: *https://localhost:3443 ' "$run_log" || fail "summary has no fallback address"
+}
+
 test_data_dir_ignores_exported_data_dir() {
     local install_dir="$TMP_ROOT/install-data-dir-env" data_dir="$TMP_ROOT/data-dir-env" \
         shim_dir="$TMP_ROOT/data-dir-shim" log_file="$TMP_ROOT/data-dir-env.log" seen="$TMP_ROOT/data-dir-env.seen"
@@ -1108,6 +1169,8 @@ make_archive
 test_postgres_image_matches_compose_files
 test_fresh_install
 test_data_dir_fresh_install
+test_data_dir_must_work_for_containers
+test_summary_shows_host_address
 test_data_dir_ignores_exported_data_dir
 test_data_dir_rejected_on_existing_install
 test_data_dir_rejects_unusable_paths

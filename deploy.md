@@ -107,6 +107,20 @@ saved as `DATA_DIR` in `.env`, so later updates use it without the flag. On an
 existing installation `--data-dir` is an error and nothing is changed. If a
 first install fails after `.env` was created, rerun it without the flag.
 
+A local disk is the safest place for the data, because it holds a live database.
+A folder on NFS works if:
+
+- the export lets root on this host act as root (`no_root_squash`, or "Squash no
+  users" on a NAS) and writes synchronously (`sync`);
+- new folders stay readable for other users, so the folder has no inherited ACL
+  that removes this;
+- the share is mounted before Docker starts, or coreX comes up with an empty
+  database on the local disk;
+- only one coreX installation uses the folder.
+
+The installer checks root access and folder permissions before it changes
+anything. A fresh install stops if they do not work; an update only warns.
+
 ### XDP host defense
 
 `--enable-xdp` turns on the optional [XDP sidecar](xdp-guard/README.md), on a new
