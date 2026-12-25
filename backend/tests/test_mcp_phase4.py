@@ -773,7 +773,9 @@ def test_mcp_metrics_continuous_time_axis_sparse_events(db):
     from app.models.mcp import McpEvent
     from app.services import mcp_metrics
 
-    now = datetime.now(UTC).replace(tzinfo=None)
+    # A fixed time in the middle of a bucket: just after a 5-minute mark, the
+    # events would fall into the bucket before.
+    now = datetime(2026, 1, 15, 12, 2, 30)
     # Only 2 events, both in the same 5-minute bucket near "now"
     db.add(
         McpEvent(
