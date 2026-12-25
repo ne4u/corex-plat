@@ -18,6 +18,11 @@ STATE_FILENAME=".corex-install-state"
 COMMAND=""
 TARGET=""
 INSTALL_DIR="${COREX_INSTALL_DIR:-$DEFAULT_INSTALL_DIR}"
+DATA_DIR_OPTION=""
+DATA_DIR_OPTION_SET=0
+ENABLE_XDP=0
+# Overridden by scripts/test-install.sh only.
+PROC_MOUNTS="${COREX_PROC_MOUNTS:-/proc/mounts}"
 REF="${COREX_REF:-main}"
 STACK_NAME="corex"
 STACK_NAME_SET=0
@@ -67,6 +72,10 @@ Commands:
 Options:
   --target compose|swarm   Deployment target (default: compose; updates reuse state)
   --path DIR               Installation root (default: /opt/corex_manager)
+  --data-dir DIR           Persistent data directory, absolute path; fresh installs
+                           only (default: <installation root>/data)
+  --enable-xdp             Turn on the XDP host defense sidecar (Compose only; Linux
+                           5.10+ with bpffs); saved in .env for later updates
   --ref REF                Git branch, tag, or commit (default: main)
   --stack-name NAME        Docker Swarm stack name (default: corex)
   --registry REGISTRY      Push Swarm images to your own registry (forces local build)
@@ -97,6 +106,7 @@ Image builds:
 
 Examples:
   sudo ./corex-install.sh install --target compose
+  sudo ./corex-install.sh install --data-dir /srv/corex-data
   sudo ./corex-install.sh install --target swarm --registry registry.example.com
   sudo ./corex-install.sh update
   sudo ./corex-install.sh upgrade --no-cache
@@ -454,7 +464,7 @@ resolve_commit() {
 }
 
 prepare_install_root() {
-    mkdir -p "$INSTALL_DIR" "$INSTALL_DIR/data" "$INSTALL_DIR/backups" "$INSTALL_DIR/releases" \
+    mkdir -p "$INSTALL_DIR" "$INSTALL_DIR/backups" "$INSTALL_DIR/releases" \
         || die "unable to create installation directories under $INSTALL_DIR"
 }
 
@@ -537,6 +547,10 @@ create_or_update_env() {
             set_env "$key" "$value" "$env_file"
         done
 
+        if [ "$DATA_DIR_OPTION_SET" -eq 1 ]; then
+            set_env DATA_DIR "$DATA_DIR_OPTION" "$env_file"
+        fi
+
         # PostgreSQL has explicit operational defaults; make them visible in the
         # generated env rather than relying on compose-file fallbacks.
         if [ -z "$(env_get POSTGRES_DB "$env_file")" ]; then
@@ -587,8 +601,32 @@ create_or_update_env() {
         done
     fi
 
+    [ "$ENABLE_XDP" -eq 0 ] || enable_xdp_env "$env_file"
     normalize_data_dir
     warn_insecure_defaults
+}
+
+# True when a COMPOSE_PROFILES value turns on the xdp profile.
+profiles_include_xdp() {
+    case ",$(printf '%s' "$1" | tr -d '[:space:]')," in
+        *,xdp,*|*,\*,*) return 0 ;;
+    esac
+    return 1
+}
+
+# The three settings only work together: see xdp-guard/README.md.
+enable_xdp_env() {
+    local env_file="$1" profiles
+    profiles=$(env_get COMPOSE_PROFILES "$env_file")
+    if ! profiles_include_xdp "$profiles"; then
+        set_env COMPOSE_PROFILES "${profiles:+$profiles,}xdp" "$env_file"
+    fi
+    # Keep a working directory from an older setup.
+    case "$(env_get XDP_BPFFS_HOST_DIR "$env_file")" in
+        /sys/fs/bpf|/sys/fs/bpf/*) ;;
+        *) set_env XDP_BPFFS_HOST_DIR /sys/fs/bpf/corex-xdp "$env_file" ;;
+    esac
+    set_env POLICY_AGENT_XDP_CAP BPF "$env_file"
 }
 
 resolve_data_dir_path() {
@@ -716,7 +754,13 @@ compose_env() {
 # GHCR packages allow anonymous manifest inspection without docker login.
 prebuilt_images_available() {
     local name
-    for name in "${PREBUILT_IMAGE_NAMES[@]}"; do
+    local -a names=("${PREBUILT_IMAGE_NAMES[@]}")
+    if [ "$TARGET" = "compose" ]; then
+        if [ "$ENABLE_XDP" -eq 1 ] || profiles_include_xdp "$(env_get COMPOSE_PROFILES "$INSTALL_DIR/.env")"; then
+            names+=(corex-plat-xdp-guard)
+        fi
+    fi
+    for name in "${names[@]}"; do
         docker manifest inspect "$IMAGE_REGISTRY/$name:$IMAGE_TAG" >/dev/null 2>&1 || return 1
     done
     return 0
@@ -981,17 +1025,21 @@ path_is_within() {
     return 1
 }
 
+is_system_path() {
+    case "$1" in
+        ""|/|/bin|/boot|/dev|/etc|/home|/lib|/lib64|/media|/mnt|/opt|/proc|/root|/run|/sbin|/srv|/sys|/tmp|/usr|/var|/Applications|/Library|/System|/Users|/private)
+            return 0
+            ;;
+    esac
+    return 1
+}
+
 assert_safe_removal_path() {
     local path="$1" label="$2"
     case "$path" in
-        ""|"/") die "refusing to remove unsafe $label path: '$path'" ;;
         *$'\n'*) die "refusing to remove $label path containing a newline" ;;
     esac
-    case "$path" in
-        /bin|/boot|/dev|/etc|/home|/lib|/lib64|/media|/mnt|/opt|/proc|/root|/run|/sbin|/srv|/sys|/tmp|/usr|/var|/Applications|/Library|/System|/Users|/private)
-            die "refusing to remove unsafe $label path: $path"
-            ;;
-    esac
+    ! is_system_path "$path" || die "refusing to remove unsafe $label path: '$path'"
 }
 
 find_uninstall_compose_project_dir() {
@@ -1270,6 +1318,12 @@ parse_args() {
                 INSTALL_DIR="$2"
                 shift
                 ;;
+            --data-dir)
+                need_arg "$@"
+                DATA_DIR_OPTION="$2"
+                DATA_DIR_OPTION_SET=1
+                shift
+                ;;
             --ref)
                 need_arg "$@"
                 REF="$2"
@@ -1296,6 +1350,7 @@ parse_args() {
                 KEEP_RELEASES="$2"
                 shift
                 ;;
+            --enable-xdp) ENABLE_XDP=1 ;;
             --skip-build) SKIP_BUILD=1 ;;
             --build-local) BUILD_LOCAL=1 ;;
             --no-cache) NO_CACHE=1 ;;
@@ -1326,6 +1381,109 @@ normalize_install_dir() {
     done
     case "$INSTALL_DIR" in
         *$'\n'*) die "install path may not contain newlines" ;;
+    esac
+}
+
+# --data-dir only chooses where a new installation keeps its data. Everything is
+# checked here, before the installer writes anything.
+validate_data_dir_option() {
+    [ "$DATA_DIR_OPTION_SET" -eq 1 ] || return 0
+
+    local install_root reserved entries configured
+    if installer_installation_present; then
+        configured=$(env_get DATA_DIR "$INSTALL_DIR/.env")
+        die "--data-dir can only be used for a fresh install, but coreX is already installed at $INSTALL_DIR${configured:+ (DATA_DIR=$configured)}; rerun without --data-dir"
+    fi
+    [ "$COMMAND" = "install" ] || die "--data-dir can only be used for a fresh install, not with $COMMAND"
+
+    case "$DATA_DIR_OPTION" in
+        /*) ;;
+        *) die "--data-dir must be an absolute path: '$DATA_DIR_OPTION'" ;;
+    esac
+    # A colon would split the Compose volume entries; the other characters
+    # do not survive the round trip through .env.
+    case "$DATA_DIR_OPTION" in
+        *[!A-Za-z0-9_./@%+=,\ -]*)
+            die "--data-dir may only contain letters, digits, spaces, and _ . / @ % + = , -"
+            ;;
+    esac
+
+    DATA_DIR_OPTION=$(canonicalize_absolute_path "$DATA_DIR_OPTION")
+    install_root=$(canonicalize_absolute_path "$INSTALL_DIR")
+
+    # uninstall deletes the data directory, so refuse here what it would refuse.
+    ! is_system_path "$DATA_DIR_OPTION" \
+        || die "--data-dir may not be a system directory: $DATA_DIR_OPTION; use a dedicated subdirectory"
+    [ ! -L "$DATA_DIR_OPTION" ] \
+        || die "--data-dir may not be a symlink: $DATA_DIR_OPTION; use its real path"
+    ! path_is_within "$install_root" "$DATA_DIR_OPTION" \
+        || die "--data-dir may not contain the installation root $install_root"
+    for reserved in releases current backups; do
+        ! path_is_within "$DATA_DIR_OPTION" "$install_root/$reserved" \
+            || die "--data-dir may not be inside $install_root/$reserved, which the installer manages"
+    done
+
+    if [ -e "$DATA_DIR_OPTION" ]; then
+        [ -d "$DATA_DIR_OPTION" ] || die "--data-dir is not a directory: $DATA_DIR_OPTION"
+        # A newly formatted disk has lost+found at its mount point.
+        entries=$(find "$DATA_DIR_OPTION" -mindepth 1 -maxdepth 1 ! -name lost+found) \
+            || die "unable to read --data-dir $DATA_DIR_OPTION"
+        [ -z "$entries" ] \
+            || die "--data-dir must be empty: $DATA_DIR_OPTION; a fresh install cannot adopt existing data, and uninstall would delete it"
+    fi
+
+    # Compose prefers an exported DATA_DIR over the one in .env.
+    unset DATA_DIR
+}
+
+bpffs_mounted() {
+    local mount_point fs_type _
+    [ -r "$PROC_MOUNTS" ] || return 1
+    while IFS=' ' read -r _ mount_point fs_type _; do
+        [ "$mount_point" = /sys/fs/bpf ] && [ "$fs_type" = bpf ] && return 0
+    done <"$PROC_MOUNTS"
+    return 1
+}
+
+# Checked before the installer writes anything: with the XDP settings in .env,
+# policy-agent cannot start on a host without bpffs.
+validate_xdp_option() {
+    [ "$ENABLE_XDP" -eq 1 ] || return 0
+
+    case "$COMMAND" in
+        install|update) ;;
+        *) die "--enable-xdp cannot be used with $COMMAND" ;;
+    esac
+    [ "${TARGET:-compose}" != "swarm" ] \
+        || die "--enable-xdp supports Docker Compose only; for Swarm see docker-swarm.xdp.yml"
+    [ "$(uname -s)" = "Linux" ] || die "--enable-xdp needs a Linux host"
+
+    local release major minor
+    release=$(uname -r)
+    major=${release%%.*}
+    minor=${release#*.}
+    minor=${minor%%[!0-9]*}
+    [[ "$major" =~ ^[0-9]+$ && "$minor" =~ ^[0-9]+$ ]] \
+        || die "--enable-xdp could not read the kernel version: $release"
+    if [ "$major" -lt 5 ] || { [ "$major" -eq 5 ] && [ "$minor" -lt 10 ]; }; then
+        die "--enable-xdp needs Linux kernel 5.10 or newer; this host runs $release"
+    fi
+    bpffs_mounted \
+        || die "--enable-xdp needs bpffs at /sys/fs/bpf; mount it with: mount -t bpf bpf /sys/fs/bpf"
+
+    # Compose prefers exported values over the ones in .env.
+    unset COMPOSE_PROFILES XDP_BPFFS_HOST_DIR POLICY_AGENT_XDP_CAP
+}
+
+# Containers must run on this host's kernel, with real root.
+validate_xdp_docker() {
+    [ "$ENABLE_XDP" -eq 1 ] || return 0
+    local engine
+    engine=$(docker info --format '{{.OperatingSystem}} {{.SecurityOptions}}') \
+        || die "unable to read the Docker engine details"
+    case "$engine" in
+        *"Docker Desktop"*) die "--enable-xdp does not work with Docker Desktop" ;;
+        *name=rootless*) die "--enable-xdp does not work with rootless Docker" ;;
     esac
 }
 
@@ -1364,6 +1522,9 @@ main() {
         fi
     fi
 
+    validate_data_dir_option
+    validate_xdp_option
+
     if [ "$COMMAND" = "status" ]; then
         show_status
         exit 0
@@ -1387,6 +1548,7 @@ main() {
         else
             swarm_check_prerequisites
         fi
+        validate_xdp_docker
     fi
 
     COMMIT=$(resolve_commit)
@@ -1467,6 +1629,7 @@ main() {
     log ""
     log "coreX Manager $COMMAND completed."
     log "  Install root: $INSTALL_DIR"
+    log "  Data:         $(env_get DATA_DIR "$INSTALL_DIR/.env")"
     log "  Commit:       $COMMIT"
     log "  Release:      $RELEASE_DIR"
     log "  Target:       $TARGET"
@@ -1476,6 +1639,9 @@ main() {
     fi
     if [ -f "$INSTALL_DIR/initial-admin-password" ]; then
         log "  Admin pass:   $INSTALL_DIR/initial-admin-password"
+    fi
+    if [ "$ENABLE_XDP" -eq 1 ]; then
+        log "  XDP:          sidecar enabled; finish the setup in System > Host Defense"
     fi
 }
 

@@ -26,6 +26,9 @@ xdp-guard    ──(loads, attaches, pins, owns the program lifecycle)
 
 ## Enable
 
+With the installer: `sudo ./corex-install.sh update --enable-xdp` (or `install` on
+a new host). It checks the requirements and writes these settings. By hand:
+
 ```bash
 # .env
 COMPOSE_PROFILES=xdp
