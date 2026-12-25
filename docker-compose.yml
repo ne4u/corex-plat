@@ -278,7 +278,8 @@ services:
     container_name: postgres
     image: postgres:19-alpine
     ports:
-      - "5432:5432"
+      # For tools on this host. POSTGRES_BIND=0.0.0.0 in .env lets other machines in.
+      - "${POSTGRES_BIND:-127.0.0.1}:5432:5432"
     environment:
       - POSTGRES_DB=${POSTGRES_DB:-haproxy_manager}
       - POSTGRES_USER=${POSTGRES_USER:-haproxy}

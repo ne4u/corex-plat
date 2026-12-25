@@ -10,6 +10,9 @@
 
 set -euo pipefail
 IFS=$'\n\t'
+# Containers read the release tree as other users, so it must stay readable; no
+# one else may write to it. Files with secrets are created with a stricter mode.
+umask 022
 
 REPO="ne4u/corex-plat"
 DEFAULT_INSTALL_DIR="/opt/corex_manager"
@@ -18,6 +21,11 @@ STATE_FILENAME=".corex-install-state"
 COMMAND=""
 TARGET=""
 INSTALL_DIR="${COREX_INSTALL_DIR:-$DEFAULT_INSTALL_DIR}"
+DATA_DIR_OPTION=""
+DATA_DIR_OPTION_SET=0
+ENABLE_XDP=0
+# Overridden by scripts/test-install.sh only.
+PROC_MOUNTS="${COREX_PROC_MOUNTS:-/proc/mounts}"
 REF="${COREX_REF:-main}"
 STACK_NAME="corex"
 STACK_NAME_SET=0
@@ -67,6 +75,10 @@ Commands:
 Options:
   --target compose|swarm   Deployment target (default: compose; updates reuse state)
   --path DIR               Installation root (default: /opt/corex_manager)
+  --data-dir DIR           Persistent data directory, absolute path; fresh installs
+                           only (default: <installation root>/data)
+  --enable-xdp             Turn on the XDP host defense sidecar (Compose only; Linux
+                           5.10+ with bpffs); saved in .env for later updates
   --ref REF                Git branch, tag, or commit (default: main)
   --stack-name NAME        Docker Swarm stack name (default: corex)
   --registry REGISTRY      Push Swarm images to your own registry (forces local build)
@@ -97,12 +109,144 @@ Image builds:
 
 Examples:
   sudo ./corex-install.sh install --target compose
+  sudo ./corex-install.sh install --data-dir /srv/corex-data
   sudo ./corex-install.sh install --target swarm --registry registry.example.com
   sudo ./corex-install.sh update
   sudo ./corex-install.sh upgrade --no-cache
   sudo ./corex-install.sh uninstall
   sudo ./corex-install.sh uninstall --yes
 EOF
+}
+
+# "core" keeps the terminal's own text color, so that it is readable on light and
+# dark backgrounds. The X is #126ceb or the closest color there is.
+logo_row() {
+    printf '%s%s%s%s\n' "$1" "$LOGO_BLUE" "$2" "$LOGO_RESET"
+}
+
+logo_wide() {
+    logo_row '                                                                                   ' '⠶  ⠶  ⠶                       ⠶  ⠶  ⠶'
+    logo_row '                                                                                   ' ' ⠰⠆ ⠰⠆ ⠰⠆                   ⠰⠆ ⠰⠆ ⠰⠆'
+    logo_row '                                                                                   ' '   ⠶  ⠶  ⠶                 ⠶  ⠶  ⠶'
+    logo_row '                                                                                   ' '    ⠰⠆ ⠰⠆ ⠰⠆             ⠰⠆ ⠰⠆ ⠰⠆'
+    logo_row '                                                                                   ' '      ⠶  ⠶  ⠶           ⠶  ⠶  ⠶'
+    logo_row '                                                                                   ' '       ⠰⠆ ⠰⠆ ⠰⠆       ⠰⠆ ⠰⠆ ⠰⠆'
+    logo_row ' ▗▄████████████▄▖     ▗▄████████████▄▖     ██▄████████████▄▖    ▗▄████████████▄▖   ' '      ⡜  ⠶  ⠶  ⠶     ⠶  ⠶  ⠶  ⢣'
+    logo_row '▗█▛▘          ▝▜█▖   ▗█▛▘          ▝▜█▖    ██▛▘          ▝▜█▖  ▗█▛▘          ▝▜█▖  ' '     ⣸⠁   ⠰⠆ ⠰⠆ ⠰⠆ ⠰⠆ ⠰⠆ ⠰⠆   ⠈⣇'
+    logo_row '██              ██   ██              ██    ██              ██  ██              ██  ' '     ⣿⠒⠒⠤   ⠶  ⠶  ⠶  ⠶  ⠶   ⠤⠒⠒⣿'
+    logo_row '██                   ██              ██    ██                  ██              ██  ' '   ⢀⡼⠃⠐⠒⠂    ⠰⠆ ⠰⠆ ⠰⠆ ⠰⠆    ⠐⠒⠂⠘⢧⡀'
+    logo_row '██                   ██              ██    ██                  ██████████████████  ' '   ⢾⡁          ⠶  ⠶  ⠶          ⢈⡷'
+    logo_row '██                   ██              ██    ██                  ██                  ' '   ⠠⣏⡀       ⠰⠆ ⠰⠆ ⠰⠆ ⠰⠆       ⢀⣹⠄'
+    logo_row '██              ██   ██              ██    ██                  ██              ██  ' '    ⢿       ⠶  ⠶  ⠶  ⠶  ⠶       ⡿'
+    logo_row '▝█▙▖          ▗▟█▘   ▝█▙▖          ▗▟█▘    ██                  ▝█▙▖          ▗▟█▘  ' '    ⠹⣤⣄⣀⣀ ⠰⠆ ⠰⠆ ⠰⠆ ⠰⠆ ⠰⠆ ⠰⠆ ⣀⣀⣠⣤⠏'
+    logo_row ' ▝▀████████████▀▘     ▝▀████████████▀▘     ██                   ▝▀████████████▀▘   ' '        ⠨⣷⠄ ⠶  ⠶     ⠶  ⠶ ⠠⣾⠅'
+    logo_row '                                                                                   ' '       ⠰⠆ ⠰⠆ ⠰⠆       ⠰⠆ ⠰⠆ ⠰⠆'
+    logo_row '' '    S E E   E V E R Y T H I N G .   C O R R E C T   W H A T   M A T T E R S .            ⠶  ⠶  ⠶           ⠶  ⠶  ⠶'
+    logo_row '                                                                                   ' '    ⠰⠆ ⠰⠆ ⠰⠆             ⠰⠆ ⠰⠆ ⠰⠆'
+    logo_row '                                                                                   ' '   ⠶  ⠶  ⠶                 ⠶  ⠶  ⠶'
+    logo_row '                                                                                   ' ' ⠰⠆ ⠰⠆ ⠰⠆                   ⠰⠆ ⠰⠆ ⠰⠆'
+    logo_row '                                                                                   ' '⠶  ⠶  ⠶                       ⠶  ⠶  ⠶'
+}
+
+logo_full() {
+    logo_row '                                         ' '⠶  ⠶  ⠶                       ⠶  ⠶  ⠶'
+    logo_row '                                         ' ' ⠰⠆ ⠰⠆ ⠰⠆                   ⠰⠆ ⠰⠆ ⠰⠆'
+    logo_row '                                         ' '   ⠶  ⠶  ⠶                 ⠶  ⠶  ⠶'
+    logo_row '                                         ' '    ⠰⠆ ⠰⠆ ⠰⠆             ⠰⠆ ⠰⠆ ⠰⠆'
+    logo_row '                                         ' '      ⠶  ⠶  ⠶           ⠶  ⠶  ⠶'
+    logo_row '                                         ' '       ⠰⠆ ⠰⠆ ⠰⠆       ⠰⠆ ⠰⠆ ⠰⠆'
+    logo_row '                                         ' '      ⡜  ⠶  ⠶  ⠶     ⠶  ⠶  ⠶  ⢣'
+    logo_row '                                         ' '     ⣸⠁   ⠰⠆ ⠰⠆ ⠰⠆ ⠰⠆ ⠰⠆ ⠰⠆   ⠈⣇'
+    logo_row '▟███████▙ ▟███████▙  ████████▙ ▟███████▙ ' '     ⣿⠒⠒⠤   ⠶  ⠶  ⠶  ⠶  ⠶   ⠤⠒⠒⣿'
+    logo_row '██     ▀▀ ██     ██  ██     ▀▀ ██     ██ ' '   ⢀⡼⠃⠐⠒⠂    ⠰⠆ ⠰⠆ ⠰⠆ ⠰⠆    ⠐⠒⠂⠘⢧⡀'
+    logo_row '██        ██     ██  ██        █████████ ' '   ⢾⡁          ⠶  ⠶  ⠶          ⢈⡷'
+    logo_row '██     ▄▄ ██     ██  ██        ██     ▄▄ ' '   ⠠⣏⡀       ⠰⠆ ⠰⠆ ⠰⠆ ⠰⠆       ⢀⣹⠄'
+    logo_row '▜███████▛ ▜███████▛  ██        ▜███████▛ ' '    ⢿       ⠶  ⠶  ⠶  ⠶  ⠶       ⡿'
+    logo_row '                                         ' '    ⠹⣤⣄⣀⣀ ⠰⠆ ⠰⠆ ⠰⠆ ⠰⠆ ⠰⠆ ⠰⠆ ⣀⣀⣠⣤⠏'
+    logo_row '' ' SEE EVERYTHING. CORRECT WHAT MATTERS.           ⠨⣷⠄ ⠶  ⠶     ⠶  ⠶ ⠠⣾⠅'
+    logo_row '                                         ' '       ⠰⠆ ⠰⠆ ⠰⠆       ⠰⠆ ⠰⠆ ⠰⠆'
+    logo_row '                                         ' '      ⠶  ⠶  ⠶           ⠶  ⠶  ⠶'
+    logo_row '                                         ' '    ⠰⠆ ⠰⠆ ⠰⠆             ⠰⠆ ⠰⠆ ⠰⠆'
+    logo_row '                                         ' '   ⠶  ⠶  ⠶                 ⠶  ⠶  ⠶'
+    logo_row '                                         ' ' ⠰⠆ ⠰⠆ ⠰⠆                   ⠰⠆ ⠰⠆ ⠰⠆'
+    logo_row '                                         ' '⠶  ⠶  ⠶                       ⠶  ⠶  ⠶'
+}
+
+logo_compact() {
+    logo_row '                                          ' '⠶  ⠶  ⠶     ⠶  ⠶  ⠶'
+    logo_row '                                          ' ' ⠰⠆ ⠰⠆ ⠰⠆ ⠰⠆ ⠰⠆ ⠰⠆'
+    logo_row '▟███████▙ ▟███████▙  ████████▙ ▟███████▙  ' '   ⠶  ⠶  ⠶  ⠶  ⠶'
+    logo_row '██     ▀▀ ██     ██  ██     ▀▀ ██     ██  ' '    ⠰⠆ ⠰⠆ ⠰⠆ ⠰⠆'
+    logo_row '██        ██     ██  ██        █████████  ' '      ⠶  ⠶  ⠶'
+    logo_row '██     ▄▄ ██     ██  ██        ██     ▄▄  ' '    ⠰⠆ ⠰⠆ ⠰⠆ ⠰⠆'
+    logo_row '▜███████▛ ▜███████▛  ██        ▜███████▛  ' '   ⠶  ⠶  ⠶  ⠶  ⠶'
+    logo_row '                                          ' ' ⠰⠆ ⠰⠆ ⠰⠆ ⠰⠆ ⠰⠆ ⠰⠆'
+    logo_row '' ' SEE EVERYTHING. CORRECT WHAT MATTERS.    ⠶  ⠶  ⠶     ⠶  ⠶  ⠶'
+}
+
+# shellcheck disable=SC1003
+logo_ascii() {
+    logo_row '                            ' 'o   o   o                               o   o   o'
+    logo_row '                            ' '  o   o   o                           o   o   o'
+    logo_row '                            ' '    o   o   o                       o   o   o'
+    logo_row '                            ' '      o   o   o                   o   o   o'
+    logo_row '                            ' '        o   o   o               o   o   o'
+    logo_row '                            ' '          o   o   o           o   o   o'
+    logo_row '                            ' '        /   o   o   o       o   o   o   \'
+    logo_row '                            ' '       /      o   o   o   o   o   o      \'
+    logo_row ' #####  ####  ######  ####  ' '       |---.    o   o   o   o   o    .---|'
+    logo_row '##     ##  ## ##   # ##  ## ' '      / --        o   o   o   o        -- \'
+    logo_row '##     ##  ## ##     ###### ' '    (_              o   o   o              _)'
+    logo_row '##     ##  ## ##     ##     ' '      >           o   o   o   o           <'
+    logo_row ' #####  ####  ##      ##### ' '      }-        o   o   o   o   o        -{'
+    logo_row '                            ' '       \___.  o   o   o   o   o   o  .___/'
+    logo_row '' 'SEE EVERYTHING. CORRECT WHAT MATTERS.   o   o   o       o   o   o'
+    logo_row '                            ' '          o   o   o           o   o   o'
+    logo_row '                            ' '        o   o   o               o   o   o'
+    logo_row '                            ' '      o   o   o                   o   o   o'
+    logo_row '                            ' '    o   o   o                       o   o   o'
+    logo_row '                            ' '  o   o   o                           o   o   o'
+    logo_row '                            ' 'o   o   o                               o   o   o'
+}
+
+logo_text() {
+    logo_row core X
+    logo_row '' 'SEE EVERYTHING. CORRECT WHAT MATTERS.'
+}
+
+# Print the largest logo that fits. Only for a person at a terminal: logs and
+# pipes stay plain. NO_COLOR=1 turns the blue off.
+print_logo() {
+    [ -t 1 ] || return 0
+
+    local size rows cols
+    size=$( (stty size </dev/tty) 2>/dev/null) || size=""
+    rows=${size%% *}
+    cols=${size##* }
+    case "$rows" in ''|0|*[!0-9]*) rows=24 ;; esac
+    case "$cols" in ''|0|*[!0-9]*) cols=80 ;; esac
+
+    LOGO_BLUE="" LOGO_RESET=""
+    if [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != dumb ]; then
+        LOGO_RESET=$'\033[0m'
+        case "${COLORTERM:-}:$TERM" in
+            truecolor:*|24bit:*) LOGO_BLUE=$'\033[38;2;18;108;235m' ;;
+            *256color*) LOGO_BLUE=$'\033[38;5;27m' ;;
+            *) LOGO_BLUE=$'\033[0;34m' ;;
+        esac
+    fi
+
+    case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
+        *[Uu][Tt][Ff]-8*|*[Uu][Tt][Ff]8*)
+            if [ "$rows" -ge 24 ] && [ "$cols" -ge 121 ]; then logo_wide
+            elif [ "$rows" -ge 24 ] && [ "$cols" -ge 80 ]; then logo_full
+            elif [ "$cols" -ge 62 ]; then logo_compact
+            else logo_text
+            fi
+            ;;
+        *) if [ "$cols" -ge 80 ]; then logo_ascii; else logo_text; fi ;;
+    esac
+    printf '\n'
 }
 
 need_arg() {
@@ -309,26 +453,62 @@ env_quote() {
     esac
 }
 
+# Print the value of the part after KEY= in a .env line. It is data: nothing in
+# it is expanded or run. Reads back what env_quote writes.
+parse_env_value() {
+    local raw="$1" trimmed rest value="" char
+    trimmed="${raw#"${raw%%[![:space:]]*}"}"
+    case "$trimmed" in
+        \"*)
+            rest="${trimmed#?}"
+            while [ -n "$rest" ]; do
+                char="${rest:0:1}"
+                rest="${rest:1}"
+                case "$char" in
+                    \") printf '%s' "$value"; return 0 ;;
+                    \\)
+                        case "${rest:0:1}" in
+                            [\"\\\$\`]) char="${rest:0:1}"; rest="${rest:1}" ;;
+                        esac
+                        ;;
+                esac
+                value="$value$char"
+            done
+            ;;
+        \'*\'*)
+            rest="${trimmed#?}"
+            printf '%s' "${rest%%\'*}"
+            return 0
+            ;;
+    esac
+    # Unquoted: a comment starts at the first # after whitespace.
+    value="${raw%%[[:space:]]#*}"
+    value="${value#"${value%%[![:space:]]*}"}"
+    printf '%s' "${value%"${value##*[![:space:]]}"}"
+}
+
 env_get() {
-    local key="$1" file="$2" value
+    local key="$1" file="$2" raw
     [ -f "$file" ] || return 0
-    # Use awk rather than shell sourcing so untrusted env contents are never executed.
-    value=$(awk -v key="$key" '
-        $0 ~ ("^[[:space:]]*" key "=") {
-            line=$0
-            sub("^[[:space:]]*" key "=", "", line)
-            sub(/[[:space:]]+#.*/, "", line)
-            value=line
-        }
-        END {
-            if ((substr(value, 1, 1) == "\"" && substr(value, length(value), 1) == "\"") ||
-                (substr(value, 1, 1) == "'\''" && substr(value, length(value), 1) == "'\''")) {
-                value=substr(value, 2, length(value)-2)
-            }
-            print value
-        }
+    raw=$(awk -v key="$key" '
+        $0 ~ ("^[[:space:]]*" key "=") { sub("^[[:space:]]*" key "=", ""); value=$0 }
+        END { print value }
     ' "$file" 2>/dev/null)
-    printf '%s' "$value"
+    parse_env_value "$raw"
+}
+
+# Export every setting in a .env file without running it as a script.
+export_env_file() {
+    local line key pattern='^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$'
+    while IFS= read -r line || [ -n "$line" ]; do
+        [[ "$line" =~ $pattern ]] || continue
+        key="${BASH_REMATCH[2]}"
+        case "$key" in
+            # Not settings: these belong to the shell that runs the installer.
+            PATH|IFS|UID|EUID|PPID|SHELLOPTS|BASH*|LD_*) continue ;;
+        esac
+        export "$key=$(parse_env_value "${BASH_REMATCH[3]}")"
+    done <"$1"
 }
 
 env_has_key() {
@@ -341,7 +521,11 @@ set_env() {
     local key="$1" value="$2" file="$3" formatted tmp
     formatted=$(env_quote "$value")
     tmp=$(mktemp "${file}.XXXXXX")
-    awk -v key="$key" -v formatted="$formatted" '
+    # Keep the owner and mode, and replace the file in one step at the end.
+    cp -p "$file" "$tmp"
+    # ENVIRON, because awk -v would interpret backslashes in the value.
+    FORMATTED="$formatted" awk -v key="$key" '
+        BEGIN { formatted=ENVIRON["FORMATTED"] }
         $0 ~ ("^[[:space:]]*" key "=") {
             if (!done) {
                 match($0, /^[[:space:]]*/)
@@ -353,9 +537,13 @@ set_env() {
         }
         { print }
         END { if (!done) print key "=" formatted }
-    ' "$file" >"$tmp"
-    cat "$tmp" >"$file"
-    rm -f "$tmp"
+    ' "$file" >"$tmp" || die "unable to update $key in $file"
+    if [ -L "$file" ]; then
+        cat "$tmp" >"$file"
+        rm -f "$tmp"
+    else
+        mv -f "$tmp" "$file"
+    fi
 }
 
 append_missing_env_keys() {
@@ -454,7 +642,7 @@ resolve_commit() {
 }
 
 prepare_install_root() {
-    mkdir -p "$INSTALL_DIR" "$INSTALL_DIR/data" "$INSTALL_DIR/backups" "$INSTALL_DIR/releases" \
+    mkdir -p "$INSTALL_DIR" "$INSTALL_DIR/backups" "$INSTALL_DIR/releases" \
         || die "unable to create installation directories under $INSTALL_DIR"
 }
 
@@ -467,7 +655,10 @@ extract_source_archive() {
     mkdir -p "$tmp_dir/extract"
 
     log "Downloading source archive..."
-    curl -fsSL --retry 3 --retry-delay 2 -o "$archive" "$archive_url" \
+    case "$archive_url" in
+        http://*) warn "the source archive is downloaded over plain http; anyone on the network path can change it" ;;
+    esac
+    curl -fsSL --retry 3 --retry-delay 2 -o "$archive" --url "$archive_url" \
         || die "failed to download source archive: $archive_url"
     tar -xzf "$archive" -C "$tmp_dir/extract" \
         || die "downloaded source archive is not a valid tar.gz"
@@ -521,7 +712,7 @@ create_or_update_env() {
 
     if [ ! -f "$env_file" ]; then
         log "Creating initial .env file..."
-        cp "$example" "$env_file" || die "unable to create initial .env at $env_file"
+        (umask 077 && cp "$example" "$env_file") || die "unable to create initial .env at $env_file"
         chmod 600 "$env_file" 2>/dev/null || true
 
         for key in \
@@ -536,6 +727,14 @@ create_or_update_env() {
             fi
             set_env "$key" "$value" "$env_file"
         done
+
+        if [ "$DATA_DIR_OPTION_SET" -eq 1 ]; then
+            # Again, because the download since the first check takes a while.
+            refuse_symlinked_data_dir_option
+            set_env DATA_DIR "$DATA_DIR_OPTION" "$env_file"
+        fi
+
+        generate_node_api_login "$env_file"
 
         # PostgreSQL has explicit operational defaults; make them visible in the
         # generated env rather than relying on compose-file fallbacks.
@@ -569,11 +768,11 @@ create_or_update_env() {
         migrate_renamed_env_keys "$env_file"
         append_missing_env_keys "$example" "$env_file"
 
-        # Shared secrets introduced by upgrades should not remain empty. In
-        # particular, MCP_SECRETS_KEY gates bundle authentication and the MCP
+        # Shared secrets introduced by upgrades should not remain empty. The API
+        # does not start without SECRET_KEY, MCP_SECRETS_KEY gates bundle authentication and the MCP
         # server's self-registration, while blank compose-required tokens make
         # docker fail before the stack can start.
-        for key in MCP_SECRETS_KEY MCP_ADMIN_TOKEN COREX_MCP_TOKEN MCP_SERVICE_TOKEN; do
+        for key in SECRET_KEY MCP_SECRETS_KEY MCP_ADMIN_TOKEN COREX_MCP_TOKEN MCP_SERVICE_TOKEN; do
             if [ -z "$(env_get "$key" "$env_file")" ]; then
                 provided=$(provided_env_value "$key")
                 if [ -n "$provided" ]; then
@@ -585,10 +784,57 @@ create_or_update_env() {
                 log "Generated missing $key in $env_file"
             fi
         done
+
+        # Swarm publishes the node receiver. Compose does not, and peers on other
+        # hosts need the same password, so there it stays the operator's choice.
+        if [ "$TARGET" = "swarm" ] && [ -z "$(env_get REMOTE_NODE_API_PASSWORD "$env_file")" ]; then
+            generate_node_api_login "$env_file"
+            log "Generated missing REMOTE_NODE_API_PASSWORD in $env_file"
+        fi
     fi
 
+    [ "$ENABLE_XDP" -eq 0 ] || enable_xdp_env "$env_file"
     normalize_data_dir
     warn_insecure_defaults
+}
+
+# True when a COMPOSE_PROFILES value turns on the xdp profile.
+profiles_include_xdp() {
+    case ",$(printf '%s' "$1" | tr -d '[:space:]')," in
+        *,xdp,*|*,\*,*) return 0 ;;
+    esac
+    return 1
+}
+
+# True when XDP is turned on by the flag now, or by .env from before.
+xdp_requested() {
+    [ "$ENABLE_XDP" -eq 1 ] || profiles_include_xdp "$(env_get COMPOSE_PROFILES "$INSTALL_DIR/.env")"
+}
+
+# The three settings only work together: see xdp-guard/README.md.
+enable_xdp_env() {
+    local env_file="$1" profiles
+    profiles=$(env_get COMPOSE_PROFILES "$env_file")
+    if ! profiles_include_xdp "$profiles"; then
+        set_env COMPOSE_PROFILES "${profiles:+$profiles,}xdp" "$env_file"
+    fi
+    # Keep a working directory from an older setup.
+    case "$(env_get XDP_BPFFS_HOST_DIR "$env_file")" in
+        /sys/fs/bpf|/sys/fs/bpf/*) ;;
+        *) set_env XDP_BPFFS_HOST_DIR /sys/fs/bpf/corex-xdp "$env_file" ;;
+    esac
+    set_env POLICY_AGENT_XDP_CAP BPF "$env_file"
+}
+
+# Whoever can log in to the node receiver can replace the Angie configuration.
+generate_node_api_login() {
+    local env_file="$1" value
+    value=$(provided_env_value REMOTE_NODE_API_PASSWORD)
+    set_env REMOTE_NODE_API_PASSWORD "${value:-$(random_hex 32)}" "$env_file"
+    if [ -z "$(env_get REMOTE_NODE_API_USER "$env_file")" ]; then
+        value=$(provided_env_value REMOTE_NODE_API_USER)
+        set_env REMOTE_NODE_API_USER "${value:-admin}" "$env_file"
+    fi
 }
 
 resolve_data_dir_path() {
@@ -663,7 +909,9 @@ perform_backup() {
     }
 
     backup_dir="$INSTALL_DIR/backups/$(date -u +%Y%m%d%H%M%S)"
-    mkdir -p "$backup_dir" || die "unable to create backup directory $backup_dir"
+    # The database dump and .env in here hold secrets.
+    (umask 077 && mkdir -p "$backup_dir") || die "unable to create backup directory $backup_dir"
+    chmod 700 "$INSTALL_DIR/backups" || die "unable to restrict access to $INSTALL_DIR/backups"
     cp "$INSTALL_DIR/.env" "$backup_dir/.env" 2>/dev/null || true
     [ ! -f "$INSTALL_DIR/$STATE_FILENAME" ] || cp "$INSTALL_DIR/$STATE_FILENAME" "$backup_dir/$STATE_FILENAME"
 
@@ -675,6 +923,7 @@ perform_backup() {
                 require_cmd gzip
                 dump_file="$backup_dir/postgres.sql.gz"
                 log "Creating PostgreSQL backup at $dump_file..."
+                (umask 077 && : >"$dump_file") || die "unable to create $dump_file"
                 # shellcheck disable=SC2016
                 if ! compose_env "$project_dir" exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' | gzip >"$dump_file"; then
                     die "PostgreSQL backup failed; rerun with --skip-backup to update anyway"
@@ -691,6 +940,7 @@ perform_backup() {
             require_cmd gzip
             dump_file="$backup_dir/postgres.sql.gz"
             log "Creating PostgreSQL backup at $dump_file..."
+            (umask 077 && : >"$dump_file") || die "unable to create $dump_file"
             if ! docker exec "$cid" sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' | gzip >"$dump_file"; then
                 die "PostgreSQL backup failed; rerun with --skip-backup to update anyway"
             fi
@@ -716,7 +966,13 @@ compose_env() {
 # GHCR packages allow anonymous manifest inspection without docker login.
 prebuilt_images_available() {
     local name
-    for name in "${PREBUILT_IMAGE_NAMES[@]}"; do
+    local -a names=("${PREBUILT_IMAGE_NAMES[@]}")
+    if [ "$TARGET" = "compose" ]; then
+        if xdp_requested; then
+            names+=(corex-plat-xdp-guard)
+        fi
+    fi
+    for name in "${names[@]}"; do
         docker manifest inspect "$IMAGE_REGISTRY/$name:$IMAGE_TAG" >/dev/null 2>&1 || return 1
     done
     return 0
@@ -895,10 +1151,7 @@ swarm_deploy() {
     log "Deploying Swarm stack '$STACK_NAME'..."
     (
         cd "$RELEASE_DIR"
-        set -a
-        # shellcheck disable=SC1091
-        . ./.env
-        set +a
+        export_env_file .env
         env "${stack_env[@]}" "${deploy_args[@]}"
     ) || die "docker stack deploy failed"
 }
@@ -981,17 +1234,44 @@ path_is_within() {
     return 1
 }
 
+# Print the first symlink in an absolute, normalized path, if there is one. A
+# symlink in a parent directory redirects the path just as the last part does.
+first_symlink_in_path() {
+    local rest="${1#/}" prefix=""
+    while [ -n "$rest" ]; do
+        prefix="$prefix/${rest%%/*}"
+        if [ -L "$prefix" ]; then
+            printf '%s' "$prefix"
+            return 0
+        fi
+        case "$rest" in
+            */*) rest="${rest#*/}" ;;
+            *) rest="" ;;
+        esac
+    done
+}
+
+is_system_path() {
+    case "$1" in
+        ""|/|/bin|/boot|/dev|/etc|/home|/lib|/lib64|/media|/mnt|/opt|/proc|/root|/run|/sbin|/srv|/sys|/tmp|/usr|/var|/Applications|/Library|/System|/Users|/private)
+            return 0
+            ;;
+        /etc/*|/usr/bin|/usr/lib|/usr/local|/usr/sbin|/usr/share|/var/lib|/var/log)
+            return 0
+            ;;
+        /home/*/*|/Users/*/*) ;;
+        # Somebody's home directory.
+        /home/*|/Users/*) return 0 ;;
+    esac
+    return 1
+}
+
 assert_safe_removal_path() {
     local path="$1" label="$2"
     case "$path" in
-        ""|"/") die "refusing to remove unsafe $label path: '$path'" ;;
         *$'\n'*) die "refusing to remove $label path containing a newline" ;;
     esac
-    case "$path" in
-        /bin|/boot|/dev|/etc|/home|/lib|/lib64|/media|/mnt|/opt|/proc|/root|/run|/sbin|/srv|/sys|/tmp|/usr|/var|/Applications|/Library|/System|/Users|/private)
-            die "refusing to remove unsafe $label path: $path"
-            ;;
-    esac
+    ! is_system_path "$path" || die "refusing to remove unsafe $label path: '$path'"
 }
 
 find_uninstall_compose_project_dir() {
@@ -1103,15 +1383,19 @@ uninstall_swarm() {
 }
 
 remove_uninstall_files() {
-    local data_dir="$1" install_root="$2"
+    local data_dir="$1" install_root="$2" entries
     assert_safe_removal_path "$install_root" "installation root"
     assert_safe_removal_path "$data_dir" "data directory"
 
     if ! path_is_within "$data_dir" "$install_root"; then
         if [ -e "$data_dir" ] || [ -L "$data_dir" ]; then
             log "Removing data directory $data_dir..."
-            rm -rf -- "$data_dir" \
-                || die "unable to remove data directory $data_dir; installation root was not removed"
+            if ! rm -rf -- "$data_dir"; then
+                # A mount point is emptied but cannot be removed itself.
+                [ -d "$data_dir" ] && entries=$(find "$data_dir" -mindepth 1 -maxdepth 1) && [ -z "$entries" ] \
+                    || die "unable to remove data directory $data_dir; installation root was not removed"
+                warn "data directory $data_dir is empty now but could not be removed; it is probably a mount point"
+            fi
         fi
     fi
 
@@ -1129,7 +1413,7 @@ uninstall_installation() {
     [ -z "$TARGET" ] && TARGET=compose
     validate_inputs
 
-    local install_root data_dir
+    local install_root data_dir link
     install_root=$(canonicalize_absolute_path "$INSTALL_DIR")
     data_dir=$(resolve_data_dir_path "$(env_get DATA_DIR "$INSTALL_DIR/.env")")
     data_dir=$(canonicalize_absolute_path "$data_dir")
@@ -1137,6 +1421,11 @@ uninstall_installation() {
         || die "refusing to uninstall through symlinked installation root $install_root; use its real path"
     [ ! -L "$data_dir" ] \
         || die "refusing to remove symlinked data directory $data_dir; use its real path or remove it manually"
+    if ! path_is_within "$data_dir" "$install_root"; then
+        link=$(first_symlink_in_path "$data_dir")
+        [ -z "$link" ] \
+            || die "refusing to remove data directory $data_dir through symlink $link; set DATA_DIR in $INSTALL_DIR/.env to its real path or remove it manually"
+    fi
     assert_safe_removal_path "$install_root" "installation root"
     assert_safe_removal_path "$data_dir" "data directory"
 
@@ -1176,7 +1465,14 @@ switch_current() {
     local tmp_link
     tmp_link="$INSTALL_DIR/.current.tmp.$$"
     ln -sfn "$RELEASE_DIR" "$tmp_link"
-    mv -f "$tmp_link" "$INSTALL_DIR/current"
+    # A plain mv follows the existing link and moves the new one into the old
+    # release. -T (GNU, BusyBox) and -h (BSD, macOS) replace the link itself.
+    mv -fT "$tmp_link" "$INSTALL_DIR/current" 2>/dev/null \
+        || mv -fh "$tmp_link" "$INSTALL_DIR/current" 2>/dev/null \
+        || { rm -f "$INSTALL_DIR/current" && mv -f "$tmp_link" "$INSTALL_DIR/current"; } \
+        || die "unable to update $INSTALL_DIR/current"
+    [ "$(readlink "$INSTALL_DIR/current")" = "$RELEASE_DIR" ] \
+        || die "$INSTALL_DIR/current does not point at $RELEASE_DIR"
 }
 
 copy_canonical_installer() {
@@ -1270,6 +1566,12 @@ parse_args() {
                 INSTALL_DIR="$2"
                 shift
                 ;;
+            --data-dir)
+                need_arg "$@"
+                DATA_DIR_OPTION="$2"
+                DATA_DIR_OPTION_SET=1
+                shift
+                ;;
             --ref)
                 need_arg "$@"
                 REF="$2"
@@ -1296,6 +1598,7 @@ parse_args() {
                 KEEP_RELEASES="$2"
                 shift
                 ;;
+            --enable-xdp) ENABLE_XDP=1 ;;
             --skip-build) SKIP_BUILD=1 ;;
             --build-local) BUILD_LOCAL=1 ;;
             --no-cache) NO_CACHE=1 ;;
@@ -1329,6 +1632,120 @@ normalize_install_dir() {
     esac
 }
 
+refuse_symlinked_data_dir_option() {
+    local link
+    link=$(first_symlink_in_path "$DATA_DIR_OPTION")
+    [ -z "$link" ] \
+        || die "--data-dir may not go through a symlink: $link; use the real path"
+}
+
+# --data-dir only chooses where a new installation keeps its data. Everything is
+# checked here, before the installer writes anything.
+validate_data_dir_option() {
+    [ "$DATA_DIR_OPTION_SET" -eq 1 ] || return 0
+
+    local install_root reserved entries configured
+    if installer_installation_present; then
+        configured=$(env_get DATA_DIR "$INSTALL_DIR/.env")
+        die "--data-dir can only be used for a fresh install, but coreX is already installed at $INSTALL_DIR${configured:+ (DATA_DIR=$configured)}; rerun without --data-dir"
+    fi
+    [ "$COMMAND" = "install" ] || die "--data-dir can only be used for a fresh install, not with $COMMAND"
+
+    case "$DATA_DIR_OPTION" in
+        /*) ;;
+        *) die "--data-dir must be an absolute path: '$DATA_DIR_OPTION'" ;;
+    esac
+    # A colon would split the Compose volume entries; the other characters
+    # do not survive the round trip through .env.
+    case "$DATA_DIR_OPTION" in
+        *[!A-Za-z0-9_./@%+=,\ -]*)
+            die "--data-dir may only contain letters, digits, spaces, and _ . / @ % + = , -"
+            ;;
+    esac
+
+    DATA_DIR_OPTION=$(canonicalize_absolute_path "$DATA_DIR_OPTION")
+    install_root=$(canonicalize_absolute_path "$INSTALL_DIR")
+
+    # uninstall deletes the data directory, so refuse here what it would refuse.
+    ! is_system_path "$DATA_DIR_OPTION" \
+        || die "--data-dir may not be a system directory: $DATA_DIR_OPTION; use a dedicated subdirectory"
+    refuse_symlinked_data_dir_option
+    ! path_is_within "$install_root" "$DATA_DIR_OPTION" \
+        || die "--data-dir may not contain the installation root $install_root"
+    for reserved in releases current backups; do
+        ! path_is_within "$DATA_DIR_OPTION" "$install_root/$reserved" \
+            || die "--data-dir may not be inside $install_root/$reserved, which the installer manages"
+    done
+
+    if [ -e "$DATA_DIR_OPTION" ]; then
+        [ -d "$DATA_DIR_OPTION" ] || die "--data-dir is not a directory: $DATA_DIR_OPTION"
+        # A newly formatted disk has lost+found at its mount point.
+        entries=$(find "$DATA_DIR_OPTION" -mindepth 1 -maxdepth 1 ! -name lost+found) \
+            || die "unable to read --data-dir $DATA_DIR_OPTION"
+        [ -z "$entries" ] \
+            || die "--data-dir must be empty: $DATA_DIR_OPTION; a fresh install cannot adopt existing data, and uninstall would delete it"
+    fi
+
+    # Compose prefers an exported DATA_DIR over the one in .env.
+    unset DATA_DIR
+}
+
+bpffs_mounted() {
+    local mount_point fs_type _
+    [ -r "$PROC_MOUNTS" ] || return 1
+    while IFS=' ' read -r _ mount_point fs_type _; do
+        [ "$mount_point" = /sys/fs/bpf ] && [ "$fs_type" = bpf ] && return 0
+    done <"$PROC_MOUNTS"
+    return 1
+}
+
+# Checked before the installer writes anything: with the XDP settings in .env,
+# policy-agent cannot start on a host without bpffs.
+validate_xdp_option() {
+    [ "$ENABLE_XDP" -eq 1 ] || return 0
+
+    case "$COMMAND" in
+        install|update) ;;
+        *) die "--enable-xdp cannot be used with $COMMAND" ;;
+    esac
+    [ "${TARGET:-compose}" != "swarm" ] \
+        || die "--enable-xdp supports Docker Compose only; for Swarm see docker-swarm.xdp.yml"
+    [ "$(uname -s)" = "Linux" ] || die "--enable-xdp needs a Linux host"
+
+    local release major minor
+    release=$(uname -r)
+    major=${release%%.*}
+    minor=${release#*.}
+    minor=${minor%%[!0-9]*}
+    [[ "$major" =~ ^[0-9]+$ && "$minor" =~ ^[0-9]+$ ]] \
+        || die "--enable-xdp could not read the kernel version: $release"
+    if [ "$major" -lt 5 ] || { [ "$major" -eq 5 ] && [ "$minor" -lt 10 ]; }; then
+        die "--enable-xdp needs Linux kernel 5.10 or newer; this host runs $release"
+    fi
+    bpffs_mounted \
+        || die "--enable-xdp needs bpffs at /sys/fs/bpf; mount it with: mount -t bpf bpf /sys/fs/bpf"
+
+    # Compose prefers exported values over the ones in .env.
+    unset COMPOSE_PROFILES XDP_BPFFS_HOST_DIR POLICY_AGENT_XDP_CAP
+}
+
+# Containers must run on this host's kernel, with real root. Settings that are
+# already in .env (set by hand, or staged with --no-deploy) only get a warning,
+# so that they cannot block an update.
+validate_xdp_docker() {
+    [ "$TARGET" = "compose" ] && xdp_requested || return 0
+    local engine unsupported=""
+    engine=$(docker info --format '{{.OperatingSystem}} {{.SecurityOptions}}') \
+        || die "unable to read the Docker engine details"
+    case "$engine" in
+        *"Docker Desktop"*) unsupported="Docker Desktop" ;;
+        *name=rootless*) unsupported="rootless Docker" ;;
+    esac
+    [ -n "$unsupported" ] || return 0
+    [ "$ENABLE_XDP" -eq 0 ] || die "--enable-xdp does not work with $unsupported"
+    warn "XDP is turned on in $INSTALL_DIR/.env but does not work with $unsupported; remove xdp from COMPOSE_PROFILES to turn it off"
+}
+
 load_existing_state() {
     local state_file="$INSTALL_DIR/$STATE_FILENAME"
     [ -f "$state_file" ] || return 0
@@ -1347,10 +1764,15 @@ validate_inputs() {
         *) die "--target must be compose or swarm" ;;
     esac
     [[ "$KEEP_RELEASES" =~ ^[0-9]+$ ]] || die "--keep-releases must be a non-negative integer"
+    KEEP_RELEASES=$((10#$KEEP_RELEASES))
 }
 
 main() {
     parse_args "$@"
+    case "$COMMAND" in
+        status|uninstall) ;;
+        *) print_logo ;;
+    esac
     normalize_install_dir
     load_existing_state
 
@@ -1363,6 +1785,9 @@ main() {
             log "No existing coreX installation detected at $INSTALL_DIR; running install."
         fi
     fi
+
+    validate_data_dir_option
+    validate_xdp_option
 
     if [ "$COMMAND" = "status" ]; then
         show_status
@@ -1387,6 +1812,7 @@ main() {
         else
             swarm_check_prerequisites
         fi
+        validate_xdp_docker
     fi
 
     COMMIT=$(resolve_commit)
@@ -1467,6 +1893,7 @@ main() {
     log ""
     log "coreX Manager $COMMAND completed."
     log "  Install root: $INSTALL_DIR"
+    log "  Data:         $(env_get DATA_DIR "$INSTALL_DIR/.env")"
     log "  Commit:       $COMMIT"
     log "  Release:      $RELEASE_DIR"
     log "  Target:       $TARGET"
@@ -1476,6 +1903,9 @@ main() {
     fi
     if [ -f "$INSTALL_DIR/initial-admin-password" ]; then
         log "  Admin pass:   $INSTALL_DIR/initial-admin-password"
+    fi
+    if [ "$ENABLE_XDP" -eq 1 ]; then
+        log "  XDP:          sidecar enabled; finish the setup in System > Host Defense"
     fi
 }
 

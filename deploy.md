@@ -53,7 +53,7 @@ equivalent path when `--path` is used) before any container starts. Operators
 do not need to copy `.env.example` manually. The generated file is mode `0600`
 and includes strong random values for empty security-sensitive settings such
 as `SECRET_KEY`, `POSTGRES_PASSWORD`, `VALKEY_PASSWORD`,
-`DATAPLANE_API_PASSWORD`, `CAP_ADMIN_KEY`, and the MCP secrets/tokens.
+`REMOTE_NODE_API_PASSWORD`, `CAP_ADMIN_KEY`, and the MCP secrets/tokens.
 
 If `ADMIN_PASSWORD` was not supplied in the environment, the installer writes
 a generated admin password to `<install-root>/initial-admin-password`, also
@@ -91,6 +91,40 @@ Fresh installs write an absolute `DATA_DIR` such as
 source release changes. Existing legacy installations that used a relative
 `DATA_DIR=./data` are migrated in place by rewriting only that path to the
 existing absolute data directory; data itself is not moved.
+
+To keep the data somewhere else, such as a separate disk, pass `--data-dir` on
+the first install:
+
+```bash
+sudo ./corex-install.sh install --target compose --data-dir /srv/corex-data
+```
+
+The path must be absolute and free of symlinks, and the directory must be empty
+or not exist yet.
+Use a directory only coreX uses, because `uninstall` deletes it (a mount point is
+emptied and left in place). The path is
+saved as `DATA_DIR` in `.env`, so later updates use it without the flag. On an
+existing installation `--data-dir` is an error and nothing is changed. If a
+first install fails after `.env` was created, rerun it without the flag.
+
+### XDP host defense
+
+`--enable-xdp` turns on the optional [XDP sidecar](xdp-guard/README.md), on a new
+or an existing Compose installation:
+
+```bash
+sudo ./corex-install.sh install --target compose --enable-xdp
+sudo ./corex-install.sh update --enable-xdp
+```
+
+The host needs Linux 5.10 or newer with bpffs mounted at `/sys/fs/bpf`. Docker
+Desktop, rootless Docker, and Swarm are refused, before anything is changed. The
+settings are saved in `.env`, so later updates keep XDP on without the flag. Then
+open **System → Host Defense** to tick **Enable XDP host defense** and, once the
+counters look right, to switch from monitor to enforce.
+
+`uninstall` does not detach the program from the network card. Follow
+[Remove](xdp-guard/README.md#remove) first, or reboot the host afterwards.
 
 ### Missing operating-system prerequisites
 
@@ -252,6 +286,8 @@ scheduled there.
 |--------|-------------|---------|
 | `--target compose\|swarm` | Deployment target | `compose` for new installs; saved target for updates |
 | `--path DIR` | Installation root | `/opt/corex_manager` |
+| `--data-dir DIR` | Persistent data directory (absolute path); fresh installs only | `<install-root>/data` |
+| `--enable-xdp` | Turn on the XDP sidecar (Compose only; Linux 5.10+ with bpffs) | disabled |
 | `--ref REF` | Branch, tag, or commit to install | `main` |
 | `--stack-name NAME` | Swarm stack name | `corex` |
 | `--registry REGISTRY` | Registry prefix for Swarm images; forces build + push to your registry | prebuilt GHCR images |
@@ -500,6 +536,8 @@ its result, and the API log names the node and the reason.
   cannot receive files.
 - Set `REMOTE_NODE_API_USER` and `REMOTE_NODE_API_PASSWORD`. Without them the
   receiver on port 9100 accepts a config from anyone who can reach it.
+  `install.sh` generates them on a fresh install, and on a Swarm update when the
+  password is empty. Hosts that were installed separately need the same values.
 - Certificates and keys are not sent. Nodes on different hosts need the
   certificate folder on shared storage.
 - The GeoIP databases must be directly in the data folder, as they are by
