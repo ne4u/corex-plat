@@ -10,6 +10,9 @@ TMP_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/corex-install-test.XXXXXX")
 # Some macOS versions expose TMPDIR with a trailing slash; normalize so exact
 # path assertions match install.sh's normalized DATA_DIR.
 TMP_ROOT=$(printf '%s' "$TMP_ROOT" | sed 's#//*#/#g')
+# macOS reaches TMPDIR through the /var symlink, which install.sh refuses in a
+# data directory path.
+TMP_ROOT=$(cd "$TMP_ROOT" && pwd -P)
 TEST_COMMIT="0123456789abcdef0123456789abcdef01234567"
 ARCHIVE="$TMP_ROOT/corex-source.tar.gz"
 
@@ -219,7 +222,9 @@ test_data_dir_rejects_unusable_paths() {
     assert_data_dir_rejected 'may only contain' install --path "$install_dir" --data-dir "$TMP_ROOT/a:b"
     assert_data_dir_rejected 'system directory' install --path "$install_dir" --data-dir /srv/
     assert_data_dir_rejected 'system directory' install --path "$install_dir" --data-dir /srv/..
-    assert_data_dir_rejected 'may not be a symlink' install --path "$install_dir" --data-dir "$link/"
+    assert_data_dir_rejected 'may not go through a symlink' install --path "$install_dir" --data-dir "$link/"
+    assert_data_dir_rejected 'may not go through a symlink' install --path "$install_dir" --data-dir "$link/new/data"
+    [ ! -e "$TMP_ROOT/custom data/new" ] || fail "rejected --data-dir was created through a symlink"
     assert_data_dir_rejected 'may not contain the installation root' install --path "$install_dir" --data-dir "$install_dir"
     assert_data_dir_rejected 'which the installer manages' install --path "$install_dir" --data-dir "$install_dir/releases/data"
     assert_data_dir_rejected 'must be empty' install --path "$install_dir" --data-dir "$used"
@@ -894,6 +899,22 @@ test_uninstall_rejects_symlinked_data_dir() {
     assert_symlink "$link_data"
 }
 
+test_uninstall_rejects_symlinked_data_parent() {
+    local install_dir="$TMP_ROOT/install-uninstall-parent" real="$TMP_ROOT/real-parent" \
+        link="$TMP_ROOT/link-parent" run_log="$TMP_ROOT/uninstall-parent.log"
+
+    mkdir -p "$install_dir" "$real/data"
+    ln -s "$real" "$link"
+    printf 'DATA_DIR=%s\n' "$link/data" >"$install_dir/.env"
+
+    if "$REPO_ROOT/install.sh" uninstall --path "$install_dir" --yes >"$run_log" 2>&1; then
+        fail "uninstall unexpectedly followed a symlinked parent of DATA_DIR"
+    fi
+    grep -Fq "through symlink $link" "$run_log" || fail "symlinked parent rejection message missing"
+    assert_dir "$real/data"
+    assert_dir "$install_dir"
+}
+
 test_uninstall_rejects_no_deploy() {
     local run_log="$TMP_ROOT/uninstall-no-deploy.log" rc
 
@@ -958,6 +979,7 @@ test_swarm_uninstall_removes_stack_and_volumes
 test_uninstall_removes_external_data_dir
 test_uninstall_rejects_unsafe_data_dir
 test_uninstall_rejects_symlinked_data_dir
+test_uninstall_rejects_symlinked_data_parent
 test_uninstall_rejects_no_deploy
 test_uninstall_missing_installation_is_noop
 

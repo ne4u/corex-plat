@@ -99,7 +99,8 @@ the first install:
 sudo ./corex-install.sh install --target compose --data-dir /srv/corex-data
 ```
 
-The path must be absolute, and the directory must be empty or not exist yet.
+The path must be absolute and free of symlinks, and the directory must be empty
+or not exist yet.
 Use a directory only coreX uses, because `uninstall` deletes it. The path is
 saved as `DATA_DIR` in `.env`, so later updates use it without the flag. On an
 existing installation `--data-dir` is an error and nothing is changed. If a

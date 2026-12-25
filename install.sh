@@ -548,6 +548,8 @@ create_or_update_env() {
         done
 
         if [ "$DATA_DIR_OPTION_SET" -eq 1 ]; then
+            # Again, because the download since the first check takes a while.
+            refuse_symlinked_data_dir_option
             set_env DATA_DIR "$DATA_DIR_OPTION" "$env_file"
         fi
 
@@ -1025,6 +1027,23 @@ path_is_within() {
     return 1
 }
 
+# Print the first symlink in an absolute, normalized path, if there is one. A
+# symlink in a parent directory redirects the path just as the last part does.
+first_symlink_in_path() {
+    local rest="${1#/}" prefix=""
+    while [ -n "$rest" ]; do
+        prefix="$prefix/${rest%%/*}"
+        if [ -L "$prefix" ]; then
+            printf '%s' "$prefix"
+            return 0
+        fi
+        case "$rest" in
+            */*) rest="${rest#*/}" ;;
+            *) rest="" ;;
+        esac
+    done
+}
+
 is_system_path() {
     case "$1" in
         ""|/|/bin|/boot|/dev|/etc|/home|/lib|/lib64|/media|/mnt|/opt|/proc|/root|/run|/sbin|/srv|/sys|/tmp|/usr|/var|/Applications|/Library|/System|/Users|/private)
@@ -1177,7 +1196,7 @@ uninstall_installation() {
     [ -z "$TARGET" ] && TARGET=compose
     validate_inputs
 
-    local install_root data_dir
+    local install_root data_dir link
     install_root=$(canonicalize_absolute_path "$INSTALL_DIR")
     data_dir=$(resolve_data_dir_path "$(env_get DATA_DIR "$INSTALL_DIR/.env")")
     data_dir=$(canonicalize_absolute_path "$data_dir")
@@ -1185,6 +1204,11 @@ uninstall_installation() {
         || die "refusing to uninstall through symlinked installation root $install_root; use its real path"
     [ ! -L "$data_dir" ] \
         || die "refusing to remove symlinked data directory $data_dir; use its real path or remove it manually"
+    if ! path_is_within "$data_dir" "$install_root"; then
+        link=$(first_symlink_in_path "$data_dir")
+        [ -z "$link" ] \
+            || die "refusing to remove data directory $data_dir through symlink $link; set DATA_DIR in $INSTALL_DIR/.env to its real path or remove it manually"
+    fi
     assert_safe_removal_path "$install_root" "installation root"
     assert_safe_removal_path "$data_dir" "data directory"
 
@@ -1384,6 +1408,13 @@ normalize_install_dir() {
     esac
 }
 
+refuse_symlinked_data_dir_option() {
+    local link
+    link=$(first_symlink_in_path "$DATA_DIR_OPTION")
+    [ -z "$link" ] \
+        || die "--data-dir may not go through a symlink: $link; use the real path"
+}
+
 # --data-dir only chooses where a new installation keeps its data. Everything is
 # checked here, before the installer writes anything.
 validate_data_dir_option() {
@@ -1414,8 +1445,7 @@ validate_data_dir_option() {
     # uninstall deletes the data directory, so refuse here what it would refuse.
     ! is_system_path "$DATA_DIR_OPTION" \
         || die "--data-dir may not be a system directory: $DATA_DIR_OPTION; use a dedicated subdirectory"
-    [ ! -L "$DATA_DIR_OPTION" ] \
-        || die "--data-dir may not be a symlink: $DATA_DIR_OPTION; use its real path"
+    refuse_symlinked_data_dir_option
     ! path_is_within "$install_root" "$DATA_DIR_OPTION" \
         || die "--data-dir may not contain the installation root $install_root"
     for reserved in releases current backups; do
