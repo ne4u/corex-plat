@@ -68,7 +68,9 @@ header, more than 6 IPv6 extension headers) is checked by source address alone:
 from a banned source it is dropped **whatever its port**, from any other it
 passes. Add addresses you manage the host from under *Never drop these
 addresses*. `policy-agent` writes them, and they lapse some time after it is gone
-for good; those in `XDP_GUARD_ALLOW_CIDRS` do not depend on it.
+for good; those in `XDP_GUARD_ALLOW_CIDRS` do not depend on it. An address taken
+out of `XDP_GUARD_ALLOW_CIDRS` stays allowed for up to two minutes after the
+restart.
 
 | Source | Kernel map | Notes |
 | --- | --- | --- |

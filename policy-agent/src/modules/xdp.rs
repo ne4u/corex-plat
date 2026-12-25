@@ -1479,6 +1479,25 @@ mod tests {
         assert_eq!(v.expires_ns, 1_000_000_000 + 1200 * 1_000_000_000);
         assert!(!get(&mut sidecar, lan).unwrap().is_dynamic());
 
+        // The sidecar gives its entry up. Wanted here too, so it is taken over
+        // while it still holds.
+        let handover = Some(Duration::from_secs(60));
+        sidecar
+            .put_net(
+                NetSet::Allow,
+                lan,
+                handover,
+                corex_xdp::FLAG_DYNAMIC,
+                corex_xdp::REASON_BASELINE,
+            )
+            .unwrap();
+        mirror.send(Op::Reconcile);
+        wait_for(|| get(&mut sidecar, lan).unwrap().owner() == 1);
+        assert_eq!(get(&mut sidecar, lan).unwrap().expires_ns, v.expires_ns);
+        sidecar
+            .put_net(NetSet::Allow, lan, None, 0, corex_xdp::REASON_BASELINE)
+            .unwrap();
+
         // Taken off the list, and turned off: only the sidecar's entry stays.
         mirror.apply(applied(&[]));
         wait_for(|| get(&mut sidecar, office).is_none());

@@ -533,9 +533,15 @@ impl XdpMaps {
             .map(|(_, v)| v)
             .chain(self.list_ja4t_bans()?.into_iter().map(|(_, v)| v))
             .chain(self.list_nets(NetSet::Cidr)?.into_iter().map(|(_, v)| v))
-            .chain(self.list_nets(NetSet::Allow)?.into_iter().map(|(_, v)| v))
             .collect::<Vec<_>>();
-        Ok(vals.iter().any(|v| v.is_dynamic() && !self.is_foreign(v)))
+        if vals.iter().any(|v| v.is_dynamic() && !self.is_foreign(v)) {
+            return Ok(true);
+        }
+        // An allow entry without an owner is one that the sidecar gave up.
+        let allow = self.list_nets(NetSet::Allow)?;
+        Ok(allow
+            .iter()
+            .any(|(_, v)| v.is_dynamic() && v.owner() == self.owner))
     }
 
     /// Delete every dynamic entry (ban, ja4t, cidr, and allow after those it
