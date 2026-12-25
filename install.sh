@@ -118,6 +118,137 @@ Examples:
 EOF
 }
 
+# "core" keeps the terminal's own text color, so that it is readable on light and
+# dark backgrounds. The X is #126ceb or the closest color there is.
+logo_row() {
+    printf '%s%s%s%s\n' "$1" "$LOGO_BLUE" "$2" "$LOGO_RESET"
+}
+
+logo_wide() {
+    logo_row '                                                                                   ' '⠶  ⠶  ⠶                       ⠶  ⠶  ⠶'
+    logo_row '                                                                                   ' ' ⠰⠆ ⠰⠆ ⠰⠆                   ⠰⠆ ⠰⠆ ⠰⠆'
+    logo_row '                                                                                   ' '   ⠶  ⠶  ⠶                 ⠶  ⠶  ⠶'
+    logo_row '                                                                                   ' '    ⠰⠆ ⠰⠆ ⠰⠆             ⠰⠆ ⠰⠆ ⠰⠆'
+    logo_row '                                                                                   ' '      ⠶  ⠶  ⠶           ⠶  ⠶  ⠶'
+    logo_row '                                                                                   ' '       ⠰⠆ ⠰⠆ ⠰⠆       ⠰⠆ ⠰⠆ ⠰⠆'
+    logo_row ' ▗▄████████████▄▖     ▗▄████████████▄▖     ██▄████████████▄▖    ▗▄████████████▄▖   ' '      ⡜  ⠶  ⠶  ⠶     ⠶  ⠶  ⠶  ⢣'
+    logo_row '▗█▛▘          ▝▜█▖   ▗█▛▘          ▝▜█▖    ██▛▘          ▝▜█▖  ▗█▛▘          ▝▜█▖  ' '     ⣸⠁   ⠰⠆ ⠰⠆ ⠰⠆ ⠰⠆ ⠰⠆ ⠰⠆   ⠈⣇'
+    logo_row '██              ██   ██              ██    ██              ██  ██              ██  ' '     ⣿⠒⠒⠤   ⠶  ⠶  ⠶  ⠶  ⠶   ⠤⠒⠒⣿'
+    logo_row '██                   ██              ██    ██                  ██              ██  ' '   ⢀⡼⠃⠐⠒⠂    ⠰⠆ ⠰⠆ ⠰⠆ ⠰⠆    ⠐⠒⠂⠘⢧⡀'
+    logo_row '██                   ██              ██    ██                  ██████████████████  ' '   ⢾⡁          ⠶  ⠶  ⠶          ⢈⡷'
+    logo_row '██                   ██              ██    ██                  ██                  ' '   ⠠⣏⡀       ⠰⠆ ⠰⠆ ⠰⠆ ⠰⠆       ⢀⣹⠄'
+    logo_row '██              ██   ██              ██    ██                  ██              ██  ' '    ⢿       ⠶  ⠶  ⠶  ⠶  ⠶       ⡿'
+    logo_row '▝█▙▖          ▗▟█▘   ▝█▙▖          ▗▟█▘    ██                  ▝█▙▖          ▗▟█▘  ' '    ⠹⣤⣄⣀⣀ ⠰⠆ ⠰⠆ ⠰⠆ ⠰⠆ ⠰⠆ ⠰⠆ ⣀⣀⣠⣤⠏'
+    logo_row ' ▝▀████████████▀▘     ▝▀████████████▀▘     ██                   ▝▀████████████▀▘   ' '        ⠨⣷⠄ ⠶  ⠶     ⠶  ⠶ ⠠⣾⠅'
+    logo_row '                                                                                   ' '       ⠰⠆ ⠰⠆ ⠰⠆       ⠰⠆ ⠰⠆ ⠰⠆'
+    logo_row '' '    S E E   E V E R Y T H I N G .   C O R R E C T   W H A T   M A T T E R S .            ⠶  ⠶  ⠶           ⠶  ⠶  ⠶'
+    logo_row '                                                                                   ' '    ⠰⠆ ⠰⠆ ⠰⠆             ⠰⠆ ⠰⠆ ⠰⠆'
+    logo_row '                                                                                   ' '   ⠶  ⠶  ⠶                 ⠶  ⠶  ⠶'
+    logo_row '                                                                                   ' ' ⠰⠆ ⠰⠆ ⠰⠆                   ⠰⠆ ⠰⠆ ⠰⠆'
+    logo_row '                                                                                   ' '⠶  ⠶  ⠶                       ⠶  ⠶  ⠶'
+}
+
+logo_full() {
+    logo_row '                                         ' '⠶  ⠶  ⠶                       ⠶  ⠶  ⠶'
+    logo_row '                                         ' ' ⠰⠆ ⠰⠆ ⠰⠆                   ⠰⠆ ⠰⠆ ⠰⠆'
+    logo_row '                                         ' '   ⠶  ⠶  ⠶                 ⠶  ⠶  ⠶'
+    logo_row '                                         ' '    ⠰⠆ ⠰⠆ ⠰⠆             ⠰⠆ ⠰⠆ ⠰⠆'
+    logo_row '                                         ' '      ⠶  ⠶  ⠶           ⠶  ⠶  ⠶'
+    logo_row '                                         ' '       ⠰⠆ ⠰⠆ ⠰⠆       ⠰⠆ ⠰⠆ ⠰⠆'
+    logo_row '                                         ' '      ⡜  ⠶  ⠶  ⠶     ⠶  ⠶  ⠶  ⢣'
+    logo_row '                                         ' '     ⣸⠁   ⠰⠆ ⠰⠆ ⠰⠆ ⠰⠆ ⠰⠆ ⠰⠆   ⠈⣇'
+    logo_row '▟███████▙ ▟███████▙  ████████▙ ▟███████▙ ' '     ⣿⠒⠒⠤   ⠶  ⠶  ⠶  ⠶  ⠶   ⠤⠒⠒⣿'
+    logo_row '██     ▀▀ ██     ██  ██     ▀▀ ██     ██ ' '   ⢀⡼⠃⠐⠒⠂    ⠰⠆ ⠰⠆ ⠰⠆ ⠰⠆    ⠐⠒⠂⠘⢧⡀'
+    logo_row '██        ██     ██  ██        █████████ ' '   ⢾⡁          ⠶  ⠶  ⠶          ⢈⡷'
+    logo_row '██     ▄▄ ██     ██  ██        ██     ▄▄ ' '   ⠠⣏⡀       ⠰⠆ ⠰⠆ ⠰⠆ ⠰⠆       ⢀⣹⠄'
+    logo_row '▜███████▛ ▜███████▛  ██        ▜███████▛ ' '    ⢿       ⠶  ⠶  ⠶  ⠶  ⠶       ⡿'
+    logo_row '                                         ' '    ⠹⣤⣄⣀⣀ ⠰⠆ ⠰⠆ ⠰⠆ ⠰⠆ ⠰⠆ ⠰⠆ ⣀⣀⣠⣤⠏'
+    logo_row '' ' SEE EVERYTHING. CORRECT WHAT MATTERS.           ⠨⣷⠄ ⠶  ⠶     ⠶  ⠶ ⠠⣾⠅'
+    logo_row '                                         ' '       ⠰⠆ ⠰⠆ ⠰⠆       ⠰⠆ ⠰⠆ ⠰⠆'
+    logo_row '                                         ' '      ⠶  ⠶  ⠶           ⠶  ⠶  ⠶'
+    logo_row '                                         ' '    ⠰⠆ ⠰⠆ ⠰⠆             ⠰⠆ ⠰⠆ ⠰⠆'
+    logo_row '                                         ' '   ⠶  ⠶  ⠶                 ⠶  ⠶  ⠶'
+    logo_row '                                         ' ' ⠰⠆ ⠰⠆ ⠰⠆                   ⠰⠆ ⠰⠆ ⠰⠆'
+    logo_row '                                         ' '⠶  ⠶  ⠶                       ⠶  ⠶  ⠶'
+}
+
+logo_compact() {
+    logo_row '                                          ' '⠶  ⠶  ⠶     ⠶  ⠶  ⠶'
+    logo_row '                                          ' ' ⠰⠆ ⠰⠆ ⠰⠆ ⠰⠆ ⠰⠆ ⠰⠆'
+    logo_row '▟███████▙ ▟███████▙  ████████▙ ▟███████▙  ' '   ⠶  ⠶  ⠶  ⠶  ⠶'
+    logo_row '██     ▀▀ ██     ██  ██     ▀▀ ██     ██  ' '    ⠰⠆ ⠰⠆ ⠰⠆ ⠰⠆'
+    logo_row '██        ██     ██  ██        █████████  ' '      ⠶  ⠶  ⠶'
+    logo_row '██     ▄▄ ██     ██  ██        ██     ▄▄  ' '    ⠰⠆ ⠰⠆ ⠰⠆ ⠰⠆'
+    logo_row '▜███████▛ ▜███████▛  ██        ▜███████▛  ' '   ⠶  ⠶  ⠶  ⠶  ⠶'
+    logo_row '                                          ' ' ⠰⠆ ⠰⠆ ⠰⠆ ⠰⠆ ⠰⠆ ⠰⠆'
+    logo_row '' ' SEE EVERYTHING. CORRECT WHAT MATTERS.    ⠶  ⠶  ⠶     ⠶  ⠶  ⠶'
+}
+
+# shellcheck disable=SC1003
+logo_ascii() {
+    logo_row '                            ' 'o   o   o                               o   o   o'
+    logo_row '                            ' '  o   o   o                           o   o   o'
+    logo_row '                            ' '    o   o   o                       o   o   o'
+    logo_row '                            ' '      o   o   o                   o   o   o'
+    logo_row '                            ' '        o   o   o               o   o   o'
+    logo_row '                            ' '          o   o   o           o   o   o'
+    logo_row '                            ' '        /   o   o   o       o   o   o   \'
+    logo_row '                            ' '       /      o   o   o   o   o   o      \'
+    logo_row ' #####  ####  ######  ####  ' '       |---.    o   o   o   o   o    .---|'
+    logo_row '##     ##  ## ##   # ##  ## ' '      / --        o   o   o   o        -- \'
+    logo_row '##     ##  ## ##     ###### ' '    (_              o   o   o              _)'
+    logo_row '##     ##  ## ##     ##     ' '      >           o   o   o   o           <'
+    logo_row ' #####  ####  ##      ##### ' '      }-        o   o   o   o   o        -{'
+    logo_row '                            ' '       \___.  o   o   o   o   o   o  .___/'
+    logo_row '' 'SEE EVERYTHING. CORRECT WHAT MATTERS.   o   o   o       o   o   o'
+    logo_row '                            ' '          o   o   o           o   o   o'
+    logo_row '                            ' '        o   o   o               o   o   o'
+    logo_row '                            ' '      o   o   o                   o   o   o'
+    logo_row '                            ' '    o   o   o                       o   o   o'
+    logo_row '                            ' '  o   o   o                           o   o   o'
+    logo_row '                            ' 'o   o   o                               o   o   o'
+}
+
+logo_text() {
+    logo_row core X
+    logo_row '' 'SEE EVERYTHING. CORRECT WHAT MATTERS.'
+}
+
+# Print the largest logo that fits. Only for a person at a terminal: logs and
+# pipes stay plain. NO_COLOR=1 turns the blue off.
+print_logo() {
+    [ -t 1 ] || return 0
+
+    local size rows cols
+    size=$( (stty size </dev/tty) 2>/dev/null) || size=""
+    rows=${size%% *}
+    cols=${size##* }
+    case "$rows" in ''|0|*[!0-9]*) rows=24 ;; esac
+    case "$cols" in ''|0|*[!0-9]*) cols=80 ;; esac
+
+    LOGO_BLUE="" LOGO_RESET=""
+    if [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != dumb ]; then
+        LOGO_RESET=$'\033[0m'
+        case "${COLORTERM:-}:$TERM" in
+            truecolor:*|24bit:*) LOGO_BLUE=$'\033[38;2;18;108;235m' ;;
+            *256color*) LOGO_BLUE=$'\033[38;5;27m' ;;
+            *) LOGO_BLUE=$'\033[0;34m' ;;
+        esac
+    fi
+
+    case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
+        *[Uu][Tt][Ff]-8*|*[Uu][Tt][Ff]8*)
+            if [ "$rows" -ge 24 ] && [ "$cols" -ge 121 ]; then logo_wide
+            elif [ "$rows" -ge 24 ] && [ "$cols" -ge 80 ]; then logo_full
+            elif [ "$cols" -ge 62 ]; then logo_compact
+            else logo_text
+            fi
+            ;;
+        *) if [ "$cols" -ge 80 ]; then logo_ascii; else logo_text; fi ;;
+    esac
+    printf '\n'
+}
+
 need_arg() {
     [ "$#" -ge 2 ] || die "missing value for $1"
 }
@@ -1638,6 +1769,10 @@ validate_inputs() {
 
 main() {
     parse_args "$@"
+    case "$COMMAND" in
+        status|uninstall) ;;
+        *) print_logo ;;
+    esac
     normalize_install_dir
     load_existing_state
 

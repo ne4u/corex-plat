@@ -107,6 +107,9 @@ test_fresh_install() {
     assert_file "$install_dir/.corex-install-state"
     assert_file "$install_dir/corex-install.sh"
     assert_file "$install_dir/initial-admin-password"
+    if grep -q 'SEE EVERYTHING' /tmp/corex-install-test-install.log; then
+        fail "the logo was printed to a log file"
+    fi
     grep -q 'No existing coreX installation detected' /tmp/corex-install-test-install.log \
         || fail "fresh auto-install detection message was not printed"
 
