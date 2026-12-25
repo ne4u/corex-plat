@@ -176,7 +176,7 @@ test_data_dir_must_work_for_containers() {
     local install_dir="$TMP_ROOT/install-nas" share="$TMP_ROOT/nas-share" bin \
         log_file="$TMP_ROOT/nas.log" kind message
     mkdir -p "$share"
-    for kind in acl readonly squash; do
+    for kind in acl readonly squash-to-70 squash; do
         bin="$TMP_ROOT/nas-bin-$kind"
         mkdir -p "$bin"
         # The check needs root; these stand-ins act like shares that break it.
@@ -192,6 +192,15 @@ test_data_dir_must_work_for_containers() {
             readonly)
                 message='root cannot create folders there'
                 printf '%s\n' '#!/bin/sh' 'exit 1' >"$bin/mkdir"
+                ;;
+            squash-to-70)
+                # Every folder belongs to 70, and only "changing" it to that works.
+                message='file owners cannot be changed'
+                # shellcheck disable=SC2016
+                printf '%s\n' '#!/bin/sh' '[ "$1" = 70:70 ]' >"$bin/chown"
+                # shellcheck disable=SC2016
+                printf '%s\n' '#!/bin/sh' '[ "$1" != -ldn ] || { echo "drwxr-xr-x 2 70 70 64 Jan 1 00:00 x"; exit; }' \
+                    "exec $(command -v ls)"' "$@"' >"$bin/ls"
                 ;;
             squash) message='file owners cannot be changed' ;;
         esac

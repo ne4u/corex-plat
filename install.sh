@@ -1786,7 +1786,7 @@ check_data_dir_usable() {
     # Only root can change owners, here as in the containers.
     [ "$(id -u)" -eq 0 ] || return 0
 
-    local data_dir base probe mode="" owner="" problem="" _
+    local data_dir base probe mode="" owner="" chowned=0 problem="" _
     if [ "$DATA_DIR_OPTION_SET" -eq 1 ]; then
         data_dir="$DATA_DIR_OPTION"
     else
@@ -1802,14 +1802,16 @@ check_data_dir_usable() {
         problem="root cannot create folders there. On NFS, export it to this host with no_root_squash (\"Squash no users\")"
     else
         IFS=' ' read -r mode _ <<<"$(ls -ldn "$probe")"
-        chown 70:70 "$probe" 2>/dev/null || true
+        # To another owner first: on a share that maps root to 70, the folder
+        # belongs to 70 already, and "changing" it to that proves nothing.
+        chown 1:1 "$probe" 2>/dev/null && chown 70:70 "$probe" 2>/dev/null && chowned=1
         IFS=' ' read -r _ _ owner _ <<<"$(ls -ldn "$probe")"
         rmdir "$probe" || warn "unable to remove $probe"
         case "${mode:7:3}" in
             r-[xt]|rw[xt]) ;;
             *) problem="new folders are closed to other users ($mode). On a NAS, remove the inherited (default) ACL from the folder" ;;
         esac
-        if [ -z "$problem" ] && [ "$owner" != 70 ]; then
+        if [ -z "$problem" ] && { [ "$chowned" -eq 0 ] || [ "$owner" != 70 ]; }; then
             problem="file owners cannot be changed. On NFS, export it to this host with no_root_squash (\"Squash no users\")"
         fi
     fi
