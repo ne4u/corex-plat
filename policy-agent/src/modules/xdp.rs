@@ -50,8 +50,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use arc_swap::ArcSwap;
 use corex_xdp::{
-    ban_addr, ja4t, Config, Ja4tKey, MapSource, NetSet, XdpMaps, MAP_CONFIG, REASON_ALLOW,
-    REASON_FEED, STAT_NAMES,
+    ban_addr, ja4t, Config, Ja4tKey, MapSource, NetSet, XdpMaps, MAP_CONFIG, REASON_FEED,
+    STAT_NAMES,
 };
 use dashmap::DashMap;
 use ipnet::IpNet;
@@ -836,7 +836,7 @@ impl Worker {
                 NetSet::Allow,
                 &self.applied.allow,
                 0,
-                REASON_ALLOW,
+                corex_xdp::REASON_ALLOW,
                 allow_lease,
             ),
             &mut report,
@@ -1475,7 +1475,7 @@ mod tests {
         };
         let v = get(&mut sidecar, office).unwrap();
         // Bans hold for 600 s at most; this one twice as long.
-        assert_eq!((v.reason, v.is_dynamic()), (REASON_ALLOW, true));
+        assert_eq!((v.reason, v.is_dynamic()), (corex_xdp::REASON_ALLOW, true));
         assert_eq!(v.expires_ns, 1_000_000_000 + 1200 * 1_000_000_000);
         assert!(!get(&mut sidecar, lan).unwrap().is_dynamic());
 
