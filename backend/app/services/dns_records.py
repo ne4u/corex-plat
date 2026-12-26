@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import re
 from typing import Any
@@ -30,6 +31,10 @@ class DnsCapabilityError(ValueError):
 
 class DnsProviderError(RuntimeError):
     """The provider API rejected the request."""
+
+
+class DnsRecordNotFound(LookupError):
+    """No live record matches the requested id."""
 
 
 def _http() -> httpx.Client:
@@ -173,8 +178,8 @@ def _client(
 
 def _normalize_record(raw: dict[str, Any]) -> dict[str, Any]:
     record_id = raw.get("id")
-    if record_id is None:
-        record_id = f"{raw.get('type')}:{raw.get('name')}:{raw.get('content')}"
+    if record_id is None or str(record_id) == "":
+        record_id = _synthetic_record_id(raw)
     ttl = raw.get("ttl")
     try:
         ttl = int(ttl) if ttl is not None and str(ttl) != "" else None
@@ -199,6 +204,33 @@ def _normalize_record(raw: dict[str, Any]) -> dict[str, Any]:
         "ttl": ttl,
         "priority": priority,
     }
+
+
+def _synthetic_record_id(raw: dict[str, Any]) -> str:
+    """Stable path-safe id for providers that do not return a record id."""
+    normalized_type = str(raw.get("type") or "").upper()
+    priority = raw.get("priority")
+    if priority is None or str(priority) == "":
+        priority = raw.get("mx_priority")
+    if priority is None:
+        priority = ""
+    payload = f"{normalized_type}\n{raw.get('name') or ''}\n{raw.get('content') or ''}\n{priority}"
+    return "corex-" + hashlib.sha256(payload.encode("utf-8")).hexdigest()[:20]
+
+
+def _find_record(records: list[dict[str, Any]], record_id: str) -> dict[str, Any] | None:
+    wanted = str(record_id)
+    for raw in records:
+        if _normalize_record(raw)["id"] == wanted:
+            return raw
+    return None
+
+
+def _provider_record_id(record: dict[str, Any]) -> str | None:
+    record_id = record.get("id")
+    if record_id is None or str(record_id) == "":
+        return None
+    return str(record_id)
 
 
 def list_zones(account: DnsAccount) -> list[dict[str, str]]:
@@ -256,23 +288,82 @@ def update_record(account: DnsAccount, zone: str, record_id: str, payload: dict[
     options = lexicon_options(account.provider, lexicon, creds)
     try:
         with _client(lexicon, zone, options) as ops:
-            current = next((r for r in ops.list_records() if str(r.get("id")) == str(record_id)), None)
-        ttl = payload.get("ttl") if payload.get("ttl") is not None else (current or {}).get("ttl")
-        priority = payload.get("priority") if payload.get("priority") is not None else (current or {}).get("priority")
+            current = _find_record(ops.list_records(), record_id)
+        if current is None:
+            raise DnsRecordNotFound("DNS record not found")
+        ttl = payload.get("ttl") if payload.get("ttl") is not None else current.get("ttl")
+        priority = payload.get("priority") if payload.get("priority") is not None else current.get("priority")
+        new_type = payload.get("type") or current.get("type")
+        new_name = payload.get("name") or current.get("name")
+        new_content = payload.get("content") or current.get("content")
+        provider_id = _provider_record_id(current)
         with _client(lexicon, zone, options, ttl=ttl, priority=priority) as ops:
-            ops.update_record(
-                identifier=record_id,
-                rtype=payload.get("type") or (current or {}).get("type"),
-                name=payload.get("name") or (current or {}).get("name"),
-                content=payload.get("content") or (current or {}).get("content"),
-            )
-            refreshed = next((r for r in ops.list_records() if str(r.get("id")) == str(record_id)), None)
+            if provider_id:
+                ops.update_record(
+                    identifier=provider_id,
+                    rtype=new_type,
+                    name=new_name,
+                    content=new_content,
+                )
+            else:
+                # Lexicon update requires an identifier. Replace the record by its current values.
+                current_type = str(current.get("type") or "").upper()
+                replacement_type = str(new_type or "").upper()
+                if current_type in _PROTECTED_DELETE_TYPES or replacement_type in _PROTECTED_DELETE_TYPES:
+                    raise DnsCapabilityError("This provider cannot update NS or SOA records in place")
+                ops.delete_record(
+                    rtype=current.get("type"),
+                    name=current.get("name"),
+                    content=current.get("content"),
+                )
+                try:
+                    ops.create_record(rtype=new_type, name=new_name, content=new_content)
+                except Exception:
+                    try:
+                        original_priority = current.get("priority")
+                        if original_priority is None:
+                            original_priority = current.get("mx_priority")
+                        with _client(
+                            lexicon,
+                            zone,
+                            options,
+                            ttl=current.get("ttl"),
+                            priority=original_priority,
+                        ) as restore:
+                            restore.create_record(
+                                rtype=current.get("type"),
+                                name=current.get("name"),
+                                content=current.get("content"),
+                            )
+                    except Exception:
+                        pass
+                    raise
+            listed = ops.list_records()
+            refreshed = None
+            if provider_id:
+                refreshed = next((r for r in listed if str(r.get("id")) == provider_id), None)
+            if refreshed is None:
+                refreshed = next(
+                    (
+                        r
+                        for r in listed
+                        if str(r.get("type") or "").upper() == str(new_type or "").upper()
+                        and str(r.get("name") or "") == str(new_name or "")
+                        and str(r.get("content") or "") == str(new_content or "")
+                    ),
+                    None,
+                )
             if refreshed:
                 return _normalize_record(refreshed)
-            merged = dict(current or {})
+            merged = dict(current)
             merged.update({k: v for k, v in payload.items() if v is not None})
-            merged["id"] = record_id
+            if provider_id:
+                merged["id"] = provider_id
+            else:
+                merged.pop("id", None)
             return _normalize_record(merged)
+    except (DnsCapabilityError, DnsRecordNotFound):
+        raise
     except Exception as exc:
         raise DnsProviderError(_safe_error(exc, creds)) from exc
 
@@ -282,12 +373,22 @@ def delete_record(account: DnsAccount, zone: str, record_id: str, confirm: bool 
     options = lexicon_options(account.provider, lexicon, creds)
     try:
         with _client(lexicon, zone, options) as ops:
-            current = next((r for r in ops.list_records() if str(r.get("id")) == str(record_id)), None)
-            rtype = str((current or {}).get("type") or "").upper()
+            current = _find_record(ops.list_records(), record_id)
+            if current is None:
+                raise DnsRecordNotFound("DNS record not found")
+            rtype = str(current.get("type") or "").upper()
             if rtype in _PROTECTED_DELETE_TYPES and not confirm:
                 raise DnsCapabilityError(f"Deleting a {rtype} record requires confirm=true")
-            ops.delete_record(identifier=record_id)
-    except DnsCapabilityError:
+            provider_id = _provider_record_id(current)
+            if provider_id:
+                ops.delete_record(identifier=provider_id)
+            else:
+                ops.delete_record(
+                    rtype=current.get("type"),
+                    name=current.get("name"),
+                    content=current.get("content"),
+                )
+    except (DnsCapabilityError, DnsRecordNotFound):
         raise
     except Exception as exc:
         raise DnsProviderError(_safe_error(exc, creds)) from exc

@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from ...models.models import Certificate, DnsAccount
@@ -24,6 +25,7 @@ from ...services.dns_public_ip import lookup_public_ips
 from ...services.dns_records import (
     DnsCapabilityError,
     DnsProviderError,
+    DnsRecordNotFound,
     create_record,
     delete_record,
     list_records,
@@ -36,14 +38,30 @@ from ..deps import get_current_user, get_db, rate_limit, require_write
 router = APIRouter()
 
 
-def _account_response(account: DnsAccount, db: Session) -> DnsAccountResponse:
+def _certificate_counts(db: Session, account_ids: list[int]) -> dict[int, int]:
+    if not account_ids:
+        return {}
+    rows = (
+        db.query(Certificate.dns_account_id, func.count(Certificate.id))
+        .filter(Certificate.dns_account_id.in_(account_ids))
+        .group_by(Certificate.dns_account_id)
+        .all()
+    )
+    return {account_id: count for account_id, count in rows}
+
+
+def _account_response(account: DnsAccount, db: Session, certificate_count: int | None = None) -> DnsAccountResponse:
     creds = {}
     try:
         creds = account_credentials(account)
     except ValueError:
         creds = {}
     ok, error = record_management_available(account.provider, creds)
-    count = db.query(Certificate).filter(Certificate.dns_account_id == account.id).count()
+    count = (
+        certificate_count
+        if certificate_count is not None
+        else db.query(Certificate).filter(Certificate.dns_account_id == account.id).count()
+    )
     return DnsAccountResponse(
         id=account.id,
         name=account.name,
@@ -67,6 +85,8 @@ def _get_account(db: Session, account_id: int) -> DnsAccount:
 def _raise_dns(exc: Exception) -> None:
     if isinstance(exc, DnsCapabilityError):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if isinstance(exc, DnsRecordNotFound):
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     if isinstance(exc, DnsProviderError):
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     raise exc
@@ -87,7 +107,9 @@ def list_dns_accounts(
     q = db.query(DnsAccount)
     if provider:
         q = q.filter(DnsAccount.provider == provider)
-    return [_account_response(account, db) for account in q.order_by(DnsAccount.name).all()]
+    accounts = q.order_by(DnsAccount.name).all()
+    counts = _certificate_counts(db, [account.id for account in accounts])
+    return [_account_response(account, db, counts.get(account.id, 0)) for account in accounts]
 
 
 @router.post("/dns/accounts", response_model=DnsAccountResponse)
