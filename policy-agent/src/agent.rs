@@ -5045,14 +5045,65 @@ mod tests {
             assert_eq!(v.action, of_a_match, "{profile}: {v:?}");
             let v = agent.handle(&page(profile, "/", "a secret")).await;
             assert_eq!((v.action.as_str(), v.res_body.is_some()), (leak, false), "{profile}: {v:?}");
+            // A request that got through does not take its page past the rules.
+            let v = agent.handle(&page(profile, "/?q=evil", "a secret")).await;
+            assert_eq!(v.action, leak, "{profile}: {v:?}");
         }
-        let logged: Vec<_> = events_of("waf", &path, 7)
+        let logged: Vec<_> = events_of("waf", &path, 12)
             .await
             .iter()
             .map(|e| format!("{} {}", e["action"].as_str().unwrap(), e["rule_id"].as_str().unwrap()))
             .collect();
         // What a request was let through with is in the log since then.
-        assert_eq!(logged, ["deny 2", "deny 3", "pass 3", "pass 3", "redirect 2", "redirect 3", "deny 3"]);
+        let expected = [
+            ["deny 2", "deny 3", "deny 2"].as_slice(),
+            &["pass 3", "pass 3"],
+            &["pass 3", "pass 3"],
+            &["redirect 2", "redirect 3", "redirect 2"],
+            &["deny 3", "deny 3"],
+        ];
+        assert_eq!(logged, expected.concat());
+    }
+
+    /// The rules for a response go by what those for the request left behind,
+    /// also by the ones after the match that was let through.
+    #[tokio::test]
+    async fn the_page_of_a_request_that_got_through_is_checked_as_any_other() {
+        let agent = |rules: &str| {
+            let bundle: PolicyBundle = serde_json::from_value(json!({
+                "waf_default_profile": "default",
+                "waf_profiles": {"default": {"action": "challenge", "directives": format!(
+                    "SecRequestBodyAccess On\nSecResponseBodyAccess On\nSecResponseBodyMimeType text/html\n\
+                     SecRule ARGS \"@contains evil\" \"id:2,phase:1,deny\"\n{rules}\nSecRuleEngine On")}},
+            }))
+            .unwrap();
+            PolicyAgent::new(bundle, None).unwrap()
+        };
+        let leak = "SecRule RESPONSE_BODY \"@contains secret\" \"id:3,phase:4,deny\"";
+        let scored = "SecAction \"id:4,phase:2,pass,nolog,setvar:tx.limit=2\"\n\
+                      SecRule TX:limit \"@eq 2\" \"id:5,phase:4,deny,chain\"\n\
+                      SecRule RESPONSE_BODY \"@contains secret\"";
+        let except = |ctl: &str| format!("SecAction \"id:6,phase:2,pass,nolog,ctl:{ctl}\"\n{leak}");
+        let headers = "SecRule RESPONSE_HEADERS:x-debug \"@eq 1\" \"id:7,phase:3,deny\"";
+        for (what, rules, denied) in [
+            ("no rule for it", "".into(), false),
+            ("the body", leak.into(), true),
+            ("a header", headers.into(), true),
+            ("a value of a request rule", scored.to_string(), true),
+            ("an exception", except("ruleRemoveById=3"), false),
+            ("the WAF switched off", except("ruleEngine=Off"), false),
+        ] {
+            let agent = agent(&rules);
+            for uri in ["/", "/?q=evil"] {
+                let mut page = waf_req(http_response(200), "", uri);
+                page.headers.insert("content-type".into(), vec!["text/html".into()]);
+                page.headers.insert("x-debug".into(), vec!["1".into()]);
+                page.body = b"a secret".to_vec();
+                let v = agent.handle(&page).await;
+                assert_eq!(v.action == "deny", denied, "{what}, {uri}: {v:?}");
+                assert!(!format!("{v:?}").contains("replay"), "{what}, {uri}: {v:?}");
+            }
+        }
     }
 
     #[tokio::test]
