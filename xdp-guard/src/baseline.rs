@@ -4,12 +4,19 @@
 
 use std::collections::HashSet;
 use std::io;
+use std::time::Duration;
 
 use corex_xdp::types::{FLAG_DYNAMIC, REASON_BASELINE};
 use corex_xdp::{NetSet, SyncReport, XdpMaps};
 use ipnet::IpNet;
 
-/// Make the baseline (non-dynamic) allow entries equal `desired`.
+/// How long an entry stays that is no longer in the baseline. The operator may
+/// have allowed it in the UI too, and the agent notices that it has to write it
+/// itself only with its next reconcile (every 30 s).
+const HANDOVER: Duration = Duration::from_secs(120);
+
+/// Make the baseline (non-dynamic) allow entries equal `desired`. Others are
+/// left to the agent, which keeps or removes them, and lapse without one.
 pub fn sync_baseline_allow(maps: &mut XdpMaps, desired: &[IpNet]) -> io::Result<SyncReport> {
     let mut rep = SyncReport::default();
     let want: HashSet<IpNet> = desired.iter().map(|n| n.trunc()).collect();
@@ -33,15 +40,30 @@ pub fn sync_baseline_allow(maps: &mut XdpMaps, desired: &[IpNet]) -> io::Result<
             },
         }
     }
+    let now = maps.now_ns();
     for (net, v) in existing {
-        if v.flags & FLAG_DYNAMIC == 0 && !want.contains(&net) {
-            match maps.del_net(NetSet::Allow, net) {
-                Ok(true) => rep.removed += 1,
-                Ok(false) => {}
-                Err(e) => {
-                    rep.errors += 1;
-                    rep.last_error = Some(e.to_string());
-                }
+        if want.contains(&net) {
+            continue;
+        }
+        let res = if v.flags & FLAG_DYNAMIC == 0 {
+            maps.put_net(
+                NetSet::Allow,
+                net,
+                Some(HANDOVER),
+                FLAG_DYNAMIC,
+                REASON_BASELINE,
+            )
+            .map(|()| true)
+        } else if v.is_expired(now) {
+            maps.del_net(NetSet::Allow, net).map(|_| false)
+        } else {
+            continue;
+        };
+        match res {
+            Ok(left_baseline) => rep.removed += usize::from(left_baseline),
+            Err(e) => {
+                rep.errors += 1;
+                rep.last_error = Some(e.to_string());
             }
         }
     }
@@ -61,7 +83,7 @@ mod tests {
     #[test]
     fn baseline_is_idempotent_and_prunes_only_static_entries() {
         let src = MemSource::new();
-        let mut m = XdpMaps::new(Box::new(src), Duration::from_secs(3600));
+        let mut m = XdpMaps::new(Box::new(src.clone()), Duration::from_secs(3600));
         let rep = sync_baseline_allow(&mut m, &[net("10.0.0.0/8"), net("203.0.113.7/32")]).unwrap();
         assert_eq!((rep.added, rep.updated, rep.removed), (2, 0, 0));
         let rep = sync_baseline_allow(&mut m, &[net("10.0.0.0/8"), net("203.0.113.7/32")]).unwrap();
@@ -71,13 +93,26 @@ mod tests {
         m.put_net(NetSet::Allow, net("198.51.100.0/24"), None, FLAG_DYNAMIC, 9)
             .unwrap();
         let rep = sync_baseline_allow(&mut m, &[net("10.0.0.0/8")]).unwrap();
-        assert_eq!(rep.removed, 1, "stale static 203.0.113.7/32 removed");
+        assert_eq!(rep.removed, 1, "stale static 203.0.113.7/32 handed over");
+        let v = m.list_nets(NetSet::Allow).unwrap();
+        let v = v
+            .iter()
+            .find(|(n, _)| *n == net("203.0.113.7/32"))
+            .unwrap()
+            .1;
+        assert!(v.is_dynamic() && v.owner() == 0);
+        assert_eq!(v.expires_ns, m.now_ns() + HANDOVER.as_nanos() as u64);
+        // Nobody took it over: it lapses, and its slot is freed.
+        src.advance_secs(HANDOVER.as_secs());
+        let rep = sync_baseline_allow(&mut m, &[net("10.0.0.0/8")]).unwrap();
+        assert_eq!(rep.removed, 0);
         let left: Vec<_> = m
             .list_nets(NetSet::Allow)
             .unwrap()
             .into_iter()
             .map(|(n, _)| n)
             .collect();
+        assert_eq!(left.len(), 2);
         assert!(left.contains(&net("198.51.100.0/24")) && left.contains(&net("10.0.0.0/8")));
 
         // ...but is promoted when the baseline lists the same prefix.

@@ -4602,6 +4602,8 @@
       "cidrLists": "CIDR lists",
       "ja4tLists": "JA4T lists",
       "listsHint": "CIDR denies use Network lists. JA4T denies use JA4 lists that contain JA4T fingerprints (Security Lists → JA4 / JA4H / JA4T).",
+      "allowCidrs": "Never drop these addresses",
+      "allowCidrsHint": "One IP address or CIDR per line. Add the addresses you manage this host from before you switch to Enforce. Takes effect when you apply the configuration.",
       "listsNone": "None selected",
       "listsEmptyNetwork": "No Network lists yet. Create one under Security Lists.",
       "listsEmptyJa4": "No JA4 lists yet. Create one under Security Lists and add JA4T fingerprints.",
@@ -4621,6 +4623,7 @@
         "sampleRate": "Logs 1 in N dropped packets. 0 turns sampled drop logging off. Maximum is 100000.",
         "mirrorRate": "When a rate limit trips, also install a matching IP or JA4T ban in XDP so later packets are dropped before they reach Angie.",
         "cidrLists": "Network lists whose IP and CIDR entries are pushed into the kernel deny maps. Rows that are too broad or unsafe to drop at the edge are skipped.",
+        "allowCidrs": "XDP always passes packets from these networks, even if they are banned or on a deny list. policy-agent still checks their requests. They are added to the private ranges and XDP_GUARD_ALLOW_CIDRS, which xdp-guard allows itself.",
         "ja4tLists": "JA4 lists that contain JA4T fingerprints. Those TCP SYN values are pushed into the kernel deny maps. Create the list under Security Lists and add JA4T entries."
       }
     }

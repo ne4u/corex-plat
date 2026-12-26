@@ -52,7 +52,8 @@ enforce while preflight is not ready.
 
 Decision order: allow → ban → CIDR → JA4T. Always passed: port 22, ports that
 are not in the guarded list (default 80, 443), non-TCP/UDP, and (by default)
-private ranges plus `XDP_GUARD_ALLOW_CIDRS`.
+private ranges plus `XDP_GUARD_ALLOW_CIDRS` and the networks under *Never drop
+these addresses* in **System → Host Defense**.
 
 An IPv6 ban covers the /64 of the address, because one host owns a whole /64.
 NAT64 addresses (`64:ff9b::/32`) are banned one by one.
@@ -65,7 +66,11 @@ kernel then passes them, and `policy-agent` still answers each banned client.
 A TCP/UDP packet whose port cannot be read (a later IP fragment, a truncated
 header, more than 6 IPv6 extension headers) is checked by source address alone:
 from a banned source it is dropped **whatever its port**, from any other it
-passes. Add addresses you manage the host from to `XDP_GUARD_ALLOW_CIDRS`.
+passes. Add addresses you manage the host from under *Never drop these
+addresses*. `policy-agent` writes them, and they lapse some time after it is gone
+for good; those in `XDP_GUARD_ALLOW_CIDRS` do not depend on it. An address taken
+out of `XDP_GUARD_ALLOW_CIDRS` stays allowed for up to two minutes after the
+restart.
 
 | Source | Kernel map | Notes |
 | --- | --- | --- |

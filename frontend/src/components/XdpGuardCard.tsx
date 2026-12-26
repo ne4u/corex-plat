@@ -19,6 +19,7 @@ interface XdpSettings {
   mirror_rate_bans: boolean
   cidr_lists: string[]
   ja4t_lists: string[]
+  allow_cidrs?: string[]
 }
 
 interface Check {
@@ -332,6 +333,7 @@ export default function XdpGuardCard() {
         ports: draft.ports,
         cidr_lists: draft.cidr_lists,
         ja4t_lists: draft.ja4t_lists,
+        allow_cidrs: (draft.allow_cidrs ?? []).map((v) => v.trim()).filter(Boolean),
       })
       setDraft(res.data)
       addNotification({ type: 'success', title: x('title'), message: x('saved') })
@@ -598,6 +600,20 @@ export default function XdpGuardCard() {
           />
         </div>
         <p className="text-xs text-muted-foreground">{x('listsHint')}</p>
+        <label className="block text-sm">
+          <LabelWithTooltip tooltip={x('tooltips.allowCidrs')} className="flex items-center gap-1.5" textClassName="text-xs text-muted-foreground">
+            {x('allowCidrs')}
+          </LabelWithTooltip>
+          <textarea
+            className="input w-full mt-1 font-mono"
+            rows={3}
+            aria-label={x('allowCidrs')}
+            placeholder="203.0.113.0/24"
+            value={(draft.allow_cidrs ?? []).join('\n')}
+            onChange={(e) => setDraft({ ...draft, allow_cidrs: e.target.value.split('\n') })}
+          />
+          <span className="text-xs text-muted-foreground">{x('allowCidrsHint')}</span>
+        </label>
         <button className="btn-primary text-sm" onClick={save} disabled={saving}>
           {x('save')}
         </button>

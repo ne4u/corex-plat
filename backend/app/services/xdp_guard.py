@@ -6,7 +6,8 @@ Ownership split (mirrors the agent and the sidecar):
   loader-side knobs that live in its environment: interfaces, attach mode,
   baseline allowlist, map capacities. They are reported read-only here.
 * The policy agent owns everything below once ``xdp_enabled`` is on: the
-  per-class modes, guarded ports, TTL ceiling, sampling, and which lists are
+  per-class modes, guarded ports, TTL ceiling, sampling, the operator's
+  allowed networks (added to the baseline allowlist), and which lists are
   pushed into the kernel maps. Those settings are emitted as the ``xdp``
   section of ``policy-agent.json``.
 
@@ -22,6 +23,7 @@ Safety rules enforced here (and again in the agent):
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 import re
 import time
@@ -39,6 +41,7 @@ DEFAULT_PORTS = [80, 443]
 MIN_KERNEL = (5, 10)
 # The sidecar publishes its status every 5 seconds.
 MAX_SIDECAR_AGE_SECS = 30
+MAX_ALLOW_CIDRS = 256
 
 _DEFAULTS: dict[str, Any] = {
     "enabled": False,
@@ -50,6 +53,7 @@ _DEFAULTS: dict[str, Any] = {
     "mirror_rate_bans": True,
     "cidr_lists": [],
     "ja4t_lists": [],
+    "allow_cidrs": [],
 }
 
 _KEY = "xdp_{}".format
@@ -96,6 +100,7 @@ def get_xdp_settings(db: Session) -> dict[str, Any]:
         "mirror_rate_bans": _truthy(get_setting(db, _KEY("mirror_rate_bans"), "true"), default=True),
         "cidr_lists": [str(x) for x in _json_list(get_setting(db, _KEY("cidr_lists"), None), [])],
         "ja4t_lists": [str(x) for x in _json_list(get_setting(db, _KEY("ja4t_lists"), None), [])],
+        "allow_cidrs": [str(x) for x in _json_list(get_setting(db, _KEY("allow_cidrs"), None), [])],
     }
 
 
@@ -125,6 +130,24 @@ def _validate_ports(value: Any) -> list[int]:
     if len(out) > 64:
         raise ValueError("at most 64 guarded ports are supported")
     return sorted(out)
+
+
+def _validate_allow_cidrs(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        raise ValueError("allow_cidrs must be a list of IP addresses and CIDRs")
+    out: list[str] = []
+    for item in value:
+        try:
+            net = ipaddress.ip_network(str(item).strip(), strict=False)
+        except ValueError:
+            raise ValueError(f"allow_cidrs: {item!r} is not an IP address or CIDR") from None
+        if net.prefixlen == 0:
+            raise ValueError(f"allow_cidrs: {item!r} would allow every address")
+        if str(net) not in out:
+            out.append(str(net))
+    if len(out) > MAX_ALLOW_CIDRS:
+        raise ValueError(f"at most {MAX_ALLOW_CIDRS} allowed networks are supported")
+    return out
 
 
 def _validate_list_names(db: Session, names: Any, model_name: str, what: str) -> list[str]:
@@ -178,6 +201,9 @@ def update_xdp_settings(db: Session, patch: dict[str, Any]) -> dict[str, Any]:
     if patch.get("ja4t_lists") is not None:
         new["ja4t_lists"] = _validate_list_names(db, patch["ja4t_lists"], "Ja4List", "ja4t_lists")
 
+    if patch.get("allow_cidrs") is not None:
+        new["allow_cidrs"] = _validate_allow_cidrs(patch["allow_cidrs"])
+
     # Enforcing something that is not running would be a silent no-op the
     # operator believes is protecting them.
     wants_enforce = new["enabled"] and "enforce" in (new["mode"], new["ja4t_mode"])
@@ -197,6 +223,7 @@ def update_xdp_settings(db: Session, patch: dict[str, Any]) -> dict[str, Any]:
     set_setting(db, _KEY("mirror_rate_bans"), "true" if new["mirror_rate_bans"] else "false")
     set_setting(db, _KEY("cidr_lists"), json.dumps(new["cidr_lists"]))
     set_setting(db, _KEY("ja4t_lists"), json.dumps(new["ja4t_lists"]))
+    set_setting(db, _KEY("allow_cidrs"), json.dumps(new["allow_cidrs"]))
     return get_xdp_settings(db)
 
 
@@ -222,6 +249,7 @@ def bundle_xdp(db: Session) -> dict[str, Any]:
         "mirror_rate_bans": s["mirror_rate_bans"],
         "cidr_lists": s["cidr_lists"],
         "ja4t_lists": s["ja4t_lists"],
+        "allow_cidrs": s["allow_cidrs"],
         "max_list_entries": 50000,
         "reconcile_secs": 30,
     }
