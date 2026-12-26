@@ -317,6 +317,7 @@
         },
         "empty": "현재 필터와 일치하는 피어가 없습니다.",
         "peersUp": "{{up}}/{{total}} 정상",
+        "upstream": "업스트림",
         "state": "상태",
         "server": "서버",
         "backup": "백업",

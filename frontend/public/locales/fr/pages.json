@@ -317,6 +317,7 @@
         },
         "empty": "Aucun pair ne correspond au filtre actuel.",
         "peersUp": "{{up}}/{{total}} actifs",
+        "upstream": "Upstream",
         "state": "État",
         "server": "Serveur",
         "backup": "Secours",

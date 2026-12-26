@@ -372,7 +372,7 @@ impl PageProtect {
 
     /// `is_beacon_script` — only the exact path, for which Angie has a
     /// location of its own. So nothing gets to a backend unchecked.
-    fn is_beacon_script(&self, path: &str) -> bool {
+    pub fn is_beacon_script(&self, path: &str) -> bool {
         let beacon = &self.cfg.beacon;
         beacon.enabled && !beacon.beacon_script_path.is_empty() && path == beacon.beacon_script_path
     }

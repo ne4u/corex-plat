@@ -75,9 +75,12 @@ select:not([multiple]):not([size]) {
 
 /* Table headers inherit text-align from the table element (which uses
    text-start / text-end for RTL-aware alignment) instead of the browser
-   default of center. */
-th {
-  text-align: inherit;
+   default of center. In the base layer, or it would win over text-end on
+   the header itself. */
+@layer base {
+  th {
+    text-align: inherit;
+  }
 }
 
 /* Use color-scheme so the browser renders ALL native controls (number

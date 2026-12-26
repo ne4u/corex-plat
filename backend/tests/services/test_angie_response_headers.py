@@ -180,6 +180,34 @@ def test_http_log_format_is_valid_json(db):
     assert "bot_method" in fields
 
 
+def test_the_log_names_the_listener_without_the_agent(db):
+    """Also for a request that the agent does not see, or that a ban or a
+    redirect answers. The variable needs a default for a config without
+    listeners, which Angie would refuse."""
+    cfg = angie.generate_config(db)
+    assert '"listener":"$cx_listener"' in cfg
+    assert "set  $cx_listener" not in cfg
+    assert re.search(r'map "" \$cx_listener \{\s*default  "";', cfg)
+
+    listener = _listener(db)
+    listener.ssl_enabled = listener.force_https = True
+    db.flush()
+    cfg = angie.generate_config(db)
+    name = f'set  $cx_listener  "{listener.name}";'
+    servers = [block for block in cfg.split("server {")[1:] if "return  30" in block or name in block]
+    assert servers and all(name in block for block in servers)
+
+
+def test_the_log_prefers_what_the_waf_said_of_a_refused_response(db):
+    """The request had passed the WAF, and the log kept saying so."""
+    cfg = angie.generate_config(db)
+    for name in ("waf_action", "waf_anomaly_score", "waf_rule_id", "waf_rules"):
+        assert f'"{name}":"$cx_{name}"' in cfg
+        assert re.search(
+            rf'map \$xngin_res_{name} \$cx_{name} \{{\s*default  \$xngin_res_{name};\s*""  \$xngin_{name};\s*\}}', cfg
+        )
+
+
 def test_stream_log_format_is_valid_json(db):
     backend = make_backend(db, name="tcp_be", protocol="tcp", mode="tcp")
     make_server(db, backend.id, port=5432)

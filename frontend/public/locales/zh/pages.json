@@ -317,6 +317,7 @@
         },
         "empty": "没有符合当前筛选条件的节点。",
         "peersUp": "{{up}}/{{total}} 正常",
+        "upstream": "上游",
         "state": "状态",
         "server": "服务器",
         "backup": "备用",

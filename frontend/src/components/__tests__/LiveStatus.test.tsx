@@ -95,6 +95,28 @@ describe('LiveStatus', () => {
     expect(JSON.parse(localStorage.getItem('corex.metrics.status.sort.peers') as string)).toEqual({ key: 'response', dir: 'desc' })
   })
 
+  it('shows the peers of all upstreams in one table and sorts across them', async () => {
+    const user = userEvent.setup()
+    const other = { name: 'web', status: 'up', keepalive: 0, zone: 'w', peers_up: 1, peers: [peer({ address: '10.0.0.3:80', server: '10.0.0.3:80', response_time_ms: 7 })] }
+    h.getLiveStats.mockResolvedValue({ data: { ...live, upstreams: [...live.upstreams, other] } })
+    render(<LiveStatus />)
+    await screen.findByText('1.9.0')
+    const peersCard = screen.getByText('Upstream peers').closest('div')!.parentElement as HTMLElement
+    const rows = () => within(within(peersCard).getByRole('table')).getAllByRole('row').slice(1).map((r) => r.textContent)
+    // The state of the upstream is told once, and only if it has several peers.
+    expect(rows()).toEqual([
+      expect.stringMatching(/^appDegraded1\/2 up10\.0\.0\.1:80Up/),
+      expect.stringMatching(/^app10\.0\.0\.2:80BackupDown/),
+      expect.stringMatching(/^web10\.0\.0\.3:80Up/),
+    ])
+    await user.click(within(peersCard).getByRole('button', { name: /Response time/ }))
+    expect(rows()).toEqual([
+      expect.stringMatching(/^appDegraded1\/2 up10\.0\.0\.2:80/),
+      expect.stringMatching(/^web10\.0\.0\.3:80/),
+      expect.stringMatching(/^appDegraded1\/2 up10\.0\.0\.1:80/),
+    ])
+  })
+
   it('pauses polling and stores the refresh interval', async () => {
     const user = userEvent.setup()
     render(<LiveStatus />)

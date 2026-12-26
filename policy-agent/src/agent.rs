@@ -103,7 +103,7 @@ use crate::modules::page_protect::{PageProtect, PageProtectState};
 use crate::modules::ratelimit::{Ns, RateDecision, RateLimiter};
 use crate::modules::rid::Rid;
 use crate::modules::risk::CompiledRisk;
-use crate::modules::rules::{src_ip, PreparedAst, RuleEngine, RuleHit, Rules};
+use crate::modules::rules::{self, src_ip, PreparedAst, RuleEngine, RuleHit, Rules};
 use crate::modules::state::{SharedState, StateEvent};
 use crate::modules::transforms::{self, Transforms};
 use crate::modules::waf::{self, OnMatch, Waf};
@@ -1625,6 +1625,7 @@ impl PolicyAgent {
             } else {
                 let mut v = Box::pin(self.handle_response(&rt, req)).await;
                 crate::modules::error_pages::apply(&rt.raw.error_pages, req, &mut v, &uid);
+                name_response_waf(&mut v);
                 tag_edge(v, &uid)
             };
             self.events.uids.forget(req);
@@ -1750,6 +1751,55 @@ fn tag_edge(mut v: Verdict, uid: &str) -> Verdict {
     v
 }
 
+/// The engine keeps the vars of the request's verdict: of two with the same
+/// name, the log shows the first. So what the WAF says of a response that it
+/// refuses gets names of its own, which the log prefers (`$cx_waf_action` and
+/// others in angie.py). A response that passes says nothing new.
+fn name_response_waf(v: &mut Verdict) {
+    if v.action == "allow" {
+        return;
+    }
+    for (name, _) in &mut v.vars {
+        let own = match name.as_str() {
+            "waf_action" => "res_waf_action",
+            "waf_anomaly_score" => "res_waf_anomaly_score",
+            "waf_rule_id" => "res_waf_rule_id",
+            "waf_rules" => "res_waf_rules",
+            _ => continue,
+        };
+        *name = own.into();
+    }
+}
+
+/// What the access log shows of who sent a request.
+fn push_scores(
+    vars: &mut crate::modules::Vars,
+    beacon_trusted: bool,
+    risk: Option<&crate::modules::risk::RiskOutcome<'_>>,
+    bot: Option<&crate::modules::verified_bots::BotOutcome>,
+) {
+    if beacon_trusted {
+        vars.push(("beacon_trusted".into(), "1".into()));
+    }
+    if let Some(risk) = risk {
+        risk.push_vars(vars);
+    }
+    if let Some(bot) = bot {
+        vars.extend(bot.verdict_vars());
+    }
+}
+
+/// Echo routing vars back so the engine's `$xngin_listener_name` /
+/// `$xngin_backend_id` log fields resolve (request-side `xngin_var` values
+/// only travel agent-ward).
+fn echo_routing(vars: &mut crate::modules::Vars, req: &Request) {
+    for k in ["listener_name", "listener_id", "backend_id"] {
+        if let Some(val) = var_of(req, k) {
+            vars.push((k.into(), val.clone()));
+        }
+    }
+}
+
 impl PolicyAgent {
     /// The deny, with its event, for a client whose JA4 or JA4T is banned.
     fn fingerprint_ban(&self, req: &Request) -> Option<Verdict> {
@@ -1766,6 +1816,34 @@ impl PolicyAgent {
         self.events
             .record(req, "bans", EvAction::Deny(403), json!({"msg": msg}));
         Some(Verdict::deny(403, reason))
+    }
+
+    /// The risk score, bot and fingerprint of a request that no check may
+    /// refuse, only for its line in the access log.
+    async fn score_only(&self, rt: &RuntimeBundle, req: &Request, listener: Option<i64>, v: &mut Verdict) {
+        use crate::modules::armor::fingerprint as fp;
+        let armor = (rt.raw.req_fp.enabled || rt.raw.api_armor.req_fp_enabled || rt.raw.api_armor.enabled)
+            .then(|| ArmorData::fp_only(fp::compute(req, fp::Body::Skip)));
+        let beacon_trusted = self.beacon_trusted(rt, req).await;
+        let crowdsec = src_ip(req).map(|ip| self.crowdsec.lookup(ip));
+        let bot = self.bot_verifier.evaluate(&rt.bots, &rt.lists, req).await;
+        let ctx = rules::RuleCtx {
+            lists: &rt.lists,
+            geoip: &rt.geoip,
+            armor: armor.as_ref(),
+            risk: None,
+            beacon_trusted,
+            crowdsec: crowdsec.as_ref(),
+            bot: bot.as_ref(),
+            gov: None,
+            logic: Default::default(),
+        };
+        let risk = rt.risk.enabled().then(|| rt.risk.compute(req, &ctx, listener));
+        push_scores(&mut v.vars, beacon_trusted, risk.as_ref(), bot.as_ref());
+        if let Some(a) = &armor {
+            v.vars.push(("req_fp".into(), a.fp.var()));
+        }
+        echo_routing(&mut v.vars, req);
     }
 
     async fn decide_request(
@@ -1803,6 +1881,11 @@ impl PolicyAgent {
         if let Some(vars) = rt.page_protect.on_request(req).await {
             let mut v = Verdict::allow();
             v.vars.extend(vars);
+            // Not the reports and beacons: what the log keeps of their body
+            // leaves no room in the frame.
+            if rt.page_protect.is_beacon_script(rules::uri_path(req).unwrap_or_default()) {
+                Box::pin(self.score_only(rt, req, listener, &mut v)).await;
+            }
             return v;
         }
 
@@ -2164,15 +2247,7 @@ impl PolicyAgent {
         let attach_risk = |mut v: Verdict| {
             v.vars.reserve(VARS);
             v.vars.extend(pp_vars.iter().cloned());
-            if beacon_trusted {
-                v.vars.push(("beacon_trusted".into(), "1".into()));
-            }
-            if let Some(r) = &risk_outcome {
-                r.push_vars(&mut v.vars);
-            }
-            if let Some(b) = &bot_outcome {
-                v.vars.extend(b.verdict_vars());
-            }
+            push_scores(&mut v.vars, beacon_trusted, risk_outcome.as_ref(), bot_outcome.as_ref());
             if let Some(g) = &gov {
                 v.vars.extend(g.vars.iter().cloned());
             }
@@ -2182,14 +2257,7 @@ impl PolicyAgent {
             if let Some(a) = &armor_data {
                 v.vars.push(("req_fp".into(), a.fp.var()));
             }
-            // Echo routing vars back so the engine's `$xngin_listener_name`
-            // / `$xngin_backend_id` log fields resolve (request-side
-            // `xngin_var` values only travel agent-ward).
-            for k in ["listener_name", "listener_id", "backend_id"] {
-                if let Some(val) = var_of(req, k) {
-                    v.vars.push((k.into(), val.clone()));
-                }
-            }
+            echo_routing(&mut v.vars, req);
             v
         };
 
@@ -4781,6 +4849,62 @@ mod tests {
         assert_eq!(agent.handle(&script).await.status, Some(403));
     }
 
+    /// The access log shows who fetches the beacon script like for any other
+    /// request, but whatever the score is, the script is served.
+    #[tokio::test]
+    async fn the_beacon_script_is_scored_but_never_refused() {
+        let bundle: PolicyBundle = serde_json::from_value(json!({
+            "page_protect": {"enabled": true, "report_path": "/_csp-report", "beacon": {
+                "enabled": true, "trust_enabled": true, "signing_key": "k",
+                "beacon_path": "/_cx-assets", "beacon_script_path": "/_cx-assets.js",
+            }},
+            "req_fp": {"enabled": true},
+            "risk": {"enabled": true, "rulesets": ["default"], "rules": [{
+                "id": 1, "name": "bot without proof", "ruleset": "default", "points": 40, "log": true, "enabled": true,
+                "listener_ids": [7],
+                "expression_ast": {"type": "and", "children": [
+                    {"type": "bool_field", "field": "bot.matched"},
+                    {"type": "not", "child": {"type": "bool_field", "field": "bot.verified"}},
+                ]},
+            }]},
+            "verified_bots": [{"slug": "googlebot", "name": "Googlebot", "ua_patterns": ["Googlebot"]}],
+            "security_rules": [{
+                "id": 1, "name": "risky", "action": "block", "status": 403, "enabled": true,
+                "expression_ast": {"type": "compare", "field": "risk.score", "op": ">=", "value": 40},
+            }],
+        }))
+        .unwrap();
+        let agent = PolicyAgent::new(bundle, None).unwrap();
+        let get = |uri: &str| {
+            let mut req = http_request();
+            req.fields.insert("uri".into(), Value::Str(uri.to_string().into()));
+            let vars = [("listener_id", "7"), ("listener_name", "web")];
+            let vars = vars.map(|(k, v)| (k.into(), Value::Str(v.into()))).to_vec();
+            req.fields.insert("vars".into(), Value::Kvl(vars));
+            req.headers.insert("user-agent".into(), vec!["Googlebot/2.1".into()]);
+            req
+        };
+        let var = |v: &Verdict, name: &str| v.vars.iter().find(|(k, _)| k == name).map(|(_, v)| v.to_string());
+
+        let page = agent.handle(&get("/")).await;
+        assert_eq!(page.status, Some(403));
+        let script = agent.handle(&get("/_cx-assets.js?v=39c3dd61")).await;
+        assert_eq!(script.action, "allow");
+        for name in ["risk_score", "risk_rules_hit", "risk_hit_density", "bot_slug", "bot_verified", "listener_name"] {
+            assert_eq!(var(&script, name), var(&page, name), "{name}");
+        }
+        assert_eq!(var(&script, "risk_score").as_deref(), Some("40"));
+        assert!(var(&script, "req_fp").is_some_and(|fp| !fp.is_empty()));
+        assert!(var(&script, "unique_id").is_some());
+        // It is no page that could earn trust.
+        assert_eq!(var(&script, "cxid"), None);
+
+        // A report fills the frame of the verdict by itself.
+        let mut report = get("/_csp-report");
+        report.body = b"{}".to_vec();
+        assert_eq!(var(&agent.handle(&report).await, "risk_score"), None);
+    }
+
     #[tokio::test]
     async fn masked_values_in_a_report_do_not_add_a_second_copy_of_it() {
         const KEY: &str = "TEST_POLICY_AGENT_REPORT_KEY";
@@ -5104,6 +5228,38 @@ mod tests {
                 {"rule_id": "920350", "severity": "WARNING", "msg": "Odd header"},
             ]));
         }
+    }
+
+    /// Angie keeps the vars of the request, which had passed: so the log said
+    /// `pass` of a response that the WAF refused.
+    #[tokio::test]
+    async fn a_refused_response_has_waf_vars_of_its_own() {
+        let agent = waf_actions_agent(None, &events_path());
+        let waf_vars = |v: &Verdict| {
+            let vars = v.vars.iter().filter(|(k, _)| k.contains("waf_") && k != "waf_profile");
+            vars.map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>()
+        };
+        let page = |profile: &str, body: &str| {
+            let mut req = waf_req(http_response(200), profile, "/");
+            req.headers.insert("content-type".into(), vec!["text/html".into()]);
+            req.body = body.as_bytes().to_vec();
+            req
+        };
+        for (profile, action) in [("block", "deny"), ("redirect", "redirect")] {
+            let v = agent.handle(&page(profile, "a secret")).await;
+            assert_eq!(v.action, action);
+            let mut vars = waf_vars(&v);
+            vars.sort();
+            let action = format!("res_waf_action={action}");
+            assert_eq!(vars, [&action, "res_waf_anomaly_score=0", "res_waf_rule_id=3", "res_waf_rules=3"]);
+        }
+        // Nothing of this hides what the WAF said of the request.
+        for v in [agent.handle(&page("block", "hello")).await, agent.handle(&page("allow", "a secret")).await] {
+            assert_eq!(v.action, "allow");
+            assert!(waf_vars(&v).iter().all(|var| var.starts_with("waf_")));
+        }
+        let v = agent.handle(&waf_req(http_request(), "block", "/?q=evil")).await;
+        assert!(waf_vars(&v).contains(&"waf_action=deny".to_string()));
     }
 
     /// A WAF rule set to "Detection only" left no trace: no page showed what it

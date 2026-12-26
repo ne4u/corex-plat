@@ -176,6 +176,10 @@ rule in the UI, decides what becomes of it:
 | `redirect` | 302 to `redirect_url`; without one, denied | the same |
 | `challenge` | challenge page; once solved, as `allow` | denied |
 
+The access log shows what the WAF said of the request, and of the response only
+if it refused that. The verdict on such a response names its vars `res_waf_*`,
+as Angie keeps the first of two vars with the same name.
+
 The profile's `status` (400 to 599) replaces the 403 of what a rule denies. A
 rule that names another status keeps its own.
 
@@ -198,6 +202,12 @@ the kernel drops JA4T bans; without it, they need `ja4t_enabled`, as the agent
 only knows the JA4T that the proxy sends. Page Protect reports, beacons and the
 hasher get through a fingerprint ban, but not through an IP ban.
 
+**Beacon script.** A request for Page Protect's beacon script gets a risk score,
+bot fields and `req_fp` in the access log, but no rule, rate limit or WAF check
+applies to it, and Angie serves the script if the agent does not answer within
+50 ms (asked twice). Reports and beacons are not scored: what the log keeps of
+their body fills the verdict's frame.
+
 **Fingerprint fields.** `http.request.ja4h`, `http.request.ja4t`,
 `http.request.h2fp` and `http.request.h3fp` read the xngin NOTIFY keys
 `ja4h` / `ja4t` / `h2-fp` / `h3-fp`. Each has a feature toggle
@@ -219,10 +229,16 @@ don't use JA4. Enable the other captures one at a time and watch proxy
 CPU and latency when you do.
 
 **Bot risk.** The baseline seed adds UA vs pseudo-header-order mismatch
-rules per browser family (Chrome `m,a,s,p`, Firefox `m,p,a,s`, Safari
-`m,s,p,a`, curl `m,p,s,a`, iOS Chrome `m,s,a,p`), "Verified bot" (-60),
+rules per browser family, "Verified bot" (-60),
 "Claimed bot failed verification" (+30) and a disabled "Known automation
 JA4H" rule. They are ordinary risk rules — tune or disable them per ruleset.
+
+| Family | HTTP/2 | HTTP/3 |
+|---|---|---|
+| Chrome, Edge | `m,a,s,p` | `m,a,s,p` |
+| Firefox | `m,p,a,s` | `m,s,a,p` |
+| Safari, iOS Chrome | `m,s,p,a` (Safari 17), `m,s,a,p` (18 and later) | not checked |
+| curl, nghttp | `m,p,s,a`, `m,s,a,p` (current curl) | not checked |
 
 **Invisible PoW.** A `challenge` security rule with `challenge_mode: "pow"`
 ships `mode=pow` in its action params; the agent stores `"m":"pow"` in the

@@ -614,15 +614,27 @@ _PREVIOUS_DATACENTER_ASNS = {
     "AS63949",
 }
 
-# UA family → (UA match regex, UA exclusion regex or "", expected pseudo-header
-# order). The order is h2-fp part 4 and h3-fp part 5 (before the trailing
-# `|huff`). `[|]` instead of `\|` — the expression lexer eats backslashes.
-_PSEUDO_ORDER_FAMILIES: list[tuple[str, str, str, str]] = [
-    ("Chromium", "(Chrome|Chromium|Edg)/", "CriOS|FxiOS|EdgiOS", "m,a,s,p"),
-    ("Firefox", "Firefox/", "FxiOS|Seamonkey", "m,p,a,s"),
-    ("Safari", "Version/[0-9.]+ .*Safari/", "Chrome|Chromium|CriOS|FxiOS|EdgiOS|Edg/|OPR/|Android", "m,s,p,a"),
-    ("iOS Chrome", "CriOS/", "", "m,s,a,p"),
-    ("curl", "^curl/|nghttp2/", "", "m,p,s,a"),
+# UA family → (UA match regex, UA exclusion regex or "", pseudo-header orders
+# over HTTP/2, over HTTP/3 or "" if not known: then only HTTP/2 counts). Where
+# versions differ, `|` separates their orders. The order is h2-fp part 4 and
+# h3-fp part 5 (before the trailing `|huff`). `[|]` instead of `\|` — the
+# expression lexer eats backslashes.
+_PSEUDO_ORDER_FAMILIES: list[tuple[str, str, str, str, str]] = [
+    ("Chromium", "(Chrome|Chromium|Edg)/", "CriOS|FxiOS|EdgiOS", "m,a,s,p", "m,a,s,p"),
+    # Its HTTP/3 library (neqo) has an order of its own.
+    ("Firefox", "Firefox/", "FxiOS|Seamonkey", "m,p,a,s", "m,s,a,p"),
+    # Up to version 17, and from 18 on.
+    (
+        "Safari",
+        "Version/[0-9.]+ .*Safari/",
+        "Chrome|Chromium|CriOS|FxiOS|EdgiOS|Edg/|OPR/|Android",
+        "m,s,p,a|m,s,a,p",
+        "",
+    ),
+    # Uses the network stack of iOS, like Safari.
+    ("iOS Chrome", "CriOS/", "", "m,s,p,a|m,s,a,p", ""),
+    # nghttp and older curl, and curl since it has `Curl_http_req_to_h2`.
+    ("curl", "^curl/|nghttp2/", "", "m,p,s,a|m,s,a,p", ""),
 ]
 
 
@@ -630,15 +642,21 @@ def _pseudo_order_mismatch_rules() -> list[tuple[str, str, str, int, str, bool]]
     """One rule per UA family: the claimed browser's h2/h3 pseudo-header order
     differs from what that browser actually sends. HTTP/1.x requests carry
     neither fingerprint, so the non-empty guards keep them unscored."""
+
+    def differs(field: str, orders: str, end: str) -> str:
+        order = f"({orders})" if "|" in orders else orders
+        return f'({field} ~ "." and not {field} ~ "[|]{order}{end}")'
+
     rules = []
-    for family, ua_re, ua_exclude, order in _PSEUDO_ORDER_FAMILIES:
+    for family, ua_re, ua_exclude, h2_orders, h3_orders in _PSEUDO_ORDER_FAMILIES:
         ua = f'http.request.user_agent ~ "{ua_re}"'
         if ua_exclude:
             ua += f' and not http.request.user_agent ~ "{ua_exclude}"'
-        h2 = f'(http.request.h2fp ~ "." and not http.request.h2fp ~ "[|]{order}$")'
-        h3 = f'(http.request.h3fp ~ "." and not http.request.h3fp ~ "[|]{order}[|][^|]*$")'
+        mismatch = differs("http.request.h2fp", h2_orders, "$")
+        if h3_orders:
+            mismatch = f'({mismatch} or {differs("http.request.h3fp", h3_orders, "[|][^|]*$")})'
         rules.append(
-            ("default", f"UA/pseudo-header order mismatch: {family}", f"{ua} and ({h2} or {h3})", 35, "protocol", True)
+            ("default", f"UA/pseudo-header order mismatch: {family}", f"{ua} and {mismatch}", 35, "protocol", True)
         )
     return rules
 

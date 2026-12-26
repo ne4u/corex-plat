@@ -302,6 +302,18 @@ def generate_main_section(db: Session | None = None) -> str:
 # HAProxy capture names map onto nginx vars; xngin vars carry the rest.
 # ------------------------------------------------------------------
 
+# What the WAF said: of the response if it refused that, else of the request.
+# The agent names the two apart, as Angie keeps the first of two equal names.
+_WAF_LOG_FIELDS = ("waf_action", "waf_anomaly_score", "waf_rule_id", "waf_rules")
+
+
+def _waf_log_maps() -> list[str]:
+    return [
+        _block(f"map $xngin_res_{name} $cx_{name}", f'default  $xngin_res_{name};\n""  $xngin_{name};')
+        for name in _WAF_LOG_FIELDS
+    ]
+
+
 def _json_log_fields(db: Session | None = None) -> dict:
     ja4 = _truthy(_get_setting(db, "ja4_enabled", True))
     fields = {
@@ -326,7 +338,8 @@ def _json_log_fields(db: Session | None = None) -> dict:
         "tls_version": "$ssl_protocol",
         "tls_cipher": "$ssl_cipher",
         "sni": "$ssl_server_name",
-        "listener": "$xngin_listener_name",
+        # Not $xngin_listener_name, which only a verdict of the agent sets.
+        "listener": "$cx_listener",
         "status_source": "$xngin_status_source",
     }
     if ja4:
@@ -344,10 +357,7 @@ def _json_log_fields(db: Session | None = None) -> dict:
             "h3fp": "$xngin_h3fp",
         })
     fields.update({
-        "waf_action": "$xngin_waf_action",
-        "waf_anomaly_score": "$xngin_waf_anomaly_score",
-        "waf_rule_id": "$xngin_waf_rule_id",
-        "waf_rules": "$xngin_waf_rules",
+        **{name: f"$cx_{name}" for name in _WAF_LOG_FIELDS},
         "risk_score": "$xngin_risk_score",
         "risk_rules_hit": "$xngin_risk_rules_hit",
         "risk_rules_hit_count": "$xngin_risk_rules_hit_count",
@@ -4236,9 +4246,17 @@ def _emit_page_protect_locations(listener: Listener, db: Session, ctx: _GenCtx) 
             _with_server_add_headers(
                 f"alias  {settings.PAGE_PROTECT_BEACON_JS_PATH};\n"
                 # Everybody gets the same public file, and browsers need it to
-                # earn beacon trust. So no policy may answer for it: not the
-                # rules, and not the WAF or a response rule after them.
-                "xngin_enable  off;\n"
+                # earn beacon trust. So no policy may answer for it: the agent
+                # is only asked for the risk score in the log and lets it
+                # through, no cached deny counts, and the WAF and response
+                # rules do not see the response. (`xngin_mode async` would not
+                # wait, but the file is sent, and logged, before the answer.)
+                "xngin_fail  open;\n"
+                "xngin_timeout  50ms;\n"
+                'xngin_cache_key  "";\n'
+                "xngin_head_uninspectable  pass;\n"
+                "xngin_body_inspect  off;\n"
+                "xngin_response  off;\n"
                 "types { }\n"
                 "default_type  application/javascript;\n"
                 'add_header  Cache-Control "public,max-age=300,must-revalidate" always;', ctx)))
@@ -4345,6 +4363,8 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
     # (per-listener request/response/traffic counters — replaces the HAProxy
     # stats socket per-frontend rows).
     lines.append(f"status_zone  {name};")
+    # For the access log. Before any redirect, which would skip it.
+    lines.append(f'set  $cx_listener  "{name}";')
 
     # xngin: one agent group serves all vhosts; the listener ships its id
     # so the agent scopes rules exactly like today's per-frontend emit.
@@ -4719,6 +4739,7 @@ def generate_force_https_servers(db: Session, ctx: _GenCtx | None = None) -> str
         body = "\n".join([
             f"listen  {hostport(addr, port)}" + "".join(f" {o}" for o in backlog) + ";",
             "server_name  _;",
+            f'set  $cx_listener  "{_safe_name(lsn.name)}";',
             *_force_https_redirect_locations(target),
         ])
         out.append(_block("server", body))
@@ -5118,6 +5139,10 @@ def generate_http_section(db: Session) -> str:
     ctx.http_maps.append(_block(
         'map "${xngin_log_silent}|${xngin_no_log}" $cx_log_write',
         "default  1;\n~1  0;"))
+    # Each listener sets it. This is for a request that fails before that, and
+    # for a config without listeners, where the log format still names it.
+    ctx.http_maps.append(_block('map "" $cx_listener', 'default  "";'))
+    ctx.http_maps += _waf_log_maps()
     # Page Protect stdout suppression maps are only useful when Vector is
     # writing the dedicated events file; otherwise the sampler still reads
     # dataplane stdout.
