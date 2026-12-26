@@ -387,6 +387,8 @@ pub struct XdpCfg {
     pub cidr_lists: Vec<String>,
     /// JA4T-kind list names pushed as fingerprint denies.
     pub ja4t_lists: Vec<String>,
+    /// Networks that are never dropped, next to the sidecar's own allowlist.
+    pub allow_cidrs: Vec<String>,
     /// Entry budget for list-derived entries, so a huge feed can never
     /// starve the ban maps (excess is dropped and counted).
     pub max_list_entries: usize,
@@ -407,6 +409,7 @@ impl Default for XdpCfg {
             mirror_rate_bans: true,
             cidr_lists: Vec::new(),
             ja4t_lists: Vec::new(),
+            allow_cidrs: Vec::new(),
             max_list_entries: 50_000,
             reconcile_secs: 30,
         }
@@ -486,6 +489,20 @@ pub struct WafProfile {
     /// Let a request through whose body is longer than Angie sends it, once
     /// this many bytes of the body were checked. Unset, it is refused.
     pub body_prefix: Option<usize>,
+    /// What becomes of a request that the rules deny: `block`, `allow`,
+    /// `log`, `redirect` or `challenge`. Anything else blocks it, and so
+    /// does `redirect` without a `redirect_url`.
+    pub action: String,
+    /// The status of a request that a rule denies, instead of 403. A rule that
+    /// names another status keeps it. Only from 400 to 599: Angie makes a 403
+    /// of the others.
+    pub status: Option<u16>,
+    /// Where `redirect` sends the visitor, or the page of a `challenge` if it
+    /// is not the usual one.
+    pub redirect_url: Option<String>,
+    /// The WAF rule behind `action`, which the log of a `challenge` names.
+    pub rule_id: i64,
+    pub rule_name: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]

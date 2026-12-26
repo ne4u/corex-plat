@@ -45,6 +45,20 @@ const BINARY_BODY_RULE: &str = r#"
 SecRule TX:corex_binary_body "@eq 1" "phase:1,pass,nolog,ctl:requestBodyAccess=Off"
 "#;
 
+/// The check of a response runs the request's rules again, and the library runs
+/// none of the later ones after a match. For a request that got through anyway,
+/// [`Waf::replay`] starts over with [`REPLAY`] set: these rules, before all
+/// others, then keep the request's rules from denying it, but not those for
+/// the response. Exceptions and scores stay as the request's rules leave them.
+/// They have no id for the same reason as [`BINARY_BODY_RULE`], but a tag, as
+/// they say nothing about what the profile itself does.
+const REPLAY_RULES: &str = r#"
+SecRule TX:corex_replay "@eq 1" "phase:1,pass,nolog,tag:'corex/replay',ctl:ruleEngine=DetectionOnly"
+SecRule TX:corex_replay "@eq 2" "phase:3,pass,nolog,tag:'corex/replay',ctl:ruleEngine=On"
+"#;
+const REPLAY: &str = "corex_replay";
+const REPLAY_TAG: &str = "corex/replay";
+
 /// One profile: its engine and the facts the WAF reads from its rules,
 /// computed once at load (the rules never change after it).
 struct Profile {
@@ -125,6 +139,9 @@ impl Profile {
             // the id a chain's links act under: its starter's
             let mut chain: Option<Option<&str>> = None;
             for r in set.rules_for_phase(p) {
+                if r.tags().any(|tag| tag == REPLAY_TAG) {
+                    continue;
+                }
                 let owner = chain.unwrap_or(r.id.as_deref());
                 if carries_ctl(r, |c| {
                     matches!(c, CtlDirective::RuleEngine(RuleEngineMode::On))
@@ -201,6 +218,50 @@ pub struct Task {
     pub denies: bool,
 }
 
+/// What becomes of a request that the rules of a profile deny.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OnMatch {
+    Block,
+    /// It goes through, and the log says what would have stopped it.
+    Allow,
+    /// As `Allow`, and it counts towards the rate limits on WAF events.
+    Log,
+    Redirect(String),
+    Challenge {
+        rule_id: i64,
+        rule_name: String,
+        url: Option<String>,
+    },
+}
+
+impl OnMatch {
+    fn of(profile: &crate::config::WafProfile) -> Self {
+        let url = profile.redirect_url.clone().filter(|u| !u.is_empty());
+        match (profile.action.as_str(), url) {
+            ("allow", _) => Self::Allow,
+            ("log", _) => Self::Log,
+            ("redirect", Some(url)) => Self::Redirect(url),
+            ("challenge", url) => Self::Challenge {
+                rule_id: profile.rule_id,
+                rule_name: profile.rule_name.clone(),
+                url,
+            },
+            _ => Self::Block,
+        }
+    }
+
+    /// Whether the WAF stops nothing at all, also when it fails or did not see
+    /// all of a request.
+    fn lets_through(&self) -> bool {
+        matches!(self, Self::Allow | Self::Log)
+    }
+
+    /// Whether a request can get through that a rule denies.
+    fn may_let_through(&self) -> bool {
+        self.lets_through() || matches!(self, Self::Challenge { .. })
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Stream {
     Request,
@@ -215,6 +276,10 @@ pub struct Waf {
     /// `body_prefix` per profile name: profiles with the same rules share
     /// their [`Profile`], but not this.
     body_prefixes: HashMap<String, usize>,
+    /// The action per profile name, where it is not to block.
+    on_match: HashMap<String, OnMatch>,
+    /// `status` per profile name.
+    statuses: HashMap<String, u16>,
     default_profile: Option<String>,
     /// Decoded-size bound for coded response bodies (XNAP v2 carries wire
     /// bytes; decoded plaintext is unbounded without this).
@@ -385,8 +450,15 @@ impl Waf {
         let mut engines = HashMap::new();
         let mut hashes = HashMap::new();
         for (name, prof) in &bundle.waf_profiles {
+            let directives = prof.directives.as_deref().map(|d| {
+                if OnMatch::of(prof).may_let_through() {
+                    Cow::Owned(format!("{REPLAY_RULES}{d}"))
+                } else {
+                    Cow::Borrowed(d)
+                }
+            });
             let Some(hash) =
-                profile_content_hash(prof.directives.as_deref(), prof.conf_path.as_deref())
+                profile_content_hash(directives.as_deref(), prof.conf_path.as_deref())
             else {
                 warn!("waf profile '{name}': no directives or conf_path");
                 problems.push(format!("profile '{name}': no directives or conf_path"));
@@ -401,7 +473,7 @@ impl Waf {
                 by_hash.insert(hash, Arc::clone(&shared));
                 shared
             } else {
-                let compiled = match (&prof.directives, &prof.conf_path) {
+                let compiled = match (&directives, &prof.conf_path) {
                     (Some(d), _) => ModSecurity::from_string(&format!("{d}{BINARY_BODY_RULE}")),
                     (None, Some(p)) => ModSecurity::from_file(p),
                     (None, None) => unreachable!("hash requires source"),
@@ -431,6 +503,20 @@ impl Waf {
                 .waf_profiles
                 .iter()
                 .filter_map(|(name, prof)| Some((name.clone(), prof.body_prefix?)))
+                .collect(),
+            on_match: bundle
+                .waf_profiles
+                .iter()
+                .map(|(name, prof)| (name.clone(), OnMatch::of(prof)))
+                .filter(|(_, on)| *on != OnMatch::Block)
+                .collect(),
+            statuses: bundle
+                .waf_profiles
+                .iter()
+                .filter_map(|(name, prof)| {
+                    let status = prof.status.filter(|s| (400..=599).contains(s))?;
+                    Some((name.clone(), status))
+                })
                 .collect(),
             default_profile: bundle.waf_default_profile.clone(),
             max_decoded: DEFAULT_MAX_DECODED,
@@ -466,6 +552,16 @@ impl Waf {
             return None;
         }
         self.body_prefixes.get(self.profile_name(req)?).copied()
+    }
+
+    /// What becomes of `req` if the rules of its profile deny it.
+    pub fn on_match(&self, req: &Request) -> &OnMatch {
+        if self.on_match.is_empty() {
+            return &OnMatch::Block;
+        }
+        self.profile_name(req)
+            .and_then(|name| self.on_match.get(name))
+            .unwrap_or(&OnMatch::Block)
     }
 
     /// Populate a transaction's request context: addresses, URI, method,
@@ -539,12 +635,12 @@ impl Waf {
                 .log
                 .clone()
                 .unwrap_or_else(|| format!("waf: rules {}", itv.rule_ids.join(",")));
-            let status = if itv.status == 0 {
-                403
-            } else {
-                itv.status as i32
+            // 403 is also what a rule has that names none.
+            let status = match itv.status {
+                0 | 403 => self.statuses.get(profile).copied().unwrap_or(403),
+                own => own,
             };
-            Verdict::deny(status, &reason)
+            Verdict::deny(status.into(), &reason)
         };
         let score = score_of(tx, Some(itv.phase.number()), stream);
         v.score = Some(score);
@@ -592,13 +688,17 @@ impl Waf {
     /// NOTIFY: protocol-enforcement/header denials cut the body upload
     /// short instead of streaming the whole thing to `handle` first.
     /// When no phase-1 rule answered first, an own 403 of a truncated
-    /// head or body is answered here as [`own_checks`] says.
+    /// head or body is answered here as [`own_checks`] says. A profile that
+    /// does not simply block has its answer in `handle`.
     pub fn early(&self, req: &Request) -> Option<Verdict> {
         if req.msg != "http-request" {
             return None;
         }
         if self.engines.is_empty() {
             return None; // no WAF configured at all — skip the stage
+        }
+        if *self.on_match(req) != OnMatch::Block {
+            return None;
         }
         let (profile, p) = self.engine_for(req).ok()?;
         let mut tx = self.tx_request(&p.waf, req, false).ok()?;
@@ -672,6 +772,18 @@ impl Waf {
         }
     }
 
+    /// The request of a response once more, without a match that ends it (see
+    /// [`REPLAY_RULES`]). One is left only where a rule of its own switches the
+    /// engine on again, or in a profile loaded from a file.
+    fn replay(&self, p: &Profile, req: &Request) -> zentinel_modsec::Result<Transaction> {
+        let mut tx = self.tx_request(&p.waf, req, true)?;
+        tx.tx_mut().set(REPLAY.into(), "1".into());
+        tx.process_request_headers()?;
+        tx.process_request_body()?;
+        tx.tx_mut().set(REPLAY.into(), "2".into());
+        Ok(tx)
+    }
+
     /// http-response (`xngin_response on`): rebuild request context
     /// from `req-headers`, then run response phases 3+4 — CRS
     /// RESPONSE-9xx data-leak rules live there. An intervention
@@ -683,6 +795,15 @@ impl Waf {
         };
         if tx.process_request_headers().is_err() || tx.process_request_body().is_err() {
             return Verdict::deny(500, "waf: request replay error");
+        }
+        // The request had its answer when it came. If that let it through, or
+        // the visitor solved the challenge, the page is not stopped for it, but
+        // checked as any other.
+        if tx.intervention().is_some() && self.on_match(req).may_let_through() {
+            tx = match self.replay(p, req) {
+                Ok(t) => t,
+                Err(_) => return Verdict::deny(500, "waf: request replay error"),
+            };
         }
         // A replay that denies keeps its intervention: the library runs
         // no phase 3 or 4 after it, and the body is not decoded.
@@ -769,7 +890,7 @@ impl Waf {
         };
         Task {
             bytes: if profile.is_some_and(reads) { req.body.len() } else { 0 },
-            denies: profile.is_none_or(|p| p.denies),
+            denies: !self.on_match(req).lets_through() && profile.is_none_or(|p| p.denies),
         }
     }
 
@@ -811,6 +932,24 @@ fn pass_of(profile: &str, score: i64) -> Verdict {
     v.vars.push(("waf_action".into(), "pass".into()));
     v.vars.push(("waf_anomaly_score".into(), score.to_string().into()));
     v
+}
+
+/// The WAF's answer `v` as an allow, which still names the rules that would
+/// have denied the request.
+pub fn let_through(mut v: Verdict) -> Verdict {
+    set_waf_action(&mut v, "pass");
+    Verdict {
+        reason: v.reason,
+        score: v.score,
+        vars: v.vars,
+        ..Verdict::allow()
+    }
+}
+
+/// What the access log shows as the WAF's action.
+pub fn set_waf_action(v: &mut Verdict, action: &'static str) {
+    v.vars.retain(|(k, _)| k != "waf_action");
+    v.vars.push(("waf_action".into(), action.into()));
 }
 
 /// The WAF's own fail-closed checks of an `http-request` stream after

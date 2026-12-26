@@ -87,11 +87,27 @@ def test_only_admins_see_why(client, monkeypatch):
         assert answer["config_rejected"] is True and answer["config_error"] is None
 
 
+@pytest.mark.parametrize("seconds, up", [(0.1, True), (4, True), (6, False)])
+def test_the_dashboard_and_the_gateway_page_agree(client, monkeypatch, seconds, up):
+    """However long the gateway takes to answer."""
+    import httpx
+
+    def get(url, timeout, **kw):
+        if seconds > timeout:
+            raise httpx.ReadTimeout("timed out")
+        return httpx.Response(200, json={"status": "ok"}, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(httpx, "get", get)
+    health, status = _health(client), _status(client)
+    assert health["available"] is status["reachable"] is up
+    assert health["error"] == status["error"] == (None if up else "Gateway did not answer in time")
+
+
 @pytest.mark.parametrize("body, status", [(None, 200), ({"reloads": REFUSED}, 403)])
 def test_a_gateway_that_does_not_tell(client, monkeypatch, body, status):
     _gateway(monkeypatch, body, status)
     health = _health(client)
-    assert health["available"] is False and health["error"]
+    assert health["available"] is False and health["error"] == _status(client)["error"] is not None
     assert health["config_rejected"] is False and _status(client)["config_rejected"] is False
 
 

@@ -110,6 +110,15 @@ def test_empty_pipeline_emits_noop(db):
     assert secrets == []
 
 
+def test_corex_source_address_without_containers(db, monkeypatch):
+    """There, port 601 would be open to the network."""
+    monkeypatch.setattr(vp.settings, "VECTOR_SYSLOG_LISTEN", "127.0.0.1:601")
+    _make_sink(db, options={"bucket": "logs", "region": "us-east-1"})
+    toml_text, _ = vp.generate_vector_toml(db)
+    assert 'address = "127.0.0.1:601"' in toml_text
+    assert "0.0.0.0" not in toml_text
+
+
 def test_corex_source_and_transforms(db):
     _make_sink(db, options={"bucket": "logs", "region": "us-east-1"})
     toml_text, _ = vp.generate_vector_toml(db)

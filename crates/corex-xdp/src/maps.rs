@@ -339,6 +339,17 @@ impl XdpMaps {
         reason: u32,
     ) -> io::Result<()> {
         let expires_ns = ttl.map_or(0, |t| self.expiry(t));
+        self.write_net(set, net, expires_ns, flags, reason)
+    }
+
+    fn write_net(
+        &mut self,
+        set: NetSet,
+        net: IpNet,
+        expires_ns: u64,
+        flags: u32,
+        reason: u32,
+    ) -> io::Result<()> {
         let val = Val {
             expires_ns,
             flags,
@@ -459,7 +470,8 @@ impl XdpMaps {
 
     /// Make the dynamic entries of a CIDR set equal `desired`. Each holds for
     /// `lease` and is renewed once a quarter of it has passed, so the entries
-    /// lapse when nobody runs this any more.
+    /// lapse when nobody runs this any more. The TTL ceiling caps the lease of
+    /// denies only: an allow entry has to outlast the bans it overrides.
     pub fn sync_nets(
         &mut self,
         set: NetSet,
@@ -472,8 +484,14 @@ impl XdpMaps {
         let existing: HashMap<IpNet, Val> = self.list_nets(set)?.into_iter().collect();
         let want: HashSet<IpNet> = desired.iter().map(|n| n.trunc()).collect();
         let flags = self.dynamic(flags);
-        let renew_before = self.expiry(self.clamp(lease) * 3 / 4);
-        let longest = self.expiry(lease).saturating_add(EXPIRY_SLACK_NS);
+        let lease = match set {
+            NetSet::Cidr => self.clamp(lease),
+            NetSet::Allow => lease,
+        };
+        let now = self.now_ns();
+        let at = |d: Duration| now.saturating_add(d.as_nanos().min(u128::from(u64::MAX)) as u64);
+        let (renew_before, expires_ns) = (at(lease / 4 * 3), at(lease));
+        let longest = expires_ns.saturating_add(EXPIRY_SLACK_NS);
         for net in &want {
             match existing.get(net) {
                 Some(cur) if !cur.is_dynamic() => {}
@@ -481,7 +499,7 @@ impl XdpMaps {
                     if cur.flags & FLAGS_POLICY == flags & FLAGS_POLICY
                         && cur.reason == reason
                         && (renew_before..=longest).contains(&cur.expires_ns) => {}
-                other => match self.put_net(set, *net, Some(lease), flags, reason) {
+                other => match self.write_net(set, *net, expires_ns, flags, reason) {
                     Ok(()) if other.is_some() => rep.updated += 1,
                     Ok(()) => {
                         rep.added += 1;
@@ -516,12 +534,19 @@ impl XdpMaps {
             .chain(self.list_ja4t_bans()?.into_iter().map(|(_, v)| v))
             .chain(self.list_nets(NetSet::Cidr)?.into_iter().map(|(_, v)| v))
             .collect::<Vec<_>>();
-        Ok(vals.iter().any(|v| v.is_dynamic() && !self.is_foreign(v)))
+        if vals.iter().any(|v| v.is_dynamic() && !self.is_foreign(v)) {
+            return Ok(true);
+        }
+        // An allow entry without an owner is one that the sidecar gave up.
+        let allow = self.list_nets(NetSet::Allow)?;
+        Ok(allow
+            .iter()
+            .any(|(_, v)| v.is_dynamic() && v.owner() == self.owner))
     }
 
-    /// Delete every dynamic entry (ban, ja4t, cidr), whichever instance wrote
-    /// it. Baseline allow/deny entries written by the sidecar are kept.
-    /// Returns the number removed.
+    /// Delete every dynamic entry (ban, ja4t, cidr, and allow after those it
+    /// overrides), whichever instance wrote it. Baseline allow/deny entries
+    /// written by the sidecar are kept. Returns the number removed.
     pub fn clear_dynamic(&mut self) -> io::Result<usize> {
         let mut n = 0;
         for (ip, v) in self.list_ip_bans()? {
@@ -534,9 +559,11 @@ impl XdpMaps {
                 n += 1;
             }
         }
-        for (net, v) in self.list_nets(NetSet::Cidr)? {
-            if v.is_dynamic() && self.del_net(NetSet::Cidr, net)? {
-                n += 1;
+        for set in [NetSet::Cidr, NetSet::Allow] {
+            for (net, v) in self.list_nets(set)? {
+                if v.is_dynamic() && self.del_net(set, net)? {
+                    n += 1;
+                }
             }
         }
         Ok(n)
@@ -647,7 +674,7 @@ impl XdpMaps {
     }
 
     /// The same right after a reconcile, which has read the maps already. Only
-    /// the allowlist, which it does not touch, is read here.
+    /// the allowlist, which the sidecar also writes, is read here.
     pub fn occupancy_after_sync(&mut self) -> io::Result<Vec<(&'static str, u32, u32)>> {
         self.counts.remove(MAP_ALLOW_V4);
         self.counts.remove(MAP_ALLOW_V6);

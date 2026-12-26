@@ -22,8 +22,8 @@ class CacheMetricSnapshot(Base):
     backend_id = Column(
         Integer, ForeignKey("backends.id", ondelete="CASCADE"), nullable=True, index=True
     )  # null = global aggregate
-    haproxy_stats = Column(JSON, default=dict)  # memory cache hit/miss/bytes from show stat
-    disk_cache_stats = Column(JSON, default=dict)  # disk cache hit/miss/objects
+    haproxy_stats = Column(JSON, default=dict)  # memory cache: hits, misses, bytes_saved since Angie started
+    disk_cache_stats = Column(JSON, default=dict)  # disk cache: the same
     lua_module_stats = Column(JSON, default=dict)  # brotli/zstd + WebP bytes-saved from Rust module CLI
 
 

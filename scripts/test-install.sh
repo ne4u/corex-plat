@@ -172,6 +172,76 @@ test_data_dir_fresh_install() {
     [ ! -e "$install_dir/data" ] || fail "update created the default data directory"
 }
 
+test_data_dir_must_work_for_containers() {
+    local install_dir="$TMP_ROOT/install-nas" share="$TMP_ROOT/nas-share" bin \
+        log_file="$TMP_ROOT/nas.log" kind message
+    mkdir -p "$share"
+    for kind in acl readonly squash-to-70 squash; do
+        bin="$TMP_ROOT/nas-bin-$kind"
+        mkdir -p "$bin"
+        # The check needs root; these stand-ins act like shares that break it.
+        printf '%s\n' '#!/bin/sh' 'echo 0' >"$bin/id"
+        printf '%s\n' '#!/bin/sh' 'exit 1' >"$bin/chown"
+        case "$kind" in
+            acl)
+                message='new folders are closed to other users (drwxr-x---'
+                # shellcheck disable=SC2016
+                printf '%s\n' '#!/bin/sh' "$(command -v mkdir)"' "$@" || exit 1' 'for last; do :; done' \
+                    'chmod o-rwx "$last"' >"$bin/mkdir"
+                ;;
+            readonly)
+                message='root cannot create folders there'
+                printf '%s\n' '#!/bin/sh' 'exit 1' >"$bin/mkdir"
+                ;;
+            squash-to-70)
+                # Every folder belongs to 70, and only "changing" it to that works.
+                message='file owners cannot be changed'
+                # shellcheck disable=SC2016
+                printf '%s\n' '#!/bin/sh' '[ "$1" = 70:70 ]' >"$bin/chown"
+                # shellcheck disable=SC2016
+                printf '%s\n' '#!/bin/sh' '[ "$1" != -ldn ] || { echo "drwxr-xr-x 2 70 70 64 Jan 1 00:00 x"; exit; }' \
+                    "exec $(command -v ls)"' "$@"' >"$bin/ls"
+                ;;
+            squash) message='file owners cannot be changed' ;;
+        esac
+        chmod +x "$bin"/*
+        if PATH="$bin:$PATH" run_installer install --path "$install_dir" --data-dir "$share/new/data" --no-deploy \
+            >"$log_file" 2>&1; then
+            fail "installer accepted a data directory with the problem: $kind"
+        fi
+        grep -Fq "containers cannot use $share for data: $message" "$log_file" || {
+            cat "$log_file" >&2
+            fail "wrong message for a data directory with the problem: $kind"
+        }
+        [ ! -e "$install_dir" ] || fail "rejected data directory left an installation behind ($kind)"
+        [ -z "$(ls -A "$share")" ] || fail "the data directory check left files behind ($kind)"
+    done
+
+    # An existing installation gets a warning and is updated.
+    PATH="$bin:$PATH" run_installer update --path "$TMP_ROOT/install-data-dir" --no-deploy >"$log_file" 2>&1 || {
+        cat "$log_file" >&2
+        fail "the data directory check blocked an update"
+    }
+    grep -q 'Warning: containers cannot use .* file owners cannot be changed' "$log_file" \
+        || fail "update did not warn about the data directory"
+}
+
+test_summary_shows_host_address() {
+    local shim_dir="$TMP_ROOT/shim-address" shim_log="$TMP_ROOT/shim-address.log" run_log="$TMP_ROOT/address.log"
+    make_docker_shim "$shim_dir"
+    printf '%s\n' '#!/bin/sh' 'echo "1.1.1.1 via 192.0.2.1 dev eth0 src 192.0.2.20 uid 0"' >"$shim_dir/ip"
+    chmod +x "$shim_dir/ip"
+    : >"$shim_log"
+    run_installer_with_shim "$shim_dir" "$shim_log" 1 install --path "$TMP_ROOT/install-address" --skip-health-check \
+        >"$run_log" 2>&1 || { cat "$run_log" >&2; fail "install for the summary failed"; }
+    grep -q 'Web UI: *https://192.0.2.20:3443 ' "$run_log" || fail "summary does not show the host address"
+
+    printf '%s\n' '#!/bin/sh' 'exit 2' >"$shim_dir/ip"
+    run_installer_with_shim "$shim_dir" "$shim_log" 1 update --path "$TMP_ROOT/install-address" --skip-backup \
+        --skip-health-check >"$run_log" 2>&1 || { cat "$run_log" >&2; fail "update without a default route failed"; }
+    grep -q 'Web UI: *https://localhost:3443 ' "$run_log" || fail "summary has no fallback address"
+}
+
 test_data_dir_ignores_exported_data_dir() {
     local install_dir="$TMP_ROOT/install-data-dir-env" data_dir="$TMP_ROOT/data-dir-env" \
         shim_dir="$TMP_ROOT/data-dir-shim" log_file="$TMP_ROOT/data-dir-env.log" seen="$TMP_ROOT/data-dir-env.seen"
@@ -464,6 +534,7 @@ case "${1:-}" in
         exit 0
         ;;
     manifest)
+        sleep "${DOCKER_SHIM_MANIFEST_DELAY:-0}"
         if [ "${DOCKER_SHIM_MANIFEST_OK:-1}" = "1" ]; then
             printf '{"schemaVersion": 2}\n'
             exit 0
@@ -572,6 +643,64 @@ test_prebuilt_pulls_instead_of_building() {
     if grep -q -E '^docker compose .* build' "$shim_log"; then
         fail "compose build ran even though prebuilt images were available"
     fi
+}
+
+# A slow step must not look hung to a person, and must not fill a log file with
+# control characters.
+test_slow_steps_show_a_spinner() {
+    local install_dir="$TMP_ROOT/install-spinner" shim_dir="$TMP_ROOT/shim-spinner" \
+        shim_log="$TMP_ROOT/shim-spinner.log" run_log="$TMP_ROOT/spinner.log" \
+        terminal="$TMP_ROOT/installer-in-terminal" shown rc
+
+    command -v python3 >/dev/null 2>&1 || {
+        printf 'skipped: the spinner test needs python3 for a terminal\n'
+        return 0
+    }
+    make_docker_shim "$shim_dir"
+    : >"$shim_log"
+    cat >"$terminal" <<'SCRIPT'
+#!/usr/bin/env python3
+import os, pty, sys
+status = pty.spawn([os.environ["INSTALLER"]] + sys.argv[1:])
+sys.exit(os.WEXITSTATUS(status) if os.WIFEXITED(status) else 1)
+SCRIPT
+    chmod +x "$terminal"
+
+    INSTALLER="$REPO_ROOT/install.sh" COREX_INSTALLER_SCRIPT="$terminal" \
+        TERM=xterm LC_ALL=C DOCKER_SHIM_MANIFEST_DELAY=0.3 \
+        run_installer_with_shim "$shim_dir" "$shim_log" 1 \
+        install --path "$install_dir" --target compose --skip-health-check \
+        >"$run_log" 2>&1 </dev/null && rc=0 || rc=$?
+    [ "$rc" -eq 0 ] || {
+        cat "$run_log" >&2
+        fail "install in a terminal failed"
+    }
+
+    shown=$(grep 'Checking for prebuilt images' "$run_log" | tr -cd '\b' | wc -c | tr -d ' ')
+    [ "$shown" -ge 5 ] || fail "no spinner while checking for prebuilt images ($shown updates)"
+    # What is left on the screen: the message, then the next one on its own line.
+    tr -d '\r' <"$run_log" | sed -e "s/.$(printf '\b')//g" -e 's/ *$//' >"$run_log.screen"
+    [ "$(grep -A1 -Fx "Checking for prebuilt images at ghcr.io/ne4u (tag $TEST_SHORT_SHA)..." "$run_log.screen" | tail -n 1)" \
+        = 'Prebuilt images found for this commit; skipping local build.' ] \
+        || fail "the spinner left something on the screen"
+
+    # An error in the middle of a step starts on a line of its own.
+    INSTALLER="$REPO_ROOT/install.sh" COREX_INSTALLER_SCRIPT="$terminal" ARCHIVE="$TMP_ROOT/missing.tar.gz" \
+        TERM=xterm LC_ALL=C \
+        run_installer_with_shim "$shim_dir" "$shim_log" 1 \
+        install --path "$install_dir-2" --target compose --skip-health-check \
+        >"$run_log" 2>&1 </dev/null && fail "install without a source archive succeeded"
+    # curl on macOS returns 0 for a missing file with --retry, so tar may notice.
+    grep -Eq '^Error: (failed to download source archive|downloaded source archive is not)' "$run_log" \
+        || {
+            cat -v "$run_log" >&2
+            fail "the error is not on a line of its own"
+        }
+
+    run_installer_with_shim "$shim_dir" "$shim_log" 1 \
+        update --path "$install_dir" --skip-health-check >"$run_log" 2>&1 \
+        || fail "update failed"
+    [ "$(tr -cd '\b\r\033' <"$run_log" | wc -c)" -eq 0 ] || fail "control characters in a log file"
 }
 
 test_health_check_uses_versioned_api_endpoint() {
@@ -709,7 +838,7 @@ test_enable_xdp_rejects_unsupported_hosts() {
     make_xdp_host "$host" 27.3.0 "$BPFFS_MOUNT" Darwin
     assert_xdp_rejected 'needs a Linux host' "$host" install --path "$install_dir" --no-deploy
     make_xdp_host "$host" 6.8.0 "$BPFFS_MOUNT"
-    assert_xdp_rejected 'Docker Compose only' "$host" install --target swarm --path "$install_dir" --no-deploy
+    assert_xdp_rejected 'does not support Swarm' "$host" install --target swarm --path "$install_dir" --no-deploy
     assert_xdp_rejected 'cannot be used with uninstall' "$host" uninstall --path "$install_dir"
     assert_xdp_rejected 'cannot be used with status' "$host" status --path "$install_dir"
 
@@ -1104,10 +1233,305 @@ test_postgres_image_matches_compose_files() {
     done
 }
 
+# A Linux host with root, systemd, Podman and Compose, and a python3 that notes
+# the calls of corex-host.py instead of running them.
+make_host_shim() {
+    local shim_dir="$1" program
+    make_docker_shim "$shim_dir"
+    make_xdp_host "$shim_dir" 6.8.0 "$BPFFS_MOUNT"
+    mkdir -p "$shim_dir/systemd"
+    # shellcheck disable=SC2016
+    printf '#!/bin/sh\necho "${HOST_SHIM_UID:-0}"\n' >"$shim_dir/id"
+    # For the check of the data directory, which changes owners as root.
+    printf '#!/bin/sh\nexit 0\n' >"$shim_dir/chown"
+    # shellcheck disable=SC2016
+    printf '%s\n' '#!/bin/sh' '[ "$1" != -ldn ] || { echo "drwxr-xr-x 2 70 70 64 Jan 1 00:00 x"; exit; }' \
+        "exec $(command -v ls)"' "$@"' >"$shim_dir/ls"
+    cat >"$shim_dir/podman" <<'SHIM'
+#!/usr/bin/env bash
+printf 'podman %s\n' "$*" >>"$DOCKER_SHIM_LOG"
+case "$1" in
+    version) printf '%s\n' "${HOST_SHIM_PODMAN:-5.4.2}" ;;
+    manifest) [ "$DOCKER_SHIM_MANIFEST_OK" = 1 ] ;;
+esac
+SHIM
+    cat >"$shim_dir/docker-compose" <<'SHIM'
+#!/usr/bin/env bash
+if [ "$1" = version ]; then
+    printf '%s\n' "${HOST_SHIM_COMPOSE:-2.40.0}"
+    exit 0
+fi
+printf 'docker-compose [%s tag=%s] %s\n' "$DOCKER_HOST" "$COREX_IMAGE_TAG" "$*" >>"$DOCKER_SHIM_LOG"
+case " $* " in
+    *" ps -q postgres "*) echo 0123456789ab ;;
+    *" exec -T postgres "*) echo 'the dump' ;;
+esac
+SHIM
+    # shellcheck disable=SC2016
+    printf '#!/bin/sh\nprintf "systemctl %%s\\n" "$*" >>"$DOCKER_SHIM_LOG"\n' >"$shim_dir/systemctl"
+    cat >"$shim_dir/python3" <<SHIM
+#!/usr/bin/env bash
+case "\$*" in
+    *corex-host.py*) ;;
+    *) exec "$(command -v python3)" "\$@" ;;
+esac
+shift 4
+printf 'corex-host [%s:%s] %s\n' "\$COREX_IMAGE_REGISTRY" "\$COREX_IMAGE_TAG" "\$*" >>"\$DOCKER_SHIM_LOG"
+[ "\$1" != exec ] || echo 'the dump'
+[ "\$1" != status ] || printf '  %-15s %s\n' api running postgres "\${HOST_SHIM_POSTGRES:-running}"
+[ "\$1" != "\${HOST_SHIM_FAIL:-}" ]
+SHIM
+    for program in id chown ls podman docker-compose systemctl python3; do
+        chmod +x "$shim_dir/$program"
+    done
+    # Relative, because the path of a socket can only be about 100 characters.
+    (cd "$shim_dir" && python3 -c 'import socket; socket.socket(socket.AF_UNIX).bind("podman.sock")')
+}
+
+run_host_installer() {
+    local shim_dir="$1"
+    COREX_PROC_MOUNTS="$shim_dir/mounts" COREX_SYSTEMD_RUN_DIR="${HOST_SHIM_SYSTEMD:-$shim_dir/systemd}" \
+        COREX_PODMAN_SOCKET="$shim_dir/podman.sock" COREX_PODMAN_UNIT="$shim_dir/corex-podman.service" \
+        run_installer_with_shim "$@"
+}
+
+assert_host_rejected() {
+    local message="$1" shim_dir="$2" log_file="$TMP_ROOT/host-rejected.log"
+    shift 2
+    : >"$TMP_ROOT/host-rejected-shim.log"
+    if run_host_installer "$shim_dir" "$TMP_ROOT/host-rejected-shim.log" 1 "$@" >"$log_file" 2>&1; then
+        fail "installer unexpectedly accepted: $*"
+    fi
+    grep -Fq -- "$message" "$log_file" || {
+        cat "$log_file" >&2
+        fail "expected rejection message '$message' for: $*"
+    }
+}
+
+# The given lines of a log, in this order.
+assert_log_order() {
+    local log_file="$1" pattern line last=0
+    shift
+    for pattern in "$@"; do
+        line=$(awk -v last="$last" -v pattern="$pattern" 'NR > last && $0 ~ pattern { print NR; exit }' "$log_file")
+        [ -n "$line" ] || {
+            cat "$log_file" >&2
+            fail "no '$pattern' after line $last of $log_file"
+        }
+        last=$line
+    done
+}
+
+test_podman_lifecycle() {
+    local install_dir="$TMP_ROOT/install-podman" shim_dir="$TMP_ROOT/shim-podman" \
+        shim_log="$TMP_ROOT/shim-podman.log" run_log="$TMP_ROOT/podman.log" compose backup
+
+    make_host_shim "$shim_dir"
+    compose="^docker-compose .unix://$shim_dir/podman.sock tag=$TEST_SHORT_SHA. -f docker-compose.yml -f docker-compose.podman.yml"
+    : >"$shim_log"
+    run_host_installer "$shim_dir" "$shim_log" 1 install --path "$install_dir" --target podman --skip-health-check \
+        >"$run_log" 2>&1 || {
+        cat "$run_log" >&2
+        fail "install with --target podman failed"
+    }
+    assert_log_order "$shim_log" '^systemctl enable --now podman.socket$' \
+        "^podman manifest inspect ghcr.io/ne4u/corex-plat-api:$TEST_SHORT_SHA" \
+        "$compose pull$" "$compose up -d --remove-orphans --no-build$" \
+        '^systemctl daemon-reload$' '^systemctl enable --now corex-podman.service$'
+    grep -q '^TARGET=podman$' "$install_dir/.corex-install-state" || fail "podman target was not saved"
+    grep -q "^ExecStart=$shim_dir/podman start --all" "$shim_dir/corex-podman.service" \
+        || fail "Podman boot service does not start the containers"
+    grep -q "^ExecStop=$shim_dir/podman stop --all" "$shim_dir/corex-podman.service" \
+        || fail "Podman boot service does not stop the containers"
+
+    # The saved target needs no flag. Without published images, Podman builds.
+    : >"$shim_log"
+    run_host_installer "$shim_dir" "$shim_log" 0 update --path "$install_dir" --skip-health-check \
+        >"$run_log" 2>&1 || {
+        cat "$run_log" >&2
+        fail "update of a podman installation failed"
+    }
+    assert_log_order "$shim_log" "$compose exec -T postgres" "$compose pull --ignore-buildable$" \
+        "^podman build .*-t ghcr.io/ne4u/corex-plat-api:$TEST_SHORT_SHA -f backend/Dockerfile [.]$" \
+        "^podman build .*-t ghcr.io/ne4u/corex-plat-mcp-server:$TEST_SHORT_SHA " "$compose up -d"
+    backup=$(find "$install_dir" -name postgres.sql.gz)
+    [ "$(gzip -dc "$backup")" = 'the dump' ] || fail "podman update did not back up the database"
+
+    : >"$shim_log"
+    run_host_installer "$shim_dir" "$shim_log" 1 uninstall --path "$install_dir" --yes >"$run_log" 2>&1 || {
+        cat "$run_log" >&2
+        fail "uninstall of a podman installation failed"
+    }
+    assert_log_order "$shim_log" ' down -v --remove-orphans$' '^systemctl disable --now corex-podman.service$'
+    [ ! -e "$shim_dir/corex-podman.service" ] || fail "podman uninstall left its boot service"
+    [ ! -e "$install_dir" ] || fail "podman uninstall left the installation root"
+}
+
+test_bare_lifecycle() {
+    local install_dir="$TMP_ROOT/install-bare" shim_dir="$TMP_ROOT/shim-bare" \
+        shim_log="$TMP_ROOT/shim-bare.log" run_log="$TMP_ROOT/bare.log" host release step
+
+    make_host_shim "$shim_dir"
+    host="^corex-host .ghcr.io/ne4u:$TEST_SHORT_SHA."
+    : >"$shim_log"
+    run_host_installer "$shim_dir" "$shim_log" 1 install --path "$install_dir" --target bare --skip-health-check \
+        >"$run_log" 2>&1 || {
+        cat "$run_log" >&2
+        fail "install with --target bare failed"
+    }
+    release=$(cd "$install_dir/current" && pwd -P)
+    assert_log_order "$shim_log" "$host check$" "$host pull --release .*/releases/" "$host up$" \
+        "$host prune --keep .*/releases/"
+    grep -q '^TARGET=bare$' "$install_dir/.corex-install-state" || fail "bare target was not saved"
+    [ -x "$install_dir/corex-host" ] || fail "bare install did not write the corex-host command"
+    if grep -qE '^(docker|podman)' "$shim_log"; then
+        fail "bare install used a container engine"
+    fi
+
+    if grep -q 'Firewall:' "$run_log"; then
+        fail "bare install gave a firewall hint without a firewall"
+    fi
+
+    : >"$shim_log"
+    printf '#!/bin/sh\nexit 0\n' >"$shim_dir/firewall-cmd"
+    chmod +x "$shim_dir/firewall-cmd"
+    run_host_installer "$shim_dir" "$shim_log" 1 update --path "$install_dir" --skip-health-check \
+        >"$run_log" 2>&1 || {
+        cat "$run_log" >&2
+        fail "update of a bare installation failed"
+    }
+    grep -q -- '--add-port={80,443,3443}/tcp' "$run_log" || fail "no hint about firewalld"
+    grep -q 'leaves 3000, 3001, 8000 (API) and 8089 (MCP gateway) closed' "$run_log" \
+        || fail "the firewall hint does not name the ports it leaves closed"
+    assert_log_order "$shim_log" "$host check$" 'exec postgres -- sh -c pg_dump' "$host pull " "$host up$"
+    [ "$(gzip -dc "$(find "$install_dir" -name postgres.sql.gz)")" = 'the dump' ] \
+        || fail "bare update did not back up the database"
+
+    # A stopped database cannot be dumped, and must not block the update. A dump
+    # that fails must.
+    : >"$shim_log"
+    rm -rf "$install_dir/backups"
+    HOST_SHIM_POSTGRES=STOPPED HOST_SHIM_FAIL=status run_host_installer "$shim_dir" "$shim_log" 1 \
+        update --path "$install_dir" --skip-health-check >"$run_log" 2>&1 || {
+        cat "$run_log" >&2
+        fail "bare update failed because PostgreSQL is stopped"
+    }
+    grep -q 'Warning: the postgres service is not running; skipping database dump' "$run_log" \
+        || fail "bare update did not warn about the missing database dump"
+    if grep -q ' exec postgres ' "$shim_log" || [ -n "$(find "$install_dir/backups" -name postgres.sql.gz)" ]; then
+        fail "bare update tried to dump a stopped database"
+    fi
+    if HOST_SHIM_FAIL="exec" run_host_installer "$shim_dir" "$shim_log" 1 \
+        update --path "$install_dir" --skip-health-check >"$run_log" 2>&1; then
+        fail "bare update went on after a failed database dump"
+    fi
+
+    # What fails before the switch leaves the running release alone.
+    release=$(cd "$install_dir/current" && pwd -P)
+    for step in check pull; do
+        : >"$shim_log"
+        if HOST_SHIM_FAIL="$step" run_host_installer "$shim_dir" "$shim_log" 1 \
+            update --path "$install_dir" --skip-backup --skip-health-check >"$run_log" 2>&1; then
+            fail "bare update went on after a failed $step"
+        fi
+        [ "$(cd "$install_dir/current" && pwd -P)" = "$release" ] || fail "failed $step changed the current release"
+        if grep -q " up$" "$shim_log"; then
+            fail "bare update restarted services after a failed $step"
+        fi
+    done
+
+    : >"$shim_log"
+    run_host_installer "$shim_dir" "$shim_log" 1 status --path "$install_dir" >"$run_log" 2>&1 \
+        || fail "status of a bare installation failed"
+    grep -q ' status$' "$shim_log" || fail "status did not ask corex-host"
+
+    if HOST_SHIM_FAIL=down run_host_installer "$shim_dir" "$shim_log" 1 uninstall --path "$install_dir" --yes \
+        >"$run_log" 2>&1; then
+        fail "bare uninstall went on although services were not removed"
+    fi
+    [ -f "$install_dir/.env" ] || fail "failed bare uninstall removed the installation"
+    run_host_installer "$shim_dir" "$shim_log" 1 uninstall --path "$install_dir" --yes >"$run_log" 2>&1 || {
+        cat "$run_log" >&2
+        fail "uninstall of a bare installation failed"
+    }
+    [ ! -e "$install_dir" ] || fail "bare uninstall left the installation root"
+}
+
+test_podman_and_bare_check_the_host() {
+    local install_dir="$TMP_ROOT/install-host-bad" shim_dir="$TMP_ROOT/shim-host-bad" target
+
+    make_host_shim "$shim_dir"
+    for target in podman bare; do
+        HOST_SHIM_UID=1000 assert_host_rejected "--target $target needs root" "$shim_dir" \
+            install --path "$install_dir" --target "$target"
+    done
+    HOST_SHIM_PODMAN=3.4.4 assert_host_rejected 'needs Podman 4 or newer' "$shim_dir" \
+        install --path "$install_dir" --target podman
+    HOST_SHIM_SYSTEMD=/nonexistent assert_host_rejected 'needs a host with systemd' "$shim_dir" \
+        install --path "$install_dir" --target podman
+    assert_host_rejected '--build-local cannot be used with --target bare' "$shim_dir" \
+        install --path "$install_dir" --target bare --build-local
+    assert_host_rejected '--path may only contain' "$shim_dir" install --path "$install_dir x" --target bare
+    HOST_SHIM_FAIL=check assert_host_rejected 'nothing was changed' "$shim_dir" \
+        install --path "$install_dir" --target bare
+    make_xdp_host "$shim_dir" 27.3.0 "$BPFFS_MOUNT" Darwin
+    for target in podman bare; do
+        assert_host_rejected "--target $target needs a Linux host" "$shim_dir" \
+            install --path "$install_dir" --target "$target"
+    done
+    [ ! -e "$install_dir" ] || fail "a rejected install left files at the installation root"
+}
+
+# An update replaces the copy at the installation root, also while that copy runs.
+test_update_from_the_installed_copy() {
+    local install_dir="$TMP_ROOT/install-own-copy" run_log="$TMP_ROOT/own-copy.log" copy
+
+    copy="$install_dir/corex-install.sh"
+    run_installer install --path "$install_dir" --no-deploy >"$run_log" 2>&1 || fail "install failed"
+    # An older version is shorter than the new one.
+    grep -v '^ *#[^!]' "$REPO_ROOT/install.sh" >"$copy"
+    COREX_COMMIT="$TEST_COMMIT" COREX_ARCHIVE_URL="file://$ARCHIVE" \
+        "$copy" update --path "$install_dir" --no-deploy >"$run_log" 2>&1 || {
+        cat "$run_log" >&2
+        fail "update from the installed copy failed"
+    }
+    if grep -q 'syntax error\|unexpected' "$run_log"; then
+        cat "$run_log" >&2
+        fail "the running installer read on in its new version"
+    fi
+    cmp -s "$copy" "$REPO_ROOT/install.sh" || fail "update did not replace the installed copy"
+    [ -x "$copy" ] || fail "the installed copy cannot be run"
+    [ ! -e "$copy.tmp" ] || fail "update left a temporary copy"
+}
+
+test_target_changes_are_refused() {
+    local install_dir="$TMP_ROOT/install-target-change" shim_dir="$TMP_ROOT/shim-target-change" pair from to
+
+    make_host_shim "$shim_dir"
+    for pair in 'compose podman' 'compose bare' 'podman compose' 'podman bare' 'bare podman' 'bare swarm'; do
+        from=${pair% *}
+        to=${pair#* }
+        rm -rf "$install_dir"
+        run_installer install --path "$install_dir" --target "$from" --no-deploy >"$TMP_ROOT/target-change.log" 2>&1 \
+            || fail "install with --target $from --no-deploy failed"
+        assert_host_rejected "cannot change that to $to" "$shim_dir" update --path "$install_dir" --target "$to"
+    done
+
+    for to in podman bare; do
+        rm -rf "$install_dir"
+        run_installer install --path "$install_dir" --target "$to" --no-deploy >"$TMP_ROOT/target-change.log" 2>&1 \
+            || fail "install with --target $to --no-deploy failed"
+        printf 'HA_ENABLED=true\n' >>"$install_dir/.env"
+        assert_host_rejected 'HA_ENABLED=true needs --target compose or swarm' "$shim_dir" update --path "$install_dir"
+    done
+}
+
 make_archive
 test_postgres_image_matches_compose_files
 test_fresh_install
 test_data_dir_fresh_install
+test_data_dir_must_work_for_containers
+test_summary_shows_host_address
 test_data_dir_ignores_exported_data_dir
 test_data_dir_rejected_on_existing_install
 test_data_dir_rejects_unusable_paths
@@ -1121,11 +1545,17 @@ test_file_modes
 test_missing_requirement_reports_os_package_command
 test_legacy_env_migration
 test_prebuilt_pulls_instead_of_building
+test_slow_steps_show_a_spinner
 test_health_check_uses_versioned_api_endpoint
 test_enable_xdp_install
 test_staged_xdp_warns_on_unsupported_docker
 test_enable_xdp_update_keeps_settings
 test_enable_xdp_rejects_unsupported_hosts
+test_update_from_the_installed_copy
+test_podman_lifecycle
+test_bare_lifecycle
+test_podman_and_bare_check_the_host
+test_target_changes_are_refused
 test_missing_prebuilt_falls_back_to_build
 test_build_local_forces_build
 test_swarm_prebuilt_deploys_ghcr_refs

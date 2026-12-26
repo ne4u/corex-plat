@@ -112,6 +112,33 @@ describe('Waf page', () => {
     expect(vi.mocked(wafRules.create).mock.calls[0][0]).toMatchObject({ name: 'uploads', allow_large_bodies: true, fail_open: false })
   })
 
+  test('takes only a status that can refuse a request', async () => {
+    renderWaf()
+    const user = userEvent.setup()
+    await waitFor(() => expect(screen.getByText('block-xss')).toBeInTheDocument())
+    await user.click(screen.getByRole('button', { name: /Add Rule/i }))
+    await screen.findByRole('heading', { name: 'Add WAF Rule' })
+    const status = screen.getByDisplayValue('403') as HTMLInputElement
+    for (const [code, valid] of [['200', false], ['302', false], ['429', true], ['503', true]] as const) {
+      await user.clear(status)
+      await user.type(status, code)
+      expect(status.checkValidity(), code).toBe(valid)
+    }
+  })
+
+  test('asks for a URL where the action uses one', async () => {
+    renderWaf()
+    const user = userEvent.setup()
+    await waitFor(() => expect(screen.getByText('block-xss')).toBeInTheDocument())
+    await user.click(screen.getByRole('button', { name: /Add Rule/i }))
+    await screen.findByRole('heading', { name: 'Add WAF Rule' })
+    const action = screen.getAllByRole('combobox').find(el => (el as HTMLSelectElement).value === 'block')!
+    for (const [name, asks] of [['block', false], ['allow', false], ['log', false], ['redirect', true], ['challenge', true]] as const) {
+      await user.selectOptions(action, name)
+      expect(screen.queryAllByText('Redirect URL'), name).toHaveLength(asks ? 1 : 0)
+    }
+  })
+
   test('exception modal shows sections and hides exclusion for remove action', async () => {
     renderWaf()
     const user = userEvent.setup()

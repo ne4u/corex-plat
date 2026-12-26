@@ -26,6 +26,7 @@ class XdpSettingsUpdate(BaseModel):
     mirror_rate_bans: bool | None = None
     cidr_lists: list[str] | None = None
     ja4t_lists: list[str] | None = None
+    allow_cidrs: list[str] | None = None
 
 
 @router.get("/xdp/status")

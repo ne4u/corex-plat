@@ -1,3 +1,5 @@
+import os
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 
@@ -144,6 +146,86 @@ def test_logs_recent_returns_newest_lines_when_over_limit(client, monkeypatch):
     # (L4, L5), not the oldest 2 (L1, L2).
     assert data["lines"][0]["parsed"] == {"ts": "L4", "status": "403"}
     assert data["lines"][1]["parsed"] == {"ts": "L5", "status": "403"}
+
+
+class _GeoReader:
+    """Stands in for geoip2's reader: 203.0.113.18 is in every database."""
+
+    opened: list[str] = []
+
+    def __init__(self, path):
+        self.opened.append(os.path.basename(path))
+        if "broken" in str(path):
+            raise RuntimeError("not a MaxMind DB file")
+
+    def _record(self, ip, **fields):
+        import geoip2.errors
+
+        if ip != "203.0.113.18":
+            raise geoip2.errors.AddressNotFoundError(ip)
+        return SimpleNamespace(**fields)
+
+    def city(self, ip):
+        return self._record(ip, city=SimpleNamespace(name="Paris"), country=SimpleNamespace(iso_code="FR"))
+
+    def country(self, ip):
+        return self._record(ip, country=SimpleNamespace(iso_code="FR"))
+
+    def asn(self, ip):
+        return self._record(ip, autonomous_system_number=64500)
+
+
+def _geo_dbs(monkeypatch, tmp_path, **names):
+    from app.services import geoip
+
+    monkeypatch.setattr(geoip.geoip2.database, "Reader", _GeoReader)
+    monkeypatch.setattr(_GeoReader, "opened", [])
+    for setting in ("GEOIP_CITY_DB_PATH", "GEOIP_DB_PATH", "ASN_DB_PATH"):
+        path = tmp_path / names.get(setting, f"no-{setting}")
+        if setting in names:
+            path.touch()
+        monkeypatch.setattr(geoip.settings, setting, str(path))
+
+
+def test_logs_recent_adds_the_location(client, monkeypatch, tmp_path):
+    """Angie logs the address only; city, country and ASN come from the
+    GeoIP databases, next to the line as it was logged."""
+    _geo_dbs(monkeypatch, tmp_path, GEOIP_CITY_DB_PATH="city", GEOIP_DB_PATH="country", ASN_DB_PATH="asn")
+    _mock_runtime(
+        monkeypatch,
+        b'2023-10-01T12:00:00.000000000Z {"client_ip":"203.0.113.18"}\n'
+        b'2023-10-01T12:00:01.000000000Z {"client_ip":"10.0.0.1"}\n'
+        b'2023-10-01T12:00:02.000000000Z {"client_ip":"unix:"}\n'
+        b'2023-10-01T12:00:03.000000000Z ["{"]\n',
+    )
+    lines = client.get("/api/v1/logs/recent").json()["lines"]
+    assert lines[0]["geo"] == {"city": "Paris", "country": "FR", "asn": "AS64500"}
+    assert lines[0]["parsed"] == {"client_ip": "203.0.113.18"}
+    assert len(lines) == 4
+    assert not any("geo" in line for line in lines[1:])
+
+
+def test_logs_recent_survives_a_broken_geoip_database(client, monkeypatch, tmp_path):
+    _geo_dbs(monkeypatch, tmp_path, GEOIP_CITY_DB_PATH="broken", GEOIP_DB_PATH="country")
+    _mock_runtime(monkeypatch, b'2023-10-01T12:00:00.000000000Z {"client_ip":"203.0.113.18"}\n')
+    lines = client.get("/api/v1/logs/recent").json()["lines"]
+    assert lines[0]["geo"] == {"country": "FR"}
+
+
+def test_the_geoip_databases_stay_open_until_they_are_replaced(monkeypatch, tmp_path):
+    """The Live Logs page asks every five seconds."""
+    from app.services import geoip
+
+    _geo_dbs(monkeypatch, tmp_path, GEOIP_CITY_DB_PATH="city", GEOIP_DB_PATH="country", ASN_DB_PATH="asn")
+    for _ in range(3):
+        assert geoip.locate(["203.0.113.18"])["203.0.113.18"]["asn"] == "AS64500"
+    assert _GeoReader.opened == ["city", "country", "asn"]
+
+    (tmp_path / "new").write_text("a newer database")
+    os.replace(tmp_path / "new", tmp_path / "asn")
+    for _ in range(3):
+        geoip.locate(["203.0.113.18"])
+    assert _GeoReader.opened == ["city", "country", "asn", "asn"]
 
 
 def test_get_maxmind_license_key(client):

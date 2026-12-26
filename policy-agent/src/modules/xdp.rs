@@ -6,7 +6,8 @@
 //!
 //! * IP bans (agent bans, shared-state bans, IP-keyed rate-limit trips),
 //! * JA4T bans (shared-state bans, JA4T-keyed rate limits, JA4T lists),
-//! * static CIDR denies from Network lists.
+//! * static CIDR denies from Network lists,
+//! * the networks the operator allows (they win over all of the above).
 //!
 //! Design rules:
 //!
@@ -20,6 +21,9 @@
 //!   queue items, sidecar restarts (changed map identity) and map recreation.
 //! * **Fail open.** Missing sidecar, missing bpffs or any map error only
 //!   produces status — requests are unaffected.
+//! * **Allow first.** Allowed networks are written before the mode and the
+//!   denies, and hold for longer than any ban, so that nobody is locked out in
+//!   between or after the agent is gone.
 //! * **Dynamic entries only.** Everything written carries `FLAG_DYNAMIC`;
 //!   baseline (allowlist) entries owned by the loader are never touched.
 //! * **Shared maps.** Two agents on one host (HA compose) write to the same
@@ -46,8 +50,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use arc_swap::ArcSwap;
 use corex_xdp::{
-    ban_addr, ja4t, Config, Ja4tKey, MapSource, NetSet, XdpMaps, MAP_CONFIG, REASON_FEED,
-    STAT_NAMES,
+    ban_addr, ja4t, Config, Ja4tKey, MapSource, NetSet, XdpMaps, MAP_BAN_V4, MAP_CONFIG,
+    REASON_FEED, STAT_NAMES,
 };
 use dashmap::DashMap;
 use ipnet::IpNet;
@@ -83,6 +87,8 @@ pub struct Applied {
     pub nets: Vec<IpNet>,
     /// Deny fingerprints from `cfg.ja4t_lists`.
     pub ja4ts: Vec<Ja4tKey>,
+    /// Networks from `cfg.allow_cidrs`.
+    pub allow: Vec<IpNet>,
     /// List rows refused (unparsable, too broad, or over the entry budget).
     pub skipped: usize,
 }
@@ -94,6 +100,15 @@ fn too_broad(net: &IpNet) -> bool {
         IpNet::V4(n) => n.prefix_len() < 8,
         IpNet::V6(n) => n.prefix_len() < 16,
     }
+}
+
+/// A network, or an address as the network of its own.
+fn parse_net(s: &str) -> Option<IpNet> {
+    let s = s.trim();
+    s.parse::<IpNet>()
+        .ok()
+        .or_else(|| s.parse::<IpAddr>().ok().map(IpNet::from))
+        .map(|n| n.trunc())
 }
 
 /// Addresses that must never be mirrored as source bans.
@@ -121,6 +136,13 @@ impl Applied {
         if !cfg.enabled {
             return out;
         }
+        for e in &cfg.allow_cidrs {
+            match parse_net(e) {
+                // Allowing everything would switch the feature off unnoticed.
+                Some(n) if n.prefix_len() > 0 => out.allow.push(n),
+                _ => out.skipped += 1,
+            }
+        }
         let budget = cfg.max_list_entries;
         let mut seen_nets = std::collections::HashSet::new();
         let mut seen_ja4t = std::collections::HashSet::new();
@@ -129,13 +151,7 @@ impl Applied {
             match list.kind {
                 ListKind::Network if cfg.cidr_lists.iter().any(|n| n == name) => {
                     for e in &list.entries {
-                        let e = e.trim();
-                        let net = e
-                            .parse::<IpNet>()
-                            .ok()
-                            .or_else(|| e.parse::<IpAddr>().ok().map(IpNet::from))
-                            .map(|n| n.trunc());
-                        match net {
+                        match parse_net(e) {
                             Some(n) if !too_broad(&n) && edge_safe_net(&n) => {
                                 if seen_nets.len() >= budget && !seen_nets.contains(&n) {
                                     out.skipped += 1;
@@ -405,15 +421,39 @@ impl XdpMirror {
         self.seen.retain(|_, d| *d > now);
     }
 
+    /// Whether the maps can be opened right now, for the status while the
+    /// feature is off: the writer does not look at them then, but the operator
+    /// has to know before turning it on. Opens them, because a missing
+    /// capability only shows there. Changes nothing.
+    fn probe_maps(&self) -> (bool, Option<String>) {
+        let Some(mut src) = (self.factory)() else {
+            return (false, None);
+        };
+        for name in [MAP_CONFIG, MAP_BAN_V4] {
+            if let Err(e) = src.open(name) {
+                // No maps is the normal state of a host without the sidecar.
+                let error = (e.kind() != std::io::ErrorKind::NotFound)
+                    .then(|| format!("cannot open the xdp-guard map {name}: {e}"));
+                return (false, error);
+            }
+        }
+        (true, None)
+    }
+
     /// Status document for `/debug/xdp`.
     pub fn status_json(&self) -> Value {
         let cfg = self.cfg.load_full();
-        let snap = self
+        let mut snap = self
             .shared
             .snap
             .lock()
             .map(|s| s.clone())
             .unwrap_or_default();
+        if !cfg.enabled {
+            let (available, error) = self.probe_maps();
+            snap.available = available;
+            snap.last_error = error.or(snap.last_error);
+        }
         let c = &self.shared.counters;
         let sidecar = self
             .status_file
@@ -812,6 +852,20 @@ impl Worker {
         self.available = true;
         let mut report = json!({});
         let mut first_err: Option<String> = None;
+
+        let allow_lease = Duration::from_secs(cfg.max_ttl_secs.max(1).saturating_mul(2));
+        note(
+            "allow",
+            m.sync_nets(
+                NetSet::Allow,
+                &self.applied.allow,
+                0,
+                corex_xdp::REASON_ALLOW,
+                allow_lease,
+            ),
+            &mut report,
+            &mut first_err,
+        );
 
         // Kernel-side config is owned by the agent once it is enabled.
         let want = Config {
@@ -1415,6 +1469,70 @@ mod tests {
     }
 
     #[test]
+    fn allowed_networks_outlast_bans_and_leave_the_baseline_alone() {
+        let mem = MemSource::new();
+        let office: IpNet = "203.0.113.0/24".parse().unwrap();
+        let lan: IpNet = "10.0.0.0/8".parse().unwrap();
+        let mut sidecar = XdpMaps::new(Box::new(mem.clone()), Duration::from_secs(60));
+        sidecar
+            .put_net(NetSet::Allow, lan, None, 0, corex_xdp::REASON_BASELINE)
+            .unwrap();
+        let applied = |allow: &[&str]| {
+            Applied::from_bundle(&PolicyBundle {
+                xdp: XdpCfg {
+                    allow_cidrs: allow.iter().map(|s| s.to_string()).collect(),
+                    max_ttl_secs: 600,
+                    ..cfg_on()
+                },
+                ..PolicyBundle::default()
+            })
+        };
+        let want = applied(&["203.0.113.7/24", "10.0.0.0/8", "0.0.0.0/0", "junk"]);
+        assert_eq!((want.allow.clone(), want.skipped), (vec![office, lan], 2));
+
+        let (_bans, mirror) = agent(&mem, 1);
+        mirror.apply(want);
+        wait_for(|| sidecar.list_nets(NetSet::Allow).unwrap().len() == 2);
+        let get = |s: &mut XdpMaps, n: IpNet| {
+            let all = s.list_nets(NetSet::Allow).unwrap();
+            all.into_iter().find(|(x, _)| *x == n).map(|(_, v)| v)
+        };
+        let v = get(&mut sidecar, office).unwrap();
+        // Bans hold for 600 s at most; this one twice as long.
+        assert_eq!((v.reason, v.is_dynamic()), (corex_xdp::REASON_ALLOW, true));
+        assert_eq!(v.expires_ns, 1_000_000_000 + 1200 * 1_000_000_000);
+        assert!(!get(&mut sidecar, lan).unwrap().is_dynamic());
+
+        // The sidecar gives its entry up. Wanted here too, so it is taken over
+        // while it still holds.
+        let handover = Some(Duration::from_secs(60));
+        sidecar
+            .put_net(
+                NetSet::Allow,
+                lan,
+                handover,
+                corex_xdp::FLAG_DYNAMIC,
+                corex_xdp::REASON_BASELINE,
+            )
+            .unwrap();
+        mirror.send(Op::Reconcile);
+        wait_for(|| get(&mut sidecar, lan).unwrap().owner() == 1);
+        assert_eq!(get(&mut sidecar, lan).unwrap().expires_ns, v.expires_ns);
+        sidecar
+            .put_net(NetSet::Allow, lan, None, 0, corex_xdp::REASON_BASELINE)
+            .unwrap();
+
+        // Taken off the list, and turned off: only the sidecar's entry stays.
+        mirror.apply(applied(&[]));
+        wait_for(|| get(&mut sidecar, office).is_none());
+        mirror.apply(applied(&["203.0.113.0/24"]));
+        wait_for(|| get(&mut sidecar, office).is_some());
+        mirror.apply(off());
+        wait_for(|| get(&mut sidecar, office).is_none());
+        assert!(get(&mut sidecar, lan).is_some());
+    }
+
+    #[test]
     fn unbanning_one_address_keeps_the_ban_of_its_64() {
         let (bans, mirror, mem) = setup(cfg_on());
         let (x, y): (IpAddr, IpAddr) =
@@ -1442,6 +1560,63 @@ mod tests {
         let age = mirror.status_json()["sidecar_age_secs"].as_u64().unwrap();
         assert!((90..95).contains(&age), "{age}");
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn maps_are_probed_while_the_feature_is_off() {
+        let mem = MemSource::new();
+        mem.set_missing(true);
+        let (_bans, mirror) = agent(&mem, 1);
+        mirror.apply(Applied::default());
+        // A host without the sidecar: not available, and not an error either.
+        let st = mirror.status_json();
+        assert_eq!(st["available"], false);
+        assert!(st["last_error"].is_null(), "{st}");
+        // The sidecar came up later. Seen without a reload, and left alone.
+        mem.set_missing(false);
+        let before = mem.dump(MAP_CONFIG);
+        let st = mirror.status_json();
+        assert_eq!(
+            (&st["available"], &st["active"]),
+            (&json!(true), &json!(false))
+        );
+        assert_eq!(mem.dump(MAP_CONFIG), before);
+        // Turned on and off again, the answer still follows the maps.
+        mirror.apply(Applied {
+            cfg: cfg_on(),
+            ..Applied::default()
+        });
+        wait_for(|| mirror.status_json()["active"] == true);
+        mirror.apply(Applied::default());
+        wait_for(|| mirror.status_json()["active"] == false);
+        assert_eq!(mirror.status_json()["available"], true);
+        mem.set_missing(true);
+        assert_eq!(mirror.status_json()["available"], false);
+    }
+
+    #[test]
+    fn a_missing_capability_shows_while_the_feature_is_off() {
+        /// Pins that exist but may not be opened.
+        struct Denied;
+        impl MapSource for Denied {
+            fn open(&mut self, _: &str) -> std::io::Result<Box<dyn corex_xdp::RawMap>> {
+                Err(std::io::ErrorKind::PermissionDenied.into())
+            }
+            fn identity(&mut self, _: &str) -> Option<u64> {
+                Some(1)
+            }
+            fn now_ns(&self) -> u64 {
+                0
+            }
+        }
+        let bans = Arc::new(BanTables::default());
+        let mirror = XdpMirror::with_source(&bans, || Box::new(Denied));
+        let st = mirror.status_json();
+        assert_eq!(st["available"], false);
+        assert!(
+            st["last_error"].as_str().unwrap().contains("cannot open"),
+            "{st}"
+        );
     }
 
     #[test]

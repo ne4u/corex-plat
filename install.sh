@@ -26,6 +26,9 @@ DATA_DIR_OPTION_SET=0
 ENABLE_XDP=0
 # Overridden by scripts/test-install.sh only.
 PROC_MOUNTS="${COREX_PROC_MOUNTS:-/proc/mounts}"
+SYSTEMD_RUN_DIR="${COREX_SYSTEMD_RUN_DIR:-/run/systemd/system}"
+PODMAN_SOCKET="${COREX_PODMAN_SOCKET:-/run/podman/podman.sock}"
+PODMAN_UNIT="${COREX_PODMAN_UNIT:-/etc/systemd/system/corex-podman.service}"
 REF="${COREX_REF:-main}"
 STACK_NAME="corex"
 STACK_NAME_SET=0
@@ -44,18 +47,65 @@ SKIP_HEALTH_CHECK=0
 NO_DEPLOY=0
 ALLOW_LOCAL_MULTI_NODE=0
 ASSUME_YES=0
+COMPOSE_PROGRAM=""
+SPINNER_PID=""
 
 log() {
+    spinner_stop
     printf '%s\n' "$*"
 }
 
 warn() {
+    spinner_stop
     printf 'Warning: %s\n' "$*" >&2
 }
 
 die() {
+    spinner_stop
     printf 'Error: %s\n' "$*" >&2
     exit 1
+}
+
+utf8_locale() {
+    case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
+        *[Uu][Tt][Ff]-8*|*[Uu][Tt][Ff]8*) return 0 ;;
+    esac
+    return 1
+}
+
+# Like log, for a slow step that prints nothing itself: at a terminal, a spinner
+# turns behind the message until the next message. Logs and pipes stay plain.
+log_busy() {
+    if [ ! -t 1 ] || [ ! -t 2 ] || [ "${TERM:-dumb}" = dumb ]; then
+        log "$*"
+        return 0
+    fi
+
+    local -a frames=('|' '/' '-' "\\")
+    ! utf8_locale || frames=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
+    spinner_stop
+    # Only the last character is ever redrawn, so a message that wraps is fine.
+    printf '%s  ' "$*" >&2
+    (
+        trap - EXIT
+        trap 'exit 0' TERM
+        # Ends with the installer, even if that is killed.
+        while kill -0 "$$" 2>/dev/null; do
+            for frame in "${frames[@]}"; do
+                printf '\b%s' "$frame" >&2
+                sleep 0.1 2>/dev/null || sleep 1
+            done
+        done
+    ) &
+    SPINNER_PID=$!
+}
+
+spinner_stop() {
+    [ -n "$SPINNER_PID" ] || return 0
+    kill "$SPINNER_PID" 2>/dev/null || true
+    wait "$SPINNER_PID" 2>/dev/null || true
+    SPINNER_PID=""
+    printf '\b \n' >&2
 }
 
 usage() {
@@ -73,11 +123,15 @@ Commands:
   uninstall Remove the deployment, persistent data, and installation root
 
 Options:
-  --target compose|swarm   Deployment target (default: compose; updates reuse state)
+  --target TARGET          Deployment target (default: compose; updates reuse state):
+                             compose  Docker Compose
+                             swarm    Docker Swarm
+                             podman   Podman as root, with the Compose files
+                             bare     no container engine: systemd or OpenRC services
   --path DIR               Installation root (default: /opt/corex_manager)
   --data-dir DIR           Persistent data directory, absolute path; fresh installs
                            only (default: <installation root>/data)
-  --enable-xdp             Turn on the XDP host defense sidecar (Compose only; Linux
+  --enable-xdp             Turn on the XDP host defense sidecar (not for Swarm; Linux
                            5.10+ with bpffs); saved in .env for later updates
   --ref REF                Git branch, tag, or commit (default: main)
   --stack-name NAME        Docker Swarm stack name (default: corex)
@@ -100,17 +154,23 @@ Environment overrides:
   COREX_COMMIT             Use an explicit commit SHA (advanced/testing)
   COREX_ARCHIVE_URL        Use an explicit source archive URL (advanced/testing)
   COREX_IMAGE_REGISTRY     Registry namespace for prebuilt images (default: ghcr.io/ne4u)
+  COREX_REGISTRY_USER      Login for that registry with the bare target, together with
+                           COREX_REGISTRY_PASSWORD (default: none)
+  COREX_DOCKERHUB_MIRROR   Registry host to use instead of Docker Hub with the bare target
 
 Image builds:
   CI publishes multi-arch (amd64+arm64) images for every commit on main. The
   installer pins the resolved commit's short SHA and pulls those prebuilt
   images instead of building locally. When no prebuilt image exists for the
-  target commit (e.g. a pull request ref), it falls back to a local build.
+  target commit (e.g. a pull request ref), it falls back to a local build. The
+  bare target cannot build images, so it needs a commit that has them.
 
 Examples:
   sudo ./corex-install.sh install --target compose
   sudo ./corex-install.sh install --data-dir /srv/corex-data
   sudo ./corex-install.sh install --target swarm --registry registry.example.com
+  sudo ./corex-install.sh install --target podman
+  sudo ./corex-install.sh install --target bare
   sudo ./corex-install.sh update
   sudo ./corex-install.sh upgrade --no-cache
   sudo ./corex-install.sh uninstall
@@ -236,21 +296,25 @@ print_logo() {
         esac
     fi
 
-    case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
-        *[Uu][Tt][Ff]-8*|*[Uu][Tt][Ff]8*)
-            if [ "$rows" -ge 24 ] && [ "$cols" -ge 121 ]; then logo_wide
-            elif [ "$rows" -ge 24 ] && [ "$cols" -ge 80 ]; then logo_full
-            elif [ "$cols" -ge 62 ]; then logo_compact
-            else logo_text
-            fi
-            ;;
-        *) if [ "$cols" -ge 80 ]; then logo_ascii; else logo_text; fi ;;
-    esac
+    if utf8_locale; then
+        if [ "$rows" -ge 24 ] && [ "$cols" -ge 121 ]; then logo_wide
+        elif [ "$rows" -ge 24 ] && [ "$cols" -ge 80 ]; then logo_full
+        elif [ "$cols" -ge 62 ]; then logo_compact
+        else logo_text
+        fi
+    elif [ "$cols" -ge 80 ]; then logo_ascii
+    else logo_text
+    fi
     printf '\n'
 }
 
 need_arg() {
     [ "$#" -ge 2 ] || die "missing value for $1"
+}
+
+# Podman runs the same Compose files as Docker.
+uses_compose() {
+    [ "$TARGET" = "compose" ] || [ "$TARGET" = "podman" ]
 }
 
 is_true() {
@@ -322,7 +386,7 @@ packages_for_missing() {
         case "$pm:$cmd" in
             apt:awk) append_package gawk ;;
             apt:docker) append_package docker.io ;;
-            apt:docker-compose-plugin)
+            apt:docker-compose-plugin|apt:docker-compose)
                 if [ "$OS_ID" = "debian" ]; then
                     append_package docker-compose
                 else
@@ -386,6 +450,9 @@ print_missing_requirements() {
     esac
 
     case " $missing_text " in
+        *" docker-compose "*)
+            printf 'Note: Podman needs Docker Compose 2 or newer to read the Compose files, but not Docker itself. Where the OS has no such package, install docker-compose-plugin from the official Docker repository.\n' >&2
+            ;;
         *" docker "*|*" docker-compose-plugin "*)
             if [ "$OS_ID" = "macos" ]; then
                 printf 'Note: Docker Desktop or another Docker daemon must also be installed and running.\n' >&2
@@ -404,7 +471,14 @@ check_required_commands() {
     done
 
     if [ "$NO_DEPLOY" -eq 0 ]; then
-        command -v docker >/dev/null 2>&1 || missing+=(docker)
+        case "$TARGET" in
+            bare) command -v python3 >/dev/null 2>&1 || missing+=(python3) ;;
+            podman)
+                command -v podman >/dev/null 2>&1 || missing+=(podman)
+                find_compose_program || missing+=(docker-compose)
+                ;;
+            *) command -v docker >/dev/null 2>&1 || missing+=(docker) ;;
+        esac
         if [ "$COMMAND" = "update" ] && [ "$SKIP_BACKUP" -eq 0 ]; then
             command -v gzip >/dev/null 2>&1 || missing+=(gzip)
         fi
@@ -416,6 +490,65 @@ check_required_commands() {
     fi
 
     [ "${#missing[@]}" -eq 0 ] || print_missing_requirements "${missing[@]}"
+}
+
+# Docker Compose 2 also works as a program of its own, without the docker
+# command. Version 1 and podman-compose do not support all of our files.
+find_compose_program() {
+    local candidate version
+    COMPOSE_PROGRAM=""
+    for candidate in \
+        "$(command -v docker-compose 2>/dev/null || true)" \
+        /usr/local/lib/docker/cli-plugins/docker-compose \
+        /usr/local/libexec/docker/cli-plugins/docker-compose \
+        /usr/lib/docker/cli-plugins/docker-compose \
+        /usr/libexec/docker/cli-plugins/docker-compose
+    do
+        if [ -z "$candidate" ] || [ ! -x "$candidate" ]; then continue; fi
+        version=$("$candidate" version --short 2>/dev/null) || continue
+        version=${version#v}
+        version=${version%%.*}
+        if [[ "$version" =~ ^[0-9]+$ ]] && [ "$version" -ge 2 ]; then
+            COMPOSE_PROGRAM="$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# What the podman and bare targets need from the host, checked before the
+# installer writes anything.
+check_podman_host() {
+    local version
+    [ "$(uname -s)" = "Linux" ] || die "--target podman needs a Linux host"
+    [ "$(id -u)" -eq 0 ] \
+        || die "--target podman needs root: coreX uses ports below 1024 and network capabilities that rootless Podman does not have"
+    # Podman uses systemd timers for health checks, and Compose waits for those.
+    [ -d "$SYSTEMD_RUN_DIR" ] \
+        || die "--target podman needs a host with systemd; use --target compose or --target bare on this one"
+    version=$(podman version --format '{{.Client.Version}}' 2>/dev/null) || version=""
+    version=${version%%.*}
+    if ! [[ "$version" =~ ^[0-9]+$ ]] || [ "$version" -lt 4 ]; then
+        die "--target podman needs Podman 4 or newer"
+    fi
+    podman info >/dev/null 2>&1 || die "Podman does not work on this host; see 'podman info'"
+}
+
+check_bare_host() {
+    [ "$(uname -s)" = "Linux" ] || die "--target bare needs a Linux host"
+    [ "$(id -u)" -eq 0 ] || die "--target bare needs root to install and start services"
+    [ "$BUILD_LOCAL" -eq 0 ] \
+        || die "--build-local cannot be used with --target bare, which has nothing to build images with"
+    # The path is written into service files.
+    case "$INSTALL_DIR" in
+        *[!A-Za-z0-9_./-]*) die "with --target bare, --path may only contain letters, digits, and _ . / -" ;;
+    esac
+    python3 -c 'import sys; sys.exit(sys.version_info < (3, 6))' || die "--target bare needs Python 3.6 or newer"
+    detect_os
+    case "$OS_ID" in
+        ubuntu|debian|fedora|ol|opensuse*|sles|alpine) ;;
+        *) warn "$OS_PRETTY_NAME is not one of the tested systems for --target bare: Ubuntu, Debian, Fedora, Oracle Linux, SUSE and Alpine" ;;
+    esac
 }
 
 installer_installation_present() {
@@ -623,6 +756,7 @@ url_encode() {
     done
 }
 
+# Sets COMMIT.
 resolve_commit() {
     local encoded api response sha
     if [ -n "${COREX_COMMIT:-}" ]; then
@@ -630,6 +764,7 @@ resolve_commit() {
     elif [[ "$REF" =~ ^[0-9a-fA-F]{40}$ ]]; then
         sha="$REF"
     else
+        log_busy "Resolving $REF..."
         encoded=$(url_encode "$REF")
         api="https://api.github.com/repos/${REPO}/commits/${encoded}"
         response=$(curl -fsSL --retry 3 --retry-delay 2 -H 'Accept: application/vnd.github+json' "$api") \
@@ -638,7 +773,7 @@ resolve_commit() {
     fi
 
     [[ "$sha" =~ ^[0-9a-fA-F]{40}$ ]] || die "resolved commit is invalid: '$sha'"
-    printf '%s' "$(printf '%s' "$sha" | tr '[:upper:]' '[:lower:]')"
+    COMMIT=$(printf '%s' "$sha" | tr '[:upper:]' '[:lower:]')
 }
 
 prepare_install_root() {
@@ -654,14 +789,15 @@ extract_source_archive() {
     archive="$tmp_dir/source.tar.gz"
     mkdir -p "$tmp_dir/extract"
 
-    log "Downloading source archive..."
     case "$archive_url" in
         http://*) warn "the source archive is downloaded over plain http; anyone on the network path can change it" ;;
     esac
+    log_busy "Downloading source archive..."
     curl -fsSL --retry 3 --retry-delay 2 -o "$archive" --url "$archive_url" \
         || die "failed to download source archive: $archive_url"
     tar -xzf "$archive" -C "$tmp_dir/extract" \
         || die "downloaded source archive is not a valid tar.gz"
+    spinner_stop
 
     if [ -f "$tmp_dir/extract/docker-compose.yml" ]; then
         SOURCE_ROOT="$tmp_dir/extract"
@@ -693,9 +829,10 @@ stage_release() {
     done
     mkdir -p "$RELEASE_DIR" || die "unable to create $RELEASE_DIR"
 
-    log "Staging release $release_name..."
+    log_busy "Staging release $release_name..."
     (cd "$SOURCE_ROOT" && tar -cf - .) | (cd "$RELEASE_DIR" && tar -xf -) \
         || die "failed to stage release source tree"
+    spinner_stop
 
     rm -f "$RELEASE_DIR/.env"
     ln -s "$INSTALL_DIR/.env" "$RELEASE_DIR/.env" \
@@ -890,6 +1027,9 @@ set_compose_files() {
     if is_true "$ha_enabled"; then
         COMPOSE_FILES+=( -f docker-compose.ha.yml )
     fi
+    if [ "$TARGET" = "podman" ]; then
+        COMPOSE_FILES+=( -f docker-compose.podman.yml )
+    fi
 }
 
 current_project_dir() {
@@ -901,7 +1041,7 @@ current_project_dir() {
 }
 
 perform_backup() {
-    local backup_dir project_dir cid postgres_cid dump_file
+    local backup_dir project_dir cid postgres_cid postgres_state dump_file
     [ "$COMMAND" = "update" ] || return 0
     [ "$SKIP_BACKUP" -eq 0 ] || {
         warn "skipping pre-update backup because --skip-backup was supplied"
@@ -915,14 +1055,14 @@ perform_backup() {
     cp "$INSTALL_DIR/.env" "$backup_dir/.env" 2>/dev/null || true
     [ ! -f "$INSTALL_DIR/$STATE_FILENAME" ] || cp "$INSTALL_DIR/$STATE_FILENAME" "$backup_dir/$STATE_FILENAME"
 
-    if [ "$TARGET" = "compose" ]; then
+    if uses_compose; then
         project_dir=$(current_project_dir)
         if [ -n "$project_dir" ]; then
             postgres_cid=$(compose_env "$project_dir" ps -q postgres 2>/dev/null | head -n 1 || true)
             if [ -n "$postgres_cid" ]; then
                 require_cmd gzip
                 dump_file="$backup_dir/postgres.sql.gz"
-                log "Creating PostgreSQL backup at $dump_file..."
+                log_busy "Creating PostgreSQL backup at $dump_file..."
                 (umask 077 && : >"$dump_file") || die "unable to create $dump_file"
                 # shellcheck disable=SC2016
                 if ! compose_env "$project_dir" exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' | gzip >"$dump_file"; then
@@ -939,7 +1079,7 @@ perform_backup() {
         if [ -n "$cid" ]; then
             require_cmd gzip
             dump_file="$backup_dir/postgres.sql.gz"
-            log "Creating PostgreSQL backup at $dump_file..."
+            log_busy "Creating PostgreSQL backup at $dump_file..."
             (umask 077 && : >"$dump_file") || die "unable to create $dump_file"
             if ! docker exec "$cid" sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' | gzip >"$dump_file"; then
                 die "PostgreSQL backup failed; rerun with --skip-backup to update anyway"
@@ -947,7 +1087,27 @@ perform_backup() {
         else
             warn "no local postgres Swarm task found; skipping database dump"
         fi
+    elif [ -f "$INSTALL_DIR/current/bare-host/corex-host.py" ]; then
+        # The status is an error as soon as any service is stopped.
+        postgres_state=$(bare_host "$INSTALL_DIR/current" status 2>/dev/null \
+            | awk '$1 == "postgres" { print $2 }') || true
+        if [ "$postgres_state" != STOPPED ]; then
+            require_cmd gzip
+            dump_file="$backup_dir/postgres.sql.gz"
+            log_busy "Creating PostgreSQL backup at $dump_file..."
+            (umask 077 && : >"$dump_file") || die "unable to create $dump_file"
+            # shellcheck disable=SC2016
+            if ! bare_host "$INSTALL_DIR/current" exec postgres -- \
+                sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' | gzip >"$dump_file"; then
+                die "PostgreSQL backup failed; rerun with --skip-backup to update anyway"
+            fi
+        else
+            warn "the postgres service is not running; skipping database dump"
+        fi
+    else
+        warn "no earlier bare-host release found; skipping database dump"
     fi
+    spinner_stop
 }
 
 # Run docker compose in the given project directory with the image registry
@@ -956,10 +1116,134 @@ perform_backup() {
 # image references.
 compose_env() {
     local project_dir="$1"
+    local -a program=(docker compose)
     shift
+    if [ "$TARGET" = "podman" ]; then
+        program=(env "DOCKER_HOST=unix://$PODMAN_SOCKET" "$COMPOSE_PROGRAM")
+    fi
     set_compose_files
     (cd "$project_dir" && env COREX_IMAGE_REGISTRY="$IMAGE_REGISTRY" COREX_IMAGE_TAG="$IMAGE_TAG" \
-        docker compose "${COMPOSE_FILES[@]}" "$@")
+        "${program[@]}" "${COMPOSE_FILES[@]}" "$@")
+}
+
+# Compose and the API talk to Podman through this socket.
+podman_start_socket() {
+    systemctl enable --now podman.socket >/dev/null 2>&1 || die "unable to start podman.socket"
+    [ -S "$PODMAN_SOCKET" ] || die "podman.socket is running, but there is no $PODMAN_SOCKET"
+}
+
+# Podman has no daemon that starts containers after a reboot, or that stops them
+# before one: systemd would wait 90 seconds for those that ignore its signal.
+podman_install_boot_service() {
+    local podman unit
+    podman=$(command -v podman)
+    unit=$(basename "$PODMAN_UNIT")
+    cat >"$PODMAN_UNIT.tmp" <<EOF || die "unable to write $PODMAN_UNIT"
+# Written by the coreX installer. Changes are lost with the next update.
+[Unit]
+Description=coreX Manager containers
+Wants=network-online.target podman.socket
+After=network-online.target podman.socket
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=infinity
+ExecStart=$podman start --all --filter label=com.docker.compose.project=corex
+ExecStop=$podman stop --all --filter label=com.docker.compose.project=corex
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    mv -f "$PODMAN_UNIT.tmp" "$PODMAN_UNIT" || die "unable to write $PODMAN_UNIT"
+    systemctl daemon-reload || die "systemctl daemon-reload failed"
+    systemctl enable --now "$unit" >/dev/null 2>&1 || die "unable to start $unit; see: journalctl -u $unit"
+}
+
+podman_remove_boot_service() {
+    [ -f "$PODMAN_UNIT" ] || return 0
+    systemctl disable --now "$(basename "$PODMAN_UNIT")" >/dev/null 2>&1 || true
+    rm -f "$PODMAN_UNIT"
+    systemctl daemon-reload || true
+}
+
+# Compose would need BuildKit for this, which Podman does not have.
+podman_build_images() {
+    local entry name dockerfile context key value
+    local -a args entries=(
+        "corex-plat-api backend/Dockerfile ."
+        "corex-plat-angie angie/Dockerfile ."
+        "corex-plat-policy-agent policy-agent/Dockerfile ."
+        "corex-plat-frontend frontend/Dockerfile frontend"
+        "corex-plat-mcp-gateway-rs mcp-gateway-rs/Dockerfile ."
+        "corex-plat-mcp-server mcp-server/Dockerfile ."
+    )
+    if xdp_requested; then
+        entries+=("corex-plat-xdp-guard xdp-guard/Dockerfile .")
+    fi
+    for entry in "${entries[@]}"; do
+        IFS=' ' read -r name dockerfile context <<<"$entry"
+        args=(--pull=newer)
+        [ "$NO_CACHE" -eq 0 ] || args+=(--no-cache)
+        for key in ANGIE_VERSION AWSLC_TAG XNGIN_REF; do
+            value=$(env_get "$key" "$INSTALL_DIR/.env")
+            if [ -n "$value" ] && grep -q "^ARG $key" "$RELEASE_DIR/$dockerfile"; then
+                args+=(--build-arg "$key=$value")
+            fi
+        done
+        log "Building $name..."
+        (cd "$RELEASE_DIR" \
+            && podman build "${args[@]}" -t "$IMAGE_REGISTRY/$name:$IMAGE_TAG" -f "$dockerfile" "$context") \
+            || die "failed to build $name"
+    done
+}
+
+# Run the service manager of the bare target from a release tree.
+bare_host() {
+    local tree="$1"
+    shift
+    env COREX_IMAGE_REGISTRY="$IMAGE_REGISTRY" COREX_IMAGE_TAG="$IMAGE_TAG" \
+        python3 -I "$tree/bare-host/corex-host.py" --root "$INSTALL_DIR" "$@"
+}
+
+bare_check() {
+    [ -f "$SOURCE_ROOT/bare-host/corex-host.py" ] \
+        || die "$REF does not support --target bare yet; use a newer --ref"
+    bare_host "$SOURCE_ROOT" check || die "this host is not ready for --target bare; nothing was changed"
+}
+
+bare_pull() {
+    log "Downloading and unpacking images..."
+    bare_host "$RELEASE_DIR" pull --release "$RELEASE_DIR" \
+        || die "unable to install the images with tag $IMAGE_TAG; CI publishes them for commits on main, and the bare target cannot build its own"
+}
+
+bare_up() {
+    log "Starting services..."
+    cat >"$INSTALL_DIR/corex-host" <<EOF || die "unable to write $INSTALL_DIR/corex-host"
+#!/bin/sh
+exec python3 -I "$INSTALL_DIR/current/bare-host/corex-host.py" --root "$INSTALL_DIR" "\$@"
+EOF
+    chmod 755 "$INSTALL_DIR/corex-host"
+    bare_host "$INSTALL_DIR/current" up || die "not all coreX services started"
+}
+
+# The firewall of the distro blocks these ports until somebody opens them.
+# Published container ports bypass it, so this is only needed here.
+bare_firewall_hint() {
+    if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
+        log "  Firewall:     firewalld is on. To let other machines in:"
+        log "                firewall-cmd --permanent --add-port={80,443,3443}/tcp --add-port=443/udp"
+        log "                firewall-cmd --reload"
+    elif command -v ufw >/dev/null 2>&1 && [[ "$(LC_ALL=C ufw status 2>/dev/null)" == *"Status: active"* ]]; then
+        log "  Firewall:     ufw is on. To let other machines in:"
+        log "                ufw allow 80,443,3443/tcp"
+        log "                ufw allow 443/udp"
+    else
+        return 0
+    fi
+    log "                This leaves 3000, 3001, 8000 (API) and 8089 (MCP gateway) closed."
+    log "                Open those you need, and only to networks you trust."
 }
 
 # Check whether CI published prebuilt images for the target commit. Public
@@ -967,20 +1251,22 @@ compose_env() {
 prebuilt_images_available() {
     local name
     local -a names=("${PREBUILT_IMAGE_NAMES[@]}")
-    if [ "$TARGET" = "compose" ]; then
+    local engine=docker
+    [ "$TARGET" != "podman" ] || engine=podman
+    if uses_compose; then
         if xdp_requested; then
             names+=(corex-plat-xdp-guard)
         fi
     fi
     for name in "${names[@]}"; do
-        docker manifest inspect "$IMAGE_REGISTRY/$name:$IMAGE_TAG" >/dev/null 2>&1 || return 1
+        "$engine" manifest inspect "$IMAGE_REGISTRY/$name:$IMAGE_TAG" >/dev/null 2>&1 || return 1
     done
     return 0
 }
 
 compose_validate() {
     compose_env "$RELEASE_DIR" config --quiet \
-        || die "docker compose configuration validation failed"
+        || die "Compose configuration validation failed"
 }
 
 compose_pull_and_build() {
@@ -1000,6 +1286,11 @@ compose_pull_and_build() {
     compose_env "$RELEASE_DIR" pull --ignore-buildable \
         || die "failed to pull external container images"
 
+    if [ "$TARGET" = "podman" ]; then
+        podman_build_images
+        return 0
+    fi
+
     local build_args=(--pull)
     if [ "$NO_CACHE" -eq 1 ]; then
         build_args+=(--no-cache)
@@ -1011,9 +1302,12 @@ compose_pull_and_build() {
 }
 
 compose_up() {
-    log "Starting Docker Compose services..."
-    compose_env "$RELEASE_DIR" up -d --remove-orphans \
-        || die "docker compose up failed"
+    local -a options=(-d --remove-orphans)
+    [ "$TARGET" != "podman" ] || options+=(--no-build)
+    log "Starting Compose services..."
+    compose_env "$RELEASE_DIR" up "${options[@]}" \
+        || die "Compose could not start all services"
+    [ "$TARGET" != "podman" ] || podman_install_boot_service
 }
 
 compose_check_exited() {
@@ -1158,7 +1452,7 @@ swarm_deploy() {
 
 swarm_wait_converged() {
     local attempt output line service replicas current desired all_ready
-    log "Waiting for Swarm services to converge..."
+    log_busy "Waiting for Swarm services to converge..."
     attempt=0
     while [ "$attempt" -lt 30 ]; do
         output=$(docker stack services "$STACK_NAME" --format '{{.Name}} {{.Replicas}}' 2>/dev/null || true)
@@ -1292,16 +1586,21 @@ confirm_uninstall() {
 
     log "WARNING: uninstalling coreX Manager is irreversible."
     log "It will permanently remove:"
-    if [ "$TARGET" = "compose" ]; then
-        log "  - Docker Compose containers, networks, and named volumes"
-    else
-        log "  - Docker Swarm stack '$STACK_NAME', its services/networks, and local stack volumes"
-    fi
+    case "$TARGET" in
+        compose) log "  - Docker Compose containers, networks, and named volumes" ;;
+        podman) log "  - Podman containers, networks, and named volumes of coreX, and its boot service" ;;
+        bare) log "  - coreX services, their unpacked images, and their logs in /var/log/corex" ;;
+        *) log "  - Docker Swarm stack '$STACK_NAME', its services/networks, and local stack volumes" ;;
+    esac
     log "  - installation root: $install_root"
     if ! path_is_within "$data_dir" "$install_root"; then
         log "  - external data directory: $data_dir"
     fi
-    log "Docker images and operating-system packages are not removed."
+    if [ "$TARGET" = "bare" ]; then
+        log "Operating-system packages are not removed."
+    else
+        log "Container images and operating-system packages are not removed."
+    fi
 
     if [ "$ASSUME_YES" -eq 1 ]; then
         log "Uninstall confirmation supplied with --yes."
@@ -1316,6 +1615,20 @@ confirm_uninstall() {
 check_uninstall_prerequisites() {
     require_cmd awk
     require_cmd sed
+    case "$TARGET" in
+        bare)
+            require_cmd python3
+            [ "$(id -u)" -eq 0 ] || die "--target bare needs root to remove services"
+            return 0
+            ;;
+        podman)
+            require_cmd podman
+            find_compose_program || die "Docker Compose 2 or newer is not available, which the podman target needs"
+            check_podman_host
+            podman_start_socket
+            return 0
+            ;;
+    esac
     require_cmd docker
     docker info >/dev/null 2>&1 || die "Docker is not running or this user cannot access the Docker socket"
     if [ "$TARGET" = "compose" ]; then
@@ -1331,13 +1644,25 @@ uninstall_compose() {
     [ -n "$project_dir" ] || die "no compose project file found in current or retained releases; installation files were not removed"
     [ -n "$IMAGE_TAG" ] || IMAGE_TAG=main
 
-    log "Removing Docker Compose deployment..."
+    log "Removing Compose deployment..."
     compose_env "$project_dir" down -v --remove-orphans \
-        || die "docker compose down failed; installation files were not removed"
+        || die "Compose could not remove the deployment; installation files were not removed"
+    [ "$TARGET" != "podman" ] || podman_remove_boot_service
+}
+
+uninstall_bare() {
+    local tree="" candidate
+    for candidate in "$INSTALL_DIR"/releases/* "$INSTALL_DIR/current"; do
+        [ ! -f "$candidate/bare-host/corex-host.py" ] || tree="$candidate"
+    done
+    [ -n "$tree" ] || die "no release with bare-host/corex-host.py found; installation files were not removed"
+    log "Removing coreX services..."
+    bare_host "$tree" down || die "unable to remove the coreX services; installation files were not removed"
 }
 
 swarm_wait_removed() {
     local attempt=0 resources
+    log_busy "Waiting for Swarm resources to be removed..."
     while [ "$attempt" -lt 30 ]; do
         resources=""
         resources="${resources}$(docker service ls -q --filter "label=com.docker.stack.namespace=$STACK_NAME" 2>/dev/null || true)"
@@ -1389,7 +1714,7 @@ remove_uninstall_files() {
 
     if ! path_is_within "$data_dir" "$install_root"; then
         if [ -e "$data_dir" ] || [ -L "$data_dir" ]; then
-            log "Removing data directory $data_dir..."
+            log_busy "Removing data directory $data_dir..."
             if ! rm -rf -- "$data_dir"; then
                 # A mount point is emptied but cannot be removed itself.
                 [ -d "$data_dir" ] && entries=$(find "$data_dir" -mindepth 1 -maxdepth 1) && [ -z "$entries" ] \
@@ -1399,7 +1724,7 @@ remove_uninstall_files() {
         fi
     fi
 
-    log "Removing installation root $install_root..."
+    log_busy "Removing installation root $install_root..."
     rm -rf -- "$install_root" \
         || die "unable to remove installation root $install_root"
 }
@@ -1432,11 +1757,11 @@ uninstall_installation() {
     check_uninstall_prerequisites
     confirm_uninstall "$data_dir" "$install_root"
 
-    if [ "$TARGET" = "compose" ]; then
-        uninstall_compose
-    else
-        uninstall_swarm
-    fi
+    case "$TARGET" in
+        compose|podman) uninstall_compose ;;
+        bare) uninstall_bare ;;
+        *) uninstall_swarm ;;
+    esac
     remove_uninstall_files "$data_dir" "$install_root"
 
     log "coreX Manager uninstall completed."
@@ -1449,7 +1774,7 @@ wait_for_api_health() {
     }
 
     local url="https://127.0.0.1:8000/api/v1/health" attempt=0
-    log "Waiting for API health endpoint..."
+    log_busy "Waiting for API health endpoint..."
     while [ "$attempt" -lt 45 ]; do
         if curl -kfsS --max-time 3 "$url" >/dev/null 2>&1; then
             log "API is healthy."
@@ -1476,9 +1801,13 @@ switch_current() {
 }
 
 copy_canonical_installer() {
+    local target="$INSTALL_DIR/corex-install.sh"
     if [ -f "$RELEASE_DIR/install.sh" ]; then
-        cp "$RELEASE_DIR/install.sh" "$INSTALL_DIR/corex-install.sh" || warn "unable to copy canonical installer"
-        chmod +x "$INSTALL_DIR/corex-install.sh" 2>/dev/null || true
+        # A new file, because this may be the one that is running.
+        if ! { cp "$RELEASE_DIR/install.sh" "$target.tmp" && chmod +x "$target.tmp" && mv -f "$target.tmp" "$target"; }; then
+            rm -f "$target.tmp"
+            warn "unable to copy canonical installer"
+        fi
     fi
 }
 
@@ -1524,6 +1853,18 @@ show_status() {
         log "Current: $(readlink "$INSTALL_DIR/current")"
     fi
 
+    case "$(state_get TARGET "$state_file")" in
+        podman)
+            podman ps --all --filter label=com.docker.compose.project=corex \
+                --format 'table {{.Names}}\t{{.Status}}' 2>/dev/null || true
+            return 0
+            ;;
+        bare)
+            bare_host "$INSTALL_DIR/current" status || true
+            return 0
+            ;;
+    esac
+
     if command -v docker >/dev/null 2>&1; then
         case "$(state_get TARGET "$state_file")" in
             compose)
@@ -1538,7 +1879,9 @@ show_status() {
     fi
 }
 
+# shellcheck disable=SC2317,SC2329 # called by the EXIT trap
 cleanup() {
+    spinner_stop
     if [ -n "${EXTRACT_TMP_DIR:-}" ] && [ -d "${EXTRACT_TMP_DIR:-}" ]; then
         rm -rf "$EXTRACT_TMP_DIR"
     fi
@@ -1709,7 +2052,7 @@ validate_xdp_option() {
         *) die "--enable-xdp cannot be used with $COMMAND" ;;
     esac
     [ "${TARGET:-compose}" != "swarm" ] \
-        || die "--enable-xdp supports Docker Compose only; for Swarm see docker-swarm.xdp.yml"
+        || die "--enable-xdp does not support Swarm; see docker-swarm.xdp.yml"
     [ "$(uname -s)" = "Linux" ] || die "--enable-xdp needs a Linux host"
 
     local release major minor
@@ -1759,15 +2102,88 @@ load_existing_state() {
 }
 
 validate_inputs() {
+    local installed
     case "$TARGET" in
-        compose|swarm) ;;
-        *) die "--target must be compose or swarm" ;;
+        compose|swarm|podman|bare) ;;
+        *) die "--target must be compose, swarm, podman or bare" ;;
+    esac
+    # The old deployment would keep running, with the same data and ports.
+    installed=$(state_get TARGET "$INSTALL_DIR/$STATE_FILENAME")
+    if [ -n "$installed" ] && [ "$installed" != "$TARGET" ]; then
+        case "$installed $TARGET" in
+            *podman*|*bare*)
+                die "coreX is installed at $INSTALL_DIR with --target $installed; the installer cannot change that to $TARGET"
+                ;;
+        esac
+    fi
+    case "$TARGET" in
+        podman|bare)
+            ! is_true "$(env_get HA_ENABLED "$INSTALL_DIR/.env")" || [ "$COMMAND" = "uninstall" ] \
+                || die "HA_ENABLED=true needs --target compose or swarm"
+            ;;
     esac
     [[ "$KEEP_RELEASES" =~ ^[0-9]+$ ]] || die "--keep-releases must be a non-negative integer"
     KEEP_RELEASES=$((10#$KEEP_RELEASES))
 }
 
+# The address other machines most likely reach this host at: the source address
+# of its default route. Looking up a route sends nothing.
+host_address() {
+    local address=""
+    if command -v ip >/dev/null 2>&1; then
+        address=$(ip -4 route get 1.1.1.1 2>/dev/null \
+            | awk '{ for (i = 1; i < NF; i++) if ($i == "src") { print $(i + 1); exit } }') || address=""
+    fi
+    printf '%s' "${address:-localhost}"
+}
+
+# Containers create folders as root and then use them as other users, and
+# PostgreSQL has to own its files. Shares with inherited ACLs or root squash
+# break that, and it only shows as containers that never become healthy. Try it
+# next to where the data goes; the probe is removed again.
+check_data_dir_usable() {
+    # Only root can change owners, here as in the containers.
+    [ "$(id -u)" -eq 0 ] || return 0
+
+    local data_dir base probe mode="" owner="" chowned=0 problem="" _
+    if [ "$DATA_DIR_OPTION_SET" -eq 1 ]; then
+        data_dir="$DATA_DIR_OPTION"
+    else
+        data_dir=$(resolve_data_dir_path "$(env_get DATA_DIR "$INSTALL_DIR/.env")")
+    fi
+    base="$data_dir"
+    while [ ! -d "$base" ]; do
+        base=$(dirname "$base")
+    done
+
+    probe="$base/.corex-install-check.$$"
+    if ! mkdir "$probe" 2>/dev/null; then
+        problem="root cannot create folders there. On NFS, export it to this host with no_root_squash (\"Squash no users\")"
+    else
+        IFS=' ' read -r mode _ <<<"$(ls -ldn "$probe")"
+        # To another owner first: on a share that maps root to 70, the folder
+        # belongs to 70 already, and "changing" it to that proves nothing.
+        chown 1:1 "$probe" 2>/dev/null && chown 70:70 "$probe" 2>/dev/null && chowned=1
+        IFS=' ' read -r _ _ owner _ <<<"$(ls -ldn "$probe")"
+        rmdir "$probe" || warn "unable to remove $probe"
+        case "${mode:7:3}" in
+            r-[xt]|rw[xt]) ;;
+            *) problem="new folders are closed to other users ($mode). On a NAS, remove the inherited (default) ACL from the folder" ;;
+        esac
+        if [ -z "$problem" ] && { [ "$chowned" -eq 0 ] || [ "$owner" != 70 ]; }; then
+            problem="file owners cannot be changed. On NFS, export it to this host with no_root_squash (\"Squash no users\")"
+        fi
+    fi
+    [ -n "$problem" ] || return 0
+
+    problem="containers cannot use $base for data: $problem"
+    # An installation that already runs there may have been adapted by hand.
+    [ "$COMMAND" = "install" ] || { warn "$problem"; return 0; }
+    die "$problem. Nothing was installed"
+}
+
 main() {
+    local address
     parse_args "$@"
     case "$COMMAND" in
         status|uninstall) ;;
@@ -1803,8 +2219,14 @@ main() {
     validate_inputs
 
     check_required_commands
+    check_data_dir_usable
 
-    if [ "$NO_DEPLOY" -eq 0 ]; then
+    if [ "$NO_DEPLOY" -eq 0 ] && [ "$TARGET" = "podman" ]; then
+        check_podman_host
+        podman_start_socket
+    elif [ "$NO_DEPLOY" -eq 0 ] && [ "$TARGET" = "bare" ]; then
+        check_bare_host
+    elif [ "$NO_DEPLOY" -eq 0 ]; then
         require_cmd docker
         docker info >/dev/null 2>&1 || die "Docker is not running or this user cannot access the Docker socket"
         if [ "$TARGET" = "compose" ]; then
@@ -1815,7 +2237,7 @@ main() {
         validate_xdp_docker
     fi
 
-    COMMIT=$(resolve_commit)
+    resolve_commit
     log "Resolved $REF to commit $COMMIT"
 
     # All locally built and prebuilt images share the 12-char short SHA tag,
@@ -1832,11 +2254,11 @@ main() {
     [ -n "$IMAGE_TAG" ] || IMAGE_TAG=$(printf '%s' "$COMMIT" | cut -c1-12)
 
     USE_PREBUILT=0
-    if [ "$NO_DEPLOY" -eq 0 ] && [ "$SKIP_BUILD" -eq 0 ] && [ "$BUILD_LOCAL" -eq 0 ]; then
+    if [ "$NO_DEPLOY" -eq 0 ] && [ "$SKIP_BUILD" -eq 0 ] && [ "$BUILD_LOCAL" -eq 0 ] && [ "$TARGET" != "bare" ]; then
         # Swarm with --registry means "build and push to my own registry", so
         # prebuilt detection only applies to compose and registry-less swarm.
-        if [ "$TARGET" = "compose" ] || [ -z "$REGISTRY" ]; then
-            log "Checking for prebuilt images at $IMAGE_REGISTRY (tag $IMAGE_TAG)..."
+        if uses_compose || [ -z "$REGISTRY" ]; then
+            log_busy "Checking for prebuilt images at $IMAGE_REGISTRY (tag $IMAGE_TAG)..."
             if prebuilt_images_available; then
                 USE_PREBUILT=1
                 log "Prebuilt images found for this commit; skipping local build."
@@ -1846,11 +2268,13 @@ main() {
         fi
     fi
 
-    prepare_install_root
-
     local archive_url="${COREX_ARCHIVE_URL:-https://github.com/${REPO}/archive/${COMMIT}.tar.gz}"
     EXTRACT_TMP_DIR=""
     extract_source_archive "$archive_url"
+    if [ "$NO_DEPLOY" -eq 0 ] && [ "$TARGET" = "bare" ]; then
+        bare_check
+    fi
+    prepare_install_root
     stage_release
 
     create_or_update_env
@@ -1862,9 +2286,11 @@ main() {
     if [ "$NO_DEPLOY" -eq 0 ]; then
         perform_backup
 
-        if [ "$TARGET" = "compose" ]; then
+        if uses_compose; then
             compose_validate
             compose_pull_and_build
+        elif [ "$TARGET" = "bare" ]; then
+            bare_pull
         else
             swarm_validate_image_distribution
             swarm_build_images
@@ -1874,9 +2300,11 @@ main() {
     switch_current
 
     if [ "$NO_DEPLOY" -eq 0 ]; then
-        if [ "$TARGET" = "compose" ]; then
+        if uses_compose; then
             compose_up
             compose_check_exited
+        elif [ "$TARGET" = "bare" ]; then
+            bare_up
         else
             swarm_deploy
             swarm_wait_converged
@@ -1889,6 +2317,9 @@ main() {
     copy_canonical_installer
     write_state "$INSTALL_DIR/$STATE_FILENAME"
     prune_releases
+    if [ "$NO_DEPLOY" -eq 0 ] && [ "$TARGET" = "bare" ]; then
+        bare_host "$RELEASE_DIR" prune --keep "$RELEASE_DIR" || warn "unable to delete unused images"
+    fi
 
     log ""
     log "coreX Manager $COMMAND completed."
@@ -1898,15 +2329,22 @@ main() {
     log "  Release:      $RELEASE_DIR"
     log "  Target:       $TARGET"
     if [ "$NO_DEPLOY" -eq 0 ]; then
-        log "  Web UI:       https://localhost:3443 (self-signed certificate)"
-        log "  API:          https://localhost:8000 (self-signed certificate)"
+        address=$(host_address)
+        log "  Web UI:       https://$address:3443 (self-signed certificate)"
+        log "  API:          https://$address:8000 (self-signed certificate)"
     fi
     if [ -f "$INSTALL_DIR/initial-admin-password" ]; then
-        log "  Admin pass:   $INSTALL_DIR/initial-admin-password"
+        log "  Admin login:  user admin, password in $INSTALL_DIR/initial-admin-password"
     fi
     if [ "$ENABLE_XDP" -eq 1 ]; then
         log "  XDP:          sidecar enabled; finish the setup in System > Host Defense"
     fi
+    if [ "$NO_DEPLOY" -eq 0 ] && [ "$TARGET" = "bare" ]; then
+        log "  Services:     $INSTALL_DIR/corex-host status (also: logs, restart, exec)"
+        bare_firewall_hint
+    fi
 }
 
-main "$@"
+# On one line: bash reads a script while it runs it, and must not go on reading
+# here if an update has replaced this file.
+main "$@"; exit

@@ -10,8 +10,11 @@ use crate::valkey::{RevocationContext, ValkeyClient};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 pub const SESSION_TTL: u64 = 3600;
+/// How long `/status` waits for a new count of the active sessions.
+const ACTIVE_COUNT_WAIT: Duration = Duration::from_millis(500);
 
 fn default_protocol_version() -> String {
     "2025-03-26".into()
@@ -43,7 +46,10 @@ pub struct SessionStore {
     client: Option<ValkeyClient>,
     memory: Arc<parking_lot::Mutex<HashMap<String, SessionData>>>,
     max_sessions_per_identity: usize,
+    /// When sessions were last counted, and how many there were.
     active_count_cache: Arc<parking_lot::Mutex<(f64, usize)>>,
+    /// Held while sessions are counted, so that only one count runs.
+    counting: Arc<tokio::sync::Mutex<()>>,
     index_touches: Arc<parking_lot::Mutex<HashMap<String, f64>>>,
     /// Web Bot Auth nonces seen without Valkey (single-replica dev setups),
     /// mapped to when they may be forgotten.
@@ -61,6 +67,7 @@ impl SessionStore {
             memory: Arc::new(parking_lot::Mutex::new(HashMap::new())),
             max_sessions_per_identity,
             active_count_cache: Arc::new(parking_lot::Mutex::new((0.0, 0))),
+            counting: Arc::new(tokio::sync::Mutex::new(())),
             index_touches: Arc::new(parking_lot::Mutex::new(HashMap::new())),
             nonces: Arc::new(parking_lot::Mutex::new(HashMap::new())),
         }
@@ -465,9 +472,19 @@ impl SessionStore {
                 return cache.1;
             }
         }
-        let count = c.scan_count("sess:*", 100).await.unwrap_or(0);
-        *self.active_count_cache.lock() = (now, count);
-        count
+        // In its own task: a slow Valkey must not hold /status up, and a caller
+        // that gives up must not stop the count. Until it is done, the last
+        // count is the answer.
+        if let Ok(counting) = self.counting.clone().try_lock_owned() {
+            let (client, cache) = (c.clone(), self.active_count_cache.clone());
+            let count = tokio::spawn(async move {
+                let _counting = counting;
+                let count = client.scan_count("sess:*", 100).await.unwrap_or(0);
+                *cache.lock() = (now_secs(), count);
+            });
+            let _ = tokio::time::timeout(ACTIVE_COUNT_WAIT, count).await;
+        }
+        self.active_count_cache.lock().1
     }
 }
 

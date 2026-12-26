@@ -91,6 +91,10 @@ def test_update_validates_inputs(db):
         {"sample_rate": -1},
         {"cidr_lists": ["missing"]},
         {"ja4t_lists": ["missing"]},
+        {"allow_cidrs": ["office"]},
+        {"allow_cidrs": ["0.0.0.0/0"]},
+        {"allow_cidrs": ["::/0"]},
+        {"allow_cidrs": [f"192.0.2.{i}" for i in range(256)] + ["198.51.100.1"]},
     ):
         with pytest.raises(ValueError):
             xdp.update_xdp_settings(db, patch)
@@ -106,6 +110,17 @@ def test_list_names_must_exist_and_are_emitted(db):
     assert out["cidr_lists"] == ["feed"] and out["ja4t_lists"] == ["scanners"]
     b = _xdp(db)
     assert b["cidr_lists"] == ["feed"] and b["ja4t_lists"] == ["scanners"]
+
+
+def test_allowed_networks_are_normalised_and_emitted(db):
+    assert _xdp(db)["allow_cidrs"] == []
+    out = xdp.update_xdp_settings(
+        db, {"allow_cidrs": [" 203.0.113.7/24", "203.0.113.0/24", "192.0.2.9", "2001:db8::1/48"]}
+    )
+    assert out["allow_cidrs"] == ["203.0.113.0/24", "192.0.2.9/32", "2001:db8::/48"]
+    # other edits keep them
+    xdp.update_xdp_settings(db, {"sample_rate": 5})
+    assert _xdp(db)["allow_cidrs"] == out["allow_cidrs"]
 
 
 def test_enforce_is_refused_until_the_sidecar_is_ready(db, monkeypatch):
@@ -218,6 +233,7 @@ def test_routes(client, db, monkeypatch):
     assert client.get("/api/v1/xdp/settings").json()["enabled"] is False
     assert client.put("/api/v1/xdp/settings", json={"mode": "nope"}).status_code == 422
     assert client.put("/api/v1/xdp/settings", json={"ports": [22]}).status_code == 400
+    assert client.put("/api/v1/xdp/settings", json={"allow_cidrs": ["x"]}).status_code == 400
     r = client.put("/api/v1/xdp/settings", json={"enabled": True, "mode": "enforce", "ports": [443]})
     assert r.status_code == 200 and r.json()["mode"] == "enforce"
     st = client.get("/api/v1/xdp/status").json()

@@ -209,6 +209,16 @@ def test_summary_counts_allowed_decisions_as_detected(db):
     assert "942100" in {r["rule_id"] for r in result["top_rules"]}
 
 
+def test_summary_counts_challenged_requests_as_blocked(db):
+    """They did not reach the application, unless the visitor solved it."""
+    _event(db, rule_id="942100", action="challenge", unique_id="challenged")
+    _event(db, rule_id="942100", action="pass", unique_id="solved")
+    db.commit()
+    now = datetime.now(UTC)
+    kpis = _summary(db, now - timedelta(minutes=5), now)["kpis"]
+    assert (kpis["flagged"], kpis["blocked"], kpis["detected"]) == (2, 1, 1)
+
+
 def test_summary_event_at_window_start_counts_only_in_current_period(db):
     end = _naive_now()
     start = end - timedelta(hours=1)

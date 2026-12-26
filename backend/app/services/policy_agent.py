@@ -110,6 +110,18 @@ def _waf_profiles(db: Session) -> dict[str, Any]:
         profile: dict[str, Any] = {"directives": directives}
         if waf_directives.allows_large_bodies(rules):
             profile["body_prefix"] = waf_directives.INSPECTED_BODY_MAX
+        # The SecLang always denies: the agent turns that into the action of
+        # the first rule. Without one it blocks.
+        action = (rules[0].action if rules else None) or "block"
+        if action != "block":
+            profile["action"] = action
+            profile["rule_id"] = rules[0].id
+            profile["rule_name"] = rules[0].name
+            if action in ("redirect", "challenge") and rules[0].redirect_url:
+                profile["redirect_url"] = rules[0].redirect_url
+        # So does the status of what it denies, which is 403 by default.
+        if rules and (rules[0].status_code or 403) != 403:
+            profile["status"] = rules[0].status_code
         # Per-profile WAF rate limiting: the first rate-enabled WafRule in
         # scope owns the counter — same "primary = rules[0]" pick the old
         # HAProxy emit made.

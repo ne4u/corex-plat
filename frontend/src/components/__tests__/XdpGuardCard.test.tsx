@@ -67,6 +67,22 @@ const readyStatus = (over: Record<string, unknown> = {}) => ({
   },
 })
 
+describe('XdpGuardCard allowed networks', () => {
+  it('shows the saved networks and saves one per line', async () => {
+    h.status.mockResolvedValue(readyStatus({ settings: { ...settings, allow_cidrs: ['192.0.2.0/24'] } }))
+    render(<XdpGuardCard />)
+    const box = await screen.findByRole('textbox', { name: /allowCidrs|Never drop/ })
+    expect(box).toHaveValue('192.0.2.0/24')
+    await userEvent.type(box, '{enter} 2001:db8::/48{enter}')
+    await userEvent.click(screen.getByRole('button', { name: /xdp\.save|Save XDP/ }))
+    await waitFor(() =>
+      expect(h.updateSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ allow_cidrs: ['192.0.2.0/24', '2001:db8::/48'] }),
+      ),
+    )
+  })
+})
+
 describe('XdpGuardCard', () => {
   beforeEach(() => {
     vi.clearAllMocks()

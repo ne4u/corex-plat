@@ -184,6 +184,12 @@ def _syslog_target() -> str:
     return target or "vector:601"
 
 
+def _status_listen() -> str:
+    """`ANGIE_STATS_LISTEN` for the status server, without anything that could
+    end the directive."""
+    return re.sub(r"[^A-Za-z0-9_.\-:\[\]]", "", str(settings.ANGIE_STATS_LISTEN or "")) or "8404"
+
+
 def _is_ip_literal(address: str) -> bool:
     try:
         ipaddress.ip_address(str(address).strip("[]"))
@@ -1890,7 +1896,7 @@ class _GenCtx:
         from app.models.proxy import BackendRule
         from app.models.routing import RateLimit, ResponseTransform
         from app.models.security import SecurityRule
-        from app.services.page_protect import is_page_protect_enabled
+        from app.services.page_protect import get_beacon_settings, is_page_protect_enabled
         from app.services.resp_transform import _matches_backend
         from app.services.security_rules import expression_ast_checks_user, expression_ast_is_response
         from app.services.waf_directives import has_waf_for_listener
@@ -2012,6 +2018,15 @@ class _GenCtx:
             )
         except Exception:
             pass
+
+        # The beacon script tag is an inject rule of the agent's transform
+        # pipeline, not a ResponseTransform row: it needs the held response
+        # too. Without Page Protect there is no location to serve the script.
+        if resp_tx_on and pp_enabled:
+            beacon = get_beacon_settings(db)
+            if beacon["enabled"] or beacon["trust_enabled"]:
+                scope = set(beacon.get("backend_ids") or [])
+                resp_tx_backends |= {bid for bid in self.backends if not scope or bid in scope}
 
         for listener in db.query(Listener).filter(Listener.enabled.is_(True)).all():
             if (listener.mode or "http") != "http":
@@ -3498,6 +3513,19 @@ def _sni_server_name_token(name: str) -> str:
     return name
 
 
+def _server_name_tokens(names: list[str], any_depth: bool) -> list[str]:
+    """The `server_name` tokens of a block, a plain name first.
+
+    For a request without a usable Host header, `$host` is the first one, and
+    that goes into the logs, into redirects and to the backend. So it must not
+    be a pattern. A block with only wildcards gets a name that they match.
+    """
+    names = sorted(names, key=lambda name: name.startswith("*."))
+    if names[0].startswith("*."):
+        names.insert(0, "_" + names[0][1:])
+    return names if any_depth else [_sni_server_name_token(name) for name in names]
+
+
 def _default_server_names(
     label: str,
     names: list[str],
@@ -4456,7 +4484,9 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
     any_depth = len(cert_groups) <= 1
     rewrite_sites = {host: _site_of_host(host, sites, any_depth) for host, _ in rewrites if host}
     taken = {host for site in sites for host in site.names}
-    ctx.most_server_names = max(ctx.most_server_names, len(taken) + 1)
+    # The listener's own name, and one for each block that has only wildcards.
+    added = 1 + sum(all(host.startswith("*.") for host in site.names) for site in sites[1:])
+    ctx.most_server_names = max(ctx.most_server_names, len(taken) + added)
     # A raw `server_name` must not claim a host for all blocks either.
     raw_names = [
         host for line in listener_section_opts if _directive(line) == "server_name"
@@ -4515,7 +4545,7 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
         names = site.names
         if is_default:
             names = _default_server_names(name, names, cert_groups[0][0] if cert_groups else [], taken)
-        tokens = names if any_depth else [_sni_server_name_token(host) for host in names]
+        tokens = _server_name_tokens(names, any_depth)
         blocks.append(_block("server", "\n".join([
             *(default_listen if is_default else site_listen),
             f"server_name  {' '.join([*tokens, *(raw_names if is_default else [])])};",
@@ -4726,7 +4756,7 @@ def generate_status_server(ctx: _GenCtx, db: Session) -> str:
     # would otherwise inherit the http-level access_log and flood Live Logs.
     # Purge locations keep logging: they are rare, operator-initiated writes.
     return _block("server", "\n".join([
-        "listen  8404;",
+        f"listen  {_status_listen()};",
         "server_name  _;",
         "status_zone  corex_status;",
         _block("location /status/", "\n".join(["access_log  off;", *auth, "api /status/;"])),
@@ -5468,7 +5498,8 @@ def preflight_quic_bpf() -> None:
     from .runtime import get_runtime
 
     hint = ("Grant them to the Angie container (`cap_add: [NET_ADMIN, PERFMON, BPF]` in "
-            "docker-compose, or SYS_ADMIN where the seccomp profile requires it) or turn off "
+            "docker-compose, or SYS_ADMIN where the seccomp profile requires it; without "
+            "containers, ANGIE_EXTRA_CAPS=NET_ADMIN,PERFMON,BPF in .env) or turn off "
             "QUIC connection steering (angie_quic_bpf).")
     ec, out = get_runtime().dataplane_exec(["cat", "/proc/1/status"])
     if ec != 0:

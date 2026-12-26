@@ -30,7 +30,7 @@ http {
     access_log    /dev/stdout;
 
     server {
-        listen 8404;
+        listen ${ANGIE_STATS_LISTEN:-8404};
         server_name _;
 ${stats_auth}
         location /status/ {

@@ -1,5 +1,6 @@
 """CipherSuite → Angie ssl_* emission, plus per-site HSTS."""
 
+import re
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -358,7 +359,7 @@ def test_multi_domain_certs_emit_sni_server_blocks(db, tmp_path):
     assert "server_name  blog.example.com www.blog.example.com;" in blog_block
     assert f"ssl_certificate      {blog.cert_path};" in blog_block
     assert shop.cert_path not in blog_block
-    assert "server_name  ~^[^.]+\\.other\\.org$;" in wild_block
+    assert "server_name  _.other.org ~^[^.]+\\.other\\.org$;" in wild_block
     assert "server_name  *.other.org;" not in wild_block
     assert f"ssl_certificate      {wild.cert_path};" in wild_block
     for extra in (blog_block, wild_block):
@@ -476,12 +477,34 @@ def test_listener_name_does_not_mask_exact_san_certificate(db, tmp_path):
     assert len(blocks) == 2
     primary, apex_block = blocks
     assert f"server_name  {listener.name};" not in primary
-    assert "server_name  ~^[^.]+\\.example\\.com$;" in primary
+    assert "server_name  _.example.com ~^[^.]+\\.example\\.com$;" in primary
     assert f"ssl_certificate      {wild.cert_path};" in primary
     assert "server_name  example.com;" in apex_block
     assert f"ssl_certificate      {apex.cert_path};" in apex_block
     assert f"status_zone  {listener.name};" in primary
     assert f'xngin_var     listener_name "{listener.name}";' in primary
+
+
+@pytest.mark.parametrize("sans, more, first", [
+    ("*.example.com,example.com", "*.other.org", ["example.com", "_.other.org"]),
+    ("*.example.com", "*.other.org,other.org", ["https-443", "other.org"]),
+])
+def test_the_first_name_of_a_block_is_no_pattern(db, tmp_path, sans, more, first):
+    """Angie takes it as `$host` for a request without one: it is in the logs and in redirects."""
+    certs = [
+        _fake_listener_cert(db, tmp_path, "one", domain="example.com", sans=sans),
+        _fake_listener_cert(db, tmp_path, "two", domain="other.org", sans=more),
+    ]
+    backend = make_backend(db)
+    make_server(db, backend.id)
+    listener = make_listener(db, backend=backend, name="https-443", ssl_enabled=True, bind_port=443)
+    listener.certificate_ids = [cert.id for cert in certs]
+    db.flush()
+
+    blocks = [b for b in _server_blocks(angie.generate_config(db)) if f"status_zone  {listener.name};" in b]
+    names = [re.search(r"server_name  (.*);", block)[1].split() for block in blocks]
+    assert [block[0] for block in names] == first
+    assert all(any(name.startswith("~") for name in block) for block in names)
 
 
 def test_wildcard_server_name_does_not_match_deeper_labels(db, tmp_path):
@@ -500,7 +523,7 @@ def test_wildcard_server_name_does_not_match_deeper_labels(db, tmp_path):
     primary, wild_block = blocks
     assert "server_name  app.team.example.com https-443;" in primary
     assert f"ssl_certificate      {deep.cert_path};" in primary
-    assert "server_name  ~^[^.]+\\.example\\.com$;" in wild_block
+    assert "server_name  _.example.com ~^[^.]+\\.example\\.com$;" in wild_block
     assert "server_name  *.example.com;" not in cfg
 
 

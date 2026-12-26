@@ -294,40 +294,32 @@ def get_stats() -> dict[str, Any]:
     }
 
 
-@cache(ttl=5, key_prefix="angie")
-def get_cache_zone_stats() -> dict[str, Any]:
-    """Translate ``/status/caches`` into the varnishstat-shaped dict
-    cache_metrics.py stores per snapshot (cache_hit/cache_miss/n_object…).
+# How Angie answered a request in a location with a cache. Not here: `bypass`,
+# for requests that no cache rule allows to be cached. They are not looked up,
+# so they say nothing about how well the cache works.
+_CACHE_SERVED = ("hit", "stale", "updating", "revalidated")
+_CACHE_FETCHED = ("miss", "expired")
 
-    Angie reports per-zone ``hit``/``miss``/``expired``/``stale``/``updating``/
-    ``bypass``/``revalidated`` objects with ``responses``+``bytes`` counters;
-    we sum them across zones. ``n_object``/``n_lru_nuked`` have no direct OSS
-    equivalent — ``size``/``limit_size`` are reported instead.
+
+def _cache_total(zone: dict[str, Any], states: tuple[str, ...], counter: str) -> int:
+    return sum(_to_int((zone.get(state) or {}).get(counter)) for state in states)
+
+
+@cache(ttl=5, key_prefix="angie")
+def get_cache_zone_stats() -> dict[str, dict[str, int]]:
+    """Counters of each cache zone since Angie started, by the zone's name.
+
+    `bytes_saved` is what came from the cache instead of the backend.
     """
-    tree = _fetch_status("caches")
-    zones = tree.get("caches", tree) if isinstance(tree, dict) else {}
-    out = {"cache_hit": 0, "cache_miss": 0, "n_object": 0, "n_lru_nuked": 0,
-           "bytes_served": 0, "size": 0, "limit_size": 0}
-    if not isinstance(zones, dict):
-        return out
-    for zone in zones.values():
+    out: dict[str, dict[str, int]] = {}
+    for name, zone in _fetch_status("http/caches").items():
         if not isinstance(zone, dict):
             continue
-        zone_responses = 0
-        for bucket in ("hit", "miss", "bypass", "expired", "stale", "updating", "revalidated"):
-            b = zone.get(bucket) or {}
-            resp = _to_int(b.get("responses"))
-            zone_responses += resp
-            if bucket == "hit":
-                out["cache_hit"] += resp
-            else:
-                out["cache_miss"] += resp
-            out["bytes_served"] += _to_int(b.get("bytes"))
-        out["size"] += _to_int(zone.get("size"))
-        out["limit_size"] += _to_int(zone.get("limit_size"))
-        # `entries` is not exposed by OSS; approximate object count from
-        # the zone's total responses for schema compatibility.
-        out["n_object"] += zone_responses
+        out[name] = {
+            "hits": _cache_total(zone, _CACHE_SERVED, "responses"),
+            "misses": _cache_total(zone, _CACHE_FETCHED, "responses"),
+            "bytes_saved": _cache_total(zone, _CACHE_SERVED, "bytes"),
+        }
     return out
 
 

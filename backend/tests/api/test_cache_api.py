@@ -268,258 +268,93 @@ def test_cache_metrics_empty(client, db):
     assert data["snapshots"] == []
 
 
-def test_cache_metrics_haproxy_deltas(client, db):
-    """HAProxy cache counters are cumulative; the API must return per-interval deltas, not sums of cumulative values."""
-    backend = make_backend(db, name="delta_be")
-    make_cache_config(db, backend.id, haproxy_enabled=True)
-    db.commit()
+def _counters(hits, misses, bytes_saved=0):
+    return {"hits": hits, "misses": misses, "bytes_saved": bytes_saved}
 
+
+def _samples(db, backend, *samples, tier="haproxy_stats"):
+    """A row for each (minutes ago, counters)."""
     now = datetime.now(UTC).replace(tzinfo=None)
-    # Three samples with cumulative counters: hits 10→25→40, misses 5→8→12
-    # Expected deltas: hits 15,15  misses 3,4
-    for i, (hit, miss) in enumerate([(10, 5), (25, 8), (40, 12)]):
-        make_cache_metric_snapshot(
-            db,
-            backend_id=backend.id,
-            created_at=now - timedelta(minutes=10 - i * 5),
-            haproxy_stats={"cache_hit": hit, "cache_miss": miss},
-        )
+    for minutes, counters in samples:
+        make_cache_metric_snapshot(db, backend.id, now - timedelta(minutes=minutes), **{tier: counters})
     db.commit()
 
-    r = client.get("/api/v1/cache/metrics?step=300")
+
+def _metrics(client, query="step=300"):
+    r = client.get(f"/api/v1/cache/metrics?{query}")
     assert r.status_code == 200
-    data = r.json()
-    snaps = data["snapshots"]
-    assert len(snaps) >= 1
-    # Total deltas over the window: hits 15+15=30, misses 3+4=7
-    assert data["summary"]["total_haproxy_hits"] == 30
-    assert data["summary"]["total_haproxy_miss"] == 7
-    # Hit rate = 30 / 37
-    assert abs(data["summary"]["haproxy_hit_rate"] - round(30 / 37 * 100, 2)) < 0.01
-    # No snapshot should contain the raw cumulative value (40 or 12)
-    for s in snaps:
-        assert s["haproxy_cache_hit"] <= 30
-        assert s["haproxy_cache_miss"] <= 7
+    return r.json()
 
 
-def test_cache_metrics_disk_dedup_across_backends(client, db):
-    """Disk cache counters are global (same value stored on every backend row); deltas must not be multiplied by backend count."""
-    be1 = make_backend(db, name="disk_be1")
-    be2 = make_backend(db, name="disk_be2")
-    make_cache_config(db, be1.id, disk_cache_enabled=True)
-    make_cache_config(db, be2.id, disk_cache_enabled=True)
-    db.commit()
+def test_cache_metrics_are_what_was_added(client, db):
+    """The counters run since Angie started: the API returns how much they rose, not their sum."""
+    _samples(db, make_backend(db, name="delta_be"),
+             (10, _counters(10, 5, 1000)), (5, _counters(25, 8, 2500)), (0, _counters(40, 12, 4000)))
 
-    now = datetime.now(UTC).replace(tzinfo=None)
-    # Two sample times, each stored on BOTH backend rows (same disk stats).
-    # Cumulative: hit 100→150, miss 20→30
-    # Expected delta: hit 50, miss 10  (NOT 100, 20 which is what you'd get
-    # if you summed across both backends).
-    for t_min, (hit, miss, obj) in [(-10, (100, 20, 5)), (-5, (150, 30, 8))]:
-        ts = now + timedelta(minutes=t_min)
-        for bid in (be1.id, be2.id):
-            make_cache_metric_snapshot(
-                db,
-                backend_id=bid,
-                created_at=ts,
-                disk_cache_stats={"MAIN.cache_hit": hit, "MAIN.cache_miss": miss, "MAIN.n_object": obj},
-            )
-    db.commit()
+    data = _metrics(client)
 
-    r = client.get("/api/v1/cache/metrics?step=300")
-    assert r.status_code == 200
-    data = r.json()
-    assert data["summary"]["total_disk_hits"] == 50
-    assert data["summary"]["total_disk_miss"] == 10
-    # n_object is a gauge — should report the latest value (8), not a sum
-    for s in data["snapshots"]:
-        assert s["disk_cache_objects"] <= 8
+    summary = data["summary"]
+    assert (summary["total_haproxy_hits"], summary["total_haproxy_miss"]) == (30, 7)
+    assert summary["haproxy_hit_rate"] == round(30 / 37 * 100, 2)
+    assert summary["total_memory_cache_bytes_saved"] == summary["total_bandwidth_saved"] == 3000
+    assert summary["total_disk_hits"] == 0
+    for snap in data["snapshots"]:
+        assert snap["haproxy_cache_hit"] <= 30 and snap["haproxy_cache_miss"] <= 7
 
 
-def test_cache_metrics_disk_grace_hitpass_hitmiss(client, db):
-    """Disk hit rate must include cache_hit_grace as hits and cache_hitpass/
-    cache_hitmiss as misses — Varnish caches pass/miss *decisions*, so those
-    lookups are neither true hits nor absent from the denominator."""
-    backend = make_backend(db, name="disk_grace_be")
-    make_cache_config(db, backend.id, disk_cache_enabled=True)
-    db.commit()
+def test_cache_metrics_add_up_the_backends(client, db):
+    one, two = make_backend(db, name="disk_be1"), make_backend(db, name="disk_be2")
+    _samples(db, one, (10, _counters(100, 20, 500)), (5, _counters(150, 30, 900)), tier="disk_cache_stats")
+    _samples(db, two, (10, _counters(7, 0, 0)), (5, _counters(10, 1, 50)), tier="disk_cache_stats")
 
-    now = datetime.now(UTC).replace(tzinfo=None)
-    # Two samples (cumulative counters):
-    #   Sample 1: hit=100, miss=20, grace=10, hitpass=5, hitmiss=5
-    #   Sample 2: hit=150, miss=30, grace=25, hitpass=15, hitmiss=10
-    # Expected deltas:
-    #   hit_delta   = (150-100) + (25-10)  = 50 + 15 = 65
-    #   miss_delta  = (30-20) + (15-5) + (10-5) = 10 + 10 + 5 = 25
-    #   hit_rate    = 65 / (65 + 25) = 65 / 90 = 72.22%
-    for t_min, stats in [
-        (-10, dict(hit=100, miss=20, grace=10, hitpass=5, hitmiss=5)),
-        (-5, dict(hit=150, miss=30, grace=25, hitpass=15, hitmiss=10)),
-    ]:
-        ts = now + timedelta(minutes=t_min)
-        make_cache_metric_snapshot(
-            db,
-            backend_id=backend.id,
-            created_at=ts,
-            disk_cache_stats={
-                "MAIN.cache_hit": stats["hit"],
-                "MAIN.cache_miss": stats["miss"],
-                "MAIN.cache_hit_grace": stats["grace"],
-                "MAIN.cache_hitpass": stats["hitpass"],
-                "MAIN.cache_hitmiss": stats["hitmiss"],
-                "MAIN.n_object": 5,
-            },
-        )
-    db.commit()
+    summary = _metrics(client)["summary"]
+    assert (summary["total_disk_hits"], summary["total_disk_miss"]) == (53, 11)
+    assert summary["total_disk_cache_bytes_saved"] == 450
 
-    r = client.get("/api/v1/cache/metrics?step=300")
-    assert r.status_code == 200
-    data = r.json()
-    assert data["summary"]["total_disk_hits"] == 65
-    assert data["summary"]["total_disk_miss"] == 25
-    assert abs(data["summary"]["disk_hit_rate"] - round(65 / 90 * 100, 2)) < 0.01
+    summary = _metrics(client, f"step=300&backend_id={two.id}")["summary"]
+    assert (summary["total_disk_hits"], summary["total_disk_miss"]) == (3, 1)
 
 
-def test_cache_metrics_disk_health_check_no_phantom_saved(client, db):
-    """Health-check synth responses (s_resp_bodybytes incrementing with no
-    cache hit/miss events) must not be counted as disk_cache_bytes_saved.
+def test_cache_metrics_when_a_backend_changes_the_tier(client, db):
+    """It keeps its zone in Angie, and the counters go on."""
+    backend = make_backend(db, name="tier_be")
+    _samples(db, backend, (10, _counters(100, 10)), (5, _counters(120, 11)))
+    _samples(db, backend, (4, _counters(125, 13)), tier="disk_cache_stats")
 
-    HAProxy sends regular health checks to the Varnish disk_cache server.
-    Varnish answers with synth(200, "OK") from vcl_recv, which increments
-    s_resp_bodybytes without incrementing b_resp_bodybytes or any cache
-    hit/miss counter. Without the guard, this produces a constant phantom
-    bytes-saved value even with zero real traffic.
-    """
-    backend = make_backend(db, name="health_be")
-    make_cache_config(db, backend.id, disk_cache_enabled=True)
-    db.commit()
-
-    now = datetime.now(UTC).replace(tzinfo=None)
-    # Two samples: s_resp_bodybytes increments (health check synth bodies)
-    # but cache_hit/miss/etc stay at 0 — no real traffic.
-    for t_min, s_body in [(-10, 0), (-5, 14069)]:
-        ts = now + timedelta(minutes=t_min)
-        make_cache_metric_snapshot(
-            db,
-            backend_id=backend.id,
-            created_at=ts,
-            disk_cache_stats={
-                "MAIN.cache_hit": 0,
-                "MAIN.cache_miss": 0,
-                "MAIN.cache_hit_grace": 0,
-                "MAIN.cache_hitpass": 0,
-                "MAIN.cache_hitmiss": 0,
-                "MAIN.n_object": 0,
-                "MAIN.s_resp_bodybytes": s_body,
-                "MAIN.b_resp_bodybytes": 0,
-            },
-        )
-    db.commit()
-
-    r = client.get("/api/v1/cache/metrics?step=300")
-    assert r.status_code == 200
-    data = r.json()
-    # No cache events → no phantom bytes saved
-    assert data["summary"]["total_disk_cache_bytes_saved"] == 0
-    for s in data["snapshots"]:
-        assert s["disk_cache_bytes_saved"] == 0
+    summary = _metrics(client)["summary"]
+    assert (summary["total_haproxy_hits"], summary["total_haproxy_miss"]) == (20, 1)
+    assert (summary["total_disk_hits"], summary["total_disk_miss"]) == (5, 2)
 
 
-def test_cache_metrics_disk_bytes_saved_with_real_traffic(client, db):
-    """When there ARE cache events, disk_cache_bytes_saved should still be
-    computed from s_resp_bodybytes - b_resp_bodybytes."""
-    backend = make_backend(db, name="real_traffic_be")
-    make_cache_config(db, backend.id, disk_cache_enabled=True)
-    db.commit()
+def test_cache_metrics_after_an_update(client, db):
+    """What older versions stored is no reading of 0: all since Angie started would count as new."""
+    backend = make_backend(db, name="old_be")
+    _samples(db, backend, (15, {"cache_hit": 0, "cache_miss": 0}), (10, _counters(5000, 100)), (5, _counters(5001, 100)))
 
-    now = datetime.now(UTC).replace(tzinfo=None)
-    # Two samples with real cache hits:
-    #   s_resp_bodybytes: 0 → 50000 (bytes sent to clients)
-    #   b_resp_bodybytes: 0 → 10000 (bytes fetched from backend)
-    #   cache_hit:        0 → 40
-    #   cache_miss:       0 → 10
-    # Expected disk_cache_bytes_saved = 50000 - 10000 = 40000
-    for t_min, (s_body, b_body, hit, miss) in [(-10, (0, 0, 0, 0)), (-5, (50000, 10000, 40, 10))]:
-        ts = now + timedelta(minutes=t_min)
-        make_cache_metric_snapshot(
-            db,
-            backend_id=backend.id,
-            created_at=ts,
-            disk_cache_stats={
-                "MAIN.cache_hit": hit,
-                "MAIN.cache_miss": miss,
-                "MAIN.cache_hit_grace": 0,
-                "MAIN.cache_hitpass": 0,
-                "MAIN.cache_hitmiss": 0,
-                "MAIN.n_object": 5,
-                "MAIN.s_resp_bodybytes": s_body,
-                "MAIN.b_resp_bodybytes": b_body,
-            },
-        )
-    db.commit()
-
-    r = client.get("/api/v1/cache/metrics?step=300")
-    assert r.status_code == 200
-    data = r.json()
-    assert data["summary"]["total_disk_cache_bytes_saved"] == 40000
+    assert _metrics(client)["summary"]["total_haproxy_hits"] == 1
 
 
 def test_cache_metrics_counter_reset(client, db):
-    """A counter reset (process restart) should produce a delta equal to the new reading, not a large negative."""
-    backend = make_backend(db, name="reset_be")
-    make_cache_config(db, backend.id, haproxy_enabled=True)
-    db.commit()
+    """After a restart of Angie the new reading counts, not a large negative."""
+    _samples(db, make_backend(db, name="reset_be"),
+             (10, _counters(100, 50)), (5, _counters(5, 2)), (0, _counters(15, 6)))
 
-    now = datetime.now(UTC).replace(tzinfo=None)
-    # Cumulative hits: 100 → 5 (reset) → 15
-    # Expected deltas: 5 (reset → current), 10
-    make_cache_metric_snapshot(
-        db, backend.id, now - timedelta(minutes=10), haproxy_stats={"cache_hit": 100, "cache_miss": 50}
-    )
-    make_cache_metric_snapshot(
-        db, backend.id, now - timedelta(minutes=5), haproxy_stats={"cache_hit": 5, "cache_miss": 2}
-    )
-    make_cache_metric_snapshot(db, backend.id, now, haproxy_stats={"cache_hit": 15, "cache_miss": 6})
-    db.commit()
-
-    r = client.get("/api/v1/cache/metrics?step=300")
-    assert r.status_code == 200
-    data = r.json()
-    # 5 + 10 = 15 hits; 2 + 4 = 6 misses
-    assert data["summary"]["total_haproxy_hits"] == 15
-    assert data["summary"]["total_haproxy_miss"] == 6
+    summary = _metrics(client)["summary"]
+    assert (summary["total_haproxy_hits"], summary["total_haproxy_miss"]) == (15, 6)
 
 
 def test_cache_metrics_per_bucket_hit_rate(client, db):
     """Each snapshot bucket includes a per-bucket hit_rate field."""
-    backend = make_backend(db, name="rate_be")
-    make_cache_config(db, backend.id, haproxy_enabled=True)
-    db.commit()
-
-    now = datetime.now(UTC).replace(tzinfo=None)
     # Bucket 1: 80 hits, 20 misses (80%); Bucket 2: 40 hits, 60 misses (40%)
-    make_cache_metric_snapshot(
-        db, backend.id, now - timedelta(minutes=10), haproxy_stats={"cache_hit": 0, "cache_miss": 0}
-    )
-    make_cache_metric_snapshot(
-        db, backend.id, now - timedelta(minutes=9), haproxy_stats={"cache_hit": 80, "cache_miss": 20}
-    )
-    make_cache_metric_snapshot(
-        db, backend.id, now - timedelta(minutes=5), haproxy_stats={"cache_hit": 80, "cache_miss": 20}
-    )
-    make_cache_metric_snapshot(
-        db, backend.id, now - timedelta(minutes=4), haproxy_stats={"cache_hit": 120, "cache_miss": 80}
-    )
+    now = datetime.now(UTC).replace(tzinfo=None)
+    start = now.replace(minute=now.minute // 5 * 5, second=0, microsecond=0) - timedelta(minutes=15)
+    backend = make_backend(db, name="rate_be")
+    for minutes, counters in [(0, _counters(0, 0)), (1, _counters(80, 20)), (5, _counters(80, 20)), (6, _counters(120, 80))]:
+        make_cache_metric_snapshot(db, backend.id, start + timedelta(minutes=minutes), haproxy_stats=counters)
     db.commit()
 
-    r = client.get("/api/v1/cache/metrics?step=300")
-    assert r.status_code == 200
-    snaps = r.json()["snapshots"]
-    assert len(snaps) == 2
-    # Sort by timestamp to identify buckets
-    snaps.sort(key=lambda s: s["timestamp"])
-    assert abs(snaps[0]["haproxy_hit_rate"] - 80.0) < 0.01
-    assert abs(snaps[1]["haproxy_hit_rate"] - 40.0) < 0.01
+    snaps = sorted(_metrics(client)["snapshots"], key=lambda s: s["timestamp"])
+    assert [s["haproxy_hit_rate"] for s in snaps] == [80.0, 40.0]
 
 
 # Cacheability rules
