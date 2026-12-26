@@ -45,7 +45,9 @@ function Card({ title, right, children }: { title?: string; right?: ReactNode; c
 function Bytes({ value }: { value: number }) {
   const { t } = useTranslation('pages')
   return (
-    <span title={t('metrics.status.exactBytes', { count: value.toLocaleString() })}>{formatBytes(value)}</span>
+    <span className={value ? undefined : 'text-muted-foreground'} title={t('metrics.status.exactBytes', { count: value.toLocaleString() })}>
+      {formatBytes(value)}
+    </span>
   )
 }
 
@@ -98,13 +100,18 @@ interface Column<T> {
   label: string
   align?: 'end'
   sortValue?: (row: T) => string | number
-  render: (row: T) => ReactNode
+  /** `continued`: the row above belongs to the same group. */
+  render: (row: T, continued: boolean) => ReactNode
 }
+
+/** The first column stays in view when the table scrolls sideways. */
+const CELL = 'py-2 px-2 first:ps-0 last:pe-0 whitespace-nowrap bg-inherit sm:first:sticky sm:first:start-0 sm:first:z-10'
 
 function DataTable<T>({
   columns,
   rows,
   rowKey,
+  groupKey,
   sort,
   onSort,
   empty,
@@ -112,6 +119,8 @@ function DataTable<T>({
   columns: Column<T>[]
   rows: T[]
   rowKey: (row: T) => string
+  /** Rows of one group that follow each other have no line between them. */
+  groupKey?: (row: T) => string
   sort: SortState | null
   onSort: (key: string) => void
   empty: string
@@ -127,24 +136,25 @@ function DataTable<T>({
     <div className="overflow-x-auto">
       <table className="w-full text-sm">
         <thead>
-          <tr className="text-xs text-muted-foreground border-b border-border">
+          <tr className="bg-card text-xs text-muted-foreground border-b border-border">
             {columns.map((c) => {
               const active = sort?.key === c.key
               const Icon = !active ? ArrowUpDown : sort?.dir === 'asc' ? ArrowUp : ArrowDown
               return (
                 <th
                   key={c.key}
-                  className={`py-2 pe-3 font-medium whitespace-nowrap ${c.align === 'end' ? 'text-end' : 'text-start'}`}
+                  className={`${CELL} font-medium ${c.align === 'end' ? 'text-end' : 'text-start'}`}
                   aria-sort={active ? (sort?.dir === 'asc' ? 'ascending' : 'descending') : undefined}
                 >
                   {c.sortValue ? (
                     <button
                       type="button"
                       onClick={() => onSort(c.key)}
-                      className={`inline-flex items-center gap-1 hover:text-secondary-foreground ${active ? 'text-secondary-foreground' : ''}`}
+                      className={`group relative hover:text-secondary-foreground ${active ? 'text-secondary-foreground' : ''}`}
                     >
                       {c.label}
-                      <Icon className={`h-3 w-3 ${active ? '' : 'opacity-40'}`} />
+                      {/* In the gap between the columns, so that the label lines up with the values. */}
+                      <Icon className={`absolute top-0.5 h-3 w-3 ${c.align === 'end' ? 'end-full me-0.5' : 'start-full ms-0.5'} ${active ? '' : 'opacity-0 group-hover:opacity-60 group-focus-visible:opacity-60'}`} />
                     </button>
                   ) : (
                     c.label
@@ -160,15 +170,18 @@ function DataTable<T>({
               <td colSpan={columns.length} className="py-4 text-muted-foreground">{empty}</td>
             </tr>
           ) : (
-            sorted.map((row) => (
-              <tr key={rowKey(row)} className="border-b border-border/50 last:border-0">
-                {columns.map((c) => (
-                  <td key={c.key} className={`py-1.5 pe-3 whitespace-nowrap ${c.align === 'end' ? 'text-end tabular-nums' : ''}`}>
-                    {c.render(row)}
-                  </td>
-                ))}
-              </tr>
-            ))
+            sorted.map((row, i) => {
+              const continued = i > 0 && groupKey !== undefined && groupKey(sorted[i - 1]) === groupKey(row)
+              return (
+                <tr key={rowKey(row)} className={`bg-card hover:bg-muted ${i > 0 && !continued ? 'border-t border-border/50' : ''}`}>
+                  {columns.map((c) => (
+                    <td key={c.key} className={`${CELL} ${c.align === 'end' ? 'text-end tabular-nums' : ''}`}>
+                      {c.render(row, continued)}
+                    </td>
+                  ))}
+                </tr>
+              )
+            })
           )}
         </tbody>
       </table>
@@ -177,7 +190,24 @@ function DataTable<T>({
 }
 
 const num = (n: number) => n.toLocaleString()
-const ms = (v: number) => (v ? `${Math.round(v)} ms` : DASH)
+
+/** Zeros and missing values step back, so that the rest stands out. */
+function Quiet({ when, children }: { when: boolean; children: ReactNode }) {
+  return <span className={when ? 'text-muted-foreground' : undefined}>{children}</span>
+}
+
+const count = (n: number) => <Quiet when={!n}>{num(n)}</Quiet>
+const ms = (v: number) => <Quiet when={!v}>{v ? `${num(Math.round(v))} ms` : DASH}</Quiet>
+
+function Errors({ responses }: { responses: Record<string, number> }) {
+  const client = responses['4xx'] || 0
+  const server = responses['5xx'] || 0
+  return (
+    <Quiet when={!client && !server}>
+      {num(client)} / <span className={server ? 'text-red-400' : undefined}>{num(server)}</span>
+    </Quiet>
+  )
+}
 
 // ---------------------------------------------------------------------------
 // Sections
@@ -260,64 +290,107 @@ function Overview({ data }: { data: LiveStatusData }) {
   )
 }
 
+interface PeerRow {
+  upstream: LiveUpstream
+  peer: LivePeer
+}
+
+function UpstreamName({ upstream }: { upstream: LiveUpstream }) {
+  const { t } = useTranslation('pages')
+  return (
+    <span className="inline-flex items-center gap-2">
+      <span className="font-medium">{upstream.name}</span>
+      {/* Of a single peer, its own state says it all. */}
+      {upstream.peers.length > 1 && (
+        <>
+          {upstream.status !== 'up' && (
+            <Badge size="sm" variant={upstream.status === 'degraded' ? 'warning' : upstream.status === 'down' ? 'error' : 'default'}>
+              {t(`metrics.status.upstreamStatus.${upstream.status}`, { defaultValue: upstream.status })}
+            </Badge>
+          )}
+          <span className="text-xs text-muted-foreground">
+            {t('metrics.status.peers.peersUp', { up: upstream.peers_up, total: upstream.peers.length })}
+          </span>
+        </>
+      )}
+    </span>
+  )
+}
+
 function UpstreamPeers({ upstreams }: { upstreams: LiveUpstream[] }) {
   const { t } = useTranslation('pages')
   const [filter, setFilter] = usePersistedState<PeerFilter>(`${STORAGE}peerFilter`, 'all')
   const [search, setSearch] = usePersistedState<string>(`${STORAGE}peerSearch`, '')
   const [sort, toggleSort] = useSort('peers')
 
-  const columns = useMemo<Column<LivePeer>[]>(
+  const columns = useMemo<Column<PeerRow>[]>(
     () => [
-      { key: 'state', label: t('metrics.status.peers.state'), sortValue: (p) => p.state, render: (p) => <StateDot state={p.state} /> },
+      {
+        key: 'upstream',
+        label: t('metrics.status.peers.upstream'),
+        sortValue: (r) => r.upstream.name,
+        render: (r, continued) =>
+          continued ? <span className="sr-only">{r.upstream.name}</span> : <UpstreamName upstream={r.upstream} />,
+      },
       {
         key: 'server',
         label: t('metrics.status.peers.server'),
-        sortValue: (p) => p.server,
-        render: (p) => (
+        sortValue: (r) => r.peer.server,
+        render: ({ peer }) => (
           <span className="font-mono text-xs">
-            {p.server}
-            {p.backup && <Badge size="sm" className="ms-2">{t('metrics.status.peers.backup')}</Badge>}
+            {peer.server}
+            {peer.backup && <Badge size="sm" className="ms-2">{t('metrics.status.peers.backup')}</Badge>}
           </span>
         ),
       },
-      { key: 'weight', label: t('metrics.status.peers.weight'), align: 'end', sortValue: (p) => p.weight, render: (p) => p.weight },
+      { key: 'state', label: t('metrics.status.peers.state'), sortValue: (r) => r.peer.state, render: (r) => <StateDot state={r.peer.state} /> },
+      { key: 'weight', label: t('metrics.status.peers.weight'), align: 'end', sortValue: (r) => r.peer.weight, render: (r) => r.peer.weight },
       {
         key: 'connections',
         label: t('metrics.status.peers.connections'),
         align: 'end',
-        sortValue: (p) => p.connections,
-        render: (p) => (
-          <span className={p.busy ? 'text-amber-400' : ''}>
-            {num(p.connections)}{p.max_conns ? ` / ${num(p.max_conns)}` : ''}
+        sortValue: (r) => r.peer.connections,
+        render: ({ peer }) => (
+          <span className={peer.busy ? 'text-amber-400' : peer.connections ? '' : 'text-muted-foreground'}>
+            {num(peer.connections)}{peer.max_conns ? ` / ${num(peer.max_conns)}` : ''}
           </span>
         ),
       },
-      { key: 'requests', label: t('metrics.status.peers.requests'), align: 'end', sortValue: (p) => p.selected_total, render: (p) => num(p.selected_total) },
+      { key: 'requests', label: t('metrics.status.peers.requests'), align: 'end', sortValue: (r) => r.peer.selected_total, render: (r) => count(r.peer.selected_total) },
       {
         key: 'errors',
         label: t('metrics.status.peers.errors'),
         align: 'end',
-        sortValue: (p) => (p.responses['4xx'] || 0) + (p.responses['5xx'] || 0),
-        render: (p) => `${num(p.responses['4xx'] || 0)} / ${num(p.responses['5xx'] || 0)}`,
+        sortValue: (r) => (r.peer.responses['4xx'] || 0) + (r.peer.responses['5xx'] || 0),
+        render: (r) => <Errors responses={r.peer.responses} />,
       },
-      { key: 'fails', label: t('metrics.status.peers.fails'), align: 'end', sortValue: (p) => p.fails, render: (p) => num(p.fails) },
-      { key: 'header', label: t('metrics.status.peers.headerTime'), align: 'end', sortValue: (p) => p.header_time_ms, render: (p) => ms(p.header_time_ms) },
-      { key: 'response', label: t('metrics.status.peers.responseTime'), align: 'end', sortValue: (p) => p.response_time_ms, render: (p) => ms(p.response_time_ms) },
+      { key: 'fails', label: t('metrics.status.peers.fails'), align: 'end', sortValue: (r) => r.peer.fails, render: (r) => count(r.peer.fails) },
+      { key: 'header', label: t('metrics.status.peers.headerTime'), align: 'end', sortValue: (r) => r.peer.header_time_ms, render: (r) => ms(r.peer.header_time_ms) },
+      { key: 'response', label: t('metrics.status.peers.responseTime'), align: 'end', sortValue: (r) => r.peer.response_time_ms, render: (r) => ms(r.peer.response_time_ms) },
       {
         key: 'traffic',
         label: t('metrics.status.peers.traffic'),
         align: 'end',
-        sortValue: (p) => p.bytes_in + p.bytes_out,
-        render: (p) => (<><Bytes value={p.bytes_in} /> / <Bytes value={p.bytes_out} /></>),
+        sortValue: (r) => r.peer.bytes_in + r.peer.bytes_out,
+        render: ({ peer }) => (
+          <Quiet when={!peer.bytes_in && !peer.bytes_out}><Bytes value={peer.bytes_in} /> / <Bytes value={peer.bytes_out} /></Quiet>
+        ),
       },
-      { key: 'downtime', label: t('metrics.status.peers.downtime'), align: 'end', sortValue: (p) => p.downtime_ms, render: (p) => formatDuration(p.downtime_ms) },
+      {
+        key: 'downtime',
+        label: t('metrics.status.peers.downtime'),
+        align: 'end',
+        sortValue: (r) => r.peer.downtime_ms,
+        render: (r) => <Quiet when={!r.peer.downtime_ms}>{formatDuration(r.peer.downtime_ms)}</Quiet>,
+      },
     ],
     [t],
   )
 
-  const visible = upstreams
-    .map((u) => ({ upstream: u, peers: filterPeers(u, filter, search) }))
-    .filter((g) => g.peers.length > 0)
+  const rows = useMemo<PeerRow[]>(
+    () => upstreams.flatMap((upstream) => filterPeers(upstream, filter, search).map((peer) => ({ upstream, peer }))),
+    [upstreams, filter, search],
+  )
 
   return (
     <Card
@@ -325,14 +398,14 @@ function UpstreamPeers({ upstreams }: { upstreams: LiveUpstream[] }) {
       right={
         <div className="flex flex-wrap items-center gap-2">
           <input
-            className="input h-8 text-xs w-44"
+            className="input !h-8 !w-56 !text-xs"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder={t('metrics.status.peers.search')}
             aria-label={t('metrics.status.peers.search')}
           />
           <select
-            className="input h-8 text-xs"
+            className="input !h-8 !w-auto !text-xs"
             value={filter}
             onChange={(e) => setFilter(e.target.value as PeerFilter)}
             aria-label={t('metrics.status.peers.filter')}
@@ -344,33 +417,15 @@ function UpstreamPeers({ upstreams }: { upstreams: LiveUpstream[] }) {
         </div>
       }
     >
-      {visible.length === 0 ? (
-        <p className="text-sm text-muted-foreground">{t('metrics.status.peers.empty')}</p>
-      ) : (
-        <div className="space-y-5">
-          {visible.map(({ upstream, peers }) => (
-            <div key={upstream.name} className="space-y-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <h4 className="font-semibold">{upstream.name}</h4>
-                <Badge size="sm" variant={upstream.status === 'up' ? 'success' : upstream.status === 'degraded' ? 'warning' : upstream.status === 'down' ? 'error' : 'default'}>
-                  {t(`metrics.status.upstreamStatus.${upstream.status}`, { defaultValue: upstream.status })}
-                </Badge>
-                <span className="text-xs text-muted-foreground">
-                  {t('metrics.status.peers.peersUp', { up: upstream.peers_up, total: upstream.peers.length })}
-                </span>
-              </div>
-              <DataTable
-                columns={columns}
-                rows={peers}
-                rowKey={(p) => p.address}
-                sort={sort}
-                onSort={toggleSort}
-                empty={t('metrics.status.peers.empty')}
-              />
-            </div>
-          ))}
-        </div>
-      )}
+      <DataTable
+        columns={columns}
+        rows={rows}
+        rowKey={(r) => `${r.upstream.name} ${r.peer.address}`}
+        groupKey={(r) => r.upstream.name}
+        sort={sort}
+        onSort={toggleSort}
+        empty={t('metrics.status.peers.empty')}
+      />
     </Card>
   )
 }
@@ -382,20 +437,20 @@ function ServerZones({ data }: { data: LiveStatusData }) {
   const columns = useMemo<Column<Zone>[]>(
     () => [
       { key: 'name', label: t('metrics.status.serverZones.zone'), sortValue: (z) => z.name, render: (z) => <span className="font-medium">{z.name}</span> },
-      { key: 'processing', label: t('metrics.status.serverZones.processing'), align: 'end', sortValue: (z) => z.processing, render: (z) => num(z.processing) },
-      { key: 'requests', label: t('metrics.status.serverZones.requests'), align: 'end', sortValue: (z) => z.requests_total, render: (z) => num(z.requests_total) },
+      { key: 'processing', label: t('metrics.status.serverZones.processing'), align: 'end', sortValue: (z) => z.processing, render: (z) => count(z.processing) },
+      { key: 'requests', label: t('metrics.status.serverZones.requests'), align: 'end', sortValue: (z) => z.requests_total, render: (z) => count(z.requests_total) },
       {
         key: 'errors',
         label: t('metrics.status.serverZones.errors'),
         align: 'end',
         sortValue: (z) => (z.responses['4xx'] || 0) + (z.responses['5xx'] || 0),
-        render: (z) => `${num(z.responses['4xx'] || 0)} / ${num(z.responses['5xx'] || 0)}`,
+        render: (z) => <Errors responses={z.responses} />,
       },
-      { key: 'discarded', label: t('metrics.status.serverZones.discarded'), align: 'end', sortValue: (z) => z.discarded, render: (z) => num(z.discarded) },
+      { key: 'discarded', label: t('metrics.status.serverZones.discarded'), align: 'end', sortValue: (z) => z.discarded, render: (z) => count(z.discarded) },
       { key: 'in', label: t('metrics.status.serverZones.bytesIn'), align: 'end', sortValue: (z) => z.bytes_in, render: (z) => <Bytes value={z.bytes_in} /> },
       { key: 'out', label: t('metrics.status.serverZones.bytesOut'), align: 'end', sortValue: (z) => z.bytes_out, render: (z) => <Bytes value={z.bytes_out} /> },
-      { key: 'tls', label: t('metrics.status.serverZones.tls'), align: 'end', sortValue: (z) => z.ssl.handshaked, render: (z) => num(z.ssl.handshaked) },
-      { key: 'tlsFailed', label: t('metrics.status.serverZones.tlsFailed'), align: 'end', sortValue: (z) => z.ssl.failed, render: (z) => num(z.ssl.failed) },
+      { key: 'tls', label: t('metrics.status.serverZones.tls'), align: 'end', sortValue: (z) => z.ssl.handshaked, render: (z) => count(z.ssl.handshaked) },
+      { key: 'tlsFailed', label: t('metrics.status.serverZones.tlsFailed'), align: 'end', sortValue: (z) => z.ssl.failed, render: (z) => count(z.ssl.failed) },
     ],
     [t],
   )
@@ -447,8 +502,8 @@ function Caches({ data }: { data: LiveStatusData }) {
         sortValue: (z) => z.hit_ratio ?? -1,
         render: (z) => (z.hit_ratio == null ? DASH : `${z.hit_ratio}%`),
       },
-      { key: 'hits', label: t('metrics.status.caches.hits'), align: 'end', sortValue: (z) => z.hits, render: (z) => num(z.hits) },
-      { key: 'misses', label: t('metrics.status.caches.misses'), align: 'end', sortValue: (z) => z.misses, render: (z) => num(z.misses) },
+      { key: 'hits', label: t('metrics.status.caches.hits'), align: 'end', sortValue: (z) => z.hits, render: (z) => count(z.hits) },
+      { key: 'misses', label: t('metrics.status.caches.misses'), align: 'end', sortValue: (z) => z.misses, render: (z) => count(z.misses) },
       { key: 'size', label: t('metrics.status.caches.size'), align: 'end', sortValue: (z) => z.size, render: (z) => <Bytes value={z.size} /> },
       { key: 'max', label: t('metrics.status.caches.maxSize'), align: 'end', sortValue: (z) => z.max_size, render: (z) => (z.max_size ? <Bytes value={z.max_size} /> : DASH) },
       { key: 'usage', label: t('metrics.status.caches.usage'), sortValue: (z) => z.percent_used, render: (z) => (z.max_size ? <UsageBar percent={z.percent_used} /> : DASH) },
@@ -518,7 +573,7 @@ export default function LiveStatus() {
           <label className="text-xs text-muted-foreground" htmlFor="live-status-interval">{t('metrics.status.interval')}</label>
           <select
             id="live-status-interval"
-            className="input h-8 text-xs"
+            className="input !h-8 !w-auto !text-xs"
             value={intervalSec}
             onChange={(e) => setIntervalSec(Number(e.target.value))}
           >

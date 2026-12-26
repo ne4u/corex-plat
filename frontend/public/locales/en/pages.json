@@ -496,6 +496,7 @@
         },
         "empty": "No peers match the current filter.",
         "peersUp": "{{up}}/{{total}} up",
+        "upstream": "Upstream",
         "state": "State",
         "server": "Server",
         "backup": "Backup",
