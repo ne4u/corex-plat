@@ -128,6 +128,16 @@ export const certificates = {
 
 export const dns = {
   publicIp: () => api.get('/dns/public-ip'),
+  lookup: (query: { names: string[]; types: string[]; servers: string[]; dnssec: boolean; recurse: boolean; tcp: boolean; nsid: boolean }) => {
+    const params = new URLSearchParams()
+    query.names.forEach((name) => params.append('name', name))
+    query.types.forEach((type) => params.append('type', type))
+    query.servers.forEach((server) => params.append('server', server))
+    for (const option of ['dnssec', 'recurse', 'tcp', 'nsid'] as const) params.append(option, String(query[option]))
+    params.append('raw', 'true')
+    return api.get('/dns/lookup', { params })
+  },
+  trace: (name: string, type: string) => api.get('/dns/trace', { params: { name, type } }),
   listAccounts: (provider?: string) => api.get('/dns/accounts', { params: provider ? { provider } : undefined }),
   getAccount: (id: number) => api.get(`/dns/accounts/${id}`),
   createAccount: (data: Record<string, unknown>) => api.post('/dns/accounts', data),
@@ -135,6 +145,11 @@ export const dns = {
   deleteAccount: (id: number) => api.delete(`/dns/accounts/${id}`),
   testAccount: (id: number) => api.post(`/dns/accounts/${id}/test`),
   listZones: (id: number) => api.get(`/dns/accounts/${id}/zones`),
+  createZone: (id: number, name: string) => api.post(`/dns/accounts/${id}/zones`, { name }),
+  getNameservers: (id: number, zone: string) => api.get(`/dns/accounts/${id}/zones/${encodeURIComponent(zone)}/nameservers`),
+  // The account at the registrar, which can be another one than the account of the zone.
+  updateNameservers: (registrarId: number, domain: string, nameservers: string[]) =>
+    api.put(`/dns/accounts/${registrarId}/domains/${encodeURIComponent(domain)}/nameservers`, { nameservers }, { params: { confirm: true } }),
   listRecords: (id: number, zone: string) => api.get(`/dns/accounts/${id}/zones/${encodeURIComponent(zone)}/records`),
   createRecord: (id: number, zone: string, data: Record<string, unknown>) =>
     api.post(`/dns/accounts/${id}/zones/${encodeURIComponent(zone)}/records`, data),

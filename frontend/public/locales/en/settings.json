@@ -43,7 +43,7 @@
     "description": "Export the full running configuration — all database tables, certificates, coreX/policy-agent configs, security lists, WAF rule sets, GeoIP databases, and config snapshot history — into a downloadable archive. Restore replaces the current system state and reloads coreX.",
     "export": {
       "title": "Export",
-      "exportSecrets": "Export secrets (certificates, DNS credentials, MaxMind key, user accounts)",
+      "exportSecrets": "Export secrets (DNS credentials, MaxMind key, HA passwords, user accounts, config snapshots). Certificates and their private keys are always included.",
       "exportMetrics": "Export metrics & logs (coreX metrics, WAF events, audit log)",
       "passwordLabel": "Archive password (optional — encrypts with AES)",
       "passwordPlaceholder": "Leave blank for no encryption",

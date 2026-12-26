@@ -166,6 +166,8 @@ class GeminiAdapter(ProviderAdapter):
                         chunk = json.loads(data)
                     except json.JSONDecodeError:
                         continue
+                    # A blocked prompt gets no candidates, only this.
+                    stop_reason = (chunk.get("promptFeedback") or {}).get("blockReason") or stop_reason
                     for cand in chunk.get("candidates") or []:
                         for part in (cand.get("content") or {}).get("parts") or []:
                             if part.get("thought"):

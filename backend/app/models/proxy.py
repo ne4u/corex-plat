@@ -50,6 +50,18 @@ class DnsAccount(Base):
     certificates = relationship("Certificate", back_populates="dns_account")
 
 
+class DnsNameserverChange(Base):
+    """Name servers that a domain had at its registrar before coreX replaced them, to switch back."""
+
+    __tablename__ = "dns_nameserver_changes"
+
+    id = Column(Integer, primary_key=True, index=True)
+    domain = Column(String, index=True, nullable=False)
+    previous = Column(JSON, nullable=False)
+    nameservers = Column(JSON, nullable=False)
+    created_at = Column(DateTime, default=utcnow)
+
+
 class CipherSuite(Base):
     __tablename__ = "cipher_suites"
 
@@ -232,4 +244,14 @@ class BackendRule(Base):
     backend = relationship("Backend")
 
 
-__all__ = ["Backend", "BackendRule", "Certificate", "CipherSuite", "DnsAccount", "FcgiApp", "Listener", "Server"]
+__all__ = [
+    "Backend",
+    "BackendRule",
+    "Certificate",
+    "CipherSuite",
+    "DnsAccount",
+    "DnsNameserverChange",
+    "FcgiApp",
+    "Listener",
+    "Server",
+]

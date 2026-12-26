@@ -23,7 +23,9 @@ interface HaproxyInstance {
   name: string
   url: string
   user?: string | null
-  password?: string | null
+  // Never returned: left out to keep the saved one, empty to remove it.
+  password?: string
+  password_set?: boolean
 }
 
 interface KeepalivedConfig {
@@ -31,7 +33,8 @@ interface KeepalivedConfig {
   virtual_router_id: number
   priority: number
   interface: string
-  auth_password?: string | null
+  auth_password?: string
+  auth_password_set?: boolean
   peer_addresses: string[]
   advert_int: number
   preempt: boolean
@@ -102,9 +105,9 @@ const AUTO_REFRESH_MS = 5000
 function StatusBadge({ available }: { available: boolean; error?: string | null }) {
   const { t } = useTranslation(['pages', 'common'])
   if (available) {
-    return <Badge variant="success">{t('common:ok')}</Badge>
+    return <Badge variant="success">{t('common:actions.ok')}</Badge>
   }
-  return <Badge variant="error">{t('common:error')}</Badge>
+  return <Badge variant="error">{t('common:status.error')}</Badge>
 }
 
 function KeepalivedStateBadge({ state, swarmMode }: { state?: string | null; swarmMode?: boolean }) {
@@ -222,11 +225,14 @@ export default function SystemHa() {
     if (!editConfig) return
     const instances = [...editConfig.haproxy_instances]
     instances[idx] = { ...instances[idx], [field]: value }
+    // The server keeps a saved password only for the same URL and user.
+    if (field === 'url' || field === 'user') instances[idx].password_set = false
+    if (field === 'password' && !value) delete instances[idx].password
     setEditConfig({ ...editConfig, haproxy_instances: instances })
   }
 
   if (loading && !config) {
-    return <div className="text-muted-foreground">{t('common:loading')}</div>
+    return <div className="text-muted-foreground">{t('common:actions.loading')}</div>
   }
 
   if (config && !config.ha_enabled) {
@@ -252,7 +258,7 @@ export default function SystemHa() {
         <div className="flex items-center gap-2">
           <IconButton
             icon={RefreshCw}
-            aria-label={t('common:refresh')}
+            aria-label={t('common:actions.refresh')}
             onClick={() => { loadConfig(); loadHealth() }}
           />
           <label className="flex items-center gap-1 text-sm text-muted-foreground">
@@ -270,7 +276,7 @@ export default function SystemHa() {
             onClick={handleApply}
             disabled={applying}
           >
-            {applying ? t('common:applying') : t('pages:systemHa.apply')}
+            {applying ? t('pages:systemHa.applying') : t('pages:systemHa.apply')}
           </Button>
         </div>
       </div>
@@ -373,7 +379,7 @@ export default function SystemHa() {
             <h3 className="font-semibold">{t('pages:systemHa.configEditor')}</h3>
             <Button variant="primary" size="sm" onClick={handleSave} disabled={saving}>
               <Save className="h-4 w-4 mr-1" />
-              {saving ? t('common:saving') : t('common:save')}
+              {saving ? t('common:actions.saving') : t('common:actions.save')}
             </Button>
           </div>
 
@@ -468,7 +474,7 @@ export default function SystemHa() {
           <div className="space-y-2">
             <div className="flex items-center justify-between">
               <span className="text-sm font-medium">{t('pages:systemHa.instanceEditor')}</span>
-              <IconButton icon={Plus} aria-label={t('common:add')} onClick={addInstance} />
+              <IconButton icon={Plus} aria-label={t('common:actions.add')} onClick={addInstance} />
             </div>
             {editConfig.haproxy_instances.map((inst, idx) => (
               <div key={idx} className="flex items-center gap-2">
@@ -496,11 +502,13 @@ export default function SystemHa() {
                 <input
                   type="password"
                   className="w-32 rounded border border-border bg-background px-2 py-1 text-sm"
-                  placeholder="password"
+                  placeholder={inst.password_set ? t('pages:systemHa.passwordKept') : 'password'}
+                  title={inst.password_set ? t('pages:systemHa.passwordKeep') : undefined}
+                  aria-label={t('pages:systemHa.instancePassword', { name: inst.name })}
                   value={inst.password || ''}
                   onChange={(e) => updateInstance(idx, 'password', e.target.value)}
                 />
-                <IconButton icon={Trash2} aria-label={t('common:delete')} onClick={() => removeInstance(idx)} />
+                <IconButton icon={Trash2} aria-label={t('common:actions.delete')} onClick={() => removeInstance(idx)} />
               </div>
             ))}
           </div>
@@ -576,18 +584,46 @@ export default function SystemHa() {
                   })}
                 />
               </label>
-              <label className="space-y-1">
-                <span className="text-sm">{t('pages:systemHa.authPassword')}</span>
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-sm" htmlFor="ha-auth-password">{t('pages:systemHa.authPassword')}</label>
+                  {editConfig.keepalived.auth_password_set && !editConfig.keepalived.auth_password && (
+                    <button
+                      type="button"
+                      className="text-xs text-primary hover:underline"
+                      onClick={() => setEditConfig({
+                        ...editConfig,
+                        keepalived: {
+                          ...editConfig.keepalived,
+                          auth_password: editConfig.keepalived.auth_password === '' ? undefined : '',
+                        },
+                      })}
+                    >
+                      {editConfig.keepalived.auth_password === ''
+                        ? t('pages:systemHa.passwordKeepAction')
+                        : t('pages:systemHa.passwordRemove')}
+                    </button>
+                  )}
+                </div>
                 <input
+                  id="ha-auth-password"
                   type="password"
+                  autoComplete="new-password"
                   className="w-full rounded border border-border bg-background px-2 py-1 text-sm"
+                  placeholder={
+                    editConfig.keepalived.auth_password === ''
+                      ? t('pages:systemHa.passwordRemoved')
+                      : editConfig.keepalived.auth_password_set
+                        ? t('pages:systemHa.passwordKeep')
+                        : undefined
+                  }
                   value={editConfig.keepalived.auth_password || ''}
                   onChange={(e) => setEditConfig({
                     ...editConfig,
-                    keepalived: { ...editConfig.keepalived, auth_password: e.target.value },
+                    keepalived: { ...editConfig.keepalived, auth_password: e.target.value || undefined },
                   })}
                 />
-              </label>
+              </div>
               <label className="space-y-1">
                 <span className="text-sm">{t('pages:systemHa.peerAddresses')}</span>
                 <input

@@ -228,6 +228,8 @@ families:
 
 - Security rules: `list_security_rules`, `create_security_rule`, `update_security_rule`,
   `delete_security_rule`, `reorder_security_rules`, `validate_security_rule`.
+- Entries of any list below: `add_list_entries` adds one or many in one call and keeps the existing ones. Use it for
+  pasted lists. `entries` in the `update_*_list` tools replaces the whole list instead.
 - Network/IP lists: `list_network_lists`/`create_network_list`/`update_network_list`/`delete_network_list`
   and `list_network_entries`/`create_network_entry`/`update_network_entry`/`delete_network_entry`.
 - ASN lists: `list_asn_lists`, `create_asn_list`, entries, updates, and deletes.
@@ -258,9 +260,12 @@ families:
 - Certificates: `list_certs`, `create_cert`, `update_cert`, `delete_cert`,
   `issue_cert`, `renew_all`, `upload_cert`, `get_cert_issue_status`.
 - ACME/DNS: `list_acme_cas`, `list_dns_providers`, `list_dns_accounts`, `create_dns_account`,
-  `list_dns_zones`, `list_dns_records`, `create_dns_record`, `update_dns_record`, `delete_dns_record`.
+  `list_dns_zones`, `create_dns_zone`, `list_dns_records`, `create_dns_record`,
+  `update_dns_record`, `delete_dns_record`, `get_dns_nameservers`, `update_dns_nameservers`.
   DNS-01 certificates should reuse a saved DNS account (`dns_account_id`) instead of
   retyping provider secrets. Record edits use the same accounts.
+- Live DNS: `lookup_dns` (what one or more DNS servers answer now, like dig) and `trace_dns`
+  (follow the delegations from the root). Use them to check whether a change is visible.
 - SSL Labs: `get_ssllabs_settings`, `update_ssllabs_settings`, `get_ssllabs_hosts`,
   `start_ssllabs_scan`, `list_ssllabs_scans`, `get_ssllabs_scan`, `poll_ssllabs_scan`,
   `delete_ssllabs_scan`.

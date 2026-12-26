@@ -88,12 +88,12 @@ class ChatMessageIn(BaseModel):
 
 
 class ChatConfirmation(BaseModel):
-    token: str = Field(max_length=16_384)
+    token: str = Field(max_length=1_000_000)  # contains the arguments, such as a long pasted list
     approved: bool
 
 
 class ChatRequest(BaseModel):
-    messages: list[ChatMessageIn] = Field(default_factory=list, max_length=200)
+    messages: list[ChatMessageIn] = Field(default_factory=list, max_length=2_000)
     provider: ProviderName | None = None
     model: str | None = Field(default=None, max_length=200)
     confirmation: ChatConfirmation | None = None

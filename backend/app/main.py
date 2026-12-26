@@ -20,6 +20,9 @@ logging.basicConfig(
     level=getattr(logging, _settings.LOG_LEVEL.upper(), logging.INFO),
     format="%(levelname)s [%(name)s] %(message)s",
 )
+# Both log the full URL of every request, and some DNS providers take their credentials in the URL.
+for _name in ("httpx", "urllib3"):
+    logging.getLogger(_name).setLevel(logging.WARNING)
 from .api.routers import router as api_router
 from .api.v1 import build_v1_router
 from .core.middleware import AuditEventMiddleware, ProxyHeadersMiddleware

@@ -63,6 +63,8 @@ _SNAPSHOT_EXCLUDED = {
     "logic_events",
     # An older configuration must not bring revoked credentials back
     "credential_revocations",
+    # Changes made at a registrar stay in place there, so the old name servers must stay known
+    "dns_nameserver_changes",
 }
 
 # Settings that stay as they are when an older configuration comes back: the

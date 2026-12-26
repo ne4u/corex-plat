@@ -452,6 +452,77 @@ def truncate_payload(body_bytes: bytes, max_bytes: int) -> dict[str, Any] | None
     }
 
 
+MASK = "***"
+_SECRET_NAME_RE = re.compile(
+    r"passw|secret(?!_env)|credential(?!s?_id)|(private|signing|encryption|license)_?key|api_?key$|(^|_)token$"
+    r"|^(proxy_)?authorization$|^cookie$",
+    re.IGNORECASE,
+)
+
+
+def _names_a_secret(name: Any) -> bool:
+    return isinstance(name, str) and bool(_SECRET_NAME_RE.search(name.replace("-", "_")))
+
+
+def _secret_fields_of(path: str) -> set[str]:
+    """Fields that only hold a secret in requests to this path."""
+    from .secret_settings import is_secret_setting
+
+    if "/api-armor/api-key-lists" in path or path.endswith("/settings/maxmind/license-key"):
+        return {"value"}
+    if "/certificates/" in path:
+        return {"key"}
+    if "/settings/" in path:
+        setting = path.rsplit("/", 1)[1]
+        # The HA instances are stored as text, with their passwords in it.
+        if setting == "haproxy_instances" or is_secret_setting(setting, None):
+            return {"value"}
+    return set()
+
+
+def mask_payload_secrets(path: str, payload: Any) -> Any:
+    """Copy of a request body with its passwords, keys and other secrets masked."""
+    extra = _secret_fields_of(path)
+
+    def is_secret(name: Any) -> bool:
+        return name in extra or _names_a_secret(name)
+
+    def holds_secret_value(node: dict) -> bool:
+        """True for pairs such as {"header": "Authorization", "value": ...}."""
+        if _names_a_secret(node.get("header")) or _names_a_secret(node.get("key")):
+            return True
+        return set(node) == {"name", "value"} and _names_a_secret(node["name"])
+
+    def mask(node: Any, name: str = "") -> Any:
+        if isinstance(node, dict):
+            if name == "env_vars":
+                return {k: MASK if v else v for k, v in node.items()}
+            pair = holds_secret_value(node)
+            return {
+                k: MASK
+                if v and not isinstance(v, bool) and (is_secret(k) or (pair and k == "value"))
+                else mask(v, k)
+                for k, v in node.items()
+            }
+        if isinstance(node, list):
+            return [mask(v, name) for v in node]
+        if isinstance(node, str):
+            if "PRIVATE KEY-----" in node:
+                return MASK
+            # A body that was too long is kept as cut-off text, which cannot be masked field by field.
+            if name in ("_preview", "_raw"):
+                names = re.findall(r'"([^"]+)"\s*:', node) + re.findall(r'"header"\s*:\s*"([^"]+)"', node)
+                if "env_vars" in names or any(is_secret(n) for n in names):
+                    return MASK
+        return node
+
+    try:
+        return mask(payload)
+    except RecursionError:
+        # Nested too deeply to look through, so nothing of it is kept.
+        return {"_raw": MASK}
+
+
 # ---------------------------------------------------------------------------
 # Audit event persistence
 # ---------------------------------------------------------------------------
@@ -480,7 +551,7 @@ def write_audit_event(data: dict) -> bool:
             resource_id=data.get("resource_id"),
             status_code=data["status_code"],
             ip_address=data.get("ip_address"),
-            payload=data.get("payload"),
+            payload=mask_payload_secrets(data["path"], data.get("payload")),
             config_change=data.get("config_change", False),
         )
         db.add(event)

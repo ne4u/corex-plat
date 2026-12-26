@@ -10,6 +10,11 @@ import ModelCombobox from './ModelCombobox'
 import { displayToolCall, stripResultHeader } from './chat/toolCalls'
 
 const META_LOOKUP_TOOLS = new Set(['search_tools', 'describe_tool'])
+const MAX_SENT_MESSAGES = 300
+// Read by the model, like the results the server writes, so it is not translated.
+const UNKNOWN_RESULT =
+  'No result: the connection ended while this action was running, so it may or may not have been carried out. ' +
+  'Check the current state before you run it again.'
 
 interface AiStatus {
   chat_enabled: boolean
@@ -30,6 +35,28 @@ function loadJson<T>(key: string, fallback: T): T {
   } catch {
     return fallback
   }
+}
+
+/** The newest turns. A turn is never cut, and the last two always stay, as on the server. */
+function recentTurns(messages: ChatMessage[], max = MAX_SENT_MESSAGES): ChatMessage[] {
+  if (messages.length <= max) return messages
+  const starts = messages.flatMap((m, i) => (m.role === 'user' && messages[i - 1]?.role !== 'user' ? [i] : []))
+  const fits = starts.find((i) => messages.length - i <= max)
+  const lastTwo = starts[Math.max(starts.length - 2, 0)] ?? 0
+  return messages.slice(Math.min(fits ?? lastTwo, lastTwo))
+}
+
+/** Browsers cap the storage of a site. Keep what fits instead of failing. */
+function storeHistory(key: string, messages: ChatMessage[]) {
+  for (const part of [messages, recentTurns(messages, 100), recentTurns(messages, 1)]) {
+    try {
+      sessionStorage.setItem(key, JSON.stringify(part))
+      return
+    } catch {
+      // Too large: try with fewer turns.
+    }
+  }
+  sessionStorage.removeItem(key)
 }
 
 function ToolCallCard({ call, result }: { call: ChatToolCall; result?: ChatMessage }) {
@@ -87,6 +114,7 @@ export default function ChatDrawer() {
   const [model, setModel] = useState('')
   const [models, setModels] = useState<string[]>([])
   const abortRef = useRef<AbortController | null>(null)
+  const clearedRef = useRef(false)
   const scrollRef = useRef<HTMLDivElement | null>(null)
 
   const refreshStatus = useCallback(() => {
@@ -111,7 +139,7 @@ export default function ChatDrawer() {
 
   useEffect(() => {
     if (loadedFor == null) return
-    sessionStorage.setItem(chatHistoryKey(loadedFor), JSON.stringify(history))
+    storeHistory(chatHistoryKey(loadedFor), history)
   }, [history, loadedFor])
 
   useEffect(() => {
@@ -145,9 +173,15 @@ export default function ChatDrawer() {
     return map
   }, [history])
 
-  // Resolves true once the server answered with a message or an error.
-  const runTurn = async (base: ChatMessage[], confirmation?: { token: string; approved: boolean }): Promise<boolean> => {
+  // 'answered' once the server sent a message or an error, 'started' when it only got to running the approved action.
+  const runTurn = async (
+    base: ChatMessage[],
+    confirmation?: { token: string; approved: boolean },
+  ): Promise<'answered' | 'started' | 'unsent'> => {
     let responded = false
+    let started = false
+    clearedRef.current = false
+    let finished = false
     setLoading(true)
     setError('')
     setStreaming('')
@@ -156,7 +190,7 @@ export default function ChatDrawer() {
     abortRef.current = controller
     try {
       await streamChat(
-        { messages: base, model: model || null, confirmation: confirmation || null },
+        { messages: recentTurns(base), model: model || null, confirmation: confirmation || null },
         (ev) => {
           switch (ev.type) {
             case 'text':
@@ -170,6 +204,7 @@ export default function ChatDrawer() {
               if (ev.message.role === 'tool') setRunningTool(null)
               break
             case 'tool_call':
+              started = true
               setRunningTool(ev.tool)
               break
             case 'confirm_required':
@@ -177,15 +212,18 @@ export default function ChatDrawer() {
               break
             case 'error':
               responded = true
+              finished = true
               setError(ev.message)
               break
             case 'done':
+              finished = true
               setRunningTool(null)
               break
           }
         },
         controller.signal,
       )
+      if (!finished) setError(t('pages:aiChat.interrupted'))
     } catch (err: unknown) {
       if (!(err instanceof DOMException && err.name === 'AbortError')) {
         setError(err instanceof Error ? err.message : String(err))
@@ -196,7 +234,8 @@ export default function ChatDrawer() {
       setRunningTool(null)
       abortRef.current = null
     }
-    return responded
+    if (responded) return 'answered'
+    return started ? 'started' : 'unsent'
   }
 
   const send = () => {
@@ -212,11 +251,22 @@ export default function ChatDrawer() {
     if (!pending || loading) return
     const prev = pending
     setPending(null)
+    const outcome = await runTurn(history, { token: prev.token, approved })
+    if (clearedRef.current) return
     // A dropped request (network error, Stop) never reached the server, so the action is still pending.
-    if (!(await runTurn(history, { token: prev.token, approved }))) setPending(prev)
+    if (outcome === 'unsent') setPending(prev)
+    if (outcome !== 'started') return
+    // The server had begun the action when the connection ended, so offering it again could run it twice.
+    const name = history.flatMap((m) => m.tool_calls || []).find((tc) => tc.id === prev.call_id)?.name ?? prev.tool
+    setHistory([
+      ...history,
+      { role: 'tool', tool_call_id: prev.call_id, name, content: UNKNOWN_RESULT, is_error: true },
+    ])
+    setError(t('pages:aiChat.actionUnknown', { tool: prev.tool }))
   }
 
   const clear = () => {
+    clearedRef.current = true
     abortRef.current?.abort()
     setHistory([])
     setPending(null)

@@ -39,7 +39,8 @@ class HaproxyInstance:
         self.password = password
 
     def to_dict(self) -> dict[str, Any]:
-        return {"name": self.name, "url": self.url, "user": self.user, "password": self.password}
+        """What the API returns: whether there is a password, never the password."""
+        return {"name": self.name, "url": self.url, "user": self.user, "password_set": bool(self.password)}
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> HaproxyInstance:
@@ -61,6 +62,10 @@ def _parse_instances(raw: str) -> list[HaproxyInstance]:
     compatibility with the simpler ``name=url,name2=url2`` format) —
     detected when there are no semicolons and every comma-separated chunk
     contains ``=``.
+
+    Skips everything without an http(s) URL. No request could be sent there,
+    and it can be the rest of a password with a separator in it, which must not
+    show up as a name or URL.
     """
     instances: list[HaproxyInstance] = []
     if ";" in raw:
@@ -86,6 +91,8 @@ def _parse_instances(raw: str) -> list[HaproxyInstance]:
         # rest may contain "url,user,password"
         parts = rest.split(",")
         url = parts[0].strip()
+        if not url.lower().startswith(("http://", "https://")):
+            continue
         user = parts[1].strip() if len(parts) > 1 and parts[1].strip() else None
         password = parts[2].strip() if len(parts) > 2 and parts[2].strip() else None
         instances.append(HaproxyInstance(name=name, url=url, user=user, password=password))
@@ -103,6 +110,38 @@ def _instances_to_str(instances: list[HaproxyInstance]) -> str:
                 s += f",{inst.password}"
         parts.append(s)
     return ";".join(parts)
+
+
+def _check_instances(instances: list[HaproxyInstance]) -> None:
+    """Raise ValueError for an instance that cannot be read back from the setting. Never quotes a password."""
+    for inst in instances:
+        if not inst.name.strip() or not inst.url.strip():
+            continue  # an unfinished row, which is not saved
+        if any(char in inst.name for char in ";,="):
+            raise ValueError("The name of an instance cannot contain a semicolon, comma or equals sign.")
+        if not inst.url.strip().lower().startswith(("http://", "https://")):
+            raise ValueError(f"The URL of {inst.name} must start with http:// or https://.")
+        for label, value in (("URL", inst.url), ("user", inst.user), ("password", inst.password)):
+            if any(char in (value or "") for char in ";,"):
+                raise ValueError(f"The {label} of {inst.name} cannot contain a semicolon or comma.")
+
+
+def without_passwords(raw: str) -> str:
+    """The ``haproxy_instances`` setting without the passwords in it."""
+    return _instances_to_str([HaproxyInstance(i.name, i.url, i.user) for i in _parse_instances(raw)])
+
+
+def keep_saved_passwords(instances: list[HaproxyInstance], saved: list[HaproxyInstance]) -> None:
+    """Fill in the passwords that ``instances`` lacks, in-place.
+
+    The API and exports without secrets never carry a password, so one that is
+    missing means "unchanged". It only stays with the same URL and user, so
+    that it is never sent to another host.
+    """
+    passwords = {(i.url, i.user or None): i.password for i in saved}
+    for inst in instances:
+        if inst.password is None:
+            inst.password = passwords.get((inst.url, inst.user or None))
 
 
 def get_haproxy_instances(db: Session | None = None) -> list[HaproxyInstance]:
@@ -528,8 +567,8 @@ def get_ha_config(db: Session) -> dict[str, Any]:
         ),
         "priority": int(_get_keepalived_setting(db, "keepalived_priority", str(settings.KEEPALIVED_PRIORITY))),
         "interface": _get_keepalived_setting(db, "keepalived_interface", settings.KEEPALIVED_INTERFACE),
-        "auth_password": _get_keepalived_setting(
-            db, "keepalived_auth_password", settings.KEEPALIVED_AUTH_PASSWORD or ""
+        "auth_password_set": bool(
+            _get_keepalived_setting(db, "keepalived_auth_password", settings.KEEPALIVED_AUTH_PASSWORD or "")
         ),
         "peer_addresses": [
             p.strip()
@@ -585,8 +624,14 @@ def update_ha_config(db: Session, update: dict[str, Any]) -> None:
     """Apply a partial HA config update (admin only).
 
     Writes each provided field to the DB ``Setting`` table. Fields not in the
-    update dict are left unchanged.
+    update dict are left unchanged. Raises ValueError, before anything is
+    written, for an instance that cannot be stored.
     """
+    instances: list[HaproxyInstance] | None = None
+    if update.get("haproxy_instances") is not None:
+        instances = [HaproxyInstance.from_dict(d) if isinstance(d, dict) else d for d in update["haproxy_instances"]]
+        _check_instances(instances)
+
     if "ha_enabled" in update and update["ha_enabled"] is not None:
         set_setting(db, "ha_enabled", str(update["ha_enabled"]).lower())
 
@@ -603,8 +648,8 @@ def update_ha_config(db: Session, update: dict[str, Any]) -> None:
     if agent_replicas is not None:
         set_setting(db, "agent_ha_replicas", str(agent_replicas))
 
-    if "haproxy_instances" in update and update["haproxy_instances"] is not None:
-        instances = [HaproxyInstance.from_dict(d) if isinstance(d, dict) else d for d in update["haproxy_instances"]]
+    if instances is not None:
+        keep_saved_passwords(instances, get_haproxy_instances(db))
         set_setting(db, "haproxy_instances", _instances_to_str(instances))
 
     if "haproxy_peer_port" in update and update["haproxy_peer_port"] is not None:

@@ -152,8 +152,13 @@ class CorexMcpClient:
         return tools
 
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> tuple[str, bool]:
+        params = {
+            "name": name,
+            "arguments": arguments or {},
+            "_meta": {"corex/maxChars": settings.AI_CHAT_TOOL_RESULT_MAX_CHARS},
+        }
         try:
-            result = await self._rpc("tools/call", {"name": name, "arguments": arguments or {}})
+            result = await self._rpc("tools/call", params)
         except McpError as exc:
             return str(exc), True
         parts = [c.get("text", "") for c in result.get("content") or [] if c.get("type") == "text"]

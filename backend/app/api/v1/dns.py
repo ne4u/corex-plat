@@ -1,18 +1,29 @@
+from typing import Annotated
+
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from ...core.valkey_client import check_rate_limit
 from ...models.models import Certificate, DnsAccount
 from ...schemas.dns import (
     DnsAccountCreate,
     DnsAccountResponse,
     DnsAccountTestResult,
     DnsAccountUpdate,
+    DnsLookupResult,
+    DnsLookupType,
+    DnsNameserverChanged,
+    DnsNameserverStatus,
+    DnsNameserverUpdate,
     DnsPublicIpResponse,
     DnsRecord,
     DnsRecordCreate,
     DnsRecordUpdate,
+    DnsTrace,
     DnsZone,
+    DnsZoneCreate,
+    DnsZoneCreated,
 )
 from ...services.dns_accounts import (
     account_credentials,
@@ -20,6 +31,7 @@ from ...services.dns_accounts import (
     set_account_credentials,
     validate_account_credentials,
 )
+from ...services.dns_lookup import Options, lookup, trace
 from ...services.dns_providers import get_dns_provider
 from ...services.dns_public_ip import lookup_public_ips
 from ...services.dns_records import (
@@ -27,12 +39,15 @@ from ...services.dns_records import (
     DnsProviderError,
     DnsRecordNotFound,
     create_record,
+    create_zone,
     delete_record,
     list_records,
     list_zones,
     test_account,
     update_record,
+    zone_creation_available,
 )
+from ...services.dns_registrars import change_nameservers, nameserver_status
 from ..deps import get_current_user, get_db, rate_limit, require_write
 
 router = APIRouter()
@@ -70,6 +85,7 @@ def _account_response(account: DnsAccount, db: Session, certificate_count: int |
         certificate_count=count,
         record_management=ok,
         record_management_error=None if ok else error,
+        zone_creation=ok and zone_creation_available(account.provider),
         created_at=account.created_at,
         updated_at=account.updated_at,
     )
@@ -95,6 +111,49 @@ def _raise_dns(exc: Exception) -> None:
 @router.get("/dns/public-ip", response_model=DnsPublicIpResponse)
 def get_dns_public_ip(user=Depends(get_current_user), _=Depends(rate_limit)):
     return DnsPublicIpResponse(**lookup_public_ips())
+
+
+def _limit_lookups(user=Depends(get_current_user)) -> None:
+    """These are reads, which are not limited otherwise, but each one sends many queries."""
+    if not check_rate_limit(f"dns-lookup:{user.username}", 30, 60):
+        raise HTTPException(status_code=429, detail="Too many lookups. Try again in a minute.")
+
+
+@router.get("/dns/lookup", response_model=list[DnsLookupResult], dependencies=[Depends(_limit_lookups)])
+def lookup_dns(
+    name: Annotated[list[str], Query(min_length=1, max_length=30, description="Host names or IP addresses")],
+    type: Annotated[
+        list[DnsLookupType], Query(min_length=1, description="Record types. IP addresses are always looked up in reverse")
+    ] = ["A"],
+    server: Annotated[
+        list[str],
+        Query(
+            min_length=1,
+            max_length=20,
+            description="Servers to ask: system (the resolver of coreX), authoritative (the name servers of the domain), "
+            "cloudflare, google, quad9, opendns, adguard, dns4eu, yandex, hinet, or the address of any DNS server",
+        ),
+    ] = ["system"],
+    dnssec: Annotated[bool, Query(description="Also ask for DNSSEC signatures")] = False,
+    recurse: Annotated[bool, Query(description="Let the server ask others for what it does not know")] = True,
+    tcp: bool = False,
+    nsid: Annotated[bool, Query(description="Ask which machine of the server answered")] = False,
+    raw: Annotated[bool, Query(description="Include the full answer in the layout of dig")] = False,
+):
+    """Look up live DNS records like dig, at one or more servers. Changes nothing."""
+    try:
+        return lookup(name, type, server, Options(dnssec, recurse, tcp, nsid), raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.get("/dns/trace", response_model=DnsTrace, dependencies=[Depends(_limit_lookups)])
+def trace_dns(name: str, type: DnsLookupType = "A"):
+    """Follow a name from the root servers down to the server that answers, like dig +trace. Changes nothing."""
+    try:
+        return trace(name, type)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @router.get("/dns/accounts", response_model=list[DnsAccountResponse])
@@ -239,6 +298,56 @@ def list_dns_zones(
         _raise_dns(exc)
 
 
+@router.post("/dns/accounts/{account_id}/zones", response_model=DnsZoneCreated)
+def create_dns_zone(
+    account_id: int,
+    body: DnsZoneCreate,
+    db: Session = Depends(get_db),
+    user=Depends(require_write),
+    _=Depends(rate_limit),
+):
+    try:
+        return create_zone(_get_account(db, account_id), body.name)
+    except Exception as exc:
+        _raise_dns(exc)
+
+
+@router.get("/dns/accounts/{account_id}/zones/{zone}/nameservers", response_model=DnsNameserverStatus)
+def get_dns_nameservers(
+    account_id: int,
+    zone: str,
+    db: Session = Depends(get_db),
+    user=Depends(get_current_user),
+    _=Depends(rate_limit),
+):
+    """Name servers of the zone, of the domain at its registrar, and in public DNS."""
+    try:
+        return nameserver_status(db, _get_account(db, account_id), zone)
+    except Exception as exc:
+        _raise_dns(exc)
+
+
+@router.put("/dns/accounts/{account_id}/domains/{domain}/nameservers", response_model=DnsNameserverChanged)
+def update_dns_nameservers(
+    account_id: int,
+    domain: str,
+    body: DnsNameserverUpdate,
+    confirm: bool = Query(False, description="Must be true, otherwise the change is refused."),
+    db: Session = Depends(get_db),
+    user=Depends(require_write),
+    _=Depends(rate_limit),
+):
+    """Replace the name servers of a domain at its registrar. The account is the one at the registrar.
+    Needs ``confirm=true``."""
+    account = _get_account(db, account_id)
+    if not confirm:
+        raise HTTPException(status_code=400, detail="Changing the name servers of a domain requires confirm=true")
+    try:
+        return change_nameservers(db, account, domain, body.nameservers)
+    except Exception as exc:
+        _raise_dns(exc)
+
+
 @router.get("/dns/accounts/{account_id}/zones/{zone}/records", response_model=list[DnsRecord])
 def list_dns_records(
     account_id: int,
@@ -289,11 +398,12 @@ def delete_dns_record(
     account_id: int,
     zone: str,
     record_id: str,
-    confirm: bool = Query(False),
+    confirm: bool = Query(False, description="Must be true to delete an NS or SOA record. Not needed for others."),
     db: Session = Depends(get_db),
     user=Depends(require_write),
     _=Depends(rate_limit),
 ):
+    """Delete one DNS record. An NS or SOA record needs ``confirm=true``."""
     try:
         delete_record(_get_account(db, account_id), zone, record_id, confirm=confirm)
     except Exception as exc:

@@ -362,7 +362,8 @@ def test_log_tables_do_not_depend_on_the_configuration():
     """Excluded rows with a required link to the configuration are deleted on
     every rollback, so nothing that has to be kept may have one."""
     for name in (
-        "config_snapshots", "agent_events", "logic_events", "approval_requests", "credential_revocations", "user_preferences"
+        "config_snapshots", "agent_events", "logic_events", "approval_requests", "credential_revocations", "user_preferences",
+        "dns_nameserver_changes",
     ):
         assert name in snapshots._SNAPSHOT_EXCLUDED
         assert {fk.column.table.name for fk in Base.metadata.tables[name].foreign_keys} <= {"users"}

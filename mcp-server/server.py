@@ -281,6 +281,13 @@ async def _handle_tools_list(params: dict, msg_id: Any) -> dict:
     return _result_response(msg_id, {"tools": tool_list})
 
 
+def _requested_max_chars(params: dict) -> int | None:
+    """How long a result the caller can take, from ``_meta``. The chat sends it."""
+    meta = params.get("_meta")
+    wanted = meta.get("corex/maxChars") if isinstance(meta, dict) else None
+    return wanted if isinstance(wanted, int) and not isinstance(wanted, bool) and wanted > 0 else None
+
+
 async def _handle_tools_call(params: dict, msg_id: Any) -> dict:
     name = params.get("name", "")
     args = params.get("arguments", {}) or {}
@@ -288,7 +295,7 @@ async def _handle_tools_call(params: dict, msg_id: Any) -> dict:
     if not tool:
         return _error_response(msg_id, METHOD_NOT_FOUND, f"Unknown tool: {name}")
     try:
-        text, is_error = await tools.call_tool(tool, args)
+        text, is_error = await tools.call_tool(tool, args, max_chars=_requested_max_chars(params))
     except ValueError as e:
         return _error_response(msg_id, INVALID_PARAMS, str(e))
     except Exception:

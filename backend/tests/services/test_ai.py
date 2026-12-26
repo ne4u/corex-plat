@@ -8,7 +8,7 @@ import httpx
 import pytest
 from app.services import ai_secrets
 from app.services.ai import chat as chat_mod
-from app.services.ai import confirm
+from app.services.ai import confirm, corex_mcp
 from app.services.ai.chat import ChatSession, ChatUser, normalize_history, run_chat
 from app.services.ai.credentials import ResolvedCredential
 from app.services.ai.providers import anthropic as anthropic_mod
@@ -209,6 +209,54 @@ async def test_openai_tool_history_format_and_azure_headers(monkeypatch):
     msgs = json.loads(req.content)["messages"]
     assert msgs[1]["tool_calls"][0]["function"] == {"name": "t", "arguments": '{"a": 1}'}
     assert msgs[2] == {"role": "tool", "tool_call_id": "c1", "content": "result"}
+
+
+def _call_chunk(call_id, name, arguments, index=None):
+    call = {"id": call_id, "function": {"name": name, "arguments": arguments}}
+    return {"choices": [{"delta": {"tool_calls": [call if index is None else {**call, "index": index}]}}]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("index", [None, 0])
+async def test_openai_calls_without_a_usable_index_stay_separate(monkeypatch, index):
+    rest = {"function": {"arguments": "1}"}}
+    body = _sse(
+        _call_chunk("a", "add", '{"n":', index),
+        {"choices": [{"delta": {"tool_calls": [rest if index is None else {**rest, "index": index}]}}]},
+        _call_chunk("b", "add", '{"n":2}', index),
+        "[DONE]",
+    )
+    _mock(monkeypatch, openai_mod, lambda r: httpx.Response(200, content=body))
+    events = await _collect(OpenAIAdapter("k").stream_chat([{"role": "user", "content": "x"}], [], "m"))
+    assert [(e["id"], e["name"], e["arguments"]) for e in events[:-1]] == [("a", "add", {"n": 1}), ("b", "add", {"n": 2})]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [{"message": "Insufficient credits", "code": 402}, "Insufficient credits"])
+@pytest.mark.parametrize("streamed", [True, False])
+async def test_openai_error_in_a_successful_response_is_reported(monkeypatch, error, streamed):
+    def handler(_request):
+        return httpx.Response(200, content=_sse({"error": error})) if streamed else httpx.Response(200, json={"error": error})
+
+    _mock(monkeypatch, openai_mod, handler)
+    with pytest.raises(ProviderError, match="Insufficient credits"):
+        await _collect(OpenAIAdapter("k").stream_chat([{"role": "user", "content": "x"}], [], "m"))
+
+
+@pytest.mark.asyncio
+async def test_openai_provider_that_does_not_stream(monkeypatch):
+    message = {"role": "assistant", "content": "Hello", "tool_calls": [{"id": "a", "function": {"name": "t", "arguments": "{}"}}]}
+    answer = {"choices": [{"message": message, "finish_reason": "tool_calls"}]}
+    _mock(monkeypatch, openai_mod, lambda r: httpx.Response(200, json=answer))
+    events = await _collect(OpenAIAdapter("k").stream_chat([{"role": "user", "content": "x"}], [], "m"))
+    assert [e["type"] for e in events] == ["text", "tool_call", "done"]
+
+
+@pytest.mark.asyncio
+async def test_gemini_blocked_prompt_has_a_reason(monkeypatch):
+    _mock(monkeypatch, gemini_mod, lambda r: httpx.Response(200, content=_sse({"promptFeedback": {"blockReason": "SAFETY"}})))
+    events = await _collect(GeminiAdapter("k").stream_chat([{"role": "user", "content": "x"}], [], "m"))
+    assert events == [{"type": "done", "stop_reason": "SAFETY"}]
 
 
 @pytest.mark.asyncio
@@ -441,9 +489,13 @@ class FakeAdapter:
     async def stream_chat(self, messages, tools, model):
         self.seen.append({"messages": messages, "tools": tools})
         turn = self.turns.pop(0) if self.turns else [{"type": "text", "delta": "done"}]
+        stop_reason = None
         for ev in turn:
-            yield ev
-        yield {"type": "done", "stop_reason": None}
+            if ev["type"] == "done":
+                stop_reason = ev["stop_reason"]
+            else:
+                yield ev
+        yield {"type": "done", "stop_reason": stop_reason}
 
 
 def _session(role="operator", turns=(), tools=None, user_id=1):
@@ -513,6 +565,40 @@ async def test_chat_write_requires_confirmation_then_executes_on_approve():
     events3 = await _run(session3, history, {"token": pending["token"], "approved": True})
     assert mcp3.calls == []
     assert events3[-1]["status"] == "error"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stop_reason", "expected"),
+    [(None, "empty answer."), ("stop", "empty answer."), ("length", "output limit"), ("sensitive", "(reason: sensitive)")],
+)
+async def test_chat_says_when_the_model_answers_nothing(stop_reason, expected):
+    session, _ = _session(turns=[[{"type": "text", "delta": " "}, {"type": "done", "stop_reason": stop_reason}]])
+    events = await _run(session, [{"role": "user", "content": "add these networks"}])
+    assert expected in next(e["message"] for e in events if e["type"] == "error")
+    assert not any(e["type"] == "message" for e in events)  # nothing empty in the history
+    assert events[-1] == {"type": "done", "status": "error"}
+
+
+@pytest.mark.asyncio
+async def test_chat_empty_answer_after_an_approved_action_says_that_it_ran():
+    base = [{"role": "user", "content": "delete backend 3"}]
+    session, _ = _session(turns=[[_tc("c1", "delete_backend", {"backend_id": 3})]])
+    events = await _run(session, base)
+    pending = next(e for e in events if e["type"] == "confirm_required")
+    session2, mcp = _session(turns=[[]])
+    events2 = await _run(session2, _history_from(events, base), {"token": pending["token"], "approved": True})
+    assert mcp.calls == [("delete_backend", {"backend_id": 3})]
+    assert next(e["message"] for e in events2 if e["type"] == "error").startswith("The approved action ran")
+
+
+@pytest.mark.asyncio
+async def test_chat_arguments_that_were_cut_off_run_nothing():
+    session, mcp = _session(turns=[[_tc("c1", "delete_backend", {"_raw": '{"backend_id":'})]])
+    events = await _run(session, [{"role": "user", "content": "delete backend 3"}])
+    assert not any(e["type"] == "confirm_required" for e in events)
+    assert mcp.calls == []
+    assert "cut off" in next(e["message"]["content"] for e in events if e["type"] == "message" and e["message"]["role"] == "tool")
 
 
 @pytest.mark.asyncio
@@ -748,3 +834,78 @@ async def test_azure_deployment_lists_models_at_resource_level(monkeypatch):
     assert await adapter.list_models() == ["gpt-4o"]
     assert reqs[0].url.path == "/openai/models"
     assert reqs[0].url.params["api-version"] == openai_mod.AZURE_API_VERSION
+
+
+# ---------------------------------------------------------------------------
+# Long chats
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_chat_survives_many_approvals_in_one_request():
+    """The request that started a long chain of approvals must not fall out of the history."""
+    history = [{"role": "user", "content": "create 60 backends"}]
+    confirmation = None
+    for i in range(60):
+        session, _ = _session(turns=[[_tc(f"c{i}", "delete_backend", {"backend_id": i})]])
+        events = await _run(session, history, confirmation)
+        assert [e for e in events if e["type"] == "error"] == [], f"approval {i}"
+        history = _history_from(events, history)
+        confirmation = {"token": next(e for e in events if e["type"] == "confirm_required")["token"], "approved": True}
+    assert len(history) > chat_mod.MAX_HISTORY_MESSAGES
+    assert session.adapter.seen[0]["messages"][1] == {"role": "user", "content": "create 60 backends"}
+
+
+def _turn(n, steps=1, content="r"):
+    out = [{"role": "user", "content": f"question {n}"}]
+    for s in range(steps):
+        out += [{"role": "assistant", "content": "", "tool_calls": [_call(f"{n}-{s}")]}, _result(f"{n}-{s}", content)]
+    return [*out, {"role": "assistant", "content": f"answer {n}"}]
+
+
+def test_normalize_history_drops_whole_old_turns_only():
+    history = [m for n in range(40) for m in _turn(n)]
+    out = normalize_history(history)
+    assert len(out) == chat_mod.MAX_HISTORY_MESSAGES
+    assert out[0]["content"] == "question 20" and out[-1]["content"] == "answer 39"
+
+
+def test_normalize_history_keeps_the_turn_that_continue_refers_to():
+    history = [*_turn(0), *_turn(1, steps=60), {"role": "user", "content": "continue"}]
+    out = normalize_history(history)
+    assert out[0]["content"] == "question 1" and out[-1]["content"] == "continue"
+    # A message that got no answer belongs to the same turn as the next one.
+    out = normalize_history([*history, {"role": "user", "content": "please"}])
+    assert out[0]["content"] == "question 1" and out[-1]["content"] == "continue\n\nplease"
+
+
+def test_normalize_history_shortens_old_results_but_keeps_the_newest():
+    out = normalize_history([*_turn(0, steps=30, content="x" * 16_000), {"role": "user", "content": "next"}])
+    results = [m["content"] for m in out if m["role"] == "tool"]
+    assert len(results) == 30
+    assert results[-1] == "x" * 16_000 and results[0].endswith("[older result shortened]")
+    assert sum(len(r) for r in results) < chat_mod.HISTORY_RESULT_CHARS + 30 * 400
+
+
+def test_chat_request_accepts_a_long_history():
+    from app.schemas.ai import ChatRequest
+
+    assert len(ChatRequest(messages=[{"role": "user", "content": "x"}] * 500).messages) == 500
+
+
+def test_interrupted_result_does_not_claim_that_nothing_ran():
+    assert "Not executed" not in chat_mod.INTERRUPTED_RESULT
+    assert "check the current state" in chat_mod.INTERRUPTED_RESULT
+
+
+@pytest.mark.asyncio
+async def test_tool_calls_ask_for_a_result_that_fits_the_chat(monkeypatch):
+    sent = {}
+
+    async def rpc(self, method, params=None):
+        sent.update(params)
+        return {"content": [{"type": "text", "text": "ok"}]}
+
+    monkeypatch.setattr(corex_mcp.CorexMcpClient, "_rpc", rpc)
+    await corex_mcp.CorexMcpClient("alice", "admin").call_tool("list_backends", {})
+    assert sent["_meta"] == {"corex/maxChars": chat_mod.settings.AI_CHAT_TOOL_RESULT_MAX_CHARS}

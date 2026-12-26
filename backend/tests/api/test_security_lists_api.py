@@ -2,6 +2,7 @@
 
 from unittest.mock import patch
 
+import pytest
 from app.services.feed_fetch import FeedFetchError, FeedFetchResult
 
 # --- Network lists ----------------------------------------------------------
@@ -64,6 +65,52 @@ def test_network_entry_with_note(client, db):
     res = client.post(f"/api/v1/security-lists/network/{lid}/entries", json={"value": "10.0.0.1", "note": "bad actor"})
     assert res.status_code == 200
     assert res.json()["note"] == "bad actor"
+
+
+def test_add_many_entries_keeps_the_existing_ones(client, db):
+    entries = [{"value": "192.0.2.1", "note": "office"}]
+    lid = client.post("/api/v1/security-lists/network", json={"name": "bots", "entries": entries}).json()["id"]
+    url = f"/api/v1/security-lists/network/{lid}/entries/batch"
+    body = {
+        "entries": [
+            {"value": "192.178.4.0/27", "note": "googlebot"},
+            {"value": " 192.178.4.33/27 "},
+            {"value": "192.178.4.0/27"},
+            {"value": "192.0.2.1"},
+        ]
+    }
+    res = client.post(url, json=body)
+    assert res.status_code == 200, res.text
+    assert res.json() == {"added": 2, "skipped": 2, "entry_count": 3}
+    saved = {e["value"]: e["note"] for e in client.get(f"/api/v1/security-lists/network/{lid}/entries").json()}
+    assert saved == {"192.0.2.1": "office", "192.178.4.0/27": "googlebot", "192.178.4.32/27": None}
+
+
+def test_add_many_entries_adds_nothing_if_one_is_invalid(client, db):
+    lid = client.post("/api/v1/security-lists/network", json={"name": "bots"}).json()["id"]
+    body = {"entries": [{"value": "192.0.2.1"}, {"value": "googlebot"}]}
+    res = client.post(f"/api/v1/security-lists/network/{lid}/entries/batch", json=body)
+    assert res.status_code == 400
+    assert res.json()["detail"] == "Nothing was added. Invalid IP or CIDR: googlebot"
+    assert client.get(f"/api/v1/security-lists/network/{lid}/entries").json() == []
+
+
+@pytest.mark.parametrize(
+    ("kind", "given", "stored"),
+    [("asn", "15169", "AS15169"), ("geo", "us", "US"), ("ja4", None, None), ("pattern", "/admin", "/admin")],
+)
+def test_add_many_entries_works_for_every_kind_of_list(client, db, kind, given, stored):
+    given = given or "t13d1516h2_8daaf6152771_b186095e22b6"
+    lid = client.post(f"/api/v1/security-lists/{kind}", json={"name": "l"}).json()["id"]
+    res = client.post(f"/api/v1/security-lists/{kind}/{lid}/entries/batch", json={"entries": [{"value": given}]})
+    assert res.status_code == 200, res.text
+    assert [e["value"] for e in client.get(f"/api/v1/security-lists/{kind}/{lid}/entries").json()] == [stored or given]
+
+
+def test_add_many_entries_checks_the_list(client, db):
+    body = {"entries": [{"value": "192.0.2.1"}]}
+    assert client.post("/api/v1/security-lists/network/99/entries/batch", json=body).status_code == 404
+    assert client.post("/api/v1/security-lists/other/1/entries/batch", json=body).status_code == 422
 
 
 def test_list_network_entries(client, db):

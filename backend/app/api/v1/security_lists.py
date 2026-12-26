@@ -1,6 +1,7 @@
 """Security list and dynamic feed endpoints."""
 
 from datetime import UTC, datetime
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session, selectinload
@@ -112,6 +113,51 @@ def _touch_list(db: Session, model_cls, lid: int):
         lst.updated_at = datetime.now(UTC)
 
 
+_LIST_KINDS = {
+    "network": (NetworkList, NetworkListEntry, validate_network_value),
+    "asn": (AsnList, AsnListEntry, validate_asn_value),
+    "geo": (GeoList, GeoListEntry, validate_country_code),
+    "ja4": (Ja4List, Ja4ListEntry, validate_ja4_value),
+    "pattern": (PatternList, PatternListEntry, validate_pattern_value),
+}
+
+
+@router.post("/security-lists/{kind}/{lid}/entries/batch", response_model=ListEntriesAdded)
+def add_list_entries(
+    kind: Literal["network", "asn", "geo", "ja4", "pattern"],
+    lid: int,
+    body: ListEntriesAdd,
+    db: Session = Depends(get_db),
+    user=Depends(require_write),
+    _=Depends(rate_limit),
+):
+    """Add one or many entries to a network (IP), ASN, geo, JA4 or pattern list in one call. Keeps existing entries."""
+    list_cls, entry_cls, validate = _LIST_KINDS[kind]
+    lst = db.get(list_cls, lid)
+    if not lst:
+        raise HTTPException(status_code=404, detail="List not found")
+    present = {e.value for e in lst.entries}
+    before = len(lst.entries)
+    new, errors = [], []
+    for e in body.entries:
+        try:
+            value = validate(e.value)
+        except ValueError as exc:
+            errors.append(str(exc))
+            continue
+        if value not in present:
+            present.add(value)
+            new.append(entry_cls(list_id=lid, value=value, note=e.note))
+    if errors:
+        more = f" (and {len(errors) - 10} more)" if len(errors) > 10 else ""
+        raise HTTPException(status_code=400, detail=f"Nothing was added. {'; '.join(errors[:10])}{more}")
+    if new:
+        db.add_all(new)
+        _touch_list(db, list_cls, lid)
+        db.commit()
+    return ListEntriesAdded(added=len(new), skipped=len(body.entries) - len(new), entry_count=before + len(new))
+
+
 # --- Network lists ---
 @router.get("/security-lists/network", response_model=list[NetworkListResponse])
 def list_network_lists(db: Session = Depends(get_db), user=Depends(get_current_user), _=Depends(rate_limit)):
@@ -145,6 +191,7 @@ def create_network_list(
 def update_network_list(
     lid: int, a_in: NetworkListUpdate, db: Session = Depends(get_db), user=Depends(require_write), _=Depends(rate_limit)
 ):
+    """Update a list. ``entries``, if given, replaces every entry on it; to add some, use ``add_list_entries``."""
     obj = db.get(NetworkList, lid)
     if not obj:
         raise HTTPException(status_code=404, detail="Network list not found")
@@ -287,6 +334,7 @@ def create_asn_list(
 def update_asn_list(
     lid: int, a_in: AsnListUpdate, db: Session = Depends(get_db), user=Depends(require_write), _=Depends(rate_limit)
 ):
+    """Update a list. ``entries``, if given, replaces every entry on it; to add some, use ``add_list_entries``."""
     obj = db.get(AsnList, lid)
     if not obj:
         raise HTTPException(status_code=404, detail="ASN list not found")
@@ -432,6 +480,7 @@ def create_geo_list(
 def update_geo_list(
     lid: int, a_in: GeoListUpdate, db: Session = Depends(get_db), user=Depends(require_write), _=Depends(rate_limit)
 ):
+    """Update a list. ``entries``, if given, replaces every entry on it; to add some, use ``add_list_entries``."""
     obj = db.get(GeoList, lid)
     if not obj:
         raise HTTPException(status_code=404, detail="GeoIP list not found")
@@ -567,6 +616,7 @@ def create_ja4_list(
 def update_ja4_list(
     lid: int, a_in: Ja4ListUpdate, db: Session = Depends(get_db), user=Depends(require_write), _=Depends(rate_limit)
 ):
+    """Update a list. ``entries``, if given, replaces every entry on it; to add some, use ``add_list_entries``."""
     obj = db.get(Ja4List, lid)
     if not obj:
         raise HTTPException(status_code=404, detail="JA4 list not found")
@@ -705,6 +755,7 @@ def create_pattern_list(
 def update_pattern_list(
     lid: int, a_in: PatternListUpdate, db: Session = Depends(get_db), user=Depends(require_write), _=Depends(rate_limit)
 ):
+    """Update a list. ``entries``, if given, replaces every entry on it; to add some, use ``add_list_entries``."""
     obj = db.get(PatternList, lid)
     if not obj:
         raise HTTPException(status_code=404, detail="Pattern list not found")
