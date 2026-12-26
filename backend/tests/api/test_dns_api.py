@@ -175,6 +175,55 @@ def test_record_crud_uses_mocked_lexicon(client):
     fake.delete_record.assert_called()
 
 
+def test_records_without_provider_ids_can_be_updated_and_deleted(client):
+    created = client.post("/api/v1/dns/accounts", json=_cf_account()).json()
+    fake = MagicMock()
+    fake.__enter__.return_value = fake
+    fake.list_records.return_value = [
+        {"type": "A", "name": "www.example.com", "content": "1.2.3.4", "ttl": 120},
+        {"type": "NS", "name": "example.com", "content": "ns1.example.com"},
+    ]
+    with patch("app.services.dns_records.Client", return_value=fake):
+        listed = client.get(f"/api/v1/dns/accounts/{created['id']}/zones/example.com/records")
+        assert listed.status_code == 200, listed.text
+        records = {item["type"]: item for item in listed.json()}
+        assert records["A"]["id"].startswith("corex-")
+        assert "1.2.3.4" not in records["A"]["id"]
+        updated = client.put(
+            f"/api/v1/dns/accounts/{created['id']}/zones/example.com/records/{records['A']['id']}",
+            json={"content": "5.6.7.8"},
+        )
+        assert updated.status_code == 200, updated.text
+        blocked = client.delete(
+            f"/api/v1/dns/accounts/{created['id']}/zones/example.com/records/{records['NS']['id']}"
+        )
+        assert blocked.status_code == 400
+        missing = client.delete(f"/api/v1/dns/accounts/{created['id']}/zones/example.com/records/missing")
+        assert missing.status_code == 404
+    fake.delete_record.assert_any_call(rtype="A", name="www.example.com", content="1.2.3.4")
+    fake.create_record.assert_any_call(rtype="A", name="www.example.com", content="5.6.7.8")
+    assert all(call.kwargs.get("identifier") != "missing" for call in fake.delete_record.call_args_list)
+
+
+def test_list_accounts_includes_certificate_counts(client):
+    created = client.post("/api/v1/dns/accounts", json=_cf_account()).json()
+    cert = client.post(
+        "/api/v1/certificates",
+        json={
+            "name": "counted",
+            "domain": "example.com",
+            "provider": "letsencrypt",
+            "acme_challenge": "dns",
+            "dns_account_id": created["id"],
+        },
+    )
+    assert cert.status_code == 200, cert.text
+    listed = client.get("/api/v1/dns/accounts")
+    assert listed.status_code == 200
+    match = next(item for item in listed.json() if item["id"] == created["id"])
+    assert match["certificate_count"] == 1
+
+
 def test_ns_delete_requires_confirm(client):
     created = client.post("/api/v1/dns/accounts", json=_cf_account()).json()
     fake = MagicMock()
