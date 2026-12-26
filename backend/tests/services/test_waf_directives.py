@@ -158,6 +158,13 @@ def test_the_action_of_a_rule_goes_to_the_policy_agent(db):
     assert sent("redirect") == {"action": "redirect", **named, **page}
     assert sent("challenge") == {"action": "challenge", **named, **page}
 
+    # Neither did the status of what it blocks.
+    rule.status_code = 429
+    assert sent("block") == {"status": 429}
+    assert sent("challenge") == {"action": "challenge", "status": 429, **named, **page}
+    rule.status_code = None
+    assert sent("block") == {}
+
 
 def test_per_listener_directives_no_rules(db):
     assert waf_directives.per_listener_directives(db) == []

@@ -4913,6 +4913,7 @@ mod tests {
                 "SecRequestBodyAccess On\nSecResponseBodyAccess On\nSecResponseBodyMimeType text/html\n\
                  SecRule REQUEST_HEADERS:x-tool \"@contains evil\" \"id:1,phase:1,deny,status:403,msg:'tool'\"\n\
                  SecRule ARGS \"@contains evil\" \"id:2,phase:2,deny,status:403,msg:'args'\"\n\
+                 SecRule ARGS \"@contains hidden\" \"id:4,phase:2,deny,status:404,msg:'own'\"\n\
                  SecRule RESPONSE_BODY \"@contains secret\" \"id:3,phase:4,deny,status:403,msg:'leak'\"\n\
                  SecRuleEngine On"});
             p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
@@ -4931,6 +4932,12 @@ mod tests {
                 "redirect": profile("redirect", json!({"redirect_url": WAF_PAGE})),
                 "redirect_nowhere": profile("redirect", json!({})),
                 "challenge": profile("challenge", json!({})),
+                "block_429": profile("block", json!({"status": 429})),
+                "block_200": profile("block", json!({"status": 200})),
+                "allow_429": profile("allow", json!({"status": 429})),
+                "redirect_429": profile("redirect", json!({"redirect_url": WAF_PAGE, "status": 429})),
+                "redirect_nowhere_429": profile("redirect", json!({"status": 429})),
+                "challenge_429": profile("challenge", json!({"status": 429})),
                 "allow_limited": profile("allow", limit.clone()),
                 "log_limited": profile("log", limit),
             },
@@ -5046,6 +5053,46 @@ mod tests {
             .collect();
         // What a request was let through with is in the log since then.
         assert_eq!(logged, ["deny 2", "deny 3", "pass 3", "pass 3", "redirect 2", "redirect 3", "deny 3"]);
+    }
+
+    #[tokio::test]
+    async fn what_a_waf_rule_denies_gets_its_status() {
+        let path = events_path();
+        let agent = waf_actions_agent(None, &path);
+        for (profile, matched, own, leak) in [
+            ("block", Some(403), Some(404), Some(403)),
+            ("block_429", Some(429), Some(404), Some(429)),
+            // Angie would answer 403, and the log must not say 200.
+            ("block_200", Some(403), Some(404), Some(403)),
+            ("allow_429", None, None, None),
+            ("redirect_429", Some(302), Some(302), Some(302)),
+            ("redirect_nowhere_429", Some(429), Some(404), Some(429)),
+            ("challenge_429", Some(302), Some(302), Some(429)),
+        ] {
+            let get = |uri: &str| waf_req(http_request(), profile, uri);
+            assert_eq!(agent.handle(&get("/?q=evil")).await.status, matched, "{profile}");
+            assert_eq!(agent.handle(&get("/?q=hidden")).await.status, own, "{profile}");
+            let mut page = waf_req(http_response(200), profile, "/");
+            page.headers.insert("content-type".into(), vec!["text/html".into()]);
+            page.body = b"a secret".to_vec();
+            assert_eq!(agent.handle(&page).await.status, leak, "{profile}");
+
+            let mut upload = get("/");
+            upload.headers.insert("x-tool".into(), vec!["evil".into()]);
+            upload.body = b"a=b".to_vec();
+            if let Some(early) = agent.early_verdict(&upload).await {
+                assert_eq!(early.status, matched, "{profile}");
+            }
+        }
+        // No rule denied this one.
+        let mut cut = waf_req(http_request(), "block_429", "/");
+        cut.body = b"a=b".to_vec();
+        cut.body_truncated = true;
+        assert_eq!(agent.handle(&cut).await.status, Some(403));
+
+        let logged = events_of("waf", &path, 8).await;
+        let of_block_429: Vec<_> = logged[4..8].iter().map(|e| e["status"].as_u64().unwrap()).collect();
+        assert_eq!(of_block_429, [429, 404, 429, 429]);
     }
 
     #[tokio::test]

@@ -1812,7 +1812,7 @@
       "action": "WAF가 차단할 요청을 어떻게 처리할지 정합니다. block: 거부합니다. allow: 통과시키고 로그에만 남깁니다. log: allow와 같지만 속도 제한 횟수에 포함됩니다. redirect: 방문자를 리디렉션 URL로 보냅니다. URL이 없으면 거부합니다. challenge: 방문자가 먼저 챌린지를 통과해야 합니다. 하나의 리스너에 여러 WAF 규칙이 적용되면 첫 번째 규칙이 결정합니다.",
       "redirectUrl": "작업이 redirect 또는 challenge일 때 클라이언트를 리디렉션할 URL입니다.",
       "captchaValidSeconds": "챌린지 세션이 유효한 기간입니다.",
-      "statusCode": "규칙이 트리거되고 작업이 이를 사용할 때 반환되는 HTTP 상태입니다.",
+      "statusCode": "거부된 요청의 HTTP 상태 코드로, 400에서 599까지입니다. 403이 아닌 상태를 직접 지정한 사용자 지정 규칙은 그 상태를 유지합니다. allow와 log 작업은 이 값을 사용하지 않습니다.",
       "pathPattern": "이 패턴과 일치하는 경로로 규칙을 제한합니다.",
       "httpMethods": "규칙이 적용되는 쉼표로 구분된 메서드입니다.",
       "contentTypes": "규칙이 적용되는 쉼표로 구분된 응답 콘텐츠 유형입니다.",

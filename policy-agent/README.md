@@ -173,6 +173,9 @@ rule in the UI, decides what becomes of it:
 | `redirect` | 302 to `redirect_url`; without one, denied | the same |
 | `challenge` | challenge page; once solved, as `log` | denied |
 
+The profile's `status` (400 to 599) replaces the 403 of what a rule denies. A
+rule that names another status keeps its own.
+
 With `allow` and `log` the WAF stops nothing, also when it fails, is too busy or
 did not see all of a request. Other checks still do: the agent denies a request
 whose head or body was cut short, and the proxy refuses bodies over 1 MB unless

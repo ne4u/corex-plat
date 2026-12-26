@@ -119,6 +119,9 @@ def _waf_profiles(db: Session) -> dict[str, Any]:
             profile["rule_name"] = rules[0].name
             if action in ("redirect", "challenge") and rules[0].redirect_url:
                 profile["redirect_url"] = rules[0].redirect_url
+        # So does the status of what it denies, which is 403 by default.
+        if rules and (rules[0].status_code or 403) != 403:
+            profile["status"] = rules[0].status_code
         # Per-profile WAF rate limiting: the first rate-enabled WafRule in
         # scope owns the counter — same "primary = rules[0]" pick the old
         # HAProxy emit made.

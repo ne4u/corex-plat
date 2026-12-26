@@ -739,7 +739,7 @@ export default function Waf() {
           {form.action === 'challenge' && (
             <div className="text-xs text-muted-foreground"><span dangerouslySetInnerHTML={{ __html: t('waf.rules.challengeNote') }} /></div>
           )}
-          <div><LabelWithTooltip tooltip={t(wafRuleTooltips.statusCode)} className="label">{t('waf.rules.fields.statusCode')}</LabelWithTooltip><input type="number" className="input" min={100} max={599} value={form.status_code} onChange={e => setForm({ ...form, status_code: Number(e.target.value) })} /></div>
+          <div><LabelWithTooltip tooltip={t(wafRuleTooltips.statusCode)} className="label">{t('waf.rules.fields.statusCode')}</LabelWithTooltip><input type="number" className="input" min={400} max={599} value={form.status_code} onChange={e => setForm({ ...form, status_code: Number(e.target.value) })} /></div>
 
           <div className="border-t border-border pt-3 space-y-3">
             <h4 className="font-semibold">{t('waf.rules.fields.scopeContext')}</h4>

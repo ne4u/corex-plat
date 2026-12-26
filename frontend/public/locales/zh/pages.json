@@ -1812,7 +1812,7 @@
       "action": "WAF 本应拦截的请求如何处理。block：拒绝请求。allow：放行，仅记录日志。log：与 allow 相同，但会计入速率限制。redirect：将访问者重定向到重定向 URL；如果没有该 URL，则拒绝请求。challenge：访问者必须先通过质询。如果一个监听器有多条 WAF 规则，以第一条为准。",
       "redirectUrl": "当操作为redirect或challenge时将客户端重定向到的URL。",
       "captchaValidSeconds": "挑战会话保持有效的时间。",
-      "statusCode": "规则触发且操作使用它时返回的HTTP状态。",
+      "statusCode": "被拒绝的请求返回的 HTTP 状态码，范围为 400 到 599。自定义规则如果自行指定了 403 以外的状态码，则保留该状态码。allow 和 log 操作不使用此项。",
       "pathPattern": "将规则限制为匹配此模式的路径。",
       "httpMethods": "规则适用的逗号分隔方法。",
       "contentTypes": "规则适用的逗号分隔响应内容类型。",

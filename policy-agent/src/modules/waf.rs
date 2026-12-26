@@ -256,6 +256,8 @@ pub struct Waf {
     body_prefixes: HashMap<String, usize>,
     /// The action per profile name, where it is not to block.
     on_match: HashMap<String, OnMatch>,
+    /// `status` per profile name.
+    statuses: HashMap<String, u16>,
     default_profile: Option<String>,
     /// Decoded-size bound for coded response bodies (XNAP v2 carries wire
     /// bytes; decoded plaintext is unbounded without this).
@@ -479,6 +481,14 @@ impl Waf {
                 .map(|(name, prof)| (name.clone(), OnMatch::of(prof)))
                 .filter(|(_, on)| *on != OnMatch::Block)
                 .collect(),
+            statuses: bundle
+                .waf_profiles
+                .iter()
+                .filter_map(|(name, prof)| {
+                    let status = prof.status.filter(|s| (400..=599).contains(s))?;
+                    Some((name.clone(), status))
+                })
+                .collect(),
             default_profile: bundle.waf_default_profile.clone(),
             max_decoded: DEFAULT_MAX_DECODED,
         })
@@ -596,12 +606,12 @@ impl Waf {
                 .log
                 .clone()
                 .unwrap_or_else(|| format!("waf: rules {}", itv.rule_ids.join(",")));
-            let status = if itv.status == 0 {
-                403
-            } else {
-                itv.status as i32
+            // 403 is also what a rule has that names none.
+            let status = match itv.status {
+                0 | 403 => self.statuses.get(profile).copied().unwrap_or(403),
+                own => own,
             };
-            Verdict::deny(status, &reason)
+            Verdict::deny(status.into(), &reason)
         };
         let score = score_of(tx, Some(itv.phase.number()), stream);
         v.score = Some(score);

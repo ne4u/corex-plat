@@ -493,6 +493,10 @@ pub struct WafProfile {
     /// `log`, `redirect` or `challenge`. Anything else blocks it, and so
     /// does `redirect` without a `redirect_url`.
     pub action: String,
+    /// The status of a request that a rule denies, instead of 403. A rule that
+    /// names another status keeps it. Only from 400 to 599: Angie makes a 403
+    /// of the others.
+    pub status: Option<u16>,
     /// Where `redirect` sends the visitor, or the page of a `challenge` if it
     /// is not the usual one.
     pub redirect_url: Option<String>,

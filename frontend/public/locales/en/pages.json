@@ -2220,7 +2220,7 @@
       "action": "What happens to a request that the WAF would block. block: it is refused. allow: it gets through and is only logged. log: like allow, and it counts towards rate limits. redirect: the visitor is sent to the redirect URL; without one, the request is refused. challenge: the visitor has to pass a challenge first. If several WAF rules cover a listener, the first one decides.",
       "redirectUrl": "URL to redirect the client to when the action is redirect or challenge.",
       "captchaValidSeconds": "How long a challenge session remains valid.",
-      "statusCode": "HTTP status returned when a rule triggers and the action uses it.",
+      "statusCode": "HTTP status of a request that is refused, from 400 to 599. A custom rule that names a status of its own other than 403 keeps it. The actions allow and log do not use it.",
       "pathPattern": "Limit the rule to paths matching this pattern.",
       "httpMethods": "Comma-separated HTTP methods to allow. Extends the CRS default (GET HEAD POST OPTIONS); unlisted methods are denied.",
       "contentTypes": "Comma-separated response content types the rule applies to.",

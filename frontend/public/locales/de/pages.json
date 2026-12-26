@@ -1812,7 +1812,7 @@
       "action": "Was mit einer Anfrage geschieht, die die WAF blockieren würde. block: Sie wird abgelehnt. allow: Sie kommt durch und wird nur protokolliert. log: wie allow, zählt aber für Ratenlimits. redirect: Der Besucher wird zur Weiterleitungs-URL geschickt; ohne URL wird die Anfrage abgelehnt. challenge: Der Besucher muss zuerst eine Challenge bestehen. Gelten mehrere WAF-Regeln für einen Listener, entscheidet die erste.",
       "redirectUrl": "URL, auf die der Client umgeleitet wird, wenn die Aktion redirect oder challenge ist.",
       "captchaValidSeconds": "Wie lange eine Challenge-Sitzung gültig bleibt.",
-      "statusCode": "HTTP-Status, der zurückgegeben wird, wenn eine Regel auslöst und die Aktion ihn verwendet.",
+      "statusCode": "HTTP-Status einer abgelehnten Anfrage, von 400 bis 599. Eine eigene Regel, die einen anderen Status als 403 angibt, behält ihn. Die Aktionen allow und log verwenden ihn nicht.",
       "pathPattern": "Die Regel auf Pfade beschränken, die diesem Muster entsprechen.",
       "httpMethods": "Kommagetrennte Methoden, auf die die Regel angewendet wird.",
       "contentTypes": "Kommagetrennte Antwort-Content-Types, auf die die Regel angewendet wird.",

@@ -1812,7 +1812,7 @@
       "action": "Qué ocurre con una petición que el WAF bloquearía. block: se rechaza. allow: pasa y solo se registra. log: como allow, pero cuenta para los límites de tasa. redirect: el visitante va a la URL de redirección; si no hay ninguna, la petición se rechaza. challenge: el visitante debe superar antes un desafío. Si varias reglas WAF cubren un listener, decide la primera.",
       "redirectUrl": "URL a la que redirigir al cliente cuando la acción es redirigir o desafiar.",
       "captchaValidSeconds": "Cuánto tiempo permanece válida una sesión de desafío.",
-      "statusCode": "Estado HTTP devuelto cuando una regla se activa y la acción lo utiliza.",
+      "statusCode": "Estado HTTP de una petición rechazada, de 400 a 599. Una regla personalizada que indica un estado propio distinto de 403 lo conserva. Las acciones allow y log no lo utilizan.",
       "pathPattern": "Limitar la regla a rutas que coincidan con este patrón.",
       "httpMethods": "Métodos separados por comas a los que se aplica la regla.",
       "contentTypes": "Tipos de contenido de respuesta separados por comas a los que se aplica la regla.",
