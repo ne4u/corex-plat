@@ -22,7 +22,7 @@ const dnsMeta = {
 }
 
 const input = (over: Partial<CertificateInput> = {}): CertificateInput => ({
-  method: 'http', domain: 'www.example.com', wildcard: false, email: '', dnsProvider: '', dnsCredentials: {},
+  method: 'http', domain: 'www.example.com', wildcard: false, email: '', dnsProvider: '', dnsAccountId: null, dnsCredentials: {},
   fullchain: '', key: '', listenerId: 2, ...over,
 })
 
@@ -41,20 +41,25 @@ describe('certificate wizard builder', () => {
     expect(validateCertificateInput(input(), existing)?.code).toBe('noHttpListener')
     expect(validateCertificateInput(input({ domain: '*.example.com' }), existing)?.code).toBe('wildcardNeedsDns')
     expect(validateCertificateInput(input({ method: 'dns', dnsProvider: 'cloudflare' }), existing))
-      .toEqual({ code: 'credentialRequired', field: 'API Token' })
-    expect(validateCertificateInput(input({ method: 'dns', dnsProvider: 'cloudflare', dnsCredentials: { CF_Token: 'x' } }), existing)).toBeNull()
+      .toEqual({ code: 'accountRequired' })
+    expect(validateCertificateInput(input({ method: 'dns', dnsProvider: 'cloudflare', dnsCredentials: { CF_Token: 'x' } }), existing))
+      .toEqual({ code: 'accountRequired' })
+    expect(validateCertificateInput(input({ method: 'dns', dnsProvider: 'cloudflare' }), { ...existing, dnsAccounts: [{ id: 3, provider: 'cloudflare', name: 'cf' }] }))
+      .toEqual({ code: 'accountRequired' })
+    expect(validateCertificateInput(input({ method: 'dns', dnsProvider: 'cloudflare', dnsAccountId: 3 }), { ...existing, dnsAccounts: [{ id: 3, provider: 'cloudflare', name: 'cf' }] })).toBeNull()
     expect(validateCertificateInput(input({ method: 'upload', fullchain: 'nope' }), existing)?.code).toBe('fullchainInvalid')
   })
 
   it('hides DNS providers that need custom code', () => {
     expect(wizardDnsProviders(dnsMeta).map((p) => p.id)).toEqual(['cloudflare'])
+    expect(wizardDnsProviders(dnsMeta, [{ id: 1, provider: 'custom' }]).map((p) => p.id)).toEqual(['cloudflare', 'custom'])
   })
 
   it('builds DNS wildcard payloads with the base domain', () => {
-    const payload = certPayload(input({ method: 'dns', domain: '*.Example.com', dnsProvider: 'cloudflare', dnsCredentials: { CF_Token: 'x' } }))
+    const payload = certPayload(input({ method: 'dns', domain: '*.Example.com', dnsProvider: 'cloudflare', dnsAccountId: 4 }))
     expect(payload).toMatchObject({
       name: '*.example.com', domain: 'example.com', is_wildcard: true, acme_challenge: 'dns',
-      dns_provider: 'cloudflare', key_type: 'ecdsa-p384',
+      dns_provider: 'cloudflare', dns_account_id: 4, key_type: 'ecdsa-p384',
     })
   })
 

@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
-  alreadyCovered, CERT_METHODS, certificateSteps, defaultListenerId, dnsFields, httpsListeners,
+  alreadyCovered, CERT_METHODS, certificateSteps, defaultListenerId, httpsListeners,
   loadCertificateExisting, validateCertificateInput, wizardDnsProviders,
 } from '../../wizards/certificate'
+import DnsAccountForm from '../DnsAccountForm'
 import type { CertificateExisting, CertificateInput, CertMethod } from '../../wizards/certificate'
 import Wizard, { ChoiceGroup } from './Wizard'
 
@@ -15,6 +16,8 @@ export default function CertificateWizard({ onClose, onDone }: { onClose: () => 
   const [wildcard, setWildcard] = useState(false)
   const [email, setEmail] = useState('')
   const [dnsProvider, setDnsProvider] = useState('')
+  const [dnsAccountId, setDnsAccountId] = useState<number | null>(null)
+  const [addingAccount, setAddingAccount] = useState(false)
   const [dnsCredentials, setDnsCredentials] = useState<Record<string, string>>({})
   const [fullchain, setFullchain] = useState('')
   const [key, setKey] = useState('')
@@ -28,14 +31,14 @@ export default function CertificateWizard({ onClose, onDone }: { onClose: () => 
   }, [])
 
   const input: CertificateInput = {
-    method, domain, wildcard: method === 'dns' && wildcard, email, dnsProvider, dnsCredentials, fullchain, key, listenerId,
+    method, domain, wildcard: method === 'dns' && wildcard, email, dnsProvider, dnsAccountId, dnsCredentials, fullchain, key, listenerId,
   }
   const errorText = () => {
     const err = validateCertificateInput(input, existing)
     return err ? t(`pages:wizards.certificate.errors.${err.code}`, { field: err.field }) : null
   }
-  const providers = wizardDnsProviders(existing.dnsMeta)
-  const fields = dnsFields(existing.dnsMeta, dnsProvider)
+  const providers = wizardDnsProviders(existing.dnsMeta, existing.dnsAccounts)
+  const providerAccounts = (existing.dnsAccounts || []).filter((a) => a.provider === dnsProvider)
   const covered = domain ? alreadyCovered(input, existing.certs) : undefined
   const tlsListeners = httpsListeners(existing.listeners)
 
@@ -97,27 +100,47 @@ export default function CertificateWizard({ onClose, onDone }: { onClose: () => 
                       id="cert-dns"
                       className="input"
                       value={dnsProvider}
-                      onChange={(e) => { setDnsProvider(e.target.value); setDnsCredentials({}) }}
+                      onChange={(e) => { setDnsProvider(e.target.value); setDnsAccountId(null); setDnsCredentials({}); setAddingAccount(false) }}
                     >
                       <option value="">{t('pages:wizards.certificate.chooseProvider')}</option>
                       {providers.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
                     </select>
                     <p className="text-xs text-muted-foreground mt-1">{t('pages:wizards.certificate.customProviderNote')}</p>
                   </div>
-                  {fields.map((f) => (
-                    <div key={f.name}>
-                      <label className="label" htmlFor={`cert-dns-${f.name}`}>{f.label}</label>
-                      <input
-                        id={`cert-dns-${f.name}`}
+                  {dnsProvider && (
+                    <div>
+                      <label className="label" htmlFor="cert-dns-account">{t('pages:wizards.certificate.dnsAccount')}</label>
+                      <select
+                        id="cert-dns-account"
                         className="input"
-                        type={f.type === 'password' ? 'password' : 'text'}
-                        autoComplete="off"
-                        value={dnsCredentials[f.name] || ''}
-                        onChange={(e) => setDnsCredentials((prev) => ({ ...prev, [f.name]: e.target.value }))}
-                      />
-                      {f.help && <p className="text-xs text-muted-foreground mt-1">{f.help}</p>}
+                        value={dnsAccountId ?? ''}
+                        onChange={(e) => setDnsAccountId(e.target.value ? Number(e.target.value) : null)}
+                      >
+                        <option value="">{t('pages:wizards.certificate.chooseAccount')}</option>
+                        {providerAccounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+                      </select>
+                      <button type="button" className="text-primary hover:underline mt-1" onClick={() => setAddingAccount(true)}>
+                        {t('pages:wizards.certificate.addAccount')}
+                      </button>
                     </div>
-                  ))}
+                  )}
+                  {addingAccount && existing.dnsMeta && (
+                    <DnsAccountForm
+                      providers={existing.dnsMeta.providers}
+                      client={existing.dnsMeta.client as 'acme.sh' | 'certbot'}
+                      initialProvider={dnsProvider}
+                      onSaved={(account) => {
+                        setExisting((prev) => ({ ...prev, dnsAccounts: [...(prev.dnsAccounts || []), account] }))
+                        setDnsAccountId(account.id)
+                        setDnsProvider(account.provider)
+                        setAddingAccount(false)
+                      }}
+                      onCancel={() => setAddingAccount(false)}
+                    />
+                  )}
+                  {dnsProvider && !dnsAccountId && (
+                    <p className="text-xs text-muted-foreground">{t('pages:wizards.certificate.accountHint')}</p>
+                  )}
                 </>
               )}
               {method === 'upload' && (

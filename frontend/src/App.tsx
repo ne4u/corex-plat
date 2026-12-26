@@ -14,6 +14,7 @@ const GlobalOptions = lazy(() => import('./pages/GlobalOptions'))
 const LoadBalancing = lazy(() => import('./pages/LoadBalancing'))
 const Caching = lazy(() => import('./pages/Caching'))
 const Certificates = lazy(() => import('./pages/Certificates'))
+const DnsPage = lazy(() => import('./pages/Dns'))
 const CertificateSslLabs = lazy(() => import('./pages/CertificateSslLabs'))
 const SecurityLists = lazy(() => import('./pages/SecurityLists'))
 const SecurityRules = lazy(() => import('./pages/SecurityRules'))
@@ -160,6 +161,7 @@ function App() {
             <Route path="/caching" element={<Caching />} />
             <Route path="/fastcgi" element={<Navigate to="/load-balancing" replace />} />
             <Route path="/certificates" element={<Certificates />} />
+            <Route path="/dns" element={<DnsPage />} />
             <Route path="/certificates/:id/ssllabs" element={<CertificateSslLabs />} />
             <Route path="/security-lists" element={<SecurityLists />} />
             <Route path="/security-rules" element={<SecurityRules />} />

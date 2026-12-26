@@ -276,7 +276,7 @@ families:
 
 - Certificates: `list_certs`, `create_cert`, `update_cert`, `delete_cert`,
   `issue_cert`, `renew_all`, `upload_cert`, `get_cert_issue_status`.
-- ACME/DNS: `list_acme_cas`, `list_dns_providers`.
+- ACME/DNS: `list_acme_cas`, `list_dns_providers`, DNS accounts and records under `/dns`.
 - SSL Labs: `get_ssllabs_settings`, `update_ssllabs_settings`, `get_ssllabs_hosts`,
   `start_ssllabs_scan`, `list_ssllabs_scans`, `get_ssllabs_scan`, `poll_ssllabs_scan`,
   `delete_ssllabs_scan`.

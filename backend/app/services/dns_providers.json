@@ -40,7 +40,9 @@
             "required": true
           }
         ]
-      }
+      },
+      "lexicon_provider": "cloudflare",
+      "record_management": true
     },
     {
       "id": "route53",
@@ -91,7 +93,9 @@
             "required": false
           }
         ]
-      }
+      },
+      "lexicon_provider": "route53",
+      "record_management": true
     },
     {
       "id": "digitalocean",
@@ -117,7 +121,9 @@
             "required": true
           }
         ]
-      }
+      },
+      "lexicon_provider": "digitalocean",
+      "record_management": true
     },
     {
       "id": "google",
@@ -157,7 +163,19 @@
             "required": true
           }
         ]
-      }
+      },
+      "lexicon_provider": "googleclouddns",
+      "record_management": true,
+      "record_fields": [
+        {
+          "name": "GOOGLE_SERVICE_ACCOUNT_JSON",
+          "label": "Service account JSON",
+          "type": "password",
+          "required": false,
+          "help": "Paste the service-account JSON key. coreX writes a temp file for ACME and Cloud DNS."
+        }
+      ],
+      "record_note": "Record management needs a service-account JSON key with DNS admin rights."
     },
     {
       "id": "linode",
@@ -183,7 +201,9 @@
             "required": true
           }
         ]
-      }
+      },
+      "lexicon_provider": "linode4",
+      "record_management": true
     },
     {
       "id": "namecheap",
@@ -228,7 +248,10 @@
             "required": true
           }
         ]
-      }
+      },
+      "lexicon_provider": "namecheap",
+      "record_management": true,
+      "record_note": "Namecheap API calls must come from a whitelisted source IP. Use Get public IP and add that address in Namecheap API settings."
     },
     {
       "id": "godaddy",
@@ -266,7 +289,9 @@
             "required": true
           }
         ]
-      }
+      },
+      "lexicon_provider": "godaddy",
+      "record_management": true
     },
     {
       "id": "duckdns",
@@ -292,7 +317,10 @@
             "required": true
           }
         ]
-      }
+      },
+      "lexicon_provider": "duckdns",
+      "record_management": true,
+      "record_note": "DuckDNS is a dynamic-DNS subset. You can update A, AAAA, and TXT for the DuckDNS hostname, not a full zone."
     },
     {
       "id": "azure",
@@ -328,7 +356,10 @@
             "name": "AZUREDNS_PRIVATEZONE",
             "label": "Private Zone (optional)",
             "type": "select",
-            "options": ["false", "true"],
+            "options": [
+              "false",
+              "true"
+            ],
             "required": false
           }
         ]
@@ -361,7 +392,19 @@
             "required": true
           }
         ]
-      }
+      },
+      "lexicon_provider": "azure",
+      "record_management": true,
+      "record_fields": [
+        {
+          "name": "AZUREDNS_RESOURCEGROUP",
+          "label": "Resource group",
+          "type": "text",
+          "required": false,
+          "help": "Azure DNS resource group that holds the zones. Required for record management."
+        }
+      ],
+      "record_note": "Record APIs need the DNS zone resource group."
     },
     {
       "id": "ovh",
@@ -391,7 +434,16 @@
             "name": "OVH_END_POINT",
             "label": "Endpoint",
             "type": "select",
-            "options": ["ovh-eu", "ovh-ca", "ovh-us", "kimsufi-eu", "kimsufi-ca", "soyoustart-eu", "soyoustart-ca", "runabove-ca"],
+            "options": [
+              "ovh-eu",
+              "ovh-ca",
+              "ovh-us",
+              "kimsufi-eu",
+              "kimsufi-ca",
+              "soyoustart-eu",
+              "soyoustart-ca",
+              "runabove-ca"
+            ],
             "required": true
           }
         ]
@@ -424,7 +476,9 @@
             "required": true
           }
         ]
-      }
+      },
+      "lexicon_provider": "ovh",
+      "record_management": true
     },
     {
       "id": "powerdns",
@@ -474,7 +528,9 @@
             "required": true
           }
         ]
-      }
+      },
+      "lexicon_provider": "powerdns",
+      "record_management": true
     },
     {
       "id": "aliyun",
@@ -512,7 +568,9 @@
             "required": true
           }
         ]
-      }
+      },
+      "lexicon_provider": "aliyun",
+      "record_management": true
     },
     {
       "id": "dnsimple",
@@ -544,7 +602,9 @@
             "required": true
           }
         ]
-      }
+      },
+      "lexicon_provider": "dnsimple",
+      "record_management": true
     },
     {
       "id": "ns1",
@@ -570,7 +630,9 @@
             "required": true
           }
         ]
-      }
+      },
+      "lexicon_provider": "nsone",
+      "record_management": true
     },
     {
       "id": "vultr",
@@ -596,7 +658,9 @@
             "required": true
           }
         ]
-      }
+      },
+      "lexicon_provider": "vultr",
+      "record_management": true
     },
     {
       "id": "yandex",
@@ -640,7 +704,19 @@
             "required": true
           }
         ]
-      }
+      },
+      "lexicon_provider": "yandex",
+      "record_management": true,
+      "record_fields": [
+        {
+          "name": "YANDEX_PDD_TOKEN",
+          "label": "PDD token",
+          "type": "password",
+          "required": false,
+          "help": "Yandex DNS record APIs use a PDD token. ACME issuance still uses the OAuth client fields."
+        }
+      ],
+      "record_note": "ACME uses OAuth client fields. Record management needs a PDD token."
     },
     {
       "id": "namecom",
@@ -678,7 +754,9 @@
             "required": true
           }
         ]
-      }
+      },
+      "lexicon_provider": "namecom",
+      "record_management": true
     },
     {
       "id": "gandi",
@@ -712,7 +790,9 @@
             "required": true
           }
         ]
-      }
+      },
+      "lexicon_provider": "gandi",
+      "record_management": true
     },
     {
       "id": "hetzner",
@@ -744,7 +824,9 @@
             "required": true
           }
         ]
-      }
+      },
+      "lexicon_provider": "hetzner",
+      "record_management": true
     },
     {
       "id": "cloudns",
@@ -805,7 +887,9 @@
             "required": true
           }
         ]
-      }
+      },
+      "lexicon_provider": "cloudns",
+      "record_management": true
     },
     {
       "id": "custom",
@@ -821,7 +905,19 @@
         "custom_plugin": true,
         "credentials_keys": [],
         "custom_credentials": true
-      }
+      },
+      "lexicon_provider": null,
+      "record_management": false,
+      "record_fields": [
+        {
+          "name": "_lexicon_provider",
+          "label": "Lexicon provider (optional)",
+          "type": "text",
+          "required": false,
+          "help": "dns-lexicon provider name for record management, for example cloudflare. A bare ACME hook cannot list or edit records."
+        }
+      ],
+      "record_note": "Custom accounts can issue certificates. Record management only works when a lexicon provider name is set."
     }
   ]
 }

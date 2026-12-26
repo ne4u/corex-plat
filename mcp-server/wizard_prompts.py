@@ -536,7 +536,7 @@ def cert_payload(
         payload["email"] = email.strip()
     if method == "dns":
         payload["dns_provider"] = dns_provider or "<provider id>"
-        payload["dns_credentials"] = {"<field name>": "<value from the user>"}
+        payload["dns_account_id"] = "<id from list_dns_accounts>"
     return payload
 
 
@@ -568,10 +568,9 @@ def _render_certificate(args: dict[str, Any]) -> str:
         )
     elif method == "dns":
         steps.append(
-            "2. Pre-flight: call `list_dns_providers`. Use `client` to pick the `acme_sh` or `certbot` entry "
-            "of the chosen provider and read its `env` (or `credentials_keys`) fields. Ask the user for every "
-            "required field; never echo secrets back. Providers marked `custom_code` or `custom_plugin` "
-            "need the full certificate form in the UI."
+            "2. Pre-flight: call `list_dns_accounts` and reuse a saved account for the chosen provider "
+            "(`dns_account_id`). If none exists, call `list_dns_providers`, collect the required fields, "
+            "and `create_dns_account` first. Never echo secrets back. Custom providers need a saved account."
         )
     else:
         steps.append(

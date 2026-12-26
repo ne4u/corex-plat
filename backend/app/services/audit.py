@@ -39,7 +39,7 @@ _PAYLOAD_SKIP_PATHS = {
 # Payload path prefixes that are always skipped (regex-free startswith match
 # after the /api/v1 strip) — covers parameterized paths like PUT /vector/sinks/7.
 # AI — provider API keys in credential payloads; prompts in chat.
-_PAYLOAD_SKIP_PREFIXES = ("/vector/sinks", "/ai/")
+_PAYLOAD_SKIP_PREFIXES = ("/vector/sinks", "/ai/", "/dns/accounts")
 
 # Special-case action mapping for non-REST or ambiguous paths.
 # Maps (method, path_pattern) -> (action, resource_type, resource_id_group_index)

@@ -3,7 +3,7 @@
  * upload, then attach it to an HTTPS listener. Certificates are stored by
  * domain, so a re-run reuses the record for the same domain.
  */
-import { certificates, listeners } from '../services/api'
+import { certificates, dns, listeners } from '../services/api'
 import { ISSUE_TIMEOUT_MS, waitForTask } from '../lib/stepRunner'
 import type { WaitOptions } from '../lib/stepRunner'
 import { certificateIds, hasHttpChallengeListener } from '../pages/firstSite'
@@ -20,18 +20,18 @@ export interface CertificateInput {
   wildcard: boolean
   email: string
   dnsProvider: string
+  dnsAccountId: number | null
   dnsCredentials: Record<string, string>
   fullchain: string
   key: string
   listenerId: number | null
 }
 
-export interface DnsField { name: string; label: string; type?: string; required?: boolean; help?: string }
-
 export interface CertificateExisting {
   certs: any[]
   listeners: any[]
   dnsMeta?: { client: string; providers: any[] }
+  dnsAccounts?: any[]
 }
 
 const DOMAIN_RE = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/
@@ -49,17 +49,15 @@ function clientConfig(meta: CertificateExisting['dnsMeta'], providerId: string):
   return provider[meta!.client === 'acme.sh' ? 'acme_sh' : 'certbot']
 }
 
-/** Providers the wizard can drive; ones that need custom hook code stay in the full form. */
-export function wizardDnsProviders(meta: CertificateExisting['dnsMeta']): any[] {
+/** Providers the wizard can drive. Custom stays available once a saved custom account exists. */
+export function wizardDnsProviders(meta: CertificateExisting['dnsMeta'], accounts: any[] = []): any[] {
+  const hasCustomAccount = accounts.some((a) => a.provider === 'custom')
   return (meta?.providers || []).filter((p) => {
     const c = clientConfig(meta, p.id)
-    return c && !c.custom_code && !c.custom_plugin
+    if (!c) return false
+    if (c.custom_code || c.custom_plugin) return hasCustomAccount
+    return true
   })
-}
-
-export function dnsFields(meta: CertificateExisting['dnsMeta'], providerId: string): DnsField[] {
-  const c = clientConfig(meta, providerId)
-  return (c?.env || c?.credentials_keys || []) as DnsField[]
 }
 
 export function certName(input: Pick<CertificateInput, 'domain' | 'wildcard'>): string {
@@ -105,7 +103,10 @@ export function certPayload(input: CertificateInput): Record<string, unknown> {
     key_type: presets.certificate.key_type,
     auto_renew: presets.certificate.auto_renew,
     ...(email ? { email } : {}),
-    ...(input.method === 'dns' ? { dns_provider: input.dnsProvider, dns_credentials: input.dnsCredentials } : {}),
+    ...(input.method === 'dns' ? {
+      dns_provider: input.dnsProvider,
+      dns_account_id: input.dnsAccountId,
+    } : {}),
   }
 }
 
@@ -120,9 +121,7 @@ export function validateCertificateInput(input: CertificateInput, existing: Cert
   if (input.method === 'http' && !hasHttpChallengeListener(existing.listeners)) return { code: 'noHttpListener' }
   if (input.method === 'dns') {
     if (!input.dnsProvider) return { code: 'providerRequired' }
-    const missing = dnsFields(existing.dnsMeta, input.dnsProvider)
-      .find((f) => f.required && !(input.dnsCredentials[f.name] || '').trim())
-    if (missing) return { code: 'credentialRequired', field: missing.label }
+    if (!input.dnsAccountId) return { code: 'accountRequired' }
   }
   if (input.method === 'upload') {
     if (!input.fullchain.includes('BEGIN CERTIFICATE')) return { code: 'fullchainInvalid' }
@@ -201,10 +200,11 @@ export function certificateSteps(input: CertificateInput, existing: CertificateE
 }
 
 export async function loadCertificateExisting(): Promise<CertificateExisting> {
-  const [certs, list, meta] = await Promise.all([
+  const [certs, list, meta, accounts] = await Promise.all([
     certificates.list(),
     listeners.list(),
     certificates.dnsProviders().catch(() => ({ data: undefined })),
+    dns.listAccounts().catch(() => ({ data: [] })),
   ])
-  return { certs: certs.data || [], listeners: list.data || [], dnsMeta: meta.data }
+  return { certs: certs.data || [], listeners: list.data || [], dnsMeta: meta.data, dnsAccounts: accounts.data || [] }
 }

@@ -41,6 +41,7 @@ __all__ = [
     "CacheMetricSnapshot",
     "CacheRule",
     "Certificate",
+    "DnsAccount",
     "CipherSuite",
     "ChallengeEvent",
     "ConfigSnapshot",

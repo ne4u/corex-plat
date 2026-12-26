@@ -41,6 +41,7 @@ _ALWAYS_EXCLUDED = set()
 SECRET_FIELDS: dict[str, list[str]] = {
     "users": ["hashed_password", "totp_secret"],
     "certificates": ["dns_credentials"],
+    "dns_accounts": ["credentials_enc"],
 }
 
 # Setting keys that are secret — filtered out when include_secrets=False.

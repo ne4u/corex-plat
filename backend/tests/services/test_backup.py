@@ -78,6 +78,23 @@ def test_serialize_db_redacts_secret_fields(db):
     assert cert_rows[0]["dns_credentials"] is None
 
 
+def test_serialize_db_redacts_dns_account_credentials(db):
+    from app.models.models import DnsAccount
+    from app.services.dns_accounts import set_account_credentials
+
+    account = DnsAccount(name="cf", provider="cloudflare")
+    set_account_credentials(account, {"CF_Token": "super-secret-token"})
+    db.add(account)
+    db.commit()
+    snapshot = _serialize_db(db, include_secrets=False, include_metrics=False)
+    rows = snapshot.get("dns_accounts", [])
+    assert len(rows) == 1
+    assert rows[0]["credentials_enc"] is None
+    kept = _serialize_db(db, include_secrets=True, include_metrics=False)
+    assert kept["dns_accounts"][0]["credentials_enc"].startswith("enc:")
+    assert "super-secret-token" not in str(kept["dns_accounts"][0]["credentials_enc"])
+
+
 def test_serialize_db_preserves_secret_fields_with_secrets(db):
     db.add(
         Certificate(

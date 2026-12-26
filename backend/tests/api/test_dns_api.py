@@ -1,0 +1,195 @@
+"""DNS account CRUD, secret redaction, public IP, and record capability errors."""
+
+from unittest.mock import MagicMock, patch
+
+from app.models.models import Certificate, DnsAccount
+from app.services.dns_accounts import account_credentials
+from app.services.dns_secrets import decrypt_credentials
+
+
+def _cf_account(**kw):
+    body = {"name": "cf-prod", "provider": "cloudflare", "credentials": {"CF_Token": "secret-token"}}
+    body.update(kw)
+    return body
+
+
+def test_create_account_hides_secrets(client, db):
+    r = client.post("/api/v1/dns/accounts", json=_cf_account())
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["credentials_set"] is True
+    assert "credentials" not in data
+    assert "secret-token" not in r.text
+    stored = db.get(DnsAccount, data["id"])
+    assert stored.credentials_enc.startswith("enc:")
+    assert decrypt_credentials(stored.credentials_enc)["CF_Token"] == "secret-token"
+
+
+def test_list_and_get_never_return_secrets(client):
+    created = client.post("/api/v1/dns/accounts", json=_cf_account()).json()
+    listed = client.get("/api/v1/dns/accounts")
+    assert listed.status_code == 200
+    assert "secret-token" not in listed.text
+    got = client.get(f"/api/v1/dns/accounts/{created['id']}")
+    assert got.status_code == 200
+    assert "secret-token" not in got.text
+    assert got.json()["credentials_set"] is True
+
+
+def test_update_account_keeps_omitted_secrets(client, db):
+    created = client.post("/api/v1/dns/accounts", json=_cf_account()).json()
+    r = client.put(f"/api/v1/dns/accounts/{created['id']}", json={"name": "cf-renamed"})
+    assert r.status_code == 200
+    assert r.json()["name"] == "cf-renamed"
+    assert account_credentials(db.get(DnsAccount, created["id"]))["CF_Token"] == "secret-token"
+
+
+def test_delete_blocked_when_certificate_uses_account(client, db):
+    created = client.post("/api/v1/dns/accounts", json=_cf_account()).json()
+    cert = client.post(
+        "/api/v1/certificates",
+        json={
+            "name": "wild",
+            "domain": "example.com",
+            "provider": "letsencrypt",
+            "acme_challenge": "dns",
+            "dns_account_id": created["id"],
+        },
+    )
+    assert cert.status_code == 200, cert.text
+    assert cert.json()["dns_account_id"] == created["id"]
+    assert cert.json()["dns_credentials_set"] is True
+    assert "secret-token" not in cert.text
+    blocked = client.delete(f"/api/v1/dns/accounts/{created['id']}")
+    assert blocked.status_code == 409
+    db.delete(db.get(Certificate, cert.json()["id"]))
+    db.commit()
+    assert client.delete(f"/api/v1/dns/accounts/{created['id']}").status_code == 200
+
+
+def test_cert_create_with_inline_creds_makes_encrypted_account(client, db):
+    r = client.post(
+        "/api/v1/certificates",
+        json={
+            "name": "dns-site",
+            "domain": "dns.example.com",
+            "provider": "letsencrypt",
+            "acme_challenge": "dns",
+            "dns_provider": "cloudflare",
+            "dns_credentials": {"CF_Token": "inline-secret"},
+        },
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["dns_account_id"]
+    assert "inline-secret" not in r.text
+    cert = db.get(Certificate, body["id"])
+    assert cert.dns_credentials is None
+    account = db.get(DnsAccount, cert.dns_account_id)
+    assert account_credentials(account)["CF_Token"] == "inline-secret"
+
+
+def test_custom_account_record_endpoints_need_lexicon_provider(client):
+    created = client.post(
+        "/api/v1/dns/accounts",
+        json={
+            "name": "hook",
+            "provider": "custom",
+            "credentials": {"_provider_code": "dns_example", "MY_TOKEN": "abc"},
+        },
+    )
+    assert created.status_code == 200, created.text
+    assert created.json()["record_management"] is False
+    zones = client.get(f"/api/v1/dns/accounts/{created.json()['id']}/zones")
+    assert zones.status_code == 400
+    assert "lexicon" in zones.json()["detail"].lower()
+
+
+def test_custom_account_with_lexicon_can_list_records(client):
+    created = client.post(
+        "/api/v1/dns/accounts",
+        json={
+            "name": "hook-cf",
+            "provider": "custom",
+            "credentials": {
+                "_provider_code": "dns_cf",
+                "CF_Token": "tok",
+                "_lexicon_provider": "cloudflare",
+            },
+        },
+    )
+    assert created.status_code == 200, created.text
+    fake = MagicMock()
+    fake.__enter__.return_value = fake
+    fake.list_records.return_value = [{"id": "1", "type": "A", "name": "www.example.com", "content": "1.2.3.4", "ttl": 300}]
+    with patch("app.services.dns_records.Client", return_value=fake):
+        r = client.get(f"/api/v1/dns/accounts/{created.json()['id']}/zones/example.com/records")
+    assert r.status_code == 200, r.text
+    assert r.json()[0]["content"] == "1.2.3.4"
+
+
+def test_record_crud_uses_mocked_lexicon(client):
+    created = client.post("/api/v1/dns/accounts", json=_cf_account()).json()
+    fake = MagicMock()
+    fake.__enter__.return_value = fake
+    fake.list_records.return_value = [
+        {"id": "rec1", "type": "A", "name": "www.example.com", "content": "1.2.3.4", "ttl": 120}
+    ]
+    with patch("app.services.dns_records.Client", return_value=fake):
+        listed = client.get(f"/api/v1/dns/accounts/{created['id']}/zones/example.com/records")
+        assert listed.status_code == 200
+        created_rec = client.post(
+            f"/api/v1/dns/accounts/{created['id']}/zones/example.com/records",
+            json={"type": "A", "name": "www", "content": "1.2.3.4", "ttl": 120},
+        )
+        assert created_rec.status_code == 200, created_rec.text
+        updated = client.put(
+            f"/api/v1/dns/accounts/{created['id']}/zones/example.com/records/rec1",
+            json={"content": "5.6.7.8"},
+        )
+        assert updated.status_code == 200
+        deleted = client.delete(f"/api/v1/dns/accounts/{created['id']}/zones/example.com/records/rec1")
+        assert deleted.status_code == 200
+    fake.create_record.assert_called()
+    fake.update_record.assert_called()
+    fake.delete_record.assert_called()
+
+
+def test_ns_delete_requires_confirm(client):
+    created = client.post("/api/v1/dns/accounts", json=_cf_account()).json()
+    fake = MagicMock()
+    fake.__enter__.return_value = fake
+    fake.list_records.return_value = [{"id": "ns1", "type": "NS", "name": "example.com", "content": "ns1.example.com"}]
+    with patch("app.services.dns_records.Client", return_value=fake):
+        blocked = client.delete(f"/api/v1/dns/accounts/{created['id']}/zones/example.com/records/ns1")
+        assert blocked.status_code == 400
+        ok = client.delete(
+            f"/api/v1/dns/accounts/{created['id']}/zones/example.com/records/ns1",
+            params={"confirm": True},
+        )
+        assert ok.status_code == 200
+
+
+def test_public_ip_uses_server_egress_not_browser(client):
+    mock_client = MagicMock()
+    ipv4 = MagicMock()
+    ipv4.text = '{"ip":"203.0.113.10"}'
+    ipv4.raise_for_status = MagicMock()
+    ipv6 = MagicMock()
+    ipv6.text = "not-an-ip"
+    ipv6.raise_for_status = MagicMock()
+    mock_client.get.side_effect = [ipv4, ipv4, ipv6, ipv6]
+    with patch("app.services.dns_public_ip.httpx.Client", return_value=mock_client):
+        r = client.get("/api/v1/dns/public-ip", headers={"X-Forwarded-For": "198.51.100.9"})
+    assert r.status_code == 200
+    assert r.json()["ipv4"] == "203.0.113.10"
+    assert r.json()["ipv4"] != "198.51.100.9"
+
+
+def test_account_test_does_not_echo_secrets(client):
+    created = client.post("/api/v1/dns/accounts", json=_cf_account()).json()
+    with patch("app.api.v1.dns.test_account", return_value={"ok": True, "detail": "Authenticated. 1 zone(s) visible.", "zones": ["example.com"]}):
+        r = client.post(f"/api/v1/dns/accounts/{created['id']}/test")
+    assert r.status_code == 200
+    assert "secret-token" not in r.text
+    assert r.json()["ok"] is True
