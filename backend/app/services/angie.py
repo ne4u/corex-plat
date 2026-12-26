@@ -3513,6 +3513,19 @@ def _sni_server_name_token(name: str) -> str:
     return name
 
 
+def _server_name_tokens(names: list[str], any_depth: bool) -> list[str]:
+    """The `server_name` tokens of a block, a plain name first.
+
+    For a request without a usable Host header, `$host` is the first one, and
+    that goes into the logs, into redirects and to the backend. So it must not
+    be a pattern. A block with only wildcards gets a name that they match.
+    """
+    names = sorted(names, key=lambda name: name.startswith("*."))
+    if names[0].startswith("*."):
+        names.insert(0, "_" + names[0][1:])
+    return names if any_depth else [_sni_server_name_token(name) for name in names]
+
+
 def _default_server_names(
     label: str,
     names: list[str],
@@ -4471,7 +4484,9 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
     any_depth = len(cert_groups) <= 1
     rewrite_sites = {host: _site_of_host(host, sites, any_depth) for host, _ in rewrites if host}
     taken = {host for site in sites for host in site.names}
-    ctx.most_server_names = max(ctx.most_server_names, len(taken) + 1)
+    # The listener's own name, and one for each block that has only wildcards.
+    added = 1 + sum(all(host.startswith("*.") for host in site.names) for site in sites[1:])
+    ctx.most_server_names = max(ctx.most_server_names, len(taken) + added)
     # A raw `server_name` must not claim a host for all blocks either.
     raw_names = [
         host for line in listener_section_opts if _directive(line) == "server_name"
@@ -4530,7 +4545,7 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
         names = site.names
         if is_default:
             names = _default_server_names(name, names, cert_groups[0][0] if cert_groups else [], taken)
-        tokens = names if any_depth else [_sni_server_name_token(host) for host in names]
+        tokens = _server_name_tokens(names, any_depth)
         blocks.append(_block("server", "\n".join([
             *(default_listen if is_default else site_listen),
             f"server_name  {' '.join([*tokens, *(raw_names if is_default else [])])};",

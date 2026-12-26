@@ -62,6 +62,16 @@ def site_of(block):
 
 # -- Routing ----------------------------------------------------------------
 
+def test_the_block_of_a_wildcard_has_a_plain_name_first(db):
+    """Angie takes the first one as `$host` for a request without one."""
+    listener = make_listener(db, backend=_backend(db, "main"))
+    _rule(db, listener, _backend(db, "shop"), "*.shop.test")
+
+    names = server_names(block_for(angie.generate_config(db), "www.shop.test"))
+
+    assert names == ["_.shop.test", "*.shop.test"]
+
+
 def test_a_host_gets_a_block_with_only_its_own_rule(db):
     listener = make_listener(db, backend=_backend(db, "main"))
     for name in ("shop", "blog", "docs"):
