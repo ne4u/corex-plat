@@ -351,6 +351,14 @@ inspection and manual recovery easier, but they do not provide automatic
 rollback after a database migration has run. Restore the database backup as
 well if you need to return to an earlier version.
 
+After a successful update, the installer removes unused coreX service images
+from earlier versions (`corex-plat-*` tags other than the one just deployed).
+Images a container still uses are kept, and so are third-party images such as
+PostgreSQL and Valkey. A first install does not remove images. On Swarm, only
+the manager node is cleaned; remove leftover images on workers yourself. The
+bare target already deletes unpacked images that the current release does not
+use.
+
 ### Uninstalling
 
 `uninstall` is destructive and irreversible. It removes the deployment, its

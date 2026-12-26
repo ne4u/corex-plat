@@ -566,6 +566,12 @@ case "${1:-}" in
         esac
         exit 0
         ;;
+    images)
+        if [ -n "${DOCKER_SHIM_IMAGES:-}" ]; then
+            printf '%s\n' "$DOCKER_SHIM_IMAGES"
+        fi
+        exit 0
+        ;;
 esac
 exit 0
 SHIM
@@ -921,6 +927,151 @@ test_swarm_prebuilt_deploys_ghcr_refs() {
     fi
 }
 
+test_update_removes_unused_corex_images() {
+    local install_dir="$TMP_ROOT/install-prune-images" shim_dir="$TMP_ROOT/shim-prune-images" \
+        shim_log="$TMP_ROOT/shim-prune-images.log" run_log="$TMP_ROOT/prune-images.log" rc
+    local old_tag="aaaaaaaaaaaa" images
+
+    make_docker_shim "$shim_dir"
+    : >"$shim_log"
+
+    run_installer_with_shim "$shim_dir" "$shim_log" 1 \
+        install --path "$install_dir" --target compose --skip-health-check \
+        >"$TMP_ROOT/prune-images-install.log" 2>&1 && rc=0 || rc=$?
+    [ "$rc" -eq 0 ] || { cat "$TMP_ROOT/prune-images-install.log" >&2; fail "image-prune fixture install failed"; }
+    if grep -q -E '^docker (images|rmi) ' "$shim_log"; then
+        fail "fresh install removed container images"
+    fi
+
+    images=$(cat <<EOF
+ghcr.io/ne4u/corex-plat-api $old_tag
+ghcr.io/ne4u/corex-plat-api $TEST_SHORT_SHA
+ghcr.io/ne4u/corex-plat-angie $old_tag
+corex-plat-frontend $old_tag
+localhost/corex-plat-mcp-server $old_tag
+postgres 19-alpine
+valkey/valkey 9-alpine
+ghcr.io/ne4u/unrelated-api $old_tag
+<none> <none>
+EOF
+)
+
+    : >"$shim_log"
+    DOCKER_SHIM_IMAGES="$images" run_installer_with_shim "$shim_dir" "$shim_log" 1 \
+        update --path "$install_dir" --target compose --skip-health-check \
+        >"$run_log" 2>&1 && rc=0 || rc=$?
+    unset DOCKER_SHIM_IMAGES
+
+    if [ "$rc" -ne 0 ]; then
+        cat "$run_log" >&2
+        fail "compose update with leftover images failed"
+    fi
+
+    grep -q "^docker rmi ghcr.io/ne4u/corex-plat-api:$old_tag$" "$shim_log" \
+        || fail "update did not remove the previous corex-plat-api image"
+    grep -q "^docker rmi ghcr.io/ne4u/corex-plat-angie:$old_tag$" "$shim_log" \
+        || fail "update did not remove the previous corex-plat-angie image"
+    grep -q "^docker rmi corex-plat-frontend:$old_tag$" "$shim_log" \
+        || fail "update did not remove a locally tagged coreX image"
+    grep -q "^docker rmi localhost/corex-plat-mcp-server:$old_tag$" "$shim_log" \
+        || fail "update did not remove a localhost-prefixed coreX image"
+    if grep -q "^docker rmi ghcr.io/ne4u/corex-plat-api:$TEST_SHORT_SHA$" "$shim_log"; then
+        fail "update removed the image tag it just deployed"
+    fi
+    if grep -q -E '^docker rmi (postgres:|valkey/valkey:|ghcr.io/ne4u/unrelated-api:)' "$shim_log"; then
+        fail "update removed an image that is not a coreX service image"
+    fi
+    grep -q 'Removed 4 unused coreX image tag(s).' "$run_log" \
+        || fail "update did not report how many unused coreX images it removed"
+
+    # --no-deploy must not talk to the container engine.
+    : >"$shim_log"
+    DOCKER_SHIM_IMAGES="$images" run_installer_with_shim "$shim_dir" "$shim_log" 1 \
+        update --path "$install_dir" --no-deploy \
+        >"$run_log" 2>&1 || {
+        cat "$run_log" >&2
+        fail "--no-deploy update failed"
+    }
+    unset DOCKER_SHIM_IMAGES
+    if grep -q -E '^docker (images|rmi) ' "$shim_log"; then
+        fail "--no-deploy update tried to remove container images"
+    fi
+}
+
+test_podman_update_removes_unused_corex_images() {
+    local install_dir="$TMP_ROOT/install-podman-prune" shim_dir="$TMP_ROOT/shim-podman-prune" \
+        shim_log="$TMP_ROOT/shim-podman-prune.log" run_log="$TMP_ROOT/podman-prune.log"
+    local old_tag="bbbbbbbbbbbb"
+
+    make_host_shim "$shim_dir"
+    : >"$shim_log"
+    run_host_installer "$shim_dir" "$shim_log" 1 install --path "$install_dir" --target podman --skip-health-check \
+        >"$TMP_ROOT/podman-prune-install.log" 2>&1 || {
+        cat "$TMP_ROOT/podman-prune-install.log" >&2
+        fail "podman image-prune fixture install failed"
+    }
+
+    : >"$shim_log"
+    DOCKER_SHIM_IMAGES="ghcr.io/ne4u/corex-plat-api $old_tag
+ghcr.io/ne4u/corex-plat-api $TEST_SHORT_SHA
+postgres 19-alpine" \
+        run_host_installer "$shim_dir" "$shim_log" 1 update --path "$install_dir" --skip-health-check \
+        >"$run_log" 2>&1 || {
+        cat "$run_log" >&2
+        fail "podman update with leftover images failed"
+    }
+    unset DOCKER_SHIM_IMAGES
+
+    grep -q "^podman images --format {{.Repository}} {{.Tag}}$" "$shim_log" \
+        || fail "podman update did not list images with podman"
+    grep -q "^podman rmi ghcr.io/ne4u/corex-plat-api:$old_tag$" "$shim_log" \
+        || fail "podman update did not remove the previous coreX image"
+    if grep -q "^podman rmi ghcr.io/ne4u/corex-plat-api:$TEST_SHORT_SHA$" "$shim_log"; then
+        fail "podman update removed the image tag it just deployed"
+    fi
+    if grep -q '^podman rmi postgres:' "$shim_log"; then
+        fail "podman update removed the postgres image"
+    fi
+    if grep -q -E '^docker (images|rmi) ' "$shim_log"; then
+        fail "podman update used docker to remove images"
+    fi
+}
+
+test_swarm_update_removes_unused_corex_images() {
+    local install_dir="$TMP_ROOT/install-swarm-prune" shim_dir="$TMP_ROOT/shim-swarm-prune" \
+        shim_log="$TMP_ROOT/shim-swarm-prune.log" run_log="$TMP_ROOT/swarm-prune.log"
+    local old_tag="cccccccccccc"
+
+    make_docker_shim "$shim_dir"
+    : >"$shim_log"
+    run_installer_with_shim "$shim_dir" "$shim_log" 1 \
+        install --path "$install_dir" --target swarm --skip-health-check \
+        >"$TMP_ROOT/swarm-prune-install.log" 2>&1 || {
+        cat "$TMP_ROOT/swarm-prune-install.log" >&2
+        fail "swarm image-prune fixture install failed"
+    }
+
+    : >"$shim_log"
+    DOCKER_SHIM_IMAGES="ghcr.io/ne4u/corex-plat-api $old_tag
+corex-plat-api $old_tag
+ghcr.io/ne4u/corex-plat-api $TEST_SHORT_SHA" \
+        run_installer_with_shim "$shim_dir" "$shim_log" 1 \
+        update --path "$install_dir" --target swarm --skip-health-check \
+        >"$run_log" 2>&1 || {
+        cat "$run_log" >&2
+        fail "swarm update with leftover images failed"
+    }
+    unset DOCKER_SHIM_IMAGES
+
+    grep -q "^docker rmi ghcr.io/ne4u/corex-plat-api:$old_tag$" "$shim_log" \
+        || fail "swarm update did not remove the previous prebuilt coreX image"
+    grep -q "^docker rmi corex-plat-api:$old_tag$" "$shim_log" \
+        || fail "swarm update did not remove the previous locally built coreX image"
+    if grep -q "^docker rmi ghcr.io/ne4u/corex-plat-api:$TEST_SHORT_SHA$" "$shim_log"; then
+        fail "swarm update removed the image tag it just deployed"
+    fi
+}
+
 test_skip_build_pins_previous_commit_tag() {
     local install_dir="$TMP_ROOT/install-skip-build" shim_dir="$TMP_ROOT/shim-skip-build"         shim_log="$TMP_ROOT/shim-skip-build.log" run_log="$TMP_ROOT/skip-build-update.log" rc
     local new_commit="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -1253,6 +1404,11 @@ printf 'podman %s\n' "$*" >>"$DOCKER_SHIM_LOG"
 case "$1" in
     version) printf '%s\n' "${HOST_SHIM_PODMAN:-5.4.2}" ;;
     manifest) [ "$DOCKER_SHIM_MANIFEST_OK" = 1 ] ;;
+    images)
+        if [ -n "${DOCKER_SHIM_IMAGES:-}" ]; then
+            printf '%s\n' "$DOCKER_SHIM_IMAGES"
+        fi
+        ;;
 esac
 SHIM
     cat >"$shim_dir/docker-compose" <<'SHIM'
@@ -1560,6 +1716,9 @@ test_missing_prebuilt_falls_back_to_build
 test_build_local_forces_build
 test_swarm_prebuilt_deploys_ghcr_refs
 test_skip_build_pins_previous_commit_tag
+test_update_removes_unused_corex_images
+test_podman_update_removes_unused_corex_images
+test_swarm_update_removes_unused_corex_images
 test_compose_uninstall_removes_installation
 test_uninstall_confirmation_prompt
 test_swarm_uninstall_removes_stack_and_volumes
