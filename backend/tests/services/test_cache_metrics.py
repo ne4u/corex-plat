@@ -55,20 +55,21 @@ def test_a_backend_gets_the_counters_of_its_zone(db, sample):
     rows = sample({zones[0]: _zone(hit=(5, 500), miss=(3, 300)), zones[1]: _zone(hit=(1, 10)), "other": _zone(hit=(9, 9))})
 
     assert [(row.backend_id, row.haproxy_stats, row.disk_cache_stats) for row in rows] == [
-        (backends[0].id, {"hits": 5, "misses": 3, "bytes_saved": 500}, {}),
-        (backends[1].id, {"hits": 1, "misses": 0, "bytes_saved": 10}, {}),
+        (backends[0].id, {"hits": 5, "misses": 3, "refreshes": 0, "bytes_saved": 500}, {}),
+        (backends[1].id, {"hits": 1, "misses": 0, "refreshes": 0, "bytes_saved": 10}, {}),
     ]
 
 
 def test_what_counts_as_a_hit(db, sample):
-    """Everything that came from the cache does. What no rule allows to be cached is neither hit nor miss."""
+    """What a visitor got from the cache does. Neither hit nor miss is what no rule allows to be cached, and
+    what Angie renews in the background after the visitor got the old copy (`stale`)."""
     _cached(db, "web", haproxy_enabled=True)
 
     [row] = sample({"0cx_cache_web": _zone(
         hit=(1, 10), stale=(2, 20), updating=(4, 40), revalidated=(8, 80),
         miss=(16, 1000), expired=(32, 1000), bypass=(64, 1000))})
 
-    assert row.haproxy_stats == {"hits": 15, "misses": 48, "bytes_saved": 150}
+    assert row.haproxy_stats == {"hits": 7, "misses": 16, "refreshes": 40, "bytes_saved": 70}
 
 
 @pytest.mark.parametrize("memory, disk, globally, column", [
@@ -85,7 +86,7 @@ def test_the_tier_a_zone_counts_for(db, sample, memory, disk, globally, column):
 
     rows = sample({"0cx_cache_web": _zone(hit=(1, 10))})
 
-    counters = {"hits": 1, "misses": 0, "bytes_saved": 10}
+    counters = {"hits": 1, "misses": 0, "refreshes": 0, "bytes_saved": 10}
     assert [(row.haproxy_stats, row.disk_cache_stats) for row in rows] == (
         [] if column is None else [(counters, {}) if column == "haproxy_stats" else ({}, counters)])
 

@@ -158,8 +158,8 @@ interface BandwidthSnapshot {
   disk_cache_hit: number
   disk_cache_miss: number
   disk_cache_objects: number
-  haproxy_hit_rate: number
-  disk_hit_rate: number
+  haproxy_hit_rate: number | null
+  disk_hit_rate: number | null
 }
 
 interface BandwidthMetricData {
@@ -175,8 +175,8 @@ interface BandwidthMetricData {
     total_haproxy_miss: number
     total_disk_hits: number
     total_disk_miss: number
-    haproxy_hit_rate: number
-    disk_hit_rate: number
+    haproxy_hit_rate: number | null
+    disk_hit_rate: number | null
   }
 }
 

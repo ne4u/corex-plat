@@ -115,11 +115,17 @@ def _zone_to_frontend_row(name: str, zone: dict[str, Any]) -> dict[str, Any]:
     return row
 
 
+def _peer_state(peer: dict[str, Any]) -> str:
+    """Angie says `unavailable` after too many errors. Here and in the UI it is `unavail`."""
+    state = str(peer.get("state", "unknown")).lower()
+    return "unavail" if state == "unavailable" else state
+
+
 def _peer_to_server_row(upstream: str, addr: str, peer: dict[str, Any]) -> dict[str, Any]:
     health = peer.get("health", {}) or {}
     data = peer.get("data", {}) or {}
     selected = peer.get("selected", {}) or {}
-    state = str(peer.get("state", "unknown")).upper()  # up/down/unavail/checking
+    state = str(peer.get("state", "unknown")).upper()  # UP/DOWN/UNAVAILABLE/…
     row: dict[str, Any] = {
         "pxname": upstream,
         "svname": peer.get("server") or addr,
@@ -164,7 +170,7 @@ def _upstream_to_backend_row(name: str, upstream: dict[str, Any]) -> dict[str, A
         fails += _to_int(h.get("fails"))
         if h.get("response_time") is not None:
             rtimes.append(_to_float(h.get("response_time")))
-        states.append(str(peer.get("state", "unknown")).lower())
+        states.append(_peer_state(peer))
 
     if states and all(s == "down" for s in states):
         status = "DOWN"
@@ -294,11 +300,15 @@ def get_stats() -> dict[str, Any]:
     }
 
 
-# How Angie answered a request in a location with a cache. Not here: `bypass`,
+# How Angie answered a visitor in a location with a cache. Not here: `bypass`,
 # for requests that no cache rule allows to be cached. They are not looked up,
 # so they say nothing about how well the cache works.
-_CACHE_SERVED = ("hit", "stale", "updating", "revalidated")
-_CACHE_FETCHED = ("miss", "expired")
+_CACHE_SERVED = ("hit", "stale", "updating")
+_CACHE_FETCHED = ("miss",)
+# Requests of Angie itself. A visitor gets the old copy (`stale`) at once, and
+# Angie renews it in the background (`proxy_cache_background_update`). As hits
+# or misses, that visitor would count twice.
+_CACHE_REFRESHED = ("expired", "revalidated")
 
 
 def _cache_total(zone: dict[str, Any], states: tuple[str, ...], counter: str) -> int:
@@ -309,7 +319,7 @@ def _cache_total(zone: dict[str, Any], states: tuple[str, ...], counter: str) ->
 def get_cache_zone_stats() -> dict[str, dict[str, int]]:
     """Counters of each cache zone since Angie started, by the zone's name.
 
-    `bytes_saved` is what came from the cache instead of the backend.
+    `bytes_saved` is what visitors got from the cache.
     """
     out: dict[str, dict[str, int]] = {}
     for name, zone in _fetch_status("http/caches").items():
@@ -318,6 +328,7 @@ def get_cache_zone_stats() -> dict[str, dict[str, int]]:
         out[name] = {
             "hits": _cache_total(zone, _CACHE_SERVED, "responses"),
             "misses": _cache_total(zone, _CACHE_FETCHED, "responses"),
+            "refreshes": _cache_total(zone, _CACHE_REFRESHED, "responses"),
             "bytes_saved": _cache_total(zone, _CACHE_SERVED, "bytes"),
         }
     return out
@@ -344,8 +355,6 @@ LIVE_SLAB_WARN_PCT = 80
 LIVE_SLAB_CRIT_PCT = 95
 LIVE_CACHE_WARN_PCT = 95
 LIVE_CONN_WARN_PCT = 80
-
-_CACHE_BUCKETS = ("hit", "miss", "bypass", "expired", "stale", "updating", "revalidated")
 
 # Last cumulative dropped-connection count seen, so a *rising* counter (rather
 # than a stale historic total) raises the alert. The baseline is shared through
@@ -379,7 +388,7 @@ def _live_peer(addr: str, peer: dict[str, Any]) -> dict[str, Any]:
     health = peer.get("health") or {}
     selected = peer.get("selected") or {}
     data = peer.get("data") or {}
-    state = str(peer.get("state", "unknown")).lower()
+    state = _peer_state(peer)
     max_conns = peer.get("max_conns")
     max_conns = _to_int(max_conns) if max_conns is not None else None
     current = _to_int(selected.get("current"))
@@ -493,9 +502,10 @@ def _live_caches(root: dict[str, Any], http: dict[str, Any]) -> list[dict[str, A
     for name, zone in sorted(zones.items()):
         if not isinstance(zone, dict):
             continue
-        hits = _to_int((zone.get("hit") or {}).get("responses"))
-        misses = _to_int((zone.get("miss") or {}).get("responses"))
-        total = sum(_to_int((zone.get(b) or {}).get("responses")) for b in _CACHE_BUCKETS)
+        # As on the Caching page.
+        hits = _cache_total(zone, _CACHE_SERVED, "responses")
+        misses = _cache_total(zone, _CACHE_FETCHED, "responses")
+        total = hits + misses
         size = _to_int(zone.get("size"))
         max_size = _to_int(zone.get("max_size") or zone.get("limit_size"))
         out.append({
@@ -507,7 +517,7 @@ def _live_caches(root: dict[str, Any], http: dict[str, Any]) -> list[dict[str, A
             "hits": hits,
             "misses": misses,
             "hit_ratio": round(hits * 100 / total, 1) if total else None,
-            "bytes_served": sum(_to_int((zone.get(b) or {}).get("bytes")) for b in _CACHE_BUCKETS),
+            "bytes_served": _cache_total(zone, _CACHE_SERVED, "bytes"),
         })
     return out
 

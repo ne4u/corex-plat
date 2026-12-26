@@ -95,21 +95,24 @@ interface MetricSnapshot {
   disk_cache_hit: number
   disk_cache_miss: number
   disk_cache_objects: number
-  haproxy_hit_rate: number
-  disk_hit_rate: number
+  /** null: no request that could have come from the cache */
+  haproxy_hit_rate: number | null
+  disk_hit_rate: number | null
 }
 
 interface MetricsResponse {
   snapshots: MetricSnapshot[]
   summary: {
-    haproxy_hit_rate: number
-    disk_hit_rate: number
+    haproxy_hit_rate: number | null
+    disk_hit_rate: number | null
     total_haproxy_hits: number
     total_haproxy_miss: number
     total_disk_hits: number
     total_disk_miss: number
   }
 }
+
+const percent = (rate: number | null) => (rate == null ? '—' : `${rate.toFixed(1)}%`)
 
 const RANGES = [
   { label: '1h', seconds: 3600 },
@@ -152,8 +155,8 @@ export default function Caching() {
     }
   }, [t])
 
-  const loadMetrics = useCallback(async () => {
-    setMetricsLoading(true)
+  const loadMetrics = useCallback(async (refresh = false) => {
+    if (!refresh) setMetricsLoading(true)
     try {
       const now = Date.now()
       const from = new Date(now - range * 1000).toISOString()
@@ -168,7 +171,11 @@ export default function Caching() {
   }, [range])
 
   useEffect(() => { loadData() }, [loadData])
-  useEffect(() => { loadMetrics() }, [loadMetrics])
+  useEffect(() => {
+    loadMetrics()
+    const id = setInterval(() => loadMetrics(true), 30000)
+    return () => clearInterval(id)
+  }, [loadMetrics])
 
   const handleClear = async (backendId: number, name: string) => {
     if (!confirm(t('pages:caching.confirmClear', { name }))) return
@@ -361,11 +368,11 @@ export default function Caching() {
             <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
               <div className="rounded-lg border border-border bg-card shadow-sm p-3">
                 <p className="text-xs text-muted-foreground">{t('pages:caching.memoryHitRate')}</p>
-                <p className="text-xl font-bold text-blue-400">{metricsData.summary.haproxy_hit_rate.toFixed(1)}%</p>
+                <p className="text-xl font-bold text-blue-400">{percent(metricsData.summary.haproxy_hit_rate)}</p>
               </div>
               <div className="rounded-lg border border-border bg-card shadow-sm p-3">
                 <p className="text-xs text-muted-foreground">{t('pages:caching.diskHitRate')}</p>
-                <p className="text-xl font-bold text-green-400">{metricsData.summary.disk_hit_rate.toFixed(1)}%</p>
+                <p className="text-xl font-bold text-green-400">{percent(metricsData.summary.disk_hit_rate)}</p>
               </div>
               <div className="rounded-lg border border-border bg-card shadow-sm p-3">
                 <p className="text-xs text-muted-foreground">{t('pages:caching.memoryHits')}</p>
@@ -387,8 +394,8 @@ export default function Caching() {
                   <YAxis stroke="rgb(var(--color-text-tertiary))" fontSize={11} domain={[0, 100]} unit="%" />
                   <Tooltip labelFormatter={(label) => formatTimeCompact(String(label))} formatter={(v) => `${Number(v).toFixed(1)}%`} contentStyle={chartTooltipContentStyle} labelStyle={chartTooltipLabelStyle} />
                   <Legend />
-                  <Line type="monotone" dataKey="haproxy_hit_rate" name="Memory Hit Rate" stroke="#3b82f6" dot={false} strokeWidth={2} />
-                  <Line type="monotone" dataKey="disk_hit_rate" name="Disk Hit Rate" stroke="#22c55e" dot={false} strokeWidth={2} />
+                  <Line type="monotone" dataKey="haproxy_hit_rate" name="Memory Hit Rate" stroke="#3b82f6" dot={false} strokeWidth={2} connectNulls />
+                  <Line type="monotone" dataKey="disk_hit_rate" name="Disk Hit Rate" stroke="#22c55e" dot={false} strokeWidth={2} connectNulls />
                 </LineChart>
               </ResponsiveContainer>
             </div>
