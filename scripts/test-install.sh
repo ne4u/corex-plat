@@ -1278,6 +1278,7 @@ esac
 shift 4
 printf 'corex-host [%s:%s] %s\n' "\$COREX_IMAGE_REGISTRY" "\$COREX_IMAGE_TAG" "\$*" >>"\$DOCKER_SHIM_LOG"
 [ "\$1" != exec ] || echo 'the dump'
+[ "\$1" != status ] || printf '  %-15s %s\n' api running postgres "\${HOST_SHIM_POSTGRES:-running}"
 [ "\$1" != "\${HOST_SHIM_FAIL:-}" ]
 SHIM
     for program in id chown ls podman docker-compose systemctl python3; do
@@ -1387,15 +1388,43 @@ test_bare_lifecycle() {
         fail "bare install used a container engine"
     fi
 
+    if grep -q 'Firewall:' "$run_log"; then
+        fail "bare install gave a firewall hint without a firewall"
+    fi
+
     : >"$shim_log"
+    printf '#!/bin/sh\nexit 0\n' >"$shim_dir/firewall-cmd"
+    chmod +x "$shim_dir/firewall-cmd"
     run_host_installer "$shim_dir" "$shim_log" 1 update --path "$install_dir" --skip-health-check \
         >"$run_log" 2>&1 || {
         cat "$run_log" >&2
         fail "update of a bare installation failed"
     }
+    grep -q -- '--add-port={80,443,3443}/tcp' "$run_log" || fail "no hint about firewalld"
+    grep -q 'leaves 3000, 3001, 8000 (API) and 8089 (MCP gateway) closed' "$run_log" \
+        || fail "the firewall hint does not name the ports it leaves closed"
     assert_log_order "$shim_log" "$host check$" 'exec postgres -- sh -c pg_dump' "$host pull " "$host up$"
     [ "$(gzip -dc "$(find "$install_dir" -name postgres.sql.gz)")" = 'the dump' ] \
         || fail "bare update did not back up the database"
+
+    # A stopped database cannot be dumped, and must not block the update. A dump
+    # that fails must.
+    : >"$shim_log"
+    rm -rf "$install_dir/backups"
+    HOST_SHIM_POSTGRES=STOPPED HOST_SHIM_FAIL=status run_host_installer "$shim_dir" "$shim_log" 1 \
+        update --path "$install_dir" --skip-health-check >"$run_log" 2>&1 || {
+        cat "$run_log" >&2
+        fail "bare update failed because PostgreSQL is stopped"
+    }
+    grep -q 'Warning: the postgres service is not running; skipping database dump' "$run_log" \
+        || fail "bare update did not warn about the missing database dump"
+    if grep -q ' exec postgres ' "$shim_log" || [ -n "$(find "$install_dir/backups" -name postgres.sql.gz)" ]; then
+        fail "bare update tried to dump a stopped database"
+    fi
+    if HOST_SHIM_FAIL="exec" run_host_installer "$shim_dir" "$shim_log" 1 \
+        update --path "$install_dir" --skip-health-check >"$run_log" 2>&1; then
+        fail "bare update went on after a failed database dump"
+    fi
 
     # What fails before the switch leaves the running release alone.
     release=$(cd "$install_dir/current" && pwd -P)

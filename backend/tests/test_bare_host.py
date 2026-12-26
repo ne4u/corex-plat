@@ -150,6 +150,25 @@ class TestSameAsCompose:
         assert "api:8000" not in config
 
 
+def test_status_of_a_stopped_service(corex_host, monkeypatch, capsys, tmp_path):
+    """install.sh reads this, to skip the dump of a database that does not run."""
+    (tmp_path / ".env").write_text("")
+    monkeypatch.setattr(corex_host, "read_state", lambda name: {"since": 0})
+    monkeypatch.setattr(corex_host, "running_pid", lambda name: None if name == "postgres" else 42)
+    assert corex_host.show_status(corex_host.Host(str(tmp_path))) == 1
+    states = {line.split()[0]: line.split()[1] for line in capsys.readouterr().out.splitlines()}
+    assert states.pop("postgres") == "STOPPED"
+    assert set(states.values()) == {"running"}
+
+
+def test_podman_override_covers_every_service_with_host_files(compose):
+    # With SELinux, Podman keeps the others from what they mount.
+    override = yaml.safe_load((REPO_ROOT / "docker-compose.podman.yml").read_text())["services"]
+    assert set(override) <= set(compose)
+    unlabelled = {name for name, service in override.items() if "label=disable" in service["security_opt"]}
+    assert {name for name, service in compose.items() if service.get("volumes")} == unlabelled
+
+
 class TestAddresses:
     """Everything that Compose keeps on its own network stays on this host."""
 

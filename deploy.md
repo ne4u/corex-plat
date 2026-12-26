@@ -268,7 +268,9 @@ Know before you install:
   published them.
 - The ports of all services must be free on the host. The installer checks this
   before it changes anything. Reachable from the network, as with Compose, are 80,
-  443, 3000, 3001, 3443, 8000 and 8089. PostgreSQL, Valkey and the other internal
+  443, 3000, 3001, 3443, 8000 and 8089. A firewall on the host still blocks them:
+  with firewalld or ufw, the installer prints the commands for 80, 443 and 3443.
+  Open the others only to networks you trust. PostgreSQL, Valkey and the other internal
   services listen on loopback only.
 - Your listeners cannot use the ports of coreX. The UI refuses them.
 - The services are less isolated than containers. See

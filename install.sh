@@ -1041,7 +1041,7 @@ current_project_dir() {
 }
 
 perform_backup() {
-    local backup_dir project_dir cid postgres_cid dump_file
+    local backup_dir project_dir cid postgres_cid postgres_state dump_file
     [ "$COMMAND" = "update" ] || return 0
     [ "$SKIP_BACKUP" -eq 0 ] || {
         warn "skipping pre-update backup because --skip-backup was supplied"
@@ -1088,14 +1088,21 @@ perform_backup() {
             warn "no local postgres Swarm task found; skipping database dump"
         fi
     elif [ -f "$INSTALL_DIR/current/bare-host/corex-host.py" ]; then
-        require_cmd gzip
-        dump_file="$backup_dir/postgres.sql.gz"
-        log_busy "Creating PostgreSQL backup at $dump_file..."
-        (umask 077 && : >"$dump_file") || die "unable to create $dump_file"
-        # shellcheck disable=SC2016
-        if ! bare_host "$INSTALL_DIR/current" exec postgres -- \
-            sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' | gzip >"$dump_file"; then
-            die "PostgreSQL backup failed; rerun with --skip-backup to update anyway"
+        # The status is an error as soon as any service is stopped.
+        postgres_state=$(bare_host "$INSTALL_DIR/current" status 2>/dev/null \
+            | awk '$1 == "postgres" { print $2 }') || true
+        if [ "$postgres_state" != STOPPED ]; then
+            require_cmd gzip
+            dump_file="$backup_dir/postgres.sql.gz"
+            log_busy "Creating PostgreSQL backup at $dump_file..."
+            (umask 077 && : >"$dump_file") || die "unable to create $dump_file"
+            # shellcheck disable=SC2016
+            if ! bare_host "$INSTALL_DIR/current" exec postgres -- \
+                sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' | gzip >"$dump_file"; then
+                die "PostgreSQL backup failed; rerun with --skip-backup to update anyway"
+            fi
+        else
+            warn "the postgres service is not running; skipping database dump"
         fi
     else
         warn "no earlier bare-host release found; skipping database dump"
@@ -1232,7 +1239,11 @@ bare_firewall_hint() {
         log "  Firewall:     ufw is on. To let other machines in:"
         log "                ufw allow 80,443,3443/tcp"
         log "                ufw allow 443/udp"
+    else
+        return 0
     fi
+    log "                This leaves 3000, 3001, 8000 (API) and 8089 (MCP gateway) closed."
+    log "                Open those you need, and only to networks you trust."
 }
 
 # Check whether CI published prebuilt images for the target commit. Public
