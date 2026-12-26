@@ -127,6 +127,37 @@ def test_system_health_mcp_counts(client, db):
     assert servers["unhealthy"] == 1
 
 
+@pytest.mark.parametrize("stored, live, shown", [
+    ("unhealthy", "healthy", "healthy"),
+    ("healthy", "unhealthy", "unhealthy"),
+    ("healthy", None, "healthy"),  # the gateway wrote nothing: the stored value counts
+])
+def test_the_live_health_of_a_server_wins(client, db, monkeypatch, stored, live, shown):
+    """What the gateway's health checker wrote to Valkey, not the older value in the database."""
+    import json
+
+    from app.api.v1 import mcp as mcp_api
+    from app.models.mcp import McpServer, Team
+
+    team = Team(name="t1", slug="t1")
+    db.add(team)
+    db.commit()
+    server = McpServer(team_id=team.id, name="s1", namespace="s1", url="http://x", health_status=stored, enabled=True)
+    db.add(server)
+    db.commit()
+    written = {"server_id": server.id, "status": live, "error": None, "checked_at": 1798255513.1}
+
+    class Valkey:
+        def get(self, key):
+            return json.dumps(written) if live and key == f"mcp:gw:health:{server.id}" else None
+
+    monkeypatch.setattr(mcp_api, "get_valkey_client", Valkey)
+    servers = client.get("/api/v1/system/health").json()["mcp"]["servers"]
+    assert servers == {"total": 1, "healthy": 0, "unhealthy": 0, "unknown": 0} | {shown: 1}
+    health = client.get(f"/api/v1/mcp/servers/{server.id}/health").json()
+    assert health["status"] == (live or "unknown")
+
+
 def test_system_health_includes_valkey_and_vector(client):
     resp = client.get("/api/v1/system/health")
     assert resp.status_code == 200
