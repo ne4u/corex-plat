@@ -314,16 +314,23 @@ def test_store_beacon_resources_upserts(db):
 
 def test_build_beacon_rule(db):
     """build_beacon_rule produces a valid resp_transform inject rule."""
-    from app.services.page_protect import build_beacon_rule
+    from app.services.page_protect import (
+        build_beacon_rule,
+        get_beacon_settings,
+        update_page_protect_settings,
+    )
 
-    pp_settings = {
-        "beacon_content_types": "text/html",
-        "beacon_path_patterns": "/app,/dashboard",
-    }
-    rule = build_beacon_rule(pp_settings, "/_cx-assets.js")
+    update_page_protect_settings(
+        db,
+        {
+            "beacon_content_types": "text/html, application/xhtml+xml",
+            "beacon_path_patterns": "/app,/dashboard",
+        },
+    )
+    rule = build_beacon_rule(get_beacon_settings(db), "/_cx-assets.js")
     assert rule["transform_type"] == "inject"
     assert rule["inject_position"] == "before"
-    assert rule["content_types"] == ["text/html"]
+    assert rule["content_types"] == ["text/html", "application/xhtml+xml"]
     assert rule["path_patterns"] == ["/app", "/dashboard"]
     assert '<script src="/_cx-assets.js?v=' in rule["inject_string"]
     assert rule["inject_string"].endswith('"></script>')

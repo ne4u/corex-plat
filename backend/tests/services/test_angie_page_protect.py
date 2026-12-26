@@ -7,6 +7,7 @@ Protect POST endpoints must reach the agent through a proxied location
 
 import re
 
+import pytest
 from app.core.config import get_settings
 from app.services import angie
 from app.services.page_protect import update_page_protect_settings
@@ -90,3 +91,43 @@ def test_no_sink_when_page_protect_disabled(db):
     _listener(db)
     cfg = angie.generate_config(db)
     assert "cx-pp-sink" not in cfg
+
+
+def _held(cfg: str) -> bool:
+    return "xngin_response  on;" in cfg
+
+
+@pytest.mark.parametrize("only", ["beacon_injection_enabled", "beacon_trust_enabled"])
+def test_beacon_alone_holds_responses(db, only):
+    """The agent puts the script tag into the held page, so either beacon
+    needs the response hook without a CSP policy or a transform."""
+    _listener(db)
+    set_setting(db, "resp_transform_enabled", "true")
+    _enable(db, **{"beacon_injection_enabled": False, "beacon_trust_enabled": False, only: True})
+    assert _held(angie.generate_config(db))
+
+
+def test_no_beacon_holds_no_responses(db):
+    _listener(db)
+    set_setting(db, "resp_transform_enabled", "true")
+    _enable(db, beacon_injection_enabled=False, beacon_trust_enabled=False)
+    assert not _held(angie.generate_config(db))
+
+
+@pytest.mark.parametrize("off", ["resp_transform_enabled", "page_protect_monitoring_enabled"])
+def test_beacon_needs_transforms_and_page_protect(db, off):
+    _listener(db)
+    set_setting(db, "resp_transform_enabled", "true")
+    _enable(db)
+    set_setting(db, off, "false")
+    assert not _held(angie.generate_config(db))
+
+
+def test_beacon_holds_only_its_backends(db):
+    listener = _listener(db)
+    other = make_backend(db, name="be-other")
+    set_setting(db, "resp_transform_enabled", "true")
+    _enable(db, beacon_backend_ids=[other.id])
+    assert not _held(angie.generate_config(db))
+    _enable(db, beacon_backend_ids=[listener.default_backend_id])
+    assert _held(angie.generate_config(db))

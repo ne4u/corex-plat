@@ -1896,7 +1896,7 @@ class _GenCtx:
         from app.models.proxy import BackendRule
         from app.models.routing import RateLimit, ResponseTransform
         from app.models.security import SecurityRule
-        from app.services.page_protect import is_page_protect_enabled
+        from app.services.page_protect import get_beacon_settings, is_page_protect_enabled
         from app.services.resp_transform import _matches_backend
         from app.services.security_rules import expression_ast_checks_user, expression_ast_is_response
         from app.services.waf_directives import has_waf_for_listener
@@ -2018,6 +2018,15 @@ class _GenCtx:
             )
         except Exception:
             pass
+
+        # The beacon script tag is an inject rule of the agent's transform
+        # pipeline, not a ResponseTransform row: it needs the held response
+        # too. Without Page Protect there is no location to serve the script.
+        if resp_tx_on and pp_enabled:
+            beacon = get_beacon_settings(db)
+            if beacon["enabled"] or beacon["trust_enabled"]:
+                scope = set(beacon.get("backend_ids") or [])
+                resp_tx_backends |= {bid for bid in self.backends if not scope or bid in scope}
 
         for listener in db.query(Listener).filter(Listener.enabled.is_(True)).all():
             if (listener.mode or "http") != "http":
