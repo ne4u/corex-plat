@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Globe, Pencil, Plus, Trash2 } from 'lucide-react'
 import { certificates, dns, getErrorDetail } from '../services/api'
@@ -16,7 +16,8 @@ export default function DnsPage() {
   const [selectedId, setSelectedId] = useState<number | null>(null)
   const [zones, setZones] = useState<{ name: string }[]>([])
   const [zone, setZone] = useState('')
-  const [manualZone, setManualZone] = useState('')
+  const [domainDraft, setDomainDraft] = useState('')
+  const zoneRef = useRef('')
   const [records, setRecords] = useState<any[]>([])
   const [accountOpen, setAccountOpen] = useState(false)
   const [editingAccount, setEditingAccount] = useState<any>(null)
@@ -47,23 +48,57 @@ export default function DnsPage() {
   useEffect(() => {
     if (!selectedId) {
       setZones([])
+      zoneRef.current = ''
+      setZone('')
       setRecords([])
+      setDomainDraft('')
+      return
+    }
+    let cancelled = false
+    setError('')
+    setDomainDraft('')
+    zoneRef.current = ''
+    setZone('')
+    setZones([])
+    setRecords([])
+    dns.listZones(selectedId)
+      .then((res) => {
+        if (cancelled) return
+        const listed = res.data || []
+        setZones((prev) => {
+          const listedNames = new Set(listed.map((item: { name: string }) => item.name))
+          return [...listed, ...prev.filter((item) => !listedNames.has(item.name))]
+        })
+        setZone((current) => {
+          const next = current || listed[0]?.name || ''
+          zoneRef.current = next
+          return next
+        })
+      })
+      .catch((err) => {
+        if (cancelled || zoneRef.current) return
+        setError(getErrorDetail(err, t('pages:dns.errors.failedToLoadZones')))
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [selectedId, t])
+
+  const activeZone = zone
+
+  const addDomain = (e: React.FormEvent) => {
+    e.preventDefault()
+    const name = domainDraft.trim().replace(/\.$/, '').toLowerCase()
+    if (!/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/.test(name)) {
+      setError(t('pages:dns.errors.domainInvalid'))
       return
     }
     setError('')
-    dns.listZones(selectedId)
-      .then((res) => {
-        setZones(res.data || [])
-        const first = res.data?.[0]?.name || ''
-        setZone(first)
-      })
-      .catch((err) => {
-        setZones([])
-        setError(getErrorDetail(err, t('pages:dns.errors.failedToLoadZones')))
-      })
-  }, [selectedId, t])
-
-  const activeZone = zone || manualZone
+    setZones((prev) => (prev.some((item) => item.name === name) ? prev : [...prev, { name }]))
+    zoneRef.current = name
+    setZone(name)
+    setDomainDraft('')
+  }
 
   useEffect(() => {
     if (!selectedId || !activeZone) {
@@ -71,7 +106,10 @@ export default function DnsPage() {
       return
     }
     dns.listRecords(selectedId, activeZone)
-      .then((res) => setRecords(res.data || []))
+      .then((res) => {
+        setRecords(res.data || [])
+        setError('')
+      })
       .catch((err) => setError(getErrorDetail(err, t('pages:dns.errors.failedToLoadRecords'))))
   }, [selectedId, activeZone, t])
 
@@ -187,11 +225,14 @@ export default function DnsPage() {
                 <div className="flex-1">
                   <label className="label">{t('pages:dns.zone')}</label>
                   {zoneOptions.length > 0 ? (
-                    <select className="input" value={zone} onChange={(e) => setZone(e.target.value)}>
+                    <select className="input" value={zone} onChange={(e) => {
+                      zoneRef.current = e.target.value
+                      setZone(e.target.value)
+                    }}>
                       {zoneOptions.map((name) => <option key={name} value={name}>{name}</option>)}
                     </select>
                   ) : (
-                    <input className="input" value={manualZone} onChange={(e) => setManualZone(e.target.value)} placeholder="example.com" />
+                    <p className="text-sm text-muted-foreground">{t('pages:dns.noZones')}</p>
                   )}
                 </div>
                 <button className="btn btn-primary" disabled={!selected.record_management || !activeZone} onClick={() => {
@@ -202,6 +243,23 @@ export default function DnsPage() {
                   <Plus size={16} /> {t('pages:dns.addRecord')}
                 </button>
               </div>
+              <form className="flex gap-2 items-end" onSubmit={addDomain}>
+                <div className="flex-1">
+                  <label className="label" htmlFor="dns-add-domain">{t('pages:dns.addDomain')}</label>
+                  <input
+                    id="dns-add-domain"
+                    className="input"
+                    value={domainDraft}
+                    onChange={(e) => setDomainDraft(e.target.value)}
+                    placeholder="example.com"
+                    disabled={!selected.record_management}
+                  />
+                </div>
+                <button className="btn btn-secondary" type="submit" disabled={!selected.record_management || !domainDraft.trim()}>
+                  <Plus size={16} /> {t('pages:dns.addDomain')}
+                </button>
+              </form>
+              <p className="text-xs text-muted-foreground">{t('pages:dns.addDomainHelp')}</p>
               <table className="w-full text-sm">
                 <thead>
                   <tr className="text-left text-muted-foreground">

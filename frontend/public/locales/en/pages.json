@@ -5880,6 +5880,9 @@
     "noAccounts": "No DNS accounts yet.",
     "testAccount": "Test connection",
     "zone": "Zone",
+    "noZones": "No domains were returned for this account. Add a domain to manage its records.",
+    "addDomain": "Add domain",
+    "addDomainHelp": "Opens a domain that already exists at this provider. Creating a new hosted zone is done at the provider.",
     "addRecord": "Add record",
     "editRecord": "Edit record",
     "saveRecord": "Save record",
@@ -5897,6 +5900,7 @@
     "errors": {
       "failedToLoad": "Failed to load DNS accounts.",
       "failedToLoadZones": "Failed to load zones.",
+      "domainInvalid": "Enter a domain name such as example.com.",
       "failedToLoadRecords": "Failed to load records.",
       "failedToSaveAccount": "Failed to save the DNS account.",
       "failedToSaveRecord": "Failed to save the DNS record.",
