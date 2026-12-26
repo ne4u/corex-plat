@@ -1528,41 +1528,46 @@ function SettingsTab({ reloadStats }: { reloadStats: () => void }) {
               {t('pageProtect.settings.beaconRequiresRespTransform')}
             </div>
           )}
-          <div className={`flex items-center gap-2 mb-3 ${!respTransformEnabled ? 'opacity-50 pointer-events-none' : ''}`}>
-            <input type="checkbox" id="pp-beacon" className="rounded border-subtle bg-muted text-primary" checked={settings.beacon_injection_enabled} onChange={e => setSettings({ ...settings, beacon_injection_enabled: e.target.checked })} disabled={!respTransformEnabled} />
+          {respTransformEnabled && !settings.monitoring_enabled && (
+            <div className="mb-3 p-3 rounded bg-amber-500/10 border border-amber-500/30 text-amber-400 text-xs">
+              {t('pageProtect.settings.beaconRequiresMonitoring')}
+            </div>
+          )}
+          <div className={`flex items-center gap-2 mb-3 ${(!respTransformEnabled || !settings.monitoring_enabled) ? 'opacity-50 pointer-events-none' : ''}`}>
+            <input type="checkbox" id="pp-beacon" className="rounded border-subtle bg-muted text-primary" checked={settings.beacon_injection_enabled} onChange={e => setSettings({ ...settings, beacon_injection_enabled: e.target.checked })} disabled={!respTransformEnabled || !settings.monitoring_enabled} />
             <label htmlFor="pp-beacon" className="text-sm">
               <span className="font-medium">{t('pageProtect.settings.inventoryBeacon')}</span>
               <p className="text-xs text-muted-foreground">{t('pageProtect.settings.inventoryBeaconHelp')}</p>
             </label>
           </div>
-          <div className={`flex items-center gap-2 mb-3 ${!respTransformEnabled ? 'opacity-50 pointer-events-none' : ''}`}>
-            <input type="checkbox" id="pp-beacon-trust" className="rounded border-subtle bg-muted text-primary" checked={settings.beacon_trust_enabled} onChange={e => setSettings({ ...settings, beacon_trust_enabled: e.target.checked })} disabled={!respTransformEnabled} />
+          <div className={`flex items-center gap-2 mb-3 ${(!respTransformEnabled || !settings.monitoring_enabled) ? 'opacity-50 pointer-events-none' : ''}`}>
+            <input type="checkbox" id="pp-beacon-trust" className="rounded border-subtle bg-muted text-primary" checked={settings.beacon_trust_enabled} onChange={e => setSettings({ ...settings, beacon_trust_enabled: e.target.checked })} disabled={!respTransformEnabled || !settings.monitoring_enabled} />
             <label htmlFor="pp-beacon-trust" className="text-sm">
               <span className="font-medium">{t('pageProtect.settings.beaconTrust')}</span>
               <p className="text-xs text-muted-foreground">{t('pageProtect.settings.beaconTrustHelp')}</p>
             </label>
           </div>
-          <div className={`grid grid-cols-2 gap-4 ${!respTransformEnabled ? 'opacity-50 pointer-events-none' : ''}`}>
+          <div className={`grid grid-cols-2 gap-4 ${(!respTransformEnabled || !settings.monitoring_enabled) ? 'opacity-50 pointer-events-none' : ''}`}>
             <div>
               <label className="label">{t('pageProtect.settings.beaconEndpointPath')}</label>
-              <input className="input" value={settings.beacon_path} onChange={e => setSettings({ ...settings, beacon_path: e.target.value })} disabled={!respTransformEnabled} />
+              <input className="input" value={settings.beacon_path} onChange={e => setSettings({ ...settings, beacon_path: e.target.value })} disabled={!respTransformEnabled || !settings.monitoring_enabled} />
               <p className="text-xs text-muted-foreground mt-1">{t('pageProtect.settings.beaconEndpointPathHelp')}</p>
             </div>
             <div>
               <label className="label">{t('pageProtect.settings.beaconScriptPath')}</label>
-              <input className="input" value={settings.beacon_script_path} onChange={e => setSettings({ ...settings, beacon_script_path: e.target.value })} disabled={!respTransformEnabled} />
+              <input className="input" value={settings.beacon_script_path} onChange={e => setSettings({ ...settings, beacon_script_path: e.target.value })} disabled={!respTransformEnabled || !settings.monitoring_enabled} />
               <p className="text-xs text-muted-foreground mt-1">{t('pageProtect.settings.beaconScriptPathHelp')}</p>
             </div>
           </div>
-          <div className={`grid grid-cols-2 gap-4 mt-3 ${!respTransformEnabled ? 'opacity-50 pointer-events-none' : ''}`}>
+          <div className={`grid grid-cols-2 gap-4 mt-3 ${(!respTransformEnabled || !settings.monitoring_enabled) ? 'opacity-50 pointer-events-none' : ''}`}>
             <div>
               <label className="label">{t('pageProtect.settings.beaconContentTypes')}</label>
-              <input className="input" value={settings.beacon_content_types} onChange={e => setSettings({ ...settings, beacon_content_types: e.target.value })} disabled={!respTransformEnabled} />
+              <input className="input" value={settings.beacon_content_types} onChange={e => setSettings({ ...settings, beacon_content_types: e.target.value })} disabled={!respTransformEnabled || !settings.monitoring_enabled} />
               <p className="text-xs text-muted-foreground mt-1">{t('pageProtect.settings.beaconContentTypesHelp')}</p>
             </div>
             <div>
               <label className="label">{t('pageProtect.settings.beaconPathPatterns')}</label>
-              <input className="input" value={settings.beacon_path_patterns} onChange={e => setSettings({ ...settings, beacon_path_patterns: e.target.value })} disabled={!respTransformEnabled} />
+              <input className="input" value={settings.beacon_path_patterns} onChange={e => setSettings({ ...settings, beacon_path_patterns: e.target.value })} disabled={!respTransformEnabled || !settings.monitoring_enabled} />
               <p className="text-xs text-muted-foreground mt-1">{t('pageProtect.settings.beaconPathPatternsHelp')}</p>
             </div>
           </div>
@@ -1628,7 +1633,7 @@ function SettingsTab({ reloadStats }: { reloadStats: () => void }) {
         </div>
         <div className="border-t border-border pt-4">
           {(() => {
-            const clientHashAvailable = respTransformEnabled && settings.beacon_injection_enabled && settings.beacon_trust_enabled
+            const clientHashAvailable = respTransformEnabled && settings.monitoring_enabled && settings.beacon_injection_enabled && settings.beacon_trust_enabled
             const off = !clientHashAvailable ? 'opacity-50 pointer-events-none' : ''
             const inputsOff = !clientHashAvailable || !settings.client_hash_enabled
             return (

@@ -3453,6 +3453,7 @@
       "sampleComplete": "CSP report sample complete. {{count}} new reports stored.",
       "beaconSectionTitle": "Inventory Beacon & Beacon Trust",
       "beaconRequiresRespTransform": "Response Transformations must be enabled in Global Options to use the Inventory Beacon and Beacon Trust.",
+      "beaconRequiresMonitoring": "Page Protect monitoring must be enabled to use the Inventory Beacon and Beacon Trust. Angie serves the beacon script only while monitoring is on.",
       "inventoryBeacon": "Inventory Beacon",
       "inventoryBeaconHelp": "Injects a JS beacon into HTML responses that collects all loaded resources via the Resource Timing API. Provides a complete asset inventory regardless of CSP mode.",
       "beaconTrust": "Beacon Trust",

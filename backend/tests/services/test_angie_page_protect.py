@@ -131,3 +131,15 @@ def test_beacon_holds_only_its_backends(db):
     assert not _held(angie.generate_config(db))
     _enable(db, beacon_backend_ids=[listener.default_backend_id])
     assert _held(angie.generate_config(db))
+
+
+def test_no_beacon_script_when_monitoring_off(db):
+    """Beacon flags alone must not emit /_cx-assets.js; injection is gated the same way."""
+    _listener(db)
+    update_page_protect_settings(
+        db, {"beacon_injection_enabled": True, "beacon_trust_enabled": True}
+    )
+    db.commit()
+    cfg = angie.generate_config(db)
+    assert "location = /_cx-assets.js" not in cfg
+    assert "location = /_cx-assets" not in cfg

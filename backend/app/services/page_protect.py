@@ -651,11 +651,17 @@ def store_beacon_resources(
 
 
 def get_beacon_settings(db: Session) -> dict[str, Any]:
-    """Return beacon-specific settings from the Page Protect config."""
+    """Return beacon-specific settings from the Page Protect config.
+
+    Injection and trust are active only while monitoring is on. Angie
+    serves ``/_cx-assets.js`` only then; injecting the tag without that
+    location sends the browser to the origin, which commonly answers 403.
+    """
     pp = get_page_protect_settings(db)
+    monitoring = is_page_protect_enabled(db)
     return {
-        "enabled": pp.get("beacon_injection_enabled", False),
-        "trust_enabled": pp.get("beacon_trust_enabled", False),
+        "enabled": monitoring and pp.get("beacon_injection_enabled", False),
+        "trust_enabled": monitoring and pp.get("beacon_trust_enabled", False),
         "beacon_path": pp.get("beacon_path", "/_cx-assets"),
         "beacon_script_path": pp.get("beacon_script_path", "/_cx-assets.js"),
         "content_types": pp.get("beacon_content_types", "text/html"),
