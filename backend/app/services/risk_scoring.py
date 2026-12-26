@@ -19,12 +19,13 @@ This module provides:
 - Expression validation (reuses ``security_rules.parse_expression`` / ``translate``).
 - Category derivation from expression AST fields.
 - Score budget enforcement (sum of enabled positive points ≤ 99).
-- Baseline ruleset seeding (32 rules + 4 seed security lists).
+- Baseline seeding (Default ruleset, its rules, and seed security lists).
 - Data file writer (``write_risk_rules_data_file``).
 """
 
 import logging
 import re
+from dataclasses import dataclass, field
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -511,7 +512,7 @@ def risk_rule_references_fields(rule: Any, fields: set[str]) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# Baseline ruleset seeding (4 rulesets: default, human, api, mobile)
+# Baseline seeding (Default ruleset, its rules, and seed security lists)
 # ---------------------------------------------------------------------------
 
 # Baseline rulesets: (name, slug, description)
@@ -698,6 +699,9 @@ def retune_untouched_risk_defaults(db: Session) -> int:
     """Rewrite or disable risk defaults that still match the previous seed.
 
     Operator-edited rules (changed expression or points) are left alone.
+    Only the k1f2p3r4s5t6 migration may call this: after it has run, a row that
+    matches an old default can be an operator's choice, such as turning
+    "High-risk country" on.
     Returns the number of rules changed.
     """
     from ..models.models import AsnList, AsnListEntry, GeoList, GeoListEntry, RiskRule
@@ -743,15 +747,30 @@ def retune_untouched_risk_defaults(db: Session) -> int:
     return changed
 
 
-def seed_baseline_rules(db: Session) -> tuple[int, int, int, int, int]:
-    """Create the 4 baseline rulesets + rules + 4 seed security lists.
+@dataclass
+class BaselineSeedResult:
+    """What one baseline load did. ``skipped_*`` count items that already
+    existed; ``disabled_rules`` names the newly created rules that start off,
+    so the two never overlap."""
+
+    created_rules: int = 0
+    created_lists: int = 0
+    created_rulesets: int = 0
+    skipped_rules: int = 0
+    skipped_lists: int = 0
+    skipped_rulesets: int = 0
+    disabled_rules: list[str] = field(default_factory=list)
+
+    @property
+    def skipped(self) -> int:
+        return self.skipped_rules + self.skipped_lists + self.skipped_rulesets
+
+
+def seed_baseline_rules(db: Session) -> BaselineSeedResult:
+    """Create the Default ruleset, its baseline rules and the seed security lists.
 
     Idempotent: checks ruleset slugs, rule names, and list names before
-    creating; skips existing. Also retunes untouched previous defaults so
-    Load Baseline upgrades a live deployment without clobbering edits.
-
-    Returns (created_rules, created_lists, created_rulesets, skipped,
-    disabled), where disabled counts newly created rules that start disabled.
+    creating; whatever already exists is left exactly as it is.
     """
     from ..models.models import (
         AsnList,
@@ -766,13 +785,7 @@ def seed_baseline_rules(db: Session) -> tuple[int, int, int, int, int]:
         RiskRuleset,
     )
 
-    created_rules = 0
-    created_lists = 0
-    created_rulesets = 0
-    skipped = 0
-
-    retune_untouched_risk_defaults(db)
-    db.flush()
+    result = BaselineSeedResult()
 
     # --- Seed rulesets ---
     slug_to_id: dict[str, int] = {}
@@ -780,7 +793,7 @@ def seed_baseline_rules(db: Session) -> tuple[int, int, int, int, int]:
         existing = db.query(RiskRuleset).filter(RiskRuleset.slug == slug).first()
         if existing:
             slug_to_id[slug] = existing.id
-            skipped += 1
+            result.skipped_rulesets += 1
             continue
         # Determine priority
         max_priority = db.query(RiskRuleset).order_by(RiskRuleset.priority.desc()).first()
@@ -795,7 +808,7 @@ def seed_baseline_rules(db: Session) -> tuple[int, int, int, int, int]:
         db.add(ruleset)
         db.flush()
         slug_to_id[slug] = ruleset.id
-        created_rulesets += 1
+        result.created_rulesets += 1
 
     db.flush()
 
@@ -804,47 +817,47 @@ def seed_baseline_rules(db: Session) -> tuple[int, int, int, int, int]:
         if list_type == "geo":
             existing = db.query(GeoList).filter(GeoList.name == name).first()
             if existing:
-                skipped += 1
+                result.skipped_lists += 1
                 continue
             lst = GeoList(name=name, description=description)
             db.add(lst)
             db.flush()
             for value in entries:
                 db.add(GeoListEntry(list_id=lst.id, value=value))
-            created_lists += 1
+            result.created_lists += 1
         elif list_type == "asn":
             existing = db.query(AsnList).filter(AsnList.name == name).first()
             if existing:
-                skipped += 1
+                result.skipped_lists += 1
                 continue
             lst = AsnList(name=name, description=description)
             db.add(lst)
             db.flush()
             for value in entries:
                 db.add(AsnListEntry(list_id=lst.id, value=value))
-            created_lists += 1
+            result.created_lists += 1
         elif list_type == "ja4":
             existing = db.query(Ja4List).filter(Ja4List.name == name).first()
             if existing:
-                skipped += 1
+                result.skipped_lists += 1
                 continue
             lst = Ja4List(name=name, description=description)
             db.add(lst)
             db.flush()
             for value in entries:
                 db.add(Ja4ListEntry(list_id=lst.id, value=value))
-            created_lists += 1
+            result.created_lists += 1
         elif list_type == "network":
             existing = db.query(NetworkList).filter(NetworkList.name == name).first()
             if existing:
-                skipped += 1
+                result.skipped_lists += 1
                 continue
             lst = NetworkList(name=name, description=description)
             db.add(lst)
             db.flush()
             for value in entries:
                 db.add(NetworkListEntry(list_id=lst.id, value=value))
-            created_lists += 1
+            result.created_lists += 1
 
     db.flush()
 
@@ -860,13 +873,13 @@ def seed_baseline_rules(db: Session) -> tuple[int, int, int, int, int]:
 
     for ruleset_slug, name, expression, points, category, log in _BASELINE_RULES_BY_RULESET:
         if name in existing_names:
-            skipped += 1
+            result.skipped_rules += 1
             continue
 
         rs_id = slug_to_id.get(ruleset_slug)
         if rs_id is None:
             # Ruleset doesn't exist (shouldn't happen, but defensive)
-            skipped += 1
+            result.skipped_rules += 1
             continue
 
         # Parse expression to get AST
@@ -889,13 +902,13 @@ def seed_baseline_rules(db: Session) -> tuple[int, int, int, int, int]:
         db.add(rule)
         new_rules.append(rule)
         priority_counters[rs_id] = priority_counters.get(rs_id, 0) + 1
-        created_rules += 1
+        result.created_rules += 1
 
     db.flush()
     _park_rules_behind_off_toggles(db, new_rules)
-    disabled = sum(1 for r in new_rules if not r.enabled)
+    result.disabled_rules = [r.name for r in new_rules if not r.enabled]
     db.commit()
-    return created_rules, created_lists, created_rulesets, skipped, disabled
+    return result
 
 
 def _park_rules_behind_off_toggles(db: Session, rules: list[Any]) -> None:

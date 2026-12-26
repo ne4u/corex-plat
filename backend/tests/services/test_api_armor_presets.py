@@ -1,7 +1,20 @@
 """Tests for API Armor preset security rules."""
 
 from app.models.models import SecurityRule
-from app.services.api_armor_presets import apply_preset_rules, get_preset_rules
+from app.services.api_armor_presets import apply_preset_rules, get_preset_rules, retune_untouched_preset_rules
+
+
+def _retired_auth_preset():
+    return SecurityRule(
+        name="API Armor: Block invalid auth tokens",
+        enabled=True,
+        priority=0,
+        listener_ids=[],
+        expression="auth.valid = false",
+        action="block",
+        log=True,
+        status_code=401,
+    )
 
 
 def test_get_preset_rules():
@@ -74,22 +87,38 @@ def test_preset_mutation_rule_expression(db):
     assert mutation_rule.expression_ast is not None
 
 
-def test_apply_disables_untouched_retired_presets(db):
-    """Applying presets disables old schema/auth blocks that were never edited."""
-    from app.services.api_armor_presets import retune_untouched_preset_rules
+def test_apply_keeps_a_retired_preset_that_was_turned_on(db):
+    """Applying presets only adds rules; it never turns an existing one off."""
+    db.add(_retired_auth_preset())
+    db.commit()
 
-    db.add(
-        SecurityRule(
-            name="API Armor: Block invalid auth tokens",
-            enabled=True,
-            priority=0,
-            listener_ids=[],
-            expression="auth.valid = false",
-            action="block",
-            log=True,
-            status_code=401,
-        )
-    )
+    created = apply_preset_rules(db)
+    db.expire_all()
+    auth = db.query(SecurityRule).filter(SecurityRule.name == "API Armor: Block invalid auth tokens").one()
+    assert created
+    assert auth.enabled is True
+
+
+def test_migration_disables_retired_presets(db, monkeypatch):
+    """The upgrade turns old auth blocks off and adds the current presets."""
+    import importlib
+    from types import SimpleNamespace
+
+    db.add(_retired_auth_preset())
+    db.commit()
+
+    migration = importlib.import_module("app.db.versions.k1f2p3r4s5t6_retune_risk_and_armor_defaults")
+    monkeypatch.setattr(migration, "op", SimpleNamespace(get_bind=db.connection))
+    migration.upgrade()
+    db.expire_all()
+    by_name = {r.name: r for r in db.query(SecurityRule).all()}
+    assert by_name["API Armor: Block invalid auth tokens"].enabled is False
+    assert {p["name"] for p in get_preset_rules()} <= set(by_name)
+
+
+def test_retune_disables_untouched_retired_presets(db):
+    """The one-time cleanup disables old schema/auth blocks that were never edited."""
+    db.add(_retired_auth_preset())
     db.add(
         SecurityRule(
             name="API Armor: Block schema validation failures",
@@ -104,7 +133,7 @@ def test_apply_disables_untouched_retired_presets(db):
     )
     db.commit()
 
-    apply_preset_rules(db)
+    assert retune_untouched_preset_rules(db) == 1
     auth = db.query(SecurityRule).filter(SecurityRule.name == "API Armor: Block invalid auth tokens").one()
     schema = db.query(SecurityRule).filter(SecurityRule.name == "API Armor: Block schema validation failures").one()
     assert auth.enabled is False

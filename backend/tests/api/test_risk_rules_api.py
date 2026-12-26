@@ -255,6 +255,11 @@ class TestRiskRulesAPI:
         assert data["created_lists"] == 5
         assert data["created_rulesets"] == 0  # default was created by fixture
         assert data["skipped"] == 1  # default ruleset already exists
+        assert data["skipped_rulesets"] == 1
+        assert data["skipped_rules"] == data["skipped_lists"] == 0
+        off = [r["name"] for r in client.get("/api/v1/risk-rules").json() if not r["enabled"]]
+        assert sorted(data["disabled_rules"]) == sorted(off)
+        assert data["disabled"] == len(off) > 0
 
     def test_seed_baseline_idempotent(self, client, db):
         client.post("/api/v1/risk-rules/seed-baseline")

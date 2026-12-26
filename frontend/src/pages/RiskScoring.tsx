@@ -56,8 +56,10 @@ interface SeedBaselineResponse {
   created_rules: number
   created_lists: number
   created_rulesets: number
-  skipped: number
-  disabled: number
+  skipped_rules: number
+  skipped_lists: number
+  skipped_rulesets: number
+  disabled_rules: string[]
 }
 
 const CATEGORIES = [
@@ -383,23 +385,32 @@ export default function RiskScoring() {
   )
 
   // ---- Seed baseline ----
+  const baselineItems = (rules: number, lists: number, rulesetCount: number) =>
+    [
+      rules > 0 && t('riskScoring.baselineRules', { count: rules }),
+      lists > 0 && t('riskScoring.baselineLists', { count: lists }),
+      rulesetCount > 0 && t('riskScoring.baselineRulesets', { count: rulesetCount }),
+    ].filter(Boolean).join(', ')
+
+  const baselineSummary = (data: SeedBaselineResponse) => {
+    const added = baselineItems(data.created_rules, data.created_lists, data.created_rulesets)
+    const skipped = baselineItems(data.skipped_rules, data.skipped_lists, data.skipped_rulesets)
+    return [
+      added ? t('riskScoring.baselineAdded', { items: added }) : t('riskScoring.baselineNothingAdded'),
+      skipped && t('riskScoring.baselineSkipped', { items: skipped }),
+      data.disabled_rules.length > 0 && t('riskScoring.baselineDisabled', { names: data.disabled_rules.join(', ') }),
+    ].filter(Boolean).join(' ')
+  }
+
   const seedBaseline = async () => {
     if (!window.confirm(t('riskScoring.confirmSeedBaseline'))) return
     setSeeding(true)
     try {
       const res = await riskRules.seedBaseline()
-      const data = res.data as SeedBaselineResponse
       addNotification({
         type: 'success',
         title: t('riskScoring.seedBaselineTitle'),
-        message:
-          t('riskScoring.baselineLoaded', {
-            rules: data.created_rules,
-            lists: data.created_lists,
-            rulesets: data.created_rulesets,
-            skipped: data.skipped,
-          }) +
-          (data.disabled > 0 ? t('riskScoring.baselineDisabled', { disabled: data.disabled }) : ''),
+        message: baselineSummary(res.data as SeedBaselineResponse),
       })
       reload()
       refreshRulesets()

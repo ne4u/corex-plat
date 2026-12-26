@@ -118,17 +118,21 @@ def seed_baseline(
     user=Depends(require_write),
     _=Depends(rate_limit),
 ):
-    """Seed 4 baseline rulesets (default, human, api, mobile) + rules + seed lists.
+    """Load the Default ruleset, its baseline rules and the seed security lists.
 
     Idempotent: checks ruleset slugs, rule names, and list names before creating; skips existing.
     """
-    created_rules, created_lists, created_rulesets, skipped, disabled = seed_baseline_rules(db)
+    result = seed_baseline_rules(db)
     return RiskSeedBaselineResponse(
-        created_rules=created_rules,
-        created_lists=created_lists,
-        created_rulesets=created_rulesets,
-        skipped=skipped,
-        disabled=disabled,
+        created_rules=result.created_rules,
+        created_lists=result.created_lists,
+        created_rulesets=result.created_rulesets,
+        skipped=result.skipped,
+        skipped_rules=result.skipped_rules,
+        skipped_lists=result.skipped_lists,
+        skipped_rulesets=result.skipped_rulesets,
+        disabled=len(result.disabled_rules),
+        disabled_rules=result.disabled_rules,
     )
 
 
