@@ -155,27 +155,31 @@ export default function Caching() {
     }
   }, [t])
 
-  const loadMetrics = useCallback(async (refresh = false) => {
-    if (!refresh) setMetricsLoading(true)
-    try {
-      const now = Date.now()
-      const from = new Date(now - range * 1000).toISOString()
-      const to = new Date(now).toISOString()
-      const res = await cache.metrics({ from, to })
-      setMetricsData(res.data)
-    } catch {
-      // metrics are optional
-    } finally {
-      setMetricsLoading(false)
-    }
-  }, [range])
-
   useEffect(() => { loadData() }, [loadData])
   useEffect(() => {
+    // An answer for the range selected before may come last.
+    let cancelled = false
+    const loadMetrics = async () => {
+      try {
+        const now = Date.now()
+        const from = new Date(now - range * 1000).toISOString()
+        const to = new Date(now).toISOString()
+        const res = await cache.metrics({ from, to })
+        if (!cancelled) setMetricsData(res.data)
+      } catch {
+        // metrics are optional
+      } finally {
+        if (!cancelled) setMetricsLoading(false)
+      }
+    }
+    setMetricsLoading(true)
     loadMetrics()
-    const id = setInterval(() => loadMetrics(true), 30000)
-    return () => clearInterval(id)
-  }, [loadMetrics])
+    const id = setInterval(loadMetrics, 30000)
+    return () => {
+      cancelled = true
+      clearInterval(id)
+    }
+  }, [range])
 
   const handleClear = async (backendId: number, name: string) => {
     if (!confirm(t('pages:caching.confirmClear', { name }))) return
