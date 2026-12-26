@@ -230,8 +230,18 @@ class TestHaproxyConditions:
         assert r.status_code == 200 and r.json()["events"] == 7
         assert gate(db) == haproxy_acl_to_ast(old)
 
-    def test_unreadable_never_matches(self, client, db):
-        limit = make_rate_limit(db, limit_type="advanced", expression="{ nope }")
+    def test_unreadable_never_matches_but_can_be_changed(self, client, db):
+        broken = "{ nope }"
+        limit = make_rate_limit(db, limit_type="advanced", expression=broken)
         assert gate(db) == {"type": "literal", "value": False}
-        assert client.put(f"{URL}/{limit.id}", json={"expression": "{ nope }"}).status_code == 400
-        assert client.put(f"{URL}/{limit.id}", json={"enabled": False}).status_code == 200
+        # The form sends all fields, also the ones that did not change.
+        [shown] = client.get(URL).json()
+        r = client.put(f"{URL}/{limit.id}", json={**shown, "name": "renamed", "enabled": False})
+        assert r.status_code == 200, r.text
+        assert (r.json()["name"], r.json()["enabled"], r.json()["expression"]) == ("renamed", False, broken)
+        assert client.put(f"{URL}/{limit.id}", json={"expression": broken + " x"}).status_code == 400
+
+    def test_unreadable_is_checked_when_it_comes_into_use(self, client, db):
+        limit = make_rate_limit(db, limit_type="basic", expression="{ nope }")
+        assert client.put(f"{URL}/{limit.id}", json={"events": 7}).status_code == 200
+        assert client.put(f"{URL}/{limit.id}", json={"limit_type": "advanced"}).status_code == 400

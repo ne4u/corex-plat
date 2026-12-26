@@ -97,12 +97,14 @@ def current_syntax(db: Session, expression: str | None) -> str | None:
     return rewritten if exact else expression
 
 
-def _expression_to_store(db: Session, expression: str | None, stored: str | None = None) -> str | None:
+def _expression_to_store(db: Session, expression: str | None, in_use: str | None = None) -> str | None:
+    """``in_use`` is the expression that the rate limit works with so far."""
     if not expression or not expression.strip():
         return expression
     expression = current_syntax(db, expression)
-    # An old condition that has no equivalent must not block other changes to its rate limit.
-    if expression != stored or _haproxy_ast(expression) is None:
+    # The form always sends it. One that was saved before must not block other
+    # changes, also if it has no equivalent or cannot be read at all.
+    if expression != in_use:
         check_expression(db, expression)
     return expression
 
@@ -153,7 +155,8 @@ def update_rate_limit(db: Session, rid: int, r_in: RateLimitUpdate):
         return None
     data = r_in.model_dump(exclude_unset=True)
     if data.keys() & {"expression", "limit_type"} and data.get("limit_type", obj.limit_type) == "advanced":
-        data["expression"] = _expression_to_store(db, data.get("expression", obj.expression), obj.expression)
+        in_use = obj.expression if obj.limit_type == "advanced" else None
+        data["expression"] = _expression_to_store(db, data.get("expression", obj.expression), in_use)
     for k, v in data.items():
         setattr(obj, k, v)
     db.commit()

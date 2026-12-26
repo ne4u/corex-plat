@@ -138,7 +138,8 @@ RAW_PATH = 'if ($request_uri ~ "^(?<cx_raw_path>[^?]*)") { }'
     ("/cyber%[path]", "/cyber${uri}", False),
     # Without the braces, the variable would be `$uriindex`.
     ("/a%[ path ]index", "/a${uri}index", False),
-    ("/sites/%[req.hdr(Host)]%[path]", "/sites/${host}${uri}", False),
+    # With the port, like the header. `$host` has none.
+    ("/sites/%[req.hdr(Host)]%[path]", "/sites/${host}${is_request_port}${request_port}${uri}", False),
     ("/x?from=%[path]&%[query]", "/x?from=${cx_raw_path}&${args}", True),
 ])
 def test_a_rewrite_can_use_expressions_of_haproxy(db, target, expected, raw):
@@ -167,7 +168,7 @@ def test_the_query_string_of_both_cannot_get_line_breaks_from_the_path(db):
 
 @pytest.mark.parametrize("target, expected, raw", [
     ("https://new.test%[path]", "https://new.test${cx_raw_path}", 1),
-    ("https://%[hdr(host)]%[capture.req.uri]", "https://${host}${request_uri}", 0),
+    ("https://%[hdr(host)]%[capture.req.uri]", "https://${host}${is_request_port}${request_port}${request_uri}", 0),
 ])
 def test_a_redirect_can_use_expressions_of_haproxy(db, target, expected, raw):
     cfg = _redirect(db, "^/", target)
@@ -199,6 +200,10 @@ def test_the_path_as_it_was_sent_is_set_once_and_not_by_a_map(db):
     ("/x%[url]", "query", None),
     ("/x%[url]", "both", "%[url]"),
     ("/x?u=%[url]", "path", None),
+    # The `?` of a pattern does not start the query string.
+    ("/x%[path,regsub(^/a?,/b)]", "path", "%[path,regsub(^/a?,/b)]"),
+    ("/x%[path,regsub(^/a?,/b)]?u=%[rand]", "both", "%[path,regsub(^/a?,/b)], %[rand]"),
+    ("/x%[path?u=%[url]", "path", "%[path?u=%[url]"),
     ("/100%/$1", "path", None),
     (None, None, None),
 ])

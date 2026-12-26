@@ -280,6 +280,10 @@ def haproxy_acl_to_ast(expr: str | None) -> dict[str, Any] | None:
 
 _EXPRESSION = re.compile(r"%\[([^\]]*)\]")
 _HOST_FETCH = re.compile(r"(?:req\.)?f?hdr\(host(?:,-?1)?\)", re.IGNORECASE)
+# The header has the port too, if it is not the default one. `$host` leaves it out.
+_HOST_AND_PORT = "${host}${is_request_port}${request_port}"
+# A path and its query string. A `?` inside an expression does not start the latter.
+_PATH_AND_ARGS = re.compile(r"((?:%\[[^\]]*\]|[^?])*)(\??)(.*)", re.DOTALL)
 
 _ANYWHERE = {"src": "${remote_addr}", "method": "${request_method}"}
 # For the path of a rewrite. Angie keeps that decoded, and encodes it again.
@@ -300,7 +304,7 @@ def _fill_in(text: str, variables: dict[str, str]) -> tuple[str, list[str]]:
     def variable(match: re.Match[str]) -> str:
         fetch = match[1].strip()
         if _HOST_FETCH.fullmatch(fetch):
-            return "${host}"
+            return _HOST_AND_PORT
         if fetch not in variables:
             unknown.append(match[0])
         return variables.get(fetch, match[0])
@@ -317,7 +321,7 @@ def fill_rewrite_target(target: str, part: str) -> tuple[str, list[str]]:
     """Like ``fill_redirect_target``, for the ``path`` or the ``query`` that a rewrite sets."""
     if part == "query":
         return _fill_in(target, _AS_SENT)
-    path, question_mark, args = target.partition("?")
+    path, question_mark, args = _PATH_AND_ARGS.fullmatch(target).groups()
     path, unknown = _fill_in(path, _IN_PATH)
     args, unknown_args = _fill_in(args, _AS_SENT)
     return path + question_mark + args, unknown + unknown_args
