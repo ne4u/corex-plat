@@ -34,9 +34,9 @@ def test_waf_challenge_rule_emits_full_routing(db):
 
     # upstreams — api always, cap service because provider defaults to cap
     assert "upstream 0cx_cap_api_proxy" in cfg
-    assert "server  api:8000;" in cfg
+    assert "server  api:8000 max_fails=0" in cfg
     assert "upstream 0cx_cap_service_proxy" in cfg
-    assert "server  cap:3000;" in cfg
+    assert "server  cap:3000 max_fails=0" in cfg
 
     # exact-match locations → rewritten api endpoints
     assert "location = /_cap/challenge" in cfg
