@@ -204,8 +204,9 @@ def get_cache_metrics(
             ("haproxy", "memory_cache_bytes_saved", snap.haproxy_stats),
             ("disk", "disk_cache_bytes_saved", snap.disk_cache_stats),
         ):
-            # Rows of older versions have other names in them.
-            if not counters or "hits" not in counters:
+            # Rows of older versions have other names in them, or count the
+            # refreshes as hits and misses.
+            if not counters or "refreshes" not in counters:
                 continue
             last = prev.get(snap.backend_id)
             prev[snap.backend_id] = counters
@@ -290,8 +291,9 @@ def get_cache_metrics(
                 "disk_cache_hit": d_hit,
                 "disk_cache_miss": d_miss,
                 "disk_cache_objects": 0,
-                "haproxy_hit_rate": round(h_hit / h_total * 100, 2) if h_total > 0 else 0.0,
-                "disk_hit_rate": round(d_hit / d_total * 100, 2) if d_total > 0 else 0.0,
+                # None if there was no request: 0 % would mean that all missed.
+                "haproxy_hit_rate": round(h_hit / h_total * 100, 2) if h_total > 0 else None,
+                "disk_hit_rate": round(d_hit / d_total * 100, 2) if d_total > 0 else None,
                 # Bandwidth-saved fields (bytes per interval):
                 "memory_cache_bytes_saved": mem_bytes,
                 "native_compression_bytes_saved": 0,
@@ -312,8 +314,8 @@ def get_cache_metrics(
     )
 
     summary = {
-        "haproxy_hit_rate": round(total_haproxy_hits / haproxy_total * 100, 2) if haproxy_total > 0 else 0.0,
-        "disk_hit_rate": round(total_disk_hits / disk_total * 100, 2) if disk_total > 0 else 0.0,
+        "haproxy_hit_rate": round(total_haproxy_hits / haproxy_total * 100, 2) if haproxy_total > 0 else None,
+        "disk_hit_rate": round(total_disk_hits / disk_total * 100, 2) if disk_total > 0 else None,
         "total_haproxy_hits": total_haproxy_hits,
         "total_haproxy_miss": total_haproxy_miss,
         "total_disk_hits": total_disk_hits,

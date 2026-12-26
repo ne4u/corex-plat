@@ -2,6 +2,7 @@
 (protocol=mcp listener + mcp_route_enabled opt-in parity), and the
 api_armor per-listener opt-in xngin_var."""
 
+import pytest
 from app.services import angie
 from app.services.settings import set_setting
 from tests.factories import make_backend, make_fcgi_app, make_listener, make_server
@@ -18,10 +19,27 @@ def test_mcp_route_enabled_emits_gateway_routing(db):
     _web_listener(db, options={"mcp_route_enabled": True})
     cfg = angie.generate_config(db)
     assert "upstream 0cx_mcp_gateway" in cfg
-    assert "server  mcp-gateway-rs:8089;" in cfg
+    assert "server  mcp-gateway-rs:8089 max_fails=0" in cfg
     assert "location ^~ /mcp" in cfg
     assert "location ^~ /.well-known/oauth-protected-resource" in cfg
     assert "proxy_pass  http://0cx_mcp_gateway;" in cfg
+
+
+@pytest.mark.parametrize("resolv_conf, address, follows", [
+    ("nameserver 127.0.0.11\noptions ndots:0\n", "mcp-gateway-rs:8089", True),
+    # Angie has no server at all while its resolver does not answer.
+    ("nameserver 10.89.0.1\n", "mcp-gateway-rs:8089", False),
+    ("", "mcp-gateway-rs:8089", False),
+    ("nameserver 127.0.0.11\n", "127.0.0.1:8089", False),
+    ("nameserver 127.0.0.11\n", "[::1]:8089", False),
+    ("nameserver 127.0.0.11\n", "cap.example.com:443", False),
+])
+def test_angie_follows_a_recreated_container(monkeypatch, resolv_conf, address, follows):
+    """An update gives it a new address, and nobody reloads Angie."""
+    monkeypatch.setattr(angie, "_read_file", lambda path: resolv_conf if path == "/etc/resolv.conf" else "")
+    lines = angie._own_service_lines(address)
+    assert lines == ([f"server  {address} max_fails=0 resolve;", "resolver  127.0.0.11 valid=5s ipv6=off;"]
+                     if follows else [f"server  {address} max_fails=0;"])
 
 
 def test_mcp_route_opt_out_emits_no_route(db):

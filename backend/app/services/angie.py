@@ -172,6 +172,33 @@ def _resolver_directive() -> str:
     return f"resolver  {' '.join(servers) or '127.0.0.11'} valid=30s ipv6=off;"
 
 
+_DOCKER_DNS = "127.0.0.11"
+
+
+def _on_docker_dns() -> bool:
+    """Whether this container asks Docker's DNS, as Angie's then does too."""
+    return f"nameserver {_DOCKER_DNS}" in _read_file("/etc/resolv.conf")
+
+
+def _own_service_lines(address: str) -> list[str]:
+    """`server` line of an upstream for a container of coreX itself.
+
+    Angie looks a name up only when it loads the config. An update gives the
+    container a new address, so without `resolve` Angie would ask the old one
+    until the next reload. But it has no server at all while its resolver does
+    not answer or does not know the name, so only container names on Docker get
+    that. Podman has its DNS elsewhere. Other installations use 127.0.0.1.
+
+    There is no other server to go to, so none is taken out after an error
+    (`max_fails=0`). It would also stay "unavailable" in Angie's status until
+    the next request, however long that takes.
+    """
+    host = address.rpartition(":")[0]
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", host) or not _on_docker_dns():
+        return [f"server  {address} max_fails=0;"]
+    return [f"server  {address} max_fails=0 resolve;", f"resolver  {_DOCKER_DNS} valid=5s ipv6=off;"]
+
+
 def _syslog_target() -> str:
     """`VECTOR_SYSLOG_TARGET` (host:port) for `access_log syslog:server=`.
 
@@ -969,12 +996,11 @@ def generate_mcp_gateway_upstream(db: Session) -> str:
     """
     if not _mcp_gateway_enabled(db):
         return ""
-    return _block(
-        f"upstream {_MCP_GATEWAY_UPSTREAM}",
-        f"server  {settings.MCP_GATEWAY_RS_INTERNAL_HOST}:{settings.MCP_GATEWAY_RS_INTERNAL_PORT};\n"
-        f"zone  {_MCP_GATEWAY_UPSTREAM} 1m;\n"
+    return _block(f"upstream {_MCP_GATEWAY_UPSTREAM}", "\n".join([
+        *_own_service_lines(f"{settings.MCP_GATEWAY_RS_INTERNAL_HOST}:{settings.MCP_GATEWAY_RS_INTERNAL_PORT}"),
+        f"zone  {_MCP_GATEWAY_UPSTREAM} 1m;",
         "keepalive  32;",
-    )
+    ]))
 
 
 def _mcp_gateway_proxy_body(ctx: _GenCtx) -> str:
@@ -4078,18 +4104,18 @@ def generate_captcha_upstreams(db: Session) -> str:
         return ""
     api_host = _safe_token(str(settings.CAPTCHA_API_BACKEND_HOST or "api"))
     api_port = int(settings.CAPTCHA_API_BACKEND_PORT or 8000)
-    parts = [_block(
-        f"upstream {_CAP_API_UPSTREAM}",
-        f"server  {api_host}:{api_port};\n"
-        f"zone  {_CAP_API_UPSTREAM} 1m;\n"
-        "keepalive  8;")]
+    parts = [_block(f"upstream {_CAP_API_UPSTREAM}", "\n".join([
+        *_own_service_lines(f"{api_host}:{api_port}"),
+        f"zone  {_CAP_API_UPSTREAM} 1m;",
+        "keepalive  8;",
+    ]))]
     if _needs_cap_service(db):
         hostport, _ = _captcha_service_hostport()
-        parts.append(_block(
-            f"upstream {_CAP_SERVICE_UPSTREAM}",
-            f"server  {hostport};\n"
-            f"zone  {_CAP_SERVICE_UPSTREAM} 1m;\n"
-            "keepalive  8;"))
+        parts.append(_block(f"upstream {_CAP_SERVICE_UPSTREAM}", "\n".join([
+            *_own_service_lines(hostport),
+            f"zone  {_CAP_SERVICE_UPSTREAM} 1m;",
+            "keepalive  8;",
+        ])))
     return "\n\n".join(parts)
 
 

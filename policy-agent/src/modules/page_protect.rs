@@ -13,6 +13,8 @@
 //! - `is_beacon_path` → `vars.asset_beacon` = body; when beacon-trust is
 //!   on, signed cxid + proof are validated and the source IP joins the
 //!   trusted set (sliding TTL with absolute max age).
+//! - `is_beacon_script` → allow: Angie answers it with a static file. No
+//!   rule may block it, because browsers need it to earn beacon trust.
 //! - `x-set-csp*` response headers → `res-hdr-set` on the response verdict.
 
 use std::net::IpAddr;
@@ -296,6 +298,13 @@ impl PageProtect {
         self.cfg.enabled && self.cfg.beacon.trust_enabled
     }
 
+    /// `is_beacon_script` — only the exact path, for which Angie has a
+    /// location of its own. So nothing gets to a backend unchecked.
+    fn is_beacon_script(&self, path: &str) -> bool {
+        let beacon = &self.cfg.beacon;
+        beacon.enabled && !beacon.beacon_script_path.is_empty() && path == beacon.beacon_script_path
+    }
+
     /// `is_pp_hasher` — the local hash-checker fetches URLs itself and
     /// must not trip security rules or pollute the logs.
     ///
@@ -314,7 +323,7 @@ impl PageProtect {
     }
 
     /// Early request intercepts — mirrors the HAProxy http-request order:
-    /// hasher → csp_report → beacon path.
+    /// hasher → csp_report → beacon script → beacon path.
     pub async fn on_request(&self, req: &Request) -> Option<crate::modules::Vars> {
         if !self.cfg.enabled {
             return None;
@@ -328,6 +337,9 @@ impl PageProtect {
                 "csp_report".into(),
                 truncate_capture(&String::from_utf8_lossy(&req.body)).into(),
             )]);
+        }
+        if self.is_beacon_script(path) {
+            return Some(Vec::new());
         }
         if self.cfg.beacon.enabled
             && !self.cfg.beacon.beacon_path.is_empty()
@@ -371,6 +383,7 @@ impl PageProtect {
         }
         let path = rules::uri_path(req).unwrap_or_default();
         self.is_client_hash_path(path)
+            || self.is_beacon_script(path)
             || (!self.cfg.report_path.is_empty() && path == self.cfg.report_path)
             || (self.cfg.beacon.enabled
                 && !self.cfg.beacon.beacon_path.is_empty()
@@ -859,6 +872,25 @@ mod tests {
         let vars = p.on_request(&r).await.unwrap();
         assert_eq!(vars[0].0, "csp_report");
         assert!(vars[0].1.contains("csp-report"));
+    }
+
+    #[tokio::test]
+    async fn only_the_exact_beacon_script_is_let_through() {
+        let mut p = pp(vec![]);
+        for path in ["/_cx-assets.js", "/_cx-assets.js?v=39c3dd61"] {
+            let r = req(path);
+            assert!(p.matches_intercept(&r), "{path}");
+            assert_eq!(p.on_request(&r).await, Some(vec![]), "{path}");
+        }
+        for path in ["/_cx-assets.js/x", "/_cx-assets.json", "/a/_cx-assets.js", "/%5fcx-assets.js", "/?/_cx-assets.js"] {
+            let r = req(path);
+            assert!(!p.matches_intercept(&r), "{path}");
+            assert!(p.on_request(&r).await.is_none(), "{path}");
+        }
+        // Angie does not serve it then.
+        p.cfg.beacon.enabled = false;
+        assert!(!p.matches_intercept(&req("/_cx-assets.js")));
+        assert!(p.on_request(&req("/_cx-assets.js")).await.is_none());
     }
 
     #[tokio::test]

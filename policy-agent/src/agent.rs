@@ -1534,7 +1534,7 @@ impl PolicyAgent {
             }
             return None;
         }
-        // Page Protect intercepts (hasher bypass, CSP report, beacon) must
+        // Page Protect intercepts (hasher bypass, CSP report, beacon and its script) must
         // pass through to handle() before bans/WAF phase-1 can block them.
         if rt.page_protect.matches_intercept(req) {
             return None;
@@ -1794,7 +1794,7 @@ impl PolicyAgent {
         }
 
         // 1.1 Page Protect early intercepts — old emit order was block
-        //    deny → is_pp_hasher → is_csp_report → is_beacon_path, all
+        //    deny → is_pp_hasher → is_csp_report → beacon script and path, all
         //    ending in allow (nginx owns the 204/script responses; the
         //    hasher silently bypasses every security stage).
         if let Some(v) = rt.page_protect.client_hash_intercept(req).await {
@@ -4743,6 +4743,36 @@ mod tests {
             said,
             [of("banned ja4"), of("banned ja4"), of("banned ja4t"), of("banned ja4t")]
         );
+    }
+
+    /// A browser needs the beacon script to earn beacon trust, so a rule
+    /// against browsers without it must not block the script. Bans still do.
+    #[tokio::test]
+    async fn no_rule_blocks_the_beacon_script() {
+        let bundle: PolicyBundle = serde_json::from_value(json!({
+            "page_protect": {"enabled": true, "beacon": {
+                "enabled": true, "trust_enabled": true,
+                "beacon_path": "/_cx-assets", "beacon_script_path": "/_cx-assets.js",
+            }},
+            "security_rules": [{
+                "id": 1, "name": "untrusted", "action": "block", "status": 403, "enabled": true,
+                "expression_ast": {"type": "compare", "field": "ip.beacon_trusted", "op": "=", "value": 0},
+            }],
+        }))
+        .unwrap();
+        let agent = PolicyAgent::new(bundle, None).unwrap();
+        let get = |uri: &str| {
+            let mut req = http_request();
+            req.fields.insert("uri".into(), Value::Str(uri.to_string().into()));
+            req
+        };
+        assert_eq!(agent.handle(&get("/app.js")).await.status, Some(403));
+        let script = get("/_cx-assets.js?v=39c3dd61");
+        assert!(agent.early_verdict(&script).await.is_none());
+        assert_eq!(agent.handle(&script).await.action, "allow");
+
+        agent.bans.ban_ip(script.get_ip("src-ip").unwrap(), Duration::from_secs(60));
+        assert_eq!(agent.handle(&script).await.status, Some(403));
     }
 
     #[tokio::test]

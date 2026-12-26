@@ -269,7 +269,7 @@ def test_cache_metrics_empty(client, db):
 
 
 def _counters(hits, misses, bytes_saved=0):
-    return {"hits": hits, "misses": misses, "bytes_saved": bytes_saved}
+    return {"hits": hits, "misses": misses, "refreshes": 0, "bytes_saved": bytes_saved}
 
 
 def _samples(db, backend, *samples, tier="haproxy_stats"):
@@ -329,9 +329,21 @@ def test_cache_metrics_when_a_backend_changes_the_tier(client, db):
 def test_cache_metrics_after_an_update(client, db):
     """What older versions stored is no reading of 0: all since Angie started would count as new."""
     backend = make_backend(db, name="old_be")
-    _samples(db, backend, (15, {"cache_hit": 0, "cache_miss": 0}), (10, _counters(5000, 100)), (5, _counters(5001, 100)))
+    _samples(db, backend,
+             (20, {"cache_hit": 0, "cache_miss": 0}), (15, {"hits": 6000, "misses": 900, "bytes_saved": 0}),
+             (10, _counters(5000, 100)), (5, _counters(5001, 100)))
 
-    assert _metrics(client)["summary"]["total_haproxy_hits"] == 1
+    summary = _metrics(client)["summary"]
+    assert (summary["total_haproxy_hits"], summary["total_haproxy_miss"]) == (1, 0)
+
+
+def test_cache_metrics_without_requests_have_no_hit_rate(client, db):
+    """0 % would mean that every request missed."""
+    _samples(db, make_backend(db, name="idle_be"), (10, _counters(5, 5)), (5, _counters(5, 5)))
+
+    data = _metrics(client)
+    for part in (data["summary"], *data["snapshots"]):
+        assert part["haproxy_hit_rate"] is None and part["disk_hit_rate"] is None
 
 
 def test_cache_metrics_counter_reset(client, db):
