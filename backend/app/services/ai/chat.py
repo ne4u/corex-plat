@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Any
@@ -175,8 +176,16 @@ def _shorten_old_results(messages: list[dict[str, Any]]) -> list[dict[str, Any]]
 
 _CUT_NOTE = "\n... [result shortened to fit the AI model's limit]"
 
-# Request sizes that worked after a provider refused a larger one, by provider, base URL and model.
-_learned_chars: dict[tuple[str, str | None, str], int] = {}
+# Request sizes that worked after a provider refused a larger one, and until when to
+# use them, by provider, base URL and model. If the provider named no limit, the size
+# is a guess that can be far too low, so the usual one gets another chance later.
+LEARNED_SECONDS = 3600
+_learned_chars: dict[tuple[str, str | None, str], tuple[int, float]] = {}
+
+
+def _request_chars(model_key: tuple[str, str | None, str]) -> int:
+    chars, until = _learned_chars.get(model_key, (0, 0.0))
+    return chars if time.monotonic() < until else request_chars_for(model_key[0])
 
 
 def _json_chars(value: Any) -> int:
@@ -549,7 +558,7 @@ async def run_chat(
 
     cred = session.credential
     model_key = (cred.provider, cred.base_url, cred.model)
-    max_chars = _learned_chars.get(model_key) or request_chars_for(cred.provider)
+    max_chars = _request_chars(model_key)
     system_msg = {"role": "system", "content": system}
     fixed_chars = _json_chars([system_msg]) + _json_chars(llm_tools)
 
@@ -606,7 +615,7 @@ async def run_chat(
                 yield {"type": "done", "status": "error"}
                 return
         if refusals:
-            _learned_chars[model_key] = max_chars
+            _learned_chars[model_key] = (max_chars, time.monotonic() + LEARNED_SECONDS)
 
         if not calls and not "".join(text_parts).strip():
             logger.warning(

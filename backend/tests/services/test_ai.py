@@ -1008,7 +1008,8 @@ async def test_chat_stays_below_the_limit_between_rounds(monkeypatch):
 
     mcp.call_tool = big
     cred = session.credential
-    monkeypatch.setattr(chat_mod, "_learned_chars", {(cred.provider, cred.base_url, cred.model): 60_000})
+    learned = {(cred.provider, cred.base_url, cred.model): (60_000, time.monotonic() + 60)}
+    monkeypatch.setattr(chat_mod, "_learned_chars", learned)
     events = await _run(session, [{"role": "user", "content": "review everything"}])
     assert events[-1] == {"type": "done", "status": "complete"}
     assert len(session.adapter.seen) == 7 and len(mcp.calls) == 12
@@ -1036,6 +1037,23 @@ async def test_chat_continues_after_the_provider_refused_the_size(monkeypatch):
     # The next message starts below the limit.
     events = await _run(session, _history_from(events, history) + [{"role": "user", "content": "go on"}])
     assert events[-1] == {"type": "done", "status": "complete"} and len(requests) == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("seconds", "refusals"), [(3600, 1), (0, 2)])
+async def test_chat_tries_the_usual_size_again_later(monkeypatch, seconds, refusals):
+    """Without a limit in the error, half the size is a guess. It must not stay until a restart."""
+    monkeypatch.setattr(chat_mod, "LEARNED_SECONDS", seconds)
+    history = [*_turn(0, steps=12, content="x" * 15_000), {"role": "user", "content": "continue"}]
+    session, _ = _session()
+    requests = _limited_openai(
+        monkeypatch, session, [_says("One."), _says("Two.")], error="This model's maximum context length is 8192 tokens."
+    )
+    for _ in range(2):
+        events = await _run(session, history)
+        assert events[-1] == {"type": "done", "status": "complete"}
+    sizes = [len(r.content.decode()) for r in requests]
+    assert sum(size > 100_000 for size in sizes) == refusals and len(sizes) == 2 + refusals
 
 
 @pytest.mark.asyncio
