@@ -317,6 +317,15 @@ uses_compose() {
     [ "$TARGET" = "compose" ] || [ "$TARGET" = "podman" ]
 }
 
+# Docker or Podman, whichever this target stores images in.
+container_engine() {
+    if [ "$TARGET" = "podman" ]; then
+        printf 'podman'
+    else
+        printf 'docker'
+    fi
+}
+
 is_true() {
     case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" in
         1|true|yes|on) return 0 ;;
@@ -1835,6 +1844,61 @@ prune_releases() {
     done
 }
 
+# True when this repository is a coreX service image, with or without a registry.
+corex_image_repository() {
+    local repo="${1#localhost/}"
+    case "$repo" in
+        corex-plat-?*|*/corex-plat-?*) return 0 ;;
+    esac
+    return 1
+}
+
+# After a successful update, drop coreX service images that this host no longer
+# runs. The current tag stays, and so does any image a container still uses.
+# Third-party images such as postgres and valkey are left alone: they may belong
+# to something else on the host. Swarm workers are not reached from here.
+prune_old_corex_images() {
+    local engine images repo tag ref removed=0
+
+    [ "$COMMAND" = "update" ] || return 0
+    [ "$NO_DEPLOY" -eq 0 ] || return 0
+    case "$TARGET" in
+        compose|swarm|podman) ;;
+        *) return 0 ;;
+    esac
+
+    engine=$(container_engine)
+    if ! images=$("$engine" images --format '{{.Repository}} {{.Tag}}' 2>/dev/null); then
+        warn "unable to list $engine images; unused coreX images were not removed"
+        return 0
+    fi
+    [ -n "$images" ] || return 0
+
+    log "Removing unused coreX images from earlier versions..."
+    while IFS=' ' read -r repo tag; do
+        [ -n "$repo" ] || continue
+        [ "$repo" != "<none>" ] || continue
+        if [ -z "$tag" ] || [ "$tag" = "<none>" ]; then
+            continue
+        fi
+        corex_image_repository "$repo" || continue
+        [ "$tag" != "$IMAGE_TAG" ] || continue
+
+        ref="$repo:$tag"
+        if "$engine" rmi "$ref" >/dev/null 2>&1; then
+            removed=$((removed + 1))
+        fi
+        # A tag that is still present is in use, or the engine refused it.
+        # Either way the upgrade already succeeded, so leave it.
+    done <<EOF
+$images
+EOF
+
+    if [ "$removed" -gt 0 ]; then
+        log "Removed $removed unused coreX image tag(s)."
+    fi
+}
+
 show_status() {
     local state_file="$INSTALL_DIR/$STATE_FILENAME"
     log "Install root: $INSTALL_DIR"
@@ -2319,6 +2383,8 @@ main() {
     prune_releases
     if [ "$NO_DEPLOY" -eq 0 ] && [ "$TARGET" = "bare" ]; then
         bare_host "$RELEASE_DIR" prune --keep "$RELEASE_DIR" || warn "unable to delete unused images"
+    else
+        prune_old_corex_images
     fi
 
     log ""
