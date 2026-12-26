@@ -10,7 +10,9 @@ const SETTING = 'restore_client_ip_trusted_network_list'
  * Restore Client IP, the PROXY protocol and X-Forwarded-Proto. */
 export default function RestoreClientIpCard() {
   const { t } = useTranslation(['pages', 'common'])
-  const [trusted, setTrusted] = useState<string[]>([])
+  // null until the setting is loaded: saving before that would clear the lists.
+  const [trusted, setTrusted] = useState<string[] | null>(null)
+  const [loadFailed, setLoadFailed] = useState(false)
   const [networkLists, setNetworkLists] = useState<{ id: number; name: string }[]>([])
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null)
@@ -18,13 +20,14 @@ export default function RestoreClientIpCard() {
   useEffect(() => {
     settings.get(SETTING)
       .then((r) => setTrusted((r.data.value || '').split(',').map((s: string) => s.trim()).filter(Boolean)))
-      .catch(() => setTrusted([]))
+      .catch(() => setLoadFailed(true))
     securityLists.network.list()
       .then((r) => setNetworkLists((r.data || []).map((l: any) => ({ id: l.id, name: l.name }))))
       .catch(() => setNetworkLists([]))
   }, [])
 
   const save = async () => {
+    if (!trusted) return
     setSaving(true)
     setMessage(null)
     try {
@@ -54,8 +57,9 @@ export default function RestoreClientIpCard() {
               <label key={l.id} className="flex items-center gap-2 text-sm">
                 <input
                   type="checkbox"
-                  checked={trusted.includes(l.name)}
-                  onChange={(e) => setTrusted(e.target.checked ? [...trusted, l.name] : trusted.filter((n) => n !== l.name))}
+                  disabled={!trusted}
+                  checked={trusted?.includes(l.name) ?? false}
+                  onChange={(e) => trusted && setTrusted(e.target.checked ? [...trusted, l.name] : trusted.filter((n) => n !== l.name))}
                 />
                 {l.name}
               </label>
@@ -63,14 +67,15 @@ export default function RestoreClientIpCard() {
           </div>
         )}
       </div>
-      {trusted.length === 0 && (
+      {trusted?.length === 0 && (
         <p className="text-xs text-amber-400">
           {t('pages:featureFlags.restoreClientIp.noTrustedWarning')}
         </p>
       )}
-      <button className="btn-primary" onClick={save} disabled={saving}>
+      <button className="btn-primary" onClick={save} disabled={saving || !trusted}>
         {saving ? t('common:actions.saving') : t('pages:featureFlags.restoreClientIp.save')}
       </button>
+      {loadFailed && <p className="text-sm text-red-400">{t('common:errors.loadFailed')}</p>}
       {message && <p className={`text-sm ${message.ok ? 'text-green-400' : 'text-red-400'}`}>{message.text}</p>}
     </div>
   )

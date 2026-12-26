@@ -21,9 +21,9 @@ vi.mock('../CustomResponsePages', () => ({ default: () => null }))
 vi.mock('../GlobalPerformance', () => ({ default: () => null }))
 
 const title = /Restore Client IP/
-async function show(role: string) {
+async function show(role: string, trusted = () => Promise.resolve({ data: { value: 'cdn' } })) {
   api.me.mockResolvedValue({ data: { role } })
-  api.get.mockImplementation((key: string) => Promise.resolve({ data: { value: key === SETTING ? 'cdn' : 'false' } }))
+  api.get.mockImplementation((key: string) => key === SETTING ? trusted() : Promise.resolve({ data: { value: 'false' } }))
   await act(async () => { render(<I18nextProvider i18n={i18n}><GlobalOptions /></I18nextProvider>) })
 }
 
@@ -54,6 +54,15 @@ describe('Restore Client IP on the Advanced tab', () => {
     expect(card.getByText(/No trusted lists selected/)).toBeInTheDocument()
     await act(async () => card.getByRole('button', { name: 'Save' }).click())
     expect(card.getByText('Failed to save trusted source lists.')).toBeInTheDocument()
+  })
+
+  test('cannot be saved when the setting did not load', async () => {
+    await show('admin', () => Promise.reject(new Error('busy')))
+    const card = within(screen.getByRole('heading', { name: title }).parentElement!)
+    expect(card.getByText('Failed to load')).toBeInTheDocument()
+    expect(card.queryByText(/No trusted lists selected/)).not.toBeInTheDocument()
+    await act(async () => card.getByRole('button', { name: 'Save' }).click())
+    expect(api.update).not.toHaveBeenCalled()
   })
 
   test('is for admins only', async () => {

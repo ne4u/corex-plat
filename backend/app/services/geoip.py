@@ -8,6 +8,7 @@ import tarfile
 import tempfile
 from collections.abc import Iterable
 from datetime import UTC, datetime
+from functools import lru_cache
 from typing import Any
 
 import geoip2.database
@@ -155,6 +156,13 @@ def download_maxmind_dbs(db: Session) -> dict[str, Any]:
     return {"ok": all_ok, "results": results}
 
 
+@lru_cache(maxsize=len(EDITIONS))
+def _open_reader(path: str, mtime_ns: int, size: int) -> geoip2.database.Reader:
+    """The reader of one database, kept until the file is replaced. The old one
+    is not closed here, as another request may still read from it."""
+    return geoip2.database.Reader(path)
+
+
 def locate(ips: Iterable[str]) -> dict[str, dict[str, str]]:
     """City name, country code and ``AS<number>`` per address.
 
@@ -168,15 +176,16 @@ def locate(ips: Iterable[str]) -> dict[str, dict[str, str]]:
         if not wanted or not path or not os.path.exists(path):
             return
         try:
-            with geoip2.database.Reader(path) as reader:
-                for ip in wanted:
-                    try:
-                        record = getattr(reader, lookup)(ip)
-                    except (geoip2.errors.AddressNotFoundError, ValueError):
-                        continue
-                    for name, value_of in fields.items():
-                        if value := value_of(record):
-                            found.setdefault(ip, {}).setdefault(name, value)
+            file = os.stat(path)
+            reader = _open_reader(path, file.st_mtime_ns, file.st_size)
+            for ip in wanted:
+                try:
+                    record = getattr(reader, lookup)(ip)
+                except (geoip2.errors.AddressNotFoundError, ValueError):
+                    continue
+                for name, value_of in fields.items():
+                    if value := value_of(record):
+                        found.setdefault(ip, {}).setdefault(name, value)
         except Exception as exc:
             logger.warning("Could not read the GeoIP database %s: %s", path, exc)
 
