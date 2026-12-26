@@ -185,12 +185,33 @@ def upgrade() -> None:
         ).scalar()
         for cert_id in cert_ids:
             bind.execute(
-                sa.text("UPDATE certificates SET dns_account_id = :account_id WHERE id = :cert_id"),
+                sa.text(
+                    "UPDATE certificates SET dns_account_id = :account_id, dns_credentials = NULL WHERE id = :cert_id"
+                ),
                 {"account_id": account_id, "cert_id": cert_id},
             )
 
 
 def downgrade() -> None:
+    bind = op.get_bind()
+    from app.services.dns_secrets import decrypt_credentials
+
+    accounts = bind.execute(sa.text("SELECT id, credentials_enc FROM dns_accounts")).fetchall()
+    for account_id, stored in accounts:
+        try:
+            creds = decrypt_credentials(stored)
+        except ValueError:
+            continue
+        if not creds:
+            continue
+        bind.execute(
+            sa.text(
+                "UPDATE certificates SET dns_credentials = :creds "
+                "WHERE dns_account_id = :account_id AND dns_credentials IS NULL"
+            ).bindparams(sa.bindparam("creds", type_=sa.JSON())),
+            {"creds": creds, "account_id": account_id},
+        )
+
     with op.batch_alter_table("certificates") as batch:
         batch.drop_constraint("fk_certificates_dns_account_id", type_="foreignkey")
         batch.drop_index("ix_certificates_dns_account_id")

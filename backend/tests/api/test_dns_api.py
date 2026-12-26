@@ -67,6 +67,26 @@ def test_delete_blocked_when_certificate_uses_account(client, db):
     assert client.delete(f"/api/v1/dns/accounts/{created['id']}").status_code == 200
 
 
+def test_cert_create_with_account_under_certbot(client, monkeypatch):
+    from app.services import dns_providers
+
+    monkeypatch.setattr(dns_providers.settings, "ACME_SH_ENABLED", False)
+    assert dns_providers.get_active_acme_client() == "certbot"
+    created = client.post("/api/v1/dns/accounts", json=_cf_account()).json()
+    cert = client.post(
+        "/api/v1/certificates",
+        json={
+            "name": "wild-certbot",
+            "domain": "example.com",
+            "provider": "letsencrypt",
+            "acme_challenge": "dns",
+            "dns_account_id": created["id"],
+        },
+    )
+    assert cert.status_code == 200, cert.text
+    assert cert.json()["dns_account_id"] == created["id"]
+
+
 def test_cert_create_with_inline_creds_makes_encrypted_account(client, db):
     r = client.post(
         "/api/v1/certificates",
@@ -184,6 +204,110 @@ def test_public_ip_uses_server_egress_not_browser(client):
     assert r.status_code == 200
     assert r.json()["ipv4"] == "203.0.113.10"
     assert r.json()["ipv4"] != "198.51.100.9"
+
+
+def test_create_account_strips_name_before_uniqueness_check(client):
+    assert client.post("/api/v1/dns/accounts", json=_cf_account()).status_code == 200
+    clash = client.post("/api/v1/dns/accounts", json=_cf_account(name="cf-prod "))
+    assert clash.status_code == 409
+
+
+def test_provider_change_requires_new_credentials(client, db):
+    created = client.post("/api/v1/dns/accounts", json=_cf_account()).json()
+    blocked = client.put(f"/api/v1/dns/accounts/{created['id']}", json={"provider": "digitalocean"})
+    assert blocked.status_code == 400
+    assert db.get(DnsAccount, created["id"]).provider == "cloudflare"
+    updated = client.put(
+        f"/api/v1/dns/accounts/{created['id']}",
+        json={"provider": "digitalocean", "credentials": {"DO_API_KEY": "do-token"}},
+    )
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["provider"] == "digitalocean"
+    stored = account_credentials(db.get(DnsAccount, created["id"]))
+    assert stored == {"DO_API_KEY": "do-token"}
+
+
+def test_update_credentials_after_undecryptable_blob(client, db):
+    created = client.post("/api/v1/dns/accounts", json=_cf_account()).json()
+    account = db.get(DnsAccount, created["id"])
+    account.credentials_enc = "enc:not-a-valid-token"
+    db.commit()
+    r = client.put(
+        f"/api/v1/dns/accounts/{created['id']}",
+        json={"credentials": {"CF_Token": "replacement-token"}},
+    )
+    assert r.status_code == 200, r.text
+    assert account_credentials(db.get(DnsAccount, created["id"]))["CF_Token"] == "replacement-token"
+
+
+def test_namecheap_zone_error_does_not_leak_api_key(client):
+    import httpx
+
+    created = client.post(
+        "/api/v1/dns/accounts",
+        json={
+            "name": "nc",
+            "provider": "namecheap",
+            "credentials": {
+                "NAMECHEAP_API_KEY": "super-secret-namecheap-key",
+                "NAMECHEAP_USERNAME": "ncuser",
+                "NAMECHEAP_SOURCEIP": "203.0.113.10",
+            },
+        },
+    )
+    assert created.status_code == 200, created.text
+    request = httpx.Request(
+        "GET",
+        "https://api.namecheap.com/xml.response?ApiKey=super-secret-namecheap-key&ApiUser=ncuser",
+    )
+    response = httpx.Response(500, request=request)
+
+    def boom(*_args, **_kwargs):
+        raise httpx.HTTPStatusError("server error", request=request, response=response)
+
+    mock_client = MagicMock()
+    mock_client.__enter__.return_value = mock_client
+    mock_client.get.side_effect = boom
+    with patch("app.services.dns_records._http", return_value=mock_client):
+        r = client.get(f"/api/v1/dns/accounts/{created.json()['id']}/zones")
+    assert r.status_code == 502
+    assert "super-secret-namecheap-key" not in r.text
+    assert "ApiKey=" not in r.text
+
+
+def test_record_create_matches_lexicon_signature(client):
+    from unittest.mock import create_autospec
+
+    from lexicon.client import _ClientOperations
+
+    created = client.post("/api/v1/dns/accounts", json=_cf_account()).json()
+    fake = create_autospec(_ClientOperations, instance=True)
+    fake.list_records.return_value = [
+        {"id": "rec1", "type": "A", "name": "www.example.com", "content": "1.2.3.4", "ttl": 120}
+    ]
+    wrapper = MagicMock()
+    wrapper.__enter__.return_value = fake
+    with patch("app.services.dns_records.Client", return_value=wrapper):
+        r = client.post(
+            f"/api/v1/dns/accounts/{created['id']}/zones/example.com/records",
+            json={"type": "A", "name": "www", "content": "1.2.3.4", "ttl": 120, "priority": 10},
+        )
+    assert r.status_code == 200, r.text
+    fake.create_record.assert_called_once_with(rtype="A", name="www", content="1.2.3.4")
+
+    fake.update_record.reset_mock()
+    with patch("app.services.dns_records.Client", return_value=wrapper):
+        updated = client.put(
+            f"/api/v1/dns/accounts/{created['id']}/zones/example.com/records/rec1",
+            json={"content": "5.6.7.8", "ttl": 300},
+        )
+    assert updated.status_code == 200, updated.text
+    fake.update_record.assert_called_once_with(
+        identifier="rec1",
+        rtype="A",
+        name="www.example.com",
+        content="5.6.7.8",
+    )
 
 
 def test_account_test_does_not_echo_secrets(client):

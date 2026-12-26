@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 import httpx
 from lexicon.client import Client
@@ -33,6 +34,27 @@ class DnsProviderError(RuntimeError):
 
 def _http() -> httpx.Client:
     return httpx.Client(timeout=_TIMEOUT, follow_redirects=True)
+
+
+def _safe_error(exc: Exception, creds: dict[str, str] | None = None) -> str:
+    """Return a provider error that does not include request URLs or credential values."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        host = exc.request.url.host or "provider"
+        msg = f"{exc.response.status_code} from {host}"
+    else:
+        msg = str(exc) or type(exc).__name__
+    msg = re.sub(r"(https?://[^\s?]+)\?[^\s]+", r"\1", msg)
+    secrets = [value for value in (creds or {}).values() if value and len(value) >= 4]
+    secrets.sort(key=len, reverse=True)
+    for value in secrets:
+        msg = msg.replace(value, "***")
+        encoded = quote(value, safe="")
+        if encoded != value:
+            msg = msg.replace(encoded, "***")
+        decoded = unquote(value)
+        if decoded != value:
+            msg = msg.replace(decoded, "***")
+    return msg
 
 
 def _require_records(account: DnsAccount) -> tuple[str, dict[str, str]]:
@@ -130,15 +152,23 @@ def lexicon_options(provider: str, lexicon: str, credentials: dict[str, str]) ->
     return {k: v for k, v in options.items() if v not in (None, "")}
 
 
-def _client(lexicon: str, zone: str, options: dict[str, Any]) -> Client:
-    config = ConfigResolver().with_dict(
-        {
-            "provider_name": lexicon,
-            "domain": zone.rstrip("."),
-            lexicon: options,
-        }
-    )
-    return Client(config)
+def _client(
+    lexicon: str,
+    zone: str,
+    options: dict[str, Any],
+    ttl: Any = None,
+    priority: Any = None,
+) -> Client:
+    payload: dict[str, Any] = {
+        "provider_name": lexicon,
+        "domain": zone.rstrip("."),
+        lexicon: options,
+    }
+    if ttl is not None and str(ttl) != "":
+        payload["ttl"] = ttl
+    if priority is not None and str(priority) != "":
+        payload["priority"] = priority
+    return Client(ConfigResolver().with_dict(payload))
 
 
 def _normalize_record(raw: dict[str, Any]) -> dict[str, Any]:
@@ -178,7 +208,7 @@ def list_zones(account: DnsAccount) -> list[dict[str, str]]:
     except DnsCapabilityError:
         raise
     except Exception as exc:
-        raise DnsProviderError(str(exc) or type(exc).__name__) from exc
+        raise DnsProviderError(_safe_error(exc, creds)) from exc
     seen: set[str] = set()
     out: list[dict[str, str]] = []
     for zone in zones:
@@ -200,27 +230,25 @@ def list_records(account: DnsAccount, zone: str) -> list[dict[str, Any]]:
         with _client(lexicon, zone, options) as ops:
             return [_normalize_record(r) for r in ops.list_records()]
     except Exception as exc:
-        raise DnsProviderError(str(exc) or type(exc).__name__) from exc
+        raise DnsProviderError(_safe_error(exc, creds)) from exc
 
 
 def create_record(account: DnsAccount, zone: str, payload: dict[str, Any]) -> dict[str, Any]:
     lexicon, creds = _require_records(account)
     options = lexicon_options(account.provider, lexicon, creds)
     try:
-        with _client(lexicon, zone, options) as ops:
+        with _client(lexicon, zone, options, ttl=payload.get("ttl"), priority=payload.get("priority")) as ops:
             ops.create_record(
                 rtype=payload["type"],
                 name=payload.get("name"),
                 content=payload.get("content"),
-                ttl=payload.get("ttl"),
-                priority=payload.get("priority"),
             )
             matches = ops.list_records(rtype=payload["type"], name=payload.get("name"), content=payload.get("content"))
             if matches:
                 return _normalize_record(matches[0])
             return _normalize_record(payload)
     except Exception as exc:
-        raise DnsProviderError(str(exc) or type(exc).__name__) from exc
+        raise DnsProviderError(_safe_error(exc, creds)) from exc
 
 
 def update_record(account: DnsAccount, zone: str, record_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -229,12 +257,14 @@ def update_record(account: DnsAccount, zone: str, record_id: str, payload: dict[
     try:
         with _client(lexicon, zone, options) as ops:
             current = next((r for r in ops.list_records() if str(r.get("id")) == str(record_id)), None)
+        ttl = payload.get("ttl") if payload.get("ttl") is not None else (current or {}).get("ttl")
+        priority = payload.get("priority") if payload.get("priority") is not None else (current or {}).get("priority")
+        with _client(lexicon, zone, options, ttl=ttl, priority=priority) as ops:
             ops.update_record(
                 identifier=record_id,
                 rtype=payload.get("type") or (current or {}).get("type"),
                 name=payload.get("name") or (current or {}).get("name"),
                 content=payload.get("content") or (current or {}).get("content"),
-                ttl=payload.get("ttl") if payload.get("ttl") is not None else (current or {}).get("ttl"),
             )
             refreshed = next((r for r in ops.list_records() if str(r.get("id")) == str(record_id)), None)
             if refreshed:
@@ -244,7 +274,7 @@ def update_record(account: DnsAccount, zone: str, record_id: str, payload: dict[
             merged["id"] = record_id
             return _normalize_record(merged)
     except Exception as exc:
-        raise DnsProviderError(str(exc) or type(exc).__name__) from exc
+        raise DnsProviderError(_safe_error(exc, creds)) from exc
 
 
 def delete_record(account: DnsAccount, zone: str, record_id: str, confirm: bool = False) -> None:
@@ -260,7 +290,7 @@ def delete_record(account: DnsAccount, zone: str, record_id: str, confirm: bool 
     except DnsCapabilityError:
         raise
     except Exception as exc:
-        raise DnsProviderError(str(exc) or type(exc).__name__) from exc
+        raise DnsProviderError(_safe_error(exc, creds)) from exc
 
 
 def test_account(account: DnsAccount) -> dict[str, Any]:
@@ -275,7 +305,7 @@ def test_account(account: DnsAccount) -> dict[str, Any]:
         zones = list_zones(account)
         return {"ok": True, "detail": f"Authenticated. {len(zones)} zone(s) visible.", "zones": [z["name"] for z in zones]}
     except Exception as exc:
-        return {"ok": False, "detail": str(exc) or type(exc).__name__, "zones": []}
+        return {"ok": False, "detail": _safe_error(exc, creds), "zones": []}
 
 
 def _list_zones(provider: str, lexicon: str, creds: dict[str, str]) -> list[dict[str, str]]:

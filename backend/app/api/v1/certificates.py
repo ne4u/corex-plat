@@ -24,8 +24,8 @@ from ...services.certificates import (
     validate_acme_settings,
     validate_storage_name,
 )
-from ...services.dns_accounts import bind_certificate_dns, resolve_certificate_dns
-from ...services.dns_providers import get_active_acme_client, list_dns_providers, validate_dns_credentials
+from ...services.dns_accounts import bind_certificate_dns, resolve_certificate_dns, validate_account_credentials
+from ...services.dns_providers import get_active_acme_client, list_dns_providers
 from ...services.tasks import cancel_task, queue_task
 from ..deps import get_current_user, get_db, rate_limit, require_write
 
@@ -51,7 +51,7 @@ def _check_cert_settings(
     error = validate_acme_settings(cert, db=db)
     if not error and dns_credentials_changed and cert.provider == "letsencrypt" and cert.dns_provider:
         provider, creds = resolve_certificate_dns(cert, db)
-        error = validate_dns_credentials(provider or cert.dns_provider, creds or cert.dns_credentials or {})
+        error = validate_account_credentials(provider or cert.dns_provider, creds or cert.dns_credentials or {})
     if error:
         raise HTTPException(status_code=400, detail=error)
 

@@ -99,12 +99,15 @@ def create_dns_account(
 ):
     if not get_dns_provider(body.provider):
         raise HTTPException(status_code=400, detail=f"Unknown DNS provider {body.provider}")
-    if db.query(DnsAccount).filter(DnsAccount.name == body.name).first():
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="DNS account name is required")
+    if db.query(DnsAccount).filter(DnsAccount.name == name).first():
         raise HTTPException(status_code=409, detail="A DNS account with that name already exists")
     error = validate_account_credentials(body.provider, body.credentials)
     if error:
         raise HTTPException(status_code=400, detail=error)
-    account = DnsAccount(name=body.name.strip(), provider=body.provider)
+    account = DnsAccount(name=name, provider=body.provider)
     set_account_credentials(account, body.credentials)
     db.add(account)
     db.commit()
@@ -132,24 +135,44 @@ def update_dns_account(
 ):
     account = _get_account(db, account_id)
     data = body.model_dump(exclude_unset=True)
+    new_name = None
     if "name" in data and data["name"]:
-        clash = db.query(DnsAccount).filter(DnsAccount.name == data["name"], DnsAccount.id != account.id).first()
+        new_name = data["name"].strip()
+        if not new_name:
+            raise HTTPException(status_code=400, detail="DNS account name is required")
+        clash = db.query(DnsAccount).filter(DnsAccount.name == new_name, DnsAccount.id != account.id).first()
         if clash:
             raise HTTPException(status_code=409, detail="A DNS account with that name already exists")
-        account.name = data["name"].strip()
+    new_provider = account.provider
+    provider_changed = False
     if "provider" in data and data["provider"]:
         if not get_dns_provider(data["provider"]):
             raise HTTPException(status_code=400, detail=f"Unknown DNS provider {data['provider']}")
-        if data["provider"] != account.provider and account.certificates:
+        provider_changed = data["provider"] != account.provider
+        if provider_changed and account.certificates:
             raise HTTPException(status_code=400, detail="Cannot change the provider while certificates use this account")
-        account.provider = data["provider"]
+        new_provider = data["provider"]
+    if provider_changed and not data.get("credentials"):
+        raise HTTPException(status_code=400, detail="New credentials are required when changing the DNS provider")
+    new_credentials = None
     if "credentials" in data and data["credentials"] is not None:
-        merged = account_credentials(account)
+        if provider_changed:
+            merged = {}
+        else:
+            try:
+                merged = account_credentials(account)
+            except ValueError:
+                merged = {}
         merged.update({k: str(v) for k, v in data["credentials"].items() if v is not None and str(v) != ""})
-        error = validate_account_credentials(account.provider, merged)
+        error = validate_account_credentials(new_provider, merged)
         if error:
             raise HTTPException(status_code=400, detail=error)
-        set_account_credentials(account, merged)
+        new_credentials = merged
+    if new_name is not None:
+        account.name = new_name
+    account.provider = new_provider
+    if new_credentials is not None:
+        set_account_credentials(account, new_credentials)
     db.commit()
     db.refresh(account)
     return _account_response(account, db)
