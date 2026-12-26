@@ -171,6 +171,17 @@ def test_the_beacon_script_belongs_to_the_applied_config(db, agent, files, monke
     assert files()["beacon.js"] == "new"
 
 
+def test_the_beacon_script_is_readable_by_angie(tmp_path, monkeypatch):
+    """Workers run as angie, so a 0600 script is served as Angie's 403."""
+    path = tmp_path / "beacon.js"
+    path.write_text("old")
+    path.chmod(0o600)
+    monkeypatch.setattr(get_settings(), "PAGE_PROTECT_BEACON_JS_PATH", str(path))
+    policy_agent.write_beacon_js("/*! beacon */")
+    assert path.read_text() == "/*! beacon */"
+    assert path.stat().st_mode & 0o777 == 0o644
+
+
 def test_an_apply_does_not_need_the_beacon_script(db, agent, monkeypatch, tmp_path):
     (tmp_path / "file").write_text("")
     monkeypatch.setattr(get_settings(), "PAGE_PROTECT_BEACON_JS_PATH", str(tmp_path / "file" / "beacon.js"))

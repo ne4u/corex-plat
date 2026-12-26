@@ -1313,13 +1313,34 @@ def _write_bundle(db: Session) -> str:
 
 def write_beacon_js(text: str) -> None:
     """Page Protect beacon JS → the shared data volume; angie serves it
-    via `location = <script_path> { alias … }` (lf-file parity)."""
+    via `location = <script_path> { alias … }` (lf-file parity).
+
+    Angie workers drop to ``angie`` after the master reads the config as
+    root, so the file has to be world-readable. ``write_text`` keeps an
+    existing mode, and a 0600 file is served as Angie's 403.
+    """
+    import tempfile
+
+    dest = Path(settings.PAGE_PROTECT_BEACON_JS_PATH)
+    tmp = None
     try:
-        dest = Path(settings.PAGE_PROTECT_BEACON_JS_PATH)
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(text)
+        fd, tmp = tempfile.mkstemp(dir=dest.parent, prefix=dest.name + ".")
+        with os.fdopen(fd, "w") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, dest)
+        tmp = None
     except OSError as e:
         logger.warning("Failed to write beacon JS file: %s", e)
+    finally:
+        if tmp is not None:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
 
 
 def write_startup_bundle(db: Session) -> None:

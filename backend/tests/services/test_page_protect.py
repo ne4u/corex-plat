@@ -337,6 +337,59 @@ def test_build_beacon_rule(db):
     assert rule["find_regex"] == "</head>|</body>"
 
 
+def test_beacon_settings_require_monitoring(db):
+    """Beacon injection stays off until monitoring is on, matching Angie."""
+    from app.services.page_protect import get_beacon_settings, update_page_protect_settings
+    from app.services.settings import set_setting
+
+    update_page_protect_settings(
+        db, {"beacon_injection_enabled": True, "beacon_trust_enabled": True}
+    )
+    db.commit()
+
+    off = get_beacon_settings(db)
+    assert off["enabled"] is False
+    assert off["trust_enabled"] is False
+
+    set_setting(db, "page_protect_monitoring_enabled", "true")
+    db.commit()
+    on = get_beacon_settings(db)
+    assert on["enabled"] is True
+    assert on["trust_enabled"] is True
+
+
+def test_beacon_not_injected_when_monitoring_off(db):
+    """Do not inject /_cx-assets.js unless Angie will serve that path."""
+    from app.services.page_protect import update_page_protect_settings
+    from app.services.policy_agent import _resp_transform
+    from app.services.resp_transform import _build_resp_transform_configs
+    from app.services.settings import set_setting
+    from tests.factories import make_backend, make_server
+
+    backend = make_backend(db, name="shop")
+    make_server(db, backend.id)
+    set_setting(db, "resp_transform_enabled", "true")
+    update_page_protect_settings(
+        db, {"beacon_injection_enabled": True, "beacon_trust_enabled": True}
+    )
+    db.commit()
+
+    bundle = _resp_transform(db)
+    assert not any("/_cx-assets.js" in (r.get("inject_string") or "") for r in bundle["rules"])
+    assert _build_resp_transform_configs(db) == {}
+
+    set_setting(db, "page_protect_monitoring_enabled", "true")
+    db.commit()
+    bundle = _resp_transform(db)
+    assert any("/_cx-assets.js" in (r.get("inject_string") or "") for r in bundle["rules"])
+    configs = _build_resp_transform_configs(db)
+    assert any(
+        "/_cx-assets.js" in (r.get("inject_string") or "")
+        for cfg in configs.values()
+        for r in cfg["rules"]
+    )
+
+
 def test_prune_stale_scripts_deletes_old_unseen(db):
     """prune_stale_scripts deletes rows where both last_seen and last_hash_at are stale."""
     from datetime import datetime, timedelta

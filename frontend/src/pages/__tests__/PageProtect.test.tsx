@@ -229,6 +229,17 @@ describe('PageProtect', () => {
       ...overrides,
     })
 
+    it('disables the beacon until monitoring is on', async () => {
+      vi.mocked(pageProtect.settings.get).mockResolvedValue({ data: settingsData({ monitoring_enabled: false }) } as never)
+      vi.mocked(settingsApi.get).mockImplementation(() => Promise.resolve({ data: { value: 'true' } }) as never)
+      const user = userEvent.setup()
+      renderPage()
+      await user.click(screen.getByText('Settings'))
+      const toggle = await screen.findByLabelText(/Inventory Beacon/i)
+      expect(toggle).toBeDisabled()
+      expect(screen.getByText(/Page Protect monitoring must be enabled/i)).toBeInTheDocument()
+    })
+
     it('disables client hashing until beacon trust is on', async () => {
       vi.mocked(pageProtect.settings.get).mockResolvedValue({ data: settingsData({ beacon_trust_enabled: false }) } as never)
       vi.mocked(settingsApi.get).mockImplementation(() => Promise.resolve({ data: { value: 'true' } }) as never)
