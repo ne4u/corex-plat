@@ -36,7 +36,7 @@ from ...schemas.stats import (
     WafSummaryResponse,
 )
 from ...services import stick_tables, valkey_inspect
-from ...services.geoip import download_maxmind_dbs
+from ...services.geoip import download_maxmind_dbs, locate
 from ...services.metrics import get_metrics
 from ...services.runtime import get_runtime
 from ...services.settings import get_maxmind_license_key, get_setting, set_setting
@@ -442,6 +442,16 @@ def get_recent_logs(limit: int = Query(100, le=1000), user=Depends(get_current_u
     # lines_out was collected newest→oldest; reverse to oldest→newest so the
     # frontend's `.reverse()` yields a newest-first display.
     lines_out.reverse()
+
+    # Angie's log line has the address of the client, not where it is.
+    def client_ip(entry: dict[str, Any]) -> str:
+        parsed = entry["parsed"]
+        return str(parsed.get("client_ip") or "") if isinstance(parsed, dict) else ""
+
+    geo = locate(client_ip(entry) for entry in lines_out)
+    for entry in lines_out:
+        if where := geo.get(client_ip(entry)):
+            entry["geo"] = where
 
     return {
         "lines": lines_out,

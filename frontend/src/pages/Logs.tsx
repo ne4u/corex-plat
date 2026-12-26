@@ -14,33 +14,25 @@ import { usePollWhenVisible } from '../hooks/usePollWhenVisible'
 interface LogLine {
   raw: string
   docker_ts?: string
+  /** The Angie access log line: `_json_log_fields` in backend/app/services/angie.py. */
   parsed?: Record<string, any>
+  geo?: { city?: string; country?: string; asn?: string }
 }
 
-const TERMINATION_CODE_KEYS: Record<string, string> = {
-  '--': 'normal',
-  'cD': 'clientDisconnected',
-  'sD': 'serverDown',
-  'cR': 'clientReset',
-  'sR': 'serverReset',
-  'cQ': 'clientQueueTimeout',
-  'sQ': 'serverQueueTimeout',
-  'cC': 'clientConnectionTimeout',
-  'sC': 'serverConnectionTimeout',
-  'cH': 'clientHandshakeTimeout',
-  'sH': 'serverHandshakeTimeout',
-  'cL': 'clientClosedPrematurely',
-  'sL': 'serverClosedPrematurely',
-  'cT': 'clientTarpitTimeout',
-  'sT': 'serverTarpitTimeout',
-  'cS': 'clientServerTimeout',
-  'sS': 'serverTimeout',
-  'cI': 'clientInternalError',
-  'sI': 'serverInternalError',
-  'PR': 'proxyProtocolError',
-  'ND': 'noBackendAvailable',
-  'NI': 'noBackendAvailableInternal',
-  'LR': 'localRedirect',
+const splitUri = (uri: string | undefined): [string, string] => {
+  const [path, ...query] = (uri || '').split('?')
+  return [path, query.join('?')]
+}
+
+const seconds = (time: string | undefined) => (time && time !== '-' ? `${time} s` : '-')
+
+/** The agent marks only the answers it gives itself. Another one is the
+ * backend's if the upstream sent that status; for 502 and 504 Angie logs the
+ * same upstream status when it got no answer, so those stay open. */
+const statusSource = (p: Record<string, any>): string => {
+  if (p.status_source && p.status_source !== '-') return p.status_source
+  const upstream = String(p.upstream_status || '').split(/[\s,:]+/).pop()
+  return upstream && upstream === p.status && !['502', '504'].includes(upstream) ? 'backend' : ''
 }
 
 export default function Logs() {
@@ -48,11 +40,6 @@ export default function Logs() {
   const { formatLogTimestamp } = useDateTime()
   const [tab, setTab] = useState<'config' | 'live'>('live')
 
-  const formatTermination = (code: string | undefined): string => {
-    if (!code || code === '-') return '-'
-    const key = TERMINATION_CODE_KEYS[code]
-    return key ? `${code} — ${t(`pages:logs.terminationCodes.${key}`)}` : code
-  }
   // Live logs state
   const [logLines, setLogLines] = useState<LogLine[]>([])
   const [logLimit, setLogLimit] = useState(100)
@@ -120,7 +107,7 @@ export default function Logs() {
     return logLines.filter(line => {
       const p = line.parsed
       if (!p) return line.raw.toLowerCase().includes(lower)
-      return Object.values(p).some(v => String(v).toLowerCase().includes(lower))
+      return Object.values({ ...p, ...line.geo }).some(v => String(v).toLowerCase().includes(lower))
     })
   }, [logLines, logSearch])
 
@@ -312,6 +299,9 @@ export default function Logs() {
                     )
                   }
                   const isExpanded = expandedLogRow === i
+                  const [path, query] = splitUri(p.uri)
+                  const source = statusSource(p)
+                  const { city, country, asn } = line.geo || {}
                   return (
                     <React.Fragment key={i}>
                       <tr
@@ -323,42 +313,42 @@ export default function Logs() {
                         </td>
                         <td className="px-3 py-2 whitespace-nowrap text-xs">{formatLogTimestamp(p.ts || line.docker_ts)}</td>
                         <td className="px-3 py-2 whitespace-nowrap">
-                          {p.client && p.client !== '-' ? (
+                          {p.client_ip ? (
                             <button
-                              onClick={(e) => { e.stopPropagation(); handleAsnClick(e, i, p.client, p.asn && p.asn !== '-' ? p.asn : '') }}
+                              onClick={(e) => { e.stopPropagation(); handleAsnClick(e, i, p.client_ip, asn || '') }}
                               className="text-primary hover:underline cursor-pointer"
                             >
-                              {p.client}
+                              {p.client_ip}
                             </button>
                           ) : '-'}
                         </td>
-                        <td className="px-3 py-2">{p.city || '-'}</td>
-                        <td className="px-3 py-2">{p.country || '-'}</td>
+                        <td className="px-3 py-2">{city || '-'}</td>
+                        <td className="px-3 py-2">{country || '-'}</td>
                         <td className="px-3 py-2">
-                          {p.asn && p.asn !== '-' ? (
+                          {asn ? (
                             <button
-                              onClick={(e) => { e.stopPropagation(); handleAsnClick(e, i, p.client, p.asn) }}
+                              onClick={(e) => { e.stopPropagation(); handleAsnClick(e, i, p.client_ip, asn) }}
                               className="text-primary hover:underline cursor-pointer"
                             >
-                              {p.asn}
+                              {asn}
                             </button>
                           ) : '-'}
                         </td>
                         <td className="px-3 py-2 max-w-xs truncate" title={p.host}>{p.host || '-'}</td>
-                        <td className="px-3 py-2 max-w-xs truncate" title={p.path}>{p.path || '-'}</td>
+                        <td className="px-3 py-2 max-w-xs truncate" title={path}>{path || '-'}</td>
                         <td className="px-3 py-2">{p.method || '-'}</td>
                         <td className="px-3 py-2 whitespace-nowrap">
                           <span>{p.status || '-'}</span>
-                          {p.status_source && p.status_source !== '-' && (
+                          {source && (
                             <span
-                              className={`ms-1.5 text-[10px] px-1 py-0.5 rounded font-mono ${p.status_source === 'edge' ? 'bg-amber-500/20 text-amber-400' : 'bg-blue-500/20 text-blue-400'}`}
-                              title={p.status_source === 'edge' ? t('pages:logs.statusSource.edgeTooltip') : t('pages:logs.statusSource.backendTooltip')}
+                              className={`ms-1.5 text-[10px] px-1 py-0.5 rounded font-mono ${source === 'edge' ? 'bg-amber-500/20 text-amber-400' : 'bg-blue-500/20 text-blue-400'}`}
+                              title={source === 'edge' ? t('pages:logs.statusSource.edgeTooltip') : t('pages:logs.statusSource.backendTooltip')}
                             >
-                              {p.status_source === 'edge' ? 'FE' : 'BE'}
+                              {source === 'edge' ? 'FE' : 'BE'}
                             </span>
                           )}
                         </td>
-                        <td className="px-3 py-2">{p.bytes_out || '-'}</td>
+                        <td className="px-3 py-2">{p.bytes || '-'}</td>
                       </tr>
                       {isExpanded && (
                         <tr className="bg-card/60">
@@ -366,11 +356,11 @@ export default function Logs() {
                             <div className="grid grid-cols-2 md:grid-cols-3 gap-4 text-sm">
                               <div>
                                 <span className="text-muted-foreground text-xs">{t('pages:logs.expandedFields.fullPath')}</span>
-                                <code className="block text-xs mt-1 font-mono break-all">{p.path || '-'}</code>
+                                <code className="block text-xs mt-1 font-mono break-all">{path || '-'}</code>
                               </div>
                               <div>
                                 <span className="text-muted-foreground text-xs">{t('pages:logs.expandedFields.queryString')}</span>
-                                <code className="block text-xs mt-1 font-mono break-all">{p.query || '-'}</code>
+                                <code className="block text-xs mt-1 font-mono break-all">{query || '-'}</code>
                               </div>
                               <div className="col-span-2 md:col-span-3">
                                 <span className="text-muted-foreground text-xs">{t('pages:logs.expandedFields.userAgent')}</span>
@@ -394,15 +384,11 @@ export default function Logs() {
                               </div>
                               <div>
                                 <span className="text-muted-foreground text-xs">{t('pages:logs.expandedFields.frontend')}</span>
-                                <code className="block text-xs mt-1 font-mono break-all">{p.frontend || '-'}</code>
-                              </div>
-                              <div>
-                                <span className="text-muted-foreground text-xs">{t('pages:logs.expandedFields.backend')}</span>
-                                <code className="block text-xs mt-1 font-mono break-all">{p.backend || '-'}</code>
+                                <code className="block text-xs mt-1 font-mono break-all">{p.listener || '-'}</code>
                               </div>
                               <div>
                                 <span className="text-muted-foreground text-xs">{t('pages:logs.expandedFields.server')}</span>
-                                <code className="block text-xs mt-1 font-mono break-all">{p.server || '-'}</code>
+                                <code className="block text-xs mt-1 font-mono break-all">{p.upstream || '-'}</code>
                               </div>
                               <div>
                                 <span className="text-muted-foreground text-xs">{t('pages:logs.expandedFields.uniqueId')}</span>
@@ -412,33 +398,21 @@ export default function Logs() {
                               </div>
                               <div>
                                 <span className="text-muted-foreground text-xs">{t('pages:logs.expandedFields.responseTime')}</span>
-                                <code className="block text-xs mt-1 font-mono break-all">{p.be_response_time || '-'}</code>
-                              </div>
-                              <div>
-                                <span className="text-muted-foreground text-xs">{t('pages:logs.expandedFields.connectTime')}</span>
-                                <code className="block text-xs mt-1 font-mono break-all">{p.be_connect_time || '-'}</code>
+                                <code className="block text-xs mt-1 font-mono break-all">{seconds(p.upstream_time)}</code>
                               </div>
                               <div>
                                 <span className="text-muted-foreground text-xs">{t('pages:logs.expandedFields.totalTime')}</span>
-                                <code className="block text-xs mt-1 font-mono break-all">{p.total_time || '-'}</code>
-                              </div>
-                              <div>
-                                <span className="text-muted-foreground text-xs">{t('pages:logs.expandedFields.termination')}</span>
-                                <code className="block text-xs mt-1 font-mono break-all">{formatTermination(p.termination)}</code>
+                                <code className="block text-xs mt-1 font-mono break-all">{seconds(p.request_time)}</code>
                               </div>
                               <div>
                                 <span className="text-muted-foreground text-xs">{t('pages:logs.expandedFields.statusSource')}</span>
-                                <code className={`block text-xs mt-1 font-mono break-all ${p.status_source === 'edge' ? 'text-amber-400' : p.status_source === 'backend' ? 'text-blue-400' : ''}`}>
-                                  {p.status_source && p.status_source !== '-' ? t(`pages:logs.statusSource.${p.status_source}`) : '-'}
+                                <code className={`block text-xs mt-1 font-mono break-all ${source === 'edge' ? 'text-amber-400' : source === 'backend' ? 'text-blue-400' : ''}`}>
+                                  {source ? t(`pages:logs.statusSource.${source}`) : '-'}
                                 </code>
                               </div>
                               <div>
                                 <span className="text-muted-foreground text-xs">{t('pages:logs.expandedFields.action')}</span>
-                                <code className={`block text-xs mt-1 font-mono break-all ${actionColor(p.action || p.sec_action || p.waf_action || p.rl_action)}`}>{p.action || p.sec_action || p.waf_action || p.rl_action || '-'}</code>
-                              </div>
-                              <div>
-                                <span className="text-muted-foreground text-xs">{t('pages:logs.expandedFields.secRule')}</span>
-                                <code className="block text-xs mt-1 font-mono break-all">{p.sec_rule || '-'}</code>
+                                <code className={`block text-xs mt-1 font-mono break-all ${actionColor(p.waf_action)}`}>{p.waf_action || '-'}</code>
                               </div>
                               <div>
                                 <span className="text-muted-foreground text-xs">{t('pages:logs.expandedFields.riskScore')}</span>
@@ -457,20 +431,8 @@ export default function Logs() {
                                 <code className="block text-xs mt-1 font-mono break-all">{p.risk_rules_hit && p.risk_rules_hit !== '-' ? p.risk_rules_hit : '-'}</code>
                               </div>
                               <div>
-                                <span className="text-muted-foreground text-xs">{t('pages:logs.expandedFields.rlName')}</span>
-                                <code className="block text-xs mt-1 font-mono break-all">{p.rl_name || '-'}</code>
-                              </div>
-                              <div>
                                 <span className="text-muted-foreground text-xs">{t('pages:logs.expandedFields.clientPort')}</span>
                                 <code className="block text-xs mt-1 font-mono break-all">{p.client_port || '-'}</code>
-                              </div>
-                              <div>
-                                <span className="text-muted-foreground text-xs">{t('pages:logs.expandedFields.xForwardedFor')}</span>
-                                <code className="block text-xs mt-1 font-mono break-all">{p.xff || '-'}</code>
-                              </div>
-                              <div>
-                                <span className="text-muted-foreground text-xs">{t('pages:logs.expandedFields.wafStatus')}</span>
-                                <code className="block text-xs mt-1 font-mono break-all">{p.waf_status || '-'}</code>
                               </div>
                               <div>
                                 <span className="text-muted-foreground text-xs">{t('pages:logs.expandedFields.wafAnomalyScore')}</span>
@@ -478,11 +440,11 @@ export default function Logs() {
                               </div>
                               <div>
                                 <span className="text-muted-foreground text-xs">{t('pages:logs.expandedFields.wafRulesHit')}</span>
-                                <code className="block text-xs mt-1 font-mono break-all">{p.waf_rules_hit || '-'}</code>
+                                <code className="block text-xs mt-1 font-mono break-all">{p.waf_rules || '-'}</code>
                               </div>
                               <div>
                                 <span className="text-muted-foreground text-xs">{t('pages:logs.expandedFields.wafRuleIds')}</span>
-                                <code className="block text-xs mt-1 font-mono break-all">{p.waf_rule_ids || '-'}</code>
+                                <code className="block text-xs mt-1 font-mono break-all">{p.waf_rule_id || '-'}</code>
                               </div>
                             </div>
                             <div className="mt-3">
