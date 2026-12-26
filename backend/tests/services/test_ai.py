@@ -27,6 +27,11 @@ def _no_valkey(monkeypatch):
     monkeypatch.setattr(valkey_client, "_get_client", lambda: None)
 
 
+@pytest.fixture(autouse=True)
+def _nothing_learned(monkeypatch):
+    monkeypatch.setattr(chat_mod, "_learned_chars", {})
+
+
 # ---------------------------------------------------------------------------
 # ai_secrets
 # ---------------------------------------------------------------------------
@@ -909,3 +914,219 @@ async def test_tool_calls_ask_for_a_result_that_fits_the_chat(monkeypatch):
     monkeypatch.setattr(corex_mcp.CorexMcpClient, "_rpc", rpc)
     await corex_mcp.CorexMcpClient("alice", "admin").call_tool("list_backends", {})
     assert sent["_meta"] == {"corex/maxChars": chat_mod.settings.AI_CHAT_TOOL_RESULT_MAX_CHARS}
+
+
+# ---------------------------------------------------------------------------
+# Request size
+# ---------------------------------------------------------------------------
+
+LIMIT_ERROR = "Messages, tools and response format exceed the 100,000 character limit."
+
+
+def _chars(messages):
+    return len(json.dumps(messages, ensure_ascii=False, separators=(",", ":")))
+
+
+def _assert_calls_have_results(messages):
+    """Each tool call is followed by exactly its results, in order."""
+    i = 0
+    while i < len(messages):
+        assert messages[i]["role"] != "tool", "a result without its call"
+        ids = [tc["id"] for tc in messages[i].get("tool_calls") or []]
+        i += 1
+        assert [m.get("tool_call_id") for m in messages[i : i + len(ids)]] == ids
+        i += len(ids)
+
+
+def _limited_openai(monkeypatch, session, turns, limit=100_000, error=LIMIT_ERROR):
+    """The real OpenAI adapter against a server that refuses long requests, as the provider does."""
+    turns = list(turns)
+
+    def handler(request):
+        if len(request.content.decode()) > limit:
+            return httpx.Response(400, json={"error": {"message": error}})
+        return httpx.Response(200, content=_sse(turns.pop(0), "[DONE]"), headers={"content-type": "text/event-stream"})
+
+    session.adapter = OpenAIAdapter("sk")
+    return _mock(monkeypatch, openai_mod, handler)
+
+
+def _says(text):
+    return {"choices": [{"delta": {"content": text}, "finish_reason": "stop"}]}
+
+
+def _calls_tool(call_id, name):
+    call = {"index": 0, "id": call_id, "function": {"name": name, "arguments": "{}"}}
+    return {"choices": [{"delta": {"tool_calls": [call]}, "finish_reason": "tool_calls"}]}
+
+
+def test_fit_messages_leaves_a_short_conversation_alone():
+    history = normalize_history([*_turn(0), {"role": "user", "content": "next"}])
+    assert chat_mod.fit_messages(history, 10_000) == history
+
+
+def test_fit_messages_shortens_the_oldest_results_first():
+    history = normalize_history([*_turn(0, steps=6, content='{"a":"b"}' * 1_000), {"role": "user", "content": "next"}])
+    before = json.dumps(history)
+    out = chat_mod.fit_messages(history, 40_000)
+    results = [m["content"] for m in out if m["role"] == "tool"]
+    whole = '{"a":"b"}' * 1_000
+    assert _chars(out) <= 40_000
+    assert results[-1] == results[-2] == whole
+    assert len(results[0]) < 400 and results[0].endswith(chat_mod._CUT_NOTE)
+    # Between the two, one result is cut only as far as needed.
+    assert any(400 < len(r) < len(whole) for r in results)
+    assert len(out) == len(history)
+    _assert_calls_have_results(out)
+    assert json.dumps(history) == before  # the caller's messages stay whole
+
+
+def test_fit_messages_drops_whole_old_turns_last():
+    history = normalize_history(
+        [
+            {"role": "user", "content": "old"},
+            {"role": "assistant", "content": "a" * 30_000},
+            *_turn(1, steps=2, content="x" * 5_000),
+            {"role": "user", "content": "latest question"},
+        ]
+    )
+    out = chat_mod.fit_messages(history, 20_000)
+    assert out[0]["content"] == "question 1" and out[-1]["content"] == "latest question"
+    # The room of the dropped turn goes to the results that stay.
+    assert [m["content"] for m in out if m["role"] == "tool"] == ["x" * 5_000] * 2
+    _assert_calls_have_results(out)
+    assert chat_mod.fit_messages(history, 10) == [{"role": "user", "content": "latest question"}]
+
+
+@pytest.mark.asyncio
+async def test_chat_stays_below_the_limit_between_rounds(monkeypatch):
+    session, mcp = _session(turns=[[_tc(f"c{i}", "list_backends"), _tc(f"d{i}", "list_backends")] for i in range(6)])
+
+    async def big(name, arguments):
+        mcp.calls.append((name, arguments))
+        return "x" * 16_000, False
+
+    mcp.call_tool = big
+    cred = session.credential
+    monkeypatch.setattr(chat_mod, "_learned_chars", {(cred.provider, cred.base_url, cred.model): 60_000})
+    events = await _run(session, [{"role": "user", "content": "review everything"}])
+    assert events[-1] == {"type": "done", "status": "complete"}
+    assert len(session.adapter.seen) == 7 and len(mcp.calls) == 12
+    for request in session.adapter.seen:
+        assert _chars(request["messages"]) + _chars(request["tools"]) <= 60_000
+        assert request["messages"][1]["content"] == "review everything"
+        _assert_calls_have_results(request["messages"][1:])
+    assert "x" * 16_000 in session.adapter.seen[-1]["messages"][-1]["content"]
+    # The browser gets every result whole.
+    stored = [e["message"] for e in events if e["type"] == "message" and e["message"]["role"] == "tool"]
+    assert len(stored) == 12 and all("x" * 16_000 in m["content"] for m in stored)
+
+
+@pytest.mark.asyncio
+async def test_chat_continues_after_the_provider_refused_the_size(monkeypatch):
+    """The conversation that was stuck: "continue" sent the same long history again."""
+    history = [*_turn(0, steps=12, content='{"value":"10.0.0.0/8"},' * 700), {"role": "user", "content": "continue"}]
+    session, _ = _session()
+    requests = _limited_openai(monkeypatch, session, [_says("Here is the review."), _says("More.")])
+    events = await _run(session, history)
+    assert not [e for e in events if e["type"] == "error"]
+    assert events[-1] == {"type": "done", "status": "complete"}
+    sizes = [len(r.content.decode()) for r in requests]
+    assert len(sizes) == 2 and sizes[0] > 100_000 >= sizes[1] > 80_000
+    # The next message starts below the limit.
+    events = await _run(session, _history_from(events, history) + [{"role": "user", "content": "go on"}])
+    assert events[-1] == {"type": "done", "status": "complete"} and len(requests) == 3
+
+
+@pytest.mark.asyncio
+async def test_chat_runs_no_tool_twice_when_it_sends_less(monkeypatch):
+    session, mcp = _session()
+
+    async def big(name, arguments):
+        mcp.calls.append((name, arguments))
+        return "x" * 16_000, False
+
+    mcp.call_tool = big
+    requests = _limited_openai(
+        monkeypatch, session, [*(_calls_tool(f"c{i}", "list_backends") for i in range(4)), _says("Done.")], limit=40_000,
+        error="This model's maximum context length is 8192 tokens.",
+    )
+    events = await _run(session, [{"role": "user", "content": "x"}])
+    assert events[-1] == {"type": "done", "status": "complete"}
+    assert len(mcp.calls) == 4
+    assert len(requests) == 6  # five answers and one refusal
+
+
+@pytest.mark.asyncio
+async def test_chat_gives_up_when_shorter_does_not_help(monkeypatch):
+    session, _ = _session()
+    requests = _limited_openai(monkeypatch, session, [], limit=0)
+    events = await _run(session, [*_turn(0, steps=20, content="x" * 16_000), {"role": "user", "content": "continue"}])
+    error = next(e["message"] for e in events if e["type"] == "error")
+    assert "too long" in error and "new chat" in error and "HTTP 400" not in error
+    assert events[-1] == {"type": "done", "status": "error"}
+    assert len(requests) == 1 + chat_mod.MAX_SIZE_RETRIES
+    assert chat_mod._learned_chars == {}
+
+
+@pytest.mark.asyncio
+async def test_chat_does_not_repeat_a_request_that_cannot_get_shorter(monkeypatch):
+    base = [{"role": "user", "content": "delete backend 3"}]
+    session, _ = _session(turns=[[_tc("c1", "delete_backend", {"backend_id": 3})]])
+    events = await _run(session, base)
+    pending = next(e for e in events if e["type"] == "confirm_required")
+    session2, mcp = _session()
+    requests = _limited_openai(monkeypatch, session2, [], limit=0)
+    out = await _run(session2, _history_from(events, base), {"token": pending["token"], "approved": True})
+    assert mcp.calls == [("delete_backend", {"backend_id": 3})] and len(requests) == 1
+    error = next(e["message"] for e in out if e["type"] == "error")
+    assert error.startswith("The approved action ran") and "too long" in error
+
+
+@pytest.mark.asyncio
+async def test_chat_does_not_retry_other_refusals(monkeypatch):
+    session, _ = _session()
+    requests = _limited_openai(monkeypatch, session, [], limit=0, error="Unsupported parameter: 'max_tokens'")
+    events = await _run(session, [*_turn(0, content="x" * 16_000), {"role": "user", "content": "x"}])
+    assert len(requests) == 1
+    assert "Unsupported parameter" in next(e["message"] for e in events if e["type"] == "error")
+
+
+@pytest.mark.asyncio
+async def test_chat_does_not_retry_once_text_was_shown():
+    class Breaks:
+        requests = 0
+
+        async def stream_chat(self, *a, **k):
+            self.requests += 1
+            yield {"type": "text", "delta": "Here is"}
+            raise ProviderError(f"Provider returned HTTP 400: {LIMIT_ERROR}", 400)
+
+    session, _ = _session()
+    session.adapter = Breaks()
+    events = await _run(session, [*_turn(0, steps=9, content="x" * 16_000), {"role": "user", "content": "x"}])
+    assert session.adapter.requests == 1
+    assert [e["type"] for e in events] == ["text", "error", "done"]
+
+
+@pytest.mark.parametrize(
+    ("status", "text", "too_large", "char_limit"),
+    [
+        (400, LIMIT_ERROR, True, 100_000),
+        (400, "Request has 250000 characters, more than the character limit of 120,000", True, 120_000),
+        (400, "This model's maximum context length is 128000 tokens. However, your messages resulted in 130000 tokens.", True, None),
+        (400, "prompt is too long: 210000 tokens > 200000 maximum", True, None),
+        (400, "The input token count (1200000) exceeds the maximum number of tokens allowed (1048576).", True, None),
+        (400, "Input tokens exceed the configured limit of 272000 tokens.", True, None),
+        (400, "This model's maximum prompt length is 131072 but the request contains 200000 tokens.", True, None),
+        (413, "Request Entity Too Large", True, None),
+        (400, "max_tokens is too large: 5000. This model supports at most 4096 completion tokens.", False, None),
+        (400, "Invalid 'messages[1].tool_calls[0].id': string too long. Expected a string with maximum length 40.", False, None),
+        (429, "Rate limit reached: too many tokens per minute, context length 8192", False, None),
+        (401, "Invalid API key", False, None),
+    ],
+)
+def test_provider_error_recognizes_a_size_limit(status, text, too_large, char_limit):
+    exc = ProviderError(f"Provider returned HTTP {status}: {text}", status)
+    assert exc.too_large is too_large
+    assert exc.char_limit == char_limit

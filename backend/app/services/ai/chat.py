@@ -18,7 +18,7 @@ from ...core.config import get_settings
 from . import confirm
 from .corex_mcp import CorexMcpClient, McpError
 from .credentials import ResolvedCredential
-from .providers import ProviderError, get_adapter
+from .providers import ProviderError, get_adapter, request_chars_for
 from .providers.base import parse_arguments
 
 settings = get_settings()
@@ -29,6 +29,7 @@ DIRECT_TOOL_LIMIT = 64
 MAX_HISTORY_MESSAGES = 80
 HISTORY_RESULT_CHARS = 200_000
 OLD_RESULT_CHARS = 300
+MAX_SIZE_RETRIES = 2
 GUIDE_MAX_CHARS = 32_000
 _TOOL_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,63}$")
 
@@ -135,6 +136,10 @@ def normalize_history(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return repair_tool_turns(_shorten_old_results(_recent_turns(out)))
 
 
+def _turn_starts(messages: list[dict[str, Any]]) -> list[int]:
+    return [i for i, m in enumerate(messages) if m["role"] == "user" and (i == 0 or messages[i - 1]["role"] != "user")]
+
+
 def _recent_turns(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Drop the oldest turns, but never part of a turn.
 
@@ -142,9 +147,7 @@ def _recent_turns(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     approvals outgrows the limit on its own, and "continue" refers to the turn
     before it.
     """
-    starts = [
-        i for i, m in enumerate(messages) if m["role"] == "user" and (i == 0 or messages[i - 1]["role"] != "user")
-    ]
+    starts = _turn_starts(messages)
     if not starts:
         return []
     start = starts[-2:][0]
@@ -167,6 +170,48 @@ def _shorten_old_results(messages: list[dict[str, Any]]) -> list[dict[str, Any]]
         left -= len(m["content"])
         if left < 0 and len(m["content"]) > OLD_RESULT_CHARS:
             out[i] = {**m, "content": f"{m['content'][:OLD_RESULT_CHARS]}\n... [older result shortened]"}
+    return out
+
+
+_CUT_NOTE = "\n... [result shortened to fit the AI model's limit]"
+
+# Request sizes that worked after a provider refused a larger one, by provider, base URL and model.
+_learned_chars: dict[tuple[str, str | None, str], int] = {}
+
+
+def _json_chars(value: Any) -> int:
+    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str))
+
+
+def _message_chars(message: dict[str, Any]) -> int:
+    """What one message adds to a request: its JSON and a comma."""
+    return _json_chars(message) + 1
+
+
+def fit_messages(messages: list[dict[str, Any]], room: int) -> list[dict[str, Any]]:
+    """Return a copy of the messages that takes at most ``room`` characters as JSON.
+
+    Shortens tool results, the oldest first and the last one only as far as
+    needed. If that is not enough, it also drops the oldest turns. Calls keep
+    their results, and the newest turn always stays, so the outcome can still
+    be larger than ``room``: then it is the smallest there is.
+    """
+    sizes = [_message_chars(m) for m in messages]
+    out = messages
+    for start in _turn_starts(messages) or [0]:
+        out = messages[start:]
+        over = sum(sizes[start:]) - room
+        for i, m in enumerate(out):
+            if over <= 0:
+                return out
+            if m["role"] != "tool" or len(m["content"]) <= OLD_RESULT_CHARS + len(_CUT_NOTE):
+                continue
+            # The note takes one character more as JSON, for its line break.
+            keep = max(OLD_RESULT_CHARS, len(m["content"]) - over - len(_CUT_NOTE) - 1)
+            out[i] = {**m, "content": m["content"][:keep] + _CUT_NOTE}
+            over -= sizes[start + i] - _message_chars(out[i])
+        if over <= 0:
+            return out
     return out
 
 
@@ -431,6 +476,15 @@ def _empty_answer(stop_reason: str | None, action_ran: bool) -> str:
     return f"The approved action ran, but nothing followed it. {why}" if action_ran else why
 
 
+def _too_long(action_ran: bool) -> str:
+    """What to tell the user when the provider refuses even the shortened conversation."""
+    why = (
+        "This conversation is too long for the AI model, even with its tool results shortened. "
+        "Start a new chat or choose a model that accepts more."
+    )
+    return f"The approved action ran, but nothing followed it. {why}" if action_ran else why
+
+
 def _tool_message(call_id: str, fn: str, tool: str, text: str, is_error: bool) -> dict[str, Any]:
     return {
         "role": "tool",
@@ -493,31 +547,66 @@ async def run_chat(
         yield {"type": "done", "status": "error"}
         return
 
+    cred = session.credential
+    model_key = (cred.provider, cred.base_url, cred.model)
+    max_chars = _learned_chars.get(model_key) or request_chars_for(cred.provider)
+    system_msg = {"role": "system", "content": system}
+    fixed_chars = _json_chars([system_msg]) + _json_chars(llm_tools)
+
     for _round in range(settings.AI_CHAT_MAX_TOOL_ROUNDS):
         text_parts: list[str] = []
         calls: list[dict[str, Any]] = []
         stop_reason = None
-        try:
-            async for ev in session.adapter.stream_chat(
-                [{"role": "system", "content": system}, *messages], llm_tools, session.credential.model
-            ):
-                if ev["type"] == "text":
-                    text_parts.append(ev["delta"])
-                    yield {"type": "text", "delta": ev["delta"]}
-                elif ev["type"] == "tool_call":
-                    calls.append(
-                        {"id": ev["id"], "name": ev["name"], "arguments": ev["arguments"], "extra": ev.get("extra") or {}}
-                    )
-                elif ev["type"] == "done":
-                    stop_reason = ev.get("stop_reason")
-        except ProviderError as exc:
-            yield {"type": "error", "message": str(exc)}
-            yield {"type": "done", "status": "error"}
-            return
-        except Exception as exc:  # noqa: BLE001 — transport errors reach the user, not a 500
-            yield {"type": "error", "message": f"AI provider request failed: {type(exc).__name__}"}
-            yield {"type": "done", "status": "error"}
-            return
+        # Only the copy that is sent gets shorter: ``messages`` stays whole for the next round.
+        sent = fit_messages(messages, max_chars - fixed_chars)
+        refusals = 0
+        while True:
+            try:
+                async for ev in session.adapter.stream_chat([system_msg, *sent], llm_tools, cred.model):
+                    if ev["type"] == "text":
+                        text_parts.append(ev["delta"])
+                        yield {"type": "text", "delta": ev["delta"]}
+                    elif ev["type"] == "tool_call":
+                        calls.append(
+                            {
+                                "id": ev["id"],
+                                "name": ev["name"],
+                                "arguments": ev["arguments"],
+                                "extra": ev.get("extra") or {},
+                            }
+                        )
+                    elif ev["type"] == "done":
+                        stop_reason = ev.get("stop_reason")
+                break
+            except ProviderError as exc:
+                if not exc.too_large or text_parts or calls:
+                    yield {"type": "error", "message": str(exc)}
+                    yield {"type": "done", "status": "error"}
+                    return
+                refusals += 1
+                refused = fixed_chars + sum(map(_message_chars, sent))
+                # Providers count a little differently, so stay below the limit they name.
+                limit = (exc.char_limit or 0) * 95 // 100
+                max_chars = limit if 0 < limit < refused else refused // 2
+                sent = fit_messages(messages, max_chars - fixed_chars)
+                logger.warning(
+                    "AI chat: %s model %s refused %d characters, next limit %d: %r",
+                    cred.provider,
+                    cred.model,
+                    refused,
+                    max_chars,
+                    str(exc)[:200],
+                )
+                if refusals > MAX_SIZE_RETRIES or fixed_chars + sum(map(_message_chars, sent)) >= refused:
+                    yield {"type": "error", "message": _too_long(action_ran)}
+                    yield {"type": "done", "status": "error"}
+                    return
+            except Exception as exc:  # noqa: BLE001 — transport errors reach the user, not a 500
+                yield {"type": "error", "message": f"AI provider request failed: {type(exc).__name__}"}
+                yield {"type": "done", "status": "error"}
+                return
+        if refusals:
+            _learned_chars[model_key] = max_chars
 
         if not calls and not "".join(text_parts).strip():
             logger.warning(

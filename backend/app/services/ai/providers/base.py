@@ -31,10 +31,34 @@ Event = dict[str, Any]
 Message = dict[str, Any]
 
 
+# How providers say that the prompt is too long. Not for an output limit
+# ("max_tokens", "completion tokens") or one field ("messages[1].id: string too
+# long"): a shorter conversation does not help there.
+_TOO_LARGE_RE = re.compile(
+    r"context[ _-]?(?:length|window|size|limit)|\bcharacter limit"
+    r"|maximum (?:prompt|input|request) (?:length|size)"
+    r"|\b(?:prompt|input|request|messages?|conversation|payload)\b(?!\[).{0,80}?\btoo (?:long|large|big)\b"
+    r"|\bexceed\w*\b.{0,80}?\b(?<!output )(?<!completion )(?:characters?|tokens?)\b",
+    re.I | re.S,
+)
+_CHAR_LIMIT_RE = re.compile(r"(\d[\d,.]*)[ -]?char|character limit(?: of| is|:)? ?(\d[\d,.]*)", re.I)
+
+
 class ProviderError(Exception):
     def __init__(self, message: str, status_code: int | None = None):
         super().__init__(message)
         self.status_code = status_code
+
+    @property
+    def too_large(self) -> bool:
+        """The provider refused the request because of its size."""
+        return self.status_code == 413 or (self.status_code == 400 and bool(_TOO_LARGE_RE.search(str(self))))
+
+    @property
+    def char_limit(self) -> int | None:
+        """The limit in characters, if the message names one. It may name the size of the request too."""
+        found = [int(re.sub(r"\D", "", a or b)) for a, b in _CHAR_LIMIT_RE.findall(str(self))]
+        return min((n for n in found if n >= 1000), default=None)
 
 
 def http_client() -> httpx.AsyncClient:
