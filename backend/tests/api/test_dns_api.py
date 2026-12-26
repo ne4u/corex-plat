@@ -2,6 +2,7 @@
 
 from unittest.mock import MagicMock, patch
 
+import pytest
 from app.models.models import Certificate, DnsAccount
 from app.services.dns_accounts import account_credentials
 from app.services.dns_secrets import decrypt_credentials
@@ -417,6 +418,48 @@ def test_record_create_matches_lexicon_signature(client):
         name="www.example.com",
         content="5.6.7.8",
     )
+
+
+@pytest.mark.parametrize("zone", ["example.com", "sub.example.com", "2.0.192.in-addr.arpa", "corp.internal"])
+def test_cloudns_is_asked_for_the_exact_zone(client, zone, tmp_path, monkeypatch):
+    """Lexicon alone would ask for the registered domain: "Missing domain-name", or the parent zone's records."""
+    from tldextract.suffix_list import SuffixListNotFound
+
+    monkeypatch.setenv("TLDEXTRACT_CACHE_PATH", str(tmp_path))
+    created = client.post(
+        "/api/v1/dns/accounts",
+        json={
+            "name": "cloudns",
+            "provider": "cloudns",
+            "credentials": {"CLOUDNS_AUTH_ID": "1234", "CLOUDNS_AUTH_PASSWORD": "cloudns-secret"},
+        },
+    )
+    assert created.status_code == 200, created.text
+    asked = []
+
+    def cloudns(_action, url, params=None, data=None, **_kwargs):
+        name = (params or data)["domain-name"]
+        asked.append(name)
+        response = MagicMock()
+        if name != zone:
+            response.json.return_value = {"status": "Failed", "statusDescription": "Missing domain-name"}
+        elif url.endswith("/dns/get-zone-info.json"):
+            response.json.return_value = {"name": name, "type": "master", "zone": "domain", "status": "1"}
+        else:
+            response.json.return_value = {
+                "7": {"id": "7", "type": "A", "host": "www", "record": "192.0.2.1", "ttl": "300"}
+            }
+        return response
+
+    # No public suffix download: Lexicon falls back to the list packaged with tldextract.
+    with (
+        patch("lexicon._private.providers.cloudns.requests.request", side_effect=cloudns),
+        patch("tldextract.suffix_list.find_first_response", side_effect=SuffixListNotFound),
+    ):
+        r = client.get(f"/api/v1/dns/accounts/{created.json()['id']}/zones/{zone}/records")
+    assert r.status_code == 200, r.text
+    assert set(asked) == {zone}
+    assert r.json()[0]["name"] == f"www.{zone}"
 
 
 def test_account_test_does_not_echo_secrets(client):

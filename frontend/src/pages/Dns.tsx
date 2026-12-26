@@ -45,6 +45,14 @@ export default function DnsPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  // Drop the zone together with the account, or the new account is asked for the old one's zone.
+  const selectAccount = (id: number) => {
+    if (id === selectedId) return
+    zoneRef.current = ''
+    setZone('')
+    setSelectedId(id)
+  }
+
   useEffect(() => {
     if (!selectedId) {
       setZones([])
@@ -101,16 +109,21 @@ export default function DnsPage() {
   }
 
   useEffect(() => {
-    if (!selectedId || !activeZone) {
-      setRecords([])
-      return
-    }
+    setRecords([])
+    if (!selectedId || !activeZone) return
+    let cancelled = false
     dns.listRecords(selectedId, activeZone)
       .then((res) => {
+        if (cancelled) return
         setRecords(res.data || [])
         setError('')
       })
-      .catch((err) => setError(getErrorDetail(err, t('pages:dns.errors.failedToLoadRecords'))))
+      .catch((err) => {
+        if (!cancelled) setError(getErrorDetail(err, t('pages:dns.errors.failedToLoadRecords')))
+      })
+    return () => {
+      cancelled = true
+    }
   }, [selectedId, activeZone, t])
 
   const fillRecordIp = async () => {
@@ -197,7 +210,7 @@ export default function DnsPage() {
             <button
               key={account.id}
               className={`w-full text-left px-2 py-2 rounded ${selectedId === account.id ? 'bg-primary/10' : 'hover:bg-muted'}`}
-              onClick={() => setSelectedId(account.id)}
+              onClick={() => selectAccount(account.id)}
             >
               <div className="font-medium">{account.name}</div>
               <div className="text-xs text-muted-foreground">{account.provider}</div>
@@ -304,7 +317,7 @@ export default function DnsPage() {
           onSaved={async (account) => {
             setAccountOpen(false)
             await reloadAccounts()
-            setSelectedId(account.id)
+            selectAccount(account.id)
           }}
           onCancel={() => setAccountOpen(false)}
         />
@@ -321,7 +334,7 @@ export default function DnsPage() {
             onSaved={async (account) => {
               setEditingAccount(null)
               await reloadAccounts()
-              setSelectedId(account.id)
+              selectAccount(account.id)
             }}
             onCancel={() => setEditingAccount(null)}
           />
