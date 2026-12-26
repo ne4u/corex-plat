@@ -178,13 +178,25 @@ def test_caches_count_as_on_the_caching_page(monkeypatch):
     zone["stale"] = {"responses": 20, "bytes": 30}
     # Not looked up, and Angie's own requests after a `stale`.
     zone["bypass"] = {"responses": 10, "bytes": 5}
-    zone["expired"] = {"responses": 20, "bytes": 5}
+    zone["expired"] = {"responses": 20, "bytes": 30}
     live = _live(monkeypatch, root)["caches"][0]
     page = stats.get_cache_zone_stats.__wrapped__  # not the answer to another test
     monkeypatch.setattr(stats, "_fetch_status", lambda path="": root["http"]["caches"])
     assert (live["hits"], live["misses"], live["bytes_served"]) == (95, 25, 130)
     assert page()["web"] == {"hits": 95, "misses": 25, "refreshes": 20, "bytes_saved": 130}
     assert live["hit_ratio"] == round(95 * 100 / 120, 1)
+
+
+def test_a_refresh_that_failed_is_no_visitor():
+    """Counts of a real Angie, after 1 miss and 4 visitors who got the old copy."""
+    def zone(**states):
+        return {state: {"responses": n, "bytes": n * 1000} for state, n in {"miss": 1, **states}.items()}
+
+    for refreshed in ({"stale": 4, "expired": 4}, {"stale": 4, "revalidated": 4}, {"stale": 8}):
+        assert stats._cache_visitors(zone(**refreshed), "responses") == (4, 1), refreshed
+        assert stats._cache_visitors(zone(**refreshed), "bytes") == (4000, 1000), refreshed
+    # The first refresh still runs.
+    assert stats._cache_visitors(zone(stale=1), "responses") == (1, 1)
 
 
 def test_a_server_that_angie_took_out(monkeypatch):

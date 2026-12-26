@@ -66,10 +66,10 @@ def test_what_counts_as_a_hit(db, sample):
     _cached(db, "web", haproxy_enabled=True)
 
     [row] = sample({"0cx_cache_web": _zone(
-        hit=(1, 10), stale=(2, 20), updating=(4, 40), revalidated=(8, 80),
-        miss=(16, 1000), expired=(32, 1000), bypass=(64, 1000))})
+        hit=(1, 10), stale=(40, 400), updating=(4, 40), revalidated=(8, 80),
+        miss=(16, 1000), expired=(32, 320), bypass=(64, 1000))})
 
-    assert row.haproxy_stats == {"hits": 7, "misses": 16, "refreshes": 40, "bytes_saved": 70}
+    assert row.haproxy_stats == {"hits": 45, "misses": 16, "refreshes": 40, "bytes_saved": 450}
 
 
 @pytest.mark.parametrize("memory, disk, globally, column", [

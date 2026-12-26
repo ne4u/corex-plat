@@ -300,19 +300,27 @@ def get_stats() -> dict[str, Any]:
     }
 
 
-# How Angie answered a visitor in a location with a cache. Not here: `bypass`,
-# for requests that no cache rule allows to be cached. They are not looked up,
-# so they say nothing about how well the cache works.
-_CACHE_SERVED = ("hit", "stale", "updating")
-_CACHE_FETCHED = ("miss",)
-# Requests of Angie itself. A visitor gets the old copy (`stale`) at once, and
-# Angie renews it in the background (`proxy_cache_background_update`). As hits
-# or misses, that visitor would count twice.
+# Requests of Angie itself, to renew an old copy.
 _CACHE_REFRESHED = ("expired", "revalidated")
 
 
 def _cache_total(zone: dict[str, Any], states: tuple[str, ...], counter: str) -> int:
     return sum(_to_int((zone.get(state) or {}).get(counter)) for state in states)
+
+
+def _cache_visitors(zone: dict[str, Any], counter: str) -> tuple[int, int]:
+    """What visitors got from the cache, and what from the backend.
+
+    Not in it: `bypass`, for requests that no cache rule allows to be cached.
+    They are not looked up, so they say nothing about how well the cache works.
+
+    A visitor gets an old copy (`stale`) at once, and Angie renews it in the
+    background (`proxy_cache_background_update`). It counts that request too:
+    as `expired` or `revalidated`, or as one more `stale` if the backend failed.
+    So half of all these are visitors.
+    """
+    old = _cache_total(zone, ("stale", *_CACHE_REFRESHED), counter)
+    return _cache_total(zone, ("hit", "updating"), counter) + (old + 1) // 2, _cache_total(zone, ("miss",), counter)
 
 
 @cache(ttl=5, key_prefix="angie")
@@ -325,11 +333,12 @@ def get_cache_zone_stats() -> dict[str, dict[str, int]]:
     for name, zone in _fetch_status("http/caches").items():
         if not isinstance(zone, dict):
             continue
+        hits, misses = _cache_visitors(zone, "responses")
         out[name] = {
-            "hits": _cache_total(zone, _CACHE_SERVED, "responses"),
-            "misses": _cache_total(zone, _CACHE_FETCHED, "responses"),
+            "hits": hits,
+            "misses": misses,
             "refreshes": _cache_total(zone, _CACHE_REFRESHED, "responses"),
-            "bytes_saved": _cache_total(zone, _CACHE_SERVED, "bytes"),
+            "bytes_saved": _cache_visitors(zone, "bytes")[0],
         }
     return out
 
@@ -503,8 +512,7 @@ def _live_caches(root: dict[str, Any], http: dict[str, Any]) -> list[dict[str, A
         if not isinstance(zone, dict):
             continue
         # As on the Caching page.
-        hits = _cache_total(zone, _CACHE_SERVED, "responses")
-        misses = _cache_total(zone, _CACHE_FETCHED, "responses")
+        hits, misses = _cache_visitors(zone, "responses")
         total = hits + misses
         size = _to_int(zone.get("size"))
         max_size = _to_int(zone.get("max_size") or zone.get("limit_size"))
@@ -517,7 +525,7 @@ def _live_caches(root: dict[str, Any], http: dict[str, Any]) -> list[dict[str, A
             "hits": hits,
             "misses": misses,
             "hit_ratio": round(hits * 100 / total, 1) if total else None,
-            "bytes_served": _cache_total(zone, _CACHE_SERVED, "bytes"),
+            "bytes_served": _cache_visitors(zone, "bytes")[0],
         })
     return out
 
