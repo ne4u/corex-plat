@@ -69,6 +69,55 @@ describe('DNS page', () => {
     await waitFor(() => expect(screen.getAllByDisplayValue('203.0.113.10').length).toBeGreaterThan(1))
   })
 
+  it('opens a domain that is not in the zone list', async () => {
+    const user = userEvent.setup()
+    render(<DnsPage />)
+    expect(await screen.findByDisplayValue('example.com')).toBeInTheDocument()
+    await user.type(screen.getByLabelText(/add domain/i), 'Other.Example.com.')
+    await user.click(screen.getByRole('button', { name: /add domain/i }))
+    await waitFor(() => expect(apiMocks.listRecords).toHaveBeenCalledWith(1, 'other.example.com'))
+    expect(screen.getByDisplayValue('other.example.com')).toBeInTheDocument()
+  })
+
+  it('opens a domain when the provider returns no zones', async () => {
+    apiMocks.listZones.mockResolvedValue({ data: [] })
+    const user = userEvent.setup()
+    render(<DnsPage />)
+    expect(await screen.findByText(/no domains were returned/i)).toBeInTheDocument()
+    await user.type(screen.getByLabelText(/add domain/i), 'manual.example.com')
+    await user.click(screen.getByRole('button', { name: /add domain/i }))
+    await waitFor(() => expect(apiMocks.listRecords).toHaveBeenCalledWith(1, 'manual.example.com'))
+    expect(screen.getByDisplayValue('manual.example.com')).toBeInTheDocument()
+  })
+
+  it('keeps a domain opened before zone listing fails', async () => {
+    let rejectZones: (reason?: unknown) => void = () => undefined
+    apiMocks.listZones.mockImplementation(() => new Promise((_, reject) => {
+      rejectZones = reject
+    }))
+    apiMocks.listRecords.mockResolvedValue({ data: [{ id: 'r9', type: 'A', name: 'www', content: '9.9.9.9', ttl: 60 }] })
+    const user = userEvent.setup()
+    render(<DnsPage />)
+    expect(await screen.findByLabelText(/add domain/i)).toBeInTheDocument()
+    await user.type(screen.getByLabelText(/add domain/i), 'late.example.com')
+    await user.click(screen.getByRole('button', { name: /add domain/i }))
+    await waitFor(() => expect(apiMocks.listRecords).toHaveBeenCalledWith(1, 'late.example.com'))
+    rejectZones({ response: { data: { detail: 'zones failed' } } })
+    expect(await screen.findByText('9.9.9.9')).toBeInTheDocument()
+    expect(screen.getByDisplayValue('late.example.com')).toBeInTheDocument()
+    expect(screen.queryByText('zones failed')).not.toBeInTheDocument()
+  })
+
+  it('rejects an invalid domain name', async () => {
+    const user = userEvent.setup()
+    render(<DnsPage />)
+    expect(await screen.findByDisplayValue('example.com')).toBeInTheDocument()
+    await user.type(screen.getByLabelText(/add domain/i), 'not a domain')
+    await user.click(screen.getByRole('button', { name: /add domain/i }))
+    expect(await screen.findByText(/enter a domain name such as example.com/i)).toBeInTheDocument()
+    expect(apiMocks.listRecords).not.toHaveBeenCalledWith(1, 'not a domain')
+  })
+
   it('asks for confirmation before deleting an NS record', async () => {
     apiMocks.listRecords.mockResolvedValue({ data: [{ id: 'ns1', type: 'NS', name: 'example.com', content: 'ns1.example.com' }] })
     apiMocks.deleteRecord.mockResolvedValue({ data: { status: 'ok' } })
