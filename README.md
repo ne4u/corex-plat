@@ -27,7 +27,7 @@ agent for WAF/rate limiting/bans, Valkey, CAPTCHA) via Docker Compose.
 - **Security Lists** — named IP/CIDR, ASN, GeoIP country, and JA4 TLS-fingerprint lists with dynamic feed ingestion and auto-apply
 - **Security Rules** — ordered, first-match-wins rules with a full expression language (allow/block/skip actions, custom error pages)
 - **Pattern Lists** for regex matching
-- **Rate limiting** — basic, advanced (stick-table), response-code based, and WAF-triggered with tarpit/block durations
+- **Rate limiting** — basic, advanced (with the expressions of security rules), response-code based, and WAF-triggered with tarpit/block durations
 - **CAPTCHA challenges** — built-in Cap (native), Google reCAPTCHA, or Cloudflare Turnstile, with client binding, plus an invisible proof-of-work challenge mode
 - **Verified bots** — search engines and AI crawlers verified by published IP ranges, forward-confirmed reverse DNS, or Web Bot Auth signatures, exposed as `bot.*` rule fields (each bot opt-in)
 - **API Armor** — GraphQL protection, JSON schema validation, auth enforcement, and endpoint profiling

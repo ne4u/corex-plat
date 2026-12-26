@@ -1,3 +1,5 @@
+from contextlib import contextmanager
+
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
@@ -24,6 +26,14 @@ from ..deps import get_current_user, get_db, rate_limit, require_write
 router = APIRouter()
 
 
+@contextmanager
+def _bad_target_is_400():
+    try:
+        yield
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.get("/redirects", response_model=list[RedirectResponse])
 def list_redirects_endpoint(
     db: Session = Depends(get_db),
@@ -40,7 +50,8 @@ def create_redirect_endpoint(
     user=Depends(require_write),
     _=Depends(rate_limit),
 ):
-    obj = create_redirect(db, r_in)
+    with _bad_target_is_400():
+        obj = create_redirect(db, r_in)
     if not obj:
         raise HTTPException(status_code=404, detail="Custom error page not found")
     return obj
@@ -54,7 +65,8 @@ def update_redirect_endpoint(
     user=Depends(require_write),
     _=Depends(rate_limit),
 ):
-    obj = update_redirect(db, rid, r_in)
+    with _bad_target_is_400():
+        obj = update_redirect(db, rid, r_in)
     if not obj:
         raise HTTPException(status_code=404, detail="Redirect or custom error page not found")
     return obj
@@ -88,7 +100,8 @@ def create_rewrite_endpoint(
     user=Depends(require_write),
     _=Depends(rate_limit),
 ):
-    return create_rewrite(db, r_in)
+    with _bad_target_is_400():
+        return create_rewrite(db, r_in)
 
 
 @router.put("/rewrites/{rid}", response_model=RewriteResponse)
@@ -99,7 +112,8 @@ def update_rewrite_endpoint(
     user=Depends(require_write),
     _=Depends(rate_limit),
 ):
-    obj = update_rewrite(db, rid, r_in)
+    with _bad_target_is_400():
+        obj = update_rewrite(db, rid, r_in)
     if not obj:
         raise HTTPException(status_code=404, detail="Rewrite not found")
     return obj

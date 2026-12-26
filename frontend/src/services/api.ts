@@ -400,6 +400,7 @@ export const rateLimits = {
   update: (id: number, data: Record<string, unknown>) => api.put(`/rate-limits/${id}`, data),
   remove: (id: number) => api.delete(`/rate-limits/${id}`),
   reorder: (orderedIds: number[]) => api.put('/rate-limits/reorder', { ordered_ids: orderedIds }),
+  validate: (expression: string) => api.post('/rate-limits/validate', { expression }),
 }
 
 export const redirects = {

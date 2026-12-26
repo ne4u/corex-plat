@@ -172,13 +172,14 @@ class TestDataFile:
 
 class TestBaselineSeeding:
     def test_seed_creates_rules_and_lists(self, db):
-        created_rules, created_lists, created_rulesets, skipped, _disabled = risk_scoring.seed_baseline_rules(db)
+        result = risk_scoring.seed_baseline_rules(db)
         # default ruleset was created by the db fixture, so 0 new rulesets
-        assert created_rulesets == 0
-        assert created_lists == 5
+        assert result.created_rulesets == 0
+        assert result.created_lists == 5
         # default ruleset is skipped (already exists from fixture)
-        assert skipped == 1
-        assert created_rules > 0
+        assert (result.skipped_rules, result.skipped_lists, result.skipped_rulesets) == (0, 0, 1)
+        assert result.skipped == 1
+        assert result.created_rules > 0
         # Check rulesets exist
         rulesets = db.query(RiskRuleset).all()
         slugs = {rs.slug for rs in rulesets}
@@ -190,13 +191,34 @@ class TestBaselineSeeding:
         assert db.query(NetworkList).filter(NetworkList.name == "ip_blocklist").first() is not None
 
     def test_seed_idempotent(self, db):
-        risk_scoring.seed_baseline_rules(db)
-        created_rules, created_lists, created_rulesets, skipped, _disabled = risk_scoring.seed_baseline_rules(db)
-        assert created_rules == 0
-        assert created_lists == 0
-        assert created_rulesets == 0
-        # All rulesets (1) + lists (4) + rules are skipped
-        assert skipped > 0
+        first = risk_scoring.seed_baseline_rules(db)
+        result = risk_scoring.seed_baseline_rules(db)
+        assert result.created_rules == 0
+        assert result.created_lists == 0
+        assert result.created_rulesets == 0
+        assert result.skipped_rules == first.created_rules
+        assert result.skipped_lists == first.created_lists
+        assert result.skipped_rulesets == 1
+        # Rules that are off from the first load are skipped, not reported again.
+        assert result.disabled_rules == []
+
+    def test_seed_reports_only_new_disabled_rules(self, db):
+        from app.services.settings import set_setting
+
+        for key in ("ja4_enabled", "ja4h_enabled", "h2fp_enabled"):
+            set_setting(db, key, "true")
+        db.add(RiskRule(name="High-risk country", expression='ip.geoip.country = "XX"', points=1,
+                        enabled=False, priority=0, ruleset_id=1))
+        db.flush()
+        result = risk_scoring.seed_baseline_rules(db)
+        assert result.skipped_rules == 1
+        assert sorted(result.disabled_rules) == ["Geo/Lang mismatch", "Known automation JA4H"]
+
+    def test_seed_reports_rules_parked_by_an_off_toggle(self, db):
+        result = risk_scoring.seed_baseline_rules(db)
+        off = {r.name for r in db.query(RiskRule).filter(RiskRule.enabled == False)}  # noqa: E712
+        assert set(result.disabled_rules) == off
+        assert "UA/pseudo-header order mismatch: Chromium" in off
 
     def test_seed_positive_points_per_ruleset(self, db):
         risk_scoring.seed_baseline_rules(db)
@@ -326,6 +348,46 @@ class TestBaselineSeeding:
         assert "UA" not in {e.value for e in db.query(GeoListEntry).filter(GeoListEntry.list_id == geo.id)}
         asn = db.query(AsnList).filter(AsnList.name == "datacenter_asns").one()
         assert "AS13335" not in {e.value for e in db.query(AsnListEntry).filter(AsnListEntry.list_id == asn.id)}
+
+    def test_reload_keeps_choices_that_match_old_defaults(self, db):
+        from app.models.models import GeoList, GeoListEntry
+
+        risk_scoring.seed_baseline_rules(db)
+        by_name = {r.name: r for r in db.query(RiskRule).all()}
+        by_name["High-risk country"].enabled = True
+        by_name["Geo/Lang mismatch"].enabled = True
+        by_name["Datacenter ASN"].points = 25
+        geo = db.query(GeoList).filter(GeoList.name == "high_risk_countries").one()
+        db.add(GeoListEntry(list_id=geo.id, value="UA"))
+        db.commit()
+
+        risk_scoring.seed_baseline_rules(db)
+        db.expire_all()
+        assert by_name["High-risk country"].enabled is True
+        assert by_name["Geo/Lang mismatch"].enabled is True
+        assert by_name["Datacenter ASN"].points == 25
+        assert "UA" in {e.value for e in db.query(GeoListEntry).filter(GeoListEntry.list_id == geo.id)}
+
+    def test_migration_still_retunes_old_defaults(self, db, monkeypatch):
+        import importlib
+        from types import SimpleNamespace
+
+        for name, expression, points in (
+            ("TLS 1.0 or 1.1", 'http.request.tls.version ~ "(?i)TLSv1\\.[01]"', 8),
+            ("High-risk country", "ip.geoip.country in $geo:high_risk_countries", 15),
+            ("Datacenter ASN", "ip.geoip.asnum in $asn:datacenter_asns", 25),
+        ):
+            db.add(RiskRule(name=name, expression=expression, points=points, enabled=True, priority=0, ruleset_id=1))
+        db.commit()
+
+        migration = importlib.import_module("app.db.versions.k1f2p3r4s5t6_retune_risk_and_armor_defaults")
+        monkeypatch.setattr(migration, "op", SimpleNamespace(get_bind=db.connection))
+        migration.upgrade()
+        db.expire_all()
+        by_name = {r.name: r for r in db.query(RiskRule).all()}
+        assert by_name["High-risk country"].enabled is False
+        assert by_name["Datacenter ASN"].points == 10
+        assert "JA4 missing SNI" in by_name
 
     def test_retune_untouched_defaults_only(self, db):
         from app.models.models import AsnList, AsnListEntry, GeoList, GeoListEntry

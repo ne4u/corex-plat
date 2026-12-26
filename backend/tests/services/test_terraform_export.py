@@ -1965,6 +1965,15 @@ class TestFieldPreservation:
         assert '"consistency" = "local"' in tv
         assert '"algorithm" = "gcra"' in tv
 
+    def test_rate_limit_expressions_are_exported_as_the_api_returns_them(self, db):
+        """Terraform refuses an answer with another expression than the one it sent."""
+        make_rate_limit(db, name="old", limit_type="advanced", expression="{ method HEAD }")
+        make_rate_limit(db, name="kept", limit_type="advanced", expression="{ src 10.0.0.0/8 }")
+        db.commit()
+        tv = _tfvars(_export(db))
+        assert r'"expression" = "http.request.method = \"HEAD\""' in tv
+        assert '"expression" = "{ src 10.0.0.0/8 }"' in tv
+
     def test_none_values_omitted_from_tfvars(self, db):
         """None/null values should be omitted from tfvars entries."""
         be = Backend(name="web", mode="http", algorithm="roundrobin")

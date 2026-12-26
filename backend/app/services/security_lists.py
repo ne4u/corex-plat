@@ -898,8 +898,8 @@ def find_list_references(db: Session, list_type: str, list_id: int) -> dict[str,
 
     Returns a dict with:
       - ``feed``: the DynamicFeed targeting this list (network/asn/ja4), or None.
-      - ``rule_refs``: list of human-readable strings naming security rules
-        that reference this list via an ``in_list`` condition.
+      - ``rule_refs``: list of human-readable strings naming the rules and rate
+        limits that reference this list via an ``in_list`` condition.
       - ``setting_refs``: list of human-readable strings for setting-based
         references (e.g. the Restore Client IP trusted-source setting).
 
@@ -933,6 +933,10 @@ def find_list_references(db: Session, list_type: str, list_id: int) -> dict[str,
 
     for rule in rules_exempting_list(db, list_type, list_name):
         refs["rule_refs"].append(f"business-logic rule '{rule.name}'")
+    from .rate_limits import rate_limits_referencing_list
+
+    for limit in rate_limits_referencing_list(db, list_type, list_name):
+        refs["rule_refs"].append(f"rate limit '{limit.name}'")
 
     # Setting-based references.
     if list_type == "network":

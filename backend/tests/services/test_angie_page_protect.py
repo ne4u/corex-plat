@@ -168,10 +168,10 @@ def test_redirects_and_rewrites_leave_its_paths_alone(db, change):
     _listener(db)
     db.add(change())
     db.flush()
-    assert "{ break; }" not in angie.generate_config(db)
+    assert "assets" not in angie.generate_config(db)
     _enable(db)
     cfg = angie.generate_config(db)
-    [guard] = [line for line in cfg.splitlines() if line.endswith("{ break; }")]
+    [guard] = [line for line in cfg.splitlines() if line.endswith("{ break; }") and "assets" in line]
     own = re.compile(guard.split('"')[1].replace("\\\\", "\\"))
     assert all(own.search(path) for path in ("/_cx-assets.js", "/_cx-assets", "/_csp-report"))
     assert not any(own.search(path) for path in ("/", "/_cx-assets.js/x", "/a/_cx-assets.js"))

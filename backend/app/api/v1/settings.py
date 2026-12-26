@@ -6,10 +6,11 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
-from ...models.models import NetworkList, Setting
+from ...models.models import NetworkList, RateLimit, Setting
 from ...models.security import SecurityRule
 from ...schemas.settings import AngieTuningState, AngieTuningUpdate, SettingCreate, SettingResponse
 from ...services import angie_tuning
+from ...services.rate_limits import reads_fields
 from ...services.security_rules import (
     FINGERPRINT_TOGGLE_FIELDS,
     fingerprint_toggle_default,
@@ -39,6 +40,14 @@ def _rule_gates() -> _Gates:
     return {
         key: (fingerprint_toggle_default(key), f"{key.removesuffix('_enabled')}_auto_disabled_rule_ids",
               lambda rule, f=fields: rule_references_fields(rule, f))
+        for key, fields in FINGERPRINT_TOGGLE_FIELDS.items()
+    }
+
+
+def _rate_limit_gates() -> _Gates:
+    return {
+        key: (fingerprint_toggle_default(key), f"{key.removesuffix('_enabled')}_auto_disabled_rate_limit_ids",
+              lambda limit, f=fields: reads_fields(limit, f))
         for key, fields in FINGERPRINT_TOGGLE_FIELDS.items()
     }
 
@@ -95,6 +104,7 @@ def _apply_fingerprint_toggle(db: Session, key: str, enabling: bool) -> None:
 
     _toggle_gate(db, SecurityRule, _rule_gates(), key, enabling)
     _toggle_gate(db, RiskRule, _risk_gates(), key, enabling)
+    _toggle_gate(db, RateLimit, _rate_limit_gates(), key, enabling)
     db.commit()
 
 

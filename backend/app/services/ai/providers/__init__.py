@@ -49,6 +49,20 @@ PROVIDER_LABELS = {
 }
 
 
+# Characters one chat request may have, below the context of the provider's
+# common models (JSON takes about 2.5 to 3 characters per token). A provider that
+# accepts less says so, and the chat then sends less.
+_DEFAULT_REQUEST_CHARS = 300_000
+_REQUEST_CHARS = {
+    "anthropic": 500_000,
+    "google": 1_000_000,
+}
+
+
+def request_chars_for(provider: str) -> int:
+    return _REQUEST_CHARS.get(provider, _DEFAULT_REQUEST_CHARS)
+
+
 def default_model_for(provider: str) -> str:
     return _DEFAULT_MODELS.get(provider, "")
 
@@ -67,4 +81,5 @@ __all__ = [
     "ProviderError",
     "default_model_for",
     "get_adapter",
+    "request_chars_for",
 ]

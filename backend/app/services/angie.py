@@ -64,7 +64,7 @@ from app.services.cache_rules import active_rules
 from app.services.cipher_validation import validate_openssl_cipher_list
 from app.services.emit_helpers import _matches_listener, _safe_token, hostport
 from app.services.fcgi import path_info_regex
-from app.services.haproxy_expr import haproxy_acl_to_ast
+from app.services.haproxy_expr import fill_redirect_target, fill_rewrite_target, haproxy_acl_to_ast
 from app.services.listener_validation import (
     force_https_source_port,
     inferred_legacy_target_port,
@@ -3047,9 +3047,15 @@ _AND_ARGS_MAP = """map $is_args $cx_and {
 }"""
 
 
-def _redirect_action(r: Redirect, pattern: str, ctx: _GenCtx) -> str:
+# The path as the visitor sent it; `$uri` is decoded. Not a map: Angie would run
+# its regex while it fills in a target, and lose the `$1` of the rule. And not
+# `set` with `$1`: Angie would encode the path a second time.
+_SET_RAW_PATH = 'if ($request_uri ~ "^(?<cx_raw_path>[^?]*)") { }'
+_RAW_PATH = "${cx_raw_path}"
+
+
+def _redirect_action(r: Redirect, target: str, pattern: str, ctx: _GenCtx) -> str:
     """What the `if` of a redirect does when the path matches `pattern`."""
-    target = _safe_regex(r.target)
     if r.preserve_query:
         # After the target's own query string, and before its #part.
         url, hash_, part = target.partition("#")
@@ -3116,11 +3122,14 @@ def _emit_redirects(listener: Listener, db: Session, ctx: _GenCtx) -> list[str]:
                     f'default_type  {_safe_token(ep.content_type) or "text/html"};',
                 ])))
             continue
-        if not _safe_regex(r.target):
+        target, _ = fill_redirect_target(_safe_regex(r.target))
+        if not target:
             continue
-        if _has_decoded_path(r.target, src) and _NO_LINE_BREAKS not in out:
+        if _RAW_PATH in target and _SET_RAW_PATH not in out:
+            out.append(_SET_RAW_PATH)
+        if _has_decoded_path(target, src) and _NO_LINE_BREAKS not in out:
             out.append(_NO_LINE_BREAKS)
-        out.append(f"if ($uri ~ {_map_quote(pat)}) {{ {_redirect_action(r, pat, ctx)} }}")
+        out.append(f"if ($uri ~ {_map_quote(pat)}) {{ {_redirect_action(r, target, pat, ctx)} }}")
     return out
 
 
@@ -3145,6 +3154,8 @@ def _emit_rewrites(listener: Listener, db: Session, ctx: _GenCtx) -> list[tuple[
         target = re.sub(r"\\(\d)", r"$\1", _safe_regex(rw.target))
         if not src or not target:
             continue
+        new_path = fill_rewrite_target(target, "path")[0] if rw.type in ("path", "both") else ""
+        new_query = fill_rewrite_target(target, "query")[0] if rw.type in ("query", "both") else ""
         rid = f"cx_rw_{rw.id}"
         host = ""
         guard = f'if ($uri ~ {_map_quote(src)})'
@@ -3155,7 +3166,10 @@ def _emit_rewrites(listener: Listener, db: Session, ctx: _GenCtx) -> list[tuple[
             ctx.http_maps.append(_block(
                 f"map $host ${rid}", f'{_map_quote(host)} $uri;\ndefault "";'))
             guard = f'if (${rid} ~ {_map_quote(f"(?!^$)(?:{src})")})'
-        new_args = target if rw.type == "query" else target.partition("?")[2]
+        # What ends up in the query string, where Angie does not encode it.
+        new_args = new_path.partition("?")[2] + new_query
+        if _RAW_PATH in new_args and ("", _SET_RAW_PATH) not in out:
+            out.append(("", _SET_RAW_PATH))
         if _has_decoded_path(new_args, src) and ("", _NO_LINE_BREAKS) not in out:
             out.append(("", _NO_LINE_BREAKS))
         # The query string first: its guard is about the path before the rewrite.
@@ -3163,13 +3177,13 @@ def _emit_rewrites(listener: Listener, db: Session, ctx: _GenCtx) -> list[tuple[
             qvar = f"cx_rwq_{rw.id}"
             ctx.http_maps.append(_block(
                 f'map $args ${qvar}',
-                f'{_map_regex(src)} {_map_quote(target)};\ndefault $args;'))
+                f'{_map_regex(src)} {_map_quote(new_query)};\ndefault $args;'))
             out.append((host, f'{guard} {{ set $args ${qvar}; }}'))
         if rw.type in ("path", "both"):
             # No `break` here: at server scope it terminates all later
             # rewrite-phase directives, which would skip backend-rule bit
             # evaluation. HAProxy ordering is rewrite first, then route.
-            change = f"rewrite {_map_quote(src)} {_map_quote(target)};"
+            change = f"rewrite {_map_quote(src)} {_map_quote(new_path)};"
             out.append((host, f"if (${rid}) {{ {change} }}" if host else change))
     return out
 
@@ -3882,6 +3896,17 @@ def _internal_route_patterns(listener: Listener, db: Session) -> list[str]:
     listener `use_backend` rules. rewrite-phase `goto` otherwise runs before
     nginx location selection, so these paths need an explicit guard bit.
     """
+    patterns = _own_path_patterns(listener, db)
+    if (listener.protocol or "http") != "mcp" \
+            and (listener.options or {}).get("mcp_route_enabled") \
+            and _mcp_gateway_enabled(db):
+        patterns.append("^/mcp")
+        patterns.append("^" + re.escape("/.well-known/oauth-protected-resource"))
+    return patterns
+
+
+def _own_path_patterns(listener: Listener, db: Session) -> list[str]:
+    """Regexes for the paths that coreX answers itself, whatever the site does."""
     patterns: list[str] = []
     if not listener.ssl_enabled:
         patterns.append(r"^/\.well-known/acme-challenge/")
@@ -3890,24 +3915,17 @@ def _internal_route_patterns(listener: Listener, db: Session) -> list[str]:
         # The exact challenge/verify endpoints and the service proxy all live
         # below this trailing-slash prefix (`path_beg <cap>/` parity).
         patterns.append(f"^{cap}/")
-    if (listener.protocol or "http") != "mcp" \
-            and (listener.options or {}).get("mcp_route_enabled") \
-            and _mcp_gateway_enabled(db):
-        patterns.append("^/mcp")
-        patterns.append("^" + re.escape("/.well-known/oauth-protected-resource"))
     pp_paths = _page_protect_endpoint_paths(db)
     if pp_paths:
         patterns.append(_regex_alternation_exact(pp_paths))
     return patterns
 
 
-def _emit_page_protect_guard(db: Session) -> list[str]:
+def _emit_own_paths_guard(listener: Listener, db: Session) -> list[str]:
     """Goes before the redirects and rewrites of the server. A rule for all
-    paths would else answer for Page Protect's own, or send them to a backend."""
-    paths = _page_protect_endpoint_paths(db)
-    if not paths:
-        return []
-    return [f"if ($uri ~ {_if_regex(_regex_alternation_exact(paths))}) {{ break; }}"]
+    paths would else answer for coreX's own, or send them to a backend: no
+    certificate could be issued, and no CAPTCHA solved."""
+    return [f"if ($uri ~ {_if_regex(pattern)}) {{ break; }}" for pattern in _own_path_patterns(listener, db)]
 
 
 def _emit_internal_path_guard(patterns: list[str]) -> list[str]:
@@ -4480,7 +4498,7 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
     redirects = _emit_redirects(listener, db, ctx)
     rewrites = _emit_rewrites(listener, db, ctx)
     if redirects or rewrites:
-        redirects = [*_emit_page_protect_guard(db), *redirects]
+        redirects = [*_emit_own_paths_guard(listener, db), *redirects]
     redirects = [*_emit_early_data_guard(listener), *redirects]
     ctx.cur_listener_rewrites = bool(rewrites)
     internal_patterns = _internal_route_patterns(listener, db) if rules else []

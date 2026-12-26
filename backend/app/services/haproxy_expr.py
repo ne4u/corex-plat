@@ -1,9 +1,9 @@
 """Translate HAProxy ACL expressions into the shared expression AST.
 
-``RateLimit.expression`` (``limit_type=advanced``) is authored as a raw
-HAProxy ACL condition — the old generator inlined it verbatim into
-``acl ratelimit_<name> <expr>``. The policy-agent evaluates the shared
-AST instead, so bundle emission translates the condition here.
+Conditions of request and response headers are authored as raw HAProxy
+ACL conditions, and compile to ``map`` blocks from the shared AST.
+``RateLimit.expression`` (``limit_type=advanced``) has the syntax of
+Security Rules now, but a row from before can still hold a condition.
 
 Supported surface (everything the old docs/tooltips advertised):
   - ``{ ... }`` brace terms, implicit AND between terms, ``!`` negation
@@ -273,3 +273,72 @@ def haproxy_acl_to_ast(expr: str | None) -> dict[str, Any] | None:
     if len(children) == 1:
         return children[0]
     return {"type": "and", "children": children}
+
+
+# -- Targets of redirects and rewrites ---------------------------------------
+# HAProxy filled in expressions there: ``/shop%[path]``. Angie has variables.
+
+_EXPRESSION = re.compile(r"%\[([^\]]*)\]")
+_HOST_FETCH = re.compile(r"(?:req\.)?f?hdr\(host(?:,-?1)?\)", re.IGNORECASE)
+# The header has the port too, if it is not the default one. `$host` leaves it out.
+_HOST_AND_PORT = "${host}${is_request_port}${request_port}"
+# A path and its query string. A `?` inside an expression does not start the latter.
+_PATH_AND_ARGS = re.compile(r"((?:%\[[^\]]*\]|[^?])*)(\??)(.*)", re.DOTALL)
+
+_ANYWHERE = {"src": "${remote_addr}", "method": "${request_method}"}
+# For the path of a rewrite. Angie keeps that decoded, and encodes it again.
+_IN_PATH = {**_ANYWHERE, "path": "${uri}"}
+# For a redirect or a query string, where Angie copies a value as it is. HAProxy
+# did not decode the path either, so this is the path as the visitor sent it.
+_AS_SENT = {
+    **_ANYWHERE,
+    "path": "${cx_raw_path}",
+    "query": "${args}",
+    **dict.fromkeys(("url", "pathq", "capture.req.uri"), "${request_uri}"),
+}
+
+
+def _fill_in(text: str, variables: dict[str, str]) -> tuple[str, list[str]]:
+    unknown: list[str] = []
+
+    def variable(match: re.Match[str]) -> str:
+        fetch = match[1].strip()
+        if _HOST_FETCH.fullmatch(fetch):
+            return _HOST_AND_PORT
+        if fetch not in variables:
+            unknown.append(match[0])
+        return variables.get(fetch, match[0])
+
+    return _EXPRESSION.sub(variable, text), unknown
+
+
+def fill_redirect_target(target: str) -> tuple[str, list[str]]:
+    """The target with Angie's variables, and the expressions that have none."""
+    return _fill_in(target, _AS_SENT)
+
+
+def fill_rewrite_target(target: str, part: str) -> tuple[str, list[str]]:
+    """Like ``fill_redirect_target``, for the ``path`` or the ``query`` that a rewrite sets."""
+    if part == "query":
+        return _fill_in(target, _AS_SENT)
+    path, question_mark, args = _PATH_AND_ARGS.fullmatch(target).groups()
+    path, unknown = _fill_in(path, _IN_PATH)
+    args, unknown_args = _fill_in(args, _AS_SENT)
+    return path + question_mark + args, unknown + unknown_args
+
+
+def target_error(target: str | None, rewrites: str | None = None) -> str | None:
+    """Why a target cannot work. ``rewrites`` is the type of a rewrite; None is a redirect."""
+    target = target or ""
+    if rewrites is None:
+        unknown = fill_redirect_target(target)[1]
+    else:
+        parts = {"query": ("query",), "both": ("path", "query")}.get(rewrites, ("path",))
+        unknown = [found for part in parts for found in fill_rewrite_target(target, part)[1]]
+    if not unknown:
+        return None
+    path = "$uri" if rewrites else "$request_uri"
+    return (
+        f"{', '.join(dict.fromkeys(unknown))}: this HAProxy expression does not work with Angie. "
+        f"Use a group of the regular expression, such as $1, or a variable, such as {path} or $host."
+    )

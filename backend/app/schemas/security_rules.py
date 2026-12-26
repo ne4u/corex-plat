@@ -107,8 +107,14 @@ class RiskSeedBaselineResponse(BaseModel):
     created_rules: int
     created_lists: int
     created_rulesets: int
+    # Items that already existed: the total, then per kind.
     skipped: int
+    skipped_rules: int = 0
+    skipped_lists: int = 0
+    skipped_rulesets: int = 0
+    # Newly created rules that start disabled (never among the skipped).
     disabled: int = 0
+    disabled_rules: list[str] = Field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------

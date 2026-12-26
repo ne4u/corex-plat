@@ -1,9 +1,13 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
+from ...models.routing import RateLimit
 from ...schemas.rate_limits import RateLimitCreate, RateLimitReorder, RateLimitResponse, RateLimitUpdate
+from ...schemas.security_rules import SecurityRuleValidateRequest, SecurityRuleValidateResponse
 from ...services.rate_limits import (
+    check_expression,
     create_rate_limit,
+    current_syntax,
     delete_rate_limit,
     list_rate_limits,
     reorder_rate_limits,
@@ -14,13 +18,19 @@ from ..deps import get_current_user, get_db, rate_limit, require_write
 router = APIRouter()
 
 
+def _response(db: Session, limit: RateLimit) -> RateLimitResponse:
+    """A rate limit, with the expression in the syntax that the editor reads."""
+    shown = RateLimitResponse.model_validate(limit)
+    return shown.model_copy(update={"expression": current_syntax(db, limit.expression)})
+
+
 @router.get("/rate-limits", response_model=list[RateLimitResponse])
 def list_rate_limits_endpoint(
     db: Session = Depends(get_db),
     user=Depends(get_current_user),
     _=Depends(rate_limit),
 ):
-    return list_rate_limits(db)
+    return [_response(db, limit) for limit in list_rate_limits(db)]
 
 
 @router.post("/rate-limits", response_model=RateLimitResponse)
@@ -30,7 +40,26 @@ def create_rate_limit_endpoint(
     user=Depends(require_write),
     _=Depends(rate_limit),
 ):
-    return create_rate_limit(db, r_in)
+    try:
+        return _response(db, create_rate_limit(db, r_in))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.post("/rate-limits/validate", response_model=SecurityRuleValidateResponse)
+def validate_rate_limit(
+    payload: SecurityRuleValidateRequest,
+    db: Session = Depends(get_db),
+    user=Depends(get_current_user),
+    _=Depends(rate_limit),
+):
+    """Check the expression of an advanced rate limit without saving it."""
+    if not payload.expression.strip():
+        return SecurityRuleValidateResponse(ok=True)
+    try:
+        return SecurityRuleValidateResponse(ok=True, ast=check_expression(db, payload.expression))
+    except ValueError as e:
+        return SecurityRuleValidateResponse(ok=False, error=str(e))
 
 
 @router.put("/rate-limits/reorder")
@@ -52,10 +81,13 @@ def update_rate_limit_endpoint(
     user=Depends(require_write),
     _=Depends(rate_limit),
 ):
-    obj = update_rate_limit(db, rid, r_in)
+    try:
+        obj = update_rate_limit(db, rid, r_in)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     if not obj:
         raise HTTPException(status_code=404, detail="Rate limit not found")
-    return obj
+    return _response(db, obj)
 
 
 @router.delete("/rate-limits/{rid}")

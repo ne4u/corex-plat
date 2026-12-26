@@ -109,6 +109,8 @@ def retune_untouched_preset_rules(db: Session) -> int:
     """Disable retired API Armor presets that still match the previous default.
 
     Operator-edited rules (changed expression or action) are left alone.
+    Only the k1f2p3r4s5t6 migration may call this: after it has run, an enabled
+    retired preset is one an operator turned back on.
     Returns the number of rules disabled.
     """
     changed = 0
@@ -126,6 +128,8 @@ def retune_untouched_preset_rules(db: Session) -> int:
 def apply_preset_rules(db: Session, listener_ids: list[int] | None = None) -> list[SecurityRule]:
     """Apply all preset API Armor security rules that don't already exist.
 
+    Existing rules are left exactly as they are.
+
     Args:
         db: Database session.
         listener_ids: Optional list of listener IDs to scope the rules to.
@@ -134,8 +138,6 @@ def apply_preset_rules(db: Session, listener_ids: list[int] | None = None) -> li
     Returns:
         List of newly created SecurityRule objects.
     """
-    retune_untouched_preset_rules(db)
-
     created = []
     existing_names = {r.name for r in db.query(SecurityRule).all()}
 

@@ -333,3 +333,41 @@ export function serializeGroups(groups: BuilderGroup[]): string {
     .filter(Boolean)
     .join(' or ')
 }
+
+/**
+ * Whether the builder can show an expression without changing what it means.
+ * It has no parentheses, so `a and (b or c)` would turn into `a and b or c`.
+ */
+export function fitsBuilder(text: string): boolean {
+  if (!text.trim()) return true
+  // tokenize() skips braces, which only the HAProxy conditions of old rate limits have.
+  if (/[{}]/.test(text.replace(/"(\\.|[^"\\])*"|'(\\.|[^'\\])*'/g, ''))) return false
+  const tokens = tokenize(text)
+  const open: { before?: TokenType; combines: boolean; hasOr: boolean }[] = []
+  for (let i = 0; i < tokens.length; i++) {
+    const { type } = tokens[i]
+    const group = open[open.length - 1]
+    if (type === 'LPAREN') {
+      open.push({ before: tokens[i - 1]?.type, combines: false, hasOr: false })
+    } else if (group && (type === 'AND' || type === 'OR')) {
+      group.combines = true
+      group.hasOr ||= type === 'OR'
+    } else if (group && type === 'RPAREN') {
+      open.pop()
+      if (group.before === 'NOT' && group.combines) return false
+      if (group.hasOr && (group.before === 'AND' || tokens[i + 1]?.type === 'AND')) return false
+      const outer = open[open.length - 1]
+      if (outer) {
+        outer.combines ||= group.combines
+        outer.hasOr ||= group.hasOr
+      }
+    }
+  }
+  // Text that is no expression loses something on the way through the builder.
+  const words = (s: string) => tokenize(s)
+    .filter(tok => tok.type !== 'LPAREN' && tok.type !== 'RPAREN' && tok.value !== 'exists')
+    .map(tok => tok.value)
+  const kept = words(serializeGroups(parseToGroups(text)))
+  const given = words(text)
+  return kept.length === given.length && kept.every((word, i) => word === given[i])
+}
