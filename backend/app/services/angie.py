@@ -3902,6 +3902,15 @@ def _internal_route_patterns(listener: Listener, db: Session) -> list[str]:
     return patterns
 
 
+def _emit_page_protect_guard(db: Session) -> list[str]:
+    """Goes before the redirects and rewrites of the server. A rule for all
+    paths would else answer for Page Protect's own, or send them to a backend."""
+    paths = _page_protect_endpoint_paths(db)
+    if not paths:
+        return []
+    return [f"if ($uri ~ {_if_regex(_regex_alternation_exact(paths))}) {{ break; }}"]
+
+
 def _emit_internal_path_guard(patterns: list[str]) -> list[str]:
     if not patterns:
         return []
@@ -4209,6 +4218,10 @@ def _emit_page_protect_locations(listener: Listener, db: Session, ctx: _GenCtx) 
             f"location = {_safe_token(beacon['beacon_script_path'])}",
             _with_server_add_headers(
                 f"alias  {settings.PAGE_PROTECT_BEACON_JS_PATH};\n"
+                # Everybody gets the same public file, and browsers need it to
+                # earn beacon trust. So no policy may answer for it: not the
+                # rules, and not the WAF or a response rule after them.
+                "xngin_enable  off;\n"
                 "types { }\n"
                 "default_type  application/javascript;\n"
                 'add_header  Cache-Control "public,max-age=300,must-revalidate" always;', ctx)))
@@ -4465,8 +4478,11 @@ def generate_server_block(listener: Listener, db: Session, ctx: _GenCtx) -> str:
     # selection — the same ordering HAProxy's request-phase emit had
     # (redirect → rewrite → route).
     real_ip = _emit_server_real_ip(listener, rows, ctx, db)
-    redirects = [*_emit_early_data_guard(listener), *_emit_redirects(listener, db, ctx)]
+    redirects = _emit_redirects(listener, db, ctx)
     rewrites = _emit_rewrites(listener, db, ctx)
+    if redirects or rewrites:
+        redirects = [*_emit_page_protect_guard(db), *redirects]
+    redirects = [*_emit_early_data_guard(listener), *redirects]
     ctx.cur_listener_rewrites = bool(rewrites)
     internal_patterns = _internal_route_patterns(listener, db) if rules else []
 

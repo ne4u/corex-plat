@@ -9,10 +9,11 @@ import re
 
 import pytest
 from app.core.config import get_settings
+from app.models.routing import Redirect, Rewrite
 from app.services import angie
 from app.services.page_protect import update_page_protect_settings
 from app.services.settings import set_setting
-from tests.factories import make_backend, make_listener, make_server
+from tests.factories import make_backend, make_listener, make_server, make_waf_rule
 
 settings = get_settings()
 
@@ -143,3 +144,35 @@ def test_no_beacon_script_when_monitoring_off(db):
     cfg = angie.generate_config(db)
     assert "location = /_cx-assets.js" not in cfg
     assert "location = /_cx-assets" not in cfg
+
+
+def test_no_policy_answers_for_the_beacon_script(db):
+    """Not the rules, and not the WAF or a response rule, which look at the
+    response of a request that the rules let through."""
+    listener = _listener(db)
+    make_waf_rule(db, listener_id=listener.id)
+    _enable(db)
+    cfg = angie.generate_config(db)
+    assert "xngin_enable  off;" in _location(cfg, "/_cx-assets.js")
+    # The agent reads what is sent there.
+    assert "xngin_enable" not in _location(cfg, "/_cx-assets")
+    assert cfg.count("xngin_enable  off;") == 1
+
+
+@pytest.mark.parametrize("change", [
+    lambda: Rewrite(name="app", source_regex="^/(.*)$", target="/app/$1", type="path"),
+    lambda: Redirect(name="moved", source="^/", target="https://new.example/", type="regex"),
+])
+def test_redirects_and_rewrites_leave_its_paths_alone(db, change):
+    _listener(db)
+    db.add(change())
+    db.flush()
+    assert "{ break; }" not in angie.generate_config(db)
+    _enable(db)
+    cfg = angie.generate_config(db)
+    [guard] = [line for line in cfg.splitlines() if line.endswith("{ break; }")]
+    own = re.compile(guard.split('"')[1].replace("\\\\", "\\"))
+    assert all(own.search(path) for path in ("/_cx-assets.js", "/_cx-assets", "/_csp-report"))
+    assert not any(own.search(path) for path in ("/", "/_cx-assets.js/x", "/a/_cx-assets.js"))
+    first = re.search(r"^ *(rewrite |if .*new\.example)", cfg, re.M)
+    assert first and cfg.index(guard) < first.start()
